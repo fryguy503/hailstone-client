@@ -70,7 +70,7 @@ static_assert(HAILSTONE_CAP_READ == kCapRead && HAILSTONE_CAP_COMMANDS == kCapCo
               HAILSTONE_CAP_WEB == kCapWeb);
 static_assert(offsetof(HailstoneMapPolicy, revision)==72 && offsetof(HailstoneMapPolicy, context)==80 &&
               offsetof(HailstoneMapPolicy, npc_find_mode)==88 && offsetof(HailstoneMapPolicy, actor_guides)==96 &&
-              offsetof(HailstoneMapPolicy, npc_hover_labels)==104 && sizeof(HailstoneMapPolicy)==112);
+              sizeof(HailstoneMapPolicy)==104);
 // The add-on service records' sizes as released (docs/plugins.md "Server add-on services"): a field moved or added
 // anywhere but the end breaks a plugin built against an earlier header. The submission holds a pointer and a size_t.
 static_assert(sizeof(HailstoneFollowProfile) == 56 && sizeof(HailstoneMountProfile) == 8);
@@ -592,10 +592,8 @@ public:
         auto flags = raw.flags;
         if (raw.size >= offsetof(HailstoneMapPolicy, actor_guides) && raw.npc_find_mode == HAILSTONE_NPC_FIND_SERVER_ONLY)
             flags |= game::MapPolicyServerNpcFindOnly;
-        if (raw.size >= offsetof(HailstoneMapPolicy, npc_hover_labels) && raw.actor_guides == HAILSTONE_MAP_ACTOR_GUIDES)
+        if (raw.size >= sizeof(raw) && raw.actor_guides == HAILSTONE_MAP_ACTOR_GUIDES)
             flags |= game::MapPolicyActorGuides;
-        if (raw.size >= sizeof(raw) && raw.npc_hover_labels == HAILSTONE_MAP_NPC_HOVER_LABELS)
-            flags |= game::MapPolicyNpcHoverLabels;
         return {flags, std::string(std::begin(raw.name), end), l_->policy_generation};
     }
     bool merchant_right_click(net::GameConnection& c, std::uint32_t merchant, const net::ItemSlot& slot,
@@ -1927,15 +1925,12 @@ int h_get_map_policy(void* h, HailstoneMapPolicy* out) {
     const auto policy = connection ? connection->server_ext().map_policy(*connection) : game::MapPolicy{};
     HailstoneMapPolicy value{};
     value.size = sizeof(value);
-    value.flags = policy.flags & ~(game::MapPolicyServerNpcFindOnly | game::MapPolicyActorGuides | game::MapPolicyNpcHoverLabels);
+    value.flags = policy.flags & ~(game::MapPolicyServerNpcFindOnly | game::MapPolicyActorGuides);
     if (policy.npc_find_server_only()) {
         if (size >= offsetof(HailstoneMapPolicy, actor_guides)) value.npc_find_mode = HAILSTONE_NPC_FIND_SERVER_ONLY;
         else value.flags |= HAILSTONE_MAP_POLICY_DISABLE_NPC_FIND;
     }
-    if (size >= offsetof(HailstoneMapPolicy, npc_hover_labels) && policy.actor_guides_enabled())
-        value.actor_guides = HAILSTONE_MAP_ACTOR_GUIDES;
-    if (size >= sizeof(value) && (policy.flags & game::MapPolicyNpcHoverLabels))
-        value.npc_hover_labels = HAILSTONE_MAP_NPC_HOVER_LABELS;
+    if (size >= sizeof(value) && policy.actor_guides_enabled()) value.actor_guides = HAILSTONE_MAP_ACTOR_GUIDES;
     value.revision = policy.revision;
     value.context = connection ? connection->interaction_context() : 0;
     const auto length = std::min(policy.name.size(), sizeof(value.name) - 1);

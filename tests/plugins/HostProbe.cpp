@@ -658,7 +658,7 @@ struct OldMapPolicy80 { OldMapPolicy72 prefix; std::uint64_t revision; };
 static_assert(sizeof(OldMapPolicy72)==72 && alignof(OldMapPolicy72)==4);
 static_assert(sizeof(OldMapPolicy80)==80 && offsetof(HailstoneMapPolicy,revision)==72 && offsetof(HailstoneMapPolicy,context)==80);
 static_assert(offsetof(HailstoneMapPolicy,npc_find_mode)==88 && offsetof(HailstoneMapPolicy,actor_guides)==96 &&
-              offsetof(HailstoneMapPolicy,npc_hover_labels)==104 && sizeof(HailstoneMapPolicy)==112);
+              sizeof(HailstoneMapPolicy)==104);
 int old_map_policy(void* destination, bool with_revision) {
     OldMapPolicy80 old{};
     old.prefix.size=with_revision?80:72;old.prefix.flags=map_flags;
@@ -685,11 +685,7 @@ int map_policy(HailstoneMapPolicy* out) {
     if ((map_format == 9 || map_format == 10) && out->size >= offsetof(HailstoneMapPolicy, actor_guides))
         out->npc_find_mode = HAILSTONE_NPC_FIND_SERVER_ONLY;
     if (map_format == 9) out->size = offsetof(HailstoneMapPolicy, actor_guides);
-    if (map_format == 10 && out->size >= offsetof(HailstoneMapPolicy, npc_hover_labels)) {
-        out->actor_guides = HAILSTONE_MAP_ACTOR_GUIDES;
-        out->size = offsetof(HailstoneMapPolicy, npc_hover_labels);
-    }
-    if (map_format == 11 && out->size >= sizeof(*out)) out->npc_hover_labels = HAILSTONE_MAP_NPC_HOVER_LABELS;
+    if (map_format == 10 && out->size >= sizeof(*out)) out->actor_guides = HAILSTONE_MAP_ACTOR_GUIDES;
     return 1;
 }
 void probe_map_set(void*, const char* args) {
@@ -701,8 +697,8 @@ void probe_map_set(void*, const char* args) {
 }
 void probe_map_prefix(void*, const char* args) {
     const auto size=static_cast<std::uint32_t>(std::strtoul(args,nullptr,10));
-    if(size!=72 && size!=80 && size!=88 && size!=96 && size!=104 && size!=112)return;
-    alignas(8) std::array<unsigned char,120> storage;
+    if(size!=72 && size!=80 && size!=88 && size!=96 && size!=104)return;
+    alignas(8) std::array<unsigned char,112> storage;
     storage.fill(0x5a);
     auto* bytes=storage.data()+4; // a real old record may be aligned to four, not eight
     std::memcpy(bytes,&size,sizeof(size));
@@ -719,11 +715,6 @@ void probe_map_prefix(void*, const char* args) {
     WriteChatf("[Probe] map prefix %u result %d flags %u canary %d revision %d context %d server find %d actor guides %d",
         size,result,old.flags,canary?1:0,revision?1:0,context&&context!=UINT64_MAX?1:0,
         find_mode==HAILSTONE_NPC_FIND_SERVER_ONLY,actor_guides==HAILSTONE_MAP_ACTOR_GUIDES);
-    if (size == sizeof(HailstoneMapPolicy)) {
-        std::uint64_t npc_hover_labels = 0;
-        std::memcpy(&npc_hover_labels, bytes + offsetof(HailstoneMapPolicy, npc_hover_labels), sizeof(npc_hover_labels));
-        WriteChatf("[Probe] map NPC hover labels %d", npc_hover_labels == HAILSTONE_MAP_NPC_HOVER_LABELS);
-    }
 }
 void probe_map_cycle(void*,const char*) { host->set_active(host->host,0);host->set_active(host->host,1); }
 void probe_world_placement(void*, const char* args) {

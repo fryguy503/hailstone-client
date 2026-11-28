@@ -19,7 +19,6 @@
 #include <vector>
 
 #include <imgui.h>
-#include <imgui_internal.h>
 #include <lua.hpp>
 
 #include "app/guide_path.h"
@@ -53,22 +52,16 @@ constexpr ImU32 kMark = IM_COL32(0x12, 0x34, 0x56, 0xff);
 // Draws `code` (hs.* calls) in a window and counts the vertices in the mark's colour (or with `rgb`, in that colour
 // at any alpha).
 int marked_vertices(lua_State* L, const std::string& code, std::optional<ImU32> rgb = std::nullopt,
-                    ImVec2* center = nullptr, std::vector<ImVec2>* positions = nullptr,
-                    std::string* text_log = nullptr) {
+                    ImVec2* center = nullptr, std::vector<ImVec2>* positions = nullptr) {
     ImGui::GetIO().DisplaySize = ImVec2(800, 600);
     ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(600, 500));
     ImGui::Begin("map", nullptr, ImGuiWindowFlags_NoTitleBar);
-    if (text_log) ImGui::LogToBuffer();
     if (luaL_dostring(L, code.c_str()) != LUA_OK) {
         FAIL(lua_tostring(L, -1));
         lua_settop(L, 0);
-    }
-    if (text_log) {
-        *text_log = ImGui::GetCurrentContext()->LogBuffer.c_str();
-        ImGui::LogFinish();
     }
     int n = 0;
     ImVec2 sum{};
@@ -102,7 +95,7 @@ void draw_prepared(lua_State* L) {
 }
 
 struct MarkerFilter final : game::ServerExtension {
-    bool deny_group = false, deny_npcs = false, marks = false, deny_find = false, second_mark = false;
+    bool deny_group = false, deny_npcs = false, marks = false, deny_find = false;
     std::uint32_t flags = 0;
     mutable int self_queries = 0, group_queries = 0;
     mutable std::size_t visible_queries = 0;
@@ -137,7 +130,6 @@ struct MarkerFilter final : game::ServerExtension {
         ++mark_queries;
         const auto callback = on_mark;
         if (callback) callback(sp);
-        if (second_mark && sp.id == 11) return game::MapSpawnMark{0x654321, 0, "Fippy!"};
         return marks && sp.id == 10 ? std::optional{game::MapSpawnMark{0x123456, 0, "Rat!"}} : std::nullopt;
     }
 };
@@ -832,65 +824,6 @@ TEST_CASE("Map spawns: no provider retains stock group markers and a denied grou
     CHECK(r.group(kMapDraws[0]) == 0); // no X, highlight or name at the same mouse position
     filter->deny_group = false;
     CHECK(r.group(kMapDraws[0]) > ordinary);
-}
-
-TEST_CASE("Map spawns: a zone map with labels off shows the nearest eligible NPC name on hover") {
-    auto filter = std::make_shared<MarkerFilter>();
-    filter->marks = true;
-    filter->flags = game::MapPolicyCustomSpawns | game::MapPolicyNpcHoverLabels;
-    MarkerRig r(filter);
-    const std::string_view zone_map = "hs.UI.map.DrawZone(0, 0, 600, 500, 1, 0, 0, ";
-    auto draw = [&](std::string_view options, ImVec2* center = nullptr, ImU32 mark = kMark) {
-        r.api->begin_frame();
-        return marked_vertices(r.L, std::string(zone_map) + std::string(options) + ')',
-                               mark & 0x00ffffffu, center);
-    };
-    auto tooltip = [&](std::string_view options) {
-        std::string log;
-        r.api->begin_frame();
-        marked_vertices(r.L, std::string(zone_map) + std::string(options) + ')', {}, nullptr, nullptr, &log);
-        return log;
-    };
-
-    ImVec2 rat;
-    const int dot = draw("false, false", &rat);
-    REQUIRE(dot > 0);
-    ImGui::GetIO().AddMousePosEvent(rat.x, rat.y);
-    CHECK(tooltip("false, true") == "Rat!");
-    CHECK(tooltip("false, false").empty());
-    CHECK(tooltip("false").empty());
-    CHECK(tooltip("true, true").empty());
-    CHECK(draw("true, true") > dot);
-
-    auto& actors = net::GameConnectionTestAccess::world(*r.world.conn).spawns;
-    r.world.add(11, "Fippy_Darkpaw000", true, 8, actors.at(10).position + glm::vec3(6.0f, 0.0f, 0.0f));
-    filter->second_mark = true;
-    ImVec2 fippy;
-    REQUIRE(draw("false, false", &fippy, IM_COL32(0x65, 0x43, 0x21, 0xff)) > 0);
-    CHECK(std::hypot(fippy.x - rat.x, fippy.y - rat.y) < 5.0f);
-    CHECK(tooltip("false, true") == "Rat!");
-    ImGui::GetIO().AddMousePosEvent(fippy.x, fippy.y);
-    CHECK(tooltip("false, true") == "Fippy!");
-    filter->second_mark = false;
-
-    ImGui::GetIO().AddMousePosEvent(rat.x, rat.y);
-    filter->flags = game::MapPolicyCustomSpawns;
-    CHECK(tooltip("false, true").empty());
-    filter->flags |= game::MapPolicyNpcHoverLabels;
-    filter->deny_npcs = true;
-    CHECK(tooltip("false, true").empty());
-    CHECK(draw("false, true") == 0);
-    filter->deny_npcs = false;
-    actors.at(10).is_corpse = true;
-    CHECK(tooltip("false, true").empty());
-    CHECK(draw("false, true") == dot);
-    actors.at(10).is_corpse = false;
-    actors.at(10).is_npc = false;
-    CHECK(tooltip("false, true").empty());
-    CHECK(draw("false, true") == dot);
-    actors.at(10).is_npc = true;
-    ImGui::GetIO().AddMousePosEvent(rat.x + 20.0f, rat.y);
-    CHECK(tooltip("false, true").empty());
 }
 
 TEST_CASE("Map spawns: reentrant roster, actor and player replacement cannot admit old group snapshots") {

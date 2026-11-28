@@ -744,24 +744,6 @@ TEST_CASE("native plugins: map policy reads need READ and old hook tables keep s
     CHECK(old.world.conn->server_ext().map_policy(*old.world.conn).flags == 0);
 }
 
-TEST_CASE("native plugins: NPC hover labels require the custom marker owner and the full map policy record") {
-    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
-    h.approve(plugin::kCapAll);
-    REQUIRE(h.plugins->load("HostProbe"));
-    const auto flags = [&] { return h.world.conn->server_ext().map_policy(*h.world.conn).flags; };
-    h.run("/probemapset 2 11");
-    CHECK((flags() & game::MapPolicyNpcHoverLabels) == 0);
-    h.run("/probemapset 3 11");
-    CHECK((flags() & game::MapPolicyNpcHoverLabels) != 0);
-    h.run("/probemapprefix 104");
-    CHECK(h.printed_line("[Probe] map prefix 104 result 1 flags 3 canary 1 revision 1 context 1 server find 0 actor guides 0"));
-    h.run("/probemapprefix 112");
-    CHECK(h.printed_line("[Probe] map prefix 112 result 1 flags 3 canary 1 revision 1 context 1 server find 0 actor guides 0"));
-    CHECK(h.printed_line("[Probe] map NPC hover labels 1"));
-    h.run("/probemapset 3 10");
-    CHECK((flags() & game::MapPolicyNpcHoverLabels) == 0);
-}
-
 TEST_CASE("native plugins: map policy accepts old aligned prefixes and changes across unseen owner transitions") {
     Host h(false,nullptr,HAILSTONE_PROBE_PLUGIN);
     h.approve(plugin::kCapAll);REQUIRE(h.plugins->load("HostProbe"));

@@ -338,7 +338,6 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   - resizable; wheel zoom around the cursor (around the player while following); drag to pan;
   - the Zone and World views keep their zoom and centre when the map closes, until zoning or logging out;
   - Fit / Follow / Labels / Auto Z, and your own markers per zone in `map.markers.<zone>`;
-  - with Labels off, the Modern and Gamepad zone maps show the hovered NPC dot's name when the marker provider enables it;
   - right click: Find a path here (`hs.FindMapLocation`), the cursor's /loc and distance; Edit opens the map toolbar;
   - the side panel's Find page is Hailstone's Find window (`app/lua_ui_find.cpp`, docs/navigation.md "Find"); its NPCs button marks the listed NPCs on the map.
   - `/mapfilter` draws MQ2Map-style spawn and ground marks directly in the shared C++ map view, on the large map and minimap; there are no pack-owned filter controls.

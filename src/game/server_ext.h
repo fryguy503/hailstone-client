@@ -48,7 +48,6 @@ enum MapPolicyFlags : std::uint32_t {
     MapPolicyDisableNpcFind = 4,
     MapPolicyServerNpcFindOnly = 8,
     MapPolicyActorGuides = 16,
-    MapPolicyNpcHoverLabels = 32,
 };
 struct MapPolicy {
     std::uint32_t flags = 0;
