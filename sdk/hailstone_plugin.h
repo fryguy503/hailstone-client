@@ -687,6 +687,7 @@ typedef struct HailstoneMapSpawn {
 #define HAILSTONE_MAP_POLICY_DISABLE_NPC_FIND 4u
 #define HAILSTONE_NPC_FIND_SERVER_ONLY 1u
 #define HAILSTONE_MAP_ACTOR_GUIDES 1u
+#define HAILSTONE_MAP_NPC_HOVER_LABELS 1u
 typedef struct HailstoneMapPolicy {
     uint32_t size;
     uint32_t flags;
@@ -702,6 +703,9 @@ typedef struct HailstoneMapPolicy {
     /* HAILSTONE_MAP_ACTOR_GUIDES allows visual paths to the current target and local Bazaar traders.
      * It grants no discovery or movement. Only write when the caller supplies the 104-byte record. */
     uint64_t actor_guides;
+    /* HAILSTONE_MAP_NPC_HOVER_LABELS shows the name of a hovered living NPC mark in zone maps with labels off.
+     * Only the CUSTOM_SPAWNS owner can request it. Only write when the caller supplies the 112-byte record. */
+    uint64_t npc_hover_labels;
 } HailstoneMapPolicy;
 
 typedef struct HailstoneSpell {

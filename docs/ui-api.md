@@ -277,6 +277,10 @@ Callbacks run as their registered source, under the intersection of captured and
 
 ## Map overlays
 
+`hs.UI.map.DrawZone(x0, y0, x1, y1, zoom [, cx, cy [, labels [, hovered]]])` accepts a map canvas hover state.
+Pass `true` when the canvas is hovered to show the nearest visible NPC marker's name with labels off, if the
+active custom-marker provider requested NPC hover labels. The shipped Modern and Gamepad maps pass their canvas state.
+
 API 1.8 adds `hs.UI.map.RegisterOverlay(draw [, options])`, a drawing layer the client owns for the zone map
 (`hs.DrawZoneMap`) and the minimap (`hs.DrawMinimap`). An add-on draws there whatever copy of `map.lua` or
 `minimap.lua` draws the view, another add-on's included.

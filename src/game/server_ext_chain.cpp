@@ -128,6 +128,7 @@ MapPolicy ExtensionChain::map_policy(const net::GameConnection& c) const {
             (MapPolicyCustomSpawns | MapPolicyHideStockNpcs | MapPolicyDisableNpcFind |
              MapPolicyServerNpcFindOnly | MapPolicyActorGuides);
         if (!custom_owner && (policy.flags & MapPolicyCustomSpawns)) {
+            out.flags |= policy.flags & MapPolicyNpcHoverLabels;
             out.name = std::move(policy.name);
             custom_owner = true;
         } else if (!custom_owner && out.name.empty()) out.name = std::move(policy.name);

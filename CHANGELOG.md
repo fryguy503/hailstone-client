@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When a map add-on enables it, hover over a visible NPC dot with Labels off to see its name on the Modern or Gamepad zone map.
 - Native add-ons can read an inspected item's base value in copper, including items opened from links and previews.
 - Custom builds can set a display version shown at login and in the in-game Help window.
 - Inventory add-ons can read quest flags and bag types and preview which empty slots accept the item on the cursor.
