@@ -2650,6 +2650,8 @@ The flags:
 - The optional `actor_guides` value `HAILSTONE_MAP_ACTOR_GUIDES` enables visual guides for the player's current
   target and local Bazaar traders. These guides use actor identity and action eligibility. Map and Find discovery
   permissions still govern markers and rows. `DISABLE_NPC_FIND` takes precedence over both optional values.
+- The optional `npc_hover_labels` value `HAILSTONE_MAP_NPC_HOVER_LABELS` lets the active `CUSTOM_SPAWNS` owner show
+  its visible living NPC markers' names on hover in a zone map with Labels off. Existing marker visibility applies.
 - Restrictive flags combine across providers; removing them restores stock defaults, saved UI preferences untouched.
 - `/mapfilter`'s marks for living NPCs follow the same rules: none with `HIDE_STOCK_NPCS`, `DISABLE_NPC_FIND` or
   `CUSTOM_SPAWNS`, only listed NPCs with server-only Find, and each through the `HAILSTONE_MAP_FIND` hook as well as
@@ -2670,7 +2672,7 @@ Record prefixes:
 
 - The original 72-byte prefix is still accepted, including four-byte-aligned old reader records.
 - The 80-byte prefix adds `revision`, the 88-byte prefix adds `context`, and the 96-byte prefix adds `npc_find_mode`.
-- The 104-byte record adds `actor_guides`. Older hosts keep their existing Find behavior.
+- The 104-byte prefix adds `actor_guides`, and the 112-byte record adds `npc_hover_labels`. Older hosts keep their existing map behavior.
   Missing optional fields are zero.
 - An add-on requiring server-only Find can return `DISABLE_NPC_FIND` when an older host supplies a shorter output
   buffer. Likewise, an older reader sees `DISABLE_NPC_FIND` when the effective policy is server-only.
