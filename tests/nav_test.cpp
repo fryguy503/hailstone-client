@@ -107,6 +107,20 @@ bool inside_wall(const glm::vec3& p) { return p.x > 45.0f && p.x < 55.0f && p.y 
 
 } // namespace
 
+TEST_CASE("nav: a tall zone (12000 units of geometry, over Recast's span height) still has its floors") {
+    // Fortress Mechanotus' terrain has invisible walls from z -8779 to 3105, Dreadspire spans 10560: with the whole
+    // zone's height in every tile the spans overflowed and no floor came out where players stand.
+    Scene s;
+    s.floor(0, 0, 100, 100, 400);
+    s.wall_box(95, 40, 96, 60, -8800, 3100);
+    auto z = built(s);
+    REQUIRE(z->complete());
+    nav::PathResult r = z->mesh().find_path({20, 20, 400}, {80, 80, 400});
+    REQUIRE(r.found());
+    CHECK_FALSE(r.partial);
+    CHECK(std::abs(r.points.back().z - 400.0f) < 2.0f);
+}
+
 TEST_CASE("nav: a path goes round a wall, never through it") {
     auto z = built(walled_room());
     REQUIRE(z->complete());
