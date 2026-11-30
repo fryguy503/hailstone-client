@@ -590,7 +590,7 @@ TEST_CASE("session: only an exact current-session peer disconnect has peer prove
         valid = false;
     }
     SUBCASE("out of session is not a validated peer disconnect") {
-        packet = b({0, soe::op::OutOfSession});
+        packet = b({0, soe::op::OutOfSession, 0, 0, 0, 0});
         valid = false;
     }
     server.send(packet);
