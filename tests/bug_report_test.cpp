@@ -245,6 +245,46 @@ TEST_CASE("bug report: account names and the home folder taken out") {
     CHECK(files["report.txt"].find("Install:     ~/hailstone") != std::string::npos);
 }
 
+TEST_CASE("bug report: server addresses taken out, saved ones and LAN ones") {
+    const std::vector<std::string> hosts = {"play.example.org", "203.0.113.7", ""};
+    // A saved host as a whole name only, any case: not inside a longer name, nor the start of one.
+    CHECK(app::redact_private("login to Play.Example.org:5999, zone 203.0.113.7:7000", {}, {}, hosts) ==
+          "login to <server>:5999, zone <server>:7000");
+    CHECK(app::redact_private("sub.play.example.org play.example.org.au 203.0.113.70", {}, {}, hosts) ==
+          "sub.play.example.org play.example.org.au 203.0.113.70");
+    // A LAN address anywhere, saved or not (a zone server's): the private ranges only.
+    CHECK(app::redact_lan_addresses("zone server 192.168.12.72:7001, chat 10.0.0.5 and 172.20.1.1") ==
+          "zone server <lan>:7001, chat <lan> and <lan>");
+    CHECK(app::redact_lan_addresses("100.64.0.1 169.254.3.4") == "<lan> <lan>");
+    // Not a public address, a version with a fifth part, a longer number, nor out-of-range parts.
+    CHECK(app::redact_lan_addresses("8.8.8.8 10.0.0.1.5 110.0.0.1 10.0.22631.4317 172.32.0.1 192.168.1.256") ==
+          "8.8.8.8 10.0.0.1.5 110.0.0.1 10.0.22631.4317 172.32.0.1 192.168.1.256");
+    CHECK(app::redact_lan_addresses("192.168.1.2") == "<lan>");
+    CHECK(app::redact_private("no addresses", {}, {}, {}) == "no addresses");
+}
+
+TEST_CASE("bug report: the saved report names no server address") {
+    test::ScratchDir tmp("bugreport_hosts");
+    const fs::path log = tmp.path() / "hailstone.log";
+    write_text(log, "[info] login: connecting to myserver.duckdns.org:5998\n[info] zone server 192.168.1.40:7000\n");
+    app::BugReport r;
+    r.time = std::time(nullptr);
+    r.text = "It broke on myserver.duckdns.org.";
+    r.facts = {{"Server", "myserver.duckdns.org"}};
+    r.logs = {log};
+    r.hosts = {"myserver.duckdns.org"};
+    auto saved = app::save_bug_report(r, tmp.path() / "out");
+    REQUIRE(saved);
+    auto files = unzip(read_bytes(saved->zip));
+    for (const auto& [name, text] : files) {
+        CAPTURE(name);
+        CHECK(text.find("duckdns") == std::string::npos);
+        CHECK(text.find("192.168.1.40") == std::string::npos);
+    }
+    CHECK(files["report.txt"].find("<server>") != std::string::npos);
+    CHECK(saved->summary.find("duckdns") == std::string::npos);
+}
+
 TEST_CASE("bug report: chat lines' words taken out of the logs and the crash report") {
     CHECK(app::redact_chat("[info] chat: Soandso tells you, 'my secret'\n[info] zone in\n") ==
           "[info] chat: (chat taken out of the report)\n[info] zone in\n");

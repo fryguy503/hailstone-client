@@ -64,6 +64,9 @@ public:
     // For tests and tools: a part's current object-to-world transform.
     glm::mat4 part_transform(std::size_t i) const;
 
+    // A coordinate's grid cell (kCell units), clamped to +-1e9 so no float-to-integer conversion is out of range.
+    static std::int32_t cell_of(float c);
+
 private:
     struct Definition {
         assets::ObjectAnimation animation;

@@ -1,0 +1,1030 @@
+local API = hs.UI
+local UF = dofile("lib/unit_frames.lua")
+local Cast = dofile("lib/player_cast.lua")
+local T = dofile("lib/theme.lua")
+local style = dofile("lib/style.lua")
+local snap = dofile("lib/snap.lua")
+local E, C = UF.editor, T.color
+
+local modes = { "Design", "Arrange", "Presets & Copy" }
+local tabs = { "Layout", "Appearance", "Text slots", "Visibility" }
+local states = { "Full party", "Low health", "Out of range", "Casting", "Server data unavailable" }
+local copySections = { "Health appearance", "Frame colors", "Text slots" }
+local searchCategories = { "Layout", "Appearance", "Visibility", "Extras", "Shared", "Position" }
+local textFields = {
+  showName = true, nameInside = true, showStatus = true, showRoles = true, showClass = true,
+  showLevel = true, nameColor = true, nameTint = true, textColor = true, textSize = true,
+  nameSlot = true, nameAnchor = true, statusSlot = true, statusAnchor = true,
+  groupDigits = true, abbreviate = true, showHeader = true,
+}
+local barTab = {
+  place = "Layout", height = "Layout", width = "Layout", align = "Layout",
+  x = "Layout", y = "Layout", fill = "Layout",
+  show = "Visibility", readout = "Text slots", readoutPlace = "Text slots",
+  readoutAlign = "Text slots", fallback = "Text slots", hideFull = "Text slots",
+}
+local presetNotes = {
+  ["Hailstone Default"] = "Hailstone's stock HUD layout.",
+  ["Class Blocks"] = "Class-colored health blocks and compact resource accents.",
+  ["Aura Rail"] = "Resource rails and a dedicated effect dock where supported.",
+  ["Dark Plates"] = "Dark tracks and thin, high-contrast resource bars.",
+  ["Compact Rows"] = "Wide, shallow frames and condensed labels.",
+  ["Focus Outline"] = "A distinct selected-target outline and health warnings.",
+  ["Value Ledger"] = "Aligned readouts show current / maximum values where available and percentages where supplied.",
+  ["Twin Rails"] = "Health stays in the center between two textured resource rails.",
+  ["Glass"] = "Translucent gradients with power strips across the top and bottom edges.",
+  ["Class Tiles"] = "Tall class-colored member cards with stacked resource bars.",
+  ["Combat Strip"] = "A compact horizontal party strip with dark cards and thin bars.",
+  ["Gilded Frames"] = "Blue gradients and gold borders with Target of Target beside your target's health.",
+}
+local examples = {
+  Player = {
+    { name = "Tamsin", class = "Enchanter", tint = { 0.66, 0.48, 0.88, 1 }, values = {
+      health = 0.87, mana = 0.71, endurance = 0.94,
+    } },
+  },
+  Target = {
+    { name = "a stone guardian", totName = "Corvan", tint = { 0.95, 0.63, 0.36, 1 }, values = {
+      health = 0.64, totHealth = 0.84, aggro = 0.61,
+    } },
+  },
+  Party = {
+    { name = "Corvan", class = "Warrior", tint = { 0.78, 0.53, 0.34, 1 }, values = { health = 0.92, endurance = 0.82 } },
+    { name = "Hesketh", class = "Cleric", tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.97, mana = 0.72, endurance = 0.91 } },
+    { name = "Ardis", class = "Enchanter", tint = { 0.66, 0.48, 0.88, 1 }, values = { health = 0.83, mana = 0.89 } },
+    { name = "Melwyn", class = "Magician", tint = { 0.42, 0.69, 0.94, 1 }, values = { health = 0.72, mana = 0.91, endurance = 0.93, pet = 0.77 } },
+    { name = "Dunstan", class = "Druid", tint = { 0.37, 0.79, 0.52, 1 }, values = { health = 0.88, mana = 0.63, endurance = 0.97 } },
+  },
+  Cast = {
+    { name = "Color Slant", values = { cast = 0.48 } },
+  },
+  ["Extended Targets"] = {
+    { name = "a stone guardian", tint = { 0.95, 0.63, 0.36, 1 }, values = { health = 0.64, aggro = 0.61 } },
+    { name = "a wandering sentinel", tint = { 0.91, 0.40, 0.37, 1 }, values = { health = 0.45, mana = 0.63, aggro = 0.92 } },
+  },
+  raid = {
+    { name = "Vandaar", class = "Paladin", tint = { 0.93, 0.71, 0.64, 1 }, values = { health = 0.93, mana = 0.76, endurance = 0.89 } },
+    { name = "Faelrin", class = "Ranger", tint = { 0.39, 0.79, 0.57, 1 }, values = { health = 0.79, mana = 0.61, endurance = 0.84 } },
+    { name = "Veesha", class = "Wizard", tint = { 0.46, 0.69, 0.90, 1 }, values = { health = 0.97, mana = 0.59, endurance = 0.54 } },
+    { name = "Iriya", class = "Cleric", tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.86, mana = 0.81, endurance = 0.93 } },
+  },
+}
+
+local function selectedButton(label, selected, width, height)
+  if selected then
+    local a = C.accent
+    ui.PushStyleColor(ui.Col.Button, a[1], a[2], a[3], 0.31)
+  end
+  local clicked = ui.Button(label, width, height)
+  if selected then ui.PopStyleColor() end
+  return clicked
+end
+
+local function buttonRow(items, selected, prefix, s, label)
+  local avail = ui.GetContentRegionAvail()
+  local gap, used = 6 * s, 0
+  local clicked
+  for _, id in ipairs(items) do
+    local name = label and label(id) or id
+    local w = math.max(1, math.min(avail, T.TextSize(name, T.font.small) + 24 * s))
+    if used > 0 and used + gap + w <= avail then
+      ui.SameLine(0, gap)
+      used = used + gap
+    else
+      used = 0
+    end
+    if selectedButton(name .. "###" .. prefix .. id, id == selected, w, 26 * s) then clicked = id end
+    used = used + w
+  end
+  return clicked
+end
+
+local function combo(id, value, options, caption)
+  local picked = value
+  if ui.BeginCombo(id, caption and caption(value) or tostring(value or "")) then
+    for _, choice in ipairs(options) do
+      local name = caption and caption(choice) or tostring(choice)
+      if ui.Selectable(name .. "###" .. tostring(choice), choice == value) then picked = choice end
+    end
+    ui.EndCombo()
+  end
+  return picked
+end
+
+local function panel(id, width, height, draw, shaded)
+  if shaded then ui.PushStyleColor(ui.Col.ChildBg, C.panel[1], C.panel[2], C.panel[3], 0.55) end
+  local show = ui.BeginChild(id, width, height, true)
+  if show then draw() end
+  ui.EndChild()
+  if shaded then ui.PopStyleColor() end
+end
+
+local function frameLabel(id)
+  return UF.Label(id) or id
+end
+
+local function elementLabel(id)
+  return UF.labels[id] or id
+end
+
+local function choose(frame, element, tab)
+  if E.frame ~= frame then E.copyFrom = nil end
+  E.frame, E.element, E.tab = frame, element, tab or "Layout"
+end
+
+local function isEffect(key)
+  return key:lower():find("aura", 1, true) or key == "showBuffs" or key == "showDebuffs"
+end
+
+local function extraElement(frame, key)
+  if isEffect(key) then return "Effects" end
+  if frame == "Target" then
+    if key == "showTot" or key == "showTotName" then return "totHealth" end
+    if key:lower():find("aggro", 1, true) then return "aggro" end
+  end
+  if frame == "Cast" and (key == "dockMode" or key == "showPulsingSongs" or key:lower():find("cast", 1, true)) then return "cast" end
+  return "Frame"
+end
+
+local function extraTab(row, element)
+  if element == "Effects" then
+    if row.key == "showAuraTimes" then return "Text slots" end
+    return row.kind == "toggle" and "Visibility" or "Layout"
+  end
+  if row.key == "showAggroTop" or row.key == "showTotName" or row.key == "showCastName" or row.key == "showCastTime" then
+    return "Text slots"
+  end
+  if row.kind == "color" or row.key == "aggroThreshold" or row.key == "conOutline" then return "Appearance" end
+  if row.key == "dockMode" or row.key == "castHeight" or row.key == "castWidth" or row.kind == "integer" then return "Layout" end
+  return "Visibility"
+end
+
+local function field(row, resource, s)
+  local key = resource and resource .. "." .. row.key or row.key
+  local val = UF.DraftValue(E.frame, key)
+  if val == nil then return end
+  local id, value = "##uf-" .. key, val
+  local label = row.label
+  if row.kind == "toggle" then
+    local width = ui.GetContentRegionAvail()
+    local display = T.Fit(label, math.max(1, width - 35 * s), T.font.small)
+    value = ui.Checkbox(display .. id, val)
+    if display ~= label and ui.IsItemHovered() then ui.SetTooltip(label) end
+  else
+    ui.Text(label)
+    ui.SetNextItemWidth(-1)
+    if row.kind == "integer" then
+      value = ui.SliderInt(id, val, row.low, row.high)
+    elseif row.kind == "number" then
+      value = ui.SliderFloat(id, val, row.low, row.high, "%.2f")
+    elseif row.kind == "choice" then
+      local options, caption = row.options, nil
+      if key == "attach" then options, caption = UF.AttachmentTargets(E.frame), frameLabel end
+      if key == "linkColors" then options, caption = UF.ColorTargets(E.frame), frameLabel end
+      value = combo(id, val, options, caption)
+    elseif row.kind == "color" then
+      local rgb = UF.Color(val)
+      local r, g, b, changed = ui.ColorEdit3(id, rgb[1], rgb[2], rgb[3])
+      if changed then
+        value = string.format("#%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5)) .. val:sub(8)
+      end
+    end
+  end
+  if value ~= val then
+    local ok, reason = UF.EditDraft(E.frame, key, value)
+    E.feedback = ok and nil or reason
+    if ok then E.savedPreview = false end
+  end
+end
+
+local function fields(frame, category, resource, predicate, s)
+  local count = 0
+  for _, row in ipairs(UF.Fields(frame, category, resource) or {}) do
+    if not predicate or predicate(row) then
+      count = count + 1
+      field(row, resource, s)
+    end
+  end
+  return count
+end
+
+local function design(s)
+  local frame, element, tab = E.frame, E.element, E.tab
+  local elements = { "Frame" }
+  for _, id in ipairs(UF.resources[frame]) do elements[#elements + 1] = id end
+  for _, row in ipairs(UF.Fields(frame, "Extras") or {}) do
+    if isEffect(row.key) then
+      elements[#elements + 1] = "Effects"
+      break
+    end
+  end
+  local valid = false
+  for _, id in ipairs(elements) do if id == element then valid = true; break end end
+  if not valid then
+    element, E.element = "Frame", "Frame"
+  end
+  ui.Text("Component")
+  ui.SetNextItemWidth(-1)
+  local nextElement = combo("##uf-element", element, elements, elementLabel)
+  if nextElement ~= element then element, E.element = nextElement, nextElement end
+  tab = buttonRow(tabs, tab, "uf-tab-", s) or tab
+  E.tab = tab
+  ui.Separator()
+  local count = 0
+  if element == "Frame" then
+    if tab == "Text slots" or tab == "Appearance" then
+      count = fields(frame, "Appearance", nil, function(row)
+        return (textFields[row.key] == true) == (tab == "Text slots")
+      end, s)
+    else
+      count = fields(frame, tab, nil, nil, s)
+    end
+  elseif element ~= "Effects" then
+    count = fields(frame, "Bars", element, function(row)
+      return (barTab[row.key] or "Appearance") == tab
+    end, s)
+    if tab == "Appearance" then
+      ui.SeparatorText("Shared tracks and health")
+      count = count + fields(frame, "Shared", nil, function(row)
+        return row.key ~= "order" and row.key ~= "lowOutline" and row.key ~= "valueColumnWidth"
+      end, s)
+    elseif tab == "Layout" then
+      count = count + fields(frame, "Shared", nil, function(row) return row.key == "order" end, s)
+      local placement = UF.DraftValue(frame, element .. ".place")
+      if placement == "Left of health" or placement == "Right of health" then
+        count = count + fields(frame, "Layout", nil, function(row) return row.key == "healthSideWidth" end, s)
+      end
+    elseif tab == "Text slots" then
+      count = count + fields(frame, "Appearance", nil, function(row) return row.key == "textColor" end, s)
+      count = count + fields(frame, "Shared", nil, function(row) return row.key == "valueColumnWidth" end, s)
+    elseif tab == "Visibility" and element == "health" then
+      count = count + fields(frame, "Shared", nil, function(row) return row.key == "lowOutline" end, s)
+    end
+  end
+  count = count + fields(frame, "Extras", nil, function(row)
+    return extraElement(frame, row.key) == element and extraTab(row, element) == tab
+  end, s)
+  if count == 0 then ui.TextDisabled("No settings in this section.") end
+end
+
+local function arrange(s)
+  ui.TextWrapped("Drag a frame heading in the HUD preview or set its position here.")
+  ui.Separator()
+  fields(E.frame, "Position", nil, nil, s)
+  if ui.Button("Reset arrangement###uf-reset-position") then
+    for _, row in ipairs(UF.Fields(E.frame, "Position") or {}) do UF.EditDraft(E.frame, row.key, row.value) end
+    E.feedback, E.savedPreview = nil, false
+  end
+end
+
+local function presets(frames, s)
+  local scope = { "All eligible frames", "This frame" }
+  E.scope = E.scope or scope[1]
+  ui.Text("Preset targets")
+  ui.SetNextItemWidth(-1)
+  E.scope = combo("##uf-preset-scope", E.scope, scope)
+  E.preset = buttonRow(UF.presets, E.preset, "unit-choose-", s) or E.preset
+  ui.TextWrapped(presetNotes[E.preset] or "")
+  if ui.Button("Stage preset###uf-stage-preset", -1, 28 * s) then
+    local ok, reason = UF.StagePreset(E.frame, E.preset, E.scope == scope[1])
+    E.feedback, E.savedPreview = ok and nil or reason, false
+  end
+  ui.Spacing()
+  ui.SeparatorText("Copy a section")
+  local sources = {}
+  for _, id in ipairs(frames) do if id ~= E.frame then sources[#sources + 1] = id end end
+  E.copyFrom = E.copyFrom or sources[1]
+  E.copySection = E.copySection or copySections[1]
+  ui.Text("Copy from")
+  ui.SetNextItemWidth(-1)
+  E.copyFrom = combo("##uf-copy-from", E.copyFrom, sources, frameLabel)
+  ui.Text("Copy section")
+  ui.SetNextItemWidth(-1)
+  E.copySection = combo("##uf-copy-section", E.copySection, copySections)
+  ui.BeginDisabled(not E.copyFrom)
+  if ui.Button("Stage section copy###uf-stage-copy", -1, 28 * s) then
+    local ok, reason = UF.StageCopy(E.copyFrom, E.frame, E.copySection)
+    E.feedback, E.savedPreview = ok and nil or reason, false
+  end
+  ui.EndDisabled()
+end
+
+local function sampleRows(frame, c)
+  if E.sample == "Casting" and frame == "Cast" then
+    return { { name = "Purifying Rhythms", values = { cast = 0.61 } } }
+  end
+  local fixed = examples[frame] or (UF.Kind(frame) == "raid" and examples.raid)
+  if fixed then
+    local samples = {}
+    for i, member in ipairs(fixed) do samples[i] = member end
+    if frame == "Party" and c.showSelf then table.insert(samples, 1, examples.Player[1]) end
+    if c.sort == "name" then table.sort(samples, function(a, b) return a.name < b.name end) end
+    if c.sort == "class" then
+      table.sort(samples, function(a, b) return a.class == b.class and a.name < b.name or (a.class or "") < (b.class or "") end)
+    end
+    if c.sort == "health" then table.sort(samples, function(a, b) return a.values.health < b.values.health end) end
+    if frame == "Extended Targets" then
+      local count = math.max(c.visibleRows, c.autoExpand and #samples or 0)
+      for i = #samples, count + 1, -1 do samples[i] = nil end
+      if c.keepEmpty then
+        for i = #samples + 1, count do samples[i] = { name = "Empty slot " .. i, values = {}, empty = true } end
+      end
+    end
+    return samples
+  end
+  local values = {}
+  for _, id in ipairs(UF.resources[frame]) do values[id] = 0.73 end
+  return { { name = frameLabel(frame), values = values } }
+end
+
+local function stockSample(frame, sample)
+  if frame == "Player" then
+    return { name = sample.name, class = "Bard", level = "60", tint = sample.tint,
+      values = { health = 1, mana = 1, endurance = 1 }, maximum = 5893 }
+  end
+  if frame == "Target" then
+    return { name = "a stone guardian", totName = "Corvan", tint = { 0.33, 0.65, 0.99, 1 },
+      values = { health = 1, totHealth = 0.87, aggro = 0.61 } }
+  end
+  return sample
+end
+
+local function entriesFor(frame, c, sample, index)
+  local entries = {}
+  for _, id in ipairs(UF.resources[frame]) do
+    local fraction = sample.values[id]
+    if id == "health" and index == 1 and E.sample == "Low health" then fraction = 0.19 end
+    local allowed = (id ~= "aggro" or c.showAggro ~= false) and (id ~= "totHealth" or c.showTot ~= false)
+      and (id ~= "pet" or c.showPet ~= false)
+    if allowed and fraction ~= nil then
+      local item = { id = id, fraction = fraction }
+      if E.sample ~= "Server data unavailable" then
+        local maximum = sample.maximum or (id == "mana" and 7350 or id == "endurance" and 6800 or 9987)
+        item.current, item.maximum = math.floor(fraction * maximum + 0.5), maximum
+      end
+      if id == "aggro" then item.value = "You " .. math.floor(fraction * 100) .. "%" end
+      if id == "totHealth" then item.name = sample.totName end
+      entries[#entries + 1] = item
+    end
+  end
+  return entries
+end
+
+local function effectIcons(c, slot, frame)
+  local icons = { h = 0 }
+  if (frame ~= "Player" and frame ~= "Target") or not c.showAuras then return icons end
+  for i = 1, frame == "Target" and 7 or 4 do
+    local good = i % 3 ~= 0
+    if (good and c.showBuffs ~= false) or (not good and c.showDebuffs ~= false) then
+      icons[#icons + 1] = { good = good, slot = i - 1, time = 43 - i * 4 }
+    end
+  end
+  local space = c.auraGap or 3
+  local size = c.auraSize or 21
+  local fit = math.max(1, math.floor((slot + space) / (size + space)))
+  icons.columns = math.max(1, math.min(c.auraColumns or 12, fit, #icons))
+  icons.size, icons.gap = size, space
+  icons.w = icons.columns * (size + space) - space
+  icons.h = #icons > 0 and math.ceil(#icons / icons.columns) * (size + space) - space or 0
+  return icons
+end
+
+local function previewGroup(frame, c, width, s, stock, castDock)
+  local samples, cards, rows = sampleRows(frame, c), {}, {}
+  local kind = UF.Kind(frame)
+  if kind == "raid" then width = math.min(width, c.width * s) end
+  local cols = math.max(1, math.min(c.columns, kind ~= "raid" and #samples or c.columns, math.floor(width / (100 * s))))
+  local cardW = math.min(c.width * s, (width - (cols - 1) * c.gap * s) / cols)
+  cardW = math.max(1, cardW)
+  local padding = c.padding
+  local rootW = cardW * cols + (cols - 1) * c.gap * s
+  local group = { id = frame, c = c, width = rootW, cards = cards, columns = cols, stock = stock, gap = c.gap * s }
+  if c.hidden then group.height = 48 * s; return group end
+
+  local maxRows = #samples
+  local rowCount = math.ceil(maxRows / cols)
+  for i = 1, maxRows do
+    local index = c.reverse and maxRows - i + 1 or i
+    local sample = samples[index]
+    if stock then sample = stockSample(frame, sample) end
+    local out = E.sample == "Out of range" and (kind == "party" or kind == "raid") and i == 2
+    if not out or c.rangeBehavior ~= "hide" then
+      local header, badge, foot = 0, 0, 0
+      local entries = entriesFor(frame, c, sample, i)
+      local health
+      for _, entry in ipairs(entries) do if entry.id == "health" then health = entry; break end end
+      local status = out and "Out of range" or (kind == "party" and i == 1 and "Group leader" or nil)
+      local headerName = UF.NameText(c, sample.name, health)
+      local headerStatus = UF.HeaderStatus(c, status, health)
+      local headerValue = health and UF.HeaderText(c, health)
+      if headerName or headerStatus or headerValue then header = 18 end
+      local icons = effectIcons(c, cardW / s - padding * 2, frame)
+      local above = c.auraPlace == "Above" and icons.h > 0 and icons.h + c.barGap or 0
+      local side = (c.auraPlace == "Left" or c.auraPlace == "Right") and icons.h > 0 and icons.w + c.barGap or 0
+      local below = c.auraPlace == "Below" and icons.h > 0 and icons.h + c.barGap or 0
+      local castLayout
+      if frame == "Player" then
+        if stock then header, badge, headerName = 35, 57, sample.name end
+        if c.showXp or c.showAA then foot = foot + 22 end
+        if castDock and c.castMode ~= "Never" and (stock or castDock.castMode == "Always" or E.sample == "Casting") then
+          castLayout = Cast.Layout(castDock, { casting = true, fraction = 0.69, name = "Purifying Rhythms", remaining = 2400 },
+            math.max(1, cardW / s - 2 * padding))
+          foot = foot + castLayout.height + 4
+        end
+      elseif frame ~= "Cast" then
+        if header > 0 and c.showClass and sample.class then header = header + 13 end
+      end
+      local barWidth = math.max(1, cardW / s - 2 * padding - badge - side)
+      local bars = UF.Layout(c, entries, barWidth)
+      local totName, aggroTop
+      if frame == "Target" then
+        if bars.rects.totHealth and c.showTotName ~= false then totName = sample.totName end
+        aggroTop = bars.rects.aggro and c.showAggroTop
+        foot = foot + (totName and 16 or 0) + (aggroTop and 16 or 0)
+      end
+      if frame == "Cast" then
+        header = 0
+        bars = Cast.Layout(c, { casting = true, fraction = sample.values.cast, name = sample.name,
+          remaining = E.sample == "Casting" and 2400 or 1600 }, barWidth)
+      end
+      local mainHeight = math.max(header + bars.height + foot, side > 0 and icons.h or 0)
+      local cardH = math.max(mainHeight + 2 * padding + above + below, c.rowHeight or 0) * s
+      local row = c.fillDown and (i - 1) % rowCount + 1 or (i - 1) // cols + 1
+      local col = c.fillDown and (i - 1) // rowCount or (i - 1) % cols
+      cards[#cards + 1] = { sample = sample, health = health, status = status, headerName = headerName,
+        headerStatus = headerStatus, headerValue = headerValue, cast = castLayout, bars = bars, header = header, badge = badge,
+        totName = totName, aggroTop = aggroTop,
+        icons = icons, above = above, side = side, below = below, h = cardH, w = cardW, i = i, row = row, col = col,
+        alpha = out and c.rangeBehavior == "fade" and (c.rangeOpacity or 55) / 100 or 1 }
+      rows[row] = math.max(rows[row] or 0, cardH)
+    end
+  end
+  group.subgroup = kind == "raid" and c.showSubgroup
+  local y = (group.subgroup and 44 or 26) * s
+  for row = 1, rowCount do
+    for _, card in ipairs(cards) do
+      if card.row == row then
+        card.y = y
+        card.x = card.col * (cardW + group.gap)
+        if c.equal then card.h = rows[row] end
+      end
+    end
+    if rows[row] then y = y + rows[row] + group.gap end
+  end
+  group.height = y
+  return group
+end
+
+local function previewHit(frame, card, id, x, y, w, h, bounds)
+  local left, top = math.max(x, bounds[1]), math.max(y, bounds[2])
+  local right, bottom = math.min(x + w, bounds[3]), math.min(y + h, bounds[4])
+  if right <= left or bottom <= top then return false, false end
+  ui.SetCursorScreenPos(left, top)
+  local clicked = ui.InvisibleButton("##uf-preview-" .. frame .. "-" .. card .. "-" .. id,
+    right - left, bottom - top, ui.ButtonFlags.EnableNav)
+  return clicked, ui.IsItemHovered()
+end
+
+local function previewEffects(group, card, x, y, stacksY, s, bounds)
+  local c, icons = group.c, card.icons
+  if icons.h == 0 then return end
+  local fx, fy = x + c.padding * s, y + c.padding * s
+  if c.auraPlace == "Below" then fy = y + card.h - (c.padding + icons.h) * s end
+  if c.auraPlace == "Right" then fx = x + card.w - (c.padding + icons.w) * s; fy = stacksY end
+  if c.auraPlace == "Left" then fy = stacksY end
+  for i, icon in ipairs(icons) do
+    local ix = fx + ((i - 1) % icons.columns) * (icons.size + icons.gap) * s
+    local iy = fy + ((i - 1) // icons.columns) * (icons.size + icons.gap) * s
+    local ring = icon.good and C.good or C.bad
+    local tex, u0, v0, u1, v1
+    if API.windows and API.windows.ChildArt then
+      tex, u0, v0, u1, v1 = API.windows.ChildArt(group.id == "Target" and "TargetWindow" or "PlayerWindow",
+        "Buff" .. icon.slot, "decal")
+      if type(tex) ~= "userdata" then tex = nil end
+    end
+    local size = icons.size * s
+    T.Icon(ix, iy, size, s, tex, u0, v0, u1, v1, ring, { radius = 3 })
+    if not tex then
+      local m = size / 2
+      ui.DrawCircleFilled(ix + m, iy + m, m * 0.72, ring[1] * 0.36, ring[2] * 0.48, ring[3] * 0.65, 1)
+      ui.DrawLine(ix + m * 0.58, iy + m * 1.42, ix + m * 1.46, iy + m * 0.48, ring[1], ring[2], ring[3], 0.93, 1.7 * s)
+      ui.DrawCircleFilled(ix + m * 1.35, iy + m * 0.58, 1.7 * s, ring[1], ring[2], ring[3], 1)
+    end
+    if c.showAuraTimes then
+      T.Text(ix + size / 2, iy + size - 11 * s, icon.time .. "s", C.text, T.font.tiny, "center")
+    end
+    if E.mode == "Design" then
+      local clicked, hovered = previewHit(group.id, card.i, "effect-" .. i, ix, iy, size, size, bounds)
+      if clicked then choose(group.id, "Effects") end
+      if hovered and c.showAuraTooltips then ui.SetTooltip("Sample " .. (icon.good and "buff" or "detrimental")) end
+    end
+  end
+end
+
+local function playerFooter(group, card, y, fullX, fullW, s, castDock)
+  local c = group.c
+  local function shortMeter(id, caption, left, right, fraction, color)
+    T.Text(left, y, caption, C.muted, T.font.tiny)
+    T.Text(right, y, string.format("%.1f%%", fraction * 100), C.text, T.font.tiny, "right")
+    T.Bar("unit.preview." .. id, left, y + 13 * s, right, y + 18 * s, s, fraction, color, { noTrail = true })
+  end
+  if c.showXp or c.showAA then
+    local split = fullX + fullW * 0.63
+    if c.showXp then shortMeter("xp", "XP", fullX, c.showAA and split - 4 * s or fullX + fullW, 0.73, C.xp) end
+    if c.showAA then shortMeter("aa", "AA", c.showXp and split + 4 * s or fullX, fullX + fullW, 0.24, C.aa) end
+    y = y + 22 * s
+  end
+  if card.cast then
+    local castH = card.cast.height * s
+    if group.stockCast then
+      T.Bar("unit.preview.stock-cast", fullX, y, fullX + fullW, y + castH, s, 0.69, C.cast, {
+        text = "Purifying Rhythms", right = "2.4s", font = T.font.tiny, noTrail = true,
+      })
+    else
+      Cast.Draw(castDock, card.cast, fullX, y, s, "unit.preview.attached-cast")
+    end
+    return { x = fullX, y = y, w = fullW, h = castH }
+  end
+end
+
+local function previewCard(group, card, x, y, s, bounds, castDock)
+  local c, frame, sample = group.c, group.id, card.sample
+  local width, pad = card.w, c.padding * s
+  local bx = x + pad + (card.badge + (c.auraPlace == "Left" and card.side or 0)) * s
+  local by = y + pad + card.above * s
+  local barW = width - 2 * pad - (card.badge + card.side) * s
+  local selected = not E.savedPreview and E.frame == frame
+  local highlight = UF.LowAlert(c, card.health and card.health.fraction) or
+    (selected and E.element == "Frame" and C.accent or c.selection and C.selectionColor)
+  if frame == "Target" and not group.stock and c.showCon and c.conOutline ~= false then
+    highlight = highlight or sample.tint
+  end
+  local unit = { name = sample.name, status = card.status, classColor = sample.tint, conColor = sample.tint, alpha = card.alpha }
+
+  if group.stock and (frame == "Player" or frame == "Target") then
+    T.Panel(x, y, x + width, y + card.h, s, { glow = frame == "Target" and sample.tint or nil })
+    if highlight then
+      ui.DrawRect(x, y, x + width, y + card.h, highlight[1], highlight[2], highlight[3], 0.84, 5 * s, 1)
+    end
+  elseif card.alpha < 1 then
+    local faded = setmetatable({ opacity = c.opacity * card.alpha }, { __index = c })
+    UF.Panel(faded, x, y, width, card.h, s, highlight and { highlight = highlight } or nil)
+  else
+    UF.Panel(c, x, y, width, card.h, s, highlight and { highlight = highlight } or nil)
+  end
+
+  if card.badge > 0 then
+    local cx, cy, r = x + pad + 23 * s, by + 27 * s, 21 * s
+    ui.DrawCircleFilled(cx, cy, r, C.inset[1], C.inset[2], C.inset[3], 1)
+    ui.DrawCircle(cx, cy, r, C.accent[1], C.accent[2], C.accent[3], 0.77, 1.6 * s)
+    T.Text(cx, cy - 17 * s, "Lv", C.muted, T.font.tiny, "center")
+    T.Text(cx, cy - 3 * s, sample.level, C.text, T.font.normal, "center")
+  end
+
+  local endX = bx + math.max(1, barW)
+  if card.header > 0 then
+    local nameX = bx
+    if frame == "Target" and (group.stock or c.showCon) then
+      local tint = sample.tint or C.accent
+      ui.DrawCircleFilled(bx + 4 * s, by + 7 * s, 3.6 * s, tint[1], tint[2], tint[3], card.alpha)
+      nameX = bx + 12 * s
+    end
+    local name, label = card.headerName, card.headerStatus or card.headerValue
+    if frame == "Player" and group.stock then label = nil end
+    local font = c.textSize == "Large" and T.font.normal or c.textSize == "Small" and T.font.tiny or T.font.small
+    local available = math.max(1, endX - nameX)
+    local left = label and available * 0.58 or available
+    local rightStart = name and nameX + left or nameX
+    local nx, na = UF.TextAnchor(c.nameAnchor, nameX, left)
+    local sx, sa = UF.TextAnchor(card.headerStatus and c.statusAnchor or "Right", rightStart, endX - rightStart)
+    if name then
+      local tint = UF.NameColor(c, unit) or (group.stock and frame == "Target" and sample.tint)
+        or (sample.empty and C.muted or C.text)
+      T.Text(nx, by, T.Fit(name, left, font), tint, font, na, card.alpha)
+    end
+    if label then T.Text(sx, by, T.Fit(label, math.max(1, endX - rightStart), T.font.tiny), c.textColor, T.font.tiny, sa, card.alpha) end
+    if sample.class and (c.showClass or (frame == "Player" and group.stock)) then
+      T.Text(nameX, by + 15 * s, sample.class, C.muted, T.font.tiny, "left", card.alpha)
+    end
+  end
+
+  local barsY = by + card.header * s
+  local key = "unit.preview." .. (E.savedPreview and "saved." or "draft.") .. frame .. "." .. card.i
+  if frame == "Cast" then Cast.Draw(c, card.bars, bx, barsY, s, key)
+  else UF.Draw(c, card.bars, bx, barsY, s, key, unit) end
+  if group.stock and frame == "Player" then
+    local box = card.bars.rects.health
+    if box then
+      local hp = card.health
+      local left, top, right = bx + box.x * s, barsY + box.y * s, bx + (box.x + box.w) * s
+      ui.PushClipRect(left, top, right, top + box.h * s, true)
+      T.Bar(key .. ".stock-health", left, top, right, top + box.h * s, s, hp.fraction, C.hp, {
+        center = hp.current and string.format("%s/%s", hp.current == 5893 and "5,893" or tostring(hp.current), "5,893") or nil,
+        right = string.format("%d%%", math.floor(hp.fraction * 100)), font = T.font.tiny, noTrail = true,
+      })
+      ui.PopClipRect()
+    end
+  end
+  if E.mode == "Design" then
+    for i = #card.bars.rows, 1, -1 do
+      local row = card.bars.rows[i]
+      local r, id = row.rect, row.entry.id
+      local xx, yy, ww, hh = bx + r.x * s, barsY + (r.y + (card.bars.heading or 0)) * s, r.w * s, r.h * s
+      local clicked, hovered = previewHit(frame, card.i, id, xx, yy, ww, hh, bounds)
+      if clicked then choose(frame, id) end
+      if hovered then
+        local tooltip = elementLabel(id)
+        if id == "totHealth" and row.entry.name then
+          tooltip = string.format("%s: %s (%d%%)", tooltip, row.entry.name, math.floor(row.entry.fraction * 100 + 0.5))
+        end
+        ui.SetTooltip(tooltip)
+      end
+      if hovered or (selected and E.element == id) then
+        ui.DrawRect(xx, yy, xx + ww, yy + hh, C.accent[1], C.accent[2], C.accent[3], 0.83, 2 * s, 1)
+      end
+      if r.valueX and row.caption then
+        local textClick, textHover = previewHit(frame, card.i, id .. "-readout", bx + r.valueX * s, yy, r.valueWidth * s, hh, bounds)
+        if textClick then choose(frame, id); E.tab = "Text slots" end
+        if textHover then ui.SetTooltip(elementLabel(id) .. " readout") end
+      end
+    end
+  end
+  local endY = barsY + card.bars.height * s + 3 * s
+  if frame == "Player" then
+    local cast = playerFooter(group, card, endY, x + pad, width - 2 * pad, s, castDock)
+    if cast and E.mode == "Design" then
+      local clicked, hovered = previewHit(frame, card.i, "attached-cast", cast.x, cast.y, cast.w, cast.h, bounds)
+      if clicked then choose("Cast", "cast") end
+      if hovered then ui.SetTooltip("Cast") end
+    end
+  elseif frame == "Target" then
+    if card.totName then
+      local width = endX - bx
+      local label = group.stock and card.totName or "Target of Target: " .. card.totName
+      if T.TextSize(label, T.font.tiny) > width then label = "ToT: " .. card.totName end
+      label = T.Fit(label, width, T.font.tiny)
+      T.Text(bx, endY, label, C.muted, T.font.tiny, "left", card.alpha)
+      if E.mode == "Design" then
+        local clicked, hovered = previewHit(frame, card.i, "totHealth-name", bx, endY,
+          math.min(width, T.TextSize(label, T.font.tiny)), 15 * s, bounds)
+        if clicked then choose(frame, "totHealth", "Text slots") end
+        if hovered then ui.SetTooltip("Target of Target: " .. card.totName) end
+      end
+      endY = endY + 16 * s
+    end
+    if card.aggroTop then
+      T.Text(bx, endY, "Top: " .. examples.Party[1].name, C.muted, T.font.tiny, "left", card.alpha)
+      T.Text(endX, endY, "93%", C.muted, T.font.tiny, "right", card.alpha)
+    end
+  end
+  previewEffects(group, card, x, y, by, s, bounds)
+end
+
+local function drawPreviewGroup(group, s, bounds, castDock)
+  local frame, x, y = group.id, group.x, group.y
+  local focus = E.frame == frame
+  local a = C.accent
+  local title = T.Fit(frameLabel(frame), math.max(1, group.width - 14 * s), T.font.small)
+  local clicked, hovered = previewHit(frame, 0, "Frame", x, y, group.width, 23 * s, bounds)
+  local arranging = E.mode == "Arrange" and not E.savedPreview
+  if clicked then choose(frame, "Frame") end
+  if arranging and ui.IsItemActive() and ui.IsMouseDown(0) then
+    local mx, my = ui.GetMousePos()
+    if hovered and not E.drag then
+      E.drag = { frame = frame, mouseX = mx, mouseY = my, x = group.c.x or 0, y = group.c.y or 0 }
+      choose(frame, "Frame")
+    end
+    local drag = E.drag
+    if drag and drag.frame == frame and ui.IsMouseDragging(0) then
+      local grid = group.c.snap and not ui.GetIO().shift and snap.Size() or 1
+      local xValue = math.floor((drag.x + (mx - drag.mouseX) / s) / grid + 0.5) * grid
+      local yValue = math.floor((drag.y + (my - drag.mouseY) / s) / grid + 0.5) * grid
+      UF.EditDraft(frame, "x", xValue)
+      UF.EditDraft(frame, "y", yValue)
+      E.feedback = nil
+    end
+  end
+  if focus or hovered then
+    ui.DrawRectFilled(x, y, x + group.width, y + 23 * s, a[1], a[2], a[3], focus and 0.18 or 0.09, 4 * s)
+  end
+  T.Text(x + 7 * s, y + 3 * s, title, focus and C.heading or C.muted, T.font.small)
+  if hovered and arranging then ui.SetTooltip("Drag to position " .. frameLabel(frame)) end
+  if group.c.hidden or group.attached then
+    local message = group.attached and "Attached to Player" or "Hidden"
+    T.Text(x + 7 * s, y + 26 * s, message, C.faint, T.font.tiny)
+    return
+  end
+  if group.subgroup then T.Text(x + 5 * s, y + 25 * s, "Group 1", C.muted, T.font.tiny) end
+  for _, card in ipairs(group.cards) do
+    previewCard(group, card, x + card.x, y + card.y, s, bounds, castDock)
+  end
+end
+
+local function scene(s)
+  local width = math.max(1, (ui.GetContentRegionAvail()))
+  local x, y = ui.GetCursorScreenPos()
+  local gap, edge = 9 * s, 11 * s
+  local pair = width >= 255 * s
+  local half = math.max(1, (width - edge * 2 - gap) * (pair and 0.5 or 1) + (pair and 0 or gap))
+  local full = math.max(1, width - edge * 2)
+  local fit = s * math.max(0.64, math.min(1, half / (252 * s)))
+  local config = E.savedPreview and UF.Preview or UF.DraftPreview
+  local useDraft = not E.savedPreview
+  local layouts, order = {}, {}
+  local cast = config("Cast")
+  local attached = cast.dockMode == "Attached" and cast.castMode ~= "Never" and not cast.hidden
+  local stockCast = attached and UF.IsStock("Cast", useDraft)
+  local function add(frame, space)
+    local c = config(frame)
+    local group = previewGroup(frame, c, space, fit, UF.IsStock(frame, useDraft), attached and cast or nil)
+    if frame == "Cast" and attached then group.attached, group.height = true, 48 * fit end
+    group.stockCast = stockCast
+    layouts[frame] = group
+    order[#order + 1] = group
+    return group
+  end
+  local function line(frames, top)
+    local rowGap = #frames > 1 and gap or 0
+    local slot = (full - rowGap) / #frames
+    local bottom = top
+    for col, frame in ipairs(frames) do
+      local group = add(frame, slot)
+      group.nominalX = x + edge + (col - 1) * (slot + rowGap)
+      group.nominalY = top
+      bottom = math.max(bottom, top + group.height)
+    end
+    return bottom + gap
+  end
+  local function two(a, b, top)
+    if pair then return line({ a, b }, top) end
+    return line({ b }, line({ a }, top))
+  end
+  local nextY = two("Player", "Target", y + edge)
+  if pair and config("Party").columns >= 4 then
+    nextY = line({ "Party" }, nextY)
+    nextY = two("Cast", "Extended Targets", nextY)
+  elseif pair then
+    local party = add("Party", half)
+    party.nominalX, party.nominalY = x + edge, nextY
+    local sidebarY = nextY
+    for _, frame in ipairs({ "Cast", "Extended Targets" }) do
+      local group = add(frame, half)
+      group.nominalX, group.nominalY = x + edge + half + gap, sidebarY
+      sidebarY = sidebarY + group.height + gap
+    end
+    nextY = math.max(nextY + party.height + gap, sidebarY)
+  else
+    for _, frame in ipairs({ "Party", "Cast", "Extended Targets" }) do nextY = line({ frame }, nextY) end
+  end
+  for _, id in ipairs(UF.Frames()) do
+    if not layouts[id] then nextY = line({ id }, nextY) end
+  end
+  local height = nextY - y + edge - gap
+  local board = { x = x + edge, y = y + edge, w = full, h = height - 2 * edge, screen = true }
+  local function position(group, visiting)
+    if group.x then return end
+    if visiting[group] then
+      group.x, group.y = group.nominalX, group.nominalY
+      return
+    end
+    visiting[group] = true
+    local c = group.c
+    local link = layouts[c.attach]
+    local ref = board
+    if link and link ~= group then
+      position(link, visiting)
+      ref = { x = link.x, y = link.y + 19 * fit, w = link.width, h = link.height - 19 * fit }
+    end
+    if not link and c.anchor == "Default layout" then
+      ref = { x = group.nominalX, y = group.nominalY, w = group.width, h = group.height, screen = true }
+    end
+    group.x, group.y = UF.AnchorPosition(c, group.width, group.height, fit, ref)
+    group.x = math.max(x + 1, math.min(x + width - 24 * fit, group.x))
+    group.y = math.max(y + 1, math.min(y + height - 24 * fit, group.y))
+    visiting[group] = nil
+  end
+  for _, group in ipairs(order) do position(group, {}) end
+
+  local inset, ink = C.inset, C.ink
+  ui.DrawRectFilled(x, y, x + width, y + height, inset[1], inset[2], inset[3], 0.72, 6 * s)
+  ui.DrawRect(x, y, x + width, y + height, ink[1], ink[2], ink[3], 0.13, 6 * s, 1)
+  local step = E.mode == "Arrange" and snap.Size() * fit or 22 * s
+  for gx = x + step, x + width - 1, step do
+    ui.DrawLine(gx, y + 1, gx, y + height - 1, ink[1], ink[2], ink[3], 0.045, 1)
+  end
+  for gy = y + step, y + height - 1, step do
+    ui.DrawLine(x + 1, gy, x + width - 1, gy, ink[1], ink[2], ink[3], 0.045, 1)
+  end
+  local bounds = { x + 1, y + 1, x + width - 1, y + height - 1 }
+  ui.PushClipRect(bounds[1], bounds[2], bounds[3], bounds[4], true)
+  for _, group in ipairs(order) do drawPreviewGroup(group, fit, bounds, attached and cast or nil) end
+  ui.PopClipRect()
+  ui.SetCursorScreenPos(x, y)
+  ui.Dummy(width, height)
+end
+
+local function preview(s, previewHeight)
+  local Cw = ui.GetContentRegionAvail()
+  ui.Text("HUD preview")
+  local width = math.min(190 * s, Cw)
+  if Cw >= 292 * s then ui.SameLine(Cw - width) end
+  ui.SetNextItemWidth(width)
+  E.sample = combo("##uf-preview-state", E.sample, states)
+  if ui.IsItemHovered() then ui.SetTooltip("Preview sample") end
+  local caption = E.savedPreview and "Show draft" or "Show saved layout"
+  if ui.Button(caption .. "###uf-compare") then
+    E.savedPreview, E.drag = not E.savedPreview, nil
+  end
+  ui.SameLine()
+  ui.TextDisabled(E.savedPreview and "Saved layout" or "Draft")
+  if E.sample == "Server data unavailable" then ui.TextWrapped("Exact server values use the configured fallback.") end
+  panel("##uf-board-scroll", 0, previewHeight or 0, function() scene(s) end, false)
+end
+
+local function frameTree(frames, s, wide)
+  ui.Text("Frames")
+  ui.Separator()
+  if not wide then
+    local frame = buttonRow(frames, E.frame, "uf-frame-", s, frameLabel)
+    if frame then choose(frame, UF.resources[frame][1] or "Frame") end
+    return
+  end
+  local a = C.accent
+  for index, frame in ipairs(frames) do
+    if index == #UF.frames + 1 then ui.Spacing(); ui.SeparatorText("Add-ons") end
+    local x, y = ui.GetCursorScreenPos()
+    local width = math.max(1, ui.GetContentRegionAvail())
+    local h = 43 * s
+    local label = frameLabel(frame)
+    if ui.InvisibleButton("##uf-frame-" .. frame, width, h, ui.ButtonFlags.EnableNav) then
+      choose(frame, UF.resources[frame][1] or "Frame")
+    end
+    local focus = E.frame == frame
+    local hover = ui.IsItemHovered()
+    if focus or hover then
+      ui.DrawRectFilled(x, y, x + width, y + h, a[1], a[2], a[3], focus and 0.18 or 0.09, 4 * s)
+    end
+    if focus then
+      ui.DrawRectFilled(x, y + 5 * s, x + 2 * s, y + h - 5 * s, a[1], a[2], a[3], 0.88, 1)
+    end
+    T.Text(x + 8 * s, y + 5 * s, T.Fit(label, width - 16 * s, T.font.small), focus and C.heading or C.text, T.font.small)
+    local preset = UF.DraftStyle(frame)
+    T.Text(x + 8 * s, y + 22 * s, T.Fit(preset, width - 16 * s, T.font.tiny), C.muted, T.font.tiny)
+    if hover then ui.SetTooltip(label .. " / " .. preset) end
+  end
+end
+
+local function searchMatch(query, label)
+  label = label:lower()
+  for term in query:gmatch("%S+") do
+    if not label:find(term, 1, true) then return false end
+  end
+  return true
+end
+
+local function searchResults(frames, query, s)
+  ui.SeparatorText("Matching settings")
+  local count = 0
+  local function search(frame, category, element, rows)
+    for _, row in ipairs(rows) do
+      local component = element or (category == "Extras" and extraElement(frame, row.key) or "Frame")
+      local name = frameLabel(frame) .. " / " .. elementLabel(component) .. " / " .. row.label
+      if searchMatch(query, name) then
+        count = count + 1
+        ui.PushID("hit-" .. frame .. "-" .. (element or category) .. "-" .. row.key)
+        ui.TextWrapped(name)
+        if ui.Button("Go to setting") then
+          local tab = category
+          if category == "Position" then E.mode, tab = "Arrange", "Layout"
+          else
+            E.mode = "Design"
+            if category == "Bars" then tab = barTab[row.key] or "Appearance" end
+            if category == "Appearance" and textFields[row.key] then tab = "Text slots" end
+            if category == "Extras" then tab = extraTab(row, component) end
+            if category == "Shared" then
+              component = UF.resources[frame][1] or "Frame"
+              tab = row.key == "order" and "Layout" or row.key == "valueColumnWidth" and "Text slots" or "Appearance"
+            end
+          end
+          choose(frame, component, tab)
+          E.search = ""
+        end
+        local before = E.frame
+        E.frame = frame
+        field(row, element, s)
+        E.frame = before
+        ui.PopID()
+        if E.search == "" then return true end
+      end
+    end
+    return false
+  end
+  for _, frame in ipairs(frames) do
+    for _, id in ipairs(UF.resources[frame]) do
+      if search(frame, "Bars", id, UF.Fields(frame, "Bars", id) or {}) then return end
+    end
+    for _, category in ipairs(searchCategories) do
+      if search(frame, category, nil, UF.Fields(frame, category) or {}) then return end
+    end
+  end
+  if count == 0 then ui.TextDisabled("No matching settings.") end
+end
+
+local function draw(s)
+  local frames = UF.Frames()
+  if not UF.Kind(E.frame) then choose("Party", "health") end
+  E.mode = E.mode or modes[1]
+  E.sample = E.sample or states[1]
+  E.element = E.element or UF.resources[E.frame][1] or "Frame"
+  E.tab = E.tab or tabs[1]
+  E.preset = E.preset or UF.DraftPreset(E.frame)
+  if E.drag and not ui.IsMouseDown(0) then E.drag = nil end
+
+  local width = ui.GetContentRegionAvail()
+  local searchWidth = math.min(290 * s, width)
+  ui.SetNextItemWidth(searchWidth)
+  E.search = ui.InputTextWithHint("##unit-frame-search", "Find a setting...", E.search or "", 81)
+  local mode = buttonRow(modes, E.mode, "uf-view-", s)
+  if mode and mode ~= E.mode then
+    E.mode, E.search, E.drag = mode, "", nil
+    if mode == "Presets & Copy" then E.preset = UF.DraftPreset(E.frame) end
+  end
+  ui.Separator()
+
+  local _, remaining = ui.GetContentRegionAvail()
+  local height = math.max(65 * s, remaining - 42 * s)
+  local query = E.search:lower():match("^%s*(.-)%s*$")
+  local function inspector()
+    ui.Text(frameLabel(E.frame))
+    ui.Separator()
+    if query ~= "" then searchResults(frames, query, s)
+    elseif E.mode == "Arrange" then arrange(s)
+    elseif E.mode == "Presets & Copy" then presets(frames, s)
+    else design(s) end
+  end
+
+  if width >= 795 * s then
+    local navWidth, inspectorWidth = 157 * s, math.min(345 * s, width * 0.31)
+    local gap = 7 * s
+    local previewWidth = width - navWidth - inspectorWidth - 2 * gap
+    panel("##uf-frame-tree", navWidth, height, function() frameTree(frames, s, true) end, true)
+    ui.SameLine(0, gap)
+    panel("##uf-preview-pane", previewWidth, height, function() preview(s) end, true)
+    ui.SameLine(0, gap)
+    panel("##uf-inspector", 0, height, inspector, true)
+  else
+    panel("##uf-stacked", 0, height, function()
+      frameTree(frames, s, false)
+      ui.Separator()
+      if query ~= "" then inspector(); ui.Separator() end
+      preview(s, math.max(120 * s, math.min(height * 0.61, 300 * s)))
+      if query == "" then ui.Separator(); inspector() end
+    end, true)
+  end
+
+  ui.Separator()
+  local changes = UF.DraftChanges()
+  local status = E.feedback or (changes == 0 and "Draft matches saved layout" or
+    (changes == 1 and "1 frame has draft changes" or tostring(changes) .. " frames have draft changes"))
+  if width > 574 * s then
+    ui.TextDisabled(status)
+    ui.SameLine(width - 226 * s)
+  end
+  ui.BeginDisabled(changes == 0)
+  if ui.Button("Discard draft###uf-discard", 104 * s, 27 * s) then
+    UF.DiscardDraft()
+    E.feedback, E.savedPreview, E.preset = "Draft discarded", false, UF.DraftPreset(E.frame)
+  end
+  ui.SameLine(0, 7 * s)
+  if selectedButton("Apply draft###uf-apply", changes > 0, 104 * s, 27 * s) then
+    local ok, reason = UF.ApplyDraft()
+    E.feedback, E.savedPreview = ok and "Draft applied" or reason, false
+  end
+  ui.EndDisabled()
+  if width <= 574 * s then
+    ui.SameLine(0, 8 * s)
+    local short = T.Fit(status, math.max(1, ui.GetContentRegionAvail()), T.font.tiny)
+    ui.TextDisabled(short)
+    if short ~= status and ui.IsItemHovered() then ui.SetTooltip(status) end
+  end
+end
+
+ui.window("Unit Frame Manager", function()
+  if not API.session.InGame() or not E.open then return end
+  local io = ui.GetIO()
+  local s = io.uiScale or 1
+  local width, height = math.max(180, io.width - 24), math.max(180, io.height - 24)
+  local w, h = math.min(1160 * s, width), math.min(800 * s, height)
+  ui.SetNextWindowPos(math.max(0, (io.width - w) / 2), math.max(0, (io.height - h) / 2), ui.Cond.FirstUseEver)
+  ui.SetNextWindowSize(w, h, ui.Cond.FirstUseEver)
+  ui.SetNextWindowSizeConstraints(math.min(390 * s, width), math.min(420 * s, height), width, height)
+  style.Push()
+  local visible, open = ui.Begin("Unit Frame Manager##hailstone", true, ui.WindowFlags.NoCollapse)
+  local ok, err = true, nil
+  if visible then ok, err = pcall(draw, s) end
+  ui.End()
+  style.Pop()
+  E.open = open
+  if not open then E.drag, E.savedPreview, E.feedback = nil, false, nil end
+  if not ok then error(err, 0) end
+end)

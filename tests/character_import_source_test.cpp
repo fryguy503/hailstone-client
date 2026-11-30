@@ -39,6 +39,7 @@ TEST_CASE("Character import inventory groups recognized files by character and w
     write_source(root / "HailstoneOnly_More_Data.ini", "[Abilities]\n");
     write_source(root / "HailstoneUnknown_Main.ini", "[Unrelated]\n");
     write_source(root / "eqclient.ini", kSettings);
+    write_source(root / "defaults.ini", "[SomeWindow]\n");
 
     const auto inventory = discover_character_import_sources(root);
     CHECK(inventory.error.empty());
@@ -48,24 +49,30 @@ TEST_CASE("Character import inventory groups recognized files by character and w
     const auto& main = inventory.sources[2];
     CHECK(main.character == "HailstoneUser");
     CHECK(main.world == "Main");
-    REQUIRE(main.files.size() == 5);
+    REQUIRE(main.files.size() == 7);
     CHECK(main.files[0].kind == CharacterImportFileKind::Settings);
     CHECK(main.files[0].name == "HailstoneUser_Main.ini");
     CHECK(main.files[1].name == "ui_HailstoneUser_Main.INI");
     CHECK(main.files[2].kind == CharacterImportFileKind::Trader);
     CHECK(main.files[3].name == "USERDATA/BART_HailstoneUser_Main.ini");
     CHECK(main.files[4].name == "USERDATA/HB_0_HailstoneUser_Main.ini");
+    CHECK(main.files[5].kind == CharacterImportFileKind::Shared);
+    CHECK(main.files[6].kind == CharacterImportFileKind::Defaults);
     CHECK(inventory.sources[3].world == "Second Realm");
-    REQUIRE(inventory.sources[3].files.size() == 1);
+    REQUIRE(inventory.sources[3].files.size() == 3);
     CHECK(inventory.sources[3].files[0].kind == CharacterImportFileKind::Layout);
 
     std::string error;
     const auto bytes = read_character_import_source(root, main, error);
     REQUIRE(bytes);
-    CHECK(*bytes == kSettings);
+    REQUIRE(bytes->size() == 7);
+    CHECK((*bytes)[0].bytes == kSettings);
+    CHECK((*bytes)[1].bytes == "[PlayerWindow]\n");
+    CHECK((*bytes)[4].file.name == "USERDATA/HB_0_HailstoneUser_Main.ini");
+    CHECK((*bytes)[5].bytes == kSettings);
     CHECK(error.empty());
-    CHECK_FALSE(read_character_import_source(root, inventory.sources[3], error));
-    CHECK_FALSE(error.empty());
+    CHECK(read_character_import_source(root, inventory.sources[3], error));
+    CHECK(error.empty());
 }
 
 TEST_CASE("Character import source rechecks the exact selected file and bounds reads") {
@@ -81,7 +88,8 @@ TEST_CASE("Character import source rechecks the exact selected file and bounds r
     write_source(path, "[HotButtons]\n");
     const auto changed = read_character_import_source(root, source, error);
     REQUIRE(changed);
-    CHECK(*changed == "[HotButtons]\n");
+    REQUIRE(changed->size() == 1);
+    CHECK(changed->front().bytes == "[HotButtons]\n");
     CHECK(error.empty());
     fs::resize_file(path, kCharacterImportMaxBytes + 1);
     CHECK_FALSE(read_character_import_source(root, source, error));

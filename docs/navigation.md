@@ -22,7 +22,17 @@ heading is set at once, as `/follow`'s FollowPlayerAI sets it (`game/follow.h`).
 
 - The player's own forward, back, turn or strafe keys end a walk, as they end `/follow`.
 - Starting a walk ends `/follow`.
-- Nothing moves while the player cannot. A temporary pause (sitting, frozen, `/safelock`) carries on when they can.
+- Nothing moves while the player cannot. A temporary pause (frozen, `/safelock`) carries on when they can.
+- Levitating (fly mode 2 or 5, not in water), a corner or the end up to 20 below the feet is reached across alone,
+  and the walk's progress toward it is measured across. Deeper than that it keeps its height: a lower floor is not
+  reached by floating over it. A levitating body drifts down slower than a path down a hill drops,
+  so it floats over the path; held to the corners' height (8), a walk downhill circled them, never arrived, and took
+  the slow descent for a stall, with its strafes and jumps. A point above the feet still needs its height.
+- A sitting player is stood up (the sit key's toggle) when a walk, `/stick` or `/afollow` needs to move them, as
+  MQ2Nav and MQ2MoveUtils do by pressing forward with Allow Auto Stand on; asked again at most once a second while
+  they still sit (a mesmerized player cannot stand). A `/nav` or `/moveto` walk always moves, so it always stands
+  them; `/stick` and `/afollow` only when out of their distance, so a player who sits beside the one they follow
+  (to meditate) stays sitting. Paused, none of them stands anyone.
 
 Spawn walks and `/stick` are tied to the actor they were given: its despawn, the reuse of its ID, zoning or the
 player's death ends them, even paused. A new command can select the new actor.
@@ -225,11 +235,15 @@ Recast's mesh has every level of a building, so a goal's height matters:
   across. The floor under a spawn wins over the one under that, or over it.
 - When that polygon cannot be reached, instead of Detour's fallback (usually the floor right under the goal) the
   polygons within 32 across and 64 up or down are tried, best first by the same measure; the first reachable one is
-  the end (the near edge of the goal's own floor, when there is one).
+  the end (the near edge of the goal's own floor, when there is one). Which polygons a walk reaches comes from the
+  mesh's strongly connected parts (a drop's link goes one way) and the links between them, worked out once per change
+  to the mesh and per filter, so asking again (a macro's `${Navigation.PathExists}` each pulse) costs a walk over
+  those parts, not a flood of the mesh.
 - A corner, or the end, counts as reached within 2 across (the end: the walk's distance) and within 8 in height. The
   server's path (`/find`'s) is at its own mesh's heights and is reached by distance across alone.
 - A walk that still ends more than 8 over or under the goal says "Stopped 12 below ...: the mesh has no way up there"
-  (a lift, a jump or a drop it does not know).
+  (a lift, a jump or a drop it does not know). For a spawn that flies or levitates (fly mode 1, 2 or 5) it is 15, its
+  arrival height; one standing on a floor the mesh has no way to keeps 8.
 
 ## Zone lines on the way
 
@@ -289,10 +303,11 @@ jumps) when the floor 4 to either side is more than 5 under the feet, so it neve
 
 | Command | |
 |---|---|
-| `/nav id <#>` / `target` / `spawn <search>` | to a spawn (MQ's search words, `docs/plugins.md`), following it as it moves; done within 5 |
+| `/nav id <#>` / `target` / `spawn <search>` | to a spawn (MQ's search words, `docs/plugins.md`), following it as it moves; done within 5 across, and up to 15 under or over the spawn (a levitating one floats above the floor its path ends on; a walk to a point keeps 8) |
 | `/nav loc <y> <x> <z>` (`locyxz`) / `locxyz <x> <y> <z>` / `locyx <y> <x>` | to a point (`/loc` order, or x y z); done within 2 |
 | `/nav door <name> [click]` / `door id <#> [click]` | to the nearest door whose name contains the text; `click` uses it on arrival |
-| `distance=<n>` (`dist=<n>`) | anywhere on the line: stop this close |
+| `distance=<n>` (`dist=<n>`) | anywhere on the line: stop this close, across (x and y; MQ2Nav measures in 3D), with the end within the walk's height allowance (8, a spawn's 15, or the distance when that is more) |
+| `log=<level>` | anywhere on the line: MQ2Nav's level for this command's own lines, `trace`, `debug`, `info` (the default, and any word it does not know), `warning`, `error`, `critical` or `off`. Above `info` the walk's "Navigating to ...", "Stopped." and "Paused." lines are not shown; above `error` neither are its errors ("No such spawn."). It is no part of a spawn's or door's name (MQ2Nav leaves it in the line) |
 | `/nav help` (also `/nav` alone) | the commands |
 | `/nav stop` / `pause` | stop; pause or go on |
 | `/nav status` | the mesh's tiles and the walk |
@@ -383,11 +398,30 @@ line it took.
 
 - It holds still once the trail left, and the gap to the spawn, is within the distance, and walks on as the spawn
   moves away. A point near the player further along the trail (the spawn came back past) cuts off the loop before it.
-- The trail is walked on the flat: a levitating spawn's points are reached from under it.
+- The trail is walked on the flat: a levitating spawn's points are reached from under it. Its points in the water
+  are not (`PathFollower::set_height_rule`): a swimmer reaches them within 8 of their depth, as a walk over the mesh
+  reaches its corners, so it dives where the spawn dived rather than swimming over it.
+- Near enough across while swimming, it still goes to the spawn's depth (feet to feet, within 1): straight up or
+  down on the spot, without moving forward, as `/follow`'s held swim does (`SteerOutput::vertical_only`). Out of
+  breath, it heads up first.
+- Levitating, it holds the move-down key (`SteerOutput::move_down`) while the trail 4 on is more than 2 under the
+  feet, or, holding near enough across, the spawn is: a spawn that sank by that key is followed at its height,
+  not floated over. A levitating body cannot rise, so a trail or spawn above is left alone.
+- A player's trail is where its position updates put it (`Spawn::update_position`), not where it is drawn.
+  Between updates `WorldState::smooth` steps a remote spawn on from its last one; seen in game, before a swimmer was
+  stepped at the water's pace, that ran it up to 35 ahead of where it was and snapped it back at each update. From
+  the drawn place, the trail ran ahead of the spawn and doubled back, and a snap of more than 100 was taken for a
+  warp.
+- An NPC's or a pet's trail is where it is drawn: EQEmu sends a moving NPC's update when it starts moving, when its
+  speed changes, and otherwise only every 5 seconds, so its updates alone would jump the trail by tens of units at a
+  time, past 100 a warp. So is that of a player standing on a boat (`Spawn::on_vehicle`): it is drawn following the
+  boat, which its own updates do not.
 - The spawn gone (dead, zoned, out of range): the trail is walked to its end, zone lines included, then the follow
   ends with a chat line.
 - The spawn warped (it moved more than 100 at once: a gate, a summon, a teleporter): the trail is walked to where it
-  warped, and the player waits there until it warps too (moves more than 100 at once) or the spawn comes within 100.
+  warped, and the player waits there until it warps too (moves more than 100 at once), the trail's first point after
+  the warp comes within 100 of it, or the spawn itself does. The last joins the trail since the warp where it passes
+  nearest the player.
 - `/afollow off`, the player's own movement keys, a `/nav`, `/moveto` or `/stick`, or a zone change end it.
 - These are Hailstone's choices: MQ2AdvPath was the guide, not the source.
 
@@ -395,6 +429,19 @@ line it took.
 spawn, `/afollow off` stops, `/afollow pause` and `unpause` hold and release it. A distance (at least 1; 10 at first)
 and `door` / `nodoor` (whether it opens doors in its way; `door` at first) are kept for the follows after them, and
 each also starts a follow of the target (E3 sends `/afollow on nodoor <distance>`). `/afollow help` lists them.
+
+`/afollow debug [on|off]` (Hailstone's; alone, it switches) writes a trace to the log, `afollow trace:` lines, five
+times a second and at once when the mode, the walk's next corner, a jump or a strafe changes. Each line has the local
+time to the millisecond (as E3 stamps its chat) and the frame's own clock, what the navigation is doing (`idle`,
+`nav`, `stick`, or for a follow `walk`, `walk start`, `walk grow`, `walk replan`, `hold`, `hold depth`, `hold sink`,
+`wait warp`, `paused`, `sitting`, `cannot move`), the player's feet, velocity (units per physics tick), swimming, head
+under water, air and levitation. While following it adds the spawn's feet as the trail takes them (`leader`: a player's
+from its last update) and as drawn (`drawn`), its fly mode, how far it is across and in height and whether it is in the
+water; the trail's length left, the distance and the trail's points; the walk's next corner (its index, how far across
+and in height, in the water or not, the height of the point a little on that the swim pitches at, the arrival distance,
+the follower's state and whether it is stuck); and the steering (yaw and pitch in degrees, forward, up or down only,
+move-down, jump, strafe). A trail cut short by a later point near the feet is logged as well. Switched on for the
+leader too (it follows nothing), its own place goes in its log, so the two can be laid side by side. Not saved.
 
 `${AdvPath}` (TRUE), `.Active` (TRUE), `.State` (1 following, else 0), `.Status` (0 off, 1 on, 2 paused),
 `.Following`, `.Paused`, `.WaitingWarp`, `.Waypoints` (the trail's points left), `.Length` (its flat length, with the
@@ -407,7 +454,8 @@ gap to the spawn), `.Monitor` (the spawn followed); `.Playing` and `.Recording` 
 `.PathLength[<dest>]` (-1 without a path). Hailstone's own: `.MeshComplete`, `.TilesBuilt`, `.TilesTotal`,
 `.Destination`, `.Remaining`.
 
-A destination is `id <#>`, `target`, `loc <y> <x> <z>` (`locyxz`), `locxyz <x> <y> <z>` or a spawn search. Lua reads
+A destination is `id <#>`, `target`, `spawn <search>` (as `/nav spawn`; a `|` and what follows it is left out),
+`loc <y> <x> <z>` (`locyxz`), `locxyz <x> <y> <z>` or a spawn search. Lua reads
 it as `mq.TLO.Navigation.Active()`; plugins with the SDK's `parse` and run `/nav` with `do_command`.
 
 ## Find

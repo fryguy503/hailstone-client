@@ -34,8 +34,11 @@ bool iequals(std::string_view a, std::string_view b) {
 } // namespace
 
 std::string GameConnection::mail_server() const {
-    // __ServerName: the server's short name, as in the chat login's mailbox "SOE.EQ.<short>.<name>".
-    return chat_server_info_ ? chat_server_info_->server_short_name : ticket_.server_name;
+    // __ServerName (GetLocalizedServerName @0x517ad0): the short name OP_LogServer brought (OnRoutePacket copies
+    // worldshortname at 0x562f69), as in the chat login's mailbox "SOE.EQ.<short>.<name>". Hailstone: a server that
+    // sent it empty gets the login's server list name instead, so the log file and a bare name still have a server
+    // (the original would leave it out).
+    return server_short_name_.empty() ? ticket_.server_name : server_short_name_;
 }
 
 bool GameConnection::mail_send_command(const std::string& text) {

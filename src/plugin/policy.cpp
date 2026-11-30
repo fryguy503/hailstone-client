@@ -355,7 +355,7 @@ Rules parse_server_cfg(std::string_view text, std::vector<std::string>* warnings
             continue;
         }
         static constexpr std::string_view kOwn[] = {"client", "scripts", "plugins", "assets", "socials",
-                                                    "abilities", "map", "movement", "web", "addons", "commands",
+                                                    "abilities", "camping", "map", "movement", "web", "addons", "commands",
                                                     "management", "tlos"};
         if (std::find(std::begin(kOwn), std::end(kOwn), section) == std::end(kOwn)) {
             auto& kept = r.script_sections[section];
@@ -368,7 +368,8 @@ Rules parse_server_cfg(std::string_view text, std::vector<std::string>* warnings
             std::string key = lower(key_name);
             std::string v = value_of(ini.get_string(section_name, key_name));
             // These sections were formerly script-defined. Preserve the existing reads through hailstone.server_rule.
-            const bool formerly_custom = section == "commands" || section == "management" || section == "tlos";
+            const bool formerly_custom = section == "camping" || section == "commands" || section == "management" ||
+                                         section == "tlos";
             if (formerly_custom) r.script_sections[section][key] = v;
             std::string where = std::format("[{}] {}", section, key);
             auto flag = [&](bool& out) {
@@ -550,6 +551,11 @@ Rules parse_server_cfg(std::string_view text, std::vector<std::string>* warnings
             } else if (section == "abilities") {
                 if (key == "autoskill") {
                     flag(r.autoskill);
+                    continue;
+                }
+            } else if (section == "camping") {
+                if (key == "client_fast_camp") {
+                    flag(r.client_fast_camp);
                     continue;
                 }
             } else if (section == "map") {

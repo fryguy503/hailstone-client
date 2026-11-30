@@ -162,7 +162,7 @@ struct LogServer {
     // +0x18 dword: 0xddfd3c (WorldAuthenticationHandler::OnRoutePacket @0x562f63), the switch Cmd_spellscribe and
     // Cmd_betabuff test (EQEmu leaves it 0).
     std::int32_t spell_scribe = 0;
-    std::string world_short_name; // +36, char[32]
+    std::string world_short_name; // +36, char[32]: __ServerName (0xe15e10, copied at 0x562f69); EQEmu's ShortName
 };
 std::optional<LogServer> decode_log_server(const AppPacket& p);
 

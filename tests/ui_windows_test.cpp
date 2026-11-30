@@ -23,10 +23,12 @@
 
 #include "lua_ui_api_mock.h"
 
+#include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_hotbar.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
+#include "core/config.h"
 #include "core/ini_file.h"
 #include "core/process_serial.h"
 #include "game/bazaar.h"
@@ -35,6 +37,7 @@
 #include "game_files.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
+#include "net/adventure_packets.h"
 #include "net/game_connection.h"
 #include "net/group_packets.h"
 #include "net/market_packets.h"
@@ -795,7 +798,15 @@ struct RolePackRig {
             if (before) before();
             lua->frame();
             ImGui::Render();
-            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            const bool errors_visible = ImGui::FindWindowByName("UI errors") != nullptr;
+            std::string errors;
+            if (errors_visible) {
+                for (const auto& error : lua->load_status().errors) {
+                    if (!errors.empty()) errors += "\n";
+                    errors += error;
+                }
+            }
+            CHECK_MESSAGE(!errors_visible, errors);
         }
     }
     std::string run(const std::string& code) { return lua->run_for_test("", code); }
@@ -923,6 +934,575 @@ TEST_CASE("Modern Group: clicking the pet bar targets the pet and clicking the o
     CHECK(conn.world().target_id == member.spawn_id);
     click_bar("group.hp1");
     CHECK(conn.world().target_id == member.spawn_id);
+}
+
+TEST_CASE("Unit Frame Manager: Party presets keep exact readouts and member and pet actions") {
+    RolePackRig r("modern", {"group.lua"});
+    r.group("Leader");
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    conn.world_for_test().player_id = 10;
+    r.t.api->show("GroupWindow", true);
+
+    net::Spawn member;
+    member.name = "Member";
+    member.spawn_id = 20;
+    member.class_ = 2;
+    member.level = 55;
+    member.race = 1;
+    member.hp_percent = 78;
+    member.targetable = member.targetable_with_hotkey = true;
+    conn.receive_zone_packet_for_test(net::encode(member));
+    net::Spawn pet = member;
+    pet.name = "FixturePet";
+    pet.spawn_id = 21;
+    pet.npc = 1;
+    pet.is_pet = true;
+    pet.pet_owner_id = member.spawn_id;
+    pet.hp_percent = 50;
+    conn.receive_zone_packet_for_test(net::encode(pet));
+    conn.receive_zone_packet_for_test(net::encode_mob_percent(net::Op::MobManaUpdate,
+        {static_cast<std::uint16_t>(member.spawn_id), 62}));
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.Apply('Party', 'Class Blocks', false)
+      uf.Edit('Party', 'pet.place', 'Right rail')
+      uf.Edit('Party', 'pet.readout', 'Percent')
+      uf.Edit('Party', 'mana.readout', 'Current / Max')
+      partyCards = {}
+      local draw = uf.Draw
+      uf.Draw = function(cfg, layout, x, y, scale, id, unit)
+        local card = { tint = unit.classColor, captions = {} }
+        for name, rect in pairs(layout.rects) do
+          card[name] = { x + (rect.x + rect.w / 2) * scale, y + (rect.y + rect.h / 2) * scale }
+        end
+        for _, row in ipairs(layout.rows) do card.captions[row.entry.id] = row.caption end
+        partyCards[id] = card
+        return draw(cfg, layout, x, y, scale, id, unit)
+      end
+      return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+      local card = assert(partyCards['group.1'])
+      return card.tint ~= nil and card.captions.health == '78%' and card.captions.mana == '62%' and
+        card.captions.pet == '50%' and card.pet[1] > card.health[1]
+    )lua") == "true");
+    const auto member_details = r.run("return hs.UI.windows.Text('GroupWindow', 'Hailstone_PartyMember1')");
+    CHECK_MESSAGE(member_details.starts_with("2,55,"), member_details);
+
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Apply('Party', 'Value Ledger', false)") == "true");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+      local captions = assert(partyCards['group.1']).captions
+      return captions.health == '78%' and captions.mana == '62%'
+        and captions.endurance == nil and captions.pet == '50%'
+    )lua") == "true");
+
+    conn.receive_zone_packet_for_test(net::encode(net::HailstoneSettings{net::kServerGroupVitals}));
+    conn.request_group_vitals();
+    conn.receive_zone_packet_for_test(net::encode_group_vitals({
+        {member.spawn_id, {7800, 10000}, {1250, 2000}, {320, 800}},
+        {pet.spawn_id, {2750, 5500}, {}, {}},
+    }));
+    r.frames(3);
+    CHECK(r.run(R"lua(
+      local captions = assert(partyCards['group.1']).captions
+      return captions.health == '7,800 / 10,000' and captions.mana == '1,250 / 2,000'
+        and captions.endurance == '320 / 800' and captions.pet == '2,750 / 5,500'
+    )lua") == "true");
+
+    const auto click_bar = [&](const std::string& bar) {
+        auto* state = r.lua->state();
+        const auto lookup = "local rect = assert(partyCards['group.1']." + bar + "); return rect[1], rect[2]";
+        REQUIRE(luaL_dostring(state, lookup.c_str()) == LUA_OK);
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(static_cast<float>(lua_tonumber(state, -2)), static_cast<float>(lua_tonumber(state, -1)));
+        lua_pop(state, 2);
+        r.frames(2);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        r.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        r.frames(1);
+    };
+    click_bar("pet");
+    CHECK(conn.world().target_id == pet.spawn_id);
+    click_bar("health");
+    CHECK(conn.world().target_id == member.spawn_id);
+
+    // Restoring the stock preset must bypass custom rendering immediately.
+    REQUIRE(r.run(R"lua(
+      partyCards = {}
+      dofile('lib/unit_frames.lua').Apply('Party', 'Hailstone Default', false)
+      return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run("return next(partyCards) == nil") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply across frames") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    const auto click = [&](std::string_view label) {
+        REQUIRE(r.run("unitTestClick = '" + std::string(label) + "'; return true") == "true");
+        r.frames(2);
+        CHECK(r.run("return unitTestClick == nil") == "true");
+    };
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Get('Player') == nil and uf.Get('Target') == nil and uf.Get('Party') == nil)
+      uf.Open('Player')
+      local button = ui.Button
+      ui.Button = function(label, ...)
+        local clicked = button(label, ...)
+        if label == unitTestClick then
+          unitTestClick = nil
+          return true
+        end
+        return clicked
+      end
+      return true
+    )lua") == "true");
+    click("Presets & Copy###uf-view-Presets & Copy");
+    click("Class Blocks###unit-choose-Class Blocks");
+    click("Stage preset###uf-stage-preset");
+    click("Show saved layout###uf-compare");
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.editor.savedPreview)
+      for _, id in ipairs(uf.Frames()) do
+        assert(uf.DraftPreset(id) == 'Class Blocks', id)
+        assert(uf.Get(id) == nil, id)
+      end
+      return uf.DraftChanges() == 5 and uf.Kind('Raid') == nil
+    )lua") == "true");
+    click("Discard draft###uf-discard");
+    CHECK(r.run("return dofile('lib/unit_frames.lua').DraftChanges() == 0") == "true");
+    click("Class Blocks###unit-choose-Class Blocks");
+    click("Stage preset###uf-stage-preset");
+    click("Apply draft###uf-apply");
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      for _, id in ipairs(uf.Frames()) do assert(uf.Style(id) == 'Class Blocks', id) end
+      return uf.Get('Target').bars.totHealth.show == 'When available'
+        and uf.Get('Target').bars.totHealth.readout == 'Percent'
+        and uf.Get('Target').bars.health.readout == 'Percent'
+        and uf.Get('Target').showAggroTop and uf.Get('Cast').bars.cast.texture == 'Flat'
+    )lua") == "true");
+    click("Hailstone Default###unit-choose-Hailstone Default");
+    click("Stage preset###uf-stage-preset");
+    click("Apply draft###uf-apply");
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      for _, id in ipairs(uf.Frames()) do assert(uf.Get(id) == nil, id) end
+      return uf.DraftChanges() == 0
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: new presets preserve each frame's available readouts") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.StagePreset('Player', 'Value Ledger', true))
+      for _, frame in ipairs(uf.Frames()) do
+        assert(uf.DraftPreset(frame) == 'Value Ledger', frame)
+        assert(uf.IsStock(frame), frame)
+      end
+      local exact = { id = 'health', fraction = 0.8, current = 8000, maximum = 10000 }
+      for _, frame in ipairs({'Player', 'Party'}) do
+        local cfg = uf.DraftPreview(frame)
+        for _, id in ipairs(uf.resources[frame]) do
+          assert(uf.Exact(cfg, id) and cfg.bars[id].readoutPlace == 'Value column', frame .. '/' .. id)
+          exact.id = id
+          assert(uf.Readout(cfg, exact) == '8,000 / 10,000', frame .. '/' .. id)
+          assert(uf.Readout(cfg, { id = id, fraction = 0.8 }) == '80%', frame .. '/' .. id)
+        end
+      end
+      for _, frame in ipairs({'Target', 'Extended Targets'}) do
+        local cfg = uf.DraftPreview(frame)
+        for _, id in ipairs(uf.resources[frame]) do
+          local entry = { id = id, fraction = 0.8, value = '137%' }
+          assert(not uf.Exact(cfg, id), frame .. '/' .. id)
+          assert(uf.Readout(cfg, entry) == (id == 'aggro' and '137%' or '80%'), frame .. '/' .. id)
+        end
+      end
+      local cfg = uf.DraftPreview('Cast')
+      assert(cfg.bars.cast.readoutPlace == 'Name row' and cfg.bars.cast.readout == 'Spell and time')
+      local cast = dofile('lib/player_cast.lua').Layout(cfg, {name = 'Fixture Song', remaining = 2470, fraction = 0.5}, 160)
+      assert(cast.name == 'Fixture Song' and cast.readout == '2.5s' and cast.heading > 0)
+      assert(uf.ApplyDraft())
+      for _, frame in ipairs(uf.Frames()) do assert(uf.Preset(frame) == 'Value Ledger', frame) end
+
+      assert(uf.StagePreset('Party', 'Twin Rails', true))
+      local rails = uf.DraftPreview('Party').bars
+      assert(rails.mana.place ~= rails.endurance.place)
+      local lanes = {[rails.mana.place] = true, [rails.endurance.place] = true}
+      assert(lanes['Left rail'] and lanes['Right rail'])
+      for _, frame in ipairs(uf.Frames()) do assert(uf.DraftPreset(frame) == 'Twin Rails', frame) end
+      assert(uf.StagePreset('Party', 'Glass', true))
+      assert(uf.DraftPreview('Party').bars.health.texture == 'Soft gradient')
+      for _, frame in ipairs(uf.Frames()) do assert(uf.DraftPreset(frame) == 'Glass', frame) end
+      assert(uf.StagePreset('Party', 'Hailstone Default', true))
+      assert(uf.ApplyDraft())
+      for _, frame in ipairs(uf.Frames()) do assert(uf.Get(frame) == nil, frame) end
+      return true
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: class tiles, combat strip, and gilded frames apply across the built-in HUD") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      local frames = {'Player', 'Target', 'Party', 'Cast', 'Extended Targets'}
+      for _, frame in ipairs(frames) do assert(uf.IsStock(frame), frame) end
+      uf.BeginDraft()
+      local function stage(preset)
+        assert(uf.StagePreset('Party', preset, true), preset)
+        for _, frame in ipairs(frames) do assert(uf.DraftPreset(frame) == preset, frame) end
+      end
+      local function apply(preset)
+        assert(uf.ApplyDraft(), preset)
+        for _, frame in ipairs(frames) do assert(uf.Preset(frame) == preset, frame) end
+      end
+      stage('Class Tiles')
+      local tiles = uf.DraftPreview('Party').bars.health
+      assert(tiles.paint == 'Class' and tiles.readout == 'Percent' and tiles.readoutAlign == 'Center')
+      apply('Class Tiles')
+
+      stage('Combat Strip')
+      assert(uf.DraftPreview('Party').columns == 5)
+      apply('Combat Strip')
+
+      stage('Gilded Frames')
+      local gilded = uf.DraftPreview('Party').bars.health
+      assert(gilded.texture == 'Soft gradient')
+      assert(uf.DraftValue('Party', 'border') == '#b18c50')
+      assert(uf.DraftValue('Party', 'health.color') == '#4a83b6')
+      assert(uf.DraftPreview('Target').conOutline == false)
+      apply('Gilded Frames')
+
+      for _, preset in ipairs(uf.presets) do
+        assert(uf.StagePreset('Target', preset, false), preset)
+        local target = uf.DraftPreview('Target')
+        local tot = target.bars.totHealth
+        assert(target.showTot and target.showTotName, preset)
+        assert(tot.show == 'When available' and tot.readout == 'Percent', preset)
+        if preset ~= 'Hailstone Default' then assert(tot.height >= 12, preset) end
+      end
+      stage('Hailstone Default')
+      apply('Hailstone Default')
+      for _, frame in ipairs(frames) do assert(uf.IsStock(frame) and uf.Get(frame) == nil, frame) end
+      return true
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: value columns and adjacent bars use bounded positions") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.StagePreset('Party', 'Value Ledger', false))
+      assert(uf.EditDraft('Party', 'mana.hideFull', true))
+      assert(uf.EditDraft('Party', 'valueColumnWidth', 50))
+      local cfg = uf.DraftPreview('Party')
+      local resources = {
+        {id = 'health', fraction = 0.8, current = 8000, maximum = 10000},
+        {id = 'mana', fraction = 1, current = 1000, maximum = 1000},
+        {id = 'endurance', fraction = 0.4, current = 320, maximum = 800},
+        {id = 'pet', fraction = 0.5},
+      }
+      for _, width in ipairs({160, 258}) do
+        local layout = uf.Layout(cfg, resources, width)
+        assert(layout.valueX > 0 and layout.valueWidth == width / 2 and layout.valueX + layout.valueWidth == width)
+        assert(not uf.Readout(cfg, resources[2]))
+        for _, entry in ipairs(resources) do
+          local bar = assert(layout.rects[entry.id], entry.id)
+          assert(bar.x + bar.w <= layout.valueX, entry.id)
+          assert(bar.valueX == layout.valueX and bar.valueWidth == layout.valueWidth, entry.id)
+        end
+      end
+
+      local function edit(id, key, value)
+        assert(uf.EditDraft('Party', id .. '.' .. key, value), id .. '/' .. key)
+      end
+      edit('mana', 'place', 'Top edge')
+      edit('endurance', 'place', 'Bottom edge')
+      edit('pet', 'place', 'Right rail')
+      cfg = uf.DraftPreview('Party')
+      local edgeLayout = uf.Layout(cfg, resources, 258)
+      local edge = edgeLayout.rects
+      assert(edge.mana.x == 0 and edge.mana.y < edge.health.y and edge.mana.y < edge.pet.y)
+      assert(edge.endurance.y >= math.max(edge.health.y + edge.health.h, edge.pet.y + edge.pet.h))
+      assert(edge.endurance.x == 0 and edge.mana.width == edgeLayout.barWidth and edge.endurance.width == edgeLayout.barWidth)
+
+      edit('mana', 'place', 'Left of health')
+      edit('endurance', 'place', 'Right of health')
+      edit('pet', 'place', 'Main stack')
+      edit('mana', 'hideFull', false)
+      edit('mana', 'readoutPlace', 'Left of bar')
+      edit('health', 'readoutPlace', 'Fill edge')
+      cfg = uf.DraftPreview('Party')
+      local side = uf.Layout(cfg, resources, 258).rects
+      assert(side.mana.x + side.mana.w <= side.health.x)
+      assert(side.endurance.x >= side.health.x + side.health.w)
+      assert(side.mana.y < side.health.y + side.health.h and side.mana.y + side.mana.h > side.health.y)
+      assert(side.endurance.y < side.health.y + side.health.h and side.endurance.y + side.endurance.h > side.health.y)
+      assert(side.mana.valueX + side.mana.valueWidth <= side.mana.x)
+      local noHealth = uf.Layout(cfg, { resources[2], resources[3], resources[4] }, 258).rects
+      assert(noHealth.health == nil and noHealth.mana.y > noHealth.pet.y and noHealth.endurance.y > noHealth.pet.y)
+      return true
+    )lua") == "true");
+    r.frames(1, [&] {
+        CHECK(r.run(R"lua(
+          local uf = dofile('lib/unit_frames.lua')
+          local cfg = uf.DraftPreview('Party')
+          cfg.bars.health.readout = 'Percent'
+          local text = ui.DrawText
+          local positions = {}
+          ui.DrawText = function(x, y, red, green, blue, alpha, value, ...)
+            positions[value] = x
+            return text(x, y, red, green, blue, alpha, value, ...)
+          end
+          ui.Begin('Fill edge placement fixture')
+          local x, y = ui.GetCursorScreenPos()
+          local function draw(fill)
+            cfg.bars.health.fill = fill
+            for i, fraction in ipairs({0.25, 0.75}) do
+              local layout = uf.Layout(cfg, {{id = 'health', fraction = fraction}}, 200)
+              uf.Draw(cfg, layout, x, y + 20 * i, 1, 'fixture.' .. i)
+            end
+            return positions['25%'], positions['75%']
+          end
+          local ltr25, ltr75 = draw('Left to right')
+          positions = {}
+          local rtl25, rtl75 = draw('Right to left')
+          ui.End()
+          ui.DrawText = text
+          return ltr75 > ltr25 and rtl75 < rtl25 and ltr25 >= x and rtl25 < x + 200
+        )lua") == "true");
+    });
+}
+
+TEST_CASE("Unit Frame Manager: position and color links use the staged source and reject cycles") {
+    RolePackRig r("modern", {"player.lua", "target.lua"});
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.EditDraft('Target', 'attach', 'Player'))
+      assert(uf.EditDraft('Target', 'x', 16))
+      assert(uf.EditDraft('Target', 'y', 8))
+      assert(not uf.EditDraft('Player', 'attach', 'Target'))
+      assert(uf.IsStock('Target', true) and uf.Position('Target') == nil)
+      assert(uf.ApplyDraft())
+      assert(uf.IsStock('Target') and uf.Get('Target') == nil)
+      local pose = uf.Position('Target')
+      assert(pose.attach == 'Player')
+      local x, y = uf.AnchorPosition(pose, 200, 80, 1.5, { x = 100, y = 150, w = 300, h = 90 })
+      assert(x == 124 and y == 252)
+      assert(uf.Move('Target', 25, 12))
+      assert(uf.Position('Target').x == 25)
+      assert(uf.ResetPosition('Target') and uf.Position('Target') == nil)
+      uf.BeginDraft()
+      assert(uf.EditDraft('Player', 'background', '#204080'))
+      assert(uf.EditDraft('Player', 'width', 360))
+      assert(uf.EditDraft('Target', 'linkColors', 'Player'))
+      assert(uf.EditDraft('Target', 'attach', 'Player'))
+      assert(uf.EditDraft('Target', 'match', true))
+      assert(not uf.EditDraft('Player', 'linkColors', 'Target'))
+      assert(uf.DraftPreview('Target').background[2] == 64 / 255)
+      assert(uf.DraftPreview('Target').width == 360)
+      assert(uf.StageCopy('Target', 'Party', 'Frame colors'))
+      assert(uf.DraftPreview('Party').background[2] == 64 / 255)
+      assert(uf.ApplyDraft())
+      assert(uf.Get('Target').background[2] == 64 / 255 and uf.Get('Target').width == 360)
+      assert(uf.Get('Party').background[2] == 64 / 255)
+      return true
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: the stock Target restores con, HP, Target of Target, aggro and effects") {
+    RolePackRig r("modern", {"player.lua", "target.lua"});
+    net::GameConnectionTestAccess::state(r.t.conn) = net::ConnectionState::InZone;
+    net::GameConnectionTestAccess::status(r.t.conn).level = 60;
+    auto& world = r.t.conn.world_for_test();
+    world.player_id = 10;
+    world.target_id = 11;
+    auto& player = world.spawns[10];
+    player.id = 10;
+    player.name = "Lyric";
+    player.level = 60;
+    auto& target = world.spawns[11];
+    target.id = 11;
+    target.name = "Sentinel";
+    target.level = 55;
+    target.is_npc = true;
+    target.hp_percent = 100;
+    auto& tot = world.spawns[12];
+    tot.id = 12;
+    tot.name = "Corvan";
+    tot.hp_percent = 87;
+    ByteWriter target_of_target;
+    target_of_target.le<std::uint32_t>(12);
+    r.t.conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::TargetHoTT), target_of_target.take()));
+    r.t.conn.receive_zone_packet_for_test(net::encode(net::AggroTargetInfo{0, 11}));
+    net::AggroUpdate aggro;
+    aggro.secondary_id = 12;
+    aggro.entries = {{net::kAggroPlayer, 63}, {net::kAggroSecondary, 89}};
+    r.t.conn.receive_zone_packet_for_test(net::encode(aggro));
+
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "6702"}, {1, "Fixture Effect"}})) == 1);
+    r.t.conn.set_spell_table_for_test(table);
+    auto& spells = net::GameConnectionTestAccess::spells(r.t.conn);
+    spells.target_buffs_entity = 11;
+    game::BuffSlot effect;
+    effect.spell = 6702;
+    spells.target_buffs.emplace_back(0, effect);
+    r.t.api->show("PlayerWindow", true);
+    r.t.api->show("TargetWindow", true);
+
+    REQUIRE(r.run(R"lua(
+      local load = dofile
+      targetTrace = {}
+      dofile = function(path)
+        local T = load(path)
+        if path == 'lib/theme.lua' then
+          local text, bar, hit = T.Text, T.Bar, T.Hit
+          T.Text = function(x, y, value, color, ...)
+            if value == 'Sentinel' or value == 'Corvan' or value == '100%' or value == 'Top: Corvan'
+                or value == '87%' or value == 'Aggro 137%' or value == 'Target of Target: Corvan' then
+              targetTrace[value] = {x, y, color[1], color[2], color[3]}
+            end
+            return text(x, y, value, color, ...)
+          end
+          T.Bar = function(key, x, y, right, bottom, scale, fraction, ...)
+            if key:match('^target%.') then targetTrace[key] = {x, y, right, bottom, fraction} end
+            return bar(key, x, y, right, bottom, scale, fraction, ...)
+          end
+          T.Hit = function(key, x, y, right, bottom, ...)
+            if key == '##tbBuff0' then targetTrace.effect = {x, y, right, bottom} end
+            if key == '##unitframe.target.totHealth' then targetTrace.totHit = {x, y, right, bottom} end
+            return hit(key, x, y, right, bottom, ...)
+          end
+        end
+        return T
+      end
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      assert(targetTrace.Sentinel and targetTrace.Corvan and targetTrace['100%'] and targetTrace['Top: Corvan'])
+      assert(targetTrace['target.hp'][5] == 1 and math.abs(targetTrace['target.tot'][5] - 0.87) < 0.001)
+      assert(math.abs(targetTrace['target.aggro'][5] - 0.63) < 0.001)
+      assert(targetTrace.effect[2] > targetTrace['target.aggro'][4])
+      local conR, conG, conB = hs.UI.windows.ChildColor('TargetWindow', 'A_TargetBoxStaticAnimTop', 'decal')
+      assert(conR == targetTrace.Sentinel[3] and conG == targetTrace.Sentinel[4] and conB == targetTrace.Sentinel[5])
+      originalTarget = targetTrace
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Apply('Target', 'Aura Rail'))
+      assert(uf.Get('Target').showAggroTop)
+      targetTrace = {}
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      assert(targetTrace['Top: Corvan'])
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Edit('Target', 'showAggroTop', false))
+      targetTrace = {}
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      assert(targetTrace['Top: Corvan'] == nil)
+      assert(dofile('lib/unit_frames.lua').Apply('Target', 'Value Ledger'))
+      targetTrace = {}
+      return true
+    )lua") == "true");
+    net::AggroUpdate ledger_aggro;
+    ledger_aggro.entries = {{net::kAggroPlayer, 137}};
+    r.t.conn.receive_zone_packet_for_test(net::encode(ledger_aggro));
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      assert(targetTrace['Top: Corvan'] and targetTrace['Aggro 137%'])
+      assert(targetTrace['100%'] and targetTrace['87%'])
+      assert(targetTrace['Aggro 137%'][1] == targetTrace['87%'][1])
+      return true
+    )lua") == "true");
+
+    for (const std::string_view preset : {"Class Blocks", "Aura Rail", "Dark Plates", "Compact Rows", "Focus Outline",
+                                        "Value Ledger", "Twin Rails", "Glass", "Class Tiles", "Combat Strip", "Gilded Frames"}) {
+        CAPTURE(preset);
+        REQUIRE(r.run("assert(dofile('lib/unit_frames.lua').Apply('Target', '" + std::string(preset) +
+                      "')); targetTrace = {}; return true") == "true");
+        r.frames(2);
+        CHECK(r.run(R"lua(
+          return targetTrace['Target of Target: Corvan'] and targetTrace['87%'] and targetTrace.totHit ~= nil
+        )lua") == "true");
+    }
+
+    const auto set_target_toggle = [&](std::string_view key, bool enabled) {
+        REQUIRE(r.run(std::format("assert(dofile('lib/unit_frames.lua').Edit('Target', '{}', {})); "
+                                  "targetTrace = {{}}; return true", key, enabled ? "true" : "false")) == "true");
+        r.frames(2);
+    };
+    set_target_toggle("showTotName", false);
+    CHECK(r.run("return not targetTrace['Target of Target: Corvan'] and targetTrace['87%'] and targetTrace.totHit ~= nil") == "true");
+    set_target_toggle("showTotName", true);
+    set_target_toggle("showTot", false);
+    CHECK(r.run("return not targetTrace['Target of Target: Corvan'] and not targetTrace['87%'] and not targetTrace.totHit") == "true");
+    set_target_toggle("showTot", true);
+    CHECK(r.run("return targetTrace['Target of Target: Corvan'] and targetTrace['87%'] and targetTrace.totHit ~= nil") == "true");
+
+    REQUIRE(r.run(R"lua(
+      assert(dofile('lib/unit_frames.lua').Apply('Target', 'Hailstone Default'))
+      targetTrace = {}
+      return true
+    )lua") == "true");
+    r.t.conn.receive_zone_packet_for_test(net::encode(aggro));
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      for key, original in pairs(originalTarget) do
+        local row = assert(targetTrace[key], key)
+        for i, value in ipairs(original) do assert(row[i] == value, key) end
+      end
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Get('Target') == nil)
+      assert(uf.Edit('Player', 'anchor', 'Top left'))
+      assert(uf.Edit('Player', 'x', 200))
+      assert(uf.Edit('Player', 'y', 130))
+      assert(uf.Edit('Target', 'attach', 'Player'))
+      assert(uf.Edit('Target', 'y', 8))
+      return uf.IsStock('Target')
+    )lua") == "true");
+    r.frames(3);
+    const auto* pw = ImGui::FindWindowByName("###modern.PlayerWindow");
+    const auto* tw = ImGui::FindWindowByName("###modern.TargetWindow");
+    REQUIRE(pw);
+    REQUIRE(tw);
+    CHECK(tw->Pos.x == doctest::Approx(pw->Pos.x));
+    CHECK(tw->Pos.y == doctest::Approx(pw->Pos.y + pw->Size.y + 8));
+
+    const auto addon = r.scratch.path() / "anchored-addon";
+    fs::create_directory(addon);
+    std::ofstream(addon / "frame.lua") << R"lua(
+      assert(ui.managed_frame_register('fixture', {title = 'Attachment Fixture', kind = 'unit'}))
+      ui.window('Attachment Fixture', function()
+        assert(ui.managed_frame_publish_rect('fixture', 310, 180, 160, 40))
+      end)
+    )lua";
+    r.lua->set_folders({{"plugin:attachment-fixture", addon}});
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+      fixtureKey = assert(ui.managed_frames()[1]).key
+      return dofile('lib/unit_frames.lua').Edit('Target', 'attach', fixtureKey)
+    )lua") == "true");
+    r.frames(2);
+    CHECK(tw->Pos.x == doctest::Approx(310));
+    CHECK(tw->Pos.y == doctest::Approx(228));
+    r.lua->set_folders({});
+    r.frames(2);
+    CHECK(r.run("return ui.managed_frame_rect(fixtureKey) == nil") == "true");
 }
 
 TEST_CASE("Modern Group and Pet: each resource has a saved readout mode") {
@@ -1065,20 +1645,26 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     RolePackRig r("modern", {"player.lua"});
     REQUIRE(r.run(R"lua(
       local load, menuItem, gauge, label = dofile, ui.MenuItem, hs.Gauge, hs.Label
+      castMenuLabel = 'Always show cast bar'
       dofile = function(path)
         local module = load(path)
         if path == 'lib/hud.lua' then
-          local bar = module.T.Bar
+          local bar, text = module.T.Bar, module.T.Text
           module.T.Bar = function(key, x0, y0, x1, y1, scale, fraction, ...)
             if key == 'player.cast' then castTrackDrawn, castFraction = true, fraction end
             return bar(key, x0, y0, x1, y1, scale, fraction, ...)
+          end
+          module.T.Text = function(x, y, value, ...)
+            if value == 'Pulsing' then drewPulsing = true end
+            if value == 'Fixture Song' then drewFixtureSong = true end
+            return text(x, y, value, ...)
           end
         end
         return module
       end
       ui.MenuItem = function(name, checked, ...)
         local clicked = menuItem(name, checked, ...)
-        if name == 'Always show cast bar' then
+        if name == castMenuLabel then
           local x0, y0, x1, y1 = ui.GetItemRect()
           castMenuX, castMenuY, castMenuChecked = (x0 + x1) / 2, (y0 + y1) / 2, checked
         end
@@ -1100,6 +1686,7 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     profile.name = "Soloist";
     profile.class_ = 8;
     r.t.conn.set_profile_for_test(profile);
+    net::GameConnectionTestAccess::state(r.t.conn) = net::ConnectionState::InZone;
     r.t.api->show("PlayerWindow", true);
     auto table = std::make_shared<game::SpellTable>();
     REQUIRE(table->parse(mq_test::spell_line({{0, "717"}, {1, "Fixture Song"}, {13, "600000"}})) == 1);
@@ -1107,7 +1694,8 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     auto& cast = net::GameConnectionTestAccess::spells(r.t.conn).casting;
 
     const auto draw = [&](const char* expected) {
-        REQUIRE(r.run("castTrackDrawn, castFraction, castGaugeRead, castLabel = nil, nil, nil, nil; return true") == "true");
+        REQUIRE(r.run("castTrackDrawn, castFraction, castGaugeRead, castLabel, drewPulsing, drewFixtureSong = nil; "
+                      "return true") == "true");
         r.frames(2);
         CHECK(r.run(expected) == "true");
         const auto* frame = ImGui::FindWindowByName("###modern.PlayerWindow");
@@ -1132,8 +1720,9 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     cast = {};
     CHECK(draw(hidden) == idle_height);
 
-    const auto click_menu = [&](bool checked) {
-        REQUIRE(r.run("castMenuX, castMenuY, castMenuChecked = nil, nil, nil; return true") == "true");
+    const auto click_menu = [&](std::string_view label, bool checked) {
+        REQUIRE(r.run(std::format("castMenuX, castMenuY, castMenuChecked = nil; castMenuLabel = '{}'; return true",
+                                  label)) == "true");
         auto& io = ImGui::GetIO();
         const auto* frame = ImGui::FindWindowByName("###modern.PlayerWindow");
         REQUIRE(frame);
@@ -1157,7 +1746,7 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
         r.frames(2);
     };
 
-    click_menu(false);
+    click_menu("Always show cast bar", false);
     CHECK(r.lua->setting("player.alwaysShowCastBar") == "1");
     r.lua->set_character_settings(r.scratch.path() / "character.txt"); // flush the shared settings before reopening
     {
@@ -1170,9 +1759,210 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     cast = {};
     CHECK(draw(empty) == cast_height);
 
-    click_menu(true);
+    click_menu("Always show cast bar", true);
     CHECK(r.lua->setting("player.alwaysShowCastBar") == "0");
     CHECK(draw(hidden) == idle_height);
+
+    cast.spell = 717;
+    cast.eta_ms = net::GameConnection::now_ms() - 1;
+    cast.song_pulse_start_ms = cast.eta_ms;
+    CHECK(r.run("local id, name = hs.UI.character.PulsingSong(); return id == 717 and name == 'Fixture Song'") == "true");
+    CHECK(draw(hidden) == idle_height);
+    click_menu("Show pulsing bard songs", false);
+    CHECK(r.lua->setting("player.showPulsingSongs") == "1");
+    CHECK(draw("return castTrackDrawn and castFraction == 1 and drewPulsing and drewFixtureSong "
+               "and not castGaugeRead") == cast_height);
+    cast = {};
+    CHECK(r.run("return hs.UI.character.PulsingSong() == nil") == "true");
+    CHECK(draw(hidden) == idle_height);
+}
+
+namespace {
+
+constexpr const char* kManagedFrameDrawHook = R"lua(
+  unitBars, unitText, unitHits = {}, {}, {}
+  local load, text, invisible = dofile, ui.DrawText, ui.InvisibleButton
+  dofile = function(path)
+    local module = load(path)
+    if path == 'lib/theme.lua' then
+      local bar = module.Bar
+      module.Bar = function(key, x0, y0, x1, y1, scale, fraction, ...)
+        unitBars[key] = {fraction=fraction, width=(x1-x0)/scale, height=(y1-y0)/scale}
+        return bar(key, x0, y0, x1, y1, scale, fraction, ...)
+      end
+    end
+    return module
+  end
+  ui.DrawText = function(x, y, r, g, b, a, value, ...)
+    unitText[#unitText + 1] = tostring(value)
+    return text(x, y, r, g, b, a, value, ...)
+  end
+  ui.InvisibleButton = function(id, ...)
+    local hit = invisible(id, ...)
+    local x0, y0, x1, y1 = ui.GetItemRect()
+    unitHits[id] = {(x0+x1)/2, (y0+y1)/2}
+    return hit
+  end
+  return true
+)lua";
+
+void reset_managed_frame_draw(RolePackRig& rig) {
+    REQUIRE(rig.run("unitBars, unitText, unitHits = {}, {}, {}; return true") == "true");
+    rig.frames(1);
+}
+
+void click_managed_frame_row(RolePackRig& rig, const std::string& id, ImGuiMouseButton button) {
+    auto* L = rig.lua->state();
+    lua_getglobal(L, "unitHits");
+    lua_getfield(L, -1, id.c_str());
+    CAPTURE(id);
+    REQUIRE(lua_istable(L, -1));
+    lua_rawgeti(L, -1, 1);
+    lua_rawgeti(L, -2, 2);
+    const auto x = static_cast<float>(lua_tonumber(L, -2));
+    const auto y = static_cast<float>(lua_tonumber(L, -1));
+    lua_pop(L, 4);
+
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(x, y);
+    rig.frames(2);
+    io.AddMouseButtonEvent(button, true);
+    rig.frames(1);
+    io.AddMouseButtonEvent(button, false);
+    rig.frames(2);
+}
+
+} // namespace
+
+TEST_CASE("Unit Frame Manager: Cast timing follows the live spell and renders in one frame") {
+    RolePackRig r("modern", {"player.lua", "cast_window.lua"});
+    REQUIRE(r.run(kManagedFrameDrawHook) == "true");
+    net::PlayerProfile profile;
+    profile.name = "Soloist";
+    profile.class_ = 8;
+    r.t.conn.set_profile_for_test(profile);
+    r.t.api->show("PlayerWindow", true);
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "717"}, {1, "Fixture Song"}, {13, "60000"}})) == 1);
+    r.t.conn.set_spell_table_for_test(table);
+    auto& cast = net::GameConnectionTestAccess::spells(r.t.conn).casting;
+    const auto remaining = [&] { return r.t.api->child_text("CastingWindow", "Hailstone_CastTimeRemaining").value_or(""); };
+
+    reset_managed_frame_draw(r);
+    CHECK(remaining().empty());
+    CHECK(r.run("return not unitBars['player.cast'] and not unitBars['cast.window.cast']") == "true");
+    cast.spell = 717;
+    cast.eta_ms = net::GameConnection::now_ms() + 12300;
+    const auto ms = remaining();
+    REQUIRE_FALSE(ms.empty());
+    CHECK(std::stoi(ms) > 0);
+    CHECK(std::stoi(ms) <= 12300);
+    reset_managed_frame_draw(r);
+    CHECK(r.run("return unitBars['player.cast'] ~= nil and not unitBars['cast.window.cast']") == "true");
+
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Edit('Cast', 'width', 252))
+      assert(uf.Edit('Cast', 'castMode', 'Always'))
+      return true
+    )lua") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local bar = unitBars['cast.player.cast']
+      return bar and bar.fraction > 0 and bar.fraction < 1 and not unitBars['player.cast'] and not unitBars['cast.window.cast']
+    )lua") == "true");
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Cast', 'dockMode', 'Detached')") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local bar = unitBars['cast.window.cast']
+      if not bar or bar.fraction <= 0 or bar.fraction >= 1 or unitBars['cast.player.cast'] or unitBars['player.cast'] then return false end
+      for _, value in ipairs(unitText) do
+        if value:find('Fixture Song', 1, true) and value:match('%d+%.%ds') then return true end
+      end
+      return false
+    )lua") == "true");
+
+    cast = {};
+    reset_managed_frame_draw(r);
+    CHECK(remaining().empty());
+    CHECK(r.run(R"lua(
+      local bar = unitBars['cast.window.cast']
+      return bar and (bar.fraction or 0) == 0 and not unitBars['cast.player.cast']
+    )lua") == "true");
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Cast', 'castMode', 'Casting')") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run("return not unitBars['cast.window.cast'] and not unitBars['cast.player.cast']") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: Extended Targets preserves server slots, genuine aggro, and row actions") {
+    RolePackRig r("modern", {"extendedtarget.lua"});
+    REQUIRE(r.run(kManagedFrameDrawHook) == "true");
+    const auto spawn = [&](std::uint32_t slot, std::uint32_t id, const std::string& name) {
+        ByteWriter w;
+        w.le<std::uint32_t>(5);
+        w.le<std::uint32_t>(1);
+        w.le<std::uint32_t>(slot);
+        w.le<std::uint8_t>(1);
+        w.le<std::uint32_t>(id);
+        w.fixed_string(name, name.size() + 1);
+        r.t.conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::XTargetResponse), w.take()));
+        auto& entry = r.t.conn.world_for_test().spawns[id];
+        entry.id = id;
+        entry.name = name;
+        entry.is_npc = true;
+        entry.hp_percent = 80;
+    };
+    spawn(0, 101, "First gnoll");
+    spawn(2, 102, "Third gnoll");
+    spawn(4, 103, "Fifth gnoll");
+    net::AggroUpdate aggro;
+    aggro.entries = {{net::kAggroPlayer, 99}, {net::kAggroXTarget1, 0}, {net::kAggroXTarget1 + 2, 73}};
+    r.t.conn.receive_zone_packet_for_test(net::encode(aggro));
+    const auto pct = [&](int i) {
+        return r.t.api->child_text("ExtendedTargetWnd", "ETW_UnitFrameAggroPct" + std::to_string(i)).value_or("");
+    };
+    CHECK(pct(0) == "0%");
+    CHECK(pct(1).empty());
+    CHECK(pct(2) == "73%");
+    CHECK(pct(4).empty());
+    r.t.api->show("ExtendedTargetWnd", true);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Edit('Extended Targets', 'width', 270))
+      assert(uf.Edit('Extended Targets', 'visibleRows', 2))
+      assert(uf.Edit('Extended Targets', 'keepEmpty', false))
+      assert(uf.Edit('Extended Targets', 'aggro.show', 'When available'))
+      return true
+    )lua") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      return unitHits['##ETW_Gauge0'] and unitHits['##ETW_Gauge2'] and not unitHits['##ETW_Gauge1']
+        and unitBars['xt.managed.0.aggro'].fraction == 0
+        and math.abs(unitBars['xt.managed.2.aggro'].fraction - .73) < .001
+        and not unitBars['xt.managed.4.aggro']
+    )lua") == "true");
+    const auto* window = ImGui::FindWindowByName("###modern.ExtendedTargetWnd");
+    REQUIRE(window);
+    const float short_height = window->Size.y;
+    CHECK(window->Size.x == doctest::Approx(270.0));
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Extended Targets', 'visibleRows', 3)") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(window->Size.y > short_height);
+    click_managed_frame_row(r, "##ETW_Gauge2", ImGuiMouseButton_Left);
+    CHECK(r.t.conn.target() == 102);
+    click_managed_frame_row(r, "##ETW_Gauge2", ImGuiMouseButton_Right);
+    CHECK(r.t.conn.xtargets().selected == 2);
+    CHECK_FALSE(r.t.host.menus.empty());
+
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Apply('Extended Targets', 'Value Ledger')") == "true");
+    aggro.entries = {{net::kAggroXTarget1 + 2, 137}};
+    r.t.conn.receive_zone_packet_for_test(net::encode(aggro));
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local values = {}
+      for _, value in ipairs(unitText) do values[value] = true end
+      return values['80%'] and values['137%'] and not values['99%']
+    )lua") == "true");
 }
 
 TEST_CASE("Modern Player: mana and endurance readouts are independently configurable") {
@@ -1318,6 +2108,18 @@ TEST_CASE("Modern Player: mana and endurance readouts are independently configur
     choose("Mana readout", "Both", "None");
     CHECK(draw("local mana, endurance = readouts['player.mana'], readouts['player.end']; "
                "return not mana.value and not mana.percent and endurance.value == '1,500 / 2,000'") < both_height);
+
+    status.hp = 1235;
+    status.max_hp = 5000;
+    status.mana = 1250;
+    REQUIRE(r.run(kManagedFrameDrawHook) == "true");
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Apply('Player', 'Value Ledger')") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local values = {}
+      for _, value in ipairs(unitText) do values[value] = true end
+      return values['1,235 / 5,000'] and values['1,250 / 2,000'] and values['1,500 / 2,000']
+    )lua") == "true");
 }
 
 TEST_CASE("Group role UI packs: the modern Player window's name keeps the frame menu when no role menu opens") {
@@ -2544,6 +3346,92 @@ TEST_CASE("Hot bar: Lock layout is separate from frame locks") {
     CHECK(find_row("Lock layout") == nullptr);
 }
 
+TEST_CASE("Hotbar Manager locks: native menu settings, protected actions and temporary drag overrides") {
+    test::ScratchDir scratch("hotbar_independent_locks");
+    std::ofstream(scratch.path() / "eqstr_us.txt")
+        << "EQST0002\n7661 Activate\n7662 Clear\n7664 Assign Icon\n8028 Clear current hotbuttons\n";
+    GameDir game(scratch.path());
+    Harness t(game);
+    game::HotButtonStore store;
+    t.host.hot_buttons = &store;
+    t.host.set_hot_button = [&](int bar, int slot, const game::HotButton& button) { store.current(bar, slot) = button; };
+    std::map<std::string, std::string, std::less<>> settings;
+    t.host.layout_setting = [&](std::string_view key) {
+        auto it = settings.find(key);
+        return it == settings.end() ? std::string() : it->second;
+    };
+    t.host.set_layout_setting = [&](std::string_view key, std::string_view value) {
+        settings[std::string(key)] = std::string(value);
+    };
+    auto menu_row = [&](std::string_view label) -> const app::UiHost::MenuRow* {
+        if (t.host.menus.empty()) return nullptr;
+        const auto& rows = t.host.menus[0].rows;
+        auto found = std::ranges::find_if(rows, [=](const auto& row) { return row.text == label; });
+        return found == rows.end() ? nullptr : &*found;
+    };
+    for (const auto& [label, saved] : {std::pair{"Lock bar position", "hud.lock.HotButtonWnd2"},
+                                      std::pair{"Lock bar buttons", "hud.hotbar.2.buttonsLocked"},
+                                      std::pair{"Lock all positions", "hud.hotbar.global.positionsLocked"},
+                                      std::pair{"Lock all buttons", "hud.hotbar.global.buttonsLocked"}}) {
+        CAPTURE(label);
+        REQUIRE(t.api->context_menu("HotButtonWnd2", 10, 10));
+        const auto* row = menu_row(label);
+        REQUIRE(row);
+        CHECK_FALSE(row->check);
+        CHECK(t.api->menu_click(0, static_cast<int>(row - t.host.menus[0].rows.data())));
+        CHECK(settings[saved] == "1");
+        REQUIRE(t.api->context_menu("HotButtonWnd2", 10, 10));
+        REQUIRE(menu_row(label));
+        CHECK(menu_row(label)->check);
+    }
+    settings["hud.hotbar.global.buttonsLocked"] = "0";
+    CHECK_FALSE(app::hot_bar_buttons_locked(t.host, 0));
+    CHECK(app::hot_bar_buttons_locked(t.host, 1));
+
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    REQUIRE(lua);
+    lua_newtable(lua.get());
+    t.api->register_functions(lua.get());
+    lua_setglobal(lua.get(), "hs");
+    auto pickup = [&] {
+        REQUIRE(luaL_dostring(lua.get(), "return hs.PickUp('HotButtonWnd2', 'HB_Button1')") == LUA_OK);
+        const bool picked = lua_toboolean(lua.get(), -1) != 0;
+        lua_pop(lua.get(), 1);
+        return picked;
+    };
+    auto& io = ImGui::GetIO();
+    game::HotButton action;
+    action.type = game::HotButtonType::MenuButton;
+    action.label = "Move this action";
+    store.current(1, 0) = action;
+    io.KeyShift = true;
+    CHECK_FALSE(pickup()); // no default override
+
+    for (std::string_view modifier : {"Shift", "Ctrl", "Alt"}) {
+        CAPTURE(modifier);
+        settings["hud.hotbar.global.buttonLockOverride"] = modifier;
+        store.current(1, 0) = action;
+        store.current(1, 1) = {};
+        io.KeyShift = io.KeyCtrl = io.KeyAlt = false;
+        CHECK_FALSE(pickup());
+        io.KeyShift = modifier == "Shift";
+        io.KeyCtrl = modifier == "Ctrl";
+        io.KeyAlt = modifier == "Alt";
+        REQUIRE(pickup());
+        CHECK(store.current(1, 0).empty());
+        REQUIRE(t.api->click_hot_button("HotButtonWnd2", "HB_Button2", "left"));
+        CHECK(store.current(1, 1).label == action.label);
+        CHECK_FALSE(t.host.cursor_button);
+    }
+
+    REQUIRE(t.api->context_menu("HotButtonWnd2", 10, 10));
+    REQUIRE(menu_row("Clear current hotbuttons"));
+    CHECK_FALSE(menu_row("Clear current hotbuttons")->enabled);
+    settings["hud.lockLayout.HotButtonWnd2"] = "1";
+    store.current(1, 0) = action;
+    CHECK_FALSE(pickup()); // Alt is still held, but a hard layout lock always wins.
+}
+
 TEST_CASE("Hot bar: the modern UI only drags buttons when its layout is unlocked") {
     game::HotButtonStore store;
     store.current(0, 0).type = game::HotButtonType::MenuButton;
@@ -2597,10 +3485,398 @@ TEST_CASE("Hot bar: the modern UI only drags buttons when its layout is unlocked
     CHECK_FALSE(r.t.host.cursor_button);
 
     REQUIRE(r.lua->set_setting("hud.lockLayout.HotButtonWnd", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.buttonsLocked", "1"));
+    drag();
+    CHECK(store.current(0, 0).type == game::HotButtonType::MenuButton);
+    CHECK(store.current(0, 1).empty());
+    CHECK_FALSE(r.t.host.cursor_button);
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.buttonsLocked", "0"));
     drag();
     CHECK(store.current(0, 0).empty());
     CHECK(store.current(0, 1).type == game::HotButtonType::MenuButton);
     CHECK_FALSE(r.t.host.cursor_button);
+
+    // The Alt drag belongs to the button on a locked bar, even if its position is unlocked.
+    store.current(0, 0) = store.current(0, 1);
+    store.current(0, 1) = {};
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.buttonsLocked", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.buttonLockOverride", "Alt"));
+    const auto original_position = r.lua->setting("hud.pos.HotButtonWnd");
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Alt, true);
+    r.frames(2);
+    drag();
+    io.AddKeyEvent(ImGuiMod_Alt, false);
+    r.frames(2);
+    CHECK(store.current(0, 0).empty());
+    CHECK(store.current(0, 1).type == game::HotButtonType::MenuButton);
+    CHECK_FALSE(r.t.host.cursor_button);
+    CHECK(r.lua->setting("hud.pos.HotButtonWnd") == original_position);
+}
+
+TEST_CASE("Hotbar Manager: an overlapping handle finds and moves the selected hidden bar in a draft") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    game::HotButtonStore store;
+    r.t.host.hot_buttons = &store;
+    r.t.api->show("HotButtonWnd", true);
+    r.t.api->show("HotButtonWnd6", false);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "260,680"));
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd6", "260,710"));
+    r.frames(3);
+    REQUIRE(r.run(R"lua(
+      H = dofile("lib/hotbar_manager_state.lua")
+      H.begin()
+      H.selected = 6
+      H.beginPlacement()
+      H.setGlobal("positionsLocked", true)
+      H.setGlobal("snap", false)
+      return true
+    )lua") == "true");
+    r.frames(3);
+    ImGuiWindow* handle = ImGui::FindWindowByName("###hotbar_placement_6");
+    REQUIRE(handle);
+    REQUIRE(handle->Active);
+    const auto pos = handle->Pos;
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(pos.x + handle->Size.x / 2, pos.y + handle->Size.y / 2);
+    r.frames(2);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    r.frames(1);
+    io.AddMousePosEvent(io.MousePos.x + 48, io.MousePos.y + 32);
+    r.frames(3);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    r.frames(2);
+    CHECK(handle->Pos.x == doctest::Approx(pos.x + 48));
+    CHECK(handle->Pos.y == doctest::Approx(pos.y + 32));
+    CHECK(r.run("local b = H.bar(6); return H.selected == 6 and b.anchor == 1 and not b.enabled") == "true");
+    CHECK(r.lua->setting("hud.pos.HotButtonWnd6") == "260,710");
+    REQUIRE(r.run("H.endPlacement(false); return H.bar(6).anchor") == "0");
+    r.frames(2);
+    CHECK_FALSE(handle->Active);
+
+    store.current(5, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Test"};
+    REQUIRE(r.run(R"lua(
+      H.open(6)
+      H.update(6, 'enabled', true)
+      H.update(6, 'opacity', 35)
+      local draw = ui.DrawText
+      ui.DrawText = function(x, y, r, g, b, a, text, ...)
+        if text == 'Hotbar 6' then labelAlpha = ui.GetStyleAlpha() end
+        if text == 'Test' then tileAlpha = ui.GetStyleAlpha() end
+        return draw(x, y, r, g, b, a, text, ...)
+      end
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run("return labelAlpha == 1 and math.abs(tileAlpha - .35) < .001") == "true");
+}
+
+TEST_CASE("Hotbar Manager HUD: server combat, target and pet state drive visibility and tooltip policy") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    game::HotButtonStore store;
+    store.current(0, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Sit"};
+    r.t.host.hot_buttons = &store;
+    int presses = 0;
+    r.t.host.press_hot_button = [&](int bar, int button, bool mouse) {
+        CHECK(bar == 0);
+        CHECK(button == 0);
+        CHECK(mouse);
+        ++presses;
+    };
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    auto& world = conn.world_for_test();
+    world.player_id = 10;
+    world.spawns[world.player_id].id = world.player_id;
+    r.t.api->show("HotButtonWnd", true);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "100,100"));
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+      local tooltip, hit = ui.SetTooltip, ui.InvisibleButton
+      seenTooltip = ''
+      ui.SetTooltip = function(label, ...)
+        seenTooltip = label
+        return tooltip(label, ...)
+      end
+      ui.InvisibleButton = function(id, ...)
+        local clicked = hit(id, ...)
+        if id == '##HB_Button1' then
+          local x0, y0, x1, y1 = ui.GetItemRect()
+          slotCenter = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        return clicked
+      end
+      return true
+    )lua") == "true");
+    r.frames(2);
+    auto shown = [&] {
+        const auto* window = ImGui::FindWindowByName("Hotbuttons###modern.HotButtonWnd");
+        return window && window->Active;
+    };
+    const auto rest_state = [&](bool combat) {
+        ByteWriter packet;
+        packet.le<std::uint8_t>(combat ? 1 : 0);
+        if (!combat) packet.le<std::uint32_t>(30);
+        conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::RestState), packet.take()));
+        REQUIRE(conn.in_combat() == combat);
+    };
+    auto& io = ImGui::GetIO();
+    REQUIRE(luaL_dostring(r.lua->state(), "return slotCenter[1], slotCenter[2]") == LUA_OK);
+    const ImVec2 center(static_cast<float>(lua_tonumber(r.lua->state(), -2)), static_cast<float>(lua_tonumber(r.lua->state(), -1)));
+    lua_pop(r.lua->state(), 2);
+    const auto hover = [&] {
+        REQUIRE(r.run("seenTooltip = ''; return true") == "true");
+        io.AddMousePosEvent(center.x, center.y);
+        r.frames(3);
+        return r.run("return seenTooltip");
+    };
+    const auto click = [&] {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        r.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        r.frames(2);
+    };
+
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.tooltipPolicy", "Out of combat"));
+    CHECK(hover() == "Sit");
+    CHECK(io.WantCaptureMouse);
+    click();
+    CHECK(presses == 1);
+    rest_state(true);
+    CHECK(hover().empty());
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.tooltipPolicy", "Always"));
+    CHECK(hover() == "Sit");
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.tooltip", "0"));
+    CHECK(hover().empty());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.tooltip", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.clickThrough", "1"));
+    CHECK(hover().empty());
+    CHECK_FALSE(io.WantCaptureMouse);
+    click();
+    CHECK(presses == 1);
+
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "In combat"));
+    r.frames(2);
+    CHECK(shown());
+    rest_state(false);
+    r.frames(2);
+    CHECK_FALSE(shown());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "Out of combat"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.targetRule", "Has target"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    world.target_id = 77;
+    r.frames(2);
+    CHECK_FALSE(shown()); // an id without a known spawn is not a usable target
+    world.spawns[world.target_id].id = world.target_id;
+    r.frames(2);
+    CHECK(shown());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.targetRule", "No target"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    world.target_id = 0;
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "Pet present"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    net::Spawn pet;
+    pet.spawn_id = 22;
+    pet.name = "TestPet";
+    pet.npc = 1;
+    pet.is_pet = true;
+    pet.pet_owner_id = world.player_id;
+    pet.hp_percent = 90;
+    conn.receive_zone_packet_for_test(net::encode(pet));
+    REQUIRE(conn.pets().focused == pet.spawn_id);
+    r.frames(2);
+    CHECK(shown());
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "No pet"));
+    r.frames(2);
+    CHECK_FALSE(shown());
+    conn.receive_zone_packet_for_test(net::encode_delete_spawn(pet.spawn_id));
+    r.frames(2);
+    CHECK(shown());
+    r.t.api->show("HotButtonWnd", false);
+    r.frames(2);
+    CHECK_FALSE(shown());
+}
+
+TEST_CASE("Hotbar Manager HUD: native tile presentation, paging and idle fade follow saved controls") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    Config config;
+    app::ActionsUi actions(config, r.scratch.path() / "hailstone.ini");
+    auto& store = actions.hot_buttons();
+    r.t.host.actions = &actions;
+    r.t.host.hot_buttons = &store;
+    REQUIRE(actions.keymap().bind(static_cast<int>(game::KeyCommand::HOT1_1), 0, {0x10})); // Q
+    net::Item arrows;
+    arrows.id = 8005;
+    arrows.name = "Arrow";
+    arrows.slot = net::ItemSlot::possessions(25);
+    arrows.max_stack = 200;
+    arrows.stack_count = 37;
+    r.t.conn.receive_zone_packet_for_test(net::encode_char_inventory({arrows}));
+    store.current(0, 0) = {game::HotButtonType::InventorySlot, 25, -1, -1, "0000000000000000", 0, "Arrow"};
+    store.current(0, 1) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Sit"};
+    r.t.api->show("HotButtonWnd", true);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "100,100"));
+    const auto bar_setting = [&](std::string_view name, std::string_view value) {
+        REQUIRE(r.lua->set_setting("hud.hotbar.1." + std::string(name), value));
+    };
+    bar_setting("count", "4");
+    bar_setting("rows", "2");
+    bar_setting("actionText", "1");
+    bar_setting("text.1.textSize", "13");
+    bar_setting("text.1.textColor", "#ff0000");
+    bar_setting("text.1.textAnchor", "Top left");
+    bar_setting("text.1.outline", "0");
+    bar_setting("text.2.textSize", "12");
+    bar_setting("text.2.textColor", "#00ff00");
+    bar_setting("text.2.textAnchor", "Bottom left");
+    bar_setting("text.3.textSize", "15");
+    bar_setting("text.3.textColor", "#0000ff");
+    bar_setting("text.3.textAnchor", "Top right");
+    r.frames(2);
+    // The native slot still supplies all content and the real stack count. Give it a synthetic texture handle so
+    // the headless fixture can inspect UVs and the real textured-action label path without loading GPU assets.
+    int fixture_texture = 0;
+    lua_State* lua = r.lua->state();
+    lua_pushlightuserdata(lua, &fixture_texture);
+    lua_setglobal(lua, "hotbarFixtureTexture");
+    REQUIRE(r.run(R"lua(
+local info = hs.HotButtonInfo
+hs.HotButtonInfo = function(w, id, ...)
+  local v = info(w, id, ...)
+  if v.kind == 'item' then
+    v.tex, v.u0, v.v0, v.u1, v.v1 = hotbarFixtureTexture, .1, .2, .3, .4
+  end
+  return v
+end
+local frame = -1
+local function observation()
+  local now = ui.GetFrameCount()
+  if now ~= frame then
+    rendered = { text = {}, filled = {}, borders = {}, hits = {}, triangles = 0 }
+    frame = now
+  end
+  return rendered
+end
+local text, filled, border = ui.DrawText, ui.DrawRectFilled, ui.DrawRect
+local hit, image, triangle = ui.InvisibleButton, ui.DrawImage, ui.DrawTriangleFilled
+ui.DrawText = function(x, y, r, g, b, a, word, size)
+  local t = observation().text
+  t[word] = t[word] or {}
+  table.insert(t[word], {x=x, y=y, r=r, g=g, b=b, a=a, size=size, opacity=ui.GetStyleAlpha()})
+  return text(x, y, r, g, b, a, word, size)
+end
+ui.DrawRectFilled = function(x0, y0, x1, y1, ...)
+  table.insert(observation().filled, {x0, y0, x1, y1})
+  return filled(x0, y0, x1, y1, ...)
+end
+ui.DrawRect = function(x0, y0, x1, y1, ...)
+  table.insert(observation().borders, {x0, y0, x1, y1})
+  return border(x0, y0, x1, y1, ...)
+end
+ui.InvisibleButton = function(id, ...)
+  local clicked = hit(id, ...)
+  observation().hits[id] = {ui.GetItemRect()}
+  return clicked
+end
+ui.DrawImage = function(tex, x0, y0, x1, y1, u0, v0, u1, v1, ...)
+  observation().uv = {u0, v0, u1, v1}
+  return image(tex, x0, y0, x1, y1, u0, v0, u1, v1, ...)
+end
+ui.DrawTriangleFilled = function(...)
+  local probe = observation()
+  probe.triangles = probe.triangles + 1
+  return triangle(...)
+end
+function bounds(slot) return rendered.hits['##HB_Button' .. slot] end
+function exact(rect, list)
+  for _, draw in ipairs(list) do
+    if math.abs(draw[1]-rect[1]) < .1 and math.abs(draw[2]-rect[2]) < .1 and
+        math.abs(draw[3]-rect[3]) < .1 and math.abs(draw[4]-rect[4]) < .1 then return true end
+  end
+  return false
+end
+return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+local t, a = rendered.text, bounds(1)
+local key, name, count = t.Q[1], t.Arrow[2], t['37'][2]
+local midX, midY = (a[1]+a[3])/2, (a[2]+a[4])/2
+return #t.Q == 1 and key.size == 13 and key.r == 1 and key.x < midX and key.y < midY and
+  #t.Arrow == 2 and t.Arrow[1].g == 0 and name.g == 1 and name.size == 12 and name.x < midX and name.y > midY and
+  #t['37'] == 2 and count.b == 1 and count.size == 15 and count.x > midX and count.y < midY
+    )lua") == "true");
+    CHECK(r.run(R"lua(
+local a, empty = bounds(1), bounds(3)
+local rim = {a[1]+.5, a[2]+.5, a[3]-.5, a[4]-.5}
+savedBox, baseUV = a, rendered.uv
+return exact(empty, rendered.filled) and exact(rim, rendered.borders) and rendered.triangles == 2 and not bounds(5)
+    )lua") == "true");
+    REQUIRE(luaL_dostring(lua, "local b=rendered.hits['##hb_page_next']; return (b[1]+b[3])/2, (b[2]+b[4])/2") == LUA_OK);
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(static_cast<float>(lua_tonumber(lua, -2)), static_cast<float>(lua_tonumber(lua, -1)));
+    lua_pop(lua, 2);
+    r.frames(2);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    r.frames(1);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    r.frames(2);
+    CHECK(store.base_page(0) == 1);
+    store.set_page(0, 0);
+    io.AddMousePosEvent(-100, -100);
+
+    bar_setting("zoom", "1");
+    bar_setting("borders", "0");
+    bar_setting("grid", "0");
+    bar_setting("frame", "0");
+    REQUIRE(r.run(R"lua(
+assert(hs.UI.hotbars.SetSetting(1, 'ShowSpinner', false))
+assert(hs.UI.hotbars.SetSetting(1, 'ShowKeyMap', false))
+return true
+    )lua") == "true");
+    bar_setting("actionText", "0");
+    bar_setting("counts", "0");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+local a, empty = bounds(1), bounds(3)
+local rim = {a[1]+.5, a[2]+.5, a[3]-.5, a[4]-.5}
+local uv, text = rendered.uv, rendered.text
+return not exact(empty, rendered.filled) and not exact(rim, rendered.borders) and #rendered.borders == 0 and
+  uv[1] > baseUV[1] and uv[2] > baseUV[2] and uv[3] < baseUV[3] and uv[4] < baseUV[4] and
+  rendered.triangles == 0 and not text.Q and not text.Arrow and not text['37'] and text.Sit ~= nil
+    )lua") == "true");
+
+    bar_setting("flipSlots", "1");
+    bar_setting("flipRows", "1");
+    bar_setting("gap", "12");
+    REQUIRE(r.run("return hs.UI.hotbars.SetSetting(1, 'PercentSize', 125)") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+local a, b, c = bounds(1), bounds(2), bounds(3)
+return a[1] > b[1] and a[2] < c[2] and a[3] - a[1] > savedBox[3] - savedBox[1] and a[1] - b[3] == 12
+    )lua") == "true");
+
+    bar_setting("opacity", "80");
+    bar_setting("fade", "1");
+    bar_setting("fadeOpacity", "25");
+    bar_setting("fadeDelay", "350");
+    REQUIRE(luaL_dostring(lua, "local a=bounds(2); return (a[1]+a[3])/2, (a[2]+a[4])/2") == LUA_OK);
+    const ImVec2 center(static_cast<float>(lua_tonumber(lua, -2)), static_cast<float>(lua_tonumber(lua, -1)));
+    lua_pop(lua, 2);
+    io.AddMousePosEvent(center.x, center.y);
+    r.frames(40);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
+    io.AddMousePosEvent(-100, -100);
+    r.frames(10);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
+    r.frames(50);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .25) < .01") == "true");
+    io.AddMousePosEvent(center.x, center.y);
+    r.frames(40);
+    CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
 }
 
 TEST_CASE("hs.PlaySoundTest: asks the host to play an Individual Sounds option and reports whether it knew it") {

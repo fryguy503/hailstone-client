@@ -12,8 +12,10 @@ Code: `src/app/updater.*` (check, download), `src/app/update_install.*` (install
 
 ## What the player sees
 
-- **The corner.** The login screen's top left corner always shows this build ("Hailstone 0.4.0-alpha") and the
-  updater's word on it (`ui::update_status_text`):
+- **The build.** The login screen always shows this build ("Hailstone 0.4.0-alpha") and the updater's word on it
+  (`ui::update_status_text`). In the Modern pack it is the version button on the top bar: it reads "Update available"
+  when there is one to offer, and its popup holds the rest. In the Gamepad pack it is the top left corner, with the
+  buttons on More options:
   - "Checking for updates...", "Up to date", "Version 0.5.0 is out";
   - "Could not check for updates" (offline, no manifest yet: the reason is only logged);
   - "Not up to date: the update feed went back to 0.6.0 (0.7.0 was out)" (see "A feed that went back");
@@ -21,7 +23,8 @@ Code: `src/app/updater.*` (check, download), `src/app/update_install.*` (install
 
   Under it, **What's new** (this version's part of the shipped `CHANGELOG.md`, or Unreleased for nightlies,
   `core/changelog.h`; greyed when missing) and **GitHub** (CMake `HAILSTONE_PROJECT_PAGE`, in the system browser).
-  The Gamepad pack puts both under More, About Hailstone.
+  In the Modern pack What's new opens as a panel beside the sign-in card. The Gamepad pack puts both under More,
+  About Hailstone.
 
   The `HAILSTONE_DISPLAY_VERSION` build setting controls the label shown at login and in the in-game Help window.
   The updater and add-on compatibility checks still compare `release_version()`.
@@ -79,7 +82,8 @@ hailstone_update setup <scratch-dir> <scratch-dir> <feed-url> <public-key-hex> 0
 - Bastion's Production launcher can use the signed `hailstone-update.txt` on the public `bastion-production-feed`
   branch of `fryguy503/hailstone-client`. Setup and runtime ZIP downloads use the matching versioned GitHub Release
   and remain bound to the signed manifest hashes. The dedicated feed is independent of GitHub Latest.
-- `apply` checks the feed again and downloads the selected package from beside the feed. It verifies the signature,
+- `apply` checks the feed again and downloads the package from the matching GitHub release or channel directory.
+  It verifies the signature,
   package size and hashes of the package and extracted executable before changing files. It returns `installed`,
   `current` or `busy`. Installation defers while a
   client from this folder is running or a previous update is still pending startup confirmation.
@@ -88,7 +92,7 @@ hailstone_update setup <scratch-dir> <scratch-dir> <feed-url> <public-key-hex> 0
   `busy`. Call it once before requesting a one-use ticket. The real client counts an attempt at process startup and
   confirms it on the login screen. While a Hailstone process already holds the running lock, another window does
   not count a separate attempt.
-- `setup` downloads the Windows Setup from beside the signed feed. The optional signed
+- `setup` downloads the Windows Setup from the matching GitHub release or channel directory. The optional signed
   `bastion-setup <size> <sha256> <file>` record binds the versioned Setup file to the channel release. The caller
   supplies one empty, ordinary scratch directory for both directory arguments. The helper writes
   `Hailstone-Setup.exe` after checking its size and digest and reports `status=setup_ready`, `version`,
@@ -278,6 +282,13 @@ shared `journal.txt`, nor removes `previous/` while another rolls back from it:
   install can run while this process does, see below);
 - `retire_old_release_files` waits for the next start.
 
+The lock is also not given when a folder on the path to the lock file could be changed by someone else, and the
+process then acts as if another one held it. A folder is accepted when it belongs to this user or to root and nobody
+else can write to it, when it is sticky (like `/tmp`), or when only its owner and the owner's own private group can
+write to it. That group is one named like the user with no other member, neither listed in it nor having it as
+their primary group, which is what the default umask 002 gives a
+new folder on Debian, Ubuntu and Fedora. A folder anyone can write to, or that a shared group can write to, is refused.
+
 **Every Hailstone running from the folder holds `update/running.lock` shared** (`claim_running`): from its start
 (`update_at_start` takes it before it lets go of the install lock, so no other start counts in between; a box set's
 window and a launcher's ticket launch take it in `main`) until its window, browser helper and plugins are gone. Whatever
@@ -325,9 +336,9 @@ updater and the add-on manager otherwise run as usual.
    `-DHAILSTONE_BROWSER=ON`, on a clean checkout of the release commit (docs/ci.md):
    - Linux x64 in the `hailstone-linux-build:24.04` container (`tools/docker/linux.Dockerfile`), so it runs on
      Ubuntu 24.04 and newer;
-   - Linux arm64 in the same container built for arm64, under QEMU on an x64 machine (`tools/docker/build.sh
-     linux-arm64`, docs/ci.md "Builds in containers"). Its tests are best run natively on an arm64 machine
-     (`--no-test`, then copy the build folder there), as they run slowly under QEMU;
+   - Linux arm64 in the same container built for arm64, natively on an arm64 machine over SSH
+     (`tools/docker/remote_build.sh HOST linux-arm64`, docs/ci.md "Builds on another machine"), which runs its tests
+     there too; or under QEMU on an x64 machine (`tools/docker/build.sh linux-arm64`, slow, the tests most of all);
    - Windows x64 with MSVC under Wine (`tools/docker/msvc_build.sh`, docs/ci.md "MSVC under Wine");
    - macOS arm64 is on hold (docs/plan.md, 0.9) and not part of a release for now. When a test build is wanted, the
      macOS workflow makes it on the release commit (`gh workflow run macos.yml -f ref=<commit>`, docs/ci.md "macOS

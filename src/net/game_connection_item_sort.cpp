@@ -222,6 +222,12 @@ void GameConnection::update_bulk_job(std::int64_t now) {
     };
     auto stop = [&] {
         log::info("bulk item job stopped at item {} of {}", job.next, job.clicks.size());
+        // The job's own item goes back whole to the slot it came from while that is free, so its serial is still there
+        // for a late tribute answer (auto_inventory could merge it into another stack of the same item); anything else
+        // on the cursor, or one whose slot was taken, is put away.
+        const Item* now_held = inventory_.cursor();
+        if (now_held && matches(*now_held) && !inventory_.at(c.slot) && (c.slot.type != kInvBank || bank_))
+            click_slot(c.slot, true, false);
         item_job_.reset();
         if (inventory_.cursor()) auto_inventory();
         chat(ChatEvent::Kind::System, tribute ? "Tribute stopped: your items changed while it ran."

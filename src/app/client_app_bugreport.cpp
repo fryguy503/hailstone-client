@@ -55,15 +55,19 @@ void ClientApp::wire_bug_reports(UiHost& h) {
         h.save_bug_report = [this](BugReport r) { return save_bug_report(std::move(r)); };
         h.crash_report_note = [this](const std::string& note) {
             if (!crash_report_ || !crash_saved_) return;
-            crash_report_->text = note;
-            crash_report_->file = crash_saved_->zip;
-            if (auto saved = app::save_bug_report(*crash_report_, platform::bug_reports_dir())) crash_saved_ = std::move(saved);
+            // Its logs are read, cleaned and packed again: on a thread of its own (poll_crash_note), not the frame's.
+            // A note saved while one is being written goes in once that is done.
+            crash_note_pending_ = note;
+            poll_crash_note();
         };
         h.crash_report_close = [this] {
+            // A note being saved finishes on its own (poll_crash_note drops its result); one waiting is not saved.
+            crash_note_pending_.reset();
             crash_saved_.reset();
             ui_host_.crash_report = nullptr; // not left pointing at the freed report until the next frame
         };
     }
+    poll_crash_note();
     h.crash_report = crash_saved_ ? &*crash_saved_ : nullptr;
 }
 
@@ -81,6 +85,28 @@ void ClientApp::add_private_names(BugReport& r) const {
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
     r.home = platform::home_dir();
+    // Every saved server's address and this login's: a private server's is the player's own (written <server>).
+    std::vector<std::string>& hosts = r.hosts;
+    for (const ServerProfile& p : list_profiles()) hosts.push_back(p.host);
+    for (const ServerProfile& p : login_view_.profiles) hosts.push_back(p.host);
+    hosts.push_back(server_profile_.host);
+    hosts.push_back(opts_.auto_host);
+    std::sort(hosts.begin(), hosts.end());
+    hosts.erase(std::unique(hosts.begin(), hosts.end()), hosts.end());
+}
+
+void ClientApp::poll_crash_note() {
+    using namespace std::chrono_literals;
+    if (crash_note_saving_.valid()) {
+        if (crash_note_saving_.wait_for(0s) != std::future_status::ready) return;
+        // (closed meanwhile: crash_saved_ is gone and stays so)
+        if (auto saved = crash_note_saving_.get(); saved && crash_saved_) crash_saved_ = std::move(saved);
+    }
+    if (!crash_note_pending_ || !crash_report_ || !crash_saved_) return;
+    crash_report_->text = std::move(*crash_note_pending_);
+    crash_note_pending_.reset();
+    crash_report_->file = crash_saved_->zip;
+    crash_note_saving_ = app::save_bug_report_async(*crash_report_, platform::bug_reports_dir());
 }
 
 std::future<std::optional<SavedBugReport>> ClientApp::save_bug_report(BugReport r) {
@@ -97,10 +123,9 @@ void ClientApp::fill_bug_report(BugReport& r) {
         {"GPU", vk_.gpu_description()},
         {"Display", std::format("{}x{}, {:.0f} fps", vk_.swapchain_extent().width, vk_.swapchain_extent().height, fps_)},
         {"UI", ui_name_},
-        {"Server", server_profile_.name.empty() || server_profile_.name == server_profile_.host
-                       ? std::format("{}:{}", server_profile_.host, server_profile_.port)
-                       : std::format("{} ({}:{})", server_profile_.name, server_profile_.host,
-                                     server_profile_.port)},
+        // Its name, not its address: the report is posted in public. One with no name of its own shows its host,
+        // which the redaction (BugReport::hosts) writes <server>.
+        {"Server", server_profile_.name.empty() ? server_profile_.host : server_profile_.name},
         {"World", char_view_.server_name},
     };
     if (conn_) {

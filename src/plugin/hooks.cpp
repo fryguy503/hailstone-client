@@ -6,6 +6,7 @@
 #include <map>
 #include <variant>
 
+#include "core/frame_sections.h"
 #include "core/log.h"
 #include "game/slash_commands.h"
 
@@ -30,6 +31,7 @@ struct Entry {
     std::uint16_t opcode = 0;
     std::string name; // commands: "/name", lower case
     std::uint32_t required = 0;
+    const char* section = nullptr; // pulse and imgui: the performance window's row its time goes to (hook_section)
     std::variant<std::monostate, Hooks::PacketFn, std::function<Flow(ChatLine&)>, std::function<Flow(std::string&)>,
                  std::function<void(std::string_view)>, std::function<void()>, std::function<void(int)>,
                  std::function<void(ZonePhase)>, std::function<void(std::uint32_t, bool)>>
@@ -44,6 +46,16 @@ constexpr int kMaxPacketDepth = 8;
 // script's line passes the hooks twice (mq::Commands::filter sends it on again), and /docommand and the like stop
 // themselves sooner (mq::kMaxNestedCommands), so only a plugin's own command that runs itself gets here.
 constexpr int kMaxCommandDepth = 64;
+
+// The performance window's row for an owner's pulse or imgui hooks (core/frame_sections.h): a plugin's ("plugin:<name>")
+// and a script's ("lua:<name>", "social:<n>") under their kinds, the client's own as "Hooks <owner> <what>".
+const char* hook_section(std::string_view owner, std::string_view what) {
+    namespace fsec = core::frame_sections;
+    if (owner.starts_with("plugin:")) return fsec::named(fsec::kPluginPrefix, owner.substr(7), what);
+    if (owner.starts_with("lua:")) return fsec::named(fsec::kScriptPrefix, owner.substr(4), what);
+    if (owner.starts_with("social:")) return fsec::named(fsec::kScriptPrefix, owner, what);
+    return fsec::named("Hooks ", owner, what);
+}
 
 } // namespace
 
@@ -199,13 +211,21 @@ bool Hooks::reserved_command(std::string_view name) const {
         if (e->alive && e->name == n && std::find(g.begin(), g.end(), e->owner) == g.end()) return true;
     return false;
 }
-void Hooks::on_pulse(Owner owner, std::function<void()> fn) { impl_->add(kPulse, entry(owner, std::move(fn))); }
+void Hooks::on_pulse(Owner owner, std::function<void()> fn) {
+    auto e = entry(owner, std::move(fn));
+    e->section = hook_section(owner_name(owner), "pulse");
+    impl_->add(kPulse, std::move(e));
+}
 void Hooks::on_game_state(Owner owner, std::function<void(int)> fn) { impl_->add(kState, entry(owner, std::move(fn))); }
 void Hooks::on_zone(Owner owner, std::function<void(ZonePhase)> fn) { impl_->add(kZone, entry(owner, std::move(fn))); }
 void Hooks::on_spawn(Owner owner, std::function<void(std::uint32_t, bool)> fn) {
     impl_->add(kSpawn, entry(owner, std::move(fn)));
 }
-void Hooks::on_imgui(Owner owner, std::function<void()> fn) { impl_->add(kImgui, entry(owner, std::move(fn))); }
+void Hooks::on_imgui(Owner owner, std::function<void()> fn) {
+    auto e = entry(owner, std::move(fn));
+    e->section = hook_section(owner_name(owner), "imgui");
+    impl_->add(kImgui, std::move(e));
+}
 
 bool Hooks::has_packet_hooks(Stream stream, Direction dir) const {
     for (const auto& e : impl_->lists[kPacket])
@@ -318,6 +338,7 @@ std::uint32_t Hooks::command_catalog_serial() const { return impl_->command_cata
 
 void Hooks::pulse() {
     impl_->each(kPulse, [](Entry& e) {
+        core::frame_sections::Timed timed(e.section);
         std::get<std::function<void()>>(e.fn)();
         return false;
     });
@@ -352,6 +373,7 @@ bool Hooks::has_spawn_hooks() const {
 
 void Hooks::imgui() {
     impl_->each(kImgui, [](Entry& e) {
+        core::frame_sections::Timed timed(e.section);
         std::get<std::function<void()>>(e.fn)();
         return false;
     });

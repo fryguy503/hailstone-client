@@ -352,7 +352,7 @@ TEST_CASE("Item compare: hs.CompareItem, hs.CompareSlotItem and hs.CompareBagSlo
     CHECK(run(L, "return hs.CompareSlotItem('ItemDisplayWindow', 'Hailstone_Item').slots[1].verdict") == "upgrade");
     CHECK(run(L, "return hs.CompareSlotItem('ItemDisplayWindow#2', 'Hailstone_Item')") == "nil");
     CHECK(run(L, "return hs.CompareSlotItem('NoSuchWindow', 'x')") == "nil");
-    CHECK(run(L, "return hs.CompareBagSlotItem('Bag1', 0)") == "nil");
+    CHECK(run(L, "return hs.CompareBagSlotItem('Pack1', 0)") == "nil");
 
     host.in_game = false;
     CHECK(run(L, "return hs.CompareSlotItem('ItemDisplayWindow', 'Hailstone_Item')") == "nil");

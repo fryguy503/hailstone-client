@@ -218,6 +218,24 @@ TEST_CASE("nav: a goal on a floor over the hall is reached by the way up, not by
     CHECK(cut.points.back().x < 41.0f);
 }
 
+TEST_CASE("nav: a ledge dropped off is not a way up: a goal on it from below ends on the floor, short of it") {
+    Scene s;
+    s.floor(0, 0, 60, 40, 0);
+    s.wall_box(5, 5, 20, 20, 0, 12); // only a drop joins its top to the floor
+    auto z = built(s);
+    nav::PathResult down = z->mesh().find_path({12, 12, 12}, {50, 30, 0});
+    REQUIRE(down.found());
+    CHECK_FALSE(down.partial);
+    // Up: the drop's link goes one way, so the ledge's top is not reachable and the end stays on the floor. Asked
+    // twice, the second from the index the first built.
+    for (int i = 0; i < 2; ++i) {
+        nav::PathResult up = z->mesh().find_path({50, 30, 0}, {12, 12, 12});
+        REQUIRE(up.found());
+        CHECK(up.partial);
+        CHECK(up.points.back().z < 1.0f);
+    }
+}
+
 TEST_CASE("nav: a swimmer aims a little on along the path, at its height there") {
     nav::PathFollower f;
     // A floor path under water: down a slope from (0, 0, 0) to (20, 0, -10), then flat to (40, 0, -10), then straight
@@ -264,6 +282,124 @@ TEST_CASE("nav: a corner or an end over or under the character is not reached by
     s.start({{0, 0, 0}, {5, 0, 15}}, 2.0f, false);
     s.step({5, 0, 0}, 0.0);
     CHECK(s.state() == nav::FollowState::Arrived);
+}
+
+TEST_CASE("nav: a flat walk's points its height rule picks are still reached only at their height") {
+    // /afollow's trail: flat, but its points in the water (here, under z 0) keep their depth.
+    auto wet = [](const glm::vec3& p) { return p.z < 0.0f; };
+    nav::PathFollower f;
+    f.start({{0, 0, 0}, {10, 0, 0}, {20, 0, -20}, {30, 0, -20}}, 2.0f, false);
+    f.set_height_rule(wet);
+    f.step({10, 0, 5}, 0.0);
+    CHECK(f.next() == 2); // a dry corner: reached across, 5 over it
+    f.step({20, 0, 0}, 0.1);
+    CHECK(f.next() == 2); // a wet one: not by swimming 20 over it
+    f.step({20, 0, -15}, 0.2);
+    CHECK(f.next() == 3); // within 8 of its depth
+    f.step({30, 0, 0}, 0.3);
+    CHECK(f.state() == nav::FollowState::Moving); // nor the wet end from the surface
+    f.step({30, 0, -18}, 0.4);
+    CHECK(f.state() == nav::FollowState::Arrived);
+    // Kept by a fresh path to the same goal.
+    f.start({{0, 0, 0}, {20, 0, -20}, {30, 0, -20}}, 2.0f, false);
+    f.replace({{0, 0, 0}, {20, 0, -20}, {30, 0, -20}}, false);
+    f.step({20, 0, 0}, 1.0);
+    CHECK(f.next() == 1);
+    // Without the rule, flat is flat.
+    f.set_height_rule(nullptr);
+    f.step({20, 0, 0}, 1.1);
+    CHECK(f.next() == 2);
+}
+
+TEST_CASE("nav: a spawn walk's end may be up to its own height allowance over the feet; a corner keeps 8") {
+    // The end 12 over the feet (a levitating spawn): past the 8 a corner allows, so no arrival by default...
+    nav::PathFollower p;
+    p.start({{0, 0, 0}, {5, 0, 12}}, 2.0f);
+    p.step({5, 0, 0}, 0.0);
+    CHECK(p.state() == nav::FollowState::Moving);
+    // ... but within a spawn walk's 15 (Navigator: kSpawnArriveHeight), under it or over it.
+    nav::PathFollower s;
+    s.start({{0, 0, 0}, {5, 0, 12}}, 2.0f);
+    s.set_arrive_height(15.0f);
+    s.step({5, 0, 0}, 0.0);
+    CHECK(s.state() == nav::FollowState::Arrived);
+    nav::PathFollower under;
+    under.start({{0, 0, 20}, {5, 0, 6}}, 2.0f);
+    under.set_arrive_height(15.0f);
+    under.step({5, 0, 20}, 0.0);
+    CHECK(under.state() == nav::FollowState::Arrived);
+    // Not past it: 16 over stays a walk.
+    nav::PathFollower far;
+    far.start({{0, 0, 0}, {5, 0, 16}}, 2.0f);
+    far.set_arrive_height(15.0f);
+    far.step({5, 0, 0}, 0.0);
+    CHECK(far.state() == nav::FollowState::Moving);
+    // Along the path (corners still ahead, within the distance of the end): the same allowance.
+    nav::PathFollower along;
+    along.start({{0, 0, 0}, {3, 0, 0}, {6, 0, 12}}, 10.0f);
+    along.set_arrive_height(15.0f);
+    along.step({0, 0, 0}, 0.0);
+    CHECK(along.state() == nav::FollowState::Arrived);
+    // A new start goes back to the corners' 8.
+    s.start({{0, 0, 0}, {5, 0, 12}}, 2.0f);
+    s.step({5, 0, 0}, 1.0);
+    CHECK(s.state() == nav::FollowState::Moving);
+}
+
+TEST_CASE("nav: levitating downhill, corners and the end below the feet are reached across") {
+    // Downhill: the corners drop 12 at a time, and the levitating body floats over them.
+    const std::vector<glm::vec3> hill{{0, 0, 0}, {10, 0, -12}, {20, 0, -24}, {30, 0, -36}};
+    // (Over each by up to 20: levitate_drop. Deeper is the next test's.)
+    // Not levitating, 12 over the corner is not at it: it stays the aim.
+    nav::PathFollower walk;
+    walk.start(hill, 2.0f);
+    walk.step({10, 0, 0}, 0.0);
+    CHECK(walk.next() == 1);
+    // Levitating, over it is past it, and so on down to the end, which is reached over it too.
+    nav::PathFollower lev;
+    lev.start(hill, 2.0f);
+    lev.set_levitating(true);
+    lev.step({10, 0, 0}, 0.0);
+    CHECK(lev.next() == 2);
+    lev.step({20, 0, -6}, 0.1);
+    CHECK(lev.next() == 3);
+    lev.step({30, 0, -18}, 0.2);
+    CHECK(lev.state() == nav::FollowState::Arrived);
+    // A point above still needs its height: an end 12 up is not reached from under it, levitating or not.
+    nav::PathFollower up;
+    up.start({{0, 0, 0}, {5, 0, 12}}, 2.0f);
+    up.set_levitating(true);
+    up.step({5, 0, 0}, 0.0);
+    CHECK(up.state() == nav::FollowState::Moving);
+    // Set each step: no longer levitating, the end below is held to its height again.
+    nav::PathFollower landed;
+    landed.start({{0, 0, 0}, {5, 0, -18}}, 2.0f);
+    landed.set_levitating(true);
+    landed.set_levitating(false);
+    landed.step({5, 0, 0}, 0.0);
+    CHECK(landed.state() == nav::FollowState::Moving);
+    landed.set_levitating(true);
+    landed.step({5, 0, 0}, 0.1);
+    CHECK(landed.state() == nav::FollowState::Arrived);
+}
+
+TEST_CASE("nav: levitating, a floor far below is not reached by floating over it") {
+    // A goal on the level beneath, 30 down: passing over it is not arriving, and its corner stays the aim.
+    nav::PathFollower lev;
+    lev.start({{0, 0, 0}, {10, 0, 0}, {10, 0, -30}, {20, 0, -30}}, 2.0f);
+    lev.set_levitating(true);
+    lev.step({10, 0, 0}, 0.0);
+    CHECK(lev.next() == 2); // past the stair's top, level with the feet: its foot is the aim
+    lev.step({10, 0, -1}, 0.1);
+    CHECK(lev.next() == 2); // its foot, 29 down, is not passed from over it
+    lev.step({20, 0, -1}, 0.2);
+    CHECK(lev.state() == nav::FollowState::Moving); // nor is the end
+    lev.step({20, 0, -12}, 0.3);
+    CHECK(lev.state() == nav::FollowState::Moving); // still the stair's foot to pass
+    lev.step({10, 0, -12}, 0.4);
+    CHECK(lev.next() == 3);
+    lev.step({20, 0, -12}, 0.5);
+    CHECK(lev.state() == nav::FollowState::Arrived); // 18 over the end, within 20
 }
 
 TEST_CASE("nav: ground steeper than the slope limit is not walkable") {
@@ -647,11 +783,14 @@ struct NavHarness {
     }()};
     glm::vec3 feet{20, 20, 0};
     double now = 0.0;
+    bool sitting = false; // the player sits: it cannot move until it stands (SteerOutput::stand)
     nav::SteerOutput frame(bool player_input = false) {
         app::Navigator::Frame f;
         f.feet = feet;
         f.now = now;
         f.player_input = player_input;
+        f.can_move = !sitting;
+        f.sitting = sitting;
         nav::SteerOutput o = nav.frame(f);
         feet = move(feet, o, 15.0f, 0.05f);
         now += 0.05;
@@ -707,6 +846,22 @@ TEST_CASE("nav: with prebuild, a zone with no cache starts building its mesh at 
         std::this_thread::yield();
     }
     CHECK(nav.status().mesh_complete);
+}
+
+TEST_CASE("nav: a /nav walk stands a sitting player up, then walks") {
+    NavHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    REQUIRE(h.nav.go_to_point({80, 20, 0}, 2.0f, "the far side", false).empty());
+    h.sitting = true;
+    const nav::SteerOutput o = h.frame();
+    CHECK(o.stand);
+    CHECK_FALSE(o.active);
+    CHECK(h.feet == glm::vec3(20, 20, 0));
+    CHECK(h.nav.status().active); // still on its way
+    h.sitting = false;
+    h.run();
+    CHECK_FALSE(h.nav.status().active);
+    CHECK(glm::length(glm::vec2(h.feet) - glm::vec2(80, 20)) <= 2.5f);
 }
 
 TEST_CASE("nav: a walk to ground the mesh cannot reach says so, and how far short it stopped") {
@@ -865,6 +1020,7 @@ struct StickHarness {
     }()};
     glm::vec3 feet{20, 20, 0};
     double now = 0.0;
+    bool sitting = false; // the player sits: it cannot move until it stands (SteerOutput::stand)
     StickHarness() {
         mob.id = 7;
         mob.name = "a_gnoll01";
@@ -876,6 +1032,8 @@ struct StickHarness {
         f.feet = feet;
         f.now = now;
         f.player_input = player_input;
+        f.can_move = !sitting;
+        f.sitting = sitting;
         nav::SteerOutput o = nav.frame(f);
         feet = move(feet, o, 15.0f, 0.05f);
         now += 0.05;
@@ -884,6 +1042,35 @@ struct StickHarness {
     float away() const { return glm::length(glm::vec2(feet - mob.position)); }
 };
 } // namespace
+
+TEST_CASE("nav: a spawn on a floor the mesh has no way up to is not reached from under it; one floating is") {
+    // A balcony 12 up with no stairs: the walk can only end under the spawn on it.
+    auto under_balcony = [](std::uint8_t fly_mode) {
+        StickHarness h;
+        Scene s;
+        s.floor(0, 0, 100, 100, 0);
+        s.floor(50, 60, 100, 100, 12);
+        h.collision = s.collision();
+        h.mob.position = {75, 80, 12};
+        h.mob.fly_mode = fly_mode;
+        h.nav.zone_loaded(h.collision, nullptr, {});
+        REQUIRE(h.nav.go_to_spawn(7, 5).empty()); // (the mesh is built for a walk)
+        auto wall_clock = std::chrono::steady_clock::now();
+        while (!h.nav.status().mesh_complete && std::chrono::steady_clock::now() - wall_clock < std::chrono::seconds(30)) {
+            app::Navigator::Frame f;
+            f.feet = h.feet;
+            h.nav.frame(f);
+            std::this_thread::yield();
+        }
+        for (double end = h.now + 60.0; h.nav.status().active && h.now < end;) h.frame();
+        CHECK_FALSE(h.nav.status().active);
+        for (const std::string& line : h.chat)
+            if (line.find("below a_gnoll01: the mesh has no way up there") != std::string::npos) return true;
+        return false;
+    };
+    CHECK(under_balcony(0));  // standing on it: another floor, as a point's walk (8)
+    CHECK_FALSE(under_balcony(2)); // levitating 12 over the floor below: within a spawn walk's 15
+}
 
 TEST_CASE("nav: a Find-owned walk retires before movement while replacement navigation keeps its own lifetime") {
     StickHarness h;
@@ -1010,6 +1197,52 @@ TEST_CASE("nav: /stick closes to inside melee range, holds facing the spawn, fol
     CHECK_FALSE(h.frame(true).active);
     CHECK(h.nav.status().stick_spawn == 0);
     CHECK(h.chat.back() == "You are no longer sticking to anything.");
+}
+
+TEST_CASE("nav: a sitting player is stood up when /stick or /afollow must move, and left sitting in range") {
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    REQUIRE(h.nav.stick(7, {}).empty());
+    // 30 away and sitting: stood up, nothing else steered, asked again only after a second.
+    h.sitting = true;
+    nav::SteerOutput o = h.frame();
+    CHECK(o.stand);
+    CHECK_FALSE(o.active);
+    CHECK(h.feet == glm::vec3(20, 20, 0));
+    for (int i = 0; i < 15; ++i) CHECK_FALSE(h.frame().stand); // (0.75 s)
+    bool again = false;
+    for (int i = 0; i < 10; ++i) again |= h.frame().stand;
+    CHECK(again);
+    // Standing: after it, as ever.
+    h.sitting = false;
+    for (int i = 0; i < 200 && h.away() > 6.0f; ++i) CHECK(h.frame().active);
+    CHECK(h.away() <= 6.0f);
+    // Sitting in range (meditating beside it): left sitting, not turned.
+    h.sitting = true;
+    for (int i = 0; i < 40; ++i) {
+        o = h.frame();
+        CHECK_FALSE(o.stand);
+        CHECK_FALSE(o.active);
+    }
+    // Paused, nothing; it walks off: stood up to go after it.
+    h.mob.position = {30, 75, 0};
+    h.nav.set_paused(true);
+    for (int i = 0; i < 40; ++i) CHECK_FALSE(h.frame().stand);
+    h.nav.set_paused(false);
+    CHECK(h.frame().stand);
+    h.nav.stop("");
+
+    // /afollow the same: far along the trail, stood up; within its distance, left sitting.
+    StickHarness a;
+    a.nav.zone_loaded(a.collision, nullptr, {});
+    REQUIRE(a.nav.afollow(7, {10.0f, true}).empty());
+    a.sitting = true;
+    CHECK(a.frame().stand);
+    a.sitting = false;
+    for (int i = 0; i < 400 && a.nav.status().afollow_length > 10.0f; ++i) a.frame();
+    REQUIRE(a.nav.status().afollow_length <= 10.0f);
+    a.sitting = true;
+    for (int i = 0; i < 40; ++i) CHECK_FALSE(a.frame().stand);
 }
 
 TEST_CASE("nav: /stick goes round a wall over the mesh, and ends when the spawn dies") {
@@ -1146,6 +1379,211 @@ TEST_CASE("nav: /afollow walks a gone spawn's trail to its end, then ends; a wal
     CHECK(h.nav.status().afollow_spawn == 0);
 }
 
+TEST_CASE("nav: /afollow levitating holds the move-down key while the trail or the spawn is lower") {
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.position = {20, 60, 5}; // levitating, sunk to 5 over the floor
+    REQUIRE(h.nav.afollow(7, {10.0f, true}).empty());
+    auto frame = [&](const glm::vec3& feet, bool levitating) {
+        app::Navigator::Frame f;
+        f.feet = feet;
+        f.now = h.now += 0.05;
+        f.levitating = levitating;
+        return h.nav.frame(f);
+    };
+    // Walking the trail, floating far over it: forward, and down.
+    nav::SteerOutput o = frame({20, 20, 40}, true);
+    CHECK(o.active);
+    CHECK(o.forward);
+    CHECK(o.move_down);
+    // At its height: not down (a levitating body cannot rise, so higher is not acted on either).
+    o = frame({20, 20, 5}, true);
+    CHECK(o.forward);
+    CHECK_FALSE(o.move_down);
+    // Not levitating: never.
+    o = frame({20, 20, 40}, false);
+    CHECK_FALSE(o.move_down);
+    // Near enough across: held, and still down to the spawn's height.
+    o = frame({20, 55, 20}, true);
+    CHECK_FALSE(o.active);
+    CHECK(o.move_down);
+    o = frame({20, 55, 6}, true);
+    CHECK_FALSE(o.move_down);
+    h.mob.position.z = 30; // over the player: nothing (no way up)
+    CHECK_FALSE(frame({20, 55, 20}, true).move_down);
+}
+
+TEST_CASE("nav: /afollow takes a levitating spawn's height from its updates, not from where the steps landed it") {
+    // A player's height is its updates' (the drawn one can lag or lead them between updates): here its drawn
+    // position says 0 while its last update said it floats at 20. Followed at 20, nothing sinks.
+    StickHarness h;
+    h.mob.is_npc = false;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.position = {20, 60, 0};
+    h.mob.update_position = glm::vec3(20, 60, 20);
+    REQUIRE(h.nav.afollow(7, {10.0f, true}).empty());
+    auto frame = [&](const glm::vec3& feet) {
+        app::Navigator::Frame f;
+        f.feet = feet;
+        f.now = h.now += 0.05;
+        f.levitating = true;
+        return h.nav.frame(f);
+    };
+    nav::SteerOutput o = frame({20, 20, 20});
+    CHECK(o.forward);
+    CHECK_FALSE(o.move_down);
+    for (int i = 0; i < 4; ++i) { // it walks on, still at 20 by its updates, landed at 0 by the steps
+        h.mob.position.y += 6.0f;
+        h.mob.update_position->y += 6.0f;
+        o = frame({20, 20, 20});
+        CHECK_FALSE(o.move_down);
+    }
+    CHECK_FALSE(frame({20, 80, 20}).move_down); // holding beside it
+    // Its updates say it sank: down after it.
+    h.mob.update_position->z = 8.0f;
+    CHECK(frame({20, 80, 20}).move_down);
+}
+
+TEST_CASE("nav: /afollow's trail is where the spawn's updates put it, not where the steps between them ran on to") {
+    // Seen in game with a swimmer: the steps between updates moved it on far faster than it went (up to 35 ahead),
+    // and each update snapped it back. The trail keeps to the updates: no points ahead of it, none doubling back.
+    StickHarness h;
+    h.mob.is_npc = false;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.position = {20, 40, 0};
+    h.mob.update_position = h.mob.position;
+    REQUIRE(h.nav.afollow(7, {10.0f, true}).empty());
+    float furthest = 0.0f;
+    for (int u = 0; u < 6; ++u) {
+        h.mob.update_position->y += 2.0f; // the update: 2 on (south of the wall, x 20)
+        h.mob.position = *h.mob.update_position;
+        for (int i = 0; i < 4; ++i) {
+            h.mob.position.y += 8.0f; // the steps run on
+            h.frame();
+            furthest = std::max(furthest, h.feet.y);
+        }
+    }
+    CHECK(h.mob.update_position->y == doctest::Approx(52.0f));
+    for (int i = 0; i < 100; ++i) { // no more updates: it is drawn on ahead still
+        h.frame();
+        furthest = std::max(furthest, h.feet.y);
+    }
+    CHECK(furthest <= 52.0f + 1.0f); // never sent past where it was
+    CHECK(h.nav.status().afollow_length <= 10.0f + 1.0f);
+    CHECK_FALSE(h.nav.status().afollow_waiting_warp);
+}
+
+TEST_CASE("nav: /afollow's trail of an NPC is where it is drawn: its updates come about every 5 s while it moves") {
+    // EQEmu's MobMovementManager sends a moving NPC's update when it starts and then only every 5 s: at 25 a second,
+    // 125 apart, which the trail would take for a warp. Its drawn place is followed, without a stop.
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.update_position = h.mob.position;
+    REQUIRE(h.nav.afollow(7, {10.0f, true}).empty());
+    Route route;
+    bool waited = false;
+    for (int i = 1; i < 2000 && route.step(h.mob, 25.0f, 0.05f); ++i) {
+        if (i % 100 == 0) h.mob.update_position = h.mob.position; // every 5 s
+        h.frame();
+        waited |= h.nav.status().afollow_waiting_warp;
+    }
+    CHECK_FALSE(waited);
+    for (int i = 0; i < 400 && h.nav.status().afollow_length > 10.0f; ++i) h.frame();
+    CHECK(h.nav.status().afollow_length <= 10.0f);
+    CHECK(h.feet.x > 55.0f); // round the wall after it
+    CHECK(h.nav.status().afollow_spawn == 7);
+}
+
+TEST_CASE("nav: /afollow's trail of a player on a boat is where it is drawn, carried by the boat") {
+    // A rider standing on the deck sends no update while the boat carries it (game/boats.h): its last update's place
+    // stays where it boarded, its drawn one follows the boat.
+    StickHarness h;
+    h.mob.is_npc = false;
+    h.mob.on_vehicle = 3;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.update_position = h.mob.position;
+    REQUIRE(h.nav.afollow(7, {10.0f, true}).empty());
+    Route route;
+    for (int i = 0; i < 2000 && route.step(h.mob, 10.0f, 0.05f); ++i) h.frame();
+    for (int i = 0; i < 400 && h.nav.status().afollow_length > 10.0f; ++i) h.frame();
+    CHECK(h.nav.status().afollow_length <= 10.0f);
+    CHECK(h.feet.x > 55.0f);
+}
+
+TEST_CASE("nav: /afollow waiting where the spawn warped goes on once the spawn itself is back near") {
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    h.mob.position = {20, 40, 0};
+    REQUIRE(h.nav.afollow(7, {5.0f, true}).empty());
+    for (int i = 0; i < 40; ++i) {
+        h.mob.position.y += 0.5f;
+        h.frame();
+    }
+    // Far off (a jump past 100), then back towards the player by another way, and beside it.
+    h.mob.position = {80, 200, 0};
+    for (int i = 0; i < 200; ++i) h.frame();
+    REQUIRE(h.nav.status().afollow_waiting_warp);
+    // Before, the wait held for as long as the trail's first point after the warp was far, the spawn beside the
+    // player or not (seen in game: a follower stayed put while its leader swam past it).
+    float furthest = 0.0f;
+    for (float y = 195.0f; y >= 70.0f; y -= 5.0f) {
+        h.mob.position = {80, y, 0};
+        h.frame();
+        furthest = std::max(furthest, h.feet.y);
+    }
+    CHECK_FALSE(h.nav.status().afollow_waiting_warp);
+    for (int i = 0; i < 800 && h.nav.status().afollow_length > 5.0f; ++i) {
+        h.frame();
+        furthest = std::max(furthest, h.feet.y);
+    }
+    CHECK(h.nav.status().afollow_length <= 5.0f);
+    CHECK(furthest < 150.0f); // joined where the trail came near, not walked out to where it warped to
+    CHECK(h.nav.status().afollow_spawn == 7);
+}
+
+TEST_CASE("nav: /afollow debug's trace logs the player's own place, and while following the spawn and the walk") {
+    hailstone::test::ScratchDir logs("afollow_trace");
+    const std::filesystem::path log_file = logs.path() / "trace.log";
+    auto logged = [&] {
+        log::close_file();
+        std::string text;
+        {
+            // Closed before the log opens it again: on Windows an open handle keeps open_file from rotating the
+            // file, and the log would go to trace.<pid>.log instead.
+            std::ifstream in(log_file);
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        REQUIRE(log::open_file(log_file));
+        return text;
+    };
+    REQUIRE(log::open_file(log_file));
+    StickHarness h;
+    h.nav.zone_loaded(h.collision, nullptr, {});
+    // Off: nothing.
+    h.frame();
+    CHECK(logged().find("afollow trace: ") == std::string::npos);
+    // On, following nothing (a leader's own log): its place.
+    h.nav.set_afollow_trace(true);
+    CHECK(h.nav.afollow_trace());
+    h.frame();
+    CHECK(logged().find(" idle feet=(20.0, 20.0, 0.0)") != std::string::npos);
+    // Following: the spawn, the trail, the walk's corner and the steering.
+    REQUIRE(h.nav.afollow(7, {5.0f, true}).empty());
+    for (int i = 0; i < 20; ++i) {
+        h.mob.position.y += 0.5f;
+        h.frame();
+    }
+    const std::string text = logged();
+    CHECK(text.find(" | leader=(20.0, ") != std::string::npos);
+    CHECK(text.find(" want=5.0 trail=") != std::string::npos);
+    CHECK(text.find(" | next=") != std::string::npos);
+    CHECK(text.find(" | steer active=1 ") != std::string::npos);
+    h.nav.set_afollow_trace(false);
+    CHECK_FALSE(h.nav.afollow_trace());
+    CHECK(logged().find("afollow trace: off") != std::string::npos);
+    log::close_file();
+}
+
 TEST_CASE("nav: /afollow waits where the spawn warped, and goes on once the player warps too") {
     StickHarness h;
     h.nav.zone_loaded(h.collision, nullptr, {});
@@ -1210,6 +1648,9 @@ struct FakeNav : nav::NavControl {
         return {};
     }
     void afollow_off(std::string_view) override { calls.push_back({"afollow_off"}); }
+    bool trace = false; // set_afollow_trace's
+    void set_afollow_trace(bool on) override { trace = on; }
+    bool afollow_trace() const override { return trace; }
     void stop(std::string_view) override { calls.push_back({"stop"}); }
     void set_paused(bool p) override { paused = p; }
     nav::NavStatus status() const override {
@@ -1329,6 +1770,40 @@ TEST_CASE("nav: /nav's destinations, options and controls") {
     CHECK(h.nav.calls.size() == calls);
     h.run("/nav bogus");
     CHECK(h.printed.back() == "[Nav] Unknown /nav command: bogus (/nav help)");
+}
+
+TEST_CASE("nav: /nav's log=<level> quiets its own lines, as MQ2Nav's, and is no part of a name") {
+    MqHost h;
+    h.run("/nav id 10 distance=15");
+    CHECK(h.printed.back() == "[Nav] Navigating to a_rat01.");
+    h.printed.clear();
+    // E3's line: the walk starts, at the distance, with no "Navigating to" (an info line) at warning.
+    h.run("/nav id 10 distance=15 log=warning");
+    REQUIRE_FALSE(h.nav.calls.empty());
+    CHECK(h.nav.calls.back().what == "spawn");
+    CHECK(h.nav.calls.back().id == 10);
+    CHECK(h.nav.calls.back().distance == 15.0f);
+    CHECK(h.printed.empty());
+    // An error still shows at warning and error, not at critical or off.
+    h.run("/nav id 9999 log=WARNING");
+    REQUIRE(h.printed.size() == 1);
+    CHECK(h.printed.back() == "[Nav] No such spawn.");
+    h.run("/nav id 9999 log=error");
+    CHECK(h.printed.size() == 2);
+    h.run("/nav id 9999 log=critical");
+    h.run("/nav id 9999 log=off");
+    h.run("/nav stop log=warning"); // stopping is an info line too
+    h.run("/nav pause log=error");
+    CHECK(h.printed.size() == 2);
+    // A level it does not know is info, as MQ2Nav's ExtractLogLevel; debug and trace show what info does.
+    h.run("/nav id 10 log=loud");
+    CHECK(h.printed.back() == "[Nav] Navigating to a_rat01.");
+    h.run("/nav id 10 log=debug");
+    CHECK(h.printed.size() == 4);
+    // Taken off the line: a spawn search does not look for "log=warning" too.
+    h.run("/nav spawn npc Fippy log=warning");
+    CHECK(h.nav.calls.back().id == 11);
+    CHECK(h.printed.size() == 4);
 }
 
 TEST_CASE("nav: /nav door's click on arrival needs 'actions'; the walk alone needs 'move'") {
@@ -1716,6 +2191,22 @@ TEST_CASE("nav: /afollow's words, as E3 sends them, and the AdvPath TLO") {
     CHECK(h.printed.back().starts_with("[AFollow]"));
     h.run("/afollow sideways");
     CHECK(h.printed.back().starts_with("Usage: /afollow"));
+    // debug: the trace, on and off, switched alone; it starts no follow.
+    const std::size_t before_debug = h.nav.calls.size();
+    h.run("/afollow debug");
+    CHECK(h.nav.trace);
+    CHECK(h.printed.back().starts_with("[AFollow] Debug trace on"));
+    h.run("/afollow debug");
+    CHECK_FALSE(h.nav.trace);
+    h.run("/afollow debug on");
+    h.run("/afollow debug on");
+    CHECK(h.nav.trace);
+    h.run("/afollow debug off");
+    CHECK_FALSE(h.nav.trace);
+    CHECK(h.printed.back() == "[AFollow] Debug trace off.");
+    h.run("/afollow debug maybe");
+    CHECK(h.printed.back() == "Usage: /afollow debug [on|off]");
+    CHECK(h.nav.calls.size() == before_debug);
     CHECK(h.nav.calls.size() == n);
     h.run("/afollow off");
     n = h.nav.calls.size();
@@ -1737,6 +2228,12 @@ TEST_CASE("nav: the Navigation TLO") {
     CHECK(h.p("${Navigation.TilesBuilt}/${Navigation.TilesTotal}") == "3/4");
     CHECK(h.p("${Navigation.PathExists[id 10]}") == "TRUE");
     CHECK(h.p("${Navigation.PathExists[locxyz 5000 0 0]}") == "FALSE");
+    // MQ2Nav's "spawn <search>", as /nav takes it: the keyword is no part of the search, nor a "|" options tail.
+    CHECK(h.p("${Navigation.PathExists[spawn npc a_rat01]}") == "TRUE");
+    CHECK(h.p("${Navigation.PathExists[SPAWN a_rat01 | dist=10]}") == "TRUE");
+    CHECK(h.p("${Navigation.PathExists[spawn id 10]}") == "TRUE");
+    CHECK(h.p("${Navigation.PathExists[spawn nobody_here]}") == "FALSE");
+    CHECK(h.p("${Navigation.PathLength[spawn nobody_here]}") == "-1.00");
     CHECK(h.p("${Navigation.PathLength[locxyz 5000 0 0]}") == "-1.00");
     CHECK(h.p("${Navigation.PathLength[loc 0 3 4]}") == "5.00");
     h.ctx.nav = nullptr;
@@ -2035,6 +2532,50 @@ TEST_CASE("nav: water: the look pitch while swimming") {
     // Deeper, the same corner is risen to.
     f.feet = {50, 20, -15};
     CHECK(*nav.swim_pitch(f, {60, 20, -1}) > 0.3f);
+}
+
+TEST_CASE("nav: /afollow in the water holds near the spawn across but swims up or down to its depth") {
+    WaterScene w;
+    game::CollisionMesh collision = w.scene.collision();
+    game::Spawn mob;
+    mob.id = 7;
+    mob.name = "a_fish01";
+    mob.is_npc = true;
+    mob.position = {60, 20, -25}; // feet at -25 (no avatar height here), down in the trench
+    app::Navigator::Env env;
+    env.spawn = [&mob](std::uint32_t id) -> const game::Spawn* { return id == mob.id ? &mob : nullptr; };
+    app::Navigator nav{std::move(env)};
+    nav.zone_loaded(collision, &w.regions, {});
+    REQUIRE(nav.afollow(7, {10.0f, true}).empty());
+    app::Navigator::Frame f;
+    f.feet = {55, 20, -5}; // 5 across: near enough, but 20 over it
+    f.swimming = true;
+    f.head_under = true;
+    nav::SteerOutput o = nav.frame(f);
+    CHECK(o.active);
+    CHECK(o.vertical_only);
+    CHECK_FALSE(o.forward);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch < -1.0f); // straight down
+    // Deeper than it: up.
+    f.feet = {55, 20, -35};
+    o = nav.frame(f);
+    CHECK(o.vertical_only);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch > 1.0f);
+    // At its depth: held, nothing steered.
+    f.feet = {55, 20, -25.5f};
+    CHECK_FALSE(nav.frame(f).active);
+    // Out of breath: up, whatever its depth.
+    f.feet = {55, 20, -5};
+    f.air = 0.2f;
+    o = nav.frame(f);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch > 0.9f);
+    // Not swimming (the spawn's depth cannot be swum to): left alone.
+    f.air = 1.0f;
+    f.swimming = false;
+    CHECK_FALSE(nav.frame(f).active);
 }
 
 TEST_CASE("nav: links: a drop into water that comes up near the ledge goes both ways, landing on the floor under it") {

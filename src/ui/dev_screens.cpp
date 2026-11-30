@@ -16,6 +16,7 @@
 #include <imgui_stdlib.h>
 
 #include "core/ascii_case.h"
+#include "core/character_copy.h"
 #include "core/config.h"
 #include "core/wipe.h"
 #include "game/chat_windows.h"
@@ -467,9 +468,15 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open) {
         if (!o.description.empty()) ImGui::TextWrapped("%s", o.description.c_str());
         if (o.autoload) ImGui::TextWrapped("Starts automatically when enabled. Manage it from My add-ons.");
         if (!o.installed_version.empty()) ImGui::Text("Installed now: %s", o.installed_version.c_str());
+        if (!o.needed_by.empty())
+            ImGui::TextDisabled("%s names it: install it only if you want it too.", o.needed_by.c_str());
         if (o.kind != "tool" && o.kind != "upscaler" && o.kind != "ui") {
             ImGui::TextUnformatted("It asks to:");
             list(o.caps);
+        }
+        if (!o.needs.empty()) {
+            ImGui::TextUnformatted("Other add-ons:");
+            list(o.needs);
         }
         ImGui::TextWrapped("%s", o.key.empty() ? "Not signed: later versions are taken from whoever controls the "
                                                  "repository."
@@ -962,14 +969,13 @@ LoginAction login_screen(LoginView& view) {
                                             : "There is no system keyring Hailstone can use (libsecret, the Credential "
                                               "Manager or the Keychain), so no password is saved.");
         if (picked && !view.accounts.empty()) {
-            // The box set: the ticked accounts log in together, each in its own window (Log in box).
+            // The saved accounts (the box sets are the UI packs' screens: core/box_sets.h).
             label("Accounts");
             constexpr ImGuiTableFlags kTable =
                 ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_SizingFixedFit;
             const float em = ImGui::GetFontSize();
             std::optional<std::string> forget;
-            if (ImGui::BeginTable("accounts", 5, kTable, ImVec2(field_w, 0.0f))) {
-                ImGui::TableSetupColumn("Box");
+            if (ImGui::BeginTable("accounts", 4, kTable, ImVec2(field_w, 0.0f))) {
                 ImGui::TableSetupColumn("Account", ImGuiTableColumnFlags_WidthStretch);
                 ImGui::TableSetupColumn("World", ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
                 ImGui::TableSetupColumn("Character", ImGuiTableColumnFlags_WidthFixed, em * 6.5f);
@@ -978,18 +984,6 @@ LoginAction login_screen(LoginView& view) {
                 for (auto& a : view.accounts) {
                     ImGui::PushID(a.username.c_str());
                     ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    const bool can_box = a.save_password && keyring;
-                    ImGui::BeginDisabled(!can_box);
-                    bool box = a.box && can_box;
-                    if (ImGui::Checkbox("##box", &box)) {
-                        a.box = box;
-                        action = LoginAction::AccountsChanged;
-                    }
-                    ImGui::EndDisabled();
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("%s", can_box ? "In the box set: Log in box starts a window for it."
-                                                        : "Log in with it once with Save password ticked to box it.");
                     ImGui::TableNextColumn();
                     ImGui::AlignTextToFramePadding();
                     if (a.username == view.username) ImGui::TextColored(kGoodColor, "%s", a.username.c_str());
@@ -1107,14 +1101,14 @@ LoginAction login_screen(LoginView& view) {
         else open_keyboard(&view.password, nullptr, "Password", ImGuiInputTextFlags_Password);
     }
     if (!view.transient) {
-        if (const std::size_t boxed = box_accounts(view).size(); picked && boxed > 0) {
+        if (const BoxSet* set = selected_box_set(view); picked && set) {
+            // The box set picked last on the UI packs' Box set screen, played as it is set up there.
             ImGui::SameLine();
             ImGui::BeginDisabled(!box_ready(view));
-            if (ImGui::Button(std::format("Log in box ({})", boxed).c_str())) action = LoginAction::LoginBox;
+            if (ImGui::Button(std::format("Play {}", set->name).c_str())) action = LoginAction::BoxPlay;
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("The box set's accounts: this window logs in the first, and a new window starts "
-                                  "for each of the others. Each enters its character.");
+                ImGui::SetTooltip("The box set %s: each character in a window of its own.", set->name.c_str());
         }
         ImGui::SameLine();
         ImGui::BeginDisabled(view.host.empty());
@@ -1188,6 +1182,15 @@ void select_profile(LoginView& view, int index) {
                 view.worlds.push_back(c.world);
     pick_account(view, p.remember ? p.username : std::string());
     view.quick_selected = default_quick_character(view);
+    // its box sets (the old box ticks become the first, core/box_sets.h load_box_sets), the one picked last
+    BoxSetsView box;
+    box.sets = load_box_sets(p.id, p.accounts, view.servers_dir);
+    box.selected = box.sets.sets.empty() ? -1 : 0;
+    for (std::size_t i = 0; i < box.sets.sets.size(); ++i)
+        if (iequals(box.sets.sets[i].name, box.sets.last)) box.selected = static_cast<int>(i);
+    // the last copy of a character's settings can still be undone after a restart
+    if (!p.id.empty()) box.copy_backup = describe_copy_backup(last_copy_backup(copy_backups_dir(p.id, view.servers_dir)));
+    view.box = std::move(box);
 }
 
 bool can_save_passwords(const LoginView& view) { return view.credentials && view.credentials->available(); }
@@ -1237,25 +1240,53 @@ bool save_login_password(LoginView& view) {
     return false;
 }
 
-std::vector<SavedAccount> box_accounts(const LoginView& view) {
-    std::vector<SavedAccount> out;
-    for (const auto& a : view.accounts)
-        if (a.box) out.push_back(a);
+const BoxSet* selected_box_set(const LoginView& view) {
+    const auto& sets = view.box.sets.sets;
+    return view.box.selected >= 0 && view.box.selected < static_cast<int>(sets.size())
+               ? &sets[static_cast<std::size_t>(view.box.selected)]
+               : nullptr;
+}
+
+BoxSet* selected_box_set(LoginView& view) {
+    return const_cast<BoxSet*>(selected_box_set(static_cast<const LoginView&>(view)));
+}
+
+std::vector<std::string> box_missing_passwords(const LoginView& view) {
+    std::vector<std::string> out;
+    const BoxSet* set = selected_box_set(view);
+    if (!set) return out;
+    const bool keyring = can_save_passwords(view);
+    for (const auto& e : set->entries) {
+        if (!e.on) continue;
+        const auto a = std::find_if(view.accounts.begin(), view.accounts.end(),
+                                    [&](const SavedAccount& s) { return iequals(s.username, e.username); });
+        if (!keyring || a == view.accounts.end() || !a->save_password) out.push_back(e.username);
+    }
     return out;
 }
 
 bool box_ready(const LoginView& view) {
-    auto set = box_accounts(view);
-    if (set.empty() || !can_save_passwords(view)) return false;
-    for (const auto& a : set)
-        if (!a.save_password) return false;
-    return true;
+    const BoxSet* set = selected_box_set(view);
+    if (!set || view.box_launching || selected_profile_id(view).empty()) return false;
+    const bool any = std::any_of(set->entries.begin(), set->entries.end(), [](const BoxEntry& e) { return e.on; });
+    return any && box_missing_passwords(view).empty();
+}
+
+bool box_online(const LoginView& view, std::string_view username) {
+    std::string lower(username);
+    for (char& c : lower) c = ascii_lower(c);
+    return std::find(view.box.online.begin(), view.box.online.end(), lower) != view.box.online.end();
 }
 
 bool forget_account(LoginView& view, Config& config, std::string_view username) {
     std::string name(username); // username may be account_choice or a list entry
     if (view.credentials) view.credentials->erase(credential_server(view), name);
     std::erase_if(view.accounts, [&](const SavedAccount& a) { return a.username == name; });
+    // and out of the box sets
+    bool sets_changed = false;
+    for (auto& set : view.box.sets.sets)
+        sets_changed |= std::erase_if(set.entries, [&](const BoxEntry& e) { return iequals(e.username, name); }) > 0;
+    if (sets_changed) save_box_sets(selected_profile_id(view), view.box.sets, view.servers_dir);
     if (view.username == name) {
         view.username.clear();
         view.password.clear();
@@ -1278,6 +1309,7 @@ void new_profile(LoginView& view) {
     view.password.clear();
     view.save_password = false;
     view.ui = view.default_ui;
+    view.box = {};
 }
 
 bool select_profile_named(LoginView& view, std::string_view id_or_name) {
@@ -1395,12 +1427,23 @@ bool load_login_settings(LoginView& view, Config& config, const std::filesystem:
             }
         }
     }
+    // (a player with saved accounts from before the setup existed never sees it)
+    view.first_start = !config.get_bool("login.first_login_done", false) &&
+                       std::none_of(view.profiles.begin(), view.profiles.end(),
+                                    [](const ServerProfile& p) { return !p.accounts.empty(); });
     int index = view.profiles.empty() ? -1 : 0;
     if (auto id = config.get("login.profile"))
         if (const ServerProfile* p = find_profile(view.profiles, *id))
             index = static_cast<int>(p - view.profiles.data());
     select_profile(view, index);
     return changed;
+}
+
+bool finish_first_start(LoginView& view, Config& config) {
+    view.first_start = false;
+    if (config.get_bool("login.first_login_done", false)) return false;
+    config.set_bool("login.first_login_done", true);
+    return true;
 }
 
 std::optional<ServerProfile> store_login_settings(LoginView& view, Config& config) {
@@ -2080,9 +2123,9 @@ std::string ChatLine::group_label() const {
 }
 
 void ChatView::add(ChatChannel channel, std::string text, std::uint32_t rgb, std::uint32_t color, std::string peer,
-                   bool from_code) {
+                   bool from_code, int route) {
     lines.push_back({channel, std::move(text), rgb, color, std::move(peer), 0, false,
-                     static_cast<std::int64_t>(std::time(nullptr)), ++revision, {}, false, from_code});
+                     static_cast<std::int64_t>(std::time(nullptr)), ++revision, {}, false, from_code, route});
     while (lines.size() > max_lines) lines.pop_front();
     scroll_to_bottom = true;
 }

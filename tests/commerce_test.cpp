@@ -353,13 +353,17 @@ TEST_CASE("alternate currencies and point merchants in EQEmu's layouts") {
     CHECK(u->update->amount == 77);
     CHECK(!decode_alt_currency(packet(Op::AltCurrency, {8, 0, 0, 0, 5, 0, 0, 0}))); // a count past the end
 
-    CHECK(bytes_of(encode_alt_currency_reclaim(31, 5, false)) ==
-          std::vector<std::uint8_t>{31, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0});
+    // the populate entry's two words go back as they came (0x6905f0, 0x690820)
+    CHECK(a->populate[0].sub_id == 1);
+    AltCurrencyEntry two{31, 22000, 1500, 1000, true, 2};
+    CHECK(decode_alt_currency(encode_alt_currency_populate({two}))->populate[0].sub_id == 2);
+    CHECK(bytes_of(encode_alt_currency_reclaim(two, 5, false)) ==
+          std::vector<std::uint8_t>{31, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0});
     CHECK(bytes_of(encode_alt_currency_merchant_request(42)) == std::vector<std::uint8_t>{42, 0, 0, 0});
 
     std::string reply = "31|1|31|2^Shiny Ring|1001|25|0|1|65535|65535^Old Boot|1002|3|0|1|1|2";
-    std::vector<std::uint8_t> rb(reply.begin(), reply.end());
-    rb.push_back(0);
+    std::vector<std::uint8_t> rb(reply.size() + 1, 0); // the text and its NUL
+    std::copy(reply.begin(), reply.end(), rb.begin());
     auto l = decode_point_merchant_list(packet(Op::AltCurrencyMerchantReply, rb));
     REQUIRE(l);
     CHECK(l->currency == 31);
@@ -372,6 +376,18 @@ TEST_CASE("alternate currencies and point merchants in EQEmu's layouts") {
     auto empty = decode_point_merchant_list(packet(Op::AltCurrencyMerchantReply, {none.begin(), none.end()}));
     REQUIRE(empty);
     CHECK(empty->items.empty());
+    // A flood of empty records or bars is walked in place, and at most kMaxPointMerchantItems items are kept.
+    std::string flood = "31|1|31|0" + std::string(1u << 20, '^') + "^Ring|7|1|0|1|2|3" + std::string(1u << 20, '|');
+    auto f = decode_point_merchant_list(packet(Op::AltCurrencyMerchantReply, {flood.begin(), flood.end()}));
+    REQUIRE(f);
+    REQUIRE(f->items.size() == 1);
+    CHECK(f->items[0].name == "Ring");
+    CHECK(f->items[0].classes == 3);
+    std::string lots = "31|1|31|0";
+    for (std::size_t i = 0; i < kMaxPointMerchantItems + 10; ++i) lots += "^I|1|1|0|1|1|1";
+    auto many = decode_point_merchant_list(packet(Op::AltCurrencyMerchantReply, {lots.begin(), lots.end()}));
+    REQUIRE(many);
+    CHECK(many->items.size() == kMaxPointMerchantItems);
 
     CHECK(bytes_of(encode_alt_currency_purchase(42, 1001)).size() == 12);
     auto sel = bytes_of(encode_alt_currency_select(42, 24, 2));

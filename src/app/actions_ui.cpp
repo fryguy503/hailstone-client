@@ -97,6 +97,9 @@ ActionsUi::ActionsUi(Config& config, std::filesystem::path config_path)
 }
 
 void ActionsUi::reload_keymap() {
+    keymap_.release_all(pending_key_releases_);
+    cancel_key_capture();
+    discard_hotbar_bindings();
     keymap_.reset_defaults(config_.get_bool("UseWASDDefault", true));
     keymap_.load(config_);
 }
@@ -138,15 +141,19 @@ void ActionsUi::press_social(std::int32_t social) {
 
 std::vector<game::KeyMap::Event> ActionsUi::process_keys(const platform::InputState& in, bool keyboard_free) {
     auto out = std::exchange(pending_key_releases_, {});
+    if (process_hotbar_binding_keys(in, out)) return out;
+    // InputState represents the end of the frame. Reconstruct modifier transitions to carry a quick chord's
+    // state all the way to hotbar dispatch, even if the modifier was released again in this frame. Each key then
+    // goes with the modifiers held when it went down, not those held when the frame ended: a fast Shift+1 tapped
+    // within one frame fired plain 1 before (an input fix, not a RoF2 rule).
+    auto down = in.key_down;
+    for (auto event = in.key_events.rbegin(); event != in.key_events.rend(); ++event)
+        if (!event->repeat && is_modifier(event->code)) down[event->code] = !event->down;
     auto combo = [&](std::uint8_t code) {
-        game::KeyCombo k;
-        k.code = code;
-        k.shift = in.key_down[0x2a] || in.key_down[0x36];
-        k.ctrl = in.key_down[0x1d] || in.key_down[0x9d];
-        k.alt = in.key_down[0x38] || in.key_down[0xb8];
-        return k;
+        return game::KeyCombo{code, down[0x2a] || down[0x36], down[0x1d] || down[0x9d], down[0x38] || down[0xb8]};
     };
     for (const platform::KeyEvent& ev : in.key_events) {
+        if (!ev.repeat && is_modifier(ev.code)) down[ev.code] = ev.down;
         if (capture_.command >= 0) {
             if (!ev.down || ev.repeat || is_modifier(ev.code)) continue;
             if (ev.code != 0x01 || capture_.escape_clears) { // Escape cancels (the Keys page: unbinds)
@@ -185,6 +192,8 @@ std::vector<game::KeyMap::Event> ActionsUi::process_keys(const platform::InputSt
 }
 
 void ActionsUi::enter_zone(const std::filesystem::path& hot_buttons_ini) {
+    discard_hotbar_bindings();
+    store_.set_paging_context({});
     std::string who = hot_buttons_ini.string();
     state_.sneaking = state_.hidden = state_.fishing = false;
     state_.activity = -1;
@@ -196,7 +205,8 @@ void ActionsUi::enter_zone(const std::filesystem::path& hot_buttons_ini) {
     stop_social();
     loaded_for_ = who;
     char_ini_path_ = hot_buttons_ini;
-    char_ini_.load(char_ini_path_);
+    char_ini_.load(char_ini_path_, kCharIniWhitespace);
+    store_.reset_pages();
     store_.load(char_ini_);
     sets_.load(char_ini_);
     store_.load_lua(lua_socials_dir());
@@ -275,6 +285,19 @@ bool ActionsUi::take_attack_toggle() {
 
 void ActionsUi::set_page(int bar, int page) {
     store_.set_page(bar, page);
+}
+
+void ActionsUi::update_hotbar_paging(const platform::InputState& input, const net::GameConnection* ready) {
+    const bool keyboard = ready && input.focused;
+    const auto& down = input.key_down;
+    const auto focus_pet = ready ? ready->pets().focused : 0;
+    store_.set_paging_context({
+        keyboard && (down[0x2a] || down[0x36]),
+        keyboard && (down[0x1d] || down[0x9d]),
+        keyboard && (down[0x38] || down[0xb8]),
+        ready && ready->in_combat(),
+        focus_pet != 0 && ready->world().spawns.contains(focus_pet),
+    });
 }
 
 void ActionsUi::toggle_actions(int page) {
@@ -652,9 +675,15 @@ std::int32_t ActionsUi::button_skill(const HotButton& b) const {
 }
 
 void ActionsUi::hot_button(net::GameConnection& conn, const mech::Character* ch, const AbilityView& view, int bar,
-                           int button, bool mouse) {
+                           int button, bool mouse, const game::KeyCombo& physical_key) {
     if (bar < 0 || bar >= game::kHotBars || button < 0 || button >= game::kHotButtons) return;
-    const HotButton b = store_.current(bar, button);
+    auto paging = store_.paging_context();
+    if (physical_key.bound()) {
+        paging[0] = physical_key.shift;
+        paging[1] = physical_key.ctrl;
+        paging[2] = physical_key.alt;
+    }
+    const HotButton b = store_.at(bar, store_.page(bar, paging), button);
     if (button_skill(b) == mech::skill::kSlam && (!ch || !mech::can_slam(*ch, skill_race(conn, *ch)))) return;
     const auto& ps = conn.player_status();
     game::HotButtonGlobals g;
@@ -1011,11 +1040,11 @@ void ActionsUi::draw_hotbar(net::GameConnection& conn, const mech::Character* ch
         ImGui::PopID();
     }
     // The page buttons (HB_PageUp / HB_PageDown) and the page number.
-    if (ImGui::ArrowButton("##up", ImGuiDir_Up)) store_.set_page(bar, page - 1);
+    if (ImGui::ArrowButton("##up", ImGuiDir_Up)) store_.step_page(bar, -1);
     ImGui::SameLine();
     ImGui::Text("%d", page + 1);
     ImGui::SameLine();
-    if (ImGui::ArrowButton("##down", ImGuiDir_Down)) store_.set_page(bar, page + 1);
+    if (ImGui::ArrowButton("##down", ImGuiDir_Down)) store_.step_page(bar, 1);
     ImGui::SameLine();
     ImGui::TextDisabled("right-click a button to set it");
     ImGui::End();

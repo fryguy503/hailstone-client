@@ -180,17 +180,17 @@ TEST_CASE("inventory hot button: held on a slot, dropped on a bar") {
 
     // hs.BagSlotClick and hs.BagSlotItem: only the open bag's own places. -1 would be the bag itself (sub -1), and an
     // index of 65536 + k would alias place k as an int16.
-    CHECK(run(L, "return hs.ClickSlot(23, nil, 'right')") == "true"); // opens the backpack: Bag1
-    REQUIRE(run(L, "return hs.WindowShown('Bag1')") == "true");
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 0, 'right')") == "true");
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 7, 'right')") == "true");
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 8, 'right')") == "false");
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', -1, 'right')") == "false");
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 65536, 'right')") == "false");
-    CHECK(run(L, "return hs.BagSlotItem('Bag1', -1).name") == "Backpack"); // (-1: the bag itself, as documented)
-    CHECK(run(L, "return hs.BagSlotItem('Bag1', 65536)") == "nil");
-    run(L, "hs.ShowWindow('Bag1', false)"); // closed again
-    CHECK(run(L, "return hs.BagSlotClick('Bag1', 0, 'right')") == "false");
+    CHECK(run(L, "return hs.ClickSlot(23, nil, 'right')") == "true"); // opens the backpack: Pack1
+    REQUIRE(run(L, "return hs.WindowShown('Pack1')") == "true");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 0, 'right')") == "true");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 7, 'right')") == "true");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 8, 'right')") == "false");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', -1, 'right')") == "false");
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 65536, 'right')") == "false");
+    CHECK(run(L, "return hs.BagSlotItem('Pack1', -1).name") == "Backpack"); // (-1: the bag itself, as documented)
+    CHECK(run(L, "return hs.BagSlotItem('Pack1', 65536)") == "nil");
+    run(L, "hs.ShowWindow('Pack1', false)"); // closed again
+    CHECK(run(L, "return hs.BagSlotClick('Pack1', 0, 'right')") == "false");
 
     // The mock's profile has coin on the cursor (a type 3 attachment: nothing attaches over it). Into the purse first.
     CHECK(run(L, "return hs.ClickSlot(25, nil, 'leftheld')") == "false");
@@ -213,15 +213,28 @@ TEST_CASE("inventory hot button: held on a slot, dropped on a bar") {
     CHECK(store.current(0, 3).item_id == 13005);
     CHECK(run(L, "return (hs.HotButton('HotButtonWnd', 'HB_Button4'))") == "item");
 
-    // Shift: the slot itself.
-    ImGui::GetIO().KeyShift = true;
+    // Alt (GetKeyboardFlags & 0xc): the slot itself.
+    ImGui::GetIO().KeyAlt = true;
     CHECK(run(L, "return hs.ClickSlot(25, nil, 'leftheld')") == "true");
     CHECK(run(L, "return hs.ClickHotButton('HotButtonWnd', 'HB_Button5', 'left')") == "true");
     CHECK(store.current(0, 4).type == game::HotButtonType::InventorySlot);
     CHECK(store.current(0, 4).slot == 25);
-    // Shift on a bag's slot: nothing
+    // Alt on a bag's slot: nothing
     CHECK(run(L, "return hs.ClickSlot(23, 0, 'leftheld')") == "false");
-    ImGui::GetIO().KeyShift = false;
+    ImGui::GetIO().KeyAlt = false;
+
+    // Shift or Ctrl are not the original's flags: still the item link.
+    // Each onto an empty button: a drop onto a full one puts the old button on the cursor.
+    int index = 5;
+    for (bool* key : {&ImGui::GetIO().KeyShift, &ImGui::GetIO().KeyCtrl}) {
+        *key = true;
+        CHECK(run(L, "return hs.ClickSlot(25, nil, 'leftheld')") == "true");
+        CHECK(run(L, "return hs.ClickHotButton('HotButtonWnd', 'HB_Button" + std::to_string(index + 1) + "', 'left')") == "true");
+        CHECK(store.current(0, index).type == game::HotButtonType::ItemLink);
+        CHECK(run(L, "return hs.HoldingButton()") == "false");
+        *key = false;
+        ++index;
+    }
 
     // An item on the cursor: no hotbutton (CCursorAttachment::RemoveAttachment), and the click still picks up.
     CHECK(run(L, "return hs.ClickSlot(25, nil, 'left')") == "true");

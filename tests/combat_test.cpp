@@ -626,6 +626,29 @@ TEST_CASE("name_sprite_market_words: SetNameSpriteState's Offline, Trader and Bu
     CHECK(game::name_sprite_market_words(corpse, strings).prefix.empty());
 }
 
+TEST_CASE("name_sprite_market_prefix: the words looked up once give what name_sprite_market_words gives") {
+    game::EqStrings strings;
+    strings.set(766, "OFF");
+    strings.set(5503, "TRD");
+    const game::EqStrings empty; // no entries: the plain words
+    for (const game::EqStrings* table : {static_cast<const game::EqStrings*>(&strings), &empty}) {
+        const game::EqStrings& st = *table;
+        const game::NameSpriteMarketTexts texts = game::name_sprite_market_texts(st);
+        std::string prefix = "left over";
+        for (int bits = 0; bits < 32; ++bits) {
+            game::Spawn s;
+            s.offline = bits & 1;
+            s.trader = bits & 2;
+            s.buyer = bits & 4;
+            s.is_npc = bits & 8;
+            s.is_corpse = bits & 16;
+            const auto words = game::name_sprite_market_words(s, st);
+            CHECK(game::name_sprite_market_prefix(s, texts, prefix) == words.replaces_title);
+            CHECK(prefix == words.prefix);
+        }
+    }
+}
+
 TEST_CASE("ReportSuccessfulHit's animation on the target") {
     using hailstone::game::HitAnimInput;
     using hailstone::game::hit_animation;

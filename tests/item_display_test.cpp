@@ -6,6 +6,7 @@
 #include "game/item_display.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/tables.h"
+#include "game/spa_ids.h"
 #include "game/spell_display.h"
 #include "game/spells.h"
 #include "ui/item_windows.h"
@@ -347,6 +348,50 @@ TEST_CASE("build_spell_display: CSpellDisplayWnd::SetSpell's lines") {
     CHECK(game::format_duration_hms(3600 + 60) == "1h 1m");
     CHECK(game::format_duration_hms(90) == "1m 30s");
     CHECK(game::format_duration_hms(7200) == "2h");
+}
+
+TEST_CASE("build_spell_display: extended details supplement the spell description") {
+    game::EqStrings strings;
+    strings.set(0xc23, "Cast: %1 sec");
+    strings.set(0x213b, "Spell Effect: %1");
+    game::SpellData spell;
+    spell.name = "Test Ward";
+    spell.cast_time = 1500;
+    spell.recovery_time = 2500;
+    spell.recast_time = 2250;
+    spell.range = 100;
+    spell.ae_range = 12.5f;
+    spell.description_id = 1;
+    spell.effect.fill(game::SPA_NOSPELL);
+    spell.effect[0] = game::SPA_STACKING_BLOCK;
+    spell.effect[2] = game::SPA_STRIP_VIRTUAL_SLOT;
+    spell.effect[4] = game::SPA_PROC_SKILL_MODIFIER;
+    spell.base[0] = spell.base[2] = game::SPA_MAX_HP;
+    spell.base[4] = 8;
+    spell.max[0] = spell.max[2] = 2150;
+    spell.formula[0] = spell.formula[2] = 203;
+    spell.cast_on_you = "You feel protected.";
+    spell.cast_on_other = " looks <protected>.";
+    spell.wear_off = "The ward & its glow fade.";
+    game::SpellDisplayContext ctx;
+    ctx.strings = &strings;
+    ctx.db_string = [](std::uint32_t, std::uint32_t) { return "Wards the group."; };
+    const auto compact = game::build_spell_display(spell, ctx).description;
+    CHECK(compact == "Cast: 1.5 sec<BR>Spell Effect: Wards the group.<BR>");
+    ctx.show_extended_spell_data = true;
+    const auto extended = game::build_spell_display(spell, ctx).description;
+    CHECK(extended.starts_with(compact + "<BR>"));
+    CHECK(extended.find("Recovery: 2.50 sec<BR>Recast: 2.25 sec<BR>Range: 100<BR>AE Range: 12.5<BR>") != std::string::npos);
+    CHECK(extended.find("Slot 1: Stacking: Block new spell if slot 3 is effect 'Max HP' and &lt; 2150<BR>") != std::string::npos);
+    CHECK(extended.find("Slot 3: Stacking: Overwrite existing spell if slot 3 is effect 'Max HP' and &lt; 2150<BR>") != std::string::npos);
+    CHECK(extended.find("Slot 2:") == std::string::npos);
+    CHECK(extended.find("Slot 5: Limit Skill: Unknown[8]<BR>") != std::string::npos);
+    CHECK(extended.ends_with("Cast on you: You feel protected.<BR>Cast on others:  looks &lt;protected&gt;.<BR>"
+                             "Wears off: The ward &amp; its glow fade.<BR>"));
+    ctx.db_string = {};
+    const auto no_description = game::build_spell_display(spell, ctx).description;
+    CHECK(no_description.find("Spell Effect:") == std::string::npos);
+    CHECK(no_description.find("Slot 1:") != std::string::npos);
 }
 
 TEST_CASE("build_item_display: the meal size, the compass's direction and the evolving line (CreateEffectsString)") {

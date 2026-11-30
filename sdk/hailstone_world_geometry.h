@@ -15,7 +15,8 @@ enum HailstoneWorldCapability {
     HAILSTONE_WORLD_DRAWN_ANCHORS = 4u,
     HAILSTONE_WORLD_PRESENT_RECEIPTS = 8u,
     HAILSTONE_WORLD_SURFACE_PATCH = 16u,
-    HAILSTONE_WORLD_PLACEMENT = 32u /* world_placement_* supported; reported in the zone without a render frame */
+    HAILSTONE_WORLD_PLACEMENT = 32u, /* world_placement_* supported; reported in the zone without a render frame */
+    HAILSTONE_WORLD_DECALS = 64u
 };
 enum HailstoneWorldQueryResult {
     HAILSTONE_WORLD_DEFERRED = 0,  /* unavailable scene geometry, stale frame, or exhausted query budget */
@@ -56,6 +57,7 @@ enum HailstoneWorldReceiptStatus {
     HAILSTONE_WORLD_FRAME_FINISHED = 2 /* tag zero; follows every batch receipt for this owner/frame */
 };
 
+struct HailstoneWorldDecal;
 typedef struct HailstoneWorldFrame {
     uint32_t size;
     uint32_t capabilities;
@@ -69,6 +71,10 @@ typedef struct HailstoneWorldFrame {
     float camera_position[3];
     float viewport[4];          /* x, y, width, height */
     float view_projection[16];  /* column-major; maps zone-file coordinates to clip coordinates */
+    /* UI + EXTEND. Present with DECALS and sufficient frame size; call only in this owner's world_frame hook.
+     * The host argument is PluginHostApi::host. 1 means the descriptor was copied for this frame. A matching
+     * batch receipt carries its tag and revision with vertex_count zero. Coverage is not certified. */
+    int (*submit_decal)(void* host, const struct HailstoneWorldDecal* decal);
 } HailstoneWorldFrame;
 
 typedef struct HailstoneWorldAnchor {
@@ -135,6 +141,40 @@ typedef struct HailstoneWorldSubmission {
     const HailstoneWorldVertex* vertices;
     size_t vertex_count;        /* copied immediately; one entire batch accepted or rejected */
 } HailstoneWorldSubmission;
+
+enum HailstoneWorldDecalShape {
+    HAILSTONE_WORLD_DECAL_CIRCLE = 0,
+    HAILSTONE_WORLD_DECAL_DONUT = 1,
+    HAILSTONE_WORLD_DECAL_CONE = 2,
+    HAILSTONE_WORLD_DECAL_BOX = 3,
+    HAILSTONE_WORLD_DECAL_CROSS = 4
+};
+enum HailstoneWorldDecalFlag {
+    HAILSTONE_WORLD_DECAL_FILL = 1u,
+    HAILSTONE_WORLD_DECAL_OUTLINE = 2u,
+    HAILSTONE_WORLD_DECAL_STRIPED = 4u /* patterned fill */
+};
+enum { HAILSTONE_WORLD_MAX_DECALS = 128 };
+typedef struct HailstoneWorldDecal {
+    uint32_t size;
+    uint32_t epoch;
+    uint64_t frame;
+    uint64_t tag;               /* nonzero, unique across this owner's triangle, line and decal submissions */
+    uint64_t revision;
+    uint32_t shape;
+    uint32_t flags;
+    float origin[3];           /* shape centre or cone tip, in zone-file coordinates */
+    float forward[2];          /* unit vector in zone-file XY */
+    float radius;              /* circle, donut and cone */
+    float inner_radius;        /* donut and cone (zero for a solid cone) */
+    float half_length;         /* box and cross (two centred boxes at right angles) */
+    float half_width;          /* box and cross */
+    float half_angle;          /* cone, radians, (0, pi] */
+    float min_z, max_z;         /* absolute inclusive Z bounds for receiving surfaces */
+    float edge_width;          /* outline width in world units */
+    float fill[4], edge[4];     /* display sRGB, straight alpha, finite channels in [0,1] */
+    float progress;            /* [0,1], increasing toward impact */
+} HailstoneWorldDecal;
 
 typedef struct HailstoneWorldReceipt {
     uint32_t size;

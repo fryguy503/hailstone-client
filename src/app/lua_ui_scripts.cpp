@@ -177,25 +177,36 @@ int ScriptRun(lua_State* L) {
     return 2;
 }
 
+// ok = hs.ScriptStop(name): stops the player's running script; false for one not running (or plugin code).
 int ScriptStop(lua_State* L) {
     UiHost& h = host_of(L);
-    std::string name = luaL_checkstring(L, 1);
-    lua_pushboolean(L, h.scripts && !plugin_code() && h.scripts->stop(name));
+    const char* name = luaL_checkstring(L, 1);
+    bool ok = false;
+    // Here and below: the C++ work inside cxx_guard (an exception may not cross Lua's C frames), nothing C++ left
+    // in the frame when it pushes.
+    if (h.scripts && !plugin_code()) plugin::cxx_guard(L, [&] { ok = h.scripts->stop(name); });
+    lua_pushboolean(L, ok);
     return 1;
 }
 
+// ok = hs.ScriptPause(name): pauses the player's running script, or resumes it when paused.
 int ScriptPause(lua_State* L) {
     UiHost& h = host_of(L);
-    std::string name = luaL_checkstring(L, 1);
-    lua_pushboolean(L, h.scripts && !plugin_code() && h.scripts->pause(name));
+    const char* name = luaL_checkstring(L, 1);
+    bool ok = false;
+    if (h.scripts && !plugin_code()) plugin::cxx_guard(L, [&] { ok = h.scripts->pause(name); });
+    lua_pushboolean(L, ok);
     return 1;
 }
 
+// ok = hs.SetScriptAutorun(name, on): the script in or out of the character's autorun list (false before one).
 int SetScriptAutorun(lua_State* L) {
     UiHost& h = host_of(L);
-    std::string name = luaL_checkstring(L, 1);
-    bool on = lua_toboolean(L, 2) != 0;
-    lua_pushboolean(L, h.scripts && !plugin_code() && h.scripts->set_autorun(name, on));
+    const char* name = luaL_checkstring(L, 1);
+    const bool on = lua_toboolean(L, 2) != 0;
+    bool ok = false;
+    if (h.scripts && !plugin_code()) plugin::cxx_guard(L, [&] { ok = h.scripts->set_autorun(name, on); });
+    lua_pushboolean(L, ok);
     return 1;
 }
 

@@ -211,10 +211,17 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Now: tributes and their descriptions, personal and guild, 4096 ids each (`net::kTributesKept`); bazaar traders and
     search rows, 4096 each (`game::kBazaarTradersKept`, `kBazaarResultsKept`); the shared task's members, 1024
     (`game::kSharedTaskMembersKept`); raid members, 1024 (`game::kRaidMembersKept`, an extension past RoF2's 72,
-    CRaid::AddRaidMember). Group mana and endurance, other casters' casts and augment solvent texts are kept only for
-    a spawn the client knows or a window that asked.
+    CRaid::AddRaidMember); a task's elements, 256 activity ids (`game::kMaxTaskElements`, past the original's 20
+    slots); joined chat channels, 64 (`net::kMaxChatChannels`, past /1../10); point merchant items, 4096
+    (`net::kMaxPointMerchantItems`); OP_InterruptCast arguments, 9 (the formatter's %1..%9). Group mana and endurance,
+    other casters' casts and augment solvent texts are kept only for a spawn the client knows or a window that asked.
   - Unknown: what the original holds of the tributes, bazaar traders and rows and shared task members.
   - Settle: the original's containers for them (CTributeManager, CBazaarSearchWnd, CTaskManager's member list).
+- **OP_TaskDescription for a slot outside the table.** `server` A description whose type and slot are not in the
+  original's task slots (types 0 and 1 slot 0, types 2 and 3 slots 0..28, `game::task_slot_valid`) is dropped.
+  - Unknown: what CTaskManager_HandleTaskDescription @0x4812b0 does with such a slot (the completion handler reads a
+    null slot and crashes). Stock EQEmu sends only valid slots.
+  - Settle: reading how 0x4812b0 picks the entry it fills.
 - **Undefined zone-in packets.** `trace` The client does not send the zone-in packets EQEmu's RoF2 table does not define
   (tribute, social post and similar). EQEmu servers do not need them.
 - **Unnamed packets get no answer.** `player`
@@ -295,11 +302,12 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     pinning it would gain little.
   - Unknown: whether the original's UdpConnection checks the reply's address. Settle: tracing its SessionResponse case.
 - **OP_OutOfSession (`00 1d`).** `player`
-  - Now: ends the session without a check. EQEmu sends it with a zero connect code, so checking ours would refuse a stock server's.
+  - Now: ends the session when it is EQEmu's six-byte form with a connect code of zero or ours; any other length or
+    code is dropped. EQEmu sends a zero code, so requiring ours alone would refuse a stock server's.
   - Unknown: whether the original's UdpConnection checks anything in it before ending the link, and with which reason.
   - Settle: reading the `00 1d` case of the original's UdpConnection packet handler.
   - Risk: nothing in it is authenticated; anyone who can forge the server's source address and guess the client's UDP
-    port (a sweep of the ephemeral range) can end a session.
+    port (a sweep of the ephemeral range) can still end a session by sending the zero-code form.
   - Honouring it only when the session is otherwise quiet would close that, but delay the end of a session a stock
     server has forgotten (it answers every datagram with `00 1d`). So the client keeps EQEmu's behaviour until the
     original's check is known.
@@ -346,6 +354,16 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Movement and collision
 
+- **Floating spawns (fly mode 4).** `player`
+  - Now (Hailstone's choice): another spawn in fly mode 4 is kept at the height its updates give, moving or at rest,
+    and only kept out of the floor (`WorldState::smooth`), as a flying or levitating one is.
+  - Known: GetEnvCoefficients @0x8d09d0, for a body not in fly mode 0, sets the position's z to the physics manager's
+    +0x14 at (y, x, z - 10, or FloorHeight when that is lower) whenever it finds a floor, at every Step @0x8d11a0.
+    The local player's reading (`get_env_coefficients`) takes that answer as the floor itself.
+  - Unknown: what +0x14 answers relative to the spawn's z (a floor, or a height over it), so how high the original
+    draws a floating spawn.
+  - Settle: the analysis of the physics manager's +0x14, or a floating NPC (EQEmu's GravityBehavior 4) watched in
+    the original client.
 - **Collision radius.** `player`
   - Now: collision sweeps and the ceiling query use a stand-in radius (0.475 x avatar height, 1.78 for a human).
   - Static inspection of the native actor callback resolves an explicit volume override, or a model radius with stored
@@ -445,9 +463,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Seen once live (2026-11-18): a Give window to an NPC closed about 6 s after opening, nothing pressed; the item went back to the cursor.
   - Not the server's: stock EQEmu sends OP_CancelTrade only in answer to the client's cancel and at logout
     (`Client::SendLogoutPackets`), and has no trade timer.
-  - The client's own closes are the original's: the partner out of reach (its avatar height + 20) at the 500 ms check
-    (CTradeWnd::OnProcessFrame @0x780b50), the partner dying or leaving, the window hidden. (Hiding the player trade
-    window no longer cancels an NPC hand-in.)
+  - The client closes the Give window at the 500 ms check when the NPC is out of reach (docs/mechanics.md,
+    "Trades out of reach"), when the NPC dies or leaves, or when the Give window is hidden.
   - Settle: the log says which close it was (`trade with <name>: cancelled, ...`, `trade: the give window was closed`);
     the next occurrence settles it.
 - **Which zone version the server runs.** `player`
@@ -711,6 +728,23 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Items, inventory and commerce
 
+- **A tradeskill window whose bag left its slot.** `player`
+  - Now: a tradeskill window showing a bag closes once the slot no longer holds that bag (picked up or swapped), as
+    the bag's own window does.
+  - Unknown: what CTradeskillWnd does when its container is picked up or swapped.
+  - Settle: CTradeskillWnd's container checks read in the RoF2 client, or the original seen with a sewing kit
+    swapped out of its slot while the window shows it.
+
+- **Click-item recast timers across a zone change and from the server.** `player` (docs/mechanics.md "Item recast
+  timers").
+  - Now: the profile's zero item timers (EQEmu writes zeros) keep a type timer the server sent this session until the
+    zone-in item headers settle it; OP_ItemRecastDelay sets a type only for a matching cast item, with the ignore
+    byte, or while leaving the zone, and also rewrites carried items of that type; an unlinked item's own timer
+    takes its listed recast at the cast's end, without a recast focus.
+  - Unknown: whether the original keeps any timer through a zone change (it copies the profile), how it handles a
+    server update for an item it is not casting, and whether a focus shortens an unlinked item's timer client side.
+  - Settle: the RoF2 client's zone-in handling of PcBase +0x6a5c and OP_ItemRecastDelay traced with a type the cast
+    item lacks; a stock server capture of an unlinked focused clicky.
 - **Autosplit set outside this installation.** `player` EQEmu saves the character's state but writes zero into the RoF2
   profile's Autosplit byte (`PlayerProfileData +0x52b0` in the native client). Hailstone shows the last choice saved
   locally. Reporting the server's actual state on a new installation or after a change elsewhere needs the server
@@ -971,6 +1005,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
+- **A material name in both the Luclin and the classic archives.** `trace` (docs/formats/characters.md "Tints").
+  - Now: a Luclin body variant resolves to its Luclin definition, and only on a miss to a classic one of the same
+    name (`CharacterTables::other_materials`).
+  - Unknown: which definition the graphics DLL's single by-name table keeps when both exist (load order may decide).
+  - Settle: the DLL's resource insert for a duplicate name, or a model whose Luclin and classic definitions differ.
 - **Held-model tint index.** `trace` `PlayerClient::SetHeldModel`'s OP_WearChange carries `ItemBase_GetPaletteTintIndex`
   (item definition +0x570) of the primary (slot 7) or secondary (slot 8) item. Which serialised item field fills
   +0x570 is not traced, so Hailstone sends 0 (stock EQEmu also sends 0 for the spawn's tint indexes). Tracing the
@@ -1302,6 +1341,19 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## UI
 
+- **Character INI duplicates and trailing spaces in `/import`.** `trace` (docs/layout.md "Character settings
+  import").
+  - Now: a key written twice in a section takes its last value (as Hailstone's `IniFile` does), and a social command
+    line keeps its trailing spaces.
+  - Unknown: the original's INI cache keeps a key's first value (IniFileCache_Load @0x80b7c0 skips one it has), and
+    Win32's GetPrivateProfileString also returns the first, trimming trailing blanks; whether the original keeps a
+    social line's trailing spaces when it reads the character INI is not confirmed.
+  - Settle: trace how the character INI's [Socials] lines are read (the cache, or GetPrivateProfileString), and a
+    file with a duplicate key imported against the original.
+- **Legacy layout in custom UI packs.** `player`
+  - Now: `/import` loads the compatible window and chat layout through `UI.ini`. Pack-specific windows use their own placement.
+  - Settle: confirm the equivalent windows and placement rules in each pack.
+
 - **Quest Journal and Quest Tracker** `player` (modern).
   - Not checked live: quest updates across zoning, timed quest expiry, shared roster updates and membership actions,
     mouse move/resize.
@@ -1529,6 +1581,16 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   worn effects whose spell id the spell table has; an id the table lacks is skipped for the next effect. Neither the
   order nor the skipping is checked against MacroQuest. Settle: MQ's `ItemMembers::Spell` (the effects it reads, in
   which order, and what it returns for an id `GetSpellByID` does not find).
+- **Actors: an actor message's odd table keys.** `player` (`mq/actor_value.cpp`)
+  - Now: a key that is a negative or fractional number is left out.
+  - MQ's `SerializeProto` takes any key sol2 calls a `uint32_t` (`k.is<uint32_t>()`, then `as<uint32_t>()`). Whether
+    that is true of -1 or 2.5, and what number they become, depends on how MQ builds sol2 (`SOL_SAFE_NUMERICS`).
+  - Settle: send `{[-1]='a', [2.5]='b'}` between two MQ scripts and print the keys that arrive.
+- **Actors: a call to an address with no mailbox.** `player` (`net/actor_bus.cpp`)
+  - Now: the call fails with `RoutingFailed`.
+  - MQ's client hands such a message to its pipe client, which drops it, so the callback seems never to be called.
+    A Lua send always has a mailbox, so only a compiled plugin could send one.
+  - Settle: reading `ClientPostOffice::OnIncomingMessage` and the `pipe_client` mailbox with a call in flight.
 
 ## Server-specific extensions
 

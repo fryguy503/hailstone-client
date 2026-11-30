@@ -12,6 +12,7 @@
 #include "game/spells.h"
 #include "mock_server/harness.h"
 #include "net/group_packets.h"
+#include "net/item_packets.h"
 #include "net/market_packets.h"
 #include "net/player_packets.h"
 #include "net/trade_packets.h"
@@ -217,12 +218,87 @@ TEST_CASE("mock server: right-click Consider uses the clicked NPC and keeps the 
     CHECK(rig.conn.bank()->banker_id == kBanker);
     rig.conn.close_bank();
 
-    REQUIRE(app::right_click_spawn(rig.conn, kCorpse, true));
+    REQUIRE(app::right_click_spawn(rig.conn, kCorpse, true, true));
     REQUIRE(rig.conn.loot_session());
     CHECK(rig.conn.loot_session()->corpse_id == kCorpse);
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::LootRequest) == 1; }));
+    rig.server.zone.send_reliable(encode(MoneyOnCorpse{.response = 1}));
+    REQUIRE(rig.until([&] { return rig.conn.loot_session() && rig.conn.loot_session()->open; }));
     CHECK(sent(rig, kConsider).size() == 1);
     CHECK(sent(rig, kCorpseConsider).empty());
+}
+
+TEST_CASE("mock server: corpse right-click considers out-of-range corpses when enabled") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    constexpr std::uint32_t kNpcCorpse = 63;
+    constexpr std::uint32_t kPlayerCorpse = 64;
+    constexpr std::uint16_t kCorpseConsider = 0x5204;
+    rig.server.add_spawn(make_spawn("Gnoll's corpse", kNpcCorpse, 2, 1, 10.0f, 10.0f, 3.5f));
+    rig.server.add_spawn(make_spawn("Rival's corpse", kPlayerCorpse, 2, 1, 12.0f, 12.0f, 3.5f));
+    REQUIRE(rig.until([&] {
+        const auto& spawns = rig.conn.world().spawns;
+        return spawns.contains(kNpcCorpse) && spawns.contains(kPlayerCorpse);
+    }));
+
+    REQUIRE(app::right_click_spawn(rig.conn, kNpcCorpse, true, false));
+    CHECK(rig.conn.world().target_id == kNpcCorpse);
+    CHECK(has_line(rig.chat(), "[12390]"));
+    CHECK_FALSE(rig.conn.loot_session());
+
+    REQUIRE(app::right_click_spawn(rig.conn, kNpcCorpse, false, true));
+    CHECK(has_line(rig.chat(), "[12390]"));
+    REQUIRE(app::right_click_spawn(rig.conn, kPlayerCorpse, false, true));
+    CHECK(rig.conn.world().target_id == kPlayerCorpse);
+    CHECK(has_line(rig.chat(), "[12390]"));
+    CHECK_FALSE(rig.conn.loot_session());
+
+    REQUIRE(rig.until([&] { return sent(rig, kCorpseConsider).size() >= 2; }));
+    const auto considers = sent(rig, kCorpseConsider);
+    REQUIRE(considers.size() == 2);
+    REQUIRE(considers[0]->data.size() == kConsiderSize);
+    REQUIRE(considers[1]->data.size() == kConsiderSize);
+    CHECK(u32_at(*considers[0], 4) == kNpcCorpse);
+    CHECK(u32_at(*considers[1], 4) == kPlayerCorpse);
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::LootRequest) == 0);
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::Consider) == 0);
+
+    rig.server.zone.send_reliable(formatted(495, 10, {"7", "29"}));
+    REQUIRE(rig.until([&] { return has_line(rig.chat(), "CORPSE DECAY 7m 29s"); }));
+}
+
+TEST_CASE("mock server: corpse right-click considers while another loot request is pending") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    constexpr std::uint32_t kFirstCorpse = 63;
+    constexpr std::uint32_t kSecondCorpse = 64;
+    constexpr std::uint16_t kCorpseConsider = 0x5204;
+    rig.server.add_spawn(make_spawn("Gnoll's corpse", kFirstCorpse, 2, 1, -284.0f, -148.0f, 3.5f));
+    rig.server.add_spawn(make_spawn("Rat's corpse", kSecondCorpse, 2, 1, -285.0f, -148.0f, 3.5f));
+    REQUIRE(rig.until([&] {
+        const auto& spawns = rig.conn.world().spawns;
+        return spawns.contains(kFirstCorpse) && spawns.contains(kSecondCorpse);
+    }));
+    REQUIRE(app::right_click_spawn(rig.conn, kFirstCorpse, false, true));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::LootRequest) == 1; }));
+
+    REQUIRE(app::right_click_spawn(rig.conn, kSecondCorpse, false, true));
+    REQUIRE(rig.conn.loot_session());
+    CHECK(rig.conn.loot_session()->corpse_id == kFirstCorpse);
+    REQUIRE(rig.until([&] { return !sent(rig, kCorpseConsider).empty(); }));
+    const auto considers = sent(rig, kCorpseConsider);
+    REQUIRE(considers.size() == 1);
+    REQUIRE(considers.front()->data.size() == kConsiderSize);
+    CHECK(u32_at(*considers.front(), 4) == kSecondCorpse);
+
+    rig.server.zone.send_reliable(encode(MoneyOnCorpse{.response = 5}));
+    REQUIRE(rig.until([&] { return !rig.conn.loot_session(); }));
+    CHECK(has_line(rig.chat(), "[12390]"));
+
+    rig.conn.say("loot refusal marker");
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ChannelMessage) == 1; }));
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::LootRequest) == 1);
+    CHECK(sent(rig, kCorpseConsider).size() == 1);
 }
 
 TEST_CASE("mock server: /decline sends the original's 0x52f7 and EQEmu's 12-byte OP_DuelDecline") {

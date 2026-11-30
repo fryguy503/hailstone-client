@@ -3,6 +3,9 @@
 // ChildTooltip / ChildArt / GemTint / GemOverlay and hs.BuffOverlay give, and a record passed in is refilled.
 #include <doctest/doctest.h>
 
+#include <fstream>
+
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -30,6 +33,7 @@
 #include "net/game_connection.h"
 #include "net/pet_packets.h"
 #include "net/spell_packets.h"
+#include "platform/window.h"
 #include "scratch_dir.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
@@ -62,7 +66,8 @@ std::shared_ptr<game::SpellTable> spells() {
     };
     auto table = std::make_shared<game::SpellTable>();
     // 300: permanent (duration formula 50), a poison counter of 5 (SPA 36) and 3 hits (the limit overlay)
-    REQUIRE(table->parse(line("200", "Minor Healing", {}) + "\n" + line("201", "Courage", {}) + "\n" +
+    REQUIRE(table->parse(line("200", "Minor Healing", {}) + "\n" +
+                         line("201", "Courage", {{9, "50"}, {15, "120000"}, {98, "5"}, {231, "5"}}) + "\n" +
                          line("300", "Venom", {{16, "50"}, {20, "5"}, {86, "36"}, {175, "1"}, {176, "3"}})) == 3);
     return table;
 }
@@ -197,6 +202,26 @@ TEST_CASE("Lua slot reads: hs.HotButtonInfo, hs.GemInfo and hs.BuffSlot's overla
         CHECK(run(L, "return checkHot('NoSuchWnd', 'HB_Button1')") == "ok");
         CHECK(run(L, "return hs.HotButtonInfo('HotButtonWnd', 'HB_Button1').social") == "true");
         CHECK(run(L, "return hs.HotButtonInfo('HotButtonWnd', 'HB_Button3').iconAlpha ~= nil") == "true");
+        constexpr auto range_cue = "return hs.HotButtonInfo('HotButtonWnd', 'HB_Button3').outOfRange";
+        auto& world = conn.world_for_test();
+        world.target_id = 8;
+        world.spawns[world.player_id].position = {0, 0, 0};
+        auto& target = world.spawns[world.target_id];
+        target.position = {100, 0, 0};
+        CHECK(run(L, range_cue) == "false"); // not asked for this frame (hs.HotBarCheckRange): not worked out
+        CHECK(run(L, "hs.HotBarCheckRange(true) return hs.HotButtonPageInfo(1, 1, 3).outOfRange") == "true");
+        api.begin_frame(); // each frame starts with the check off
+        CHECK(run(L, range_cue) == "false");
+        REQUIRE(run(L, "hs.HotBarCheckRange(true) return 'ok'") == "ok");
+        world.target_id = 0;
+        CHECK(run(L, range_cue) == "false"); // a missing target cannot prove the spell is out of range
+        world.target_id = 8;
+        CHECK(run(L, range_cue) == "true");
+        target.position = {50, 0, 100}; // at the horizontal range boundary, as the cast distance is measured
+        CHECK(run(L, range_cue) == "false");
+        target.position = {1, 0, 0};
+        CHECK(run(L, range_cue) == "true"); // inside the spell's minimum
+        world.target_id = 0;
         // one record through a social, the gem, an empty button and the social again: each read whole
         CHECK(run(L, "rec = {} return checkHot('HotButtonWnd', 'HB_Button1', rec)") == "ok");
         CHECK(run(L, "return checkHot('HotButtonWnd', 'HB_Button3', rec)") == "ok");
@@ -213,6 +238,21 @@ TEST_CASE("Lua slot reads: hs.HotButtonInfo, hs.GemInfo and hs.BuffSlot's overla
         CHECK(run(L, "return hs.GemInfo('CastSpellWnd', 'CSPW_Spell11').shown") == "false");
         CHECK(run(L, "return hs.GemInfo('CastSpellWnd', 'CSPW_Spell1').top") == "nil"); // no span given
 
+        // The spell bar's refresh after casting supplies the gem's remaining milliseconds, including the
+        // server's recast reduction. Reading into the same table after the spell becomes ready clears it.
+        conn.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{1, 201, net::kMemSpellBar, 30000}));
+        api.begin_frame();
+        CHECK(run(L, R"lua(
+local rec = hs.GemInfo('CastSpellWnd', 'CSPW_Spell1', gemrec, 100, 140)
+return rec == gemrec and rec.overlay ~= nil and rec.left > 60000 and rec.left <= 90000
+)lua") == "true");
+        conn.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{1, 201, net::kMemSpellBar, 120000}));
+        api.begin_frame();
+        CHECK(run(L, R"lua(
+local rec = hs.GemInfo('CastSpellWnd', 'CSPW_Spell1', gemrec, 100, 140)
+return rec.tooltip == 'Courage' and rec.overlay == nil and rec.left == 0
+)lua") == "true");
+
         for (int i = 0; i < game::kLongBuffSlots; ++i) {
             INFO(i);
             CHECK(run(L, "return checkBuff('BuffWindow', 'Buff" + std::to_string(i) + "')") == "ok");
@@ -228,6 +268,227 @@ TEST_CASE("Lua slot reads: hs.HotButtonInfo, hs.GemInfo and hs.BuffSlot's overla
         CHECK(run(L, "return (pcall(hs.BuffSlot, 'BuffWindow'))") == "false");
         CHECK(run(L, "return (pcall(hs.HotButtonInfo, 'HotButtonWnd', 'HB_Button3', nil, 0/0, 1e300))") == "true");
         CHECK(run(L, "return (pcall(hs.GemInfo, 'CastSpellWnd', 'CSPW_Spell1', nil, -math.huge, 0/0))") == "true");
+        lua_close(L);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Hotbar activation sees a physical Shift chord that starts and ends in one frame") {
+    test::ScratchDir scratch("hotbar_activation_modifiers");
+    GameDir game_dir(scratch.path());
+    net::GameConnection conn(game_dir, {});
+    Config config;
+    app::ActionsUi actions(config, scratch.path() / "hailstone.ini");
+    constexpr int command = static_cast<int>(game::KeyCommand::HOT1_1);
+    const game::KeyCombo chord{0x02, true, false, false}; // Shift+1
+    REQUIRE(actions.keymap().bind(command, 1, chord));
+    auto& store = actions.hot_buttons();
+    store.set_paging_rules(0, {0, {5, -1, -1, -1, -1}});
+    store.at(0, 5, 0) = {game::HotButtonType::MenuButton, static_cast<int>(game::MenuButton::ToggleView)};
+    int toggles = 0;
+    app::HotButtonHooks hooks;
+    hooks.toggle_view = [&] { ++toggles; };
+    actions.set_hooks(std::move(hooks));
+
+    platform::InputState input; // no keys held at the end of the frame
+    input.key_events = {{0x36, true, false}, {0x02, true, false}, {0x02, false, false}, {0x36, false, false}};
+    actions.update_hotbar_paging(input, &conn);
+    const auto events = actions.process_keys(input, true);
+    const auto press = std::ranges::find_if(events, [](const auto& e) { return e.command == command && e.down; });
+    REQUIRE(press != events.end());
+    CHECK(press->key == chord);
+    CHECK(store.page(0) == 0);
+    actions.hot_button(conn, nullptr, {}, 0, 0, false, press->key);
+    CHECK(toggles == 1);
+    actions.hot_button(conn, nullptr, {}, 0, 0, true);
+    CHECK(toggles == 1);
+
+    input.key_down[0x2a] = true;
+    actions.update_hotbar_paging(input, &conn);
+    CHECK(store.page(0) == 5);
+    actions.hot_button(conn, nullptr, {}, 0, 0, true);
+    CHECK(toggles == 2);
+    input.focused = false;
+    actions.update_hotbar_paging(input, &conn);
+    CHECK(store.page(0) == 0);
+}
+
+TEST_CASE("Lua hotbar paging saves starting rules and inspects other pages without navigating") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("lua_hotbar_paging");
+        const auto layout = scratch.path() / "UI.ini";
+        game::HotButtonStore store;
+        store.at(5, 0, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "", 0, "Starting action"};
+        store.at(5, 4, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "", 0, "Another action"};
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.hot_buttons = &store;
+        app::UiApi api(host);
+        api.load_layout({}, layout, {});
+        lua_State* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        CHECK(run(L, R"(
+local h = hs.UI.hotbars
+local slot = {}
+assert(h.PageInfo(6, 5, 1, slot) == slot)
+assert(slot.label == 'Another action')
+assert(h.PageInfo(6, 5, 2, slot).kind == 'empty')
+assert(slot.label == '')
+assert(h.PageInfo(6, 0, 1) == nil and h.PageInfo(6, 5, 13) == nil)
+assert(h.Info('HotButtonWnd6', 'HB_Button1').label == 'Starting action')
+return h.Paging(6).effectivePage
+)") == "1");
+        // The settings revision moves with each change the bars' settings are read from, and only then.
+        const std::string rev0 = run(L, "return hs.UI.hotbars.SettingsRevision()");
+        CHECK(run(L, "return hs.UI.hotbars.SettingsRevision()") == rev0);
+        CHECK(run(L, R"(
+return hs.UI.hotbars.SetPaging(6, {
+  defaultPage = 5, shiftPage = 2, ctrlPage = 3, altPage = 0, combatPage = 7, petPage = 10
+})
+)") == "nil");
+        const std::string rev1 = run(L, "return hs.UI.hotbars.SettingsRevision()");
+        CHECK(rev1 != rev0);
+        CHECK(run(L, "return hs.UI.hotbars.SettingsRevision()") == rev1);
+        CHECK(run(L, "hs.SetUiIni('Main', 'GlobalFadeDelay', '1500') return 'ok'") == "ok");
+        const std::string rev2 = run(L, "return hs.UI.hotbars.SettingsRevision()");
+        CHECK(rev2 != rev1);
+        CHECK(run(L, "hs.SetUiIni('Main', 'GlobalFadeDelay', '1500') return 'ok'") == "ok"); // the same value
+        CHECK(run(L, "return hs.UI.hotbars.SettingsRevision()") == rev2);
+        CHECK(run(L, "return hs.UI.hotbars.Paging(6).basePage") == "5");
+        store.set_paging_context({true, true, true, true, true});
+        CHECK(run(L, "return hs.UI.hotbars.Paging(6).effectivePage") == "2");
+        CHECK(api.click_child("HotButtonWnd6", "HB_PageDownButton", "left"));
+        CHECK(run(L, "return hs.UI.hotbars.Paging(6).basePage") == "6");
+        CHECK(store.page(5) == 1);
+        store.set_paging_context({});
+        CHECK(store.page(5) == 5);
+        CHECK(run(L, R"(
+return hs.UI.hotbars.SetPaging(6, {
+  defaultPage = 4, shiftPage = 11, ctrlPage = 0, altPage = 0, combatPage = 0, petPage = 0
+})
+)") != "nil");
+        CHECK(store.paging_rules(5).start == 4);
+        CHECK(run(L, "return hs.UI.hotbars.SetSetting(6, 'PercentSize', 72)") == "true");
+        CHECK(run(L, "return hs.UI.hotbars.Setting(6, 'PercentSize')") == "72");
+        CHECK(run(L, "return hs.UI.hotbars.SetSetting(6, 'PercentSize', 39)") == "false");
+        CHECK(run(L, "return hs.UI.hotbars.SetSetting(6, 'ShowSpinner', false)") == "true");
+        api.save_layout();
+
+        store.reset_pages();
+        api.load_layout({}, layout, {});
+        CHECK(store.page(5) == 4);
+        CHECK(run(L, "return hs.UI.hotbars.Paging(6).petPage") == "10");
+        CHECK(run(L, "return hs.UI.hotbars.Setting(6, 'ShowSpinner')") == "false");
+        CHECK(run(L, "return hs.UI.hotbars.Setting(6, 'PercentSize')") == "72");
+        CHECK(store.at(5, 0, 0).label == "Starting action");
+        lua_close(L);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Lua hotbar action batches validate every original slot before saving cross-page moves") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("lua_hotbar_action_batch");
+        const auto hotbuttons = scratch.path() / "hotbuttons.ini";
+        Config config;
+        app::ActionsUi actions(config, scratch.path() / "hailstone.ini");
+        actions.enter_zone(hotbuttons);
+        auto& store = actions.hot_buttons();
+        store.at(0, 0, 1) = {game::HotButtonType::MenuButton, 4, -1, -1, "", 0, "Sit"};
+        store.at(2, 1, 9) = {game::HotButtonType::MenuButton, 8, -1, -1, "", 0, "View"};
+        store.set_paging_rules(2, {1, {0, -1, -1, -1, -1}});
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.hot_buttons = &store;
+        host.actions = &actions;
+        app::UiApi api(host);
+        lua_State* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        REQUIRE(run(L, R"(
+local h = hs.UI.hotbars
+first = h.ActionSpec(1, 1, 2)
+second = h.ActionSpec(3, 2, 10)
+empty = h.ActionSpec(4, 10, 12)
+assert(first and second and empty == '')
+moves = {
+  {from={1,1,2}, to={3,2,10}, fromSpec=first, toSpec=second},
+  {from={3,2,10}, to={4,10,12}, fromSpec=second, toSpec=empty},
+}
+return h.SwapActions(moves, true)
+)") == "true");
+        CHECK(store.at(0, 0, 1).label == "Sit");
+        CHECK_FALSE(std::filesystem::exists(hotbuttons));
+        CHECK(run(L, R"(
+moves[2].toSpec = 'stale'
+local ok = hs.UI.hotbars.SwapActions(moves)
+moves[2].toSpec = empty
+return ok
+)") == "false");
+        CHECK(store.at(2, 1, 9).label == "View");
+        CHECK(store.at(3, 9, 11).empty());
+        CHECK(run(L, "local ok = hs.UI.hotbars.SwapActions(moves) return ok") == "true");
+        CHECK(store.at(0, 0, 1).label == "View");
+        CHECK(store.at(2, 1, 9).empty());
+        CHECK(store.at(3, 9, 11).label == "Sit");
+        CHECK(store.base_page(2) == 1);
+        CHECK(store.paging_rules(2).overrides[0] == 0);
+        CHECK(run(L, "local ok = hs.UI.hotbars.SwapActions(moves) return ok") == "false");
+        IniFile ini;
+        REQUIRE(ini.load(hotbuttons));
+        CHECK(game::parse_hot_button(ini.get_string("HotButtons4", "Page10Button12")).label == "Sit");
+        ini.set_int("BlockedSpells", "BlockedSpellID0", 5);
+        REQUIRE(ini.save(hotbuttons));
+        CHECK(run(L, R"(
+local h = hs.UI.hotbars
+local move = {from={1,1,2}, to={3,2,10}, fromSpec=h.ActionSpec(1,1,2), toSpec=h.ActionSpec(3,2,10)}
+local ok = h.SwapActions({move})
+return ok
+)") == "false");
+        CHECK(store.at(0, 0, 1).label == "View");
+        lua_close(L);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Lua hotbar action batches: a social line's trailing blank is not a changed file") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("lua_hotbar_action_blank");
+        const auto hotbuttons = scratch.path() / "hotbuttons.ini";
+        {
+            std::ofstream out(hotbuttons, std::ios::binary);
+            out << "[Socials]\nPage1Button1Name=Wave\nPage1Button1Line1=/wave \n";
+        }
+        Config config;
+        app::ActionsUi actions(config, scratch.path() / "hailstone.ini");
+        actions.enter_zone(hotbuttons);
+        actions.hot_buttons().at(0, 0, 1) = {game::HotButtonType::MenuButton, 4, -1, -1, "", 0, "Sit"};
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.hot_buttons = &actions.hot_buttons();
+        host.actions = &actions;
+        app::UiApi api(host);
+        lua_State* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        // The file is read keeping the blank; its copy on disk is compared the same way, so the move goes through.
+        CHECK(run(L, R"(
+local h = hs.UI.hotbars
+local move = {from={1,1,2}, to={1,1,3}, fromSpec=h.ActionSpec(1,1,2), toSpec=h.ActionSpec(1,1,3)}
+local ok, err = h.SwapActions({move})
+return tostring(ok) .. (err and (" " .. err) or "")
+)") == "true");
+        CHECK(actions.hot_buttons().at(0, 0, 2).label == "Sit");
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

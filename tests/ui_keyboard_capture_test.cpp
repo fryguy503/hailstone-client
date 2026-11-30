@@ -295,6 +295,257 @@ TEST_CASE("UI visibility key: Options capture, both remapped banks and reset per
     CHECK_FALSE(defaults.get("KEYMAPPING_FULLSCREEN_2"));
 }
 
+TEST_CASE("Hotbar Manager: moving a chord stages every conflict until Apply and preserves unrelated live edits") {
+    test::ScratchDir dir("hotbar_binding_move");
+    const auto path = dir.path() / "hailstone.ini";
+    Config config;
+    app::ActionsUi actions(config, path);
+    const int forward = static_cast<int>(game::KeyCommand::FORWARD);
+    const int inventory = static_cast<int>(game::KeyCommand::INVENTORY);
+    const int slot = static_cast<int>(game::KeyCommand::HOT1_1) + 3;
+    const game::KeyCombo w{0x11};
+    const game::KeyCombo f12{0x58};
+    REQUIRE(actions.keymap().bind(inventory, 1, w));
+    const auto old_slot = actions.keymap().binding(slot, 0);
+    platform::InputState input;
+    input.key_events = {{w.code, true, false}};
+    REQUIRE_FALSE(actions.process_keys(input, true).empty());
+    REQUIRE(actions.keymap().held(forward));
+
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 3, 0));
+    const auto events = actions.process_keys(input, true);
+    CHECK(std::none_of(events.begin(), events.end(), [](const auto& event) { return event.down; }));
+    CHECK_FALSE(actions.keymap().held(forward));
+    const auto* capture = actions.hotbar_binding_capture();
+    REQUIRE(capture);
+    CHECK(capture->key == w);
+    CHECK(std::ranges::find(capture->conflicts, app::ActionsUi::BindingBank{forward, 0}) != capture->conflicts.end());
+    CHECK(std::ranges::find(capture->conflicts, app::ActionsUi::BindingBank{inventory, 1}) != capture->conflicts.end());
+    CHECK(actions.hotbar_binding(0, 3, 0) == old_slot);
+    actions.resolve_hotbar_binding(app::ActionsUi::BindingDecision::Move);
+    CHECK(actions.hotbar_binding(0, 3, 0) == w);
+    CHECK(actions.keymap().binding(slot, 0) == old_slot);
+    CHECK(actions.keymap().binding(inventory, 1) == w);
+    CHECK_FALSE(std::filesystem::exists(path));
+    actions.finish_hotbar_bindings(true);
+    REQUIRE(actions.hotbar_bindings_dirty());
+    REQUIRE(actions.keymap().bind(inventory, 0, f12));
+
+    std::string error;
+    REQUIRE(actions.apply_hotbar_bindings(error));
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+    CHECK_FALSE(actions.keymap().binding(forward, 0).bound());
+    CHECK_FALSE(actions.keymap().binding(inventory, 1).bound());
+    CHECK(actions.keymap().binding(inventory, 0) == f12);
+    CHECK(actions.keymap().binding(slot, 0) == w);
+    Config saved;
+    REQUIRE(saved.load(path));
+    app::ActionsUi restored(saved, path);
+    CHECK(restored.keymap().binding(slot, 0) == w);
+    CHECK_FALSE(restored.keymap().binding(forward, 0).bound());
+}
+
+TEST_CASE("Hotbar Manager: physical modifiers, explicit clear, reserved key and capture teardown") {
+    test::ScratchDir dir("hotbar_binding_capture");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    const auto old = actions.hotbar_binding(0, 0, 0);
+    REQUIRE(old.bound());
+    actions.open_hotbar_bindings();
+    CHECK_FALSE(actions.target_hotbar_binding(-1, 0, 0));
+    CHECK_FALSE(actions.target_hotbar_binding(0, game::kHotButtons, 0));
+    REQUIRE(actions.target_hotbar_binding(0, 0, 1));
+    platform::InputState input;
+    input.key_events = {{0x2a, true, false}, {0x58, true, false}, {0x58, false, false}, {0x2a, false, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK(actions.hotbar_binding(0, 0, 1) == game::KeyCombo{0x58, true, false, false});
+    CHECK(actions.hotbar_binding(0, 0, 0) == old);
+
+    REQUIRE(actions.target_hotbar_binding(0, 0, 0));
+    REQUIRE(actions.refresh_hotbar_binding_capture(true));
+    input.key_events = {{0x0f, true, false}, {0x58, true, true}, {0x1c, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    REQUIRE(actions.hotbar_binding_capture());
+    CHECK(actions.hotbar_binding_capture()->message == "That key is reserved.");
+    CHECK(actions.hotbar_binding(0, 0, 0) == old);
+    actions.clear_hotbar_binding();
+    CHECK_FALSE(actions.hotbar_binding(0, 0, 0).bound());
+    actions.finish_hotbar_bindings(false);
+    CHECK(actions.hotbar_binding(0, 0, 0) == old);
+    CHECK_FALSE(actions.hotbar_binding(0, 0, 1).bound());
+
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 0, 0));
+    input.key_events = {{0x01, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    REQUIRE(actions.hotbar_binding_capture());
+    CHECK(actions.hotbar_binding_capture()->escape);
+    CHECK(actions.hotbar_binding(0, 0, 0) == old);
+    REQUIRE(actions.refresh_hotbar_binding_capture(true));
+    input.focused = false;
+    input.key_events = {{0x11, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK_FALSE(actions.hotbar_binding_capture());
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+
+    input.focused = true;
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 0, 0));
+    REQUIRE(actions.refresh_hotbar_binding_capture(false));
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK(actions.hotbar_binding(0, 0, 0) == old);
+    CHECK(actions.process_keys(input, true).empty()); // the overlay did not renew its lease
+    CHECK_FALSE(actions.hotbar_binding_capture());
+    CHECK_FALSE(actions.process_keys(input, true).empty());
+}
+
+TEST_CASE("Hotbar Manager: an alt-tab keeps the visit's assignments; a key map reload drops them and says so") {
+    test::ScratchDir dir("hotbar_binding_focus");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    const game::KeyCombo f9{0x43};
+    platform::InputState input;
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 5, 1));
+    REQUIRE(actions.refresh_hotbar_binding_capture(true));
+    input.key_events = {{f9.code, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    REQUIRE(actions.hotbar_binding_capture());
+    if (!actions.hotbar_binding_capture()->conflicts.empty())
+        actions.resolve_hotbar_binding(app::ActionsUi::BindingDecision::Move);
+    REQUIRE(actions.hotbar_binding(0, 5, 1) == f9);
+    // The window loses the focus: the capture ends, the assignment stays staged.
+    input.key_events.clear();
+    input.focused = false;
+    REQUIRE(actions.refresh_hotbar_binding_capture(true));
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK_FALSE(actions.hotbar_binding_capture());
+    CHECK(actions.hotbar_binding(0, 5, 1) == f9);
+    CHECK(actions.hotbar_bindings_dirty());
+    (void)actions.take_messages();
+    // The game takes the draft away: dropped, with a line for the player.
+    actions.reload_keymap();
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+    const auto messages = actions.take_messages();
+    CHECK(std::ranges::any_of(messages, [](const auto& m) { return m.first.find("discarded") != std::string::npos; }));
+    // Nothing staged: nothing to say.
+    actions.reload_keymap();
+    CHECK(actions.take_messages().empty());
+}
+
+TEST_CASE("Hotbar Manager: Keep both preserves shared commands and a new conflict invalidates a draft") {
+    test::ScratchDir dir("hotbar_binding_keep");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    const int forward = static_cast<int>(game::KeyCommand::FORWARD);
+    const int inventory = static_cast<int>(game::KeyCommand::INVENTORY);
+    const int hot = static_cast<int>(game::KeyCommand::HOT1_1);
+    const game::KeyCombo w{0x11};
+    platform::InputState input;
+    input.key_events = {{w.code, true, false}};
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 0, 1));
+    CHECK(actions.process_keys(input, true).empty());
+    REQUIRE(actions.hotbar_binding_capture());
+    REQUIRE_FALSE(actions.hotbar_binding_capture()->conflicts.empty());
+    actions.resolve_hotbar_binding(app::ActionsUi::BindingDecision::Keep);
+    actions.finish_hotbar_bindings(true);
+    REQUIRE(actions.keymap().bind(inventory, 1, w));
+    std::string error;
+    CHECK_FALSE(actions.apply_hotbar_bindings(error));
+    CHECK_FALSE(error.empty());
+    CHECK(actions.hotbar_bindings_dirty());
+    CHECK_FALSE(actions.keymap().binding(hot, 1).bound());
+
+    actions.cancel_hotbar_bindings();
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 0, 1));
+    CHECK(actions.process_keys(input, true).empty());
+    actions.resolve_hotbar_binding(app::ActionsUi::BindingDecision::Keep);
+    actions.finish_hotbar_bindings(true);
+    REQUIRE(actions.apply_hotbar_bindings(error));
+    CHECK(actions.keymap().binding(hot, 1) == w);
+    const auto events = actions.process_keys(input, true);
+    for (int command : {forward, inventory, hot}) {
+        CHECK(std::any_of(events.begin(), events.end(), [=](const auto& event) {
+            return event.command == command && event.down;
+        }));
+    }
+}
+
+TEST_CASE("Hotbar Manager: Apply validates the character file and leaves other character bindings alone") {
+    test::ScratchDir dir("hotbar_binding_character");
+    const auto global = dir.path() / "hailstone.ini";
+    const auto first = dir.path() / "first" / "hailstone.ini";
+    const auto second = dir.path() / "second" / "hailstone.ini";
+    Config config;
+    REQUIRE(config.save(global));
+    REQUIRE(config.attach_character(first));
+    app::ActionsUi actions(config, global);
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 0, 1));
+    const game::KeyCombo chord{0x58, true, false, false};
+    platform::InputState input;
+    input.key_down[0x2a] = true;
+    input.key_events = {{chord.code, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    actions.finish_hotbar_bindings(true);
+    CHECK(actions.hotbar_bindings_dirty());
+
+    const auto other_bank = game::keymapping_key(static_cast<int>(game::KeyCommand::INVENTORY), 1);
+    Config outside;
+    REQUIRE(outside.load(first));
+    outside.set_int(other_bank, chord.to_int());
+    REQUIRE(outside.save(first));
+    std::string error;
+    CHECK_FALSE(actions.apply_hotbar_bindings(error));
+    CHECK(actions.hotbar_bindings_dirty());
+
+    outside.erase(other_bank);
+    REQUIRE(outside.save(first));
+    REQUIRE(actions.apply_hotbar_bindings(error));
+    CHECK(actions.hotbar_binding(0, 0, 1) == chord);
+    REQUIRE(config.attach_character(second));
+    actions.reload_keymap();
+    CHECK_FALSE(actions.hotbar_binding(0, 0, 1).bound());
+    REQUIRE(config.attach_character(first));
+    actions.reload_keymap();
+    CHECK(actions.hotbar_binding(0, 0, 1) == chord);
+}
+
+TEST_CASE("Hotbar Manager: a failed binding write preserves the live map and allows retry") {
+    test::ScratchDir dir("hotbar_binding_save_retry");
+    const auto settings = dir.path() / "hailstone.ini";
+    REQUIRE(std::filesystem::create_directory(settings)); // a file cannot atomically replace this directory
+    Config config;
+    app::ActionsUi actions(config, settings);
+    const int hot = static_cast<int>(game::KeyCommand::HOT1_1);
+    const game::KeyCombo shift_f12{0x58, true, false, false};
+    actions.open_hotbar_bindings();
+    REQUIRE(actions.target_hotbar_binding(0, 0, 1));
+    platform::InputState input;
+    input.key_down[0x2a] = true;
+    input.key_events = {{shift_f12.code, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    actions.finish_hotbar_bindings(true);
+
+    std::string error;
+    CHECK_FALSE(actions.apply_hotbar_bindings(error));
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(actions.keymap().binding(hot, 1).bound());
+    CHECK(actions.hotbar_binding(0, 0, 1) == shift_f12);
+    CHECK(actions.hotbar_bindings_dirty());
+    REQUIRE(std::filesystem::remove(settings));
+    REQUIRE(actions.apply_hotbar_bindings(error));
+    CHECK(error.empty());
+    CHECK(actions.keymap().binding(hot, 1) == shift_f12);
+    CHECK_FALSE(actions.hotbar_bindings_dirty());
+    Config saved;
+    REQUIRE(saved.load(settings));
+    CHECK(saved.get_int(game::keymapping_key(hot, 1), -1) == shift_f12.to_int());
+}
+
 // F10's hide is the world's only, and a question only the player may answer (the compiled-plugin consent) shows the
 // interface while it waits (app/ui_visibility.h).
 TEST_CASE("UI visibility: F10 hides in the world only, and a waiting consent question shows the interface") {

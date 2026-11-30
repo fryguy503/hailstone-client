@@ -1,5 +1,6 @@
 -- Tradeskills (gamepad pack): stands in for TradeskillWnd and for a tradeskill container's window (a sewing kit, a
--- mixing bowl, ...: the bag windows "Bag1".."Bag36" whose bag is a combine container; other bags keep their window).
+-- mixing bowl, ...: the bag windows (Pack<n>, BankPack<n>, SharedBankPack<n>) whose bag is a combine container;
+-- other bags keep their window).
 --   Tradeskill  the container's recipes (the stock list: the search's or the favourites'); focusing one selects it
 --               (its components show, each with what you carry of it: green with enough, red without, and how
 --               many you can make), A combines it once (the server takes the components from the bags; the result
@@ -188,15 +189,17 @@ end)
 -- ---------------------------------------------------------------- a combine container (its bag window)
 local bagState = { screen = nil }
 
--- The first open bag window whose bag is a combine container (looked for every frame: the names made once).
+-- The first open bag window whose bag is a combine container (looked for every frame: the names made once). Each
+-- bag slot has its own window, so closed ones leave gaps.
 local BAG_SCREENS = {}
-for n = 1, 36 do BAG_SCREENS[n] = "Bag" .. n end
+for i = 1, 10 do BAG_SCREENS[#BAG_SCREENS + 1] = "Pack" .. i end
+for i = 1, 24 do BAG_SCREENS[#BAG_SCREENS + 1] = "BankPack" .. i end
+for i = 1, 2 do BAG_SCREENS[#BAG_SCREENS + 1] = "SharedBankPack" .. i end
 local function combineBag()
-  for n = 1, 36 do
+  for n = 1, #BAG_SCREENS do
     local screen = BAG_SCREENS[n]
     local name, slots, combine = API.inventory.BagInfo(screen)
-    if not name then break end
-    if combine then return screen, name, slots end
+    if name and combine then return screen, name, slots end
   end
 end
 

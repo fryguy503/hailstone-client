@@ -124,6 +124,15 @@ struct RemoteBody {
 // velocity x dt. So the velocity starts at the update's deltas and settles at
 // 0.8 x speed_run / (1 - c) per tick. Ice, gravity and the landing check are
 // the caller's (the vertical speed is left alone).
-void step_remote_spawn(RemoteBody& body, float elapsed_ms, bool npc);
+// In a liquid, as GetEnvCoefficients @0x8d09d0 (which Step @0x8d11a0 calls for
+// every spawn) takes it: a player whose `body_wet` is a liquid (5 to 10) is
+// stepped with that liquid's acceleration and friction (liquid_coefficients),
+// as the local body is. An NPC (type 1) keeps the ground's: the original asks
+// it this->vf9 (@0x59dfe0), which holds for every spawn but the controlled
+// player. The caller passes `body_wet` only in the fly modes that take a
+// liquid's (0, 2 and 5; WorldState::smooth). Hailstone leaves out zone 222's
+// own water (0.02 and 0.85 for BodyWet 5) and, as for every remote spawn, the
+// push's vertical part (docs/mechanics.md "Stopping").
+void step_remote_spawn(RemoteBody& body, float elapsed_ms, bool npc, std::uint8_t body_wet = 0);
 
 } // namespace hailstone::game::mechanics

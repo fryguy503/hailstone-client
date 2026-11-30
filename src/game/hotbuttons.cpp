@@ -25,6 +25,25 @@ std::string key(int page, int button) {
     return "Page" + std::to_string(page + 1) + "Button" + std::to_string(button + 1);
 }
 
+HotButton load_button(const std::string& value) {
+    return value.empty() || value.front() == '*' ? HotButton{} : parse_hot_button(value);
+}
+
+Social load_social(const IniFile& ini, const std::string& base) {
+    Social social;
+    const std::string name = ini.get_string("Socials", base + "Name");
+    if (name.empty() || name.front() == '*') return social;
+    social.name = name.substr(0, 15);
+    social.color = ini.get_int("Socials", base + "Color", 0);
+    // A command line keeps its trailing blanks as the file has them (an imported "/say " stays as written); the
+    // name, colour and every button code drop them (IniFile::get_string), so a blank-only value is empty.
+    for (int line = 0; line < kSocialLines; ++line) {
+        auto text = ini.get("Socials", base + "Line" + std::to_string(line + 1));
+        social.lines[static_cast<std::size_t>(line)] = text ? *text : std::string();
+    }
+    return social;
+}
+
 } // namespace
 
 std::string hot_button_section(int bar) { return bar == 0 ? "HotButtons" : "HotButtons" + std::to_string(bar + 1); }
@@ -72,9 +91,36 @@ const HotButton& HotButtonStore::at(int bar, int page, int button) const {
     return buttons_[static_cast<std::size_t>((bar * kHotPages + page) * kHotButtons + button)];
 }
 
+int HotButtonStore::page(int bar, const HotBarPagingContext& context) const {
+    const auto& rules = paging_rules(bar);
+    for (std::size_t i = 0; i < rules.overrides.size(); ++i)
+        if (context[i] && rules.overrides[i] >= 0) return rules.overrides[i];
+    return base_page(bar);
+}
+
 void HotButtonStore::set_page(int bar, int page) {
     if (bar < 0 || bar >= kHotBars) return;
     pages_[static_cast<std::size_t>(bar)] = (page % kHotPages + kHotPages) % kHotPages;
+}
+
+void HotButtonStore::step_page(int bar, int steps) {
+    if (bar >= 0 && bar < kHotBars) set_page(bar, base_page(bar) + steps % kHotPages);
+}
+
+void HotButtonStore::set_paging_rules(int bar, const HotBarPagingRules& rules) {
+    if (bar < 0 || bar >= kHotBars) return;
+    HotBarPagingRules& saved = paging_[static_cast<std::size_t>(bar)];
+    const int previous = saved.start;
+    saved.start = std::clamp(rules.start, 0, kHotPages - 1);
+    for (std::size_t i = 0; i < saved.overrides.size(); ++i)
+        saved.overrides[i] = std::clamp(rules.overrides[i], -1, kHotPages - 1);
+    if (saved.start != previous) set_page(bar, saved.start);
+}
+
+void HotButtonStore::reset_pages() {
+    pages_.fill(0);
+    paging_.fill({});
+    paging_context_ = {};
 }
 
 void HotButtonStore::load(const IniFile& ini) {
@@ -82,21 +128,11 @@ void HotButtonStore::load(const IniFile& ini) {
         for (int page = 0; page < kHotPages; ++page)
             for (int button = 0; button < kHotButtons; ++button) {
                 // A missing key reads as "*" (the default at 0x9c572c) and leaves the button empty.
-                std::string v = ini.get_string(hot_button_section(bar), key(page, button), "*");
-                at(bar, page, button) = v.empty() || v[0] == '*' ? HotButton{} : parse_hot_button(v);
+                at(bar, page, button) = load_button(ini.get_string(hot_button_section(bar), key(page, button)));
             }
     for (int page = 0; page < kSocialPages; ++page)
-        for (int button = 0; button < kSocialButtons; ++button) {
-            Social& s = social(page * kSocialButtons + button);
-            std::string base = key(page, button);
-            std::string name = ini.get_string("Socials", base + "Name", "*");
-            s = Social{};
-            if (name.empty() || name[0] == '*') continue;
-            s.name = name.substr(0, 15);
-            s.color = ini.get_int("Socials", base + "Color", 0);
-            for (int l = 0; l < kSocialLines; ++l)
-                s.lines[static_cast<std::size_t>(l)] = ini.get_string("Socials", base + "Line" + std::to_string(l + 1));
-        }
+        for (int button = 0; button < kSocialButtons; ++button)
+            social(page * kSocialButtons + button) = load_social(ini, key(page, button));
     for (int i = 0; i < 6; ++i) abilities[static_cast<std::size_t>(i)] = ini.get_int("Abilities", "Ability" + std::to_string(i + 1), -1);
     for (int i = 0; i < 4; ++i)
         combat_skills[static_cast<std::size_t>(i)] = ini.get_int("CombatSkills", "CombatSkill" + std::to_string(i + 1), -1);
@@ -110,14 +146,20 @@ void HotButtonStore::save(IniFile& ini) const {
         for (int page = 0; page < kHotPages; ++page)
             for (int button = 0; button < kHotButtons; ++button) {
                 const HotButton& b = at(bar, page, button);
+                const auto section = hot_button_section(bar);
+                const auto name = key(page, button);
+                // A save for another slot must keep the original encoding of an imported button.
+                if (b == load_button(ini.get_string(section, name))) continue;
                 // SaveHotButtonsToIni writes empty buttons as an empty string; dropping the key reads back the same.
-                if (b.empty()) ini.erase(hot_button_section(bar), key(page, button));
-                else ini.set(hot_button_section(bar), key(page, button), format_hot_button(b));
+                if (b.empty()) ini.erase(section, name);
+                else ini.set(section, name, format_hot_button(b));
             }
     for (int page = 0; page < kSocialPages; ++page)
         for (int button = 0; button < kSocialButtons; ++button) {
             const Social& s = social(page * kSocialButtons + button);
             std::string base = key(page, button);
+            const auto previous = load_social(ini, base);
+            if (s.name == previous.name && s.color == previous.color && s.lines == previous.lines) continue;
             if (s.empty()) {
                 ini.erase("Socials", base + "Name");
                 ini.erase("Socials", base + "Color");

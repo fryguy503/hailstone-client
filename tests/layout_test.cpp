@@ -348,8 +348,9 @@ TEST_CASE("IniFile: names with spaces around them read the same after a reload")
     IniFile ini;
     ini.set(" Sect\t", "  key ", "  two words  ");
     ini.set("Sect", ";k ", "x");
-    CHECK(ini.get_string("Sect", "key") == "  two words  ");
-    CHECK(ini.get_string(" Sect ", " key\t") == "  two words  ");
+    CHECK(ini.get("Sect", "key") == "  two words  ");
+    CHECK(ini.get_string("Sect", "key") == "  two words");
+    CHECK(ini.get_string(" Sect ", " key\t") == "  two words");
     CHECK(ini.get_string("Sect", "_k") == "x");
     CHECK(ini.to_string() == "[Sect]\nkey=  two words  \n_k=x\n");
     IniFile back;
@@ -360,6 +361,26 @@ TEST_CASE("IniFile: names with spaces around them read the same after a reload")
     CHECK(back.get_string("Sect", "_k") == "x");
     back.erase(" Sect ", " key ");
     CHECK_FALSE(back.get("Sect", "key"));
+}
+
+// ValueWhitespace::Preserve keeps a value's trailing blanks for get() (an imported social line's), and get_string
+// drops them as a TrimEnd parse does; a UTF-8 byte order mark before the first line is skipped either way.
+TEST_CASE("IniFile: Preserve keeps trailing blanks for get(); get_string and a BOM read as with TrimEnd") {
+    const std::string text = "\xef\xbb\xbf[Socials]\r\nPage1Button1Line1=/say hi  \r\nPage1Button3= \r\n  Name = x \t\n";
+    IniFile kept;
+    kept.parse(text, IniFile::ValueWhitespace::Preserve);
+    CHECK(kept.sections() == std::vector<std::string>{"Socials"});
+    CHECK(kept.get("Socials", "Page1Button1Line1") == "/say hi  ");
+    CHECK(kept.get("Socials", "Page1Button3") == " ");
+    CHECK(kept.get_string("Socials", "Page1Button1Line1") == "/say hi");
+    CHECK(kept.get_string("Socials", "Page1Button3").empty());
+    CHECK(kept.get_string("Socials", "Name") == " x");
+    IniFile trimmed;
+    trimmed.parse(text);
+    CHECK(trimmed.sections() == std::vector<std::string>{"Socials"});
+    CHECK(trimmed.get("Socials", "Page1Button1Line1") == "/say hi");
+    CHECK(trimmed.get("Socials", "Page1Button3") == "");
+    CHECK(trimmed.get_string("Socials", "Name") == " x");
 }
 
 TEST_CASE("Layout: a server's overlay over the asset folder") {

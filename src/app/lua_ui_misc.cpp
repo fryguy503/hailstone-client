@@ -1068,6 +1068,7 @@ void add_misc_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     out.push_back(make_player_notes_window());
     out.push_back(std::make_unique<StockWindow>("BrowserWnd", false)); // the in-game browser (app/lua_ui_web.cpp)
     out.push_back(std::make_unique<StockWindow>("ScriptsWnd", false)); // the Lua scripts (app/lua_ui_scripts.cpp)
+    out.push_back(std::make_unique<StockWindow>("BoxLaunchWnd", false)); // the box set's launch (hs.BoxLaunch)
 }
 
 } // namespace hailstone::app

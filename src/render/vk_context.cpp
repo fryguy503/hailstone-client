@@ -1808,7 +1808,10 @@ std::optional<FrameInfo> VkContext::begin_frame_commands() {
         resize_pending_ = true;
         return std::nullopt;
     }
-    if (r != VK_SUBOPTIMAL_KHR) vk_check(r, "vkAcquireNextImageKHR");
+    // Suboptimal still gives an image to draw this frame; the swapchain is made again before the next, as present and
+    // the generated frame's acquire already do (a platform may report it here and present VK_SUCCESS).
+    if (r == VK_SUBOPTIMAL_KHR) resize_pending_ = true;
+    else vk_check(r, "vkAcquireNextImageKHR");
 
     vk_check(vkResetFences(device_, 1, &f.in_flight), "vkResetFences");
     vk_check(vkResetCommandBuffer(f.cmd, 0), "vkResetCommandBuffer");
@@ -1856,6 +1859,7 @@ std::optional<FrameInfo> VkContext::begin_frame(const glm::vec4& clear_color) {
 }
 
 void VkContext::begin_scene(const FrameInfo& frame, const glm::vec4& clear_color) {
+    opaque_depth_snapshot_ready_ = false;
     VkCommandBuffer cmd = frame.cmd;
     // The scene target is shared by the frames in flight: the previous frame's post pass read it.
     constexpr VkPipelineStageFlags2 kColorStages =
@@ -2007,13 +2011,21 @@ VkCommandBufferInheritanceRenderingInfo VkContext::scene_inheritance() const {
 }
 
 void VkContext::begin_translucent(const FrameInfo& frame) {
-    if (!scene_open_) return;
+    copy_opaque_scene(frame, true);
+}
+
+bool VkContext::begin_depth_projectors(const FrameInfo& frame) {
+    return copy_opaque_scene(frame, false);
+}
+
+bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color) {
+    if (!scene_open_ || !frame.cmd) return false;
     VkCommandBuffer cmd = frame.cmd;
     vkCmdEndRendering(cmd);
-    // Recorded on the workers, the scene's rendering takes no timestamps between its buffers (the client's own marks
-    // are left out then): its opaque part is timed here as one.
-    if (scene_secondary_) gpu_mark(frame, "scene opaque (worker-recorded)");
-    // The resolved colour and depth (sample 0) into the copies the water samples.
+    // With worker recording, the split is a place the primary command buffer can time.
+    if (scene_secondary_) gpu_mark(frame, copy_color ? "scene opaque (worker-recorded)" : "world before projectors");
+    // Resolved depth uses sample zero. Decals need just the depth snapshot;
+    // water uses both copies after the opaque actors have been drawn.
     const Image& depth = depth_resolved_.image ? depth_resolved_ : depth_;
     const auto depth_sync = depth_frame_sync(scene_samples_);
     struct Copy { VkImage from, to; VkImageAspectFlags aspect; VkImageLayout layout; VkPipelineStageFlags2 stages;
@@ -2026,6 +2038,7 @@ void VkContext::begin_translucent(const FrameInfo& frame) {
          depth_sync.sampled.stages, depth_sync.sampled.access},
     };
     for (const Copy& c : copies) {
+        if (!copy_color && c.aspect == VK_IMAGE_ASPECT_COLOR_BIT) continue;
         image_barrier(cmd, c.from, c.aspect, c.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.stages, c.access,
                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         image_barrier(cmd, c.to, c.aspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -2044,6 +2057,11 @@ void VkContext::begin_translucent(const FrameInfo& frame) {
         image_barrier(cmd, c.from, c.aspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.layout,
                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, c.stages, c.access);
     }
+    if (!copy_color)
+        image_barrier(cmd, scene_resolved_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     // The object motion and the reactive mask go on as they are, as do the multisampled targets (stored by the first
     // rendering, loaded by the next).
     for (const Image* extra : {&object_motion_, &reactive_})
@@ -2062,6 +2080,8 @@ void VkContext::begin_translucent(const FrameInfo& frame) {
                       VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_sync.attachment.stages,
                       depth_sync.attachment.access, depth_sync.attachment.stages, depth_sync.attachment.access);
     begin_scene_rendering(cmd, true, glm::vec4(0.0f));
+    opaque_depth_snapshot_ready_ = true;
+    return true;
 }
 
 void VkContext::begin_overlay(const FrameInfo& frame) {

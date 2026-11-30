@@ -197,3 +197,89 @@ TEST_CASE("UI SDK starter: installed example overrides Player and inherits real 
     CHECK_FALSE(fs::exists(base_dir / "settings.txt"));
     CHECK_FALSE(fs::exists(base_dir / "ui.txt"));
 }
+
+TEST_CASE("UI Options (gamepad): Hailstone's own options carry the tag on the Advanced and Game pages") {
+    struct Page {
+        const char* section;
+        std::vector<std::pair<std::string, std::string>> rows; // label, option
+        std::vector<std::string> tagged;
+        std::vector<std::string> untagged;
+    };
+    const std::vector<Page> pages = {
+        {"Advanced",
+         {{"Share asset memory (next start)", "shared_memory"},
+          {"Shared cache size (next start)", "shared_memory_cache_mb"},
+          {"Clear the cache at next start", "shared_memory_clear"},
+          {"Cache on disk", "shared_memory_disk_mb"}},
+         {"Share asset memory (next start)", "Shared cache size (next start)", "Clear the cache at next start",
+          "Cache on disk"},
+         {}},
+        {"Game",
+         {{"Anonymous", "anonymous"},
+          {"Auto-inventory fills pack stacks first", "pack_stacks_first"},
+          {"Put down items while casting", "cast_put_down"}},
+         {"Auto-inventory fills pack stacks first", "Put down items while casting"},
+         {"Anonymous"}},
+    };
+    for (const auto& page : pages) {
+        CAPTURE(page.section);
+        test::ScratchDir scratch("ui_options_gamepad_tags");
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / "gamepad";
+        fs::copy(source, scratch.path() / "pack", fs::copy_options::recursive);
+        fs::create_directories(scratch.path() / "game");
+        StarterContext context;
+        GameDir game(scratch.path() / "game"); net::GameConnection conn(game);
+        app::UiHost host;
+        host.game = &game; host.conn = &conn; host.in_game = host.ui_ready = true;
+        host.find_option = [&](std::string_view name) -> std::optional<int> {
+            for (const auto& r : page.rows)
+                if (r.second == name) return name == "shared_memory_cache_mb" ? 1024 : 1;
+            return std::nullopt;
+        };
+        app::UiApi api(host);
+        api.show("OptionsWindow", true);
+        ui::lua::LuaUi lua(scratch.path() / "pack", scratch.path() / "settings.txt");
+        lua.set_entry_scripts({"options.lua"});
+        REQUIRE(lua.set_setting("options.section", page.section));
+        lua.add_ui_api([&](lua_State* L) { api.register_functions(L); });
+        auto frame = [&] {
+            ImGui::GetIO().DisplaySize = ImVec2(1600, 1000);
+            ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+            ImGui::NewFrame(); api.begin_frame(); lua.frame(); ImGui::Render();
+        };
+        frame();
+        // Every drawn text's middle line, by its text: a tag belongs to the row whose label shares its line.
+        REQUIRE(lua.run_for_test("", R"lua(
+            texts = {}
+            local text = ui.DrawText
+            ui.DrawText = function(...)
+                local label = select(7, ...)
+                if type(label) == "string" then
+                    local _, y = ...
+                    local _, h = ui.CalcTextSize(label)
+                    texts[#texts + 1] = { label, y + h / 2 }
+                end
+                return text(...)
+            end
+            return "ok"
+        )lua") == "ok");
+        frame();
+        frame();
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        auto has_tag = [&](const std::string& label) {
+            const std::string code = "local y for _, t in ipairs(texts) do if t[1] == '" + label +
+                                     "' then y = t[2] end end if not y then return 'missing' end "
+                                     "for _, t in ipairs(texts) do if t[1] == 'Hailstone' and math.abs(t[2] - y) < 4 "
+                                     "then return 'tagged' end end return 'plain'";
+            return lua.run_for_test("", code);
+        };
+        for (const auto& label : page.tagged) {
+            CAPTURE(label);
+            CHECK(has_tag(label) == "tagged");
+        }
+        for (const auto& label : page.untagged) {
+            CAPTURE(label);
+            CHECK(has_tag(label) == "plain");
+        }
+    }
+}

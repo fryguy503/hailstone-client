@@ -33,6 +33,16 @@ local function expandLinks(c, text) return chatlinks.Expand(c.links, text) end
 local SIZE = function() return 470, 250 end
 local RESIZABLE = { 240, 120 }
 local HEADER, INPUT = 26, 26 -- (the tab strip's and the input's heights, design pixels)
+-- The menu's Tab Font Size (app/chat_tab_bar.cpp) sets the strip's text size, chat.tabFont.<slot>: 10 to 30 design
+-- pixels, 13 by default. The strip grows past HEADER to fit a large one.
+local tabFontKeys = {}
+local function headerHeight(slot)
+  local key = tabFontKeys[slot]
+  if not key then key = "chat.tabFont." .. slot; tabFontKeys[slot] = key end
+  local px = math.tointeger(tonumber(ui.GetSetting(key)))
+  if not px or px < 10 or px > 30 then px = 13 end
+  return math.max(HEADER, px + 10)
+end
 
 local function state(slot)
   local c = chats[slot]
@@ -109,9 +119,9 @@ local FLASH = 1.0 -- seconds a tell window's flash takes to fade
 
 -- The roll-up button at the right end of the tab strip: the window folds into the strip (the tabs stay, the output and
 -- the input go), as the combat ability window folds into its title bar. `x`: the button's left edge.
-local function collapseButton(slot, x, y, s, rolled)
+local function collapseButton(slot, x, y, s, rolled, header)
   local size = 16 * s
-  local bx, by = x, y + (HEADER * s - size) / 2
+  local bx, by = x, y + (header * s - size) / 2
   local clicked = T.Hit("##chatcollapse" .. slot, bx, by, bx + size, by + size)
   local hovered = ui.IsItemHovered()
   local c = hovered and C.accent or C.muted
@@ -173,21 +183,22 @@ local function body(slot, c, w, x, y, width, height, s)
   -- rolled up: the tab strip is the title bar the window folds into, and all that is left of it (the frame's own:
   -- this frame's, as the frame is drawn, so a click does not fold it before the frame is smaller)
   local rolled = c.winOpts.rolled
+  local header = c.winOpts.titleHeight
   local right = (w.tells and 26 * s or 0) + 22 * s -- (the room kept free at the end: the tell window's close box, the button)
-  if ui.ChatTabStrip(slot, x + 3 * s, y, width - right - 3 * s, HEADER * s, s,
+  if ui.ChatTabStrip(slot, x + 3 * s, y, width - right - 3 * s, header * s, s,
       C.text, C.muted, C.accent, C.textShadow, rolled) then T.TakeRightClick() end
-  collapseButton(slot, x + width - right, y, s, rolled)
+  collapseButton(slot, x + width - right, y, s, rolled, header)
   if rolled then chatContext(slot, c); return false end
-  ui.DrawLine(x + pad, y + HEADER * s, x + width - pad, y + HEADER * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
+  ui.DrawLine(x + pad, y + header * s, x + width - pad, y + header * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
 
   -- the output
-  local oy = y + HEADER * s + 4 * s
-  local oh = height - HEADER * s - INPUT * s - 16 * s
+  local oy = y + header * s + 4 * s
+  local oh = height - header * s - INPUT * s - 16 * s
   local wx, wy = ui.GetWindowPos()
   local cb = C.chatBg -- (a light palette's: a dark page under the lines, whose colours are the player's user colours)
   if cb[4] > 0 then ui.DrawRectFilled(x + pad - 4 * s, oy - 2 * s, x + width - pad + 4 * s, oy + math.max(oh, 10) + 2 * s, cb[1], cb[2], cb[3], cb[4], 6 * s) end
   ui.SetCursorPos(x - wx + pad, oy - wy)
-  ui.PushChatFont(font)
+  ui.PushChatFont(font, API.chat.FontFace and API.chat.FontFace(slot) or nil) -- (the tab's own face, if any)
   ui.PushStyleColor(ui.Col.ChildBg, 0, 0, 0, 0)
   local selected = w.tabs[w.tab] or {}
   local scrollFlags = selected.scrollbar == false and ui.WindowFlags.NoScrollbar or 0
@@ -365,6 +376,7 @@ for slot = 1, 32 do
     -- a tell window can be put away (its X closes it with its tabs, as the menu's Close Window)
     c.winOpts.onClose = win.tells and c.closeWindow or nil
     c.win = win
+    c.winOpts.titleHeight = headerHeight(slot) -- (a rolled up frame is the strip's height)
     c.body = c.body or function(x, y, w, h, s)
       if ui.IsMouseHoveringRect(x, y, x + w, y + h) then c.hoverTime = ui.GetTime() end
       c.editing = body(slot, c, c.win, x, y, w, h, s)

@@ -2,10 +2,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <memory>
 
 #include "core/build_info.h"
 #include "manual_clock.h"
 #include "game/doors.h"
+#include "game/spells.h"
+#include "game/window_notify.h"
 #include "mq/commands.h"
 #include "mq/parse.h"
 #include "plugin/hooks.h"
@@ -185,6 +190,68 @@ TEST_CASE("TLO: Me's own state") {
     CHECK(f.p("${Me.AAPoints}") == "7");
     CHECK(f.p("${Me.ID}") == "1"); // from the spawn (character inherits spawn)
     CHECK(f.p("${Me.Grouped}") == "TRUE");
+}
+
+TEST_CASE("TLO: FeetWet and Levitating, the player's from its own movement") {
+    Fixture f;
+    auto& w = net::GameConnectionTestAccess::world(*f.world.conn);
+    CHECK(f.p("${Me.FeetWet} ${Me.Levitating}") == "FALSE FALSE");
+    // The movement's frame: feet in water (5), body dry, levitating (2). The server's fly mode stays ground.
+    f.world.conn->set_player_environment(5, 0, 2);
+    CHECK(w.spawns[w.player_id].fly_mode == 0);
+    CHECK(f.p("${Me.FeetWet} ${Me.Levitating}") == "TRUE TRUE");
+    f.world.conn->set_player_environment(0, 0, 5); // levitating while running is not MQ's Levitate == 2
+    CHECK(f.p("${Me.FeetWet} ${Me.Levitating}") == "FALSE FALSE");
+    f.world.conn->set_player_environment(0, 0, 1); // flying
+    CHECK(f.p("${Me.Levitating}") == "FALSE");
+    // Another spawn: its own probe and the fly mode the server gave it.
+    w.spawns[10].feet_wet = 5;
+    w.spawns[10].fly_mode = 2;
+    CHECK(f.p("${Spawn[id 10].FeetWet} ${Spawn[id 10].Levitating}") == "TRUE TRUE");
+    w.spawns[10].local_fly_mode = 2; // not the player's: not read
+    w.spawns[10].fly_mode = 0;
+    CHECK(f.p("${Spawn[id 10].Levitating}") == "FALSE");
+}
+
+TEST_CASE("TLO: Spawn.Guild is the guild's name, a string, as MQ2SpawnType gives it") {
+    Fixture f;
+    auto& w = net::GameConnectionTestAccess::world(*f.world.conn);
+    auto& guild = net::GameConnectionTestAccess::guild(*f.world.conn);
+    guild.names[233] = "Hailstone Testers";
+    // A guild the client knows by name (OP_GuildsList): the name, with the string's members.
+    w.spawns[12].guild_id = 233;
+    CHECK(f.p("${Spawn[id 12].Guild}") == "Hailstone Testers");
+    CHECK(f.p("${Spawn[id 12].Guild.Equal[Hailstone Testers]}") == "TRUE");
+    CHECK(f.p("${Spawn[id 12].Guild.Equal[233]}") == "FALSE");
+    CHECK(f.p("${Spawn[id 12].Guild.Length}") == "17");
+    CHECK(f.p("${Group.Member[Groupie].Guild}") == "Hailstone Testers");
+    // The player's own spawn, through Me.
+    w.spawns[1].guild_id = 233;
+    CHECK(f.p("${Me.Guild}") == "Hailstone Testers");
+    // An id the guild list has no name for, and EQ's placeholder name: NULL, not the number.
+    w.spawns[12].guild_id = 488;
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+    CHECK(f.p("${Spawn[id 12].Guild.Equal[488]}") == "NULL");
+    guild.names[488] = "Unknown Guild";
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+    // No guild: 0xffffffff (MQ's -1) and 0.
+    w.spawns[12].guild_id = 0xffffffffu;
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+    w.spawns[12].guild_id = 0;
+    guild.names[0] = "Nobody";
+    CHECK(f.p("${Spawn[id 12].Guild}") == "NULL");
+}
+
+TEST_CASE("TLO: Me.GuildID is the player's guild id, -1 for none, as MQ2CharacterType gives it") {
+    Fixture f;
+    auto& guild = net::GameConnectionTestAccess::guild(*f.world.conn);
+    guild.guild_id = 0xffffffffu;
+    CHECK(f.p("${Me.GuildID}") == "-1");
+    guild.guild_id = 233;
+    CHECK(f.p("${Me.GuildID}") == "233");
+    CHECK(f.p("${Math.Calc[${Me.GuildID}+1]}") == "234.00");
+    guild.guild_id = 0;
+    CHECK(f.p("${Me.GuildID}") == "0");
 }
 
 TEST_CASE("TLO: spells, gems and buffs") {
@@ -584,8 +651,16 @@ TEST_CASE("TLO: Group, items, Zone and the rest") {
     CHECK(f.p("${Me.FreeInventory}") == "11"); // 8 empty general slots + 3 in the bag
     CHECK(f.p("${Cursor}") == "NULL");
     CHECK(f.p("${Window[InventoryWindow].Open} ${Window[BankWnd].Open}") == "TRUE FALSE");
-    // pack1..10: TRUE while the slot holds a bag (its slots work with the window closed).
+    // pack1..10 are MQ's container windows: with a UI, TRUE only while the bag's window (Pack<n>) shows; FALSE
+    // without a bag. Without a UI, TRUE while the slot holds a bag (its slots work with the window closed).
+    CHECK(f.p("${Window[pack2].Open} ${Window[pack1].Open} ${Window[pack11].Open}") == "FALSE FALSE FALSE");
+    f.ctx.window_open = [](std::string_view w) {
+        return w == "InventoryWindow" || game::canonical_window(w) == "Pack2" || game::canonical_window(w) == "Pack1";
+    };
+    CHECK(f.p("${Window[pack2].Open} ${Window[PACK2].Open} ${Window[pack1].Open}") == "TRUE TRUE FALSE");
+    f.ctx.window_open = nullptr;
     CHECK(f.p("${Window[pack2].Open} ${Window[pack1].Open} ${Window[pack11].Open}") == "TRUE FALSE FALSE");
+    f.ctx.window_open = [](std::string_view w) { return w == "InventoryWindow"; };
     CHECK(f.p("${EverQuest.GameState} ${EverQuest.Server}") == "INGAME TestServer");
     // MacroQuest.Path[config] is the scripts' settings folder; MQ's other names stay NULL until settled.
     CHECK(f.p("${MacroQuest.Path[config]}") == "NULL"); // no folder given
@@ -1223,6 +1298,58 @@ TEST_CASE("TLO: spell members E3 reads, Spell.Duration in ticks") {
     CHECK(f.p("${Spell[Holy Armor].WillLandPet}") == "1");
 }
 
+// Two buffs laid out as Project Lazarus's Spiritual Vitality and Brell's Unshakable Barricade are: both raise max HP
+// (SPA 69) in effect slot 4, and the stronger one has empty slots (SPA 254) before it. EQEmu refuses the weaker over
+// the stronger; RoF2's FindAffectSlot stops at the first 254 and lets it land (option emu_stacking).
+TEST_CASE("TLO: Spell.StacksTarget and StacksWith pass over empty effect slots as EQEmu does (emu_stacking)") {
+    Fixture f;
+    std::string text;
+    {
+        std::ifstream in(f.world.dir / "spells_us.txt");
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    auto blank = [](std::vector<std::pair<int, std::string>> set) {
+        std::vector<std::pair<int, std::string>> cols;
+        for (int k = 0; k < 12; ++k) cols.push_back({86 + k, "254"});
+        for (int k = 0; k < 12; ++k) cols.push_back({70 + k, "100"});
+        cols.insert(cols.end(), set.begin(), set.end());
+        std::string line;
+        std::vector<std::string> v(237, "0");
+        for (int i = 1; i <= 8; ++i) v[static_cast<std::size_t>(i)].clear();
+        for (const auto& [c, s] : cols) v[static_cast<std::size_t>(c)] = s;
+        for (std::size_t i = 0; i < v.size(); ++i) line += (i ? "^" : "") + v[i];
+        return line;
+    };
+    text += blank({{0, "5530"}, {1, "Test Vitality"}, {16, "11"}, {17, "1200"}, {83, "1"}, {98, "41"}, {86, "2"},
+                   {20, "75"}, {89, "69"}, {23, "475"}, {90, "218"}, {24, "20"}, {91, "474"}, {25, "20"}}) + "\n";
+    text += blank({{0, "15248"}, {1, "Test Barricade"}, {16, "11"}, {17, "600"}, {83, "1"}, {98, "41"}, {89, "69"},
+                   {23, "2030"}, {92, "162"}, {26, "3"}}) + "\n";
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(text) > 2);
+    f.world.conn->set_spell_table_for_test(table);
+
+    using A = net::GameConnectionTestAccess;
+    A::world(*f.world.conn).target_id = 12; // Groupie, a player
+    CHECK(f.p("${Spell[Test Vitality].StacksTarget}") == "TRUE"); // no buffs known on the target
+    auto& sp = A::spells(*f.world.conn);
+    game::BuffSlot b;
+    b.spell = 15248;
+    b.caster_id = 12;
+    b.tics = 100;
+    b.received_ms = net::GameConnection::now_ms();
+    sp.target_buffs_entity = 12;
+    sp.target_buffs = {{0, b}};
+
+    CHECK(f.world.conn->emu_stacking());
+    CHECK(f.p("${Spell[Test Vitality].StacksTarget}") == "FALSE");
+    CHECK(f.p("${Spell[Test Vitality].StacksWith[Test Barricade]}") == "FALSE");
+    CHECK(f.p("${Spell[Test Barricade].StacksWith[Test Vitality]}") == "TRUE"); // the stronger one overwrites
+
+    f.world.conn->set_emu_stacking(false); // RoF2's rule
+    CHECK(f.p("${Spell[Test Vitality].StacksTarget}") == "TRUE");
+    CHECK(f.p("${Spell[Test Vitality].StacksWith[Test Barricade]}") == "TRUE");
+}
+
 TEST_CASE("TLO: spawns' Aggressive, Primary, Secondary and Body; the group's Present, Injured and LowMana") {
     Fixture f;
     using A = net::GameConnectionTestAccess;
@@ -1233,6 +1360,16 @@ TEST_CASE("TLO: spawns' Aggressive, Primary, Secondary and Body; the group's Pre
     rat.appearance.material[7] = 10001;
     rat.appearance.material[8] = 200;
     CHECK(f.p("${Spawn[10].Primary} ${Spawn[10].Secondary}") == "10001 200");
+    // Equipment: by MQ's slot names (any case) and numbers 0..8, MQ's leading digits of a number; NULL otherwise.
+    rat.appearance.material[0] = 3;
+    CHECK(f.p("${Spawn[10].Equipment[primary]} ${Spawn[10].Equipment[OFFHAND]} ${Spawn[10].Equipment[7]}") ==
+          "10001 200 10001");
+    CHECK(f.p("${Spawn[10].Equipment[head]} ${Spawn[10].Equipment[chest]} ${Spawn[10].Equipment[0]}") == "3 0 3");
+    CHECK(f.p("${Spawn[10].Equipment[7.9]} ${Spawn[10].Equipment[.5]}") == "10001 3");
+    CHECK(f.p("${Spawn[10].Equipment[9]} ${Spawn[10].Equipment[-1]} ${Spawn[10].Equipment[charm]}") ==
+          "NULL NULL NULL");
+    CHECK(f.p("${Spawn[10].Equipment}") == "NULL");
+    CHECK(f.p("${Target.Equipment[primary]}") == "10001"); // (the target is spawn 10)
     rat.body_type = 1;
     CHECK(f.p("${Spawn[10].Body} ${Spawn[10].Body.Name} ${Spawn[10].Body.ID}") == "Humanoid Humanoid 1");
     CHECK(f.p("${Spawn[10].Body.Name.NotEqual[Undead]}") == "TRUE");

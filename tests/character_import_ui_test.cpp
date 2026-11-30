@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <memory>
+#include <string>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -17,20 +18,24 @@ struct ImportDialog {
     int previews = 0;
     int applications = 0;
     int restores = 0;
-    CharacterImportUi::Outcome outcome = CharacterImportUi::Outcome::Add;
+    CharacterImportUi::Selection selection;
+    std::vector<CharacterImportUi::Row> rows{
+        {"character_world.ini", "Social page 1, slot 1", "/example New", "/say Current", CharacterImportUi::Outcome::Replace},
+        {"character_world.ini", "Social page 1, slot 2", "/example New", {}, CharacterImportUi::Outcome::Add},
+        {"eqclient.ini", "[Other] Example", "unknown", {}, CharacterImportUi::Outcome::Preserve},
+        {"eqclient.ini", "[Options] Example", "0", "0", CharacterImportUi::Outcome::Match},
+    };
 
     CharacterImportUi::Callbacks callbacks{
         [this](const CharacterImportUi::Choice& choice) {
             ++previews;
             CHECK(choice.source == 0);
-            CHECK(choice.socials);
-            CHECK_FALSE(choice.hotbars);
-            CharacterImportUi::Row row{"Social page 1, slot 1", "Ready", "Empty slot", {"/say Ready."}, outcome};
-            return CharacterImportUi::Preview{{row}, {}};
+            return CharacterImportUi::Preview{rows, {}};
         },
-        [this] {
+        [this](const CharacterImportUi::Selection& selected) {
             ++applications;
-            return CharacterImportUi::Result{true, "Added one setting.", true};
+            selection = selected;
+            return CharacterImportUi::Result{true, "Imported settings.", true};
         },
         [this] {
             ++restores;
@@ -43,7 +48,8 @@ struct ImportDialog {
         io.IniFilename = nullptr;
         io.DisplaySize = ImVec2(800.0f, 600.0f);
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
-        dialog.open("Current character", {{"Source character", {{"character_world.ini", "Character settings"}}, true}});
+        dialog.open("Current character", {{"Source character", {{"character_world.ini", "Character settings"},
+                                                                {"eqclient.ini", "Shared settings"}}}});
         frame();
         frame();
     }
@@ -55,37 +61,55 @@ struct ImportDialog {
         ImGui::Render();
     }
 
-    void activate(const char* label, bool in_body = false) {
+    static ImGuiWindow* window() {
         auto* window = ImGui::FindWindowByName(CharacterImportUi::kWindowName);
         REQUIRE(window);
-        if (in_body) {
-            REQUIRE(window->DC.ChildWindows.Size == 1);
-            window = window->DC.ChildWindows[0];
-        }
-        ImGui::ActivateItemByID(window->GetID(label));
+        return window;
+    }
+
+    static ImGuiWindow* body() {
+        auto* parent = window();
+        REQUIRE(parent->DC.ChildWindows.Size == 1);
+        return parent->DC.ChildWindows[0];
+    }
+
+    void activate(ImGuiID id) {
+        ImGui::ActivateItemByID(id);
         frame();
         frame();
+    }
+
+    void activate(const char* label) { activate(window()->GetID(label)); }
+
+    void toggle_file(int first) {
+        activate(ImHashStr("##include-file", 0, body()->GetID(first)));
+    }
+
+    void toggle_expansion(int first) {
+        activate(ImHashStr("file-settings", 0, body()->GetID(first)));
+    }
+
+    void toggle_row(int first, int index) {
+        const auto table = ImHashStr("##import-preview", 0, body()->GetID(first));
+        const auto row = ImHashData(&index, sizeof(index), table);
+        activate(ImHashStr("##include-setting", 0, row));
     }
 };
 
 } // namespace
 
-TEST_CASE("Character import dialog requires category selection and explicit apply and restore") {
+TEST_CASE("Character import dialog includes every row and asks before overwriting or restoring") {
     ImportDialog ui;
     CHECK(ui.dialog.visible());
-    ui.activate("Apply import");
-    ui.activate("Preview import");
-    CHECK(ui.previews == 0);
-    CHECK(ui.applications == 0);
-
-    ui.activate("Socials", true);
     ui.activate("Preview import");
     REQUIRE(ui.previews == 1);
     CHECK(ui.applications == 0);
-    ui.activate("Apply import");
+    ui.activate("Review overwrites");
+    CHECK(ui.applications == 0);
+    ui.activate("Confirm overwrite and import");
     REQUIRE(ui.applications == 1);
-    ui.activate("Apply import");
-    CHECK(ui.applications == 1);
+    CHECK(ui.selection.overwrite);
+    CHECK((ui.selection.rows == std::vector<std::size_t>{0, 1, 2, 3}));
 
     ui.activate("Restore backup");
     CHECK(ui.restores == 0);
@@ -95,12 +119,100 @@ TEST_CASE("Character import dialog requires category selection and explicit appl
     CHECK_FALSE(ui.dialog.visible());
 }
 
-TEST_CASE("Character import dialog refuses apply when the preview has no additions") {
+TEST_CASE("Character import dialog applies only selected rows and files") {
     ImportDialog ui;
-    ui.outcome = CharacterImportUi::Outcome::Keep;
-    ui.activate("Socials", true);
     ui.activate("Preview import");
     REQUIRE(ui.previews == 1);
+    ui.activate("Review overwrites");
+    CHECK(ui.applications == 0);
+    ui.activate("Back to preview");
+    ui.toggle_row(0, 0);
+    ui.toggle_file(2);
+    ui.activate("Apply import");
+    REQUIRE(ui.applications == 1);
+    CHECK_FALSE(ui.selection.overwrite);
+    CHECK((ui.selection.rows == std::vector<std::size_t>{1}));
+}
+
+TEST_CASE("Character import dialog asks before overwriting from Import all") {
+    ImportDialog ui;
+    ui.activate("Import all");
+    REQUIRE(ui.previews == 1);
+    CHECK(ui.applications == 0);
+    ui.activate("Confirm overwrite and import");
+    REQUIRE(ui.applications == 1);
+    CHECK(ui.selection.overwrite);
+    CHECK((ui.selection.rows == std::vector<std::size_t>{0, 1, 2, 3}));
+}
+
+TEST_CASE("Character import dialog keeps file expansion when returning from overwrite review") {
+    ImportDialog ui;
+    ui.activate("Preview import");
+    ui.toggle_row(2, 2); // The second file starts collapsed, so this setting stays selected.
+    ui.toggle_expansion(2);
+    ui.activate("Review overwrites");
+    ui.activate("Back to preview");
+    ui.toggle_row(2, 3);
+    ui.activate("Review overwrites");
+    ui.activate("Confirm overwrite and import");
+    REQUIRE(ui.applications == 1);
+    CHECK((ui.selection.rows == std::vector<std::size_t>{0, 1, 2}));
+}
+
+TEST_CASE("Character import dialog imports conflict-free selections directly and ignores matches alone") {
+    ImportDialog ui;
+    SUBCASE("Import all applies additions and preserved entries in one step") {
+        ui.rows.erase(ui.rows.begin());
+        ui.activate("Import all");
+        REQUIRE(ui.previews == 1);
+        REQUIRE(ui.applications == 1);
+        CHECK_FALSE(ui.selection.overwrite);
+        CHECK((ui.selection.rows == std::vector<std::size_t>{0, 1, 2}));
+    }
+    SUBCASE("Only exact matches are selected") {
+        ui.rows.erase(ui.rows.begin(), ui.rows.end() - 1);
+        ui.activate("Import all");
+        REQUIRE(ui.previews == 1);
+        ui.activate("Apply import");
+        CHECK(ui.applications == 0);
+    }
+}
+
+TEST_CASE("Character import dialog disables apply when all settings are skipped") {
+    ImportDialog ui;
+    ui.activate("Preview import");
+    ui.toggle_file(0);
+    ui.toggle_file(2);
     ui.activate("Apply import");
     CHECK(ui.applications == 0);
+}
+
+TEST_CASE("Character import dialog draws only the preview rows in view") {
+    ImportDialog ui;
+    ui.rows.clear();
+    for (int i = 0; i < 300; ++i) {
+        // Every third value wraps, so the rows differ in height.
+        std::string value = i % 3 == 0 ? std::string(200, 'x') + " " + std::string(200, 'y') : "1";
+        ui.rows.push_back({"eqclient.ini", "[Options] Setting " + std::to_string(i), std::move(value), {},
+                           CharacterImportUi::Outcome::Add});
+    }
+    ui.activate("Preview import");
+    REQUIRE(ui.previews == 1);
+    ui.frame();
+    const float content = ImportDialog::body()->ContentSize.y;
+    CHECK(content > ImportDialog::body()->Size.y * 4.0f);
+
+    // A row far below the view is not drawn, so it cannot be toggled; the list keeps its height.
+    ui.toggle_row(0, 299);
+    CHECK(ImportDialog::body()->ContentSize.y == doctest::Approx(content).epsilon(0.001));
+
+    ImGui::SetScrollY(ImportDialog::body(), ImportDialog::body()->ScrollMax.y);
+    ui.frame();
+    ui.frame();
+    CHECK(ImportDialog::body()->ContentSize.y == doctest::Approx(content).epsilon(0.001));
+    ui.toggle_row(0, 299);
+    ui.activate("Apply import");
+    REQUIRE(ui.applications == 1);
+    CHECK(ui.selection.rows.size() == 299);
+    CHECK(ui.selection.rows.back() == 298);
 }

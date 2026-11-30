@@ -70,7 +70,8 @@ It covers the Linux row of the table below. The other rows, the sanitizer build 
 Releases are built the same way (docs/updater.md "Making a release"):
 
 - Linux in the `hailstone-linux-build` container (Ubuntu 24.04, so the client runs on 24.04 and newer); arm64 in the
-  same image built for arm64, under QEMU (`tools/docker/build.sh linux-arm64`).
+  same image built for arm64, natively on an arm64 machine (`tools/docker/remote_build.sh`, "Builds on another
+  machine" below) or under QEMU (`tools/docker/build.sh linux-arm64`).
 - Windows with MSVC under Wine.
 
 Run the sanitizer build (`-DHAILSTONE_SANITIZE=ON`, docs/hardening.md) and clang-tidy (below) by hand too, and keep
@@ -182,14 +183,18 @@ picks the binary (default `build/playprobe`) and `LIVE_SMOKE_LOGS` the log folde
 
 - `zoning.quest`: after each zone-in the client's possessions match the server's; `#goto` moves within a zone.
 - `items.quest`: a summoned item reaches the inventory and stays after a zone-in.
-- `npc.quest`: hail an NPC, trade it an item it hands back, kill an NPC.
+- `npc.quest`: hail an NPC, trade it an item it hands back, kill an NPC. The guards patrol, so the runner meets a
+  walking guard 1.5 s ahead on its way and follows it while the trade is open; a trade the client still cancels out
+  of reach is tried again beside the guard, up to 3 trades in all.
 - `combat.quest`: `#spawn` an NPC and give it an item to drop (`#npcloot add`), kill it with auto attack and loot
   the item. The melee step passes only when the server reports our hits (OP_Damage from us to it, or the killing
-  blow in OP_Death) and it dies.
+  blow in OP_Death) and it dies. An NPC flees at low HP faster than the runner's `#goto` can follow, so one that
+  runs after our hits landed is finished with `#damage` beside it.
 - `spells.quest`: clear the buffs (`#nukebuffs`), memorize Courage, cast it on ourselves, see the buff arrive and
   click it off (OP_BuffRemoveRequest, answered by the server); memorize Yaulp, cast it and wait for the server's fade
   (OP_Buff, about 24 s on); memorize Strike and cast it on a spawned NPC. A cast passes when the server lands the
-  spell (OP_Action from us with its id) without an interrupt or fizzle.
+  spell (OP_Action from us with its id) without an interrupt. A fizzle is the server's dice, not a fault (a low level
+  caster fizzles often), so the step casts again, up to 5 casts in all.
 
 `spells.quest` is played as a second character, `LIVE_SMOKE_CASTER`: a GM cleric of any level on the same account
 (the script scribes its three level 1 spells with `#scribespell` when the book lacks them). Without it the script is
@@ -236,7 +241,8 @@ upload), `--publish`, `--ref REF`.
 - Settings go in `${XDG_CONFIG_HOME:-~/.config}/hailstone/nightly.env`, which it sources: `EQ_GAME_DIR`,
   `HAILSTONE_VECTORS_DIR` and, optionally, `HAILSTONE_NIGHTLY_WEBHOOK` (a Discord webhook URL) and the live smoke
   tests' server and GM character (`HAILSTONE_LIVE_SERVER=HOST[:PORT]`, `HAILSTONE_LIVE_USER`,
-  `HAILSTONE_LIVE_PASSWORD`, `HAILSTONE_LIVE_CHARACTER`, and `HAILSTONE_LIVE_CASTER` for the caster). Never commit
+  `HAILSTONE_LIVE_PASSWORD`, `HAILSTONE_LIVE_CHARACTER`, and `HAILSTONE_LIVE_CASTER` for the caster), and
+  `HAILSTONE_NIGHTLY_ARM64_HOST=user@address` for the Linux arm64 package ("Nightly builds" below). Never commit
   them. The summary names none of the server
   settings.
 - Everything it writes is under `${XDG_CACHE_HOME:-~/.cache}/hailstone-nightly`: the checkout it tests (a detached
@@ -297,7 +303,8 @@ driver with `--validation`, once with nothing forced and once with each word of 
 
 `--publish` builds the Linux x64 and Windows x64 packages as a release is built (docs/updater.md "Making a release":
 `tools/docker/build.sh <platform> --no-test` with `-DHAILSTONE_BROWSER=ON`, then `tools/make_update.py`) and uploads
-them to one rolling pre-release, tagged `nightly`, on GitHub.
+them to one rolling pre-release, tagged `nightly`, on GitHub. With `HAILSTONE_NIGHTLY_ARM64_HOST` set, the Linux
+arm64 package joins them, built and tested on that machine ("Builds on another machine" below).
 
 - The version is the release's number with the label `nightly.<date>` (`HAILSTONE_NIGHTLY_LABEL`, which
   `release_options.sh` resets for a release). SemVer ranks `0.7.3-nightly.20261126` above `0.7.3-beta` and below
@@ -308,6 +315,11 @@ them to one rolling pre-release, tagged `nightly`, on GitHub.
   Linux package's `hailstone_tests` run on this machine before the upload, in 8 parts at once. They leave out the
   cases that start the real CEF helper (`browser host: the CEF helper*`, `browser host: CEF's other processes*`),
   which time out on some desktops with release builds too.
+- The Linux arm64 package builds on the arm64 machine while the two above build here, with the same options and
+  the same tests (8 parts, without the CEF helper's cases or the game folder), in the release image there. Its
+  summary line gives the test count. Failed tests or a failed build fail the night; a machine that does not answer
+  leaves arm64 out of the night's downloads, with a summary line saying so. Its test logs go to the night's
+  `package-tests-linux-arm64/`, its symbol files beside the others.
 - The Windows package is then started under Wine (a copy, with the night's log folder as its data folder): it logs
   in to the live smoke tests' server with their character, enters the world and stops after 3600 frames at 60 per
   second, with a screenshot (`windows.png`). Not reaching the world fails the night. It runs on a 1280x720 screen
@@ -358,8 +370,9 @@ WantedBy=timers.target
 ## Not covered
 
 - A change merged without the builds above is not built anywhere, unless the self-hosted build is switched on.
-- Linux arm64 is built only by hand, under QEMU on an x64 machine (`tools/docker/build.sh linux-arm64`, "Builds in
-  containers" below), and only for a release. Its release has been run on one device only: a Qualcomm Snapdragon 8
+- Linux arm64 is built by the nightly run on an arm64 machine (when one is set), and for a release by hand
+  ("Builds on another machine" below, or under QEMU with `tools/docker/build.sh linux-arm64`). Its tests run there,
+  headless; the package itself has been run on one device only: a Qualcomm Snapdragon 8
   Elite (AYN Odin 3 Max, Kettle Linux, Mesa Turnip). Windows arm64 is not built. macOS arm64 is built only when its
   workflow is started.
 - No macOS build has been run on a Mac with a display; on the runner the window, MoltenVK and the rendering are
@@ -463,6 +476,23 @@ tools/docker/build.sh all            # the three; --no-test after the platform s
   - A plugin cloned into `plugins/` is built and tested as usual. The install leaves it out, as a release does.
 - Only the Linux test runs drop Docker's seccomp and AppArmor profiles. Chromium's sandbox makes user namespaces,
   which they refuse.
+
+#### Builds on another machine
+
+`tools/docker/remote_build.sh HOST linux-arm64` builds a Linux package natively on another machine over SSH: for
+arm64, minutes on an arm64 machine rather than hours under QEMU. `HOST` is `user@address`, reached with a key; it
+needs git, rsync and rootless podman, nothing else.
+
+- It pushes the checkout's `HEAD` to `~/hailstone-remote/src` there (a clone kept between runs, with its build folder
+  and ccache), so any commit builds, one GitHub lacks too.
+- It builds the release image there from `tools/docker/linux.Dockerfile` and runs `linux_build.sh`,
+  `hailstone_tests` (8 parts at once, without the game folder or the cases that start the real CEF helper; `--no-test`
+  skips them) and the install in it, as `compose.yaml` runs them: the checkout at its own path, as its owner, the
+  tests unconfined.
+- The install comes back to `dist/<platform>/hailstone`, ready for `tools/make_update.py`, the symbol files to
+  `SYMBOLS_DIR` and the test logs to `REMOTE_LOGS`. `CPUS` (default: the machine's cores, at most 20) and
+  `CMAKE_ARGS` work as for `build.sh`.
+- It exits 3 when the machine does not answer, 2 when tests fail and 1 for anything else.
 
 #### Windows and other platforms
 

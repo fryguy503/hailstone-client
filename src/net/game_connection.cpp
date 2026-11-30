@@ -242,13 +242,16 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
     }
     if (group_member && !valid_chat_group_text(event.text, kChatGroupMaxRowBytes)) return false;
     // Hit modes change presentation only: logs and incoming-chat parsers retain the complete sentence.
+    // Hailstone: a plugin's or a script's own line (print, /echo, WriteChatf) stays out of the chat log, which holds
+    // what the game said, as a log parser expects; the client's own log still has it.
+    const bool chat_log = chat_logging() && !event.from_code;
     if (event.text.find(game::kMqColorCode) == std::string::npos) {
         log::info("chat: {}", event.text);
-        if (chat_logging()) write_chat_log(event.text); // dsp_chat's OutputTextToLog (Log on)
+        if (chat_log) write_chat_log(event.text); // dsp_chat's OutputTextToLog (Log on)
     } else {
         const std::string plain = game::strip_mq_colors(event.text); // the logs are plain text
         log::info("chat: {}", plain);
-        if (chat_logging()) write_chat_log(plain);
+        if (chat_log) write_chat_log(plain);
     }
     if (display_text) event.text = std::move(*display_text);
     return true;
@@ -260,9 +263,26 @@ void GameConnection::enqueue_chat(ChatEvent event) {
 }
 
 void GameConnection::chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb, std::uint32_t color,
-                          std::string peer, std::optional<std::string> display_text, bool filter, bool client_codes) {
+                          std::string peer, std::optional<std::string> display_text, bool filter, bool client_codes,
+                          std::uint32_t string_id) {
     ChatEvent event{kind, std::move(text), rgb, color, std::move(peer), {}};
+    event.string_id = string_id;
     if (!prepare_chat(event, std::move(display_text), filter, false, client_codes)) return;
+    enqueue_chat(std::move(event));
+}
+
+void GameConnection::echo_channel_chat(ChatEvent::Kind kind, std::string text, std::uint32_t color) {
+    ChatEvent event{kind, std::move(text), 0, color, {}, {}};
+    if (!prepare_chat(event, std::nullopt, true)) return;
+    // Hooks see the command's caller. The client writes the echo and routes it by its channel colour.
+    event.from_code = false;
+    enqueue_chat(std::move(event));
+}
+
+void GameConnection::show_chat_unfiltered(std::string text, std::uint32_t color) {
+    ChatEvent event{ChatEvent::Kind::System, std::move(text), 0, color, {}, {}};
+    event.unfiltered = true;
+    if (!prepare_chat(event, std::nullopt, true)) return;
     enqueue_chat(std::move(event));
 }
 
@@ -520,7 +540,8 @@ void GameConnection::update() {
     path_tick();
     save_tick();
     if (state_ == ConnectionState::Camping && camp_started_ != Clock::time_point{} &&
-        (fast_camp_ || Clock::now() - camp_started_ >= std::chrono::seconds(30))) {
+        (Clock::now() - camp_started_ >= std::chrono::seconds(30) ||
+         (fast_camp_ && !camp_client_fast_camp_blocked_ && !client_fast_camp_blocked()))) {
         // DoPassageOfTime ("I have completed camping"): OP_Logout, then up to 3 s for the zone to drop the link.
         // EQEmu's Handle_OP_Logout drops it at once (its OP_LogoutReply has no RoF2 opcode and is not sent).
         // fast_camp: at the first update after OP_Camp (not the original's; set_fast_camp).
@@ -746,9 +767,11 @@ void GameConnection::handle_world(const AppPacket& p) {
         // WorldAuthenticationHandler::OnRoutePacket: the rule set dword at +4 goes to 0xdcee70 (and 0xddfd2c), the
         // byte at +8 to 0xdcee74. Its readers: con levels, AllowedToAttack, casting, HitBySpell, resists, steal, bind
         // wound, invites, the death coin rule and the PvP windows.
+        // worldshortname (+0x24) goes to __ServerName (0xe15e10, 0x562f69): the chat log's and mail's server name.
         if (auto l = decode_log_server(p)) {
             pvp_rules_ = l->pvp;
             spell_scribe_allowed_ = l->spell_scribe;
+            server_short_name_ = l->world_short_name;
             log::info("world: PvP rule set {}", pvp_rules_);
         }
         break;
@@ -833,6 +856,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         }
         auto info = decode_zone_server_info(p);
         if (!info) { fail("could not read the zone server address"); return; }
+        if (state_ == ConnectionState::Zoning) zone_reentry_ = true;
         zone_host_ = info->host.empty() ? ticket_.world_host : info->host;
         zone_port_ = info->port;
         log::info("zone server {}:{}", zone_host_, zone_port_);
@@ -1079,6 +1103,7 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     shroud_bank_available_ = false;
     close_shroud_bank();
     recruiter_state_ = 0;
+    item_recast_timers_.fill({});
     character_ = name;
     {
         // The files an earlier build kept in characters/<name>/ of the profile, copied once to the world's folder.
@@ -1117,11 +1142,21 @@ double steady_seconds() {
 void GameConnection::set_spawn_motion(game::Spawn& s, const Motion& m) {
     // Handle_OP_ClientUpdate / unpack_physics: the update snaps the physics block
     // (game/mechanics/remote_spawns.h); WorldState::smooth() steps it.
-    glm::vec3 updated = game::server_to_world({m.x, m.y, m.z});
+    const glm::vec3 updated = game::server_to_world({m.x, m.y, m.z});
     s.snap_error = glm::length(glm::vec2(updated - s.position));
+    if (!s.is_npc && !s.is_corpse && (s.snap_error > 0.0f || s.velocity != glm::vec3(0.0f) || s.speed_run != 0.0f)) {
+        // Classify the whole correction when it starts. A repeated stopped endpoint keeps this decision.
+        // A single 0.125-unit protocol increment on each axis is still position jitter.
+        constexpr float kMinHorizontalCorrection = 0.18f;
+        const glm::vec3 drawn_offset = updated - s.display_position;
+        s.animate_position_correction = s.display_valid &&
+                                        glm::length(glm::vec2(drawn_offset)) >= kMinHorizontalCorrection &&
+                                        glm::length(drawn_offset) <= game::WorldState::kAnimateCorrectionReach;
+    }
     // A boat keeps its drawn pose and fades the correction in (game/boats.h).
     if (game::is_vehicle_race(s.race, s.gender)) game::vehicle_note_update(s, updated, m.heading);
     s.position = updated;
+    s.update_position = updated;
     s.heading = m.heading;
     s.velocity = game::server_to_world({m.delta_x, m.delta_y, m.delta_z});
     s.speed_run = m.speed_run;
@@ -1263,7 +1298,7 @@ void GameConnection::finish_server_files() {
     maybe_request_client_spawn();
 }
 
-// A transient login reads access and command policy. A saved profile uses the full policy and keeps its folder for
+// A transient login reads access, command, TLO and camping policy. A saved profile uses the full policy and keeps its folder for
 // plugin settings (server_config_dir), including on a server without the Hailstone script.
 bool GameConnection::update_server_rules() {
     plugin::Rules rules;
@@ -1285,9 +1320,11 @@ bool GameConnection::update_server_rules() {
         else if (synced) {
             rules.commands = std::move(received.commands);
             rules.tlos = std::move(received.tlos);
+            rules.client_fast_camp = received.client_fast_camp;
         }
     }
-    const bool transient_policy = rules.commands.enabled || !rules.tlos.default_allow || !rules.tlos.block.empty();
+    const bool transient_policy = rules.commands.enabled || !rules.tlos.default_allow || !rules.tlos.block.empty() ||
+                                  !rules.client_fast_camp;
     log::info("server rules: {}", rules.configured ? std::format("{} ({} scripts and plugins of its own)", plugin::kServerCfgName,
                                                                  rules.server_files.size())
                                                    : std::string(transient_policy ? "client policy (transient login)"
@@ -1411,7 +1448,12 @@ void GameConnection::aggro_lock_toggle() {
 void GameConnection::finish_zone_in() {
     bool entered = state_ != ConnectionState::InZone;
     state_ = ConnectionState::InZone;
-    if (entered) last_position_send_ = options_.session.clock ? options_.session.clock() : Clock::now();
+    if (entered) {
+        last_position_send_ = options_.session.clock ? options_.session.clock() : Clock::now();
+        // The new zone has had no update from the player: a stop is not news there (send_stop_at_once), so zoning
+        // while running does not send one at once, ahead of the first update's interval.
+        last_sent_animation_ = 0;
+    }
     status_.clear();
     report_state_ = 1; // Cmd_report's 0xddf640, set at each zone-in (the 0x345d step)
     // ProcessGame's zone-in after a death (CEverQuest +0x39580, set by 0x531730): the death tip, once.
@@ -1635,7 +1677,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             position_ = game::server_to_world({profile_->x, profile_->y, profile_->z});
             heading_ = profile_->heading;
             motion_known_ = true;
-            init_spells_from_profile();
+            init_spells_from_profile(zone_reentry_);
             coins_ = {profile_->platinum, profile_->gold, profile_->silver, profile_->copper};
             bank_coins_ = {profile_->platinum_bank, profile_->gold_bank, profile_->silver_bank, profile_->copper_bank,
                            profile_->platinum_shared};
@@ -2263,13 +2305,14 @@ void GameConnection::handle_zone(const AppPacket& p) {
         handle_item_preview(p);
         break;
     case Op::ItemRecastDelay:
-        // The case @0x4c70e8: with a local PC and player, when LaunchSpellData_IsCastItemValid (the cast's item is
-        // at its location, Type 0, with the cast's item id) or the packet's ignore_casting_requirement byte is set,
-        // PcZoneClient_SetItemRecastTimer(the cast item when LaunchSpellData_IsItemCast, else none, delay, type).
         if (auto d = decode_item_recast_delay(p); d && profile_) {
-            if (valid_cast_item() || d->ignore_casting) {
-                set_item_recast_timer(cast_item(), static_cast<std::int32_t>(d->delay_s), static_cast<std::int32_t>(d->type));
-            }
+            Item* item = valid_cast_item();
+            if (item && static_cast<std::uint32_t>(item->effects[kEffectClick].recast_type()) != d->type) item = nullptr;
+            // A teleport click can queue a zone change ahead of its recast packet. The linked type still
+            // identifies the server's cooldown if the cast record has already been cleared during departure.
+            const bool leaving = zone_change_pending_ || state_ == ConnectionState::Zoning;
+            if (item || d->ignore_casting || (leaving && d->type < item_recast_timers_.size()))
+                set_item_recast_timer(item, static_cast<std::int32_t>(d->delay_s), static_cast<std::int32_t>(d->type), true);
         }
         break;
     case Op::SharedTaskInvite:
@@ -2424,7 +2467,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 auto mode = spell_hit_modes_[static_cast<std::size_t>(line->kind)];
                 display = game::report_spell_hit_line(*line, full, mode);
             }
-            chat(ChatEvent::Kind::System, std::move(full), 0, m->type, {}, std::move(display));
+            chat(ChatEvent::Kind::System, std::move(full), 0, m->type, {}, std::move(display), true, false, m->string_id);
             if (m->string_id > 0x1d4 && m->string_id < 0x1d9) context_tip(0x1e); // msgTokenText: the faction tip
         }
         break;
@@ -2712,7 +2755,16 @@ void GameConnection::send_position(bool force, glm::vec3 position, bool reliable
     send_eye_position(force);
     const auto now = options_.session.clock ? options_.session.clock() : Clock::now();
     const auto interval = motion_dirty_ ? kPositionInterval : kStationaryPositionInterval;
-    if (!force && now - last_position_send_ < interval) return;
+    // PackPlayerPositionUpdate @0x4dd360: the animation field is SpeedRun (+0x7c, clamped to -12.8..12.7) x 40,
+    // truncated (__ftol2_sse); other clients unpack it x 0.025 as the spawn's SpeedRun (its walk / run animation).
+    // A ridden mount's (the controlled spawn's) goes out under the rider's id (DoMainLoop @0x53e28b).
+    // While the Eye has the controls, SpeedRun belongs to its frame. The passive player has no run speed.
+    // Sending the Eye's speed under the player's ID makes observers extrapolate movement for the caster.
+    const float speed_run = std::clamp(world_.eye_id ? 0.0f : speed_run_, -12.8f, 12.7f);
+    const auto animation = static_cast<std::int32_t>(speed_run * 40.0f);
+    // A deliberate change (set_send_stop_at_once): a stop is not held for the interval.
+    const bool stopped = send_stop_at_once_ && animation == 0 && last_sent_animation_ != 0;
+    if (!force && !stopped && now - last_position_send_ < interval) return;
     // DoMainLoop: the sequence is the position tracker's sample count, then sample 2 is recorded.
     ClientPositionUpdate u;
     u.sequence = position_tracker_.sequence();
@@ -2742,14 +2794,9 @@ void GameConnection::send_position(bool force, glm::vec3 position, bool reliable
     u.motion.delta_x = v.x;
     u.motion.delta_y = v.y;
     u.motion.delta_z = v.z;
-    // PackPlayerPositionUpdate @0x4dd360: the animation field is SpeedRun (+0x7c, clamped to -12.8..12.7) x 40,
-    // truncated (__ftol2_sse); other clients unpack it x 0.025 as the spawn's SpeedRun (its walk / run animation).
-    // A ridden mount's (the controlled spawn's) goes out under the rider's id (DoMainLoop @0x53e28b).
-    // While the Eye has the controls, SpeedRun belongs to its frame. The passive player has no run speed.
-    // Sending the Eye's speed under the player's ID makes observers extrapolate movement for the caster.
-    const float speed_run = std::clamp(world_.eye_id ? 0.0f : speed_run_, -12.8f, 12.7f);
-    u.motion.animation = static_cast<std::int32_t>(speed_run * 40.0f);
+    u.motion.animation = animation;
     send_zone(encode(u), reliable);
+    last_sent_animation_ = animation;
     last_position_send_ = now;
     last_sent_position_ = position;
     last_sent_heading_ = heading_;

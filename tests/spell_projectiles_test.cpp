@@ -125,6 +125,18 @@ TEST_CASE("another's bolt leaves on the landing, and the impact waits for it") {
     CHECK(p.projectiles()[0].head.x == doctest::Approx(80.0f).epsilon(0.02));
 }
 
+TEST_CASE("another's bolt whose caster is gone before it leaves is dropped, not kept until the next zone") {
+    SpellProjectiles p;
+    auto w = world();
+    auto style = projectile_style(nuke("Fire Bolt", kTargetSingle, 2));
+    double wait = p.landed(77, style, 9, 2, 0.0, 80.0f); // spawn 9 has no hands: not in the world
+    run(p, 0.0, wait, w);
+    REQUIRE(p.projectiles().size() == 1);
+    CHECK(p.projectiles()[0].phase == Projectile::Phase::Waiting);
+    run(p, wait, wait + SpellProjectiles::kHold + 0.05, w);
+    CHECK(p.projectiles().empty());
+}
+
 TEST_CASE("a comet falls onto its target's foot; a rain drops three") {
     SpellProjectiles p;
     auto w = world();

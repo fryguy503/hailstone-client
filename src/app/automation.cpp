@@ -1,4 +1,5 @@
 #include "app/automation.h"
+#include "app/addon_dependency_gate.h"
 
 #include <chrono>
 #include <set>
@@ -19,9 +20,13 @@
 #include "game/nameplate_canvas.h"
 #include "mq/commands.h"
 #include "mq/lua_mq.h"
+#include "mq/chat_text_filter.h"
 #include "mq/map_filter.h"
 #include "mq/tlo.h"
+#include "net/actor_bus.h"
+#include "net/actor_mesh.h"
 #include "net/game_connection.h"
+#include "platform/process.h"
 #include "plugin/native_plugins.h"
 #include "plugin/policy.h"
 #include "plugin/ui_bridge.h"
@@ -59,10 +64,42 @@ struct Automation::Impl {
     mq::Registry registry;
     mq::Context ctx;
     mq::MapFilters map_filters;
+    mq::ChatTextFilters chat_text_filters;
     mq::MapFilterTargetPathState map_filter_target_path;
     std::unique_ptr<mq::Commands> commands;
+    std::unique_ptr<net::actors::Bus> actors; // (before scripts: it outlives them)
     std::unique_ptr<mq::ScriptHost> scripts;
     std::unique_ptr<plugin::NativePlugins> plugins;
+    // The installed add-ons' dependencies (app/addon_dependency_gate.h): what waits for another to run.
+    AddonDependencyGate dependencies;
+    std::set<std::string> kept_orphans; // running without a dependency, but not stopped (the server requires them)
+    bool running(std::string_view name) const {
+        return (plugins && plugins->loaded(name)) || (scripts && scripts->running(name));
+    }
+    std::string start_blocked(std::string_view name, bool& fresh) {
+        return dependencies.blocked(name, [this](std::string_view n) { return running(n); }, &fresh);
+    }
+    // Once a frame: a waiting add-on whose dependencies now run is started by the rules, and one whose dependency
+    // stopped stops too.
+    void check_dependencies() {
+        const auto is_running = [this](std::string_view n) { return running(n); };
+        // Stopping one can orphan another that needs it: a few passes settle a chain. One the server requires stays
+        // (NativePlugins::unload says so once) and is not tried again while it runs.
+        std::erase_if(kept_orphans, [&](const std::string& n) { return !running(n); });
+        for (int pass = 0; pass < 8; ++pass) {
+            bool stopped = false;
+            for (const auto& [name, why] : dependencies.orphaned(is_running)) {
+                if (kept_orphans.contains(name)) continue;
+                print("[Add-ons] " + name + " stops: it " + why, 0);
+                if (plugins->loaded(name)) plugins->unload(name);
+                else scripts->stop(name);
+                if (!running(name)) stopped = true;
+                else kept_orphans.insert(name);
+            }
+            if (!stopped) break;
+        }
+        if (dependencies.ready(is_running)) recheck();
+    }
     std::set<std::string> autoskill_holds; // the scripts holding autoskill off
     std::uint32_t policy_serial = 0;
     bool had_policy = false;
@@ -254,7 +291,10 @@ struct Automation::Impl {
 Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     Impl& m = *impl_;
     m.env = std::move(env);
-    if (m.env.config) m.map_filters.load(*m.env.config);
+    if (m.env.config) {
+        m.map_filters.load(*m.env.config);
+        m.chat_text_filters.load(*m.env.config);
+    }
     mq::register_game_tlos(m.registry);
     m.registry.set_denial_notice([&m](const std::string& t) { m.print(t); });
     m.ctx.window_open = [&m](std::string_view w) { return m.env.window_open && m.env.window_open(w); };
@@ -278,6 +318,10 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         else log::info("{}", game::strip_mq_colors(t));
     };
     ce.run = [&m](const std::string& l) { m.run(l); };
+    ce.allow_server_command = [&m](std::string_view name) {
+        auto* connection = m.conn();
+        return !connection || connection->allow_server_command(name);
+    };
     ce.set_target = [&m](std::uint32_t id) {
         if (net::GameConnection* c = m.conn()) c->set_target(id);
     };
@@ -285,6 +329,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         if (net::GameConnection* c = m.conn()) c->set_door_target(id);
     };
     ce.face = m.env.face;
+    ce.look = m.env.look;
     ce.keypress = m.env.keypress;
     ce.load_cfg = [&m](std::string_view name, bool typed) -> std::optional<mq::CfgLoad> {
         auto file = load_cfg(m.cfg_folders(), name, typed);
@@ -300,8 +345,23 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         else m.cfg_zone_pending = true;
     });
 
+    // The actors' post office: the other clients on this machine through the mesh (presence files under
+    // <data>/actors), or this client's scripts alone when it is off or cannot start.
+    std::unique_ptr<net::actors::Network> actor_network;
+    if (m.env.actors_network && !m.env.data_dir.empty()) {
+        net::actors::MeshOptions mesh;
+        mesh.dir = m.env.data_dir / "actors";
+        std::string why;
+        actor_network = net::actors::MeshNetwork::open(std::move(mesh), why);
+        if (!actor_network) log::warn("actors: scripts reach only this client: {}", why);
+    }
+    m.actors = std::make_unique<net::actors::Bus>(net::actors::new_uuid(),
+                                                  static_cast<std::uint32_t>(platform::process_id()),
+                                                  std::move(actor_network));
+
     std::error_code ec;
     mq::ScriptEnv se;
+    se.actors = m.actors.get();
     se.hooks = &m.hooks;
     se.policy = &m.policy;
     se.registry = &m.registry;
@@ -339,6 +399,10 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
         return a && a->kind == AddonKind::Plugin;
     };
     se.started = [&m](const std::string& script) { m.cfg_now.push_back(script + "-AutoExec"); };
+    se.start_blocked = [&m](std::string_view name, bool& fresh) { return m.start_blocked(name, fresh); };
+    se.addon_version = [&m](std::string_view name) {
+        return m.dependencies.running_version(name, [&m](std::string_view n) { return m.running(n); });
+    };
     fs::create_directories(se.dirs.front(), ec);
     m.scripts = std::make_unique<mq::ScriptHost>(se);
 
@@ -366,6 +430,8 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     ne.world_placement_input_allowed = m.env.world_placement_input_allowed;
     ne.max_camera_distance = m.env.max_camera_distance;
     ne.set_max_camera_distance = m.env.set_max_camera_distance;
+    ne.ui_icon = m.env.ui_icon;
+    ne.ui_font = m.env.ui_font;
     ne.hot_button = m.env.hot_button;
     ne.set_hot_button = m.env.set_hot_button;
     ne.hot_bar_page = m.env.hot_bar_page;
@@ -379,6 +445,8 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     ne.config_dir = m.env.data_dir / "plugins";
     ne.scripts_config_dir = se.config_dir; // the scripts' settings folder, as MacroQuest.Path[config]
     ne.loaded = [&m](const std::string& name) { m.cfg_now.push_back(name + "-AutoExec"); };
+    ne.start_blocked = se.start_blocked;
+    ne.addon_version = se.addon_version;
     fs::create_directories(ne.dirs.front(), ec);
     m.plugins = std::make_unique<plugin::NativePlugins>(ne);
 }
@@ -394,6 +462,8 @@ void Automation::set_addon_ceilings(std::vector<plugin::Ceiling> ceilings) {
     Impl& m = *impl_;
     m.registry_ceilings = std::move(ceilings);
     m.enforcement_identities_ready = false;
+    // installed.txt changed with them: the dependencies are the new records' before anything starts again.
+    m.dependencies.set_installed(read_installed_addons(m.env.data_dir));
     if (!m.policy.current() || !m.policy.current()->addons.enabled)
         m.policy.set_ceilings(m.registry_ceilings);
     m.recheck();
@@ -412,6 +482,7 @@ bool Automation::required_addons_ready(std::string* problem) const {
 
 void Automation::refresh_managed_addons() {
     impl_->scripts->set_managed_addons(managed_addon_scripts(impl_->env.data_dir));
+    impl_->dependencies.set_installed(read_installed_addons(impl_->env.data_dir));
 }
 
 plugin::Hooks& Automation::hooks() { return impl_->hooks; }
@@ -449,6 +520,7 @@ const mq::Registry& Automation::registry() const { return impl_->registry; }
 const mq::Context& Automation::context() { return impl_->context(); }
 mq::MapFilters& Automation::map_filters() { return impl_->map_filters; }
 const mq::MapFilters& Automation::map_filters() const { return impl_->map_filters; }
+mq::ChatTextFilters& Automation::chat_text_filters() { return impl_->chat_text_filters; }
 
 std::optional<plugin::ConsentPrompt> Automation::plugin_consent() const {
     const Impl& m = *impl_;
@@ -478,7 +550,12 @@ void Automation::frame() {
     m.map_filters.set_suspended(connection && !connection->server_command_allowed("/mapfilter"));
     if (connection) mq::update_map_filter_target_path(m.map_filters, *connection, m.map_filter_target_path, now);
     m.hooks.pulse();
+    // Who this client is to the others' scripts (MQ's GetClientIdentification: login name, server, character).
+    m.actors->set_client(m.env.account_name ? m.env.account_name() : std::string(),
+                         m.env.server_name ? m.env.server_name() : std::string(),
+                         connection ? connection->character_name() : std::string());
     m.scripts->pulse();
+    m.check_dependencies();
     m.run_cfgs();
 }
 
@@ -503,8 +580,17 @@ const std::vector<plugin::OwnedWorldBatch>& Automation::world_batches() const {
     return impl_->plugins ? impl_->plugins->world_batches() : empty;
 }
 
+const std::vector<plugin::OwnedWorldDecal>& Automation::world_decals() const {
+    static const std::vector<plugin::OwnedWorldDecal> empty;
+    return impl_->plugins ? impl_->plugins->world_decals() : empty;
+}
+
 void Automation::world_recorded(std::size_t batch, std::uint32_t vertices) {
     if (impl_->plugins) impl_->plugins->world_recorded(batch, vertices);
+}
+
+void Automation::world_decal_recorded(std::size_t index) {
+    if (impl_->plugins) impl_->plugins->world_decal_recorded(index);
 }
 
 void Automation::world_finish(bool submitted, bool presented) {

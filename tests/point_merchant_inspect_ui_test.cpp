@@ -1,7 +1,7 @@
 // A right click on a good in the point merchants' lists (NewPointMerchantWnd for the adventure merchants, PointMerchantWnd
 // for the alternate currency ones; app/lua_ui_market.cpp) inspects it: the handlers send OP_ItemLinkResponse
-// with the good's id and name, or with Shift
-// or Ctrl the item preview request. Over the hs API, against the mock server.
+// with the good's id and name, or with Alt
+// (GetKeyboardFlags & 0xc) the item preview request. Over the hs API, against the mock server.
 #include <doctest/doctest.h>
 
 #include <cstring>
@@ -13,6 +13,7 @@
 #include "app/lua_ui.h"
 #include "mock_server/harness.h"
 #include "net/item_packets.h"
+#include "net/market_packets.h"
 #include "net/packet_io.h"
 
 using namespace hailstone;
@@ -74,28 +75,36 @@ std::pair<std::uint32_t, std::string> last_link_request(const std::vector<net::A
     return {id, name};
 }
 
-// Right clicks on row 1 of `window`'s `list`: without a key it inspects the good, with Ctrl it previews it.
+// Right clicks on row 1 of `window`'s `list`: without a key it inspects the good, with Alt it previews it. Ctrl is not
+// one of the original's flags (GetKeyboardFlags & 0xc is Alt), so with Ctrl alone it still inspects.
 void check_inspect(Rig& rig, Lua& lua, const std::string& window, const std::string& list, std::uint32_t item_id,
                    const std::string& name) {
     auto& io = ImGui::GetIO();
-    io.KeyShift = io.KeyCtrl = false;
+    io.KeyShift = io.KeyCtrl = io.KeyAlt = false;
     CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'right', 0)"));
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ItemLinkResponse) >= 1; }));
     auto [id, sent] = last_link_request(rig.server.zone_log);
     CHECK(id == item_id);
     CHECK(sent == name);
 
-    // A plain left click only selects; with Ctrl it inspects too.
-    CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'left', 0)"));
+    // Ctrl and a right click: still the inspect, no preview.
     io.KeyCtrl = true;
-    CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'left', 0)"));
+    CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'right', 0)"));
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ItemLinkResponse) >= 2; }));
+    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::ItemPreviewRequest) == 0);
+    io.KeyCtrl = false;
 
-    // Ctrl and a right click: the item preview, no inspect.
+    // A plain left click only selects; with Alt it inspects too.
+    CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'left', 0)"));
+    io.KeyAlt = true;
+    CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'left', 0)"));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ItemLinkResponse) >= 3; }));
+
+    // Alt and a right click: the item preview, no inspect.
     CHECK(lua.flag("return hs.ListClick('" + window + "', '" + list + "', 1, 'right', 0)"));
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ItemPreviewRequest) >= 1; }));
-    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::ItemLinkResponse) == 2);
-    io.KeyCtrl = false;
+    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::ItemLinkResponse) == 3);
+    io.KeyAlt = false;
 }
 
 } // namespace
@@ -138,5 +147,45 @@ TEST_CASE("Alternate currency merchant: a right click on a good inspects it") {
     app::UiApi api(host);
     Lua lua(api);
     check_inspect(rig, lua, "PointMerchantWnd", "PointMerchant_ItemList", 1002, "Old Boot");
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Bazaar search: a left click with Alt inspects the row, Shift or Ctrl alone does not (CBazaarSearchWnd @0x635990)") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    Rig rig(MockConfig::standard());
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    net::BazaarResults r;
+    net::BazaarResult e;
+    e.trader_id = 789, e.serial = "0000000000004321", e.cost = 900, e.quantity = 1, e.item_id = 5023, e.icon = 592;
+    e.name = "Fine Steel Sword";
+    r.results.push_back(e);
+    conn.receive_zone_packet_for_test(net::encode(r));
+    REQUIRE(conn.bazaar_search_state().results.size() == 1);
+
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    Lua lua(api);
+    auto inspects = [&] {
+        std::size_t n = 0;
+        for (const auto& p : rig.server.zone_log)
+            if (net::is_op(p, net::Op::TraderShop))
+                if (auto v = net::decode_bazaar_inspect(p); v && v->item_id == 5023) ++n;
+        return n;
+    };
+    auto& io = ImGui::GetIO();
+    // GetKeyboardFlags & 0xc is Alt: Shift or Ctrl alone only selects.
+    for (bool* key : {&io.KeyShift, &io.KeyCtrl}) {
+        *key = true;
+        CHECK(lua.flag("return hs.ListClick('BazaarSearchWnd', 'BZR_ItemList', 0, 'left', 0)"));
+        *key = false;
+    }
+    io.KeyAlt = true;
+    CHECK(lua.flag("return hs.ListClick('BazaarSearchWnd', 'BZR_ItemList', 0, 'left', 0)"));
+    io.KeyAlt = false;
+    REQUIRE(rig.until([&] { return inspects() >= 1; }));
+    CHECK(inspects() == 1);
     ImGui::DestroyContext(ctx);
 }

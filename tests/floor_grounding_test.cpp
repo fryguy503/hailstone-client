@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -299,4 +300,34 @@ TEST_CASE("grounding: a query that finds no floor is retried the next frame") {
     CHECK(s.ground_drop == doctest::Approx(17.0f));
     CHECK(s.display_position.z == doctest::Approx(13.0f));
     CHECK(std::isfinite(s.ground_probe_at.x));
+}
+
+TEST_CASE("grounding: a moving levitating or flying spawn keeps its height; a grounded one is landed") {
+    // A player levitating 10 over the floor, running: its hover holds it there. Landed at each step, it hugged the
+    // ground while it moved and rose to its height when it stopped.
+    WorldState::FloorFn floor = [](const glm::vec3&) { return std::optional<float>(10.0f); };
+    for (int mode : {1, 2, 4, 5}) {
+        WorldState w;
+        Spawn& s = add_npc(w, 23.0f);
+        s.is_npc = false;
+        s.fly_mode = static_cast<std::uint8_t>(mode);
+        s.speed_run = 1.0f;
+        const glm::vec3 original = s.position;
+        w.smooth(0.016f, 2.0, floor, {}, {}, {}, {}, false);
+        CHECK(s.position != original); // it moved
+        CHECK(s.position.z == doctest::Approx(23.0f));
+        // ... but is still kept out of the floor.
+        s.position.z = 11.0f;
+        w.smooth(0.016f, 2.0, floor, {}, {}, {}, {}, false);
+        CHECK(s.position.z == doctest::Approx(13.0f));
+    }
+    for (int mode : {0, 3}) {
+        WorldState w;
+        Spawn& s = add_npc(w, 23.0f);
+        s.is_npc = false;
+        s.fly_mode = static_cast<std::uint8_t>(mode);
+        s.speed_run = 1.0f;
+        w.smooth(0.016f, 2.0, floor, {}, {}, {}, {}, false);
+        CHECK(s.position.z == doctest::Approx(13.0f));
+    }
 }

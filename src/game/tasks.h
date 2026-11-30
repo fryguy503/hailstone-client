@@ -22,6 +22,9 @@ class EqStrings;
 
 // Task types (EQEmu TaskType; the original's CTaskManager keeps one task, one shared task and the quests).
 inline constexpr std::uint32_t kTaskTypeTask = 0, kTaskTypeShared = 1, kTaskTypeQuest = 2;
+// Elements one task keeps. The original files them in 20 slots by activity id (EQEmu's MAXACTIVITIESPERTASK);
+// Hailstone keeps them by id and allows more, as decode_task_select's kMaxOfferElements does, but not without bound.
+inline constexpr std::size_t kMaxTaskElements = 256;
 // The shared task's member list kept: far above any shared task's size (EQEmu sets a task's maximum per task,
 // raid-sized at most); additions past it are dropped against a flood. The original's list has no limit of its own
 // that is known (docs/unknowns.md).
@@ -121,9 +124,11 @@ struct TaskState {
     const Task* find(std::uint32_t type, std::uint32_t sequence) const;
     const Task* find_id(std::uint32_t task_id) const;
     // OP_TaskDescription: a task (re)described; replaces the one in its slot and clears its elements
-    // when the task changed or the packet opens the window.
-    Task& describe(Task t);
-    // OP_TaskActivity: one element of the task in (type, sequence) whose id matches.
+    // when the task changed or the packet opens the window. A slot outside the original's table (task_slot_valid:
+    // types 0 and 1 slot 0, types 2 and 3 slots 0..28) is dropped and gives nullptr.
+    Task* describe(Task t);
+    // OP_TaskActivity: one element of the task in (type, sequence) whose id matches. A task keeps at most
+    // kMaxTaskElements elements; a new activity id past that is dropped.
     bool update_element(std::uint32_t type, std::uint32_t sequence, std::uint32_t task_id, TaskElement e);
     // OP_CancelTask from the server: the task in that slot is gone.
     bool remove(std::uint32_t type, std::uint32_t sequence);

@@ -1164,6 +1164,11 @@ namespace hailstone::game {
 		std::optional<std::uint32_t> physics_step_ms;
 		float speed_heading = 0.0f;  // heading units per tick
 		double update_time = 0.0;    // when position was last set (seconds, steady clock)
+		// Hailstone: where the last position update put it (as `position`, before smooth()'s steps move it on
+		// between updates and land a grounded one on the floor), so /afollow's trail behind a player is recorded
+		// where it really went (app/navigator.cpp): the steps can run on past it and snap back at its next update.
+		// None until an update.
+		std::optional<glm::vec3> update_position;
 		float snap_error = 0.0f;     // how far the last update moved the stepped position (diagnostics)
 		// The spawn record's flymode, then SpawnAppearance 19 (PlayerPhysics_SetFlyMode): 0 ground, 1 flying,
 		// 2 levitating, 3 water, 4 floating, 5 levitating while running. The local player's own mode is worked out
@@ -1174,6 +1179,9 @@ namespace hailstone::game {
 		// The region types under it (+0xa1 FeetWet, +0xa2 BodyWet: 0 dry, 5 water, ...), probed with each step
 		// (WorldState::smooth's `region`); the local player's come from its own controller.
 		std::uint8_t feet_wet = 0, body_wet = 0;
+		// The local player's fly mode as its own movement works it out each frame (PlayerMovement, from fly_mode and
+		// its buffs: MQ's mPlayerPhysicsClient.Levitate); 0 on every other spawn, whose fly_mode is the one it has.
+		std::uint8_t local_fly_mode = 0;
 		std::int32_t colliding_type = 0; // movement sweep's actor type (+0x24); 6 enables climbing animation
 		// EQPlayer::SetHeights' results (game/spawn_heights.h): heights.avatar_height is the spawn's z above its
 		// feet, heights.model_scale its actor's scale. WorldState::set_heights keeps them.
@@ -1240,6 +1248,13 @@ namespace hailstone::game {
 		glm::vec3 display_position{ 0.0f };
 		float display_heading = 0.0f;
 		bool display_valid = false;
+		bool animate_position_correction = false; // the packet's correction was close enough to animate as a step
+		glm::vec2 display_correction_velocity{ 0.0f }; // this frame's eased horizontal movement, per physics tick
+		struct AnimationMotion {
+			glm::vec3 velocity;
+			float speed_run;
+		};
+		AnimationMotion animation_motion(bool allow_correction = true) const;
 		// Hailstone (WorldState::ground_npcs): how far below its position the spawn is drawn, so one the server left
 		// standing in the air is drawn on the floor; and the position that was measured at (NaN: not yet).
 		float ground_drop = 0.0f;
@@ -2832,6 +2847,8 @@ namespace hailstone::game {
 		// A walk covers several units a second, so a moving spawn leaves the reach within a few frames.
 		static constexpr float kStallReach = 0.25f;
 		static constexpr double kStallSeconds = 1.0;
+		// Limit inferred steps to short position corrections. Larger corrections can be relocations.
+		static constexpr float kAnimateCorrectionReach = 12.0f;
 		// `region` (optional) gives the region type at a point (the low byte of its flags; 0 outside any).
 		using RegionFn = std::function<std::uint8_t(const glm::vec3&)>;
 		// `vehicle_under` (optional) gives the vehicle whose deck is under a point (0: none): a spawn an update puts

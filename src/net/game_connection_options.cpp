@@ -195,7 +195,7 @@ void GameConnection::quit_command(bool exit, const std::string& args) {
 
 void GameConnection::log_command(const std::string& args) {
     // Cmd_log @0x4fc230: the name back to "eqlog", then on / off / toggle; starting takes the second word as the
-    // name. The file is the character's <name>.txt (the original's .\Logs\<name>_<character>_<server>.txt); Log is
+    // name. The file is <name>_<character>_<server>.txt in the character's folder (the original's .\Logs\); Log is
     // saved (TRUE / FALSE). Colour 0x111.
     auto c = game::log_command(args, word(strings_, 12946), word(strings_, 12947),
                                client_options_.on(game::ClientOption::Log));
@@ -207,10 +207,14 @@ void GameConnection::log_command(const std::string& args) {
 }
 
 void GameConnection::open_chat_log(const std::string& name) {
-    // Cmd_log_BuildLogFilePrefix @0x4f5d40: the path from the name and the character (here its folder).
+    // Cmd_log_BuildLogFilePrefix @0x4f5d40: <name>_<character>_<__ServerName>.txt, as the original names it, so a
+    // log parser that takes the player and the server from the file's name (eqlog_<character>_<server>.txt) reads
+    // it. The folder is the character's own, not the game folder's Logs.
     CharacterFiles files = own_files();
-    std::string file = sanitize_file_name(name);
-    chat_log_path_ = files.empty() || file.empty() ? std::filesystem::path() : files.dir / (file + ".txt");
+    const std::string server = mail_server();
+    chat_log_path_ = files.empty() || name.empty() || character_.empty() || server.empty()
+                         ? std::filesystem::path()
+                         : files.dir / (sanitize_file_name(name + "_" + character_ + "_" + server) + ".txt");
 }
 
 void GameConnection::write_chat_log(const std::string& text) {
@@ -229,28 +233,15 @@ void GameConnection::write_chat_log(const std::string& text) {
         clean += link ? link->text : tag;
         at = b + 1;
     }
-    if (!chat_log_ || std::ferror(chat_log_.get()) || chat_log_open_path_ != chat_log_path_) {
-        // (A file that failed is opened again: the folder may have gone, or the disk filled.)
-        chat_log_.reset();
-        std::error_code ec;
-        std::filesystem::create_directories(chat_log_path_.parent_path(), ec);
-        chat_log_.reset(platform::open_c_file(chat_log_path_, "ab"));
-        chat_log_open_path_ = chat_log_path_;
-    }
-    if (!chat_log_) return;
-    // Flushed each line, as the closing write was: a log parser reading the file sees the line at once.
-    const std::string line = game::log_line(std::time(nullptr), clean);
-    std::fwrite(line.data(), 1, line.size(), chat_log_.get());
-    std::fflush(chat_log_.get());
-}
-
-void GameConnection::CloseChatLog::operator()(std::FILE* f) const noexcept {
-    if (f) std::fclose(f);
+    // Hailstone: the line goes to the writer's buffer, and its thread writes the file: a line after a quiet second
+    // at once, the lines after it together a second later (the original writes and flushes each line on the
+    // frame). A log parser reading the file is at most a second behind; the frame never waits for the disk.
+    if (!chat_log_) chat_log_ = std::make_unique<ChatLogWriter>();
+    chat_log_->write(chat_log_path_, game::log_line(std::time(nullptr), clean));
 }
 
 void GameConnection::close_chat_log() {
-    chat_log_.reset();
-    chat_log_open_path_.clear();
+    if (chat_log_) chat_log_->close();
 }
 
 // ---------------------------------------------------------------- /netstats

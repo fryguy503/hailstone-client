@@ -240,7 +240,7 @@ These end in **Disconnected** with `error()` set:
 - the 180 s reliable limit;
 - too much received data waiting to be read.
 
-OutOfSession is taken without a check: EQEmu sends it with a zero connect code (`ReliableStreamConnectionManager::SendDisconnect`). What the original checks is not known (docs/unknowns.md). The cost: an off-path sender who spoofs the server's address and guesses the port can end the session with a two-byte `00 1d`.
+OutOfSession is taken only in EQEmu's six-byte form (`00 1d` and a big-endian connect code) with a code of zero or ours; any other length or code is dropped. EQEmu sends a zero code (`ReliableStreamConnectionManager::SendDisconnect`), so ours cannot be required. What the original checks is not known (docs/unknowns.md). The cost: an off-path sender who spoofs the server's address and guesses the port can still end the session with the zero-code form.
 
 `Session::peer_disconnected()` is set only for a decoded six-byte SessionDisconnect carrying the current connect
 code. The receipt is protected by the session mutex and resets on the next `connect()`. Timeouts, local closes,

@@ -39,8 +39,9 @@ settings.count = settings.count or 0
 if ui.SetSetting ~= settings.set then
   local SetSetting = ui.SetSetting
   settings.set = function(key, value)
-    SetSetting(key, value)
+    local saved = SetSetting(key, value)
     if settings.seen[key] then settings.seen[key] = false end -- (read again; still counted)
+    return saved
   end
   ui.SetSetting = settings.set
 end
@@ -166,8 +167,14 @@ end
 -- The EQ UI fonts (1..6: 10, 12, 13, 14, 16, 20 pixels at UI scale 1); the window's font scale applies.
 T.font = { tiny = 2, small = 3, normal = 5, large = 6, huge = 6 }
 
+-- A font argument: a T.font number, or { number, px } for that font's face at px design pixels (Hailstone's
+-- player-chosen sizes).
+local function pushFont(font)
+  if type(font) == "table" then ui.PushFont(font[1], font[2]) else ui.PushFont(font or T.font.normal) end
+end
+
 function T.TextSize(text, font)
-  ui.PushFont(font or T.font.normal)
+  pushFont(font)
   local w, h = ui.CalcTextSize(text)
   ui.PopFont()
   return w, h
@@ -190,7 +197,7 @@ end
 
 function T.Text(x, y, text, color, font, align, alpha, shadow)
   if not text or text == "" then return 0, 0 end
-  ui.PushFont(font or T.font.normal)
+  pushFont(font)
   local w, h = drawText(x, y, text, color, align, alpha, shadow)
   ui.PopFont()
   return w, h
@@ -201,7 +208,7 @@ end
 -- its length.
 local function continuation(b) return b ~= nil and b >= 0x80 and b < 0xC0 end
 function T.Fit(text, width, font)
-  ui.PushFont(font or T.font.normal)
+  pushFont(font)
   local w = ui.CalcTextSize(text)
   if w > width then
     local len = #text
@@ -282,27 +289,29 @@ function T.BarReset(key)
 end
 
 -- T.Bar(key, x0, y0, x1, y1, s, fraction, color, opts)   fraction nil: an empty track
--- opts: text (left, inside), right (right, inside), center, font, noTrail, radius, alpha
+-- opts: text (left, inside), right (right, inside), center, font, noTrail, radius, alpha, fillAlpha, track, trackAlpha
 function T.Bar(key, x0, y0, x1, y1, s, fraction, color, opts)
   opts = opts or NO_OPTS
   local a = opts.alpha or 1
+  local fa = a * (opts.fillAlpha or 1)
   local h = y1 - y0
-  local rad = math.min(opts.radius and opts.radius * s or h / 2, h / 2)
-  ui.DrawRectFilled(x0, y0, x1, y1, C.inset[1], C.inset[2], C.inset[3], C.inset[4] * a, rad)
+  local rad = math.min(opts.radius and opts.radius * s or h / 2, h / 2, (x1 - x0) / 2)
+  local track = opts.track or C.inset
+  ui.DrawRectFilled(x0, y0, x1, y1, track[1], track[2], track[3], (track[4] or 1) * a * (opts.trackAlpha or 1), rad)
   if fraction then
     fraction = math.max(0, math.min(1, fraction))
     local v, t = eased(key, fraction)
     if opts.noTrail then v, t = fraction, fraction end
     local w = x1 - x0
     if t > v + 0.002 then
-      ui.DrawRectFilled(x0, y0, x0 + math.max(w * t, rad * 2), y1, 1, 0.92, 0.85, 0.55 * a, rad)
+      ui.DrawRectFilled(x0, y0, x0 + math.max(w * t, rad * 2), y1, 1, 0.92, 0.85, 0.55 * fa, rad)
     end
     if v > 0.001 then
       local fx = x0 + math.max(w * v, math.min(rad * 2, w))
       local r, g, b = color[1], color[2], color[3]
-      ui.DrawRectFilled(x0, y0, fx, y1, r * 0.62, g * 0.62, b * 0.62, a, rad)
-      ui.DrawRectFilled(x0, y0, fx, y0 + h * 0.62, r, g, b, a, rad)
-      ui.DrawRectFilled(x0 + rad * 0.5, y0 + 1, fx - rad * 0.5, y0 + math.max(1, h * 0.22), 1, 1, 1, 0.22 * a, rad)
+      ui.DrawRectFilled(x0, y0, fx, y1, r * 0.62, g * 0.62, b * 0.62, fa, rad)
+      ui.DrawRectFilled(x0, y0, fx, y0 + h * 0.62, r, g, b, fa, rad)
+      ui.DrawRectFilled(x0 + rad * 0.5, y0 + 1, fx - rad * 0.5, y0 + math.max(1, h * 0.22), 1, 1, 1, 0.22 * fa, rad)
     end
   end
   ui.DrawRect(x0, y0, x1, y1, C.ink[1], C.ink[2], C.ink[3], 0.07 * a, rad, 1)
@@ -379,6 +388,17 @@ function T.Button(id, x0, y0, x1, y1, s, label, opts)
 end
 
 -- ---------------------------------------------------------------- formats
+-- A hotbar tile has room for one unit.
+function T.CooldownText(ms)
+  if ms < 1000 then return nil end
+  local hour = 3600000
+  -- Every unit rounds up, so a label never shows less time than is left: 3h until two hours remain, then 120m.
+  if ms > 2 * hour then return ((ms + hour - 1) // hour) .. "h" end
+  local sec = (ms + 999) // 1000
+  if sec >= 60 then return ((sec + 59) // 60) .. "m" end
+  return tostring(sec)
+end
+
 function T.Duration(ms)
   if not ms or ms < 0 or ms >= 100 * 3600000 then return "" end -- permanent, or long enough to be (an aura)
   local sec = math.floor(ms / 1000)

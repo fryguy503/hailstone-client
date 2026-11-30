@@ -522,14 +522,15 @@ local function detailsPane(x, y, w, h, s)
     end
   end
   -- the description
-  if details.key ~= e.key then
+  local extended = e.kind == "disc" and API.settings.Option("show_extended_spell_data")
+  if details.key ~= e.key or details.extended ~= extended then
     local raw = e.description
     if e.kind == "disc" and e.spell > 0 then
       local _, text = API.spells.Details(e.spell)
       raw = text or ""
     end
     if raw == "" then raw = "No description." end
-    details = { key = e.key, lines = stml.Lines(raw, C.text) }
+    details = { key = e.key, extended = extended, lines = stml.Lines(raw, C.text) }
   end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, dy - wy)

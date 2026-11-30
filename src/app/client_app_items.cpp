@@ -45,11 +45,11 @@ void ClientApp::update_item_input() {
             return;
         }
     }
-    right_click_spawn(picked.id, right_click_consider_);
+    right_click_spawn(picked.id, right_click_consider_, right_click_corpse_consider_);
 }
 
-bool ClientApp::right_click_spawn(std::uint32_t id, bool consider_npc) {
-    return app::right_click_spawn(*conn_, id, consider_npc);
+bool ClientApp::right_click_spawn(std::uint32_t id, bool consider_npc, bool consider_corpse) {
+    return app::right_click_spawn(*conn_, id, consider_npc, consider_corpse);
 }
 
 void ClientApp::auto_scribe(Clock::time_point now) {

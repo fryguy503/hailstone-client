@@ -461,7 +461,8 @@ TEST_CASE("UI extensions: throwing lifecycle permission queries stay inside Lua 
         ui.capability_queries=0;ui.throw_capability_query=fail;
         std::string result;
         CHECK_NOTHROW(result=ui.run("return hs.UI.extensions.IsRegistered("+ExtensionUi::quoted(handle)+")"));
-        CAPTURE(fail);CAPTURE(result);
+        CAPTURE(fail);
+        CAPTURE(result);
         CHECK((result=="true"||(result.starts_with("error: ")&&result.ends_with("capability query failed"))));
         ui.throw_capability_query=0;
         CHECK(ui.run("return hs.UI.extensions.IsRegistered("+ExtensionUi::quoted(handle)+")")=="true");

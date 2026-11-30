@@ -440,6 +440,38 @@ TEST_CASE("mock server: copying another character's chat settings and game optio
     CHECK(conn.client_options().get(ClientOption::LootAllConfirm) == 0);
 }
 
+TEST_CASE("mock server: extended spell data defaults on and persists per character") {
+    ScratchDir servers("extended_spell_data_settings");
+    ConnectionOptions options = quick_options();
+    options.profile_id = "test-server";
+    options.servers_dir = servers.path();
+    constexpr auto option = ClientOption::ShowExtendedSpellData;
+    {
+        Rig rig(MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        CHECK(rig.conn.client_option(option));
+        rig.conn.change_client_option(option, 0);
+        CHECK_FALSE(rig.conn.client_option(option));
+        IniFile ini;
+        REQUIRE(ini.load(rig.conn.own_files().options_ini()));
+        CHECK(ini.get_int("Hailstone", "ShowExtendedSpellData", -1) == 0);
+    }
+    {
+        MockConfig config = MockConfig::standard();
+        config.characters.front().name = "Other";
+        Rig rig(std::move(config), options);
+        REQUIRE(rig.to_zone("Other"));
+        CHECK(rig.conn.client_option(option));
+    }
+    {
+        Rig rig(MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        CHECK_FALSE(rig.conn.client_option(option));
+        rig.conn.change_client_option(option, 1);
+        CHECK(rig.conn.client_option(option));
+    }
+}
+
 TEST_CASE("Layout profiles: chat snapshots restore active filters and colours without replacing unrelated settings") {
     EmptyGameDir servers;
     ConnectionOptions options = quick_options();

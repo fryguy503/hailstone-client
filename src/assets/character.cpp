@@ -785,8 +785,8 @@ void CharacterTables::add(const CharacterArchive& ca, std::size_t ai, int level,
     for (const auto& w : ca.wlds) {
         w.visit_character_index([&](wld::Ref ref, std::uint32_t type, const std::string& name, const wld::TrackRef* t) {
             if (name.empty()) return;
-            if (luclin_wld && type == 0x30) {
-                luclin_materials.try_emplace(upper(name), FragmentLoc{&w, ref});
+            if (type == 0x30) {
+                (luclin_wld ? luclin_materials : other_materials).try_emplace(upper(name), FragmentLoc{&w, ref});
                 zone_name('l', upper(name));
             }
             if (type == 0x14) {
@@ -949,6 +949,14 @@ std::vector<int> levels_of(const std::vector<std::shared_ptr<const CharacterArch
 
 } // namespace
 
+std::uint32_t CharacterLibrary::new_armor_filter() const {
+    return appearance_ ? appearance_->new_armor_filter() : 0u;
+}
+
+void CharacterLibrary::set_new_armor_filter(std::uint32_t filter) const {
+    if (appearance_) appearance_->set_new_armor_filter(filter);
+}
+
 std::shared_ptr<const game::AppearanceData> load_appearance_data(const GameDir& game) {
     auto data = std::make_shared<game::AppearanceData>();
     auto text = [&](std::string_view file) -> std::string {
@@ -972,7 +980,8 @@ std::shared_ptr<const game::AppearanceData> load_appearance_data(const GameDir& 
         }
         auto eq = line.find('=');
         if (defaults && eq != std::string::npos && lower(trim(line.substr(0, eq))) == "actornewarmorfilter")
-            data->new_armor_filter = static_cast<std::uint32_t>(std::strtoul(trim(line.substr(eq + 1)).c_str(), nullptr, 10));
+            data->set_new_armor_filter(
+                static_cast<std::uint32_t>(std::strtoul(trim(line.substr(eq + 1)).c_str(), nullptr, 10)));
     }
     log::info("appearance data: {} NPC tints, {} item tints, {} hero's forge tags, {} adjustments, {} customization entries, "
               "{} actor tags ({} shields)",

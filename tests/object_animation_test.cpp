@@ -4,6 +4,8 @@
 
 #include <doctest/doctest.h>
 
+#include <limits>
+
 #include <cmath>
 #include <optional>
 #include <string>
@@ -264,6 +266,32 @@ TEST_CASE("Animated objects: the moving parts block where the animation has them
     // A full period later it is back.
     moving.set_time(400);
     CHECK(blocked(moving, {10, 0, 2}, {0, 0, 2}));
+}
+
+TEST_CASE("Animated objects: a query far past int32's cells finds nothing; a surface visit may ask again") {
+    const assets::Zone zone = slab_zone();
+    game::AnimatedObjects moving = game::AnimatedObjects::build(zone);
+    REQUIRE_FALSE(moving.empty());
+    moving.set_time(0);
+    // Finite but past int32 once divided into cells (a teleport far out): clamped, never an undefined conversion.
+    CHECK_FALSE(moving.floor_below({3.0e11f, 0.0f, 10.0f}, 1.0f));
+    CHECK_FALSE(moving.floor_below({-3.0e11f, -3.0e11f, 10.0f}, 1.0f));
+    CHECK_FALSE(blocked(moving, {3.0e11f, 0, 2}, {3.0e11f - 10.0f, 0, 2}));
+    CHECK(game::AnimatedObjects::cell_of(3.0e11f) == 1000000000);
+    CHECK(game::AnimatedObjects::cell_of(-3.0e11f) == -1000000000);
+    CHECK(game::AnimatedObjects::cell_of(std::numeric_limits<float>::quiet_NaN()) == -1000000000);
+    CHECK(game::AnimatedObjects::cell_of(65.0f) == 1);
+    // A visit that asks again from inside sees the same surfaces, and the outer walk goes on with its own list.
+    std::uint32_t work = 100000;
+    int outer = 0, inner = 0;
+    CHECK(moving.visual_surfaces({0, -10}, {10, 10}, [&](const game::CollisionTriangle&) {
+        ++outer;
+        std::uint32_t w = 100000;
+        moving.visual_surfaces({0, -10}, {10, 10}, [&](const game::CollisionTriangle&) { ++inner; return true; }, w);
+        return true;
+    }, work));
+    CHECK(outer > 0);
+    CHECK(inner == outer * outer);
 }
 
 TEST_CASE("Animated objects: effect surfaces follow current passable moving scenery without changing movement") {

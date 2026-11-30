@@ -251,6 +251,56 @@ return true
             check_chat_line(patterns[i]);
         }
 
+        // Hailstone: Tab Font Size is the window's. Its rows are the sizes, 10 to 30 px, with the default checked; a
+        // pick is the window's layout setting (the default none), and the strip grows to fit a large size.
+        REQUIRE(lua.run_for_test("", R"(
+local strip = ui.ChatTabStrip
+ui.ChatTabStrip = function(slot, x, y, w, h, s, ...)
+  if slot == 1 then chatStripHeight = h / s end
+  return strip(slot, x, y, w, h, s, ...)
+end
+return true
+)") == "true");
+        const auto tab_font_rows = [] {
+            const auto rows = app::chat_context_rows(1);
+            const auto item = std::find_if(rows.begin(), rows.end(), [](const auto& row) {
+                return row.text == "Tab Font Size";
+            });
+            REQUIRE(item != rows.end());
+            CHECK(item->enabled);
+            REQUIRE(item->submenu);
+            return item->submenu();
+        };
+        const auto strip_height = [&] {
+            step();
+            return lua.run_for_test("", "return tostring(math.floor(chatStripHeight + 0.5))");
+        };
+        {
+            const auto rows = tab_font_rows();
+            REQUIRE(rows.size() == app::kChatTabFontSizes.size());
+            CHECK(rows[0].text == "10 px");
+            CHECK(rows[2].text == "13 px (default)");
+            CHECK(rows.back().text == "30 px");
+            for (std::size_t i = 0; i < rows.size(); ++i) CHECK(rows[i].check == (i == 2));
+            CHECK(strip_height() == "26");
+            REQUIRE(rows.back().act);
+            rows.back().act();
+        }
+        CHECK(lua.setting("chat.tabFont.1") == "30");
+        CHECK(app::chat_tab_font(host, 1) == 30);
+        CHECK(tab_font_rows().back().check);
+        CHECK(strip_height() == "40");
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        tab_font_rows()[2].act();
+        CHECK(lua.setting("chat.tabFont.1").empty());
+        CHECK(strip_height() == "26");
+        for (const char* outside : {"9", "31", "x"}) { // (outside the sizes: the default)
+            lua.set_setting("chat.tabFont.1", outside);
+            CHECK(app::chat_tab_font(host, 1) == app::kChatTabFontDefault);
+            CHECK(strip_height() == "26");
+        }
+        lua.set_setting("chat.tabFont.1", "");
+
         // A new window from the menu's call, a second tab, a tell tab: all draw.
         lua_State* L = lua.state();
         REQUIRE(luaL_dostring(L, "hs.ChatNewWindow('Fights'); hs.ChatNewTab(1, 'Social'); hs.ChatSetTellWindows(true)") == LUA_OK);

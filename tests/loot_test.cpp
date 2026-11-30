@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include "game/inventory.h"
+#include "game/item_notify.h"
 #include "game/item_options.h"
 #include "mock_server/harness.h"
 #include "net/item_packets.h"
@@ -361,6 +362,38 @@ TEST_CASE("loot: rapid Loot All activation preserves the active queue through it
     flush_loot_requests(rig);
     CHECK(loot_requests(rig) == std::vector<std::uint16_t>{24, 23, 25});
     CHECK(MockEqServer::count(rig.server.zone_log, Op::EndLootRequest) == 1);
+}
+
+// /itemnotify loot4 rightmouseup (MQ's ItemNotify, E3's looting) is the slot's right click: the loot window's item
+// auto looted (CLootWnd::RequestLootSlot(slot, 1)), with or without /shiftkey. The open corpse's items are the loot
+// window's, not the inventory's.
+TEST_CASE("loot: a right click on a loot slot auto loots it, Shift held or not") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    const auto corpse = add_corpse(conn, 5.0f);
+    conn.set_client_option_for_session(game::ClientOption::LootNoDrop, 2);
+    conn.destroy_cursor();
+    conn.loot(corpse);
+    conn.receive_zone_packet_for_test(money(1));
+    conn.receive_zone_packet_for_test(loot_item_packet(23, "Cloth Cap"));
+    conn.receive_zone_packet_for_test(loot_item_packet(26, "Rusty Dagger"));
+    conn.receive_zone_packet_for_test(money(6));
+
+    const auto n = game::parse_item_notify("loot4 rightmouseup");
+    REQUIRE(n.error.empty());
+    REQUIRE(n.slot);
+    CHECK(n.slot->same(ItemSlot::corpse(26)));
+    conn.right_click_item(*n.slot, {true, false, false}); // /shiftkey
+    flush_loot_requests(rig);
+    CHECK(loot_requests(rig) == std::vector<std::uint16_t>{26});
+    conn.right_click_item(ItemSlot::corpse(23));
+    flush_loot_requests(rig);
+    CHECK(loot_requests(rig) == std::vector<std::uint16_t>{26, 23});
+    // An empty loot slot: nothing.
+    conn.right_click_item(ItemSlot::corpse(30), {true, false, false});
+    flush_loot_requests(rig);
+    CHECK(loot_requests(rig) == std::vector<std::uint16_t>{26, 23});
 }
 
 TEST_CASE("loot: Loot All does not wait for an individual item request still awaiting its reply") {

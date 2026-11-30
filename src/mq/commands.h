@@ -44,9 +44,11 @@ struct CommandEnv {
     // line after mq::typed_line); null: echo.
     std::function<void(const std::string& text)> echo_coded;
     std::function<void(const std::string& line)> run;     // a command line through the client (GameConnection)
+    std::function<bool(std::string_view name)> allow_server_command; // the same policy check and denial notice as dispatch
     std::function<void(std::uint32_t spawn_id)> set_target;
     std::function<void(std::optional<std::uint8_t> door)> set_door_target; // /doortarget; null: none
     std::function<void(double degrees, bool fast)> face;  // MQ degrees: clockwise from north
+    std::function<void(float camera_angle)> look;         // /look: MQ's CameraAngle, -128 (down) to 128 (up)
     // /keypress: an EQ key command by its name ("forward", "jump", "hot1_1" ...), tapped (0), held (1) or let go (2);
     // false when the name is unknown.
     std::function<bool(std::string_view command, int mode)> keypress;
@@ -96,6 +98,7 @@ public:
 
 private:
     void filter(std::string& line, plugin::Flow& flow);
+    bool allow_macro_prefix(const net::GameConnection& connection, std::string_view prefix);
     // The capabilities `line` needs from a plugin or script; false (with a chat line) when the caller lacks them.
     bool check(const std::string& line);
     // The last line filter: the line as it finally goes, after the plugins' rewrites.

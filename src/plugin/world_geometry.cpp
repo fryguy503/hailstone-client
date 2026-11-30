@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <new>
+#include <numbers>
 #include <utility>
 
 namespace hailstone::plugin {
@@ -11,6 +13,43 @@ namespace hailstone::plugin {
 namespace {
 bool finite_position(float x, float y, float z) {
     return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+}
+
+bool valid_decal(const HailstoneWorldDecal& decal) {
+    static_assert(sizeof(HailstoneWorldDecal) == 128);
+    constexpr auto kStyleFlags = HAILSTONE_WORLD_DECAL_FILL | HAILSTONE_WORLD_DECAL_OUTLINE |
+                                 HAILSTONE_WORLD_DECAL_STRIPED;
+    constexpr float kMaxExtent = 4096.0f;
+    const auto in_range = [](float value, float low, float high) {
+        return value >= low && value <= high;
+    };
+    const auto coordinate = [&](float value) {
+        return in_range(value, -game::kWorldGeometryMaxCoordinate, game::kWorldGeometryMaxCoordinate);
+    };
+    const auto dimension = [&](float value) { return in_range(value, 0.0f, kMaxExtent); };
+    const auto channel = [&](float value) { return in_range(value, 0.0f, 1.0f); };
+    const auto unit = std::hypot(decal.forward[0], decal.forward[1]);
+    if ((decal.flags & ~static_cast<std::uint32_t>(kStyleFlags)) ||
+        !(decal.flags & (HAILSTONE_WORLD_DECAL_FILL | HAILSTONE_WORLD_DECAL_OUTLINE)) ||
+        !std::all_of(std::begin(decal.origin), std::end(decal.origin), coordinate) ||
+        !in_range(unit, 0.999f, 1.001f) ||
+        !dimension(decal.radius) || !dimension(decal.inner_radius) ||
+        !dimension(decal.half_length) || !dimension(decal.half_width) ||
+        !in_range(decal.half_angle, 0.0f, std::numbers::pi_v<float>) ||
+        !coordinate(decal.min_z) || !coordinate(decal.max_z) ||
+        !in_range(decal.max_z - decal.min_z, 0.0f, kMaxExtent) || decal.min_z == decal.max_z ||
+        !in_range(decal.edge_width, 0.0f, 64.0f) ||
+        ((decal.flags & HAILSTONE_WORLD_DECAL_OUTLINE) && decal.edge_width == 0.0f) ||
+        !std::all_of(std::begin(decal.fill), std::end(decal.fill), channel) ||
+        !std::all_of(std::begin(decal.edge), std::end(decal.edge), channel) || !channel(decal.progress)) return false;
+    switch (decal.shape) {
+    case HAILSTONE_WORLD_DECAL_CIRCLE: return decal.radius > 0.0f;
+    case HAILSTONE_WORLD_DECAL_DONUT: return decal.radius > decal.inner_radius;
+    case HAILSTONE_WORLD_DECAL_CONE: return decal.radius > decal.inner_radius && decal.half_angle > 0.0f;
+    case HAILSTONE_WORLD_DECAL_BOX:
+    case HAILSTONE_WORLD_DECAL_CROSS: return decal.half_length > 0.0f && decal.half_width > 0.0f;
+    default: return false;
+    }
 }
 }
 
@@ -98,6 +137,7 @@ void WorldGeometryHost::begin(HailstoneWorldFrame frame, WorldQueries queries) {
     if (!queries.floor) frame.capabilities &= ~static_cast<std::uint32_t>(HAILSTONE_WORLD_TERRAIN);
     if (!queries.anchor) frame.capabilities &= ~static_cast<std::uint32_t>(HAILSTONE_WORLD_DRAWN_ANCHORS);
     if (!queries.surface_patch) frame.capabilities &= ~static_cast<std::uint32_t>(HAILSTONE_WORLD_SURFACE_PATCH);
+    if (!frame.submit_decal) frame.capabilities &= ~static_cast<std::uint32_t>(HAILSTONE_WORLD_DECALS);
     frame_ = frame;
     queries_ = std::move(queries);
     capabilities_ = frame_.capabilities;
@@ -111,11 +151,14 @@ void WorldGeometryHost::cancel() {
     queries_ = {};
     budget_ = {};
     attempts_ = inspected_ = 0;
+    decal_attempts_ = 0;
     batches_.clear();
+    decals_.clear();
 }
 
 void WorldGeometryHost::retire(std::uint64_t owner) {
     std::erase_if(batches_, [&](const OwnedWorldBatch& batch) { return batch.id.owner == owner; });
+    std::erase_if(decals_, [&](const OwnedWorldDecal& decal) { return decal.owner == owner; });
     // Retiring an owner never replenishes this frame's spent validation budget.
 }
 
@@ -305,6 +348,9 @@ bool WorldGeometryHost::submit(std::uint64_t owner, const HailstoneWorldSubmissi
         submission->primitive > HAILSTONE_WORLD_LINES) return false;
     if (attempts_ == game::kWorldGeometryMaxBatches) return false;
     ++attempts_;
+    if (std::any_of(decals_.begin(), decals_.end(), [&](const auto& decal) {
+            return decal.owner == owner && decal.value.tag == submission->tag;
+        })) return false;
     if (submission->vertex_count > game::kWorldGeometryMaxVertices - inspected_) return false;
     inspected_ += static_cast<std::uint32_t>(submission->vertex_count);
     OwnedWorldBatch batch;
@@ -328,35 +374,60 @@ bool WorldGeometryHost::submit(std::uint64_t owner, const HailstoneWorldSubmissi
     }
 }
 
+bool WorldGeometryHost::submit_decal(std::uint64_t owner, const HailstoneWorldDecal* decal) {
+    if (!owner || !decal || decal->size < sizeof(*decal) || !decal->tag ||
+        !current(decal->frame, decal->epoch) || !(capabilities_ & HAILSTONE_WORLD_DECALS) ||
+        decal_attempts_ == HAILSTONE_WORLD_MAX_DECALS) return false;
+    ++decal_attempts_;
+    if (!valid_decal(*decal) ||
+        std::any_of(decals_.begin(), decals_.end(), [&](const auto& other) {
+            return other.owner == owner && other.value.tag == decal->tag;
+        }) ||
+        std::any_of(batches_.begin(), batches_.end(), [&](const auto& batch) {
+            return batch.id.owner == owner && batch.id.tag == decal->tag;
+        })) return false;
+    decals_.push_back({owner, *decal, false});
+    return true;
+}
+
 void WorldGeometryHost::recorded(std::size_t index, std::uint32_t vertices) {
     if (!active_ || accepting_ || index >= batches_.size()) return;
     auto& batch = batches_[index];
     batch.recorded = vertices != 0 && vertices == batch.vertices.size();
 }
 
+void WorldGeometryHost::recorded_decal(std::size_t index) {
+    if (active_ && !accepting_ && index < decals_.size()) decals_[index].recorded = true;
+}
+
 std::vector<OwnedWorldReceipt> WorldGeometryHost::finish(bool submitted, bool presented) {
     std::vector<OwnedWorldReceipt> result;
     if (!active_) return result;
-    result.reserve(batches_.size());
-    for (const auto& batch : batches_) {
+    result.reserve(batches_.size() + decals_.size());
+    const auto append = [&](const game::WorldGeometryId& id, bool recorded, std::uint32_t vertices) {
         HailstoneWorldReceipt receipt{};
         receipt.size = sizeof(receipt);
         receipt.status = HAILSTONE_WORLD_BATCH_FINISHED;
         receipt.epoch = frame_.epoch;
         receipt.frame = frame_.frame;
-        receipt.tag = batch.id.tag;
-        receipt.revision = batch.id.revision;
-        if (batch.recorded) {
+        receipt.tag = id.tag;
+        receipt.revision = id.revision;
+        if (recorded) {
             receipt.flags |= HAILSTONE_WORLD_RECORDED;
-            receipt.vertex_count = static_cast<std::uint32_t>(batch.vertices.size());
+            receipt.vertex_count = vertices;
             if (submitted) receipt.flags |= HAILSTONE_WORLD_SUBMITTED;
             if (submitted && presented) receipt.flags |= HAILSTONE_WORLD_PRESENTED;
         }
-        result.push_back({batch.id.owner, receipt});
-    }
+        result.push_back({id.owner, receipt});
+    };
+    for (const auto& batch : batches_)
+        append(batch.id, batch.recorded, static_cast<std::uint32_t>(batch.vertices.size()));
+    for (const auto& decal : decals_)
+        append({decal.owner, decal.value.tag, decal.value.revision}, decal.recorded, 0);
     active_ = accepting_ = false;
     queries_ = {};
     batches_.clear();
+    decals_.clear();
     return result;
 }
 

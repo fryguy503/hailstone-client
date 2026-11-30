@@ -457,7 +457,9 @@ TEST_CASE("browser host: a server link's tab that lands on a private address is 
     o.server_link = true;
     CHECK(tab_rules(o) == TabRules::ServerLink);
     o.owner = "script:x";
-    CHECK(tab_rules(o) == TabRules::Sites); // an owner's rules win
+    CHECK(tab_rules(o) == TabRules::ServerLink); // an untrusted interface's tab: public sites, never private ones
+    o.server_link = false;
+    CHECK(tab_rules(o) == TabRules::Sites);
     o = {};
     CHECK(tab_rules(o) == TabRules::Player);
     o.server_link = true;
@@ -732,6 +734,44 @@ TEST_CASE("web service: tabs whose owner lost 'web', or whose sites changed, are
     CHECK(web.state("script:a", a)->why == "the server changed the sites scripts may open");
     CHECK_FALSE(r.host.tab(mine)->closed); // the player's own are not the server's to limit
     CHECK(r.helper.sent_of<Close>().size() == 2);
+}
+
+// An interface Hailstone does not ship browses as plugin::kInterfaceWebOwner (app/lua_ui_web.cpp): public sites as a
+// server's link, its own cookie folder, not the player's tabs, and the server's permissions do not close its tabs.
+TEST_CASE("web service: an untrusted interface's tabs: public sites only, its own cookies, apart from the player's") {
+    Rig r;
+    const std::string base = "/data/web/myserver";
+    app::WebServiceEnv env;
+    env.browser = [&] { return &r.host; };
+    env.profile = [&] { return base; };
+    env.allow = [] { return std::vector<std::string>{"wiki.example.org"}; };
+    app::WebService web(env);
+    const std::string ui = plugin::kInterfaceWebOwner;
+    const auto mine = web.open("", plugin::kCapAll, "https://example.org/", 100, 100);
+    std::string why;
+    CHECK(web.open(ui, plugin::kCapWeb, "http://192.168.1.1/", 100, 100, &why) == 0);
+    CHECK(why.find("private network") != std::string::npos);
+    CHECK(web.open(ui, plugin::kCapWeb, "http://localhost:8080/", 100, 100) == 0);
+    const auto theirs = web.open(ui, plugin::kCapWeb, "https://example.org/", 100, 100); // not on [web] allow
+    REQUIRE((mine && theirs));
+    auto opens = r.helper.sent_of<Open>();
+    REQUIRE(opens.size() == 2);
+    CHECK(opens[1].rules == TabRules::ServerLink);
+    CHECK(opens[1].allow.empty());
+    CHECK(opens[1].profile == app::WebService::owner_profile(base, ui));
+    CHECK(opens[1].profile != base);
+    CHECK_FALSE(web.navigate(ui, plugin::kCapWeb, theirs, "http://10.0.0.1/", &why));
+    CHECK(web.navigate(ui, plugin::kCapWeb, theirs, "https://elsewhere.org/", &why));
+    // Not the player's tabs: neither listed, driven, read nor run in.
+    CHECK(web.tabs(ui) == std::vector<std::uint32_t>{theirs});
+    CHECK_FALSE(web.eval(ui, plugin::kCapWeb, mine, "1"));
+    CHECK_FALSE(web.navigate(ui, plugin::kCapWeb, mine, "https://example.org/b", &why));
+    CHECK_FALSE(web.state(ui, mine));
+    // Its tabs hang on no server permission or site list.
+    r.helper.reply(Ready{});
+    r.host.poll(0);
+    web.recheck([](const std::string&) { return 0u; });
+    CHECK_FALSE(r.host.tab(theirs)->closed);
 }
 
 // ImGui's position with no mouse is -FLT_MAX, which no int32 holds: the page is told it left at the last place it

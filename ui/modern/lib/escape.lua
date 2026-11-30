@@ -31,11 +31,13 @@ local DEFAULT_ON = {}
 for _, key in ipairs({
   "InventoryWindow", "AAWindow", "AbilityBookWnd", "SpellBookWnd", "MapViewWnd", "WorldContainer",
   "InspectWnd", "SkillsWindow", "TaskWnd", "GuildManagementWnd", "FriendsWindow", "BankWnd", "BigBankWnd",
-  "ScriptsWnd", "HelpWindow", "BookWindow", "NoteWindow", "TributeBenefitWnd", "TributeTrophyWnd",
+  "ScriptsWnd", "BoxLaunchWnd", "HelpWindow", "BookWindow", "NoteWindow", "TributeBenefitWnd", "TributeTrophyWnd",
   "LeadershipWindow", "TitleWnd", "TrackingWnd", "MailWindow", "GroupSearchWnd", "BazaarSearchWnd",
   "BarterSearchWnd",
 }) do DEFAULT_ON[key] = true end
-for i = 1, 36 do DEFAULT_ON["Bag" .. i] = true end
+for i = 1, 10 do DEFAULT_ON["Pack" .. i] = true end
+for i = 1, 24 do DEFAULT_ON["BankPack" .. i] = true end
+for i = 1, 2 do DEFAULT_ON["SharedBankPack" .. i] = true end
 DEFAULT_ON.ItemDisplayWindow, DEFAULT_ON.SpellDisplayWindow = true, true
 for i = 2, 6 do
   DEFAULT_ON["ItemDisplayWindow#" .. i], DEFAULT_ON["SpellDisplayWindow#" .. i] = true, true

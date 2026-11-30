@@ -99,6 +99,7 @@ int ClientApp::run() {
         const float frame_ms = std::chrono::duration<float, std::milli>(now - last).count(); // --bench: uncapped
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.1f);
         last = now;
+        if (config_save_.take_due(now)) config_.save(config_path_); // the Options window's changes, once they stop
         if (dt > 0.0f) fps = fps * 0.95f + (1.0f / dt) * 0.05f;
         double t = std::chrono::duration<double>(now - start).count();
         if (!bench_left_at && bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, frame_ms)) {
@@ -131,11 +132,8 @@ int ClientApp::run() {
         // The Update phase's sections, for the hitch log: a zone's load runs in update_connection, a new race's
         // model is built in the spawns' smoothing (CreatePlayerActor's model choice).
         core::frame_sections::Lap update_lap;
-        box_clients_.poll();
-        if (box_refocus_.step(window_.focused(), Clock::now())) {
-            log::info("box: the other windows have opened: this one takes the focus back");
-            window_.raise_focused();
-        }
+        update_box_launch();
+        update_box_child();
         update_updater();
         update_addons();
         refresh_ui_packs();
@@ -159,6 +157,11 @@ int ClientApp::run() {
         // events on).
         window_.set_swap_mouse_buttons(conn_ && !conn_->client_option(game::ClientOption::MouseRightHanded));
         update_lap.mark("browser, window");
+        if (actions_ui_) {
+            const bool ready = screen_ == Screen::InGame && player_ready_ && !zone_settling() &&
+                               conn_ && !conn_->waiting_for_port();
+            actions_ui_->update_hotbar_paging(window_.input(), ready ? conn_.get() : nullptr);
+        }
         if (automation_) automation_->frame();
         if (conn_ && screen_ == Screen::InGame && player_ready_ &&
             (conn_->state() == net::ConnectionState::InZone || conn_->state() == net::ConnectionState::Camping))
@@ -187,6 +190,8 @@ int ClientApp::run() {
         // loading screen is then a window over the others (ui::loading_overlay), which takes their presses.
         ui_.set_mouse_locked(ui_mouse_locked(conn_ && screen_ == Screen::InGame, conn_ && conn_->interface_locked(),
                                              zone_settling(), automation_ && automation_->plugin_consent().has_value()));
+        if (actions_ui_ && (screen_ != Screen::InGame || !player_ready_ || zone_settling()))
+            actions_ui_->discard_hotbar_bindings();
         ui_.new_frame();
         update_lap.mark("gamepad, UI new frame");
         // The boats move first: the player is carried by, and collides with, a boat where it is drawn this frame.
@@ -224,8 +229,9 @@ int ClientApp::run() {
                     return static_cast<std::uint8_t>(zone_->regions.lookup(p).flags & 0xff);
                 };
             // Another spawn an update puts on a boat's deck rides it (game/boats.h).
+            // Only once the player is in this zone: while it loads, vehicles_ can still be the last zone's.
             game::WorldState::VehicleFn vehicle_under;
-            if (!vehicles_.empty())
+            if (!vehicles_.empty() && screen_ == Screen::InGame && player_ready_)
                 vehicle_under = [this](const glm::vec3& p) {
                     ZoneMoveWorld decks(nullptr, nullptr, nullptr);
                     decks.set_vehicles(&vehicles_);
@@ -258,7 +264,8 @@ int ClientApp::run() {
         }
         update_lap.mark("spawn smoothing");
         // Ctrl+Shift+D: the developer windows (info panel, spawn list, "Lua UI") on or off.
-        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D)) {
+        if (!(actions_ui_ && actions_ui_->hotbar_binding_capture()) &&
+            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D)) {
             game_view_.dev_windows = !game_view_.dev_windows;
             if (lua_ui_) lua_ui_->set_show_control(game_view_.dev_windows);
         }
@@ -289,7 +296,10 @@ int ClientApp::run() {
         window_.set_text_input(std::exchange(web_text_input_, false) && ui_.visible()); // a page that has the keys (app/lua_ui_web.cpp)
         settle_frame_.ui = true; // UI maintenance ran; loading/settling presentations are always visible
         if (screen_ == Screen::InGame && zone_settling() && !loading_under_question_) ui::loading_overlay(loading_view_);
+        // Its own rows: the scripts' and plugins' windows (and theirs inside it, "Script ..." and "Plugin ...").
+        lap.mark("market confirmation, loading overlay");
         if (automation_ && ui_.visible()) automation_->imgui(game_view_.dev_windows);
+        lap.mark("plugins and scripts imgui");
         if (ui_.visible()) addon_policy_window();
         // A permanent action asked under an interface Hailstone does not ship: the client's own question, drawn
         // whether or not the interface draws ConfirmationDialogBox (UiHost::client_confirm).
@@ -313,6 +323,7 @@ int ClientApp::run() {
                                  link_death_since_
                                      ? std::chrono::duration<double>(Clock::now() - *link_death_since_).count()
                                      : -1.0);
+        lap.mark("client questions, input script");
         {
             PerfInputs perf;
             if (zone_renderer_) perf.zone = &zone_renderer_->stats();
@@ -384,6 +395,7 @@ int ClientApp::run() {
                 motion_.fall_damage.reset();
             }
             update_music();
+            audio_->set_focused(window_.focused());
             audio_->update(now_ms);
         }
         if (zone_particles_ && (in_world || pre_game)) zone_particles_->update(dt, camera_.position);
@@ -900,6 +912,17 @@ int ClientApp::run() {
             }
             lap.mark(rec.active() ? "objects queued" : "objects draw");
             scene_mark(*f, "objects");
+            const bool world_triangles = in_game && record_world_geometry(vp);
+            // Copy opaque world depth before characters or particles can become decal receivers.
+            if (world_decal_renderer_ && automation_ && !automation_->world_decals().empty()) {
+                rec.flush(*f);
+                if (vk_.begin_depth_projectors(*f))
+                    rec.add(*f, world_decal_renderer_.get(), [&](const render::FrameInfo& fr) {
+                        const auto& decals = automation_->world_decals();
+                        for (std::size_t i = 0; i < decals.size(); ++i)
+                            if (world_decal_renderer_->draw(fr, vp, decals[i].value, i)) world_decals_recorded_.push_back(i);
+                    });
+            }
             if (flora_renderer_ && grass_) {
                 flora_renderer_->set_reach(flora_reach_);
                 flora_renderer_->set_density(static_cast<float>(grass_density_) / 100.0f);
@@ -987,7 +1010,7 @@ int ClientApp::run() {
                 });
             // A plugin's world geometry: its hooks here, on the client's thread; its batches in a lane of their own,
             // their outcome reported after rec.flush (record_world_geometry, report_world_geometry).
-            if (in_game && record_world_geometry(vp))
+            if (world_triangles)
                 rec.add(*f, world_geometry_renderer_.get(), [&](const render::FrameInfo& fr) {
                     record_world_geometry_batches(fr, vp);
                 });
@@ -1085,6 +1108,7 @@ int ClientApp::run() {
         update_zone_settle();
     }
     if (ui_api_) ui_api_->save_layout();
+    flush_config();
     show_zone_client_messages(false);
     save_chat_history(true);
     if (!opts_.window_size_given) {
@@ -1097,6 +1121,7 @@ int ClientApp::run() {
     retire_world_geometry();
     if (automation_) automation_->shutdown();
     if (conn_) conn_->disconnect();
+    end_box_child();
     vk_.wait_idle();
     audio_.reset();
     return 0;
@@ -1171,6 +1196,7 @@ int ClientApp::world_geometry_anchor(std::uint32_t id, HailstoneWorldAnchor& anc
 bool ClientApp::record_world_geometry(const glm::mat4& view_projection) {
     world_anchors_.clear();
     world_recorded_.clear();
+    world_decals_recorded_.clear();
     if (!automation_ || !automation_->world_wanted()) return false; // no plugin draws in the world: no frame is built
     if (!world_geometry_scene_current() || !world_geometry_renderer_ || !vk_.frames_begun()) {
         automation_->world_unavailable();
@@ -1186,6 +1212,7 @@ bool ClientApp::record_world_geometry(const glm::mat4& view_projection) {
     HailstoneWorldFrame context{};
     context.size = sizeof(context);
     context.capabilities = HAILSTONE_WORLD_GEOMETRY | HAILSTONE_WORLD_PRESENT_RECEIPTS;
+    if (world_decal_renderer_) context.capabilities |= HAILSTONE_WORLD_DECALS;
     context.frame = vk_.frames_begun();
     context.epoch = world_epoch_;
     context.collision_revision = world_collision_revision_;
@@ -1270,9 +1297,12 @@ void ClientApp::record_world_geometry_batches(const render::FrameInfo& frame, co
 
 void ClientApp::report_world_geometry() {
     // Back on the client's thread after rec.flush: what each batch recorded, to its plugin.
-    if (automation_)
+    if (automation_) {
         for (const auto& [index, vertices] : world_recorded_) automation_->world_recorded(index, vertices);
+        for (const auto index : world_decals_recorded_) automation_->world_decal_recorded(index);
+    }
     world_recorded_.clear();
+    world_decals_recorded_.clear();
 }
 
 void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, const glm::vec3& eye) {
@@ -1333,8 +1363,7 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         update_guide();
         spell_particles_->set_guide_line(guide_.line(), guide_.direction_only());
         spell_particles_->set_paths_visible(ui_.visible());
-        spell_particles_->set_find_trail_style(game::normalize_find_trail_style(
-            config_.get_int("display.find_trail_style", 0)));
+        spell_particles_->set_find_trail_style(find_trail_style_);
         spell_particles_->update(*conn_, cues, effect_packets, actor_renderer_.get(), dt);
         spell_particles_->request_textures();
         if (spell_bolts_)
@@ -1354,14 +1383,18 @@ void ClientApp::update_level_effects(net::GameConnection& conn) {
     if (!actor_emitters_ || !actor_renderer_ || !spell_particles_) return;
     const render::ActorRenderer* actors = actor_renderer_.get();
     SpellParticles* points = spell_particles_.get();
-    actor_emitters_->set_point_world([actors, points](std::uint32_t id, int point, glm::mat4& world) {
-        const auto m = points->spell_point_world(*actors, id, point);
-        if (m) world = *m;
-        return m.has_value();
-    });
-    actor_emitters_->set_floor([this](const glm::vec3& p) -> std::optional<float> {
-        return collision_ ? collision_->floor_below(p, 0.0f) : std::nullopt;
-    });
+    // Set again only when what they reach is made again (a zone's load), not every frame.
+    if (level_effects_wired_ != std::tuple{actor_emitters_.get(), actors, points}) {
+        level_effects_wired_ = {actor_emitters_.get(), actors, points};
+        actor_emitters_->set_point_world([actors, points](std::uint32_t id, int point, glm::mat4& world) {
+            const auto m = points->spell_point_world(*actors, id, point);
+            if (m) world = *m;
+            return m.has_value();
+        });
+        actor_emitters_->set_floor([this](const glm::vec3& p) -> std::optional<float> {
+            return collision_ ? collision_->floor_below(p, 0.0f) : std::nullopt;
+        });
+    }
     for (const auto& cue : cues)
         actor_emitters_->start_effect({cue.spawn_id, cue.effect_id, cue.slot, cue.flag});
     actor_emitters_->prune_effects([&conn](std::uint32_t id) { return conn.world().spawns.contains(id); });

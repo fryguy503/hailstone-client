@@ -79,6 +79,7 @@ struct MockConfig {
     bool zone_unavailable = false; // answer OP_EnterWorld with OP_ZoneUnavail
     bool send_chat_server = false; // OP_SetChatServer and OP_SetChatServer2 point at the `ucs` socket
     std::uint32_t log_server_spell_scribe = 0; // OP_LogServer +0x18 (EQEmu sends 0)
+    std::string world_short_name = "mock";     // OP_LogServer +36 (__ServerName), at most 31 characters
     // zone server
     std::map<std::uint16_t, MockZone> zones;
     soe::SessionParams zone_params = SoeEndpoint::default_params();

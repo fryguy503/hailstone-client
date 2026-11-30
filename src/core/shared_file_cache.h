@@ -64,6 +64,14 @@ public:
     bool trim();
     bool trim(std::uint64_t target_bytes);
 
+    // Removes every cache file in `directory`, finished or not (the Options window's clear at the next start, before
+    // this client maps any). A file another running client maps stays on Windows; on POSIX only its name goes. True
+    // when none is left or there is no folder; false when another client is publishing, the folder is not private,
+    // or a file could not be removed. Never creates the folder.
+    static bool clear(const std::filesystem::path& directory);
+    // The bytes the cache's files take in `directory` (0 with no folder); nullopt when the folder cannot be read.
+    static std::optional<std::uint64_t> disk_bytes(const std::filesystem::path& directory);
+
 private:
     struct State;
     std::shared_ptr<State> state_;

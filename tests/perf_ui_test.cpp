@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <string>
+#include <vector>
 
 #include "app/perf_ui.h"
 #include "core/frame_sections.h"
@@ -71,6 +73,11 @@ TEST_CASE("perf: section averages are per frame over the last frames, longest fi
     CHECK(rows[1].name == a);
     CHECK(rows[1].avg_ms == doctest::Approx(2.0f));
     CHECK(rows[1].max_ms == doctest::Approx(3.0f));
+    // b ran in 2 of the 3 frames: 4.5 ms in each, as against 3 over all of them.
+    CHECK(rows[0].frames == 2);
+    CHECK(rows[0].run_ms == doctest::Approx(4.5f));
+    CHECK(rows[1].frames == 3);
+    CHECK(rows[1].run_ms == doctest::Approx(2.0f));
 }
 
 TEST_CASE("perf: section averages carry the bytes each section allocated a frame") {
@@ -214,4 +221,74 @@ TEST_CASE("perf: the frame sections table is worked out again twice a second") {
     CHECK_FALSE(refresh_due(at, at + milliseconds(499), kSectionsRefresh));
     CHECK(refresh_due(at, at + milliseconds(500), kSectionsRefresh));
     CHECK(refresh_due(at, at + milliseconds(5000), kSectionsRefresh)); // the header was closed a while
+}
+
+TEST_CASE("perf: a section's kind is its name's prefix, and a timed run is charged to it") {
+    namespace fsec = hailstone::core::frame_sections;
+    CHECK(fsec::kind_of("Plugin hsmono pulse") == fsec::Kind::Plugin);
+    CHECK(fsec::kind_of("Script e3 imgui") == fsec::Kind::Script);
+    CHECK(fsec::kind_of("Lua window TargetWindow") == fsec::Kind::LuaWindow);
+    CHECK(fsec::kind_of("Lua UI frame") == fsec::Kind::Client);
+    CHECK(fsec::kind_of("draw_ui") == fsec::Kind::Client);
+    const char* name = fsec::named(fsec::kPluginPrefix, "hsmono", "pulse");
+    CHECK(std::string(name) == "Plugin hsmono pulse");
+    CHECK(fsec::named(fsec::kPluginPrefix, "hsmono", "pulse") == name); // interned: one address
+    (void)fsec::take();
+    { fsec::Timed timed(name); }
+    { fsec::Timed nothing(nullptr); }
+    const auto taken = fsec::take();
+    REQUIRE(taken.size() == 1);
+    CHECK(taken[0].first == name);
+    CHECK(taken[0].second >= 0.0f);
+}
+
+TEST_CASE("perf: the sections table shows one kind, totals the kinds that do not nest and sorts by a column") {
+    using Row = SectionAverages::Row;
+    const std::vector<Row> rows = {
+        {"Plugin hsmono pulse", 2.0f, 5.0f},
+        {"Script e3 pulse", 1.0f, 9.0f},
+        {"Lua window Target", 0.5f, 1.0f, 2048.0f, true},
+        {"draw_ui", 3.0f, 4.0f},
+        {"Plugin hsmono imgui", 0.25f, 0.5f},
+    };
+    auto shown = [&](SectionShow show) {
+        std::vector<std::string> out;
+        for (const auto& r : rows)
+            if (section_shown(show, r.name)) out.emplace_back(r.name);
+        return out;
+    };
+    CHECK(shown(SectionShow::All).size() == rows.size());
+    CHECK(shown(SectionShow::Plugins) == std::vector<std::string>{"Plugin hsmono pulse", "Plugin hsmono imgui"});
+    CHECK(shown(SectionShow::Scripts) == std::vector<std::string>{"Script e3 pulse"});
+    CHECK(shown(SectionShow::LuaWindows) == std::vector<std::string>{"Lua window Target"});
+    CHECK(shown(SectionShow::Client) == std::vector<std::string>{"draw_ui"});
+
+    const std::vector<Row> plugins = {rows[0], rows[4]};
+    REQUIRE(section_total_ms(SectionShow::Plugins, plugins));
+    CHECK(*section_total_ms(SectionShow::Plugins, plugins) == doctest::Approx(2.25f));
+    // A plugin's parts are inside its own rows: not added again.
+    const std::vector<Row> with_parts = {rows[0], {"Plugin hsmono/e3 pulse", 1.5f, 3.0f}};
+    CHECK(*section_total_ms(SectionShow::Plugins, with_parts) == doctest::Approx(2.0f));
+    CHECK(hailstone::core::frame_sections::is_plugin_part("Plugin hsmono/e3 pulse"));
+    CHECK_FALSE(hailstone::core::frame_sections::is_plugin_part("Plugin hsmono pulse"));
+    CHECK_FALSE(hailstone::core::frame_sections::is_plugin_part("Lua window MQ2Nav/Settings"));
+    CHECK_FALSE(section_total_ms(SectionShow::All, rows));
+    CHECK_FALSE(section_total_ms(SectionShow::Client, rows));
+
+    auto order = [](const std::vector<Row>& v) {
+        std::vector<std::string> out;
+        for (const auto& r : v) out.emplace_back(r.name);
+        return out;
+    };
+    std::vector<Row> sorted = rows;
+    sort_section_rows(sorted, 1, false);
+    CHECK(order(sorted).front() == "draw_ui");
+    CHECK(order(sorted).back() == "Plugin hsmono imgui");
+    sort_section_rows(sorted, 3, false);
+    CHECK(order(sorted).front() == "Script e3 pulse");
+    sort_section_rows(sorted, 5, false);
+    CHECK(order(sorted).front() == "Lua window Target");
+    sort_section_rows(sorted, 0, true);
+    CHECK(order(sorted) == std::vector<std::string>{"Lua window Target", "Plugin hsmono imgui", "Plugin hsmono pulse",
+                                                    "Script e3 pulse", "draw_ui"});
 }

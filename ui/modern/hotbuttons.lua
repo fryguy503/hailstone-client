@@ -1,269 +1,441 @@
--- Action bars: replace the game's HotButtonWnd .. HotButtonWnd10. Twelve tiles each, with the page and its arrows at
--- the left. The buttons are the game's: click uses what the button holds (an empty one opens its menu), a quick
--- right click is the game's (a social's editor), the right button held opens the button's menu (assign a social,
--- label, icon, clear ...), dragging a button off takes it on the cursor, and letting go of a held button over a tile
--- puts it there. A right click on the bar opens the bar's own menu (hotbutton sets, clear, Button Size, Show Key Map,
--- Show Spinner, Open New Bar); its settings (hs.HotBarSetting) size the tiles, show each tile's key and the pager.
--- As the game's bar (CHotButtonWnd::OnCompleteMoveOrResize), a bar laid out taller than wide (more rows than
--- columns: "Buttons per row" in the frame's menu) is vertical, with its pager across the top instead of at the left;
--- the key map text sits in each tile's top-right corner, right-aligned (0x5506b0).
+-- The Modern action bars use the stock slot, page and drag/drop actions, with geometry shared by the manager.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
-local T = hud.T
-local C = T.color
-local BUTTONS = 12
-local IDS, HIT_IDS = {}, {}
-for i = 1, BUTTONS do
-  IDS[i] = "HB_Button" .. i
-  HIT_IDS[i] = "##HB_Button" .. i
+local layout = dofile("lib/hotbar_layout.lua")
+local tiles = dofile("lib/hotbar_tiles.lua")
+local state = dofile("lib/hotbar_manager_state.lua")
+local binds = dofile("lib/hotbar_manager_bindings.lua")
+local actions = dofile("lib/hotbar_manager_actions.lua")
+local snap = dofile("lib/snap.lua")
+local T, C = hud.T, hud.T.color
+local SLOT_COUNT = 12
+local labelFrame, labels = -1, {}
+
+local function clamp(value, low, high) return math.min(math.max(value, low), high) end
+
+local function overlaps(a, b)
+  return a.x < b.x + b.w and a.x + a.w > b.x and a.y < b.y + b.h and a.y + a.h > b.y
 end
 
-local function cornerText(x, y, text, color, s, scale)
-  local fontScale
-  if scale < 1 then
-    fontScale = s / (ui.GetIO().uiScale or 1)
-    ui.SetWindowFontScale(fontScale * scale)
+-- The labels never change the size or position of the bar that owns them. Shift them aside if other labels
+-- or the placement controls occupy the preferred rectangle.
+local function labelPosition(x, y, w, h, labelW, labelH, s, inPlacement)
+  local io = ui.GetIO()
+  local gap = math.max(1, math.floor(4 * s + 0.5))
+  local maxX, maxY = io.width - labelW, io.height - labelH
+  local above, below = y - labelH - gap, y + h + gap
+  local preferredY = above >= 0 and above or below <= maxY and below or y
+  local preferred = { x = clamp(x, 0, maxX), y = clamp(preferredY, 0, maxY), w = labelW, h = labelH }
+  if not inPlacement then return preferred.x, preferred.y end
+
+  local frame = ui.GetFrameCount()
+  if frame ~= labelFrame then labelFrame, labels = frame, {} end
+  local toolbar = state.placementRect
+  local function free(candidate)
+    if toolbar and overlaps(candidate, toolbar) then return false end
+    for _, other in ipairs(labels) do if overlaps(candidate, other) then return false end end
+    return true
   end
-  T.Text(x, y, text, color, T.font.tiny, "right")
-  if fontScale then ui.SetWindowFontScale(fontScale) end
-end
-
--- A text tile's label wrapped to the tile's width, kept in `cache` (the tile's) while the label, the width and the
--- font's measure of the label stay the same: the lines and their count, and the line height.
-local function wrapLabel(cache, label, maxw)
-  local full = T.TextSize(label, T.font.tiny)
-  if cache.label == label and cache.maxw == maxw and cache.full == full then return cache.lines, cache.n, cache.lh end
-  local lines, n, line = cache.lines or {}, 0, ""
-  for wd in label:gmatch("%S+") do
-    local try = line == "" and wd or (line .. " " .. wd)
-    if T.TextSize(try, T.font.tiny) > maxw and line ~= "" then
-      n = n + 1
-      lines[n] = line
-      line = wd
-    else
-      line = try
+  local result = preferred
+  if not free(preferred) then
+    local xs = {preferred.x, clamp(x + w - labelW, 0, maxX), 0, maxX}
+    local ys = {preferred.y, clamp(above, 0, maxY), clamp(below, 0, maxY), clamp(y, 0, maxY), 0, maxY}
+    local function addEdges(other)
+      xs[#xs + 1] = clamp(other.x - labelW - gap, 0, maxX)
+      xs[#xs + 1] = clamp(other.x + other.w + gap, 0, maxX)
+      ys[#ys + 1] = clamp(other.y - labelH - gap, 0, maxY)
+      ys[#ys + 1] = clamp(other.y + other.h + gap, 0, maxY)
+    end
+    for _, other in ipairs(labels) do addEdges(other) end
+    if toolbar then addEdges(toolbar) end
+    local distance = math.huge
+    for _, cy in ipairs(ys) do
+      for _, cx in ipairs(xs) do
+        local score = math.abs(cx - preferred.x) + math.abs(cy - preferred.y)
+        if score < distance then
+          local candidate = { x = cx, y = cy, w = labelW, h = labelH }
+          if free(candidate) then result, distance = candidate, score end
+        end
+      end
     end
   end
-  if line ~= "" then
-    n = n + 1
-    lines[n] = line
-  end
-  local _, lh = T.TextSize("Ag", T.font.tiny)
-  cache.label, cache.maxw, cache.full, cache.lines, cache.n, cache.lh = label, maxw, full, lines, n, lh
-  return lines, n, lh
+  labels[#labels + 1] = result
+  return result.x, result.y
 end
 
-local function bar(n)
-  local window = n == 1 and "HotButtonWnd" or ("HotButtonWnd" .. n)
-  local name = n == 1 and "Hotbuttons" or ("Hotbuttons " .. n)
+local function bar(index)
+  local window = layout.window(index)
+  local name = index == 1 and "Hotbuttons" or "Hotbuttons " .. index
+  local label = "Hotbar " .. index
   local perRowKey = "hud.perRow." .. window
   local lockKey = "hud.lockLayout." .. window
-  local function layoutLocked() return ui.GetSetting(lockKey) == "1" end
-  -- each tile's: the record hs.HotButtonInfo fills, its wrapped label, text colour and icon options, and its right
-  -- button: as the game takes it, a quick click on release (a social's stop or editor; an empty tile's menu: assign
-  -- a social, a new one opening the social editor), held 500 ms the button's menu
-  local tiles = {}
-  for i = 1, BUTTONS do
-    local id = IDS[i]
-    tiles[i] = {
-      info = {}, wrap = {}, tc = { 0, 0, 0, 1 }, icon = { radius = 6 },
-      onRight = function(phase, outside)
-        if phase == "rightheld" then API.hotbars.Click(window, id, "rightheld")
-        elseif phase == "rightup" and not outside then API.hotbars.Click(window, id, "right") end
-      end,
-    }
-  end
-  -- the bar's Button Size (PercentSize, 40..175: CHotButton::SetButtonSize) and Show Spinner (the pager), and the
-  -- layout they make: read by opts.size, which hud.Window calls first once the bar shows
-  local size, gap, spinner, perRow, rows, vertical, pager, left, top
-  local function settings()
-    local percent = API.hotbars.Setting and API.hotbars.Setting(n, "PercentSize") or 100
-    spinner = not API.hotbars.Setting or API.hotbars.Setting(n, "ShowSpinner") ~= false
-    size, gap = 44 * percent // 100, 4
-    perRow = math.max(1, math.min(BUTTONS, tonumber(ui.GetSetting(perRowKey)) or BUTTONS))
-    rows = math.ceil(BUTTONS / perRow)
-    vertical = rows > perRow
-    pager = spinner and 22 or -6
-    left, top = vertical and -6 or pager, vertical and pager or -6 -- where the pager goes
-  end
-  -- A corner or edge drag changes the shape: the columns from the dragged width, or the rows from its height,
-  -- whichever the mouse moved further. The same shape as "Buttons per row", by dragging the bar instead.
-  local function resizeTo(nw, nh)
-    settings()
-    local curW = left + 6 + perRow * (size + gap) - gap + 14
-    local curH = top + 6 + rows * (size + gap) - gap + 14
-    local cols = perRow
-    if math.abs(nw - curW) >= math.abs(nh - curH) then
-      cols = math.floor((nw - left - 20 + gap) / (size + gap) + 0.5)
-    else
-      local newRows = math.max(1, math.floor((nh - top - 20 + gap) / (size + gap) + 0.5))
-      cols = math.ceil(BUTTONS / newRows)
+
+  local slotTiles = tiles.new()
+  for i = 1, SLOT_COUNT do
+    local id = tiles.ids[i]
+    slotTiles[i].onRight = function(phase, outside)
+      if state.mode then return end
+      if phase == "rightheld" then API.hotbars.Click(window, id, "rightheld")
+      elseif phase == "rightup" and not outside then API.hotbars.Click(window, id, "right") end
     end
-    cols = math.max(1, math.min(BUTTONS, cols))
-    if cols ~= perRow then ui.SetSetting(perRowKey, cols) end
   end
-  local opts = {
-    size = function()
-      settings()
-      return left + 6 + perRow * (size + gap) - gap + 14, top + 6 + rows * (size + gap) - gap + 14
-    end,
-    resizable = { 40, 40 }, -- (the drag's floor; the shape snaps to whole buttons)
-    onResize = resizeTo,
-    locked = layoutLocked,
-    menu = function()
-      ui.BeginDisabled(layoutLocked())
-      ui.SetNextItemWidth(180)
-      local v, changed = ui.SliderInt("Buttons per row", perRow, 1, BUTTONS)
-      if changed then ui.SetSetting(perRowKey, v) end
-      ui.EndDisabled()
-    end,
-  }
-  -- A page arrow: its hit box x0, y0 .. x1, y1 and its triangle round mx, my (half-width d), pointing up or down.
-  -- Made once for the bar: defined inside body, a new function was made each frame for every bar.
-  local function arrow(id, up, x0, y0, x1, y1, mx, my, d)
-    local clicked = T.Hit("##" .. id, x0, y0, x1, y1)
-    local c = ui.IsItemHovered() and C.accent or C.muted
-    if up then
-      ui.DrawTriangleFilled(mx - d, my + d / 2, mx + d, my + d / 2, mx, my - d / 2, c[1], c[2], c[3], 1)
+
+  local config, settings, geometry, context, placing, bindingMode, binding, shown, identified, barLabel, canPlace
+  local bindSlot, bindPage, bindBank
+  local opts = { resizable = { 40, 40 }, lockLabel = "Lock bar position" }
+  local appearance = {}
+  local handleName = "###hotbar_placement_" .. index
+  local handleDrag, resizeScale
+
+  local function setShape(columns)
+    if config.legacyColumns and not state.mode then
+      ui.SetSetting(perRowKey, columns)
     else
-      ui.DrawTriangleFilled(mx - d, my - d / 2, mx + d, my - d / 2, mx, my + d / 2, c[1], c[2], c[3], 1)
+      state.update(index, "rows", math.ceil(config.count / columns))
     end
-    if clicked then API.windows.ClickChild(window, id, "left") end
   end
+
+  opts.size = function(s)
+    local io = ui.GetIO()
+    resizeScale = s
+    geometry = layout.geometry(config, config.count, s, io.width, io.height)
+    return geometry.width, geometry.height
+  end
+
+  opts.onResize = function(w, h, dx, dy, startW, startH)
+    -- Resolve the axis from the pointer, not the rectangle left by the previous frame's reflow. Use the press
+    -- rectangle on the other axis to break ties when several arrangements have the same width or height.
+    local horizontal = math.abs(dx) >= math.abs(dy)
+    local main, other = horizontal and w or h, horizontal and startH or startW
+    local io = ui.GetIO()
+    local legacy = config.legacyColumns ~= nil
+    local candidate = { scale = config.scale, gap = config.gap, spinner = config.spinner, rows = 1 }
+    local shape, mainDist, otherDist = nil, math.huge, math.huge
+    for i = 1, config.count do
+      if legacy then candidate.legacyColumns = i else candidate.rows = i end
+      local size = layout.geometry(candidate, config.count, resizeScale, io.width, io.height)
+      local primary = math.abs((horizontal and size.width or size.height) - main)
+      local secondary = math.abs((horizontal and size.height or size.width) - other)
+      if primary < mainDist or primary == mainDist and secondary < otherDist then
+        shape, mainDist, otherDist = i, primary, secondary
+      end
+    end
+    if legacy then
+      if shape ~= geometry.cols then setShape(shape) end
+    elseif shape ~= config.rows then
+      state.update(index, "rows", shape)
+    end
+  end
+
+  opts.locked = function() return state.positionLocked(index, placing) end
+  opts.showOverride = function(stockShown, layoutMode)
+    if bindingMode then return binding or shown end
+    if placing then return config.enabled or state.selected == index end
+    if not state.mode and not stockShown then return false end
+    return (layoutMode and config.enabled) or shown
+  end
+  opts.position = function(x, y, W, H, w, h)
+    if config.anchor == 0 then
+      if binding and not shown and config.automaticPosition then
+        -- An unslotted hidden bar must stay out of the stock stack, with its preview clear of the picker.
+        return layout.origin(9, W, H, w, h, ui.GetIO().uiScale or 1)
+      end
+      if state.hasOverride(index, "x") then x = config.x end
+      if state.hasOverride(index, "y") then y = config.y end
+    else
+      local uiScale = ui.GetIO().uiScale or 1
+      x, y = layout.origin(config.anchor, W, H, w, h, uiScale)
+      x, y = math.floor(x + config.x * uiScale + 1e-7), math.floor(y + config.y * uiScale + 1e-7)
+    end
+    return x, y
+  end
+
+  opts.useDefaultPosition = function()
+    return config.automaticPosition and state.hasOverride(index, "automaticPosition")
+  end
+
+  opts.onMove = function(x, y, W, H, w, h)
+    if not state.mode and config.anchor == 0 and not state.hasOverride(index, "x") and not state.hasOverride(index, "y") then
+      return false
+    end
+    state.moveTo(index, x, y, W, H, w, h, ui.GetIO().uiScale or 1)
+    return true
+  end
+
+  opts.moveGrid = function()
+    local io = ui.GetIO()
+    if io.shift then return end
+    if placing or state.mode then return settings.snap and settings.snapSize * (io.uiScale or 1) or nil end
+    return snap.Grid()
+  end
+
+  opts.onResetPosition = function()
+    if config.anchor ~= 0 or state.hasOverride(index, "x") or state.hasOverride(index, "y") then
+      state.resetPosition(index)
+    end
+  end
+
+  opts.menu = function()
+    if binds.available() and ui.MenuItem("Hotbar Manager") then state.open(index) end
+    if ui.MenuItem("Lock bar buttons", config.buttonsLocked) then state.update(index, "buttonsLocked", not config.buttonsLocked) end
+    if ui.MenuItem("Lock all positions", settings.positionsLocked) then state.setGlobal("positionsLocked", not settings.positionsLocked) end
+    if ui.MenuItem("Lock all buttons", settings.buttonsLocked) then state.setGlobal("buttonsLocked", not settings.buttonsLocked) end
+    local hardLock = state.hardLocked(index)
+    if ui.MenuItem("Lock layout", hardLock) then ui.SetSetting(lockKey, hardLock and "0" or "1") end
+    ui.BeginDisabled(opts.locked())
+    ui.SetNextItemWidth(180)
+    if config.legacyColumns then
+      local columns, changed = ui.SliderInt("Buttons per row", geometry.cols, 1, config.count)
+      if changed then setShape(columns) end
+    else
+      local rows, changed = ui.SliderInt("Rows", config.rows, 1, config.count)
+      if changed then state.update(index, "rows", rows) end
+    end
+    ui.EndDisabled()
+  end
+
+  local function stepPage(delta)
+    API.windows.ClickChild(window, delta < 0 and "HB_PageUpButton" or "HB_PageDownButton", "left")
+  end
+
+  local function hitSlot(i, bx, by, sz, navigating)
+    if not navigating then return T.Hit(tiles.hits[i], bx, by, bx + sz, by + sz, false) end
+    local wx, wy = ui.GetWindowPos()
+    ui.SetCursorPos(bx - wx, by - wy)
+    return ui.InvisibleButton(tiles.hits[i], sz, sz, ui.ButtonFlags.EnableNav)
+  end
+
+  local function placementInput(source, clicked, x, y, w, h)
+    local io = ui.GetIO()
+    local active, focused = ui.IsItemActive(), ui.IsItemFocused()
+    if clicked or active or focused then state.selected = index end
+    if not canPlace then return end
+
+    local down, released = ui.IsMouseDown(ui.Mouse.Left), ui.IsMouseReleased(ui.Mouse.Left)
+    local mx, my = ui.GetMousePos()
+    if active and down and not handleDrag then
+      handleDrag = { source = source, x = x, y = y, mouseX = mx, mouseY = my }
+    end
+    -- Use the bar's original rectangle and the full pointer displacement. A label may change sides near an
+    -- edge or jump aside when it meets another label; its window position is never a drag input.
+    local drag = handleDrag
+    if drag and drag.source == source then
+      if active and ui.IsMouseDragging(ui.Mouse.Left) then drag.moved = true end
+      if drag.moved and (active or released) then
+        local tx, ty = drag.x + mx - drag.mouseX, drag.y + my - drag.mouseY
+        local grid = opts.moveGrid()
+        if grid then
+          tx, ty = snap.Axis(tx, w, io.width, grid), snap.Axis(ty, h, io.height, grid)
+          snap.DrawGrid(grid, C.accent)
+        end
+        if tx ~= drag.lastX or ty ~= drag.lastY then
+          state.moveTo(index, tx, ty, io.width, io.height, w, h, io.uiScale or 1)
+          drag.lastX, drag.lastY = tx, ty
+        end
+      end
+      if not down then handleDrag = nil end
+    end
+    if focused then
+      ui.CaptureKeyboard()
+      local step = opts.moveGrid() or 1
+      local dx, dy = 0, 0
+      if ui.IsKeyPressed(ui.Key.LeftArrow) then dx = -step end
+      if ui.IsKeyPressed(ui.Key.RightArrow) then dx = step end
+      if ui.IsKeyPressed(ui.Key.UpArrow) then dy = -step end
+      if ui.IsKeyPressed(ui.Key.DownArrow) then dy = step end
+      if dx ~= 0 or dy ~= 0 then state.moveTo(index, x + dx, y + dy, io.width, io.height, w, h, io.uiScale or 1) end
+    end
+  end
+
+  local function identify(x, y, w, h, s)
+    local io = ui.GetIO()
+    local text = label .. (canPlace and " · Move" or placing and " · Locked" or "")
+    local tw = T.TextSize(text, T.font.small)
+    local bw = math.min(io.width, math.ceil(tw + 14 * s))
+    local bh = math.min(io.height, math.ceil(22 * s))
+    local bx, by = labelPosition(x, y, w, h, bw, bh, s, placing)
+    local flags = ui.WindowFlags.NoDecoration | ui.WindowFlags.NoBackground | ui.WindowFlags.NoMove |
+         ui.WindowFlags.NoSavedSettings | ui.WindowFlags.NoFocusOnAppearing | ui.WindowFlags.NoScrollWithMouse
+    if not placing then flags = flags | ui.WindowFlags.NoInputs end
+    ui.SetNextWindowPos(math.floor(bx), math.floor(by), ui.Cond.Always)
+    ui.SetNextWindowSize(bw, bh, ui.Cond.Always)
+    ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
+    ui.PushStyleVar(ui.StyleVar.WindowMinSize, 1, 1)
+    ui.PushStyleVar(ui.StyleVar.WindowBorderSize, 0)
+    local visible = ui.Begin(handleName, nil, flags)
+    ui.PopStyleVar(3)
+    if visible then
+      bx, by = ui.GetWindowPos()
+      ui.SetWindowFontScale(s / (io.uiScale or 1))
+      if placing then
+        ui.SetCursorPos(0, 0)
+        local clicked = ui.InvisibleButton("##place_hotbar", bw, bh, ui.ButtonFlags.EnableNav)
+        placementInput("label", clicked, x, y, w, h)
+        if not canPlace and ui.IsItemHovered() then ui.SetTooltip("Unlock this frame’s layout to move it.") end
+      end
+      local active = state.selected == index or identified
+      local fill = active and C.titleActive or C.title
+      ui.DrawRectFilled(bx, by, bx + bw, by + bh, fill[1], fill[2], fill[3], 0.98, 4 * s)
+      ui.DrawRect(bx, by, bx + bw, by + bh, C.accent[1], C.accent[2], C.accent[3], active and 0.9 or 0.45, 4 * s, 1)
+      T.Text(bx + 7 * s, by + 3 * s, text, C.text, T.font.small)
+      ui.SetWindowFontScale(1)
+    end
+    ui.End()
+  end
+
   local function body(x, y, w, h, s)
-    -- the page: up, number, down (with Show Spinner); a vertical bar's runs across the top
-    local px0, px1 = x + 7 * s, x + (7 + pager) * s
-    if spinner and vertical then
-      local cx, py0, py1 = x + w / 2, y + 5 * s, y + (5 + pager) * s
-      local cy = (py0 + py1) / 2
-      local page = API.windows.Text(window, "HB_VerticalCurrentPageLabel")
-      if not page or page == "" then page = API.windows.Text(window, "HB_HorizontalCurrentPageLabel") or "" end
-      local _, th = T.TextSize("8", T.font.small)
-      T.Text(cx, cy - th / 2, page, C.text, T.font.small, "center")
-      local up, down = cx - 20 * s, cx + 20 * s
-      arrow("HB_PageUpButton", true, up - 9 * s, py0, up + 9 * s, py1, up, cy, 5 * s)
-      arrow("HB_PageDownButton", false, down - 9 * s, py0, down + 9 * s, py1, down, cy, 5 * s)
-      ui.DrawLine(x + 8 * s, py1 + 3 * s, x + w - 8 * s, py1 + 3 * s, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
-    elseif spinner then
-      local cy = y + h / 2
-      local page = API.windows.Text(window, "HB_HorizontalCurrentPageLabel")
-      if not page or page == "" then page = API.windows.Text(window, "HB_VerticalCurrentPageLabel") or "" end
-      local _, th = T.TextSize("8", T.font.small)
-      T.Text((px0 + px1) / 2, cy - th / 2, page, C.text, T.font.small, "center")
-      local mx, up, down = (px0 + px1) / 2, cy - 17 * s, cy + 17 * s
-      arrow("HB_PageUpButton", true, px0, up - 9 * s, px1, up + 9 * s, mx, up, 5 * s)
-      arrow("HB_PageDownButton", false, px0, down - 9 * s, px1, down + 9 * s, mx, down, 5 * s)
-      ui.DrawLine(px1 + 3 * s, y + 8 * s, px1 + 3 * s, y + h - 8 * s, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
+    if barLabel then
+      ui.PushStyleVar(ui.StyleVar.Alpha, 1)
+      identify(x, y, w, h, s)
+      ui.PopStyleVar()
+    end
+    local g = geometry
+    layout.recordPosition(index, x, y, w, h)
+    if canPlace then
+      ui.SetCursorPos(0, 0)
+      local clicked = ui.InvisibleButton("##place_body", w, h, ui.ButtonFlags.EnableNav)
+      placementInput("body", clicked, x, y, w, h)
+    end
+    if config.frame or placing then T.Panel(x, y, x + w, y + h, s, { radius = 6 }) end
+    if placing or binding or identified then
+      local color = C.accent
+      local selected = index == state.selected or binding or identified
+      ui.PushStyleVar(ui.StyleVar.Alpha, 1)
+      ui.DrawRect(x + 1, y + 1, x + w - 1, y + h - 1, color[1], color[2], color[3],
+           selected and 0.96 or 0.55, 6 * s, selected and 2 * s or s)
+      ui.PopStyleVar()
     end
 
-    local holding = API.cursor.HoldingButton()
-    local bx0 = vertical and x + 7 * s or px1 + 6 * s
-    local by0 = vertical and y + (7 + top + 6) * s or y + 7 * s
-    local sz = size * s
-    for i = 1, BUTTONS do
-      local id, t = IDS[i], tiles[i]
-      local col, row = (i - 1) % perRow, (i - 1) // perRow
-      local bx = bx0 + col * (size + gap) * s
-      local by = by0 + row * (size + gap) * s
-      -- what it holds; a social's colour and a Lua social's face (social); its check (on: auto attack / fire, a
-      -- skill not ready) and cool-down (state); a gem's stage (iconAlpha)
-      local info = API.hotbars.Info(window, id, t.info)
-      local kind, label, tex = info.kind, info.label, info.tex
-      local face = info.social
-      local stack = info.stackCount and tostring(info.stackCount)
-      local textBottom, countScale = by + sz, 1
-      if stack then
-        local tw, th = T.TextSize(stack, T.font.tiny)
-        countScale = math.min(1, (sz - 6 * s) / tw, sz * 0.55 / th)
-        textBottom = by + sz - th * countScale - 2 * s
-      end
-      t.icon.wellAlpha = kind == "empty" and 0.5 or 1
-      t.icon.alpha = info.iconAlpha or 1
-      T.Icon(bx, by, sz, s, tex, info.u0, info.v0, info.u1, info.v1, nil, t.icon)
-      if kind ~= "empty" and not tex and label ~= "" then
-        -- a text button (social, combat ability): its label, wrapped to the tile
-        ui.PushClipRect(bx, by, bx + sz, by + sz, true)
-        ui.DrawRectFilled(bx + 1, by + 1, bx + sz - 1, by + sz - 1, C.accent[1], C.accent[2], C.accent[3], 0.10, 6 * s)
-        if stack then ui.PushClipRect(bx, by, bx + sz, textBottom, true) end
-        local lines, count, lh = wrapLabel(t.wrap, label, sz - 4 * s)
-        local ty = by + (textBottom - by - math.min(count, 3) * lh) / 2
-        if stack then ty = math.max(by, ty) end
-        local tc = C.text
-        if face then
-          tc = t.tc
-          tc[1], tc[2], tc[3] = info.color[1], info.color[2], info.color[3]
-        end
-        if face and info.faceCooldown > 0 then
-          ui.DrawRectFilled(bx, by + sz * (1 - info.faceCooldown), bx + sz, by + sz, 0, 0, 0, 0.5, 6 * s)
-        end
-        if face and not info.enabled then ui.DrawRectFilled(bx, by, bx + sz, by + sz, 0, 0, 0, 0.45, 6 * s) end
-        for k = 1, math.min(count, 3) do
-          T.Text(bx + sz / 2, ty + (k - 1) * lh, lines[k], tc, T.font.tiny, "center")
-        end
-        if stack then ui.PopClipRect() end
-        if face and info.overlay ~= "" then
-          T.Text(bx + sz - 3 * s, by + sz - 13 * s, info.overlay, C.text, T.font.tiny, "right")
-        end
-        if face and info.running then
-          ui.DrawRect(bx + 1, by + 1, bx + sz - 1, by + sz - 1, C.accent[1], C.accent[2], C.accent[3], 0.9, 6 * s, 2 * s)
-        end
-        ui.PopClipRect()
-      end
-      if info.cooldown then
-        -- the time still to go, shaded: it shrinks toward the bottom as the gem bar's does
-        ui.PushClipRect(bx, by, bx + sz, by + sz, true)
-        ui.DrawRectFilled(bx, by + sz * info.cooldown, bx + sz, by + sz, 0, 0, 0, 0.55, 6 * s)
-        ui.DrawLine(bx, by + sz * info.cooldown, bx + sz, by + sz * info.cooldown, C.accent[1], C.accent[2], C.accent[3], 0.8, 1.5 * s)
-        ui.PopClipRect()
-        if info.left >= 1000 then
-          local secs = (info.left + 999) // 1000
-          local left = secs >= 60 and string.format("%dm", (secs + 59) // 60) or tostring(secs)
-          if stack then ui.PushClipRect(bx, by, bx + sz, textBottom, true) end
-          T.Text(bx + sz / 2, by + (textBottom - by) / 2 - 7 * s, left, C.text, T.font.small, "center")
-          if stack then ui.PopClipRect() end
+    local paging = API.hotbars.Paging and API.hotbars.Paging(index)
+    local page = bindPage or paging and paging.effectivePage
+    if not page then
+      local pageLabel = API.windows.Text(window, "HB_HorizontalCurrentPageLabel")
+      page = tonumber(pageLabel) or 1
+    end
+    local normalInput = not placing and not bindingMode and not config.clickThrough and not hud.Unlocked()
+    local previewActions = state.mode == "manager"
+    tiles.pager(g, page, x, y, w, h, s, normalInput and stepPage or nil)
+    local holding = normalInput and API.cursor.HoldingButton()
+    local dragLocked = state.buttonsLocked(index, true)
+    local altOwnsButton = not dragLocked and ui.GetIO().alt and state.buttonsLocked(index)
+    local tooltips = config.tooltip and settings.tooltipPolicy ~= "Never" and
+         (settings.tooltipPolicy ~= "Out of combat" or not context.combat)
+    local sz = g.size * s
+    -- outOfRange is worked out only while a cue shows it (each draw asks again: the host turns it off every frame)
+    if API.hotbars.CheckRange then API.hotbars.CheckRange(settings.rangeCue ~= "None") end
+
+    for i = 1, g.count do
+      local t = slotTiles[i]
+      local id = tiles.ids[i]
+      local dx, dy = layout.cell(g, i, config.flipSlots, config.flipRows)
+      local bx, by = x + dx * s, y + dy * s
+      local info, sourceBar
+      if state.mode and API.hotbars.PageInfo then
+        local sourcePage, sourceSlot
+        sourceBar, sourcePage, sourceSlot = actions.source(index, page, i)
+        if sourceBar or binding then
+          info = API.hotbars.PageInfo(sourceBar or index, sourcePage or page, sourceSlot or i, t.info)
         end
       end
-      if info.checked then
-        ui.DrawRectFilled(bx, by, bx + sz, by + sz, C.accent[1], C.accent[2], C.accent[3], 0.16, 6 * s)
-        ui.DrawRect(bx + 1, by + 1, bx + sz - 1, by + sz - 1, C.accent[1], C.accent[2], C.accent[3], 0.95, 6 * s, 2 * s)
-      end
-      if info.unavailable then ui.DrawRectFilled(bx, by, bx + sz, by + sz, 0, 0, 0, 0.55, 6 * s) end
-      if stack then
-        cornerText(bx + sz - 3 * s, textBottom, stack, C.text, s, countScale)
-      end
-      -- the key bound to it (Show Key Map: hs.WindowText of the button is its key, "" with the key map off)
-      local keyText = API.windows.Text(window, id) or ""
-      if keyText ~= "" then
-        local keyScale = 1
-        if stack then
-          local _, th = T.TextSize(keyText, T.font.tiny)
-          keyScale = math.min(1, (textBottom - by - 3 * s) / th)
+      if not info then info = API.hotbars.Info(window, id, t.info) end
+      local key
+      if binding or config.keys then
+        if binds.key then
+          key = binds.key(index, i, bindBank or 1)
+          if not binding and key == "" then key = binds.key(index, i, 2) end
         end
-        cornerText(bx + sz - 4 * s, by + 2 * s, keyText, C.faint, s, keyScale)
+        if key == nil then key = API.windows.Text(window, id) end
       end
-      local clicked = T.Hit(HIT_IDS[i], bx, by, bx + sz, by + sz)
-      local key, hovered = ui.GetItemID(), ui.IsItemHovered()
-      T.HoverFx(bx, by, bx + sz, by + sz, s, 6)
-      if ui.IsItemHovered() and face and info.tooltip ~= "" then ui.SetTooltip(info.tooltip)
-      elseif ui.IsItemHovered() and label ~= "" then ui.SetTooltip(label) end
-      T.DragFrom(window, id)
-      if clicked then
-        API.hotbars.Click(window, id, "left")
-      elseif holding and ui.IsMouseReleased(ui.Mouse.Left) and ui.IsMouseHoveringRect(bx, by, bx + sz, by + sz)
-          and ui.IsWindowHovered(ui.HoveredFlags.ChildWindows | ui.HoveredFlags.AllowWhenBlockedByActiveItem) then
-        API.hotbars.Click(window, id, "left")
+      tiles.tile(t, info, config, bx, by, sz, s, key, settings.rangeCue, placing or (binding and bindSlot == i))
+
+      if binding then
+        local clicked = hitSlot(i, bx, by, sz, true)
+        if (clicked or ui.IsItemHovered() or ui.IsItemFocused()) and binds.hover then
+          binds.hover(index, i, ui.IsItemHovered(), clicked)
+        end
+        if bindSlot == i then
+          ui.PushStyleVar(ui.StyleVar.Alpha, 1)
+          ui.DrawRect(bx, by, bx + sz, by + sz, C.accent[1], C.accent[2], C.accent[3], 1, 5 * s, 2 * s)
+          ui.PopStyleVar()
+        end
+      elseif normalInput then
+        if altOwnsButton and ui.IsMouseHoveringRect(bx, by, bx + sz, by + sz) then opts.altMove = false end
+        local clicked = hitSlot(i, bx, by, sz, false)
+        local item, hovered = ui.GetItemID(), ui.IsItemHovered()
+        if info.kind ~= "empty" or config.grid then T.HoverFx(bx, by, bx + sz, by + sz, s, 6) end
+        if tooltips and hovered then
+          if info.social and info.tooltip ~= "" then ui.SetTooltip(info.tooltip)
+          elseif info.label ~= "" then ui.SetTooltip(info.label) end
+        end
+        if previewActions and not dragLocked and not holding and info.kind ~= "empty" and
+              ui.IsItemActive() and ui.IsMouseDragging(ui.Mouse.Left) then actions.drag(index, page, i) end
+        local moving = previewActions and not holding and not dragLocked and actions.dragging()
+        local overDrop = not dragLocked and (holding or moving) and
+            ui.IsMouseHoveringRect(bx, by, bx + sz, by + sz) and
+            ui.IsWindowHovered(ui.HoveredFlags.ChildWindows | ui.HoveredFlags.AllowWhenBlockedByActiveItem)
+        local drop = overDrop and ui.IsMouseReleased(ui.Mouse.Left)
+        if previewActions then
+          if holding and not dragLocked and (overDrop or hovered) then
+            if sourceBar then
+              ui.SetTooltip("Apply or revert the pending button move first.")
+            elseif drop or clicked then
+              API.hotbars.Click(window, id, "left")
+            end
+          elseif moving then
+            local from = actions.originIs(index, page, i)
+            if drop then
+              actions.drop(index, page, i)
+            elseif overDrop or from then
+              ui.DrawRect(bx, by, bx + sz, by + sz, C.accent[1], C.accent[2], C.accent[3], 1, 5 * s, 2 * s)
+              if overDrop and not from then
+                ui.SetTooltip("Move to " .. label .. " · Page " .. page .. " · Button " .. i)
+              end
+            end
+          end
+        else
+          local pickedUp = not dragLocked and T.DragFrom(window, id)
+          if drop or (clicked and not pickedUp and (not holding or not dragLocked) and
+                (info.kind ~= "empty" or config.grid or holding)) then API.hotbars.Click(window, id, "left") end
+          if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+            T.RightPressStart(item, t.onRight)
+            T.TakeRightClick()
+          end
+          T.RightPressFrame(item, t.onRight, hovered)
+        end
       end
-      if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
-        T.RightPressStart(key, t.onRight)
-        T.TakeRightClick()
-      end
-      T.RightPressFrame(key, t.onRight, hovered)
     end
   end
+
   ui.window(name, function()
     if not API.session.InGame() then return end
+    if not state.mode and not API.windows.Shown(window) then return end
+    actions.tick()
+    config, settings, context = state.bar(index), state.settings(), layout.context()
+    placing = state.mode == "place"
+    bindingMode = state.mode == "bind"
+    local bindBar
+    if bindingMode and binds.target then bindBar, bindSlot, bindPage, bindBank = binds.target() end
+    binding = bindBar == index
+    if not binding then bindSlot, bindPage, bindBank = nil, nil, nil end
+    shown = layout.shown(config, context)
+    identified = shown and state.mode == "manager" and state.identify == index
+    barLabel = placing or identified
+    canPlace = placing and not state.positionLocked(index, true)
+    if not canPlace then handleDrag = nil end
+    opts.panel = false
+    opts.altMove = nil
+    opts.inputs = canPlace or (not placing and (binding or (not bindingMode and not config.clickThrough)))
+    opts.editorHandle = state.mode ~= nil
+    opts.behindEditor = state.mode == "manager" or placing or bindingMode
+    opts.excludeFromLayout = (placing or binding) and not shown
+    appearance.editing = placing or (binding and not shown)
+    appearance.opacity = state.hasOverride(index, "opacity") and config.opacity / 100 or nil
+    appearance.fadeOpacity = state.hasOverride(index, "fadeOpacity") and config.fadeOpacity / 100 or nil
+    appearance.fadeDelay = state.hasOverride(index, "fadeDelay") and config.fadeDelay / 1000 or nil
+    if state.hasOverride(index, "fade") then appearance.fade = config.fade else appearance.fade = nil end
+    opts.appearance = appearance
     hud.Window(window, name, opts, body)
   end)
 end
 
-for n = 1, 10 do bar(n) end
+for index = 1, 10 do bar(index) end

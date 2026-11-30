@@ -19,7 +19,8 @@
 //                                   (an empty gem only: StartSpellMemorization with bReplace 0)
 //   hs.ShowSpell(id [, temporary])   -- the spell's display window (CSpellDisplayManager::ShowSpell)
 //   title, stml = hs.SpellDetails(id) -- the spell display window's text (game/spell_display.h: duration, level,
-//                                   skill, mana, cast time, timers, the effect description), STML lines
+//                                   skill, mana, cast time, timers, the effect description), STML lines.
+//                                   Includes the extended data when the character's option is enabled.
 //   sets = hs.SpellSets()        -- 10 of { name, inUse, spells = { id or -1 x12 } }
 //   hs.SaveSpellSet(name)        -- the gems as a set (SaveLoadout)
 //   n = hs.SaveSpellSet(name, spells) -- (Hailstone's set editor) `spells` (gem 1..12: id, or -1 / nil for none) as
@@ -37,6 +38,7 @@
 
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
+#include "app/spell_ui.h"
 #include "ui/lua/lua_host.h"
 #include "game/spell_display.h"
 #include "net/game_connection.h"
@@ -229,13 +231,7 @@ int SpellDetails(lua_State* L) {
     // The display in a box the state owns across the pushes (plugin/lua_keep.h).
     game::SpellDisplay& d = plugin::lua_keep<game::SpellDisplay>(L);
     plugin::cxx_guard(L, [&] {
-        game::SpellDisplayContext ctx;
-        ctx.strings = &c.strings();
-        ctx.character = h.character;
-        ctx.player_level = c.player_status().level;
-        ctx.player_class = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
-        ctx.db_string = [&c](std::uint32_t id, std::uint32_t type) { return c.strings().db_string(id, type); };
-        d = game::build_spell_display(*s, ctx);
+        d = spell_display(*s, c, h.character, c.client_option(game::ClientOption::ShowExtendedSpellData));
     });
     lua_pushlstring(L, d.title.data(), d.title.size());
     lua_pushlstring(L, d.description.data(), d.description.size());
@@ -262,7 +258,7 @@ int DisplayItemData(lua_State* L) {
         return 1;
     }
     const auto& item = (*displays)[static_cast<std::size_t>(n - 1)];
-    lua_createtable(L, 0, 17);
+    lua_createtable(L, 0, 19);
     set_int(L, "id", item.id);
     set_int(L, "icon", item.icon);
     set_str(L, "name", item.name);
@@ -282,6 +278,10 @@ int DisplayItemData(lua_State* L) {
     set_int(L, "scrollSpell", spell_id(net::kEffectScroll));
     set_int(L, "focusSpell", spell_id(net::kEffectFocus));
     set_int(L, "procSpell", spell_id(net::kEffectProc));
+    const auto& proc = item.effects[net::kEffectProc];
+    // The item's proc rate modifier: RoF2's ItemSpells ProcRate (+0x1c) and EQEmu's field are signed.
+    set_int(L, "procRate", proc.present() ? static_cast<std::int32_t>(proc.proc_rate()) : 0);
+    set_int(L, "procLevel", proc.present() ? proc.level2 : 0); // the level the proc needs (level is its caster level)
     set_int(L, "wornSpell", spell_id(net::kEffectWorn));
     set_int(L, "clickSpell", spell_id(net::kEffectClick));
     return 1;

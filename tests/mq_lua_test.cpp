@@ -11,6 +11,7 @@
 
 #include <imgui.h>
 
+#include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "core/sha256.h"
@@ -42,10 +43,14 @@ struct Host {
     std::vector<std::string> printed, sent;
     std::vector<std::pair<std::string, int>> keys; // /keypress: the command and its mode (0 tap, 1 hold, 2 release)
     std::vector<double> faced; // /face: the MQ degrees asked for
+    std::vector<float> looked; // /look: the CameraAngle asked for
     std::uint32_t target = 0;
     std::int64_t clock = 0;
     std::unique_ptr<mq::Commands> commands;
     std::unique_ptr<mq::ScriptHost> scripts;
+    // What the app's dependency gate answers (app/addon_dependency_gate.h): why a name waits, and who runs.
+    std::function<std::string(std::string_view, bool&)> blocked;
+    std::function<std::optional<std::string>(std::string_view)> addon_version;
 
     explicit Host(std::uint32_t unlisted_caps = plugin::kCapAll, plugin::WebAccess* web = nullptr,
                   std::int64_t runaway_ms = 0) {
@@ -67,6 +72,7 @@ struct Host {
             return true;
         };
         ce.face = [this](double degrees, bool) { faced.push_back(degrees); };
+        ce.look = [this](float angle) { looked.push_back(angle); };
         ce.now_ms = [this] { return clock; };
         commands = std::make_unique<mq::Commands>(ce);
         mq::ScriptEnv se;
@@ -81,6 +87,12 @@ struct Host {
         se.now_ms = [this] { return clock; };
         se.web = web;
         se.runaway_ms = runaway_ms;
+        se.start_blocked = [this](std::string_view name, bool& fresh) {
+            return blocked ? blocked(name, fresh) : std::string();
+        };
+        se.addon_version = [this](std::string_view name) {
+            return addon_version ? addon_version(name) : std::optional<std::string>();
+        };
         scripts = std::make_unique<mq::ScriptHost>(se);
     }
     ~Host() {
@@ -1311,6 +1323,29 @@ TEST_CASE("MQ commands: /face takes only a finite heading or loc") {
     CHECK(h.faced.back() == doctest::Approx(0.0));
 }
 
+TEST_CASE("MQ commands: /look sets the look angle as MacroQuest's, from -128 to 128") {
+    Host h;
+    h.run("/look 32");
+    h.run("/look -128");
+    h.run("/look 128");
+    h.run("/look"); // no number: level, as MQ's GetFloatFromString(.., 0)
+    h.run("/look up");
+    REQUIRE(h.looked.size() == 5);
+    CHECK(h.looked[0] == doctest::Approx(32.0f));
+    CHECK(h.looked[1] == doctest::Approx(-128.0f));
+    CHECK(h.looked[2] == doctest::Approx(128.0f));
+    CHECK(h.looked[3] == 0.0f);
+    CHECK(h.looked[4] == 0.0f);
+    h.printed.clear();
+    h.run("/look 128.5");
+    h.run("/look -200");
+    for (const char* bad : {"/look nan", "/look inf", "/look -inf"}) h.run(bad);
+    CHECK(h.looked.size() == 5); // out of range, or not finite: the look stays
+    REQUIRE(h.printed.size() == 2);
+    CHECK(h.printed[0] == "/look -- Angle 128.500000 out of range.");
+    CHECK(h.printed[1] == "/look -- Angle -200.000000 out of range.");
+}
+
 TEST_CASE("MQ degrees to an EQ heading: wrapped, and nothing for NaN or an infinity") {
     CHECK(*game::mq_degrees_to_heading(0.0) == doctest::Approx(0.0f));
     CHECK(*game::mq_degrees_to_heading(90.0) == doctest::Approx(384.0f)); // clockwise vs counter-clockwise
@@ -2180,8 +2215,15 @@ while true do mq.doevents() mq.delay(10) end
 TEST_CASE("Lua socials: a dry run does nothing but note commands and waits") {
     Host h(0);
     allow_buttons(h, plugin::ButtonMode::Full, plugin::kCapAll & ~plugin::kCapPackets);
+    int window_actions = 0;
+    h.ctx.window_act = [&](std::string_view, std::string_view, std::string_view) {
+        ++window_actions;
+        return true;
+    };
     auto d = h.scripts->dry_run_button(press(R"(
 mq.cmd('/sit')
+mq.cmd('/invoke ${Window[InventoryWindow].DoOpen}')
+mq.TLO.Window('InventoryWindow').DoClose()
 print('bind', pcall(mq.bind, '/drybind', function() end))
 print('event', pcall(mq.event, 'e', '#*#', function() end))
 print('window', pcall(mq.imgui.init, 'w', function() end))
@@ -2190,8 +2232,10 @@ print('ability', pcall(hailstone.use_ability, 'skill', 'Taunt'))
 print('read', mq.TLO.Me.Level())
 )"));
     CHECK(d.ok);
-    REQUIRE(d.lines.size() == 1);
+    REQUIRE(d.lines.size() == 2);
     CHECK(d.lines[0] == "/sit");
+    CHECK(d.lines[1] == "/invoke NULL");
+    CHECK(window_actions == 0);
     CHECK(h.sent.empty());
     for (const char* what : {"bind false", "event false", "window false", "pickle false", "ability false"}) {
         INFO(what);
@@ -2208,8 +2252,12 @@ print('read', mq.TLO.Me.Level())
         written |= it->path().filename() == "dry.lua";
     CHECK_FALSE(written);
     // A real press still does it.
-    CHECK(h.scripts->press_button(press("mq.bind('/drybind', function() end)")));
+    CHECK(h.scripts->press_button(press(R"(
+mq.bind('/drybind', function() end)
+mq.TLO.Window('InventoryWindow').DoOpen()
+)")));
     CHECK(h.hooks.has_command("/drybind"));
+    CHECK(window_actions == 1);
 }
 
 TEST_CASE("MQ Lua: caps_of is list()'s caps for a running or paused script, 0 for any other name") {
@@ -2765,4 +2813,69 @@ TEST_CASE("MQ Lua: no script may have a Lua social's name") {
     CHECK_FALSE(h.scripts->run("SOCIAL 'Test'", {}, &why));
     h.pulses(1);
     CHECK_FALSE(h.printed_line("ran"));
+}
+
+TEST_CASE("MQ Lua: a running script's pulse is timed into its own performance window row") {
+    Host h;
+    h.write("spin.lua", R"(
+local mq = require('mq')
+while true do mq.delay(1) end
+)");
+    REQUIRE(h.scripts->run("spin", {}));
+    (void)hailstone::core::frame_sections::take();
+    h.pulses(1);
+    bool found = false;
+    for (const auto& [name, ms] : hailstone::core::frame_sections::take())
+        if (std::string(name) == "Script spin pulse") found = ms >= 0.0f;
+    CHECK(found);
+    CHECK(h.scripts->stop("spin"));
+    h.pulses(1);
+}
+
+TEST_CASE("MQ Lua: a script whose dependency does not run waits, told once unless asked for by name") {
+    Host h;
+    h.write("app.lua", "print('app runs')\n");
+    int asked = 0;
+    bool waiting = true;
+    h.blocked = [&](std::string_view name, bool& fresh) -> std::string {
+        CHECK(name == "app");
+        fresh = ++asked == 1;
+        return waiting ? "needs buffcore, which is not running" : "";
+    };
+    std::string why;
+    CHECK_FALSE(h.scripts->run("App", {}, &why));
+    CHECK(why == "app waits: it needs buffcore, which is not running");
+    CHECK(h.printed_line("[Lua] app waits: it needs buffcore, which is not running"));
+    h.printed.clear();
+    CHECK_FALSE(h.scripts->run("app", {})); // asked by name: told again
+    CHECK(h.printed_line("[Lua] app waits: it needs buffcore, which is not running"));
+    h.printed.clear();
+    h.scripts->policy_changed({"app"}); // the rules' start: quiet once told
+    CHECK_FALSE(h.scripts->running("app"));
+    CHECK(h.printed.empty());
+    waiting = false;
+    h.scripts->policy_changed({"app"});
+    CHECK(h.scripts->running("app"));
+}
+
+TEST_CASE("MQ Lua: mq.addon gives the running add-on's version, or nil") {
+    Host h;
+    h.addon_version = [](std::string_view name) -> std::optional<std::string> {
+        if (name == "buffcore") return std::string("1.2.0");
+        if (name == "byhand") return std::string();
+        return std::nullopt;
+    };
+    h.write("ask.lua", R"lua(
+local mq = require('mq')
+print('buffcore ' .. tostring(mq.addon('buffcore')))
+print('byhand [' .. tostring(mq.addon('byhand')) .. ']')
+print('none ' .. tostring(mq.addon('none')))
+print('bad ' .. tostring(pcall(mq.addon)))
+)lua");
+    REQUIRE(h.scripts->run("ask", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("buffcore 1.2.0"));
+    CHECK(h.printed_line("byhand []"));
+    CHECK(h.printed_line("none nil"));
+    CHECK(h.printed_line("bad false"));
 }

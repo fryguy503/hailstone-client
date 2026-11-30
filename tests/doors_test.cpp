@@ -779,6 +779,24 @@ TEST_CASE("UseSwitch's reach and the switch rules") {
     CHECK(game::is_floor_switch(d, 0xcd));
 }
 
+TEST_CASE("UseSwitch admits moving environmental traps for trained players") {
+    constexpr std::uint8_t trap_types[] = {130, 140}; // swinging axe and crushing block
+    constexpr std::uint8_t moving_states[] = {game::kSwitchOpening, game::kSwitchClosing};
+    game::Door door;
+    for (auto state : moving_states) {
+        door.state = state;
+        door.type = 0;
+        CHECK_FALSE(game::door_can_be_used(door, 1));
+        for (auto type : trap_types) {
+            door.type = type;
+            CHECK(game::door_can_be_used(door));
+            CHECK(game::door_can_be_used(door, 1));
+            CHECK_FALSE(game::door_can_be_used(door, 0));
+            CHECK_FALSE(game::door_can_be_used(door, -1));
+        }
+    }
+}
+
 namespace {
 
 // An axis-aligned box as a mesh (12 triangles).

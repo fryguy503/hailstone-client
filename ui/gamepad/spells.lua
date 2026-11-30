@@ -27,8 +27,8 @@ end
 local tintEdge = { 1, 1, 1, 1 } -- a gem's tint, as its edge's colour
 
 -- One gem at x0, y0 (size): its holder, icon, cool-down (hs.GemInfo: the gem's art, tint, cool-down and tooltip).
--- Returns the spell name ("" when empty). filled: gemInfo[g] was filled this frame (the HUD column's count asked it
--- before the gems had a place), so only the cool-down's top is asked, and only while it cools down.
+-- filled: gemInfo[g] was filled this frame (the HUD column's count asked it before the gems had a place),
+-- so only the cool-down's top is asked, and only while it cools down.
 local function drawGem(g, x0, y0, size, alpha, filled)
   local x1, y1 = x0 + size, y0 + size
   local r = T.px(10)
@@ -58,7 +58,15 @@ local function drawGem(g, x0, y0, size, alpha, filled)
     T.unfont()
   end
   T.outline(x0, y0, x1, y1, C.edge, alpha, r)
-  return has and (info.tooltip or "") or ""
+end
+
+local function gemTooltip(g)
+  local info = gemInfo[g]
+  local tip = info.tooltip
+  if tip and tip ~= "" then
+    local left = info.left or 0
+    ui.SetTooltip(left > 0 and (tip .. "\nRecast in " .. T.duration(math.ceil(left / 1000))) or tip)
+  end
 end
 
 -- ---------------------------------------------------------------- the HUD's gem column
@@ -101,10 +109,10 @@ ui.window("HUD Spell Gems", function()
       local clicked = ui.InvisibleButton("##gem", size, size)
       local hovered = ui.IsItemHovered()
       ui.PopID()
-      local name = drawGem(g, x0, y0, size, nil, true)
+      drawGem(g, x0, y0, size, nil, true)
       if hovered then
         T.outline(x0, y0, x0 + size, y0 + size, C.accent, 1, T.px(10), T.px(2))
-        if name ~= "" then ui.SetTooltip(name) end
+        gemTooltip(g)
         if ui.IsMouseClicked(ui.Mouse.Right) then API.spells.GemClick(GEM_IDS[g], "right") end
       end
       if clicked then API.spells.GemClick(GEM_IDS[g], "left") end
@@ -524,7 +532,8 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
     if pad.yActivated(clicked) then clicked = false end -- (Y is not a press)
     local focused = pad.focused()
     ui.PopID()
-    local name = drawGem(g, gx0, gy0, gsize)
+    drawGem(g, gx0, gy0, gsize)
+    if ui.IsItemHovered() then gemTooltip(g) end
     if focused then
       T.focusRing(gx0, gy0, gx0 + gsize, gy0 + gsize, T.px(10))
       if W.pressed("x") then API.spells.GemClick("CSPW_Spell" .. g, "right") end

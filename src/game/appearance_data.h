@@ -7,6 +7,7 @@
 // Resources/ActorTagInfo.txt.
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -109,13 +110,54 @@ private:
 // The tables together (CharacterLibrary keeps one, loaded from the game's
 // Resources directory).
 struct AppearanceData {
+    AppearanceData() = default;
+    // The filter below is atomic, which would delete these; a copy or move takes the filter's current value
+    // (a test copies the loaded tables to dress under another filter).
+    AppearanceData(const AppearanceData& other)
+        : npc_tints(other.npc_tints), item_tints(other.item_tints), new_armor(other.new_armor),
+          customization(other.customization), actor_tags(other.actor_tags),
+          new_armor_filter_{other.new_armor_filter()} {}
+    AppearanceData(AppearanceData&& other) noexcept
+        : npc_tints(std::move(other.npc_tints)), item_tints(std::move(other.item_tints)),
+          new_armor(std::move(other.new_armor)), customization(std::move(other.customization)),
+          actor_tags(std::move(other.actor_tags)), new_armor_filter_{other.new_armor_filter()} {}
+    AppearanceData& operator=(const AppearanceData& other) {
+        if (this == &other) return *this;
+        npc_tints = other.npc_tints;
+        item_tints = other.item_tints;
+        new_armor = other.new_armor;
+        customization = other.customization;
+        actor_tags = other.actor_tags;
+        set_new_armor_filter(other.new_armor_filter());
+        return *this;
+    }
+    AppearanceData& operator=(AppearanceData&& other) noexcept {
+        if (this == &other) return *this;
+        npc_tints = std::move(other.npc_tints);
+        item_tints = std::move(other.item_tints);
+        new_armor = std::move(other.new_armor);
+        customization = std::move(other.customization);
+        actor_tags = std::move(other.actor_tags);
+        set_new_armor_filter(other.new_armor_filter());
+        return *this;
+    }
+
     ColorTable npc_tints;  // npct.ini
     ColorTable item_tints; // itmt.ini (absent in NMS: empty)
     NewArmorTables new_armor;
     PlayerCustomization customization;
     ActorTagTable actor_tags; // ActorTagInfo.txt (absent: not loaded)
-    // [Defaults] ActorNewArmorFilter (default 24): bit 0x10 NPCs, 8 players.
-    std::uint32_t new_armor_filter = 24;
+    // [Defaults] ActorNewArmorFilter (default 24): bit 0x10 NPCs, 8 players (game/appearance.h new_armor_bits).
+    // Loaded from the game folder's eqclient.ini; the Options window's Hero's Forge setting replaces it while
+    // the client runs (app/client_app_options.cpp). The tables around it are read-only once loaded, but this is
+    // written from the UI while dressing reads it on a worker thread, so it is atomic.
+    std::uint32_t new_armor_filter() const { return new_armor_filter_.load(std::memory_order_relaxed); }
+    void set_new_armor_filter(std::uint32_t filter) const {
+        new_armor_filter_.store(filter, std::memory_order_relaxed);
+    }
+
+private:
+    mutable std::atomic<std::uint32_t> new_armor_filter_{24};
 };
 
 // PlayerClient_ApplyNewArmorFilter @0x595de0 for a spawn that is not the

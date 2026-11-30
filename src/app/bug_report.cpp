@@ -129,9 +129,10 @@ std::string scrub_settings(std::string_view text) {
     return out;
 }
 
-std::string redact_private(std::string_view text, const std::vector<std::string>& accounts, const fs::path& home) {
+std::string redact_private(std::string_view text, const std::vector<std::string>& accounts, const fs::path& home,
+                           const std::vector<std::string>& hosts) {
     // Every name is looked for in one pass over one lowered copy: a report's logs run to tens of MB.
-    enum class Rule { Folder, FolderName, Word };
+    enum class Rule { Folder, FolderName, Word, Host };
     struct Needle {
         std::string low;
         std::string_view with;
@@ -155,7 +156,12 @@ std::string redact_private(std::string_view text, const std::vector<std::string>
         if (!a.empty()) names.push_back(lower(a));
     std::stable_sort(names.begin(), names.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
     for (std::string& n : names) needles.push_back({std::move(n), "<account>", Rule::Word});
-    if (needles.empty()) return std::string(text);
+    std::vector<std::string> addresses;
+    for (const std::string& a : hosts)
+        if (!a.empty()) addresses.push_back(lower(a));
+    std::stable_sort(addresses.begin(), addresses.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+    for (std::string& a : addresses) needles.push_back({std::move(a), "<server>", Rule::Host});
+    if (needles.empty()) return redact_lan_addresses(text);
 
     const std::string low = lower(text);
     auto fits = [&](const Needle& n, std::size_t at) {
@@ -166,6 +172,12 @@ std::string redact_private(std::string_view text, const std::vector<std::string>
             return at > 0 && separator(text[at - 1]) && (end == text.size() || !name_char(text[end]));
         case Rule::Word:
             return (at == 0 || !word_char(text[at - 1])) && (end == text.size() || !word_char(text[end]));
+        case Rule::Host:
+            // The whole name: not the end of a longer one (sub.example.com), nor the start of one (example.com.au).
+            return (at == 0 || !name_char(text[at - 1])) &&
+                   (end == text.size() ||
+                    (!word_char(text[end]) && text[end] != '-' &&
+                     !(text[end] == '.' && end + 1 < text.size() && word_char(text[end + 1]))));
         }
         return false;
     };
@@ -188,6 +200,50 @@ std::string redact_private(std::string_view text, const std::vector<std::string>
         at += hit->low.size();
         done = at;
     }
+    out.append(text.substr(done));
+    return redact_lan_addresses(out);
+}
+
+std::string redact_lan_addresses(std::string_view text) {
+    auto octet = [&](std::size_t& at, int& value) {
+        std::size_t n = 0;
+        value = 0;
+        while (at < text.size() && n < 3 && std::isdigit(static_cast<unsigned char>(text[at]))) {
+            value = value * 10 + (text[at] - '0');
+            ++at;
+            ++n;
+        }
+        return n > 0 && value <= 255;
+    };
+    std::string out;
+    std::size_t done = 0;
+    for (std::size_t at = 0; at < text.size(); ++at) {
+        if (!std::isdigit(static_cast<unsigned char>(text[at])) || (at > 0 && (name_char(text[at - 1]))))
+            continue;
+        std::size_t p = at;
+        int part[4] = {};
+        bool ok = true;
+        for (int k = 0; k < 4 && ok; ++k) {
+            if (k > 0) {
+                ok = p < text.size() && text[p] == '.';
+                ++p;
+            }
+            ok = ok && octet(p, part[k]);
+        }
+        // The address ends there: not a longer number, nor a fifth part (a version's 1.2.3.4.5).
+        if (!ok || (p < text.size() && (word_char(text[p]) || (text[p] == '.' && p + 1 < text.size() &&
+                                                                   std::isdigit(static_cast<unsigned char>(text[p + 1]))))))
+            continue;
+        const bool lan = part[0] == 10 || (part[0] == 172 && part[1] >= 16 && part[1] <= 31) ||
+                         (part[0] == 192 && part[1] == 168) || (part[0] == 100 && part[1] >= 64 && part[1] <= 127) ||
+                         (part[0] == 169 && part[1] == 254);
+        if (!lan) continue;
+        out.append(text.substr(done, at - done));
+        out += "<lan>";
+        done = p;
+        at = p - 1;
+    }
+    if (done == 0) return std::string(text);
     out.append(text.substr(done));
     return out;
 }
@@ -324,7 +380,9 @@ std::string bug_report_summary(const BugReport& r, std::string_view zip_name) {
 }
 
 std::optional<SavedBugReport> save_bug_report(const BugReport& report, const fs::path& dir, std::size_t limit) {
-    auto clean = [&](std::string_view text) { return redact_private(text, report.accounts, report.home); };
+    auto clean = [&](std::string_view text) {
+        return redact_private(text, report.accounts, report.home, report.hosts);
+    };
     // The player's words and the facts too: a fact may hold a path, the words an account name.
     BugReport r = report;
     r.category = clean(r.category);

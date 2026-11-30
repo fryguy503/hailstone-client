@@ -177,6 +177,26 @@ TEST_CASE("hs.LoginSet and hs.LoginDo: the fields change, and the buttons ask th
     CHECK(v.host == "10.0.0.1"); // no blanks, as the client's field
     CHECK(v.port == 65535);
     CHECK(v.name == "Gamma");
+    // "host:port" typed or pasted in the address puts the port in its field; anything else stays as typed.
+    ui("hs.LoginSet('host', 'login.example.com:5999')");
+    CHECK(v.host == "login.example.com");
+    CHECK(v.port == 5999);
+    for (const char* kept : {"login.example.com:", "login.example.com:70000", "login.example.com:59a", "::1:5999",
+                             "login.example.com:123456"}) {
+        INFO(kept);
+        ui(std::string("hs.LoginSet('host', '") + kept + "')");
+        CHECK(v.host == kept);
+        CHECK(v.port == 5999);
+    }
+    ui("hs.LoginSet('host', '10.0.0.1') hs.LoginSet('port', 65535)");
+    // An error's kind reaches the script with its text (the screen offers the fix beside it); a line that is not an
+    // error has none.
+    v.status = {"No server answered.", true, "connect"};
+    CHECK(ui("local s = hs.LoginScreen().status return s.text .. '|' .. s.kind .. '|' .. tostring(s.error)") ==
+          "No server answered.|connect|true");
+    v.status = {"Connecting...", false, "connect"};
+    CHECK(ui("return '[' .. hs.LoginScreen().status.kind .. ']'") == "[]");
+    v.status = {};
     ui("hs.LoginSet('ui', 'modern') hs.LoginSet('ui', 'nonesuch')");
     CHECK(v.ui == "modern"); // only a pack the client has
     ui("hs.LoginSet('music', false)");
@@ -208,7 +228,6 @@ TEST_CASE("hs.LoginSet and hs.LoginDo: the fields change, and the buttons ask th
     ui("hs.LoginDo('character', 'first', 'Bob')");
     CHECK(v.accounts[0].character == "Bob");
     CHECK(v.accounts[0].world == "World One");
-    CHECK(ui("return hs.LoginDo('box', 'first', true)") == "false"); // no saved password: not in a box set
     CHECK(ui("return hs.LoginDo('forget', 'nobody')") == "false");
     CHECK(ui("return hs.LoginDo('forget', 'second')") == "true");
     CHECK(v.account_choice == "second");
@@ -860,9 +879,13 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     offer.blocked = "needs Hailstone 9.0.0 or newer";
     offer.caps = {"read the game state"};
     offer.autoload = true;
+    offer.needs = {"Needs buffcore: installed.", "Can use mapmarks: offered after this one, from owner/mapmarks."};
+    offer.needed_by = "app";
     v.addons.offer = offer;
     CHECK(ui("return hs.LoginScreen().addons.offer.blocked") == "needs Hailstone 9.0.0 or newer");
     CHECK(ui("return hs.LoginScreen().addons.offer.autoload") == "true");
+    CHECK(ui("local o = hs.LoginScreen().addons.offer return #o.needs .. ' ' .. o.needs[1] .. ' ' .. o.neededBy") ==
+          "2 Needs buffcore: installed. app");
     CHECK(ui("return hs.LoginDo('addonInstall')") == "false");
     v.addons.offer->blocked.clear();
     CHECK(ui("return hs.LoginDo('addonInstall')") == "true");
@@ -1182,4 +1205,118 @@ TEST_CASE("hs.LoginScreen(revision) and the other screens: true while nothing ch
     CHECK(ui("held = hs.CharacterSelect(held.revision) return held.characters[1].classShort") == "SHD/CLR");
     cv.selected = 0;
     CHECK(ui("held = hs.CharacterSelect(held.revision) return held.selected") == "1");
+}
+
+TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays sets; hs.BoxLaunch shows a launch") {
+    test::ScratchDir dir("lua_ui_pregame_box_test");
+    Ui ui;
+    ui::LoginView v = login_view(dir.path());
+    platform::MemoryCredentials keyring;
+    v.credentials = &keyring;
+    v.accounts[0].save_password = true;
+    ui.host.login = &v;
+    using A = ui::LoginAction;
+    ui.api.begin_frame();
+    CHECK(ui("local v = hs.LoginScreen() return #v.boxSets .. ' ' .. v.boxSet .. ' ' .. tostring(v.boxReady)") ==
+          "0 0 false");
+
+    // a set, its options, its entries
+    CHECK(ui("return hs.LoginDo('boxSetNew', 'Raid')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::BoxSetsChanged));
+    CHECK(ui("return hs.LoginDo('boxEntryAdd', 'first')") == "true");
+    CHECK(ui("return hs.LoginDo('boxEntryAdd', 'FIRST')") == "false"); // once a set
+    CHECK(ui("return hs.LoginDo('boxEntryAdd', 'nobody')") == "false");
+    CHECK(ui("return hs.LoginDo('boxEntryAdd', 'second', 'Cid')") == "true");
+    REQUIRE(v.box.sets.sets.size() == 1);
+    auto& set = v.box.sets.sets[0];
+    REQUIRE(set.entries.size() == 2);
+    CHECK(set.entries[0].character == "Bob");
+    CHECK(set.entries[1].character == "Cid");
+    CHECK(set.entries[1].world == "World One");
+    CHECK(ui("local v = hs.LoginScreen() local e = v.boxSets[1].entries return v.boxSet .. ' ' .. #e .. ' ' .. "
+             "tostring(e[1].passwordSaved) .. ' ' .. tostring(e[2].passwordSaved) .. ' ' .. v.boxMissing[1]") ==
+          "1 2 true false second");
+    CHECK(ui("return tostring(hs.LoginScreen().boxReady)") == "false"); // second has no saved password
+    CHECK(ui("return hs.LoginDo('boxPlay')") == "false");
+    CHECK(ui("return hs.LoginDo('boxEntrySet', 2, 'on', false)") == "true");
+    CHECK(ui("return tostring(hs.LoginScreen().boxReady)") == "true");
+    CHECK(ui("return hs.LoginDo('boxEntrySet', 1, 'character', 'Ann')") == "true");
+    CHECK(set.entries[0].world == "World Two"); // the world goes with the character
+    CHECK(ui("return hs.LoginDo('boxEntrySet', 1, 'character', 'Zed')") == "false");
+    CHECK(ui("return hs.LoginDo('boxEntrySet', 1, 'tag', ' tank|s ')") == "true");
+    CHECK(set.entries[0].tag == "tanks");
+    CHECK(ui("return hs.LoginDo('boxEntriesSet', {1, 2, 9}, 'minimized', true)") == "true");
+    CHECK(set.entries[0].minimized);
+    CHECK(set.entries[1].minimized);
+    CHECK(ui("return hs.LoginDo('boxEntryMove', 2, 1)") == "true");
+    CHECK(set.entries[0].username == "second");
+    CHECK(ui("return hs.LoginDo('boxSetOption', 'pacing', 'delay')") == "true");
+    CHECK(ui("return hs.LoginDo('boxSetOption', 'delay', 9999)") == "true");
+    CHECK(ui("return hs.LoginDo('boxSetOption', 'maxLoading', 6)") == "true");
+    CHECK(ui("return hs.LoginDo('boxSetOption', 'backgroundFps', -1)") == "true");
+    CHECK(ui("return hs.LoginDo('boxSetOption', 'launcher', true)") == "true");
+    CHECK(ui("return hs.LoginDo('boxSetOption', 'colour', 1)") == "false");
+    CHECK(set.pacing == BoxPacing::Delay);
+    CHECK(set.delay == kBoxMaxDelay);
+    CHECK(set.max_loading == 6);
+    CHECK(set.background_fps == -1);
+    CHECK(set.launcher);
+
+    // rename, copy, export and import, delete
+    CHECK(ui("return hs.LoginDo('boxSetDuplicate')") == "true");
+    REQUIRE(v.box.sets.sets.size() == 2);
+    CHECK(v.box.sets.sets[1].name == "Raid 2");
+    CHECK(ui("return hs.LoginDo('boxSetRename', 'Raid')") == "false"); // taken
+    CHECK(ui("return hs.LoginDo('boxSetRename', 'Group')") == "true");
+    const std::string exported = ui("return hs.LoginScreen().boxExport");
+    CHECK(exported.find("[Set:Group]") != std::string::npos);
+    CHECK(ui("return hs.LoginDo('boxImport', hs.LoginScreen().boxExport)") == "true");
+    REQUIRE(v.box.sets.sets.size() == 3);
+    CHECK(v.box.sets.sets[2].name == "Group 2");
+    CHECK(v.box.selected == 2);
+    CHECK(ui("return hs.LoginDo('boxImport', 'nothing here')") == "false");
+    CHECK(ui("return hs.LoginDo('boxSetDelete')") == "true");
+    CHECK(v.box.sets.sets.size() == 2);
+    CHECK(ui("return hs.LoginDo('boxSetPick', 1)") == "true");
+    CHECK(v.box.selected == 0);
+    CHECK(ui("return hs.LoginDo('boxSetPick', 7)") == "false");
+
+    // the actions the client does
+    ui.host.login_action.reset();
+    CHECK(ui("return hs.LoginDo('boxPlay')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::BoxPlay));
+    CHECK(ui("return hs.LoginDo('boxCopy', 1, {2}, 3)") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::BoxCopy));
+    CHECK(v.box.copy_from == 0);
+    CHECK(v.box.copy_to == std::vector<int>{1});
+    CHECK(v.box.copy_parts == 3u);
+    CHECK(ui("return hs.LoginDo('boxCopy', 1, {}, 3)") == "false");
+    CHECK(ui("return hs.LoginDo('boxCopyUndo')") == "false"); // no copy yet
+    CHECK(ui("return hs.LoginDo('boxPasswords', 'pw', {'second', 'nobody'})") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::BoxPasswords));
+    CHECK(v.box.password == "pw");
+    CHECK(v.box.password_for == std::vector<std::string>{"second"});
+    CHECK(ui("return hs.LoginDo('boxPasswords', '', {'second'})") == "false");
+    CHECK(ui("return (pcall(hs.LoginDo, 'boxDance'))") == "false");
+    v.box_launching = true;
+    CHECK(ui("return hs.LoginDo('boxPlay')") == "false"); // one launch at a time
+
+    // the launch's view and buttons
+    CHECK(ui("return hs.BoxLaunch()") == "nil");
+    ui::BoxLaunchView launch;
+    launch.set = "Raid";
+    launch.in_world = 1;
+    launch.rows = {{"second", "Cid", "World One", "", "inWorld", "", true, true, 1},
+                   {"first", "Ann", "World Two", "tanks", "crashed", "Closed with error 3", false, false, 1}};
+    ui.host.box_launch = &launch;
+    CHECK(ui("local v = hs.BoxLaunch() return v.set .. ' ' .. #v.rows .. ' ' .. v.rows[2].state .. ' ' .. v.inWorld") ==
+          "Raid 2 crashed 1");
+    CHECK(ui("local v = hs.BoxLaunch() return tostring(hs.BoxLaunch(v.revision))") == "true");
+    CHECK(ui("return hs.BoxLaunchDo('relaunch', 2)") == "true");
+    REQUIRE(ui.host.box_launch_action);
+    CHECK(ui.host.box_launch_action->first == static_cast<int>(ui::BoxLaunchAction::Relaunch));
+    CHECK(ui.host.box_launch_action->second == 1);
+    CHECK(ui("return hs.BoxLaunchDo('focus', 5)") == "false");
+    CHECK(ui("return hs.BoxLaunchDo('closeAll')") == "true");
+    CHECK(ui("return (pcall(hs.BoxLaunchDo, 'explode'))") == "false");
 }

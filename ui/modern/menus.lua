@@ -8,6 +8,7 @@
 local API = hs.UI
 local style = dofile("lib/style.lua")
 local T = dofile("lib/theme.lua")
+local UF = dofile("lib/unit_frames.lua")
 local C = T.color
 
 -- A game row's colour made readable on this UI's panel: one too close to the panel's brightness (the spell menu's
@@ -150,6 +151,11 @@ ui.window("EQ Menu", function()
     return
   end
   local management = API.serverManagement
+  if API.session.InGame() then
+    local items = menus[1].items
+    items[#items + 1] = { kind = "separator" }
+    items[#items + 1] = { kind = "unitframes", text = "Unit Frame Manager" }
+  end
   if management and management.Available() then
     local items = menus[1].items
     items[#items + 1] = { kind = "separator" }
@@ -250,7 +256,7 @@ ui.window("EQ Menu", function()
             chevron(rx1 - 12 * s, (ry0 + ry1) / 2, 4 * s, lit and C.accent or C.faint, (enabled and 1 or 0.4) * fade)
           end
           -- hovering a row tells the game: a submenu row opens its submenu, another row closes this menu's
-          if hov and enabled and item.kind ~= "management" and cascadeHovered[m] ~= i then
+          if hov and enabled and item.kind ~= "management" and item.kind ~= "unitframes" and cascadeHovered[m] ~= i then
             cascadeHovered[m] = i
             for k = m + 1, #menus do cascadeHovered[k] = nil end
             API.menus.CascadeHover(m, i)
@@ -258,6 +264,9 @@ ui.window("EQ Menu", function()
           if clicked and enabled then
             if item.kind == "management" then
               management.Open()
+              API.menus.CascadeClose()
+            elseif item.kind == "unitframes" then
+              UF.Open()
               API.menus.CascadeClose()
             else API.menus.CascadeClick(m, i) end
           end

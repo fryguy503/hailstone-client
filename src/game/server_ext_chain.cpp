@@ -318,6 +318,10 @@ bool ExtensionChain::solo_adventure(const net::GameConnection& c) const {
     return each(c, [&](const ServerExtension& e) { return e.solo_adventure(c); });
 }
 
+bool ExtensionChain::block_client_fast_camp(const net::GameConnection& c) const {
+    return each(c, [&](const ServerExtension& e) { return e.block_client_fast_camp(c); });
+}
+
 std::vector<std::uint8_t> ExtensionChain::max_vitals_classes(const net::GameConnection& c,
                                                              std::uint8_t class_id) const {
     const std::vector<std::uint8_t> stock{class_id};

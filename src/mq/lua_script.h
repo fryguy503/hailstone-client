@@ -25,6 +25,7 @@
 #include "game/server_ext.h"
 #include "mq/event_pattern.h"
 #include "mq/lua_mq.h"
+#include "net/actor_bus.h"
 
 namespace hailstone::mq {
 
@@ -32,6 +33,18 @@ namespace fs = std::filesystem;
 
 // The mq.web table (mq/lua_mq_web.cpp), pushed onto the stack.
 void push_web_module(lua_State* L);
+
+struct Script;
+struct ScriptActors;
+// The actors module (mq/lua_mq_actors.cpp): require('actors')'s table pushed (made once per state); the post office
+// a host without ScriptEnv::actors uses (this client's mailboxes only); the script's queued messages and replies run
+// (at the start of its pulse); its dropboxes and calls taken back (Script::close).
+void push_actors_module(lua_State* L);
+std::unique_ptr<net::actors::Bus> make_local_bus();
+void deliver_actor_messages(Script& s);
+void release_actors(Script& s);
+// Whether the error value at idx is mq.exit's (lua_mq.cpp).
+bool is_exit_error(lua_State* L, int idx);
 using Clock = std::chrono::steady_clock;
 
 inline constexpr std::size_t kMemoryLimit = 256u << 20; // a script's Lua heap
@@ -65,7 +78,6 @@ inline constexpr std::int64_t kFaceEveryMs = 200;       // how often a face runs
 inline constexpr std::string_view kSocialPrefix = "social '";
 inline constexpr int kMaxNesting = 16;                  // a bind's thread started from inside the script this deep
 
-struct Script;
 class LuaExtension;
 // The hailstone module (mq/lua_hailstone.cpp): the global `hailstone` in a new script state, and what a stopping
 // script gave the client (its server extension, its UI) taken back.
@@ -80,7 +92,13 @@ struct ScriptHost::Impl {
     ScriptHost* self = nullptr;
     ScriptEnv env;
     plugin::Hooks::Owner owner = 0;
+    // The actors' post office: env.actors, or own_bus (this client only) when it has none.
+    net::actors::Bus* bus = nullptr;
+    std::unique_ptr<net::actors::Bus> own_bus;
     std::vector<std::unique_ptr<Script>> scripts;
+    // Set while ScriptHost::run starts one by name (the player, or a script or plugin's /lua run), not the rules: a
+    // start that must wait for a dependency is then always told.
+    bool asked_by_name = false;
     std::vector<std::pair<std::string, Sha256Digest>> required;
     // What required_addons_ready answered, and what it answered from: it is asked each frame, and works it out again
     // (the policy's identity checks for each script and module) only when the rules or the running scripts change.
@@ -216,6 +234,9 @@ struct Script {
     int runs = 0;                 // the ScriptRuns alive now (each in a host frame, so each ends)
     lua_State* resumed = nullptr; // the host's thread it resumes now: the only one preempt_hook yields
     plugin::Hooks::Owner owner = 0;
+    // "Script <name> pulse" and "... imgui" (core/frame_sections.h): the performance window's rows for its time.
+    const char* pulse_section = nullptr;
+    const char* imgui_section = nullptr;
     Clock::time_point slice_start{};
     // The runaway limit fired in this slice (raise_runaway): from then on every instruction of the script, and every
     // pcall, xpcall or coroutine.resume it returns to, raises the same error again, so code that catches it cannot
@@ -227,6 +248,10 @@ struct Script {
     std::string scratch;
     // Whether a compiled plugin has the script's name (ScriptEnv::plugin_named), asked at its first folder.
     std::optional<bool> plugin_named;
+    // The script's actors (mq/lua_mq_actors.cpp): made by its first register or send. actor_handler > 0 while an
+    // actor handler or reply callback runs (mq.delay says why it cannot wait).
+    std::shared_ptr<ScriptActors> actors;
+    int actor_handler = 0;
 
     struct Event {
         std::string name;
@@ -270,6 +295,7 @@ struct Script {
     int press_commands = 0;
     bool face_eval = false;                              // the face runs: no commands
     std::vector<std::string>* dry = nullptr;             // a dry run: the commands are noted here, not sent
+    const Context* dry_context = nullptr;                // the dry run's TLO reads without window actions
     std::uint32_t presses = 0;
     ButtonFace face;
     std::int64_t face_at = 0;
@@ -285,6 +311,10 @@ struct Script {
     // Owns the class names it set (hailstone.set_class_name; game/eq_names.h), taken back with its `extend` or its end.
     std::uint64_t class_names_owner = core::next_process_identity();
     std::optional<game::CharacterVitals> vitals;
+    // The registry references of the functions it gave the UI, by name (hailstone.ui_function, hailstone.option's get
+    // and set): the same name again lets go of the old ones, which the UI dropped. What is left goes with the state.
+    std::map<std::string, int, std::less<>> ui_function_refs;
+    std::map<std::string, std::pair<int, int>, std::less<>> option_refs;
     bool registered = false;
     bool main_done = false;
 

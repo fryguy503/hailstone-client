@@ -149,7 +149,13 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
         if (auto t = decode_task_description(p)) {
             t->received_ms = now_ms();
             bool open = t->open_window;
-            const game::Task& task = tasks_.describe(std::move(*t));
+            const std::uint32_t type = t->type, slot = t->sequence;
+            const game::Task* described = tasks_.describe(std::move(*t));
+            if (!described) {
+                log::warn("OP_TaskDescription for a slot the original has not (type {}, slot {}): dropped", type, slot);
+                break;
+            }
+            const game::Task& task = *described;
             if (task.type == game::kTaskTypeShared && shroud_selection_ && shroud_selection_->context_id != 0 &&
                 shroud_selection_->context_id != task.task_id) reset_shroud_selection();
             if (task.type == game::kTaskTypeShared && monster_mission_catalog_ &&

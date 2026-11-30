@@ -139,6 +139,7 @@ local MORE = {
   { "Layout Profiles", "Save and switch your setups", "LayoutProfilesWindow", nil,
     function() return API.layoutProfiles and API.layoutProfiles.List end },
   { "Notes", "Your own notes (/note)", "PlayerNotesWindow" },
+  { "Box Set", "The box set started from this window", "BoxLaunchWnd" },
   { "Lua Scripts", "Run, stop and autorun your scripts", "ScriptsWnd" },
   { "Web Browser", "Web pages in the game (/web)", "BrowserWnd" },
   { "Tracking", "What is near (the Tracking skill)", nil, function() API.abilities.UseSkill(TRACKING) end, tracks },

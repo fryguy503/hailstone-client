@@ -79,6 +79,12 @@ public:
     // ends it, and it ends them.
     virtual std::string afollow(std::uint32_t id, const AFollowOptions& options) = 0;
     virtual void afollow_off(std::string_view why) = 0;
+    // Hailstone: /afollow debug's trace. While on, each frame's state goes to the log (Navigator::trace_frame), a
+    // few times a second and at once when it changes: the player's own place whether or not it follows anything
+    // (so a leader's log lines up with its followers'), and while following, the spawn, the trail and the steering.
+    // Off at first; not saved.
+    virtual void set_afollow_trace(bool) {}
+    virtual bool afollow_trace() const { return false; }
     // Ends the walk and the stick.
     virtual void stop(std::string_view why) = 0;
     virtual void set_paused(bool paused) = 0;

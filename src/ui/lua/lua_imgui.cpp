@@ -147,10 +147,10 @@ void SetWindowFontScaleCompat(float scale) {
 	}
 }
 
-// ImGui::PushFont at the font's own size, or larger where that would draw below the minimum text size (the window's
-// scale counted); PopFont restores the size before it.
-void PushFontFloored(ImFont *font) {
-	ImGui::PushFont(font, font ? font->LegacySize : 0.0f); // size 0 keeps the current one
+// ImGui::PushFont at `font_size` (by default the font's own), or larger where that would draw below the minimum text
+// size (the window's scale counted); PopFont restores the size before it.
+void PushFontFloored(ImFont *font, float font_size) {
+	ImGui::PushFont(font, font_size); // size 0 keeps the current one
 	const float floor = text_floor_px();
 	const float size = ImGui::GetFontSize();
 	if (floor <= 0.0f || size >= floor || size <= 0.0f) return;
@@ -161,6 +161,7 @@ void PushFontFloored(ImFont *font) {
 	ImGui::PopFont();
 	ImGui::PushFont(font, floor_text_scale(unrounded, base, floor));
 }
+void PushFontFloored(ImFont *font) { PushFontFloored(font, font ? font->LegacySize : 0.0f); }
 
 struct Floor {
 	ImGuiErrorRecoveryState stacks;
@@ -1403,14 +1404,28 @@ int GetCursorScreenPos(lua_State *L) {
 	lua_pushnumber(L, v.y);
 	return 2;
 }
-// ui.PushFont(fontIndex) / ui.PopFont()   -- EQ UI font 1..6; an unknown number keeps the current font
+// ui.PushFont(fontIndex [, px]) / ui.PopFont()   -- EQ UI font 1..6; an unknown number keeps the current font.
+// px (Hailstone): that font's face at px pixels at UI scale 1 (4 to 64) instead of its own size.
 int PushFont(lua_State *L) {
-	PushFontFloored(ui_font(static_cast<int>(I(L, 1, 3))));
+	ImFont *font = ui_font(static_cast<int>(I(L, 1, 3)));
+	const float px = lua_isnumber(L, 2) ? F(L, 2) : 0.0f;
+	if (font && std::isfinite(px) && px > 0.0f) PushFontFloored(font, std::clamp(px, 4.0f, 64.0f) * ui_scale());
+	else PushFontFloored(font);
 	return 0;
 }
-// ui.PushChatFont(index)   -- a chat window's font 0..10 (/chatfontsize; the original's font list); pop with PopFont
+// ui.PushChatFont(index [, face])   -- a chat window's font 0..10 (/chatfontsize; the original's font list); pop with
+//                                     PopFont. face: Hailstone's font per tab (hs.ChatFontFace), at that font's size;
+//                                     a face not loaded, or "", keeps the UI's
 int PushChatFont(lua_State *L) {
-	PushFontFloored(chat_font(static_cast<int>(I(L, 1, 2))));
+	const int index = static_cast<int>(I(L, 1, 2));
+	ImFont *font = chat_font(index);
+	const float size = font ? font->LegacySize : 0.0f;
+	if (lua_type(L, 2) == LUA_TSTRING) {
+		std::size_t length = 0;
+		const char *face = lua_tolstring(L, 2, &length);
+		if (ImFont *own = chat_face_font(std::string_view(face, length), chat_font_bold(index))) font = own;
+	}
+	PushFontFloored(font, size);
 	return 0;
 }
 // px = ui.ChatFontSize(index)   -- that font's cell height in pixels at UI scale 1 (0 outside 0..10)

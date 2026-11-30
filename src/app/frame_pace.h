@@ -16,6 +16,8 @@ inline constexpr int kBackgroundNoDraw = -1; // display.background_fps: nothing 
 // The loop's floor in the background and minimised: the plugins' OnPulse, the scripts and the connection run this many
 // times a second at least (a box set's other windows run their automation at it). Hailstone's own.
 inline constexpr int kBackgroundTickHz = 30;
+// display.background_fps when it is not set: a background window draws 30 frames a second. Hailstone's own.
+inline constexpr int kBackgroundFpsDefault = 30;
 inline constexpr int kLightScreenCap = 240; // display.max_fps 0 on a login/loading screen counts as this
 
 struct FramePace {
@@ -62,7 +64,7 @@ inline bool is_light_screen(bool in_game, bool settling) {
 // light_screen: a login/loading screen, where an unlimited cap would spin; max_fps 0 counts as kLightScreenCap there.
 // Callers pass false during normal play (so max_fps 0 stays unlimited); a set max_fps is followed exactly either way.
 // minimized: the window is minimised, so no frame can be drawn; the loop runs at kBackgroundTickHz whatever
-// background_fps says (with the defaults it would otherwise spin at once through every frame the GPU has no image for).
+// background_fps says (with max_fps and background_fps 0 it would otherwise spin at once through every frame the GPU has no image for).
 inline FramePace frame_pace(int max_fps, int background_fps, bool focused, std::chrono::microseconds since_drawn,
     bool light_screen = false, bool minimized = false) {
     const int cap = light_screen && max_fps == 0 ? kLightScreenCap : max_fps;

@@ -156,7 +156,7 @@ the clean name.
 | `Gender` | string | `male`, `female` or `neuter` |
 | `Type` | string | `PC`, `NPC`, `Pet`, `Mercenary` or `Corpse` |
 | `Deity`, `BodyType` | int | the body type is the spawn record's first property (11: untargetable) |
-| `Guild` | int | guild id; NULL for none |
+| `Guild` | string | the guild's name from the server's guild list; NULL for no guild and for a guild the client has no name for |
 | `PctHPs` | int | health percent |
 | `CurrentHPs`, `MaxHPs` | int | for others the server sends only a percent, so these are the percent and 100 (`Me` has real values) |
 | `PctMana`, `PctEndurance` | int | known only for group members; NULL otherwise |
@@ -171,6 +171,8 @@ the clean name.
 | `MaxRangeTo` | float | its melee radius, at least 14 |
 | `Height` | float | its size |
 | `Moving` | bool | |
+| `FeetWet` | bool | the feet are in water or another liquid |
+| `Levitating` | bool | levitating (MacroQuest's: not flying, nor levitating while running) |
 | `StandState` | int | 100 standing, 110 sitting, 111 ducking, 115 feigning |
 | `Sitting`, `Standing`, `Ducking`, `Feigning` | bool | |
 | `Dead` | bool | a corpse |
@@ -191,6 +193,7 @@ the clean name.
 | `Mezzed`, `Charmed`, `Feared`, `Rooted`, `Snared`, `Slowed`, `Silenced`, `Poisoned`, `Diseased`, `Cursed`, `Corrupted` | `buff` | the buff that puts it in that state; NULL when none does (below) |
 | `Aggressive` | bool | its PlayerState has 4 or 8, as MQ tests it |
 | `Primary`, `Secondary` | int | the model number of what it holds in the primary and secondary hand |
+| `Equipment[slot]` | int | the model number worn in a slot, 0 when bare: `head`, `chest`, `arms`, `wrists`, `hands`, `legs`, `feet`, `primary`, `offhand`, or 0..8; NULL for another slot |
 | `Body` | `body` | its body type, by name (`Humanoid`, `Undead`, ...) |
 | `Mount` | `spawn` | the mount it rides; NULL when none |
 
@@ -209,6 +212,7 @@ character's name.
 | Member | Gives | What |
 |---|---|---|
 | `Name`, `Level`, `Class`, `Race`, `Deity` | | from the player's profile |
+| `GuildID` | int | the player's guild id; -1 for none (`Guild` gives the name) |
 | `PctHPs`, `CurrentHPs`, `MaxHPs` | int | real values, the items' HP included (as the windows show them) |
 | `PctMana`, `CurrentMana`, `MaxMana` | int | |
 | `PctEndurance`, `CurrentEndurance`, `MaxEndurance` | int | |
@@ -536,8 +540,11 @@ client):
 - `TradeWnd` (with a player), `GiveWnd` (with an NPC);
 - `ConfirmationDialogBox`, `LargeDialogWindow`, `TaskSelectWnd`, `RespawnWnd`, `ProgressionSelectionWnd`,
   `TaskTemplateSelectWnd`;
-- `pack1`..`pack10`: TRUE while that slot holds a bag. A Hailstone bag's slots can be clicked with its window closed,
-  which is what a script opens it for.
+- `pack1`..`pack10`, as MacroQuest's: the window of the bag in that general slot (`Pack1`..`Pack10`), TRUE while it
+  shows, FALSE without a bag or with its window closed. With no UI loaded, TRUE while the slot holds a bag (its
+  slots can be clicked with the window closed, which is what a script opens it for).
+- `bank1`..`bank24` (the window of the bag in that bank slot, `BankPack<n>`) and `enviro` (the open world container's,
+  `WorldContainer`), as MacroQuest's. `/notify` takes these names too.
 
 Any other name asks the client's stock windows (their own open state, kept whether or not anything is drawn), and
 is FALSE for a window the client does not have.
@@ -639,6 +646,7 @@ them. These commands come from MacroQuest rather than the game:
 | `/echo text` | a line in the chat window |
 | `/target id N` \| `clear` \| `mycorpse` \| `myself` \| a search | targets (nothing, or `myself`: you) |
 | `/face` [target] \| `id N` \| `heading H` \| `loc y,x` \| a search [`fast`] | turns to face (a heading is taken modulo 360; a heading or loc that is not a finite number turns nothing) |
+| `/look <angle>` | looks up (to 128) or down (to -128), 0 level; past 128 either way refused with a chat line |
 | `/keypress <command> [hold\|release]` | presses a key command by the game's name: `forward`, `jump`, `hot1_1`, ... |
 | `/squelch <cmd>` | runs the command without its chat output |
 | `/docommand <cmd>` | runs the command (useful after `${...}` builds it) |
@@ -775,7 +783,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 |---|---|
 | `hooks{name = fn, ...}` | answers the core's questions (below) |
 | `set_active(on)` | the hooks, switches and vitals apply only while active (the default). Turn it off until the script has seen its server |
-| `set_flag(name [, on])` | a rule switch: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure` (as [`HAILSTONE_FLAG_*`](#constants)) |
+| `set_flag(name [, on])` | a rule switch: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure`, `block_fast_camp` (as [`HAILSTONE_FLAG_*`](#constants); `block_fast_camp` is `BLOCK_CLIENT_FAST_CAMP`) |
 | `set_player_classes(mask)` | the player's classes, bit c-1 for class c (multiclass) |
 | `set_character_classes(name, mask)` | a character's classes at character select; 0 removes them |
 | `set_class_name(class_id, name [, short_name])` | the server's name for a player class (1-16) and its short name ("Vanguard", "VAN"), shown wherever the client names the class (display only); nil or `""` the stock one. At most 32 and 4 bytes, no control characters, else an error. Dropped when the script stops, loses `extend` or the session leaves the server; the latest caller wins ([plugins.md "Class names"](plugins.md#class-names)) |
@@ -1046,7 +1054,7 @@ rectangle (`u0, v0, u1, v1`).
 | PopStyleVar | ([n=1]) → — | Pops no more than the window's code pushed |
 | PushStyleVars | ({idx,x,y\|false, …}) → n | |
 | GetStyleAlpha | () → number | The style's opacity now, a disabled scope's included |
-| PushFont | ([fontIndex=3]) → — | EQ UI font 1..6 |
+| PushFont | ([fontIndex=3 [, px]]) → — | EQ UI font 1..6; px (Hailstone): its face at px pixels at UI scale 1, 4 to 64 |
 | PushChatFont | ([index=2]) → — | Chat font 0..10. Pop with PopFont |
 | PopFont | () → — | Pops no more than the window's code pushed |
 | ChatFontSize | ([index=2]) → px | |
@@ -1113,7 +1121,7 @@ plus `cooldown` (0..1 of the recast left) on the slot readers while a recast run
 | AltCurrencies | ([showMissing]) → {{name, count, icon, maxStack}} | Alternate currencies in the InventoryWindow list's order | — |
 | UiTexture | (file) → tex, w, h \| nil | Texture from uifiles/default | — |
 | UiAnimation | (name) → tex, u0, v0, u1, v1, w, h \| nil | First frame of a named installed XML animation, with its authored dimensions | — |
-| Option | (name) → int\|nil | Client option value (ui/<pack>/options.lua) | — |
+| Option | (name) → int\|nil | Client option value (ui/<pack>/options.lua). `fast_camp_blocked` (read only) is 1 while the server's rules (`[camping] client_fast_camp = off`) or an add-on's `block_fast_camp` turn Fast Camp off; `fast_camp` then reads 0 and SetOption leaves the saved choice alone | — |
 | SetOption | (name, int) → — | Change, apply and save a client option | commands |
 | OptionChoices | (name) → {string} | Choices the client lists for an option (e.g. "resolution") | — |
 | PlaySoundTest | (name) → bool | Plays one of the Individual Sounds options (`own_footsteps`, `pet_footsteps`, `other_footsteps`, `open_bag`, `open_bank`, `money`, `thunder`, `equip`, `creature_ambient`, `beep`: the chosen Beep sound) once at its volume; false for another name | — |
@@ -1195,7 +1203,7 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 |---|---|---|---|
 | GemTint | (name, child) → r, g, b, a | Spell gem tint by category | — |
 | GemOverlay | (name, child, y0, y1) → top, r, g, b, a \| nil | Gem cool-down rectangle | — |
-| GemInfo | (name, child [, into [, y0, y1]]) → t | All gem looks in one call: {shown, tooltip, tex,u0,v0,u1,v1, tintR..tintA, overlay, coolR..coolA, top}. `into` is filled only when it has no metatable (else a new table) | — |
+| GemInfo | (name, child [, into [, y0, y1]]) → t | All gem looks in one call: {shown, tooltip, tex,u0,v0,u1,v1, tintR..tintA, overlay, coolR..coolA, top, left}. `left` gives the recast overlay's remaining milliseconds, or 0 while idle. `into` is filled only when it has no metatable (else a new table) | — |
 | ButtonCoolDown | (name, child, y0, y1) → top, r, g, b, a, remainingMs, reuseMs | A button's cool-down rectangle (nil when idle); combat ability buttons add remaining and focus-adjusted reuse ms (0 when idle or unknown). A shared timer's remaining time can exceed this ability's reuse | — |
 | BuffSlot | (name, child [, overlays [, removalDetails]]) → spellId, msLeft, name, beneficial, fade [, counter,cr,cg,cb, limit,lr,lg,lb] [, petId, slot] \| nil | Buff on a buff button. msLeft < 0 = permanent. `removalDetails` appends the entity ID and server slot of a removable pet buff, or two nils. | — |
 | BuffOverlay | (name, child, "timer"\|"counter"\|"limit") → text, r, g, b \| nil | Overlay text on a buff button | — |
@@ -1226,7 +1234,7 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | ClickSlot | (slot, bagSlot\|nil, "left"\|"leftheld"\|"right"\|phase [, outside]) → ok | Game slot logic: pick up, drop, swap, split, use | actions |
 | HasSlot | (slot, bagSlot\|nil) → bool | ClickSlot can act there now: in game, a possessions slot 0..33, and with bagSlot a place inside the bag that general slot holds (empty places count) | — |
 | SlotItem | (name, child) → item\|nil | Item in a window's item slot (loot, bank, trade…; `MerchantWnd` `ItemList:<row>` a merchant's row, `ItemDisplayWindow` `Hailstone_Item` the shown item) | — |
-| BagInfo | (bagWindow) → name, slots, combine, where, slot \| nil | "Bag1".."Bag36" or "WorldContainer". where: "inventory", "bank" or "other" | — |
+| BagInfo | (bagWindow) → name, slots, combine, where, slot \| nil | "Pack1".."Pack10" (general slots 23..32), "BankPack1".."BankPack24", "SharedBankPack1".."SharedBankPack2" or "WorldContainer". where: "inventory", "bank" or "other" | — |
 | BagSlotItem | (bagWindow, index) → item\|nil | Item in a bag slot (0-based) | — |
 | BagSlotClick | (bagWindow, index [, button [, outside]]) → ok | Slot logic on a bag slot | actions |
 | PlaceClick | (place, "left"\|"open") → ok | Slot logic at a place string "i:29:3" / "b:0:2" | actions |
@@ -1352,7 +1360,7 @@ achievement and reward-selection APIs.
 | ShowSpell | (id [, temporary]) → — | Open the spell display window | commands |
 | SpellDetails | (id) → title, stml \| nil | Spell display text | — |
 | DisplaySpellId | (n) → spellId\|nil | Spell id of the nth open spell display (1-based) | — |
-| DisplayItemData | (n) → {id, icon, name, lore, value, stackCount, damage, delay, itemType, favor, scrollSpell, focusSpell, procSpell, wornSpell, clickSpell} \| nil | nth open item display's data (`stack_count` and `item_type` are kept too); the spell fields are its effects' spell IDs, 0 for none | — |
+| DisplayItemData | (n) → {id, icon, name, lore, value, stackCount, damage, delay, itemType, favor, scrollSpell, focusSpell, procSpell, procRate, procLevel, wornSpell, clickSpell} \| nil | nth open item display's data (`stack_count` and `item_type` are kept too); the spell fields are its effects' spell IDs, 0 for none; `procRate` is the proc's rate modifier and `procLevel` the level it needs to proc, both 0 without a proc | — |
 | SpellSets | () → {{name, inUse, spells={id\|-1 ×12}} ×10} | Spell sets | — |
 | SaveSpellSet | (name [, spells]) → n\|nil | Save the gems (or the given spells) as a set | commands |
 | EditSpellSet | (n, name, spells) → n\|nil | Rename a set and replace its spells | commands |
@@ -1404,6 +1412,8 @@ achievement and reward-selection APIs.
 | ChatSetFont | (slot, font) → — | Tab font index | commands |
 | ChatTimestamps | (slot) → format | The timestamp format of the tab that is up (`off`, `12h-seconds`, `24h-minutes`, `24h-seconds`), for ChatText's `stamps`. A tab with none of its own follows the pack's old shared `chat.timestamps` | — |
 | ChatSetTimestamps | (slot, format) → — | The tab's own timestamp format (`true` and `"1"` are `24h-seconds`, anything else off), kept in the UI ini | commands |
+| ChatFontFace | (slot) → face | The font face of the tab that is up, a family of the UI font list; `""` for the UI's own | — |
+| ChatSetFontFace | (slot, face) → — | The tab's own font face (`""` or nil: the UI's), kept in the UI ini | commands |
 | ChatDefaultChannels | () → {names} | Channel menu items (0-based order) | — |
 | ChatSetDefault | (slot, index) → — | Default channel for the tab | commands |
 | ChatClear | (slot [, tab]) → — | Empty the tab that is up, or the given one | commands |
@@ -1810,7 +1820,7 @@ so a plugin built against an older SDK keeps working. Names are copied in, cut t
 | `HAILSTONE_CAP_*` | `READ` 0x001, `COMMANDS` 0x002, `TARGET` 0x004, `ACTIONS` 0x008, `MOVE` 0x010, `CHAT` 0x020, `EVENTS` 0x040, `UI` 0x080, `PACKETS` 0x100, `EXTEND` 0x200, `LOGIN` 0x400, `NET` 0x800, `WEB` 0x1000 |
 | `GAMESTATE_*` | `PRECHARSELECT` -1, `CHARSELECT` 1, `CHARCREATE` 2, `INGAME` 5, `LOGGINGIN` 253, `UNLOADING` 255 |
 | `HAILSTONE_STREAM_*`, `HAILSTONE_IN` / `_OUT` | `WORLD` 0, `ZONE` 1; `IN` 0 (from the server), `OUT` 1 |
-| `HAILSTONE_FLAG_*` | `WIDE_ITEM_LINKS` 0x01, `ITEMS_ANY_CLASS` 0x02, `HIDE_ANY_CLASS` 0x04, `AA_ANY_LEVEL` 0x08, `AA_TRAIN_ALL` 0x10, `AUGMENT_CLASSES` 0x20, `RESEARCH_CLASSES` 0x40, `FOCUS_CLASSES` 0x80, `BACKSTAB_EITHER_HAND` 0x100, `SOLO_ADVENTURE` 0x200 |
+| `HAILSTONE_FLAG_*` | `WIDE_ITEM_LINKS` 0x01, `ITEMS_ANY_CLASS` 0x02, `HIDE_ANY_CLASS` 0x04, `AA_ANY_LEVEL` 0x08, `AA_TRAIN_ALL` 0x10, `AUGMENT_CLASSES` 0x20, `RESEARCH_CLASSES` 0x40, `FOCUS_CLASSES` 0x80, `BACKSTAB_EITHER_HAND` 0x100, `SOLO_ADVENTURE` 0x200, `BLOCK_CLIENT_FAST_CAMP` 0x400 |
 | `HAILSTONE_VITAL_*` | `MAX_HP` 0x01, `CUR_HP` 0x02, `MAX_MANA` 0x04, `CUR_MANA` 0x08, `MAX_ENDURANCE` 0x10, `CUR_ENDURANCE` 0x20 |
 | `HAILSTONE_SLOT_CURSOR` | 33 |
 | `HAILSTONE_TCP_MAX` | 8 |

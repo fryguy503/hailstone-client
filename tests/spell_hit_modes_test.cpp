@@ -42,8 +42,10 @@ net::AppPacket special(std::string_view text, std::uint32_t color, std::uint8_t 
     return {net::to_wire(net::Op::SpecialMesg), writer.take()};
 }
 
-std::string read_hit_log(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
+// The chat log once its writer's thread has put every line so far in the file.
+std::string read_hit_log(net::GameConnection& conn) {
+    Access::flush_chat_log(conn);
+    std::ifstream file(conn.chat_log_path(), std::ios::binary);
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
@@ -112,7 +114,7 @@ TEST_CASE("Spell hit modes: decoded packets change display while logs and hooks 
             }
             REQUIRE_FALSE(incoming.empty());
             CHECK(incoming.back() == sample.full);
-            CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + sample.full + "\n"));
+            CHECK(read_hit_log(conn).ends_with("] " + sample.full + "\n"));
             char recent[4096]{};
             log::copy_recent_lines(recent, sizeof recent);
             CHECK(std::string(recent).find("chat: " + sample.full) != std::string::npos);
@@ -127,7 +129,7 @@ TEST_CASE("Spell hit modes: decoded packets change display while logs and hooks 
         auto event = conn.poll_chat();
         REQUIRE(event);
         CHECK(event->text == incoming.back());
-        CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + event->text + "\n"));
+        CHECK(read_hit_log(conn).ends_with("] " + event->text + "\n"));
     }
 }
 
@@ -171,7 +173,7 @@ TEST_CASE("Spell hit modes: raw and generic combat packets shorten display and p
                 modes.fill(2);
                 modes[static_cast<std::size_t>(fixture.kind)] = mode;
                 conn.set_spell_hit_modes(modes);
-                const auto before = read_hit_log(conn.chat_log_path());
+                const auto before = read_hit_log(conn);
                 Access::handle_zone(conn, generic ? formatted(6688, {fixture.full}, fixture.color)
                                                   : special(fixture.full, fixture.color));
                 auto event = conn.poll_chat();
@@ -182,7 +184,7 @@ TEST_CASE("Spell hit modes: raw and generic combat packets shorten display and p
                 CHECK(event->text == (mode == 0 ? fixture.full : mode == 1 ? fixture.compact : fixture.amount));
                 REQUIRE_FALSE(incoming.empty());
                 CHECK(incoming.back() == fixture.full);
-                const auto added = read_hit_log(conn.chat_log_path()).substr(before.size());
+                const auto added = read_hit_log(conn).substr(before.size());
                 CHECK(added.ends_with("] " + fixture.full + "\n"));
                 const auto first = added.find(fixture.full);
                 REQUIRE(first != std::string::npos);
@@ -257,7 +259,7 @@ TEST_CASE("Spell hit modes: unrelated ids, malformed generic packets and dialogu
         REQUIRE_FALSE(conn.poll_chat());
         CHECK(event->text == fixture.full);
         CHECK(event->color == fixture.color);
-        CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + fixture.full + "\n"));
+        CHECK(read_hit_log(conn).ends_with("] " + fixture.full + "\n"));
     }
     net::ChannelMessage say;
     say.sender = "Groupie";
@@ -296,15 +298,15 @@ TEST_CASE("Spell hit modes: raw and generic combat text respects hook replacemen
         auto event = conn.poll_chat();
         REQUIRE(event);
         CHECK(event->text == "replacement full line");
-        CHECK(read_hit_log(conn.chat_log_path()).ends_with("] replacement full line\n"));
+        CHECK(read_hit_log(conn).ends_with("] replacement full line\n"));
     }
     drop = true;
-    const auto before = read_hit_log(conn.chat_log_path());
+    const auto before = read_hit_log(conn);
     for (const auto& packet : {special(full, 375), formatted(6688, {full}, 375)}) {
         Access::handle_zone(conn, packet);
         CHECK_FALSE(conn.poll_chat());
     }
-    CHECK(read_hit_log(conn.chat_log_path()) == before);
+    CHECK(read_hit_log(conn) == before);
 }
 
 TEST_CASE("Spell hit modes: stock EQEmu's caster-less heal message follows Healing") {
@@ -324,7 +326,7 @@ TEST_CASE("Spell hit modes: stock EQEmu's caster-less heal message follows Heali
         REQUIRE(event);
         CHECK(event->color == 283);
         CHECK(event->text == (mode == 0 ? full : mode == 1 ? std::string("You: 42 heal") : std::string("42")));
-        CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + full + "\n"));
+        CHECK(read_hit_log(conn).ends_with("] " + full + "\n"));
     }
 }
 
@@ -359,7 +361,7 @@ TEST_CASE("Spell hit modes: numeric OP_Damage landings retain full logs and nonn
             REQUIRE(spell);
             const auto full = game::spell_hit_message(conn.strings(), conn.world(), *spell, 1, damage);
             REQUIRE(full);
-            CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + *full + "\n"));
+            CHECK(read_hit_log(conn).ends_with("] " + *full + "\n"));
             if (mode == 0 || damage == 0) CHECK(event->text == *full);
             else if (mode == 2) CHECK(event->text == (damage > 0 ? "32" : "64"));
             else CHECK(event->text != *full);
@@ -403,7 +405,7 @@ TEST_CASE("Hit modes: existing melee modes preserve complete log lines") {
         auto event = conn.poll_chat();
         REQUIRE(event);
         CHECK(event->text == game::report_hit_line(conn.strings(), *full, mode));
-        CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + full->text + "\n"));
+        CHECK(read_hit_log(conn).ends_with("] " + full->text + "\n"));
         hit.damage = 0;
         const auto miss = game::damage_report(conn.strings(), conn.world(), hit.target, hit.source,
                                                 hit.type, hit.damage, hit.special);
@@ -412,7 +414,7 @@ TEST_CASE("Hit modes: existing melee modes preserve complete log lines") {
         event = conn.poll_chat();
         REQUIRE(event);
         CHECK(event->text == game::report_hit_line(conn.strings(), *miss, mode));
-        CHECK(read_hit_log(conn.chat_log_path()).ends_with("] " + miss->text + "\n"));
+        CHECK(read_hit_log(conn).ends_with("] " + miss->text + "\n"));
     }
 }
 
@@ -438,5 +440,5 @@ TEST_CASE("Spell hit modes: chat hook rewrites remain authoritative") {
     auto event = conn.poll_chat();
     REQUIRE(event);
     CHECK(event->text == "replacement full line");
-    CHECK(read_hit_log(conn.chat_log_path()).ends_with("] replacement full line\n"));
+    CHECK(read_hit_log(conn).ends_with("] replacement full line\n"));
 }

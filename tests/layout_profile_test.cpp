@@ -149,16 +149,23 @@ TEST_CASE("Layout profiles: restoring placement and chat leaves unrelated charac
     IniFile before;
     before.parse("[GroupWindow]\nXPosWindowed=42\nWidthWindowed=200\nOptions=3\n"
                  "[ChatManager]\nChatWindow0_Name=Raid\nNumWindows=0\n"
-                 "[Main]\nContextMenus=0\n[PetInfoWindow]\nPetButtonState=1\n");
+                 "[Main]\nContextMenus=0\n[PetInfoWindow]\nPetButtonState=1\n"
+                 "[HotButtonWnd6]\nHotbarShiftPage=8\n[HotButtonWnd10]\nHotbarStartPage=10\n"
+                 "[HotButtonWnd11]\nHotbarStartPage=9\n");
     const auto snapshot = ui::capture_layout_windows(before);
     CHECK(snapshot.get_int("GroupWindow", "XPosWindowed", 0) == 42);
     CHECK_FALSE(snapshot.get("GroupWindow", "Options"));
     CHECK_FALSE(snapshot.get("Main", "ContextMenus"));
+    CHECK(snapshot.get_int("HotButtonWnd6", "HotbarShiftPage", 0) == 8);
+    CHECK(snapshot.get_int("HotButtonWnd10", "HotbarStartPage", 0) == 10);
+    CHECK_FALSE(snapshot.get("HotButtonWnd11", "HotbarStartPage"));
     IniFile current = before;
     current.set_int("GroupWindow", "XPosWindowed", 777);
     current.set_int("RaidWindow", "XPosWindowed", 1);
     current.set_int("GroupWindow", "Options", 11);
     current.set("ChatManager", "ChatWindow1_Name", "Old tab");
+    current.set_int("HotButtonWnd6", "HotbarShiftPage", 1);
+    current.set_int("HotButtonWnd6", "HotbarPetPage", 3);
     const auto restored = ui::replace_layout_windows(std::move(current), snapshot);
     CHECK(restored.get_int("GroupWindow", "XPosWindowed", 0) == 42);
     CHECK(restored.get_int("GroupWindow", "Options", 0) == 11);
@@ -166,4 +173,6 @@ TEST_CASE("Layout profiles: restoring placement and chat leaves unrelated charac
     CHECK_FALSE(restored.get("RaidWindow", "XPosWindowed"));
     CHECK_FALSE(restored.get("ChatManager", "ChatWindow1_Name"));
     CHECK(restored.get_string("ChatManager", "ChatWindow0_Name") == "Raid");
+    CHECK(restored.get_int("HotButtonWnd6", "HotbarShiftPage", 0) == 8);
+    CHECK_FALSE(restored.get("HotButtonWnd6", "HotbarPetPage"));
 }

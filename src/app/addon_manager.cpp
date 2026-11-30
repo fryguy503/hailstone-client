@@ -6,6 +6,7 @@
 #include <fstream>
 #include <set>
 #include <system_error>
+#include <utility>
 
 #include "app/update_install.h"
 #include "core/addon_source.h"
@@ -111,6 +112,8 @@ AddonManager::AddonManager(AddonsEnv env) : env_(std::move(env)) {
 }
 
 AddonManager::~AddonManager() {
+    // An install or a removal under way is finished, not cut off (the journal would undo it at the next start).
+    wait_moves();
     {
         std::lock_guard lock(mutex_);
         stop_ = true;
@@ -346,17 +349,100 @@ std::string AddonManager::manifest_problem(const AddonManifest& m, std::uint32_t
 void AddonManager::inspect(std::string link, std::optional<AddonExpect> expect) {
     {
         Changing lock(*this);
+        dependency_cards_.clear();
+        dependency_offered_.clear();
+        dependency_errors_.clear();
+    }
+    inspect_card(std::move(link), std::move(expect), {});
+}
+
+std::vector<AddonOfferNeed> AddonManager::offer_needs(const AddonManifest& m) {
+    std::vector<AddonOfferNeed> out;
+    if (m.dependencies.empty()) return out;
+    // What is there: being installed first (an update's newer version), then installed, then put in by hand. Only
+    // scripts and plugins meet a dependency.
+    std::vector<AddonNode> present;
+    std::optional<AddonIndex> index;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& r : status_.addons)
+            if ((r.state == AddonState::Downloading || r.state == AddonState::Ready) &&
+                (r.addon.kind == AddonKind::Script || r.addon.kind == AddonKind::Plugin))
+                present.push_back({r.addon.name, parse_version(r.new_version), {}});
+        index = status_.index;
+    }
+    const auto installed = read_installed_addons(env_.data_dir);
+    for (const auto& a : installed)
+        if (a.kind == AddonKind::Script || a.kind == AddonKind::Plugin)
+            present.push_back({a.name, parse_version(a.version), {}});
+    for (const auto& h : manual_addons({env_.data_dir}, installed)) present.push_back({h.name, std::nullopt, {}});
+
+    for (const auto& dep : m.dependencies) {
+        AddonOfferNeed need;
+        need.dependency = dep;
+        const std::string verb = dep.required ? "Needs " : "Can use ";
+        const std::string what = dep.min_version ? dep.name + " " + dep.min_version_text + " or later" : dep.name;
+        const auto problem = addon_dependency_unmet(dep, present);
+        need.met = !problem;
+        if (index)
+            for (const auto& e : index->addons)
+                if (iequal(e.name, dep.name)) {
+                    need.link = e.source;
+                    need.expect = AddonExpect{e.name, e.key};
+                    break;
+                }
+        if (need.link.empty()) need.link = dep.source;
+        if (need.met) {
+            need.text = verb + what + ": installed.";
+        } else if (need.expect) {
+            need.text = verb + what + ": offered after this one, from Hailstone's add-on index.";
+        } else if (!need.link.empty()) {
+            need.text = verb + what + ": offered after this one, from " + need.link + ".";
+        } else {
+            need.text = verb + what + ", which is not in Hailstone's add-on index: install it yourself.";
+        }
+        if (!dep.required && !need.met) need.text += " It is optional.";
+        out.push_back(std::move(need));
+    }
+    return out;
+}
+
+bool AddonManager::next_dependency_card() {
+    DependencyCard card;
+    {
+        Changing lock(*this);
+        if (dependency_cards_.empty()) {
+            // The chain is done: what could not be looked at is said last, where the player sees it.
+            if (!dependency_errors_.empty()) {
+                status_.message = std::exchange(dependency_errors_, {});
+                status_.message_error = true;
+                ++status_.message_serial;
+            }
+            return false;
+        }
+        card = std::move(dependency_cards_.front());
+        dependency_cards_.pop_front();
+    }
+    inspect_card(std::move(card.link), std::move(card.expect), std::move(card.needed_by));
+    return true;
+}
+
+void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by) {
+    {
+        Changing lock(*this);
         status_.inspecting = true;
         status_.offer.reset();
-        status_.message = "Looking at " + link + "...";
+        status_.message = needed_by.empty() ? "Looking at " + link + "..."
+                                            : "Looking at " + link + ", which " + needed_by + " names...";
         status_.message_error = false;
         ++status_.message_serial;
     }
-    post([this, link = std::move(link), expect = std::move(expect)] {
+    post([this, link = std::move(link), expect = std::move(expect), needed_by = std::move(needed_by)] {
         std::string error;
         AddonOffer offer;
         offer.link = link;
         offer.suggested = expect.has_value();
+        offer.needed_by = needed_by;
         auto source = parse_addon_link(link, &error);
         std::optional<std::pair<AddonManifest, std::string>> got;
         if (source) {
@@ -367,6 +453,16 @@ void AddonManager::inspect(std::string link, std::optional<AddonExpect> expect) 
         if (!got) {
             Changing lock(*this);
             status_.inspecting = false;
+            // A dependency's card that cannot be had: the next one is offered, and this is said at the end.
+            if (!needed_by.empty()) {
+                if (!dependency_errors_.empty()) dependency_errors_ += " ";
+                dependency_errors_ += needed_by + " names " + link + ", which could not be looked at: " + error + ".";
+            }
+        }
+        if (!got && !needed_by.empty()) {
+            log::warn("Add-ons: {} names {}: {}", needed_by, link, error);
+            next_dependency_card();
+            return;
         }
         if (!got) return say(error, true);
         offer.manifest = std::move(got->first);
@@ -396,6 +492,7 @@ void AddonManager::inspect(std::string link, std::optional<AddonExpect> expect) 
         } else if (offer.blocked.empty()) {
             offer.blocked = addon_name_taken(env_.data_dir, installed, m.kind, m.name);
         }
+        offer.needs = offer_needs(m);
         Changing lock(*this);
         status_.inspecting = false;
         status_.offer = std::move(offer);
@@ -501,8 +598,18 @@ void AddonManager::browse(bool again) {
 }
 
 void AddonManager::cancel_offer() {
-    Changing lock(*this);
-    status_.offer.reset();
+    bool chain = false;
+    {
+        Changing lock(*this);
+        chain = status_.offer && !status_.offer->needed_by.empty();
+        status_.offer.reset();
+        if (!chain) {
+            dependency_cards_.clear();
+            dependency_offered_.clear();
+            dependency_errors_.clear();
+        }
+    }
+    if (chain) next_dependency_card();
 }
 
 std::optional<AddonManager::Staged> AddonManager::download(const AddonManifest& m, const std::string& manifest_url,
@@ -570,6 +677,7 @@ std::optional<AddonManager::Staged> AddonManager::download(const AddonManifest& 
     a.files = std::move(*files);
     a.required_tlos = m.required_tlos;
     a.suggested_tlos = m.suggested_tlos;
+    a.dependencies = m.dependencies;
     return Staged{std::move(a), file};
 }
 
@@ -620,11 +728,29 @@ void AddonManager::install_offer(bool older_ok) {
         s.addon.description = m.description;
         s.addon.required_tlos = m.required_tlos;
         s.addon.suggested_tlos = m.suggested_tlos;
+        s.addon.dependencies = m.dependencies;
     }
     s.state = AddonState::Downloading;
     s.new_version = m.version_text;
     s.error.clear();
     set_row(s);
+    // Its dependencies not yet there, each on its own card after this one: a chain the player started with their
+    // own card begins afresh, and each name is offered once in it.
+    {
+        Changing lock(*this);
+        if (offer->needed_by.empty()) {
+            dependency_cards_.clear();
+            dependency_offered_.clear();
+            dependency_errors_.clear();
+        }
+        dependency_offered_.insert(lower(m.name));
+        for (const auto& need : offer->needs) {
+            if (need.met || need.link.empty() || dependency_offered_.contains(lower(need.dependency.name))) continue;
+            if (dependency_cards_.size() >= kMaxDependencyCards) break;
+            dependency_offered_.insert(lower(need.dependency.name));
+            dependency_cards_.push_back({m.name, need.dependency.name, need.link, need.expect});
+        }
+    }
     post([this, offer = std::move(*offer), s, update]() mutable {
         std::string error;
         auto a = download(offer.manifest, offer.manifest_url, offer.source, offer.caps,
@@ -641,6 +767,7 @@ void AddonManager::install_offer(bool older_ok) {
         std::erase_if(staged_, [&](const Staged& st) { return iequal(st.addon.name, a->addon.name); });
         staged_.push_back(std::move(*a));
     });
+    next_dependency_card();
 }
 
 void AddonManager::check_updates(bool now) {
@@ -801,12 +928,17 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
 }
 
 void AddonManager::set_auto_update(std::string_view name, bool on) {
+    if (moving()) {
+        say("Add-ons are being installed or removed: switch auto-update again in a moment", true);
+        return;
+    }
     if (!set_addon_auto_update(env_.data_dir, name, on)) return;
     Changing lock(*this);
     if (AddonStatus* r = row(name)) r->addon.auto_update = on;
 }
 
 bool AddonManager::set_enabled(std::string_view name, bool on) {
+    if (moving()) return false;
     if (!set_addon_enabled(env_.data_dir, name, on)) return false;
     Changing lock(*this);
     if (AddonStatus* r = row(name)) r->addon.enabled = on;
@@ -815,6 +947,14 @@ bool AddonManager::set_enabled(std::string_view name, bool on) {
 }
 
 bool AddonManager::remove(std::string_view name, std::string* error) {
+    if (moving()) {
+        if (error) *error = "add-ons are being installed or removed: wait a moment";
+        return false;
+    }
+    return remove_now(name, error);
+}
+
+bool AddonManager::remove_now(std::string_view name, std::string* error) {
     {
         Changing lock(*this);
         const AddonStatus* r = row(name);
@@ -844,6 +984,69 @@ bool AddonManager::remove(std::string_view name, std::string* error) {
 bool AddonManager::has_ready() const {
     std::lock_guard lock(mutex_);
     return !staged_.empty();
+}
+
+bool AddonManager::start_moving_locked(std::function<void()> job) {
+    if (status_.moving) return false;
+    // The last mover set moving false as its last step under the lock: what is left of it ends at once.
+    if (mover_.joinable()) mover_.join();
+    status_.moving = true;
+    mover_ = std::thread([this, job = std::move(job)] {
+        platform::CrashStack crash_stack;
+        if (env_.on_move) env_.on_move();
+        job();
+        {
+            Changing lock(*this);
+            status_.moving = false;
+        }
+        moved_.notify_all();
+    });
+    return true;
+}
+
+bool AddonManager::start_install() {
+    Changing lock(*this);
+    if (staged_.empty()) return false;
+    std::string names;
+    for (const auto& st : staged_) names += (names.empty() ? "" : ", ") + st.addon.name;
+    if (!start_moving_locked([this] { install_ready(); })) return false;
+    status_.message = "Installing " + names + "...";
+    status_.message_error = false;
+    ++status_.message_serial;
+    return true;
+}
+
+bool AddonManager::start_remove(std::string name, std::string* error) {
+    Changing lock(*this);
+    const AddonStatus* r = row(name);
+    if (r && (r->state == AddonState::Downloading || r->state == AddonState::Checking)) {
+        if (error) *error = r->addon.name + " is being downloaded: wait a moment";
+        return false;
+    }
+    if (status_.moving) {
+        if (error) *error = "add-ons are being installed or removed: wait a moment";
+        return false;
+    }
+    start_moving_locked([this, name] {
+        std::string why;
+        if (!remove_now(name, &why)) say(name + " was not removed: " + why, true);
+    });
+    status_.message = "Removing " + name + "...";
+    status_.message_error = false;
+    ++status_.message_serial;
+    return true;
+}
+
+bool AddonManager::moving() const {
+    std::lock_guard lock(mutex_);
+    return status_.moving;
+}
+
+void AddonManager::wait_moves() {
+    std::unique_lock lock(mutex_);
+    moved_.wait(lock, [this] { return !status_.moving; });
+    // (the mover's last step was under the lock: joining it now waits for no work)
+    if (mover_.joinable()) mover_.join();
 }
 
 std::vector<std::string> AddonManager::install_ready() {

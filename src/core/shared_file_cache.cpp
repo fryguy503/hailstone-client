@@ -395,4 +395,26 @@ bool SharedFileCache::trim(std::uint64_t target_bytes) try {
     return false;
 }
 
+bool SharedFileCache::clear(const std::filesystem::path& directory) try {
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(directory, ec);
+    if (status.type() == std::filesystem::file_type::not_found) return true;
+    if (ec || directory.empty()) return false;
+    // An instance that maps nothing, so trim(0) skips no blob of its own.
+    return SharedFileCache(Options{directory, 0}).trim(0);
+} catch (const std::filesystem::filesystem_error&) {
+    return false;
+}
+
+std::optional<std::uint64_t> SharedFileCache::disk_bytes(const std::filesystem::path& directory) try {
+    std::error_code ec;
+    if (std::filesystem::symlink_status(directory, ec).type() == std::filesystem::file_type::not_found)
+        return std::uint64_t{0};
+    auto entries = disk_entries(directory);
+    if (!entries) return std::nullopt;
+    return total_size(*entries);
+} catch (const std::filesystem::filesystem_error&) {
+    return std::nullopt;
+}
+
 } // namespace hailstone

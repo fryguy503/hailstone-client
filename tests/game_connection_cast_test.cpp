@@ -41,6 +41,66 @@ std::string spell_line(std::initializer_list<std::pair<int, std::string>> set) {
 
 } // namespace
 
+TEST_CASE("A bard gem shows as pulsing after its initial cast and clears when the song ends") {
+    MockConfig cfg = MockConfig::standard();
+    cfg.characters[0].class_ = 8;
+    Rig rig(cfg);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+
+    constexpr std::uint32_t kSong = 6800;
+    constexpr std::uint32_t kOneShot = 6801;
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(spell_line({{0, "6800"}, {1, "Fixture Song"}, {13, "60000"}, {83, "1"}, {98, "6"},
+                                    {111, "1"}, {122, "3"}, {213, "1"}, {214, "1"}}) + "\n" +
+                         spell_line({{0, "6801"}, {1, "Fixture Recast Song"}, {13, "60000"}, {15, "1000"},
+                                     {83, "1"}, {98, "6"}, {111, "1"}, {122, "3"}, {213, "1"}, {214, "1"}})) == 2);
+    conn.set_spell_table_for_test(table);
+
+    auto& spells = A::spells(conn);
+    const auto start = [&](std::uint32_t id) {
+        spells.gems[0].spell = id;
+        spells.gems[0].ready = 0;
+        spells.recovery_ready = 0;
+        conn.cast_gem(0);
+        REQUIRE(spells.casting.spell == id);
+    };
+    start(kSong);
+    const auto eta = spells.casting.eta_ms;
+    CHECK(conn.pulsing_song(eta - 1) == nullptr);
+    conn.receive_zone_packet_for_test(encode(ManaChange{100, 100, kSong, 1, -1}));
+    CHECK(conn.pulsing_song(eta - 1) == nullptr);
+    CHECK(conn.pulsing_song(eta) == table->get(kSong)); // server without a spell-bar refresh
+
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, kSong, kMemSpellBar}));
+    CHECK(spells.casting.slot == 0xff);
+    CHECK(conn.pulsing_song(eta - 1) == table->get(kSong));
+    conn.receive_zone_packet_for_test(encode(InterruptCast{conn.world().player_id, 12687, {}}));
+    CHECK(conn.pulsing_song(eta) == nullptr);
+    conn.stop_song();
+    CHECK_FALSE(spells.casting.casting());
+
+    start(kSong);
+    CHECK(conn.pulsing_song(spells.casting.eta_ms) == table->get(kSong));
+    conn.receive_zone_packet_for_test(encode(ManaChange{100, 100, kSong, 0, 0}));
+    CHECK(conn.pulsing_song(eta + 60000) == nullptr);
+
+    start(kSong);
+    CHECK(conn.pulsing_song(spells.casting.eta_ms) == table->get(kSong));
+    conn.stop_cast();
+    CHECK(conn.pulsing_song(eta + 60000) == nullptr);
+    conn.stop_song();
+
+    start(kSong);
+    CHECK(conn.pulsing_song(spells.casting.eta_ms) == table->get(kSong));
+    conn.stop_song();
+    CHECK(conn.pulsing_song(eta + 60000) == nullptr);
+
+    start(kOneShot);
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, kOneShot, kMemSpellBar}));
+    CHECK(conn.pulsing_song(spells.casting.eta_ms) == nullptr);
+}
+
 TEST_CASE("Spell casts require sight only for spells that check the selected target") {
     const char* target_type = "5";
     const char* spell_type = "0";

@@ -133,6 +133,7 @@ bool is_stack_blocked(Character* self, const Spell* spell, std::uint8_t caster_c
         spell_level_needed(*spell, 8) < 0xff)
         return false;
     const int count = max_effects(self);
+    const bool skip_blank = q.skip_blank_effects();
     for (int i = 0; i < count; ++i) {
         const Affect* buff = get_effect(i, q);
         const Spell* other = q.spell_by_id(buff->spell_id);
@@ -140,7 +141,7 @@ bool is_stack_blocked(Character* self, const Spell* spell, std::uint8_t caster_c
         if (buff->spell_id == spell->id && spell->stacks_with_self == 0) continue;
         for (std::uint32_t j = 0; j < kSpellSlots; ++j) {
             std::int32_t effect = other->attrib[j];
-            if (effect == kEndOfEffects) break;
+            if (effect == kEndOfEffects && !skip_blank) break;
             if (effect != kStackingBlock) continue;
             std::int32_t blocked = other->base[j];
             std::int32_t at = other->calc[j];
@@ -183,6 +184,7 @@ Affect* find_affect_slot(Character* self, std::int32_t spell_id, Spawn* caster, 
     if (!valid_spell(spell_id)) return nullptr;
     const Spell* spell = q.spell_by_id(spell_id);
     if (!spell) return nullptr;
+    const bool skip_blank = q.skip_blank_effects();
     if (static_cast<std::int32_t>(caster_level) <= 0) {
         level = q.get_level(caster);
         if (bard_cast_bard(spell, caster->class_id) != 0) {
@@ -261,7 +263,10 @@ Affect* find_affect_slot(Character* self, std::int32_t spell_id, Spawn* caster, 
             spell_level_needed(*existing, 8) < 0xff && spell_level_needed(*spell, 8) == 0xff)
             goto next_buff;
         for (j = 0;;) {
-            if (spa_at(existing, j) == 0xfe || spa_at(spell, j) == 0xfe) goto next_buff;
+            if (spa_at(existing, j) == 0xfe || spa_at(spell, j) == 0xfe) {
+                if (skip_blank) goto next_slot; // Hailstone: an empty slot (AffectQueries::skip_blank_effects)
+                goto next_buff;
+            }
             if (spa_at(spell, j) == 0x2d) goto blocked;
             if (bard_only_exempt_spa(spa_at(existing, j)) && spell_level_needed(*existing, 8) != 0xff &&
                 spell_level_needed(*spell, 8) == 0xff)

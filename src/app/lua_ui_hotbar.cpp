@@ -20,6 +20,9 @@
 #include "game/keymap.h"
 #include "game/quantity_dialog.h"
 #include "net/game_connection.h"
+#include "plugin/lua_keep.h"
+#include "ui/lua/lua_host.h"
+#include "ui/settings_revision.h"
 #include "ui/ui_ini.h"
 
 namespace hailstone::app {
@@ -36,6 +39,22 @@ std::array<Bar, game::kHotBars> g_bars;
 
 bool valid_bar(int bar) { return bar >= 0 && bar < game::kHotBars; }
 
+struct PagingField {
+    const char* lua;
+    const char* ini;
+};
+constexpr PagingField kStartingPage{"defaultPage", "HotbarStartPage"};
+constexpr std::array kOverridePages = {
+    PagingField{"shiftPage", "HotbarShiftPage"}, PagingField{"ctrlPage", "HotbarCtrlPage"},
+    PagingField{"altPage", "HotbarAltPage"}, PagingField{"combatPage", "HotbarCombatPage"},
+    PagingField{"petPage", "HotbarPetPage"},
+};
+
+int read_saved_page(const IniFile& ini, std::string_view section, const PagingField& field, int minimum) {
+    const int page = ini.get_int(section, field.ini, minimum);
+    return page >= minimum && page <= game::kHotPages ? page - 1 : minimum - 1;
+}
+
 std::string text(UiHost& host, std::uint32_t id, std::vector<std::string> args = {}) {
     return host.conn ? host.conn->strings().format(id, args) : std::string();
 }
@@ -43,6 +62,14 @@ std::string text(UiHost& host, std::uint32_t id, std::vector<std::string> args =
 std::string screen_of(int bar) { return bar == 0 ? "HotButtonWnd" : "HotButtonWnd" + std::to_string(bar + 1); }
 
 std::string layout_lock_key(int bar) { return "hud.lockLayout." + screen_of(bar); }
+std::string position_lock_key(int bar) { return "hud.lock." + screen_of(bar); }
+std::string button_lock_key(int bar) { return "hud.hotbar." + std::to_string(bar + 1) + ".buttonsLocked"; }
+constexpr std::string_view all_positions_lock = "hud.hotbar.global.positionsLocked";
+constexpr std::string_view all_buttons_lock = "hud.hotbar.global.buttonsLocked";
+
+bool lock_enabled(const UiHost& host, std::string_view key) {
+    return host.layout_setting && host.layout_setting(key) == "1";
+}
 
 // CHotButtonWnd::StoreIniInfo: PercentSize, ShowKeyMap and ShowSpinner ("%d") into the character's UI ini.
 void store(int bar) {
@@ -195,7 +222,7 @@ public:
             // sub_0068e710: hidden, and the owner's WndNotification(this, 0x28, {type, selected}): 0x550040 sets the
             // button's icon (on the page it shows now) and saves.
             open_ = false;
-            if (owner_ && !hot_bar_layout_locked(host, owner_->first) && host.hot_buttons && host.set_hot_button) {
+            if (owner_ && !hot_bar_buttons_locked(host, owner_->first) && host.hot_buttons && host.set_hot_button) {
                 game::HotButton b = host.hot_buttons->current(owner_->first, owner_->second);
                 if (!b.empty()) {
                     b.icon_type = sel_.type();
@@ -283,6 +310,234 @@ int HotBarSetting(lua_State* L) {
     return 1;
 }
 
+// hs.UI.hotbars.SetSetting(bar, name, value): use the same owner as the bar's right-click menu and Gamepad.
+int HotBarSetSetting(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const int bar = held_index(luaL_checkinteger(L, 1));
+    const std::string_view name = luaL_checkstring(L, 2);
+    if (!host || !valid_bar(bar)) return 0;
+    auto& b = g_bars[static_cast<std::size_t>(bar)];
+    bool changed = false;
+    if (b.ini && (name == "ShowKeyMap" || !hot_bar_layout_locked(*host, bar))) {
+        if (name == "PercentSize") {
+            const auto size = luaL_checkinteger(L, 3);
+            if (size >= game::kHotButtonPercentMin && size <= game::kHotButtonPercentMax) {
+                b.settings.percent = static_cast<int>(size);
+                changed = true;
+            }
+        } else if (name == "ShowKeyMap" || name == "ShowSpinner") {
+            luaL_checktype(L, 3, LUA_TBOOLEAN);
+            (name == "ShowKeyMap" ? b.settings.key_map : b.settings.spinner) = lua_toboolean(L, 3) != 0;
+            changed = true;
+        }
+    }
+    if (changed) store(bar);
+    lua_pushboolean(L, changed);
+    return 1;
+}
+
+// rules = hs.UI.hotbars.Paging(bar)   -- Hailstone's paging rules, 1-based pages: defaultPage, shiftPage, ctrlPage,
+// altPage, combatPage, petPage (0: off), and basePage (the page picked by hand) and effectivePage (shown now).
+int HotBarPaging(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const int bar = held_index(luaL_checkinteger(L, 1));
+    if (!host || !host->hot_buttons || !valid_bar(bar)) return 0;
+    const auto& store = *host->hot_buttons;
+    const auto& rules = store.paging_rules(bar);
+    lua_createtable(L, 0, 8);
+    auto put = [L](const char* key, int page) {
+        lua_pushinteger(L, page + 1);
+        lua_setfield(L, -2, key);
+    };
+    put(kStartingPage.lua, rules.start);
+    for (std::size_t i = 0; i < kOverridePages.size(); ++i) put(kOverridePages[i].lua, rules.overrides[i]);
+    put("basePage", store.base_page(bar));
+    put("effectivePage", store.page(bar));
+    return 1;
+}
+
+// hs.UI.hotbars.SetPaging(bar, rules)   -- sets the paging rules (Paging's fields), saved to the character's UI.ini.
+int HotBarSetPaging(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const int bar = held_index(luaL_checkinteger(L, 1));
+    luaL_checktype(L, 2, LUA_TTABLE);
+    if (!host || !host->hot_buttons || !valid_bar(bar)) {
+        lua_pushliteral(L, "Hotbar is unavailable.");
+        return 1;
+    }
+    auto& b = g_bars[static_cast<std::size_t>(bar)];
+    if (!b.ini || !b.ini->loaded()) {
+        lua_pushliteral(L, "No character layout is loaded.");
+        return 1;
+    }
+    auto read = [L](const PagingField& field, int minimum) {
+        lua_pushstring(L, field.lua);
+        lua_rawget(L, 2);
+        int integer = 0;
+        const auto page = lua_tointegerx(L, -1, &integer);
+        lua_pop(L, 1);
+        return integer && page >= minimum && page <= game::kHotPages ? static_cast<int>(page) - 1 : -2;
+    };
+    game::HotBarPagingRules rules;
+    rules.start = read(kStartingPage, 1);
+    for (std::size_t i = 0; i < kOverridePages.size(); ++i) rules.overrides[i] = read(kOverridePages[i], 0);
+    if (rules.start < 0 || std::ranges::find(rules.overrides, -2) != rules.overrides.end()) {
+        lua_pushliteral(L, "Choose a starting page from 1 to 10 and an override from 0 to 10.");
+        return 1;
+    }
+    const auto restore_base = lua_isinteger(L, 3) ? lua_tointeger(L, 3) : 0;
+    if (rules == host->hot_buttons->paging_rules(bar)) {
+        if (restore_base >= 1 && restore_base <= game::kHotPages)
+            host->hot_buttons->set_page(bar, static_cast<int>(restore_base) - 1);
+        return 0;
+    }
+    // Keep the runtime and its saved rules together on write failure. Layout profiles capture these same fields.
+    IniFile saved = b.ini->file();
+    auto put = [&](const PagingField& field, int page, int minimum) {
+        if (page == minimum) saved.erase(b.section, field.ini);
+        else saved.set_int(b.section, field.ini, page + 1);
+    };
+    put(kStartingPage, rules.start, 0);
+    for (std::size_t i = 0; i < kOverridePages.size(); ++i) put(kOverridePages[i], rules.overrides[i], -1);
+    if (!b.ini->replace_file(std::move(saved))) {
+        lua_pushliteral(L, "Could not save the hotbar paging rules.");
+        return 1;
+    }
+    host->hot_buttons->set_paging_rules(bar, rules);
+    ui::bump_settings_revision();
+    if (restore_base >= 1 && restore_base <= game::kHotPages)
+        host->hot_buttons->set_page(bar, static_cast<int>(restore_base) - 1);
+    return 0;
+}
+
+// n = hs.UI.hotbars.SettingsRevision()   -- Hailstone: a count that moves whenever anything the bars' settings are
+// read from changes (the pack's settings, the character's UI ini, the paging rules; ui/settings_revision.h). A pack
+// that keeps the settings it read reads them again only when it moved.
+int HotBarSettingsRevision(lua_State* L) {
+    lua_pushinteger(L, static_cast<lua_Integer>(ui::settings_revision() & 0x7fffffffffffffffu));
+    return 1;
+}
+
+// hs.UI.hotbars.CheckRange(on)   -- Hailstone: whether Info and PageInfo give a spell gem's outOfRange for the rest of
+// this frame (off at each frame's start: UiHost::hot_range_check).
+int HotBarCheckRange(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    if (host) host->hot_range_check = lua_toboolean(L, 1) != 0;
+    return 0;
+}
+
+// context = hs.UI.hotbars.Context()   -- what the paging rules test now: shift, ctrl, alt, combat, pet, target.
+int HotBarContext(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    lua_createtable(L, 0, 6);
+    auto put = [L](const char* key, bool value) {
+        lua_pushboolean(L, value);
+        lua_setfield(L, -2, key);
+    };
+    const auto context = host && host->hot_buttons ? host->hot_buttons->paging_context() : game::HotBarPagingContext{};
+    put("shift", context[0]);
+    put("ctrl", context[1]);
+    put("alt", context[2]);
+    put("combat", host && host->in_game && host->conn && host->conn->in_combat());
+    const auto* conn = host && host->in_game ? host->conn : nullptr;
+    put("pet", conn && conn->pets().focused && conn->world().spawns.contains(conn->pets().focused));
+    put("target", conn && conn->target() && conn->world().spawns.contains(conn->target()));
+    return 1;
+}
+
+// Exact slot contents for a pending swap, using the same 1-based coordinates as PageInfo.
+int HotBarActionSpec(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const int bar = held_index(luaL_checkinteger(L, 1));
+    const int page = held_index(luaL_checkinteger(L, 2));
+    const int slot = held_index(luaL_checkinteger(L, 3));
+    if (!host || !host->in_game || !host->actions) return 0;
+    plugin::LuaScratch<std::optional<std::string>> spec(L);
+    *spec = host->actions->hot_button_spec(bar, page, slot);
+    if (!*spec) {
+        spec.release();
+        return 0;
+    }
+    lua_pushlstring(L, (*spec)->data(), (*spec)->size());
+    spec.release();
+    return 1;
+}
+
+bool read_action_position(lua_State* L, const char* key, ActionsUi::ActionSlot& slot) {
+    lua_pushstring(L, key);
+    lua_rawget(L, -2);
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        return false;
+    }
+    auto read = [L](int index) {
+        lua_rawgeti(L, -1, index);
+        int integer = 0;
+        const auto value = lua_tointegerx(L, -1, &integer);
+        lua_pop(L, 1);
+        return integer ? held_index(value) : -1;
+    };
+    slot = {read(1), read(2), read(3)};
+    lua_pop(L, 1);
+    return valid_bar(slot.bar) && slot.page >= 0 && slot.page < game::kHotPages &&
+           slot.slot >= 0 && slot.slot < game::kHotButtons;
+}
+
+bool read_action_spec(lua_State* L, const char* key, std::string& spec) {
+    lua_pushstring(L, key);
+    lua_rawget(L, -2);
+    std::size_t length = 0;
+    const char* text = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : nullptr;
+    const bool valid = text && length <= 4096;
+    if (valid) spec.assign(text, length);
+    lua_pop(L, 1);
+    return valid;
+}
+
+// ok [, error] = hs.UI.hotbars.SwapActions(moves [, validateOnly]). Each move has from/to coordinates
+// and fromSpec/toSpec for its actual original slots, even when the batch visits a slot more than once.
+int HotBarSwapActions(lua_State* L) {
+    auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const bool validate_only = lua_toboolean(L, 2);
+    auto bad = [L](const char* text) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, text);
+        return 2;
+    };
+    if (!host || !host->in_game || !host->actions || !host->trusted_ui || !ui::lua::LuaUi::caller_tag().empty())
+        return bad("Hotbutton moves are unavailable.");
+    const std::size_t count = lua_rawlen(L, 1);
+    if (count > game::kHotBars * game::kHotPages * game::kHotButtons) return bad("Too many pending hotbutton moves.");
+    plugin::LuaScratch<std::vector<ActionsUi::ActionSwap>> plan(L);
+    plan->resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        lua_rawgeti(L, 1, static_cast<lua_Integer>(i + 1));
+        auto& move = (*plan)[i];
+        const bool valid = lua_istable(L, -1) && read_action_position(L, "from", move.from) &&
+                           read_action_position(L, "to", move.to) && read_action_spec(L, "fromSpec", move.from_spec) &&
+                           read_action_spec(L, "toSpec", move.to_spec);
+        lua_pop(L, 1);
+        if (!valid) {
+            plan.release();
+            return bad("A pending hotbutton move had invalid slot coordinates.");
+        }
+        // The manager checks soft button locks and the override when the draft drag happens. Apply may come later,
+        // after the key was released. A legacy hard lock still vetoes changes to either affected bar.
+        if (hot_bar_layout_locked(*host, move.from.bar) || hot_bar_layout_locked(*host, move.to.bar)) {
+            plan.release();
+            return bad("Unlock the affected bars before applying hotbutton moves.");
+        }
+    }
+    plugin::LuaScratch<std::string> error(L);
+    const bool ok = host->actions->swap_hot_button_actions(*plan, validate_only, *error);
+    lua_pushboolean(L, ok);
+    if (!ok) lua_pushlstring(L, error->data(), error->size());
+    error.release();
+    plan.release();
+    return ok ? 1 : 2;
+}
+
 // ok = hs.HotBarMenu(bar [, x, y])   -- bar 1..10's window menu at x, y (default: the mouse; a pad's bar)
 int HotBarMenu(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
@@ -305,7 +560,7 @@ const HotBarSettings& hot_bar_settings(int bar) {
     return valid_bar(bar) ? g_bars[static_cast<std::size_t>(bar)].settings : kNone;
 }
 
-void load_hot_bar_settings(int bar, ui::UiIni& ini, std::string_view section) {
+void load_hot_bar_settings(int bar, ui::UiIni& ini, std::string_view section, game::HotButtonStore* buttons) {
     if (!valid_bar(bar)) return;
     Bar& b = g_bars[static_cast<std::size_t>(bar)];
     b.ini = &ini;
@@ -319,6 +574,14 @@ void load_hot_bar_settings(int bar, ui::UiIni& ini, std::string_view section) {
     b.settings.percent = read("PercentSize", b.settings.percent);
     b.settings.key_map = read("ShowKeyMap", b.settings.key_map ? 1 : 0) != 0;
     b.settings.spinner = read("ShowSpinner", b.settings.spinner ? 1 : 0) != 0;
+    if (buttons) {
+        game::HotBarPagingRules rules;
+        rules.start = read_saved_page(ini.file(), section, kStartingPage, 1);
+        for (std::size_t i = 0; i < kOverridePages.size(); ++i)
+            rules.overrides[i] = read_saved_page(ini.file(), section, kOverridePages[i], 0);
+        buttons->set_paging_rules(bar, rules);
+    }
+    ui::bump_settings_revision();
 }
 
 void register_hot_bar_window(int bar, StockWindow* window) {
@@ -332,7 +595,17 @@ void unregister_hot_bar_window(int bar, StockWindow* window) {
 }
 
 bool hot_bar_layout_locked(const UiHost& host, int bar) {
-    return host.layout_setting && host.layout_setting(layout_lock_key(bar)) == "1";
+    return lock_enabled(host, layout_lock_key(bar));
+}
+
+bool hot_bar_buttons_locked(const UiHost& host, int bar, bool allow_modifier) {
+    if (hot_bar_layout_locked(host, bar)) return true;
+    if (!lock_enabled(host, all_buttons_lock) && !lock_enabled(host, button_lock_key(bar))) return false;
+    if (!allow_modifier) return true;
+    const std::string modifier = host.layout_setting("hud.hotbar.global.buttonLockOverride");
+    const UiKeys keys = ui_keys();
+    return !((modifier == "Shift" && keys.shift) || (modifier == "Ctrl" && keys.ctrl) ||
+             (modifier == "Alt" && keys.alt));
 }
 
 void open_hot_bar_size(UiHost& host, int bar, float x, float y) {
@@ -358,6 +631,7 @@ void open_hot_bar_menu(UiHost& host, int bar, float x, float y, bool layout_lock
     if (!host.conn || !valid_bar(bar)) return;
     const std::string screen = screen_of(bar);
     const bool locked = hot_bar_layout_locked(host, bar);
+    const bool buttons_locked = hot_bar_buttons_locked(host, bar);
     std::vector<UiHost::MenuRow> rows;
     // 6643 Window: CContextMenuManager's default menu (this client's window menu)
     rows.push_back(row(text(host, game::kStrHbWindow), [&host, screen] { host.window_menu = screen; }));
@@ -375,7 +649,7 @@ void open_hot_bar_menu(UiHost& host, int bar, float x, float y, bool layout_lock
                 ask(host, load ? game::kStrHbAskLoad : game::kStrHbAskDelete, [&host, bar, n, load] {
                     if (!host.actions || !host.conn) return;
                     if (load) {
-                        if (!hot_bar_layout_locked(host, bar)) host.actions->load_hot_button_set(*host.conn, bar, n);
+                        if (!hot_bar_buttons_locked(host, bar)) host.actions->load_hot_button_set(*host.conn, bar, n);
                     } else {
                         host.actions->delete_hot_button_set(*host.conn, n);
                     }
@@ -386,7 +660,7 @@ void open_hot_bar_menu(UiHost& host, int bar, float x, float y, bool layout_lock
     };
     UiHost::MenuRow load = row(text(host, game::kStrHbLoadSet));
     load.submenu = [set_rows] { return set_rows(true); };
-    rows.push_back(sets > 0 && !locked ? std::move(load) : disabled(std::move(load)));
+    rows.push_back(sets > 0 && !buttons_locked ? std::move(load) : disabled(std::move(load)));
     rows.push_back(row(text(host, game::kStrHbSaveSet), [&host, bar] {
         // CTextEntryWnd::Activate(this, 0, 8008, 1, 0x18, ""): its OK (0x26, 1) saves the set
         UiHost::TextEntry e;
@@ -403,11 +677,11 @@ void open_hot_bar_menu(UiHost& host, int bar, float x, float y, bool layout_lock
     rows.push_back(sets > 0 ? std::move(del) : disabled(std::move(del)));
     UiHost::MenuRow clear = row(text(host, game::kStrHbClearAll), [&host, bar] {
         ask(host, game::kStrHbAskClear, [&host, bar] {
-            if (host.actions && host.conn && !hot_bar_layout_locked(host, bar))
+            if (host.actions && host.conn && !hot_bar_buttons_locked(host, bar))
                 host.actions->clear_hot_bar(*host.conn, bar);
         });
     });
-    rows.push_back(locked ? disabled(std::move(clear)) : std::move(clear));
+    rows.push_back(buttons_locked ? disabled(std::move(clear)) : std::move(clear));
     rows.push_back(separator());
     // 0x1964 Button Size: CQuantityWnd at the mouse
     UiHost::MenuRow size = row(text(host, game::kStrHbButtonSize), [&host, bar] {
@@ -439,12 +713,19 @@ void open_hot_bar_menu(UiHost& host, int bar, float x, float y, bool layout_lock
     // menu (0x5536b0) never read it. This lock also keeps the buttons in their slots; off, the bar is as the original's.
     if (layout_lock && host.set_layout_setting) {
         rows.push_back(separator());
-        UiHost::MenuRow lock = row("Lock layout", [&host, bar] {
-            if (!host.set_layout_setting) return;
-            host.set_layout_setting(layout_lock_key(bar), hot_bar_layout_locked(host, bar) ? "0" : "1");
-        });
-        lock.check = locked;
-        rows.push_back(std::move(lock));
+        auto add_lock = [&](std::string label, std::string key) {
+            UiHost::MenuRow lock = row(std::move(label), [&host, key] {
+                if (host.set_layout_setting)
+                    host.set_layout_setting(key, lock_enabled(host, key) ? "0" : "1");
+            });
+            lock.check = lock_enabled(host, key);
+            rows.push_back(std::move(lock));
+        };
+        add_lock("Lock bar position", position_lock_key(bar));
+        add_lock("Lock bar buttons", button_lock_key(bar));
+        add_lock("Lock all positions", std::string(all_positions_lock));
+        add_lock("Lock all buttons", std::string(all_buttons_lock));
+        add_lock("Lock layout", layout_lock_key(bar));
     }
     // 0x1a90 Open New Bar (0x68b6f0): enabled while a bar is hidden; shows the first (its Show stored)
     int hidden = -1;
@@ -487,7 +768,12 @@ void add_hotbar_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
 
 void register_hotbar_api(lua_State* L, UiHost& h) {
     static const luaL_Reg fns[] = {{"IconSelectionIcons", IconSelectionIcons}, {"IconSelectionIcon", IconSelectionIcon},
-                                   {"HotBarSetting", HotBarSetting}, {"HotBarMenu", HotBarMenu}, {nullptr, nullptr}};
+                                   {"HotBarSetting", HotBarSetting}, {"HotBarSetSetting", HotBarSetSetting},
+                                   {"HotBarPaging", HotBarPaging}, {"HotBarSetPaging", HotBarSetPaging},
+                                   {"HotBarActionSpec", HotBarActionSpec}, {"HotBarSwapActions", HotBarSwapActions},
+                                   {"HotBarContext", HotBarContext}, {"HotBarMenu", HotBarMenu},
+                                   {"HotBarSettingsRevision", HotBarSettingsRevision},
+                                   {"HotBarCheckRange", HotBarCheckRange}, {nullptr, nullptr}};
     lua_pushlightuserdata(L, &h);
     luaL_setfuncs(L, fns, 1);
 }

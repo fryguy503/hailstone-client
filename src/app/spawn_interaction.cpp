@@ -6,7 +6,7 @@
 
 namespace hailstone::app {
 
-bool right_click_spawn(net::GameConnection& conn, std::uint32_t id, bool consider_npc) {
+bool right_click_spawn(net::GameConnection& conn, std::uint32_t id, bool consider_npc, bool consider_corpse) {
     const auto& world = conn.world();
     auto found = world.spawns.find(id);
     if (found == world.spawns.end()) return false;
@@ -71,7 +71,9 @@ bool right_click_spawn(net::GameConnection& conn, std::uint32_t id, bool conside
     }
     if (sp.is_corpse) {
         conn.set_target(id);
-        conn.loot(id);
+        // CEverQuest::RightClickedOnPlayer @0x536d80 falls through to its consider when LootCorpse @0x536720
+        // returns 0 (a local refusal: out of range, dead, another corpse open); a sent loot request ends the click.
+        if (!conn.loot(id) && consider_corpse) conn.consider(id);
         return true;
     }
     // CEverQuest::RightClickedOnPlayer @0x537cf8 considers the clicked spawn, preserving the current target.

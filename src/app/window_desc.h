@@ -17,6 +17,9 @@ namespace hailstone::app {
 inline platform::WindowDesc window_desc(const ClientOptions& o, const Config* saved) {
     platform::WindowDesc d{.width = o.window_width, .height = o.window_height};
     d.pad_input_in_background = !o.input_script.empty();
+    d.activate = !o.box_child;
+    d.minimized = o.start_minimized;
+    if (o.window_position) d.position = o.window_position;
     if (o.window_size_given || !saved) return d;
     d.width = std::max(320, saved->get_int("window.width", d.width));
     d.height = std::max(240, saved->get_int("window.height", d.height));

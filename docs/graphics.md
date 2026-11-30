@@ -92,6 +92,28 @@ incomplete enumeration, numeric uncertainty or exhausted work never produce a pl
 None proves visible pixels, lack of occlusion or physical display. `world_geometry_probe` checks recording,
 submission/presentation and PNG readback (winding, blending, depth occlusion, lines) without game assets.
 
+#### Transient plugin geometry: depth-projected markings
+
+When `HAILSTONE_WORLD_DECALS` is available, a plugin can submit a circle, donut, cone, box or cross with a horizontal
+footprint and a world Z range. The renderer snapshots opaque world depth, reconstructs the nearest surface at each
+pixel and shades it inside the footprint. Steep surfaces, empty depth, and surfaces outside that height range receive
+no marking. The caller chooses the height range for the intended floor from the current zone or anchor. With stacked
+floors, the range has to exclude the other layer. A covered surface cannot receive pixels through an overhang.
+
+Opaque actors draw over the markings. The regular translucent pass then draws water and other effects over the scene.
+The marking writes no depth and uses the reactive mask where temporal rendering provides one. The client skips the
+depth snapshot on frames without admitted markings. The limit is 128 marking descriptors per frame.
+
+The submitted descriptor uses the same frame identity and receipt ordering as triangle batches, with a zero vertex
+count. Receipts report command recording and frame submission/presentation. Ground coverage, occlusion, and visibility
+to the player require separate checks. A plugin can choose another warning path when it lacks a usable world scene or
+when the receiver surface cannot be trusted.
+
+Run `world_geometry_probe <shader-directory> <capture.png> 1 fsr1 --decals` for Vulkan readback on asset-free
+flat and sloped ground. The probe also checks an empty floor hole, a steep wall, a second floor outside the Z range,
+a foreground actor and inside/outside samples for each footprint. Repeat with `4 fsr1`, `1 taa`, `1 fsr3` or
+`1 taa-fg` for alternate render paths. Live encounter placement and timing are separate from this fixture.
+
 ## The frame
 
 `render::VkContext` (`src/render/vk_context.h`):
@@ -2517,7 +2539,7 @@ display options):
 
 | Option | Key | Default | What it does |
 |---|---|---|---|
-| `plate_font_face` | `display.plate_font_face` | empty | A system font family (as /fontface lists them); empty or not found: the UI's font. |
+| `plate_font_face` | `display.plate_font_face` | empty | A font family as /fontface lists them (the system's and Hailstone's own `fonts/`); empty or not found: the UI's font. |
 | `plate_font_size` | `display.plate_font_size` | 15 | Points at 100 % UI scale, 8 to 48. |
 | `plate_font_bold` | `display.plate_font_bold` | 0 | The face's bold file; a face with none is struck twice, a pixel apart. |
 | `plate_edge` | `display.plate_edge` | 0 | 0 drop shadow one pixel down and right, 1 dark outline all round, 2 none. |
@@ -2682,7 +2704,7 @@ labels.
 | `display.resolution` | WxH | the desktop's | fullscreen mode (the display's closest); in a window, the Options window's Resolution sets the window's size |
 | `display.vsync` | off, on, adaptive | on | present mode: immediate (else mailbox), FIFO, FIFO relaxed; FIFO when the surface lacks one |
 | `display.max_fps` | -1, 0, 10 .. 1000 | 0 | frame cap; 0 none, -1 Auto (note 3) |
-| `display.background_fps` | -1, 0, 1 .. 1000 | 0 | frame cap while another window has the focus (note 4) |
+| `display.background_fps` | -1, 0, 1 .. 1000 | 30 | frame cap while another window has the focus (note 4) |
 | `display.flora_distance` | units, 400 .. 1200 | 400 | how far flora is drawn (Radial flora) |
 | `display.grass_density` | percent, 25 .. 300 | 100 | how thick Hailstone's lawn grows (`render::lawn_lod_blades`) |
 | `display.zone_flora` | on, off | on | Hailstone's flora for zones with a rules file (Zone flora); zone load |
@@ -2722,7 +2744,8 @@ labels.
    whatever this and `display.max_fps` say. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
    box set's background windows run theirs at least 30 times a second.
 5. `display.texture_folder`: indexed at start, its files read as each zone loads. Set by the Options window's
-   Textures section, the login screen's More options (both packs; from the next start) and Hailstone Texture Studio.
+   Textures section, the login screen's Settings (Modern) or More options (Gamepad; both from the next start) and
+   Hailstone Texture Studio.
 
 ## Roadmap
 

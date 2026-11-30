@@ -269,7 +269,7 @@ private:
     std::vector<MissileActor> missile_actors_;
     std::unordered_map<std::uint32_t, glm::mat4> missile_transforms_;
     std::vector<MissileActor> object_actors_;
-    std::unordered_map<std::uint32_t, glm::mat4> object_transforms_;
+    std::vector<std::pair<std::uint32_t, glm::mat4>> object_transforms_; // by id (update sorts it)
     std::uint32_t next_object_actor_ = kObjectActorBit;
     bool prepared_ = false; // prepare ran this frame (draw clears it)
 };

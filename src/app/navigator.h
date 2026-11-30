@@ -88,11 +88,14 @@ public:
         glm::vec3 feet{0.0f};  // world, the player's feet
         double now = 0.0;      // seconds
         bool can_move = true;  // standing or ducking, not frozen, dead or locked
+        bool sitting = false;  // sitting, and neither dead nor locked: standing up lets it move (SteerOutput::stand)
         bool player_input = false; // the player pressed a movement key: the walk ends (as /follow's does)
         float height = 6.0f;   // the player's AvatarHeight, for the door reach
         bool swimming = false; // the body is in water (BodyWet 5 and up): forward follows the look pitch
+        bool levitating = false; // fly mode 2 or 5: a point below is reached across (PathFollower::set_levitating)
         bool head_under = false; // the eyes are under water (HeadWet): no air
         float air = 1.0f;      // the air left, of the most (1 when unknown)
+        glm::vec3 velocity{0.0f}; // the body's last velocity (units per physics tick): for the trace alone
     };
     // Once a frame: what to steer (inactive: leave the movement alone).
     nav::SteerOutput frame(const Frame& f);
@@ -156,10 +159,21 @@ public:
     void unstick(std::string_view why) override;
     std::string afollow(std::uint32_t id, const nav::AFollowOptions& options) override;
     void afollow_off(std::string_view why) override;
+    void set_afollow_trace(bool on) override;
+    bool afollow_trace() const override { return trace_; }
+    // The trace's line at most this often, but at once when the mode, the walk's corner, a jump or a strafe changes.
+    static constexpr double kTraceSeconds = 0.2;
     // /afollow's trail: a point each time the spawn has moved this far from the last (MQ2AdvPath's spacing); a move
     // further than kAFollowWarp from one frame to the next is a warp (a gate, a summon, a teleporter), not a walk.
     static constexpr float kAFollowSpacing = 5.0f;
     static constexpr float kAFollowWarp = 100.0f;
+    // /afollow in water, near enough across to hold: further than this from the spawn's depth (feet to feet), the
+    // swim goes up or down on the spot (SteerOutput::vertical_only). /follow's tolerance (game::follow_swim_step).
+    static constexpr float kAFollowDepth = 1.0f;
+    // /afollow levitating: the move-down key is held while the trail this far on (or, holding, the spawn) is more
+    // than kAFollowSink under the feet. Hailstone's numbers: past the noise in a spawn's height, short of catching.
+    static constexpr float kAFollowSink = 2.0f;
+    static constexpr float kAFollowSinkAhead = 4.0f;
     void stop(std::string_view why) override;
     void set_paused(bool paused) override;
     // /stick's default distance: this share of the melee range, so the spawn's small moves and the position updates'
@@ -235,6 +249,15 @@ private:
     nav::SteerOutput walk_frame(const Frame& f);
     nav::SteerOutput stick_frame(const Frame& f);
     nav::SteerOutput afollow_frame(const Frame& f);
+    // /afollow holding near enough across: swimming, up or down on the spot to the spawn's depth (inactive when at
+    // it, or the spawn is not in the water); levitating, the move-down key while the spawn is lower.
+    nav::SteerOutput afollow_depth(const Frame& f) const;
+    // set_afollow_trace's line for this frame, when one is due.
+    void trace_frame(const Frame& f, const nav::SteerOutput& out);
+    // A walk, /stick or /afollow that needs to move a player who sits stands them up (SteerOutput::stand), as MQ2Nav
+    // and MQ2MoveUtils, which move by the forward key, do with Allow Auto Stand on; asked at most once a second, so
+    // a stand the game refuses (mesmerized) is not sent every frame.
+    nav::SteerOutput stand_up(const Frame& f);
     bool afollow_current() const; // the spawn followed is still the one given, in this zone
     float afollow_left(const glm::vec3& feet) const; // the trail's flat length from the feet, and the gap to the spawn
     bool doors_on() const { return options_.open_doors && !goal_.no_doors; }
@@ -280,6 +303,8 @@ private:
     std::optional<std::uint8_t> blocking_door(const glm::vec3& from, const glm::vec3& to) const;
     void start_zone(bool use_cache);
     bool water_at(const glm::vec3& p) const; // the zone's regions; false without them
+    // A point (a path corner, a spawn's feet) in the water: water over it (the bottom) or just under it (the surface).
+    bool wet_point(const glm::vec3& p) const;
     void ensure_zone(); // the mesh is being read or built
     void retire_server_path();
 
@@ -300,7 +325,15 @@ private:
     std::optional<AFollow> afollow_;
     std::string last_finish_; // finish()'s message: a stick's walk that ended with one (no path, stuck) ends the stick
     bool paused_ = false;
+    double stand_asked_at_ = -1e9; // when stand_up last asked (Frame::now)
     bool overlay_ = false;
+    // The trace (set_afollow_trace): what afollow_frame did this frame (a literal), and what the last line showed.
+    bool trace_ = false;
+    std::string_view afollow_mode_ = "walk";
+    std::string_view trace_mode_;
+    std::size_t trace_next_ = 0;
+    int trace_strafe_ = 0;
+    double trace_at_ = -1e9;
     glm::vec3 feet_{0.0f};
     double now_ = 0.0;
     double replan_at_ = 0.0;

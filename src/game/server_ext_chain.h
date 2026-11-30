@@ -89,6 +89,7 @@ public:
     bool focus_classes(const net::GameConnection& c) const override;
     bool backstab_either_hand(const net::GameConnection& c) const override;
     bool solo_adventure(const net::GameConnection& c) const override;
+    bool block_client_fast_camp(const net::GameConnection& c) const override;
     std::vector<std::uint8_t> max_vitals_classes(const net::GameConnection& c, std::uint8_t class_id) const override;
     CharacterVitals character_vitals(const net::GameConnection& c) const override;
     bool item_right_click(net::GameConnection& c, const net::ItemSlot& slot) override;

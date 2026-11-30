@@ -208,6 +208,7 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
             retain_tributes(kInvTribute, kTributeSlots);
             retain_tributes(kInvGuildTribute, kGuildTributeSlots);
             inventory_.load(std::move(*items));
+            settle_kept_item_recast_timers();
             mark_cursor_origin(CursorOrigin::Unknown); // zone-in contents are not new arrivals
             set_bank_live(with_bank);
             refresh_instrument_state();
@@ -534,6 +535,7 @@ void GameConnection::refresh_instrument_state() {
 bool GameConnection::move_item(const ItemSlot& from, const ItemSlot& to, std::uint32_t count) {
     // CInvSlotMgr::MoveItem @00698d80: swap locally, then tell the server. MoveItem itself plays nothing; the
     // item-moved wave belongs to its callers (item_moved_sound).
+    if (move_blocked_by_cast(from, to)) return false;
     if (!inventory_.swap(from, to)) return false;
     // Hailstone: an item this swap leaves on the cursor is the player's own pickup.
     if ((from.same(cursor_slot()) || to.same(cursor_slot())) && inventory_.cursor())
@@ -561,6 +563,23 @@ bool GameConnection::move_item(const ItemSlot& from, const ItemSlot& to, std::ui
     return true;
 }
 
+bool GameConnection::move_blocked_by_cast(const ItemSlot& from, const ItemSlot& to) const {
+    // Hailstone: EQEmu's Client::Handle_OP_MoveItem kicks the player ("Inventory desync") for an OP_MoveItem whose
+    // source is not the cursor (server slots 0..32, or above 39: bags, bank, world) while a spell that is not a bard
+    // song is being cast. Its OP_MoveMultipleItems has no such test. The client never sends one: the safe side of the
+    // server's test (any cast that is not our own bard song counts). This guards the moves made for the player too
+    // (merges, splits, sorts, scripts), which the original has no counterpart for.
+    // Hailstone: a deliberate difference from RoF2 for the slot click (click_slot). CInvSlot::HandleLButtonUp
+    // @0x695670 and HandleRButtonUp @0x697250 ignore every click on an inventory slot, silently, while CastingData
+    // holds a valid spell that CharacterZoneClient::BardCastBard @0x432960 does not exempt (tested after the Ctrl /
+    // Shift shortcuts, the Inspect and bank-limit checks, the bazaar route and the item-pending check): a put-down or
+    // swap from the cursor does nothing either. Hailstone refuses only a pickup, with a line of its own, and lets a
+    // put-down or swap from the cursor through, which the server takes.
+    if (!spells_.casting.casting() || from.same(to) || from.same(cursor_slot())) return false;
+    const game::SpellData* s = spell_table_ ? spell_table_->get(spells_.casting.spell) : nullptr;
+    return !(s && bard_song(*s));
+}
+
 void GameConnection::item_moved_sound(SoundCue::Context context) {
     SoundCue cue;
     cue.kind = SoundCue::Kind::Wave;
@@ -575,6 +594,16 @@ SoundCue::Context GameConnection::worn_context(const ItemSlot& from, const ItemS
 
 void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
     if (state_ != ConnectionState::InZone || pstatus_.dead) return;
+    // With option cast_put_down off (set_cast_put_down), RoF2's test: CInvSlot::HandleLButtonUp @0x695670 does
+    // nothing, silently, while CastingData holds a valid spell CharacterZoneClient::BardCastBard @0x432960 does not
+    // let through (on the player's class), for every slot it handles: a pickup, a put-down or swap, a trade or a
+    // corpse slot. Its earlier steps (the Ctrl+Shift and Alt shortcuts, the Inspect and bank-limit checks, the bazaar
+    // route) take no action here or none that this click makes; the merchant, trade and corpse steps come after it.
+    if (!cast_put_down_ && spells_.casting.casting()) {
+        // A spell id the table lacks fails IsValidSpellID, which skips the test (as right_click_item_original does).
+        const game::SpellData* s = spell_table_ ? spell_table_->get(spells_.casting.spell) : nullptr;
+        if (s && !bard_cast_bard(*s, visible_class())) return;
+    }
     if (slot.type == kInvCorpse) {
         loot_item(slot.slot, false, shift, ctrl);
         return;
@@ -623,6 +652,12 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
     if (!held) {
         // Pick up (step 4).
         if (!there) return;
+        if (move_blocked_by_cast(slot, cursor)) {
+            // Hailstone: a deliberate difference from RoF2, whose slot click does nothing at all here, silently
+            // (move_blocked_by_cast). This line is Hailstone's own.
+            chat(ChatEvent::Kind::System, "You can't pick up items while casting.");
+            return;
+        }
         if (there->stackable()) {
             // CQuantityWnd::Open(max = min(StackCount, MaxStackSize), start max, min 0, useKeys)
             // (game/quantity_dialog.h): Shift takes all, Ctrl one, a stack of one goes at once;
@@ -731,6 +766,7 @@ void GameConnection::finish_quantity(std::uint32_t quantity) {
     Item* item = inventory_.at(q.slot);
     if (!item) return;
     const ItemSlot cursor = cursor_slot();
+    if (move_blocked_by_cast(q.slot, cursor)) return; // a cast begun while the dialog was open
     if (quantity < item->stack_count) {
         // The clone goes into the cursor slot without a check (an item already there is
         // overwritten).
@@ -812,7 +848,8 @@ void GameConnection::destroy_held() {
 bool GameConnection::auto_inventory(bool* equipped) {
     // AutoInventoryCursorItem @004fe090: a stack first merges into the worn slots (0..22) holding the same item that
     // CanItemGoInEquipSlot takes, when CharacterZoneClient::CanUseItem(item, 0, 0) (the class check) passes
-    // (Send_OP_MoveItem; done when all of it went); then a common item that is not an unattuned Attuneable goes into
+    // (Send_OP_MoveItem; done when all of it went); Hailstone then tops up the stacks in the packs (top_up_pack_stacks,
+    // a deliberate difference in order, see there); then a common item that is not an unattuned Attuneable goes into
     // the first empty worn slot taking it with the same class check; else the first free general slot, else the
     // first bag with room (PcZoneClient_AutoInventoryOrDropItem).
     if (equipped) *equipped = false;
@@ -836,6 +873,11 @@ bool GameConnection::auto_inventory(bool* equipped) {
             held = inventory_.cursor();
         }
     }
+    // Hailstone (option pack_stacks_first, set_pack_stacks_first): the pack stacks before the empty worn slot. Off,
+    // RoF2's order: AutoInventoryCursorItem @0x4fe090 tries the empty worn slot first and tops up the pack stacks in
+    // PcZoneClient_AutoInventoryOrDropItem @0x586710, after it.
+    if (pack_stacks_first_ && held->stackable() && top_up_pack_stacks()) return true;
+    held = inventory_.cursor();
     if (held->item_class == 0 && !(held->attuneable && !held->attuned)) {
         for (std::int16_t s = 0; s < kEquipmentSlots; ++s) {
             ItemSlot to = ItemSlot::possessions(s);
@@ -849,7 +891,42 @@ bool GameConnection::auto_inventory(bool* equipped) {
             return true;
         }
     }
+    if (!pack_stacks_first_ && held->stackable() && top_up_pack_stacks()) return true;
     return stow_cursor_in_packs();
+}
+
+bool GameConnection::top_up_pack_stacks() {
+    // RoF2 tops up the pack stacks too, in this order: PcZoneClient_AutoInventoryOrDropItem @0x586710 repeats
+    // @0x7e5ee0 -> @0x7e58a0 while a merge was partial, which for a stackable item runs ItemContainer_MergeStacks over
+    // general slots 23..last in slot order, then (merging only) into each bag that takes the item, and only then
+    // looks for a free general slot, then a free bag slot. The stacks in the general slots in slot order, then those
+    // in each bag (one the item may go in, game::bag_fit) in slot order; a full stack is skipped.
+    // Hailstone: a deliberate difference from RoF2 in when this runs. AutoInventoryCursorItem @0x4fe090 fills the
+    // worn stacks, then puts a common item in the first empty worn slot, and calls @0x586710 only after that; Hailstone
+    // tops up the pack stacks before the empty worn slot (arrows with an empty ammo slot and a part stack in a quiver
+    // go to the quiver, where RoF2 fills the ammo slot). Each merge is the same
+    // OP_MoveItem {cursor, slot, count moved} as the worn slots' (EQEmu's SwapItem merges a partial count into a stack
+    // of the same item).
+    if (state_ != ConnectionState::InZone) return false;
+    const ItemSlot cursor = cursor_slot();
+    const Item* held = inventory_.cursor();
+    if (!held || !held->stackable()) return false;
+    auto merge_into = [&](const ItemSlot& to) {
+        const Item* there = inventory_.at(to);
+        if (!there || !game::can_stack_with(*held, *there) || there->stack_count >= there->max_stack) return false;
+        if (merge_stacks(cursor, to) == kMergeAll) return true;
+        held = inventory_.cursor();
+        return false;
+    };
+    for (std::int16_t s = kSlotGeneral1; s <= kSlotGeneral10; ++s)
+        if (merge_into(ItemSlot::possessions(s))) return true;
+    for (std::int16_t s = kSlotGeneral1; s <= kSlotGeneral10; ++s) {
+        const Item* bag = inventory_.at(ItemSlot::possessions(s));
+        if (!bag || !bag->is_bag() || game::bag_fit(*bag, *held) != 1) continue;
+        for (std::int16_t i = 0; i < bag->bag_slots; ++i)
+            if (merge_into(ItemSlot::possessions(s, i))) return true;
+    }
+    return false;
 }
 
 bool GameConnection::stow_cursor_in_packs() {
@@ -1081,19 +1158,19 @@ void GameConnection::apply_server_move(const MoveItem& m) {
 
 // ---------------------------------------------------------------- loot
 
-void GameConnection::loot(std::uint32_t corpse_id) {
+bool GameConnection::loot(std::uint32_t corpse_id) {
     // CEverQuest::LootCorpse @0x536720 (__do_loot, a right click on a corpse): a corpse (type above 1), not while
     // dead, an item request is pending or another corpse is open; beyond its AvatarHeight * 1.6 + 14 (PlayerDistance
     // with z scale 1.2) "You are too far away to loot that corpse." (colour 0xd); else OP_LootRequest.
-    if (state_ != ConnectionState::InZone || pstatus_.dead || loot_) return;
+    if (state_ != ConnectionState::InZone || pstatus_.dead || loot_) return false;
     auto it = world_.spawns.find(corpse_id);
-    if (it == world_.spawns.end() || !it->second.is_corpse) return;
+    if (it == world_.spawns.end() || !it->second.is_corpse) return false;
     const game::Spawn* me = world_.player();
-    if (!me) return;
+    if (!me) return false;
     glm::vec3 at = motion_known_ ? position_ : me->position;
     if (game::player_distance(&it->second.position, &at, 1.2f) > it->second.heights.avatar_height * 1.6f + 14.0f) {
         system(12390, {}, 0xd);
-        return;
+        return false;
     }
     loot_session_generation_ = core::next_process_identity();
     extension_loot_all_ = false;
@@ -1105,6 +1182,7 @@ void GameConnection::loot(std::uint32_t corpse_id) {
     loot_all_deferred_ = false;
     loot_close_on_complete_ = false;
     send_zone(encode_loot_request(corpse_id));
+    return true;
 }
 
 void GameConnection::loot_failed(std::uint32_t eqstr) {

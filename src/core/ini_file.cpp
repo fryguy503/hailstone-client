@@ -44,34 +44,38 @@ std::string clean_name(std::string_view name, bool section) {
 
 std::string IniFile::clean_key(std::string_view key) { return clean_name(key, false); }
 
-bool IniFile::load(const std::filesystem::path& path) {
+bool IniFile::load(const std::filesystem::path& path, ValueWhitespace whitespace) {
     sections_.clear();
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     std::stringstream ss;
     ss << in.rdbuf();
-    parse(ss.str());
+    parse(ss.str(), whitespace);
     return true;
 }
 
-void IniFile::parse(std::string_view text) {
+void IniFile::parse(std::string_view text, ValueWhitespace whitespace) {
     sections_.clear();
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
     std::string current;
     std::size_t pos = 0;
     while (pos <= text.size()) {
         std::size_t nl = text.find('\n', pos);
-        std::string_view line = trim(text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos));
+        std::string_view line = text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
         pos = nl == std::string_view::npos ? text.size() + 1 : nl + 1;
-        if (line.empty() || line.front() == ';' || line.front() == '#') continue;
-        if (line.front() == '[') {
-            std::size_t close = line.find(']');
-            current = std::string(trim(line.substr(1, close == std::string_view::npos ? std::string_view::npos : close - 1)));
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        const auto syntax = trim(line);
+        if (syntax.empty() || syntax.front() == ';' || syntax.front() == '#') continue;
+        if (syntax.front() == '[') {
+            std::size_t close = syntax.find(']');
+            current = std::string(trim(syntax.substr(1, close == std::string_view::npos ? std::string_view::npos : close - 1)));
             if (!find(current)) sections_.push_back({current, {}});
             continue;
         }
-        std::size_t eq = line.find('=');
+        if (whitespace == ValueWhitespace::TrimEnd) line = syntax;
+        const std::size_t eq = line.find('=');
         if (eq == std::string_view::npos) continue;
-        // Values keep their spaces after the '=' (labels such as "Melee Attack"); only the line ends are trimmed.
+        // Keep spaces after '='. Character actions also keep trailing spaces in imported command text.
         set(current, trim(line.substr(0, eq)), line.substr(eq + 1));
     }
 }
@@ -110,7 +114,11 @@ std::optional<std::string> IniFile::get(std::string_view section, std::string_vi
 
 std::string IniFile::get_string(std::string_view section, std::string_view key, std::string_view fallback) const {
     auto v = get(section, key);
-    return v ? *v : std::string(fallback);
+    if (!v) return std::string(fallback);
+    // A file parsed with ValueWhitespace::Preserve keeps a value's trailing blanks for get(); the readers of names,
+    // labels and button codes see the value as a TrimEnd parse gives it, so a blank-only one stays empty.
+    v->erase(v->find_last_not_of(" \t") + 1);
+    return *v;
 }
 
 int IniFile::get_int(std::string_view section, std::string_view key, int fallback) const {

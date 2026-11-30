@@ -15,10 +15,13 @@
 #include "ui/dev_screens.h"
 #include "ui/item_windows.h"
 
+namespace hailstone::platform { struct InputState; }
+namespace hailstone::ui { class UiTextures; }
+
 namespace hailstone::app {
 
 enum class DemoScreen { Login, Servers, Characters, NoCharacters, Loading, InGame, Items,
-                        ClientChat, ClientChatExpanded };
+                        ClientChat, ClientChatExpanded, HotbarManager, UnitFrames };
 
 // Parses the --ui-demo screen names.
 bool parse_demo_screen(std::string_view name, DemoScreen& out);
@@ -28,6 +31,7 @@ struct DemoFrameInput {
     std::string zone;            // shown in the in-game panel
     float x = 0.0f, y = 0.0f, z = 0.0f; // camera position, EQ world coordinates
     float heading_deg = 0.0f;
+    const platform::InputState* input = nullptr;
 };
 
 class UiDemo {
@@ -42,9 +46,11 @@ public:
     bool quit_requested() const { return quit_; }
     // Item icons for the items screen (optional; needs the game files).
     void set_item_icons(ui::ItemIconCache* icons) { item_icons_ = icons; }
+    bool hotbar_demo() const { return screen_ == DemoScreen::HotbarManager; }
+    void set_hotbar_textures(ui::UiTextures* textures);
 
 private:
-    struct ModernChat;
+    struct ModernPreview;
     void show(DemoScreen s);
     void favorite_world(int row); // marks or unmarks a row and sorts the list again (not kept: a demo)
 
@@ -62,7 +68,7 @@ private:
     float timer_ = 0.0f; // fake request / loading time
     bool loading_running_ = false;
     bool quit_ = false;
-    std::unique_ptr<ModernChat> modern_chat_;
+    std::unique_ptr<ModernPreview> modern_preview_;
     // Items screen: a fake inventory and corpse.
     void init_items();
     game::Inventory items_inv_;

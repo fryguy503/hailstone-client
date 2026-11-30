@@ -132,6 +132,20 @@ end
 local function disciplineCount() return #disciplines() end
 local actionsHidden = true -- (read afresh when the Actions window opens)
 
+-- The focused discipline's spell text, built once a second for the same spell and option rather than every frame
+-- (hs.SpellDetails formats a dozen effect lines with the extended data on).
+local detailsCache = { spell = nil, option = nil, at = -1, stml = "" }
+local function discDetails(spell)
+  local option = API.settings.Option("show_extended_spell_data")
+  local now = ui.GetTime()
+  local c = detailsCache
+  if c.spell ~= spell or c.option ~= option or now - c.at >= 1 then
+    local _, stml = API.spells.Details(spell)
+    c.spell, c.option, c.at, c.stml = spell, option, now, stml or ""
+  end
+  return c.stml
+end
+
 ui.window("Actions", function()
   if not W.shown(AW) then
     actionsHidden = true
@@ -332,7 +346,7 @@ ui.window("Combat Abilities", function()
       T.draw(px, py, reuse .. (focusedDisc.remaining > 0 and ("   (ready in " .. cooldownTime(focusedDisc.remaining) .. ")") or ""), C.dim)
       T.unfont()
       py = py + T.px(34)
-      local _, stml = API.spells.Details(focusedDisc.spell)
+      local stml = discDetails(focusedDisc.spell)
       T.font(19)
       TB.draw(stml or "", px, py, x1 - T.px(14), y1 - T.px(14), discDesc)
       T.unfont()

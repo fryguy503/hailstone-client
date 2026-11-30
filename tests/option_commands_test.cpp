@@ -1,10 +1,12 @@
 // The client option commands' rules (game/option_commands.h).
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 #include "core/ini_file.h"
 #include "game/client_options.h"
@@ -16,6 +18,9 @@
 #include "platform/binary_stdio.h"
 #include "platform/local_time.h"
 #include "mq_test_world.h"
+#include "net/chat_log.h"
+#include "plugin/policy.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 using namespace hailstone::game;
@@ -369,9 +374,10 @@ TEST_CASE("local time: platform::local_time and utc_time break a time down; ctim
     CHECK(task.ends_with(" 2026"));
 }
 
-TEST_CASE("option commands: the chat log keeps its file open, each line on disk at once, another name another file") {
-    // OutputTextToLog: one open per log, not per line (a raid's hundreds of lines a second); a log parser reading
-    // the file still sees each line as it is written.
+TEST_CASE("option commands: the chat log is eqlog_<character>_<server>.txt, written by its own thread, another name "
+          "another file") {
+    // OutputTextToLog: one open per log, not per line (a raid's hundreds of lines a second). Hailstone: the frame
+    // only adds the line to the writer's buffer; its thread writes the file, at most once a second.
     mq_test::World w("hailstone_chat_log_test");
     using A = net::GameConnectionTestAccess;
     net::GameConnection& c = *w.conn;
@@ -381,46 +387,108 @@ TEST_CASE("option commands: the chat log keeps its file open, each line on disk 
     };
     A::ticket(c).server_name = "Test Server"; // the character's folder needs a server
     A::client_options(c).set(ClientOption::Log, 1);
-    A::open_chat_log(c, "raid");
+    // Hailstone: a server that sent no short name gets the login's server name in its place.
+    A::open_chat_log(c, "eqlog");
     REQUIRE(c.chat_logging());
-    const std::filesystem::path raid = c.chat_log_path();
+    CHECK(c.chat_log_path().filename() == "eqlog_Tester_Test Server.txt");
+
+    // The original's name, which log parsers read the player and the server from. The server is __ServerName,
+    // OP_LogServer's worldshortname (+36, OnRoutePacket 0x562f69), which comes before a character is chosen, so the
+    // log has it from the start.
+    net::AppPacket log_server(net::to_wire(net::Op::LogServer), std::vector<std::byte>(560));
+    const std::string short_name = "testsrv";
+    for (std::size_t i = 0; i < short_name.size(); ++i) log_server.data[36 + i] = static_cast<std::byte>(short_name[i]);
+    c.receive_world_packet_for_test(log_server);
+    A::open_chat_log(c, "eqlog");
+    CHECK(c.chat_log_path().filename() == "eqlog_Tester_testsrv.txt");
+    const std::filesystem::path log = c.chat_log_path();
+    // OP_SetChatServer2's name is the chat login's only (Handle_OP_SetChatServer2 @0x4b82b0): the log stays put.
+    const std::string chat = "127.0.0.1,7778,othersrv.Tester,S0000ABCD";
+    net::AppPacket packet(net::to_wire(net::Op::SetChatServer2), {});
+    for (char ch : chat) packet.data.push_back(static_cast<std::byte>(ch));
+    packet.data.push_back(std::byte{0});
+    c.receive_world_packet_for_test(packet);
+    CHECK(c.chat_log_path() == log);
+
     A::chat(c, "first line");
-    CHECK(read(raid).ends_with("] first line\n"));
+    A::chat(c, "second line");
+    A::flush_chat_log(c);
     std::FILE* const stream = A::chat_log_stream(c);
     REQUIRE(stream != nullptr);
     CHECK_FALSE(platform::stream_inherited_by_children(stream)); // the browser helper does not hold it open
-    A::chat(c, "second line");
-    CHECK(A::chat_log_stream(c) == stream); // the same open file, not one per line
-    std::string text = read(raid);
+    std::string text = read(log);
     CHECK(text.find("] first line\n") != std::string::npos);
     CHECK(text.ends_with("] second line\n"));
+    A::chat(c, "third line");
+    A::flush_chat_log(c);
+    CHECK(A::chat_log_stream(c) == stream); // the same open file, not one per line
+    CHECK(read(log).ends_with("] third line\n"));
 
     // A write that failed (a full disk, a file pulled away) leaves the file in error: the next line opens it anew.
     A::fail_chat_log(c);
     REQUIRE(std::ferror(A::chat_log_stream(c)));
     A::chat(c, "after a failure");
+    A::flush_chat_log(c);
     REQUIRE(A::chat_log_stream(c) != nullptr);
     CHECK_FALSE(std::ferror(A::chat_log_stream(c)));
-    CHECK(read(raid).ends_with("] after a failure\n"));
+    CHECK(read(log).ends_with("] after a failure\n"));
 
-    A::open_chat_log(c, "other");
-    const std::filesystem::path other = c.chat_log_path();
-    REQUIRE(other != raid);
-    A::chat(c, "third line");
-    CHECK(read(other).ends_with("] third line\n"));
-    CHECK(read(raid).find("third") == std::string::npos);
+    A::open_chat_log(c, "raid");
+    const std::filesystem::path raid = c.chat_log_path();
+    CHECK(raid.filename() == "raid_Tester_testsrv.txt");
+    A::chat(c, "raid line");
+    A::flush_chat_log(c);
+    CHECK(read(raid).ends_with("] raid line\n"));
+    CHECK(read(log).find("raid line") == std::string::npos);
+
+    // Hailstone: a plugin's or a script's own line (print, /echo, WriteChatf) is not the game's: not in the log.
+    {
+        plugin::CallerScope caller(plugin::kCapRead, "a-script");
+        A::chat(c, "a script's line");
+    }
+    A::chat(c, "the game's line");
+    A::flush_chat_log(c);
+    CHECK(read(raid).find("a script's line") == std::string::npos);
+    CHECK(read(raid).ends_with("] the game's line\n"));
 
     // Off: nothing more is written, and the file is closed (it can be moved or deleted); on again it is opened anew.
     A::log_command(c, "off"); // (Log is on: "off", or a toggle where the words are not known, turns it off)
     REQUIRE_FALSE(c.chat_logging());
-    CHECK(A::chat_log_stream(c) == nullptr);
     A::chat(c, "not logged");
-    CHECK(read(other).find("not logged") == std::string::npos);
+    A::flush_chat_log(c);
+    CHECK(A::chat_log_stream(c) == nullptr);
+    CHECK(read(raid).find("not logged") == std::string::npos);
     std::error_code ec;
-    std::filesystem::remove(other, ec);
+    std::filesystem::remove(raid, ec);
     CHECK_FALSE(ec);
     A::client_options(c).set(ClientOption::Log, 1);
-    A::open_chat_log(c, "other");
+    A::open_chat_log(c, "raid");
     A::chat(c, "fourth line");
-    CHECK(read(other).ends_with("] fourth line\n"));
+    A::flush_chat_log(c);
+    CHECK(read(raid).ends_with("] fourth line\n"));
+}
+
+TEST_CASE("chat log writer: a line after a quiet spell goes out at once, the lines after it together, the rest at "
+          "the end") {
+    test::ScratchDir dir("hailstone_chat_log_writer");
+    const std::filesystem::path path = dir.path() / "log.txt";
+    auto read = [&] {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    {
+        // An interval no test waits out: whatever is in the file before it ends was written at once.
+        net::ChatLogWriter writer(std::chrono::hours(1));
+        writer.write(path, "one\n");
+        for (int i = 0; i < 500 && read() != "one\n"; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(read() == "one\n");
+        writer.write(path, "two\n");
+        writer.write(path, "three\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(read() == "one\n"); // waiting out the interval
+        writer.flush();
+        CHECK(read() == "one\ntwo\nthree\n");
+        writer.write(path, "four\n");
+    } // the writer's end writes out what is left
+    CHECK(read() == "one\ntwo\nthree\nfour\n");
 }

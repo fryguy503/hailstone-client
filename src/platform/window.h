@@ -36,6 +36,18 @@ struct WindowDesc {
     bool pad_input_in_background = false;
     // Render probes can own a Vulkan surface without showing or activating a desktop window.
     bool hidden = false;
+    // A box set's other windows open without taking the focus from the window being played, and may start
+    // minimized.
+    bool activate = true;
+    bool minimized = false;
+};
+
+// A display's area left to windows (without the task bar or dock), in desktop coordinates.
+struct DisplayArea {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
 };
 
 // How the window fills the screen: a normal window, a borderless window the size of its display, or exclusive
@@ -99,6 +111,7 @@ struct InputState {
     std::vector<KeyEvent> key_events;           // this frame's key events in order
 
     GamepadState pad; // the most recently connected gamepad (platform/gamepad.h)
+    bool focused = true;
     // The user gave input this frame: a key, typing, the mouse moved, clicked or wheeled, a pad button or stick, a
     // touch; or a key, mouse button or pad input is held (the AFK keepalive, game/social.h).
     bool user_activity = false;
@@ -152,7 +165,8 @@ public:
     // Whether the window has the keyboard focus.
     bool focused() const;
     // Brings the window to the front with the focus, past Windows' rule against a background program doing so (it
-    // otherwise only flashes the taskbar button), and keeps it as it was: maximized, windowed or full screen.
+    // otherwise only flashes the taskbar button), and keeps it as it was: maximized, windowed or full screen. A
+    // minimized window is restored first. On Wayland the compositor decides; it may only mark the window as urgent.
     void raise_focused();
 
     // Fullscreen: the window's mode, and switching it (Fullscreen uses the display mode closest to `size`, or the
@@ -237,6 +251,9 @@ public:
     // (platform/paths.h bundled_vulkan_library: MoltenVK on macOS), for volkInitializeCustom; volk's own search does
     // not look beside the binary. Null otherwise: volk finds the system's Vulkan itself.
     PFN_vkGetInstanceProcAddr bundled_vulkan_loader() const;
+
+    // Every display's usable area, the primary first (empty when the system gives none).
+    static std::vector<DisplayArea> usable_display_areas();
 
 private:
     static bool on_a_display(int x, int y);

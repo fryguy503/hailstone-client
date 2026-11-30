@@ -4,6 +4,7 @@
 #include "app/client_app_internal.h"
 #include <algorithm>
 #include <limits>
+#include "app/fast_camp_option.h"
 #include "app/frame_pace.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
@@ -154,7 +155,7 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     } else {
         return false;
     }
-    config_.save(config_path_);
+    save_config_soon();
     return true;
 }
 
@@ -164,9 +165,24 @@ void ClientApp::apply_frame_options() {
     // --max-fps first; -1 (kMaxFpsAuto) is auto.
     const int max_fps = max_fps_arg_ ? *max_fps_arg_ : config_.get_int("display.max_fps", 0);
     opts_.max_fps = max_fps == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, max_fps); // as read before auto came
-    background_fps_ = background_fps_setting(config_.get_int("display.background_fps", 0));
+    background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
     float fov = config_float("display.fov", 0.0f);
     (iso() ? iso_saved_fov_ : camera_.fov_units) = fov > 0.0f ? fov : game::kStockFovUnits;
+}
+
+std::uint32_t ClientApp::hero_forge_filter() const {
+    // Once the Options window has set it, hailstone.ini's mask is the one in force; until then the character
+    // library's (the game folder eqclient.ini's ActorNewArmorFilter, default 24), so a filter the original
+    // client saved there still governs, and the window opens showing what is actually drawn.
+    const int saved = config_.get_int("display.hero_forge_filter", -1);
+    if (saved >= 0) return static_cast<std::uint32_t>(saved) & static_cast<std::uint32_t>(game::kNewArmorAllBits);
+    return actor_library_ ? actor_library_->new_armor_filter() : 24u;
+}
+
+void ClientApp::apply_hero_forge_filter() {
+    if (!actor_library_) return;
+    if (config_.get_int("display.hero_forge_filter", -1) < 0) return; // never set here: the library's stands
+    actor_library_->set_new_armor_filter(hero_forge_filter());
 }
 
 void ClientApp::apply_video_options() {
@@ -308,8 +324,13 @@ void ClientApp::apply_classic_folder() {
 
 const std::vector<ui::FontFace>& ClientApp::font_faces() const {
     if (!font_faces_) {
+        // Hailstone's own fonts/ first (Roboto), so its copy of a face the system also has is the one used; its
+        // FontAwesome is an icon font with no letters, so not a face to pick.
         auto dirs = ui::system_font_dirs();
+        dirs.insert(dirs.begin(), platform::fonts_dir());
         font_faces_ = ui::scan_font_faces(dirs);
+        const std::filesystem::path icons = platform::fonts_dir() / "fontawesome-webfont.ttf";
+        std::erase_if(*font_faces_, [&icons](const ui::FontFace& f) { return f.file == icons; });
         log::info("fonts: {} faces in {} folders", font_faces_->size(), dirs.size());
     }
     return *font_faces_;
@@ -421,6 +442,18 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
     return out;
 }
 
+int ClientApp::shared_cache_disk_mib() const {
+    const auto now = std::chrono::steady_clock::now();
+    if (shared_cache_disk_at_ && now - *shared_cache_disk_at_ < std::chrono::seconds(2)) return shared_cache_disk_mib_;
+    shared_cache_disk_at_ = now;
+    const auto bytes = SharedFileCache::disk_bytes(shared_cache_dir());
+    constexpr std::uint64_t kMib = std::uint64_t{1} << 20;
+    shared_cache_disk_mib_ =
+        bytes ? static_cast<int>(std::min<std::uint64_t>((*bytes + kMib - 1) / kMib, std::numeric_limits<int>::max()))
+              : -1;
+    return shared_cache_disk_mib_;
+}
+
 std::optional<int> ClientApp::option_value(std::string_view o) const {
     // The game options (game/client_options.h): the character's, so only with a connection.
     if (auto id = game::find_client_option(o)) return conn_ ? std::optional<int>(conn_->client_options().get(*id)) : std::nullopt;
@@ -433,16 +466,34 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (auto d = display_option(o)) return d;
     if (auto v = video_option(o)) return v;
     if (auto i = iso_option(o)) return i;
+    // Hailstone: the shared asset cache (app/shared_memory_options.h), hailstone.ini's, and what this run started with.
+    if (auto v = app::shared_memory_option(config_, o)) return v;
+    if (o == "shared_memory_now") return shared_cache_started_mib_ > 0 ? 1 : 0;
+    if (o == "shared_memory_cache_mb_now") return shared_cache_started_mib_;
+    if (o == "shared_memory_disk_mb") return shared_cache_disk_mib();
+    // The hero's forge armour shown (game::kHeroForgeArmorFilters, the original Options Display page's nine):
+    // its place in that list for the filter in force (game::hero_forge_armor_index; All when none fits).
+    if (o == "hero_forge_armor") return game::hero_forge_armor_index(hero_forge_filter());
     if (o == "pc_names") return pc_names_ ? 1 : 0;
     // Hailstone: the player's own name over its head (game::NameSpriteSwitches), on by default.
     if (o == "own_name") return own_name_ ? 1 : 0;
     // Hailstone: a rider under an illusion still rides (game::WorldState::illusion_mounts), on by default.
     if (o == "illusion_mounts") return config_.get_bool("game.illusion_mounts", true) ? 1 : 0;
+    // Hailstone: buff stacking passes over empty effect slots as EQEmu does (GameConnection::set_emu_stacking), on
+    // by default.
+    if (o == "emu_stacking") return config_.get_bool("game.emu_stacking", true) ? 1 : 0;
     // Hailstone: a proc's cast animation for a spell without one (game::spell_cast_animation), on by default.
     if (o == "cast_animation_fallback") return config_.get_bool("game.cast_animation_fallback", true) ? 1 : 0;
+    // Hailstone: auto-inventory tops up pack stacks before an empty worn slot (GameConnection::set_pack_stacks_first),
+    // on by default; off is RoF2's order.
+    if (o == "pack_stacks_first") return config_.get_bool("game.pack_stacks_first", true) ? 1 : 0;
+    // Hailstone: a slot click may put down or swap while casting (GameConnection::set_cast_put_down), on by default;
+    // off is RoF2's, every slot click does nothing during the cast.
+    if (o == "cast_put_down") return config_.get_bool("game.cast_put_down", true) ? 1 : 0;
     // Hailstone: the right-click menu on other players (game::opens_player_menu), on by default.
     if (o == "player_menu") return player_menu_ ? 1 : 0;
     if (o == "right_click_consider") return right_click_consider_ ? 1 : 0;
+    if (o == "right_click_corpse_consider") return right_click_corpse_consider_ ? 1 : 0;
     if (o == "beep_sound") {
         // Its place in option_choices("beep_sound"): 0 the tone, -1 a sound this game folder does not have.
         const std::string sound = config_.get_string("audio.beep_sound", "");
@@ -516,8 +567,8 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // player to the target as the original does (net::GameConnection::set_face_on_attack).
     if (o == "face_on_attack") return config_.get_bool("combat.face_on_attack", true) ? 1 : 0;
     if (o == "red_con_attack_guard") return config_.get_bool("combat.red_con_attack_guard", false) ? 1 : 0;
-    // Hailstone: a camp logs out at once (net::GameConnection::set_fast_camp), off by default.
-    if (o == "fast_camp") return config_.get_bool("game.fast_camp", false) ? 1 : 0;
+    // Hailstone: a camp logs out at once unless the server blocks it (app/fast_camp_option.h), off by default.
+    if (auto v = app::fast_camp_option(config_, conn_.get(), o)) return v;
     if (o == "clip_plane") return opts_.clip_plane;
     if (o == "max_camera_distance") return static_cast<int>(std::lround(max_camera_distance_));
     if (o == "mouse_invert_y") return mouse_invert_y_ ? 1 : 0;
@@ -548,6 +599,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "environment") return s.environment ? 1 : 0;
     if (o == "combat_music") return s.combat_music ? 1 : 0;
     if (o == "mute") return s.mute ? 1 : 0;
+    if (o == "mute_in_background") return s.mute_in_background ? 1 : 0;
     if (o == "reverb") return s.reverb ? 1 : 0;
     if (o == "reverse_sound") return s.reverse_sound ? 1 : 0;
     return std::nullopt;
@@ -565,11 +617,15 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         return;
     }
     if (set_display_option(o, v) || set_video_option(o, v) || set_iso_option(o, v)) return;
+    if (app::set_shared_memory_option(config_, o, v)) { // at the next start
+        save_config_soon();
+        return;
+    }
     if (o == "beep_sound") { // kept by name, so another game folder's list does not move it
         const auto& choices = beep_choices();
         if (v < 0 || v >= static_cast<int>(choices.size())) return;
         config_.set("audio.beep_sound", v == 0 ? std::string() : choices[static_cast<std::size_t>(v)]);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "font_face") {
@@ -577,103 +633,101 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         auto choices = option_choices("font_face");
         if (v < 0 || v >= static_cast<int>(choices.size())) return;
         config_.set("ui.font_face", v == 0 ? std::string() : choices[static_cast<std::size_t>(v)]);
-        config_.save(config_path_);
+        save_config_soon();
         apply_font_face();
         return;
     }
     if (o == "offer_layout_copy") {
         config_.set_bool("ui.offer_layout_copy", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "hotbutton_extras") {
         config_.set_bool("ui.hotbutton_extras", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "tab_skip_pets") {
         config_.set_bool("target.skip_pets", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "tab_line_of_sight" || o == "tab_target_through_walls") {
         const bool require_line_of_sight = o == "tab_line_of_sight" ? v != 0 : v == 0;
         config_.set_bool("target.line_of_sight", require_line_of_sight);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "tab_target_offscreen") {
         config_.set_bool("target.offscreen", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "replace_gem_spell") {
         config_.set_bool("spells.replace_gem", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "attack_until_xtarget_clear") {
         config_.set_bool("combat.attack_until_xtarget_clear", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         if (conn_) conn_->set_attack_until_xtarget_clear(v != 0);
         return;
     }
     if (o == "auto_target_xtarget") {
         config_.set_bool("combat.auto_target_xtarget", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         if (conn_) conn_->set_auto_target_xtarget(v != 0);
         return;
     }
     if (o == "face_on_attack") {
         config_.set_bool("combat.face_on_attack", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         if (conn_) conn_->set_face_on_attack(v != 0);
         return;
     }
     if (o == "red_con_attack_guard") {
         config_.set_bool("combat.red_con_attack_guard", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
-    if (o == "fast_camp") {
-        config_.set_bool("game.fast_camp", v != 0);
-        config_.save(config_path_);
-        if (conn_) conn_->set_fast_camp(v != 0);
+    if (app::set_fast_camp_option(config_, conn_.get(), o, v)) {
+        save_config_soon();
         return;
     }
     if (o == "news_last_read" || o == "news_automatic") {
         if (o == "news_last_read") config_.set_int("news.last_read", v);
         else config_.set_bool("news.automatic", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "item_compare" || o == "item_compare_verdict") {
         config_.set_bool(o == "item_compare" ? "items.compare" : "items.compare_verdict", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "con_name_colour") {
         con_name_colour_ = v != 0;
         config_.set_bool("display.con_name_colour", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "show_invis_undead") {
         show_invis_undead_ = v != 0;
         config_.set_bool("display.show_invis_undead", show_invis_undead_);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "plate_overlap_fade") {
         plate_overlap_fade_ = v != 0;
         config_.set_bool("display.plate_overlap_fade", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "target_plate_through_walls") {
         target_plate_through_walls_ = v != 0;
         config_.set_bool("display.target_plate_through_walls", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "plate_font_face") {
@@ -683,68 +737,100 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     }
     if (o == "plate_font_face" || game::set_plate_style_option(plate_style_, o, v)) {
         game::store_plate_style(plate_style_, config_);
-        config_.save(config_path_);
+        save_config_soon();
         apply_plate_font();
         return;
     }
     if (game::set_accessibility_option(accessibility_, o, v)) {
         game::store_accessibility(accessibility_, config_);
-        config_.save(config_path_);
+        save_config_soon();
         apply_accessibility();
         return;
     }
     if (o == "target_plate_highlight") {
         target_plate_highlight_ = v != 0;
         config_.set_bool("display.target_plate_highlight", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
+        return;
+    }
+    if (o == "hero_forge_armor") {
+        if (v < 0 || v >= game::kHeroForgeArmorFilterCount) return;
+        config_.set_int("display.hero_forge_filter",
+                        static_cast<int>(game::kHeroForgeArmorFilters[static_cast<std::size_t>(v)]));
+        save_config_soon();
+        apply_hero_forge_filter();
         return;
     }
     if (o == "pc_names" || o == "npc_names") {
         (o == "pc_names" ? pc_names_ : npc_names_) = v != 0;
         config_.set_bool(o == "pc_names" ? "display.pc_names" : "display.npc_names", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "own_name") {
         own_name_ = v != 0;
         config_.set_bool("display.own_name", own_name_);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "illusion_mounts") {
         config_.set_bool("game.illusion_mounts", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         if (conn_) conn_->set_illusion_mounts(v != 0);
+        return;
+    }
+    if (o == "emu_stacking") {
+        config_.set_bool("game.emu_stacking", v != 0);
+        config_.save(config_path_);
+        if (conn_) conn_->set_emu_stacking(v != 0);
         return;
     }
     if (o == "cast_animation_fallback") {
         config_.set_bool("game.cast_animation_fallback", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         if (conn_) conn_->set_cast_animation_fallback(v != 0);
+        return;
+    }
+    if (o == "pack_stacks_first") {
+        config_.set_bool("game.pack_stacks_first", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_pack_stacks_first(v != 0);
+        return;
+    }
+    if (o == "cast_put_down") {
+        config_.set_bool("game.cast_put_down", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_cast_put_down(v != 0);
         return;
     }
     if (o == "player_menu") {
         player_menu_ = v != 0;
         config_.set_bool("mouse.player_menu", player_menu_);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "right_click_consider") {
         right_click_consider_ = v != 0;
         config_.set_bool("mouse.right_click_consider", right_click_consider_);
-        config_.save(config_path_);
+        save_config_soon();
+        return;
+    }
+    if (o == "right_click_corpse_consider") {
+        right_click_corpse_consider_ = v != 0;
+        config_.set_bool("mouse.right_click_corpse_consider", right_click_corpse_consider_);
+        save_config_soon();
         return;
     }
     if (o == "mouse_invert_y" || o == "mouse_wheel_zoom") {
         (o == "mouse_invert_y" ? mouse_invert_y_ : mouse_wheel_zoom_) = v != 0;
         config_.set_bool(o == "mouse_invert_y" ? "mouse.invert_y" : "mouse.wheel_zoom", v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "mouse_sensitivity") {
         mouse_sensitivity_ = std::clamp(v, 0, 20);
         config_.set("mouse.sensitivity", std::to_string(mouse_sensitivity_));
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o.starts_with("gamepad_") && gamepad_)
@@ -754,7 +840,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         }
     if (o == "asset_folder_pick") {
         request_asset_folder_pick(config_, v != 0);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "texture_pack") {
@@ -763,7 +849,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         auto value = assets::texture_pack_value(v, assets::texture_pack_names(platform::textures_dir()));
         if (!value) return;
         config_.set("display.texture_folder", *value);
-        config_.save(config_path_);
+        save_config_soon();
         log::info("texture pack: {} (from the next start)", value->empty() ? "default" : *value);
         return;
     }
@@ -778,7 +864,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         opts_.clip_plane = std::clamp(v, 0, 20);
         view_ = game::compute_view_distance(zone_fog_, opts_.clip_plane);
         config_.set("display.clip_plane", std::to_string(opts_.clip_plane));
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     if (o == "max_camera_distance") {
@@ -787,7 +873,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         max_camera_distance_ = static_cast<float>(units);
         camera_distance_ = std::min(camera_distance_, max_camera_distance_);
         config_.set_int("display.max_camera_distance", units);
-        config_.save(config_path_);
+        save_config_soon();
         return;
     }
     audio::AudioSettings s = audio_ ? audio_->settings() : audio::load_audio_settings(config_);
@@ -801,12 +887,13 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     else if (o == "environment") s.environment = v != 0;
     else if (o == "combat_music") s.combat_music = v != 0;
     else if (o == "mute") s.mute = v != 0;
+    else if (o == "mute_in_background") s.mute_in_background = v != 0;
     else if (o == "reverb") s.reverb = v != 0;
     else if (o == "reverse_sound") s.reverse_sound = v != 0;
     else return;
     if (audio_) audio_->set_settings(s);
     audio::store_audio_settings(s, config_);
-    config_.save(config_path_);
+    save_config_soon();
 }
 
 render::GpuProfile ClientApp::graphics_profile() const {
@@ -826,6 +913,7 @@ void ClientApp::detect_graphics_at_first_start() {
 }
 
 void ClientApp::apply_settings() {
+    find_trail_style_ = game::normalize_find_trail_style(config_.get_int("display.find_trail_style", 0));
     // display.lighting = modern (docs/graphics.md) | smooth (the classic, per pixel) | classic (the original's look);
     // /lighting switches.
     lighting_mode_ = render::parse_lighting_mode(config_.get_string("display.lighting", "modern"))
@@ -848,6 +936,7 @@ void ClientApp::apply_settings() {
     own_name_ = config_.get_bool("display.own_name", true);
     player_menu_ = config_.get_bool("mouse.player_menu", true);
     right_click_consider_ = config_.get_bool("mouse.right_click_consider", true);
+    right_click_corpse_consider_ = config_.get_bool("mouse.right_click_corpse_consider", true);
     // CEverQuest's constructor: ShowNamesLevel 0..6, anything else 4; ShowSpellEffects 0 / 1, else 1.
     show_names_ = config_.get_int("display.show_names", 4);
     if (show_names_ < 0 || show_names_ > 6) show_names_ = 4;
@@ -920,14 +1009,19 @@ void ClientApp::apply_connection_settings() {
     conn_->set_auto_target_xtarget(config_.get_bool("combat.auto_target_xtarget", true));
     conn_->set_face_on_attack(config_.get_bool("combat.face_on_attack", true));
     conn_->set_fast_camp(config_.get_bool("game.fast_camp", false));
+    conn_->set_send_stop_at_once(config_.get_bool("game.send_stop_at_once", true));
     conn_->set_ground_npcs(config_.get_bool("display.ground_npcs", true));
     conn_->set_illusion_mounts(config_.get_bool("game.illusion_mounts", true));
+    conn_->set_emu_stacking(config_.get_bool("game.emu_stacking", true));
     conn_->set_cast_animation_fallback(config_.get_bool("game.cast_animation_fallback", true));
+    conn_->set_pack_stacks_first(config_.get_bool("game.pack_stacks_first", true));
+    conn_->set_cast_put_down(config_.get_bool("game.cast_put_down", true));
 }
 
 void ClientApp::use_character_settings(const std::filesystem::path& character_dir) {
     std::filesystem::path file = character_dir.empty() ? std::filesystem::path() : CharacterFiles{character_dir}.settings();
     if (file == config_.character_path()) return;
+    flush_config(); // the Options window's last change belongs to the settings being left
     // A box window's size and place are its character's (set_display_per_character): kept for the character it leaves,
     // as a quit keeps them, before it goes.
     if (opts_.box_child && !config_.character_path().empty() && !opts_.window_size_given) {
@@ -935,6 +1029,9 @@ void ClientApp::use_character_settings(const std::filesystem::path& character_di
         config_.save(config_path_);
     }
     if (!config_.attach_character(file)) log::warn("settings: {} could not be read or written", file.string());
+    // Dear ImGui's window places follow (the plugins' and scripts' windows): the character's own file, so a box
+    // set's windows no longer write over one another's; the shared one outside the world.
+    ui_.set_ini_path(file.empty() ? platform::imgui_ini() : CharacterFiles{character_dir}.imgui_ini());
     if (!file.empty()) log::info("settings: the character's, {}", file.string());
     else log::info("settings: hailstone.ini's");
     apply_settings();

@@ -218,7 +218,12 @@ bool GameConnection::use_switch(std::uint8_t door_id, std::uint32_t user, float 
                                 std::int32_t skill, std::optional<glm::vec3> hit) {
     if (state_ != ConnectionState::InZone) return false;
     const game::Door* d = door(door_id);
-    if (!d || !game::door_can_be_used(*d)) return false;
+    if (!d) return false;
+    const auto actor = world_.spawns.find(user);
+    std::optional<std::int32_t> player_skill;
+    if (user != 0 && actor != world_.spawns.end() && !actor->second.is_npc && !actor->second.is_corpse)
+        player_skill = skill;
+    if (!game::door_can_be_used(*d, player_skill)) return false;
     // RoF2 UseSwitch substitutes the controlled actor for the local PC before testing reach and building the packet.
     const game::Spawn* eye = user != 0 && user == world_.player_id ? controlled_eye(world_) : nullptr;
     if (user != 0 && !switch_in_reach(*d, eye, actor_radius, hit)) {

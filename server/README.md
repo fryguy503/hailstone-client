@@ -134,6 +134,10 @@ untouched settings in the file. Command list edits preserve the spelling of reta
 if your policy restricts `/camp`, `/quit`, `/exit`, or `/servermanagement`. Creating the first file through this
 editor retains the server's pre-existing script, plugin, and Lua social defaults.
 
+Under **Client & gameplay**, set **Client Fast Camp** to **Off** to require the normal countdown for the
+client's own logout. This saves `[camping] client_fast_camp = off` in `client_files/hailstone.cfg`.
+Server-controlled Fast Camp offers can still be handled by an add-on. The setting defaults to **On**.
+
 Use **TLO access** to set which top-level objects can be looked up by name. The rules cover the player's own
 `${...}` text, hotkeys and Lua socials as well as scripts and add-ons. A blocked lookup reads as `NULL` (`nil` in
 Lua), and the client says once in chat, per script or plugin and root, that the server blocks it. These rules are

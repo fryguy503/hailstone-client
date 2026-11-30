@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "plugin/hooks.h"
+#include "core/frame_sections.h"
 
 using namespace hailstone;
 using plugin::Direction;
@@ -237,4 +238,32 @@ TEST_CASE("hooks: hooks added or removed while an event runs keep the event's ow
     h.remove(c);
     h.pulse();
     CHECK(added_runs == 128);
+}
+
+TEST_CASE("hooks: each owner's pulse and imgui hooks are timed into its performance window row") {
+    namespace fsec = core::frame_sections;
+    Hooks h;
+    auto plugin_owner = h.new_guest("plugin:alpha");
+    auto script_owner = h.new_guest("lua:beta");
+    auto client_owner = h.new_owner("mq");
+    int calls = 0;
+    h.on_pulse(plugin_owner, [&] { ++calls; });
+    h.on_pulse(plugin_owner, [&] { ++calls; }); // the same row: its times add up
+    h.on_imgui(plugin_owner, [&] { ++calls; });
+    h.on_pulse(script_owner, [&] { ++calls; });
+    h.on_pulse(client_owner, [&] { ++calls; });
+    (void)fsec::take();
+    h.pulse();
+    h.imgui();
+    CHECK(calls == 5);
+    std::vector<std::string> names;
+    for (const auto& [name, ms] : fsec::take()) {
+        names.emplace_back(name);
+        CHECK(ms >= 0.0f);
+    }
+    CHECK(names == std::vector<std::string>{"Plugin alpha pulse", "Script beta pulse", "Hooks mq pulse",
+                                            "Plugin alpha imgui"});
+    CHECK(fsec::kind_of("Plugin alpha pulse") == fsec::Kind::Plugin);
+    CHECK(fsec::kind_of("Script beta pulse") == fsec::Kind::Script);
+    CHECK(fsec::kind_of("Hooks mq pulse") == fsec::Kind::Client);
 }

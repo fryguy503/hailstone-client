@@ -31,10 +31,12 @@ local function rgba(c) return c[1], c[2], c[3], c[4] or 1 end
 
 -- A card: a window with no title bar at x, y (screen pixels, kept there every frame), `width` wide, its height its
 -- contents', with scrolling when it reaches an optional height limit. Call P.End() whatever Begin returned.
-function P.Begin(key, x, y, width, s, maxHeight)
+-- opts (optional): padX, padY (design pixels; else 18 and 16), alpha (the background's, else the palette's).
+function P.Begin(key, x, y, width, s, maxHeight, opts)
   style.Push()
-  ui.PushStyleColor(ui.Col.WindowBg, rgba(C.window))
-  ui.PushStyleVar(ui.StyleVar.WindowPadding, 18 * s, 16 * s)
+  local bg = C.window
+  ui.PushStyleColor(ui.Col.WindowBg, bg[1], bg[2], bg[3], opts and opts.alpha or bg[4] or 1)
+  ui.PushStyleVar(ui.StyleVar.WindowPadding, (opts and opts.padX or 18) * s, (opts and opts.padY or 16) * s)
   ui.PushStyleVar(ui.StyleVar.WindowRounding, 10 * s)
   ui.SetNextWindowPos(math.floor(x), math.floor(y), ui.Cond.Always)
   ui.SetNextWindowSize(width, 0, ui.Cond.Always)
@@ -135,6 +137,17 @@ function P.Danger(label, w, h, enabled)
   return clicked and enabled ~= false
 end
 
+-- A line of accent text that acts as a button (a way to another view of the card, not its main action).
+function P.Link(label)
+  local A = C.accent
+  ui.PushStyleColor(ui.Col.Text, A[1], A[2], A[3], 1)
+  ui.PushStyleColor(ui.Col.HeaderHovered, A[1], A[2], A[3], 0.10)
+  ui.PushStyleColor(ui.Col.HeaderActive, A[1], A[2], A[3], 0.18)
+  local clicked = ui.Selectable(label, false, 0, ui.CalcTextSize((label:gsub("##.*$", ""))), 0)
+  ui.PopStyleColor(3)
+  return clicked
+end
+
 -- The width of a row of buttons with these labels (for right-aligning them).
 function P.ButtonsWidth(labels, s)
   local w = 0
@@ -183,6 +196,8 @@ end
 -- does not jump when a status comes and goes.
 function P.Status(status, busy, s)
   local text = status and status.text or ""
+  -- a login server's message may carry STML: its line breaks become lines, its other tags go (as the gamepad pack's)
+  if text:find("<", 1, true) then text = text:gsub("<[Bb][Rr]%s*/?>", "\n"):gsub("<[^>]*>", "") end
   local _, lh = ui.CalcTextSize("Ag")
   if busy then
     P.Spinner(lh / 2, s)

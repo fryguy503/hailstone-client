@@ -1875,6 +1875,7 @@ struct ZoneView {
     float width = 1.0f;  // line width
     float turn = 0.0f;   // the view's rotation, in heading units (the heading up)
     bool labels = false;
+    bool hovered = false;
     std::function<glm::vec2(float x, float y)> P;
     // > 0: the map points that can show lie within this many map units of `reach_from` (the minimap's circle), so a
     // line wholly outside the square round it is passed over without projecting it.
@@ -2043,6 +2044,17 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     for (const auto& mk : markers.filtered) draw_filtered_mark(mk);
     for (const auto& mk : markers.ground) draw_filtered_mark(mk);
     lap.mark("map view filter marks");
+    const ImVec2 mouse = ImGui::GetMousePos();
+    const ImVec2 clip_min = dl->GetClipRectMin(), clip_max = dl->GetClipRectMax();
+    const auto in_clip = [&](ImVec2 p) {
+        return p.x >= clip_min.x && p.x < clip_max.x && p.y >= clip_min.y && p.y < clip_max.y;
+    };
+    // Not while a button is held: the canvas pans or drags then, and the tooltip would follow the pointer.
+    const bool hover_markers = zv.hovered && !zv.labels && in_clip(mouse) && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                               !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+    const float hit_radius = std::max(5.0f, 2.5f * w);
+    float best_distance = hit_radius * hit_radius;
+    const SpawnMark* hovered_mark = nullptr;
     if (v.current_zone)
         for (const auto& mk : markers.custom) {
             if (!mark_shown(v, mk, feet)) continue;
@@ -2052,13 +2064,26 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
             const float fade = v.z_fade(mk.at.z, feet);
             dl->AddCircleFilled(q, 2.5f * w, faded(color(mk.mark.rgb, 0xff), fade));
             dl->AddCircle(q, 2.5f * w, faded(IM_COL32(0, 0, 0, 160), fade), 0, w * 0.5f);
-            if (!zv.labels || mk.mark.label.empty()) continue;
+            if (mk.mark.label.empty()) continue;
+            if (!zv.labels) {
+                if (hover_markers && mk.mark.hover_label && in_clip(q)) {
+                    const glm::vec2 delta(q.x - mouse.x, q.y - mouse.y);
+                    const float distance = glm::dot(delta, delta);
+                    if (distance < best_distance ||
+                        (hovered_mark && distance == best_distance && mk.actor.id < hovered_mark->actor.id)) {
+                        best_distance = distance;
+                        hovered_mark = &mk;
+                    }
+                }
+                continue;
+            }
             ImFont* f = ImGui::GetFont();
             float fs = ImGui::GetFontSize();
             ImVec2 tp(q.x + 4.0f * w, q.y - fs / 2);
             dl->AddText(f, fs, ImVec2(tp.x + 1, tp.y + 1), faded(IM_COL32(0, 0, 0, 200), fade), mk.mark.label.c_str());
             dl->AddText(f, fs, tp, faded(color(mk.mark.rgb, 255), fade), mk.mark.label.c_str());
         }
+    if (hovered_mark) ImGui::SetTooltip("%s", hovered_mark->mark.label.c_str());
     lap.mark("map view spawn marks");
     if (v.current_zone && v.show_group)
         for (const auto& sp : markers.group) {
@@ -2144,10 +2169,11 @@ int DrawMinimap(lua_State* L) {
     return 5;
 }
 
-// scale, cx, cy = hs.DrawZoneMap(x0, y0, x1, y1, zoom [, cx, cy [, labels]])   -- the map in that rectangle, north
-// up: zoom 1 fits the whole zone (its lines' extent), more zooms in around (cx, cy), a point in map units (default:
-// the zone's middle). Returns the screen pixels per map unit and the zone's middle (for panning and centring), and
-// with the player: its map position.
+// scale, cx, cy = hs.DrawZoneMap(x0, y0, x1, y1, zoom [, cx, cy [, labels [, hovered]]])   -- the map in that
+// rectangle, north up: zoom 1 fits the whole zone (its lines' extent), more zooms in around (cx, cy), a point in map
+// units (default: the zone's middle). Hailstone: `hovered` (the pointer is on the canvas) shows, with labels off, the
+// label of a plugin mark that asks for it. Returns the screen pixels per map unit and the zone's middle (for panning
+// and centring), and with the player: its map position.
 int DrawZoneMap(lua_State* L) {
     MapState& s = *state_of(L);
     UiHost& h = *host_of(L);
@@ -2175,6 +2201,8 @@ int DrawZoneMap(lua_State* L) {
     const float k = std::min((x1 - x0) / size.x, (y1 - y0) / size.y) * 0.94f * zoom;
     const std::optional<float> ocx = opt_coord_arg(L, 6, mid.x), ocy = opt_coord_arg(L, 7, mid.y);
     const float cx = ocx.value_or(mid.x), cy = ocy.value_or(mid.y); // (a centre past any map: the zone's middle)
+    const bool labels = lua_isnoneornil(L, 8) || lua_toboolean(L, 8);
+    const bool hovered = lua_toboolean(L, 9) != 0;
     lua_pushnumber(L, k);
     lua_pushnumber(L, mid.x);
     lua_pushnumber(L, mid.y);
@@ -2188,7 +2216,8 @@ int DrawZoneMap(lua_State* L) {
     ZoneView zv;
     zv.c = ImVec2((x0 + x1) / 2, (y0 + y1) / 2);
     zv.width = std::max(1.5f, (y1 - y0) / 400.0f);
-    zv.labels = lua_isnoneornil(L, 8) || lua_toboolean(L, 8);
+    zv.labels = labels;
+    zv.hovered = hovered;
     zv.P = [&](float x, float y) { return glm::vec2((x - cx) * k, (y - cy) * k); };
     ImGui::GetWindowDrawList()->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
     draw_zone_view(s, h, zv);

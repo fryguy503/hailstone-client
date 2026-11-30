@@ -511,6 +511,8 @@ enum { HAILSTONE_IN = 0, HAILSTONE_OUT = 1 };
                                                * primary (an older client ignores the bit) */
 #define HAILSTONE_FLAG_SOLO_ADVENTURE 0x200u /* an adventure recruiter takes a request from a player in no group or raid
                                          * (an older client ignores the bit) */
+#define HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP 0x400u /* disable the client's immediate camp shortcut (an older client
+                                                  * ignores the bit) */
 
 /* One of the player's pets (set_pet_list). */
 typedef struct HailstonePet {
@@ -672,11 +674,15 @@ typedef struct HailstoneMerchantSellContext {
 } HailstoneMerchantSellContext;
 
 /* How a spawn shows on the game's maps (HailstoneHooks.map_spawn). */
+#define HAILSTONE_MAP_SPAWN_HOVER_LABEL 1u
 typedef struct HailstoneMapSpawn {
     uint32_t size;
     uint32_t color; /* 0xRRGGBB */
     int32_t layer;  /* the map's layer 0..3: its layer switches hide it */
     char label[64]; /* shown as the map shows its labels; "" the dot alone */
+    /* HAILSTONE_MAP_SPAWN_HOVER_LABEL shows the label on zone-map hover with Labels off.
+     * Only write flags when the caller supplies the 80-byte record. */
+    uint32_t flags;
 } HailstoneMapSpawn;
 
 /* Optional map presentation ownership. No provider/zero flags keeps stock behavior.
@@ -715,6 +721,8 @@ typedef struct HailstoneSpell {
     uint32_t target_type, skill;
     int32_t is_skill;
     uint32_t gem_icon;
+    /* -- appended in ABI 4: an older client leaves it as the plugin set it (set it to -1 first) -- */
+    int32_t spell_icon; /* the spell's icon (MQ's SpellIcon): a cell of A_SpellIcons, which ui_icon draws */
 } HailstoneSpell;
 
 /* A received game popup, never the native-code consent question. Tokens are host-issued and change for every
@@ -728,6 +736,20 @@ typedef struct HailstoneLargeDialog {
     uint64_t token, camp_token;
     uint32_t popup_id, negative_id, close_id, remaining_ms;
 } HailstoneLargeDialog;
+
+/* ui_icon's kinds: which of the stock UI's icon sheets. */
+#define HAILSTONE_UI_ICON_SPELL 1 /* A_SpellIcons (spells01.tga ..., 40 x 40 cells): a spell's spell_icon */
+#define HAILSTONE_UI_ICON_GEM 2   /* A_SpellGems (gemicons01.tga ..., 24 x 24 cells): a spell's gem_icon */
+
+/* ui_font's kinds. */
+#define HAILSTONE_UI_FONT_EQ 1 /* EverQuest's font table, 0 .. 10 (MacroQuest's GetEQImFont) */
+
+/* ui_icon's answer: the cell's texture as the client's Dear ImGui takes it (an ImTextureID) and its corners in it. */
+typedef struct HailstoneUiImage {
+    uint32_t size; /* initialize to sizeof(HailstoneUiImage) */
+    uintptr_t texture;
+    float u0, v0, u1, v1;
+} HailstoneUiImage;
 
 typedef struct HailstoneItem {
     uint32_t size;
@@ -1252,6 +1274,40 @@ typedef struct PluginHostApi {
      * unavailable. Needs no capability. Call on the client's thread or on a thread using lend_thread. Use
      * HAILSTONE_HOST_HAS(host, write_chat_group) before calling this appended ABI 4 service. */
     int (*write_chat_group)(void* host, const char* title, const char* const* lines, uint32_t count);
+    /* UI. One of the stock UI's icons, from the player's game folder, for the plugin's own Dear ImGui drawing:
+     * `kind` HAILSTONE_UI_ICON_SPELL or _GEM, `icon` the cell (a spell's spell_icon or gem_icon). Writes the texture
+     * and the cell's corners for ImGui::Image (ImTextureRef((ImTextureID)out->texture), size, {u0, v0}, {u1, v1}) and
+     * returns 1; 0 for another kind, a cell the sheets lack, a sheet the game folder lacks, without `ui`, or for a
+     * plugin the client gives no imgui_context. Draw it in the same OnUpdateImGui: a later frame may have replaced
+     * the texture (the UI's art reloads). Call on the client's thread or on a thread using lend_thread. Added later
+     * in ABI 4: test HAILSTONE_HOST_HAS(host, ui_icon) first. */
+    int (*ui_icon)(void* host, int32_t kind, int32_t icon, HailstoneUiImage* out);
+    /* UI. One of the client's fonts for the plugin's own Dear ImGui drawing: an ImFont* of the client's atlas, for
+     * ImGui::PushFont(font, size) (font->LegacySize for its own size). `kind` HAILSTONE_UI_FONT_EQ, `index` 0 .. 10:
+     * EverQuest's font table (MacroQuest's GetEQImFont; the chat window's /chatfontsize fonts), Arial-class at 10,
+     * 12, 14, 15, 16, 20, 24, 20, 24, 14 and 40 px, 5, 6 and 10 bold. NULL for another kind or index, without `ui`,
+     * or for a plugin the client gives no imgui_context. Use it in the same OnUpdateImGui: the client rebuilds its
+     * fonts when the player changes them. The fonts Hailstone ships for plugins, "RobotoRegular" and "RobotoRegular
+     * (Large)" with FontAwesome 4.7 merged in, are found by name in the atlas instead (docs/plugins.md). Call on the
+     * client's thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, ui_font)
+     * first. */
+    void* (*ui_font)(void* host, int32_t kind, int32_t index);
+    /* Another add-on that runs now, a script or a compiled plugin, by name (any case): writes its installed version as
+     * its manifest gave it ("" for one put in by hand) to `out`, NUL-terminated and cut to fit, and returns 1; 0 when
+     * none of that name runs. An add-on whose manifest `requires` another starts only once that one runs and stops
+     * with it; one it only `wants` it checks here (docs/addons.md "Dependencies"). Needs no capability. Call on the
+     * client's thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host,
+     * addon_version) first. */
+    int (*addon_version)(void* host, const char* name, char* out, size_t out_size);
+    /* Performance. Charges `ms` milliseconds of this frame to the row "Plugin <this plugin>/<name>" of the client's
+     * performance window (its Frame sections table), for work the plugin does for parts of its own: a script host's
+     * scripts, say (HSMono's "e3 pulse"). The row sits inside the plugin's own "Plugin <name> pulse" or "... imgui"
+     * row, which the client times itself. Call it only for work that ran: a frame without the row counts as one in
+     * which that part did nothing, and the table shows in how many frames it ran. `name` is 1 to 64 bytes of
+     * printable ASCII; the same name in one frame adds up. A plugin has up to 32 names; the time of more goes to
+     * "Plugin <this plugin>/(more)". Returns 1 counted, 0 for a bad name or time (negative, not finite), or off the
+     * client's thread. Needs no capability. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, frame_section) first. */
+    int (*frame_section)(void* host, const char* name, float ms);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and
@@ -1308,6 +1364,10 @@ enum HS_AbilityKinds {
  *   void OnAddSpawn(uint32_t spawn_id);  void OnRemoveSpawn(uint32_t spawn_id);
  *   int  OnIncomingChat(const char* line, uint32_t color);   (HAILSTONE_CAP_EVENTS; the result is ignored, as in MQ)
  *   int  OnFilterChat(const char* line, uint32_t color);     (HAILSTONE_CAP_EVENTS; nonzero hides the line)
+ *   int  OnIncomingPluginScriptChat(const char* line, uint32_t color);
+ *                                   (HAILSTONE_CAP_EVENTS; the lines plugins and scripts write, which the two above
+ *                                   never get: MQ's OnWriteChatColor. MacroQuest's colour codes kept; the result is
+ *                                   ignored. A plugin's own lines too, but not one it writes from inside this call)
  *   void OnUpdateImGui(void);                                (HAILSTONE_CAP_UI)
  *   int  OnPacket(int stream, int direction, HailstonePacket* p);  (HAILSTONE_CAP_PACKETS; nonzero drops it)
  *   const HailstoneHooks* hailstone_plugin_hooks(void);

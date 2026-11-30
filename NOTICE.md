@@ -1,10 +1,13 @@
 # Hailstone's licence
 
 Hailstone is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
-License as published by the Free Software Foundation, either version 2 of the License, or (at your option) any later
-version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+License, version 2, as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
 warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the GNU General Public
 License, version 2.
+
+Hailstone is under version 2 only, not "version 2 or later": it includes code copied from MacroQuest, which is under
+version 2 only (THIRD_PARTY.md, "Code copied from MacroQuest"). Releases 0.7.1-beta to 0.7.3-beta said "version 2
+or later"; that was wrong for the client as a whole and is withdrawn.
 
 Copyright (C) 2026 gennro and the Hailstone contributors.
 

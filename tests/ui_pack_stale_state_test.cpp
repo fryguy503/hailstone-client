@@ -314,6 +314,52 @@ TEST_CASE("UI packs (modern): a right click slid off a spell gem forgets nothing
     CHECK(r.no_errors());
 }
 
+TEST_CASE("UI packs: a spell gem hover shows its recast and updates until the gem is ready") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        PackRig r(pack);
+        lua_pushlightuserdata(r.L, &r);
+        lua_setglobal(r.L, "testSpellIcon");
+        r.run(R"lua(
+fake.shown.CastSpellWnd = true
+ui.SetSetting("hud.pos.CastSpellWnd", "700,200")
+fake.recast = 61001
+hs.GemInfo = function(_, id, info)
+  info.shown = id == 'CSPW_Spell0'
+  if info.shown then
+    info.tex, info.tooltip, info.left = testSpellIcon, 'Courage', fake.recast
+  end
+  return info
+end
+local setTooltip = ui.SetTooltip
+ui.SetTooltip = function(text)
+  if text:match('^Courage') then gemTooltip = text end
+  return setTooltip(text)
+end
+)lua");
+        r.s->frames(3);
+        // (Modern shows the gem's label, the recast its second line; Gamepad an ImGui tooltip)
+        const bool modern = std::string_view(pack) == "modern";
+        const auto shows = [&](const std::string& recast) {
+            if (modern) {
+                r.run("seen = {}");
+                r.s->frames(1);
+                return r.saw("Courage") && (recast.empty() ? !r.saw("Recast in") : r.saw("Recast in " + recast));
+            }
+            return r.truth("gemTooltip == 'Courage" + (recast.empty() ? std::string() : "\\nRecast in " + recast) + "'");
+        };
+        r.mouse_to(r.centre(modern ? "##CSPW_Spell0" : "##gem"));
+        CHECK(shows("1m 02s"));
+        r.run("fake.recast = 1");
+        r.s->frames(2);
+        CHECK(shows("1s"));
+        r.run("fake.recast = 0");
+        r.s->frames(2);
+        CHECK(shows(""));
+        CHECK(r.no_errors());
+    }
+}
+
 TEST_CASE("UI packs (modern): held spell gem display stays only when released over it") {
     PackRig r("modern");
     r.run(kGems);
@@ -367,6 +413,77 @@ hs.ShowSpell = function(id) calls[#calls + 1] = 'show ' .. id fake.display = tru
     r.button(ImGuiMouseButton_Right, true, 35);
     r.button(ImGuiMouseButton_Right, false);
     CHECK_FALSE(r.called("show"));
+    CHECK(r.no_errors());
+}
+
+TEST_CASE("UI packs (modern): holding Alt labels each memorized spell gem with its number and spell name") {
+    PackRig r("modern");
+    lua_pushlightuserdata(r.L, &r);
+    lua_setglobal(r.L, "testSpellIcon");
+    r.run(R"lua(
+fake.shown.CastSpellWnd = true
+ui.SetSetting("hud.pos.CastSpellWnd", "500,400")
+local spells = { [0] = 'Courage\nLevel 1', [2] = 'Minor Healing' }
+hs.GemInfo = function(_, id, info)
+  local n = tonumber(id:match('%d+$'))
+  info.shown, info.overlay, info.left = true, nil, 0
+  info.tex, info.tooltip = spells[n] and testSpellIcon or nil, spells[n] or ''
+  return info
+end
+function countExactly(text)
+  local n = 0
+  for _, s in ipairs(seen) do if s == text then n = n + 1 end end
+  return n
+end
+function sawExactly(text) return countExactly(text) > 0 end
+local pushFont, drawText = ui.PushFont, ui.DrawText
+ui.PushFont = function(f, px, ...) lastFont, lastPx = f, px return pushFont(f, px, ...) end
+ui.DrawText = function(...)
+  if select(7, ...) == 'Courage' then courageFont, couragePx = lastFont, lastPx end
+  return drawText(...)
+end
+)lua");
+    r.s->frames(3);
+    // no Alt: no labels (the mouse is off the bar, so no tooltip either)
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK_FALSE(r.saw("Courage"));
+    CHECK_FALSE(r.truth("sawExactly('3')"));
+    r.run("emptyTwos = countExactly('2')"); // the empty gem 2's tile shows its number
+    CHECK(r.truth("emptyTwos > 0"));
+    // Alt held: gem 1's and gem 3's labels, the name's first line only; the empty gem 2 has none
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, true);
+    r.s->frames(2);
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK(r.truth("sawExactly('Courage')"));
+    CHECK(r.truth("sawExactly('Minor Healing')"));
+    CHECK(r.truth("sawExactly('1')"));
+    CHECK(r.truth("sawExactly('3')"));
+    CHECK(r.truth("countExactly('2') == emptyTwos")); // the tile's own number, and no label
+    CHECK_FALSE(r.saw("Level 1"));
+    // the menu's Tooltip Font Size: 20 px by default, else the size saved (10 to 30)
+    CHECK(r.truth("courageFont == 3 and couragePx == 20"));
+    r.run("ui.SetSetting('hud.gemTipSize.CastSpellWnd', 30)");
+    r.s->frames(1);
+    CHECK(r.truth("courageFont == 3 and couragePx == 30"));
+    r.run("ui.SetSetting('hud.gemTipSize.CastSpellWnd', 31)"); // (outside the sizes: the default)
+    r.s->frames(1);
+    CHECK(r.truth("couragePx == 20"));
+    // let go: gone
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, false);
+    r.s->frames(2);
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK_FALSE(r.saw("Courage"));
+    // hovering a gem shows its own label, as Alt does, at the size chosen; no other gem's
+    r.run("ui.SetSetting('hud.gemTipSize.CastSpellWnd', 24)");
+    r.mouse_to(r.centre("##CSPW_Spell0"));
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK(r.truth("sawExactly('Courage') and sawExactly('1') and couragePx == 24"));
+    CHECK_FALSE(r.saw("Minor Healing"));
+    CHECK_FALSE(r.saw("Level 1"));
     CHECK(r.no_errors());
 }
 

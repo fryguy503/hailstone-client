@@ -19,10 +19,11 @@ std::size_t event_bytes(const ChatServerEvent& e) {
     return bytes;
 }
 
-std::vector<std::string> split(std::string_view s, char sep) {
+// At most `max` pieces; whatever follows the last one kept is dropped.
+std::vector<std::string> split(std::string_view s, char sep, std::size_t max) {
     std::vector<std::string> out;
     std::size_t start = 0;
-    while (start <= s.size()) {
+    while (start <= s.size() && out.size() < max) {
         std::size_t end = s.find(sep, start);
         if (end == std::string_view::npos) end = s.size();
         out.emplace_back(s.substr(start, end - start));
@@ -113,10 +114,26 @@ std::optional<ChatServerEvent> decode_chat_server_packet(const AppPacket& p) {
             if (r.remaining()) e.fields.push_back(r.cstring()); // what follows ("SPAM:0:")
             return e;
         }
-        case ucs::kMail:
+        case ucs::kMail: {
             e.kind = ChatServerEvent::Kind::Channels;
-            e.text = r.remaining() ? r.fixed_string(r.remaining()) : std::string();
+            // Hailstone's own limit, not the original's: the list is cut after kMaxChatChannels names, so a list of
+            // millions of commas cannot become millions of strings (the channel list is copied for the UI).
+            auto rest = r.bytes(r.remaining());
+            std::string_view list(reinterpret_cast<const char*>(rest.data()), rest.size());
+            list = list.substr(0, list.find('\0')); // the text ends at its NUL, as before
+            std::size_t end = list.size(), pos = 0;
+            for (std::size_t commas = 0; pos < list.size(); ++commas) {
+                std::size_t comma = list.find(',', pos);
+                if (comma == std::string_view::npos) break;
+                if (commas + 1 == kMaxChatChannels) { // the comma after the last name kept
+                    end = comma;
+                    break;
+                }
+                pos = comma + 1;
+            }
+            e.text = std::string(list.substr(0, end));
             return e;
+        }
         case ucs::kBuddy:
             e.kind = ChatServerEvent::Kind::Buddy;
             e.added = r.le<std::uint8_t>() == 1;
@@ -137,7 +154,8 @@ std::optional<ChatServerEvent> decode_chat_server_packet(const AppPacket& p) {
             std::string list = r.cstring();
             if (count > 128) throw std::out_of_range("too many UCS mailboxes");
             if (!list.empty()) {
-                for (auto& m : split(list, ',')) {
+                // One more name than the count is enough to refuse the packet: the split stops there.
+                for (auto& m : split(list, ',', std::size_t{count} + 1)) {
                     auto name = trim(m);
                     if (name.empty()) throw std::out_of_range("empty UCS mailbox");
                     e.fields.push_back(std::move(name));
@@ -291,7 +309,7 @@ void ChatServer::accept_event(ChatServerEvent event) {
         channels_.clear();
         channels_until_disconnect_polled_ = false;
         if (!event.text.empty())
-            for (auto& c : split(event.text, ',')) channels_.push_back(trim(c));
+            for (auto& c : split(event.text, ',', kMaxChatChannels)) channels_.push_back(trim(c));
     }
     events_bytes_ += event_bytes(event);
     events_.push_back(std::move(event));

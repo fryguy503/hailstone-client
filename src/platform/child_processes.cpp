@@ -9,10 +9,10 @@
 namespace hailstone::platform {
 
 ChildProcesses::~ChildProcesses() {
-    for (SDL_Process* p : children_) SDL_DestroyProcess(p); // the SDL object only, not the program
+    for (const Child& c : children_) SDL_DestroyProcess(c.process); // the SDL object only, not the program
 }
 
-bool ChildProcesses::start(const std::vector<std::string>& args, std::string& error) {
+bool ChildProcesses::start(const std::vector<std::string>& args, std::string& error, int* id) {
     std::vector<const char*> argv;
     for (const auto& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);
@@ -32,16 +32,22 @@ bool ChildProcesses::start(const std::vector<std::string>& args, std::string& er
     if (!p) error = SDL_GetError();
     SDL_DestroyProperties(props);
     if (!p) return false;
-    children_.push_back(p);
+    children_.push_back({p, next_id_});
+    if (id) *id = next_id_;
+    ++next_id_;
     return true;
 }
 
-void ChildProcesses::poll() {
-    std::erase_if(children_, [](SDL_Process* p) {
-        if (!SDL_WaitProcess(p, false, nullptr)) return false;
-        SDL_DestroyProcess(p);
+std::vector<std::pair<int, int>> ChildProcesses::poll() {
+    std::vector<std::pair<int, int>> ended;
+    std::erase_if(children_, [&](const Child& c) {
+        int code = 0;
+        if (!SDL_WaitProcess(c.process, false, &code)) return false;
+        SDL_DestroyProcess(c.process);
+        ended.emplace_back(c.id, code);
         return true;
     });
+    return ended;
 }
 
 } // namespace hailstone::platform

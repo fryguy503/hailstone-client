@@ -131,12 +131,15 @@ std::optional<MerchantDelItem> decode_merchant_del_item(const AppPacket& p);
 
 // ---------------------------------------------------------------- alternate currencies (EQEmu's layouts)
 
-// OP_AltCurrency, zone → client: u32 mode, then mode 8 (populate) u32 count, count × 25 bytes {u32 currency, u32 1,
-// u32 currency, u32 item id, u32 icon, u32 stack size, u8 shown}; mode 7 (update, 88 bytes) char[64] name, u32
-// currency, u32 1, u32 amount, 2 × u32.
+// OP_AltCurrency, zone → client: u32 mode, then mode 8 (populate) u32 count, count × 25 bytes {u32 currency, u32
+// sub id (EQEmu sends 1), u32 currency, u32 item id, u32 icon, u32 stack size, u8 shown}; mode 7 (update, 88 bytes)
+// char[64] name, u32 currency, u32 1, u32 amount, 2 × u32.
 struct AltCurrencyEntry {
     std::uint32_t id = 0, item_id = 0, icon = 0, stack_size = 0;
     bool shown = false;
+    // The entry's second word. The original keys its point table (pinstLocalPC + 0x298c) by the first two words
+    // (FUN_007f7ef0) and sends both back in OP_AltCurrencyReclaim (0x690820, 0x6905f0).
+    std::uint32_t sub_id = 1;
 };
 struct AltCurrencyUpdate {
     std::uint32_t id = 0, amount = 0;
@@ -150,9 +153,11 @@ std::optional<AltCurrencyPacket> decode_alt_currency(const AppPacket& p);
 AppPacket encode_alt_currency_populate(const std::vector<AltCurrencyEntry>& v); // server direction, for tests
 AppPacket encode_alt_currency_update(const AltCurrencyUpdate& v);               // server direction, for tests
 
-// OP_AltCurrencyReclaim (16 bytes, client → zone): u32 currency, u32, u32 count, u32 flag (1: put the cursor's
-// currency item in, the count unused; 0: take `count` out as items, onto the cursor).
-AppPacket encode_alt_currency_reclaim(std::uint32_t currency, std::uint32_t count, bool put_in);
+// OP_AltCurrencyReclaim (16 bytes, client → zone): the populate entry's first two words (currency, sub id), u32
+// count, u32 flag (1: put every item of the currency carried in, worn, in the packs and bags or on the cursor, the
+// count 0, as Send_OP_AltCurrencyReclaim_00690820 sends it; 0: take `count` out as items, onto the cursor, as
+// _006905f0 does).
+AppPacket encode_alt_currency_reclaim(const AltCurrencyEntry& currency, std::uint32_t count, bool put_in);
 
 // A point merchant (NPC class 70). OP_AltCurrencyMerchantRequest {u32 npc}; the answer OP_AltCurrencyMerchantReply
 // is text: "<currency>|1|<currency>|<count>" then per item "^<name>|<item id>|<cost>|0|1|<races>|<classes>".
@@ -161,6 +166,8 @@ struct PointMerchantItem {
     std::string name;
     std::uint32_t item_id = 0, cost = 0, races = 0, classes = 0;
 };
+// Hailstone's own limit on one list, not the original's: records past it are dropped.
+inline constexpr std::size_t kMaxPointMerchantItems = 4096;
 struct PointMerchantList {
     std::uint32_t currency = 0;
     std::vector<PointMerchantItem> items;

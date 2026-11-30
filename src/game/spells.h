@@ -231,7 +231,7 @@ enum TargetType : std::uint8_t {
     kTargetOptional = 1, kTargetAEClientV1 = 2, kTargetGroupTeleport = 3, kTargetAECaster = 4, kTargetSingle = 5,
     kTargetSelf = 6, kTargetAETarget = 8, kTargetAnimal = 9, kTargetUndead = 10, kTargetSummoned = 11,
     kTargetTap = 13, kTargetPet = 14, kTargetCorpse = 15, kTargetAEClientV2 = 40, kTargetGroup = 41,
-    kTargetDirectional = 42,
+    kTargetDirectional = 42, kTargetSummonedPet = 38, kTargetPetMaster = 47,
 };
 
 // EQ_Spell_TargetTypeNeedsTarget @0x432500: the single-target types.
@@ -338,6 +338,7 @@ struct CastingData {
     std::array<std::uint32_t, 3> item_location{0xffffffffu, 0xffffffffu, 0x0000ffffu};
     std::uint32_t item_id = 0;
     std::uint32_t item_cast_type = 0; // +0x45c
+    std::optional<std::int64_t> song_pulse_start_ms; // eligible gem cast's ETA, or its server-confirmed finish
     bool casting() const { return spell != kNoSpell; }
     // LaunchSpellData_IsItemCast @0x441e30: the location is 0..0x17 and the slot word is not -1.
     bool is_item_cast() const {

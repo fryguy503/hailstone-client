@@ -67,7 +67,9 @@ public:
         float avg_ms;
         float max_ms;
         float avg_bytes = 0.0f;
-        bool has_bytes = false; // bytes were counted for it (the Lua windows), so 0 means none allocated
+        bool has_bytes = false;  // bytes were counted for it (the Lua windows), so 0 means none allocated
+        std::size_t frames = 0;  // the frames it has time in: a part that waits (a delayed script) is in fewer
+        float run_ms = 0.0f;     // its average in those frames
     };
     explicit SectionAverages(std::size_t frames = 60) : frames_(frames == 0 ? 1 : frames) { history_.reserve(frames_); }
     void add(Sections sections, Allocations bytes = {}) { add_swap(sections, bytes); }
@@ -86,6 +88,17 @@ private:
     std::vector<Frame> history_; // a ring of up to frames_ frames
     std::size_t head_ = 0;       // next slot to write once full
 };
+
+// The "Frame sections" table's selector: every row, or the rows of one kind (core/frame_sections.h kind_of: the
+// plugins', the scripts', the Lua UI's windows, or the client's own, every name without those prefixes).
+enum class SectionShow : std::uint8_t { All, Plugins, Scripts, LuaWindows, Client };
+bool section_shown(SectionShow show, const char* name);
+// The rows' total average per frame, or nothing where rows nest (All, Client: "Lua UI frame" holds the Lua windows).
+// A plugin's parts (frame_sections::is_plugin_part) are in its own rows, so not added.
+std::optional<float> section_total_ms(SectionShow show, const std::vector<SectionAverages::Row>& rows);
+// The table's columns, as it sorts by them: 0 the name, 1 the average, 2 the average in the frames it ran, 3 the
+// slowest, 4 the frames it ran in, 5 the bytes. Ties keep their order.
+void sort_section_rows(std::vector<SectionAverages::Row>& rows, int column, bool ascending);
 
 // The "Frame sections" table is worked out again this often, not every frame: SectionAverages::rows goes over every
 // section of 60 frames and sorts them (hundreds with plugin windows), and numbers that change every frame cannot be
@@ -174,6 +187,10 @@ private:
     SectionAverages::Allocations gpu_no_bytes_;
     std::uint64_t gpu_serial_ = 0;
     std::vector<SectionAverages::Row> section_rows_; // the table's rows, filtered, as of sections_at_
+    std::optional<float> section_total_ms_;           // section_total_ms of them
+    SectionShow section_show_ = SectionShow::All;
+    int section_sort_column_ = 1; // the average, longest first, until a header is clicked
+    bool section_sort_ascending_ = false;
     Clock::time_point sections_at_{};
     std::uint8_t current_presented_ = 1;
     std::uint8_t current_generated_ = 0;

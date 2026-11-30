@@ -396,6 +396,7 @@ TEST_CASE("Login profiles: a fresh install starts on the server its eqhost.txt n
     CHECK(view.port == 5999);
     CHECK(cfg.get_string("login.profile") == view.profiles[0].id);
     CHECK(cfg.get_bool("login.eqhost_imported", false));
+    CHECK(view.first_start); // the login screen's setup: no login has gone through yet
     // Loaded again: nothing more is added.
     ui::LoginView again;
     CHECK_FALSE(ui::load_login_settings(again, cfg, servers.path, eqhost));
@@ -424,6 +425,33 @@ TEST_CASE("Login profiles: a fresh install starts on the server its eqhost.txt n
     ui::LoginView none;
     CHECK_FALSE(ui::load_login_settings(none, cfg2, other.path, eqhost));
     CHECK(none.profiles.empty());
+}
+
+TEST_CASE("Login profiles: the first-start setup until a login goes through, never with saved accounts") {
+    using namespace hailstone;
+    TempServers servers;
+    Config cfg;
+    ui::LoginView fresh;
+    ui::load_login_settings(fresh, cfg, servers.path);
+    CHECK(fresh.first_start);
+    // A login went through: done for good, written once.
+    CHECK(ui::finish_first_start(fresh, cfg));
+    CHECK_FALSE(fresh.first_start);
+    CHECK_FALSE(ui::finish_first_start(fresh, cfg));
+    ui::LoginView later;
+    ui::load_login_settings(later, cfg, servers.path);
+    CHECK_FALSE(later.first_start);
+    // A player whose saved server keeps an account (from before the setup existed): never.
+    ServerProfile mine;
+    mine.host = "mine.example.org";
+    mine.name = mine.host;
+    mine.id = make_profile_id(mine.name, servers.path);
+    mine.accounts = {{"first", "", "", {}, false, false}};
+    REQUIRE(save_profile(mine, servers.path));
+    Config cfg2;
+    ui::LoginView had;
+    ui::load_login_settings(had, cfg2, servers.path);
+    CHECK_FALSE(had.first_start);
 }
 
 TEST_CASE("Login profiles: each server keeps its own user interface") {
@@ -546,13 +574,24 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(ini.str().find("pw2") == std::string::npos);
     CHECK(ini.str().find("[Account:main]") != std::string::npos);
 
-    // The box set: only accounts with a saved password can go.
-    in.accounts[0].box = true;
+    // A box set plays only when every account in it that is on has a saved password, and no launch runs.
     in.accounts[0].character = "Mainchar";
+    BoxSet pair;
+    pair.name = "Pair";
+    pair.entries = {{"main", "World A", "Mainchar", "", true, false}};
+    in.box.sets.sets = {pair};
+    in.box.selected = 0;
     CHECK(ui::box_ready(in));
-    in.accounts[1].box = true;
+    in.box.sets.sets[0].entries.push_back({"alt", "", "", "", true, false});
     CHECK_FALSE(ui::box_ready(in)); // alt has no saved password
-    in.accounts[1].box = false;
+    CHECK(ui::box_missing_passwords(in) == std::vector<std::string>{"alt"});
+    in.box.sets.sets[0].entries[1].on = false; // left out: it can play
+    CHECK(ui::box_ready(in));
+    in.box_launching = true;
+    CHECK_FALSE(ui::box_ready(in));
+    in.box_launching = false;
+    in.box.online = {"main"};
+    CHECK(ui::box_online(in, "MAIN"));
     REQUIRE(ui::store_login_settings(in, cfg));
     CHECK(note_account_character("box-server", "ALT", "World A", "Altchar", servers.path)); // any case
     CHECK_FALSE(note_account_character("box-server", "alt", "World A", "Altchar", servers.path)); // no change
@@ -571,7 +610,6 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(out.username == "alt");
     CHECK(out.password.empty()); // alt's is not kept
     REQUIRE(out.accounts.size() == 2);
-    CHECK(out.accounts[0].box);
     CHECK(out.accounts[0].character == "Mainchar");
     CHECK(out.accounts[1].character == "Altchar");
     CHECK(out.accounts[1].world == "World A");
@@ -590,8 +628,7 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(quick[1].last); // alt was used last, and entered Altchar on World A
     CHECK(out.quick_selected == 1);
     CHECK(ui::default_quick_character(out) == 1);
-    REQUIRE(ui::box_accounts(out).size() == 1);
-    CHECK(ui::box_accounts(out)[0].username == "main");
+    CHECK(out.box.sets.sets.empty()); // (none saved, and no old box ticks)
     ui::pick_account(out, "MAIN");
     CHECK(out.username == "main");
     CHECK(out.password == "hunter2");

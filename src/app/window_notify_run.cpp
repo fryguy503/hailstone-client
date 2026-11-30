@@ -118,8 +118,15 @@ bool run_window_act(UiHost& host, UiApi* api, std::string_view window, std::stri
                                               plugin::caller_name(), action));
         return false;
     }
+    // Hailstone (server command rules, docs/plugins.md "Command policy"): a method is the command it stands for,
+    // whichever line's ${...} reads it, so a blocked command cannot run as `/echo ${...}` or a bare `${...}`. A click
+    // is /notify's; opening and closing a window is what /invoke is for (MQ has no command of its own for it).
+    const bool click = action == "leftmouseup" || action == "rightmouseup";
+    if ((click || action == "doopen" || action == "doclose") && host.conn &&
+        !host.conn->allow_server_command(click ? "/notify" : "/invoke"))
+        return false;
     // MQ's SendWndClick2 on a child: the click /notify would send (its game-state actions first, the UI after).
-    if (action == "leftmouseup" || action == "rightmouseup") {
+    if (click) {
         if (child.empty()) return false;
         return run_notify_command(host, api, std::string(window) + " " + std::string(child) + " " + std::string(action));
     }

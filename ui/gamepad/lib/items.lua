@@ -6,6 +6,15 @@ local CL = dofile("lib/compare_lines.lua")
 local I = {}
 local C = T.C
 
+-- A cooling item's time left (cooldownLeftMs, a live inventory item's), as Modern's tooltip says it; nil when ready.
+function I.readyIn(item)
+  local left = item and item.cooldownLeftMs
+  if not left or left <= 0 then return nil end
+  local seconds = (left + 999) // 1000
+  if seconds >= 60 then return string.format("Ready in %dm %ds", seconds // 60, seconds % 60) end
+  return string.format("Ready in %ds", seconds)
+end
+
 -- The facts hs.Item gives, as short lines.
 local function facts(item)
   local out = {}
@@ -19,9 +28,12 @@ local function facts(item)
   if item.stackable then out[#out + 1] = { string.format("Stack %d / %d", item.count or 1, item.stackSize or 1) } end
   if (item.bagSlots or 0) > 0 then out[#out + 1] = { item.bagSlots .. " slots" } end
   if (item.charges or 0) > 0 and not item.stackable then out[#out + 1] = { "Charges " .. item.charges } end
+  local ready = I.readyIn(item)
+  if ready then out[#out + 1] = { ready, C.accent } end
   out[#out + 1] = { string.format("Weight %.1f", item.weight or 0), C.dim }
   return out
 end
+I.facts = facts
 
 -- Hailstone's item comparison (docs/item-compare.md): hs.Compare*'s table as lines from y down to y1 at most, between
 -- x and x1; the best slot's comparison (a pair's other slot is named at the end). Returns the y below. Nothing when

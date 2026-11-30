@@ -59,6 +59,10 @@ bool done(const Projectile& p, double now) {
     case Projectile::Phase::Burst: return age > (p.style.form == ProjectileForm::Bolt ? SpellProjectiles::kBurst
                                                                                       : SpellProjectiles::kCometBurst);
     case Projectile::Phase::Fizzle: return age > SpellProjectiles::kFizzle;
+    // A bolt leaves its caster's hands by its arrival time, and a comet launches then whatever happens, so one still
+    // waiting well after it never will: its caster is gone (despawned before the bolt left), and nothing would ever
+    // remove it before the next zone.
+    case Projectile::Phase::Waiting: return now > p.arrive_at + SpellProjectiles::kHold;
     default: return false;
     }
 }

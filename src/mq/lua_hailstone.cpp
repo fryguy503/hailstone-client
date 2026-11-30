@@ -478,6 +478,9 @@ public:
             lua_pop(l, 1);
             if (raw_field(l, "label") == LUA_TSTRING) m.label = lua_tostring(l, -1);
             lua_pop(l, 1);
+            // Hailstone: the label on zone-map hover with Labels off (the native HAILSTONE_MAP_SPAWN_HOVER_LABEL).
+            if (raw_field(l, "hover_label") == LUA_TBOOLEAN) m.hover_label = lua_toboolean(l, -1) != 0;
+            lua_pop(l, 1);
             out = std::move(m);
         } else if (lua_toboolean(l, -1)) {
             out = defaults;
@@ -509,6 +512,9 @@ public:
         return flag(HAILSTONE_FLAG_BACKSTAB_EITHER_HAND);
     }
     bool solo_adventure(const net::GameConnection&) const override { return flag(HAILSTONE_FLAG_SOLO_ADVENTURE); }
+    bool block_client_fast_camp(const net::GameConnection&) const override {
+        return flag(HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP);
+    }
     std::vector<std::uint8_t> max_vitals_classes(const net::GameConnection&, std::uint8_t class_id) const override {
         std::uint32_t mask = 0;
         if (hook("vitals_classes")) {
@@ -697,7 +703,7 @@ int l_set_active(lua_State* L) {
 }
 
 // hailstone.set_flag(name, on): wide_item_links, items_any_class, hide_any_class, aa_any_level, aa_train_all,
-// augment_classes, research_classes, focus_classes, backstab_either_hand, solo_adventure.
+// augment_classes, research_classes, focus_classes, backstab_either_hand, solo_adventure, block_fast_camp.
 int l_set_flag(lua_State* L) {
     need_cap(L, plugin::kCapExtend, "hailstone.set_flag");
     static const std::pair<const char*, std::uint32_t> kFlags[] = {
@@ -705,7 +711,8 @@ int l_set_flag(lua_State* L) {
         {"hide_any_class", HAILSTONE_FLAG_HIDE_ANY_CLASS},   {"aa_any_level", HAILSTONE_FLAG_AA_ANY_LEVEL},
         {"aa_train_all", HAILSTONE_FLAG_AA_TRAIN_ALL},       {"augment_classes", HAILSTONE_FLAG_AUGMENT_CLASSES},
         {"research_classes", HAILSTONE_FLAG_RESEARCH_CLASSES}, {"focus_classes", HAILSTONE_FLAG_FOCUS_CLASSES},
-        {"backstab_either_hand", HAILSTONE_FLAG_BACKSTAB_EITHER_HAND}, {"solo_adventure", HAILSTONE_FLAG_SOLO_ADVENTURE}};
+        {"backstab_either_hand", HAILSTONE_FLAG_BACKSTAB_EITHER_HAND}, {"solo_adventure", HAILSTONE_FLAG_SOLO_ADVENTURE},
+        {"block_fast_camp", HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP}};
     const std::string_view name = luaL_checkstring(L, 1);
     const bool on = lua_isnone(L, 2) || lua_toboolean(L, 2) != 0;
     Script& s = Script::of(L);
@@ -922,6 +929,14 @@ int l_ui_function(lua_State* L) {
                           static_cast<int>(plugin::UiBridge::kMaxFunctions));
     }
     s.registered = true;
+    // The function this name had is gone from the UI (UiBridge::add_function replaces it): its reference too, or a
+    // script that registers again (in a loop, a window's draw) fills its registry until it runs out of memory.
+    int old = LUA_NOREF;
+    plugin::cxx_guard(L, [&] {
+        auto [it, fresh] = s.ui_function_refs.try_emplace(given, ref);
+        if (!fresh) old = std::exchange(it->second, ref);
+    });
+    if (old != LUA_NOREF && old != ref) luaL_unref(L, LUA_REGISTRYINDEX, old);
     return 0;
 }
 
@@ -977,14 +992,24 @@ int l_option(lua_State* L) {
     const int set = luaL_ref(L, LUA_REGISTRYINDEX);
     const int get = luaL_ref(L, LUA_REGISTRYINDEX);
     const bool added = add_option(s, name, label, min, max, get, set);
-    lua_pop(L, 4); // name, label, min, max: the strings are copied
     if (!added) {
+        lua_pop(L, 4); // name, label, min, max: the strings are copied
         luaL_unref(L, LUA_REGISTRYINDEX, get);
         luaL_unref(L, LUA_REGISTRYINDEX, set);
         return luaL_error(L, "hailstone.option: a script has at most %d options",
                           static_cast<int>(plugin::UiBridge::kMaxOptions));
     }
     s.registered = true;
+    // As hailstone.ui_function: the option this name had was replaced (UiBridge::add_option), its get and set with it.
+    // (`name` is still on the stack.)
+    std::pair<int, int> old{LUA_NOREF, LUA_NOREF};
+    plugin::cxx_guard(L, [&] {
+        auto [it, fresh] = s.option_refs.try_emplace(name, get, set);
+        if (!fresh) old = std::exchange(it->second, std::pair<int, int>{get, set});
+    });
+    lua_pop(L, 4); // name, label, min, max
+    if (old.first != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, old.first);
+    if (old.second != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, old.second);
     return 0;
 }
 

@@ -367,6 +367,7 @@ private:
     VkDescriptorSetLayout scene_layout_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> scene_sets_{};
     std::vector<Draw> draws_;
+    std::vector<const Draw*> draw_order_; // draw()'s order of draws, reused from call to call
     bool opaque_blends_background_ = false; // opaque_blends_background, worked out once draws_ is set
     // Each draw's triangles in pieces of the zone with their bounding box (build), in draw order and, within a draw,
     // in index order: the culling's unit. The opaque draws' are by 128-unit cell; the blended and additive draws keep

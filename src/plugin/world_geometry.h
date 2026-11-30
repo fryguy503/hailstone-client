@@ -69,6 +69,12 @@ struct OwnedWorldBatch {
     game::WorldGeometryBatch view() const { return {id, primitive, vertices}; }
 };
 
+struct OwnedWorldDecal {
+    std::uint64_t owner = 0;
+    HailstoneWorldDecal value{};
+    bool recorded = false;
+};
+
 struct OwnedWorldReceipt {
     std::uint64_t owner = 0;
     HailstoneWorldReceipt receipt{};
@@ -87,12 +93,15 @@ public:
     bool active() const { return active_; }
     HailstoneWorldFrame frame() const { return frame_; }
     const std::vector<OwnedWorldBatch>& batches() const { return batches_; }
+    const std::vector<OwnedWorldDecal>& decals() const { return decals_; }
 
     int floor(std::uint64_t frame, std::uint32_t epoch, float x, float y, float z, float* out);
     int anchor(std::uint64_t frame, std::uint32_t epoch, std::uint32_t id, HailstoneWorldAnchor* out);
     int surface_patch(const HailstoneWorldSurfacePatch* query, HailstoneWorldSurfacePatchResult* out);
     bool submit(std::uint64_t owner, const HailstoneWorldSubmission* submission);
+    bool submit_decal(std::uint64_t owner, const HailstoneWorldDecal* decal);
     void recorded(std::size_t batch, std::uint32_t vertices);
+    void recorded_decal(std::size_t index);
     std::vector<OwnedWorldReceipt> finish(bool submitted, bool presented);
 
 private:
@@ -101,8 +110,10 @@ private:
     WorldQueries queries_;
     game::WorldGeometryFrameBudget budget_;
     std::vector<OwnedWorldBatch> batches_;
+    std::vector<OwnedWorldDecal> decals_;
     std::uint32_t capabilities_ = 0;
     std::uint32_t attempts_ = 0, inspected_ = 0;
+    std::size_t decal_attempts_ = 0;
     bool active_ = false, accepting_ = false;
 };
 

@@ -1,7 +1,8 @@
-// The in-game browser for the UI packs (docs/browser.md; ui/<pack>/browser.lua) over plugin::WebAccess. The pack's
-// own windows act as the player; a plugin's code (LuaUi::caller_tag) as its owner ("plugin:<name>" for a compiled
-// plugin's, "script:<name>" for a Lua plugin's, whose windows share the script's mq.web tabs), with that owner's
-// permissions (it needs 'web'), on its own tabs only.
+// The in-game browser for the UI packs (docs/browser.md; ui/<pack>/browser.lua) over plugin::WebAccess. The own
+// windows of an interface Hailstone ships act as the player; another interface's code as plugin::kInterfaceWebOwner
+// (public sites, tabs and cookies of its own); a plugin's code (LuaUi::caller_tag) as its owner ("plugin:<name>" for
+// a compiled plugin's, "script:<name>" for a Lua plugin's, whose windows share the script's mq.web tabs), with that
+// owner's permissions (it needs 'web'), on its own tabs only.
 //
 //   hs.WebAvailable()            the helper is there (or not tried yet) and has not been given up
 //   hs.WebOpen(url [, w, h])     a new tab, or nil and why; "example.org" becomes "https://example.org"
@@ -17,7 +18,8 @@
 //   hs.WebPost(tab, message)     calls the page's window.hailstone.onmessage(message)
 //   hs.WebMessages(tab)          what the page posted (window.hailstone.post) since the last call; a plugin's tabs
 //                                only: the player's pages have no one to talk to
-//   hs.WebOpenExternal(url)      in the system's browser (http(s) only; the player's windows only)
+//   hs.WebOpenExternal(url)      in the system's browser (http(s) only; the player's windows only: not another
+//                                interface's)
 #include <lua.hpp>
 
 #include <optional>
@@ -54,8 +56,13 @@ Caller& caller(lua_State* L) {
     Caller& c = plugin::lua_keep<Caller>(L);
     c.web = h.web;
     const std::string_view tag = ui::lua::LuaUi::caller_tag();
-    if (tag.empty()) {
+    if (tag.empty() && h.trusted_ui) {
         c.caps = plugin::kCapAll;
+    } else if (tag.empty()) {
+        // An interface Hailstone does not ship (UiHost::trusted_ui) is not the player here either: tabs of its own,
+        // public sites only, its own cookies, and not the player's tabs (the server links among them).
+        c.owner = plugin::kInterfaceWebOwner;
+        c.caps = plugin::kCapWeb;
     } else {
         plugin::cxx_guard(L, [&] {
             c.owner = std::string(tag); // (plugin::UiBridge::owner_tag)

@@ -121,6 +121,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         plate_layer_->set_style(style);
     }
     plate_count_ = 0;
+    // "Offline ", "Trader ", "Buyer ": looked up once a frame, not once a player (the Bazaar's hundreds of traders).
+    const game::NameSpriteMarketTexts market_texts = game::name_sprite_market_texts(conn_->strings());
+    const bool pet_owner_names = conn_->client_option(game::ClientOption::PetOwnerNames);
     for (const auto& [id, s] : world.spawns) {
         if (market_hidden_.contains(id)) continue; // the same viewer awareness as actors and picking
         // ToggleNpcNameSprites / ToggleCharacterNameSprites; the player's own name too, as the original draws it (not
@@ -171,18 +174,32 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         // level 3, the last name at 2, 3, 4 and 6, the guild at 3 and 4 (below); an NPC's name whatever the level.
         const bool player = !s.is_npc && !s.is_corpse;
         const int level = show_names_;
-        if (!s.last_name.empty() && !npc && (!player || level == 2 || level == 3 || level == 4 || level == 6))
-            label += " " + s.last_name;
+        // (Appended and inserted in place, without temporaries: this runs for every plate, every frame.)
+        if (!s.last_name.empty() && !npc && (!player || level == 2 || level == 3 || level == 4 || level == 6)) {
+            label += ' ';
+            label += s.last_name;
+        }
         // A player's "Offline " and "Trader " / "Buyer " before the name, the last two in the title's place.
-        const game::NameSpriteMarketWords market = game::name_sprite_market_words(s, conn_->strings());
-        if (!s.title.empty() && (!player || level > 3) && !market.replaces_title) label = s.title + " " + label;
-        if (!s.suffix.empty() && (!player || level > 3)) label += " " + s.suffix;
-        if (!market.prefix.empty()) label.insert(0, market.prefix);
+        const bool market_replaces_title = game::name_sprite_market_prefix(s, market_texts, plate_market_prefix_);
+        if (!s.title.empty() && (!player || level > 3) && !market_replaces_title) {
+            label.insert(0, 1, ' ');
+            label.insert(0, s.title);
+        }
+        if (!s.suffix.empty() && (!player || level > 3)) {
+            label += ' ';
+            label += s.suffix;
+        }
+        if (!plate_market_prefix_.empty()) label.insert(0, plate_market_prefix_);
         if (!player) label = game::name_sprite_with_marks(s, label, marks);
         conn_->server_ext().nameplate_text(*conn_, s, label);
         plate.pos = glm::vec2(px, py);
         plate.depth = clip.w;
-        plate.lines.clear();
+        // The lines are written over last frame's strings, which keep their capacity; the rest are dropped below.
+        std::size_t line_count = 0;
+        const auto next_line = [&]() -> std::string& {
+            if (plate.lines.size() == line_count) plate.lines.emplace_back();
+            return plate.lines[line_count++];
+        };
         plate.alpha = 1.0f;
         // Hailstone (option plate_far_scale): a farther name drawn smaller.
         plate.scale = game::plate_distance_factor(head_distance, kNameplateRange, plate_style_.far_scale);
@@ -191,14 +208,19 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         plate.through_walls = !game::plate_hidden_by_scene(plate.target, target_plate_through_walls_);
         // An NPC's owner line ("(Banker)", a pet's "(Soandso`s pet)" with PetOwnerNames), the name sprite's second
         // line (PlayerClient::SetNameSpriteState's "\n(owner)").
-        if (std::string owner = game::npc_owner_line(s, conn_->client_option(game::ClientOption::PetOwnerNames));
-            !owner.empty())
-            plate.lines.push_back(std::move(owner));
+        if (npc && !s.last_name.empty())
+            if (std::string owner = game::npc_owner_line(s, pet_owner_names); !owner.empty()) next_line() = std::move(owner);
         // The guild tag under a player's name ("<Guild Name>", the name sprite's second line).
         if (game::name_sprite_shows_guild(s, show_names_)) {
-            std::string guild = conn_->guild().name_of(s.guild_id);
-            if (!guild.empty()) plate.lines.push_back("<" + guild + ">");
+            const auto& names = conn_->guild().names;
+            if (auto g = names.find(s.guild_id); g != names.end() && !g->second.empty()) {
+                std::string& line = next_line();
+                line.assign(1, '<');
+                line += g->second;
+                line += '>';
+            }
         }
+        plate.lines.resize(line_count);
         plate.color = s.is_corpse ? IM_COL32(170, 170, 170, 255) : s.is_npc ? IM_COL32(255, 220, 120, 255) : IM_COL32(140, 190, 255, 255);
         // Hailstone (option con_name_colour, a deliberate difference; docs/graphics.md "Name plates"): an NPC's name takes
         // its consider colour, as the target plate below does. Off: this client's yellow (neither is the original's tint).
@@ -300,7 +322,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         const glm::vec2 size = plate_layer_->size_of(p);
         // Hailstone: the plate's bottom edge at the head, so a larger name (or more lines) grows upward, off the head.
         if (!p.canvas) p.pos.y -= size.y;
-        const auto bounds = plate_layer_->bounds_of(p);
+        const auto bounds = plate_layer_->bounds_of(p, size); // measured once a plate (the hit bounds below reuse it)
         plate_boxes_.push_back({bounds.x, bounds.y, bounds.z, bounds.w, p.depth, p.target});
     }
     if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_);
@@ -321,7 +343,8 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             });
         if (visible_canvas && plate.canvas->clickable &&
             canvas_registry && canvas_registry->owner_valid(entry.canvas_owner) && plate_hits_.size() < 1024) {
-            auto bounds = plate_layer_->bounds_of(plate);
+            const game::PlateBox& box = plate_boxes_[i];
+            glm::vec4 bounds(box.x0, box.y0, box.x1, box.y1);
             bounds.x = std::max(bounds.x, view_area_.x); bounds.y = std::max(bounds.y, view_area_.y);
             bounds.z = std::min(bounds.z, view_area_.x + view_area_.w); bounds.w = std::min(bounds.w, view_area_.y + view_area_.h);
             const auto spawn = world.spawns.find(entry.id);
@@ -717,6 +740,16 @@ void ClientApp::update_ui_host() {
         h.find_option = [this](std::string_view o) { return option_value(o); };
         h.set_option = [this](std::string_view o, int v) { set_option_value(o, v); };
         h.option_choices = [this](std::string_view o) { return option_choices(o); };
+        h.chat_font_faces = [this](const std::vector<std::string>& families) {
+            std::vector<ui::ChatFaceFiles> faces;
+            for (const std::string& family : families) {
+                ui::FontFiles files = ui::find_font_family(font_faces(), family);
+                if (files.regular.empty()) files.regular = files.bold; // a face with only a bold file
+                if (files.regular.empty()) continue;                    // not on this system (a copied ini)
+                faces.push_back({family, files.regular, files.bold});
+            }
+            ui_.set_chat_faces(std::move(faces));
+        };
         h.play_sound_test = [this](std::string_view o) { return play_sound_test(o); };
         h.run_command = [this](int command) {
             if (conn_) key_command({command, true});

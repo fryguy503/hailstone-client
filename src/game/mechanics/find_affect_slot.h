@@ -13,7 +13,8 @@
 //     stackable DoT (detrimental, a duration, SPA 0 or 424, +0x239 clear): then a slot holding the same spell from
 //     a missing caster or the character itself, else the first empty slot; a lower caster level than the buff's is
 //     refused (except SPA 444), and SPA 67 / 101 / 113 refuse a refresh;
-//  5. every existing buff is compared effect by effect: SPA 254 ends the comparison, a new SPA 45 refuses, SPAs
+//  5. every existing buff is compared effect by effect: SPA 254 ends the comparison (or, with
+//     AffectQueries::skip_blank_effects, only skips that slot), a new SPA 45 refuses, SPAs
 //     IsSPAIgnoredByStacking skips, SPA 446..449 refuse a smaller base (IsSPAStacking), the per-SPA rules (1, 10,
 //     161/162, 332, 416, 444, 450..452), then the detrimental, click-off, SPA 101 and special-spell refusals, and
 //     CalcAffectChange of the old buff against the new spell decides whether it overwrites the slot;
@@ -57,6 +58,12 @@ public:
     // CharacterZoneClient::CalcAffectChange(spell, level, slot, 0, buff_index, 0, 0, -1, 1).
     virtual std::int32_t calc_affect_change(const Spell* spell, std::uint32_t level, std::uint32_t slot,
                                             std::int32_t buff_index) = 0;
+    // Hailstone (a deliberate change from RoF2, option game.emu_stacking): an SPA 254 is an empty effect slot that
+    // the comparisons pass over, as EQEmu's Mob::CheckStackConflict does, instead of the end of the spell's effects.
+    // The original stops at the first 254, so a spell with empty slots before a real effect (Brell's Unshakable
+    // Barricade's max HP in slot 4) is never compared there, and the client says a buff lands that the server
+    // refuses. Off here: the original's rule, which the recorded vectors check.
+    virtual bool skip_blank_effects() { return false; }
 };
 
 // CharacterZoneClient::FindAffectSlot(spell_id, caster, &slot, keep, caster_level, 0, 0, unused). `keep` (low byte)

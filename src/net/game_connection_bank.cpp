@@ -289,6 +289,7 @@ int GameConnection::merge_stacks(const ItemSlot& from, const ItemSlot& to) {
     Item* src = inventory_.at(from);
     Item* dst = inventory_.at(to);
     if (!src || !dst || !game::can_stack_with(*src, *dst)) return 2;
+    if (move_blocked_by_cast(from, to)) return 2;
     std::uint32_t space = dst->max_stack > dst->stack_count ? dst->max_stack - dst->stack_count : 0;
     if (space == 0) return 2;
     std::uint32_t moved = std::min(space, src->stack_count);

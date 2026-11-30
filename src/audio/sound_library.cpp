@@ -195,7 +195,8 @@ void SoundLibrary::set_resident_files(const std::vector<std::string>& names) {
     for (const auto& n : names)
         if (!n.empty()) keep.insert(lower_case(n));
     std::erase_if(resident_, [&](const auto& kv) { return !keep.contains(kv.first); });
-    std::erase_if(file_queue_, [&](const std::string& n) { return !keep.contains(n); });
+    std::erase_if(file_queue_, [&](const std::string& n) { return !keep.contains(n) && !requested_.contains(n); });
+    fetched_.clear(); // the zone's music changes with it
     for (const auto& n : keep)
         if (!resident_.contains(n) && !missing_files_.contains(n) && n != file_in_flight_ &&
             std::find(file_queue_.begin(), file_queue_.end(), n) == file_queue_.end())
@@ -208,6 +209,22 @@ std::shared_ptr<const std::vector<std::byte>> SoundLibrary::resident_file(const 
     std::lock_guard lock(mutex_);
     auto it = resident_.find(lower_case(name));
     return it == resident_.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<const std::vector<std::byte>> SoundLibrary::file_now(const std::string& name, bool& pending) {
+    std::string key = lower_case(name);
+    std::lock_guard lock(mutex_);
+    pending = false;
+    if (auto it = resident_.find(key); it != resident_.end()) return it->second;
+    if (auto it = fetched_.find(key); it != fetched_.end()) return it->second;
+    if (missing_files_.contains(key) || stop_) return nullptr;
+    pending = true;
+    if (!requested_.insert(key).second) return nullptr; // queued or being read already
+    if (key != file_in_flight_ && std::find(file_queue_.begin(), file_queue_.end(), key) == file_queue_.end()) {
+        file_queue_.push_back(key);
+        cv_.notify_all();
+    }
+    return nullptr;
 }
 
 std::shared_ptr<const std::vector<std::byte>> SoundLibrary::file(const std::string& name) {
@@ -224,12 +241,15 @@ std::shared_ptr<const std::vector<std::byte>> SoundLibrary::file(const std::stri
     }
     auto bytes = read(key);
     std::lock_guard lock(mutex_);
+    // A file_now request it took off the queue is answered here too.
+    const bool requested = requested_.erase(key) != 0;
     if (!bytes) {
         missing_files_.insert(key);
         return nullptr;
     }
     auto shared = std::make_shared<const std::vector<std::byte>>(std::move(*bytes));
     if (resident_names_.contains(key)) resident_[key] = shared;
+    else if (requested) fetched_[key] = shared;
     return shared;
 }
 
@@ -279,9 +299,16 @@ void SoundLibrary::worker() {
             std::lock_guard lock(mutex_);
             file_in_flight_.clear();
             cv_.notify_all();
-            if (!resident_names_.contains(key)) continue; // dropped meanwhile (set_resident_files)
-            if (bytes) resident_[key] = std::make_shared<const std::vector<std::byte>>(std::move(*bytes));
-            else missing_files_.insert(key);
+            const bool requested = requested_.erase(key) != 0;
+            const bool resident = resident_names_.contains(key);
+            if (!resident && !requested) continue; // dropped meanwhile (set_resident_files)
+            if (!bytes) {
+                missing_files_.insert(key);
+                continue;
+            }
+            auto shared = std::make_shared<const std::vector<std::byte>>(std::move(*bytes));
+            if (resident) resident_[key] = shared;
+            else fetched_[key] = std::move(shared);
             continue;
         }
         std::shared_ptr<const Pcm> pcm;

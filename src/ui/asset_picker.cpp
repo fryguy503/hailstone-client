@@ -1,7 +1,10 @@
 #include "ui/asset_picker.h"
 
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <system_error>
+#include <thread>
 
 #include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_error.h>
@@ -43,6 +46,21 @@ bool is_folder(const std::string& path) {
 }
 
 } // namespace
+
+bool recent_folder_gone(AssetPickerView& view, const std::string& path, std::chrono::steady_clock::time_point now) {
+    auto find = [&] {
+        return std::find_if(view.recent_gone.begin(), view.recent_gone.end(), [&](const auto& g) { return g.first == path; });
+    };
+    auto it = find();
+    if (it == view.recent_gone.end() || now - view.recent_checked >= std::chrono::seconds(1)) {
+        view.recent_gone.clear();
+        for (const std::string& r : view.recent) view.recent_gone.emplace_back(r, !is_folder(r));
+        view.recent_checked = now;
+        it = find();
+        if (it == view.recent_gone.end()) return !is_folder(path); // not in the list: looked at as asked
+    }
+    return it->second;
+}
 
 // ---- FolderDialog -----------------------------------------------------------
 
@@ -180,7 +198,7 @@ AssetPickerAction asset_picker_screen(AssetPickerView& view, bool dialog_open) {
             const std::string& r = view.recent[i];
             ImGui::PushID(static_cast<int>(i));
             bool here = same_folder(r, view.folder);
-            bool gone = !is_folder(r);
+            bool gone = recent_folder_gone(view, r, std::chrono::steady_clock::now());
             if (gone) ImGui::PushStyleColor(ImGuiCol_Text, kDimColor);
             if (ImGui::Selectable(r.c_str(), here, 0,
                                   ImVec2(ImGui::GetContentRegionAvail().x - remove_w - ImGui::GetStyle().ItemSpacing.x, 0.0f)))
@@ -216,6 +234,17 @@ std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, 
                                                       const std::string& screenshot) {
     FolderDialog dialog;
     view.window_closed = false;
+    // Paced, as the main loop is (app/frame_pace.h): with vsync off, or minimised (begin_frame returns nothing before
+    // any wait), the loop would otherwise spin a core. A dialog needs no more than this.
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kShown = std::chrono::microseconds(1'000'000 / 120), kHidden = std::chrono::microseconds(1'000'000 / 30);
+    Clock::time_point next = Clock::now();
+    auto pace = [&](Clock::duration interval) {
+        next += interval;
+        const Clock::time_point now = Clock::now();
+        if (next < now) next = now; // behind (a stall): no catching up
+        else std::this_thread::sleep_until(next);
+    };
     for (int frame = 0;; ++frame) {
         if (!window.poll_events() || window.take_close_request()) { // a held close too (the client's, at login)
             view.window_closed = true;
@@ -246,10 +275,12 @@ std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, 
         auto f = vk.begin_frame(glm::vec4(0.05f, 0.06f, 0.08f, 1.0f));
         if (!f) {
             imgui.end_frame_without_render();
+            pace(kHidden);
             continue;
         }
         imgui.render(*f);
         vk.end_frame(*f);
+        pace(kShown);
     }
     return std::nullopt;
 }

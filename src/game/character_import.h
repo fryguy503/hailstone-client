@@ -1,50 +1,51 @@
 #pragma once
 
-#include <bitset>
 #include <cstddef>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
-#include "game/hotbuttons.h"
+#include "core/character_import_source.h"
 
 namespace hailstone::game {
 
-struct CharacterImportOptions {
-    bool socials = false;
-    bool hot_buttons = false;
-    std::bitset<kSocialPages * kSocialButtons> protected_socials{};
+// Paths are relative to the active character. nullopt represents a file that does not exist.
+using CharacterImportFiles = std::map<std::filesystem::path, std::optional<std::string>>;
+
+enum class CharacterImportDisposition { Add, Replace, Preserve, Match };
+
+struct CharacterImportEdit {
+    std::filesystem::path destination;
+    std::string section;
+    std::string key;
+    std::optional<std::string> value;
+    bool whole_file = false;
 };
 
-enum class CharacterImportArea { Social, HotButton };
-enum class CharacterImportDisposition { Add, Keep, Skip };
-
 struct CharacterImportRow {
-    CharacterImportArea area;
-    CharacterImportDisposition disposition = CharacterImportDisposition::Skip;
-    int bar = 0; // Display coordinates are one-based. Socials have no bar.
-    int page = 0;
-    int slot = 0;
-    std::string name;
-    std::string reason;
-    std::vector<std::string> lines;
-
-    bool operator==(const CharacterImportRow&) const = default;
+    std::string group; // Source filename.
+    std::string label;
+    std::string incoming;
+    std::string current;
+    CharacterImportDisposition disposition = CharacterImportDisposition::Add;
+    std::vector<CharacterImportEdit> edits;
 };
 
 struct CharacterImportPlan {
     std::vector<CharacterImportRow> rows;
-    std::size_t additions = 0;
     std::string error;
-
-    bool operator==(const CharacterImportPlan&) const = default;
 };
 
-// Stages changes against the live settings. An invalid plan leaves staged equal to destination.
-CharacterImportPlan plan_character_import(std::string_view bytes, const HotButtonStore& destination,
-                                          CharacterImportOptions options, HotButtonStore& staged);
+bool valid_character_import_destination(const std::filesystem::path& path);
+std::vector<std::filesystem::path> character_import_destinations(std::span<const CharacterImportInput> sources);
+CharacterImportPlan plan_character_import(std::span<const CharacterImportInput> sources,
+                                          const CharacterImportFiles& current);
 
-// Persists only the reviewed additions into a copy of the character INI.
-void write_character_import_additions(IniFile& ini, const HotButtonStore& staged, const CharacterImportPlan& plan);
+// Returns only the files changed by the chosen rows. Replacing any existing value requires authorization.
+std::optional<CharacterImportFiles> select_character_import(const CharacterImportPlan& plan,
+    const CharacterImportFiles& current, std::span<const std::size_t> selected, bool authorize_replace, std::string& error);
 
 } // namespace hailstone::game

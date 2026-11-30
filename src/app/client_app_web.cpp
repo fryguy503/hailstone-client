@@ -39,16 +39,23 @@ web::BrowserHost* ClientApp::browser() {
 void ClientApp::close_orphan_tabs() {
     if (!browser_ || !web_service_ || !automation_) return;
     std::vector<std::string> gone;
-    for (std::uint32_t id : browser_->tabs())
-        if (const web::Tab* t = browser_->tab(id); t && !automation_->web_owner_alive(t->options.owner))
-            gone.push_back(t->options.owner);
+    for (std::uint32_t id : browser_->tabs()) {
+        const web::Tab* t = browser_->tab(id);
+        if (!t) continue;
+        // An untrusted interface's tabs (lua_ui_web.cpp) last while such an interface is the one loaded.
+        const bool alive = t->options.owner == plugin::kInterfaceWebOwner ? !ui_host_.trusted_ui
+                                                                           : automation_->web_owner_alive(t->options.owner);
+        if (!alive) gone.push_back(t->options.owner);
+    }
     for (const std::string& owner : gone) web_service_->close_owner(owner);
     web_service_->recheck([this](const std::string& owner) { return automation_->plugin_caps(owner); });
 }
 
 bool ClientApp::open_web_page(const std::string& url, std::uint32_t* tab) {
     if (tab) *tab = 0;
-    if (web_service_ && web_service_->available() && ui_api_) {
+    // The player's tab, so only under an interface Hailstone ships: another one's window shows only its own tabs
+    // (lua_ui_web.cpp), and is not handed the player's pages. Under it, the system's browser.
+    if (web_service_ && web_service_->available() && ui_api_ && ui_host_.trusted_ui) {
         std::string why;
         if (const std::uint32_t id = web_service_->open("", plugin::kCapAll, url, 800, 600, &why)) {
             if (tab) *tab = id;
@@ -90,7 +97,9 @@ void ClientApp::open_server_link(const std::string& url) {
         if (d.first_drop) log::warn("OP_Weblink: the server sends pages faster than they are opened: {} not opened", url);
         return;
     }
-    if (d.action == ServerLinks::Action::Reuse && web_service_ && ui_api_) {
+    // In game, as the player's tab, only under an interface Hailstone ships (as open_web_page).
+    const bool in_game_window = web_service_ && ui_api_ && ui_host_.trusted_ui;
+    if (d.action == ServerLinks::Action::Reuse && in_game_window) {
         std::string why;
         if (web_service_->navigate("", plugin::kCapAll, d.tab, url, &why)) {
             server_links_.opened(d.tab, url);
@@ -100,7 +109,7 @@ void ClientApp::open_server_link(const std::string& url) {
         log::warn("web: {}", why);
     }
     std::uint32_t tab = 0;
-    if (web_service_ && web_service_->available() && ui_api_) {
+    if (in_game_window && web_service_->available()) {
         std::string why;
         tab = web_service_->open_server_link(url, &why);
         if (tab) ui_api_->show("BrowserWnd", true);

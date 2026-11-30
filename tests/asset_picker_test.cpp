@@ -11,6 +11,8 @@
 #include "core/asset_folder_choice.h"
 #include "core/config.h"
 #include "core/game_dir.h"
+#include "scratch_dir.h"
+#include "ui/asset_picker.h"
 
 namespace fs = std::filesystem;
 using namespace hailstone;
@@ -283,4 +285,22 @@ TEST_CASE("Asset folder: a file named outside ASCII is indexed by its UTF-8 name
     const auto listed = game.list("maps");
     REQUIRE(listed.size() == 1);
     CHECK(listed[0].relative == std::string(name.begin(), name.end()));
+}
+
+TEST_CASE("Asset folder picker: a recent folder's absence is looked at once a second, not every frame") {
+    test::ScratchDir dir("picker_gone");
+    const fs::path here = dir.path() / "here";
+    fs::create_directories(here);
+    ui::AssetPickerView view;
+    view.recent = {here.string(), (dir.path() / "missing").string()};
+    const auto t0 = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+    CHECK_FALSE(ui::recent_folder_gone(view, view.recent[0], t0));
+    CHECK(ui::recent_folder_gone(view, view.recent[1], t0));
+    fs::remove_all(here);
+    // Within the second: the answer kept.
+    CHECK_FALSE(ui::recent_folder_gone(view, view.recent[0], t0 + std::chrono::milliseconds(900)));
+    // A second on: looked at again.
+    CHECK(ui::recent_folder_gone(view, view.recent[0], t0 + std::chrono::seconds(1)));
+    // A path not in the list is looked at as asked.
+    CHECK(ui::recent_folder_gone(view, (dir.path() / "other").string(), t0 + std::chrono::seconds(1)));
 }

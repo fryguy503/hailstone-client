@@ -19,6 +19,7 @@
 #include "core/atomic_file.h"
 #include "core/binary_header.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/update_manifest.h"
 #include "core/zip_read.h"
 #include "net/server_files.h"
@@ -34,8 +35,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::size_t kMaxFiles = 4096;
-constexpr std::uint64_t kMaxScriptBytes = 64ull * 1024 * 1024;   // all of a script's files, unpacked
-constexpr std::uint64_t kMaxPluginBytes = 512ull * 1024 * 1024;  // all of a plugin's files, unpacked
+constexpr std::uint64_t kMaxScriptBytes = kAddonMaxScriptBytes; // all of a script's files, unpacked
+constexpr std::uint64_t kMaxPluginBytes = kAddonMaxPluginBytes; // all of a plugin's files, unpacked
 constexpr std::uint64_t kMaxLuaFile = 4ull * 1024 * 1024;        // one Lua file, read whole to compile it
 constexpr std::uint64_t kMaxLibrary = 256ull * 1024 * 1024;      // the plugin's library, read whole for its header
 constexpr std::string_view kRegistryHeader = "hailstone-addons 1";
@@ -427,6 +428,11 @@ ParsedRegistry parse_registry(const fs::path& file) {
         else if (what == "notes") a.notes = std::string(rest);
         else if (what == "required_tlos") a.required_tlos = parse_addon_tlo_list(rest);
         else if (what == "suggested_tlos") a.suggested_tlos = parse_addon_tlo_list(rest);
+        else if (what == "requires" || what == "wants") {
+            auto dep = parse_addon_dependency(rest, what == "requires");
+            if (!dep) bad = true;
+            else a.dependencies.push_back(std::move(*dep));
+        }
         else if (what == "file") {
             auto [hash, rest2] = split(rest);
             auto [size, path] = split(rest2);
@@ -569,6 +575,8 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
         if (!a.notes.empty()) text += "notes " + a.notes + "\n";
         append_roots("required_tlos", a.required_tlos);
         append_roots("suggested_tlos", a.suggested_tlos);
+        for (const auto& d : a.dependencies)
+            text += std::string(d.required ? "requires " : "wants ") + addon_dependency_text(d) + "\n";
         for (const auto& f : a.files) text += "file " + to_hex(f.sha256) + " " + std::to_string(f.size) + " " + f.path + "\n";
     }
     return text;
@@ -1132,6 +1140,32 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     return write_unpacked(data_dir, m.name, zip, files, runnable, error);
 }
 
+namespace {
+// Moves the player's files an install replaced out of previous/<name>/ into kept-<time>/<name>/, never removed by the
+// client. One that cannot be moved leaves all of previous/<name>/ renamed aside instead, so nothing of theirs is lost.
+bool keep_players_files(const fs::path& dir, const fs::path& prev, const std::string& name,
+                        const std::vector<std::string>& paths) {
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    const fs::path kept = dir / ("kept-" + std::to_string(stamp)) / rel(name);
+    std::error_code ec;
+    for (const auto& p : paths) {
+        fs::create_directories((kept / rel(p)).parent_path(), ec);
+        if (!ec) fs::rename(prev / rel(p), kept / rel(p), ec);
+        if (ec) {
+            const fs::path all = dir / ("kept-" + std::to_string(stamp) + "-previous");
+            std::error_code ec2;
+            fs::rename(prev, all, ec2);
+            log::warn("Add-ons: {}: cannot keep {} aside ({}); previous/{} is kept as {}{}", name, p, ec.message(),
+                      name, path_utf8(all), ec2 ? " (failed: " + ec2.message() + ")" : std::string());
+            return !ec2;
+        }
+    }
+    log::warn("Add-ons: {} replaced {} file(s) it had not put there; they are kept in {}", name, paths.size(),
+              path_utf8(kept));
+    return true;
+}
+} // namespace
+
 bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::string* error) {
     const fs::path dir = addons_dir(data_dir);
     const fs::path src = dir / "new" / rel(addon.name);
@@ -1195,6 +1229,14 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
         moved_out.push_back(p);
     }
     if (!journal.moves(batch, &why)) return undo(why);
+    // A file moved out that the earlier version did not ship (a first install's, or a name only this version ships)
+    // is the player's own: a hand install's settings, say. It is kept aside once installed, not removed with prev.
+    std::vector<std::string> theirs;
+    for (const auto& p : moved_out) {
+        const bool shipped = old && std::any_of(old->files.begin(), old->files.end(),
+                                                [&](const AddonFile& f) { return f.path == p; });
+        if (!shipped) theirs.push_back(p);
+    }
     // Only the folders in a new file's way: any other empty folder (one a script made for its saves, or the
     // player's) is not this install's to take.
     for (const auto& f : addon.files)
@@ -1222,7 +1264,8 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     journal.close();
     remove_quietly(dir / "journal.txt");
     remove_quietly(dir / "installed.prev.txt");
-    remove_quietly(prev);
+    // previous/ is left as it is when the player's files could not be moved out of it nor it renamed (the log says).
+    if (theirs.empty() || keep_players_files(dir, prev, addon.name, theirs)) remove_quietly(prev);
     remove_quietly(src);
     // The earlier version's folders its files left empty, and only those.
     for (const auto& p : moved_out) remove_empty_parents((target / rel(p)).parent_path(), target);

@@ -8,9 +8,11 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <thread>
 #include <stdexcept>
 
+#include "core/frame_sections.h"
 #include "core/sha256.h"
 #include "core/binary_measurement.h"
 #include "net/item_packets.h"
@@ -49,6 +51,7 @@ struct Host {
     fs::path plugin_dir = world.dir / "plugins";
     plugin::Hooks hooks;
     game::NameplateCanvasRegistry canvas;
+    int fake_font = 0; // what ne.ui_font hands out for an EQ font
     plugin::Policy policy;
     mq::Registry reg;
     mq::Context ctx;
@@ -63,6 +66,9 @@ struct Host {
     std::unique_ptr<mq::Commands> commands;
     std::unique_ptr<plugin::NativePlugins> plugins;
     fs::path file;
+    // What the app's dependency gate answers (app/addon_dependency_gate.h): why a name waits, and who runs.
+    std::function<std::string(std::string_view, bool&)> blocked;
+    std::function<std::optional<std::string>(std::string_view)> addon_version;
 
     // own_folder: the binary in the plugin's own folder, plugins/MQ2Example/, not directly in plugins/.
     // `built`: the plugin to put in the folder (the example; tests/plugins/HostProbe.cpp ...).
@@ -102,6 +108,16 @@ struct Host {
         ne.world_placement_input_allowed = [this] { return placement_scene.has_value(); };
         ne.extensions = extensions.get();
         ne.nameplates = &canvas;
+        // The UI's icons: spell icon 7 and gem icon 3, nothing else.
+        ne.ui_icon = [](plugin::UiIconKind kind, std::int32_t icon) -> std::optional<plugin::UiIconImage> {
+            if (kind == plugin::UiIconKind::Spell && icon == 7) return plugin::UiIconImage{41, 0.25f, 0.5f, 0.75f, 1.0f};
+            if (kind == plugin::UiIconKind::Gem && icon == 3) return plugin::UiIconImage{42, 0, 0, 0.5f, 0.5f};
+            return std::nullopt;
+        };
+        // The client's fonts: EQ fonts 0 .. 10, as ui::chat_font has them.
+        ne.ui_font = [this](plugin::UiFontKind, std::int32_t index) -> void* {
+            return index >= 0 && index <= 10 ? static_cast<void*>(&fake_font) : nullptr;
+        };
         ne.use_ability = [this](mq::AbilityKind kind, std::string_view name) {
             used.emplace_back(static_cast<int>(kind), std::string(name));
             return true;
@@ -116,6 +132,12 @@ struct Host {
             return st;
         };
         ne.ability_bulk = [this] { return ability_rows; };
+        ne.start_blocked = [this](std::string_view name, bool& fresh) {
+            return blocked ? blocked(name, fresh) : std::string();
+        };
+        ne.addon_version = [this](std::string_view name) {
+            return addon_version ? addon_version(name) : std::optional<std::string>();
+        };
         // The client's own filled-in description, as client_app_internal.h gives it (no character sheet here).
         ne.spell_description = [this](const game::SpellData& s) {
             if (!world.conn) return std::string();
@@ -352,6 +374,69 @@ TEST_CASE("native plugins: placement is advertised without a render frame and re
     CHECK_FALSE(h.plugins->world_placement_aiming());
     h.run("/probeworldplacement status");
     CHECK(h.printed_line("[Probe] placement: 0 0 0 0 0"));
+}
+
+// submit_decal (h_world_submit_decal) through a real plugin: offered only with HAILSTONE_WORLD_DECALS, taken inside the
+// plugin's own world_frame hook, refused outside it, and no hook (so no decal) without UI + EXTEND.
+TEST_CASE("native plugins: world decals only from the plugin's own world_frame hook") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    auto frame = [](std::uint64_t token, bool decals) {
+        HailstoneWorldFrame f{};
+        f.size = sizeof(f);
+        f.frame = token;
+        f.epoch = 3;
+        f.capabilities = static_cast<std::uint32_t>(HAILSTONE_WORLD_GEOMETRY) |
+                         (decals ? static_cast<std::uint32_t>(HAILSTONE_WORLD_DECALS) : 0u);
+        f.remaining_queries = 8;
+        return f;
+    };
+
+    // Without the capability no callback is offered.
+    h.plugins->world_frame(frame(17, false), {});
+    h.run("/probedecal");
+    CHECK(h.printed_line("[Probe] decal: 1 0 0 -1 -1"));
+    CHECK(h.plugins->world_decals().empty());
+    h.plugins->world_finish(false, false);
+
+    // With it: taken inside the hook, refused when the kept callback is called afterwards.
+    h.plugins->world_frame(frame(18, true), {});
+    h.run("/probedecal");
+    CHECK(h.printed_line("[Probe] decal: 2 1 1 1 0"));
+    REQUIRE(h.plugins->world_decals().size() == 1);
+    CHECK(h.plugins->world_decals()[0].value.tag == 10);
+    h.plugins->world_finish(false, false);
+
+    // Without EXTEND the hook is not called, and the kept callback is refused.
+    h.approve(plugin::kCapAll & ~plugin::kCapExtend);
+    h.plugins->policy_changed({});
+    h.printed.clear();
+    h.plugins->world_frame(frame(19, true), {});
+    h.run("/probedecal");
+    CHECK(h.printed_line("[Probe] decal: 2 1 1 1 0"));
+    CHECK(h.plugins->world_decals().empty());
+}
+
+TEST_CASE("native plugins: a world decal inside the plugin's own hook still needs its permission") {
+    // The hook check passes here (the plugin is inside its own world_frame hook); the plugin has just asked for its
+    // own unload, so only the permission check (world_allowed) can refuse the decal.
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    HailstoneWorldFrame f{};
+    f.size = sizeof(f);
+    f.frame = 20;
+    f.epoch = 3;
+    f.capabilities = static_cast<std::uint32_t>(HAILSTONE_WORLD_GEOMETRY) | static_cast<std::uint32_t>(HAILSTONE_WORLD_DECALS);
+    f.remaining_queries = 8;
+
+    h.run("/probedecal unload");
+    REQUIRE(h.printed_line("[Probe] decal: unload armed"));
+    h.plugins->world_frame(f, {});
+    CHECK(h.printed_line("[Probe] decal unloading: 0"));
+    CHECK(h.plugins->world_decals().empty());
+    h.plugins->world_finish(false, false);
 }
 
 TEST_CASE("native plugins: placement stays on the actual client thread during a lend") {
@@ -684,6 +769,55 @@ TEST_CASE("native plugins: binary measurement uses the admitted library copy and
     CHECK(h.printed_line("[Probe] binary result 1 untouched 1"));
     h.run("/probebinarythread");
     CHECK(h.printed_line("[Probe] binary thread 0"));
+}
+
+TEST_CASE("native plugins: map mark hover labels require a full record and explicit opt-in") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    const auto& client = *h.world.conn;
+    const auto& rat = client.world().spawns.at(10);
+    for (const int format : {10, 11, 12, 13}) {
+        CAPTURE(format);
+        h.run("/probemapset 1 " + std::to_string(format));
+        const auto mark = client.server_ext().map_spawn(client, rat, {});
+        REQUIRE(mark.has_value());
+        CHECK(mark->rgb == 0x123456u);
+        CHECK(mark->layer == 2);
+        CHECK(mark->label == "Probe mark");
+        CHECK(mark->hover_label == (format == 11));
+    }
+}
+
+TEST_CASE("native plugins: a load removes the plugin cache's copies of the same file's other builds") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    const fs::path cache = h.world.dir / "cache";
+    fs::create_directories(cache);
+    const std::string file = h.file.filename().string();
+    auto plant = [&](const std::string& name) {
+        std::ofstream(cache / name, std::ios::binary) << "an earlier build";
+        return cache / name;
+    };
+    const fs::path older = plant("0123456789abcdef_" + file);
+    const fs::path oldest = plant("fedcba9876543210_" + file);
+    const fs::path other_plugin = plant("0123456789abcdef_Other" + file);
+    const fs::path not_hex = plant("0123456789abcdeg_" + file);
+    const fs::path unrelated = plant("readme.txt");
+    const fs::path folder = cache / ("00000000000000aa_" + file);
+    fs::create_directories(folder);
+
+    REQUIRE(h.plugins->load("HostProbe"));
+    const fs::path loaded = cache / (to_hex(h.hash()).substr(0, 16) + "_" + file);
+    CHECK(fs::exists(loaded));
+    CHECK_FALSE(fs::exists(older));
+    CHECK_FALSE(fs::exists(oldest));
+    // Only <16 hex>_<the same file name>, and only files. (No upper-case name: on Windows and macOS it would be the
+    // same file as the lower-case one.)
+    CHECK(fs::exists(other_plugin));
+    CHECK(fs::exists(not_hex));
+    CHECK(fs::exists(unrelated));
+    CHECK(fs::is_directory(folder));
 }
 
 TEST_CASE("native plugins: map policy validates copied hooks, prefixes, capabilities and callback recursion") {
@@ -1576,6 +1710,54 @@ TEST_CASE("native plugins: web pages of the plugin's own (ABI 3), under 'web', c
 }
 #endif
 
+TEST_CASE("native plugins: ui_icon gives a stock UI icon's texture and cell, with the 'ui' capability only") {
+    {
+        Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+        h.approve(plugin::kCapCommands | plugin::kCapUi);
+        REQUIRE(h.plugins->load("HostProbe"));
+        h.run("/probeuiicon");
+        CHECK(h.printed_line("[Probe] ui icon: spell 1 41 0.25 0.50 0.75 1.00, gem 1 42, missing 0, kind 0, size 0, "
+                             "thread 0"));
+    }
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands); // no 'ui': nothing
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probeuiicon");
+    CHECK(h.printed_line("[Probe] ui icon: spell 0 0 0.00 0.00 0.00 0.00, gem 0 0, missing 0, kind 0, size 0, thread 0"));
+}
+
+TEST_CASE("native plugins: ui_font gives EverQuest's fonts 0 to 10, with the 'ui' capability only") {
+    {
+        Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+        h.approve(plugin::kCapCommands | plugin::kCapUi);
+        REQUIRE(h.plugins->load("HostProbe"));
+        h.run("/probeuifont");
+        CHECK(h.printed_line("[Probe] ui font: eq 4 set, eq 11 null, kind null, thread null"));
+    }
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands); // no 'ui': nothing
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probeuifont");
+    CHECK(h.printed_line("[Probe] ui font: eq 4 null, eq 11 null, kind null, thread null"));
+}
+
+TEST_CASE("native plugins: frame_section charges a plugin's parts to rows of its own, 32 names at most") {
+    namespace fsec = core::frame_sections;
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands); // no capability needed
+    REQUIRE(h.plugins->load("HostProbe"));
+    (void)fsec::take();
+    h.run("/probesection");
+    CHECK(h.printed_line("[Probe] section: first 1, again 1, bad 0, thread 0, more 33"));
+    std::map<std::string, float> rows;
+    for (const auto& [name, ms] : fsec::take()) rows[name] += ms;
+    CHECK(rows["Plugin HostProbe/alpha"] == doctest::Approx(2.0f)); // the same name in a frame adds up
+    CHECK(rows.count("Plugin HostProbe/part30") == 1);              // "alpha" and part0..part30: 32 names
+    CHECK(rows.count("Plugin HostProbe/part31") == 0);
+    CHECK(rows["Plugin HostProbe/(more)"] == doctest::Approx(0.5f)); // part31 and part32
+    CHECK(fsec::kind_of("Plugin HostProbe/alpha") == fsec::Kind::Plugin);
+}
+
 TEST_CASE("native plugins: write_chat_group writes bounded local chat without chat permission") {
     Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
     h.approve(plugin::kCapCommands);
@@ -1720,9 +1902,11 @@ TEST_CASE("native plugins: a line a script or plugin wrote is not incoming chat"
     spam.origin_caps = plugin::kCapRead;
     CHECK(h.hooks.chat(spam) == plugin::Flow::Continue); // neither OnFilterChat's drop
     CHECK(h.p("${Example.Chats}") == "0");               // nor OnIncomingChat
+    CHECK(h.p("${Example.ScriptChats}") == "1");         // but OnIncomingPluginScriptChat (MQ's OnWriteChatColor)
     plugin::ChatLine server{"buy spam now", 0, 0};
     CHECK(h.hooks.chat(server) == plugin::Flow::Drop);
     CHECK(h.p("${Example.Chats}") == "1");
+    CHECK(h.p("${Example.ScriptChats}") == "1"); // game chat is not a plugin's or script's line
 }
 
 TEST_CASE("native plugins: an exception out of a plugin is caught; out of InitializePlugin it leaves nothing behind") {
@@ -2006,6 +2190,21 @@ TEST_CASE("native plugins: get_spawns_data_bulk, laid out as docs/plugins.md say
     CHECK(h.printed_line("[Probe] spawn 13: level 3, class 1, race 1, hp 80%, con 6, name a_rat02"));
     // Every record's strings framed right: nothing left over.
     CHECK(h.printed_line("[Probe] spawns 5, player 0.00 0.00 0.00, 0 bytes left"));
+    // Dead: a corpse (13, the test world's), whatever its stand state; standing only for the living.
+    CHECK(h.printed_line("[Probe] spawn 1 posture: dead 0, feigning 0, standing 1"));
+    CHECK(h.printed_line("[Probe] spawn 13 posture: dead 1, feigning 0, standing 0"));
+    // An NPC that died: the corpse at EQEmu's death appearance (115, the feigning value) is dead, not feigning; a
+    // living spawn at 115 is feigning; 120 (MQ's STANDSTATE_DEAD) is dead.
+    auto& spawns = net::GameConnectionTestAccess::world(*h.world.conn).spawns;
+    spawns[10].is_corpse = true;
+    spawns[10].stand_state = 115;
+    spawns[11].stand_state = 115;
+    spawns[12].stand_state = 120;
+    h.printed.clear();
+    h.run("/probespawns");
+    CHECK(h.printed_line("[Probe] spawn 10 posture: dead 1, feigning 0, standing 0"));
+    CHECK(h.printed_line("[Probe] spawn 11 posture: dead 0, feigning 1, standing 0"));
+    CHECK(h.printed_line("[Probe] spawn 12 posture: dead 1, feigning 0, standing 0"));
     // Below 4096 bytes nothing; at 4112 (the header and the 4096 kept free) one record, then it stops.
     h.printed.clear();
     h.run("/probespawns 4095");
@@ -2986,4 +3185,52 @@ TEST_CASE("native plugins: get_ability_data_bulk, its layout, truncation and the
     CHECK(disconnected.printed_line("[Probe] abilities 0 bytes"));
     CHECK(disconnected.printed_line("[Probe] abilities past the end 0"));
     disconnected.world.conn = std::move(conn);
+}
+
+TEST_CASE("native plugins: one whose dependency does not run waits, told once unless asked for by name") {
+    Host h;
+    h.approve(plugin::kCapRead);
+    int asked = 0;
+    bool waiting = true;
+    h.blocked = [&](std::string_view name, bool& fresh) -> std::string {
+        CHECK(name == "MQ2Example");
+        fresh = ++asked == 1;
+        return waiting ? "needs buffcore, which is not running" : "";
+    };
+    std::string why;
+    CHECK_FALSE(h.plugins->load("MQ2Example", &why));
+    CHECK(why == "MQ2Example waits: it needs buffcore, which is not running");
+    CHECK(h.printed_line("[Plugin] MQ2Example waits: it needs buffcore, which is not running"));
+    CHECK_FALSE(h.plugins->loaded("MQ2Example"));
+    // The player asks again: told again, though it is not fresh.
+    h.printed.clear();
+    CHECK_FALSE(h.plugins->load("MQ2Example"));
+    CHECK(h.printed_line("[Plugin] MQ2Example waits: it needs buffcore, which is not running"));
+    // The rules' own load is quiet once told.
+    h.printed.clear();
+    h.plugins->policy_changed({"*"});
+    CHECK_FALSE(h.plugins->loaded("MQ2Example"));
+    CHECK_FALSE(h.printed_line("[Plugin] MQ2Example waits: it needs buffcore, which is not running"));
+    waiting = false;
+    h.plugins->policy_changed({"*"});
+    CHECK(h.plugins->loaded("MQ2Example"));
+}
+
+TEST_CASE("native plugins: addon_version says which add-on runs, and its version") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands);
+    h.addon_version = [](std::string_view name) -> std::optional<std::string> {
+        if (name == "buffcore") return std::string("1.2.0");
+        if (name == "byhand") return std::string();
+        return std::nullopt;
+    };
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probeaddon buffcore");
+    CHECK(h.printed_line("[Probe] addon 1 '1.2' 1 '1.2.0' null 0"));
+    h.run("/probeaddon byhand");
+    CHECK(h.printed_line("[Probe] addon 1 '' 1 '' null 0"));
+    h.run("/probeaddon nothere");
+    CHECK(h.printed_line("[Probe] addon 0 '' 0 '' null 0"));
+    h.run("/probeaddon " + std::string(40, 'a')); // longer than any add-on's name
+    CHECK(h.printed_line("[Probe] addon 0 '' 0 '' null 0"));
 }

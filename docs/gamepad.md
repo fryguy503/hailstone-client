@@ -90,6 +90,11 @@ Button names use Xbox labels. The UI shows each pad's own glyphs (`hs.gamepad.gl
 | Back | cursor mode toggle | |
 | Back + Start | toggle the chat input (an on-screen keyboard in the gamepad pack) | |
 
+A hot bar paging rule (a Hailstone extension set in the Modern pack's Hotbar Manager, docs/layout.md) holds in this
+pack too. While one holds, the bar's page shows in the accent colour with the reason on hover, and a line above the
+cross hotbar names each of its bars the rule has turned. D-pad left / right still change the page picked by hand,
+which shows again once the rule stops holding.
+
 The **cross hotbar** has 3 sets of 8 slots: D-pad left, up, right, down, then X, Y, B, A. By default they are hot
 bars 1, 2 and 3, buttons 1–8 (LT, RT, LT+RT). A slot fires `ActionsUi::hot_button(bar, button)` as a hot button key
 does, so the hot bar windows show and edit the same buttons.
@@ -151,8 +156,15 @@ The Gamepad UI draws its own pre-game screens (`ui/gamepad/login.lua`, `serverse
 `charcreate.lua` over `hs.LoginScreen` and the rest, docs/dev-ui.md).
 
 - **Login** starts on Continue as's character tiles: A plays one (asking for a password not saved). LB / RB change
-  the server. Y opens More options (box set, game files, add-ons, About Hailstone with What's new, music, Quit).
-  Start logs in (or opens the keys on the first empty field). B goes back from a page.
+  the server. With characters, the username and password are a page away (Log in with another account). Y opens More
+  options (the box set's page, game files, add-ons, About Hailstone with What's new, music, Quit). Start logs in (or
+  opens the keys on the first empty field); on the Box set page it plays the set. B goes back from a page.
+  A first start opens on Setup's three steps (game files, server, account). An error that has a fix (no server
+  answered, a refused password) shows its button under the status.
+- **Box set** (More options): the Set field picks a set from a list; its accounts show five a page with Previous and
+  Next (a toggle turns each on or off, its Plays field picks what it plays), Start spacing (Wait until ready or a delay), "This window plays too",
+  the accounts still missing a saved password, and Play. While a set plays, its windows' states show on the Launch page
+  and in the System page's Box Set row in the world. Copying settings, tags and import / export are Modern's.
 - **Server select**: A plays the focused world, Y marks it a favourite (or unmarks it), B goes back.
 - **Character select**: the focused character is the one the scene shows. A or Start enters the world, X creates,
   Y deletes (asked first), B goes back.
@@ -281,11 +293,12 @@ there is none:
 
 **Inventory and equipment**: a slot grid. A picks up and moves an item, Y shows its details.
 
+- Focus **Change Appearance** below the character sheet and press A to open the appearance editor.
 - Holding an item: X puts it away, RB drops it, LB destroys it with the game's confirmation (with Fast Item Destroy
   on, the window's own Yes / No comes first, since LB pages elsewhere).
 - With nothing held, LB puts the focused item on a hot button through the slot picker, as a link that follows it.
-- Alternate currencies under the coins: A claims one onto the cursor, A holding its item reclaims it. All are listed
-  while something is held.
+- Alternate currencies under the coins: A claims one onto the cursor; A holding its item, or X on a currency, reclaims
+  every item of it you carry (worn, packs and bags, cursor). All are listed while something is held.
 
 **Spell gems and the spell book**: Y in the book opens the spell sets; A loads one and X edits it.
 
@@ -455,6 +468,14 @@ a dated note as /note does.
 
 A server plugin may bring gamepad windows of its own (its `ui/gamepad/`, documented in its own repository). Its
 entries join More through `hs.PluginMenu` (docs/plugins.md "Plugin windows").
+
+### Options page
+
+Gamepad rows have no tooltips, so an option that is Hailstone's own rather than the original's (Modern's tooltip for
+it starts "Hailstone:") shows a dim **Hailstone** tag after its label: on the Interface page, the name plate,
+targeting, spell, item comparison, context menu, hot button and layout options; on the Game page, riding while
+illusioned, proc cast animations, the auto-inventory and casting switches, the XTarget and facing options and fast
+camp; and every row of the Advanced page (the shared asset cache).
 
 ### Colour palettes
 

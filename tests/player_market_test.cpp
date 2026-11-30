@@ -803,6 +803,25 @@ TEST_CASE("mail packets from the chat server decode into their fields") {
     auto pad = decode_chat_server_packet(packet(ucs::kMailLogin, padded.b));
     REQUIRE(pad);
     CHECK(pad->fields == std::vector<std::string>{"SOE.EQ.nms.Pad"});
+    // More names than the count is refused, the split stopping one name past it.
+    Buf extra;
+    extra.u8(1).u32(2).u32(0);
+    std::string many;
+    for (int i = 0; i < 100000; ++i) many += "a,";
+    many += "a";
+    extra.str(many.c_str());
+    CHECK_FALSE(decode_chat_server_packet(packet(ucs::kMailLogin, extra.b)));
+    // The joined-channel list keeps kMaxChatChannels names and ends at its NUL.
+    Buf chans;
+    chans.str("general,auction, trade ").str("ignored");
+    auto c3 = decode_chat_server_packet(packet(ucs::kMail, chans.b));
+    REQUIRE(c3);
+    CHECK(c3->kind == ChatServerEvent::Kind::Channels);
+    CHECK(c3->text == "general,auction, trade ");
+    std::vector<std::uint8_t> commas(4u << 20, std::uint8_t{','});
+    auto cc = decode_chat_server_packet(packet(ucs::kMail, commas));
+    REQUIRE(cc);
+    CHECK(cc->text == std::string(kMaxChatChannels - 1, ','));
     // UCSDatabase::SendHeaders: the count, then one header per mail.
     auto count = decode_chat_server_packet(encode_ucs_strings(ucs::kMailHeaderCount, {"0", "25015275", "1", "3"}));
     REQUIRE(count);

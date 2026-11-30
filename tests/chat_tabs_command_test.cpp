@@ -130,7 +130,7 @@ TEST_CASE("Chat tabs context menu: the original's order first, tab actions and s
                                   "Language", "Hit Modes", "New Tab", "Close Tab", "Rename Tab", "Move Tab Left",
                                   "Move Tab Right", "Move Tab to Window", "Detach Tab", "Clear Tab Text",
                                   "Highlight New Messages", "Tab Highlight Color", "Switch Tab", "Chat Windows",
-                                  "Combine Chat Windows", "Close Window", "Font Size", "Use Tell Windows",
+                                  "Combine Chat Windows", "Close Window", "Font Size", "Tab Font Size", "Use Tell Windows",
                                   "Timestamps"}) {
         CAPTURE(name);
         const auto match = std::find_if(next_row, menu.end(), [&](const auto& entry) { return entry.text == name; });

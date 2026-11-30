@@ -1,5 +1,6 @@
 #include "app/actions_ui.h"
 
+#include <bitset>
 #include <memory>
 #include <system_error>
 
@@ -97,7 +98,7 @@ std::optional<std::string> ActionsUi::import_revision(std::string& error) const 
         return std::nullopt;
     }
     IniFile on_disk;
-    on_disk.parse(*bytes);
+    on_disk.parse(*bytes, kCharIniWhitespace);
     if (on_disk.to_string() != char_ini_.to_string()) {
         error = "The active character's settings changed on disk. Re-enter the character before importing.";
         return std::nullopt;
@@ -105,83 +106,36 @@ std::optional<std::string> ActionsUi::import_revision(std::string& error) const 
     return bytes;
 }
 
-ActionsUi::ImportPreview ActionsUi::stage_import(std::string_view source, game::CharacterImportOptions options,
-                                                 game::HotButtonStore& staged, IniFile& ini) const {
-    ImportPreview preview;
-    const auto before = import_revision(preview.plan.error);
-    if (!before) return preview;
-    preview.target = char_ini_path_;
-    preview.before = *before;
+bool ActionsUi::ready_for_import(std::string& error) const {
+    return import_revision(error).has_value();
+}
 
-    if (options.socials || options.hot_buttons) {
-        const auto protected_socials = scripted_slots(lua_socials_dir());
-        if (!protected_socials) {
-            preview.plan.error = "The active character's scripted socials could not be checked.";
-            return preview;
+void ActionsUi::reload_imported_actions() {
+    char_ini_.load(char_ini_path_, kCharIniWhitespace);
+    auto updated = std::make_unique<game::HotButtonStore>(store_);
+    updated->load(char_ini_);
+    updated->load_lua(lua_socials_dir());
+    for (int index = 0; index < game::kSocialCount; ++index) {
+        const auto& previous = store_.social(index);
+        auto& next = updated->social(index);
+        if (previous.name == next.name && previous.color == next.color && previous.lines == next.lines &&
+            previous.lua == next.lua) {
+            next.cooldown_start = previous.cooldown_start;
+            next.cooldown_length = previous.cooldown_length;
         }
-        options.protected_socials |= *protected_socials;
     }
-    preview.plan = game::plan_character_import(source, store_, options, staged);
-    if (!preview.plan.error.empty() || preview.plan.additions == 0) return preview;
-    ini = char_ini_;
-    game::write_character_import_additions(ini, staged, preview.plan);
-    preview.after = ini.to_string();
-    if (preview.after.size() > kImportTargetLimit) preview.plan.error = "The resulting character settings are too large.";
-    return preview;
+    store_ = std::move(*updated);
+    sets_.load(char_ini_);
+    loadouts_fresh_ = true;
 }
 
-ActionsUi::ImportPreview ActionsUi::preview_import(std::string_view source, game::CharacterImportOptions options) const {
-    auto staged = std::make_unique<game::HotButtonStore>();
-    IniFile ini;
-    return stage_import(source, options, *staged, ini);
-}
-
-bool ActionsUi::apply_import(const ImportPreview& preview, std::string_view source, game::CharacterImportOptions options,
-                             std::string& error) {
-    if (current_social() >= 0) {
-        error = "Wait for the running social to finish before applying.";
-        return false;
-    }
-    auto staged = std::make_unique<game::HotButtonStore>();
-    IniFile ini;
-    const ImportPreview checked = stage_import(source, options, *staged, ini);
-    if (!checked.plan.error.empty()) {
-        error = checked.plan.error;
-        return false;
-    }
-    if (checked.plan.additions == 0 || checked.target != preview.target || checked.before != preview.before ||
-        checked.after != preview.after || checked.after == checked.before) {
-        error = "The preview is out of date. Review the changes again.";
-        return false;
-    }
-    const auto digest = to_hex(sha256(checked.after));
-    const auto path = backup_path(checked.target, digest);
-    const auto backup = std::string(kBackupHeader) + digest + '\n' + to_hex(sha256(checked.before)) + '\n' + checked.before;
-    if (!safe_existing_parent(path.parent_path()) || !write_file_atomic(path, backup)) {
-        error = "Hailstone could not save an import backup.";
-        return false;
-    }
-    const auto before = import_revision(error);
-    if (!before || *before != checked.before) {
-        if (before) error = "The character settings changed while creating the backup. Preview the import again.";
-        return false;
-    }
-    if (!ini.save(checked.target)) {
-        error = "Hailstone could not save the imported settings.";
-        return false;
-    }
-    char_ini_ = std::move(ini);
-    store_ = std::move(*staged);
-    return true;
-}
-
-bool ActionsUi::has_import_backup() const {
+bool ActionsUi::has_legacy_import_backup() const {
     std::string error;
     const auto revision = import_revision(error);
     return revision && read_backup(char_ini_path_, *revision).has_value();
 }
 
-bool ActionsUi::restore_import(std::string& error) {
+bool ActionsUi::restore_legacy_import(std::string& error) {
     if (current_social() >= 0) {
         error = "Wait for the running social to finish before restoring.";
         return false;
@@ -199,7 +153,7 @@ bool ActionsUi::restore_import(std::string& error) {
         return false;
     }
     IniFile ini;
-    ini.parse(*backup);
+    ini.parse(*backup, kCharIniWhitespace);
     auto restored = std::make_unique<game::HotButtonStore>(store_);
     restored->load(ini);
     for (int index = 0; index < game::kSocialPages * game::kSocialButtons; ++index) {

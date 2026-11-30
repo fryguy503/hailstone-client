@@ -635,9 +635,14 @@ private:
             if (opt_.trace) opt_.trace(false, d.first(2));
             return;
         }
-        // EQEmu sends OP_OutOfSession with a zero connect code (ReliableStreamConnectionManager::SendDisconnect), so
-        // there is nothing to match against ours; what the original checks is not known (docs/unknowns.md).
+        // EQEmu sends OP_OutOfSession as six bytes with a zero connect code (ReliableStreamConnectionManager::
+        // SendDisconnect), so a stock server's cannot be matched against ours. Hailstone takes it only in that shape,
+        // with the code zero or ours, and drops any other; what the original checks is not known (docs/unknowns.md).
         if (protocol && opcode == soe::op::OutOfSession) {
+            if (d.size() != 6) return;
+            ByteReader r(d.subspan(2));
+            const auto code = r.be<std::uint32_t>();
+            if (code != 0 && code != connect_code_) return;
             if (opt_.trace) opt_.trace(false, d);
             return fail("the server does not know this session (OP_OutOfSession)");
         }

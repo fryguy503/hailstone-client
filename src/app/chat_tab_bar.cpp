@@ -7,6 +7,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <imgui.h>
@@ -95,6 +96,8 @@ struct StripItem {
     bool lit;
 };
 
+std::string tab_font_key(int slot) { return std::format("chat.tabFont.{}", slot); }
+
 bool draw_tab_strip(UiHost& host, const tabs::Group& group, ImVec2 pos, float width, float height, float scale,
                     const ChatTabStyle& style, bool rolled) {
     if (group.tabs.empty()) return false;
@@ -102,7 +105,8 @@ bool draw_tab_strip(UiHost& host, const tabs::Group& group, ImVec2 pos, float wi
     ImGui::PushID("chat-tabs");
     ImFont* const tab_font = ui::ui_font(3);
     // size 0 keeps the current one; never below the minimum text size (ui/text_floor.h)
-    ImGui::PushFont(tab_font, tab_font ? ui::floor_text_px(tab_font->LegacySize, ui::text_floor_px()) : 0.0f);
+    const float tab_px = static_cast<float>(chat_tab_font(host, group.slot)) * ui::ui_scale();
+    ImGui::PushFont(tab_font, tab_font ? ui::floor_text_px(tab_px, ui::text_floor_px()) : 0.0f);
     const auto frame_title = group.tabs.size() == 1 ? group.title : std::string_view{};
     std::array<StripItem, tabs::kMaxSlots> items{};
     const auto count = group.tabs.size();
@@ -294,6 +298,22 @@ int ScrollChatTab(lua_State* L) {
 
 } // namespace
 
+int chat_tab_font(const UiHost& host, int slot) {
+    if (!host.layout_setting) return kChatTabFontDefault;
+    const std::string value = host.layout_setting(tab_font_key(slot));
+    int px = 0;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), px);
+    return error == std::errc() && end == value.data() + value.size() && px >= kChatTabFontMin && px <= kChatTabFontMax
+        ? px : kChatTabFontDefault;
+}
+
+void set_chat_tab_font(UiHost& host, int slot, int px) {
+    if (!host.set_layout_setting) return;
+    // (the default is kept as no setting, so a later default is the window's too)
+    host.set_layout_setting(tab_font_key(slot), px == kChatTabFontDefault || px < kChatTabFontMin || px > kChatTabFontMax
+                                                    ? "" : std::to_string(px));
+}
+
 void register_modern_chat_tabs(lua_State* L, UiHost& host) {
     lua_getglobal(L, "ui");
     if (lua_istable(L, -1)) {
@@ -319,6 +339,7 @@ void position_detached_chat(UiHost& host, int source, int destination) {
         const auto original = host.layout_setting(std::format("hud.{}.{}", key, from));
         host.set_layout_setting(std::format("hud.{}.{}", key, to), original);
     }
+    set_chat_tab_font(host, destination, chat_tab_font(host, source)); // (the tab names keep their size)
     const float scale = ui::ui_scale() * frame->FontWindowScale;
     if (scale > 0 && host.layout_setting("hud.rolled." + from) != "1" && frame->Size.y > 32) {
         host.set_layout_setting("hud.size." + to, std::format("{:.1f},{:.1f}", frame->Size.x / scale, frame->Size.y / scale));

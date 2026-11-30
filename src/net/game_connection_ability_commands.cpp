@@ -29,6 +29,13 @@ bool GameConnection::bard_song(const game::SpellData& s) const {
     return level != 0 && level < 0xff;
 }
 
+const game::SpellData* GameConnection::pulsing_song(std::int64_t now) const {
+    const auto& cast = spells_.casting;
+    if (!in_zone() || !cast.song_pulse_start_ms || now < *cast.song_pulse_start_ms)
+        return nullptr;
+    return spell_table_->get(cast.spell);
+}
+
 // ---------------------------------------------------------------- disciplines
 
 void GameConnection::stop_discipline() {

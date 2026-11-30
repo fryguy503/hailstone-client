@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <random>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -22,6 +25,8 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -169,13 +174,53 @@ bool directory_at(const std::filesystem::path& path, bool private_leaf, UserSecu
     return ok;
 }
 #else
+// True when `gid` is the owner's own user-private group (user_private_group). Most Linux distributions give every
+// user such a group and default to umask 002, so a user's own folders are group-writable even though nobody else can
+// write to them. The answer is kept per owner and group: the account scan reads the whole user database.
+bool private_group_of_owner(uid_t uid, gid_t gid) {
+    static std::mutex mutex;
+    static std::map<std::pair<uid_t, gid_t>, bool> known;
+    std::lock_guard lock(mutex);
+    if (auto it = known.find({uid, gid}); it != known.end()) return it->second;
+    auto answer = [&]() -> bool {
+        std::vector<char> user_buffer(16384);
+        passwd user{};
+        passwd* user_found = nullptr;
+        if (::getpwuid_r(uid, &user, user_buffer.data(), user_buffer.size(), &user_found) != 0 || !user_found)
+            return false;
+        std::vector<char> group_buffer(16384);
+        struct group entry{};
+        struct group* group_found = nullptr;
+        if (::getgrgid_r(gid, &entry, group_buffer.data(), group_buffer.size(), &group_found) != 0 || !group_found)
+            return false;
+        std::vector<std::string> members;
+        for (char** member = entry.gr_mem; member && *member; ++member) members.emplace_back(*member);
+        // Every account's primary group: another account in this group is a member gr_mem does not list. getpwent
+        // has no reentrant form everywhere; the mutex keeps this file's callers apart.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> accounts;
+        ::setpwent();
+        while (const passwd* account = ::getpwent())
+            accounts.emplace_back(static_cast<std::uint32_t>(account->pw_uid), static_cast<std::uint32_t>(account->pw_gid));
+        ::endpwent();
+        return user_private_group(user.pw_name, static_cast<std::uint32_t>(uid), entry.gr_name,
+                                  static_cast<std::uint32_t>(gid), members, accounts);
+    };
+    const bool ok = answer();
+    known.emplace(std::make_pair(uid, gid), ok);
+    return ok;
+}
+
 bool directory_at(const std::filesystem::path& path, bool private_leaf) {
     struct stat info{};
     if (::lstat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return false;
     if (private_leaf) return info.st_uid == ::geteuid() && (info.st_mode & 0077) == 0;
     // Root-owned ancestors and sticky temp directories are normal. An arbitrary writable ancestor is not.
     if (info.st_uid != ::geteuid() && info.st_uid != 0) return false;
-    return (info.st_mode & 0022) == 0 || (info.st_mode & S_ISVTX) != 0;
+    if ((info.st_mode & S_ISVTX) != 0) return true;   // sticky, like /tmp
+    if ((info.st_mode & 0002) != 0) return false;     // anyone can write: never safe
+    if ((info.st_mode & 0020) == 0) return true;      // only the owner can write
+    // Group-writable is fine only when the group is the owner's own private group.
+    return private_group_of_owner(info.st_uid, info.st_gid);
 }
 #endif
 
@@ -444,6 +489,15 @@ PublishResult CacheTempFile::publish(const std::filesystem::path& destination) {
 #endif
     path_.clear();
     return PublishResult::Published;
+}
+
+bool user_private_group(std::string_view user, std::uint32_t uid, std::string_view group, std::uint32_t gid,
+                        const std::vector<std::string>& members,
+                        const std::vector<std::pair<std::uint32_t, std::uint32_t>>& accounts) {
+    if (user.empty() || group != user) return false;
+    if (std::any_of(members.begin(), members.end(), [&](const std::string& m) { return m != user; })) return false;
+    return std::none_of(accounts.begin(), accounts.end(),
+                        [&](const auto& a) { return a.first != uid && a.second == gid; });
 }
 
 bool prepare_private_cache_directory(const std::filesystem::path& path) {

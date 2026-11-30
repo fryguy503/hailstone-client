@@ -26,6 +26,7 @@ int capture(lua_State* L) {
     plugin::cxx_guard(L, [&] {
         if (auto owner = ui::lua::LuaUi::callback_owner(L)) {
             held.source = std::move(*owner);
+            // capture(context) or capture(): lua_keep pushed `held` on top, so a context argument makes the top 2.
             held.context = lua_isuserdata(L, 1) && lua_gettop(L) > 1
                 ? *static_cast<UiCallbackContext*>(lua_touserdata(L, 1)) : context(L);
             held.ceiling = plugin::caller_caps();

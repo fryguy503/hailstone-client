@@ -687,3 +687,48 @@ print('[bag] ' .. bag.bag_slots .. ' ' .. tostring(bag.click_spell) .. ' ' .. to
     CHECK(has("[ready] true"));
     CHECK(has("[bag] 4 0 nil")); // no click effect: no click fields
 }
+
+TEST_CASE("Automation: an add-on waits for the one it requires, starts with it and stops without it") {
+    AutomationHost h;
+    const auto data = h.world.dir / "data";
+    const std::string code = "while true do require('mq').delay(10) end\n";
+    auto managed = [&](const std::string& name, const std::string& requires_) {
+        app::InstalledAddon a;
+        a.name = name; a.source = "maker/" + name; a.version = "1.0.0";
+        a.caps = plugin::kCapRead;
+        a.autoload = a.enabled = true;
+        a.files = {{"init.lua", code.size(), sha256(code)}};
+        if (!requires_.empty()) a.dependencies.push_back(*parse_addon_dependency(requires_, true));
+        h.write(name + "/init.lua", code);
+        return a;
+    };
+    // app is listed (and so started) first: it must wait for core, whatever the order.
+    fs::create_directories(app::addons_dir(data));
+    REQUIRE(app::write_installed_addons(data, {managed("app", "core 1.0.0"), managed("core", "")}));
+    h.automation->set_addon_ceilings(app::addon_ceilings(data));
+    h.automation->refresh_managed_addons();
+    h.automation->frame();
+    CHECK(h.automation->scripts().running("core"));
+    h.automation->frame();
+    CHECK(h.automation->scripts().running("app"));
+
+    // core stops: app stops with it, and says why.
+    h.chat();
+    REQUIRE(h.automation->scripts().stop("core"));
+    h.automation->frame();
+    CHECK_FALSE(h.automation->scripts().running("app"));
+    const auto lines = h.chat();
+    CHECK(std::find(lines.begin(), lines.end(), "[Add-ons] app stops: it needs core, which is not running") !=
+          lines.end());
+
+    // A record asking for a newer core than the one installed keeps app waiting.
+    REQUIRE(app::write_installed_addons(data, {managed("app", "core 2.0.0"), managed("core", "")}));
+    h.automation->set_addon_ceilings(app::addon_ceilings(data));
+    h.automation->refresh_managed_addons();
+    for (int i = 0; i < 3; ++i) h.automation->frame();
+    CHECK(h.automation->scripts().running("core")); // enabled again: started by the rules
+    CHECK_FALSE(h.automation->scripts().running("app"));
+    std::string why;
+    CHECK_FALSE(h.automation->scripts().run("app", {}, &why));
+    CHECK(why == "app waits: it needs core 2.0.0 or later");
+}

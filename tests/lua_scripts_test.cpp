@@ -10,6 +10,7 @@
 #include <functional>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -502,6 +503,89 @@ return rw, rh, ry, ow, oh, oy
     lua_close(L);
 }
 
+TEST_CASE("Hotbar Manager geometry: preserves inherited columns and lays out each requested row") {
+    const fs::path file = ui_dir() / "modern" / "lib" / "hotbar_layout.lua";
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), &lua_close);
+    REQUIRE(lua);
+    luaL_openlibs(lua.get());
+    REQUIRE(luaL_dostring(lua.get(), "hs = { UI = {} }") == LUA_OK);
+    REQUIRE(luaL_dofile(lua.get(), file.string().c_str()) == LUA_OK);
+    lua_setglobal(lua.get(), "L");
+    const int rc = luaL_dostring(lua.get(), R"lua(
+local inherited = L.geometry({ scale = 100, gap = 4, rows = 3, legacyColumns = 5, spinner = true }, 12, 1)
+assert(inherited.cols == 5 and inherited.rows == 3 and inherited.pager > 0)
+local x, y = L.cell(inherited, 11)
+assert(x == inherited.left and y == inherited.top + 2 * (inherited.size + inherited.gap))
+
+local sized = L.geometry({ scale = 175, gap = 4, rows = 6, spinner = false }, 10, 1, 240, 400)
+assert(sized.cols == 2 and sized.rows == 6 and sized.height <= 400)
+x, y = L.cell(sized, 10)
+assert(x == sized.left and y == sized.top + 5 * (sized.size + sized.gap))
+x, y = L.cell(sized, 1, true, true)
+assert(x == sized.left and y == sized.top)
+
+x, y = L.origin(9, 800, 600, 300, 50, 2)
+assert(x == 484 and y == 534)
+local bar = { enabled = true, showIn = 'Pet present', targetRule = 'Has target' }
+assert(not L.shown(bar, { pet = true, target = false }))
+assert(L.shown(bar, { pet = true, target = true }))
+bar.enabled = false
+assert(not L.shown(bar, { pet = true, target = true }))
+)lua");
+    REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua.get(), -1)));
+}
+
+TEST_CASE("Hotbar Manager action draft: previews and reverses overlapping swaps across pages and bars") {
+    const fs::path file = ui_dir() / "modern" / "lib" / "hotbar_manager_actions.lua";
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), &lua_close);
+    REQUIRE(lua);
+    luaL_openlibs(lua.get());
+    REQUIRE(luaL_dostring(lua.get(), R"lua(
+local function key(bar, page, slot) return bar .. ':' .. page .. ':' .. slot end
+local source, otherPage, otherBar = '1:4:2', '1:6:3', '3:2:1'
+slots = { [source] = 'Heal', [otherPage] = 'Root', [otherBar] = '' }
+hs = { UI = { hotbars = {} } }
+hs.UI.hotbars.ActionSpec = function(...) return slots[key(...)] end
+hs.UI.hotbars.SwapActions = function(swaps, validateOnly)
+  for _, move in ipairs(swaps) do
+    local from, to = key(table.unpack(move.from)), key(table.unpack(move.to))
+    if slots[from] ~= move.fromSpec or slots[to] ~= move.toSpec then return false, 'changed slot' end
+  end
+  if not validateOnly then
+    for _, move in ipairs(swaps) do
+      local from, to = key(table.unpack(move.from)), key(table.unpack(move.to))
+      slots[from], slots[to] = slots[to], slots[from]
+    end
+  end
+  return true
+end
+    )lua") == LUA_OK);
+    REQUIRE(luaL_dofile(lua.get(), file.string().c_str()) == LUA_OK);
+    lua_setglobal(lua.get(), "A");
+    const int rc = luaL_dostring(lua.get(), R"lua(
+A.drag(1, 4, 2)
+A.drop(1, 6, 3)
+A.drag(1, 6, 3)
+A.drop(3, 2, 1)
+assert(A.dirty() and A.validate())
+assert(slots['1:4:2'] == 'Heal' and slots['1:6:3'] == 'Root' and slots['3:2:1'] == '')
+local bar, page, slot = A.source(3, 2, 1)
+assert(bar == 1 and page == 4 and slot == 2)
+slots['3:2:1'] = 'Changed'
+assert(not A.apply())
+assert(slots['1:4:2'] == 'Heal' and slots['1:6:3'] == 'Root')
+slots['3:2:1'] = ''
+assert(A.apply())
+assert(slots['1:4:2'] == 'Root' and slots['1:6:3'] == '' and slots['3:2:1'] == 'Heal')
+assert(A.rollback())
+assert(slots['1:4:2'] == 'Heal' and slots['1:6:3'] == 'Root' and slots['3:2:1'] == '')
+assert(A.dirty())
+A.revert()
+assert(not A.dirty() and not A.source(3, 2, 1))
+)lua");
+    REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua.get(), -1)));
+}
+
 // The modern UI's grid snapping (ui/modern/lib/snap.lua): a dragged window's near or far edge goes to the nearest
 // grid line, or flush with the screen's edge when that is nearer, in whole pixels.
 TEST_CASE("UI snap: window positions and resize edges land on the grid") {
@@ -658,6 +742,170 @@ std::vector<std::string> run_modern(const char* chunk) {
 }
 
 } // namespace
+
+TEST_CASE("UI modern unit frames: a failed draft save restores the previous layout") {
+    const char* check = R"lua(
+local storage = "hud.unitFrames.v2"
+local original = "2:Target;Value Ledger;width=318;"
+settings[storage] = original
+local addonKey = "addon:72616964/roster"
+local addonSaved = { preset = "Twin Rails" }
+local native = ui.SetSetting
+local rejectBuiltin = false
+ui.SetSetting = function(key, value)
+  if rejectBuiltin and key == storage then return false end
+  native(key, value)
+  return true
+end
+ui.managed_frames = function()
+  return {{ key = addonKey, title = "Raid Roster", kind = "raid", resources = { "health" }, follow_presets = true }}
+end
+ui.managed_frame_settings = function(key)
+  assert(key == addonKey)
+  return addonSaved
+end
+ui.managed_frame_set_settings = function(key, value)
+  assert(key == addonKey)
+  addonSaved = value or {}
+  return true
+end
+local flushes, failFlush = 0, true
+local diskBuiltin, diskAddon
+ui.FlushSettings = function()
+  flushes = flushes + 1
+  if failFlush then failFlush = false; return false end
+  diskBuiltin, diskAddon = settings[storage], addonSaved
+  return true
+end
+
+local F = dofile("lib/unit_frames.lua")
+F.BeginDraft()
+assert(F.Value("Target", "width") == 318, "the original layout is read")
+assert(F.StagePreset("Target", "Gilded Frames", true))
+local ok, reason = F.ApplyDraft()
+assert(not ok and reason:find("to disk", 1, true), "Apply reports disk failure")
+assert(flushes == 2 and diskBuiltin == original and diskAddon.preset == "Twin Rails" and diskAddon.width == nil,
+  "rollback flushes the previous built-in and add-on settings")
+assert(F.Value("Target", "width") == 318 and F.Preset("Target") == "Value Ledger",
+  "the restored built-in layout is the original")
+assert(F.Preset(addonKey) == "Twin Rails" and F.DraftPreset(addonKey) == "Gilded Frames",
+  "the failed Apply leaves the draft in place")
+
+rejectBuiltin = true
+ok, reason = F.ApplyDraft()
+assert(not ok and reason:find("unit frame settings", 1, true), "Apply reports a rejected built-in setting")
+assert(flushes == 2 and addonSaved.preset == "Twin Rails" and addonSaved.width == nil,
+  "a rejected built-in setting restores the add-on settings without a disk write")
+rejectBuiltin = false
+assert(F.ApplyDraft(), "the same draft can be retried")
+assert(flushes == 3 and diskBuiltin:find("Gilded Frames", 1, true) and diskAddon.preset == "Gilded Frames")
+assert(F.DraftChanges() == 0)
+assert(F.Move("Target", 12, 24) and F.Position("Target").y == 24)
+assert(flushes == 3, "direct frame movement still defers saving")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The host refuses a resource the pack has no bar for (managed_frame.cpp); the pack skips one all the same, so a
+// descriptor that got past it can never make the manager's bar options or preview fail.
+TEST_CASE("UI modern unit frames: an add-on frame's unknown resource is skipped") {
+    const char* check = R"lua(
+local addonKey = "addon:72616964/roster"
+ui.managed_frames = function()
+  return {{ key = addonKey, title = "Raid Roster", kind = "raid", resources = { "health", "rage" }, follow_presets = true }}
+end
+ui.managed_frame_settings = function() return {} end
+local F = dofile("lib/unit_frames.lua")
+F.Frames()
+assert(#F.resources[addonKey] == 1 and F.resources[addonKey][1] == "health", "only the known resource is kept")
+assert(F.Fields(addonKey, "Bars", "rage") == nil and F.Fields(addonKey, "Bars", "health"))
+F.BeginDraft()
+local preview = F.DraftPreview(addonKey)
+assert(preview and preview.bars.health and preview.bars.rage == nil, "the preview builds without the unknown bar")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// Show pulsing bard songs (a Hailstone extension) on a customised Player or Cast starts from the stock Player menu's
+// setting and follows it, until the manager sets it for that frame.
+TEST_CASE("UI modern unit frames: the pulsing bard songs toggle starts from the stock setting") {
+    const char* check = R"lua(
+local F = dofile("lib/unit_frames.lua")
+settings["player.showPulsingSongs"] = "1"
+assert(F.Edit("Player", "showXp", false) and F.Edit("Cast", "castMode", "Always"))
+assert(F.Get("Player").showPulsingSongs == true and F.Get("Cast").showPulsingSongs == true, "starts from the menu")
+frame = frame + 1
+settings["player.showPulsingSongs"] = "0"
+assert(F.Get("Player").showPulsingSongs == false, "follows the menu while unset")
+assert(F.Edit("Cast", "showPulsingSongs", false), "an explicit choice is kept")
+frame = frame + 1
+settings["player.showPulsingSongs"] = "1"
+assert(F.Get("Player").showPulsingSongs == true and F.Get("Cast").showPulsingSongs == false,
+  "a choice made in the manager sticks, even one that matched the menu")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The stock Target shows a buff's duration under a minute; a customised Target keeps that by default.
+TEST_CASE("UI modern unit frames: a customised Target shows effect durations by default") {
+    const char* check = R"lua(
+local F = dofile("lib/unit_frames.lua")
+assert(F.Edit("Target", "width", 320) and F.Get("Target").showAuraTimes == true, "Target shows durations")
+assert(F.Edit("Player", "showXp", false) and F.Get("Player").showAuraTimes == false, "Player's default is unchanged")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// The manager's draft is in memory only and belongs to one character: after a change of character the manager starts
+// a fresh draft from that character's saved frames.
+TEST_CASE("UI modern unit frames: another character does not take the draft") {
+    const char* check = R"lua(
+local who = "Alpha"
+hs.InGame = function() return true end
+hs.Name = function() return who end
+local F = dofile("lib/unit_frames.lua")
+F.BeginDraft()
+assert(F.EditDraft("Target", "width", 320) and F.DraftChanges() == 1)
+frame = frame + 1
+assert(F.DraftChanges() == 1 and F.DraftValue("Target", "width") == 320, "the same character keeps the draft")
+who = "Beta"
+frame = frame + 1
+assert(F.DraftChanges() == 0 and F.DraftValue("Target", "width") == 300, "another character starts a fresh draft")
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
+// A customised frame's offset is whole design pixels. Dragged with snap off at UI scale 4, one screen pixel a frame is a
+// quarter of one: the drag's running total moves it a design pixel every four.
+TEST_CASE("UI modern HUD: a slow drag moves a customised frame at a large UI scale") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "hud.lua")) return;
+    const char* check = R"lua(
+local hud = dofile("lib/hud.lua")
+local F = dofile("lib/unit_frames.lua")
+local last, active = nil, nil
+ui.Begin = function() return true end
+ui.GetWindowPos = function() return 0, 0 end
+ui.GetScrollY = function() return 0 end
+ui.InvisibleButton = function(id) last = id return false end
+ui.IsItemActive = function() return active ~= nil and last == active end
+ui.IsMouseDown = function() return active ~= nil end
+ui.IsMouseDragging = function() return active ~= nil end
+assert(F.Edit("Player", "x", 10) and F.Edit("Player", "snap", false))
+settings["hud.pos.PlayerWindow"] = "100,100"
+shownWindows["PlayerWindow"] = true
+io_.uiScale = 4
+local opts = { size = function() return 100, 50 end, managed = "Player" }
+local function step() frame = frame + 1 hud.Window("PlayerWindow", "Player", opts, function() end) end
+step()
+active, io_.mouseDX = "##move", 1
+for _ = 1, 4 do step() end
+active, io_.mouseDX = nil, 0
+step()
+io_.uiScale = 1
+return { F.Value("Player", "x") ~= 11 and ("x is " .. tostring(F.Value("Player", "x"))) or nil }
+)lua";
+    for (const auto& f : run_modern(check)) FAIL_CHECK(f);
+}
 
 // With Snap to grid on, dragging a resizable frame's corner puts its right and bottom edges on the nearest grid line,
 // or flush with the screen's edge when that is nearer, with the grid shown (lib/hud.lua over lib/snap.lua). A frame
@@ -855,6 +1103,88 @@ for _, text in ipairs({ "\xC3\x84rger \xC3\xBCber \xC3\x96l", "\xE6\x97\xA5\xE6\
     end
   end
 end
+return fails
+)lua";
+    for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
+}
+
+// A left click with Alt held on an item slot shows the item's display instead of picking it up: the slot reports
+// the click as "rightheld" (the right button held), and a plain left click is unchanged. The tooltip says so.
+TEST_CASE("UI modern items: a left click with Alt inspects the item, a plain one picks it up") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "items.lua")) return;
+    const char* check = R"lua(
+ui.GetWindowPos = function() return 0, 0 end
+ui.GetScrollY = function() return 0 end
+local items = dofile("lib/items.lua")
+local fails = {}
+local function expect(ok, what) if not ok then fails[#fails + 1] = what end end
+local clicked, hovered, mouseDown, now = false, true, false, 0
+ui.IsItemClicked = function() return clicked end
+ui.IsItemHovered = function() return hovered end
+ui.IsMouseDown = function() return mouseDown end
+ui.IsMouseDragging = function() return false end
+ui.GetItemID = function() return 1 end
+ui.GetTime = function() return now end
+ui.GetIO = function() return io_ end
+local got
+local function slot(item, opts)
+  got = nil
+  items.Slot("##slot", 0, 0, 40, 1, item, nil, "Slot", function(button) got = button return false end, opts)
+  return got
+end
+local item = { id = 1001, name = "Rusty Dagger", icon = 0 }
+-- Alt + left click: the display, not a pick-up, and no held-button press starts
+io_.alt = true
+clicked = true
+expect(slot(item, items.HELD) == "rightheld", "Alt + left click did not inspect")
+clicked = false
+mouseDown = true
+now = 1
+expect(slot(item, items.HELD) == nil, "Alt + left click started a hot-button press")
+-- a left click without Alt is the slot's own
+io_.alt = false
+clicked = true
+mouseDown = false
+expect(slot(item, items.HELD) == "left", "a plain left click is not the slot's own click")
+-- nothing to inspect on an empty slot, and nothing picked up either
+io_.alt = true
+clicked = true
+expect(slot(nil, nil) == nil, "an empty slot reported a click")
+-- the footer names both ways
+local footer
+local textDisabled = ui.TextDisabled
+ui.TextDisabled = function(t) if type(t) == "string" and t:find("Alt%+click") then footer = t end end
+items.Tooltip(item, "Slot")
+ui.TextDisabled = textDisabled
+expect(footer == "Alt+click or hold right-click for details", "the tooltip does not name Alt+click")
+return fails
+)lua";
+    for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
+}
+
+// The buff menu's hint names both ways to reach Spell Info, and its Inspect opens the buff's spell display.
+TEST_CASE("UI modern buffs: the buff menu's hint and Alt+click inspection") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "buffmenu.lua")) return;
+    const char* check = R"lua(
+local shown
+hs.UI.spells.Show = function(id) shown = id end
+local buffmenu = dofile("lib/buffmenu.lua")
+local fails = {}
+local function expect(ok, what) if not ok then fails[#fails + 1] = what end end
+expect(buffmenu.Hint({}) == "Right-click or Alt+click for info", "the plain hint does not name Alt+click")
+expect(buffmenu.Hint({ block = "buff" }) == "Right-click or Alt+click for info or block",
+  "the buff-block hint does not name Alt+click")
+expect(buffmenu.Hint({ block = "pet" }) == "Right-click or Alt+click for info or block pet spells",
+  "the pet-block hint does not name Alt+click")
+expect(buffmenu.Hint({ remove = true }) == "Right-click or Alt+click for info, block or remove",
+  "the remove hint does not name Alt+click")
+buffmenu.Inspect({ spell = 123 })
+expect(shown == 123, "Inspect did not show the buff's spell")
+shown = nil
+buffmenu.Inspect({ spell = 0 })
+buffmenu.Inspect({})
+buffmenu.Inspect(nil)
+expect(shown == nil, "Inspect showed a spell for a buff without one")
 return fails
 )lua";
     for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
@@ -1061,6 +1391,12 @@ TEST_CASE("UI HUD frames: the player and group frames follow the game from frame
         const auto vitals = slurp(ui_dir() / "modern" / "lib" / "vitals.lua");
         REQUIRE(luaL_loadbuffer(L, vitals.data(), vitals.size(), "lib/vitals.lua") == LUA_OK);
         lua_setglobal(L, "load_vitals");
+        const auto unit_frames = slurp(ui_dir() / "modern" / "lib" / "unit_frames.lua");
+        REQUIRE(luaL_loadbuffer(L, unit_frames.data(), unit_frames.size(), "lib/unit_frames.lua") == LUA_OK);
+        lua_setglobal(L, "load_unit_frames");
+        const auto cast = slurp(ui_dir() / "modern" / "lib" / "player_cast.lua");
+        REQUIRE(luaL_loadbuffer(L, cast.data(), cast.size(), "lib/player_cast.lua") == LUA_OK);
+        lua_setglobal(L, "load_player_cast");
         const char* stubs = R"lua(
 local any
 local function self() return any end
@@ -1121,6 +1457,8 @@ dofile = function(name)
   if name == "lib/hud.lua" then return hud end
   if name == "lib/theme.lua" then return T end
   if name == "lib/vitals.lua" then return load_vitals() end
+  if name == "lib/unit_frames.lua" then return load_unit_frames() end
+  if name == "lib/player_cast.lua" then return load_player_cast() end
   return any
 end
 function frame()

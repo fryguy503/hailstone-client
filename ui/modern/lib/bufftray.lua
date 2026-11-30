@@ -303,7 +303,9 @@ function tray.Register(name, window, slots, opts)
           ui.TextDisabled(buffmenu.Hint(MENU))
           ui.EndTooltip()
         end
-        if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+        if ui.IsItemClicked(ui.Mouse.Left) and ui.GetIO().alt then
+          buffmenu.Inspect(b)
+        elseif ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
           buffmenu.Open(window, b, MENU)
           T.TakeRightClick()
         end

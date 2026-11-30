@@ -232,6 +232,10 @@ public:
     // Copies the scene's colour and depth so far (the opaque world) for the water to refract and reflect, then goes
     // on rendering into the scene target. At most once per frame, inside the scene.
     void begin_translucent(const FrameInfo& frame);
+    // Snapshot opaque-world depth for projectors before actors are drawn. The
+    // later translucent split can refresh both opaque color and depth.
+    bool begin_depth_projectors(const FrameInfo& frame);
+    bool opaque_depth_snapshot_ready() const { return scene_open_ && opaque_depth_snapshot_ready_; }
 
     // Depth-only rendering into one layer of the shadow map (shadow_format(), one sample, no colour attachment,
     // a slope-scaled depth bias set): a cascade, or kCoverLayer. Every cascade is drawn in a frame that uses shadows;
@@ -518,6 +522,7 @@ private:
     void destroy_point_shadow_map();
     void write_water_descriptors();
     void begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color);
+    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color);
     bool scene_secondary_ = false; // set_scene_secondary
 
     platform::Window& window_;
@@ -687,6 +692,7 @@ private:
     std::array<Image, kBloomLevels> bloom_{};
     std::array<VkExtent2D, kBloomLevels> bloom_extent_{};
     bool scene_open_ = false; // rendering into the scene target is begun
+    bool opaque_depth_snapshot_ready_ = false;
 
     VkDescriptorSetLayout post_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool post_pool_ = VK_NULL_HANDLE;

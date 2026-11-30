@@ -113,7 +113,7 @@ ui.window("Map", function()
     local canvasDefault = false
     local k, mx, my, px, py = E.Component(MAP,"map.canvas",context,function()
       canvasDefault=true
-      return API.map.DrawZone(x0, y0, x1, y1, ZOOMS[M.zoom], cx, cy, M.labels)
+      return API.map.DrawZone(x0, y0, x1, y1, ZOOMS[M.zoom], cx, cy, M.labels, mapInput and hovered)
     end)
     mapInput = mapInput and canvasDefault
     T.unfont()

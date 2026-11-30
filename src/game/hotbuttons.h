@@ -27,6 +27,18 @@ namespace hailstone::game {
 inline constexpr int kHotBars = 10, kHotPages = 10, kHotButtons = 12;
 inline constexpr int kSocialPages = 10, kSocialButtons = 12, kSocialLines = 5;
 
+// Hailstone extension (docs/layout.md "Modern Hotbar Manager"): a bar's starting page and the pages it shows while
+// Shift, Ctrl or Alt is held, in combat or with a pet. RoF2's bars change page only by hand; with the defaults
+// (start 0, no override) a bar behaves as RoF2's. The rules are kept in the character's UI.ini and apply in every
+// pack. The starting and override pages are zero-based. An override of -1 is disabled. The priority follows the
+// context array: Shift, Ctrl, Alt, combat, pet. A manual page remains the base while a rule is active.
+struct HotBarPagingRules {
+    int start = 0;
+    std::array<int, 5> overrides{-1, -1, -1, -1, -1};
+    bool operator==(const HotBarPagingRules&) const = default;
+};
+using HotBarPagingContext = std::array<bool, 5>;
+
 enum class HotButtonType : std::uint8_t {
     None = 0, WeaponSlot = 1, CombatSkill = 2, Ability = 3, Social = 4, InventorySlot = 5, MenuButton = 6,
     SpellGem = 7, PetCommand = 8, Skill = 9, CombatAbility = 10, Leadership = 11, ItemLink = 12, KronoSlot = 13,
@@ -48,6 +60,7 @@ struct HotButton {
     std::int32_t item_id = 0;    // +0x20
     std::string label;           // +0x24, up to 63 characters
     bool empty() const { return type == HotButtonType::None; }
+    bool operator==(const HotButton&) const = default;
 };
 
 struct Social {
@@ -73,9 +86,17 @@ class HotButtonStore {
 public:
     HotButton& at(int bar, int page, int button);
     const HotButton& at(int bar, int page, int button) const;
-    // The page a bar shows (0xe3cdfe; 0-based).
-    int page(int bar) const { return pages_[static_cast<std::size_t>(bar)]; }
+    // The effective page (0xe3cdfe; 0-based), shared by rendering, editing and activation.
+    int page(int bar) const { return page(bar, paging_context_); }
+    int page(int bar, const HotBarPagingContext& context) const;
+    int base_page(int bar) const { return pages_[static_cast<std::size_t>(bar)]; }
     void set_page(int bar, int page);
+    void step_page(int bar, int steps);
+    const HotBarPagingRules& paging_rules(int bar) const { return paging_[static_cast<std::size_t>(bar)]; }
+    void set_paging_rules(int bar, const HotBarPagingRules& rules);
+    void set_paging_context(HotBarPagingContext context) { paging_context_ = context; }
+    const HotBarPagingContext& paging_context() const { return paging_context_; }
+    void reset_pages();
     HotButton& current(int bar, int button) { return at(bar, page(bar), button); }
 
     Social& social(int index) { return socials_[static_cast<std::size_t>(index)]; }
@@ -98,6 +119,8 @@ public:
 private:
     std::array<HotButton, kHotBars * kHotPages * kHotButtons> buttons_{};
     std::array<int, kHotBars> pages_{};
+    std::array<HotBarPagingRules, kHotBars> paging_{};
+    HotBarPagingContext paging_context_{};
     std::array<Social, kSocialPages * kSocialButtons> socials_{};
 };
 

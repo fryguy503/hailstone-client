@@ -453,7 +453,7 @@ ItemWindowsActions item_windows(ItemWindowsState& state, const ItemWindowsInput&
     }
 
     // ---- open bags (client-only: the original sends nothing for inventory bags)
-    if (inv && !lua::replaces("Bag1")) {
+    if (inv && !lua::replaces("Pack1")) {
         for (auto it = state.open_bags.begin(); it != state.open_bags.end();) {
             std::int16_t s = *it;
             const Item* bag = inv->at(ItemSlot::possessions(s));

@@ -6,12 +6,12 @@ their entries say so.
 
 ## How to read the licence column
 
-Hailstone is GPL-2.0-or-later (NOTICE.md), its plugin SDK (`sdk/`) MIT.
+Hailstone is GPL-2.0-only (NOTICE.md), its plugin SDK (`sdk/`) MIT.
 
 | Licence class | What we may do |
 |---|---|
 | **MIT / BSD / ISC / zlib / CC0 / Unlicense** | Port or vendor the code with credit in `THIRD_PARTY.md`. |
-| **GPL-2.0 / GPL-2.0-or-later / LGPL-2.1** | Port the code with credit in `THIRD_PARTY.md`, keeping its notice. A file with GPL-2.0-only code (MacroQuest) says so in its SPDX line. Never into `sdk/`. |
+| **GPL-2.0 / GPL-2.0-or-later / LGPL-2.1** | Port the code with credit in `THIRD_PARTY.md`, keeping its notice. A file with ported code says so in its SPDX line (GPL-2.0-only for MacroQuest code). Never into `sdk/`. |
 | **Apache-2.0 (only) / GPL-3.0 / AGPL / MPL file-level** | **Reference only** (see the note below). |
 | **No licence (none on GitHub)** | All rights reserved by default. We may **read** it, including its docs, for facts. Don't copy code or text. |
 | **Restricted custom licence** | Same as no licence, or stricter (see EQ: Requiem). |

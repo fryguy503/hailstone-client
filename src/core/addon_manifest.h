@@ -15,6 +15,8 @@
 //                                    tool's are none (it is a program of its own, not run by the client)
 //   required_tlos Me,Target          TLO roots essential to a script or plugin, or none
 //   suggested_tlos Spawn             roots used by optional features, or none
+//   requires buffcore 1.2.0          another add-on it needs (core/addon_dependency.h), repeated for each; optional
+//   wants mapmarks owner/mapmarks    another add-on it can use; optional
 //   notes https://...                optional: its release notes
 //   package any 41233 <sha256> autoloot-1.3.0.zip
 //   key <Ed25519 public key, 64 hex digits>          optional
@@ -32,6 +34,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/addon_dependency.h"
 #include "core/ed25519.h"
 #include "core/sha256.h"
 #include "core/version.h"
@@ -68,6 +71,7 @@ struct AddonManifest {
     std::optional<Ed25519PublicKey> key; // set only when the signature checked against it
     // Missing declarations are unknown. An explicit "none" is a known empty list.
     std::optional<std::vector<std::string>> required_tlos, suggested_tlos;
+    std::vector<AddonDependency> dependencies; // requires and wants, in the manifest's order (a script or plugin's)
 };
 
 // The manifest in `text`; nullopt with *error why not. A manifest with a key must carry a signature that matches it,
@@ -83,5 +87,14 @@ void remove_required_tlos(const std::vector<std::string>& required, std::vector<
 
 // The package for `platform` ("any" for a script or UI pack), or null.
 const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string_view platform);
+
+// All of an add-on's files, unpacked, at most: a script's or UI pack's, and a plugin's, tool's or upscaler's.
+inline constexpr std::uint64_t kAddonMaxScriptBytes = 64ull * 1024 * 1024;
+inline constexpr std::uint64_t kAddonMaxPluginBytes = 512ull * 1024 * 1024;
+std::uint64_t addon_max_unpacked(AddonKind kind);
+// The largest package file a manifest of this kind may name: what it unpacks to at most, plus room for the zip's
+// headers (a stored file is no smaller in the zip). The download stops at the size the manifest gives, so this is
+// what keeps a manifest from filling the disk.
+std::uint64_t addon_max_package(AddonKind kind);
 
 } // namespace hailstone

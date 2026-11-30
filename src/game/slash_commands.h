@@ -65,5 +65,8 @@ struct CommandLine {
     std::string text; // ChatServer / Text: the text
 };
 CommandLine parse_command_line(std::string_view line, bool gm, const EqStrings* strings = nullptr);
+// Hailstone (server command rules): whether a Kind::Text line, which is said, is held to the /say rule. EQEmu's #
+// commands travel as said text but are the server's own (docs/plugins.md "Command policy"), so they are not.
+inline bool said_text_follows_say_rule(std::string_view text) { return !text.starts_with('#'); }
 
 } // namespace hailstone::game

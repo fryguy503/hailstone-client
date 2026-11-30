@@ -64,7 +64,7 @@ TEST_CASE("Alt. currency page: hs.ListClick selects by hs.AltCurrencies' order, 
         CHECK(run(L, "return (select(3, hs.ListInfo(" + inv + ", " + list + ")))") == "1");
         CHECK(run(L, "return (hs.WindowText(" + inv + ", 'AltCurr_MaxStackLabel'))") == "Max stack: 20"); // 33
         CHECK(run(L, "return (hs.ChildState(" + inv + ", 'AltCurr_CreateItemButton'))") == "true");
-        CHECK(run(L, "return (hs.ChildState(" + inv + ", 'AltCurr_ReclaimButton'))") == "false"); // nothing held
+        CHECK(run(L, "return (hs.ChildState(" + inv + ", 'AltCurr_ReclaimButton'))") == "true"); // it has an item
 
         // Display Missing: row 1 is now 32, as hs.AltCurrencies(true) lists it
         CHECK(run(L, "return hs.ClickChild(" + inv + ", 'AltCurr_DisplayMissingButton', 'left')") == "true");

@@ -1,0 +1,133 @@
+#include "core/box_status.h"
+
+#include <array>
+#include <system_error>
+
+#include "core/ascii_case.h"
+#include "core/atomic_file.h"
+#include "core/ini_file.h"
+#include "core/server_profile.h"
+#include "platform/paths.h"
+
+namespace hailstone {
+
+namespace {
+
+constexpr std::array<const char*, 11> kNames{"waiting",    "starting", "loggingIn", "retrying", "serverSelect",
+                                             "characterSelect", "entering", "inWorld", "atLogin", "exited",
+                                             "crashed"};
+
+// An account's file name: the username made safe, lower case (accounts compare without case).
+std::filesystem::path file_for(const std::filesystem::path& dir, std::string_view username, const char* ext) {
+    std::string name = sanitize_file_name(username);
+    for (char& c : name) c = ascii_lower(c);
+    return dir / (name + ext);
+}
+
+std::string one_line(std::string_view s) {
+    std::string out;
+    for (const char c : s) out += (c == '\n' || c == '\r') ? ' ' : c;
+    return out;
+}
+
+} // namespace
+
+const char* box_state_name(BoxWindowState state) {
+    const auto i = static_cast<std::size_t>(state);
+    return i < kNames.size() ? kNames[i] : "starting";
+}
+
+std::optional<BoxWindowState> parse_box_state(std::string_view name) {
+    for (std::size_t i = 0; i < kNames.size(); ++i)
+        if (iequals(name, kNames[i])) return static_cast<BoxWindowState>(i);
+    return std::nullopt;
+}
+
+bool box_state_loading(BoxWindowState state) {
+    switch (state) {
+    case BoxWindowState::Starting:
+    case BoxWindowState::LoggingIn:
+    case BoxWindowState::Retrying:
+    case BoxWindowState::ServerSelect:
+    case BoxWindowState::Entering:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::int64_t box_now_seconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+bool box_status_fresh(const BoxStatus& status, std::int64_t now) {
+    return status.beat > 0 && now - status.beat <= kBoxStatusStale.count();
+}
+
+std::filesystem::path box_status_dir(std::string_view server_id, const std::filesystem::path& root) {
+    return root / "box" / sanitize_file_name(server_id);
+}
+
+std::filesystem::path box_status_dir(std::string_view server_id) {
+    return box_status_dir(server_id, platform::cache_dir());
+}
+
+std::string box_status_text(const BoxStatus& status) {
+    IniFile ini;
+    ini.set("Box", "state", box_state_name(status.state));
+    ini.set("Box", "character", one_line(status.character));
+    ini.set("Box", "note", one_line(status.note));
+    ini.set("Box", "beat", std::to_string(status.beat));
+    return ini.to_string();
+}
+
+std::optional<BoxStatus> parse_box_status(std::string_view text) {
+    IniFile ini;
+    ini.parse(text);
+    const auto state = parse_box_state(ini.get_string("Box", "state"));
+    if (!state) return std::nullopt;
+    BoxStatus s;
+    s.state = *state;
+    s.character = ini.get_string("Box", "character");
+    s.note = ini.get_string("Box", "note");
+    const std::string beat = ini.get_string("Box", "beat", "0");
+    s.beat = 0;
+    for (const char c : beat) {
+        if (c < '0' || c > '9' || s.beat > 1'000'000'000'000) break;
+        s.beat = s.beat * 10 + (c - '0');
+    }
+    return s;
+}
+
+bool write_box_status(const std::filesystem::path& dir, std::string_view username, const BoxStatus& status) {
+    return write_file_atomic(file_for(dir, username, ".status"), box_status_text(status));
+}
+
+std::optional<BoxStatus> read_box_status(const std::filesystem::path& dir, std::string_view username) {
+    const auto text = read_text_file(file_for(dir, username, ".status"));
+    if (!text) return std::nullopt;
+    return parse_box_status(*text);
+}
+
+void remove_box_status(const std::filesystem::path& dir, std::string_view username) {
+    std::error_code ec;
+    std::filesystem::remove(file_for(dir, username, ".status"), ec);
+}
+
+bool write_box_command(const std::filesystem::path& dir, std::string_view username, std::string_view command) {
+    return write_file_atomic(file_for(dir, username, ".cmd"), one_line(command) + "\n");
+}
+
+std::optional<std::string> take_box_command(const std::filesystem::path& dir, std::string_view username) {
+    const auto path = file_for(dir, username, ".cmd");
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return std::nullopt;
+    auto text = read_text_file(path);
+    std::filesystem::remove(path, ec);
+    if (!text) return std::nullopt;
+    while (!text->empty() && (text->back() == '\n' || text->back() == '\r' || text->back() == ' ')) text->pop_back();
+    return text;
+}
+
+} // namespace hailstone

@@ -54,12 +54,13 @@ constexpr int kDirectoryFlags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
 struct ReadOnlyDirectory::Handle {
 #ifdef _WIN32
     std::filesystem::path path;
-    // Keep ancestors open without write or delete sharing for as long as the path is in use.
+    // Keep ancestors open without delete sharing for as long as the path is in use.
     std::shared_ptr<const Handle> parent;
+    DWORD sharing;
     FileHandle file;
-    Handle(std::filesystem::path at, std::shared_ptr<const Handle> above)
-        : path(std::move(at)), parent(std::move(above)),
-          file{::CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    Handle(std::filesystem::path at, std::shared_ptr<const Handle> above, DWORD share)
+        : path(std::move(at)), parent(std::move(above)), sharing(share),
+          file{::CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, sharing,
                              nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)} {}
     bool valid() const { return file.value != INVALID_HANDLE_VALUE && plain_directory(file.value); }
 #else
@@ -71,7 +72,7 @@ struct ReadOnlyDirectory::Handle {
 
 ReadOnlyDirectory::ReadOnlyDirectory(std::shared_ptr<const Handle> handle) : handle_(std::move(handle)) {}
 
-std::optional<ReadOnlyDirectory> ReadOnlyDirectory::open(const std::filesystem::path& path) {
+std::optional<ReadOnlyDirectory> ReadOnlyDirectory::open(const std::filesystem::path& path, Sharing sharing) {
     if (path.empty()) return std::nullopt;
     for (const auto& component : path)
         if (component == "..") return std::nullopt;
@@ -82,8 +83,10 @@ std::optional<ReadOnlyDirectory> ReadOnlyDirectory::open(const std::filesystem::
     const auto absolute = std::filesystem::canonical(path, ec);
     if (ec || !absolute.is_absolute()) return std::nullopt;
 #ifdef _WIN32
-    auto handle = std::make_shared<Handle>(absolute.root_path(), nullptr);
+    const DWORD share = FILE_SHARE_READ | (sharing == Sharing::Writes ? FILE_SHARE_WRITE : 0);
+    auto handle = std::make_shared<Handle>(absolute.root_path(), nullptr, share);
 #else
+    (void)sharing;
     auto handle = std::make_shared<Handle>(::open(absolute.root_path().c_str(), kDirectoryFlags));
 #endif
     if (!handle->valid()) return std::nullopt;
@@ -99,7 +102,7 @@ std::optional<ReadOnlyDirectory> ReadOnlyDirectory::open(const std::filesystem::
 std::optional<ReadOnlyDirectory> ReadOnlyDirectory::child(const std::filesystem::path& name) const {
     if (!leaf_name(name)) return std::nullopt;
 #ifdef _WIN32
-    auto handle = std::make_shared<Handle>(handle_->path / name, handle_);
+    auto handle = std::make_shared<Handle>(handle_->path / name, handle_, handle_->sharing);
 #else
     auto handle = std::make_shared<Handle>(::openat(handle_->file.value, name.c_str(), kDirectoryFlags));
 #endif

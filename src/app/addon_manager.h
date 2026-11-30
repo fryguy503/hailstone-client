@@ -4,9 +4,9 @@
 // link on the login screen, the manager fetches the add-on's manifest (core/addon_manifest.h) and shows what it is
 // and what it asks to do; on the player's yes it downloads the package, checks it (app/addon_install.h) and installs
 // it. At start it looks for newer versions of the installed add-ons and installs those that ask for nothing more.
-// Fetching, checking and unpacking happen on a worker thread; the files move into place only on the main thread,
-// through install_ready(), which the client calls on the login screen (nothing runs there: docs/plugins.md), so a
-// script or plugin never changes under a running one.
+// Fetching, checking and unpacking happen on a worker thread. The files move into place on a thread of their own
+// (start_install(), start_remove()), started by the client only on the login screen (nothing runs there:
+// docs/plugins.md); a login waits for it (wait_moves()), so a script or plugin never changes under a running one.
 
 #include <atomic>
 #include <condition_variable>
@@ -61,6 +61,23 @@ struct AddonsEnv {
     std::string index_url;
     std::optional<Ed25519PublicKey> index_key;
     std::function<std::int64_t()> now; // seconds (the check interval); empty: the system clock
+    std::function<void()> on_move;     // tests: called on the mover thread before its moves (empty: nothing)
+};
+
+// What a suggested add-on's manifest must be (inspect()): the add-on index's name and key for it. A manifest that
+// is another add-on, or signed with another key (or none), is blocked.
+struct AddonExpect {
+    std::string name;
+    Ed25519PublicKey key{};
+};
+
+// One of the offer's requires or wants (docs/addons.md "Dependencies"), as things stand.
+struct AddonOfferNeed {
+    AddonDependency dependency;
+    bool met = false;                  // installed (or being installed), new enough
+    std::string link;                  // where its own card comes from: the add-on index's source, else the record's
+    std::optional<AddonExpect> expect; // from the index: its card is held to the index's name and key
+    std::string text;                  // the sentence the card shows
 };
 
 // A manifest fetched for a link, waiting for the player's yes: the install card.
@@ -75,13 +92,8 @@ struct AddonOffer {
     bool older = false;        // older than the installed version: install_offer needs older_ok
     std::string blocked;       // why it cannot be installed ("" it can)
     bool suggested = false;    // opened from a suggestion (docs/addons.md "Suggested add-ons")
-};
-
-// What a suggested add-on's manifest must be (inspect()): the add-on index's name and key for it. A manifest that
-// is another add-on, or signed with another key (or none), is blocked.
-struct AddonExpect {
-    std::string name;
-    Ed25519PublicKey key{};
+    std::vector<AddonOfferNeed> needs; // its requires and wants
+    std::string needed_by;     // opened because this add-on, just installed, needs or wants it ("" the player's own)
 };
 
 enum class AddonState : std::uint8_t {
@@ -118,6 +130,7 @@ struct AddonCatalogEntry {
 
 struct AddonsStatus {
     bool inspecting = false;          // a link's manifest is being fetched
+    bool moving = false;              // add-ons' files are being installed or removed (start_install, start_remove)
     std::optional<AddonOffer> offer;  // the install card
     std::string message;              // the last thing that happened, for the player
     bool message_error = false;
@@ -140,14 +153,17 @@ public:
     AddonManager& operator=(const AddonManager&) = delete;
 
     // Fetches the manifest a link names: the offer, or a message why not. `expect`: a suggested add-on's, from the
-    // add-on index.
+    // add-on index. The add-ons a previous install still had to offer (its dependencies) are not offered.
     void inspect(std::string link, std::optional<AddonExpect> expect = std::nullopt);
     // Reads cached dependency declarations. An explicit request queues a manifest-only check.
     std::optional<ServerManagementAddonTlos> addon_tlos(std::string_view source, bool request);
+    // Puts the card away. One opened for a dependency (AddonOffer::needed_by) goes on to the next one waiting.
     void cancel_offer();
     // The player said yes to the offer: download, check and stage it (installed by install_ready()). An offer older
     // than the installed version (AddonOffer::older) needs `older_ok`, the player's second yes; without it the offer
-    // stays and the message says why.
+    // stays and the message says why. Then each add-on it needs or wants that is not installed and can be found (the
+    // add-on index, else the record's source) is offered on a card of its own, one after another: each is installed
+    // only on its own yes, with its own capabilities. One the player declines leaves this one installed, waiting.
     void install_offer(bool older_ok = false);
     // Looks for newer versions of the add-ons with auto-update on (`now`: whatever the interval says, and every
     // add-on).
@@ -156,6 +172,7 @@ public:
     // player saw and approved: the capabilities (at most these: a version that asks for more is not taken, and must be
     // reviewed again) and the version ("" any).
     void update(std::string name, std::uint32_t approved_caps, std::string approved_version);
+    // Both refused while files move (installed.txt is being rewritten): set_auto_update says so in the message.
     void set_auto_update(std::string_view name, bool on);
     bool set_enabled(std::string_view name, bool on);
     // Reads the cached add-on index (addons/index.txt), then fetches it again when the cached one is older than
@@ -164,12 +181,20 @@ public:
     // The store: fetches the manifest of each add-on the index lists (once a run; `again`: once more). It runs after
     // refresh_index()'s job, so a fresh index is used.
     void browse(bool again);
-    // Main thread, on the login screen: takes the add-on out (its own files; the player's stay).
+    // Takes the add-on out (its own files; the player's stay), on the calling thread. Refused while files move.
     bool remove(std::string_view name, std::string* error);
-    // Main thread, on the login screen: installs what is downloaded and checked. The names installed. While another
-    // Hailstone holds the folder's add-on lock (lock_addons), nothing is installed and everything stays staged.
+    // Installs what is downloaded and checked, on the calling thread. The names installed. While another Hailstone
+    // holds the folder's add-on lock (lock_addons), nothing is installed and everything stays staged.
     std::vector<std::string> install_ready();
     bool has_ready() const;
+    // The same on the mover thread, so thousands of synced moves never hold up a frame. The caller starts them only
+    // while nothing of the folder runs (the login screen), and waits for them (wait_moves) before anything may load.
+    // start_install: false when nothing is staged or files move already. start_remove: false with *error when it
+    // cannot start (being downloaded, files moving); the outcome is said in status().message.
+    bool start_install();
+    bool start_remove(std::string name, std::string* error);
+    bool moving() const;
+    void wait_moves(); // until the mover is done
 
     AddonsStatus status() const;
     // status().serial without copying the rest (the index, the store's manifests): what the world asks each frame.
@@ -201,6 +226,9 @@ private:
     };
 
     void post(std::function<void()> job);
+    // Runs `job` on the mover thread with status_.moving set (false: files move already). Under mutex_.
+    bool start_moving_locked(std::function<void()> job);
+    bool remove_now(std::string_view name, std::string* error); // remove(), without the moving check
     void run();
     void say(std::string text, bool error);
     AddonStatus* row(std::string_view name); // under mutex_
@@ -224,6 +252,15 @@ private:
     };
     int check_one(const InstalledAddon& a, const std::optional<Approval>& approved);
     void reload_rows();
+    void inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by);
+    // The offer's needs against what is installed, being installed or put in by hand, and where each can be found.
+    std::vector<AddonOfferNeed> offer_needs(const AddonManifest& m);
+    // Opens the next dependency's card waiting (false: none; the chain's errors are said then).
+    bool next_dependency_card();
+    struct DependencyCard {
+        std::string needed_by, name, link;
+        std::optional<AddonExpect> expect;
+    };
 
     AddonsEnv env_;
     mutable std::mutex mutex_;
@@ -239,7 +276,14 @@ private:
     // Lower-case names of the add-ons removed this run: a check that read installed.txt before the removal does not
     // bring them back. A new install of the same name (install_offer) takes its name out.
     std::set<std::string> removed_;
+    // The dependencies' cards still to offer, and the names offered in this chain (lower case): each once.
+    static constexpr std::size_t kMaxDependencyCards = 32;
+    std::deque<DependencyCard> dependency_cards_;
+    std::set<std::string> dependency_offered_;
+    std::string dependency_errors_; // the cards that could not be looked at, said when the chain ends
     std::thread worker_;
+    std::thread mover_;            // start_install, start_remove: joined by the next one, wait_moves and the destructor
+    std::condition_variable moved_; // status_.moving turned false
 };
 
 // The scripts and plugins a server sent (its servers/<profile>/scripts and plugins, as its last login recorded

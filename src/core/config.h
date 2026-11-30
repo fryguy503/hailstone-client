@@ -32,6 +32,9 @@ public:
     // keys are read first and only the ones set or erased since go over them; this config then holds the merged
     // keys. Returns false on failure.
     bool save(const std::filesystem::path& path);
+    // Reads the file last read or written again when another program wrote it since: its keys, with the ones set or
+    // erased here since over them, as save() merges, without writing. False when it did not change (or cannot be read).
+    bool refresh();
     std::string to_string() const;
 
     std::optional<std::string> get(std::string_view key) const;

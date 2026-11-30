@@ -5,8 +5,12 @@
 //   ""                  the player (the UI pack's own windows): any http(s) address, no messages from the pages
 //   "script:<name>"     a Lua script or Lua plugin (mq.web)
 //   "plugin:<name>"     a compiled plugin (the host table's web_*) or a plugin's window in the UI pack (hs.Web*)
-// A caller sees and changes only its own tabs. One that is not the player needs kCapWeb in `caps`, and its addresses
-// must be http(s) on a host the server's [web] allow names (core/web_url.h; the helper checks every navigation too).
+//   "interface"         the code of an interface Hailstone does not ship (an add-on's, or one put in ui/ by hand):
+//                       any public http(s) site, never this computer or a private network, in a cookie folder of its
+//                       own (kInterfaceWebOwner)
+// A caller sees and changes only its own tabs. One that is not the player needs kCapWeb in `caps`, and (but for the
+// interface's) its addresses must be http(s) on a host the server's [web] allow names (core/web_url.h; the helper
+// checks every navigation too).
 
 #include <cstdint>
 #include <optional>
@@ -14,6 +18,10 @@
 #include <vector>
 
 namespace hailstone::plugin {
+
+// The owner an untrusted interface's own code browses as (app/lua_ui_web.cpp): never the player's tabs, cookies or
+// private hosts. No plugin's or script's tag can spell it: theirs carry a "plugin:" or "script:" prefix.
+inline constexpr const char* kInterfaceWebOwner = "interface";
 
 struct WebState {
     std::string url, title;

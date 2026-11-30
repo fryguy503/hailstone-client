@@ -6,7 +6,6 @@
 #include <cstring>
 #include <limits>
 #include <optional>
-#include <unordered_set>
 #include <utility>
 
 #include <DetourCommon.h>
@@ -42,7 +41,6 @@ constexpr int kQueryNodes = 32768;
 constexpr int kMaxPathPolys = 4096;
 constexpr int kMaxStraight = 2048;
 constexpr float kStartReachDown = 100.0f; // a start off the mesh looks this far up and down for it
-constexpr std::size_t kReachLimit = 1u << 20; // polygons a reachability flood visits at most
 
 struct RecastFree {
     void operator()(rcHeightfield* p) const { rcFreeHeightField(p); }
@@ -664,6 +662,7 @@ NavMesh::~NavMesh() {
 }
 
 bool NavMesh::init(const glm::vec3& rc_origin, float tile_size, int tiles_x, int tiles_y, const BuildParams& params) {
+    ++generation_;
     dtFreeNavMeshQuery(query_);
     dtFreeNavMesh(mesh_);
     query_ = nullptr;
@@ -707,6 +706,7 @@ bool NavMesh::add_tile(std::span<const unsigned char> data) {
         return false;
     }
     ++tiles_;
+    ++generation_;
     return true;
 }
 
@@ -716,6 +716,7 @@ void NavMesh::mark_areas(int tx, int ty, const std::function<Area(const glm::vec
     if (!mesh_) return;
     const dtMeshTile* tile = mesh_->getTileAt(tx, ty, 0);
     if (!tile || !tile->header) return;
+    ++generation_;
     const dtPolyRef base = mesh_->getPolyRefBase(tile);
     for (int i = 0; i < tile->header->polyCount; ++i) {
         const dtPoly& poly = tile->polys[i];
@@ -803,37 +804,184 @@ std::vector<EndCandidate> end_candidates(const dtNavMeshQuery& q, const float* g
     return out;
 }
 
-// Every polygon a walk from `start` can reach under the filter (the mesh's links, flooded), at most `limit` of them.
-std::unordered_set<dtPolyRef> reachable_from(const dtNavMesh& mesh, dtPolyRef start, const dtQueryFilter& f,
-                                             std::size_t limit) {
-    std::unordered_set<dtPolyRef> seen{start};
-    std::vector<dtPolyRef> todo{start};
-    while (!todo.empty() && seen.size() < limit) {
-        dtPolyRef ref = todo.back();
-        todo.pop_back();
-        const dtMeshTile* tile = nullptr;
-        const dtPoly* poly = nullptr;
-        if (dtStatusFailed(mesh.getTileAndPolyByRef(ref, &tile, &poly))) continue;
-        for (unsigned int l = poly->firstLink; l != DT_NULL_LINK;) {
-            // Copied out byte by byte: Detour packs a tile's sections on 4-byte boundaries, so with 64-bit references
-            // its links are not aligned for dtLink.
-            dtLink link;
-            std::memcpy(&link, reinterpret_cast<const unsigned char*>(tile->links) + l * sizeof(dtLink), sizeof link);
-            l = link.next;
-            dtPolyRef nref = link.ref;
-            if (!nref || seen.contains(nref)) continue;
-            const dtMeshTile* nt = nullptr;
-            const dtPoly* np = nullptr;
-            if (dtStatusFailed(mesh.getTileAndPolyByRef(nref, &nt, &np))) continue;
-            // dtQueryFilter::passFilter's test (it is not exported when the filter is not virtual).
-            if (!(np->flags & f.getIncludeFlags()) || (np->flags & f.getExcludeFlags())) continue;
-            seen.insert(nref);
-            todo.push_back(nref);
+} // namespace
+
+// The mesh's polygons that pass one filter, grouped into strongly connected parts (Tarjan's, without recursion), and
+// the links between parts. Polygons are numbered densely: the tile's index in Detour's tile array gives a base, the
+// polygon's index in its tile is added to it.
+struct NavMesh::ReachIndex {
+    std::uint16_t include = 0, exclude = 0;
+    std::vector<std::uint32_t> tile_base;   // per Detour tile index
+    std::vector<std::int32_t> part;         // per polygon: its part, or -1 when the filter keeps it out
+    std::vector<std::uint32_t> edge_start;  // per part, into `edges` (one more entry than parts)
+    std::vector<std::uint32_t> edges;       // the parts each part links to
+
+    std::int32_t index_of(const dtNavMesh& mesh, dtPolyRef ref) const {
+        unsigned int salt = 0, it = 0, ip = 0;
+        mesh.decodePolyId(ref, salt, it, ip);
+        if (it >= tile_base.size()) return -1;
+        const dtMeshTile* tile = mesh.getTile(static_cast<int>(it));
+        if (!tile || !tile->header || tile->salt != salt || ip >= static_cast<unsigned int>(tile->header->polyCount))
+            return -1;
+        return static_cast<std::int32_t>(tile_base[it] + ip);
+    }
+};
+
+namespace {
+
+// A tile's link, copied out byte by byte: Detour packs a tile's sections on 4-byte boundaries, so with 64-bit
+// references its links are not aligned for dtLink.
+dtLink link_at(const dtMeshTile& tile, unsigned int l) {
+    dtLink link;
+    std::memcpy(&link, reinterpret_cast<const unsigned char*>(tile.links) + l * sizeof(dtLink), sizeof link);
+    return link;
+}
+
+bool passes(const dtPoly& p, std::uint16_t include, std::uint16_t exclude) {
+    // dtQueryFilter::passFilter's test (it is not exported when the filter is not virtual).
+    return (p.flags & include) && !(p.flags & exclude);
+}
+
+} // namespace
+
+std::function<bool(std::uint64_t)> NavMesh::reachable_from(std::uint64_t start, const dtQueryFilter& f) const {
+    if (!mesh_) return [](std::uint64_t) { return false; };
+    const std::uint16_t include = f.getIncludeFlags(), exclude = f.getExcludeFlags();
+    std::shared_ptr<const ReachIndex> index;
+    {
+        std::lock_guard lock(reach_mutex_);
+        if (reach_generation_ != generation_) {
+            reach_.clear();
+            reach_generation_ = generation_;
+        }
+        for (const auto& r : reach_)
+            if (r->include == include && r->exclude == exclude) index = r;
+        if (!index) {
+            auto built = std::make_shared<ReachIndex>();
+            ReachIndex& x = *built;
+            x.include = include;
+            x.exclude = exclude;
+            const dtNavMesh& mesh = *mesh_;
+            const int max_tiles = mesh.getMaxTiles();
+            x.tile_base.resize(static_cast<std::size_t>(std::max(0, max_tiles)));
+            std::uint32_t n = 0;
+            std::vector<std::uint32_t> tile_of; // per polygon: its Detour tile index
+            for (int t = 0; t < max_tiles; ++t) {
+                x.tile_base[static_cast<std::size_t>(t)] = n;
+                const dtMeshTile* tile = mesh.getTile(t);
+                if (!tile || !tile->header) continue;
+                const auto count = static_cast<std::uint32_t>(tile->header->polyCount);
+                tile_of.insert(tile_of.end(), count, static_cast<std::uint32_t>(t));
+                n += count;
+            }
+            auto poly_at = [&](std::uint32_t u, const dtMeshTile*& tile) -> const dtPoly& {
+                tile = mesh.getTile(static_cast<int>(tile_of[u]));
+                return tile->polys[u - x.tile_base[tile_of[u]]];
+            };
+            // Tarjan's strongly connected parts, iterative: each frame is a polygon and the next of its links to try.
+            x.part.assign(n, -1);
+            std::vector<std::int32_t> order(n, -1), low(n, 0);
+            std::vector<char> on_stack(n, 0);
+            std::vector<std::uint32_t> stack;
+            struct Frame {
+                std::uint32_t node;
+                unsigned int link;
+            };
+            std::vector<Frame> frames;
+            std::int32_t counter = 0, parts = 0;
+            auto open = [&](std::uint32_t v) {
+                order[v] = low[v] = counter++;
+                stack.push_back(v);
+                on_stack[v] = 1;
+                const dtMeshTile* tile = nullptr;
+                frames.push_back({v, poly_at(v, tile).firstLink});
+            };
+            for (std::uint32_t root = 0; root < n; ++root) {
+                const dtMeshTile* rt = nullptr;
+                if (order[root] >= 0 || !passes(poly_at(root, rt), include, exclude)) continue;
+                open(root);
+                while (!frames.empty()) {
+                    const std::uint32_t u = frames.back().node;
+                    if (frames.back().link != DT_NULL_LINK) {
+                        const dtMeshTile* tile = nullptr;
+                        poly_at(u, tile);
+                        const dtLink link = link_at(*tile, frames.back().link);
+                        frames.back().link = link.next;
+                        const std::int32_t vi = link.ref ? x.index_of(mesh, link.ref) : -1;
+                        if (vi < 0) continue;
+                        const auto v = static_cast<std::uint32_t>(vi);
+                        const dtMeshTile* vt = nullptr;
+                        if (!passes(poly_at(v, vt), include, exclude)) continue;
+                        if (order[v] < 0) open(v);
+                        else if (on_stack[v]) low[u] = std::min(low[u], order[v]);
+                        continue;
+                    }
+                    frames.pop_back();
+                    if (!frames.empty()) low[frames.back().node] = std::min(low[frames.back().node], low[u]);
+                    if (low[u] == order[u]) {
+                        std::uint32_t w = 0;
+                        do {
+                            w = stack.back();
+                            stack.pop_back();
+                            on_stack[w] = 0;
+                            x.part[w] = parts;
+                        } while (w != u);
+                        ++parts;
+                    }
+                }
+            }
+            // The links between parts, each pair once.
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+            for (std::uint32_t u = 0; u < n; ++u) {
+                if (x.part[u] < 0) continue;
+                const dtMeshTile* tile = nullptr;
+                const dtPoly& p = poly_at(u, tile);
+                for (unsigned int l = p.firstLink; l != DT_NULL_LINK;) {
+                    const dtLink link = link_at(*tile, l);
+                    l = link.next;
+                    const std::int32_t vi = link.ref ? x.index_of(mesh, link.ref) : -1;
+                    if (vi < 0 || x.part[static_cast<std::size_t>(vi)] < 0 ||
+                        x.part[static_cast<std::size_t>(vi)] == x.part[u])
+                        continue;
+                    pairs.emplace_back(static_cast<std::uint32_t>(x.part[u]),
+                                       static_cast<std::uint32_t>(x.part[static_cast<std::size_t>(vi)]));
+                }
+            }
+            std::sort(pairs.begin(), pairs.end());
+            pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+            x.edge_start.assign(static_cast<std::size_t>(parts) + 1, 0);
+            for (const auto& [a, b] : pairs) ++x.edge_start[a + 1];
+            for (std::size_t i = 1; i < x.edge_start.size(); ++i) x.edge_start[i] += x.edge_start[i - 1];
+            x.edges.reserve(pairs.size());
+            for (const auto& [a, b] : pairs) x.edges.push_back(b);
+            reach_.push_back(built);
+            index = std::move(built);
         }
     }
-    return seen;
+    // The parts reachable from the start's: a walk over the links between parts.
+    auto seen = std::make_shared<std::vector<char>>(index->edge_start.empty() ? 0 : index->edge_start.size() - 1, 0);
+    const std::int32_t si = index->index_of(*mesh_, static_cast<dtPolyRef>(start));
+    if (si >= 0 && index->part[static_cast<std::size_t>(si)] >= 0) {
+        std::vector<std::uint32_t> todo{static_cast<std::uint32_t>(index->part[static_cast<std::size_t>(si)])};
+        (*seen)[todo.front()] = 1;
+        while (!todo.empty()) {
+            const std::uint32_t c = todo.back();
+            todo.pop_back();
+            for (std::uint32_t e = index->edge_start[c]; e < index->edge_start[c + 1]; ++e)
+                if (!(*seen)[index->edges[e]]) {
+                    (*seen)[index->edges[e]] = 1;
+                    todo.push_back(index->edges[e]);
+                }
+        }
+    }
+    const dtNavMesh* mesh = mesh_;
+    return [index, seen, mesh](std::uint64_t ref) {
+        const std::int32_t i = index->index_of(*mesh, static_cast<dtPolyRef>(ref));
+        if (i < 0) return false;
+        const std::int32_t part = index->part[static_cast<std::size_t>(i)];
+        return part >= 0 && (*seen)[static_cast<std::size_t>(part)] != 0;
+    };
 }
-} // namespace
 
 PathResult NavMesh::find_path(const glm::vec3& from, const glm::vec3& to, const PathOptions& opt) const {
     PathResult r;
@@ -873,9 +1021,9 @@ PathResult NavMesh::find_path(const glm::vec3& from, const glm::vec3& to, const 
         // stand below the spawn and never get to it. The reachable polygon round the goal that scores best is
         // usually on the right floor, short of it, or else at least the way up.
         r.partial = true;
-        std::unordered_set<dtPolyRef> reach = reachable_from(*mesh_, sref, f, kReachLimit);
+        std::function<bool(std::uint64_t)> reach = reachable_from(sref, f);
         if (!ends_wide) ends = end_candidates(*query_, &e.x, wide, f);
-        auto alt = std::find_if(ends.begin(), ends.end(), [&](const EndCandidate& c) { return reach.contains(c.ref); });
+        auto alt = std::find_if(ends.begin(), ends.end(), [&](const EndCandidate& c) { return reach(c.ref); });
         if (alt != ends.end()) {
             end = *alt;
             st = query_->findPath(sref, end.ref, spt, end.pt, &f, polys.data(), &npolys, kMaxPathPolys);

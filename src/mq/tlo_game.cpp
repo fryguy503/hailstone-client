@@ -1,5 +1,6 @@
 // The game's MacroQuest TLOs and data types (mq/tlo.h), from GameConnection's state.
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -565,6 +566,13 @@ void register_spawn() {
         if (is_me(c, s)) return V::boolean(c.conn->player_moving());
         return V::boolean(glm::dot(s.velocity, s.velocity) > 1e-4f);
     });
+    // MQ's FeetWet: the region at the feet is not dry (+0xa1). Levitating: the physics' fly mode is 2
+    // (mPlayerPhysicsClient.Levitate == 2), so not flying, nor 5 (levitating while running). The player's mode is
+    // the one its movement works out; another spawn's the one the server gave it.
+    spawn_member("FeetWet", [](const Context&, const game::Spawn& s, std::string_view) { return V::boolean(s.feet_wet != 0); });
+    spawn_member("Levitating", [](const Context& c, const game::Spawn& s, std::string_view) {
+        return V::boolean((is_me(c, s) ? s.local_fly_mode : s.fly_mode) == 2);
+    });
     spawn_member("StandState", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.stand_state); });
     spawn_member("Sitting", [](const Context&, const game::Spawn& s, std::string_view) { return V::boolean(s.stand_state == 110); });
     spawn_member("Standing", [](const Context&, const game::Spawn& s, std::string_view) { return V::boolean(s.stand_state == 100); });
@@ -712,8 +720,13 @@ void register_spawn() {
         auto it = others.find(s.id);
         return it == others.end() ? V::nil() : spell_value(c, it->second.spell);
     });
-    spawn_member("Guild", [](const Context&, const game::Spawn& s, std::string_view) {
-        return s.guild_id == 0xffffffffu ? V::nil() : V::integer(s.guild_id);
+    // MQ2SpawnType's Guild: a string, the guild's name (GetGuildByID). No guild (0 or -1, 0xffffffff here) and a
+    // guild the client has no name for (MQ drops EQ's "Unknown Guild") are NULL.
+    spawn_member("Guild", [](const Context& c, const game::Spawn& s, std::string_view) -> V {
+        if (s.guild_id == 0 || s.guild_id == 0xffffffffu) return V::nil();
+        std::string name = c.conn->guild().name_of(s.guild_id);
+        if (name.empty() || iequals(name, "Unknown Guild")) return V::nil();
+        return V::string(std::move(name));
     });
     spawn_member("Deity", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.deity); });
     spawn_member("BodyType", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.body_type); });
@@ -740,6 +753,12 @@ void register_character() {
     });
     me_member("Deity", [](const Context&, const GameConnection& c, std::string_view) {
         return c.profile() ? V::integer(c.profile()->deity) : V::nil();
+    });
+    // MQ2CharacterType's GuildID: pLocalPC->GuildID as an int64, always set; no guild is -1 (0xffffffff here), the
+    // value MQ's spawn search copies from it and tests as none.
+    me_member("GuildID", [](const Context&, const GameConnection& c, std::string_view) {
+        const auto id = c.guild().guild_id;
+        return V::integer(id == 0xffffffffu ? -1 : static_cast<std::int64_t>(id));
     });
     // Cur_HP and Max_HP, the items' HP included (GameConnection::own_hp), as the windows show them.
     me_member("PctHPs", [](const Context&, const GameConnection& c, std::string_view) {
@@ -1271,8 +1290,10 @@ std::optional<WindowChild> child_state(const Context& c, const Value& v, bool ro
 // Whether stock window `name` shows, from the connection's state where the window only mirrors it (MacroQuest's
 // scripts ask the UI what the client knows: ${Window[CastingWindow].Open} for "casting"). These answer with no UI
 // at all (a headless client) and agree with the stock windows' own shown() (app/lua_ui_*.cpp). pack1..pack10 are
-// TRUE while that slot holds a bag: a Hailstone bag's slots can be clicked with its window closed (/itemnotify),
-// which is what a script opens it for. Nothing for any other name.
+// MQ's container windows: with a UI (Context::window_open) its answer, whether that bag's window shows
+// (game::canonical_window: Pack<n>), as MQ's FindMQ2Window finds the container showing the bag; FALSE without a bag.
+// Without a UI, TRUE while that slot holds a bag: a Hailstone bag's slots can be clicked with its window closed
+// (/itemnotify), which is what a script opens it for. Nothing for any other name.
 std::optional<bool> game_window_open(const Context& c, std::string_view name) {
     if (!c.conn) return std::nullopt;
     const GameConnection& k = *c.conn;
@@ -1297,7 +1318,9 @@ std::optional<bool> game_window_open(const Context& c, std::string_view name) {
         std::int64_t n = 0;
         if (!parse_int(name.substr(4), n) || n < 1 || n > net::kSlotGeneral10 - net::kSlotGeneral1 + 1) return std::nullopt;
         const net::Item* it = k.inventory().at(net::ItemSlot::possessions(static_cast<std::int16_t>(net::kSlotGeneral1 + n - 1)));
-        return it && it->is_bag();
+        if (!it || !it->is_bag()) return false;
+        if (c.window_open) return std::nullopt; // the UI's: whether the bag's window shows
+        return true;
     }
     return std::nullopt;
 }
@@ -2003,6 +2026,28 @@ void register_e3_members() {
     });
     spawn_member("Primary", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.appearance.material[7]); });
     spawn_member("Secondary", [](const Context&, const game::Spawn& s, std::string_view) { return V::integer(s.appearance.material[8]); });
+    // Equipment[slot]: the model id worn in a slot (MQ2SpawnType's Equipment, Equipment.Item[n].ID), 0 when bare. The
+    // slot is 0..8 or szEquipmentSlot's name; a number is read as MQ reads it (IsNumber, then GetIntFromString's
+    // leading digits: "1.5" is 1, ".5" is 0). No index, another name or a slot past 8 is NULL, as in MQ, and so is a
+    // negative one, which MQ reads from before its array.
+    spawn_member("Equipment", [](const Context&, const game::Spawn& s, std::string_view index) -> V {
+        static constexpr std::string_view kSlots[] = {"head", "chest", "arms", "wrists", "hands",
+                                                      "legs", "feet", "primary", "offhand"};
+        std::string_view text = index; // (trimmed of spaces, as GetIntFromString trims)
+        while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+        while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+        if (text.empty()) return V::nil();
+        double number = 0;
+        if (parse_float(text, number)) {
+            int slot = 0;
+            std::from_chars(text.data(), text.data() + text.size(), slot);
+            if (slot < 0 || slot >= static_cast<int>(std::size(kSlots))) return V::nil();
+            return V::integer(s.appearance.material[static_cast<std::size_t>(slot)]);
+        }
+        for (std::size_t slot = 0; slot < std::size(kSlots); ++slot)
+            if (iequals(text, kSlots[slot])) return V::integer(s.appearance.material[slot]);
+        return V::nil();
+    });
     spawn_member("Body", [](const Context&, const game::Spawn& s, std::string_view) { return V::object(g.body, s.body_type); });
     Type& body = const_cast<Type&>(*g.body);
     auto body_name = [](std::int64_t id) -> V {
@@ -2670,8 +2715,8 @@ void register_e3_members4() {
 
 } // namespace
 
-// MQ2Nav's destination syntax in an index: "id <#>", "target", "loc <y> <x> <z>", "locxyz <x> <y> <z>", or a spawn
-// search. World coordinates.
+// MQ2Nav's destination syntax in an index: "id <#>", "target", "spawn <search>", "loc <y> <x> <z>", "locxyz <x> <y>
+// <z>", or a spawn search. World coordinates.
 std::optional<glm::vec3> nav_destination(const Context& c, std::string_view index) {
     if (!c.conn) return std::nullopt;
     std::vector<std::string> w;
@@ -2700,7 +2745,16 @@ std::optional<glm::vec3> nav_destination(const Context& c, std::string_view inde
     } else if (iequals(w[0], "target")) {
         s = spawn_of(c, c.conn->world().target_id);
     } else {
-        for (const game::Spawn* f : find_spawns(index, *c.conn, c.can_see))
+        // MQ2Nav's ParseDestination: "spawn <search>" searches the rest, up to its last '|' (where /nav's options
+        // start: "spawn pc rekka | dist=10"). Without the keyword the whole index is the search.
+        std::string_view search = index;
+        if (iequals(w[0], "spawn")) {
+            search.remove_prefix(std::min(search.size(), search.find_first_not_of(" ,")));
+            search.remove_prefix(w[0].size());
+            if (const std::size_t bar = search.rfind('|'); bar != std::string_view::npos)
+                search = search.substr(0, bar);
+        }
+        for (const game::Spawn* f : find_spawns(search, *c.conn, c.can_see))
             if (!is_me(c, *f)) {
                 s = f;
                 break;

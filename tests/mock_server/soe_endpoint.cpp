@@ -309,6 +309,9 @@ void SoeEndpoint::send_keepalive() { transmit({std::byte{0}, std::byte{soe::op::
 // Encoded like any other packet (EQEmu's PacketCanBeEncoded exempts only the request, response and out-of-session).
 void SoeEndpoint::send_disconnect() { transmit(soe::make_disconnect(connect_code_), Fate::Deliver); }
 
-void SoeEndpoint::send_out_of_session() { send_raw({std::byte{0}, std::byte{soe::op::OutOfSession}}); }
+// EQEmu's ReliableStreamConnectionManager::SendDisconnect: 00 1d and a zero connect code.
+void SoeEndpoint::send_out_of_session() {
+    send_raw({std::byte{0}, std::byte{soe::op::OutOfSession}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}});
+}
 
 } // namespace hailstone::test

@@ -82,6 +82,15 @@ those patches' default.
 
   This holds for `/url` and `/www` as for their tabs. Not caught: a public name whose DNS answer is a private address
   (docs/todo.md).
+- **An interface Hailstone does not ship** (an add-on's, or one put in `ui/` by hand: `UiHost::trusted_ui`) is not the
+  player in the browser. Its code's `hs.Web*` calls act as the owner `interface` (`plugin::kInterfaceWebOwner`):
+  - it may open any public site, never this computer or the player's network (`TabRules::ServerLink`, as a server's
+    link; `[web] allow` does not apply, and the server's permissions do not close its tabs);
+  - its tabs keep their cookies in a folder of their own (`hailstone-addons/interface-...`), not the player's;
+  - it sees and drives its own tabs only, so not the player's or the server links', and `hs.WebOpenExternal` refuses
+    it;
+  - `/web`, OP_Weblink and `/survey` open in the system's browser under it, since its window cannot show the player's
+    tabs. Its tabs close when an interface Hailstone ships is loaded again.
 - Addresses a script, plugin or the server opens are `http://` or `https://` with a host and no spaces or control
   characters. `file:`, `data:`, `javascript:` and the rest are refused.
   - A `\` ends the host as `/` does (browsers read it so: `https://evil.example\@good.org/` is evil.example).

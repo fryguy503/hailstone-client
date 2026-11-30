@@ -74,6 +74,7 @@ const std::array<ClientOptionInfo, kClientOptionCount> kClientOptions = {{
      0x7fffffff},
     {O::HideCorpses, "hide_corpses", "Hailstone", "HideCorpses", static_cast<int>(HideCorpseMode::None),
      static_cast<int>(HideCorpseMode::None), static_cast<int>(HideCorpseMode::Always)},
+    {O::ShowExtendedSpellData, "show_extended_spell_data", "Hailstone", "ShowExtendedSpellData", 1, 0, 1},
 }};
 
 const ClientOptionInfo& client_option_info(ClientOption id) { return kClientOptions[static_cast<std::size_t>(id)]; }

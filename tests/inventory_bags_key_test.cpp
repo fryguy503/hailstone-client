@@ -60,11 +60,11 @@ TEST_CASE("inventory bags keys: every bag in the general slots opens, closes and
     lua_newtable(L);
     api.register_functions(L);
     lua_setglobal(L, "hs");
-    // The bag windows' titles, Bag1 .. Bag3 ("" for a closed one).
+    // The titles of the bag windows of general slots 23 and 27, Pack1 and Pack5 ("" for a closed one).
     auto open = [&] {
         std::string out;
-        for (int n = 1; n <= 3; ++n) {
-            std::string chunk = "return (hs.BagInfo('Bag" + std::to_string(n) + "'))";
+        for (const char* window : {"Pack1", "Pack5"}) {
+            std::string chunk = std::string("return (hs.BagInfo('") + window + "'))";
             REQUIRE(luaL_dostring(L, chunk.c_str()) == LUA_OK);
             const char* name = lua_tostring(L, -1);
             out += std::string(name ? name : "") + "|";
@@ -72,30 +72,30 @@ TEST_CASE("inventory bags keys: every bag in the general slots opens, closes and
         }
         return out;
     };
-    REQUIRE(open() == "|||");
+    REQUIRE(open() == "||");
 
     api.toggle_all_bags(); // the first press opens (CInvSlotMgr's constructor sets +0x2010)
-    CHECK(open() == "Backpack|Large Sack||");
+    CHECK(open() == "Backpack|Large Sack|");
     api.toggle_all_bags();
-    CHECK(open() == "|||");
+    CHECK(open() == "||");
 
     // One bag opened by hand: the toggle opens the other beside it, and the next press closes both.
     api.right_click_item(net::ItemSlot::possessions(27));
-    CHECK(open() == "Large Sack|||");
+    CHECK(open() == "|Large Sack|");
     api.toggle_all_bags();
-    CHECK(open() == "Large Sack|Backpack||");
+    CHECK(open() == "Backpack|Large Sack|");
     api.toggle_all_bags();
-    CHECK(open() == "|||");
+    CHECK(open() == "||");
 
     // Open and close act whatever the toggle's state; opening twice opens nothing more.
     api.open_all_bags();
     api.open_all_bags();
-    CHECK(open() == "Backpack|Large Sack||");
+    CHECK(open() == "Backpack|Large Sack|");
     api.close_all_bags();
-    CHECK(open() == "|||");
+    CHECK(open() == "||");
     api.close_all_bags();
     api.toggle_all_bags(); // after a close the toggle opens
-    CHECK(open() == "Backpack|Large Sack||");
+    CHECK(open() == "Backpack|Large Sack|");
     api.close_all_bags();
 
     lua_close(L);
@@ -125,8 +125,9 @@ TEST_CASE("bank bags key: the bank's and the shared bank's bags open while the b
     lua_setglobal(L, "hs");
     auto open = [&] {
         std::string out;
-        for (int n = 1; n <= 3; ++n) {
-            std::string chunk = "return (hs.BagInfo('Bag" + std::to_string(n) + "'))";
+        // The windows of bank slot 2, shared bank slot 1 and general slot 25 (BankPack3, SharedBankPack2, Pack3).
+        for (const char* window : {"BankPack3", "SharedBankPack2", "Pack3"}) {
+            std::string chunk = std::string("return (hs.BagInfo('") + window + "'))";
             REQUIRE(luaL_dostring(L, chunk.c_str()) == LUA_OK);
             const char* name = lua_tostring(L, -1);
             out += std::string(name ? name : "") + "|";
@@ -149,13 +150,13 @@ TEST_CASE("bank bags key: the bank's and the shared bank's bags open while the b
     CHECK(open() == "Bank Sack|Shared Box|Pouch|");
     conn.take_sound_cues();
     api.toggle_all_bank_bags();
-    CHECK(open() == "Pouch|||");
+    CHECK(open() == "||Pouch|");
     // The bank bags' close waves are on the Bank bags volume.
     using X = net::SoundCue::Context;
     using Cue = std::pair<std::int32_t, X>;
     CHECK(wave_cues_with_context(conn) == std::vector<Cue>{{0x91, X::BankBag}, {0x91, X::BankBag}});
     api.toggle_all_bank_bags();
-    CHECK(open() == "Pouch|Bank Sack|Shared Box|");
+    CHECK(open() == "Bank Sack|Shared Box|Pouch|");
     api.toggle_all_bank_bags();
     api.right_click_item(net::ItemSlot::possessions(25));
     CHECK(open() == "|||");
@@ -165,7 +166,7 @@ TEST_CASE("bank bags key: the bank's and the shared bank's bags open while the b
     // before the next UI frame must still close the old bags.
     api.toggle_all_bags();
     api.toggle_all_bank_bags();
-    CHECK(open() == "Pouch|Bank Sack|Shared Box|");
+    CHECK(open() == "Bank Sack|Shared Box|Pouch|");
     // The bank's hide closes every open container, carried bags too, each with its close wave: the three bags are
     // type 0, so the shared container sound. Checked before the next UI frame, as the hide is.
     conn.take_sound_cues();
@@ -182,7 +183,7 @@ TEST_CASE("bank bags key: the bank's and the shared bank's bags open while the b
     conn.close_bank();
     CHECK(open() == "|||");
     api.toggle_all_bags(); // the inventory key opens again: its flag was set
-    CHECK(open() == "Pouch|||");
+    CHECK(open() == "||Pouch|");
 
     lua_close(L);
     ImGui::DestroyContext(ctx);
@@ -204,7 +205,7 @@ TEST_CASE("bag keys: a new UI session or a /loadskin starts with no bag open and
         lua_newtable(L);
         api.register_functions(L);
         lua_setglobal(L, "hs");
-        REQUIRE(luaL_dostring(L, "return (hs.BagInfo('Bag1'))") == LUA_OK);
+        REQUIRE(luaL_dostring(L, "return (hs.BagInfo('Pack1'))") == LUA_OK);
         const char* name = lua_tostring(L, -1);
         std::string out = name ? name : "";
         lua_settop(L, 0);

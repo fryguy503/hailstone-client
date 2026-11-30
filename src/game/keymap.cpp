@@ -282,14 +282,16 @@ void KeyMap::load(const Config& config) {
 }
 
 void KeyMap::save(Config& config) const {
-    for (int cmd = 0; cmd < kKeyCommands; ++cmd) {
-        for (int bank = 0; bank < 2; ++bank) {
-            config.erase(std::string("KEYMAP_") + command_name(cmd) + (bank == 1 ? "_2" : ""));
-            const KeyCombo& k = keys_[bank][static_cast<std::size_t>(cmd)];
-            if (k == defaults_[bank][static_cast<std::size_t>(cmd)]) config.erase(keymapping_key(cmd, bank));
-            else config.set_int(keymapping_key(cmd, bank), k.to_int());
-        }
-    }
+    for (int cmd = 0; cmd < kKeyCommands; ++cmd)
+        for (int bank = 0; bank < 2; ++bank) save_binding(config, cmd, bank);
+}
+
+void KeyMap::save_binding(Config& config, int command, int bank) const {
+    if (command < 0 || command >= kKeyCommands || bank < 0 || bank > 1) return;
+    config.erase(std::string("KEYMAP_") + command_name(command) + (bank == 1 ? "_2" : ""));
+    const KeyCombo& key = binding(command, bank);
+    if (key == default_binding(command, bank)) config.erase(keymapping_key(command, bank));
+    else config.set_int(keymapping_key(command, bank), key.to_int());
 }
 
 void KeyMap::key_down(const KeyCombo& combo, std::vector<Event>& out) {
@@ -297,7 +299,7 @@ void KeyMap::key_down(const KeyCombo& combo, std::vector<Event>& out) {
         for (int cmd = 0; cmd < kKeySlots; ++cmd) {
             auto i = static_cast<std::size_t>(cmd);
             if (keys_[bank][i] == combo && !state_[i]) {
-                out.push_back({cmd, true});
+                out.push_back({cmd, true, combo});
                 state_[i] = true;
             }
         }

@@ -35,6 +35,112 @@ HailstoneWorldSubmission submission(const std::array<HailstoneWorldVertex, 3>& v
     out.vertex_count = vertices.size();
     return out;
 }
+
+HailstoneWorldDecal decal() {
+    HailstoneWorldDecal out{};
+    out.size = sizeof(out);
+    out.frame = 17;
+    out.epoch = 3;
+    out.tag = 10;
+    out.revision = 4;
+    out.shape = HAILSTONE_WORLD_DECAL_CONE;
+    out.flags = HAILSTONE_WORLD_DECAL_FILL | HAILSTONE_WORLD_DECAL_OUTLINE;
+    out.forward[0] = 1.0f;
+    out.radius = 20.0f;
+    out.inner_radius = 5.0f;
+    out.half_angle = 1.0f;
+    out.min_z = -2.0f;
+    out.max_z = 2.0f;
+    out.edge_width = 0.1f;
+    out.fill[0] = 1.0f;
+    out.fill[3] = 0.5f;
+    out.edge[0] = 1.0f;
+    out.edge[3] = 1.0f;
+    return out;
+}
+
+HailstoneWorldFrame decal_frame() {
+    auto frame = world_frame();
+    frame.capabilities |= HAILSTONE_WORLD_DECALS;
+    frame.submit_decal = [](void*, const HailstoneWorldDecal*) { return 1; };
+    return frame;
+}
+}
+
+TEST_CASE("world decals keep admission, owner identity and presentation distinct") {
+    plugin::WorldGeometryHost host;
+    const auto vertices = triangle();
+    const auto mesh = submission(vertices);
+    auto input = decal();
+    host.begin(world_frame(), {});
+    CHECK_FALSE(host.submit_decal(1, &input));
+    auto frame = decal_frame();
+    frame.submit_decal = nullptr;
+    host.begin(frame, {});
+    CHECK((host.capabilities() & HAILSTONE_WORLD_DECALS) == 0);
+    host.begin(decal_frame(), {});
+    REQUIRE(host.submit_decal(1, &input));
+    CHECK_FALSE(host.submit(1, &mesh));
+    CHECK_FALSE(host.submit_decal(1, &input));
+    REQUIRE(host.submit(2, &mesh));
+    CHECK_FALSE(host.submit_decal(2, &input));
+    REQUIRE(host.submit_decal(3, &input));
+    host.retire(3);
+    input.tag = 11;
+    REQUIRE(host.submit_decal(1, &input));
+    input.radius = 12.0f;
+    CHECK(host.decals().front().value.radius == 20.0f);
+    host.seal();
+    CHECK_FALSE(host.submit_decal(4, &input));
+    host.recorded_decal(0);
+    const auto receipts = host.finish(true, false);
+    REQUIRE(receipts.size() == 3);
+    CHECK(receipts[1].owner == 1);
+    CHECK(receipts[1].receipt.tag == 10);
+    CHECK(receipts[1].receipt.revision == 4);
+    CHECK(receipts[1].receipt.vertex_count == 0);
+    CHECK(receipts[1].receipt.flags == (HAILSTONE_WORLD_RECORDED | HAILSTONE_WORLD_SUBMITTED));
+    CHECK(receipts[2].receipt.flags == 0);
+    CHECK(host.decals().empty());
+}
+
+TEST_CASE("world decals reject stale, malformed and over-budget requests") {
+    plugin::WorldGeometryHost host;
+    host.begin(decal_frame(), {});
+    auto value = decal();
+    value.epoch = 2;
+    CHECK_FALSE(host.submit_decal(1, &value));
+    value = decal();
+    value.size = sizeof(value) - 1;
+    CHECK_FALSE(host.submit_decal(1, &value));
+    value = decal();
+    value.fill[1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(host.submit_decal(1, &value));
+    value = decal();
+    value.min_z = value.max_z;
+    CHECK_FALSE(host.submit_decal(1, &value));
+    value = decal();
+    value.inner_radius = value.radius;
+    CHECK_FALSE(host.submit_decal(1, &value));
+    value = decal();
+    value.forward[0] = 0.0f;
+    CHECK_FALSE(host.submit_decal(1, &value));
+    host.begin(decal_frame(), {});
+    value = decal();
+    for (unsigned i = 0; i < HAILSTONE_WORLD_MAX_DECALS; ++i) {
+        value.tag = i + 1;
+        REQUIRE(host.submit_decal(1, &value));
+    }
+    host.retire(1);
+    CHECK_FALSE(host.submit_decal(2, &value));
+    host.begin(decal_frame(), {});
+    REQUIRE(host.submit_decal(2, &value));
+    host.seal();
+    host.recorded_decal(0);
+    const auto receipts = host.finish(true, true);
+    REQUIRE(receipts.size() == 1);
+    CHECK(receipts.front().receipt.flags ==
+          (HAILSTONE_WORLD_RECORDED | HAILSTONE_WORLD_SUBMITTED | HAILSTONE_WORLD_PRESENTED));
 }
 
 TEST_CASE("world placement host: exclusive aim, blocked gestures and one-shot results") {

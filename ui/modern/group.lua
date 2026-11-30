@@ -6,6 +6,8 @@ local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local roles = dofile("lib/role_icons.lua")
 local vitals = dofile("lib/vitals.lua")
+local UF = dofile("lib/unit_frames.lua")
+local social = dofile("lib/social.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "GroupWindow"
@@ -22,6 +24,7 @@ for i = 1, 5 do
   SLOTS[i] = {
     gauge = "Gauge" .. i, hit = "##Gauge" .. i, hp = "group.hp" .. i, mana = "group.mana" .. i,
     endurance = "group.end" .. i, pet = "group.pet" .. i, petGauge = "PetGauge" .. i,
+    details = "Hailstone_PartyMember" .. i,
     m = { i = i, hpText = { font = T.font.tiny }, manaText = { font = T.font.tiny },
       enduranceText = { font = T.font.tiny }, petText = { font = T.font.tiny } },
     tint = { 0, 0, 0, 1 }, color = { 0, 0, 0, 1 },
@@ -81,9 +84,180 @@ local frame = { invited = false, canInvite = false, grouped = false }
 local INVITED_BUTTONS = { { "FollowButton", "Accept", true, "##FollowButton" }, { "DeclineButton", "Decline", nil, "##DeclineButton" } }
 local GROUP_BUTTONS = { { "InviteButton", "Invite", nil, "##InviteButton" }, { "DisbandButton", "Disband", nil, "##DisbandButton" } }
 local BUTTON_OPTS = {}
+local customRows, customCards = {}, {}
+local selfRow = { i = 0 }
+local SELF_SLOT = { gauge = "PlayerHP", petGauge = "PetHP", hit = "##GroupSelf" }
+
+local function memberDetails(m)
+  if m.i == 0 then
+    local name, red, green, blue = API.character.Label(1)
+    m.name, m.level, m.class = name, tonumber(API.character.Label(2)), API.character.Label(3)
+    m.leader = red == 0 and green == 1 and blue == 0
+    m.classColor = social.Class(m.class) and social.ClassColor(m.class) or nil
+    m.color = m.leader and { red, green, blue, 1 } or nil
+    m.roles = roles.Mask("PlayerWindow")
+    return
+  end
+  local text = API.windows.Text(WINDOW, SLOTS[m.i].details) or ""
+  local class, level, flags, distance, owner = text:match("^(%d+),(%d+),(%d+),([^,]*),(.*)$")
+  class, level, flags, distance = tonumber(class), tonumber(level), tonumber(flags) or 0, tonumber(distance)
+  m.level = level and level > 0 and level or nil
+  local knownClass = class and class >= 1 and class <= #social.CLASSES
+  m.class = knownClass and (API.character.ClassName and API.character.ClassName(class) or social.CLASSES[class][1]) or nil
+  m.classColor = social.Class(m.class) and social.ClassColor(m.class) or nil
+  m.distance, m.owner = distance and distance >= 0 and distance or nil, owner
+  m.leader, m.merc = (flags & 1) ~= 0, (flags & 2) ~= 0
+  m.offline, m.linkdead, m.selected = (flags & 4) ~= 0, (flags & 8) ~= 0, (flags & 16) ~= 0
+end
+
+local function gauge(cfg, id, index, fraction, tint, own)
+  local out = { id = id, fraction = fraction, tint = tint }
+  local exact = UF.Exact(cfg, id)
+  -- The exact-vitals feed can supply a fraction before the ordinary percent packet arrives.
+  if fraction == nil and (not exact or own and id ~= "pet") then return out end
+  if own and id ~= "pet" then
+    if exact then
+      local labelId = id == "health" and 17 or id == "mana" and 124 or 126
+      out.current = tonumber((API.character.Label(labelId)))
+      out.maximum = tonumber((API.character.Label(labelId + 1)))
+    end
+  elseif API.character.GaugeValues then
+    local current, maximum, percent = API.character.GaugeValues(index, 1, exact)
+    out.current, out.maximum = exact and current or nil, exact and maximum or nil
+    out.fraction = percent and percent / 100 or nil
+  end
+  return out
+end
+
+local function selfVitals(m)
+  local hp, name = API.character.Gauge(1)
+  local mana, _, mr = API.character.Gauge(2)
+  local endurance, _, er = API.character.Gauge(3)
+  local pet, petName, pr = API.character.Gauge(16)
+  m.hp, m.hpKnown = hp, hp ~= nil
+  m.mana, m.manaKnown = mana, mr and mr >= 0
+  m.endurance, m.enduranceKnown = endurance, er and er >= 0
+  m.pet, m.petName = pr and pr >= 0 and pet or nil, petName
+  if not m.name or m.name == "" then m.name = (name or ""):match("^[^\n]*") end
+end
+
+local function customBars(cfg, m)
+  local own, i = m.i == 0, m.i
+  local bars = {
+    gauge(cfg, "health", own and 1 or 10 + i, m.dead and 0 or m.hpKnown and m.hp or nil,
+      m.tint, own),
+    gauge(cfg, "mana", own and 2 or 30 + i, m.manaKnown and m.mana or nil, nil, own),
+    gauge(cfg, "endurance", own and 3 or 35 + i, m.enduranceKnown and m.endurance or nil, nil, own),
+  }
+  if cfg.showPet ~= false then bars[#bars + 1] = gauge(cfg, "pet", 16 + i, m.pet, nil, own) end
+  return bars
+end
+
+local function memberStatus(cfg, m)
+  if m.dead then return "Dead" end
+  if m.offline then return "Offline" end
+  if m.linkdead then return "Linkdead" end
+  if m.away then return "Away" end
+  if cfg.range and m.distance and m.distance > cfg.range then return "Out of range" end
+end
+
+local function statusRule(cfg, status)
+  if status == "Away" then return cfg.outOfZone end
+  if status == "Offline" or status == "Linkdead" then return cfg.offline end
+  if status == "Out of range" then return cfg.rangeBehavior end
+end
+
+local orderValues = {
+  name = function(m) return m.name:lower() end,
+  class = function(m) return (m.class or ""):lower() end,
+  roles = function(m) return m.roles == 0 and 1 or 0 end,
+  health = function(m) return m.hpKnown and m.hp or 1 end,
+}
+
+local function customSize(cfg, s)
+  for i = #customRows, 1, -1 do customRows[i] = nil end
+  for i = #customCards, 1, -1 do customCards[i] = nil end
+  for _, m in ipairs(members) do
+    memberDetails(m)
+    m.status = memberStatus(cfg, m)
+    local rule = statusRule(cfg, m.status)
+    m.faded = rule == "fade"
+    if rule ~= "hide" and (cfg.showMercs ~= false or not m.merc) then
+      customRows[#customRows + 1] = m
+    end
+  end
+  if cfg.showSelf and frame.grouped then
+    memberDetails(selfRow)
+    selfVitals(selfRow)
+    if selfRow.name ~= "" then customRows[#customRows + 1] = selfRow end
+  end
+  local by = orderValues[cfg.sort]
+  if by or cfg.pinSelf or cfg.pinLeader then
+    table.sort(customRows, function(a, b)
+      if cfg.pinSelf and (a.i == 0) ~= (b.i == 0) then return a.i == 0 end
+      if cfg.pinLeader and a.leader ~= b.leader then return a.leader end
+      if by then
+        local av, bv = by(a), by(b)
+        if av ~= bv then return av < bv end
+      end
+      return a.i < b.i
+    end)
+  end
+
+  local count = #customRows
+  local units = cfg.showEmpty and frame.grouped and (cfg.showSelf and 6 or 5) or math.max(1, count)
+  local space = math.max(1, ui.GetIO().width / s - 2 * PAD)
+  local columns = math.min(cfg.columns, units, math.max(1, math.floor((space + cfg.gap) / (64 + cfg.gap))))
+  local width = math.min(cfg.width, (space - (columns - 1) * cfg.gap) / columns)
+  local padding = math.min(cfg.padding, math.max(0, math.floor(width / 5)))
+  local rows = math.ceil(units / columns)
+  local heights, tops = {}, {}
+  for i = 1, units do
+    local m = customRows[i]
+    local layout, readouts
+    if m then
+      local bars = customBars(cfg, m)
+      layout = UF.Layout(cfg, bars, width - 2 * padding)
+      local captions = {}
+      for _, bar in ipairs(bars) do
+        local caption = UF.HeaderText(cfg, bar)
+        if caption then captions[#captions + 1] = caption end
+      end
+      if #captions > 0 then readouts = table.concat(captions, "  ") end
+    end
+    local row, column
+    if cfg.fillDown then row, column = (i - 1) % rows + 1, math.floor((i - 1) / rows) + 1
+    else row, column = math.floor((i - 1) / columns) + 1, (i - 1) % columns + 1 end
+    if cfg.reverse then
+      if columns == 1 then row = rows - row + 1 else column = columns - column + 1 end
+    end
+    local hpBar = layout and layout.rects.health
+    local header = m and (UF.NameText(cfg, m.name, hpBar) or
+      UF.HeaderStatus(cfg, m.status, hpBar) or (cfg.showRoles ~= false and m.roles ~= 0) or
+      (cfg.showLevel and m.level) or (cfg.showClass and m.class) or readouts or cfg.slotNumbers) and 18 or 0
+    local petName = layout and layout.rects.pet and cfg.petName and m.petName or nil
+    local height = layout and math.max(22, 2 * padding + header + layout.height + (petName and 15 or 0)) or 24
+    heights[row] = math.max(heights[row] or 0, height)
+    customCards[i] = { member = m, layout = layout, x = (column - 1) * (width + cfg.gap),
+      row = row, header = header, readouts = readouts, height = height, petName = petName }
+  end
+  local y = cfg.showHeader ~= false and HEAD + 4 or PAD
+  for row = 1, rows do
+    tops[row], y = y, y + (heights[row] or 0) + cfg.gap
+  end
+  frame.cardW, frame.cardPad = width, padding
+  for _, card in ipairs(customCards) do
+    card.y = tops[card.row]
+    if cfg.equal ~= false then card.height = heights[card.row] end
+  end
+  frame.actionsY = y
+  return 2 * PAD + width * columns + (columns - 1) * cfg.gap,
+    y + ((frame.invited or cfg.showActions ~= false) and 28 or PAD)
+end
 
 -- Exact values are requested only while hud.Window draws the group frame.
-local function size()
+local function size(s)
+  if frame.cfg then return customSize(frame.cfg, s) end
   local hp = vitals.Mode(HP_DISPLAY, "percent")
   local mana = vitals.Mode(MANA_DISPLAY, "none")
   local endurance = vitals.Mode(ENDURANCE_DISPLAY, "none")
@@ -101,8 +275,10 @@ local function size()
 end
 
 local OPTS = {
+  managed = "Party",
   size = size,
   menu = function()
+    if ui.MenuItem("Unit Frame Manager") then UF.Open("Party") end
     vitals.Menu("Member HP", HP_DISPLAY, "percent")
     vitals.Menu("Member Mana", MANA_DISPLAY, "none")
     vitals.Menu("Member Endurance", ENDURANCE_DISPLAY, "none")
@@ -111,14 +287,18 @@ local OPTS = {
   end,
   panelOpts = { opaque = true },
   -- solo: shown only with an invitation to answer or a player to invite
-  hideWhen = function() return #members == 0 and not frame.invited and not frame.canInvite and not frame.grouped end,
+  hideWhen = function()
+    if frame.invited then return false end
+    local cfg = frame.cfg
+    return (not cfg or cfg.hideSolo ~= false) and #members == 0 and not frame.canInvite and not frame.grouped
+  end,
 }
 
-local function body(x0, y, w0, h, s)
+local function drawTitle(x0, y, w0, s, showCount)
   -- the title strip: empty, so a drag there moves the frame
   local _, th = T.TextSize("Ag", T.font.small)
   T.Text(x0 + 10 * s, y + (HEAD * s - th) / 2, "Group", C.muted, T.font.small)
-  if #members > 0 then
+  if showCount and #members > 0 then
     local n = #members + 1
     local count = COUNT[n]
     if not count then
@@ -128,6 +308,150 @@ local function body(x0, y, w0, h, s)
     T.Text(x0 + w0 - 10 * s, y + (HEAD * s - th) / 2, count, C.faint, T.font.small, "right")
   end
   ui.DrawLine(x0 + 8 * s, y + HEAD * s, x0 + w0 - 8 * s, y + HEAD * s, C.ink[1], C.ink[2], C.ink[3], 0.07, 1)
+end
+
+local function drawButtons(x, cy, w, s)
+  local by = cy + 2 * s
+  local bh = 22 * s
+  local buttons = frame.invited and INVITED_BUTTONS or GROUP_BUTTONS
+  local bw = (w - (#buttons - 1) * 6 * s) / #buttons
+  for k, b in ipairs(buttons) do
+    local bx = x + (k - 1) * (bw + 6 * s)
+    local enabled = API.windows.ChildState(WINDOW, b[1])
+    local tip = API.windows.ChildTooltip(WINDOW, b[1])
+    BUTTON_OPTS.enabled, BUTTON_OPTS.primary, BUTTON_OPTS.tooltip = enabled ~= false, b[3], tip ~= "" and tip or nil
+    if T.Button(b[4], bx, by, bx + bw, by + bh, s, b[2], BUTTON_OPTS) then
+      API.windows.ClickChild(WINDOW, b[1], "left")
+    end
+  end
+end
+
+local function drawCustomCard(cfg, card, x, y, w, s)
+  local m, h = card.member, card.height * s
+  local opacity = cfg.opacity / 100
+  local radius = cfg.radius * s
+  if not m then
+    local ink = C.ink
+    local _, textH = T.TextSize("Ag", T.font.small)
+    ui.DrawRectFilled(x, y, x + w, y + h, ink[1], ink[2], ink[3], 0.04 * opacity, radius)
+    T.Text(x + w / 2, y + (h - textH) / 2, #members == 0 and "Not in a group" or "Empty",
+      C.faint, T.font.small, "center", opacity)
+    return
+  end
+  local own = m.i == 0
+  local slot = own and SELF_SLOT or SLOTS[m.i]
+  local window = own and "PlayerWindow" or WINDOW
+  local clicked, hovered = false, false
+  if not cfg.clickThrough then
+    clicked = T.Hit(slot.hit, x, y, x + w, y + h)
+    if hud.DragItem() then clicked = false end
+    hovered = ui.IsItemHovered()
+    if hovered and not ui.GetIO().alt and ui.IsMouseClicked(ui.Mouse.Right) then
+      if API.windows.ClickChild(window, slot.gauge, "right") then T.TakeRightClick() end
+    end
+  end
+
+  local fade = m.faded and cfg.rangeOpacity / 100 or 1
+  if m.dead and cfg.deadOverlay then fade = fade * 0.55 end
+  local alpha = opacity * fade
+  local background = cfg.background or C.panel
+  ui.DrawRectFilled(x, y, x + w, y + h, background[1], background[2], background[3],
+    (background[4] or 1) * alpha, radius)
+  local selected = (cfg.selectionBorder or cfg.selection) and m.selected
+  local low = UF.LowAlert(cfg, m.hpKnown and m.hp)
+  local outline = selected and (cfg.selectionColor or C.accent) or low or hovered and C.accent or cfg.border or C.border
+  local borderWidth = ((selected or low) and math.max(2, cfg.borderWidth) or hovered and math.max(1, cfg.borderWidth)
+    or cfg.borderWidth) * s
+  if borderWidth > 0 then
+    ui.DrawRect(x, y, x + w, y + h, outline[1], outline[2], outline[3],
+      (outline[4] or 1) * (hovered and 0.85 or 1) * alpha, radius, borderWidth)
+  end
+
+  local pad = frame.cardPad * s
+  local sx, sw = x + pad, w - 2 * pad
+  local roleHovered = false
+  local name = cfg.slotNumbers and m.i > 0 and (m.i .. ". " .. m.name) or m.name
+  if card.header > 0 then
+    local textY = y + pad + 2 * s
+    local nameFont = cfg.textSize == "Large" and T.font.normal or cfg.textSize == "Small" and T.font.tiny or T.font.small
+    local roleMask = cfg.showRoles ~= false and m.roles or 0
+    local status = UF.HeaderStatus(cfg, m.status, card.layout.rects.health)
+    local class = cfg.showClass and m.class or nil
+    local level = cfg.showLevel and m.level or nil
+    local identity = level and class and (level .. " " .. class) or class or level and tostring(level)
+    local rightText = status or card.readouts
+    local details = identity and rightText and (identity .. "  " .. rightText) or identity or rightText
+    local dx, detailW = sx, sw
+    local headName = UF.NameText(cfg, name, card.layout.rects.health)
+    local nameOnRight = cfg.nameAnchor == "Right"
+    local nameX = sx
+    local nameArea = sw
+    if details and headName then
+      detailW, nameArea = sw * 0.45, sw * 0.51
+      if nameOnRight then nameX = sx + sw - nameArea else dx = sx + sw - detailW end
+    end
+    if details then
+      local tx, alignment = UF.TextAnchor(cfg.statusAnchor, dx, detailW)
+      T.Text(tx, textY, T.Fit(details, detailW, T.font.tiny), status and C.faint or C.muted, T.font.tiny, alignment, alpha)
+    end
+    local iconSize, iconGap = 12 * s, 3 * s
+    local iconW = roles.Width(roleMask, iconSize, iconGap)
+    if not headName and details then nameArea = 0 end
+    local nameW, nextX = 0, nameX
+    if headName then
+      local available = nameArea - iconW - 4 * s
+      if available >= 12 * s then
+        local nameColor = UF.NameColor(cfg, { classColor = m.classColor }) or m.color or C.text
+        local tx, alignment = UF.TextAnchor(cfg.nameAnchor, nameX, available)
+        nameW = T.Text(tx, textY, T.Fit(headName, available, nameFont), nameColor, nameFont, alignment, alpha)
+        nextX = tx + nameW * (alignment == "right" and 0 or alignment == "center" and 0.5 or 1)
+      end
+    end
+    if roleMask ~= 0 and nameX + nameArea - nextX >= iconW then
+      roleHovered = roles.Draw(roleMask, nextX + (nameW > 0 and 4 * s or 0), textY, iconSize, iconGap, ROLE_COLORS)
+    end
+  end
+  local barY = y + pad + card.header * s
+  UF.Draw(cfg, card.layout, sx, barY, s, "group." .. m.i,
+    { name = name, status = m.status, classColor = m.classColor, alpha = fade })
+  if card.petName then
+    local label = T.Fit(card.petName, math.max(1, sw), T.font.tiny)
+    T.Text(sx, barY + (card.layout.height + 2) * s, label, C.pet, T.font.tiny, nil, alpha)
+  end
+
+  if hovered and not roleHovered and cfg.tooltip ~= false then
+    local details = m.status and ("\n" .. m.status) or ""
+    local role = m.roles ~= 0 and ("\n" .. roles.Labels[m.roles]) or ""
+    local pet = m.pet and ("\nPet: " .. m.petName) or ""
+    ui.SetTooltip(m.name .. details .. role .. pet .. "\nRight-click for group roles")
+  end
+  if clicked then
+    local child = slot.gauge
+    local pet = card.layout.rects.pet
+    if pet and m.pet and cfg.petClick ~= false and ui.IsMouseHoveringRect(
+      sx + pet.x * s, barY + pet.y * s, sx + (pet.x + pet.w) * s, barY + (pet.y + pet.h) * s) then
+      child = slot.petGauge
+    end
+    API.windows.ClickChild(window, child, "left")
+  end
+end
+
+local function customBody(cfg, x0, y, w0, h, s)
+  if cfg.showHeader ~= false then drawTitle(x0, y, w0, s, cfg.partyCount ~= false) end
+  for _, card in ipairs(customCards) do
+    drawCustomCard(cfg, card, x0 + (PAD + card.x) * s, y + card.y * s, frame.cardW * s, s)
+  end
+  if frame.invited or cfg.showActions ~= false then
+    drawButtons(x0 + PAD * s, y + frame.actionsY * s, w0 - 2 * PAD * s, s)
+  end
+end
+
+local function body(x0, y, w0, h, s)
+  if frame.cfg then
+    customBody(frame.cfg, x0, y, w0, h, s)
+    return
+  end
+  drawTitle(x0, y, w0, s, true)
   local x, w = x0 + PAD * s, w0 - 2 * PAD * s
   local cy = y + HEAD * s + 4 * s
   if #members == 0 then
@@ -191,20 +515,7 @@ local function body(x0, y, w0, h, s)
     if clicked then API.windows.ClickChild(WINDOW, child, "left") end
     cy = cy + ch + 4 * s
   end
-  -- the buttons
-  local by = cy + 2 * s
-  local bh = 22 * s
-  local buttons = frame.invited and INVITED_BUTTONS or GROUP_BUTTONS
-  local bw = (w - (#buttons - 1) * 6 * s) / #buttons
-  for k, b in ipairs(buttons) do
-    local bx = x + (k - 1) * (bw + 6 * s)
-    local enabled = API.windows.ChildState(WINDOW, b[1])
-    local tip = API.windows.ChildTooltip(WINDOW, b[1])
-    BUTTON_OPTS.enabled, BUTTON_OPTS.primary, BUTTON_OPTS.tooltip = enabled ~= false, b[3], tip ~= "" and tip or nil
-    if T.Button(b[4], bx, by, bx + bw, by + bh, s, b[2], BUTTON_OPTS) then
-      API.windows.ClickChild(WINDOW, b[1], "left")
-    end
-  end
+  drawButtons(x, cy, w, s)
 end
 
 ui.window("Group", function()
@@ -217,5 +528,12 @@ ui.window("Group", function()
   frame.invited = API.windows.ChildShown(WINDOW, "FollowButton") == true
   frame.canInvite = API.windows.ChildState(WINDOW, "InviteButton") == true
   frame.grouped = API.windows.ChildState(WINDOW, "DisbandButton") == true
+  frame.cfg = UF.Get("Party")
+  if frame.cfg and not frame.invited and not UF.Allowed(frame.cfg) and not hud.Unlocked() then
+    API.windows.Shown(WINDOW)
+    return
+  end
+  OPTS.panel = not frame.cfg
+  OPTS.inputs = not (frame.cfg and frame.cfg.clickThrough and not frame.invited)
   hud.Window(WINDOW, "Group", OPTS, body)
 end)

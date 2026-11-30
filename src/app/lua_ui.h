@@ -39,9 +39,9 @@ namespace hailstone::net { class GameConnection; struct Item; struct ItemSlot; s
 namespace hailstone::game { class HotButtonStore; struct HotButton; namespace mechanics { class Character; } }
 namespace hailstone { class GameDir; }
 namespace hailstone::assets { class CharacterLibrary; struct CharacterModel; }
-namespace hailstone::mq { class ScriptHost; class Registry; class MapFilters; struct Context; }
+namespace hailstone::mq { class ScriptHost; class Registry; class MapFilters; class ChatTextFilters; struct Context; }
 namespace hailstone::ui {
-class UiTextures; class UiIni; struct ChatView; struct ServerSelectView; struct LoginView; struct CharacterSelectView;
+class UiTextures; class UiIni; struct ChatView; struct ServerSelectView; struct LoginView; struct BoxLaunchView; struct CharacterSelectView;
 struct CharacterCreateView;
 struct AddonPolicyView;
 namespace lua { class LuaUi; }
@@ -87,6 +87,10 @@ struct UiHost {
     plugin::WebAccess* web = nullptr;
     std::function<std::uint32_t(std::string_view plugin)> plugin_caps;
     game::HotButtonStore* hot_buttons = nullptr;
+    // Whether hs.UI.hotbars.Info and PageInfo work out a spell gem's outOfRange: off at each frame's start
+    // (UiApi::begin_frame), on for the rest of the frame once the pack asks (hs.UI.hotbars.CheckRange), so a pack
+    // whose range cue is off pays nothing for it.
+    bool hot_range_check = false;
     // The Lua UI's layout settings (ui.GetSetting/SetSetting, "hud." keys): read and set, so a client menu can change
     // one (the hot bar's Lock layout). Empty without a Lua UI.
     std::function<std::string(std::string_view key)> layout_setting;
@@ -130,6 +134,9 @@ struct UiHost {
     // lists (hs.OptionChoices: "resolution").
     std::function<std::optional<int>(std::string_view option)> find_option;
     std::function<std::vector<std::string>(std::string_view option)> option_choices;
+    // Hailstone: the font faces the chat tabs use (hs.ChatSetFontFace), each once, for the client to load
+    // (ui::ImGuiLayer::set_chat_faces); told when they change and when a character's chat settings load.
+    std::function<void(const std::vector<std::string>& families)> chat_font_faces;
     // The Test button of the Individual Sounds window (hs.PlaySoundTest): plays the sound of that option name at its
     // volume; false for a name that is not one of them.
     std::function<bool(std::string_view option)> play_sound_test;
@@ -161,6 +168,7 @@ struct UiHost {
     std::string zone_long_name;             // the zone's name for the windows (OP_NewZone)
     std::uint32_t zone_entry = 0;           // advances on every successful entry, including the same zone again
     mq::MapFilters* map_filters = nullptr;  // /mapfilter state read by the shared C++ map presenter
+    mq::ChatTextFilters* chat_text_filters = nullptr; // /filter name texts (hs.ChatTextFilters)
     float game_hour = -1.0f;                // the game clock (game/sky_clock.h hour: 1.0 .. 24.99), -1 unknown
     // Where the map edits made on this server go and are read first (servers/<profile>/maps, core/server_profile.h);
     // empty: maps/ in the character's folder (the user_dir of StockWindow::ini_loaded).
@@ -415,6 +423,10 @@ struct UiHost {
     // login (server and character select).
     ui::LoginView* login = nullptr;
     std::optional<int> login_action;
+    // Hailstone: the box set launched from this window (app/box_launcher.h; null: none), on every screen, and what
+    // its panel asked (ui::BoxLaunchAction as an int, and the row; the client takes it).
+    ui::BoxLaunchView* box_launch = nullptr;
+    std::optional<std::pair<int, int>> box_launch_action;
     ui::CharacterSelectView* char_select = nullptr;
     std::optional<int> char_select_action;
     // Hailstone: the client's own character creation (ui::character_create_screen) drawn by a UI pack, the same way:
@@ -578,7 +590,10 @@ public:
     void load_layout(const std::filesystem::path& defaults, const std::filesystem::path& file,
                      const std::filesystem::path& seed);
     // Writes the character's file when a window moved or was shown or hidden.
-    void save_layout();
+    bool save_layout();
+    std::string character_layout_settings() const;
+    void reload_imported_layout();
+    void reload_chat_colors();
     void clear_layout_profile_undo();
     // The character's UI ini load_layout read (empty before one).
     const std::filesystem::path& layout_file() const;

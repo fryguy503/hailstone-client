@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <set>
 #include <string>
 #include <string_view>
@@ -82,6 +83,51 @@ inline void take_bytes_into(std::vector<Bytes>& out) {
     out.clear();
     out.swap(current_bytes());
 }
+
+// The rows the performance window's selector picks by (app/perf_ui.cpp): a section named with one of these prefixes
+// is a plugin's, a script's or a Lua UI window's; any other is the client's own.
+inline constexpr std::string_view kPluginPrefix = "Plugin ";     // "Plugin <name> pulse", "Plugin <name> imgui"
+inline constexpr std::string_view kScriptPrefix = "Script ";     // "Script <name> pulse", "Script <name> imgui"
+inline constexpr std::string_view kLuaWindowPrefix = "Lua window "; // lua_host.cpp's "Lua window <name>"
+
+enum class Kind : std::uint8_t { Client, Plugin, Script, LuaWindow };
+
+inline Kind kind_of(std::string_view name) {
+    if (name.starts_with(kPluginPrefix)) return Kind::Plugin;
+    if (name.starts_with(kScriptPrefix)) return Kind::Script;
+    if (name.starts_with(kLuaWindowPrefix)) return Kind::LuaWindow;
+    return Kind::Client;
+}
+
+// A plugin's part ("Plugin <name>/<part>", the SDK's frame_section): inside the plugin's own rows, so not added again.
+inline bool is_plugin_part(std::string_view name) {
+    return name.starts_with(kPluginPrefix) && name.find('/', kPluginPrefix.size()) != std::string_view::npos;
+}
+
+// The interned section "<prefix><name> <what>" (a plugin's or a script's pulse or imgui).
+inline const char* named(std::string_view prefix, std::string_view name, std::string_view what) {
+    std::string s;
+    s.reserve(prefix.size() + name.size() + what.size() + 1);
+    s.append(prefix).append(name).append(" ").append(what);
+    return intern(s);
+}
+
+// Charges the time from its making to its end to `name` (null: nothing); code left by an exception is timed too.
+class Timed {
+public:
+    explicit Timed(const char* name) : name_(name) {
+        if (name_) start_ = std::chrono::steady_clock::now();
+    }
+    ~Timed() {
+        if (name_) add(name_, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start_).count());
+    }
+    Timed(const Timed&) = delete;
+    Timed& operator=(const Timed&) = delete;
+
+private:
+    const char* name_;
+    std::chrono::steady_clock::time_point start_{};
+};
 
 // Times a run of code in laps: mark(name) charges the time since the last mark (or the Lap's start) to `name`.
 class Lap {

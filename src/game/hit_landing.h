@@ -62,6 +62,9 @@ struct HitLandingContext {
     // Bits of counter SPAs (35/36/116/369) EQEmu faded before this OP_Action: skip the local cure prediction for
     // those types, the server has already applied the cure (game/counter_spas.h).
     std::uint8_t faded_counter_spas = 0;
+    // Hailstone (option game.emu_stacking, on by default): FindAffectSlot passes over an SPA 254 effect slot as
+    // EQEmu does, rather than stopping there (mechanics::affect::AffectQueries::skip_blank_effects).
+    bool emu_stacking = true;
 };
 
 // A buff HitBySpell wrote into a slot (FindAffectSlot's choice).

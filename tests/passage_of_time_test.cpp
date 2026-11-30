@@ -261,6 +261,17 @@ TEST_CASE("Buff tick: the buffs' HP, mana and endurance, then the regen of the p
     CHECK(w.pools.mana == 0);
 }
 
+TEST_CASE("Buff tick: a heal at full HP keeps a pool past RoF2's 10M formula cap") {
+    Fixture f; // a cleric
+    f.spell(13, {{0, 20}}); // a HoT
+    f.buff(0, 13, 5);
+    // A maximum the server sent in OP_HPUpdate above the formula's 10M raises ModifyCurHP's ceiling: the heal
+    // keeps the pool the server gave whole. A stock maximum still clamps as the original's does.
+    f.pools.hp = f.pools.max_hp = 19823682;
+    REQUIRE(f.tick(7001));
+    CHECK(f.pools.hp == 19823682);
+}
+
 TEST_CASE("Buff tick: an HP loss breaks the first mesmerize buff, told to the server") {
     Fixture f;
     f.spell(10, {{0, -20}});

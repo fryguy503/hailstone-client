@@ -51,6 +51,7 @@ struct InstalledAddon {
     std::string author, description, notes;
     std::vector<AddonFile> files;
     std::optional<std::vector<std::string>> required_tlos, suggested_tlos;
+    std::vector<AddonDependency> dependencies; // the manifest's requires and wants (core/addon_dependency.h)
 };
 
 std::filesystem::path addons_dir(const std::filesystem::path& data_dir);

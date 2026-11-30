@@ -575,6 +575,7 @@ void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* 
         spells_.casting.item_location = me.casting.item_location;
         spells_.casting.item_id = me.casting.item_id;
         spells_.casting.item_cast_type = me.casting.item_cast_type;
+        track_bard_song_pulse();
     }
     // CastSpell's lock until the server answers (@0x43c76b): the gem timer and the recovery lock at now + 10000.
     for (std::size_t g = 0; g < me.gem_eta.size(); ++g) spells_.gems[g].ready = me.gem_eta[g];

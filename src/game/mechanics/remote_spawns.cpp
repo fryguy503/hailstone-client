@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <optional>
 
 namespace hailstone::game::mechanics {
 
@@ -169,16 +170,23 @@ bool advance_spawn(const AdvanceInput& in) {
     return in.force_move;
 }
 
-void step_remote_spawn(RemoteBody& b, float elapsed_ms, bool npc) {
+void step_remote_spawn(RemoteBody& b, float elapsed_ms, bool npc, std::uint8_t body_wet) {
     float dt = elapsed_ms * kTicksPerMs;
     if (!(dt <= kMaxStepTicks)) dt = kMaxStepTicks;
     b.heading = integrate_heading(b.heading, b.speed_heading, dt);
     float c = kGroundFriction;
-    if (npc && !(b.velocity.x == 0.0f && b.velocity.y == 0.0f)) c = c * 0.5f;
+    float accel = kGroundAcceleration;
+    const std::optional<EnvCoefficients> liquid = npc ? std::nullopt : liquid_coefficients(body_wet);
+    if (liquid) {
+        c = liquid->friction_xy;
+        accel = liquid->accel_xy;
+    } else if (npc && !(b.velocity.x == 0.0f && b.velocity.y == 0.0f)) {
+        c = c * 0.5f;
+    }
     glm::vec2 push(0.0f);
     if (b.speed_run != 0.0f) {
-        push.x = heading_cos(b.heading) * b.speed_run * kGroundAcceleration;
-        push.y = heading_sin(b.heading) * b.speed_run * kGroundAcceleration;
+        push.x = heading_cos(b.heading) * b.speed_run * accel;
+        push.y = heading_sin(b.heading) * b.speed_run * accel;
     }
     glm::vec3& v = b.velocity;
     if (v.x != 0.0f) v.x = c * v.x;

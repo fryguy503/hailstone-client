@@ -359,6 +359,52 @@ TEST_CASE("addon_install: install, update and remove keep the player's own files
     CHECK_FALSE(fs::exists(addon_folder(dir.path(), AddonKind::Script, "tidy")));
 }
 
+// The kept-<time>/<name>/ folders under addons/ holding `rel`, the player's files an install replaced.
+std::vector<fs::path> kept_copies(const fs::path& data_dir, const std::string& name, const std::string& rel) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(addons_dir(data_dir), ec))
+        if (e.path().filename().string().starts_with("kept-") && fs::exists(e.path() / name / rel))
+            out.push_back(e.path() / name / rel);
+    return out;
+}
+
+// A file of the player's that the add-on now ships (a first install's, or a name only the newer version has) is put
+// aside in addons/kept-<time>/<name>/, not removed with previous/.
+TEST_CASE("addon_install: a file the add-on did not put there is kept aside when it ships one of that name") {
+    test::ScratchDir dir("addon_keep_theirs");
+    const fs::path folder = addon_folder(dir.path(), AddonKind::Script, "autoloot");
+    install_script(dir.path(), "autoloot", "1.0.0", {{"init.lua", "-- v1\n"}});
+    put_file(folder / "settings.lua", "return {mine = true}\n");
+    install_script(dir.path(), "autoloot", "2.0.0", {{"init.lua", "-- v2\n"}, {"settings.lua", "return {}\n"}});
+    CHECK(read_file(folder / "settings.lua") == "return {}\n");
+    auto kept = kept_copies(dir.path(), "autoloot", "settings.lua");
+    REQUIRE(kept.size() == 1);
+    CHECK(read_file(kept[0]) == "return {mine = true}\n");
+    // The earlier version's own files are replaced as before, not kept.
+    CHECK(kept_copies(dir.path(), "autoloot", "init.lua").empty());
+    CHECK_FALSE(fs::exists(addons_dir(dir.path()) / "previous" / "autoloot"));
+
+    // A third version that ships settings.lua again replaces its own file; nothing more is kept.
+    install_script(dir.path(), "autoloot", "3.0.0", {{"init.lua", "-- v3\n"}, {"settings.lua", "return {3}\n"}});
+    CHECK(kept_copies(dir.path(), "autoloot", "settings.lua").size() == 1);
+
+    if (this_platform().empty()) return; // a platform with no plugin builds
+    // A first install into a plugins/<name>/ that holds only a hand install's settings.
+    const AddonManifest m = manifest("MQ2Hud", AddonKind::Plugin);
+    const fs::path pfolder = addon_folder(dir.path(), AddonKind::Plugin, "MQ2Hud");
+    put_file(pfolder / "MQ2Hud.ini", "[Settings]\nMine=1\n");
+    std::string why;
+    auto files = unpack(dir.path(), m, {{"MQ2Hud" + lib_ext(), library_for(this_platform())},
+                                        {"MQ2Hud.ini", "[Settings]\n"}}, &why);
+    REQUIRE_MESSAGE(files, why);
+    REQUIRE_MESSAGE(apply_addon(dir.path(), record(m, *files), &why), why);
+    CHECK(read_file(pfolder / "MQ2Hud.ini") == "[Settings]\n");
+    kept = kept_copies(dir.path(), "MQ2Hud", "MQ2Hud.ini");
+    REQUIRE(kept.size() == 1);
+    CHECK(read_file(kept[0]) == "[Settings]\nMine=1\n");
+}
+
 // A part that was a folder and is a file now: the folder's files go to previous/, the emptied folder is taken out,
 // and the file goes in its place (it once failed at every try, moving the empty folder onto previous/'s).
 TEST_CASE("addon_install: an update that turns a folder into a file of its name installs") {
@@ -604,6 +650,8 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     a.notes = "https://github.com/owner/repo/releases/tag/v2";
     a.required_tlos = std::vector<std::string>{"Me", "Target"};
     a.suggested_tlos = std::vector<std::string>{};
+    a.dependencies = {*parse_addon_dependency("buffcore 1.2.0 owner/buffcore", true),
+                      *parse_addon_dependency("mapmarks", false)};
     a.files = {{"MQ2Hud.so", 10, sha256(std::string_view("a"))}, {"ui/modern/my hud.lua", 3, sha256(std::string_view("b"))}};
     InstalledAddon b;
     b.name = "autoloot";
@@ -625,6 +673,12 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     CHECK(back[0].notes == a.notes);
     CHECK(back[0].required_tlos == a.required_tlos);
     CHECK(back[0].suggested_tlos == a.suggested_tlos);
+    REQUIRE(back[0].dependencies.size() == 2);
+    CHECK(addon_dependency_text(back[0].dependencies[0]) == "buffcore 1.2.0 owner/buffcore");
+    CHECK(back[0].dependencies[0].required);
+    CHECK(addon_dependency_text(back[0].dependencies[1]) == "mapmarks");
+    CHECK_FALSE(back[0].dependencies[1].required);
+    CHECK(back[1].dependencies.empty());
     REQUIRE(back[0].files.size() == 2);
     CHECK(back[0].files[1].path == "ui/modern/my hud.lua");
     CHECK(back[0].files[1].sha256 == a.files[1].sha256);

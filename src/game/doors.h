@@ -42,7 +42,9 @@ inline constexpr std::uint8_t kSwitchClosed = 0;
 inline constexpr std::uint8_t kSwitchOpen = 1;
 inline constexpr std::uint8_t kSwitchOpening = 2;
 inline constexpr std::uint8_t kSwitchClosing = 3;
-inline constexpr std::uint8_t kSwitchTriggered = 4; // a trap that went off; resets after 60 s
+// Set by the server (OP_MoveDoor) to pause a trap's motion and touch damage. Nothing resets it locally: it stays until
+// the server restores the switch.
+inline constexpr std::uint8_t kSwitchTriggered = 4;
 
 // What an OP_SpawnDoor record carries (net/door_packets.h DoorRecord, in game terms).
 struct DoorSpawn {
@@ -114,8 +116,9 @@ bool door_is_invisible(const Door& door);
 // (picking, line of sight: the DLL's filter 0x100080a0) skip invisible actors.
 bool door_blocks_movement(const Door& door);
 // UseSwitch's early outs: types 0x36..0x38, unusable or invisible switches,
-// and switches still moving (the trap and 0x9d exceptions aside).
-bool door_can_be_used(const Door& door);
+// moving switches other than traps and type 0x9d, and traps used by an untrained PC.
+// Supply the adjusted skill when the user is a known PC.
+bool door_can_be_used(const Door& door, std::optional<std::int32_t> player_skill = std::nullopt);
 // CDisplay_UpdateDayNightSwitch @0x488030: type 0x35's incline is 0 (keep the packet state), 1 (day) or 2
 // (night, or the display's rain-screen override). `hour` is the native/server 1..24 clock, not zero-based.
 void update_particle_switch_day_night(Door& door, int hour, bool rain_screen = false);

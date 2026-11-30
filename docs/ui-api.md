@@ -277,6 +277,11 @@ Callbacks run as their registered source, under the intersection of captured and
 
 ## Map overlays
 
+API 1.13 gives `hs.UI.map.DrawZone` (flat `hs.DrawZoneMap`) a ninth argument, `hovered`: true while the pointer
+is over the map canvas. With Labels off, the zone map then shows the label of the plugin mark under the pointer when
+that mark asks for it (docs/plugins.md "Spawns on the maps"). The Modern and Gamepad maps pass their hover state; an
+older host ignores the argument.
+
 API 1.8 adds `hs.UI.map.RegisterOverlay(draw [, options])`, a drawing layer the client owns for the zone map
 (`hs.DrawZoneMap`) and the minimap (`hs.DrawMinimap`). An add-on draws there whatever copy of `map.lua` or
 `minimap.lua` draws the view, another add-on's included.
@@ -566,13 +571,62 @@ server's. Flat `hs` bindings use the same guarded closures as the namespaced met
 
 API 1.13 adds:
 
+- `procRate` and `procLevel` on `hs.DisplayItemData(n)`'s record: the proc's rate modifier (signed) and the level the
+  wearer needs for it to proc, both 0 without a proc.
 - `hs.UI.character.GaugeValues(eqType[, petIndex[, requestExact]])` (flat `hs.GaugeValues`): a group member's HP,
   mana or endurance, or a pet's HP, as `current, maximum, percent`, each nil when the server sent no such reading.
 - `hs.UI.chat.Timestamps(slot)` and `hs.UI.chat.SetTimestamps(slot, format)` (flat `hs.ChatTimestamps` and
   `hs.ChatSetTimestamps`): the timestamp format of a window's selected tab (`"off"`, `"12h-seconds"`, `"24h-minutes"`
   or `"24h-seconds"`), kept per tab.
+- `hs.UI.chat.FontFace(slot)` and `hs.UI.chat.SetFontFace(slot, face)` (flat `hs.ChatFontFace` and
+  `hs.ChatSetFontFace`): the font face of a window's selected tab, a family of the UI font list (`""` for the UI's
+  own), kept per tab. `ui.PushChatFont(index, face)` draws in it at that chat font's size; a face not loaded draws in
+  the UI's.
 - The `unavailable` field of `hs.UI.hotbars.Info` (flat `hs.HotButtonInfo`): true for a Slam binding the current
   form cannot use, so the interface can dim it.
+- The `cooldownLeftMs` field of an item record (`hs.Item`, `hs.BagSlotItem`, `hs.SlotItem`): a live inventory
+  item's recast time left in milliseconds, beside `cooldown`; both are absent while the item is not cooling.
+- `hs.UI.chat.TextFilters()` (flat `hs.ChatTextFilters`): MacroQuest's `/filter name` texts, as `on, texts`. A
+  game chat line that starts with a text (case ignored), or contains one that starts with `*` (the rest, case kept),
+  is hidden from the chat windows while `on` is true.
+- `hs.UI.chat.SetTextFiltersOn(on)`, `hs.UI.chat.AddTextFilter(text)` and `hs.UI.chat.RemoveTextFilter(text)` (flat
+  `hs.ChatSetTextFiltersOn`, `hs.ChatAddTextFilter` and `hs.ChatRemoveTextFilter`): `/filter name on|off`, `add` and
+  `remove`. Adding gives false for an empty text, `"*"` alone (it would hide every line) or one already listed, and removing false for one not listed (case
+  ignored). The texts are shared by every character.
+- The `left` field of `hs.UI.spells.GemInfo` (flat `hs.GemInfo`): a memorized gem's recast time left in milliseconds,
+  from the timer its cool-down overlay draws (0 when ready).
+- `hs.UI.spells.SpellDetails` (flat `hs.SpellDetails`) text follows the character's **Show extended spell data**
+  option (`show_extended_spell_data`, on by default): with it, recovery, recast, range, effect slots and the landing
+  and wear-off messages follow the original's lines.
+- For the Hotbar Manager, in `hs.UI.hotbars`: `PageInfo(bar, page, slot [, into])` (any page's slot, without turning
+  the bar), `ActionSpec(bar, page, slot)` (a slot's exact contents, to stage a move) and `SwapActions(moves [,
+  validateOnly])` (staged slot moves, checked against those contents and saved at once); `Paging(bar)`,
+  `SetPaging(bar, rules)` and `Context()` (Hailstone's paging rules and the state they test); `SetSetting(bar, name,
+  value)` (a stock bar setting, as the bar's menu sets it); `FlushLayout()` and `ui.FlushSettings()` (the
+  character's layout and pack settings written now); and `Bindings(op, ...)` (the manager's key binding draft).
+  `SetPaging`, `SetSetting` and `FlushLayout` need the commands capability and `SwapActions` the actions one;
+  `FlushLayout`, `ui.FlushSettings` and `Bindings` answer only the built-in interface.
+- The `outOfRange` field of `API.hotbars.Info` and `API.hotbars.PageInfo`: true when a spell gem's known recipient
+  is nearer than its minimum or farther than its maximum range. It is false for unknown recipients, non-spell
+  actions and self or ground-targeted spells. The cue only affects appearance. It is worked out only once the pack
+  has called `hs.UI.hotbars.CheckRange(true)` in the same frame (flat `hs.HotBarCheckRange`; every frame starts with
+  it off), so a pack whose cue is off pays nothing for it; otherwise it is false.
+- The ninth argument of `hs.UI.map.DrawZone` (flat `hs.DrawZoneMap`), `hovered`: true while the pointer is over
+  the map canvas, so that with Labels off a plugin mark that asks for it shows its label on hover (see "Map
+  overlays").
+- `hs.UI.hotbars.SettingsRevision()` (flat `hs.HotBarSettingsRevision`): a number that changes whenever something a
+  bar's settings are read from changes: the pack's settings (`ui.SetSetting`, a character's file loaded), the
+  character's UI.ini and the paging rules. A pack that keeps what it read reads again only when it changed; a bar's
+  shown state is the window's own and is not counted.
+- `hs.UI.character.PulsingSong()` (flat `hs.PulsingSong`), a Hailstone extension: `spellId, name` for the local
+  bard's repeating song after the initial cast, or nil during the initial cast, after the song ends and outside the
+  zone. The spell-bar refresh confirms that the song pulses; when the server sends none, the client goes by the cast
+  ETA for an eligible song it still tracks.
+- For the Unit Frame Manager (docs/plugins.md "Unit Frame Manager"): `ui.managed_frame_register(id, descriptor)`,
+  `ui.managed_frame_unregister(id)` and `ui.managed_frames()` (an add-on's own frames in the manager);
+  `ui.managed_frame_settings(id)` (the player's choices for one); `ui.managed_frame_set_settings(key, values)` (the
+  built-in interface only); `ui.managed_frame_publish_rect(id, x, y, width, height)` and
+  `ui.managed_frame_rect(key)` (a drawn frame's rectangle, for another to attach to).
 
 Check `API.version.minor >= 13` (or feature-check the method) before relying on them.
 

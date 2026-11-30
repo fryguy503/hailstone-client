@@ -234,6 +234,12 @@ std::optional<EnvCoefficients> water(std::uint8_t wet) {
     return std::nullopt;
 }
 
+} // namespace
+
+std::optional<EnvCoefficients> liquid_coefficients(std::uint8_t body_wet) { return water(body_wet); }
+
+namespace {
+
 // The floor probe of the levitation paths (ProbeFloor): z - drop, raised to
 // the spawn's floor when below it, asked at (y, x, z) rounded.
 double probe_floor(const EnvSpawn& s, const EnvObject& o, float drop, EnvQueries& q, const Fpu& f) {

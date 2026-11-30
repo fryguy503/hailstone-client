@@ -234,8 +234,11 @@ glm::vec2 NameplateLayer::size_of(const NameplateText& p) const {
 }
 
 glm::vec4 NameplateLayer::bounds_of(const NameplateText& p) const {
+    return bounds_of(p, p.canvas ? glm::vec2(0.0f) : size_of(p));
+}
+
+glm::vec4 NameplateLayer::bounds_of(const NameplateText& p, glm::vec2 size) const {
     if (p.canvas) return nameplate_canvas_bounds(*p.canvas, p.pos);
-    const auto size = size_of(p);
     return {p.pos.x - size.x * 0.5f, p.pos.y, p.pos.x + size.x * 0.5f, p.pos.y + size.y};
 }
 

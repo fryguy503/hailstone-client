@@ -10,7 +10,8 @@
 #      compared with the last nights in perf.csv; a rise is reported, not failed.
 #   3c. The forced GPU fallbacks (HAILSTONE_GPU_FALLBACKS): the zone viewer under the validation layers once with none
 #      and once with each; a validation error fails the night.
-#   4. With --publish, after a night with no failure: the Linux and Windows packages, built as a release is
+#   4. With --publish, after a night with no failure: the Linux and Windows packages (and Linux arm64 on an arm64
+#      machine over SSH, with HAILSTONE_NIGHTLY_ARM64_HOST set), built as a release is
 #      (tools/docker/build.sh, tools/make_update.py) with the version label nightly.<date>, the Linux package's tests
 #      run on this machine and the Windows package started under Wine (it logs in to the test server), then
 #      uploaded to the rolling `nightly` pre-release on GitHub. The updater never offers a pre-release, and the
@@ -37,6 +38,8 @@
 #   HAILSTONE_LIVE_SERVER=HOST[:PORT] HAILSTONE_LIVE_USER= HAILSTONE_LIVE_PASSWORD= HAILSTONE_LIVE_CHARACTER=
 #                               a test server and a GM character for the live smoke tests (optional; all four)
 #   HAILSTONE_LIVE_CASTER=      a GM cleric on the same account for the live smoke tests that cast (optional)
+#   HAILSTONE_NIGHTLY_ARM64_HOST=user@address   an arm64 machine (key login, rootless podman) that builds and tests the
+#                               linux-arm64 package (tools/docker/remote_build.sh; optional)
 #
 # Everything it writes is under ${XDG_CACHE_HOME:-~/.cache}/hailstone-nightly: the checkout it tests (a detached
 # worktree of this repository), its build folders, the fuzz corpora and crash inputs, the performance history
@@ -202,7 +205,10 @@ if [ "$perf" = 1 ] && [ -n "${EQ_GAME_DIR:-}" ]; then
     perf_live=()
     [ "$live" = 1 ] && [ -n "${HAILSTONE_LIVE_SERVER:-}" ] && [ -n "${HAILSTONE_LIVE_CHARACTER:-}" ] &&
       perf_live=(--live "$HAILSTONE_LIVE_SERVER")
-    python3 tools/perf_track.py --hailstone build-perf/hailstone/hailstone --csv "$cache/perf.csv" \
+    # The account stays unexported (above): it goes to perf_track.py's environment alone, which reads it there.
+    HAILSTONE_LIVE_USER="${HAILSTONE_LIVE_USER:-}" HAILSTONE_LIVE_PASSWORD="${HAILSTONE_LIVE_PASSWORD:-}" \
+      HAILSTONE_LIVE_CHARACTER="${HAILSTONE_LIVE_CHARACTER:-}" \
+      python3 tools/perf_track.py --hailstone build-perf/hailstone/hailstone --csv "$cache/perf.csv" \
       --commit "$commit" --logs "$logs/perf" "${perf_live[@]}" > "$logs/perf.log" 2>&1
     rc=$?
     while IFS= read -r line; do note "$line"; done < <(grep -E '^(perf |REGRESSION )' "$logs/perf.log")
@@ -313,6 +319,15 @@ windows_start() {
   fi
 }
 
+# Waits for the linux-arm64 build publish_packages started, if any; its exit code in arm64_rc.
+arm64_rc=""
+arm64_wait() {
+  [ -n "${arm64_pid:-}" ] || return 0
+  wait "$arm64_pid"
+  arm64_rc=$?
+  arm64_pid=""
+}
+
 publish_packages() {
   local base label version notes slug full asset
   base=$(sed -n 's/^project(hailstone VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
@@ -323,10 +338,18 @@ publish_packages() {
   # A failed build is tried once more: MSVC under Wine now and then stops a large build with an internal compiler error
   # in its file reading (p0io.c) and a linker that cannot open an object, at a different file each time, and the same
   # build carried on passes. Ninja resumes where it stopped, so the second try is short.
+  # Linux arm64 natively on another machine, at the same time as the builds here (tools/docker/remote_build.sh).
+  local arm64_pid="" platforms=(linux-x64 windows-x64)
+  if [ -n "${HAILSTONE_NIGHTLY_ARM64_HOST:-}" ]; then
+    CMAKE_ARGS="-DHAILSTONE_BROWSER=ON -DHAILSTONE_NIGHTLY_LABEL=$label" SYMBOLS_DIR="$cache/symbols" \
+      REMOTE_LOGS="$logs/package-tests-linux-arm64" \
+      tools/docker/remote_build.sh "$HAILSTONE_NIGHTLY_ARM64_HOST" linux-arm64 > "$logs/package-linux-arm64.log" 2>&1 &
+    arm64_pid=$!
+  fi
   for platform in linux-x64 windows-x64; do
     if ! package_build "$platform" "$label" "$logs/package-$platform.log"; then
       package_build "$platform" "$label" "$logs/package-$platform-retry.log" ||
-        { fail "the $platform package, twice (package-$platform.log, package-$platform-retry.log)"; return; }
+        { fail "the $platform package, twice (package-$platform.log, package-$platform-retry.log)"; arm64_wait; return; }
       note "the $platform package passed at the second try (package-$platform.log)"
     fi
   done
@@ -352,11 +375,24 @@ publish_packages() {
     note "Linux package tests: $cases"
   else
     fail "Linux package tests: $cases (package-tests.log)"
+    arm64_wait
     return
   fi
-  windows_start || return
+  windows_start || { arm64_wait; return; }
+  if [ -n "$arm64_pid" ]; then
+    arm64_wait
+    case $arm64_rc in
+      0) note "Linux arm64 package: $(sed -n 's/^== remote_build: tests: //p' "$logs/package-linux-arm64.log")"
+         platforms+=(linux-arm64) ;;
+      # The arm64 machine switched off is not the client's fault: the night publishes without it.
+      3) note "Linux arm64 package: not built (the arm64 machine did not answer)" ;;
+      2) fail "Linux arm64 package tests: $(sed -n 's/^== remote_build: tests: //p' "$logs/package-linux-arm64.log") (package-tests-linux-arm64/)"
+         return ;;
+      *) fail "the linux-arm64 package (package-linux-arm64.log)"; return ;;
+    esac
+  fi
   rm -rf release-nightly
-  for platform in linux-x64 windows-x64; do
+  for platform in "${platforms[@]}"; do
     python3 tools/make_update.py --version "$version" --platform "$platform" --dist "dist/$platform/hailstone" \
       --out release-nightly >> "$logs/package-zip.log" 2>&1 || { fail "zipping $platform (package-zip.log)"; return; }
   done

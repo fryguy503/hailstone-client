@@ -17,10 +17,13 @@
 //   mq.web.available()
 #include <lua.hpp>
 
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "mq/lua_script.h"
+#include "plugin/lua_keep.h"
 #include "plugin/policy.h"
 #include "plugin/web_access.h"
 
@@ -40,9 +43,9 @@ void check(lua_State* L, const char* what) {
     if (!Script::of(L).host->env.web) luaL_error(L, "%s: this client has no browser", what);
 }
 
-// Made only once every argument is read: Lua is built as C, so an argument error longjmps past C++ objects. What a
-// function pushes while it lives it pushes under HostWork, so a push is not refused at the script's memory limit and
-// raises past it only when the system itself is out of memory.
+// Made only once every argument is read, and only inside cxx_guard: Lua is built as C, so an argument error longjmps
+// past C++ objects, and an exception may not cross its frames. What must live across a push lives in a lua_keep box;
+// the pushes go under HostWork, so one is not refused at the script's memory limit.
 Caller caller(lua_State* L) {
     const Script& s = Script::of(L);
     return {*s.host->env.web, "script:" + s.name, s.caps};
@@ -63,17 +66,16 @@ int l_open(lua_State* L) {
     check(L, "mq.web.open");
     const char* url = luaL_checkstring(L, 1);
     const int w = static_cast<int>(luaL_optinteger(L, 2, 800)), h = static_cast<int>(luaL_optinteger(L, 3, 600));
+    HostWork unlimited(Script::of(L));
+    std::string& why = plugin::lua_keep<std::string>(L);
     std::uint32_t id = 0;
-    {
-        HostWork unlimited(Script::of(L));
-        std::string why;
+    plugin::cxx_guard(L, [&] {
         Caller c = caller(L);
         id = c.web.open(c.owner, c.caps, url, w, h, &why);
-        if (!id) lua_pushstring(L, why.c_str());
-    }
+    });
     if (!id) {
         lua_pushnil(L);
-        lua_insert(L, -2);
+        lua_pushlstring(L, why.data(), why.size());
         return 2;
     }
     lua_pushinteger(L, id);
@@ -84,34 +86,40 @@ int l_navigate(lua_State* L) {
     check(L, "mq.web.navigate");
     const std::uint32_t tab = tab_arg(L, 1);
     const char* url = luaL_checkstring(L, 2);
+    HostWork unlimited(Script::of(L));
+    std::string& why = plugin::lua_keep<std::string>(L);
     bool ok = false;
-    {
-        HostWork unlimited(Script::of(L));
-        std::string why;
+    plugin::cxx_guard(L, [&] {
         Caller c = caller(L);
         ok = c.web.navigate(c.owner, c.caps, tab, url, &why);
-        lua_pushboolean(L, ok);
-        if (!ok) lua_pushstring(L, why.c_str());
-    }
-    return ok ? 1 : 2;
+    });
+    lua_pushboolean(L, ok);
+    if (ok) return 1;
+    lua_pushlstring(L, why.data(), why.size());
+    return 2;
 }
 
 int l_nav(lua_State* L) {
     check(L, "mq.web.nav");
     const std::uint32_t tab = tab_arg(L, 1);
-    const std::string_view what = luaL_checkstring(L, 2);
-    if (what != "back" && what != "forward" && what != "reload" && what != "stop")
+    const char* what = luaL_checkstring(L, 2);
+    const std::string_view w = what;
+    if (w != "back" && w != "forward" && w != "reload" && w != "stop")
         return luaL_argerror(L, 2, "back, forward, reload or stop");
-    Caller c = caller(L);
-    c.web.nav(c.owner, c.caps, tab, std::string(what));
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        c.web.nav(c.owner, c.caps, tab, what);
+    });
     return 0;
 }
 
 int l_close(lua_State* L) {
     check(L, "mq.web.close");
     const std::uint32_t tab = tab_arg(L, 1);
-    Caller c = caller(L);
-    c.web.close(c.owner, tab);
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        c.web.close(c.owner, tab);
+    });
     return 0;
 }
 
@@ -119,8 +127,12 @@ int l_eval(lua_State* L) {
     check(L, "mq.web.eval");
     const std::uint32_t tab = tab_arg(L, 1);
     const char* script = luaL_checkstring(L, 2);
-    Caller c = caller(L);
-    lua_pushboolean(L, c.web.eval(c.owner, c.caps, tab, script));
+    bool ok = false;
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        ok = c.web.eval(c.owner, c.caps, tab, script);
+    });
+    lua_pushboolean(L, ok);
     return 1;
 }
 
@@ -128,8 +140,12 @@ int l_post(lua_State* L) {
     check(L, "mq.web.post");
     const std::uint32_t tab = tab_arg(L, 1);
     const char* message = luaL_checkstring(L, 2);
-    Caller c = caller(L);
-    lua_pushboolean(L, c.web.post(c.owner, c.caps, tab, message));
+    bool ok = false;
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        ok = c.web.post(c.owner, c.caps, tab, message);
+    });
+    lua_pushboolean(L, ok);
     return 1;
 }
 
@@ -137,8 +153,12 @@ int l_text(lua_State* L) {
     check(L, "mq.web.text");
     const std::uint32_t tab = tab_arg(L, 1);
     const char* text = luaL_checkstring(L, 2);
-    Caller c = caller(L);
-    lua_pushboolean(L, c.web.text(c.owner, c.caps, tab, text));
+    bool ok = false;
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        ok = c.web.text(c.owner, c.caps, tab, text);
+    });
+    lua_pushboolean(L, ok);
     return 1;
 }
 
@@ -148,17 +168,17 @@ int l_messages(lua_State* L) {
     Script& s = Script::of(L);
     HostWork unlimited(s); // (a message is at most 1 MB, and at most 8 MB wait: web_access.h)
     lua_newtable(L);
-    // Each message is moved into the Script's scratch in a block of its own and pushed from there, so no C++ object
-    // of this frame is alive across a push (one the system's own memory refuses still longjmps).
+    // Each message is moved into the Script's scratch inside cxx_guard and pushed from there, so no C++ object of
+    // this frame is alive across a push (one the system's own memory refuses still longjmps).
     for (lua_Integer n = 1;; ++n) {
         bool got = false;
-        {
+        plugin::cxx_guard(L, [&] {
             Caller c = caller(L);
             if (auto m = c.web.take_message(c.owner, tab)) {
                 s.scratch = std::move(*m);
                 got = true;
             }
-        }
+        });
         if (!got) break;
         lua_pushlstring(L, s.scratch.data(), s.scratch.size());
         lua_rawseti(L, -2, n);
@@ -171,9 +191,15 @@ int l_state(lua_State* L) {
     check(L, "mq.web.state");
     const std::uint32_t tab = tab_arg(L, 1);
     HostWork unlimited(Script::of(L));
-    Caller c = caller(L);
-    auto st = c.web.state(c.owner, tab);
+    // (A box the state keeps: scripts ask this every frame.)
+    plugin::LuaScratch<std::optional<plugin::WebState>> box(L);
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        *box = c.web.state(c.owner, tab);
+    });
+    const std::optional<plugin::WebState>& st = *box;
     if (!st) {
+        box.release();
         lua_pushnil(L);
         return 1;
     }
@@ -192,19 +218,25 @@ int l_state(lua_State* L) {
     lua_setfield(L, -2, "closed");
     lua_pushstring(L, st->why.c_str());
     lua_setfield(L, -2, "why");
+    box.release();
     return 1;
 }
 
 int l_tabs(lua_State* L) {
     check(L, "mq.web.tabs");
     HostWork unlimited(Script::of(L));
-    Caller c = caller(L);
+    plugin::LuaScratch<std::vector<std::uint32_t>> tabs(L); // (scripts ask this every frame)
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        *tabs = c.web.tabs(c.owner);
+    });
     lua_newtable(L);
     lua_Integer n = 0;
-    for (std::uint32_t id : c.web.tabs(c.owner)) {
+    for (std::uint32_t id : *tabs) {
         lua_pushinteger(L, id);
         lua_rawseti(L, -2, ++n);
     }
+    tabs.release();
     return 1;
 }
 
@@ -212,8 +244,12 @@ int l_view(lua_State* L) {
     check(L, "mq.web.view");
     const std::uint32_t tab = tab_arg(L, 1);
     const auto w = static_cast<float>(luaL_checknumber(L, 2)), h = static_cast<float>(luaL_checknumber(L, 3));
-    Caller c = caller(L);
-    lua_pushboolean(L, c.web.view(c.owner, c.caps, tab, w, h));
+    bool hovered = false;
+    plugin::cxx_guard(L, [&] {
+        Caller c = caller(L);
+        hovered = c.web.view(c.owner, c.caps, tab, w, h);
+    });
+    lua_pushboolean(L, hovered);
     return 1;
 }
 

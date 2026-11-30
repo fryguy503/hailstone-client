@@ -81,12 +81,12 @@ bool assign_label(HotButtonStore& store, HotButton& b, const std::string& text);
 // CInvSlotWnd::HandleLButtonHeld @0x699c30 (vtable 0x9eb920 slot 16; the button held down inside the slot) calls
 // 0x6947f0, which puts a hotbutton for the slot on the cursor when nothing is on it (CCursorAttachment::
 // RemoveAttachment @0x660f30 answers 1 only then) and the slot is a possessions slot (or the Krono slot, not here):
-//  - an item there and neither Shift nor Ctrl (GetKeyboardFlags & 0xc): an item link (attachment type 14, hotbutton
+//  - an item there and no Alt (GetKeyboardFlags & 0xc, either Alt key): an item link (attachment type 14, hotbutton
 //    type 12, 0x54ee90) with the item's GUID and item id and no slot (index -1), in a bag or not;
 //  - else, a top-level slot only (sub-index -1): the slot itself (attachment 8, hotbutton 5), with or without an item.
 // No label and no icon of its own (the attachment's text is empty, 0x552e00 then sets the icon to (-1, -1)).
 // Nullopt where the original attaches nothing.
-std::optional<HotButton> inventory_hot_button(const net::ItemSlot& slot, const net::Item* item, bool shift_or_ctrl);
+std::optional<HotButton> inventory_hot_button(const net::ItemSlot& slot, const net::Item* item, bool alt);
 
 // The possessions slot whose item a type 5 or 12 button stands for: type 5 its slot; type 12 the item with the
 // button's GUID (the item's serial), else (no such serial: EQEmu gives an item a new serial in each zone) the first

@@ -31,6 +31,9 @@ faces = on                ; off disables Lua button faces in any mode
 [abilities]
 autoskill = on            ; off disables the Ability Book's autoskill
 
+[camping]
+client_fast_camp = on     ; off disables the client's immediate logout shortcut
+
 [map]
 vanilla = off             ; on: only the map background, without labels, marks, routes or overlays. Navigation still works
 

@@ -15,8 +15,8 @@
 namespace hailstone::web {
 
 TabRules tab_rules(const TabOptions& o) {
-    if (!o.owner.empty()) return TabRules::Sites;
-    return o.server_link ? TabRules::ServerLink : TabRules::Player;
+    if (o.server_link) return TabRules::ServerLink;
+    return o.owner.empty() ? TabRules::Player : TabRules::Sites;
 }
 
 namespace {

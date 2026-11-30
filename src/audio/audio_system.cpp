@@ -44,6 +44,7 @@ AudioSettings load_audio_settings(const Config& c) {
         percent = std::clamp(c.get_int("audio." + std::string(sound.name), percent), kSilentPercent, kFullVolumePercent);
     }
     s.mute = c.get_bool("audio.mute", s.mute);
+    s.mute_in_background = c.get_bool("audio.mute_in_background", s.mute_in_background);
     s.environment = c.get_bool("audio.environment", s.environment);
     s.soundfont = c.get_string("audio.soundfont", s.soundfont);
     s.realism = std::clamp(c.get_int("audio.realism", s.realism), 0, 100);
@@ -65,6 +66,7 @@ void store_audio_settings(const AudioSettings& s, Config& c) {
     for (const IndividualSound& sound : individual_sounds())
         c.set_int("audio." + std::string(sound.name), s.individual[sound.group]);
     c.set_bool("audio.mute", s.mute);
+    c.set_bool("audio.mute_in_background", s.mute_in_background);
     c.set_bool("audio.environment", s.environment);
     c.set("audio.soundfont", s.soundfont);
     c.set_int("audio.realism", s.realism);
@@ -173,7 +175,7 @@ AudioSystem::~AudioSystem() {
 }
 
 void AudioSystem::apply_volumes() {
-    mixer_->set_master(settings_.mute ? 0.0f : level(settings_.master));
+    mixer_->set_master(silenced() ? 0.0f : level(settings_.master));
     mixer_->set_bus_volume(Bus::Effects, level(settings_.effects));
     mixer_->set_bus_volume(Bus::Music, level(settings_.music));
     // /reversesound: RoF2 only stores ReverseSound (0xde0d48; docs/formats/audio.md), the client swaps its output.
@@ -194,6 +196,12 @@ void AudioSystem::set_settings(const AudioSettings& s) {
     apply_volumes();
     apply_room();
     if (env_changed) zone_.set_state(night_, environment_, !settings_.environment);
+}
+
+void AudioSystem::set_focused(bool focused) {
+    if (focused == focused_) return;
+    focused_ = focused;
+    apply_volumes();
 }
 
 std::int32_t AudioSystem::room_type() const {
@@ -392,20 +400,24 @@ bool AudioSystem::alive(std::uint32_t voice) { return mixer_->alive(voice); }
 
 std::uint32_t AudioSystem::play_music(const MusicEntry& entry, float volume) {
     // The zone's and the global music are read ahead on the library's worker (set_resident_files), ahead of the
-    // zone's wave preloads; one asked for before that read is done is read here (or its read on the worker waited
-    // for), as it always was.
+    // zone's wave preloads. One asked for before that read is done (or one not named there, an emitter's) is queued
+    // on the worker and not started yet: this runs on the game thread, which must not wait for the archive index or
+    // read and inflate a file. The music manager asks again each frame while its entry plays nothing.
     // A voice the mixer would refuse (an EMT row's gain of 0) is not built: its decoder was made and thrown away
     // every frame the emitter is in range.
     if (!(volume > 0.0f) || !std::isfinite(volume)) return 0;
-    auto bytes_of = [&] { return library_->file(entry.file); };
+    bool pending = false;
+    auto bytes_of = [&] { return library_->file_now(entry.file, pending); };
     std::unique_ptr<Source> src;
     if (ends_with_nocase(entry.file, ".mp3")) {
         if (auto bytes = bytes_of()) src = make_mp3_source(std::move(bytes), entry.loops);
     } else if (ends_with_nocase(entry.file, ".xmi")) {
         auto it = xmi_.find(entry.file);
         if (it == xmi_.end()) {
+            auto bytes = bytes_of();
+            if (pending) return 0; // not read yet: parsed (and remembered) once it is
             it = xmi_.emplace(entry.file, std::vector<assets::XmiSequence>{}).first;
-            if (auto bytes = bytes_of()) {
+            if (bytes) {
                 try {
                     it->second = assets::parse_xmi(*bytes);
                 } catch (const std::exception& e) {

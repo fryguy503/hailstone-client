@@ -65,6 +65,19 @@ bool robe_material(std::int32_t material) {
     return m >= 0xa && m <= 0x10;
 }
 
+// Whether the chest is worn as a robe for the other slots' dressing: the robe test of ApplyArmorTexture and
+// UpdateNewArmorSlot reads the chest material SwapBodyMaterial recorded (+0xa0), which is the one
+// PlayerClient::HandleMaterialEx @0x594e50 swapped in. That handler replaces a slot's material with the record's
+// +0x10 new armour type when the slot has a hero's forge id, the filter (+0x1050) is clear and the model is a
+// Luclin or new-style one, and otherwise drops the id and keeps the material. So a robe-material chest under a
+// shown forge chest is no robe (EQEmu sends +0x10 as 0), whether or not the id has a tag for the model, and a
+// forge chest whose +0x10 is itself a robe material is one.
+bool robe_worn(const ActorLook& look) {
+    const ArmorRecord& chest = look.armor[1];
+    const bool forge = chest.new_armor_id != 0 && !look.new_armor_filtered && (look.luclin_model || look.new_style);
+    return robe_material(forge ? static_cast<std::int32_t>(chest.new_armor_type) : chest.material);
+}
+
 // A classic model's head-slot texture without a hero's forge piece, for
 // material `m`: 0x13a5 for 0xf1 (and for Barbarians above 2), 0x1388 + m
 // otherwise, except that 0xf0 and 3 take the race's helm (0x138b for the
@@ -427,7 +440,7 @@ void update_new_armor_slot(ActorLook& look, ActorEnv& env, std::uint32_t slot) {
     ArmorRecord* record = slot < 9 ? &look.armor[slot] : nullptr;
     bool robed = false;
     bool keep_texture = true;
-    if (robe_material(look.armor[1].material)) {
+    if (robe_worn(look)) {
         robed = true;
         if (slot != 6 && slot != 4 && slot != 0 && slot != 1) keep_texture = false;
     }
@@ -483,7 +496,7 @@ void apply_armor_texture(ActorLook& look, ActorEnv& env, std::int32_t slot) {
     const std::int32_t race = look.race;
     if (!classic_head_race(race)) return;
     const std::int32_t end = slot == -1 ? 6 : slot;
-    const bool robed = robe_material(look.armor[1].material);
+    const bool robed = robe_worn(look);
     const bool froglok = race == 0x14a;
     const std::string& code = look.code;
     for (std::int32_t cur = slot < 0 ? 0 : slot; cur <= (end < 6 ? end : 6); ++cur) {

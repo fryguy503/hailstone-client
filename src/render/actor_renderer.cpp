@@ -1271,7 +1271,8 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     lighting_data_.resize(sizeof(SceneLighting) + sizeof(ActorSurface));
     const ActorSurface plain;
     std::memcpy(lighting_data_.data() + sizeof(SceneLighting), &plain, sizeof(plain));
-    std::unordered_map<const GpuModel*, std::uint32_t> surface_offsets;
+    std::unordered_map<const GpuModel*, std::uint32_t>& surface_offsets = surface_offsets_; // kept, cleared each frame
+    surface_offsets.clear();
     std::size_t surfaces_used = 1;
     for (auto& prepared : prepared_) {
         if (!prepared.gpu) continue;
@@ -1613,7 +1614,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         // Only what the active ActorNewArmorFilter makes of the spawn's kind and group/raid membership counts, so
         // a group join does not rebuild a look the filter draws the same.
         const game::AppearanceData* data = library_->appearance_data();
-        game::resolve_new_armor_filter(look, data ? data->new_armor_filter : 0u);
+        game::resolve_new_armor_filter(look, data ? data->new_armor_filter() : 0u);
         if (!st.dressed || !(st.appearance == look)) {
             st.appearance = look;
             st.dressed = true;
@@ -1689,22 +1690,21 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         if (auto m = s.mount_id ? world.spawns.find(s.mount_id) : world.spawns.end(); m != world.spawns.end())
             mount = &m->second;
         const bool is_player = id == world.player_id;
-        // Hailstone (game::Spawn::stalled): a spawn that has stayed in one place for a second stands, whatever its
-        // last update's speeds still say.
-        const float speed_run = is_player && player_motion_.valid ? player_motion_.speed_run
-                                : s.stalled                       ? 0.0f
-                                                                  : s.speed_run;
         // PlayerBase::HasProperty(1): the humanoid body type.
         const bool humanoid = s.has_property(1);
         ActorLayers& layers = st.layers;
         GroupTrack& lower = layers.group[game::kLowerBones];
+        // Keep one-shot actions and their classic follow-up queue in control during a correction.
+        const bool allow_correction = !is_player && !layers.action &&
+                                      (!st.action_seq_known || s.action_seq == st.action_seq);
+        const auto motion_input = is_player && player_motion_.valid
+                                      ? game::Spawn::AnimationMotion{player_motion_.velocity, player_motion_.speed_run}
+                                      : s.animation_motion(allow_correction);
 
         // The movement / posture clip as the original chooses it (game/spawn_animation.h).
         game::SpawnAnimInput in;
-        in.velocity = is_player && player_motion_.valid ? player_motion_.velocity
-                      : s.stalled                       ? glm::vec3(0.0f)
-                                                        : s.velocity;
-        in.speed_run = speed_run;
+        in.velocity = motion_input.velocity;
+        in.speed_run = motion_input.speed_run;
         in.mounted = mount != nullptr;
         if (mount && new_style) {
             in.velocity = mount->stalled ? glm::vec3(0.0f) : mount->velocity;
@@ -1760,7 +1760,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         req.new_style = new_style;
         req.mounted = mount != nullptr;
         req.humanoid = humanoid;
-        req.speed_run = speed_run;
+        req.speed_run = motion_input.speed_run;
         req.follow_up_after = choice.follow_up;
         req.base_column = choice.column;
         if (dead) {

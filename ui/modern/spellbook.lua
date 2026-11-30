@@ -697,9 +697,10 @@ local function detailsTab(x, y, w, h, s, st)
   if T.Button("##show", x + bw + 6 * s, by, x + w, by + 26 * s, s, "Spell window") then API.spells.Show(e.id) end
   -- the game's spell display text
   local dy = by + 36 * s
-  if details.id ~= e.id then
+  local extended = API.settings.Option("show_extended_spell_data")
+  if details.id ~= e.id or details.extended ~= extended then
     local _, raw = API.spells.Details(e.id)
-    details = { id = e.id, lines = stml.Lines(raw or "", C.text) }
+    details = { id = e.id, extended = extended, lines = stml.Lines(raw or "", C.text) }
   end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, dy - wy)
@@ -1044,7 +1045,10 @@ local function gemStrip(x, y, w, s, st)
     if ui.IsItemHovered() and not drag then
       if id ~= -1 and byId[id] then
         local replace = usable and replaces() -- Hailstone: a drop memorizes over it
-        ui.SetTooltip(string.format("Gem %d: %s\n%sRight-click to forget", g + 1, byId[id].name,
+        local info = usable and API.spells.GemInfo("CastSpellWnd", "CSPW_Spell" .. g)
+        local left = info and info.left or 0
+        local recast = left > 0 and ("Recast in " .. T.LongDuration(left + 999) .. "\n") or ""
+        ui.SetTooltip(string.format("Gem %d: %s\n%s%sRight-click to forget", g + 1, byId[id].name, recast,
           replace and "Drop a spell here, or click to pick this gem, to replace it\n" or ""))
       elseif usable then
         ui.SetTooltip(string.format("Gem %d (empty)\nDrop a spell here, or click to pick this gem", g + 1))

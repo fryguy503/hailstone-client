@@ -12,6 +12,7 @@ namespace hailstone::game {
 
 class EqStrings;
 struct SpellData;
+class SpellTable;
 namespace mechanics { class Character; }
 
 struct SpellDisplayContext {
@@ -21,6 +22,8 @@ struct SpellDisplayContext {
     std::uint8_t player_class = 0;
     std::function<std::string(std::uint32_t id, std::uint32_t type)> db_string;
     bool show_spell_descriptions = true; // eqclient.ini Defaults/ShowSpellDescriptions
+    bool show_extended_spell_data = false;
+    const SpellTable* spells = nullptr; // names of spells referenced by effect slots
 };
 
 struct SpellDisplay {

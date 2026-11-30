@@ -1,5 +1,6 @@
--- Bags: replace the game's container windows (Bag1 .. Bag36), one window per open bag, titled with the bag's name,
--- and the open tradeskill object in the zone (WorldContainer: a forge, an oven) when it has its own window (opened
+-- Bags: replace the game's container windows, one window per bag slot (Pack1..Pack10 for the general slots,
+-- BankPack1..BankPack24 and SharedBankPack1..SharedBankPack2 for the banks), titled with the bag's name, so a bag opens
+-- where it was left; and the open tradeskill object in the zone (WorldContainer: a forge, an oven) when it has its own window (opened
 -- that way, or by the tradeskill window's Experiment).
 -- The slots are the bag window's own (hs.BagSlotItem / hs.BagSlotClick: pick up, drop, swap, split, sell, inspect),
 -- in rows of up to five until the window is resized (Hailstone): then as many to a row as its width holds, and its
@@ -124,12 +125,15 @@ local function bag(window, n)
   hud.Dialog(window, name, b.opts, b.body)
 end
 
+-- (the client's bag windows, in its order: hs.BagInfo names them so)
 local BAG_WINDOWS = {}
-for i = 1, 36 do BAG_WINDOWS[i] = "Bag" .. i end
+for i = 1, 10 do BAG_WINDOWS[#BAG_WINDOWS + 1] = "Pack" .. i end
+for i = 1, 24 do BAG_WINDOWS[#BAG_WINDOWS + 1] = "BankPack" .. i end
+for i = 1, 2 do BAG_WINDOWS[#BAG_WINDOWS + 1] = "SharedBankPack" .. i end
 
 ui.window("Bags", function()
   if not API.session.InGame() then return end
   tools.WatchLoot()
-  for i = 1, 36 do bag(BAG_WINDOWS[i], i) end
+  for i = 1, #BAG_WINDOWS do bag(BAG_WINDOWS[i], i) end
   bag("WorldContainer")
 end)

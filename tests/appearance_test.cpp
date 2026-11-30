@@ -77,16 +77,59 @@ TEST_CASE("OP_WearChange follows the client's slot rules") {
     CHECK(game::is_robe(10));
     CHECK_FALSE(game::is_robe(17));
 
-    // Luclin models (HandleMaterialEx): arms and wrists take the chest's armour under a robe, a Froglok's legs too.
-    CHECK(game::luclin_armor_slot(robe, 5, game::kSlotArms) == game::kSlotChest);
-    CHECK(game::luclin_armor_slot(robe, 5, game::kSlotWrists) == game::kSlotChest);
-    CHECK(game::luclin_armor_slot(robe, 5, game::kSlotHands) == game::kSlotHands);
-    CHECK(game::luclin_armor_slot(robe, 5, game::kSlotLegs) == game::kSlotLegs);
-    CHECK(game::luclin_armor_slot(robe, 330, game::kSlotLegs) == game::kSlotChest);
-    CHECK(game::luclin_armor_slot(robe, 5, game::kSlotChest) == game::kSlotChest);
+    // Luclin models (HandleMaterialEx): under a robe the arms and wrists, and a Froglok's legs, take the chest's
+    // record: the material the chest was drawn in, its recorded tint and its forge id as the chest step left it.
+    robe.tint[1] = 0x112233;
+    robe.tint[2] = 0x445566;
+    const auto dress = [](const game::Appearance& ap, std::uint32_t race, int slot, bool filtered = false) {
+        return game::luclin_slot_dress(ap, race, slot, filtered, static_cast<std::int32_t>(ap.material[1]), ap.tint[1]);
+    };
+    for (int slot : {game::kSlotArms, game::kSlotWrists}) {
+        const game::LuclinSlotDress d = dress(robe, 5, slot);
+        CHECK(d.from_chest);
+        CHECK(d.material == 12);
+        CHECK(d.tint == 0x112233u);
+        CHECK_FALSE(d.no_tint);
+    }
+    CHECK_FALSE(dress(robe, 5, game::kSlotHands).from_chest);
+    CHECK_FALSE(dress(robe, 5, game::kSlotLegs).from_chest);
+    CHECK(dress(robe, 330, game::kSlotLegs).from_chest);
+    CHECK_FALSE(dress(robe, 330, game::kSlotFeet).from_chest);
+    const game::LuclinSlotDress chest = dress(robe, 5, game::kSlotChest);
+    CHECK_FALSE(chest.from_chest);
+    CHECK(chest.material == 12);
     game::Appearance tunic;
     tunic.material[1] = 3;
-    CHECK(game::luclin_armor_slot(tunic, 5, game::kSlotArms) == game::kSlotArms);
+    tunic.material[2] = 4;
+    tunic.tint[2] = 0x778899;
+    const game::LuclinSlotDress arms = dress(tunic, 5, game::kSlotArms);
+    CHECK_FALSE(arms.from_chest);
+    CHECK(arms.material == 4);
+    CHECK(arms.tint == 0x778899u);
+
+    // A forge id with the filter clear: the slot is drawn in its new armour type, untinted; filtered, as sent.
+    game::Appearance forge = tunic;
+    forge.hero_forge[2] = 7;
+    forge.new_armor_type[2] = 9;
+    CHECK(dress(forge, 5, game::kSlotArms).material == 9);
+    CHECK(dress(forge, 5, game::kSlotArms).no_tint);
+    CHECK(dress(forge, 5, game::kSlotArms, true).material == 4);
+    CHECK_FALSE(dress(forge, 5, game::kSlotArms, true).no_tint);
+
+    // The sleeves read the chest as drawn, not as sent: a robe-material chest drawn as its forge piece (type 0 from
+    // EQEmu) is no robe, and a chest drawn as a robe type is one, the sleeves untinted by its forge id unless filtered.
+    game::Appearance forge_chest = robe;
+    forge_chest.hero_forge[1] = 5;
+    CHECK_FALSE(game::luclin_slot_dress(forge_chest, 5, game::kSlotArms, false, 0, 0).from_chest);
+    forge_chest.material[1] = 2;
+    const game::LuclinSlotDress sleeve = game::luclin_slot_dress(forge_chest, 5, game::kSlotArms, false, 14, 0xabc);
+    CHECK(sleeve.from_chest);
+    CHECK(sleeve.material == 14);
+    CHECK(sleeve.tint == 0xabcu);
+    CHECK(sleeve.no_tint);
+    CHECK_FALSE(game::luclin_slot_dress(forge_chest, 5, game::kSlotArms, true, 14, 0xabc).no_tint);
+    // A chest whose swap failed without the no-tint flag is recorded as 0: no robe.
+    CHECK_FALSE(game::luclin_slot_dress(robe, 5, game::kSlotArms, false, 0, 0).from_chest);
 }
 
 TEST_CASE("a secondary is a shield by its model number, not its textures (CDisplay::IsShield)") {
@@ -762,6 +805,99 @@ TEST_CASE("hero's forge attachment routing is scoped to resolved armor tags on b
     }
 }
 
+TEST_CASE("a robe-material chest with a hero's forge set still shows the forge arms and legs") {
+    using namespace hailstone::game;
+    // PlayerClient::HandleMaterialEx @0x594e50: a slot with a forge id, the filter clear, on a Luclin or new-style
+    // model is drawn in the record's +0x10 new armour type (0 from EQEmu), and the robe test of ApplyArmorTexture
+    // reads that recorded chest material. So a robe-material chest (16) under a forge chest is no robe and the
+    // forge arms and legs show; with no forge chest the robe rules stand.
+    struct ForgeEnv : ArmorEnv {
+        bool modern = false;
+        bool new_model() override { return modern; }
+        std::optional<NewArmorTag> find_new_armor_tag(std::uint32_t id, const std::string&) override {
+            if (id < 9700 || id > 9706) return std::nullopt;
+            NewArmorTag tag;
+            tag.it_number = static_cast<std::int32_t>(id);
+            tag.it_pair = static_cast<std::int32_t>(id);
+            return tag;
+        }
+    };
+    auto attached = [](const ForgeEnv& env, const std::string& name) {
+        for (const auto& a : env.attached)
+            if (a.first == name) return true;
+        return false;
+    };
+    for (bool modern : {false, true}) {
+        for (bool forge_chest : {true, false}) {
+            ForgeEnv env;
+            env.modern = modern;
+            ActorLook look = luclin_look(1, 0, "HUM"); // race 1, male
+            look.armor[kSlotChest].material = 16;      // a robe material
+            look.armor[kSlotChest].new_armor_id = forge_chest ? 9701 : 0;
+            look.armor[kSlotArms].material = 1;
+            look.armor[kSlotArms].new_armor_id = 9702;
+            look.armor[kSlotLegs].material = 1;
+            look.armor[kSlotLegs].new_armor_id = 9705;
+            look.armor[kSlotFeet].material = 1;
+            look.armor[kSlotFeet].new_armor_id = 9706;
+            apply_armor_texture(look, env, -1);
+            CHECK(attached(env, "IT9702") == forge_chest);
+            CHECK(attached(env, "IT9705") == forge_chest);
+            CHECK(attached(env, "IT9706") == forge_chest);
+        }
+        // The filter hiding the forge chest brings the robe rules back:
+        // the robe is what is drawn then, and it covers arms and legs.
+        ForgeEnv env;
+        env.modern = modern;
+        ActorLook look = luclin_look(1, 0, "HUM");
+        look.new_armor_filtered = true;
+        look.armor[kSlotChest].material = 16;
+        look.armor[kSlotChest].new_armor_id = 9701;
+        look.armor[kSlotArms].new_armor_id = 9702;
+        look.armor[kSlotLegs].new_armor_id = 9705;
+        apply_armor_texture(look, env, -1);
+        CHECK_FALSE(attached(env, "IT9702"));
+        CHECK_FALSE(attached(env, "IT9705"));
+    }
+    auto robe_set = [](ActorLook& look, std::uint32_t chest_id, std::uint32_t chest_type) {
+        look.armor[kSlotChest].material = 16;
+        look.armor[kSlotChest].new_armor_id = chest_id;
+        look.armor[kSlotChest].new_armor_type = chest_type;
+        look.armor[kSlotArms].material = 1;
+        look.armor[kSlotArms].new_armor_id = 9702;
+        look.armor[kSlotLegs].material = 1;
+        look.armor[kSlotLegs].new_armor_id = 9705;
+    };
+    {
+        // A forge chest id with no tag for the model still replaces the material: no robe, the arms show.
+        ForgeEnv env;
+        ActorLook look = luclin_look(1, 0, "HUM");
+        robe_set(look, 99999, 0);
+        apply_armor_texture(look, env, -1);
+        CHECK(attached(env, "IT9702"));
+        CHECK(attached(env, "IT9705"));
+    }
+    {
+        // A forge chest whose +0x10 new armour type is itself a robe material (10..16) is worn as a robe.
+        ForgeEnv env;
+        ActorLook look = luclin_look(1, 0, "HUM");
+        robe_set(look, 9701, 12);
+        apply_armor_texture(look, env, -1);
+        CHECK_FALSE(attached(env, "IT9702"));
+        CHECK_FALSE(attached(env, "IT9705"));
+    }
+    {
+        // On a model neither Luclin nor new-style the handler drops the forge id: the robe material stands.
+        ForgeEnv env;
+        ActorLook look = luclin_look(1, 0, "HUM");
+        look.luclin_model = false;
+        robe_set(look, 9701, 0);
+        apply_armor_texture(look, env, -1);
+        CHECK_FALSE(attached(env, "IT9702"));
+        CHECK_FALSE(attached(env, "IT9705"));
+    }
+}
+
 TEST_CASE("SwapFace names the Luclin head materials by face variant and index") {
     using namespace hailstone::game;
     FaceEnv env;
@@ -836,4 +972,118 @@ TEST_CASE("Luclin eyes: CHR_EYE<colour + race offset> on the eye palette entries
     find_eye_materials(f, frog);
     CHECK(f.eye_left == 1);
     CHECK(f.eye_right == 1);
+}
+
+TEST_CASE("the Options hero's forge choices are the original's nine ActorNewArmorFilter masks") {
+    // kArmorFilters @0xb39298: each of the nine is its own choice, by an exact match first (FilterChoice).
+    for (int i = 0; i < game::kHeroForgeArmorFilterCount; ++i)
+        CHECK(game::hero_forge_armor_index(game::kHeroForgeArmorFilters[static_cast<std::size_t>(i)]) == i);
+    CHECK(game::kHeroForgeArmorFilters[4] == 8u);
+    CHECK(game::kHeroForgeArmorFilters[8] == 24u); // eqclient.ini's default 24 is All
+    // Hailstone's extension: a mask that draws as a choice reads as it, among them the 15 and 31 an earlier
+    // build saved for All PCs and All, and 2 alone (the local player's bits carry 2), as My Group.
+    CHECK(game::hero_forge_armor_index(15) == 4);
+    CHECK(game::hero_forge_armor_index(31) == 8);
+    CHECK(game::hero_forge_armor_index(2) == 2);
+    // A mask no choice draws as falls to the last, All, as FilterChoice does (never -1).
+    CHECK(game::hero_forge_armor_index(0x10) == 8);
+    CHECK(game::hero_forge_armor_index(4) == 8);
+    // The chosen masks show the kinds their names promise (resolve_new_armor_filter's answer per kind).
+    auto shown = [](std::uint32_t filter, std::uint8_t type, bool self, bool group, bool raid) {
+        game::Appearance a;
+        a.new_armor_bits = game::new_armor_bits(type, self, group, raid);
+        game::resolve_new_armor_filter(a, filter);
+        return a.new_armor_bits != 0;
+    };
+    const std::uint32_t me = game::kHeroForgeArmorFilters[1], group = game::kHeroForgeArmorFilters[2],
+                        raid = game::kHeroForgeArmorFilters[3], pcs = game::kHeroForgeArmorFilters[4],
+                        me_npcs = game::kHeroForgeArmorFilters[5];
+    CHECK(shown(me, 0, true, false, false));
+    CHECK_FALSE(shown(me, 0, false, true, false));
+    CHECK(shown(group, 0, false, true, false));
+    CHECK_FALSE(shown(group, 0, false, false, true));
+    CHECK(shown(raid, 0, false, false, true));
+    CHECK_FALSE(shown(raid, 0, false, false, false));
+    CHECK(shown(pcs, 0, false, false, false));
+    CHECK_FALSE(shown(pcs, 1, false, false, false));
+    CHECK(shown(me_npcs, 1, false, false, false));
+    CHECK_FALSE(shown(me_npcs, 0, false, true, false));
+    CHECK_FALSE(shown(game::kHeroForgeArmorFilters[0], 0, true, true, true));
+    CHECK(shown(game::kHeroForgeArmorFilters[8], 1, false, false, false));
+}
+
+TEST_CASE("a hero's forge slot the filter hides keeps its body tint (Luclin legs)" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    const auto& game = *hailstone::test::game_dir();
+    auto lib = CharacterLibrary::load(game, "", true);
+    auto hum = lib.model("HUM");
+    REQUIRE(hum);
+    REQUIRE(hum->luclin);
+    // The legs are the slot this bites: they have no classic armour piece to fall back on (there is no
+    // IT<offset + 4020 + material> actor in the equipment archives), so the body material is the pants.
+    auto legs_tints = [](const CharacterMesh& m) {
+        std::vector<std::uint32_t> out;
+        for (std::size_t i = 0; i < m.materials.size(); ++i)
+            if (m.materials[i].name.starts_with("HUMLG")) out.push_back(i < m.tints.size() ? m.tints[i] : 0u);
+        return out;
+    };
+    constexpr std::uint32_t kPink = 0xffb349bau;
+    game::Appearance a;
+    for (int s = 1; s <= 6; ++s) {
+        a.material[static_cast<std::size_t>(s)] = 3; // plate
+        a.tint[static_cast<std::size_t>(s)] = kPink;
+        a.hero_forge[static_cast<std::size_t>(s)] = 6400 + static_cast<std::uint32_t>(s); // a hero's forge set
+    }
+    // Filtered out (ActorNewArmorFilter shows the piece for nobody here): the body legs take the dye.
+    a.new_armor_bits = 0;
+    auto filtered = lib.dress(*hum, a);
+    REQUIRE(filtered);
+    auto tints = legs_tints(*filtered);
+    REQUIRE_FALSE(tints.empty());
+    CHECK(std::find(tints.begin(), tints.end(), kPink) != tints.end());
+    // Shown (the filter clear), the slot is untinted whether or not the id has a tag for the model:
+    // HandleMaterialEx passes "no tint" for any id it keeps, and looks up no tag.
+    a.new_armor_bits = game::kNewArmorAllBits;
+    for (int s = 1; s <= 6; ++s) a.hero_forge[static_cast<std::size_t>(s)] = 999999;
+    auto untagged = lib.dress(*hum, a);
+    REQUIRE(untagged);
+    tints = legs_tints(*untagged);
+    CHECK(std::find(tints.begin(), tints.end(), kPink) == tints.end());
+    // A variant piece with no Luclin material of its own (male Half Elf plate shins: HAMLG0303 is only a
+    // classic definition in global_chr) still swaps and tints instead of leaving the shin bare.
+    auto ham = lib.model("HAM");
+    REQUIRE(ham);
+    game::Appearance plate;
+    for (int s = 1; s <= 6; ++s) {
+        plate.material[static_cast<std::size_t>(s)] = 3;
+        plate.tint[static_cast<std::size_t>(s)] = kPink;
+    }
+    auto legs = lib.dress(*ham, plate);
+    REQUIRE(legs);
+    bool shin = false;
+    for (std::size_t i = 0; i < legs->materials.size(); ++i)
+        if (legs->materials[i].name == "HAMLG0303_MDF") {
+            shin = true;
+            CHECK(legs->tints[i] == kPink);
+        }
+    CHECK(shin);
+}
+
+TEST_CASE("a resolved appearance keeps the hero's forge filter it was keyed by, whatever the filter is now") {
+    // The renderer collapses new_armor_bits under the filter of its frame (resolve_new_armor_filter) and caches the
+    // dressing by them; a worker that dresses it after the player changed the filter must not mix the two.
+    assets::CharacterModel model;
+    model.code = "HUM";
+    game::AppearanceData data;
+    data.set_new_armor_filter(0); // None, set after the frame resolved the bits below
+    game::Appearance a;
+    a.new_armor_bits = game::kNewArmorAllBits;
+    CHECK_FALSE(assets::detail::look_of(model, a, &data).new_armor_filtered);
+    a.new_armor_bits = 0;
+    CHECK(assets::detail::look_of(model, a, &data).new_armor_filtered);
+    // Unresolved (character select, previews): the filter in force decides.
+    a.new_armor_bits = game::kNewArmorUnknownKind;
+    CHECK(assets::detail::look_of(model, a, &data).new_armor_filtered);
+    data.set_new_armor_filter(24);
+    CHECK_FALSE(assets::detail::look_of(model, a, &data).new_armor_filtered);
 }

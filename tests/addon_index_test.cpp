@@ -413,3 +413,60 @@ TEST_CASE("addon_manager: the store without an index says why it is empty") {
     CHECK(s.catalog.empty());
     CHECK_FALSE(s.catalog_error.empty());
 }
+
+TEST_CASE("addon_manager: a dependency the index lists is offered from it, held to its name and key") {
+    test::ScratchDir dir{"addon_index_dependency"};
+    FakeGitHub github;
+    github.files[kIndexUrl] = signed_index(index_body());
+    AddonsEnv env;
+    env.data_dir = dir.path();
+    env.client_version = "0.2.0-alpha";
+    env.platform = this_platform();
+    env.fetch = github.fetch();
+    env.index_url = kIndexUrl;
+    env.index_key = kRelease.pub;
+    AddonManager m(std::move(env));
+    m.refresh_index(true);
+    m.wait_idle();
+    REQUIRE(m.status().index);
+    auto publish = [&](const std::string& repo, const std::string& name, const Keys* key, const std::string& extra) {
+        const std::string zip = zip_of({{"init.lua", "-- " + name + "\n"}});
+        std::string manifest = manifest_for(name, "script", "1.0.0", "read", "any", zip, name + ".zip", extra);
+        if (key) manifest = key->sign(manifest);
+        github.release(repo, manifest, name + ".zip", zip);
+    };
+    // The record names a source of its own: the index's word wins.
+    publish("owner/app", "app", nullptr, "requires autoloot owner/elsewhere\n");
+    publish("owner/autoloot", "autoloot", &kAddonKey, "");
+
+    m.inspect("owner/app");
+    m.wait_idle();
+    AddonsStatus s = m.status();
+    REQUIRE(s.offer);
+    REQUIRE(s.offer->needs.size() == 1);
+    CHECK(s.offer->needs[0].link == "owner/autoloot");
+    REQUIRE(s.offer->needs[0].expect);
+    CHECK(s.offer->needs[0].expect->key == kAddonKey.pub);
+    CHECK(s.offer->needs[0].text == "Needs autoloot: offered after this one, from Hailstone's add-on index.");
+    m.install_offer();
+    m.wait_idle();
+    s = m.status();
+    REQUIRE(s.offer);
+    CHECK(s.offer->manifest.name == "autoloot");
+    CHECK(s.offer->suggested); // held as a suggestion is
+    CHECK(s.offer->blocked.empty());
+
+    // Signed by someone else: its card comes up blocked.
+    m.cancel_offer();
+    m.wait_idle();
+    REQUIRE(m.install_ready().size() == 1); // app, staged by the first yes
+    const Keys other(7);
+    publish("owner/autoloot", "autoloot", &other, "");
+    m.inspect("owner/app");
+    m.wait_idle();
+    m.install_offer();
+    m.wait_idle();
+    s = m.status();
+    REQUIRE(s.offer);
+    CHECK(s.offer->blocked.find("not signed with the key") != std::string::npos);
+}

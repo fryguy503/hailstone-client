@@ -36,6 +36,41 @@ std::string run(lua_State* L, const std::string& code) {
 
 } // namespace
 
+TEST_CASE("hs API: an open Spell Info window follows the extended spell data setting") {
+    mq_test::World world("hailstone_spell_info_test");
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.conn = world.conn.get();
+        host.game = world.game.get();
+        app::UiApi api(host);
+        lua_State* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        api.begin_frame();
+        using O = game::ClientOption;
+        CHECK(run(L, "hs.UI.spells.Show(200); return hs.UI.spells.DisplayId(1)") == "200");
+        const auto window_details = [&] {
+            return run(L, "return (hs.UI.windows.Text('SpellDisplayWindow', 'SDW_SpellDescription'))");
+        };
+        const auto book_details = [&] { return run(L, "return select(2, hs.UI.spells.Details(200))"); };
+        const auto extended = window_details();
+        CHECK(extended.find("Range: 100<BR>") != std::string::npos);
+        CHECK(book_details() == extended);
+        world.conn->change_client_option(O::ShowExtendedSpellData, 0);
+        const auto compact = window_details();
+        CHECK(compact.find("Range:") == std::string::npos);
+        CHECK(book_details() == compact);
+        world.conn->change_client_option(O::ShowExtendedSpellData, 1);
+        CHECK(window_details() == extended);
+        lua_close(L);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("hs API: number_to_int holds NaN, the infinities and values past int's range") {
     constexpr double inf = std::numeric_limits<double>::infinity();
     CHECK(app::number_to_int(std::numeric_limits<double>::quiet_NaN()) == 0);
@@ -97,6 +132,15 @@ TEST_CASE("hs API: bad arguments are Lua errors before anything is made; odd num
         CHECK(run(L, "local d = hs.DisplayItemData(2) "
                      "return table.concat({d.scrollSpell, d.focusSpell, d.procSpell, "
                      "d.wornSpell, d.clickSpell}, ' ')") == "0 201 202 203 204");
+        displays[0].effects[net::kEffectProc].extra[4] = 15; // no proc spell: the rate is not read
+        displays[1].effects[net::kEffectProc].extra[4] = 25;
+        CHECK(run(L, "return hs.DisplayItemData(1).procRate .. ' ' .. hs.DisplayItemData(2).procRate") == "0 25");
+        displays[1].effects[net::kEffectProc].extra[4] = static_cast<std::uint32_t>(-50); // a negative modifier
+        CHECK(run(L, "return hs.DisplayItemData(2).procRate") == "-50");
+        displays[0].effects[net::kEffectProc].level2 = 30; // no proc spell: the level is not read
+        displays[1].effects[net::kEffectProc].level2 = 45;
+        displays[1].effects[net::kEffectProc].level = 60; // the caster level, not the required one
+        CHECK(run(L, "return hs.DisplayItemData(1).procLevel .. ' ' .. hs.DisplayItemData(2).procLevel") == "0 45");
         auto fails = [&](const std::string& call) { return run(L, "return (pcall(" + call + "))") == "false"; };
         CHECK(fails("hs.WindowPlaced, 'Chat1', 10, 'x'"));
         CHECK(fails("hs.FindItems, 'all'"));
@@ -442,7 +486,7 @@ TEST_CASE("hs API: slots, indexes and combo choices past their range are refused
         CHECK(run(L, "hs.ListClick('LFGuildWnd', 'GSFP_SearchResultList', 4294967296, 'left', math.mininteger, "
                      "math.maxinteger) hs.PickUp('ActionsWindow', 'AMP_WhoButton', math.mininteger) "
                      "hs.CascadeClick(math.mininteger, math.maxinteger) return 'ok'") == "ok");
-        CHECK(run(L, "return hs.BagSlotItem('Bag1', 4294967296)") == "nil");
+        CHECK(run(L, "return hs.BagSlotItem('Pack1', 4294967296)") == "nil");
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

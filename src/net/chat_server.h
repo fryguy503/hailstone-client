@@ -18,6 +18,7 @@
 // chat session itself (the original's viaWorld=0 path), which EQEmu's UCS
 // handles identically. See docs/unknowns.md.
 
+#include <cstddef>
 #include <cstdint>
 #include <chrono>
 #include <deque>
@@ -42,6 +43,10 @@ inline constexpr std::uint16_t kMailLogin = 0x01, kMail = 0x02, kChannelMessage 
                                kMailSendBody = 0x0f, kMailNew = 0x10, kMailDeliveryStatus = 0x12,
                                kMailboxChange = 0x14, kIgnore = 0x15;
 } // namespace ucs
+
+// Hailstone's own limit on the joined-channel list (OP_Mail), not the original's: the original numbers /1../10, and
+// names past this many are dropped so a hostile list cannot become millions of strings.
+inline constexpr std::size_t kMaxChatChannels = 64;
 
 struct ChatServerEvent {
     enum class Kind : std::uint8_t {

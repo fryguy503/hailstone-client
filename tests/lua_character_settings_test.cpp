@@ -41,24 +41,30 @@ TEST_CASE("Layout profiles: pack placement and chat settings restore without cha
         LuaUi lua(scratch.path(), shared);
         lua.set_character_settings(character);
         REQUIRE(lua.set_setting("hotbar.vertical.HotButtonWnd", "1"));
+        REQUIRE(lua.set_setting("chat.tabFont.2", "20"));
         const auto profile = lua.capture_layout_profile_settings();
         REQUIRE(lua.set_setting("tasks.tracked.12", "1"));
         REQUIRE(lua.set_setting("hud.pos.GroupWindow", "150,150"));
         REQUIRE(lua.set_setting("chat.timestamps", "on"));
         REQUIRE(lua.set_setting("hotbar.vertical.HotButtonWnd", "0"));
+        REQUIRE(lua.set_setting("chat.tabFont.2", "30"));
         REQUIRE(lua.set_setting("hud.unlocked", "1"));
         REQUIRE(lua.apply_layout_profile_settings(profile + "tasks.tracked.12=0\npalette=Ember\n"));
         CHECK(lua.setting("hud.pos.GroupWindow") == "10,10");
         CHECK(lua.setting("chat.timestamps") == "off");
         CHECK(lua.setting("hotbar.vertical.HotButtonWnd") == "1");
+        CHECK(lua.setting("chat.tabFont.2") == "20");
         CHECK(lua.setting("tasks.tracked.12") == "1");
         CHECK(lua.setting("hud.unlocked") == "1");
         CHECK(lua.setting("palette") == "Midnight");
         lua.set_character_settings({});
+        CHECK(lua.setting("chat.tabFont.2").empty()); // the character's, not the shared file's
         lua.set_character_settings(character);
         CHECK(lua.setting("hotbar.vertical.HotButtonWnd") == "1");
+        CHECK(lua.setting("chat.tabFont.2") == "20");
         CHECK(lua.setting("tasks.tracked.12") == "1");
     }
+    CHECK(read(shared).find("chat.tabFont") == std::string::npos);
     ImGui::DestroyContext(ctx);
 }
 
@@ -67,6 +73,7 @@ TEST_CASE("Lua UI: the window layout per character, the other settings shared") 
     CHECK(LuaUi::character_setting("hud.pos.AAWindow"));
     CHECK(LuaUi::character_setting("hud.scale"));
     CHECK(LuaUi::character_setting("tasks.listw"));
+    CHECK(LuaUi::character_setting("chat.tabFont.2")); // (a chat window's tab names' size, as its tabs are)
     CHECK_FALSE(LuaUi::character_setting("palette"));
     CHECK_FALSE(LuaUi::character_setting("book.sort"));
     // the item marks are the character's (its file is per server) but not its layout

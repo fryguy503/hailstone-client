@@ -93,11 +93,14 @@ public:
     // Writes KEYMAPPING_ for every binding that differs from the defaults and removes the others (and any
     // legacy KEYMAP_ keys, as LoadAndSetKeymappings replaces them).
     void save(Config& config) const;
+    // Persist one edited bank, keeping every unrelated setting in the configuration intact.
+    void save_binding(Config& config, int command, int bank) const;
 
     // HandleKeyDown / HandleKeyUp: commands that start (down) and end (up) with a key.
     struct Event {
         int command = 0; // slot 0..499 (above 478: the unnamed slots)
         bool down = true;
+        KeyCombo key{}; // physical chord on a press; empty for commands sent directly
     };
     void key_down(const KeyCombo& combo, std::vector<Event>& out);
     void key_up(std::uint8_t code, std::vector<Event>& out);

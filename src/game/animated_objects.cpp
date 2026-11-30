@@ -8,6 +8,15 @@
 
 namespace hailstone::game {
 
+// Clamped like CollisionMesh::cell_of: a finite position past int32's range (a teleport far out) must not reach an
+// unchecked float-to-integer conversion, which is undefined.
+std::int32_t AnimatedObjects::cell_of(float c) {
+    const float f = std::floor(c / kCell);
+    if (!(f > -1.0e9f)) return -1000000000; // NaN too
+    if (f > 1.0e9f) return 1000000000;
+    return static_cast<std::int32_t>(f);
+}
+
 AnimatedObjects AnimatedObjects::build(const assets::Zone& zone) {
     AnimatedObjects out;
     std::unordered_map<std::string, std::uint32_t> numbers; // actor -> definition
@@ -88,10 +97,8 @@ AnimatedObjects AnimatedObjects::build(const assets::Zone& zone) {
             const auto index = static_cast<std::uint32_t>(out.parts_.size());
             out.parts_.push_back(part);
             if (!std::isfinite(part.centre.x) || !std::isfinite(part.centre.y) || !std::isfinite(part.reach)) continue;
-            const auto x0 = static_cast<std::int32_t>(std::floor((part.centre.x - part.reach) / kCell));
-            const auto x1 = static_cast<std::int32_t>(std::floor((part.centre.x + part.reach) / kCell));
-            const auto y0 = static_cast<std::int32_t>(std::floor((part.centre.y - part.reach) / kCell));
-            const auto y1 = static_cast<std::int32_t>(std::floor((part.centre.y + part.reach) / kCell));
+            const std::int32_t x0 = cell_of(part.centre.x - part.reach), x1 = cell_of(part.centre.x + part.reach);
+            const std::int32_t y0 = cell_of(part.centre.y - part.reach), y1 = cell_of(part.centre.y + part.reach);
             if (std::int64_t{x1} - x0 > 16 || std::int64_t{y1} - y0 > 16) {
                 out.big_.push_back(index); // asked by every query rather than spread over many cells
                 continue;
@@ -147,8 +154,7 @@ glm::mat4 AnimatedObjects::placed_visual(const Part& part) const {
 void AnimatedObjects::near(const glm::vec3& lo, const glm::vec3& hi, std::vector<std::uint32_t>& out) const {
     out.clear();
     if (!std::isfinite(lo.x) || !std::isfinite(lo.y) || !std::isfinite(hi.x) || !std::isfinite(hi.y)) return;
-    const auto cx0 = static_cast<std::int32_t>(std::floor(lo.x / kCell)), cy0 = static_cast<std::int32_t>(std::floor(lo.y / kCell));
-    const auto cx1 = static_cast<std::int32_t>(std::floor(hi.x / kCell)), cy1 = static_cast<std::int32_t>(std::floor(hi.y / kCell));
+    const std::int32_t cx0 = cell_of(lo.x), cy0 = cell_of(lo.y), cx1 = cell_of(hi.x), cy1 = cell_of(hi.y);
     if (std::int64_t{cx1} - cx0 > 64 || std::int64_t{cy1} - cy0 > 64) {
         for (std::uint32_t i = 0; i < parts_.size(); ++i) out.push_back(i); // a huge query: every part
         return;
@@ -223,7 +229,18 @@ std::optional<float> AnimatedObjects::visual_surface_below(const glm::vec3& at) 
 
 bool AnimatedObjects::visual_surfaces(const glm::vec2& low,const glm::vec2& high,
                                      const std::function<bool(const CollisionTriangle&)>& visit,std::uint32_t& work) const {
-    std::vector<std::uint32_t> candidates;
+    // Kept from call to call like the other queries' (a plugin's surface patches ask many times a frame); a visit
+    // that asks again from inside gets a vector of its own.
+    thread_local std::vector<std::uint32_t> kept;
+    thread_local bool kept_in_use = false;
+    std::vector<std::uint32_t> nested;
+    const bool owner = !kept_in_use;
+    std::vector<std::uint32_t>& candidates = owner ? kept : nested;
+    kept_in_use = true;
+    struct Release {
+        bool owner;
+        ~Release() { if (owner) kept_in_use = false; }
+    } release{owner};
     near(glm::vec3(low,0),glm::vec3(high,0),candidates);
     for(const auto i:candidates){
         if(work==0)return false;

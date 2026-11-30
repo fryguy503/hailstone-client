@@ -5,6 +5,7 @@
 // Selo's Accelerando, Holy Armor and a discipline, 4498, for the NMS and Triune plugins' timer tables), and two AA
 // names in dbstr_us.txt (9001 Innate Strength, 9002 Mystical Shielding).
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -49,6 +50,7 @@ struct GameConnectionTestAccess {
     static void expire_tracking_request(GameConnection& c) {
         c.tracking_request_at_ = GameConnection::now_ms() - 10001; c.maintain_tracking();
     }
+    static void expire_camp(GameConnection& c) { c.camp_started_ -= std::chrono::seconds(30); }
     static bool has_tracking_request(const GameConnection& c) { return c.tracking_request_.has_value(); }
     static const game::mechanics::GameTables& tables(const GameConnection& c) { return c.tables(); }
     static void replace_spawn(GameConnection& c, const Spawn& spawn) { c.apply_spawn(spawn); }
@@ -58,6 +60,7 @@ struct GameConnectionTestAccess {
     static game::SpellState& spells(GameConnection& c) { return touch(c, c.spells_); }
     static std::int32_t& drunkenness(GameConnection& c) { return touch(c, c.drunkenness_); }
     static game::GroupState& group(GameConnection& c) { return touch(c, c.group_); }
+    static game::GuildState& guild(GameConnection& c) { return c.guild_; }
     static game::RaidState& raid(GameConnection& c) { return touch(c, c.raid_); }
     static GameConnection::Leadership& leadership(GameConnection& c) { return touch(c, c.leadership_); }
     static std::vector<std::pair<std::uint32_t, game::BuffSlot>>& pet_buffs(GameConnection& c) { return c.pet_buffs_; }
@@ -121,12 +124,13 @@ struct GameConnectionTestAccess {
     static game::ClientOptions& client_options(GameConnection& c) { return c.client_options_; }
     static void open_chat_log(GameConnection& c, const std::string& name) { c.open_chat_log(name); }
     static void log_command(GameConnection& c, const std::string& args) { c.log_command(args); }
-    static std::FILE* chat_log_stream(GameConnection& c) { return c.chat_log_.get(); }
-    // Puts the chat log's stream in error the same way on every C runtime: a write to a stream opened for reading
-    // only fails and sets the error (the Microsoft runtime sets none for a read from an append-only stream).
+    // The chat log's writer thread: its open file, putting that in error, and waiting for its lines to be out.
+    static std::FILE* chat_log_stream(GameConnection& c) { return c.chat_log_ ? c.chat_log_->stream_for_test() : nullptr; }
     static void fail_chat_log(GameConnection& c) {
-        c.chat_log_.reset(std::fopen(c.chat_log_open_path_.string().c_str(), "rb"));
-        if (c.chat_log_) std::fputc('x', c.chat_log_.get());
+        if (c.chat_log_) c.chat_log_->fail_for_test();
+    }
+    static void flush_chat_log(GameConnection& c) {
+        if (c.chat_log_) c.chat_log_->flush();
     }
     static void chat(GameConnection& c, std::string text) { c.chat(ChatEvent::Kind::System, std::move(text)); }
     static std::string& safelock(GameConnection& c) { return c.safelock_; }

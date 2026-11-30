@@ -549,7 +549,7 @@ local function body(x, y, w, h, s)
   local canvasDefault = false
   local k, midx, midy, px, py = E.Component(WINDOW,"map.canvas",componentContext,function()
     canvasDefault = true
-    return API.map.DrawZone(mx0, my0, mx1, my1, M.zoom, M.cx, M.cy, labels)
+    return API.map.DrawZone(mx0, my0, mx1, my1, M.zoom, M.cx, M.cy, labels, hovered)
   end)
   ui.PopFont()
   local ccx, ccy = (mx0 + mx1) / 2, (my0 + my1) / 2

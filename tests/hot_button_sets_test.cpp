@@ -4,6 +4,7 @@
 
 #include "core/ini_file.h"
 #include "game/hot_button_sets.h"
+#include "game/hotbuttons.h"
 #include "game/icon_selection.h"
 #include "ui/ui_textures.h"
 
@@ -241,6 +242,19 @@ TEST_CASE("icon selection: caches, the page, the clamp and the range label") {
 }
 
 TEST_CASE("icon grid cells: down each column first when vertical, across rows otherwise, frame by frame") {
+    // A server's UI with more spell icon sheets than stock RoF2's 7: Project Lazarus's A_SpellIcons lists 63, and
+    // Group Spirit of the Wolf Pack's icon 1176 is on the 33rd (UiTextures::spell_icon goes by the animation).
+    {
+        auto wolf = ui::grid_index_cell(1176, 63, 256, 256, 40, 40, false);
+        REQUIRE(wolf);
+        CHECK(wolf->sheet == 33); // 1176 / 36 = 32
+        CHECK(wolf->x == 0);      // cell 24: column 0
+        CHECK(wolf->y == 160);    // row 4
+        CHECK_FALSE(ui::grid_index_cell(1176, 7, 256, 256, 40, 40, false)); // past stock's 7 sheets
+        auto gem = ui::grid_index_cell(2205, 23, 256, 256, 24, 24, false); // and its 23 gem sheets
+        REQUIRE(gem);
+        CHECK(gem->sheet == 23);
+    }
     auto c = ui::grid_index_cell(7, 2, 256, 256, 40, 40, true); // 6 x 6 per frame
     REQUIRE(c);
     CHECK(c->sheet == 1);
@@ -263,4 +277,21 @@ TEST_CASE("icon grid cells: down each column first when vertical, across rows ot
     c = ui::grid_index_cell(2147395600, 2, 46340, 46340, 1, 1, false);
     REQUIRE(c);
     CHECK(c->sheet == 2);
+}
+
+// hotbuttons.ini is read keeping trailing blanks (an imported social line keeps them, IniFile::ValueWhitespace::
+// Preserve); a blank-only button or social name still reads as empty, and only the command lines keep their blanks.
+TEST_CASE("hotbuttons: a blank-only value is empty; only social command lines keep trailing blanks") {
+    IniFile ini;
+    ini.parse("[HotButtons]\nPage1Button3= \nPage1Button4=\t \n[Socials]\nPage1Button1Name=Hail \n"
+              "Page1Button1Line1=/say hi  \nPage1Button2Name=  \nPage1Button2Line1=/sit\n",
+              IniFile::ValueWhitespace::Preserve);
+    game::HotButtonStore store;
+    store.load(ini);
+    CHECK(store.at(0, 0, 2).empty());
+    CHECK(store.at(0, 0, 3).empty());
+    CHECK(store.social(0).name == "Hail");
+    CHECK(store.social(0).lines[0] == "/say hi  ");
+    CHECK(store.social(1).name.empty());
+    CHECK(store.social(1).lines[0].empty());
 }

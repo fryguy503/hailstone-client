@@ -127,7 +127,7 @@ SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const
         if (blood)
             renderer_->set_texture_reader([name = blood->texture, bytes = blood->bytes](const std::string& wanted) {
                 return GameDir::normalize(wanted) == name ? std::optional(*bytes) : std::nullopt;
-            });
+            }, true); // its own shared, immutable copy: safe on the loader's thread
         log::info("spell particles: {} emitter definitions, {} effects, density {:.2f}, opacity {:.2f}",
                   particles_.definitions().size(), effects_.size(), settings_.density, settings_.opacity);
     }
@@ -252,7 +252,7 @@ void SpellParticles::update(net::GameConnection& conn, std::span<const net::Spel
     const auto now_ms = static_cast<std::uint64_t>(clock_ * 1000.0);
     using Kind = net::EffectPacketCue::Kind;
     for (const auto& e : effect_packets) {
-        log::info("effect packet {}: effect {} caster {} target {} ({} / {} / {} ms, full {})", static_cast<int>(e.kind),
+        log::debug("effect packet {}: effect {} caster {} target {} ({} / {} / {} ms, full {})", static_cast<int>(e.kind),
                   e.effect, e.caster, e.target, e.stage1_ms, e.stage1_length_ms, e.stage2_length_ms, e.full);
         switch (e.kind) {
         case Kind::Add:

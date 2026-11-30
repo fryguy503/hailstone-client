@@ -135,17 +135,17 @@ std::optional<InterruptCast> decode_interrupt_cast(const AppPacket& p) {
         v.spawn_id = r.le<std::uint32_t>();
         v.message_id = r.le<std::uint32_t>();
         // InterruptCast_ParseMessageArgs @0x4b7440: NUL-separated arguments;
-        // a missing final terminator still ends the last one.
-        while (!r.empty()) {
-            auto rest = r.bytes(r.remaining());
-            std::string all(reinterpret_cast<const char*>(rest.data()), rest.size());
-            std::size_t pos = 0;
-            while (pos < all.size()) {
-                std::size_t nul = all.find('\0', pos);
-                if (nul == std::string::npos) nul = all.size();
-                v.args.push_back(all.substr(pos, nul - pos));
-                pos = nul + 1;
-            }
+        // a missing final terminator still ends the last one. The message formatter uses %1..%9 only, so at most
+        // kMaxInterruptArgs are kept (Hailstone's limit, as decode_formatted_message's): a packet of NULs would
+        // otherwise become one string per byte.
+        auto rest = r.bytes(r.remaining());
+        std::string_view all(reinterpret_cast<const char*>(rest.data()), rest.size());
+        std::size_t pos = 0;
+        while (pos < all.size() && v.args.size() < kMaxInterruptArgs) {
+            std::size_t nul = all.find('\0', pos);
+            if (nul == std::string_view::npos) nul = all.size();
+            v.args.emplace_back(all.substr(pos, nul - pos));
+            pos = nul + 1;
         }
         while (!v.args.empty() && v.args.back().empty()) v.args.pop_back();
         return v;

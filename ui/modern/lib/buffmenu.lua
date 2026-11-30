@@ -1,7 +1,8 @@
--- The menu a buff icon opens on a right click, shared by the buff trays (lib/bufftray.lua), the target window
--- (target.lua) and the pet window (lib/pet.lua): the spell's information (hs.ShowSpell), Add to Blocked Buffs (the
--- Blocked Buffs window's own Add on the spell's id: the server stops landing it) or Add to Blocked Pet Spells (the
--- Blocked Pet Buffs window's), and Remove for the player's own buffs and removable pet buffs.
+-- The menu a buff icon opens on a right click (an Alt + left click shows the spell's information alone), shared by
+-- the buff trays (lib/bufftray.lua), the target window (target.lua) and the pet window (lib/pet.lua): the spell's
+-- information (hs.ShowSpell), Add to Blocked Buffs (the Blocked Buffs window's own Add on the spell's id: the server
+-- stops landing it) or Add to Blocked Pet Spells (the Blocked Pet Buffs window's), and Remove for the player's own
+-- buffs and removable pet buffs.
 -- Keep the selected spell, and for a pet its entity and server slot, while the menu is open.
 local API = hs.UI
 local M = {}
@@ -24,10 +25,15 @@ end
 
 -- M.Hint(opts)   the tooltip's last line, for the same opts
 function M.Hint(opts, b)
-  if canRemove(opts, b) then return "Right-click for info, block or remove" end
-  if opts and opts.block == "pet" then return "Right-click for info or block pet spells" end
-  if opts and opts.block == "buff" then return "Right-click for info or block" end
-  return "Right-click for info"
+  if canRemove(opts, b) then return "Right-click or Alt+click for info, block or remove" end
+  if opts and opts.block == "pet" then return "Right-click or Alt+click for info or block pet spells" end
+  if opts and opts.block == "buff" then return "Right-click or Alt+click for info or block" end
+  return "Right-click or Alt+click for info"
+end
+
+-- M.Inspect(b)   the buff's spell display (the menu's Spell Info), for a left click with Alt
+function M.Inspect(b)
+  if b and b.spell and b.spell ~= 0 then API.spells.Show(b.spell) end
 end
 
 local function stillInSlot(window, b)

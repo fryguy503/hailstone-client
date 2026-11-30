@@ -4,6 +4,8 @@
 // known (core/asset_folder_choice.h). The player chooses a folder with the system's folder dialog, from the
 // folders chosen before, or by typing it; Continue is offered once the folder passes validate_asset_folder().
 
+#include <chrono>
+#include <utility>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -50,7 +52,14 @@ struct AssetPickerView {
     std::string conflict;            // why the folder cannot be used although it passed the check (data_folder_conflict)
     bool cancel = false;             // Cancel in place of Quit: the game goes on with its folder (the login screen's)
     bool window_closed = false;      // run_asset_picker ended because the window was closed
+    // Which recent folders are not there any more, looked at once a second rather than every frame.
+    std::vector<std::pair<std::string, bool>> recent_gone;
+    std::chrono::steady_clock::time_point recent_checked{};
 };
+
+// Whether the recent folder `path` is not there any more, from view.recent_gone, which is looked at again when it is
+// a second old (or does not list `path`).
+bool recent_folder_gone(AssetPickerView& view, const std::string& path, std::chrono::steady_clock::time_point now);
 
 enum class AssetPickerAction { None, Browse, Continue, Quit };
 

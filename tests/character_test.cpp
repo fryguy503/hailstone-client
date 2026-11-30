@@ -1402,7 +1402,7 @@ TEST_CASE("hero's forge aliases bypass colliding WLD armor parts while held item
     CharacterLibrary library({source});
     library.set_eqg_store(std::make_shared<EqgCharacterStore>(GameDir(dir.path())));
     auto data = std::make_shared<game::AppearanceData>();
-    data->new_armor_filter = game::kNewArmorAllBits;
+    data->set_new_armor_filter(game::kNewArmorAllBits);
     data->new_armor.parse_tags("5000\tHUM\t1\t\t-1\t1\t\n5001\tHUM\t3\t\t-1\t1\t\n");
     library.set_appearance_data(data);
     auto model = library.model("HUM");
@@ -1460,7 +1460,7 @@ TEST_CASE("modern hero's forge real assets resolve Celestial and Holiday armor s
     CHECK_FALSE(compatible_robe.surface_maps);
     auto library = CharacterLibrary::load(GameDir(modern_dir), "", true);
     auto data = std::make_shared<game::AppearanceData>(*library.appearance_data());
-    data->new_armor_filter = game::kNewArmorAllBits;
+    data->set_new_armor_filter(game::kNewArmorAllBits);
     library.set_appearance_data(data);
     for (const auto& [code, slot, hero] : std::array{std::tuple{"HIF", 1u, 28507u}, std::tuple{"BAF", 4u, 71004u}}) {
         CAPTURE(code);

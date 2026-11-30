@@ -4,9 +4,12 @@
 // split, sell-select while a merchant is open, drop into a trade, bank moves, loot).
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdlib>
 #include <format>
+#include <optional>
+#include <string>
 
 #include <imgui.h>
 
@@ -143,9 +146,12 @@ bool alt_currency_select_row(UiHost& host, int row) {
 }
 
 bool alt_currency_reclaim_button(UiHost& host) {
-    // Reclaim: the cursor's item of the picked currency back into it (OP_AltCurrencyReclaim).
+    // Reclaim: every item of the picked currency the player carries back into it, as RoF2's does: one
+    // OP_AltCurrencyReclaim with the flag set, and the server takes them all (worn, general slots and bags, cursor;
+    // EQEmu Handle_OP_AltCurrencyReclaim's NukeItem). Sent while the button is enabled
+    // (Send_OP_AltCurrencyReclaim_00690820 tests it): the currency has an item, carried or not.
     const auto* a = host.conn ? host.conn->selected_alt_currency() : nullptr;
-    if (!a) return false;
+    if (!a || a->entry.item_id == 0) return false;
     host.conn->alt_currency_reclaim(a->entry.id, 0, true);
     return true;
 }
@@ -202,7 +208,10 @@ public:
             const auto* a = c.selected_alt_currency();
             out.enabled = a && a->amount > 0 && !c.inventory().cursor();
         } else if (id == "AltCurr_ReclaimButton") {
-            out.enabled = c.selected_alt_currency() && c.inventory().cursor();
+            // CInventoryWnd 0x690100 (0x6903a2-0x690402): enabled whenever the picked currency's entry has an item
+            // id (FUN_007f7ef0 returns its +0xc, tested >= 1), whether any of it is carried or not.
+            const auto* a = c.selected_alt_currency();
+            out.enabled = a && a->entry.item_id != 0;
         } else if (id == "AltCurr_DisplayMissingButton") {
             out.checked = c.alt_currency_show_missing();
         } else if (id == kAutoInventoryChild) {
@@ -212,7 +221,7 @@ public:
 
     // The Alt. Currency page (not decoded; EQEmu's OP_AltCurrency): icon, name and amount per currency the server
     // listed as shown (Display Missing adds the ones at 0). Create Item takes some out onto the cursor (the quantity
-    // dialog, at most a stack), Reclaim puts the cursor's currency item back (OP_AltCurrencyReclaim). A name is dbstr
+    // dialog, at most a stack), Reclaim puts every carried item of it back (OP_AltCurrencyReclaim). A name is dbstr
     // type 0x12 of the currency id (CInventoryWnd's list fill), "Currency <n>" when the game folder has none.
     const ListData* list(UiHost& host, std::string_view id) override {
         if (!host.conn || id != "AltCurr_PointList") return nullptr;
@@ -259,7 +268,7 @@ public:
         }
         else if (id == "DoneButton" || id == "IW_DoneButton") open_ = false;
         else if (id == "AltCurr_DisplayMissingButton") c.set_alt_currency_show_missing(!c.alt_currency_show_missing());
-        else if (id == "AltCurr_ReclaimButton") alt_currency_reclaim_button(host);
+        else if (id == "AltCurr_ReclaimButton") return alt_currency_reclaim_button(host); // false: refused, not sent
         else if (id == "AltCurr_CreateItemButton") alt_currency_create_button(host);
         else if (int m = index_after(id, "IW_Money"); m >= 0 && m < 4)
             inventory_money_click(host, m, merchant_);
@@ -292,14 +301,48 @@ private:
 // bank window opening itself has no known sound to put on a volume (docs/todo.md, docs/unknowns.md).
 bool in_bank_slot(const net::ItemSlot& s) { return s.type == net::kInvBank || s.type == net::kInvSharedBank; }
 
-// The open containers, in the order they opened ("Bag1" is the first). A container closes when its bag leaves
-// its slot.
+// The bag windows, one per slot a bag opens from, each named after its slot (Hailstone's names): a bag always opens
+// in its slot's window, whose place and size are kept by name, so it comes back where it was left. The original's
+// windows are a pool (CContainerMgr's CContainerWnds; which one a bag gets is not traced) that a pack does not have to
+// copy: the place a player gives a bag belongs to the bag's slot. A slot with no window here (a bag in a world
+// container or a trade slot) does not open. A larger bank needs only a larger count.
+struct BagFamily {
+    std::string_view prefix;
+    std::int16_t type;
+    std::int16_t first_slot;
+    int count;
+};
+constexpr BagFamily kBagFamilies[] = {
+    {"Pack", net::kInvPossessions, net::kSlotGeneral1, net::kSlotGeneral10 - net::kSlotGeneral1 + 1},
+    {"BankPack", net::kInvBank, 0, game::kBankSlotsBig},
+    {"SharedBankPack", net::kInvSharedBank, 0, game::kSharedBankSlots},
+};
+
+// The window of the bag in top-level slot `s`, as its family and number (1-based), if it has one.
+std::optional<std::pair<const BagFamily*, int>> bag_window_of(const net::ItemSlot& s) {
+    if (!s.top_level()) return std::nullopt;
+    for (const BagFamily& f : kBagFamilies) {
+        const int n = s.slot - f.first_slot + 1;
+        if (s.type == f.type && n >= 1 && n <= f.count) return std::pair{&f, n};
+    }
+    return std::nullopt;
+}
+
+net::ItemSlot bag_window_slot(const BagFamily& f, int n) {
+    return net::ItemSlot{f.type, static_cast<std::int16_t>(f.first_slot + n - 1), -1, -1, 0, 0};
+}
+
+// The open containers, in no order: each shows in its slot's window. A container closes when its bag leaves its
+// slot.
 struct Containers {
-    // An open container and the bag type it had when it opened: the close wave uses that type, never whatever
-    // stands in the slot at closing time (CContainerMgr::CloseContainer @0x65d2f0, whose wave plays at 0x65d180).
+    // An open container, the bag it opened on (its item id and serial), and the bag type it had then: the close
+    // wave uses that type, never whatever stands in the slot at closing time (CContainerMgr::CloseContainer
+    // @0x65d2f0, whose wave plays at 0x65d180).
     struct OpenBag {
         net::ItemSlot slot;
         std::uint32_t type = 0;
+        std::uint32_t item_id = 0;
+        std::string serial;
     };
     std::vector<OpenBag> open;
     // CInvSlotMgr +0x2010: set by CloseAllBags, cleared by OpenAllBags; TOGGLE_INV_BAGS (0x6989e0) opens while
@@ -313,7 +356,19 @@ struct Containers {
             if (o.slot.same(s)) return &o;
         return nullptr;
     }
-    void add(const net::ItemSlot& s, std::uint32_t type) { open.push_back({s, type}); }
+    // Opens `s` (holding `bag`). False for a slot with no window (bag_window_of).
+    bool add(const net::ItemSlot& s, const net::Item* bag) {
+        if (!bag_window_of(s)) return false;
+        open.push_back({s, bag ? bag->bag_type : 0u, bag ? bag->id : 0u, bag ? bag->serial : std::string()});
+        return true;
+    }
+    // Whether `bag` is the bag `o` opened on. A bag swapped into the slot (the cursor's bag put down on it) is a
+    // different one: the original's pick-up of the open bag closes its container (CInvSlot::HandleLButtonUp
+    // @0x695670), and a swap picks it up.
+    static bool same_bag(const OpenBag& o, const net::Item& bag) {
+        if (bag.id != o.item_id) return false;
+        return o.serial.empty() || bag.serial.empty() || bag.serial == o.serial;
+    }
     // Closes `s` if it is open, with the type it opened with.
     std::optional<std::uint32_t> close(const net::ItemSlot& s) {
         for (auto it = open.begin(); it != open.end(); ++it)
@@ -337,16 +392,25 @@ struct Containers {
         bank_serial = serial;
         // A container whose bag left its slot closes as well, with the close wave of the bag it opened with: the
         // original closes it through CloseContainer, which always plays (a picked-up bag, CInvSlot::HandleLButtonUp
-        // @0x695670; the server's removal, Handle_OP_MoveItem_Apply @0x4c1ba0).
+        // @0x695670; the server's removal, Handle_OP_MoveItem_Apply @0x4c1ba0). So does one whose slot now holds
+        // another bag (same_bag).
         std::erase_if(open, [&](const OpenBag& o) {
             bool gone = in_bank_slot(o.slot) && !c.bank();
             if (!gone) {
                 const net::Item* bag = c.inventory().at(o.slot);
-                gone = !bag || !bag->is_bag();
+                gone = !bag || !bag->is_bag() || !same_bag(o, *bag);
             }
             if (gone) c.container_sound(o.type, false, in_bank_slot(o.slot));
             return gone;
         });
+        // Hailstone: a tradeskill window showing a bag that is no longer in its slot closes too, so that its
+        // Combine never names one bag's id with another's slot (the original's handling is not traced:
+        // docs/unknowns.md).
+        const auto& t = c.tradeskill();
+        if (t.open && !t.world) {
+            const net::Item* bag = c.inventory().at(t.container_slot);
+            if (!bag || !bag->is_bag() || bag->id != t.container_id) c.close_tradeskill();
+        }
     }
 };
 
@@ -381,7 +445,7 @@ void toggle_container(UiHost& host, const net::ItemSlot& s) {
         host.conn->open_tradeskill_bag(s);
         return;
     }
-    cs.add(s, bag ? bag->bag_type : 0);
+    if (!cs.add(s, bag)) return; // a slot with no bag window
     if (bag && host.conn) host.conn->container_sound(bag->bag_type, true, in_bank_slot(s));
 }
 
@@ -397,10 +461,8 @@ void open_all_bags(UiHost& host) {
         for (std::int16_t g = net::kSlotGeneral1; g <= net::kSlotGeneral10; ++g) {
             net::ItemSlot s = net::ItemSlot::possessions(g);
             const net::Item* bag = host.conn->inventory().at(s);
-            if (bag && bag->is_bag() && bag->placeable_flags() == 0 && !container_open(s)) {
-                cs.add(s, bag->bag_type);
+            if (bag && bag->is_bag() && bag->placeable_flags() == 0 && !container_open(s) && cs.add(s, bag))
                 host.conn->container_sound(bag->bag_type, true);
-            }
         }
     }
     cs.all_closed = false;
@@ -416,6 +478,21 @@ void close_all_bags(UiHost& host) {
 }
 
 void reset_containers() { containers() = Containers{}; }
+
+int bag_window_place(std::string_view name) {
+    int place = 0;
+    for (const BagFamily& f : kBagFamilies) {
+        if (name.size() > f.prefix.size() && name.substr(0, f.prefix.size()) == f.prefix) {
+            const std::string_view digits = name.substr(f.prefix.size());
+            int n = 0;
+            auto [p, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n);
+            if (ec == std::errc() && p == digits.data() + digits.size() && digits[0] != '0' && n >= 1 && n <= f.count)
+                return place + n - 1;
+        }
+        place += f.count;
+    }
+    return -1;
+}
 
 // Once a frame: a container closes when the bank window hides or its bag leaves its slot (Containers::prune), so
 // that the close wave plays even when no key or click asks for it.
@@ -439,10 +516,8 @@ void toggle_all_bank_bags(UiHost& host) {
             for (std::int16_t i = 0; i < slots; ++i) {
                 net::ItemSlot s{type, i, -1, -1, 0, 0};
                 const net::Item* bag = host.conn->inventory().at(s);
-                if (bag && bag->is_bag() && bag->placeable_flags() == 0 && !container_open(s)) {
-                    cs.add(s, bag->bag_type);
+                if (bag && bag->is_bag() && bag->placeable_flags() == 0 && !container_open(s) && cs.add(s, bag))
                     host.conn->container_sound(bag->bag_type, true, true);
-                }
             }
         };
         open(net::kInvBank, host.conn->bank()->slots);
@@ -462,14 +537,15 @@ namespace {
 
 class BagWindow : public StockWindow {
 public:
-    explicit BagWindow(int n) : StockWindow("Bag" + std::to_string(n), false), n_(n) {}
+    BagWindow(const BagFamily& f, int n)
+        : StockWindow(std::string(f.prefix) + std::to_string(n), false), slot_(bag_window_slot(f, n)) {}
 
+    // Its slot while the bag there is open.
     const net::ItemSlot* slot(UiHost& host) {
         if (!host.conn) return nullptr;
         auto& cs = containers();
         cs.prune(*host.conn);
-        return n_ - 1 < static_cast<int>(cs.open.size()) ? &cs.open[static_cast<std::size_t>(n_ - 1)].slot
-                                                         : nullptr;
+        return cs.find(slot_) ? &slot_ : nullptr;
     }
     const net::ItemSlot* bag_slot(UiHost& host) override { return slot(host); }
     const net::Item* bag(UiHost& host) {
@@ -526,7 +602,7 @@ public:
     }
 
 private:
-    int n_;
+    net::ItemSlot slot_;
 };
 
 // The open world container (a tradeskill object in the zone, OP_ClickObjectAction) in its own window, when it has one
@@ -993,6 +1069,13 @@ public:
         auto s = slot_of(id);
         return s && host.conn ? host.conn->inventory().at(*s) : nullptr;
     }
+    // A bank slot past the open bank's count takes no Alt + left click (InvSlot_IsBankSlotBeyondLimit @00694140).
+    bool alt_left_shows(UiHost& host, std::string_view id) override {
+        auto s = slot_of(id);
+        if (!s) return true;
+        if (!shown(host)) return false;
+        return s->type != net::kInvBank || s->slot < host.conn->bank()->slots;
+    }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool outside) override {
         if (!shown(host)) return false;
         auto& c = *host.conn;
@@ -1192,7 +1275,7 @@ bool item_left_held(UiHost& host, const net::ItemSlot& slot) {
     const auto& coins = host.conn->cursor_coins();
     if (inv.cursor() || std::any_of(coins.begin(), coins.end(), [](std::uint32_t c) { return c != 0; })) return false;
     const UiKeys keys = ui_keys();
-    auto b = game::inventory_hot_button(slot, inv.at(slot), keys.shift || keys.ctrl);
+    auto b = game::inventory_hot_button(slot, inv.at(slot), keys.alt); // GetKeyboardFlags & 0xc
     if (!b) return false;
     host.cursor_button = std::move(*b);
     ++host.cursor_serial;
@@ -1359,10 +1442,7 @@ public:
             if (world) c.show_world_container_window();
             else c.close_tradeskill();
             auto& cs = containers();
-            if (!world && cs.find(bag) == nullptr) {
-                const net::Item* bag_item = c.inventory().at(bag);
-                cs.add(bag, bag_item ? bag_item->bag_type : 0);
-            }
+            if (!world && cs.find(bag) == nullptr) cs.add(bag, c.inventory().at(bag));
         } else if (id == "CloseButton") c.close_tradeskill();
         else return false;
         return true;
@@ -1432,7 +1512,8 @@ void add_item_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     ParcelPage* parcels = merchant.get(); // both windows live in `out`, for as long as each other
     out.push_back(std::make_unique<TradeskillWindow>());
     out.push_back(std::make_unique<InventoryWindow>(parcels));
-    for (int n = 1; n <= 36; ++n) out.push_back(std::make_unique<BagWindow>(n));
+    for (const BagFamily& f : kBagFamilies)
+        for (int n = 1; n <= f.count; ++n) out.push_back(std::make_unique<BagWindow>(f, n));
     out.push_back(std::make_unique<WorldContainerWindow>());
     out.push_back(std::make_unique<LootWindow>());
     out.push_back(std::move(merchant));

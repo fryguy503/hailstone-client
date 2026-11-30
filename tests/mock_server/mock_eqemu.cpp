@@ -367,8 +367,8 @@ void MockEqServer::send_world_hello(bool zoning) {
     auto bytes = log.take();
     bytes[8] = std::byte{1};  // enable_FV
     for (int k = 0; k < 4; ++k) bytes[0x18 + k] = static_cast<std::byte>(config.log_server_spell_scribe >> (8 * k));
-    const char name[] = "mock";
-    for (std::size_t i = 0; i < sizeof name - 1; ++i) bytes[36 + i] = static_cast<std::byte>(name[i]);
+    const std::string& name = config.world_short_name; // EQEmu: WorldConfig ShortName (world/client.cpp)
+    for (std::size_t i = 0; i < name.size() && i < 31; ++i) bytes[36 + i] = static_cast<std::byte>(name[i]);
     world.send_reliable(AppPacket(to_wire(Op::LogServer), std::move(bytes)));
     world.send_reliable(AppPacket(to_wire(Op::ApproveWorld), std::vector<std::byte>(544)));
     ByteWriter e;

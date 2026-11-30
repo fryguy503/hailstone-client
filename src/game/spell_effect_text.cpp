@@ -1168,10 +1168,14 @@ std::string spell_effect_text(const SpellData& spell, int slot, const SpellEffec
         out += f_max(name, value, max);
         break;
     case SPA_STACKING_BLOCK:
-        out += f_stacking(name, base2, value, max, spa, effect_name(base));
-        break;
     case SPA_STRIP_VIRTUAL_SLOT:
-        out += f_stacking(name, calc - 200, value, max > 1000 ? max - 1000 : max, spa, effect_name(base));
+        if (ctx.rof2_stacking && calc > 200 && calc <= 200 + static_cast<int>(spell.effect.size())) {
+            out += f_stacking(name, calc - 200, max, max, spa, effect_name(base));
+        } else if (spa == SPA_STACKING_BLOCK) {
+            out += f_stacking(name, base2, value, max, spa, effect_name(base));
+        } else {
+            out += f_stacking(name, calc - 200, value, max > 1000 ? max - 1000 : max, spa, effect_name(base));
+        }
         break;
     case SPA_DIVINE_INTERVENTION:
         out += f_extra(name,

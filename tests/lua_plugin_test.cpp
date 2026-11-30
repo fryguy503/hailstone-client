@@ -125,7 +125,8 @@ hs.hooks{
   item_right_click = function(slot) return slot.slot == 33 end,
   reuse_focus_dropped = function(id) return id == 4498 end,
   map_spawn = function(s)
-    if s.id == 10 then return {color = 0x123456, layer = 7, label = s.name .. '!'} end
+    if s.id == 10 then return {color = 0x123456, layer = 7, label = s.name .. '!', hover_label = true} end
+    if s.id == 13 then return {label = 'Corpse', hover_label = 1} end
     return s.id == 11
   end,
 }
@@ -324,6 +325,36 @@ end)
     h.scripts->pulse(); // deferred VM cleanup after the in-flight callback returned
     CHECK(h.canvas.empty());
     CHECK(h.canvas.frame(frame).empty());
+}
+
+// A name given again lets go of the function it replaced: otherwise a script that registers in a loop keeps every
+// old closure (and what it holds) in its registry until it runs out of memory.
+TEST_CASE("Lua plugin: ui_function and option given again let go of the functions they replaced") {
+    Host h;
+    h.write("again/init.lua", R"lua(
+local hs = require('hailstone')
+local seen = setmetatable({}, {__mode = 'k'})
+local function watch(f) seen[f] = true return f end
+for i = 1, 50 do
+  hs.ui_function('label', watch(function() return 'label ' .. i end))
+  hs.option{name = 'mode', min = 0, max = 3, get = watch(function() return i % 4 end), set = watch(function(v) end)}
+end
+hs.ui_function('alive', function()
+  collectgarbage() collectgarbage()
+  local n = 0
+  for _ in pairs(seen) do n = n + 1 end
+  return n
+end)
+)lua");
+    REQUIRE(h.scripts->run("again", {}));
+    h.scripts->pulse();
+    REQUIRE(h.scripts->running("again"));
+    auto label = h.bridge.call("again", "label", {});
+    REQUIRE(label);
+    CHECK(label->s == "label 50");
+    auto alive = h.bridge.call("again", "alive", {});
+    REQUIRE(alive);
+    CHECK(alive->i == 3); // the last label, get and set: the 147 replaced ones were collected
 }
 
 TEST_CASE("Lua plugin: managed installed add-ons start disable update and remove without script commands") {
@@ -724,6 +755,19 @@ TEST_CASE("Lua plugin: map policy requires UI and malformed plain fields abstain
     CHECK(h.chain.empty());CHECK(h.printed_part("ui"));
 }
 
+TEST_CASE("Lua plugin: block_fast_camp turns the client's Fast Camp off while the script is active") {
+    Host h;
+    net::GameConnection& c = *h.world.conn;
+    h.write("camp.lua", "local hs = require('hailstone')\nhs.set_flag('block_fast_camp')\n");
+    REQUIRE(h.scripts->run("camp", {}));
+    h.scripts->pulse();
+    CHECK(h.chain.block_client_fast_camp(c));
+    CHECK_FALSE(h.chain.solo_adventure(c));
+    REQUIRE(h.scripts->stop("camp"));
+    h.scripts->pulse();
+    CHECK_FALSE(h.chain.block_client_fast_camp(c));
+}
+
 TEST_CASE("Lua plugin: the hailstone module's extension, packets, UI and readers; it stays after its main chunk") {
     Host h;
     net::GameConnection& c = *h.world.conn;
@@ -769,11 +813,18 @@ TEST_CASE("Lua plugin: the hailstone module's extension, packets, UI and readers
     CHECK(rat->rgb == 0x123456u);
     CHECK(rat->layer == 3);
     CHECK(rat->label == "a_rat01!");
+    CHECK(rat->hover_label);
     auto fippy = h.chain.map_spawn(c, spawns.at(11), d);
     REQUIRE(fippy);
     CHECK(fippy->rgb == 0xff0000u);
     CHECK(fippy->label == "x");
+    CHECK_FALSE(fippy->hover_label);
     CHECK_FALSE(h.chain.map_spawn(c, spawns.at(12), d));
+    // Only a boolean opts in.
+    auto corpse = h.chain.map_spawn(c, spawns.at(13), d);
+    REQUIRE(corpse);
+    CHECK(corpse->label == "Corpse");
+    CHECK_FALSE(corpse->hover_label);
     game::SpellData s7, s8;
     s7.id = 7;
     s8.id = 8;

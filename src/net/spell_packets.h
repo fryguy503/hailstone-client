@@ -79,6 +79,7 @@ std::optional<BeginCast> decode_begin_cast(const AppPacket& p);
 // OP_InterruptCast, zone → client (InterruptCast_Struct): u32 spawn id, u32
 // eqstr id, then optional NUL-terminated arguments (EQEmu sends the caster's
 // name for the "others" message; none for the caster's own).
+inline constexpr std::size_t kMaxInterruptArgs = 9; // the formatter's %1..%9; any further argument is dropped
 struct InterruptCast {
     std::uint32_t spawn_id = 0;
     std::uint32_t message_id = 0;

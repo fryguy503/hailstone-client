@@ -1,8 +1,9 @@
 // Asset-free hidden-window Vulkan smoke probe. This checks actual generic
-// pipeline/record/submit/present outcomes and PNG color/depth readback; it does
-// not exercise server protocols, terrain projection or live encounters.
+// pipeline/record/submit/present outcomes and PNG color/depth readback. The
+// optional decal fixture exercises depth projection onto synthetic scenery.
 //
 // world_geometry_probe SHADER_DIR [OUTPUT.png] [MSAA=1] [fsr1|taa|fsr3|taa-fg]
+// world_geometry_probe SHADER_DIR OUTPUT.png MSAA MODE --decals
 #include <array>
 #include <algorithm>
 #include <charconv>
@@ -19,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -35,6 +37,7 @@
 #include "platform/paths.h"
 #include "platform/window.h"
 #include "render/vk_context.h"
+#include "render/world_decal_renderer.h"
 #include "render/world_geometry_renderer.h"
 #include "plugin/world_geometry.h"
 #include "probe_surface_renderer.h"
@@ -183,6 +186,75 @@ void occluder(const render::FrameInfo& frame) {
 
 using Rgb = std::array<unsigned, 3>;
 
+std::vector<game::WorldGeometryVertex> decal_surfaces() {
+    constexpr std::array<float, 4> gray{0.22f, 0.22f, 0.22f, 1.0f};
+    std::vector<game::WorldGeometryVertex> vertices;
+    const auto append = [&](auto surface) { vertices.insert(vertices.end(), surface.begin(), surface.end()); };
+
+    // Leave a square hole in the circle's footprint.
+    append(quad(-9, -6, -6.9f, 6, 0, gray));
+    append(quad(-6.05f, -6, 9, 6, 0, gray));
+    append(quad(-6.9f, -6, -6.05f, 1.45f, 0, gray));
+    append(quad(-6.9f, 2.25f, -6.05f, 6, 0, gray));
+
+    auto ramp = quad(-3.4f, -5.0f, -0.8f, -1.1f, 0, gray);
+    for (auto& vertex : ramp) vertex.position[2] = (vertex.position[0] + 3.4f) * 0.5f;
+    append(ramp);
+
+    // The circle straddles a wall and an upper floor. The wall reaches into the
+    // allowed Z range, so rejecting it requires the depth slope check.
+    auto wall = quad(1.2f, 0, 3.7f, 2.25f, 0, {0.42f, 0.42f, 0.42f, 1.0f});
+    for (auto& vertex : wall) {
+        const float y = vertex.position[0];
+        vertex.position = {-5.7f, y, vertex.position[1]};
+    }
+    append(wall);
+    append(quad(-5.7f, 3.25f, -4.1f, 4.7f, 2.8f, {0.63f, 0.63f, 0.63f, 1.0f}));
+    return vertices;
+}
+
+std::array<HailstoneWorldDecal, 5> decal_fixture(std::uint64_t frame) {
+    const auto make = [&](std::uint32_t shape, glm::vec2 origin) {
+        HailstoneWorldDecal decal{};
+        decal.size = sizeof(decal);
+        decal.frame = frame;
+        decal.epoch = 1;
+        decal.tag = 100 + shape;
+        decal.revision = 1;
+        decal.shape = shape;
+        decal.flags = HAILSTONE_WORLD_DECAL_FILL | HAILSTONE_WORLD_DECAL_OUTLINE;
+        decal.origin[0] = origin.x;
+        decal.origin[1] = origin.y;
+        decal.forward[0] = 1.0f;
+        decal.min_z = -0.5f;
+        decal.max_z = 1.8f;
+        decal.edge_width = 0.12f;
+        decal.fill[0] = decal.edge[0] = 1.0f;
+        decal.fill[3] = 0.72f;
+        decal.edge[3] = 1.0f;
+        decal.progress = 0.5f;
+        return decal;
+    };
+
+    auto circle = make(HAILSTONE_WORLD_DECAL_CIRCLE, {-5.0f, 2.7f});
+    circle.radius = 2.1f;
+    auto donut = make(HAILSTONE_WORLD_DECAL_DONUT, {-3.6f, -3.2f});
+    donut.radius = 2.0f;
+    donut.inner_radius = 0.85f;
+    auto cone = make(HAILSTONE_WORLD_DECAL_CONE, {2.8f, -3.4f});
+    cone.radius = 2.8f;
+    cone.half_angle = 0.5f;
+    auto box = make(HAILSTONE_WORLD_DECAL_BOX, {4.3f, 2.7f});
+    box.forward[0] = 0.6f;
+    box.forward[1] = 0.8f;
+    box.half_length = 1.8f;
+    box.half_width = 0.8f;
+    auto cross = make(HAILSTONE_WORLD_DECAL_CROSS, {0.2f, 2.8f});
+    cross.half_length = 1.6f;
+    cross.half_width = 0.42f;
+    return {circle, donut, cone, box, cross};
+}
+
 std::vector<game::WorldGeometryVertex> read_vertices(const fs::path& path) {
     std::ifstream input(path);
     require(input.good(), "could not open the triangle fixture");
@@ -228,7 +300,7 @@ Rgb sample(const assets::Image& image, std::uint32_t x_percent, std::uint32_t y_
     return pixel(image, image.width * x_percent / 100, image.height * y_percent / 100);
 }
 
-void verify_png(const fs::path& path, std::uint32_t sample_count, bool temporal) {
+assets::Image load_probe_png(const fs::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     require(file.good(), "screenshot was not written");
     const auto size = file.tellg();
@@ -243,23 +315,71 @@ void verify_png(const fs::path& path, std::uint32_t sample_count, bool temporal)
     require(image->format == assets::PixelFormat::RGBA8 && image->width >= 320 && image->height >= 240 &&
                 !image->mips.empty() && image->mips.front().size() == std::size_t{image->width} * image->height * 4,
             "unexpected screenshot image layout");
+    return std::move(*image);
+}
+
+void verify_decal_png(const fs::path& path, const glm::mat4& view_projection) {
+    const auto image = load_probe_png(path);
+    const auto check = [&](glm::vec3 position, bool marked, unsigned gray, const char* name) {
+        const glm::vec4 clip = view_projection * glm::vec4(position, 1.0f);
+        const glm::vec2 uv = glm::vec2(clip) / clip.w * glm::vec2(0.5f, -0.5f) + 0.5f;
+        require(uv.x > 0.0f && uv.x < 1.0f && uv.y > 0.0f && uv.y < 1.0f,
+                "decal fixture sample lies outside the readback");
+        const auto color = pixel(image, static_cast<std::uint32_t>(uv.x * static_cast<float>(image.width)),
+                                 static_cast<std::uint32_t>(uv.y * static_cast<float>(image.height)));
+        const bool red = color[0] > 100 && color[0] > color[1] + 40 && color[0] > color[2] + 40;
+        const bool expected_surface = std::all_of(color.begin(), color.end(), [gray](unsigned channel) {
+            return std::abs(static_cast<int>(channel) - static_cast<int>(gray)) <= 20;
+        });
+        if (marked ? !red : !expected_surface) {
+            std::fprintf(stderr, "decal fixture %s expected mark=%u or gray=%u, read %u,%u,%u\n",
+                         name, marked ? 1u : 0u, gray, color[0], color[1], color[2]);
+            throw std::runtime_error("decal fixture pixel mismatch");
+        }
+        return color;
+    };
+
+    check({-4.1f, 2.7f, 0}, true, 0, "circle on flat floor");
+    check({-5.7f, 2.6f, 1.1f}, false, 107, "wall within the decal height range");
+    check({-4.9f, 3.75f, 2.8f}, false, 161, "upper floor outside the height range");
+    check({-6.47f, 1.85f, 0}, false, 0, "hole in the floor");
+    check({-2.25f, -3.2f, 0.575f}, true, 0, "donut on a ramp");
+    check({-5.0f, -3.2f, 0}, true, 0, "donut on flat floor");
+    check({-3.66f, -3.2f, 0}, false, 56, "donut hole");
+    const auto cone_fill = check({4.5f, -3.4f, 0}, true, 0, "cone in front of its tip");
+    const auto cone_progress = check({3.5f, -3.4f, 0}, true, 0, "cone progress fill");
+    require(cone_progress[1] > cone_fill[1] + 20, "cone progress failed to distinguish its active fill");
+    check({1.4f, -3.4f, 0}, false, 56, "behind the cone tip");
+    check({4.6f, -2.04f, 0}, false, 56, "outside the cone angle");
+    check({4.96f, 3.58f, 0}, true, 0, "rotated rectangle");
+    check({4.3f, 2.7f, 0.75f}, false, 200, "foreground actor within the rectangle");
+    check({3.15f, 3.5f, 0}, false, 56, "outside the rotated rectangle");
+    check({1.4f, 2.8f, 0}, true, 0, "cross forward arm");
+    check({0.2f, 3.85f, 0}, true, 0, "cross perpendicular arm");
+    check({1.07f, 3.7f, 0}, false, 56, "open cross corner");
+    std::printf("decal readback PASS %ux%u five shapes, ramp, wall, floor hole, upper floor and actor occlusion\n",
+                image.width, image.height);
+}
+
+void verify_png(const fs::path& path, std::uint32_t sample_count, bool temporal) {
+    const auto image = load_probe_png(path);
     // Both triangle windings at left are red. The right quad's 0.5 alpha is
     // blended in linear light, then sRGB encoded by the existing post pass.
     for (auto point : {std::array<std::uint32_t, 2>{15, 40}, std::array<std::uint32_t, 2>{25, 60}}) {
-        const auto red = sample(*image, point[0], point[1]);
+        const auto red = sample(image, point[0], point[1]);
         require(red[0] > 230 && red[1] < 40 && red[2] < 40, "a colored triangle or winding is missing");
     }
-    const auto green = sample(*image, 78, 45);
+    const auto green = sample(image, 78, 45);
     require(green[0] < 40 && green[1] > 150 && green[1] < 220 && green[2] < 40,
             "linear alpha blend readback did not match");
-    const auto hidden = sample(*image, 50, 30);
+    const auto hidden = sample(image, 50, 30);
     require(hidden[0] > 70 && hidden[0] < 130 && hidden[1] > 70 && hidden[1] < 130 &&
                 hidden[2] > 70 && hidden[2] < 130,
             "geometry behind the depth plane was not occluded");
-    const auto front = sample(*image, 50, 70);
+    const auto front = sample(image, 50, 70);
     require(front[0] < 40 && front[1] > 230 && front[2] > 230,
             "geometry in front of the depth plane is missing");
-    const auto control = sample(*image, 50, 88);
+    const auto control = sample(image, 50, 88);
     require(control[0] < 10 && control[1] < 10 && control[2] < 10,
             "the line's background control pixel is not black");
     // A one-pixel line need not cover every MSAA sample. Resolve averages the
@@ -275,19 +395,19 @@ void verify_png(const fs::path& path, std::uint32_t sample_count, bool temporal)
     const auto line_minimum = temporal ? 64u : static_cast<unsigned>(std::floor(encoded * 255.0)) - 8;
     std::uint32_t yellow_pixels = 0;
     Rgb line_peak{};
-    for (std::uint32_t y = image->height * 91 / 100; y < image->height * 94 / 100; ++y)
-        for (std::uint32_t x = image->width / 4; x < image->width * 3 / 4; ++x) {
-            const auto color = pixel(*image, x, y);
+    for (std::uint32_t y = image.height * 91 / 100; y < image.height * 94 / 100; ++y)
+        for (std::uint32_t x = image.width / 4; x < image.width * 3 / 4; ++x) {
+            const auto color = pixel(image, x, y);
             if (color[0] >= line_minimum && color[1] >= line_minimum && color[2] < 10 &&
                 std::abs(static_cast<int>(color[0]) - static_cast<int>(color[1])) <= 8) {
                 ++yellow_pixels;
                 if (color[0] > line_peak[0]) line_peak = color;
             }
         }
-    require(yellow_pixels >= image->width / 4, "the one-pixel line pipeline produced no expected span");
+    require(yellow_pixels >= image.width / 4, "the one-pixel line pipeline produced no expected span");
     std::printf("readback PASS %ux%u red/alpha/occlusion/front/line alpha=%u,%u,%u occluded=%u,%u,%u "
                 "line=%u,%u,%u minimum=%u line_pixels=%u control=%u,%u,%u\n",
-                image->width, image->height, green[0], green[1], green[2], hidden[0], hidden[1], hidden[2],
+                image.width, image.height, green[0], green[1], green[2], hidden[0], hidden[1], hidden[2],
                 line_peak[0], line_peak[1], line_peak[2], line_minimum, yellow_pixels,
                 control[0], control[1], control[2]);
 }
@@ -300,16 +420,21 @@ int main(int argc, char** argv) {
         catch(const std::exception& error){std::fprintf(stderr,"floor benchmark FAILED: %s\n",error.what());return 1;}
     }
     if (argc < 2 || argc > 7 || std::string_view(argv[1]) == "--help") {
-        std::puts("usage: world_geometry_probe SHADER_DIR [OUTPUT.png] [MSAA=1] [fsr1|taa|fsr3|taa-fg] [TRIANGLE_VERTICES.txt] [OPAQUE_SURFACE_VERTICES.txt]");
+        std::puts("usage: world_geometry_probe SHADER_DIR [OUTPUT.png] [MSAA=1] [fsr1|taa|fsr3|taa-fg] [--decals | TRIANGLE_VERTICES.txt [OPAQUE_SURFACE_VERTICES.txt]]");
         return argc == 2 ? 0 : 2;
     }
     try {
         const fs::path shader_dir = fs::absolute(argv[1]);
         const fs::path output = fs::absolute(argc >= 3 ? fs::path(argv[2]) : fs::path("build-b7/world_geometry_probe.png"));
-        const auto fixture=argc>=6?read_vertices(fs::absolute(argv[5])):std::vector<game::WorldGeometryVertex>{};
-        const auto surfaces=argc>=7?read_vertices(fs::absolute(argv[6])):std::vector<game::WorldGeometryVertex>{};
+        const bool decals = argc >= 6 && std::string_view(argv[5]) == "--decals";
+        require(!decals || argc == 6, "the decal fixture does not take another geometry file");
+        const auto fixture=argc>=6&&!decals?read_vertices(fs::absolute(argv[5])):std::vector<game::WorldGeometryVertex>{};
+        const auto surfaces=decals?decal_surfaces():argc>=7?read_vertices(fs::absolute(argv[6])):std::vector<game::WorldGeometryVertex>{};
         glm::mat4 camera_view(1.0f),camera_projection(1.0f);
-        if(!fixture.empty()){
+        if (decals) {
+            camera_view = glm::lookAtRH(glm::vec3(5, -4, 20), glm::vec3(0), glm::vec3(0, 1, 0));
+            camera_projection = glm::orthoRH_ZO(-10.5f, 10.5f, -7.875f, 7.875f, 48.0f, 0.5f);
+        } else if(!fixture.empty()){
             glm::vec3 low(fixture.front().position[0],fixture.front().position[1],fixture.front().position[2]),high=low;
             for(const auto& v:fixture){const glm::vec3 at(v.position[0],v.position[1],v.position[2]);low=glm::min(low,at);high=glm::max(high,at);}
             const glm::vec3 middle=(low+high)*.5f;
@@ -376,20 +501,26 @@ int main(int argc, char** argv) {
         vk.set_vsync(render::VkContext::Vsync::Off);
         require(vk.can_screenshot(), "the surface cannot provide screenshot readback");
         render::WorldGeometryRenderer renderer(vk, shader_dir);
-        std::unique_ptr<ProbeSurfaceRenderer> surface_renderer;
+        std::unique_ptr<render::WorldDecalRenderer> decal_renderer;
+        if (decals) decal_renderer = std::make_unique<render::WorldDecalRenderer>(vk, shader_dir);
+        std::unique_ptr<ProbeSurfaceRenderer> surface_renderer, actor_renderer;
         if(!surfaces.empty())surface_renderer=std::make_unique<ProbeSurfaceRenderer>(vk,shader_dir,surfaces);
+        if (decals) {
+            const auto actor = quad(3.98f, 2.38f, 4.62f, 3.02f, 0.75f, {0.78f, 0.78f, 0.78f, 1.0f});
+            actor_renderer = std::make_unique<ProbeSurfaceRenderer>(vk, shader_dir, actor);
+        }
         std::uint32_t submitted = 0, presented = 0, recorded = 0;
         bool captured = false;
+        const glm::mat4 view_proj = camera_projection * camera_view;
         for (unsigned attempt = 0; attempt < 32 && !captured; ++attempt) {
             require(window.poll_events(), "probe window was closed");
             const auto frame = vk.begin_frame_commands();
             if (!frame) continue;
             if (mode != "fsr1") vk.set_temporal_view(camera_view,camera_projection);
             vk.begin_scene(*frame, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            if(fixture.empty())occluder(*frame);
+            if(fixture.empty() && !decals)occluder(*frame);
             // Identity projection deliberately places these test-world positions
             // in clip space. Vulkan's existing flipped scene viewport is used.
-            const glm::mat4 view_proj=camera_projection*camera_view;
             if(surface_renderer)surface_renderer->record(*frame,view_proj);
             const bool red_frame = mode != "fsr1" || attempt % 2 == 0;
             const auto left = quad(-0.8f, -0.4f, -0.4f, 0.4f, 0.4f,
@@ -409,7 +540,17 @@ int main(int argc, char** argv) {
                         "a complete batch did not record with the exact identity and count");
                 ++recorded;
             };
-            if(!fixture.empty())record(4294967301ull,game::WorldGeometryPrimitive::Triangles,fixture);
+            if (decal_renderer) {
+                require(vk.begin_depth_projectors(*frame), "the opaque depth snapshot could not be taken");
+                const auto descriptors = decal_fixture(vk.frames_begun());
+                for (std::size_t slot = 0; slot < descriptors.size(); ++slot) {
+                    require(decal_renderer->draw(*frame, view_proj, descriptors[slot], slot),
+                            "could not record a native decal descriptor");
+                    ++recorded;
+                }
+                actor_renderer->record(*frame, view_proj);
+                vk.begin_translucent(*frame);
+            } else if(!fixture.empty())record(4294967301ull,game::WorldGeometryPrimitive::Triangles,fixture);
             else{
                 record(4294967301ull, game::WorldGeometryPrimitive::Triangles, left);
                 record(4294967302ull, game::WorldGeometryPrimitive::Triangles, right);
@@ -427,7 +568,8 @@ int main(int argc, char** argv) {
         }
         require(captured && presented >= 8, "not enough complete frames reached an accepted presentation");
         vk.wait_idle();
-        if(fixture.empty())verify_png(output, static_cast<std::uint32_t>(vk.scene_samples()),vk.temporal());
+        if (decals) verify_decal_png(output, view_proj);
+        else if(fixture.empty())verify_png(output, static_cast<std::uint32_t>(vk.scene_samples()),vk.temporal());
         else verify_fixture_png(output);
         std::printf("Vulkan PASS gpu=\"%s\" samples=%u mode=%.*s temporal=%u frame_gen=%u submitted=%u presented=%u recorded_batches=%u hidden=1\n",
                     vk.gpu_description().c_str(), static_cast<unsigned>(vk.scene_samples()), static_cast<int>(mode.size()), mode.data(),

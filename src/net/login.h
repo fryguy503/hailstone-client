@@ -139,6 +139,10 @@ const char* to_string(LoginState state);
 // Text for an eqlsstr_us.txt id, with %1, %2... filled from args; built-in English texts for the ids the client
 // uses when load_login_strings() has not run or the id is missing.
 std::string login_error_text(std::int32_t error_id, std::span<const std::string> args = {});
+// What a failure's id is about, for the login screen to offer the fix beside its text (a Hailstone screen, not the
+// original's): "connect" (no login server could be reached or none answered), "account" (the server refused the
+// username or password), "" anything else.
+const char* login_error_kind(std::int32_t error_id);
 // Reads eqlsstr_us.txt ("EQST0002", a count line, then "id text" lines).
 bool load_login_strings(const std::filesystem::path& file);
 

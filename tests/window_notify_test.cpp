@@ -42,6 +42,25 @@ TEST_CASE("notify: MQ's item names and case become the ScreenID; pages their win
     CHECK(parse_window_notify("ActionsAbilitiesPage AAP_FirstAbilityButton leftmouseup").window == "ActionsWindow");
 }
 
+TEST_CASE("notify: MQ's container names are the bag windows of their slots") {
+    using game::canonical_window;
+    CHECK(canonical_window("pack1") == "Pack1");
+    CHECK(canonical_window("PACK10") == "Pack10");
+    CHECK(canonical_window("Pack3") == "Pack3");
+    CHECK(canonical_window("bank1") == "BankPack1");
+    CHECK(canonical_window("Bank24") == "BankPack24");
+    CHECK(canonical_window("enviro") == "WorldContainer");
+    CHECK(canonical_window("ENVIRO") == "WorldContainer");
+    // Not a number after the word, a leading zero, or another window: as given.
+    CHECK(canonical_window("pack") == "pack");
+    CHECK(canonical_window("pack01") == "pack01");
+    CHECK(canonical_window("pack-1") == "pack-1");
+    CHECK(canonical_window("BankWnd") == "BankWnd");
+    CHECK(canonical_window("BankPack3") == "BankPack3");
+    CHECK(canonical_window("PackButton") == "PackButton");
+    CHECK(parse_window_notify("pack2 Container_Combine leftmouseup").window == "Pack2");
+}
+
 TEST_CASE("notify: the buttons a client with no UI runs") {
     auto act = [](std::string_view line) {
         auto n = parse_window_notify(line);

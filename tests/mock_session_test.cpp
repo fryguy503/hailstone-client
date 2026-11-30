@@ -232,6 +232,12 @@ TEST_CASE("mock session: the server closing the session, OP_OutOfSession and a c
     {
         SessionRig rig;
         REQUIRE(rig.connect());
+        // Another length, or a connect code that is neither zero nor ours, is dropped.
+        rig.server.send_datagram({std::byte{0}, std::byte{soe::op::OutOfSession}});
+        rig.server.send_datagram({std::byte{0}, std::byte{soe::op::OutOfSession}, std::byte{0x12}, std::byte{0x34},
+                                  std::byte{0x56}, std::byte{0x78}});
+        rig.run_for_steps(20);
+        CHECK(rig.session->state() == SessionState::Connected);
         rig.server.send_out_of_session();
         REQUIRE(rig.until([&] { return rig.session->state() == SessionState::Disconnected; }));
         CHECK(rig.session->error().find("OP_OutOfSession") != std::string::npos);

@@ -62,6 +62,8 @@ public:
     // The name's box under pos: the widest line by the lines' height (what the overlap rules measure).
     glm::vec2 size_of(const NameplateText& plate) const;
     glm::vec4 bounds_of(const NameplateText& plate) const;
+    // The same from a size_of already taken for this plate, so it is not measured twice.
+    glm::vec4 bounds_of(const NameplateText& plate, glm::vec2 size) const;
     bool supports_canvas() const { return usable_ && depth_test_; }
     // From the next draw (the client's, set each frame from its options).
     void set_style(const NameplateDrawStyle& style) { style_ = style; }

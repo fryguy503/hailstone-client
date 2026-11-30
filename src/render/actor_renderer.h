@@ -527,6 +527,7 @@ private:
     std::unique_ptr<FrameBuffers> lighting_buffers_; // SceneLighting and armor surfaces per frame (binding 1)
     std::vector<std::byte> lighting_data_; // only the used surface-table prefix is copied each frame
     bool surface_capacity_reported_ = false;
+    std::unordered_map<const GpuModel*, std::uint32_t> surface_offsets_; // prepare()'s per-mesh tables, reused
     std::shared_ptr<const assets::CharacterLibrary> library_;
     // The world's racedata tables, kept from prepare_spawns for choose_model's live model codes.
     std::shared_ptr<const game::HeightTables> height_tables_;

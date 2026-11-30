@@ -205,7 +205,7 @@ constexpr ComboEntry kStats[] = {{591, 14}, {580, 2}, {583, 6}, {578, 3}, {582, 
 // CBazaarSearchWnd: the trader combo (UpdatePlayerCombo: "All Traders" 6755 with data 0, eqstr 783 with
 // 0xffffffff, then the traders by name with their character ids), the item filters, the edits (AboutToShow and
 // Default: max price 9999999, min price 0, levels 1..100, 200 results a trader), Query (doQuery), Welcome (OP_TraderShop
-// 9), Default, Inspect (the selected row; a Shift or Ctrl click on a row too), and the result list (AddItemtoList:
+// 9), Default, Inspect (the selected row; an Alt click on a row too), and the result list (AddItemtoList:
 // icon, name, count, the price in four coin columns, the trader, the row's own Buy button in column 8 (the ctor
 // hides the BZR_BuyButton template; drawn here as a "Buy" cell), the stat's value). A row's Buy: the RoF expansion
 // (7728), no item pending, not from ourselves, one item straight to the confirmation, more through the quantity
@@ -345,11 +345,11 @@ public:
         auto& c = *host.conn;
         selected_ = row;
         const UiKeys keys = ui_keys();
-        bool flags = keys.shift || keys.ctrl; // GetKeyboardFlags & 0xc
+        const bool flags = keys.alt; // GetKeyboardFlags & 0xc: Alt (bits 2 and 3, either Alt key)
         if (row < 0 || row >= static_cast<int>(c.bazaar_search_state().results.size())) return true;
         if (right) {
             // Message 3 on the list: the Trader column finds the trader (the path at most every 15 s); else with
-            // Shift or Ctrl the item preview (sub_00633660), without them the inspect (Send_OP_TraderShop_00633520).
+            // Alt the item preview (sub_00633660), without it the inspect (Send_OP_TraderShop_00633520).
             if (column == 7) find_trader(host, static_cast<std::size_t>(row), true);
             else if (flags) c.preview_item_id(c.bazaar_search_state().results[static_cast<std::size_t>(row)].item_id);
             else c.bazaar_inspect(static_cast<std::size_t>(row), keys.shift);
@@ -359,7 +359,7 @@ public:
             buy(host); // the row's Buy button
             return true;
         }
-        // A click with Shift or Ctrl (keyboard flags 0xc) inspects.
+        // A click with Alt (keyboard flags 0xc) inspects.
         if (flags) c.bazaar_inspect(static_cast<std::size_t>(row), keys.shift);
         return true;
     }
@@ -1129,12 +1129,12 @@ private:
 
 // A click on a good in either point merchant's item list (CPointMerchantWnd::WndNotification @0x71d350,
 // CNewPointMerchantWnd::WndNotification @0x6fea70): message 3 (a right click) on columns 0..2 inspects the good with
-// Send_OP_ItemLinkResponse(item id, its name, 0), or with Shift or Ctrl (GetKeyboardFlags & 0xc) shows it in the item
-// preview (Send_OP_ItemPreviewRequest @0x6ffc20); a left click with Shift or Ctrl inspects as well as selecting.
+// Send_OP_ItemLinkResponse(item id, its name, 0), or with Alt (GetKeyboardFlags & 0xc) shows it in the item
+// preview (Send_OP_ItemPreviewRequest @0x6ffc20); a left click with Alt inspects as well as selecting.
 // The lists hold only the goods' ids and names, so the item display waits for the server's OP_ItemLinkResponse.
 void point_merchant_good_click(net::GameConnection& c, std::uint32_t item_id, const std::string& name, bool right, int column) {
     const UiKeys keys = ui_keys();
-    bool flags = keys.shift || keys.ctrl;
+    const bool flags = keys.alt; // GetKeyboardFlags & 0xc
     if (right) {
         if (column >= 3) return;
         if (flags) c.preview_item_id(item_id);

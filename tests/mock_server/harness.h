@@ -44,6 +44,7 @@ public:
                                               << "1414 GROUP %1%2: %3\n"
                                               << "1420 SHOUT %1%2: %3\n"
                                               << "1400 TOLD %1: %2\n"
+                                              << "5109 You tell your raid, '%1'\n"
                                               << "12293 CAMPING\n"
                                               << "12946 off\n"
                                               << "12947 on\n"

@@ -349,6 +349,15 @@ std::string login_error_text(std::int32_t id, std::span<const std::string> args)
     return std::format("Login message {} (no text for it).", id);
 }
 
+const char* login_error_kind(std::int32_t id) {
+    switch (id) {
+    case login_error::NoConnection:
+    case login_error::Timeout: return "connect";
+    case login_error::BadPassword: return "account";
+    default: return "";
+    }
+}
+
 bool locale_matches(const std::string& server_country, const std::string& client_locale) {
     static constexpr const char* kLocales[] = {"us", "kr", "tw", "jp", "de", "fr", "cn"};
     std::string code = server_country.substr(0, 2);

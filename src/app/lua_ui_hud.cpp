@@ -6,7 +6,12 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <ctime>
+#include <format>
+#include <iterator>
+#include <utility>
+#include <vector>
 
 #include <imgui.h>
 
@@ -18,6 +23,7 @@
 #include "game/accessibility.h"
 #include "game/combat.h"
 #include "game/combat_ability_menu.h"
+#include "game/distance.h"
 #include "app/lua_ui_hotbar.h"
 #include "app/ui_input.h"
 #include "ui/ui_ini.h"
@@ -423,6 +429,24 @@ public:
             out.enabled = on;
             return;
         }
+        if (const int n = index_after(id, "Hailstone_PartyMember"); n >= 1 && n <= 5) {
+            const auto* member = other_member(c, n - 1);
+            if (!member) return;
+            const auto& world = c.world();
+            const auto* spawn = spawn_named(world, member->name);
+            const auto* player = world.player();
+            const float distance = spawn && player ? game::true_distance(spawn->position, player->position, 1.0f) : -1.0f;
+            const unsigned flags = (g.is_leader(member->name) ? 1u : 0u) |
+                                   ((member->merc || (spawn && spawn->mercenary)) ? 2u : 0u) |
+                                   (member->offline ? 4u : 0u) |
+                                   (spawn && spawn->linkdead ? 8u : 0u) |
+                                   (spawn && spawn->id == world.target_id ? 16u : 0u);
+            const bool detail = spawn && !spawn->anon;
+            // Class and level come from the visible spawn. The group packet may carry a placeholder level.
+            out.text = std::format("{},{},{},{:.1f},{}", detail ? spawn->class_id : 0, detail ? spawn->level : 0,
+                                   flags, distance, member->owner_name);
+            return;
+        }
         // CGroupWnd::UpdateDisplay for row n (1..5 = the n-th other member).
         static constexpr std::string_view kRows[] = {"HPLabel", "HPPercLabel", "PetGauge", "ManaGauge", "ManaLabel",
                                                      "ManaPercLabel", "STAGauge", "STALabel", "STAPercLabel",
@@ -604,6 +628,7 @@ public:
         out.gem_tint = tint_of(*s, g);
         out.gem_overlay = overlay_[static_cast<std::size_t>(g)];
         out.gem_overlay_color = cool_down_color();
+        if (out.gem_overlay) out.cool_down_left = gem_cool_down_left(g);
     }
 
     // A spell gem hot button (type 7) shows its gem as the bar does: the same stages and cool-down (its own
@@ -723,6 +748,13 @@ public:
     // CCastingWnd::OnProcessFrame shows the window while the casting gauge has a value and hides it after.
     bool shown(UiHost& host) override { return host.in_game && ui_gauge(host, 7).value >= 0; }
     void set_shown(UiHost&, bool) override {}
+    void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id != "Hailstone_CastTimeRemaining" || !host.in_game || !host.conn) return;
+        const auto& cast = host.conn->spell_state().casting;
+        if (!cast.casting() || cast.eta_ms == 0) return;
+        const std::int64_t remaining = cast.eta_ms - net::GameConnection::now_ms();
+        if (remaining >= 0) out.text = std::to_string(remaining);
+    }
 };
 
 // ---------------------------------------------------------------- HotButtonWnd..HotButtonWnd10 (CHotButtonWnd)
@@ -801,7 +833,7 @@ void open_hot_button_menu(UiHost& host, int bar, int button, float x, float y) {
     if (!host.hot_buttons || !host.conn) return;
     auto text = [&host](std::uint32_t id) { return host.conn->strings().format(id, {}); };
     const game::HotButton b = host.hot_buttons->current(bar, button);
-    const bool locked = hot_bar_layout_locked(host, bar);
+    const bool locked = hot_bar_buttons_locked(host, bar);
     const bool gem = b.type == game::HotButtonType::SpellGem;
     const std::uint32_t spell = gem ? gem_spell(host, b.slot) : game::kNoSpell;
     const bool has_spell = spell != game::kNoSpell && host.conn->spell_table().get(spell);
@@ -809,7 +841,7 @@ void open_hot_button_menu(UiHost& host, int bar, int button, float x, float y) {
     // The button again when a row is chosen (the menu stays open over frames; the page may have turned).
     auto record = [&host, bar, button]() -> game::HotButton& { return host.hot_buttons->current(bar, button); };
     auto save = [&host, bar, button](const game::HotButton& nb) {
-        if (!host.set_hot_button || hot_bar_layout_locked(host, bar)) return false;
+        if (!host.set_hot_button || hot_bar_buttons_locked(host, bar)) return false;
         host.set_hot_button(bar, button, nb); // the changed flag and SaveHotButtonsToIni
         return true;
     };
@@ -846,7 +878,7 @@ void open_hot_button_menu(UiHost& host, int bar, int button, float x, float y) {
         });
     if (!locked && shown.clear) add(text(game::kStrHbClear), [save] { save(game::HotButton{}); }); // 0x550c50
     // 0x1b60 Change Size: the bar's CQuantityWnd (0x68a170) at the button's centre (here where the menu opened)
-    if (!locked && shown.change_size)
+    if (!hot_bar_layout_locked(host, bar) && shown.change_size)
         add(text(game::kStrHbChangeSize), [&host, bar, x, y] { open_hot_bar_size(host, bar, x, y); });
     // 0x1b5a Assign Icon: CIconSelectionWnd on the button's icon (0x68f330), its Accept (0x28) sets it
     if (!locked && shown.assign_icon)
@@ -864,7 +896,7 @@ void open_hot_button_menu(UiHost& host, int bar, int button, float x, float y) {
             e.max_chars = game::kHotButtonLabelEntryMax;
             e.text = host.hot_button_label ? host.hot_button_label(bar, button) : record().label; // 0x54faf0
             e.done = [&host, bar, record, save](const std::string& t) {
-                if (hot_bar_layout_locked(host, bar)) return;
+                if (hot_bar_buttons_locked(host, bar)) return;
                 game::HotButton r = record();
                 if (game::assign_label(*host.hot_buttons, r, t) && host.actions)
                     host.actions->social_changed(r.slot); // SaveSocialsToIni(0)
@@ -930,8 +962,8 @@ public:
     ~HotButtonWindow() override { unregister_hot_bar_window(bar_, this); }
 
     // CHotButtonWnd::LoadIniInfo: PercentSize, ShowKeyMap, ShowSpinner (app/lua_ui_hotbar.h).
-    void ini_loaded(UiHost&, ui::UiIni& ini, const std::filesystem::path&) override {
-        load_hot_bar_settings(bar_, ini, ui::window_ini_info(screen_).section);
+    void ini_loaded(UiHost& host, ui::UiIni& ini, const std::filesystem::path&) override {
+        load_hot_bar_settings(bar_, ini, ui::window_ini_info(screen_).section, host.hot_buttons);
     }
 
     void child(UiHost& host, std::string_view id, Child& out) override {
@@ -956,11 +988,9 @@ public:
 
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.hot_buttons || button != "left") return false;
-        int page = host.hot_buttons->page(bar_);
-        if (id == "HB_PageUpButton" || id == "HB_PageLeftButton") page = (page + game::kHotPages - 1) % game::kHotPages;
-        else if (id == "HB_PageDownButton" || id == "HB_PageRightButton") page = (page + 1) % game::kHotPages;
+        if (id == "HB_PageUpButton" || id == "HB_PageLeftButton") host.hot_buttons->step_page(bar_, -1);
+        else if (id == "HB_PageDownButton" || id == "HB_PageRightButton") host.hot_buttons->step_page(bar_, 1);
         else return false;
-        host.hot_buttons->set_page(bar_, page);
         return true;
     }
 
@@ -1021,7 +1051,7 @@ public:
         }
         case A::Drop: {
             // 0x552e00: the cursor's hotbutton goes here; what was here goes on the cursor.
-            if (hot_bar_layout_locked(host, bar_) || !host.hot_buttons || !host.set_hot_button) return true;
+            if (hot_bar_buttons_locked(host, bar_, true) || !host.hot_buttons || !host.set_hot_button) return true;
             host.set_hot_button(bar_, n - 1, *host.cursor_button);
             host.cursor_button.reset();
             if (!b.empty()) {
@@ -1045,7 +1075,7 @@ public:
     std::optional<game::HotButton> pick_up(UiHost& host, std::string_view id, int) override {
         int n = index_after(id, "HB_Button");
         if (!host.hot_buttons || !host.set_hot_button || n < 1 || n > game::kHotButtons ||
-            hot_bar_layout_locked(host, bar_)) return std::nullopt;
+            hot_bar_buttons_locked(host, bar_, true)) return std::nullopt;
         game::HotButton b = host.hot_buttons->current(bar_, n - 1);
         if (b.empty()) return std::nullopt;
         host.set_hot_button(bar_, n - 1, game::HotButton{});
@@ -1059,7 +1089,35 @@ private:
 
 } // namespace
 
-HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::string label) {
+static bool hot_spell_out_of_range(const net::GameConnection& conn, const game::SpellData& spell) {
+    // Only cue a known recipient. Types that choose the caster, a ground point or an NPC's owner need their own
+    // target resolution. The distance and PC focus cap are the ones used by the cast checks.
+    const bool pet = spell.target_type == game::kTargetPet || spell.target_type == game::kTargetSummonedPet;
+    const bool directed =
+        game::target_type_requires_target(spell.target_type) && spell.target_type != game::kTargetPetMaster;
+    if (conn.zone_change_pending() || (!pet && !directed) || !std::isfinite(spell.range) || spell.range <= 0) return false;
+    const auto& world = conn.world();
+    const game::Spawn* caster = world.player();
+    const game::Spawn* target = find_spawn(world, pet ? conn.pets().focused : conn.target());
+    if (!caster || !target) return false;
+    const float distance = game::player_distance(&caster->position, &target->position, 0.0f);
+    // The focus once a frame per spell: every bar showing the gem asks, and the focus lookup is not free.
+    static int memo_frame = -1;
+    static std::vector<std::pair<std::uint32_t, std::int32_t>> memo;
+    if (memo_frame != ImGui::GetFrameCount()) {
+        memo_frame = ImGui::GetFrameCount();
+        memo.clear();
+    }
+    auto it = std::find_if(memo.begin(), memo.end(), [&](const auto& m) { return m.first == spell.id; });
+    if (it == memo.end()) {
+        memo.emplace_back(spell.id, conn.spell_range_focus(spell));
+        it = std::prev(memo.end());
+    }
+    const float range = std::min(spell.range * 5.0f, spell.range + static_cast<float>(it->second));
+    return distance < spell.min_range || distance > range;
+}
+
+HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::string label, bool evaluate_face) {
     HotButtonInfo info;
     if (b.empty()) return info;
     info.label = std::move(label);
@@ -1069,9 +1127,12 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
     if (b.type == game::HotButtonType::SpellGem && host.conn) {
         info.kind = "spell";
         const auto& gems = host.conn->spell_state().gems;
-        if (b.slot >= 0 && b.slot < static_cast<int>(gems.size()))
-            if (const auto* s = host.conn->spell_table().get(gems[static_cast<std::size_t>(b.slot)].spell))
+        if (b.slot >= 0 && b.slot < static_cast<int>(gems.size())) {
+            if (const auto* s = host.conn->spell_table().get(gems[static_cast<std::size_t>(b.slot)].spell)) {
                 if (host.textures) info.icon = host.textures->gem_icon(s->spell_icon);
+                if (host.hot_range_check) info.out_of_range = hot_spell_out_of_range(*host.conn, *s);
+            }
+        }
     } else if (b.type == game::HotButtonType::Social && host.hot_buttons && b.slot >= 0 &&
                b.slot < game::kSocialPages * game::kSocialButtons) {
         const game::Social& s = host.hot_buttons->social(b.slot);
@@ -1079,8 +1140,9 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
         if (s.is_lua() && host.scripts) {
             info.lua = true;
             info.running = host.scripts->button_running(b.slot);
-            const mq::ButtonFace& f = host.scripts->button_face(b.slot, s.name, s.lua);
-            if (f.has) {
+            const mq::ButtonFace* face = evaluate_face ? &host.scripts->button_face(b.slot, s.name, s.lua) : nullptr;
+            if (face && face->has) {
+                const auto& f = *face;
                 if (!f.label.empty()) info.label = f.label;
                 if (f.color)
                     info.color = Rgb{static_cast<float>((*f.color >> 16) & 0xff) / 255.0f,

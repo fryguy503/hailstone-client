@@ -9,7 +9,7 @@
 2 src/app/client_app_addons.cpp
 8 src/app/client_app_bugreport.cpp
 1 src/app/client_app_info.cpp
-4 src/app/client_app_login.cpp
+3 src/app/client_app_login.cpp
 10 src/app/client_app_options.cpp
 2 src/app/client_app_ui.cpp
 2 src/app/client_app_update.cpp

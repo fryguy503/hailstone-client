@@ -163,7 +163,7 @@ std::optional<AltCurrencyPacket> decode_alt_currency(const AppPacket& p) {
             for (std::uint32_t k = 0; k < n; ++k) {
                 AltCurrencyEntry e;
                 e.id = r.le<std::uint32_t>();
-                r.le<std::uint32_t>();
+                e.sub_id = r.le<std::uint32_t>();
                 r.le<std::uint32_t>();
                 e.item_id = r.le<std::uint32_t>();
                 e.icon = r.le<std::uint32_t>();
@@ -191,7 +191,7 @@ AppPacket encode_alt_currency_populate(const std::vector<AltCurrencyEntry>& v) {
     w.le(static_cast<std::uint32_t>(v.size()));
     for (const auto& e : v) {
         w.le(e.id);
-        w.le<std::uint32_t>(1);
+        w.le(e.sub_id);
         w.le(e.id);
         w.le(e.item_id);
         w.le(e.icon);
@@ -212,10 +212,10 @@ AppPacket encode_alt_currency_update(const AltCurrencyUpdate& v) {
     return make_packet(Op::AltCurrency, std::move(w));
 }
 
-AppPacket encode_alt_currency_reclaim(std::uint32_t currency, std::uint32_t count, bool put_in) {
+AppPacket encode_alt_currency_reclaim(const AltCurrencyEntry& currency, std::uint32_t count, bool put_in) {
     ByteWriter w;
-    w.le(currency);
-    w.le<std::uint32_t>(0);
+    w.le(currency.id);
+    w.le(currency.sub_id);
     w.le(count);
     w.le<std::uint32_t>(put_in ? 1 : 0);
     return make_packet(Op::AltCurrencyReclaim, std::move(w));
@@ -228,39 +228,38 @@ AppPacket encode_alt_currency_merchant_request(std::uint32_t npc) {
 }
 
 std::optional<PointMerchantList> decode_point_merchant_list(const AppPacket& p) {
-    std::string text;
-    for (auto b : p.data) {
-        if (b == std::byte{0}) break;
-        text += static_cast<char>(b);
-    }
-    auto fields = [](std::string_view s) {
-        std::vector<std::string> out;
+    std::string_view text(reinterpret_cast<const char*>(p.data.data()), p.data.size());
+    text = text.substr(0, text.find('\0'));
+    // At most `max` '|' fields of one record; the reader uses the first seven, so a record of millions of bars costs
+    // no more than a short one.
+    auto fields = [](std::string_view s, std::size_t max) {
+        std::vector<std::string_view> out;
         std::size_t start = 0;
-        while (true) {
+        while (out.size() < max) {
             std::size_t bar = s.find('|', start);
-            out.emplace_back(s.substr(start, bar == std::string_view::npos ? std::string_view::npos : bar - start));
+            out.push_back(s.substr(start, bar == std::string_view::npos ? std::string_view::npos : bar - start));
             if (bar == std::string_view::npos) break;
             start = bar + 1;
         }
         return out;
     };
-    auto num = [](const std::string& s) { return static_cast<std::uint32_t>(std::strtoul(s.c_str(), nullptr, 10)); };
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    while (true) {
-        std::size_t caret = text.find('^', start);
-        parts.push_back(text.substr(start, caret == std::string::npos ? std::string::npos : caret - start));
-        if (caret == std::string::npos) break;
-        start = caret + 1;
-    }
-    auto head = fields(parts[0]);
+    auto num = [](std::string_view s) {
+        return static_cast<std::uint32_t>(std::strtoul(std::string(s).c_str(), nullptr, 10));
+    };
+    // The '^' records are walked in place, not split into a list first: a text of '^' alone would otherwise become
+    // one string per byte.
+    std::size_t caret = text.find('^');
+    auto head = fields(text.substr(0, caret), 4);
     if (head.size() < 4) return std::nullopt;
     PointMerchantList v;
     v.currency = num(head[0]);
-    for (std::size_t k = 1; k < parts.size(); ++k) {
-        auto f = fields(parts[k]);
+    while (caret != std::string_view::npos && v.items.size() < kMaxPointMerchantItems) {
+        std::size_t start = caret + 1;
+        caret = text.find('^', start);
+        auto record = text.substr(start, caret == std::string_view::npos ? std::string_view::npos : caret - start);
+        auto f = fields(record, 7);
         if (f.size() < 7) continue;
-        v.items.push_back({f[0], num(f[1]), num(f[2]), num(f[5]), num(f[6])});
+        v.items.push_back({std::string(f[0]), num(f[1]), num(f[2]), num(f[5]), num(f[6])});
     }
     return v;
 }

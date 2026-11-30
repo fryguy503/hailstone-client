@@ -16,6 +16,7 @@ using FileKind = CharacterImportFileKind;
 constexpr std::size_t kMaxEntries = 65536;
 constexpr std::size_t kMaxProbeFiles = 4096;
 constexpr std::size_t kMaxProbeBytes = 32 * 1024 * 1024;
+constexpr std::size_t kMaxSourceBytes = 16 * 1024 * 1024;
 
 std::string lower(std::string_view name) {
     std::string result(name);
@@ -94,7 +95,7 @@ bool character_sections(std::string_view bytes) {
             const auto section = trim(line.substr(1, line.size() - 2));
             if (iequals(section, "Socials") || iequals(section, "Abilities") || iequals(section, "CombatSkills") ||
                 iequals(section, "CombatAbilities") || iequals(section, "BlockedSpells") ||
-                iequals(section, "BlockedPetSpells") || iequals(section, "SpellLoadouts") ||
+                iequals(section, "BlockedPetSpells") || iequals(section, "SpellLoadouts") || iequals(section, "MailOptions") ||
                 iequals(section, "HBLoadouts") || iequals(section, "HotButtons")) return true;
             if (istarts_with(section, "HotButtons")) {
                 const auto number = section.substr(10);
@@ -137,6 +138,20 @@ void add_file(Groups& groups, const SourceName& source, std::string name) {
         group.world = source.world;
     }
     group.files.push_back({source.kind, std::move(name)});
+}
+
+std::optional<FileKind> shared_kind(std::string_view name) {
+    if (iequals(name, "eqclient.ini")) return FileKind::Shared;
+    if (iequals(name, "defaults.ini") || iequals(name, "default.ini")) return FileKind::Defaults;
+    return std::nullopt;
+}
+
+std::string_view settings_filename(std::string_view path, std::string_view userdata) {
+    const auto slash = path.find('/');
+    if (slash == std::string_view::npos) return path;
+    if (path.substr(0, slash) == userdata && path.find('/', slash + 1) == std::string_view::npos)
+        return path.substr(slash + 1);
+    return {};
 }
 
 } // namespace
@@ -185,55 +200,73 @@ CharacterImportInventory discover_character_import_sources(const std::filesystem
     CharacterImportInventory inventory;
     inventory.sources.reserve(groups.size());
     for (auto& [key, group] : groups) {
+        for (std::string_view file : {"eqclient.ini", "default.ini", "defaults.ini"}) {
+            const auto found = names.find(std::string(file));
+            if (found != names.end() && found->second.entry && found->second.entry->type == Directory::EntryType::File)
+                group.files.push_back({*shared_kind(found->second.name), found->second.name});
+        }
         std::ranges::stable_sort(group.files, {}, &CharacterImportFile::kind);
         inventory.sources.push_back(std::move(group));
     }
     return inventory;
 }
 
-std::optional<std::string> read_character_import_source(const std::filesystem::path& root,
-                                                        const CharacterImportSource& source, std::string& error) {
+std::optional<std::vector<CharacterImportInput>> read_character_import_source(
+    const std::filesystem::path& root, const CharacterImportSource& source, std::string& error) {
     error.clear();
-    const CharacterImportFile* settings = nullptr;
-    for (const auto& file : source.files) {
-        if (file.kind != FileKind::Settings) continue;
-        if (settings) {
-            error = "More than one character settings file was selected.";
-            return std::nullopt;
-        }
-        settings = &file;
-    }
-    const auto expected = settings ? identify(settings->name, false) : std::nullopt;
-    if (!expected || expected->kind != FileKind::Settings || !iequals(source.character, expected->character) ||
-        !iequals(source.world, expected->world)) {
-        error = "No valid character settings file is selected.";
-        return std::nullopt;
-    }
     auto directory = Directory::open(root);
     auto entries = directory ? directory->list(kMaxEntries) : std::nullopt;
     if (!entries) {
         error = "Could not check the selected file in the game data folder.";
         return std::nullopt;
     }
-    const Directory::Entry* match = nullptr;
-    bool exact_name = false;
-    for (const auto& entry : *entries) {
-        auto name = entry_name(entry.name);
-        if (!name || !iequals(*name, settings->name)) continue;
-        if (match) {
-            error = "The selected file name is ambiguous. Refresh the sources.";
-            return std::nullopt;
-        }
-        match = &entry;
-        exact_name = *name == settings->name;
-    }
-    if (!match || match->type != Directory::EntryType::File || !exact_name) {
-        error = "The selected file changed or is unavailable. Refresh the sources.";
+    if (source.files.empty()) {
+        error = "No character settings files are selected.";
         return std::nullopt;
     }
-    auto bytes = directory->read(match->name, kCharacterImportMaxBytes);
-    if (!bytes) error = "The selected file could not be read safely or exceeds the import size limit.";
-    return bytes;
+    const auto names = unique_names(*entries);
+    const auto userdata = names.find("userdata");
+    std::optional<Directory> child;
+    std::optional<std::vector<Directory::Entry>> child_entries;
+    std::map<std::string, NamedEntry> child_names;
+    std::vector<CharacterImportInput> inputs;
+    std::size_t total_bytes = 0;
+    for (const auto& file : source.files) {
+        const bool nested = file.name.find('/') != std::string::npos;
+        if (nested && !child) {
+            if (userdata != names.end() && userdata->second.entry)
+                child = directory->child(userdata->second.entry->name);
+            child_entries = child ? child->list(kMaxEntries) : std::nullopt;
+            if (!child_entries) {
+                error = "The selected userdata folder changed or is unavailable.";
+                return std::nullopt;
+            }
+            child_names = unique_names(*child_entries);
+        }
+        const auto basename = settings_filename(file.name, nested ? userdata->second.name : std::string_view{});
+        const auto expected = identify(basename, nested);
+        const bool expected_character = expected && expected->kind == file.kind &&
+            iequals(source.character, expected->character) && iequals(source.world, expected->world);
+        if (!expected_character && (nested || shared_kind(basename) != file.kind)) {
+            error = "The selected INI does not belong to this source.";
+            return std::nullopt;
+        }
+        const auto& file_names = nested ? child_names : names;
+        const auto match = file_names.find(lower(basename));
+        if (match == file_names.end() || !match->second.entry || match->second.name != basename ||
+            match->second.entry->type != Directory::EntryType::File) {
+            error = "The selected INI changed, is ambiguous, or is unavailable. Refresh the sources.";
+            return std::nullopt;
+        }
+        auto bytes = (nested ? *child : *directory).read(match->second.entry->name, kCharacterImportMaxBytes);
+        if (!bytes || bytes->size() > kMaxSourceBytes - total_bytes) {
+            error = "A selected INI could not be read safely or exceeds the import size limit.";
+            return std::nullopt;
+        }
+        total_bytes += bytes->size();
+        inputs.push_back({file, std::move(*bytes)});
+    }
+    return inputs;
 }
 
 } // namespace hailstone

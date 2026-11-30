@@ -115,6 +115,8 @@ public:
             out.enabled = v->own;
         }
     }
+    // The inspect container: Alt + left click does nothing on it in the original (CInvSlot::HandleLButtonUp @0x695670).
+    bool alt_left_shows(UiHost&, std::string_view id) override { (void)id; return false; }
     const net::Item* slot_item(UiHost& host, std::string_view id) override {
         const auto* v = view(host);
         int n = index_after(id, "InvSlot");
@@ -795,6 +797,11 @@ public:
             out.shown = endurance_ && pc_or_merc;
         } else if (id.rfind("ETW_AggroPct", 0) == 0) {
             out.shown = aggro_ && spawn;
+        } else if (id.rfind("ETW_UnitFrameAggroPct", 0) == 0 && aggro_ && spawn) {
+            const auto& aggro = host.conn->aggro();
+            const auto type = static_cast<std::size_t>(net::kAggroXTarget1 + n);
+            if (type < aggro.received.size() && aggro.received[type])
+                out.text = std::to_string(aggro.pct[type]) + "%";
         } else if (id.rfind("ETW_Gauge", 0) == 0 && spawn) {
             game::Con con = game::con_level(*spawn, host.conn->player_status().level, host.conn->pvp_rules());
             if (con != game::Con::None) out.color = argb_to_rgb(0xff000000u | game::con_rgb(con));

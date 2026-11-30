@@ -52,6 +52,16 @@ TEST_CASE("Frame pace: below 30 in the background the loop runs at 30 and draws 
     CHECK_FALSE(app::frame_pace(0, app::kBackgroundNoDraw, false, milliseconds(60000)).draw);
 }
 
+TEST_CASE("Frame pace: the background default is 30 drawn frames a second") {
+    CHECK(app::background_fps_setting(app::kBackgroundFpsDefault) == 30);
+    // Unfocused with the defaults (max_fps 0, background_fps 30): capped at 30, every frame drawn.
+    const app::FramePace pace = app::frame_pace(0, app::kBackgroundFpsDefault, false, milliseconds(0), false, false);
+    CHECK(pace.cap == 30);
+    CHECK(pace.draw);
+    // Focused: the foreground stays unlimited.
+    CHECK(app::frame_pace(0, app::kBackgroundFpsDefault, true, milliseconds(0), false, false).cap == 0);
+}
+
 TEST_CASE("Frame pace: display.background_fps as it is kept") {
     CHECK(app::background_fps_setting(0) == 0);
     CHECK(app::background_fps_setting(-1) == app::kBackgroundNoDraw);
@@ -176,7 +186,7 @@ TEST_CASE("Frame pace: the light-screen cap holds through the deadline schedule 
 }
 
 TEST_CASE("Frame pace: a minimised window runs at the background tick whatever the settings") {
-    // The defaults (max_fps 0, background_fps 0) would be unlimited; minimised they are held at 30.
+    // max_fps 0 and background_fps 0 would be unlimited; minimised they are held at 30.
     CHECK(app::frame_pace(0, 0, false, milliseconds(0), false, true).cap == app::kBackgroundTickHz);
     CHECK(app::frame_pace(0, 0, true, milliseconds(0), false, true).cap == app::kBackgroundTickHz);
     CHECK(app::frame_pace(0, 1000, false, milliseconds(0), false, true).cap == app::kBackgroundTickHz);

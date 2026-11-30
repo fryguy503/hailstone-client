@@ -1,5 +1,6 @@
 #include "platform/process.h"
 
+#include <cerrno>
 #include <cstdlib>
 #include <format>
 #include <fstream>
@@ -103,6 +104,61 @@ bool hold_lock_file(const std::filesystem::path& lock) {
         return false;
     }
     return true; // fd kept open: the lock lasts until the process ends
+#endif
+}
+
+bool HeldLock::take(const std::filesystem::path& lock, std::string& error) {
+    release();
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(lock.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        error = GetLastError() == ERROR_SHARING_VIOLATION ? "another process holds it"
+                                                          : std::format("cannot open it (error {})", GetLastError());
+        return false;
+    }
+    handle_ = reinterpret_cast<std::intptr_t>(h);
+#else
+    const int fd = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        error = std::format("cannot open it (errno {})", errno);
+        return false;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(fd);
+        error = "another process holds it";
+        return false;
+    }
+    handle_ = fd;
+#endif
+    path_ = lock;
+    return true;
+}
+
+void HeldLock::release() {
+    if (handle_ == -1) return;
+#if defined(_WIN32)
+    CloseHandle(reinterpret_cast<HANDLE>(handle_)); // (the file goes with the handle: FILE_FLAG_DELETE_ON_CLOSE)
+#else
+    ::unlink(path_.c_str()); // before the lock goes: no other process takes a file that is about to vanish
+    ::close(static_cast<int>(handle_));
+#endif
+    handle_ = -1;
+    path_.clear();
+}
+
+bool lock_file_held(const std::filesystem::path& lock) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(lock.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(h);
+    return false;
+#else
+    const int fd = ::open(lock.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool held = ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(fd); // (and the lock with it, when this took it)
+    return held;
 #endif
 }
 

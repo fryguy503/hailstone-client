@@ -15,12 +15,17 @@ namespace hailstone {
 
 class IniFile {
 public:
-    bool load(const std::filesystem::path& path); // false (and empty) when the file cannot be read
+    enum class ValueWhitespace { TrimEnd, Preserve };
+
+    // False (and empty) when the file cannot be read.
+    bool load(const std::filesystem::path& path, ValueWhitespace whitespace = ValueWhitespace::TrimEnd);
     bool save(const std::filesystem::path& path) const;
-    void parse(std::string_view text);
+    void parse(std::string_view text, ValueWhitespace whitespace = ValueWhitespace::TrimEnd);
     std::string to_string() const;
 
+    // The value as the file keeps it (with ValueWhitespace::Preserve, its trailing blanks too).
     std::optional<std::string> get(std::string_view section, std::string_view key) const;
+    // The value without trailing blanks (the same with either whitespace mode), or `fallback` when missing.
     std::string get_string(std::string_view section, std::string_view key, std::string_view fallback = {}) const;
     int get_int(std::string_view section, std::string_view key, int fallback) const;
     // The keys of a section in file order (empty when there is no such section).

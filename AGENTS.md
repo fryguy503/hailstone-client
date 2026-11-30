@@ -44,7 +44,7 @@ Read before you change anything, in this order:
   - Open protocol and format knowledge is fine and is credited in [THIRD_PARTY.md](THIRD_PARTY.md).
   - Comments may name the original function or address a rule was checked against, as the existing code does. They must not paste its code.
   - If unsure whether something is allowed, stop and ask.
-- **Licence: GPL-2.0-or-later** (LICENSE, NOTICE.md); `sdk/` is MIT (sdk/LICENSE).
+- **Licence: GPL-2.0-only** (LICENSE, NOTICE.md), because the client includes MacroQuest code, which is GPL-2.0-only; `sdk/` is MIT (sdk/LICENSE). Do not describe the client as "or later".
   - Code under GPL-2.0, GPL-2.0-or-later, LGPL-2.1 or a permissive licence (MacroQuest, ShowEQ, MIT/BSD projects) may be ported. Credit it in THIRD_PARTY.md and keep the file's notice. Mark such a file with its SPDX line (GPL-2.0-only for MacroQuest code).
   - Code under GPL-3.0 or AGPL (EQEmu's server) and Apache-2.0-only code stay reference only. Copying them would bind the whole client to version 3.
   - Nothing GPL goes into `sdk/`, which plugins of any licence include.

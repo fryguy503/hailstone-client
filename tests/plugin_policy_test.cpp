@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
 #include "core/sha256.h"
 #include "net/settings_packets.h"
@@ -338,6 +339,13 @@ TEST_CASE("command catalog: stock aliases, extended commands, and live add-on re
     }
     CHECK(plugin::canonical_command_name("/clickthrough") == "/clickthrough");
     CHECK(find("/nomodkey")->groups == std::vector<std::string>{"non_rof2", "command_helpers"});
+    // MQ's /foreground is the client's own, a helper as /beep is, and not RoF2's /follow or /fontface by prefix.
+    const auto foreground = find("/foreground");
+    REQUIRE(foreground != rows.end());
+    CHECK(foreground->origin == plugin::CommandOrigin::Extended);
+    CHECK(foreground->groups == std::vector<std::string>{"non_rof2", "command_helpers"});
+    CHECK(plugin::canonical_command_name("/foreground") == "/foreground");
+    CHECK_FALSE(groups.allowed("/foreground", 250));
     CHECK(plugin::parse_server_cfg("[commands]\nblock_groups = addon_commands\n").commands.allowed("/itemnotify"));
     // PR 228's: /notify and the buff commands are built in, not RoF2's /note or /removeaura taken by prefix.
     for (const char* name : {"/notify", "/removebuff", "/removepetbuff"}) {
@@ -360,6 +368,46 @@ TEST_CASE("command catalog: stock aliases, extended commands, and live add-on re
     CHECK(find("/pause") != rows.end());
     CHECK(find("/timer") != rows.end());
     CHECK(find("/servermanagement") != rows.end());
+}
+
+TEST_CASE("command catalog: recent commands retain their policy names and groups") {
+    const auto rows = plugin::command_catalog();
+    auto find = [&](std::string_view name) {
+        return std::find_if(rows.begin(), rows.end(), [&](const auto& row) { return row.name == name; });
+    };
+    const auto groups = plugin::parse_server_cfg(
+        "[commands]\nblock_groups = command_helpers, movement_automation\n").commands;
+    const std::pair<const char*, const char*> extended[] = {
+        {"/beep", "command_helpers"}, {"/loadcfg", "command_helpers"}, {"/look", "movement_automation"},
+        {"/popcustom", "command_helpers"}, {"/popup", "command_helpers"}, {"/popupecho", "command_helpers"},
+    };
+    for (const auto& [name, group] : extended) {
+        CAPTURE(name);
+        const auto row = find(name);
+        REQUIRE(row != rows.end());
+        CHECK(row->origin == plugin::CommandOrigin::Extended);
+        CHECK(row->groups == std::vector<std::string>{"non_rof2", group});
+        CHECK(plugin::canonical_command_name(name) == name);
+        CHECK(groups.decision(name).reason == group);
+        CHECK_FALSE(groups.allowed(name));
+    }
+    const auto layout = find("/layoutprofiles");
+    REQUIRE(layout != rows.end());
+    CHECK(layout->origin == plugin::CommandOrigin::Extended);
+    CHECK(layout->groups == std::vector<std::string>{"non_rof2"});
+    CHECK(groups.allowed("/layoutprofiles"));
+
+    const auto explicit_names = plugin::parse_server_cfg("[commands]\nblock = /cast, /filter, /useitem\n").commands;
+    for (const auto* name : {"/cast", "/filter", "/useitem"}) {
+        CAPTURE(name);
+        const auto row = find(name);
+        REQUIRE(row != rows.end());
+        CHECK(row->origin == plugin::CommandOrigin::Stock);
+        CHECK(row->description.find("name") != std::string::npos);
+        CHECK(plugin::canonical_command_name(name) == name);
+        CHECK(groups.allowed(name));
+        CHECK_FALSE(explicit_names.allowed(name));
+    }
 }
 
 TEST_CASE("hailstone.cfg: every setting, defaults for the rest, warnings for what it does not know") {
@@ -386,6 +434,9 @@ faces = no
 [abilities]
 autoskill = on
 
+[camping]
+client_fast_camp = off
+
 [map]
 vanilla = on
 
@@ -403,6 +454,7 @@ allow = Example.org, wiki.example.net
     CHECK(r.social_caps == (plugin::kCapRead | plugin::kCapTarget | plugin::kCapActions | plugin::kCapMove));
     CHECK(r.social_press_commands == 3);
     CHECK_FALSE(r.social_faces);
+    CHECK_FALSE(r.client_fast_camp);
     CHECK(r.map_vanilla);
     CHECK(r.web_allow == std::vector<std::string>{"example.org", "wiki.example.net"});
 
@@ -412,6 +464,7 @@ allow = Example.org, wiki.example.net
     CHECK(d.player_plugin_caps == 0);
     CHECK(d.player_assets);
     CHECK(d.social_mode == plugin::ButtonMode::Press);
+    CHECK(d.client_fast_camp);
     CHECK_FALSE(d.map_vanilla);
     CHECK(d.web_allow.empty());
 
@@ -430,7 +483,8 @@ allow = Example.org, wiki.example.net
     auto a = plugin::parse_server_cfg("[AutoCombat]\nHunter = off   ; no unattended hunting\nassist = on\n");
     CHECK(a.script_sections["autocombat"]["hunter"] == "off");
     CHECK(a.script_sections["autocombat"]["assist"] == "on");
-    CHECK(r.script_sections.empty());
+    CHECK(r.script_sections.size() == 1);
+    CHECK(r.script_sections["camping"]["client_fast_camp"] == "off");
 }
 
 TEST_CASE("hailstone.cfg: [map] vanilla defaults off and warns on an invalid value") {

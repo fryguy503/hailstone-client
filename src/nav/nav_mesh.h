@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -210,10 +211,19 @@ private:
     // it and on from it stay on the mesh and it ends no nearer another wall.
     void keep_from_walls(std::vector<glm::vec3>& points, const std::vector<bool>& movable, float clearance,
                          const dtQueryFilter& f) const;
+    // Which polygons a walk from `start` reaches under the filter, as a test on any polygon reference. Answered from
+    // an index of the mesh's strongly connected parts (links may go one way), built once per mesh change and filter,
+    // so a goal the mesh cannot reach costs a walk over those parts, not a flood of every polygon each call.
+    struct ReachIndex;
+    std::function<bool(std::uint64_t)> reachable_from(std::uint64_t start, const dtQueryFilter& f) const;
     dtNavMesh* mesh_ = nullptr;
     dtNavMeshQuery* query_ = nullptr;
     BuildParams params_;
     std::size_t tiles_ = 0;
+    std::uint64_t generation_ = 0; // bumped on every change to the mesh's tiles, areas or flags
+    mutable std::mutex reach_mutex_;
+    mutable std::uint64_t reach_generation_ = 0;
+    mutable std::vector<std::shared_ptr<const ReachIndex>> reach_; // one per filter (include, exclude flags)
 };
 
 // The cache file (docs/navigation.md "Cache"): a header (magic, version, the native layout of Detour's data, the

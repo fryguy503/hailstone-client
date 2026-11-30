@@ -199,6 +199,12 @@ TEST_CASE("login reply: the key is read to its NUL; failures keep their id") {
     CHECK_FALSE(bad.success);
     CHECK(bad.error_id == 105);
     CHECK(login_error_text(105).find("not valid") != std::string::npos);
+    // The login screen's fix for each (a Hailstone screen): the server's settings, the password, else none.
+    CHECK(std::string_view(login_error_kind(login_error::BadPassword)) == "account");
+    CHECK(std::string_view(login_error_kind(login_error::NoConnection)) == "connect");
+    CHECK(std::string_view(login_error_kind(login_error::Timeout)) == "connect");
+    CHECK(std::string_view(login_error_kind(login_error::WorldUnavailable)).empty());
+    CHECK(std::string_view(login_error_kind(999999)).empty());
     CHECK_THROWS(login_codec::parse_login_reply(hex("0300000000")));
 
     // login.eqemulator.net's refusal, as it sent it: error 107 in 39 bytes, shorter than a whole reply.

@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "app/spell_ui.h"
+#include "game/spells.h"
 #include "ui/lua/lua_host.h"
 
 using hailstone::app::spell_windows_drawn;
@@ -46,4 +47,21 @@ TEST_CASE("spell UI: a window its Lua window replaces is not built, the open boo
     CHECK_FALSE(d.target);
     CHECK(d.cast);  // CastingWindow not replaced
     CHECK(d.songs); // ShortDurationBuffWindow not replaced
+}
+
+TEST_CASE("spell UI: the gem tooltip's recast countdown is the gem and linked timers, not the global recovery") {
+    hailstone::game::SpellState st;
+    hailstone::game::SpellData spell;
+    spell.reuse_timer_index = 0;
+    auto& gem = st.gems[0];
+    const std::uint32_t eq_now = 100000;
+    const std::int64_t unix_now = 1700000000;
+    st.recovery_ready = eq_now + 2500; // the global lock alone: no countdown
+    CHECK(hailstone::app::gem_recast_left_ms(gem, spell, st, eq_now, unix_now) == 0);
+    gem.ready = eq_now + 8000;
+    CHECK(hailstone::app::gem_recast_left_ms(gem, spell, st, eq_now, unix_now) == 8000);
+    // A linked timer longer than the gem's (Unix seconds) wins.
+    spell.reuse_timer_index = 3;
+    st.linked_ready[3] = static_cast<std::uint32_t>(unix_now + 30);
+    CHECK(hailstone::app::gem_recast_left_ms(gem, spell, st, eq_now, unix_now) == 30000);
 }

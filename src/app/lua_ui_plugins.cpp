@@ -85,15 +85,17 @@ CallBox& push_call_box(lua_State* L) {
 // The call itself, its arguments the stack's from `first` to `last`: the result on top (nil without one).
 int call_plugin(lua_State* L, const UiHost& h, const char* owner, std::string_view name, int first, int last) {
     CallBox& box = push_call_box(L);
-    for (int i = first; i <= last; ++i) box.args.push_back(to_value(L, i)); // (to_value never raises)
     bool found = false;
-    if (h.plugin_ui) {
-        auto r = h.plugin_ui->call(owner, name, box.args);
-        if (r) {
+    // The arguments' copies and the call (the bridge's lookups, the plugin's own C++) may throw: inside cxx_guard,
+    // as an exception may not cross Lua's C frames. (to_value never raises.)
+    plugin::cxx_guard(L, [&] {
+        for (int i = first; i <= last; ++i) box.args.push_back(to_value(L, i));
+        if (!h.plugin_ui) return;
+        if (auto r = h.plugin_ui->call(owner, name, box.args)) {
             box.result = std::move(*r);
             found = true;
         }
-    }
+    });
     if (!found) {
         lua_pushnil(L);
         return 1;

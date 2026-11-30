@@ -10,6 +10,10 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace hailstone::platform {
 
@@ -83,6 +87,13 @@ private:
     std::filesystem::path path_;
     bool good_ = false;
 };
+
+// A user's own private group (POSIX; the rule a group-writable lock folder is accepted by): named like the user, no
+// member but the user, and no other account's primary group (`accounts`: every account's uid and primary gid).
+// Pure, for the tests; the platform reads the facts from the user and group databases.
+bool user_private_group(std::string_view user, std::uint32_t uid, std::string_view group, std::uint32_t gid,
+                        const std::vector<std::string>& members,
+                        const std::vector<std::pair<std::uint32_t, std::uint32_t>>& accounts);
 
 // Creates missing ancestors privately; existing ancestors must be directories without links/reparse points.
 // The cache leaf must be current-user owned and private already. Never repairs permissions on an existing directory.

@@ -492,6 +492,16 @@ UpdateNewArmorSlot.
 They are made when the spawn arrives and again when the group or raid changes; a change the active filter does not
 see rebuilds nothing.
 
+The filter starts as the game folder's `eqclient.ini` `[Defaults] ActorNewArmorFilter` (default 24: every player
+and NPC shown). Options > Display > "Hero's Forge Armor" (both packs) offers the original Display page's nine
+choices — None, Me, My Group, My Raid, All PCs, Me + NPCs, Group + NPCs, Raid + NPCs, All
+(`game::kHeroForgeArmorFilters`, the original's table at 0xb39298: 0, 1, 3, 7, 8, 17, 19, 23, 24) — and keeps the
+picked mask in `hailstone.ini` (`display.hero_forge_filter`), over the `eqclient.ini` value from then on. The
+original writes the choice back to `eqclient.ini`; Hailstone does not, since the game folder is read-only. The
+window opens on the choice equal to the filter in force, else (a Hailstone extension) the one it draws as, else
+All, as the original's FilterChoice falls back (`game::hero_forge_armor_index`); a change takes effect at once,
+re-dressing the spawns it draws differently.
+
 `OP_Illusion` applies decoded Drakkin heritage, tattoo and detail changes. Zero resets a feature and the omitted-value
 sentinel keeps it.
 
@@ -522,9 +532,16 @@ illusion (docs/unknowns.md).
   be a look only this player sees, and only until the next zone.
 - **Heads.** The head of a PC-model race shows its armour only with spawn bit 23 (show_helm) set. Head material 7 is
   drawn as 2.
-- **Robes:** chest 10–16. Arms and wrists then show the chest's material. On a Luclin model they also take the chest's
-  tint and hero's forge flag, and a Froglok's legs do the same (`PlayerClient::HandleMaterialEx` @0x594e50;
-  `game::luclin_armor_slot`).
+- **Robes:** chest 10–16. Arms and wrists then show the chest's material. On a Luclin model they, and a Froglok's legs,
+  are dressed with the actor's chest record (`PlayerClient::HandleMaterialEx` @0x594e50; `game::luclin_slot_dress`):
+  the material the chest was drawn in, which `ActorClient::SwapBodyMaterial` @0x4099f0 recorded (a forge chest's new
+  armour type, not the material as sent), the chest's recorded tint, and the chest's hero's forge id as the chest's
+  own step left it (none when filtered), so they are untinted with it. The robe test there reads that record too. A worn robe also suppresses the arms, wrists, legs and feet pieces in
+  `ApplyArmorTexture` / `UpdateNewArmorSlot` (the robe mesh covers them). Their robe test reads the chest material
+  `SwapBodyMaterial` recorded, which `HandleMaterialEx` chose: on a Luclin or new-style model a chest with a hero's
+  forge id and the filter clear is drawn in the record's +0x10 new armour type (EQEmu sends 0), so a robe-material
+  chest under a forge chest is no robe and the forge arms and legs show; a +0x10 of 10–16 is one (`robe_worn` in
+  src/game/actor_look.cpp). Filtered, or on a classic model, the id is dropped and the chest's own material decides.
 
 #### Classic (WLD) dressing
 
@@ -629,7 +646,14 @@ shields, among them most of the fixed list's, but not IT11004..11012 or 11014..1
 #### Tints
 
 RGB 0 becomes white, so black means untinted. Armour colours are `RGB | 0xff000000`; hero's forge pieces are
-untinted. Classic models draw `lit × Tint.rgb`.
+untinted, and so is the body slot under a forge id the filter lets through, drawn in the record's +0x10 new armour
+type, whether or not the id has a tag for the model (`HandleMaterialEx` @0x594e50 passes "no tint" for any id it
+keeps, and `SwapAllBodyMaterials` @0x40bf80 redraws from that record). A piece the filter hides has its id dropped,
+so the slot keeps its own material and tint (the legs have no classic piece, so the body material itself is the
+pants there). A Luclin body variant with no Luclin material definition resolves by name through the other
+archives' definitions (male Half Elf plate shins: `HAMLG0303_MDF` exists only as a classic BMP definition in
+`global_chr`), as the graphics DLL's by-name resources do; which one wins when both a Luclin and a classic
+definition share a name is not confirmed (docs/unknowns.md). Classic models draw `lit × Tint.rgb`.
 
 #### Drakkin and other new models of classic races
 

@@ -6,7 +6,8 @@
 --   width = the window's (unscaled; 240)
 --   fold = "<setting key>": the command buttons fold under a "Pet commands" header the player opens and closes
 --     (kept in the UI settings under that key; folded at first)
--- Right-click a buff for Spell Info, Add to Blocked Pet Spells or Remove when the buff can be clicked off.
+-- Right-click a buff for Spell Info, Add to Blocked Pet Spells or Remove when the buff can be clicked off; Alt +
+-- left click for Spell Info.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local buffmenu = dofile("lib/buffmenu.lua")
@@ -212,7 +213,9 @@ local function body(x, y, w, h, s)
     if ui.IsItemHovered() then
       ui.SetTooltip(b.name .. "\n" .. T.LongDuration(b.ms) .. "\n" .. buffmenu.Hint(MENU, b))
     end
-    if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+    if ui.IsItemClicked(ui.Mouse.Left) and ui.GetIO().alt then
+      buffmenu.Inspect(b)
+    elseif ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
       buffmenu.Open(WINDOW, b, MENU)
       T.TakeRightClick()
     end

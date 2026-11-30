@@ -482,19 +482,28 @@ bool name_sprite_shows_guild(const Spawn& s, int show_names) {
     return s.anon == 0 || ((s.anon >> 1) & 1) != 0;
 }
 
-NameSpriteMarketWords name_sprite_market_words(const Spawn& s, const EqStrings& strings) {
-    NameSpriteMarketWords out;
-    if (s.is_npc || s.is_corpse) return out;
+NameSpriteMarketTexts name_sprite_market_texts(const EqStrings& strings) {
     // The string table's word; a plain one where the player's eqstr_us.txt lacks it (the original would show its
     // table's own, which is always there).
     auto word = [&](std::uint32_t id, const char* fallback) {
-        out.prefix += strings.has(id) ? strings.format(id, {}) : std::string(fallback);
-        out.prefix += ' ';
+        return (strings.has(id) ? strings.format(id, {}) : std::string(fallback)) + ' ';
     };
-    if (s.offline) word(766, "Offline");
-    if (s.trader) word(5503, "Trader");
-    else if (s.buyer) word(6055, "Buyer");
-    out.replaces_title = s.trader || s.buyer;
+    return {word(766, "Offline"), word(5503, "Trader"), word(6055, "Buyer")};
+}
+
+bool name_sprite_market_prefix(const Spawn& s, const NameSpriteMarketTexts& texts, std::string& prefix) {
+    prefix.clear();
+    if (s.is_npc || s.is_corpse) return false;
+    if (s.offline) prefix += texts.offline;
+    if (s.trader) prefix += texts.trader;
+    else if (s.buyer) prefix += texts.buyer;
+    return s.trader || s.buyer;
+}
+
+NameSpriteMarketWords name_sprite_market_words(const Spawn& s, const EqStrings& strings) {
+    NameSpriteMarketWords out;
+    if (s.is_npc || s.is_corpse) return out;
+    out.replaces_title = name_sprite_market_prefix(s, name_sprite_market_texts(strings), out.prefix);
     return out;
 }
 

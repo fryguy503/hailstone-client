@@ -8,6 +8,7 @@
 #include "core/msvc_atoi.h"
 #include "game/eq_strings.h"
 #include "game/mechanics/tables.h"
+#include "game/text_overlay.h" // task_slot_valid
 
 namespace hailstone::game {
 
@@ -27,20 +28,25 @@ const Task* TaskState::find_id(std::uint32_t task_id) const {
     return nullptr;
 }
 
-Task& TaskState::describe(Task t) {
+Task* TaskState::describe(Task t) {
+    // The original keeps tasks in fixed slots (the table task_slot_valid follows); one outside them has nowhere to go
+    // there, and what CTaskManager_HandleTaskDescription does with it is not known, so it is dropped here rather
+    // than kept as a task the original could not show.
+    if (!task_slot_valid(t.type, t.sequence)) return nullptr;
     if (Task* old = find(t.type, t.sequence)) {
         // With open_window set the original empties the entry first (0x4808e0), its elements included.
         if (old->task_id == t.task_id && !t.open_window) t.elements = std::move(old->elements);
         *old = std::move(t);
-        return *old;
+        return old;
     }
     tasks.push_back(std::move(t));
-    return tasks.back();
+    return &tasks.back();
 }
 
 bool TaskState::update_element(std::uint32_t type, std::uint32_t sequence, std::uint32_t task_id, TaskElement e) {
     Task* t = find(type, sequence);
     if (!t || t->task_id != task_id) return false;
+    if (t->elements.size() >= kMaxTaskElements && !t->elements.contains(e.activity_id)) return false;
     t->elements[e.activity_id] = std::move(e);
     return true;
 }

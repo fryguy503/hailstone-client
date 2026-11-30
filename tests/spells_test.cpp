@@ -134,6 +134,27 @@ TEST_CASE("OP_InterruptCast: own (no arguments) and others' (the caster's name)"
     REQUIRE(other);
     REQUIRE(other->args.size() == 1);
     CHECK(other->args[0] == "Bob");
+    // At most kMaxInterruptArgs arguments are kept; a packet of NULs costs no more than that (the empty ones cut off
+    // at the end are trimmed, as before).
+    ByteWriter c;
+    c.le<std::uint32_t>(9);
+    c.le<std::uint32_t>(12205);
+    for (char ch = 'a'; ch <= 'k'; ++ch) cstr(c, std::string(1, ch));
+    auto many = decode_interrupt_cast(packet(Op::InterruptCast, c));
+    REQUIRE(many);
+    REQUIRE(many->args.size() == kMaxInterruptArgs);
+    CHECK(many->args.back() == "i");
+    ByteWriter f;
+    f.le<std::uint32_t>(9);
+    f.le<std::uint32_t>(12205);
+    cstr(f, "a");
+    cstr(f, "");
+    cstr(f, "b");
+    for (int i = 0; i < 1000000; ++i) f.le<std::uint8_t>(0);
+    cstr(f, "z");
+    auto flood = decode_interrupt_cast(packet(Op::InterruptCast, f));
+    REQUIRE(flood);
+    CHECK(flood->args == std::vector<std::string>{"a", "", "b"});
 }
 
 TEST_CASE("An empty OP_ManaChange asks the server to interrupt") {

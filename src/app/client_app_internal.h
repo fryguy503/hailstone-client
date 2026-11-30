@@ -8,6 +8,7 @@
 
 #include "app/updater.h"
 #include "app/frame_pace.h"
+#include "app/config_save_debounce.h"
 #include "platform/process.h"
 #include "core/step_clock.h"
 #include "core/worker_pool.h"
@@ -17,7 +18,7 @@
 #include "app/addon_suggest.h"
 #include "app/ability_bulk.h"
 #include "app/window_icon.h"
-#include "app/box_refocus.h"
+#include "app/box_launcher.h"
 #include "app/window_desc.h"
 #include "app/automation.h"
 #include "app/progress_ui.h"
@@ -30,6 +31,7 @@
 #include "app/server_links.h"
 #include "app/world_geometry_queries.h"
 #include "render/world_geometry_renderer.h"
+#include "render/world_decal_renderer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +43,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <set>
@@ -55,6 +58,7 @@
 
 #include "app/character_import_ui.h"
 #include "core/character_import_source.h"
+#include "game/character_import.h"
 
 #include "assets/character.h"
 #include "assets/sky.h"
@@ -140,6 +144,7 @@
 #include "app/item_ui.h"
 #include "app/item_preview_view.h"
 #include "app/perf_ui.h"
+#include "app/shared_memory_options.h"
 #include "app/stats_ui.h"
 #include "app/actions_ui.h"
 #include "app/world_objects.h"
@@ -159,6 +164,7 @@
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
 #include "ui/ui_packs.h"
+#include "ui/texture_ids.h"
 #include "ui/ui_textures.h"
 #include "app/lua_ui.h"
 #include "app/gamepad.h"
@@ -176,6 +182,7 @@
 #include "app/navigator.h"
 #include "ui/asset_picker.h"
 #include "core/asset_folder_choice.h"
+#include "mq/chat_text_filter.h"
 #include "mq/popup.h"
 #include "mq/typed_escapes.h"
 
@@ -270,6 +277,10 @@ public:
     // run() stops them on a clean exit: when run() throws (a lost device), their ShutdownPlugin and the "[Plugin] ...
     // unloaded" line would otherwise come from ~Automation, after conn_ and the rest declared later are gone.
     ~ClientApp() {
+        try {
+            flush_config(); // a run() that threw (a lost device) still keeps the last Options change
+        } catch (...) {
+        }
         retire_world_geometry();
         if (automation_) automation_->shutdown();
         lua_ui_.reset();
@@ -281,7 +292,8 @@ public:
           vk_(window_, options.validation, start_upscaler_provider(options)),
           ui_(window_, vk_,
               ui::ImGuiLayerDesc{.scale_override = ui_scale_setting(options),
-                                 .ini_path = platform::imgui_ini()}) {
+                                 .ini_path = platform::imgui_ini(),
+                                 .bundled_fonts_dir = platform::fonts_dir()}) {
         core::wipe(options.login_launch.ticket); // opts_ owns the only application copy now
         log_memory("startup: window, Vulkan, fonts");
         vk_.screenshot_generated(options.screenshot_generated);
@@ -300,10 +312,25 @@ public:
             return;
         }
         apply_classic_folder();
+        // The clear the Options window's Advanced tab asked for, before anything maps the cache (and whether it is on
+        // this run or not).
+        switch (app::clear_shared_cache_if_asked(config_, shared_cache_dir())) {
+        case app::SharedCacheClear::NotAsked: break;
+        case app::SharedCacheClear::Cleared:
+            log::info("shared asset cache: cleared, as the Options window asked");
+            config_.save(config_path_);
+            break;
+        case app::SharedCacheClear::NotAll:
+            log::warn("shared asset cache: not all of it could be cleared (another client is using it, or its folder "
+                      "is not private); the rest stays");
+            config_.save(config_path_);
+            break;
+        }
         if (auto shared = SharedFileCache::configured(config_.get_string("assets.shared_memory", "off"),
                                                       config_.get_int("assets.shared_memory_cache_mb", 1024),
-                                                      platform::cache_dir() / "assets" / "v1" / "pfs")) {
+                                                      shared_cache_dir())) {
             log::info("shared asset cache: on, {} MiB disk budget", shared->budget_bytes >> 20);
+            shared_cache_started_mib_ = static_cast<int>(shared->budget_bytes >> 20);
             game_.set_shared_file_cache(std::make_shared<SharedFileCache>(std::move(*shared)));
         }
         // A new install's graphics settings for this computer (render/graphics_tier.h), before they are first read.
@@ -479,6 +506,8 @@ public:
         aenv.script_autoload = config_.get("scripts.autoload").value_or("");
         aenv.connection = [this] { return conn_.get(); };
         aenv.server_name = [this] { return char_view_.server_name; };
+        aenv.actors_network = config_.get("actors.network").value_or("local") != "off";
+        aenv.account_name = [this] { return login_view_.username; };
         aenv.server_profile = [this] { return server_profile_.id; };
         aenv.profile_name = [this] { return server_profile_.name; };
         // The .cfg files' server and character layers (app/autoexec.h): the folders the character's files use.
@@ -503,8 +532,25 @@ public:
         aenv.world_placement_scene = [this] { return world_placement_scene(); };
         aenv.world_placement_input_allowed = [this] { return world_placement_input_allowed(); };
         aenv.face = [this](double degrees, bool) { face_degrees(degrees); };
+        // CameraAngle's units are 256 to a half turn; the look keys and LookSpring take it from there.
+        aenv.look = [this](float angle) {
+            pitch_ = std::clamp(angle * std::numbers::pi_v<float> / 256.0f, -1.5f, 1.5f);
+        };
         aenv.keypress = [this](std::string_view command, int mode) { return script_keypress(command, mode); };
         aenv.max_camera_distance = [this] { return max_camera_distance_; };
+        // EverQuest's font table is the chat windows' (ui::chat_font, the same EQGraphicsDX9 table MQ's GetEQImFont
+        // reads).
+        aenv.ui_font = [](plugin::UiFontKind kind, std::int32_t index) -> void* {
+            return kind == plugin::UiFontKind::Eq ? static_cast<void*>(ui::chat_font(index)) : nullptr;
+        };
+        aenv.ui_icon = [this](plugin::UiIconKind kind, std::int32_t icon) -> std::optional<plugin::UiIconImage> {
+            if (!ui_textures_) return std::nullopt;
+            const auto cell =
+                kind == plugin::UiIconKind::Gem ? ui_textures_->gem_icon(icon) : ui_textures_->spell_icon(icon);
+            if (!cell || !ui::texture_id_live(cell->id)) return std::nullopt;
+            return plugin::UiIconImage{reinterpret_cast<std::uintptr_t>(cell->id), cell->u0, cell->v0, cell->u1,
+                                       cell->v1};
+        };
         aenv.set_max_camera_distance = [this](float d) {
             max_camera_distance_ = d;
             camera_distance_ = std::min(camera_distance_, d);
@@ -540,6 +586,8 @@ public:
         };
         automation_ = std::make_unique<Automation>(aenv);
         ui_host_.map_filters = &automation_->map_filters();
+        ui_host_.chat_text_filters = &automation_->chat_text_filters();
+        automation_->chat_text_filters().set_on_change([this] { config_.save(config_path_); });
         ui_host_.nameplates = &automation_->nameplates();
         lua_ui_->add_ui_api([this](lua_State* L) { register_ui_api(L); });
         automation_->hooks().add_command(plugin::Hooks::kClient, "/lighting",
@@ -564,6 +612,11 @@ public:
         // MQ's /beep: a sound only, as /echo writes only (beep_command).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/beep", [this](std::string_view args) {
             beep_command(args);
+        });
+        // MQ's /foreground: brings the game's window to the front with the focus (Window::raise_focused). It takes
+        // no arguments, as MQ's; it touches only the window, so it needs no permission, as /beep.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/foreground", [this](std::string_view) {
+            window_.raise_focused();
         });
         // MQ's popups on the game's centre-screen text (mq/popup.h); display only, as /echo.
         static constexpr std::pair<const char*, mq::PopupKind> kPopups[] = {
@@ -773,9 +826,26 @@ private:
     void start_login();
     void start_token_login(bool named_server, const std::filesystem::path& eqhost);
     void start_session_login();
-    // The login screen's Log in box: saves the server, starts a Hailstone for each box account after the first
-    // (--server --account --character) and logs this window in to the first (client_app_login.cpp).
-    void start_box_login();
+    // The box sets (client_app_box.cpp). start_box_set plays the login screen's picked set: saves the server, then
+    // logs this window in to its first entry (unless the set keeps this window as the launcher) and queues the
+    // rest, each a Hailstone of its own (--server --account --character --world --box-child).
+    void start_box_set();
+    void box_sets_changed();
+    void box_copy_settings();
+    void box_copy_undo();
+    void box_save_passwords();
+    // Once a frame: the launch's windows (their processes, their status files), the next start, the panel's view
+    // and its buttons; on the login screen, which accounts' windows run.
+    void update_box_launch();
+    void start_box_window(std::size_t i, Clock::time_point now);
+    void box_launch_action(ui::BoxLaunchAction action, int index);
+    // Once a frame in a box window: its status file and the launcher's commands; its login tried again.
+    void update_box_child();
+    void end_box_child(); // a box window leaving: its status file goes, so no one counts it as playing
+    BoxStatus own_box_status() const;
+    // A box window's login the login server did not answer (net::login_error_kind `kind`): tried again after a
+    // growing wait. False when it is not (not a box window, another error, or tried enough).
+    bool box_login_retry(std::string_view kind);
     // --account: the saved account's keyring password, then start_login(); else the login screen says why.
     void start_account_login();
     // The login screen's Characters list: logs in to the picked character's account (its saved password, or the
@@ -896,8 +966,11 @@ private:
     void close_character_import();
     bool character_import_target_active() const;
     CharacterImportUi::Preview preview_character_import(const CharacterImportUi::Choice& choice);
-    CharacterImportUi::Result apply_character_import();
+    CharacterImportUi::Result apply_character_import(const CharacterImportUi::Selection& selection);
     CharacterImportUi::Result restore_character_import();
+    bool has_character_import_restore() const;
+    void refresh_imported_settings(std::span<const std::string> ids);
+    std::string character_import_market_error(std::string_view id) const;
     void xtarget_command(const std::string& args); // /xtarget (client_app_commands.cpp)
     // /channel, /url, /www and /outputfile (app/client_app_info.cpp).
     bool client_info_command(std::string_view handler, const std::string& args);
@@ -1043,6 +1116,15 @@ private:
     // MQ's window methods read in a line (mq::Context::window_act): a click goes as /notify sends it, DoOpen and
     // DoClose show or hide the stock window.
     bool window_act(std::string_view window, std::string_view child, std::string_view action);
+    // The shared asset cache's folder (docs/layout.md "Shared archive memory").
+    static std::filesystem::path shared_cache_dir() { return platform::cache_dir() / "assets" / "v1" / "pfs"; }
+    // The disk budget this run's cache started with, in MiB; 0 while it is off.
+    int shared_cache_started_mib_ = 0;
+    // The Advanced tab's shared_memory_disk_mb: the cache's files, in MiB rounded up (-1 when the folder cannot be
+    // read), read again at most every 2 seconds, as the tab asks each frame (client_app_options.cpp).
+    int shared_cache_disk_mib() const;
+    mutable std::optional<std::chrono::steady_clock::time_point> shared_cache_disk_at_;
+    mutable int shared_cache_disk_mib_ = 0;
     // /beep [sound]: the chosen Beep sound, a game sound by name, or MQ's tone (client_app_options.cpp).
     void beep_command(std::string_view args);
     static constexpr const char* kBeepTone = "Tone"; // option_choices("beep_sound")[0]
@@ -1094,6 +1176,11 @@ private:
     void remember_window_geometry();
     // Vertical sync, the frame caps and the field of view (apply_settings).
     void apply_frame_options();
+    // The hero's forge filter in force (hailstone.ini display.hero_forge_filter once the Options window has
+    // set it, else the character library's, from the game folder's eqclient.ini), and putting the saved one
+    // on the zone's character library (client_app_zone.cpp, and as the option changes).
+    std::uint32_t hero_forge_filter() const;
+    void apply_hero_forge_filter();
     // Sets game_'s base folder (core/asset_folder_choice.h), running the asset-folder picker when nothing usable is
     // known; false when the player quit it (app/client_app_options.cpp).
     bool choose_asset_folder();
@@ -1140,6 +1227,7 @@ private:
     // The account names and home folder a report takes out of its files (BugReport::accounts, home).
     void add_private_names(BugReport& report) const;
     void report_last_crash();
+    void poll_crash_note(); // takes a crash report note's save once done, and starts the one waiting
     bool print_screen_takes_screenshot() const;
     // The spawns PlayerZoneClient::IsInvisible hides for Hide Traders and Hide Buyers (GameConnection::market_hidden),
     // gathered each frame: not drawn, named or clicked.
@@ -1204,6 +1292,14 @@ private:
         }
         vk_.set_scene_options(scene, shader_dir_);
     }
+    // hailstone.ini a moment after the Options window's last change (app/config_save_debounce.h): the settings
+    // apply at once, the file is written from the frame loop once the changes stop, and at once before anything that
+    // needs it written (quit, a character's settings taken up or left).
+    void save_config_soon() { config_save_.mark(Clock::now()); }
+    void flush_config() {
+        if (config_save_.take_pending()) config_.save(config_path_);
+    }
+    ConfigSaveDebounce config_save_;
     std::uint32_t msaa_at_start_ = 0; // apply_scene_options: display.msaa as the client started, 0 before
     std::optional<render::Upscaler> upscaler_at_start_; // and display.upscaler
     // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers): the Options window
@@ -1262,7 +1358,7 @@ private:
     // CEverQuest::LeftClickedOnPlayer.
     void left_click_spawn(std::uint32_t id);
     // False when the spawn has no right-click action. Only mouse callers enable the Consider shortcut.
-    bool right_click_spawn(std::uint32_t id, bool consider_npc = false);
+    bool right_click_spawn(std::uint32_t id, bool consider_npc = false, bool consider_corpse = false);
     // Doors and ground objects (app/world_objects.h): a left click or the
     // USE key on one, the open tradeskill container, the --auto-door test.
     bool click_world(const PickTarget& hit);
@@ -1326,6 +1422,7 @@ private:
     };
     std::vector<PlateEntry> plates_;
     std::size_t plate_count_ = 0;
+    std::string plate_market_prefix_; // draw_nameplates: a player's market words, its storage kept from plate to plate
     std::vector<game::PlateBox> plate_boxes_;
     std::vector<float> plate_alpha_;
     std::vector<std::size_t> plate_order_;
@@ -1382,7 +1479,23 @@ private:
     Clock::time_point server_hint_at_{};
     std::vector<std::string> worlds_noted_; // the worlds the login server listed, as set_listed_worlds() last had them
     platform::ChildProcesses box_clients_; // the box set's other windows
-    BoxRefocus box_refocus_;               // takes the focus back once they have opened (app/box_refocus.h)
+    // The box set launched from this window (app/box_launcher.h, client_app_box.cpp): its queue, its server, the
+    // folder of its windows' status files (core/box_status.h), and the view its panel shows.
+    BoxLauncher box_launcher_;
+    std::string box_server_id_;
+    std::filesystem::path box_dir_;
+    Clock::time_point box_poll_at_{};
+    Clock::time_point box_online_at_{};
+    ui::BoxLaunchView box_launch_view_;
+    // A box window's own side (--box-child --account): its status file, what it wrote last and when, when it last
+    // looked for a command, and its login's retries when the login server does not answer.
+    std::filesystem::path box_child_dir_;
+    BoxStatus box_child_written_;
+    Clock::time_point box_child_beat_at_{};
+    Clock::time_point box_child_cmd_at_{};
+    std::optional<Clock::time_point> box_retry_at_;
+    int box_retries_ = 0;
+    bool box_entering_ = false; // its character was entered: loading until the zone is in
     platform::ChildProcesses tools_;       // the tool add-ons the player started (left running when Hailstone quits)
     // The updater (app/client_app_update.cpp, docs/updater.md): null when updates are off for this run.
     std::unique_ptr<Updater> updater_;
@@ -1480,6 +1593,8 @@ private:
     std::filesystem::path bug_capture_;              // the bug report window's screenshot (cache/), empty: none
     std::optional<BugReport> crash_report_;          // the last run's crash, as reported at this start
     std::optional<SavedBugReport> crash_saved_;      // its file; reset when the player closes the window
+    std::future<std::optional<SavedBugReport>> crash_note_saving_; // the report written again with the note
+    std::optional<std::string> crash_note_pending_;  // a note to write in once that is done
     float fps_ = 0.0f;                               // the frame rate draw_ui last had, for bug reports
     bool screenshot_this_frame_ = false; // take_screenshot() ran this frame (the key and the key map's both)
     bool overlay_loaded_ = false; // the game files read last came from a server assets folder with files
@@ -1511,10 +1626,11 @@ private:
     MarketUi market_ui_;                // duel, inspect, bazaar and mail debug windows (app/market_ui.h)
     std::unique_ptr<ActionsUi> actions_ui_; // key map, hot bar, Actions window, skills (app/actions_ui.h)
     struct PendingCharacterImport {
-        ActionsUi::ImportPreview preview;
-        game::CharacterImportOptions options;
+        game::CharacterImportPlan plan;
+        game::CharacterImportFiles current;
         std::size_t source;
-        std::string bytes;
+        std::vector<CharacterImportInput> inputs;
+        bool inherited_layout = false;
     };
     CharacterImportUi character_import_ui_;
     std::vector<CharacterImportSource> character_import_sources_;
@@ -1573,6 +1689,8 @@ private:
     assets::CharacterArchiveCache characters_{true};
     std::unique_ptr<render::ActorRenderer> actor_renderer_; // character models; boxes for the rest
     std::unique_ptr<render::WorldGeometryRenderer> world_geometry_renderer_;
+    std::unique_ptr<render::WorldDecalRenderer> world_decal_renderer_;
+    std::vector<std::size_t> world_decals_recorded_;
     std::uint32_t world_epoch_ = 1, world_collision_revision_ = 1, world_floor_generation_ = 0;
     std::uint64_t world_animation_time_ = 0;
     WorldSceneKey world_scene_;
@@ -1671,6 +1789,10 @@ private:
     void update_flora_cover();
     std::function<bool(const glm::vec3&)> flora_cover(glm::vec2 lo, glm::vec2 hi) const;
     render::SceneLighting frame_lighting_{}; // this frame's lighting, for the flames' haze and depth terms
+    // display.find_trail_style as set (apply_settings, set_display_option), not read from the config every frame.
+    game::FindTrailStyle find_trail_style_ = game::FindTrailStyle::Navigation;
+    // update_level_effects: the emitters, actor renderer and spell points its callbacks were last set with.
+    std::tuple<const void*, const void*, const void*> level_effects_wired_{};
     std::unique_ptr<SpellParticles> spell_particles_;       // spell stage particles (app/spell_particles.h)
     std::unique_ptr<SpellBolts> spell_bolts_;               // the modern lighting's bolts and comets (app/spell_bolts.h)
     std::unique_ptr<render::TargetRingRenderer> target_ring_renderer_; // the target ring, made on first use
@@ -1711,6 +1833,7 @@ private:
     bool own_name_ = true; // Hailstone's switch for the player's own name sprite (display.own_name; game::NameSpriteSwitches)
     bool player_menu_ = true; // Hailstone's right-click menu on players (mouse.player_menu; game::opens_player_menu)
     bool right_click_consider_ = true; // mouse.right_click_consider; Hailstone: RoF2 always considers, on is RoF2
+    bool right_click_corpse_consider_ = true; // mouse.right_click_corpse_consider; Hailstone: RoF2 always considers, on is RoF2
     bool con_name_colour_ = true;     // Hailstone: NPC names in their consider colour (display.con_name_colour)
     bool show_invis_undead_ = false; // Hailstone: "[Name]" for known invisibility versus undead (display.show_invis_undead)
     bool plate_overlap_fade_ = true; // Hailstone: a covered name fades (display.plate_overlap_fade)
@@ -1764,7 +1887,7 @@ private:
     // vertical direction, its speed (0..20, 10 the stock 0.0025 radians a pixel) and the wheel's camera zoom.
     bool mouse_invert_y_ = false, mouse_wheel_zoom_ = true;
     int mouse_sensitivity_ = 10;
-    int background_fps_ = 0; // display.background_fps: the frame cap while another window has the focus (0 none)
+    int background_fps_ = kBackgroundFpsDefault; // display.background_fps: the frame cap while unfocused (0 as max_fps)
     // MousePointerSpeedMod (/mousespeed, mouse.pointer_speed): the cursor's speed (platform::Window::set_pointer_speed);
     // test runs (--input-script, --auto-user) never take the desktop's cursor.
     void set_pointer_speed(int speed) {

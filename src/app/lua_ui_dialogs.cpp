@@ -16,8 +16,10 @@
 
 #include "app/lua_ui_windows.h"
 #include <imgui.h>
+#include <lua.hpp>
 
 #include "app/actions_ui.h"
+#include "app/spell_ui.h"
 #include "app/ui_input.h"
 #include "core/path_utf8.h"
 #include "game/coords.h"
@@ -32,6 +34,7 @@
 #include "net/game_connection.h"
 #include "net/spell_packets.h"
 #include "platform/open_folder.h"
+#include "ui/lua/lua_host.h"
 
 namespace hailstone::app {
 
@@ -498,16 +501,12 @@ private:
     const game::SpellDisplay* display(UiHost& host) {
         const game::SpellData* s = spell(host);
         if (!s) return nullptr;
-        if (!cached_ || cached_id_ != s->id) {
-            const auto& c = *host.conn;
-            game::SpellDisplayContext ctx;
-            ctx.strings = &c.strings();
-            ctx.character = host.character;
-            ctx.player_level = c.player_status().level;
-            ctx.player_class = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
-            ctx.db_string = [&c](std::uint32_t id, std::uint32_t type) { return c.strings().db_string(id, type); };
-            cached_ = game::build_spell_display(*s, ctx);
+        const auto& c = *host.conn;
+        const bool extended = c.client_option(game::ClientOption::ShowExtendedSpellData);
+        if (!cached_ || cached_id_ != s->id || cached_extended_ != extended) {
+            cached_ = spell_display(*s, c, host.character, extended);
             cached_id_ = s->id;
+            cached_extended_ = extended;
         }
         return &*cached_;
     }
@@ -515,6 +514,7 @@ private:
     int n_;
     std::optional<game::SpellDisplay> cached_;
     std::uint32_t cached_id_ = 0;
+    bool cached_extended_ = false;
 };
 
 
@@ -998,6 +998,114 @@ void add_dialog_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     for (int n = 0; n < 6; ++n)
         out.push_back(std::make_unique<SpellDisplayWindow>(
             n, n == 0 ? std::string("SpellDisplayWindow") : "SpellDisplayWindow#" + std::to_string(n + 1)));
+}
+
+namespace {
+
+std::string binding_text(game::KeyCombo key) {
+    if (!key.bound()) return {};
+    std::string label;
+    if (key.ctrl) label += "Ctrl+";
+    if (key.alt) label += "Alt+";
+    if (key.shift) label += "Shift+";
+    const game::KeyCombo base{key.code};
+    return label + (key.code == 0x39 ? "Space" : game::key_text(base));
+}
+
+int binding_index(lua_State* L, int argument, int count) {
+    const auto value = luaL_checkinteger(L, argument);
+    return value >= 1 && value <= count ? static_cast<int>(value - 1) : -1;
+}
+
+// ... = hs.UI.hotbars.Bindings(op, ...)   -- the built-in interface only (nothing for any other): the Hotbar
+// Manager's key binding draft. op: "open", "finish", "revert", "clear", "resolve", "heartbeat", "target", "read"
+// (a slot's two key texts), "dirty" and "apply".
+int HotbarBindings(lua_State* L) {
+    auto& host = *static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    // Keyboard capture is reserved to the built-in interface even for an add-on with command privileges.
+    if (!host.trusted_ui || !host.actions || !ui::lua::LuaUi::caller_tag().empty()) return 0;
+    auto& actions = *host.actions;
+    const std::string_view op = luaL_checkstring(L, 1);
+    if (op == "open") {
+        actions.open_hotbar_bindings();
+        lua_pushboolean(L, true);
+        return 1;
+    }
+    if (op == "finish") actions.finish_hotbar_bindings(lua_toboolean(L, 2));
+    if (op == "revert") actions.cancel_hotbar_bindings();
+    if (op == "clear") actions.clear_hotbar_binding();
+    if (op == "resolve") {
+        const std::string_view decision = luaL_checkstring(L, 2);
+        using Decision = ActionsUi::BindingDecision;
+        if (decision == "move") actions.resolve_hotbar_binding(Decision::Move);
+        else if (decision == "keep") actions.resolve_hotbar_binding(Decision::Keep);
+        else if (decision == "cancel") actions.resolve_hotbar_binding(Decision::Cancel);
+    }
+    if (op == "heartbeat") {
+        lua_pushboolean(L, actions.refresh_hotbar_binding_capture(lua_toboolean(L, 2)));
+        return 1;
+    }
+    if (op == "target") {
+        const int bar = binding_index(L, 2, game::kHotBars);
+        const int slot = binding_index(L, 3, game::kHotButtons);
+        const int bank = binding_index(L, 4, 2);
+        lua_pushboolean(L, actions.target_hotbar_binding(bar, slot, bank));
+        return 1;
+    }
+    if (op == "read") {
+        const int bar = binding_index(L, 2, game::kHotBars);
+        const int slot = binding_index(L, 3, game::kHotButtons);
+        for (int bank = 0; bank < 2; ++bank) {
+            const auto text = binding_text(actions.hotbar_binding(bar, slot, bank));
+            lua_pushlstring(L, text.data(), text.size());
+        }
+        return 2;
+    }
+    if (op == "dirty") {
+        lua_pushboolean(L, actions.hotbar_bindings_dirty());
+        return 1;
+    }
+    if (op == "apply") {
+        std::string error;
+        lua_pushboolean(L, actions.apply_hotbar_bindings(error));
+        if (error.empty()) lua_pushnil(L);
+        else lua_pushlstring(L, error.data(), error.size());
+        return 2;
+    }
+    if (op != "poll") return 0;
+    const auto* capture = actions.hotbar_binding_capture();
+    if (!capture) return 0;
+    lua_createtable(L, 0, 4);
+    lua_pushboolean(L, capture->escape); lua_setfield(L, -2, "escape");
+    lua_pushlstring(L, capture->message.data(), capture->message.size()); lua_setfield(L, -2, "message");
+    const auto key = binding_text(capture->key);
+    lua_pushlstring(L, key.data(), key.size()); lua_setfield(L, -2, "key");
+    lua_createtable(L, static_cast<int>(capture->conflicts.size()), 0);
+    lua_Integer row = 1;
+    for (const auto [command, bank] : capture->conflicts) {
+        const int hot = command - static_cast<int>(game::KeyCommand::HOT1_1);
+        const auto id = game::command_label_eqstr(command);
+        std::string label;
+        if (hot >= 0 && hot < game::kHotBars * game::kHotButtons)
+            label = "Hotbar " + std::to_string(hot / game::kHotButtons + 1) + ", button " + std::to_string(hot % game::kHotButtons + 1);
+        else if (host.conn && id) label = host.conn->strings().format(id, {});
+        if (label.empty()) label = game::command_name(command);
+        lua_createtable(L, 0, 3);
+        lua_pushlstring(L, label.data(), label.size()); lua_setfield(L, -2, "label");
+        lua_pushinteger(L, command); lua_setfield(L, -2, "command");
+        lua_pushinteger(L, bank + 1); lua_setfield(L, -2, "bank");
+        lua_rawseti(L, -2, row++);
+    }
+    lua_setfield(L, -2, "conflicts");
+    return 1;
+}
+
+} // namespace
+
+void register_hotbar_bindings_api(lua_State* L, UiHost& host) {
+    lua_pushlightuserdata(L, &host);
+    lua_pushcclosure(L, HotbarBindings, 1);
+    lua_setfield(L, -2, "HotbarBindings");
 }
 
 } // namespace hailstone::app

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "core/wrap_math.h"
+#include "ui/settings_revision.h"
 
 namespace hailstone::ui {
 
@@ -96,6 +97,7 @@ void UiIni::load(const fs::path& defaults, const fs::path& file, const fs::path&
     loaded_ = true;
     dirty_ = false;
     ++generation_;
+    bump_settings_revision();
 }
 
 std::optional<std::string> UiIni::read(std::string_view section, std::string_view key, bool use_ui,
@@ -168,6 +170,7 @@ void UiIni::put(std::string_view section, std::string_view key, std::string_view
     if (file_.get(section, key) != value) {
         file_.set(section, key, value);
         dirty_ = true;
+        bump_settings_revision();
     }
 }
 
@@ -175,6 +178,7 @@ void UiIni::erase(std::string_view section, std::string_view key) {
     if (file_.get(section, key)) {
         file_.erase(section, key);
         dirty_ = true;
+        bump_settings_revision();
     }
 }
 
@@ -183,6 +187,7 @@ void UiIni::set(std::string_view section, std::string_view key, int value) {
     if (file_.get(section, key) != v) {
         file_.set(section, key, v);
         dirty_ = true;
+        bump_settings_revision();
     }
 }
 
@@ -217,6 +222,7 @@ bool UiIni::replace_file(IniFile file) {
     if (path_.empty() || !file.save(path_)) return false;
     file_ = std::move(file);
     dirty_ = false;
+    bump_settings_revision();
     return true;
 }
 

@@ -465,6 +465,10 @@ void GameConnection::camp_command(const std::string& args) {
     camp();
 }
 
+bool GameConnection::client_fast_camp_blocked() const {
+    return (server_rules_ && !server_rules_->client_fast_camp) || server_ext().block_client_fast_camp(*this);
+}
+
 void GameConnection::camp() {
     if (camp_request_sending_) return;
     if (pstatus_.stand_state == 0x66) return;
@@ -493,6 +497,7 @@ void GameConnection::camp() {
     camp_token_ = token;
     camp_disconnect_expected_ = false;
     const auto kind = camp_kind_;
+    camp_client_fast_camp_blocked_ = client_fast_camp_blocked();
     send_save(0x21); // Save(0, 1, 0x21)
     if (!send_zone(encode_camp(kind), true, [&] {
         return state_ == ConnectionState::InZone && !pstatus_.dead && camp_token_ == token && camp_kind_ == kind;

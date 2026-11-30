@@ -69,4 +69,46 @@ void ActionsUi::clear_hot_bar(net::GameConnection& conn, int bar) {
     messages_.emplace_back(conn.strings().format(game::kStrHbCleared, std::vector<std::string>{}), 0xf);
 }
 
+bool ActionsUi::swap_hot_button_actions(std::span<const ActionSwap> moves, bool validate_only, std::string& error) {
+    if (moves.empty()) return true;
+    if (char_ini_path_.empty()) {
+        error = "No character's hotbuttons are loaded.";
+        return false;
+    }
+    auto matches = [this](const ActionSlot& position, const std::string& spec) {
+        return hot_button_spec(position.bar, position.page, position.slot) == spec;
+    };
+    for (const auto& move : moves) {
+        if (move.from == move.to || !matches(move.from, move.from_spec) || !matches(move.to, move.to_spec)) {
+            error = "A hotbutton changed while these moves were pending. Review the moves again.";
+            return false;
+        }
+    }
+    std::error_code ec;
+    const bool existed = std::filesystem::exists(char_ini_path_, ec);
+    IniFile disk;
+    if (ec || (existed && !disk.load(char_ini_path_, kCharIniWhitespace)) || disk.to_string() != char_ini_.to_string()) {
+        error = "The character's hotbutton file changed. Review the moves after reloading it.";
+        return false;
+    }
+    if (validate_only) return true;
+
+    auto staged = std::make_unique<game::HotButtonStore>(store_);
+    auto slot = [&](const ActionSlot& position) -> game::HotButton& {
+        return staged->at(position.bar, position.page, position.slot);
+    };
+    for (const auto& move : moves) std::swap(slot(move.from), slot(move.to));
+    IniFile ini = char_ini_;
+    staged->save(ini);
+    sets_.save(ini);
+    if (!ini.save(char_ini_path_)) {
+        error = "Hailstone could not save the hotbutton moves.";
+        return false;
+    }
+    // Do not clear dirty_: a pending Lua social edit still has its own file to save.
+    char_ini_ = std::move(ini);
+    store_ = std::move(*staged);
+    return true;
+}
+
 } // namespace hailstone::app

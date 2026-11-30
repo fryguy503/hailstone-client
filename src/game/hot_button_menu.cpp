@@ -50,9 +50,9 @@ bool assign_label(HotButtonStore& store, HotButton& b, const std::string& text) 
     return false;
 }
 
-std::optional<HotButton> inventory_hot_button(const net::ItemSlot& slot, const net::Item* item, bool shift_or_ctrl) {
+std::optional<HotButton> inventory_hot_button(const net::ItemSlot& slot, const net::Item* item, bool alt) {
     if (slot.type != net::kInvPossessions || !slot.valid()) return std::nullopt;
-    const bool link = item && !shift_or_ctrl;
+    const bool link = item && !alt;
     if (!link && !slot.top_level()) return std::nullopt;
     HotButton b;
     if (link) {

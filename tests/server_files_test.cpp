@@ -1,6 +1,7 @@
 // net/server_files.h and net/server_files_packets.h: the server's client files, brought into a profile's folder.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include "mock_server/harness.h"
 #include "mq/commands.h"
 #include "mq/parse.h"
+#include "net/player_packets.h"
 #include "net/server_files.h"
 #include "net/server_files_packets.h"
 #include "net/zone_packets.h"
@@ -157,20 +159,27 @@ TEST_CASE("server files: command policy denies actual dispatch after aliases, re
     FakeServer files;
     files.files["hailstone.cfg"] = R"(
 [commands]
-block = /face, /who, /say, /finditem, /raidnotes
+block = /face, /who, /say, /finditem, /raidnotes, /invoke
 blocked_message = "Ask a GM in #Support; mention %T."
 )";
     serve_files(rig, files);
 
     mq::Registry registry;
+    mq::register_game_tlos(registry);
     mq::Context context;
     context.conn = &rig.conn;
     context.registry = &registry;
+    int window_actions = 0;
+    context.window_act = [&](std::string_view, std::string_view, std::string_view) {
+        ++window_actions;
+        return true;
+    };
     mq::CommandEnv command_env;
     command_env.hooks = &hooks;
     command_env.registry = &registry;
     command_env.context = [&]() -> const mq::Context& { return context; };
     command_env.run = [&](const std::string& line) { rig.conn.send_command(line); };
+    command_env.allow_server_command = [&](std::string_view name) { return rig.conn.allow_server_command(name); };
     int face = 0, facepick = 0, finditem = 0, addon = 0;
     command_env.face = [&](double, bool) { ++face; };
     auto mq_commands = std::make_unique<mq::Commands>(std::move(command_env));
@@ -212,6 +221,36 @@ blocked_message = "Ask a GM in #Support; mention %T."
     CHECK(finditem == 0);
     CHECK(addon == 0);
 
+    // A Window method runs as its expression is evaluated. The command must be allowed even before expansion.
+    for (const char* line : {"/invoke ${Window[InventoryWindow].DoOpen}",
+                             "/docommand /squelch /INVOKE ${Window[InventoryWindow].DoOpen}",
+                             "/docommand /timed 1 /invoke ${Window[InventoryWindow].DoOpen}",
+                             "${If[1,/invoke,/echo]} ${Window[InventoryWindow].DoOpen}",
+                             "/wh ${Window[InventoryWindow].DoOpen}",
+                             "/advi\t${Window[InventoryWindow].DoOpen}",
+                             "'${Window[InventoryWindow].DoOpen}",
+                             "/invoke${Window[InventoryWindow].DoOpen}",
+                             "/docommand\t/invoke ${Window[InventoryWindow].DoOpen}",
+                             "/docommand /invoke${Window[InventoryWindow].DoOpen}",
+                             // Plain text is said: /say is blocked, so its ${...} does not run.
+                             "plain text ${Window[InventoryWindow].DoOpen}",
+                             "/docommand plain text ${Window[InventoryWindow].DoOpen}"}) {
+        CAPTURE(line);
+        rig.conn.send_command(line);
+        // rig.chat() drains the queue: one notice for this line, not one left from an earlier one.
+        const auto lines = rig.chat();
+        CHECK(std::count_if(lines.begin(), lines.end(), [&](const net::ChatEvent& e) { return e.text == notice; }) == 1);
+        CHECK(window_actions == 0);
+    }
+    {
+        plugin::CallerScope scope(plugin::kCapRead | plugin::kCapActions, "script");
+        rig.conn.send_command("/invoke ${Window[InventoryWindow].DoOpen}");
+        CHECK(test::has_line(rig.chat(), notice));
+        CHECK(window_actions == 0);
+    }
+    rig.conn.send_command("/docommand /echo ${Window[InventoryWindow].DoOpen}");
+    CHECK(window_actions == 1);
+
     // A blocked extension cannot turn into a different command when its hook is absent.
     mq_commands.reset();
     rig.conn.send_command("/face");
@@ -220,18 +259,36 @@ blocked_message = "Ask a GM in #Support; mention %T."
     rig.conn.send_command("/facepick");
     CHECK(facepick == 1);
 
-    // Command permission leaves plain chat and EQEmu's own text commands to their existing paths.
+    // Plain chat is said, so the /say rule holds it too; EQEmu's own # commands still go to the server.
     rig.conn.send_command("ordinary chat");
+    CHECK(test::has_line(rig.chat(), notice));
     rig.conn.send_command("#help");
     REQUIRE(rig.until([&] {
-        bool chat = false, server_command = false;
-        for (const auto& packet : rig.server.zone_log) {
-            if (auto msg = net::decode_channel_message(packet)) {
-                chat |= msg->message == "ordinary chat";
-                server_command |= msg->message == "#help";
-            }
-        }
-        return chat && server_command;
+        for (const auto& packet : rig.server.zone_log)
+            if (auto msg = net::decode_channel_message(packet); msg && msg->message == "#help") return true;
+        return false;
+    }));
+    for (const auto& packet : rig.server.zone_log)
+        if (auto msg = net::decode_channel_message(packet)) CHECK(msg->message != "ordinary chat");
+}
+
+TEST_CASE("server files: plain chat goes to say while /say is allowed") {
+    test::ScratchDir profile("server_command_plain_say");
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    test::Rig rig(test::MockConfig::standard(), options);
+    FakeServer files;
+    files.files["hailstone.cfg"] = "[commands]\nblock = /face\n";
+    serve_files(rig, files);
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.conn.server_rules());
+    REQUIRE(rig.conn.server_rules()->commands.enabled);
+    rig.chat();
+    rig.conn.send_command("ordinary chat");
+    REQUIRE(rig.until([&] {
+        for (const auto& packet : rig.server.zone_log)
+            if (auto msg = net::decode_channel_message(packet); msg && msg->message == "ordinary chat") return true;
+        return false;
     }));
 }
 
@@ -360,6 +417,31 @@ TEST_CASE("server files: command policy also applies to a transient login") {
     CHECK(files.pieces == 1);
     rig.conn.send_command("/WH");
     CHECK(test::has_line(rig.chat(), "Ask the admin."));
+}
+
+TEST_CASE("server files: the client Fast Camp rule applies to saved profiles and transient logins") {
+    for (const bool persistent : {false, true}) {
+        CAPTURE(persistent);
+        test::ScratchDir cache("server_fast_camp");
+        auto options = test::quick_options();
+        if (persistent) options.server_files_dir = cache.path();
+        else options.server_access_dir = cache.path();
+        FakeServer files;
+        files.files["hailstone.cfg"] = "[camping]\nclient_fast_camp = off\n";
+        test::Rig rig(test::MockConfig::standard(), options);
+        serve_files(rig, files);
+        REQUIRE(rig.to_zone());
+        rig.conn.set_fast_camp(true);
+        REQUIRE(rig.conn.client_fast_camp_blocked());
+        rig.conn.camp();
+        REQUIRE(rig.until([&] { return rig.server.camp_requests == 1; }));
+        // A server add-on can still send a popup answer through its zone packet service.
+        rig.conn.send_zone_packet(net::encode_popup_response(0, 901));
+        REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, net::Op::PopupResponse) == 1; }));
+        CHECK(rig.conn.state() == net::ConnectionState::Camping);
+        CHECK(rig.server.logouts == 0);
+        CHECK(rig.conn.fast_camp());
+    }
 }
 
 TEST_CASE("server files: TLO policy applies to both saved profiles and transient logins") {

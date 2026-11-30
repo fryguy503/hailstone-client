@@ -138,6 +138,9 @@ struct Environment {
 // body for the hover (the original probes 70 units down and falls back to
 // FloorHeight).
 EnvCoefficients env_coefficients(PhysicsBody& body, const Environment& env, float dt, float hover_floor);
+// The swim modes' coefficients (BodyWet 5, 6-8, 9-10), as get_env_coefficients takes them for a body in a liquid
+// (outside a swim zone); nullopt for any other BodyWet.
+std::optional<EnvCoefficients> liquid_coefficients(std::uint8_t body_wet);
 
 // One Step for the local player (`elapsed_ms`: the whole milliseconds since
 // the last Step, as the original's timer counts): dead stops the speeds (vf13), the strafe

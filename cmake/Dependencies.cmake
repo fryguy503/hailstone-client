@@ -241,6 +241,38 @@ if(HAILSTONE_BROWSER)
   FetchContent_MakeAvailable(cef)
 endif()
 
+# libzmq (MPL-2.0): the actors' mesh between the clients on one machine (platform/zmq_pubsub.h,
+# net/actor_mesh.h, docs/plugins.md "Actors"). Built static from its own CMake files, with no tests, tools, docs,
+# CURVE, libsodium or drafts. It is added EXCLUDE_FROM_ALL: only what the client links is built, and none of its
+# install rules reach `cmake --install`. Its CMake files ask for CMake 2.8.12, which CMake 4 refuses without
+# CMAKE_POLICY_VERSION_MINIMUM. HAILSTONE_ACTORS_ZMQ=OFF builds without it: scripts then reach only their own client.
+option(HAILSTONE_ACTORS_ZMQ "Actors between the clients on one machine, over ZeroMQ (libzmq)" ON)
+if(HAILSTONE_ACTORS_ZMQ)
+  FetchContent_Declare(libzmq
+    GIT_REPOSITORY https://github.com/zeromq/libzmq.git
+    GIT_TAG 622fc6dde99ee172ebaa9c8628d85a7a1995a21d # v4.3.5
+    SOURCE_SUBDIR hailstone-not-a-subproject)
+  FetchContent_MakeAvailable(libzmq)
+  foreach(hailstone_zmq_off BUILD_SHARED BUILD_TESTS ZMQ_BUILD_TESTS WITH_PERF_TOOL WITH_DOCS ENABLE_CPACK
+          ENABLE_CURVE WITH_LIBSODIUM ENABLE_DRAFTS ENABLE_WS WITH_TLS WITH_NSS WITH_LIBBSD WITH_OPENPGM WITH_NORM
+          WITH_VMCI ENABLE_PRECOMPILED LIBZMQ_PEDANTIC LIBZMQ_WERROR ENABLE_ANALYSIS ZMQ_BUILD_FRAMEWORK)
+    set(${hailstone_zmq_off} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  set(BUILD_STATIC ON CACHE BOOL "" FORCE)
+  # libzmq derives _WIN32_WINNT from CMAKE_SYSTEM_VERSION, which a cross build (MSVC under Wine) leaves unset, and
+  # then passes -D_WIN32_WINNT="" (sdkddkver.h's C1017). Windows 10 is the client's floor.
+  if(WIN32)
+    set(ZMQ_WIN32_WINNT 0x0A00 CACHE STRING "" FORCE)
+  endif()
+  set(hailstone_zmq_policy_minimum "${CMAKE_POLICY_VERSION_MINIMUM}")
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+  add_subdirectory(${libzmq_SOURCE_DIR} ${libzmq_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
+  set(CMAKE_POLICY_VERSION_MINIMUM "${hailstone_zmq_policy_minimum}")
+  if(NOT TARGET libzmq-static)
+    message(FATAL_ERROR "libzmq made no libzmq-static target; configure with -DHAILSTONE_ACTORS_ZMQ=OFF to build without it")
+  endif()
+endif()
+
 # MoltenVK (Apache-2.0): Vulkan on Metal. macOS has no Vulkan of its own, so a build ships this beside the client
 # (platform/paths.h bundled_vulkan_library). The release's prebuilt universal dylib, pinned with its SHA-256.
 # HAILSTONE_MOLTENVK=OFF leaves it out, for a build run against an installed Vulkan SDK.

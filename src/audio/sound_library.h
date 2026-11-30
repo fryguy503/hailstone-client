@@ -67,6 +67,11 @@ public:
     // (and kept resident) instead of on the worker; any other is read here. nullptr when it cannot be read, and
     // from then on (it is not read again).
     std::shared_ptr<const std::vector<std::byte>> file(const std::string& name);
+    // The file's bytes if they are at hand, never waiting and never reading on the calling thread (the game thread's
+    // music): a resident one's, or one read on the worker for an earlier call. Otherwise the read is queued on the
+    // worker (it waits for the archive index there) and nullptr comes back with `pending` set, so the caller asks
+    // again; nullptr with `pending` clear when the file cannot be read (remembered, as file() does).
+    std::shared_ptr<const std::vector<std::byte>> file_now(const std::string& name, bool& pending);
     // Blocks until the queue is empty (tests and tools).
     void wait_idle();
     // Holds the worker before its next job, or lets it go on (tests).
@@ -105,6 +110,10 @@ private:
     std::deque<std::string> file_queue_;
     std::unordered_set<std::string> resident_names_, missing_files_; // lower case
     std::unordered_map<std::string, std::shared_ptr<const std::vector<std::byte>>> resident_;
+    // file_now's reads of files not resident: asked for (queued or reading), and read (kept to the next
+    // set_resident_files, as the music may start again).
+    std::unordered_set<std::string> requested_;
+    std::unordered_map<std::string, std::shared_ptr<const std::vector<std::byte>>> fetched_;
     std::string file_in_flight_; // the music file the worker is reading, else empty
     bool busy_ = false;
     bool held_ = false;

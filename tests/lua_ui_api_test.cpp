@@ -1662,8 +1662,8 @@ PRESS = false
 hs = { TakeCloseTopWindow = function() local p = PRESS; PRESS = false; return p end }
 TEST_UI_API_ATTACH(hs)
 local esc = dofile("lib/escape.lua")
-NAMES = { "Other", "InventoryWindow", "Bag7", "ItemDisplayWindow#3" }
-OPEN = { Other = true, InventoryWindow = true, Bag7 = true, ["ItemDisplayWindow#3"] = true }
+NAMES = { "Other", "InventoryWindow", "Pack7", "ItemDisplayWindow#3" }
+OPEN = { Other = true, InventoryWindow = true, Pack7 = true, ["ItemDisplayWindow#3"] = true }
 for i, name in ipairs(NAMES) do
   ui.window(name, function()
     if not OPEN[name] then return end
@@ -1715,7 +1715,7 @@ end
         press();
         CHECK(lua_do("return open()") == "Other ");
         // unticked ("0" saved), the inventory stays open; the bag still closes
-        lua_do("ui.SetSetting('hud.esc.InventoryWindow', '0') OPEN.InventoryWindow, OPEN.Bag7 = true, true");
+        lua_do("ui.SetSetting('hud.esc.InventoryWindow', '0') OPEN.InventoryWindow, OPEN.Pack7 = true, true");
         frames(2);
         press();
         press();

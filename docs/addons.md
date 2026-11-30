@@ -23,11 +23,11 @@ A script manifest may opt into managed startup with `autoload 1` (scripts only).
 
 ## What the player sees
 
-**Add-ons** on the login screen opens a card in the Modern pack, a page under More in the Gamepad pack, or a window
-in the client's own ImGui screen. All three draw `ui::LoginView::addons` (`view.addons` in Lua,
-app/lua_ui_pregame.cpp). The Modern card opens beside the login and character cards when they fit side by side; in a
-narrower window it opens on its own, with **Close** near the top to return to login. The Modern login and Add-ons
-cards scroll when their contents exceed the available height. The Modern card has two tabs: **Find add-ons** (the
+**Add-ons** on the login screen opens a card in the Modern pack (from the top bar, whose button counts the
+suggestions and updates waiting), a page under More in the Gamepad pack, or a window in the client's own ImGui screen.
+All three draw `ui::LoginView::addons` (`view.addons` in Lua, app/lua_ui_pregame.cpp). The Modern card takes the
+sign-in card's place, with **Close** near the top to return to login. The Modern cards scroll when their contents
+exceed the available height. The Modern card has two tabs: **Find add-ons** (the
 store, below), where it opens, and **My add-ons** (the list).
 
 **Find add-ons** lists every add-on of the add-on index (see Finding add-ons). A pasted link (below the store in the
@@ -86,7 +86,10 @@ login left it:
 
 **When files change.** A download is checked and unpacked on a worker thread. Its files move into place only at the
 login screen, with no login under way and no box set window running. Nothing runs at the login screen and plugins load
-from copies in `cache/plugins/`, so an install never changes a file under a running script or plugin. One downloaded
+from copies in `cache/plugins/`, so an install never changes a file under a running script or plugin. The moves of an
+install or a removal (one synced rename per file, twice) run on a thread of their own, so the screen keeps drawing:
+meanwhile the card says what is being installed or removed, Remove and the switches wait, and a login or a box set
+started then waits for the moves to finish before it goes on. Quitting waits for them too. One downloaded
 in the world waits for the next login screen, or the next start; it is not downloaded twice.
 
 The box set's other windows (started with `--box-child`) neither check, download nor install add-ons: the first
@@ -264,7 +267,7 @@ index repository's `tools/sign.sh`, `hailstone_sign sign`, with a `hailstone_sig
 
 ## Licence
 
-An add-on may use any licence, closed ones included. The client is GPL-2.0-or-later, but its plugin SDK (`sdk/`) is
+An add-on may use any licence, closed ones included. The client is GPL-2.0-only, but its plugin SDK (`sdk/`) is
 MIT. NOTICE.md's plugin and add-on exception covers plugins built against it, and scripts and UI packs that use the
 documented Lua interfaces. An add-on that copies the client's own code (outside `sdk/`) is covered by the GPL.
 
@@ -300,6 +303,8 @@ signature <128 hex digits>
 | `caps` | what it needs (docs/plugins.md "Capabilities"); required, and the ceiling below; a tool's and an upscaler's are `none` |
 | `required_tlos` | TLO roots a script or native plugin needs for its main function, or `none` |
 | `suggested_tlos` | TLO roots for features the add-on can turn off or work without, or `none` |
+| `requires <name> [<version>] [<source>]` | optional, once for each: another add-on it needs ("Dependencies" below) |
+| `wants <name> [<version>] [<source>]` | optional, once for each: another add-on it can use, and works without |
 | `notes` | optional: its release notes |
 | `package <platform> <size> <sha256> <file>` | a script has one, for `any`; a plugin, a tool or an upscaler one per platform it is built for (`linux-x64`, `windows-x64`, `macos-arm64` ...); see the note below |
 | `key`, `signature` | optional, together: Ed25519 over every byte before the `signature` line, which ends the file |
@@ -331,7 +336,7 @@ tools/make_addon.py --name autoloot --kind script --version 1.3.0 --caps read,ev
     --required-tlos Me,Target --suggested-tlos Spawn \
     --dir path/to/autoloot --author "Some One" --description "Loots what you tell it to." --out release/
 tools/make_addon.py --name MQ2Hud --kind plugin --version 2.0.0 --caps read,ui \
-    --required-tlos Me --suggested-tlos none \
+    --required-tlos Me --suggested-tlos none --requires buffcore:1.2.0 --wants mapmarks@owner/mapmarks \
     --platform linux-x64=build-linux/MQ2Hud --platform windows-x64=build-win/MQ2Hud --out release/
 build/hailstone_sign keygen <secret-key-file>                  # once; keep it off GitHub
 build/hailstone_sign sign <secret-key-file> release/hailstone-addon.txt
@@ -344,7 +349,8 @@ build/hailstone_sign sign <secret-key-file> release/hailstone-addon.txt
   - the TLO roots given in `--required-tlos` and `--suggested-tlos`. Both are optional. One that is left out prints
     a warning and writes no line, so Server Management shows that list as unknown; give `none` to declare an empty
     list;
-  - one `--platform` a platform (a second would overwrite the first's zip and leave two package lines).
+  - one `--platform` a platform (a second would overwrite the first's zip and leave two package lines);
+  - each `--requires` and `--wants`, `NAME[:VERSION][@SOURCE]`, as the client reads the records ("Dependencies").
 - It leaves out files and folders whose name starts with `.`, stores a link as what it points to only when that lies
   inside the package's folder, and refuses an `--out` inside a package's folder, where old zips would be packed.
 - Its zips are reproducible (sorted, dated 1980-01-01), so an unchanged package keeps its hash.
@@ -357,6 +363,65 @@ repository that holds only a README and the releases (the manifest and the packa
 The Project Triune plugin is released that way (projecthailstone/hailstone-projecttriune-addon); the NMS plugin and
 the Auto Combat script from their own repositories. Each has its own `tools/release.sh` that builds, packs, signs and
 uploads (this repository has none).
+
+## Dependencies
+
+A script or a plugin can name other add-ons in its manifest:
+
+```text
+requires buffcore                      it needs buffcore, any version
+requires buffcore 1.2.0                ... that version or later
+requires buffcore 1.2.0 owner/buffcore ... and where to get it when the add-on index does not list it
+wants mapmarks owner/mapmarks          it can use mapmarks, and works without it
+```
+
+- **The record:** the name; a version (SemVer, as `version`) when an older one will not do; a source
+  (`owner/repo`, `owner/repo@tag`, `owner/repo#branch` or a GitHub link) only for an add-on the index does not list.
+  At most 16 records, each name once, never the add-on's own. Only a script or a plugin has them, and only a script
+  or a plugin meets one: a tool, an upscaler or a UI pack neither needs nor counts as another add-on.
+- **Older clients** skip the records (unknown records are skipped), so they install the add-on without the others.
+  An add-on that cannot work without them sets `min_client` to the first Hailstone that reads them, or checks at run
+  time (below).
+- **The signature** covers them, like every record.
+
+**Installing.** The install card lists them, each as installed (or being installed) and new enough, offered after
+this one, or not to be found ("install it yourself"). After **Install**, each one not yet there is offered on a card
+of its own, one after another:
+
+- Its own card: what it asks to do, its own signature, its own **Install** or **Cancel**. Installing one never
+  approves anything for another.
+- From the add-on index first, held to the index's name and key as a suggestion is; else from the record's source,
+  as a pasted link; else not offered.
+- Each name once in a chain, at most 32 cards. One that cannot be fetched is skipped, and why is said at the end.
+- Its own dependencies join the chain.
+- **Cancel** goes on to the next card. The add-on stays installed, and waits (below). Looking at another link ends the
+  chain.
+
+An update the check finds (auto-update, **Update** on a row) opens no cards: the row says what is missing, and the
+add-on's card (its link again) offers it.
+
+**Running.** An add-on whose `requires` are not met does not start:
+
+- A required add-on must be running (as a script or a compiled plugin, by name) and, when the record names a version,
+  installed by the manager at that version or later. A copy put in by hand has no version: it meets a record without
+  one.
+- One refused waits. The chat says why once (`[Lua] app waits: it needs buffcore, which is not running`, or `[Plugin]
+  ...`), and again whenever the player starts it by name. As soon as what it waits for runs, the server's and the
+  player's rules are applied again, and it starts if they let it: the order in which the rules start things does not
+  matter, nor whether a script needs a plugin or a plugin a script.
+- One whose required add-on stops (unloaded, stopped, refused by a new rule) is stopped too (`[Add-ons] app stops: it
+  needs buffcore, which is not running`), and the ones that need it in turn. One the server requires stays, as
+  NativePlugins and the script host keep it.
+- A `wants` never holds anything back. The add-on asks at run time: `mq.addon('mapmarks')` in a script, the host's
+  `addon_version` in a plugin (docs/plugins.md). Each gives the version of the add-on of that name that runs now
+  (`""` for one put in by hand), or nil / 0 when none runs.
+- Nothing here grants anything: what the dependency may do is its own, and the rules still decide whether either may
+  run on this server.
+
+**My add-ons.** A row says what its add-on still needs ("It needs buffcore 1.2.0 or later, and does not start until
+it is") and what needs it ("Needed by app: they stop without it"), so the player sees it before a removal.
+
+A loop of `requires` never starts: each waits for the other.
 
 ## UI packs
 
@@ -372,6 +437,8 @@ speaking, targeting), as the built-in ones do. It does not get what only `ui/mod
 - The login and server select screens are drawn by the built-in interface under it (its base, else Modern), so it
   never sees the typed or saved password, nor the add-on manager's installs, removals and approvals.
 - It cannot answer the server's compiled-plugin question, which the client draws itself.
+- It is not the player in the in-game browser: its pages are public sites only, in tabs and a cookie folder of their
+  own, and it cannot see or run code in the player's tabs (docs/browser.md "Who may open pages").
 
 An interface put in `ui/` by hand is treated the same way; the install card says so. Same-kind updates keep it, and an
 addon cannot change its kind in place.
@@ -485,7 +552,7 @@ Everything is checked before anything is written; any failure refuses the whole 
 | The name | not another add-on's, not already in `scripts/` or `plugins/`, not `config` for a script; see the note below |
 | The client | `min_client` against `release_version()`; a plugin, a tool or an upscaler needs a package for `update_platform()` |
 | The signature | unsigned add-ons are refused when `addons.allow_unsigned` is off |
-| The package | its size and SHA-256 against the manifest (a larger download is cut off at once) |
+| The package | its size and SHA-256 against the manifest (a larger download is cut off at once); the manifest's size at most what the kind may unpack to plus 16 MiB for the zip's headers, so a manifest cannot fill the disk |
 | The zip | `core/zip_read`: names that stay in the folder, the zip-bomb cut-off, CRC-32; at most 4096 files and 64 MiB (a script) or 512 MiB (a plugin, a tool or an upscaler) unpacked; no two names that differ only in case |
 | What it holds | what a server may send into the same folder; see the note below |
 | The Lua | every `.lua` compiles as text (`luaL_loadbufferx(..., "t")`, not run): syntax errors and precompiled chunks are refused at the install |
@@ -495,7 +562,8 @@ Everything is checked before anything is written; any failure refuses the whole 
 **The name.** Not another add-on's (any case), nor a folder or file already in `scripts/` or `plugins/` (by hand or
 with Hailstone), whichever kind the add-on is: a script never takes a plugin's name, nor a plugin a script's, since the
 player would not tell their windows apart. A script may not be named `config`. A `plugins/<name>/` that holds no
-library (only a plugin's leftover settings) is not taken: the install goes in beside those files.
+library (only a plugin's leftover settings) is not taken: the install goes in beside those files, and any of them the
+package replaces is kept aside (see Files).
 
 **What it holds.** No programs but a plugin's library, Lua only in a script or in a plugin's `ui/`, no hidden or
 device names.
@@ -521,7 +589,8 @@ The signature proves each version comes from whoever holds the key, not merely w
 ```
 addons/
   installed.txt   each add-on: name, kind, source, version, the caps accepted, its key, auto-update (`autoupdate 0|1`), author,
-                  description, notes, and every file it put in with its size and SHA-256
+                  description, notes, its TLO lists, its `requires` and `wants` as the manifest gave them, and every
+                  file it put in with its size and SHA-256
   installed.bak.txt installed.txt's copy, written with it (a lost or damaged record is read from it)
   checked.txt     when the last check at start ran (addons.check_hours)
   index.txt       the add-on index as last fetched (Suggested add-ons); index-checked.txt, when
@@ -530,7 +599,8 @@ addons/
   previous/<name>/ what an install or a removal is moving out, until it has finished
   journal.txt     an install's or a removal's moves, one a line, and a line once installed.txt is saved
   installed.prev.txt installed.txt as it was before an install or a removal rewrote it, until that has finished
-  kept-<time>/    what an undo found in previous/ that the journal did not name (never removed by the client)
+  kept-<time>/    what an undo found in previous/ that the journal did not name, and in kept-<time>/<name>/ the
+                  player's files an install replaced (never removed by the client)
   install.lock    held by the one Hailstone that unpacks, installs, removes or records add-ons in this folder
 scripts/<name>/   an installed script
 plugins/<name>/   an installed plugin
@@ -543,13 +613,17 @@ ui-addons/<addon>/ an installed interface add-on (its ui/<pack>/ folders, UI pac
   The player's other files there stay (a plugin's settings beside it, `host->config_dir`; notes), as do empty folders
   other than those the update emptied or where a file now goes. A folder that still holds the player's files stops the
   update.
+- **A file the add-on did not put there is never removed.** When an install or an update ships a file of the same
+  name as one already in the folder that no earlier version of the add-on shipped (a hand install's `MQ2Foo.ini`, say),
+  the add-on's file goes in and the player's is moved to `addons/kept-<time>/<name>/`, with a warning in the log.
 - **A removal** takes out the add-on's files and record. The player's files stay; the folder goes once empty.
 - **A cut-off install or removal** (the client died between moves) is undone at the next start from the journal.
 - **One Hailstone at a time** unpacks, installs, removes or writes `installed.txt` in a folder: each takes
   `addons/install.lock` (`lock_addons`, released when the process ends). Two windows started on their own would
   otherwise undo each other's journal at start, empty each other's `new/`, or write `installed.txt` from an older read
   and lose a line (a lost line makes that add-on's files hand-installed ones, with every capability on a server
-  without `hailstone.cfg`). While another process holds it:
+  without `hailstone.cfg`). The lock is also not given when a folder on its path is writable by other users (see
+  Start and rollback in `docs/updater.md`). While another process holds it:
   - the start leaves the journal, `new/` and `previous/` alone (that install is under way, not cut off); a later
     start looks again;
   - what is downloaded stays staged, and the login screen installs it once the lock is free;
@@ -600,6 +674,8 @@ login screen first appears. In the Modern pack `test.addontab=store` (or `mine`)
 | | |
 |---|---|
 | `core/addon_manifest.*` | the manifest |
+| `core/addon_dependency.*` | `requires` and `wants`: the records, and what is unmet against what is installed |
+| `app/addon_dependency_gate.*` | while the client runs: what waits for a dependency, what stops with one, `mq.addon` / `addon_version` |
 | `core/addon_source.*` | GitHub links, the manifest's addresses, the hosts a download may end on |
 | `core/binary_header.*` | a library's or a program's format and architecture |
 | `core/addon_index.*` | the add-on index and which of its add-ons a login's worlds are for |
@@ -618,8 +694,8 @@ cannot install another.
 
 ## Tests and what is not checked
 
-Tests: `tests/addon_*_test.cpp` (manifest, install, manager against GitHub in memory, index and store, upscaler,
-tool, requirements, upscaler policy), plus `tests/plugin_policy_test.cpp`, `tests/lua_ui_pregame_test.cpp`,
+Tests: `tests/addon_*_test.cpp` (manifest, dependencies, install, manager against GitHub in memory, index and store,
+upscaler, tool, requirements, upscaler policy), `tests/test_make_addon_*.py`, plus `tests/plugin_policy_test.cpp`, `tests/lua_ui_pregame_test.cpp`,
 `tests/ui_pack_windows*_test.cpp` and `tests/dev_ui_test.cpp`.
 
 Not checked yet:
@@ -631,3 +707,5 @@ Not checked yet:
 - **Suggested add-ons live.** Checked in memory and drawn in tests; a first login to a real server that lists a
   suggested world has not been tried.
 - **macOS.** No plugin add-on has been installed there.
+- **Dependencies live.** The records, the cards one after another and the waiting are checked in memory and with the
+  test hosts; no add-on with a `requires` has been released or installed from GitHub yet.

@@ -1,6 +1,6 @@
 # Third-party code and references
 
-Hailstone itself is GPL-2.0-or-later; its plugin SDK (`sdk/`) is MIT (NOTICE.md). Everything listed here keeps its own
+Hailstone itself is GPL-2.0-only (it includes MacroQuest code, below); its plugin SDK (`sdk/`) is MIT (NOTICE.md). Everything listed here keeps its own
 licence. All of it is compatible with GPL version 2 except MoltenVK (Apache-2.0). MoltenVK is not compiled in: it is a
 separate library shipped beside the macOS binary, with its licence.
 
@@ -16,8 +16,11 @@ separate library shipped beside the macOS binary, with its licence.
 | glm | MIT (Happy Bunny) | maths |
 | zlib (the system's, else zlib-ng 2.2.4 built zlib-compatible: github.com/zlib-ng/zlib-ng) | zlib | PFS archives, the session layer's compression, PNG and zip reading and writing |
 | doctest | MIT | tests only |
+| libzmq (github.com/zeromq/libzmq, v4.3.5), built static without CURVE, libsodium or drafts | MPL-2.0 | the scripts' actors between the clients on one machine (`src/platform/zmq_pubsub.cpp`); `-DHAILSTONE_ACTORS_ZMQ=OFF` builds without it |
 | Dear ImGui (github.com/ocornut/imgui, v1.93.0, with its SDL3 and Vulkan backends) | MIT | the immediate-mode UI the Lua UI packs and the developer screens draw with |
 | dr_wav, dr_mp3 (github.com/mackron/dr_libs, tag wav-0.14.5) | public domain or MIT No Attribution | WAV and MP3 decoding (`src/audio/pcm.cpp`) |
+| Roboto 3.016 (github.com/googlefonts/roboto-3-classic, release v3.016, `unhinted/static/Roboto-Regular.ttf` and `Roboto-Bold.ttf`), copyright 2011 The Roboto Project Authors | SIL Open Font License 1.1 (`fonts/Roboto-OFL.txt`) | `fonts/Roboto-Regular.ttf` and `fonts/Roboto-Bold.ttf`, unchanged: MacroQuest's "RobotoRegular" fonts for plugins and scripts (`src/ui/imgui_layer.cpp`), and a face in the UI, name plate and chat tab font lists |
+| Font Awesome 4.7.0 (github.com/FortAwesome/Font-Awesome, tag v4.7.0, `fonts/fontawesome-webfont.ttf`), Font Awesome by Dave Gandy - http://fontawesome.io | SIL Open Font License 1.1 (`fonts/FontAwesome-OFL.txt`) | `fonts/fontawesome-webfont.ttf`, unchanged: icons merged into the "RobotoRegular" fonts |
 | TinySoundFont (github.com/schellingb/TinySoundFont, commit 853a0a1) | MIT | SoundFont synthesis of the XMI music (`src/audio/xmi_player.cpp`) with a General MIDI SoundFont |
 | stb_image (github.com/nothings/stb, commit 2c980bb) | public domain / MIT | JPEG pictures on the pre-game and loading screens (`src/assets/jpeg_read.cpp`) |
 | Lua 5.5.1 (`third_party/lua`; one change, see note) | MIT | the Lua UI's scripting (`src/ui/lua`) and the MQ-style scripts (`src/mq`) |
@@ -138,6 +141,13 @@ files in MacroQuest's repository.
   (`src/main/MQ2Globals.cpp`), and the target and resist type names of `${Spell.TargetType}` and `${Spell.ResistType}`
   (`src/main/datatypes/MQ2SpellType.cpp`). Names MacroQuest reads from the live client's memory come from the client's own data
   instead (game/spell_effect_text.h).
+
+- `src/net/actor_bus.h`, `actor_bus.cpp`, `src/mq/lua_mq_actors.cpp`: the actors (docs/plugins.md "Actors") are
+  ported from `src/routing/` (`ServerPostOffice::IsRecipient`, `PostOffice`'s call and reply bookkeeping,
+  `ClientPostOffice::OnIncomingMessage`'s mailbox checks), `src/main/MQActorAPI.cpp` (`SendToActor`'s mailbox names)
+  and `src/plugins/lua/LuaActor.cpp` (the Lua API, `ParseHeader`, `Sender`). `src/mq/actor_value.cpp` follows
+  `SerializeProto` and `DeserializeProto` there for what a value carries. Hailstone has no launcher: the clients reach
+  each other peer to peer (`src/net/actor_mesh.cpp`), and the wire formats are Hailstone's own, not MQ's protobuf.
 
 ### MacroQuest used as a specification
 

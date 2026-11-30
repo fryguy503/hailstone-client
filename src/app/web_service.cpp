@@ -142,7 +142,9 @@ std::uint32_t WebService::open(const std::string& owner, std::uint32_t caps, con
     o.width = static_cast<std::uint16_t>(std::clamp(width, 16, 4096));
     o.height = static_cast<std::uint16_t>(std::clamp(height, 16, 4096));
     o.owner = owner;
-    if (!owner.empty() && env_.allow) o.allow = env_.allow();
+    // An untrusted interface's code (lua_ui_web.cpp): any public site, as a server's link, not the scripts' list.
+    if (owner == plugin::kInterfaceWebOwner) o.server_link = true;
+    else if (!owner.empty() && env_.allow) o.allow = env_.allow();
     if (env_.profile) o.profile = owner_profile(env_.profile(), owner);
     return b->open(address(url), std::move(o), why);
 }
@@ -262,7 +264,8 @@ void WebService::recheck(const std::function<std::uint32_t(const std::string&)>&
     std::optional<std::vector<std::string>> allow; // read once, and only with a script's tab open
     for (std::uint32_t id : b->tabs()) {
         const web::Tab* t = b->tab(id);
-        if (!t || t->closed || t->options.owner.empty()) continue;
+        // The interface's tabs hang on neither the server's permissions nor its sites (WebService::open).
+        if (!t || t->closed || t->options.owner.empty() || t->options.owner == plugin::kInterfaceWebOwner) continue;
         std::string why;
         if (!(caps_of(t->options.owner) & plugin::kCapWeb)) {
             why = "it no longer has the server's 'web' permission";

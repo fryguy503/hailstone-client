@@ -22,6 +22,8 @@ struct ClientOptions {
     float ui_scale = 0.0f;   // > 0 overrides the display scale
     int window_width = 1280, window_height = 720; // --window-size WxH
     bool window_size_given = false; // --window-size was given (any size, 1280x720 too): the saved window is not used
+    std::optional<std::pair<int, int>> window_position; // --window-rect's place (with its size as --window-size's)
+    bool start_minimized = false; // --minimized: the window starts minimized (a box set's entry)
     int clip_plane = 15;     // eqclient.ini ClipPlane, 0..20
     // The display flags given (--lighting, --msaa ...: app/display_flags.h), as hailstone.ini settings for this run
     // only: they go over the saved ones and are never saved (Config::set_run_override).
@@ -40,6 +42,7 @@ struct ClientOptions {
     // box set's other windows are started so). Not a test login: the server's files and character files are used.
     std::string account;
     std::string auto_character;
+    bool no_enter = false; // --no-enter: with --account, stop at character select (a box set's entry without one)
     float auto_walk_seconds = 0.0f; // walk forward this long after zoning in
     float camera_distance = 0.0f;   // start in third person at this distance
     std::string watch;              // testing: point the camera at the nearest spawn whose name contains this
@@ -70,6 +73,7 @@ struct ClientOptions {
     bool updates = false;
     std::string update_note;
     bool box_child = false; // started by a box set's first window (app/updater.h kBoxChildArg): no updates here
+                            // nor the focus taken as it opens; with --account it reports its state (core/box_status.h)
 };
 
 // The playable client: login, server and character select, then the zone. options.auto_password is wiped once the

@@ -22,8 +22,10 @@ usage:
   tools/make_addon.py --name xess --kind upscaler --version 1.0.0 \
       --platform windows-x64=dist/windows --out release/
 
-Optional: --author, --description, --notes (the release's page), --min-client (the oldest Hailstone it needs), and a
-script's or plugin's --required-tlos and --suggested-tlos (left out: a warning, and the client shows them as unknown).
+Optional: --author, --description, --notes (the release's page), --min-client (the oldest Hailstone it needs), a
+script's or plugin's --required-tlos and --suggested-tlos (left out: a warning, and the client shows them as unknown),
+and its --requires and --wants, once for each other add-on it needs or can use: NAME[:VERSION][@SOURCE], as
+--requires buffcore:1.2.0 or --wants mapmarks@owner/mapmarks (SOURCE only when the add-on index does not list it).
 Then sign it, if you want players' clients to refuse versions signed by anyone else:
   build/hailstone_sign keygen <secret-key-file>          (once; keep the file off GitHub)
   build/hailstone_sign sign <secret-key-file> release/hailstone-addon.txt
@@ -265,6 +267,28 @@ def tlo_list(value, option):
     return list(roots.values())
 
 
+MAX_DEPENDENCIES = 16  # core/addon_dependency.h kMaxAddonDependencies
+SOURCE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}([@#][A-Za-z0-9._/-]{1,200})?$")
+
+
+def dependency_words(spec, flag, own_name, seen):
+    """NAME[:VERSION][@SOURCE] as the manifest's words: "NAME [VERSION] [SOURCE]" (core/addon_dependency.h)."""
+    name_version, _, source = spec.partition("@")
+    name, _, version = name_version.partition(":")
+    if not NAME.match(name):
+        sys.exit(f"{flag} {spec}: the add-on's name is 1 to 32 letters, digits, '-' and '_'")
+    if name.lower() == own_name.lower():
+        sys.exit(f"{flag} {spec}: an add-on does not name itself")
+    if name.lower() in seen:
+        sys.exit(f"{flag} {spec}: {name} is named twice")
+    seen.add(name.lower())
+    if version and not VERSION.match(version):
+        sys.exit(f"{flag} {spec}: {version} is not a version (1.2.3, 1.2.3-beta.1)")
+    if source and not SOURCE.match(source):
+        sys.exit(f"{flag} {spec}: the source is owner/repo, owner/repo@tag or owner/repo#branch on GitHub")
+    return " ".join(w for w in (name, version, source) if w)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True)
@@ -273,6 +297,10 @@ def main():
     ap.add_argument("--caps", default="", help="what it needs: read,ui,actions ... (docs/plugins.md); tool/upscaler/UI packages none")
     ap.add_argument("--required-tlos", help="essential TLO roots, or none (scripts and plugins; omitted: unknown)")
     ap.add_argument("--suggested-tlos", help="TLO roots for optional features, or none (scripts and plugins; omitted: unknown)")
+    ap.add_argument("--requires", action="append", default=[],
+                    help="another add-on it needs, NAME[:VERSION][@SOURCE], once for each (scripts and plugins)")
+    ap.add_argument("--wants", action="append", default=[],
+                    help="another add-on it can use, NAME[:VERSION][@SOURCE], once for each (scripts and plugins)")
     ap.add_argument("--dir", help="a script or UI package's folder")
     ap.add_argument("--platform", action="append", default=[], help="a plugin's, a tool's or an upscaler's PLATFORM=FOLDER, once for each")
     ap.add_argument("--author", default="")
@@ -307,6 +335,15 @@ def main():
             suggested_tlos = [name for name in suggested_tlos if name.lower() not in required_names]
     elif a.required_tlos is not None or a.suggested_tlos is not None:
         sys.exit("--required-tlos and --suggested-tlos are only for scripts and plugins")
+    dependencies = []  # (record, words)
+    if (a.requires or a.wants) and not managed:
+        sys.exit("--requires and --wants are only for scripts and plugins")
+    seen_dependencies = set()
+    for record, specs in (("requires", a.requires), ("wants", a.wants)):
+        for spec in specs:
+            dependencies.append((record, dependency_words(spec, f"--{record}", a.name, seen_dependencies)))
+    if len(dependencies) > MAX_DEPENDENCIES:
+        sys.exit(f"--requires and --wants: at most {MAX_DEPENDENCIES} other add-ons")
     if a.notes and (not a.notes.startswith(("https://", "http://")) or any(c.isspace() for c in a.notes)):
         sys.exit("--notes: an http(s) address")
     if a.notes:
@@ -349,6 +386,8 @@ def main():
             lines.append(f"required_tlos {','.join(required_tlos) or 'none'}")
         if suggested_tlos is not None:
             lines.append(f"suggested_tlos {','.join(suggested_tlos) or 'none'}")
+    for record, words in dependencies:
+        lines.append(f"{record} {words}")
     if a.notes:
         lines.append(f"notes {a.notes}")
     for plat, folder in builds:

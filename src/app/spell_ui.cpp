@@ -8,6 +8,7 @@
 
 #include "core/log.h"
 #include "game/spell_description.h"
+#include "game/spell_display.h"
 #include "game/spells.h"
 #include "net/game_connection.h"
 
@@ -83,6 +84,29 @@ DescriptionPlayer description_player(const net::GameConnection& conn, const game
     return p;
 }
 
+game::SpellDisplay spell_display(const game::SpellData& spell, const net::GameConnection& conn,
+                                 const game::mechanics::Character* character, bool extended) {
+    game::SpellDisplayContext ctx;
+    ctx.strings = &conn.strings();
+    ctx.character = character;
+    ctx.player_level = conn.player_status().level;
+    ctx.player_class = conn.profile() ? static_cast<std::uint8_t>(conn.profile()->class_) : 0;
+    ctx.db_string = [&conn](std::uint32_t id, std::uint32_t type) { return conn.strings().db_string(id, type); };
+    ctx.show_extended_spell_data = extended;
+    ctx.spells = &conn.spell_table();
+    return game::build_spell_display(spell, ctx);
+}
+
+std::int64_t gem_recast_left_ms(const game::SpellGem& gem, const game::SpellData& spell, const game::SpellState& st,
+                                std::uint32_t eq_now, std::int64_t unix_now) {
+    std::int64_t left = eq_now < gem.ready ? static_cast<std::int64_t>(gem.ready - eq_now) : 0;
+    if (spell.reuse_timer_index > 0 && spell.reuse_timer_index < 20) {
+        const std::int64_t end = st.linked_ready[static_cast<std::size_t>(spell.reuse_timer_index)];
+        left = std::max(left, std::max<std::int64_t>(0, end - unix_now) * 1000);
+    }
+    return left;
+}
+
 std::string spell_description(const game::SpellData& spell, const game::EqStrings& strings,
                               const DescriptionPlayer& player) {
     // GetSpellDescriptionText @0x4fc170: dbstr kind 6 of the spell's DescriptionIndex.
@@ -155,6 +179,9 @@ void SpellUi::draw(net::GameConnection& conn, const game::mechanics::Character* 
                 std::int64_t end = st.linked_ready[static_cast<std::size_t>(s->reuse_timer_index)];
                 wait = std::max(wait, std::max<std::int64_t>(0, end - unix_now) * 1000);
             }
+            if (const auto recast = gem_recast_left_ms(gem, *s, st, eq_now, static_cast<std::int64_t>(std::time(nullptr)));
+                recast > 0)
+                v.tooltip.insert(s->name.size(), "\nRecast in " + game::format_duration(static_cast<std::uint64_t>(recast)));
             if (wait > 0) {
                 // The gem fills back up over its recast (or the 10 s lock while the server decides).
                 std::int64_t span = std::max<std::int64_t>({static_cast<std::int64_t>(s->recast_time), s->recovery_time, 1000});

@@ -151,6 +151,8 @@ Window::Window(const WindowDesc& desc) {
     if (desc.resizable) flags |= SDL_WINDOW_RESIZABLE;
     if (desc.hidden) flags |= SDL_WINDOW_HIDDEN;
     if (desc.maximized) flags |= SDL_WINDOW_MAXIMIZED;
+    if (desc.minimized) flags |= SDL_WINDOW_MINIMIZED;
+    if (!desc.activate) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title.c_str());
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, desc.width);
@@ -171,6 +173,22 @@ Window::Window(const WindowDesc& desc) {
     SDL_GetWindowPosition(window_, &normal_.x, &normal_.y);
     normal_.width = desc.width;
     normal_.height = desc.height;
+}
+
+std::vector<DisplayArea> Window::usable_display_areas() {
+    std::vector<DisplayArea> out;
+    int count = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&count);
+    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    for (int i = 0; displays && i < count; ++i) {
+        SDL_Rect r;
+        if (!SDL_GetDisplayUsableBounds(displays[i], &r) || r.w <= 0 || r.h <= 0) continue;
+        const DisplayArea a{r.x, r.y, r.w, r.h};
+        if (displays[i] == primary) out.insert(out.begin(), a);
+        else out.push_back(a);
+    }
+    SDL_free(displays);
+    return out;
 }
 
 bool Window::on_a_display(int x, int y) {
@@ -246,6 +264,7 @@ bool Window::poll_events() {
     input_.pad.released.fill(false);
     pointer_.wheel = 0.0f;
     bool activity = false;
+    bool focus_lost = false;
     auto key_event = [this](std::uint8_t code, bool down, bool repeat) {
         input_.key_events.push_back({code, down, repeat});
         if (down && !repeat && !input_.key_down[code]) input_.key_pressed[code] = true;
@@ -367,6 +386,7 @@ bool Window::poll_events() {
                 key_event(code, ev.type == SDL_EVENT_KEY_DOWN, ev.key.repeat);
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
+            focus_lost = true;
             // Keys released while unfocused never report: let them all go.
             for (std::size_t c = 0; c < kKeyCodes; ++c)
                 if (input_.key_down[c]) {
@@ -381,6 +401,7 @@ bool Window::poll_events() {
     }
     pushed_text_.clear(); // the queue is empty: every pushed text event has been read (and copied by its reader)
 
+    input_.focused = !focus_lost && focused();
     const bool* keys = SDL_GetKeyboardState(nullptr);
     for (std::size_t i = 0; i < input_.down.size(); ++i) {
         input_.down[i] = keys[kScancodes[i]];
@@ -772,6 +793,12 @@ void Window::raise_focused() {
         return;
     }
 #endif
+    // SDL's raise leaves a minimized window where it is on X11 (an iconified window is unmapped, and SDL sends
+    // _NET_ACTIVE_WINDOW only for a mapped one) and on macOS (Cocoa_RaiseWindow skips a miniaturized window), so it
+    // is restored first. Both restore it as it was: maximized stays maximized (X11_RestoreWindow's
+    // window_was_maximized, Cocoa's deminiaturize). Wayland reports no minimized state; there the compositor
+    // decides, and may only mark the window as wanting attention when another program has the focus.
+    if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
     if (!SDL_RaiseWindow(window_)) log::warn("window: could not raise it: {}", SDL_GetError());
 }
 

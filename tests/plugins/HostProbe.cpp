@@ -3,6 +3,10 @@
 //   /probethread   calls host functions from a std::thread, then reports what they answered (ability_state too,
 //   when the host table has it)
 //   /probechatgroup   writes a valid group and tries invalid and off-thread local chat submissions
+//   /probeuiicon      asks ui_icon for a spell and a gem icon, a missing cell, another kind, a short struct and
+//                     from another thread
+//   /probeuifont      asks ui_font for EQ fonts 4 and 11, another kind, and from another thread
+//   /probesection     frame_section: "alpha" twice, bad names and times, from another thread, and 33 more names
 //   /probethrow    lets an exception out (not a std::exception); so do ${Probe.Throw} and OnUpdateImGui
 //   /probestate n  web_state(tab 1) with a struct whose size says n bytes, as a plugin built with a shorter one
 //   /probemessage n  web_message(tab 1) into a buffer of n bytes (0: no buffer)
@@ -26,8 +30,13 @@
 //   strings and effect lines after each
 //   /probecommand <name>  command_exists with the rest of the line as it is, when the host table has it
 //   /probescriptsdir  get_scripts_config_dir, when the host table has it
+//   /probeaddon <name>  addon_version for that name into 4 bytes and into 64, when the host table has it
 //   /probespellsbyname [n] name  get_spells_by_name_data_bulk for that name the same way, printed as /probespells
 //   does
+//   /probedecal  what its world_frame hook saw (frames, the DECALS bit, the submit_decal callback, the decal it
+//   submitted there), and the kept callback called again outside the hook. /probedecal unload: at the next
+//   world_frame, the hook asks for its own unload (do_command), then submits a decal and prints the answer
+//   ("[Probe] decal unloading: <1 taken, 0 refused>")
 //   /<name>buf ... (the plugin's own name, lower case, so two copies loaded at once each have theirs): the bulk
 //   buffer, acquire_bulk_buffer / release_bulk_buffer; see probe_buffer
 // Built again with HAILSTONE_PROBE_THROW_INIT (HostProbeThrow): InitializePlugin registers a command and a TLO, then
@@ -39,6 +48,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -90,9 +100,17 @@ static_assert(offsetof(PluginHostApi, world_placement_cancel) ==
               offsetof(PluginHostApi, world_placement_get) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, write_chat_group) ==
               offsetof(PluginHostApi, world_placement_cancel) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+static_assert(offsetof(PluginHostApi, ui_icon) ==
               offsetof(PluginHostApi, write_chat_group) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, answer_large_dialog) == offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ui_font) == offsetof(PluginHostApi, ui_icon) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, addon_version) ==
+              offsetof(PluginHostApi, ui_font) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, frame_section) ==
+              offsetof(PluginHostApi, addon_version) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+              offsetof(PluginHostApi, frame_section) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
+              offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);
 
 namespace {
@@ -155,6 +173,51 @@ void probe_thread(void*, const char*) {
 }
 
 void probe_throw(void*, const char*) { throw 42; }
+
+void probe_ui_icon(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, ui_icon)) return;
+    HailstoneUiImage spell{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int got = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &spell);
+    HailstoneUiImage gem{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int gem_got = host->ui_icon(host->host, HAILSTONE_UI_ICON_GEM, 3, &gem);
+    HailstoneUiImage other{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int missing = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 9999, &other);
+    const int bad_kind = host->ui_icon(host->host, 3, 7, &other);
+    HailstoneUiImage small{sizeof(HailstoneUiImage) - 1, 0, 0, 0, 0, 0};
+    const int too_small = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &small);
+    int off_thread = -1;
+    std::thread([&] { off_thread = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &other); }).join();
+    WriteChatf("[Probe] ui icon: spell %d %u %.2f %.2f %.2f %.2f, gem %d %u, missing %d, kind %d, size %d, thread %d",
+               got, static_cast<unsigned>(spell.texture), spell.u0, spell.v0, spell.u1, spell.v1, gem_got,
+               static_cast<unsigned>(gem.texture), missing, bad_kind, too_small, off_thread);
+}
+
+void probe_ui_font(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, ui_font)) return;
+    const void* eq4 = host->ui_font(host->host, HAILSTONE_UI_FONT_EQ, 4);
+    const void* eq11 = host->ui_font(host->host, HAILSTONE_UI_FONT_EQ, 11);
+    const void* kind = host->ui_font(host->host, 2, 4);
+    const void* off_thread = &eq4;
+    std::thread([&] { off_thread = host->ui_font(host->host, HAILSTONE_UI_FONT_EQ, 4); }).join();
+    WriteChatf("[Probe] ui font: eq 4 %s, eq 11 %s, kind %s, thread %s", eq4 ? "set" : "null", eq11 ? "set" : "null",
+               kind ? "set" : "null", off_thread ? "set" : "null");
+}
+
+void probe_section(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, frame_section)) return;
+    const int first = host->frame_section(host->host, "alpha", 1.5f);
+    const int again = host->frame_section(host->host, "alpha", 0.5f);
+    const int bad = host->frame_section(host->host, "", 1.0f) + host->frame_section(host->host, nullptr, 1.0f) +
+                    host->frame_section(host->host, "tab\there", 1.0f) +
+                    host->frame_section(host->host, std::string(65, 'x').c_str(), 1.0f) +
+                    host->frame_section(host->host, "alpha", -1.0f) +
+                    host->frame_section(host->host, "alpha", std::numeric_limits<float>::quiet_NaN());
+    int off_thread = -1;
+    std::thread([&] { off_thread = host->frame_section(host->host, "alpha", 1.0f); }).join();
+    int more = 0;
+    for (int i = 0; i < 33; ++i) more += host->frame_section(host->host, ("part" + std::to_string(i)).c_str(), 0.25f);
+    WriteChatf("[Probe] section: first %d, again %d, bad %d, thread %d, more %d", first, again, bad, off_thread, more);
+}
 
 void probe_chat_group(void*, const char*) {
     if (!HAILSTONE_HOST_HAS(host, write_chat_group)) return;
@@ -378,6 +441,9 @@ void probe_spawns(void*, const char* args) {
 
         WriteChatf("[Probe] spawn %d: level %d, class %d, race %d, hp %d%%, con %d, name %s", rec->id, rec->level,
             rec->classID, rec->raceID, rec->pctHPs, rec->conColorID, name.c_str());
+        WriteChatf("[Probe] spawn %d posture: dead %d, feigning %d, standing %d", rec->id,
+            (rec->flags & HS_BULK_SPAWN_DEAD) ? 1 : 0, (rec->flags & HS_BULK_SPAWN_FEIGNING) ? 1 : 0,
+            (rec->flags & HS_BULK_SPAWN_STANDING) ? 1 : 0);
     }
     WriteChatf("[Probe] spawns %u, player %.2f %.2f %.2f, %zu bytes left", header->spawnCount,
         header->playerX, header->playerY, header->playerZ, size - at);
@@ -653,6 +719,28 @@ void probe_raid_move(void*, const char* args) {
 std::uint32_t map_flags = 0;
 std::uint64_t map_revision = 0;
 int map_format = 0;
+struct OldMapSpawn {
+    std::uint32_t size, color;
+    std::int32_t layer;
+    char label[64];
+};
+static_assert(sizeof(OldMapSpawn) == 76 && offsetof(HailstoneMapSpawn, flags) == sizeof(OldMapSpawn));
+int map_spawn(const HailstoneSpawn* spawn, HailstoneMapSpawn* out) {
+    if (!spawn || spawn->id != 10 || !out || out->size < sizeof(OldMapSpawn) ||
+        map_format < 10 || map_format > 13) return 0;
+    const OldMapSpawn legacy{sizeof(OldMapSpawn), 0x123456, 2, "Probe mark"};
+    if (map_format == 10) {
+        std::memcpy(out, &legacy, sizeof(legacy));
+        return 1;
+    }
+    if (out->size < sizeof(*out)) return 0;
+    out->color = legacy.color;
+    out->layer = legacy.layer;
+    std::memcpy(out->label, legacy.label, sizeof(out->label));
+    out->flags = map_format == 13 ? 2u : HAILSTONE_MAP_SPAWN_HOVER_LABEL;
+    if (map_format == 12) out->size = sizeof(legacy); // a short record cannot enable the tail
+    return 1;
+}
 struct OldMapPolicy72 { std::uint32_t size, flags; char name[64]; };
 struct OldMapPolicy80 { OldMapPolicy72 prefix; std::uint64_t revision; };
 static_assert(sizeof(OldMapPolicy72)==72 && alignof(OldMapPolicy72)==4);
@@ -748,6 +836,70 @@ void probe_world_placement(void*, const char* args) {
     const int result = host->world_placement_get(host->host, &value);
     WriteChatf("[Probe] placement: %u %d %u %u %u", capabilities, result, value.status,
                value.zone_id, value.instance_id);
+}
+// The world_frame hook: keeps the frame's decal callback, if offered, and submits one decal inside the hook.
+// /probedecal reports what it saw and calls the kept callback again, now outside any hook.
+struct ProbeWorld {
+    int frames = 0;
+    std::uint32_t capabilities = 0;
+    int (*decal)(void*, const HailstoneWorldDecal*) = nullptr;
+    HailstoneWorldDecal last{};
+    int in_hook = -1;
+    bool unload_in_hook = false;
+} probe_world_state;
+HailstoneWorldDecal probe_decal_for(std::uint64_t frame, std::uint32_t epoch, std::uint64_t tag) {
+    HailstoneWorldDecal out{};
+    out.size = sizeof(out);
+    out.frame = frame;
+    out.epoch = epoch;
+    out.tag = tag;
+    out.revision = 1;
+    out.shape = HAILSTONE_WORLD_DECAL_CIRCLE;
+    out.flags = HAILSTONE_WORLD_DECAL_FILL;
+    out.forward[0] = 1.0f;
+    out.radius = 10.0f;
+    out.min_z = -2.0f;
+    out.max_z = 2.0f;
+    out.fill[0] = 1.0f;
+    out.fill[3] = 0.5f;
+    return out;
+}
+void probe_world_frame(const HailstoneWorldFrame* frame) {
+    auto& w = probe_world_state;
+    ++w.frames;
+    w.capabilities = frame->capabilities;
+    w.decal = nullptr;
+    w.in_hook = -1;
+    if ((frame->capabilities & HAILSTONE_WORLD_DECALS) &&
+        frame->size >= offsetof(HailstoneWorldFrame, submit_decal) + sizeof(frame->submit_decal) && frame->submit_decal) {
+        w.decal = frame->submit_decal;
+        w.last = probe_decal_for(frame->frame, frame->epoch, 10);
+        if (w.unload_in_hook) {
+            // Still inside its own hook, but no longer allowed: only the permission check can refuse this.
+            w.unload_in_hook = false;
+            host->do_command(host->host, "/plugin HostProbe unload");
+            WriteChatf("[Probe] decal unloading: %d", w.decal(host->host, &w.last));
+            w.decal = nullptr;
+            return;
+        }
+        w.in_hook = w.decal(host->host, &w.last);
+    }
+}
+void probe_decal(void*, const char* args) {
+    auto& w = probe_world_state;
+    if (args && std::strcmp(args, "unload") == 0) {
+        w.unload_in_hook = true;
+        WriteChatf("[Probe] decal: unload armed");
+        return;
+    }
+    int outside = -1;
+    if (w.decal) {
+        // Another tag, so only the hook rule can refuse it.
+        const auto again = probe_decal_for(w.last.frame, w.last.epoch, 11);
+        outside = w.decal(host->host, &again);
+    }
+    WriteChatf("[Probe] decal: %d %d %d %d %d", w.frames, (w.capabilities & HAILSTONE_WORLD_DECALS) ? 1 : 0,
+               w.decal ? 1 : 0, w.in_hook, outside);
 }
 void probe_map(void*, const char* args) {
     HailstoneMapPolicy policy;
@@ -902,6 +1054,18 @@ void probe_scripts_dir(void*, const char*) {
     char dir[1024];
     const int n = host->get_scripts_config_dir(host->host, dir, sizeof dir);
     WriteChatf("[Probe] scripts dir %d %s", n, n > 0 ? dir : "");
+}
+
+void probe_addon(void*, const char* line) {
+    if (!HAILSTONE_HOST_HAS(host, addon_version)) {
+        WriteChatf("[Probe] addon: not in this client");
+        return;
+    }
+    char small[4] = "xxx", big[64] = "x";
+    const int a = host->addon_version(host->host, line, small, sizeof small);
+    const int b = host->addon_version(host->host, line, big, sizeof big);
+    const int null_name = host->addon_version(host->host, nullptr, big + 32, 32);
+    WriteChatf("[Probe] addon %d '%s' %d '%s' null %d", a, a ? small : "", b, b ? big : "", null_name);
 }
 
 // /probelendinner: run by /probelend nested through do_command, a callback inside a host call the client's thread
@@ -1270,6 +1434,9 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probethread", probe_thread, nullptr);
     AddCommand("/probethrow", probe_throw, nullptr);
     AddCommand("/probechatgroup", probe_chat_group, nullptr);
+    AddCommand("/probeuiicon", probe_ui_icon, nullptr);
+    AddCommand("/probeuifont", probe_ui_font, nullptr);
+    AddCommand("/probesection", probe_section, nullptr);
     AddCommand("/probestate", probe_state, nullptr);
     AddCommand("/probemessage", probe_message, nullptr);
     AddCommand("/probetcp", probe_tcp, nullptr);
@@ -1287,6 +1454,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probebinary", probe_binary, nullptr);
     AddCommand("/probebinarythread", probe_binary_thread, nullptr);
     AddCommand("/probeworldplacement", probe_world_placement, nullptr);
+    AddCommand("/probedecal", probe_decal, nullptr);
     AddCommand("/probedecode", probe_decode, nullptr);
     AddCommand("/probeservices", probe_services, nullptr);
     AddCommand("/probeselectraid", probe_select, nullptr);
@@ -1302,6 +1470,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probespells", probe_spells, nullptr);
     AddCommand("/probecommand", probe_command, nullptr);
     AddCommand("/probescriptsdir", probe_scripts_dir, nullptr);
+    AddCommand("/probeaddon", probe_addon, nullptr);
     AddCommand("/probelend", probe_lend, nullptr);
     AddCommand("/probelendafter", probe_lend_after, nullptr);
     AddCommand("/probelendinner", probe_lend_inner, nullptr);
@@ -1322,6 +1491,8 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probethread");
     RemoveCommand("/probethrow");
     RemoveCommand("/probechatgroup");
+    RemoveCommand("/probeuiicon");
+    RemoveCommand("/probeuifont");
     RemoveCommand("/probestate");
     RemoveCommand("/probemessage");
     RemoveCommand("/probetcp");
@@ -1339,6 +1510,7 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probebinary");
     RemoveCommand("/probebinarythread");
     RemoveCommand("/probeworldplacement");
+    RemoveCommand("/probedecal");
     RemoveCommand("/probedecode");
     RemoveCommand("/probeservices");
     RemoveCommand("/probeselectraid");
@@ -1368,7 +1540,9 @@ HAILSTONE_API int OnPacket(int, int, HailstonePacket* packet) {
 HAILSTONE_API const HailstoneHooks* hailstone_plugin_hooks(void) {
     static HailstoneHooks hooks{};
     hooks.size = sizeof(hooks);
+    hooks.map_spawn = map_spawn;
     hooks.map_policy = map_policy;
     hooks.item_description_append = probe_item_description;
+    hooks.world_frame = probe_world_frame;
     return &hooks;
 }

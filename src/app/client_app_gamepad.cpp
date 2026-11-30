@@ -162,7 +162,7 @@ void ClientApp::pad_action(const game::PadEvent& e) {
     case K::HotPagePrev:
     case K::HotPageNext: {
         // HOTPAGE1_1..10: hot bar 1's page before / after the current one, round.
-        int page = actions_ui_->hot_buttons().page(0) + (a.kind == K::HotPageNext ? 1 : 9);
+        int page = actions_ui_->hot_buttons().base_page(0) + (a.kind == K::HotPageNext ? 1 : 9);
         pad_key(static_cast<C>(static_cast<int>(C::HOTPAGE1_1) + page % 10));
         break;
     }

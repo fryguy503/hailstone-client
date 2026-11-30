@@ -1,0 +1,453 @@
+// ClientApp: the box sets (core/box_sets.h). Playing one from the login screen, its launch's queue and panel
+// (app/box_launcher.h), a box window's own status file and commands (core/box_status.h), and the box set screen's
+// settings copy and passwords.
+
+#include <algorithm>
+#include <format>
+
+#include "app/client_app_internal.h"
+#include "app/updater.h"
+#include "core/ascii_case.h"
+#include "core/character_copy.h"
+#include "core/path_utf8.h"
+#include "core/wipe.h"
+#include "platform/local_time.h"
+
+namespace hailstone::app::client_internal {
+
+namespace {
+
+constexpr auto kBoxPoll = std::chrono::milliseconds(500);  // the launch reads its windows' status files so often
+constexpr auto kBoxOnline = std::chrono::seconds(3);       // the login screen looks for running windows so often
+constexpr auto kBoxCommandPoll = std::chrono::milliseconds(500); // a box window looks for a command so often
+constexpr int kBoxMaxRetries = 8; // a box window's login tried again at most so many times when no server answers
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = ascii_lower(c);
+    return out;
+}
+
+// What the parts of a copy are, in words, for its status.
+std::string copy_parts_text(unsigned parts) {
+    std::vector<std::string> names;
+    if (parts & static_cast<unsigned>(CopyPart::Layout)) names.push_back("window layout");
+    if (parts & static_cast<unsigned>(CopyPart::HotButtons)) names.push_back("hot buttons and socials");
+    if (parts & static_cast<unsigned>(CopyPart::Chat)) names.push_back("chat");
+    if (parts & static_cast<unsigned>(CopyPart::Options)) names.push_back("game options");
+    if (parts & static_cast<unsigned>(CopyPart::Settings)) names.push_back("client settings and keys");
+    if (parts & static_cast<unsigned>(CopyPart::Scripts)) names.push_back("scripts");
+    std::string out;
+    for (std::size_t i = 0; i < names.size(); ++i)
+        out += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+    return out;
+}
+
+std::string join(const std::vector<std::string>& list) {
+    std::string out;
+    for (const auto& s : list) out += (out.empty() ? "" : ", ") + s;
+    return out;
+}
+
+} // namespace
+
+void ClientApp::start_box_set() {
+    ui::BoxSetsView& b = login_view_.box;
+    const BoxSet* chosen = ui::selected_box_set(login_view_);
+    if (!chosen || login_view_.box_launching || login_view_.busy) return;
+    if (addons_) addons_->wait_moves(); // an add-on install under way finishes before anything of it may load
+    if (const auto missing = ui::box_missing_passwords(login_view_); !missing.empty()) {
+        b.status = {"No saved password for " + join(missing) + ": save them first (Passwords).", true};
+        return;
+    }
+    const BoxSet set = *chosen; // (storing the settings reads the profiles again)
+    auto saved = ui::store_login_settings(login_view_, config_);
+    if (!saved) return; // the status says why
+    config_.save(config_path_);
+    box_server_id_ = saved->id;
+    box_dir_ = box_status_dir(saved->id);
+    std::size_t count = 0;
+    for (const auto& e : set.entries) count += e.on ? 1 : 0;
+    std::vector<BoxRect> rects;
+    if (set.arrange) {
+        std::vector<BoxRect> displays;
+        for (const auto& d : platform::Window::usable_display_areas()) displays.push_back({d.x, d.y, d.w, d.h});
+        rects = arrange_box_windows(count, displays);
+    }
+    const bool self = !set.launcher;
+    box_launcher_.start(set, self, Clock::now(), rects);
+    // an earlier run's status files and commands are not this launch's
+    for (const auto& w : box_launcher_.windows()) {
+        remove_box_status(box_dir_, w.entry.username);
+        (void)take_box_command(box_dir_, w.entry.username);
+    }
+    login_view_.box_launching = true;
+    b.status = {};
+    log::info("box: playing the set {} ({} windows{})", set.name, count, self ? ", this window plays the first" : "");
+    if (self && !box_launcher_.empty()) {
+        const auto& first = box_launcher_.windows().front();
+        if (first.rect)
+            window_.set_geometry({first.rect->x, first.rect->y, first.rect->w, first.rect->h, false});
+        ui::pick_account(login_view_, first.entry.username);
+        if (login_view_.password.empty()) {
+            b.status = {"No saved password for " + first.entry.username + ".", true};
+            return;
+        }
+        box_play_ = true;
+        box_character_ = first.entry.character;
+        box_world_ = first.entry.world;
+        start_login();
+    }
+}
+
+void ClientApp::start_box_window(std::size_t i, Clock::time_point now) {
+    const auto& w = box_launcher_.windows()[i];
+    const BoxEntry& e = w.entry;
+#if defined(_WIN32)
+    const std::filesystem::path exe = platform::install_dir() / "hailstone.exe";
+#else
+    const std::filesystem::path exe = platform::install_dir() / "hailstone";
+#endif
+    // --box-child: only the first window updates the folder and its add-ons (app/updater.h kBoxChildArg)
+    std::vector<std::string> args{path_utf8(exe), "--server", box_server_id_, "--account", e.username,
+                                  std::string(kBoxChildArg)};
+    if (!e.character.empty()) args.insert(args.end(), {"--character", e.character});
+    else args.push_back("--no-enter");
+    if (!e.world.empty()) args.insert(args.end(), {"--world", e.world});
+    if (w.rect)
+        args.insert(args.end(), {"--window-rect", std::format("{},{},{},{}", w.rect->x, w.rect->y, w.rect->w,
+                                                              w.rect->h)});
+    if (e.minimized) args.push_back("--minimized");
+    if (box_launcher_.set().background_fps != 0)
+        args.insert(args.end(), {"--background-fps", std::to_string(box_launcher_.set().background_fps)});
+    if (!opts_.game_dir.empty()) args.insert(args.end(), {"--game-dir", opts_.game_dir});
+    if (!opts_.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", opts_.classic_dir});
+    remove_box_status(box_dir_, e.username);
+    (void)take_box_command(box_dir_, e.username);
+    std::string error;
+    int process = -1;
+    if (box_clients_.start(args, error, &process)) {
+        log::info("box: started a window for {}", e.username);
+        box_launcher_.started(i, process, now);
+    } else {
+        log::warn("box: could not start a window for {}: {}", e.username, error);
+        box_launcher_.start_failed(i, "Could not start: " + error, now);
+    }
+}
+
+void ClientApp::update_box_launch() {
+    const auto now = Clock::now();
+    ui_host_.box_launch = box_launcher_.empty() ? nullptr : &box_launch_view_;
+    if (auto act = std::exchange(ui_host_.box_launch_action, std::nullopt))
+        box_launch_action(static_cast<ui::BoxLaunchAction>(act->first), act->second);
+    for (const auto& [process, code] : box_clients_.poll()) {
+        const auto i = box_launcher_.find_process(process);
+        if (box_launcher_.exited(process, code))
+            log::warn("box: the window for {} closed with error {}: starting it again",
+                      box_launcher_.windows()[*i].entry.username, code);
+        else if (i)
+            log::info("box: the window for {} closed ({})", box_launcher_.windows()[*i].entry.username, code);
+    }
+    if (screen_ == Screen::Loading || screen_ == Screen::InGame) box_entering_ = false;
+
+    // on the login screen: which of the picked set's accounts have a window running (the copy leaves them alone)
+    if (screen_ == Screen::Login && now >= box_online_at_) {
+        box_online_at_ = now + kBoxOnline;
+        std::vector<std::string> online;
+        const BoxSet* set = ui::selected_box_set(login_view_);
+        const std::string id = ui::selected_profile_id(login_view_);
+        if (set && !id.empty()) {
+            const auto dir = box_status_dir(id);
+            for (const auto& e : set->entries)
+                if (auto st = read_box_status(dir, e.username); st && box_status_fresh(*st))
+                    online.push_back(lower(e.username));
+        }
+        login_view_.box.online = std::move(online);
+    }
+
+    if (box_launcher_.empty()) {
+        login_view_.box_launching = false;
+        return;
+    }
+    if (now >= box_poll_at_) {
+        box_poll_at_ = now + kBoxPoll;
+        const std::int64_t wall = box_now_seconds();
+        for (std::size_t i = 0; i < box_launcher_.windows().size(); ++i) {
+            const auto& w = box_launcher_.windows()[i];
+            if (w.self) {
+                box_launcher_.report(i, own_box_status());
+            } else if (w.process >= 0) {
+                if (auto st = read_box_status(box_dir_, w.entry.username); st && box_status_fresh(*st, wall))
+                    box_launcher_.report(i, *st);
+            }
+        }
+        // the panel's view
+        ui::BoxLaunchView v;
+        v.set = box_launcher_.set().name;
+        v.queued = box_launcher_.queued();
+        for (const auto& w : box_launcher_.windows()) {
+            ui::BoxLaunchRow r;
+            r.username = w.entry.username;
+            r.character = !w.character.empty() ? w.character : w.entry.character;
+            r.world = w.entry.world;
+            r.tag = w.entry.tag;
+            r.state = box_state_name(w.state);
+            r.note = w.note;
+            if (w.skipped && w.state == BoxWindowState::Waiting) r.note = "Left out";
+            r.self = w.self;
+            r.running = w.self || w.process >= 0;
+            r.launches = w.launches;
+            if (w.state == BoxWindowState::Waiting && !w.skipped) ++v.waiting;
+            else if (box_state_loading(w.state)) ++v.loading;
+            else if (w.state == BoxWindowState::InWorld) ++v.in_world;
+            else if (w.state == BoxWindowState::Crashed || w.state == BoxWindowState::AtLogin) ++v.failed;
+            v.rows.push_back(std::move(r));
+        }
+        box_launch_view_ = std::move(v);
+    }
+    if (auto i = box_launcher_.due(now)) start_box_window(*i, now);
+    // another set can play once this one has nothing queued and none of its windows runs (this one aside)
+    login_view_.box_launching = box_launcher_.queued() || box_clients_.running() > 0;
+}
+
+void ClientApp::box_launch_action(ui::BoxLaunchAction action, int index) {
+    using A = ui::BoxLaunchAction;
+    const auto& ws = box_launcher_.windows();
+    const bool row = index >= 0 && index < static_cast<int>(ws.size());
+    const auto i = static_cast<std::size_t>(std::max(0, index));
+    switch (action) {
+    case A::Focus:
+        if (!row) break;
+        if (ws[i].self) window_.raise_focused();
+        else if (ws[i].process >= 0) write_box_command(box_dir_, ws[i].entry.username, "focus");
+        break;
+    case A::Relaunch:
+        if (row) box_launcher_.relaunch(i);
+        break;
+    case A::Skip:
+        if (row) box_launcher_.skip(i);
+        break;
+    case A::Close:
+        if (row && !ws[i].self && ws[i].process >= 0) {
+            write_box_command(box_dir_, ws[i].entry.username, "quit");
+            box_launcher_.note_quit(i);
+        }
+        break;
+    case A::Stop:
+        box_launcher_.stop();
+        break;
+    case A::CloseAll:
+        box_launcher_.stop();
+        for (std::size_t k = 0; k < ws.size(); ++k)
+            if (!ws[k].self && ws[k].process >= 0) {
+                write_box_command(box_dir_, ws[k].entry.username, "quit");
+                box_launcher_.note_quit(k);
+            }
+        break;
+    case A::Clear:
+        if (!box_launcher_.queued() && box_clients_.running() == 0) {
+            box_launcher_.clear();
+            box_launch_view_ = {};
+        }
+        break;
+    case A::None:
+        break;
+    }
+    box_poll_at_ = {}; // (the panel shows it at once)
+}
+
+BoxStatus ClientApp::own_box_status() const {
+    BoxStatus s;
+    s.beat = box_now_seconds();
+    s.character = conn_ ? conn_->character_name() : box_character_;
+    if (box_retry_at_) {
+        s.state = BoxWindowState::Retrying;
+        s.note = login_view_.status.text;
+        return s;
+    }
+    if (login_) {
+        switch (login_->state()) {
+        case net::LoginState::ServerList:
+        case net::LoginState::KickOffered:
+        case net::LoginState::Kicking:
+        case net::LoginState::PlayAccepted:
+            s.state = BoxWindowState::ServerSelect;
+            break;
+        default:
+            s.state = BoxWindowState::LoggingIn;
+            break;
+        }
+        return s;
+    }
+    switch (screen_) {
+    case Screen::Login:
+        s.state = BoxWindowState::AtLogin;
+        if (login_view_.status.is_error) s.note = login_view_.status.text;
+        break;
+    case Screen::Servers:
+        s.state = BoxWindowState::ServerSelect;
+        break;
+    case Screen::Characters:
+    case Screen::Create:
+        // its character still to be entered: loading as far as the queue is concerned
+        s.state = (box_entering_ || !box_character_.empty()) ? BoxWindowState::Entering
+                                                              : BoxWindowState::CharacterSelect;
+        break;
+    case Screen::Loading:
+        s.state = BoxWindowState::Entering;
+        break;
+    case Screen::InGame:
+        s.state = BoxWindowState::InWorld;
+        break;
+    }
+    return s;
+}
+
+void ClientApp::update_box_child() {
+    if (!opts_.box_child || opts_.account.empty()) return;
+    const auto now = Clock::now();
+    if (screen_ == Screen::Loading || screen_ == Screen::InGame) box_entering_ = false;
+    if (box_retry_at_ && now >= *box_retry_at_) {
+        box_retry_at_.reset();
+        log::info("box: trying the login again ({})", box_retries_);
+        start_account_login();
+    }
+    if (box_child_dir_.empty()) {
+        const std::string id = ui::selected_profile_id(login_view_);
+        if (id.empty()) return;
+        box_child_dir_ = box_status_dir(id);
+    }
+    const BoxStatus s = own_box_status();
+    const bool changed = s.state != box_child_written_.state || s.character != box_child_written_.character ||
+                         s.note != box_child_written_.note;
+    if (changed || now >= box_child_beat_at_) {
+        write_box_status(box_child_dir_, opts_.account, s);
+        box_child_written_ = s;
+        box_child_beat_at_ = now + kBoxStatusBeat;
+    }
+    if (now >= box_child_cmd_at_) {
+        box_child_cmd_at_ = now + kBoxCommandPoll;
+        if (auto cmd = take_box_command(box_child_dir_, opts_.account)) {
+            log::info("box: the launcher asks: {}", *cmd);
+            if (*cmd == "focus") window_.raise_focused();
+            else if (*cmd == "quit") window_.push_close_request(); // (in the world: camps to the desktop)
+        }
+    }
+}
+
+void ClientApp::end_box_child() {
+    // Left behind, the status would say "in the world" until it went stale (kBoxStatusStale), and a Copy settings or
+    // the online list in that time would count the character as playing. A crash still leaves it to go stale.
+    if (opts_.box_child && !opts_.account.empty() && !box_child_dir_.empty())
+        remove_box_status(box_child_dir_, opts_.account);
+}
+
+bool ClientApp::box_login_retry(std::string_view kind) {
+    if (!opts_.box_child || opts_.account.empty() || kind != "connect" || box_retries_ >= kBoxMaxRetries)
+        return false;
+    const int wait = std::min(60, 5 << box_retries_);
+    ++box_retries_;
+    box_retry_at_ = Clock::now() + std::chrono::seconds(wait);
+    login_view_.status = {std::format("No answer from the login server: trying again in {} s (try {} of {}).", wait,
+                                      box_retries_ + 1, kBoxMaxRetries + 1),
+                          false};
+    return true;
+}
+
+void ClientApp::box_sets_changed() {
+    ui::BoxSetsView& b = login_view_.box;
+    const std::string id = ui::selected_profile_id(login_view_);
+    if (id.empty()) return;
+    if (const BoxSet* set = ui::selected_box_set(login_view_)) b.sets.last = set->name;
+    if (!save_box_sets(id, b.sets, login_view_.servers_dir))
+        b.status = {"The box sets could not be saved (servers/" + id + "/boxsets.ini).", true};
+}
+
+void ClientApp::box_copy_settings() {
+    ui::BoxSetsView& b = login_view_.box;
+    const BoxSet* set = ui::selected_box_set(login_view_);
+    const std::string id = ui::selected_profile_id(login_view_);
+    if (!set || id.empty() || b.copy_from < 0 || b.copy_from >= static_cast<int>(set->entries.size())) return;
+    const BoxEntry& from = set->entries[static_cast<std::size_t>(b.copy_from)];
+    if (from.character.empty() || from.world.empty()) {
+        b.status = {"Pick the character " + from.username + " plays first: its settings are copied.", true};
+        return;
+    }
+    std::vector<CopyTarget> to;
+    std::vector<std::string> playing, unset;
+    for (const int k : b.copy_to) {
+        if (k < 0 || k >= static_cast<int>(set->entries.size()) || k == b.copy_from) continue;
+        const BoxEntry& e = set->entries[static_cast<std::size_t>(k)];
+        if (e.character.empty() || e.world.empty()) unset.push_back(e.username);
+        else if (ui::box_online(login_view_, e.username)) playing.push_back(e.character);
+        else to.push_back({e.world, e.character});
+    }
+    if (to.empty() || b.copy_parts == 0) {
+        b.status = {playing.empty() ? "Nothing to copy to." : "Nothing copied: " + join(playing) + (playing.size() == 1 ? " is" : " are") + " playing now.",
+                    true};
+        return;
+    }
+    std::string stamp = "copy";
+    if (auto tm = platform::local_time(std::time(nullptr)))
+        stamp = std::format("{:04}{:02}{:02}-{:02}{:02}{:02}", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+                            tm->tm_hour, tm->tm_min, tm->tm_sec);
+    const auto root = copy_backups_dir(id, login_view_.servers_dir);
+    const CopyReport r = copy_character_settings(id, {from.world, from.character}, to, b.copy_parts, root, stamp,
+                                                 login_view_.servers_dir);
+    std::string text = std::format("Copied {}'s {} to {} character{} ({} file{}).", from.character,
+                                   copy_parts_text(b.copy_parts), r.characters, r.characters == 1 ? "" : "s", r.files,
+                                   r.files == 1 ? "" : "s");
+    if (!playing.empty()) text += " Left out, playing now: " + join(playing) + ".";
+    if (!unset.empty()) text += " Left out, no character picked: " + join(unset) + ".";
+    if (!r.failed.empty()) text += " Not copied: " + join(r.failed) + ".";
+    b.status = {text, !r.failed.empty()};
+    log::info("box: {}", text);
+    b.copy_backup = describe_copy_backup(last_copy_backup(root));
+    b.copy_to.clear();
+}
+
+void ClientApp::box_copy_undo() {
+    ui::BoxSetsView& b = login_view_.box;
+    const std::string id = ui::selected_profile_id(login_view_);
+    if (id.empty()) return;
+    const auto backup = last_copy_backup(copy_backups_dir(id, login_view_.servers_dir));
+    if (backup.empty()) return;
+    const int n = undo_character_copy(id, backup, login_view_.servers_dir);
+    b.status = n < 0 ? ui::StatusLine{"The last copy could not be undone (its backup is kept).", true}
+                     : ui::StatusLine{std::format("The last copy is undone ({} file{}).", n, n == 1 ? "" : "s"), false};
+    b.copy_backup = describe_copy_backup(last_copy_backup(copy_backups_dir(id, login_view_.servers_dir)));
+}
+
+void ClientApp::box_save_passwords() {
+    ui::BoxSetsView& b = login_view_.box;
+    std::vector<std::string> failed;
+    int saved = 0;
+    if (!ui::can_save_passwords(login_view_) || b.password.empty()) {
+        core::wipe(b.password);
+        b.password_for.clear();
+        return;
+    }
+    const std::string server = ui::credential_server(login_view_);
+    for (const auto& name : b.password_for) {
+        auto a = std::find_if(login_view_.accounts.begin(), login_view_.accounts.end(),
+                              [&](const SavedAccount& s) { return iequals(s.username, name); });
+        if (a == login_view_.accounts.end()) continue;
+        if (login_view_.credentials->save(server, a->username, b.password)) {
+            a->save_password = true;
+            ++saved;
+        } else {
+            failed.push_back(a->username);
+        }
+    }
+    core::wipe(b.password);
+    b.password_for.clear();
+    if (ui::store_login_settings(login_view_, config_)) config_.save(config_path_);
+    b.status = failed.empty()
+                   ? ui::StatusLine{std::format("The password is saved for {} account{}.", saved, saved == 1 ? "" : "s"),
+                                    false}
+                   : ui::StatusLine{"The keyring refused the password for " + join(failed) + ": " +
+                                        login_view_.credentials->error(),
+                                    true};
+}
+
+} // namespace hailstone::app::client_internal

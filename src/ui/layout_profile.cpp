@@ -34,6 +34,13 @@ bool window_key(std::string_view section, std::string_view key) {
     const auto name = folded(section);
     if (name == "layoutprofileswindow") return false;
     if (name == "chatmanager") return true;
+    const auto setting = folded(key);
+    constexpr std::string_view hotbar_paging[] = {
+        "hotbarstartpage", "hotbarshiftpage", "hotbarctrlpage", "hotbaraltpage", "hotbarcombatpage", "hotbarpetpage",
+    };
+    const bool hotbar = name == "hotbuttonwnd" || name == "hotbuttonwnd10" ||
+                        (name.size() == 13 && name.starts_with("hotbuttonwnd") && name.back() >= '2' && name.back() <= '9');
+    if (hotbar && std::ranges::find(hotbar_paging, setting) != std::end(hotbar_paging)) return true;
     constexpr std::string_view keys[] = {
         "iniversion", "xposwindowed", "yposwindowed", "widthwindowed", "heightwindowed", "minimizedwindowed",
         "restorexposwindowed", "restoreyposwindowed", "restorewidthwindowed", "restoreheightwindowed",
@@ -41,7 +48,7 @@ bool window_key(std::string_view section, std::string_view key) {
         "alpha", "fadetoalpha", "locked", "globalfadeduration", "globalfadedelay", "globalalpha",
         "globalfadetoalpha", "percentsize", "showkeymap", "showspinner",
     };
-    return std::ranges::find(keys, folded(key)) != std::end(keys);
+    return std::ranges::find(keys, setting) != std::end(keys);
 }
 
 bool preview_coordinate(int value) {

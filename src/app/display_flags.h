@@ -37,6 +37,7 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
     if (is("--frame-gen")) return as("display.frame_gen", "1");
     if (is("--no-vsync")) return as("display.vsync", "off");
     if (is("--view-distance")) return as("display.view_distance", arg);
+    if (is("--background-fps")) return as("display.background_fps", arg);
     return std::nullopt;
 }
 

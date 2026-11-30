@@ -159,7 +159,7 @@ void ClientApp::save_iso_settings() {
     config_.set_bool("camera.iso_marker", iso_marker_on_);
     config_.set_bool("camera.iso_hover", iso_hover_on_);
     config_.set_bool("mouse.click_move", click_move_);
-    config_.save(config_path_);
+    save_config_soon(); // a wheel's zoom and a slider's drag change it every frame (app/config_save_debounce.h)
 }
 
 void ClientApp::update_iso_hover() {
@@ -403,7 +403,7 @@ void ClientApp::update_iso_clicks(bool player_moved) {
         if (glm::length(glm::vec2(p - feet_)) > iso_spawn_arrive(hit.id) + 2.0f) return;
         // Facing it, as a player walking up to it would be.
         yaw_ = game::heading_to_yaw(game::heading_to(feet_, p));
-        if (pending.right) right_click_spawn(hit.id, right_click_consider_);
+        if (pending.right) right_click_spawn(hit.id, right_click_consider_, right_click_corpse_consider_);
         else left_click_spawn(hit.id);
         return;
     }

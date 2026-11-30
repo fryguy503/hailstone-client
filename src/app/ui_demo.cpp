@@ -9,6 +9,7 @@
 
 #include <imgui.h>
 
+#include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "core/config.h"
 #include "core/game_dir.h"
@@ -19,18 +20,28 @@
 
 namespace hailstone::app {
 
-struct UiDemo::ModernChat {
+struct UiDemo::ModernPreview {
     GameDir game; // A fresh preview uses the installed client's default chat colors.
+    Config config;
+    std::unique_ptr<ActionsUi> actions;
     UiHost host;
     UiApi api{host};
     ui::lua::LuaUi lua;
+    const DemoScreen screen;
     bool verified = false;
 
-    ModernChat(ui::ChatView& view, const std::filesystem::path& scratch)
-        : lua(platform::ui_packs_dir() / "modern", scratch / "modern.txt") {
+    ModernPreview(ui::ChatView& view, const std::filesystem::path& scratch, DemoScreen demo)
+        : lua(platform::ui_packs_dir() / "modern", scratch / "modern.txt"), screen(demo) {
         std::filesystem::create_directories(scratch);
         const auto layout = scratch / "UI_Demo.ini";
-        std::ofstream(layout) << "[ChatManager]\nChatWindow0_Name=Main Chat\n";
+        const bool hotbars = screen == DemoScreen::HotbarManager;
+        {
+            std::ofstream layout_file(layout);
+            layout_file << "[ChatManager]\nChatWindow0_Name=Main Chat\n";
+            if (hotbars)
+                layout_file << "[HotButtonWnd]\nPercentSize=90\n"
+                               "[HotButtonWnd2]\nPercentSize=75\n[HotButtonWnd3]\nPercentSize=75\n";
+        }
         host.game = &game;
         host.chat = &view;
         host.in_game = host.ui_ready = true;
@@ -41,27 +52,87 @@ struct UiDemo::ModernChat {
             view.add(ui::ChatChannel::Say, std::format("You say, '{}'", line));
         };
         api.load_layout({}, layout, {});
-        api.show("Chat1", true);
-        lua.set_entry_scripts({"chat.lua"});
-        lua.set_setting("hud.size.Chat1", "660,390");
-        lua.set_setting("hud.pos.Chat1", "16,314");
+        if (screen != DemoScreen::UnitFrames) api.show("Chat1", true);
+        if (hotbars) {
+            using hailstone::game::HotButtonType;
+            actions = std::make_unique<ActionsUi>(config, scratch / "hailstone.ini");
+            actions->enter_zone(scratch / "hotbuttons.ini");
+            host.actions = actions.get();
+            host.hot_buttons = &actions->hot_buttons();
+            host.hot_button_label = [this](int bar, int button) { return host.hot_buttons->current(bar, button).label; };
+            constexpr const char* kLabels[] = {"Complete Healing", "Celestial Healing", "Aegolism", "Divine Intervention",
+                                              "Divine Aura", "Resurrection", "Stun", "Pacify", "Root", "Gate",
+                                              "Distillate of Celestial Healing II"};
+            constexpr int kIcons[] = {14, 11, 20, 50, 30, 13, 27, 4, 16, 52, 1156};
+            constexpr int kX[] = {0, -126, 240};
+            constexpr int kY[] = {-19, -74, -74};
+            for (int bar = 0; bar < 3; ++bar) {
+                const auto suffix = std::to_string(bar + 1);
+                api.show(bar == 0 ? "HotButtonWnd" : "HotButtonWnd" + suffix, true);
+                const std::string setting = "hud.hotbar." + suffix + ".";
+                lua.set_setting(setting + "anchor", "8");
+                lua.set_setting(setting + "x", std::to_string(kX[bar]));
+                lua.set_setting(setting + "y", std::to_string(kY[bar]));
+                if (bar != 0) lua.set_setting(setting + "count", "6");
+                for (int button = 0; button < (bar == 0 ? 12 : 6); ++button) {
+                    const int command = static_cast<int>(hailstone::game::KeyCommand::HOT1_1) + bar * 12 + button;
+                    actions->keymap().bind(command, 0, {static_cast<std::uint8_t>(button + 2), bar != 0});
+                }
+                for (int page = 0; page < 3; ++page) {
+                    for (int i = 0; i < (bar == 0 ? 11 : 6); ++i) {
+                        const int example = (i + 3 * (bar + page)) % 11;
+                        auto& action = host.hot_buttons->at(bar, page, i);
+                        action.type = HotButtonType::MenuButton;
+                        action.label = kLabels[example];
+                        action.icon_type = example == 10 ? 0 : 1;
+                        action.icon_slot = kIcons[example];
+                    }
+                }
+            }
+            lua.set_entry_scripts({"chat.lua", "hotbar_manager.lua", "hotbuttons.lua"});
+            lua.set_setting("hud.size.Chat1", "330,120");
+            lua.set_setting("hud.pos.Chat1", "17,760");
+            lua.set_setting("hud.hotbar.global.positionsLocked", "1");
+            lua.set_setting("hud.hotbar.global.buttonsLocked", "1");
+            api.show("HotbarManagerWindow", true);
+        } else if (screen == DemoScreen::UnitFrames) {
+            lua.set_entry_scripts({"unit_frame_manager.lua"});
+        } else {
+            lua.set_entry_scripts({"chat.lua"});
+            lua.set_setting("hud.size.Chat1", "660,390");
+            lua.set_setting("hud.pos.Chat1", "16,314");
+        }
         lua.add_ui_api([this](lua_State* state) { api.register_functions(state); });
+        if (screen == DemoScreen::UnitFrames) {
+            const auto opened = lua.run_for_test("", R"lua(
+                dofile("lib/unit_frames.lua").Open("Party")
+                return true
+            )lua");
+            if (opened != "true") throw std::runtime_error(opened);
+        }
     }
 
-    void draw() {
+    void draw(const platform::InputState* input) {
+        if (actions && input) (void)actions->process_keys(*input, false);
         api.begin_frame();
         lua.frame();
-        if (verified) return;
+        if (verified && screen != DemoScreen::UnitFrames) return;
         const auto status = lua.load_status();
         if (!status.errors.empty()) throw std::runtime_error(status.errors.front());
-        if (!api.replaces("Chat1")) throw std::runtime_error("The Modern Lua chat preview did not open Chat1.");
-        log::info("ui demo: Modern Lua Chat1");
+        if (verified) return;
+        if (screen == DemoScreen::UnitFrames) {
+            log::info("ui demo: Modern Unit Frame Manager");
+        } else {
+            const std::string_view window = screen == DemoScreen::HotbarManager ? "HotbarManagerWindow" : "Chat1";
+            if (!api.replaces(window)) throw std::runtime_error(std::format("The Modern preview did not open {}.", window));
+            log::info("ui demo: Modern Lua {}", window);
+        }
         verified = true;
     }
 };
 
 UiDemo::~UiDemo() {
-    modern_chat_.reset();
+    modern_preview_.reset();
     std::error_code ec;
     if (!scratch_.empty()) std::filesystem::remove_all(scratch_, ec);
 }
@@ -74,6 +145,8 @@ bool parse_demo_screen(std::string_view name, DemoScreen& out) {
         {"loading", DemoScreen::Loading},      {"game", DemoScreen::InGame},
         {"items", DemoScreen::Items},
         {"client-chat", DemoScreen::ClientChat}, {"client-chat-expanded", DemoScreen::ClientChatExpanded},
+        {"hotbar-manager", DemoScreen::HotbarManager},
+        {"unit-frames", DemoScreen::UnitFrames},
     };
     for (const auto& e : kNames)
         if (e.name == name) { out = e.screen; return true; }
@@ -160,7 +233,10 @@ UiDemo::UiDemo(DemoScreen start) : screen_(start) {
             "Seven slots are free.",
             "One item is ready to parcel.",
         });
-        modern_chat_ = std::make_unique<ModernChat>(game_.chat, scratch_);
+        modern_preview_ = std::make_unique<ModernPreview>(game_.chat, scratch_, start);
+    } else if (start == DemoScreen::HotbarManager || start == DemoScreen::UnitFrames) {
+        game_.chat.lines.clear();
+        modern_preview_ = std::make_unique<ModernPreview>(game_.chat, scratch_, start);
     }
     game_.spawns.spawns = {
         {101, "a gnoll pup", 2, 54.0f},     {102, "Guard Weaver", 30, 120.0f},
@@ -255,6 +331,11 @@ void UiDemo::show(DemoScreen s) {
     loading_running_ = false;
 }
 
+void UiDemo::set_hotbar_textures(ui::UiTextures* textures) {
+    if (modern_preview_ && modern_preview_->screen == DemoScreen::HotbarManager)
+        modern_preview_->host.textures = textures;
+}
+
 void UiDemo::draw(const DemoFrameInput& in) {
     constexpr ImGuiKey kKeys[] = {ImGuiKey_F1, ImGuiKey_F2, ImGuiKey_F3, ImGuiKey_F4, ImGuiKey_F5, ImGuiKey_F6, ImGuiKey_F7};
     for (int i = 0; i < 7; ++i)
@@ -292,7 +373,11 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::BrowseGameFolder:
             login_.status = {"Demo: the game files are not changed here.", false};
             break;
-        case ui::LoginAction::LoginBox:
+        case ui::LoginAction::BoxSetsChanged:
+        case ui::LoginAction::BoxPlay:
+        case ui::LoginAction::BoxCopy:
+        case ui::LoginAction::BoxCopyUndo:
+        case ui::LoginAction::BoxPasswords:
         case ui::LoginAction::AccountsChanged:
         case ui::LoginAction::ForgetAccount:
         case ui::LoginAction::PlayCharacter:
@@ -368,7 +453,9 @@ void UiDemo::draw(const DemoFrameInput& in) {
         break;
     case DemoScreen::ClientChat:
     case DemoScreen::ClientChatExpanded:
-        modern_chat_->draw();
+    case DemoScreen::HotbarManager:
+    case DemoScreen::UnitFrames:
+        modern_preview_->draw(in.input);
         return;
     case DemoScreen::InGame: {
         game_.hud.zone = in.zone.empty() ? std::string("(viewer, no zone)") : in.zone;

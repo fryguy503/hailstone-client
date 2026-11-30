@@ -374,6 +374,7 @@ public:
     void add_physics_effect(hit::Spawn*, std::uint32_t, std::uint32_t, std::uint32_t, std::int32_t) override {}
     void apply_post_effect(const hit::Spell*, std::uint32_t) override {}
     void spa436() override { out_.buff_timers_on_hold = true; }
+    bool skip_blank_effects() override { return ctx_.emu_stacking; }
 
 private:
     void snapshot(const Spawn& s, hit::Spawn& h) {

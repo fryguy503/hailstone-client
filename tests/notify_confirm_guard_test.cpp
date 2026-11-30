@@ -111,3 +111,41 @@ TEST_CASE("notify guard: an ordinary question still takes a script's Yes") {
         CHECK_FALSE(r.world.conn->confirmation());
     }
 }
+
+namespace {
+int notices(net::GameConnection& c, const std::string& text) {
+    int n = 0;
+    while (auto e = c.poll_chat())
+        if (e->text == text) ++n;
+    return n;
+}
+} // namespace
+
+TEST_CASE("notify guard: a Window method obeys the server's rule for the command it stands for") {
+    // Hailstone's command rules: a click is /notify's, DoOpen and DoClose /invoke's, whatever line reads them.
+    const std::string notice = "Blocked here.";
+    Rig r;
+    r.ask(net::kConfirmSurname);
+    A::set_server_rules(*r.world.conn,
+                        plugin::parse_server_cfg("[commands]\nblock = /notify\nblocked_message = \"Blocked here.\"\n"));
+    notices(*r.world.conn, notice);
+    CHECK(r.left_mouse_up() == "FALSE");
+    CHECK(r.asking(net::kConfirmSurname));
+    CHECK(notices(*r.world.conn, notice) == 1);
+    CHECK(mq::parse_macro_data(r.ctx, "${Window[ConfirmationDialogBox].Child[Yes_Button].RightMouseUp}") == "FALSE");
+    CHECK(notices(*r.world.conn, notice) == 1);
+    // /invoke is allowed, so opening a window still works and says nothing.
+    CHECK(mq::parse_macro_data(r.ctx, "${Window[InventoryWindow].DoOpen}") == "TRUE");
+    CHECK(notices(*r.world.conn, notice) == 0);
+
+    A::set_server_rules(*r.world.conn,
+                        plugin::parse_server_cfg("[commands]\nblock = /invoke\nblocked_message = \"Blocked here.\"\n"));
+    CHECK(mq::parse_macro_data(r.ctx, "${Window[InventoryWindow].DoClose}") == "FALSE");
+    CHECK(notices(*r.world.conn, notice) == 1);
+    CHECK(mq::parse_macro_data(r.ctx, "${Window[InventoryWindow].DoOpen}") == "FALSE");
+    CHECK(notices(*r.world.conn, notice) == 1);
+    // The click is /notify's, which is allowed now.
+    CHECK(r.left_mouse_up() == "TRUE");
+    CHECK_FALSE(r.world.conn->confirmation());
+    CHECK(notices(*r.world.conn, notice) == 0);
+}

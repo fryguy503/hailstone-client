@@ -675,6 +675,35 @@ TEST_CASE("tasks: OP_TaskActivity long and short forms") {
     CHECK(st.find(2, 1)->elements.size() == 2);
     CHECK(st.remove(2, 1));
     CHECK(st.tasks.empty());
+
+    // A slot outside the original's table is dropped: types 0 and 1 have slot 0 only, quests 0..28, no other type.
+    game::Task bad = t;
+    bad.sequence = 29;
+    CHECK_FALSE(st.describe(bad));
+    bad.type = 0;
+    bad.sequence = 1;
+    CHECK_FALSE(st.describe(bad));
+    bad.type = 4;
+    bad.sequence = 0;
+    CHECK_FALSE(st.describe(bad));
+    CHECK(st.tasks.empty());
+    t.sequence = 28;
+    CHECK(st.describe(t));
+    // At most kMaxTaskElements elements; an id already there is still updated at the cap.
+    for (std::uint32_t i = 0; i < game::kMaxTaskElements; ++i) {
+        game::TaskElement e;
+        e.activity_id = i;
+        CHECK(st.update_element(2, 28, 77, e));
+    }
+    game::TaskElement late;
+    late.activity_id = 100000;
+    CHECK_FALSE(st.update_element(2, 28, 77, late));
+    game::TaskElement again;
+    again.activity_id = 3;
+    again.done_count = 9;
+    CHECK(st.update_element(2, 28, 77, again));
+    CHECK(st.find(2, 28)->elements.size() == game::kMaxTaskElements);
+    CHECK(st.find(2, 28)->elements.at(3).done_count == 9);
 }
 
 TEST_CASE("tasks: completed list, select window, history, completion, cancel and the client's requests") {

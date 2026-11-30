@@ -11,6 +11,7 @@
 #include "mock_server/harness.h"
 #include "net/ability_packets.h"
 #include "net/item_packets.h"
+#include "net/spell_packets.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -226,6 +227,50 @@ TEST_CASE("item use: /useitem by name, by whole name in quotes, or by item id (M
     CHECK(request_slot(4) == (13u | 0xffffu << 16));
 }
 
+// MQ's UseItemCmd sends Cmd_useitem the found item's top slot and its index one level down; Cmd_useitem takes the
+// index only for a bag, so an augment is used through the item it is in, and EQEmu casts the augment's click.
+TEST_CASE("item use: /useitem on an augment uses the item it is in (MacroQuest's UseItemCmd)") {
+    Item charm = make_item(1010, "Test Charm", 0);
+    BagItem emblem;
+    emblem.index = 0; // socket 1
+    emblem.item = make_item(1011, "Wayfarers Brotherhood Emblem", 0);
+    charm.contents.push_back(emblem);
+    Item bag = make_item(1012, "Backpack", 26);
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    BagItem ring;
+    ring.index = 1;
+    ring.item = make_item(1013, "Spare Ring", 26);
+    BagItem stone;
+    stone.index = 2; // socket 3
+    stone.item = make_item(1014, "Bagged Aug Stone", 26);
+    ring.item.contents.push_back(stone);
+    bag.contents.push_back(ring);
+    Rig rig(with_items({charm, bag}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    drain_chat(conn);
+    auto request_slot = [&](int n) {
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ItemVerifyRequest) == n; }));
+        return u32_at(*last_of(rig.server.zone_log, Op::ItemVerifyRequest), 4);
+    };
+    auto clear_pending = [&](const ItemSlot& s) { conn.receive_zone_packet_for_test(encode(ItemVerifyReply{s, -1, 0})); };
+    // The augment in the worn charm, by its whole name: the charm's slot (0), no bag index.
+    conn.send_command("/useitem \"Wayfarers Brotherhood Emblem\"");
+    CHECK(request_slot(1) == (0u | 0xffffu << 16));
+    clear_pending(ItemSlot::possessions(0));
+    // By part of its name and by its id: the same.
+    conn.send_command("/useitem wayfarers");
+    CHECK(request_slot(2) == (0u | 0xffffu << 16));
+    clear_pending(ItemSlot::possessions(0));
+    conn.send_command("/useitem 1011");
+    CHECK(request_slot(3) == (0u | 0xffffu << 16));
+    clear_pending(ItemSlot::possessions(0));
+    // An augment in an item in a bag: that item (bag slot 26, index 1).
+    conn.send_command("/useitem \"Bagged Aug Stone\"");
+    CHECK(request_slot(4) == (26u | 1u << 16));
+}
+
 TEST_CASE("item use: a poison applies through OP_ApplyPoison (CEverQuest::ApplyPoison)") {
     Item poison = make_item(14001, "Spider Venom", 25, 5);
     poison.item_type = kItemTypePoison;
@@ -380,6 +425,109 @@ TEST_CASE("item recast timers: the item's own and the type's (GetItemRecastTimer
     CHECK(conn.item_recast_timer(o) == now + 40); // type -1 keeps only its own
 }
 
+TEST_CASE("item recast timers: a linked bag clicky's server timer survives a zone handoff") {
+    constexpr std::uint32_t recast_type = 14;
+    constexpr std::uint32_t recast_delay = 900;
+    const auto slot = ItemSlot::possessions(24, 2);
+    Item insignia = make_item(1100, "Fellowship Registration Insignia", 24);
+    insignia.effects[kEffectClick].effect = 7618;
+    insignia.effects[kEffectClick].extra[2] = recast_delay;
+    insignia.effects[kEffectClick].extra[3] = recast_type;
+    Item bag = make_item(1101, "Backpack", 24);
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    bag.contents.push_back({2, insignia});
+
+    Rig rig(with_items({bag}));
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.inventory().at(slot));
+    CHECK(conn.item_recast_timer(conn.inventory().at(slot)) == 0);
+    REQUIRE_FALSE(conn.spell_state().casting.casting());
+
+    const auto before = static_cast<std::uint32_t>(std::time(nullptr));
+    ByteWriter recast;
+    recast.le<std::uint32_t>(recast_delay);
+    recast.le<std::uint32_t>(recast_type);
+    recast.zeros(4); // Ordinary cooldown packet, with ignore_casting_requirement clear.
+    server.request_zone_change(1, 0.0f, 0.0f, 0.0f);
+    server.zone.send_reliable(AppPacket(to_wire(Op::ItemRecastDelay), recast.take()));
+
+    REQUIRE(rig.until([&] { return conn.zone_change_pending(); }));
+    REQUIRE(rig.until([&] { return conn.item_recast_type_timer(recast_type) != 0; }));
+    REQUIRE(server.zone_entries == 1);
+    const auto ready_at = conn.item_recast_type_timer(recast_type);
+    CHECK(ready_at >= before + recast_delay);
+    CHECK(ready_at <= static_cast<std::uint32_t>(std::time(nullptr)) + recast_delay);
+    // The next zone's inventory carries the type's ready time in the item header, as stock EQEmu sends it.
+    insignia.last_cast_time = ready_at;
+    bag.contents[0].item = insignia;
+    REQUIRE(server.config.characters[0].inventory.back().id == bag.id);
+    server.config.characters[0].inventory.back() = bag;
+
+    REQUIRE(rig.until([&] { return server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+    CHECK(conn.zone_id() == 1);
+    REQUIRE(conn.profile());
+    CHECK(conn.profile()->name == "Gennro");
+    REQUIRE(conn.profile()->item_recast_timers.size() > recast_type);
+    CHECK(conn.profile()->item_recast_timers[recast_type] == 0);
+    const Item* arrived = conn.inventory().at(slot);
+    REQUIRE(arrived);
+    CHECK(arrived->id == insignia.id);
+    CHECK(conn.item_recast_type_timer(recast_type) == ready_at);
+    CHECK(conn.item_recast_timer(arrived) == ready_at);
+
+    // An inventory refresh can also carry the group timer on the item itself.
+    insignia.last_cast_time = ready_at;
+    bag.contents[0].item = insignia;
+    conn.receive_zone_packet_for_test(encode_char_inventory({bag}));
+    REQUIRE(conn.inventory().at(slot));
+    CHECK(conn.inventory().at(slot)->last_cast_time == ready_at);
+
+    ByteWriter reset;
+    reset.le<std::uint32_t>(1);
+    reset.le<std::uint32_t>(recast_type);
+    reset.le<std::uint32_t>(1); // Server-forced cooldown reset without a cast.
+    conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::ItemRecastDelay), reset.take()));
+    const auto reset_at = conn.item_recast_type_timer(recast_type);
+    CHECK(reset_at < ready_at);
+    CHECK(conn.item_recast_timer(conn.inventory().at(slot)) == reset_at);
+}
+
+TEST_CASE("item recast timers: a kept timer gives way to the zone-in item header the server cleared") {
+    // Client::ClearItemRecast sends no OP_ItemRecastDelay: the next zone's item header (0) is the only word of it.
+    constexpr std::uint32_t recast_type = 14;
+    const auto slot = ItemSlot::possessions(24, 2);
+    Item insignia = make_item(1100, "Fellowship Registration Insignia", 24);
+    insignia.effects[kEffectClick].effect = 7618;
+    insignia.effects[kEffectClick].extra[2] = 900;
+    insignia.effects[kEffectClick].extra[3] = recast_type;
+    Item bag = make_item(1101, "Backpack", 24);
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    bag.contents.push_back({2, insignia});
+
+    Rig rig(with_items({bag}));
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    ByteWriter recast;
+    recast.le<std::uint32_t>(900);
+    recast.le<std::uint32_t>(recast_type);
+    recast.zeros(4);
+    server.request_zone_change(1, 0.0f, 0.0f, 0.0f);
+    server.zone.send_reliable(AppPacket(to_wire(Op::ItemRecastDelay), recast.take()));
+    REQUIRE(rig.until([&] { return conn.item_recast_type_timer(recast_type) != 0; }));
+    REQUIRE(server.zone_entries == 1);
+    REQUIRE(rig.until([&] { return server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+    const Item* arrived = conn.inventory().at(slot);
+    REQUIRE(arrived);
+    CHECK(arrived->last_cast_time == 0);
+    CHECK(conn.item_recast_type_timer(recast_type) == 0);
+    CHECK(conn.item_recast_timer(arrived) == 0);
+}
+
 TEST_CASE("item clicks: CastSpell's attune and CanUseItem checks refuse quietly (@0x43b088, @0x43b0b6)") {
     // A self-only instant spell, castable in and out of combat (Sympathetic Strike II's shape).
     std::vector<std::string> f(237, "0");
@@ -469,6 +617,8 @@ TEST_CASE("item clicks: the reply casts without OP_CastSpell; the server cast it
     slow.name = "Slow Clicky";
     slow.slot = ItemSlot::possessions(28);
     slow.effects[kEffectClick].extra[1] = 3000; // a 3 s item cast time
+    slow.effects[kEffectClick].extra[2] = 90;   // an unlinked recast
+    slow.effects[kEffectClick].extra[3] = 0xffffffffu;
     Rig rig(with_items({instant, slow}));
     auto& conn = rig.conn;
     REQUIRE(rig.to_zone());
@@ -495,6 +645,60 @@ TEST_CASE("item clicks: the reply casts without OP_CastSpell; the server cast it
     CHECK(conn.spell_state().casting.casting());
     CHECK(conn.spell_state().casting.spell == 500);
     CHECK(conn.spell_state().casting.cast_time == 3000);
+
+    const Item* timed = conn.inventory().at(slow.slot);
+    REQUIRE(timed);
+    // A spell-bar refresh for a regular gem does not finish this item's cast.
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 500, kMemSpellBar}));
+    CHECK(conn.item_recast_timer(timed) == 0);
+    const auto before = static_cast<std::uint32_t>(std::time(nullptr));
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{game::kItemGem, 500, kMemSpellBar}));
+    const auto ready_at = conn.item_recast_timer(timed);
+    CHECK(ready_at >= before + 90);
+    CHECK(ready_at <= static_cast<std::uint32_t>(std::time(nullptr)) + 90);
+}
+
+TEST_CASE("item clicks: a linked item's cast end leaves its timer to the server's OP_ItemRecastDelay") {
+    std::vector<std::string> f(237, "0");
+    f[0] = "500";
+    f[1] = "Test Click";
+    f[9] = "100";
+    f[86] = "254";
+    f[98] = "6";
+    f[213] = "1";
+    f[214] = "1";
+    std::string line;
+    for (std::size_t i = 0; i < f.size(); ++i) line += (i ? "^" : "") + f[i];
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(line) == 1);
+    Item linked = make_item(1302, "Linked Clicky", 28);
+    linked.effects[kEffectClick].effect = 500;
+    linked.effects[kEffectClick].type = 1;
+    linked.effects[kEffectClick].extra[1] = 3000; // a 3 s item cast time
+    linked.effects[kEffectClick].extra[2] = 90;
+    linked.effects[kEffectClick].extra[3] = 5; // recast type 5
+    Rig rig(with_items({linked}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    conn.set_spell_table_for_test(table);
+    conn.right_click_item(linked.slot);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ItemVerifyRequest) == 1; }));
+    conn.receive_zone_packet_for_test(encode(ItemVerifyReply{linked.slot, 0, 0}));
+    rig.run_for(std::chrono::milliseconds(30));
+    REQUIRE(conn.spell_state().casting.casting());
+    const Item* timed = conn.inventory().at(linked.slot);
+    REQUIRE(timed);
+    // No full-length timer of its own: a recast focus shortens the server's (Client::SetItemRecastTimer).
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{game::kItemGem, 500, kMemSpellBar}));
+    CHECK(conn.item_recast_timer(timed) == 0);
+    ByteWriter recast;
+    recast.le<std::uint32_t>(60); // 90 less a 30 s focus
+    recast.le<std::uint32_t>(5);
+    recast.zeros(4);
+    const auto before = static_cast<std::uint32_t>(std::time(nullptr));
+    conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::ItemRecastDelay), recast.take()));
+    CHECK(conn.item_recast_timer(timed) >= before + 60);
+    CHECK(conn.item_recast_timer(timed) <= static_cast<std::uint32_t>(std::time(nullptr)) + 60);
 }
 
 TEST_CASE("auto inventory: worn stacks first, then a worn slot by the class check alone (AutoInventoryCursorItem)") {
@@ -525,6 +729,214 @@ TEST_CASE("auto inventory: worn stacks first, then a worn slot by the class chec
     CHECK(moves[0].count == 10); // the 10 that fit on the 90
     CHECK(moves[1].to.slot >= kSlotGeneral1); // the other 5 to a free general slot
     CHECK(moves[1].to.slot <= kSlotGeneral10);
+    CHECK_FALSE(conn.inventory().cursor());
+}
+
+namespace {
+
+// The standard character's Rations (1002, a stack limit of 20) sit in general slot 1 with 5; these are more of them.
+Item rations(std::int16_t slot, std::uint32_t count) {
+    Item r = make_item(1002, "Rations", slot, count);
+    r.item_type = kItemTypeFood;
+    r.cast_time_ = 30;
+    return r;
+}
+
+Item pack_bag(std::int16_t slot, std::vector<Item> inside) {
+    Item bag = make_item(600, "Backpack", slot);
+    bag.item_class = 1;
+    bag.bag_slots = 8;
+    bag.bag_size = 4;
+    bag.equip_slots = 0;
+    for (auto& it : inside) {
+        const auto at = static_cast<std::int16_t>(it.slot.sub);
+        it.slot = ItemSlot::possessions(slot, at);
+        bag.contents.push_back({static_cast<std::uint32_t>(at), it});
+    }
+    return bag;
+}
+
+Item in_bag(Item it, std::int16_t at) {
+    it.slot.sub = at;
+    return it;
+}
+
+std::vector<MoveItem> moves_sent(const MockEqServer& server) {
+    std::vector<MoveItem> moves;
+    for (const auto& p : server.zone_log)
+        if (from_wire(p.opcode) == Op::MoveItem)
+            if (auto mv = decode_move_item(p)) moves.push_back(*mv);
+    return moves;
+}
+
+std::uint32_t count_at(GameConnection& conn, const ItemSlot& slot) {
+    const Item* it = conn.inventory().at(slot);
+    return it ? it->stack_count : 0;
+}
+
+MockConfig stack_config(std::uint32_t general1_count, std::vector<Item> extra) {
+    MockConfig c = with_items(std::move(extra));
+    c.characters[0].inventory[1].stack_count = general1_count;
+    return c;
+}
+
+} // namespace
+
+TEST_CASE("auto inventory: a stack tops up a stack of the same item in the packs") {
+    Rig rig(stack_config(5, {rations(kSlotCursor, 10)}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.inventory().cursor());
+    CHECK(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 1; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 1);
+    CHECK(moves[0].from.slot == kSlotCursor);
+    CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1)));
+    CHECK(moves[0].count == 10);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1)) == 15);
+    CHECK_FALSE(conn.inventory().cursor());
+}
+
+TEST_CASE("auto inventory: a stack fills several stacks, general slots first, then the bags in slot order") {
+    Item bag = pack_bag(kSlotGeneral1 + 1, {in_bag(rations(0, 18), 0), in_bag(rations(0, 19), 1)});
+    Rig rig(stack_config(5, {bag, rations(kSlotCursor, 18)}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    CHECK(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 3; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 3);
+    CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1)));
+    CHECK(moves[0].count == 15);
+    CHECK(moves[1].to.same(ItemSlot::possessions(kSlotGeneral1 + 1, 0)));
+    CHECK(moves[1].count == 2);
+    CHECK(moves[2].to.same(ItemSlot::possessions(kSlotGeneral1 + 1, 1)));
+    CHECK(moves[2].count == 1);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1)) == 20);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 1, 0)) == 20);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 1, 1)) == 20);
+    CHECK_FALSE(conn.inventory().cursor());
+}
+
+TEST_CASE("auto inventory: pack stacks before an empty worn slot, or after it as in RoF2 (option pack_stacks_first)") {
+    bool rof2 = false;
+    SUBCASE("Hailstone's order (the default)") {}
+    SUBCASE("RoF2's order") { rof2 = true; }
+    CAPTURE(rof2);
+    // Arrows with the ammo slot empty and a part stack in the packs.
+    Item packed;
+    packed.id = 8005;
+    packed.name = "Field Point Arrow";
+    packed.item_type = 27;
+    packed.max_stack = 100;
+    packed.stack_count = 50;
+    packed.classes = 0xffff;
+    packed.equip_slots = 1u << kSlotAmmo;
+    packed.slot = ItemSlot::possessions(kSlotGeneral1 + 2);
+    Item held = packed;
+    held.stack_count = 15;
+    held.slot = ItemSlot::possessions(kSlotCursor);
+    Rig rig(with_items({packed, held}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    conn.set_pack_stacks_first(!rof2);
+    REQUIRE(conn.inventory().cursor());
+    CHECK(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 1; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 1);
+    if (rof2) {
+        // AutoInventoryCursorItem @0x4fe090: the empty worn slot before PcZoneClient_AutoInventoryOrDropItem's merges.
+        CHECK(moves[0].to.same(ItemSlot::possessions(kSlotAmmo)));
+        CHECK(count_at(conn, ItemSlot::possessions(kSlotAmmo)) == 15);
+        CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 2)) == 50);
+    } else {
+        CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1 + 2)));
+        CHECK(moves[0].count == 15);
+        CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 2)) == 65);
+        CHECK_FALSE(conn.inventory().at(ItemSlot::possessions(kSlotAmmo)));
+    }
+    CHECK_FALSE(conn.inventory().cursor());
+}
+
+TEST_CASE("auto inventory: a full stack is skipped") {
+    Item bag = pack_bag(kSlotGeneral1 + 1, {in_bag(rations(0, 10), 0)});
+    Rig rig(stack_config(20, {bag, rations(kSlotCursor, 5)}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    CHECK(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 1; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 1);
+    CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1 + 1, 0)));
+    CHECK(moves[0].count == 5);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1)) == 20);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 1, 0)) == 15);
+}
+
+TEST_CASE("auto inventory: what the stacks cannot take goes to a new stack in a free slot") {
+    Rig rig(stack_config(15, {rations(kSlotCursor, 12)}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    CHECK(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 2; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 2);
+    CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1)));
+    CHECK(moves[0].count == 5);
+    CHECK(moves[1].from.slot == kSlotCursor);
+    CHECK(moves[1].to.same(ItemSlot::possessions(kSlotGeneral1 + 1)));
+    CHECK(moves[1].count == 0); // the rest, moved whole
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1)) == 20);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 1)) == 7);
+    CHECK_FALSE(conn.inventory().cursor());
+}
+
+TEST_CASE("auto inventory: with no free slot, what the stacks cannot take stays on the cursor") {
+    std::vector<Item> extra;
+    for (std::int16_t s = kSlotGeneral1 + 1; s <= kSlotGeneral10; ++s) {
+        Item rock = make_item(2000u + static_cast<std::uint32_t>(s), "Rock", s);
+        rock.equip_slots = 0;
+        extra.push_back(rock);
+    }
+    extra.push_back(rations(kSlotCursor, 12));
+    Rig rig(stack_config(15, std::move(extra)));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    CHECK_FALSE(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 1; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 1);
+    CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1)));
+    CHECK(moves[0].count == 5);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1)) == 20);
+    REQUIRE(conn.inventory().cursor());
+    CHECK(conn.inventory().cursor()->stack_count == 7);
+}
+
+TEST_CASE("auto inventory: an item that does not stack takes a free slot beside one of its kind") {
+    Item lantern = make_item(3000, "Lantern", kSlotGeneral1 + 1);
+    lantern.equip_slots = 0;
+    Item held = lantern;
+    held.slot = ItemSlot::possessions(kSlotCursor);
+    Rig rig(with_items({lantern, held}));
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    CHECK(conn.auto_inventory());
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 1; }));
+    rig.run_for(std::chrono::milliseconds(30));
+    const auto moves = moves_sent(rig.server);
+    REQUIRE(moves.size() == 1);
+    CHECK(moves[0].to.same(ItemSlot::possessions(kSlotGeneral1 + 2)));
+    CHECK(moves[0].count == 0);
+    CHECK(count_at(conn, ItemSlot::possessions(kSlotGeneral1 + 1)) == 1);
     CHECK_FALSE(conn.inventory().cursor());
 }
 

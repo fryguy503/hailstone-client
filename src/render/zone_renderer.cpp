@@ -2301,7 +2301,8 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     auto late = [&](const Draw& d) {
         return (d.pass != Pass::Opaque && d.mode != kWldDetail) || modern_water(d);
     };
-    std::vector<const Draw*> order;
+    std::vector<const Draw*>& order = draw_order_; // kept from call to call (two or three a frame)
+    order.clear();
     order.reserve(draws_.size());
     if (phase == ZonePhase::Translucent)
         for (const auto& d : draws_)

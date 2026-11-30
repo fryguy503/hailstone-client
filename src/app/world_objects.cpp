@@ -111,6 +111,13 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     object_actors_.clear();
     object_transforms_.clear();
     prepared_ = false;
+    if (zone_) {
+        // The archives <zone>_assets.txt names and Resources/OnDemandResources.txt, read now, during the zone's load,
+        // rather than by the first model_for that misses the zone's own objects: a door, a dropped container or a
+        // placed item that appears in play would otherwise read and parse them on the frame thread.
+        load_zone_assets();
+        load_on_demand_index();
+    }
 }
 
 void WorldObjects::reset_game_files() {
@@ -528,6 +535,8 @@ void WorldObjects::update(const net::GameConnection& conn) {
         instances_.push_back({ghost_->model->gpu, ghost_->transform, Objects::make_motion_key(4, 0)});
         add_object_emitters(*ghost_);
     }
+    // By id for object_transform's search; a vector kept from frame to frame, so the refill allocates nothing.
+    std::ranges::sort(object_transforms_, {}, &std::pair<std::uint32_t, glm::mat4>::first);
 }
 
 void WorldObjects::note_flora(const Placed& p) {
@@ -577,12 +586,12 @@ void WorldObjects::add_object_emitters(Placed& placed) {
         placed.emitter_actor = ++next_object_actor_;
     }
     object_actors_.push_back({placed.emitter_actor, placed.model->emitters.get()});
-    object_transforms_[placed.emitter_actor] = placed.transform;
+    object_transforms_.emplace_back(placed.emitter_actor, placed.transform);
 }
 
 bool WorldObjects::object_transform(std::uint32_t id, glm::mat4& world) const {
-    auto it = object_transforms_.find(id);
-    if (it == object_transforms_.end()) return false;
+    auto it = std::ranges::lower_bound(object_transforms_, id, {}, &std::pair<std::uint32_t, glm::mat4>::first);
+    if (it == object_transforms_.end() || it->first != id) return false;
     world = it->second;
     return true;
 }

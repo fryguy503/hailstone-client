@@ -223,6 +223,14 @@ struct NameSpriteMarketWords {
     bool replaces_title = false; // a trader's or buyer's title is not shown
 };
 NameSpriteMarketWords name_sprite_market_words(const Spawn& s, const EqStrings& strings);
+// The same from the three words looked up once (the client's name plates ask for every player in view, every frame):
+// name_sprite_market_texts, then name_sprite_market_prefix into a string kept from call to call; the result is
+// replaces_title.
+struct NameSpriteMarketTexts {
+    std::string offline, trader, buyer; // each with its trailing space
+};
+NameSpriteMarketTexts name_sprite_market_texts(const EqStrings& strings);
+bool name_sprite_market_prefix(const Spawn& s, const NameSpriteMarketTexts& texts, std::string& prefix);
 // Whether a spawn has a name sprite by the name switches (unk_PlayerClient_UpdateNameSprite @0x58f050 skips PCs and
 // NPCs whose name sprites are switched off, and the local player while its model is hidden in first person). The
 // local player's has a switch of its own, Hailstone's (display.own_name; the original has none): pc_names and

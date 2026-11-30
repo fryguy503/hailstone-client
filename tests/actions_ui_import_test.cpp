@@ -9,16 +9,21 @@
 
 #include "app/actions_ui.h"
 #include "core/atomic_file.h"
+#include "core/character_import_transaction.h"
 #include "core/config.h"
+#include "core/sha256.h"
+#include "game/character_import.h"
 #include "scratch_dir.h"
 
 namespace {
 using namespace hailstone;
 namespace fs = std::filesystem;
 
-constexpr std::string_view kIncoming = "[Socials]\nPage1Button1Name=Ready\nPage1Button1Line1=/say Ready.\n";
-constexpr std::string_view kOriginalSettings = "# Previous settings\r\n[Other]\r\nKeep=123\r\n";
-constexpr game::CharacterImportOptions kSocials{.socials = true};
+constexpr std::string_view kOriginal = "# Previous settings\r\n[Other]\r\nKeep=123\r\n";
+constexpr std::string_view kSocialCommand = "/example ${Target.Name}; raw=payload  ";
+constexpr std::string_view kIncoming =
+    "[Socials]\r\nPage1Button1Name=Ready\r\nPage1Button1Line1=/example ${Target.Name}; raw=payload  \r\n"
+    "[HotButtons]\r\nPage1Button1=M087,@-1,123456789abcdef0,2443,Unresolved click\r\n";
 
 struct ImportFixture {
     test::ScratchDir dir{"action_import"};
@@ -32,120 +37,87 @@ std::string contents(const fs::path& path) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
-TEST_CASE("Character import refuses a missing target under a linked character directory") {
+TEST_CASE("Blind character imports reload the original actions without running them") {
     ImportFixture fixture;
-    const auto other_character = fixture.target.parent_path().parent_path() / "other";
-    fs::create_directories(other_character);
-    std::error_code ec;
-    fs::create_directory_symlink(other_character, fixture.target.parent_path(), ec);
-    if (ec) return;
-
+    REQUIRE(write_file_atomic(fixture.target, kOriginal));
     fixture.actions->enter_zone(fixture.target);
-    const auto preview = fixture.actions->preview_import(kIncoming, kSocials);
-    CHECK_FALSE(preview.plan.error.empty());
-    CHECK_FALSE(fs::exists(other_character / "hotbuttons.ini"));
-    CHECK_FALSE(fs::exists(other_character / "import-backups"));
-}
-}
-
-TEST_CASE("Character import works when the path to the character directory passes through a link") {
-    // A linked ancestor (a /home that is a link, a games folder on another disk) is not an escape.
-    ImportFixture fixture;
-    const auto real = fixture.target.parent_path().parent_path() / "real";
-    fs::create_directories(real / "settings");
-    std::error_code ec;
-    fs::create_directory_symlink(real, fixture.target.parent_path().parent_path() / "linked", ec);
-    if (ec) return;
-    const auto target = fixture.target.parent_path().parent_path() / "linked" / "settings" / "hotbuttons.ini";
-    REQUIRE(write_file_atomic(real / "settings" / "hotbuttons.ini", kOriginalSettings));
-
-    fixture.actions->enter_zone(target);
-    const auto preview = fixture.actions->preview_import(kIncoming, kSocials);
-    CHECK(preview.plan.error.empty());
-    CHECK(preview.plan.additions == 1);
     std::string error;
-    CHECK(fixture.actions->apply_import(preview, kIncoming, kSocials, error));
-    CHECK(error.empty());
-    CHECK(fixture.actions->has_import_backup());
-}
-
-TEST_CASE("Character import preview is read-only and can restore a persisted revision after reload") {
-    ImportFixture fixture;
-    REQUIRE(write_file_atomic(fixture.target, kOriginalSettings));
-    fixture.actions->enter_zone(fixture.target);
-
-    const auto preview = fixture.actions->preview_import(kIncoming, kSocials);
-    REQUIRE(preview.plan.error.empty());
-    REQUIRE(preview.plan.additions == 1);
-    CHECK(contents(fixture.target) == kOriginalSettings);
-    CHECK(fixture.actions->hot_buttons().social(0).empty());
-    CHECK_FALSE(fs::exists(fixture.target.parent_path() / "import-backups"));
-
-    std::string error;
-    REQUIRE_MESSAGE(fixture.actions->apply_import(preview, kIncoming, kSocials, error), error);
+    REQUIRE_MESSAGE(fixture.actions->ready_for_import(error), error);
+    const std::vector<CharacterImportInput> input{
+        {{CharacterImportFileKind::Settings, "Source_world.ini"}, std::string(kIncoming)},
+    };
+    game::CharacterImportFiles current;
+    for (const auto& path : game::character_import_destinations(input))
+        REQUIRE_MESSAGE(read_character_import_target(fixture.target.parent_path() / path, current[path], error), error);
+    const auto plan = game::plan_character_import(input, current);
+    REQUIRE(plan.error.empty());
+    REQUIRE(plan.rows.size() == 2);
+    CHECK(contents(fixture.target) == kOriginal);
+    const std::size_t selection[] = {0, 1};
+    const auto selected = game::select_character_import(plan, current, selection, false, error);
+    REQUIRE_MESSAGE(selected, error);
+    const CharacterImportChange change{"hotbuttons.ini", fixture.target, current.at("hotbuttons.ini"),
+                                       selected->at("hotbuttons.ini")};
+    const auto backup = fixture.target.parent_path() / "import-backups";
+    REQUIRE_MESSAGE(commit_character_import(backup, std::span(&change, 1), error), error);
+    fixture.actions->reload_imported_actions();
+    REQUIRE_MESSAGE(fixture.actions->ready_for_import(error), error);
     CHECK(fixture.actions->hot_buttons().social(0).name == "Ready");
+    CHECK(fixture.actions->hot_buttons().social(0).lines[0] == kSocialCommand);
+    CHECK(fixture.actions->hot_buttons().at(0, 0, 0).item_id == 2443);
     CHECK(fixture.actions->current_social() < 0);
     CHECK(fixture.actions->char_ini_string("Other", "Keep") == "123");
-    CHECK_FALSE(fixture.actions->apply_import(preview, kIncoming, kSocials, error));
 
-    auto fresh = std::make_unique<app::ActionsUi>(fixture.config, fixture.dir.path() / "hailstone.ini");
-    fresh->enter_zone(fixture.target);
-    REQUIRE(fresh->has_import_backup());
-    REQUIRE_MESSAGE(fresh->restore_import(error), error);
-    CHECK(fresh->hot_buttons().social(0).empty());
-    CHECK(contents(fixture.target) == kOriginalSettings);
-    CHECK_FALSE(fresh->has_import_backup());
-}
-
-TEST_CASE("Character import refuses a changed revision or an unavailable backup location") {
-    ImportFixture fixture;
-    REQUIRE(write_file_atomic(fixture.target, kOriginalSettings));
-    fixture.actions->enter_zone(fixture.target);
-    const auto preview = fixture.actions->preview_import(kIncoming, kSocials);
-    REQUIRE(preview.plan.additions == 1);
-
-    std::string error;
-    SUBCASE("settings edited after review") {
-        fixture.actions->write_char_ini("Other", "New", "Saved");
-        CHECK_FALSE(fixture.actions->apply_import(preview, kIncoming, kSocials, error));
-        CHECK(fixture.actions->char_ini_string("Other", "New") == "Saved");
-    }
-    SUBCASE("backup path obstructed") {
-        REQUIRE(write_file_atomic(fixture.target.parent_path() / "import-backups", "blocked"));
-        CHECK_FALSE(fixture.actions->apply_import(preview, kIncoming, kSocials, error));
-        CHECK(contents(fixture.target) == kOriginalSettings);
-    }
+    const CharacterImportDestination resolve = [&](std::string_view id) -> std::optional<fs::path> {
+        return id == "hotbuttons.ini" ? std::optional(fixture.target) : std::nullopt;
+    };
+    REQUIRE(has_character_import_backup(backup, resolve));
+    REQUIRE_MESSAGE(restore_character_import(backup, resolve, error), error);
+    fixture.actions->reload_imported_actions();
     CHECK(fixture.actions->hot_buttons().social(0).empty());
-    CHECK_FALSE(error.empty());
+    CHECK(fixture.actions->hot_buttons().at(0, 0, 0).empty());
+    CHECK(contents(fixture.target) == kOriginal);
+
+    REQUIRE(write_file_atomic(fixture.target, kIncoming));
+    fixture.actions->reload_imported_actions();
+    REQUIRE(fixture.actions->set_hot_button_spec(0, 0, 1, "G9,@-1,0000000000000000,0,Inventory"));
+    fixture.actions->save_character();
+    CHECK(fixture.actions->char_ini_string("Socials", "Page1Button1Line1") == kSocialCommand);
+    CHECK(fixture.actions->char_ini_string("HotButtons", "Page1Button1") == "M087,@-1,123456789abcdef0,2443,Unresolved click");
 }
 
-TEST_CASE("Character import protects unrecognized scripted social files and subsequent edits") {
+TEST_CASE("Character imports wait for unsaved actions and reject outside edits") {
     ImportFixture fixture;
+    REQUIRE(write_file_atomic(fixture.target, kOriginal));
     fixture.actions->enter_zone(fixture.target);
-    const auto script = fixture.target.parent_path() / "socials" / "1.lua";
-    REQUIRE(write_file_atomic(script, "malformed or unavailable script"));
-    const auto blocked = fixture.actions->preview_import(kIncoming, kSocials);
-    CHECK(blocked.plan.error.empty());
-    CHECK(blocked.plan.additions == 0);
-
-    constexpr std::string_view another_slot = "[Socials]\nPage1Button2Name=Ready\nPage1Button2Line1=/say Ready.\n";
-    const auto preview = fixture.actions->preview_import(another_slot, kSocials);
-    REQUIRE(preview.plan.additions == 1);
     std::string error;
-    REQUIRE_MESSAGE(fixture.actions->apply_import(preview, another_slot, kSocials, error), error);
-    CHECK(contents(script) == "malformed or unavailable script");
-    REQUIRE(fixture.actions->has_import_backup());
-    SUBCASE("a later settings edit") {
-        fixture.actions->write_char_ini("Other", "New", "Saved");
-        CHECK_FALSE(fixture.actions->has_import_backup());
-        CHECK_FALSE(fixture.actions->restore_import(error));
-        CHECK(fixture.actions->char_ini_string("Other", "New") == "Saved");
+    REQUIRE_MESSAGE(fixture.actions->ready_for_import(error), error);
+    SUBCASE("unsaved action") {
+        REQUIRE(fixture.actions->set_hot_button_spec(0, 0, 1, "G9,@-1,0000000000000000,0,Inventory"));
+        CHECK_FALSE(fixture.actions->ready_for_import(error));
+        fixture.actions->save_character();
+        error.clear();
+        CHECK_MESSAGE(fixture.actions->ready_for_import(error), error);
     }
-    SUBCASE("a newly protected social slot") {
-        const auto added_script = script.parent_path() / "2.lua";
-        REQUIRE(write_file_atomic(added_script, "protected slot"));
-        CHECK_FALSE(fixture.actions->restore_import(error));
-        CHECK(fixture.actions->hot_buttons().social(1).name == "Ready");
-        CHECK(contents(added_script) == "protected slot");
+    SUBCASE("external edit") {
+        REQUIRE(write_file_atomic(fixture.target, kIncoming));
+        CHECK_FALSE(fixture.actions->ready_for_import(error));
+        CHECK(contents(fixture.target) == kIncoming);
     }
 }
+
+TEST_CASE("Legacy character import backups still restore after upgrading") {
+    ImportFixture fixture;
+    REQUIRE(write_file_atomic(fixture.target, kIncoming));
+    fixture.actions->enter_zone(fixture.target);
+    const auto digest = to_hex(sha256(kIncoming));
+    const auto backup = fixture.target.parent_path() / "import-backups" / (digest.substr(0, 24) + ".ini");
+    REQUIRE(write_file_atomic(backup, "Hailstone character import 1\n" + digest + '\n' +
+                              to_hex(sha256(kOriginal)) + '\n' + std::string(kOriginal)));
+    REQUIRE(fixture.actions->has_legacy_import_backup());
+    std::string error;
+    REQUIRE_MESSAGE(fixture.actions->restore_legacy_import(error), error);
+    CHECK(contents(fixture.target) == kOriginal);
+    CHECK(fixture.actions->hot_buttons().social(0).empty());
+}
+} // namespace

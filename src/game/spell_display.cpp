@@ -1,15 +1,53 @@
 #include "game/spell_display.h"
 
 #include <cstdio>
+#include <format>
 #include <vector>
 
+#include "game/dbstr_types.h"
 #include "game/eq_strings.h"
+#include "game/item_links.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/tables.h"
 #include "game/spell_description.h"
+#include "game/spell_effect_text.h"
 #include "game/spells.h"
 
 namespace hailstone::game {
+
+namespace {
+
+// Hailstone extension (ShowExtendedSpellData, on by default): CSpellDisplayWnd::SetSpell shows only the duration,
+// level, skill, mana, cast time, timer index (0x317) and description (0x213b). These lines come after them.
+std::string extended_spell_data(const SpellData& spell, const SpellDisplayContext& ctx) {
+    std::string text;
+    if (spell.recovery_time > 0) text += std::format("Recovery: {:.2f} sec<BR>", spell.recovery_time / 1000.0);
+    if (spell.recast_time > 0) text += std::format("Recast: {:.2f} sec<BR>", spell.recast_time / 1000.0);
+    if (spell.range > 0) text += std::format("Range: {}<BR>", spell.range);
+    if (spell.ae_range > 0) text += std::format("AE Range: {}<BR>", spell.ae_range);
+
+    SpellEffectTextContext effects;
+    effects.spells = ctx.spells;
+    effects.level = ctx.player_level > 0 ? ctx.player_level : effects.level; // values as at the reader's level
+    effects.rof2_stacking = true;
+    effects.skill_name = [&ctx](std::int32_t skill) {
+        if (!ctx.strings || skill < 0) return std::string();
+        const auto id = mechanics::skill_name_eqstr(static_cast<std::uint32_t>(skill));
+        return id != 0 && ctx.strings->has(id) ? ctx.strings->format(id, {}) : std::string();
+    };
+    effects.faction_name = [&ctx](std::int32_t faction) {
+        return ctx.db_string && faction >= 0 ? ctx.db_string(static_cast<std::uint32_t>(faction), eFactionName)
+                                             : std::string();
+    };
+    for (const auto& line : spell_effect_lines(spell, effects)) text += escape_stml(line) + "<BR>";
+
+    if (!spell.cast_on_you.empty()) text += "Cast on you: " + escape_stml(spell.cast_on_you) + "<BR>";
+    if (!spell.cast_on_other.empty()) text += "Cast on others: " + escape_stml(spell.cast_on_other) + "<BR>";
+    if (!spell.wear_off.empty()) text += "Wears off: " + escape_stml(spell.wear_off) + "<BR>";
+    return text;
+}
+
+} // namespace
 
 std::string format_duration_hms(std::int32_t seconds) {
     std::int32_t h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;
@@ -70,9 +108,17 @@ SpellDisplay build_spell_display(const SpellData& spell, const SpellDisplayConte
     }
     if (spell.reuse_timer_index > 0) t += fmt(0x317, {std::to_string(spell.reuse_timer_index)}) + "<BR>";
     if (ctx.show_spell_descriptions && spell.description_id != 0 && ctx.db_string) {
-        std::string text = spell_description_text(spell, ctx.db_string(static_cast<std::uint32_t>(spell.description_id), 6),
+        const auto description = ctx.db_string(static_cast<std::uint32_t>(spell.description_id), eSpellDescription);
+        std::string text = spell_description_text(spell, description,
                                                   ctx.character, ctx.player_level, ctx.player_class);
         if (text.rfind("Unknown", 0) != 0) t += fmt(0x213b, {text}) + "<BR>";
+    }
+    if (ctx.show_extended_spell_data) {
+        const std::string extended = extended_spell_data(spell, ctx);
+        if (!extended.empty()) {
+            if (!t.empty()) t += "<BR>";
+            t += extended;
+        }
     }
     d.icon = spell.spell_icon;
     return d;

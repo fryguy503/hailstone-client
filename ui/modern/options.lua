@@ -275,8 +275,12 @@ local function generalTab()
     check("anonymous", "Anonymous", "Hides your class, level and zone from /who and your guild's roster.")
     check("roleplaying", "Roleplaying", "Shows others that you are roleplaying.")
     check("show_helm", "Show My Helm", "Toggle whether your helm is visible or not.")
-    check("fast_camp", "Fast Camp",
-      "Hailstone: camping logs out at once instead of after 30 seconds. On most servers your character then stays in the zone, link dead, for about 90 seconds.")
+    if API.settings.Option("fast_camp_blocked") == 1 then
+      row("Fast Camp", nil, function() ui.Text("Disabled on this server") end, "fast_camp")
+    else
+      check("fast_camp", "Fast Camp",
+        "Hailstone: camping logs out at once instead of after 30 seconds. On most servers your character then stays in the zone, link dead, for about 90 seconds.")
+    end
     check("loot_autosplit", "Autosplit", "Splits the coin you loot with your group.")
   end)
   section("Combat", function()
@@ -340,6 +344,8 @@ local function generalTab()
       "Hailstone: right-clicking another player opens a menu (Send Tell, Invite to Group, Invite to Raid, Trade, Inspect) instead of inspecting them. Needs context menus allowed.")
     check("right_click_consider", "Right-Click to Consider",
       "Right-click an NPC to consider it, as the original client always does. Hailstone: turn it off to make the right click do nothing. NPCs with their own right-click interaction, such as merchants, keep that action.")
+    check("right_click_corpse_consider", "Right-Click Corpse Consider",
+      "Right-click a corpse you cannot loot, such as one out of range, to consider it and see its decay timer, as the original client always does. Hailstone: turn it off to make that right click do nothing.")
     -- menus.lua's menus.scale (this pack's look: the size its context menus draw at; Ctrl+wheel over a menu too)
     row("Menu Size", "The size of right-click menus and their text. Ctrl+mouse wheel over a menu changes it too.", function()
       local v = math.floor((tonumber(ui.GetSetting("menus.scale")) or 1.25) * 100 + 0.5)
@@ -358,8 +364,14 @@ local function generalTab()
       "Toggle whether moving forward automatically makes your character stand up if sitting.")
     check("illusion_mounts", "Ride While Illusioned",
       "Hailstone: an illusion does not stop you summoning and riding a mount. Off: as in the original, many illusions refuse the mount.")
+    check("emu_stacking", "Server Buff Stacking",
+      "Hailstone: buff stacking checks (Spell.StacksTarget, WillLand and where a landing buff goes) pass over a spell's empty effect slots as the EQEmu server does. Off: as in the original, an empty slot ends the comparison, so a buff may be shown to stack that the server refuses.")
     check("cast_animation_fallback", "Proc Cast Animations",
       "Hailstone: a spell that lands without a cast (a weapon or item proc) and has no cast animation of its own plays the heal or the nuke cast animation, by whether it is beneficial. Off: nothing plays for such a spell.")
+    check("pack_stacks_first", "Auto-inventory Fills Pack Stacks First",
+      "Hailstone: auto-inventory tops up part stacks in your packs before an empty worn slot, so arrows join the stack in your quiver. Off: as in the original, an empty worn slot that takes the item comes first.")
+    check("cast_put_down", "Put Down Items While Casting",
+      "Hailstone: while you cast a spell (not a bard song), a click on an inventory slot still puts down or swaps the item on your cursor; only picking one up is refused, with a message. Off: as in the original, a click on an inventory slot does nothing while you cast.")
     bit("click_through", 1, "Click Through Self", "Click through yourself.")
     bit("click_through", 2, "Click Through Pets", "Click through pets.")
     bit("click_through", 4, "Click Through Mercs", "Click through mercenaries.")
@@ -426,6 +438,12 @@ local function displayTab()
       BG_FPS)
   end)
   section("View", function()
+    -- The original Display page's hero's forge ("new armor") list: whose forge armour is drawn. Hailstone keeps
+    -- the choice in hailstone.ini over the game folder eqclient.ini's ActorNewArmorFilter, which governs until
+    -- this is first changed; the window opens on the choice that draws as the filter in force does.
+    combo("hero_forge_armor", "Hero's Forge Armor",
+      { "None", "Me", "My Group", "My Raid", "All PCs", "Me + NPCs", "Group + NPCs", "Raid + NPCs", "All" },
+      "Whose Hero's Forge armor is shown. Changes at once.")
     local fov = API.settings.Option("fov")
     if fov ~= nil then
       row("Field of View", "Degrees across the screen. The original's is 63.", function()
@@ -563,6 +581,8 @@ local function displayTab()
       "Hailstone: the NPC target keys (Tab, F8) also select nearby NPCs outside the camera view, including behind you, as the original does.")
     check("replace_gem_spell", "Drop Replaces a Memorized Spell",
       "Hailstone: a spell dragged from the spell book onto a gem that holds another spell memorizes in its place. Off, forget the old spell first, as in the original.")
+    check("show_extended_spell_data", "Show extended spell data",
+      "Hailstone: the Spell Info window and the books' spell details also show recovery and recast times, range, each effect slot and the landing and wear-off messages. Off, only what the original shows.")
     check("hotbutton_extras", "More Hot Button States",
       "Hailstone: hot buttons of the Actions window's skills show their timers, Melee Attack lights while auto attack is on, Sit while sitting.")
     check("offer_layout_copy", "Offer Layouts to New Characters",
@@ -1142,6 +1162,8 @@ end)
 local function audioTab()
   section("Volume", function()
     check("mute", "Mute All Sound", "Silences music and sounds without changing the volumes.")
+    check("mute_in_background", "Mute in Background",
+      "Silences music and sounds while another window has the focus (a Hailstone option).")
     slider("master", "Master Volume", 0, 100, pct)
     slider("music", "Music", 0, 100, pct)
     slider("effects", "Sound Effects", 0, 100, pct, "Spells, combat and the world's sounds.")
@@ -1272,8 +1294,39 @@ end
 -- ---------------------------------------------------------------- Chat
 local FILTERS, FILTER_SETTING = "FilterList", "FilterComboBox"
 
+-- MacroQuest's /filter name (hs.ChatTextFilters, a Hailstone option): game lines hidden from the chat windows by
+-- their text. Plugins, scripts and the chat log still get them.
+local textFilterInput = ""
+local function textFilters()
+  if not API.chat.TextFilters then return end
+  local on, texts = API.chat.TextFilters()
+  if on == nil then return end
+  local v, changed = ui.Checkbox("Hide chat lines by text##textfilters", on)
+  if changed then API.chat.SetTextFiltersOn(v) end
+  tip("MacroQuest's /filter name: a game line that starts with a text below is hidden (case ignored), or one that "
+    .. "contains it when the text starts with *. Plugins, scripts and the chat log still get the line. Shared by "
+    .. "every character.")
+  local add
+  ui.SetNextItemWidth(-90 * U)
+  textFilterInput, add = ui.InputTextWithHint("##textfilteradd", "Text a line starts with, or *text anywhere in it",
+    textFilterInput, 256, ui.InputTextFlags.EnterReturnsTrue)
+  ui.SameLine()
+  if (ui.Button("Add##textfilter", -1, 0) or add) and textFilterInput ~= "" then
+    if API.chat.AddTextFilter(textFilterInput) then textFilterInput = "" end
+  end
+  for i, t in ipairs(texts) do
+    ui.PushID("textfilter" .. i)
+    if ui.SmallButton("Remove") then API.chat.RemoveTextFilter(t) end
+    ui.SameLine()
+    ui.Text(t)
+    ui.PopID()
+  end
+  ui.Separator()
+end
+
 local function chatTab()
   ui.TextDisabled("What the chat windows show of each kind of message.")
+  textFilters()
   local rows = API.windows.ListInfo(WINDOW, FILTERS)
   if not rows then return end
   local _, availH = ui.GetContentRegionAvail()
@@ -1340,6 +1393,42 @@ local function colorsTab()
   if ui.Button("Reset Default Colors") then API.windows.ClickChild(WINDOW, "UserColorDefault") end
 end
 
+-- ---------------------------------------------------------------- Advanced
+-- Hailstone's settings for this computer, every character's (hailstone.ini): the shared asset cache (docs/layout.md
+-- "Shared archive memory", app/shared_memory_options.h), read at start.
+local CACHE_SIZES = { 256, 512, 1024, 2048, 4096, 8192, 16384 }
+
+local function cacheSize(mib)
+  if mib >= 1024 then return string.format("%g GiB", mib / 1024) end
+  return mib .. " MiB"
+end
+
+local function advancedTab()
+  section("Shared Memory", function()
+    check("shared_memory", "Share Asset Memory",
+      "Hailstone: Clients started from this Hailstone folder share some of their asset data in memory (a server's own archives and the character models), so a box set uses less. Takes effect the next time the game starts.")
+    local names = {}
+    for i, mib in ipairs(CACHE_SIZES) do names[i] = cacheSize(mib) end
+    combo("shared_memory_cache_mb", "Cache Size", names,
+      "Hailstone: The disk space the shared cache may take, in this Hailstone folder's cache folder. Takes effect the next time the game starts.",
+      CACHE_SIZES)
+    local on, onNow = API.settings.Option("shared_memory"), API.settings.Option("shared_memory_now")
+    local size, sizeNow = API.settings.Option("shared_memory_cache_mb"), API.settings.Option("shared_memory_cache_mb_now")
+    if on ~= nil and onNow ~= nil and (on ~= onNow or (on ~= 0 and size ~= sizeNow)) then
+      note("Restart the game to change shared memory (now " ..
+        (onNow ~= 0 and ("on, " .. cacheSize(sizeNow)) or "off") .. ").")
+    end
+    local used = API.settings.Option("shared_memory_disk_mb")
+    if used ~= nil then
+      row("Cache on Disk", "Hailstone: The space the shared cache's files take now. Every client started from this folder shares them.",
+        function() ui.Text(used < 0 and "Unknown" or cacheSize(used)) end)
+    end
+    check("shared_memory_clear", "Clear Cache at Next Start",
+      "Hailstone: Deletes the shared cache's files the next time the game starts, before it uses them; they are built again as they are needed. On Windows a file another running client uses stays.")
+    if API.settings.Option("shared_memory_clear") == 1 then note("The cache is cleared the next time the game starts.") end
+  end)
+end
+
 -- The plugins' options (hs.PluginOptions; docs/plugins.md "Plugin windows"), one section per plugin: a switch, or
 -- a slider over the option's range. `options`: this frame's hs.PluginOptions(), which pages() reads once (each call
 -- runs every option's get).
@@ -1375,7 +1464,7 @@ end
 local TABS = {
   { "General", generalTab }, { "Display", displayTab, "section:display" },
   { "Graphics", graphicsTab, "section:graphics" }, { "Audio", audioTab },
-  { "Controls", controlsTab }, { "Chat", chatTab }, { "Colors", colorsTab },
+  { "Controls", controlsTab }, { "Chat", chatTab }, { "Colors", colorsTab }, { "Advanced", advancedTab },
 }
 local restoreSection = ui.GetSetting("options.section")
 if restoreSection == "Interface" then restoreSection = "Display" end

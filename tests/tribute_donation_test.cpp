@@ -292,8 +292,11 @@ TEST_CASE("a tribute batch timeout preserves correlation for its late reply") {
         net::GameConnectionTestAccess::update_bulk_job(c, net::GameConnection::now_ms() + 6000);
         CHECK_FALSE(c.item_job());
         CHECK_FALSE(c.inventory().cursor());
+        // Back whole in its own slot, not merged into the Replacement rations' stack of the same item in 24.
         REQUIRE(c.inventory().at(net::ItemSlot::possessions(23)));
         CHECK(c.inventory().at(net::ItemSlot::possessions(23))->serial == original);
+        REQUIRE(c.inventory().at(net::ItemSlot::possessions(24)));
+        CHECK(c.inventory().at(net::ItemSlot::possessions(24))->stack_count == 5);
 
         open_master(rig, !guild);
         c.click_slot(net::ItemSlot::possessions(24), true, false);

@@ -15,6 +15,10 @@ hailstone/
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
   pictures/                  shipped: the default picture behind the pre-game and loading screens, shown when
                              neither the server nor ui/loadingbackgrounds/ (below) has any
+  fonts/                     shipped: fonts for plugins and scripts that name MacroQuest's (docs/plugins.md "Fonts"):
+                             Roboto-Regular.ttf and Roboto-Bold.ttf (Roboto 3.016) and fontawesome-webfont.ttf
+                             (FontAwesome 4.7), each with its SIL Open Font License text; Roboto is also in the UI,
+                             name plate and chat tab font lists; replaced by an update
   flora/                     shipped: Hailstone's flora rules for zones without flora of their own (docs/graphics.md
                              "Zone flora"): default.txt for every outdoor classic zone, <zone>.txt for one, the
                              shared parts and climate families they include; replaced
@@ -35,7 +39,8 @@ hailstone/
                              the UI packs, so under HAILSTONE_DATA_DIR it stays in the install's ui/
   browser/                   the in-game browser's helper and CEF's files (docs/browser.md); replaced by an update
   hailstone.ini              the client's settings (core/config.h); a character in the world has its own (below)
-  hailstone-windows.ini      Dear ImGui's own window positions
+  hailstone-windows.ini      Dear ImGui's own window positions outside the world (the login and character select
+                             screens); a character in the world has its own (below)
   plugins/                   compiled plugins: plugins/<name>.so, or plugins/<name>/ with the binary and its settings;
                              plugins/<name>/ui/<pack>/ holds its Lua windows for each UI pack (docs/plugins.md)
   scripts/                   MacroQuest Lua scripts; scripts/config/ is mq.configDir (mq.pickle; config/<script>/ for a script without every capability)
@@ -62,6 +67,8 @@ hailstone/
     plugin_approvals.txt     the player's answers to the server's compiled plugins, by SHA-256 (plugin/consent.h;
                              docs/plugins.md "The server's compiled plugins ask first"); never the server's to write
     server_files.txt         the files downloaded from the server: SHA-256, size, path (net/server_files.h)
+    boxsets.ini              the server's box sets, their options and characters (core/box_sets.h; "Box sets" below)
+    copy-backups/<stamp>/    what each copy of a character's settings replaced, for its Undo (core/character_copy.h)
     .download/               a download that has not finished; moved into place when every file has come
     maps/                    map edits made on this server, for all its worlds; maps added by hand for it
     zone_links.txt           how the zones connect, for the map's zone finder: "s <from> <to>" from the server's
@@ -81,8 +88,10 @@ hailstone/
                              bank.dat (the bank and shared bank as last seen, which the Advanced Inventory lists
                              while the server has not sent the bank; game/bank_snapshot.h);
                              ui-<pack>.txt, the UI's window layout for this character (places, sizes, scales,
-                             opacity, locks: the `hud.*` settings);
-                             eqlog.txt (or /log on <name>: <name>.txt), the chat log; plugin-config/<plugin>/ a
+                             opacity, locks: the `hud.*` settings; the chat windows' tab sizes,
+                             `chat.tabFont.*`);
+                             eqlog_<character>_<server>.txt (or /log on <name>: <name>_<character>_<server>.txt),
+                             the chat log; plugin-config/<plugin>/ a
                              plugin's files for the character (character_config_dir; the NMS plugin's itemrules.ini);
                              /outputfile's dumps (the original writes them in the game folder), under any name
                              but those of the settings files above (any case; a chat log's name is allowed, as in
@@ -100,6 +109,9 @@ hailstone/
   bug-reports/               the bug and crash reports to post (hailstone-bug-<time>.zip, hailstone-crash-<time>.zip;
                              the newest 30 kept)
   screenshots/               the screenshot key's pictures, and where a relative --screenshot FILE goes
+  actors/                    <uuid>.peer and <uuid>.lock, one pair per running client: the scripts' actors find
+                             each other by them (docs/plugins.md "Actors"). The .lock is held while the client
+                             runs; a pair whose lock no one holds (a crash) is removed by the next client to see it
   addons/                    the add-on manager's (docs/addons.md): installed.txt (each add-on installed from GitHub,
                              its source, version, accepted capabilities, key and files) and its copy
                              installed.bak.txt, its downloads, an
@@ -114,7 +126,8 @@ hailstone/
                              the compiled Vulkan pipelines, cache/navmesh/<server>/<zone>.navmesh the zones'
                              navigation meshes (docs/navigation.md), cache/terrain/<server>/<zone>.bin the land's
                              worn terrain round a zone (docs/graphics.md "Horizon hills"; the viewer's under
-                             cache/terrain/viewer/). Up to 0.7 the neighbour zones, the world atlas and the distant
+                             cache/terrain/viewer/), cache/box/<server>/ a running box set's status and command files
+                             ("Box sets" below). Up to 0.7 the neighbour zones, the world atlas and the distant
                              copies kept cache/horizon/, cache/atlas/ and cache/proxies/ here; nothing reads them
                              now, and they are not removed (delete them by hand, or the whole cache/)
     assets/v1/pfs/           the shared asset cache, when on ("Shared archive memory" below)
@@ -127,7 +140,7 @@ The paths come from `src/platform/paths.h`:
 - `HAILSTONE_DATA_DIR`, when set, names another folder. An EverQuest folder named there (or given to
   `platform::use_data_dir`) is refused at start as below (`platform::given_data_dir_problem`).
 
-No settings are read from outside the folder (no `~/.config`, no `%APPDATA%`) or imported from another folder.
+Hailstone's settings live in this folder. The configured game data folder supplies legacy defaults and is the source of explicit `/import` migrations.
 
 #### When the folder cannot hold the settings
 
@@ -165,7 +178,9 @@ A dev build's `build/hailstone/` is portable too, so deleting the build folder d
 `hailstone.ini`, `server.ini` and the characters' files are written to a temporary file that is synced and renamed
 over the old one (`core/atomic_file.h`, `platform/durable_file.h`), so a crash or power cut leaves the old file or the
 new one. Each save waits for the disk, so nothing saves every frame: the UI's and hot buttons' settings save on a
-change, at most every few seconds.
+change, at most every few seconds. The Options window's settings apply at once and reach `hailstone.ini` half a
+second after the last change (three seconds at most while a slider keeps moving), and at once on quit or when a
+character's settings take over (`app/config_save_debounce.h`).
 
 - A failed save is logged (on Windows, where an open file refuses the replace, after a few retries).
 - Two clients may share `hailstone.ini`: when the file changed since a client read it, that client writes only the
@@ -177,8 +192,9 @@ name, a line break or `]` does. The saved list is compared in that form.
 
 ### Shared archive memory
 
-Clients started from the same data folder can share the bytes of some immutable assets in RAM. It is off by default;
-to turn it on, add to the main `hailstone.ini` and restart each client:
+Clients started from the same data folder can share the bytes of some immutable assets in RAM. It is off by default.
+To turn it on, use the Options window's **Advanced** tab (Share Asset Memory and Cache Size, in both UI packs), or add
+to the main `hailstone.ini`, then restart each client:
 
 ```ini
 assets.shared_memory=auto
@@ -204,6 +220,12 @@ A client trims the cache to the budget (finished and abandoned temporary files) 
 would pass it, least recently used first, skipping files it maps. On Windows a file another client maps stays; on
 Linux and macOS its space returns when the readers let go. The cache can be deleted while no client runs.
 
+The Advanced tab also shows the space the cache's files take now, and **Clear Cache at Next Start** sets
+`assets.shared_memory_clear=1`. At the next start, before the cache is used and whether it is on or not, the client
+deletes the cache's files (finished and temporary) and removes the key, whatever the outcome, so a clear runs once. A file
+another running client maps stays on Windows; on Linux and macOS only its name goes, as with a trim. The log says
+whether all of it went (`app/shared_memory_options.h`, `SharedFileCache::clear`).
+
 The performance window (Ctrl+Shift+P) shows the mapped backing and the cache's hit, build, fallback and eviction
 counts (mapped bytes are address space, not resident memory). Design and measurements:
 [Shared asset memory](research/shared-asset-memory.md). The Windows experiment that shares GPU textures is in
@@ -224,7 +246,7 @@ From entering the world until leaving it (camp, logout, a lost connection), a ch
 
 Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
 
-- the client's own: `assets.*`, `addons.*`, `update.*`, `news.*`, `browser.*`, `plugins.*`, `scripts.*`, `mapfilter.*`;
+- the client's own: `assets.*`, `addons.*`, `update.*`, `news.*`, `browser.*`, `plugins.*`, `scripts.*`, `mapfilter.*`, `chatfilter.*`;
 - the login screen's: `login.*`, `audio.pregame_music`;
 - the window's place and mode: `window.*`, `display.window_mode`, `display.resolution` (one window, so it does not
   jump when a character enters). A box set's other windows (`--box-child`) are the exception: they keep these per
@@ -273,6 +295,53 @@ The game window keeps its current size when a profile is applied. A chat window 
 size of 8 to 10 through a profile switch, a Hailstone extension past RoF2's 0 to 7; as in RoF2, the next start
 resets it to 3. Names use up to 48 ASCII letters, numbers,
 spaces, hyphens or underscores and match without regard to case.
+
+#### Modern Hotbar Manager
+
+Open **Hotbar Manager** in the Modern EQ menu or a hotbar's frame menu. Drag its title bar to move the manager.
+The manager remembers its position per character. Selecting a visible bar in the sidebar outlines and labels
+it on the HUD. The preview explains why a selected bar is hidden, and **Visibility settings** takes you to its rules.
+**Place bars** gives each enabled bar and the selected bar a handle, including bars hidden by a condition.
+Drag a bar or its handle and hold Shift to bypass grid snapping. Select a bar in the panel to enter its screen X and Y
+coordinates or use **Nudge** to move it one pixel in each direction. **Done** keeps the placement in the
+manager's draft. **Alignment** also accepts signed offsets from a screen anchor, with center and reset controls.
+
+**Lock all positions** and **Lock all buttons** apply to every bar. The selected bar also has **Lock bar position**
+and **Lock bar buttons**, which are shared with its right-click menu. **Place bars** temporarily bypasses the
+manager's global position lock and respects individual frame locks and the legacy **Lock layout** hard lock.
+In **Global settings**, set **Button lock override** to Shift, Ctrl, or Alt and hold that key while picking up
+or dropping a hotbutton. The override defaults to Off. Hard locks and editing commands such as Clear remain
+protected. Locked and conditionally hidden bars can still be activated with their bound keys.
+
+With the manager open, drop a hotbutton from another game window onto a visible, unlocked bar to place it
+immediately. Moves between hotbar slots are staged for **Apply changes**. To drop onto a slot involved in a
+staged move, apply or revert the move first.
+
+In **Key bindings**, hover or focus a button and press a chord. The selected bar and its corresponding visible
+slot are outlined on the HUD. Other bars keep their positions and visibility.
+The page picker shows the action at that location. Each slot has a Primary and an Alternate assignment shared
+by all ten pages. If a key is already assigned, move it, keep both assignments or cancel. **Clear assignment**
+removes the selected binding. Escape cancels the pending assignment or exits binding mode.
+
+**General Settings**, **Visibility** and **Text Style** control the frame, buttons and labels, including when the
+bar appears or fades. Slot borders and square slot backgrounds have their own toggles. **Live preview** adapts to
+the bar's rows, columns and order, and its combat, pet, and target buttons let you try visibility conditions. In
+**Paging**, the first matching temporary rule wins in the order Shift, Ctrl, Alt, combat and pet. Release the
+modifier or leave the state to return to the latest manually selected page. A Shift, Ctrl or Alt page applies to a
+key press only when that chord (Shift+1, say) is itself bound to the slot. Reducing the visible button count
+preserves the actions and keys of every slot.
+
+The paging rules are a Hailstone extension: RoF2 bars change page only by hand. They are saved per character in the
+bar's UI.ini section (`HotbarStartPage`, `HotbarShiftPage`, `HotbarCtrlPage`, `HotbarAltPage`, `HotbarCombatPage`,
+`HotbarPetPage`), so they apply in every interface pack, the Gamepad pack included, although only the Modern manager
+edits them. The Gamepad pack shows a bar's page in the accent colour while a rule holds, with the reason on hover,
+and a line above the cross hotbar names each of its bars a rule has turned, since the pad's page keys and the arrows
+change the page picked by hand, not the one shown. A bar with no rules behaves as RoF2's.
+
+**Apply changes** saves the draft to this character. **Revert** restores the last applied values. Hotbar layout
+copies in this manager store the bars' appearance, visibility, paging and positions, separate from full interface
+Layout Profiles, Hotbutton Sets and key assignments. Loading a layout keeps the current locks. Copies are kept
+in the character's `ui-modern.txt` file.
 
 #### Quest preferences
 
@@ -475,10 +544,13 @@ So a hostile server's `../` or absolute name cannot reach files outside these fo
 ## Servers
 
 The login screen lists the saved servers (`core/server_profile.h`, `src/ui/dev_screens.h`), with the last one used
-(`login.profile`) picked; New, Save and Delete edit the list.
+(`login.profile`) picked; New, Save and Delete edit the list (the Modern pack's Servers card, the Gamepad pack's
+Server settings).
 
-- A server has a name, an address and port, and the username when "Remember username" is ticked. The password is
-  never saved.
+- A server has a name, an address and port, and its accounts when "Remember me" is ticked. A password is never in a
+  file: with "Save my password" it goes to the system keyring.
+- `login.first_login_done` (hailstone.ini) is set by the first login that goes through; until then, and while no
+  saved server keeps an account, the login screen opens on its first-start setup.
 - The folder id is made once from the name, so renaming keeps the folder.
 - The Assets row opens the server's `assets/` folder, where the player may add files beside the downloaded ones.
 
@@ -589,6 +661,36 @@ The server list shows each world's name and whether it can be joined, never its 
 count (`hs.ServerSelect`). A test login's transient profile keeps a `worlds.ini` too, but no `server.ini`, so it stays
 out of the list.
 
+#### Box sets
+
+A server keeps any number of box sets in `servers/<profile>/boxsets.ini` (`core/box_sets.h`): `[Boxsets] last=` the
+set the screen shows, and a `[Set:<name>]` section per set with `pacing` (`ready` or `delay`), `delay` (seconds, at most
+600), `max_loading` (1 to 64), `launcher`, `arrange`, `background_fps` (0 the window's own setting, -1 paused) and
+`relaunch`, then `entryN=account|world|character|tag|flags` in order (`flags` holds `off` and `min`). A set has at
+most 512 entries. No password is ever in the file or in an export: each account's password stays in the system
+keyring. Until the file is first written, the accounts ticked for the old single box set (each account's `box` in `server.ini`) show
+as one set called "Box set".
+
+While a set plays, the window that started it and each window it started talk through files in
+`cache/box/<server>/`:
+
+- `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes and
+  every 5 seconds (`core/box_status.h`). A status older than 20 seconds counts as gone.
+- `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
+
+A copy of a character's settings (the Box set's Copy settings) backs up every file it replaces or adds first, under
+`servers/<profile>/copy-backups/<date>-<time>/`, with a `manifest.txt` naming the characters written and their files.
+Undo puts the last copy's files back and removes the ones it added. The parts and their files are:
+
+| Part | Files |
+|---|---|
+| Window layout | `UI.ini`, `hailstone-windows.ini`, `ui-<pack>.txt` |
+| Hot buttons and socials | `hotbuttons.ini`, `HB_<n>.ini` |
+| Chat | `chat.ini` |
+| Options | `options.ini` |
+| Client settings and keys | the character's `hailstone.ini` |
+| Lua scripts' autorun | `scripts.ini` |
+
 #### Deleting a server
 
 Delete moves the server's folder to `servers/.deleted/<id>-<date>-<time>/` in one rename, so nothing is half deleted
@@ -614,14 +716,17 @@ files are in `servers/<profile>/characters/<world>/<name>/` (`core/character_fil
 | File | What |
 |---|---|
 | `UI.ini` | window places and the chat windows |
+| `hailstone-windows.ini` | Hailstone: Dear ImGui's own window places, sizes and tables while the character is in the world: the plugins' and scripts' windows (E3's under HSMono). A character's first entry starts from the shared file's places; the shared file is used again at character select. Each box window's character keeps its own |
 | `hotbuttons.ini` | the original's character ini (`<name>_<server>.ini`): hot buttons and socials, and the blocked buff lists (see below) |
 | `BZR.ini` | trader prices |
+| `BART.ini` | barter buy lines and welcome text |
+| `HB_<n>.ini` | saved hotbar sets |
 | `AddressBook.txt` | the mail address book |
 | `IgnoreList.txt` | the mail ignore list (the address book's Ignore button), the same format |
 | `GuildNotes.txt` | the guild window's personal notes ("%08X %s %s" lines) |
 | `chat.ini` | chat filters and user colours |
 | `options.ini` | the game options (Options window, /hidecorpses, /lootnodrop, /trackplayers, /log ...) |
-| `<name>.txt` | the chat log (/log; `eqlog` unless named). Kept open while logging, each line written through at once; `/log off` closes it |
+| `<name>_<character>_<server>.txt` | the chat log (/log; `eqlog` unless named), named as the original names it so log parsers read the player and the server from the name. `<server>` is the server's short name (`__ServerName`), from the world's OP_LogServer before a character is chosen, so a session writes one file; Hailstone uses the login's server name when the server sent none. Hailstone: written by a thread of its own, not the frame; a line after a quiet second goes out at once, the lines after it together a second later, so a parser reading the file is at most a second behind (the original writes and flushes each line). A plugin's or a script's own lines (`print`, `/echo`, `WriteChatf`) are not in it. Kept open while logging; `/log off` closes it once its lines are out |
 
 The blocked buff lists in `hotbuttons.ini` are `[BlockedSpells]` `BlockedSpellID0..29` and `[BlockedPetSpells]`
 `BlockedPetSpellID0..29`, -1 for an empty slot, sent to the server at each zone-in.
@@ -632,21 +737,37 @@ from when it has none.
 
 #### Character settings import
 
-Use `/import` while playing the character that should receive the settings. Select a source character and world from
-the configured game data folder, then choose socials or hotbar buttons. The dialog lists detected layout, trader,
-barter, and saved hotbar files for reference.
+Use `/import` while playing the character that should receive the settings. Select the source character and world
+from the configured game data folder. **Import all** selects every setting. **Preview import** starts with the same
+selection and lets you clear a setting or an entire file.
 
-The preview shows additions, matching slots, and skips with reasons. It displays social commands for review and
-skips unsupported commands, occupied slots (including scripted socials), and unresolved action references. Applying
-fills only the reviewed empty slots. Imported socials run when activated in play. The source files are read-only.
+| Source INI | Active character files |
+|---|---|
+| `<name>_<server>.ini` | `hotbuttons.ini` for socials, hotbars, abilities, loadouts, blocked buffs and other character data |
+| `UI_<name>_<server>.ini` | `UI.ini` for the compatible window and chat layout |
+| `BZR_<name>_<server>.ini` and `userdata/BART_<name>_<server>.ini` | `BZR.ini` and `BART.ini` for trader prices and barter settings |
+| `userdata/HB_<n>_<name>_<server>.ini` | `HB_<n>.ini` for saved hotbar sets |
+| `eqclient.ini` | `chat.ini`, `options.ini`, and the character's `hailstone.ini` for supported filters, colors, game, display, audio and mouse preferences, and key bindings |
 
-Hailstone saves the previous `hotbuttons.ini` under `import-backups/` in the active character's directory before
-updating the settings. **Restore backup** in the import window is available while the current settings match a
-saved import revision. Edits after an import prevent that backup from overwriting them.
+Character and layout INIs also supply their relevant game options. Original values without a Hailstone mapping,
+including legacy interface defaults, are retained in `imported-settings/` or in the corresponding character INI.
+Modern and Gamepad use their own window placement for pack-specific windows. Blocked buff settings are read on zone-in.
+Social commands and hotbar values are copied as written, including unfamiliar commands and unresolved references.
+Social commands run when you activate their buttons in play; a command line keeps its trailing spaces, while button
+codes, labels and names are read without them, so a blank-only value is an empty slot. Under **Import all** an empty
+slot in the source is copied too and clears the button in that slot. The original's sensitivity slider
+(`MouseSensitivity`, 1..8) is not Hailstone's mouse sensitivity scale and the anonymous / roleplay state is the
+server's, so those two are kept in `imported-settings/` rather than applied. The source files are read-only.
+
+Both import paths show the existing and incoming values for selected replacements. **Confirm overwrite and import**
+authorizes those replacements, including any scripted social occupying an imported slot. Hailstone backs up affected
+files under `import-backups/` before writing. **Restore backup** brings back the files the import wrote while those
+still match the imported revision; a later change to a file it only checked (the window layout saving itself, a Lua
+social added to an imported slot) does not stop it. Changes made after the preview require a new review.
 
 ## Builds and installs
 
-A build makes the same folder at `build/hailstone/`: the binary, `shaders/`, `ui/`, `icons/`, `pictures/`,
+A build makes the same folder at `build/hailstone/`: the binary, `shaders/`, `ui/`, `icons/`, `pictures/`, `fonts/`,
 `CHANGELOG.md`, `browser/` (with `HAILSTONE_BROWSER`), the runtime DLLs on Windows, `libMoltenVK.dylib` on macOS, and
 the example plugin in `plugins/`. Run it as `build/hailstone/hailstone`; it keeps its `hailstone.ini`, logs and
 servers beside the binary. The tools (`pfsdump`, `hailstone_check` ...) and the tests stay in `build/`.
@@ -659,7 +780,7 @@ into `plugins/nms/` or `plugins/projecttriune/`, each builds into `build/hailsto
 
 `cmake --install build --prefix <dir>` writes the shipped parts only:
 
-- `<dir>/hailstone(.exe)`, `shaders/`, `ui/`, `icons/`, `pictures/`, `CHANGELOG.md`;
+- `<dir>/hailstone(.exe)`, `shaders/`, `ui/`, `icons/`, `pictures/`, `fonts/`, `CHANGELOG.md`;
 - `browser/` (about 390 MB on Linux with `libcef.so` stripped);
 - the shared libraries the build made (SDL3 when fetched), found through an rpath of the binary's folder;
 - on macOS, `libMoltenVK.dylib` and its `MoltenVK-LICENSE.txt`, loaded from beside the binary
@@ -775,6 +896,9 @@ The report is posted in public, so every text in it is scrubbed:
 - every saved or played login account name becomes `<account>` (a whole word, any case);
 - the home folder (`platform::home_dir()`) becomes `~`, and its name (on Linux the system account name) `<user>`
   where it is a folder name elsewhere (`/run/media/<user>/`);
+- every saved server's address, and this login's, becomes `<server>` (the whole name, any case); `report.txt` names
+  the server by its saved name, not its address;
+- every LAN address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16) becomes `<lan>`, a zone or chat server's too;
 - in the logs and the crash report, the words of every chat line (`[info] chat: ...`) are taken out; the line stays.
 
 A Windows `.dmp` goes in unchanged (see above); screenshots are not touched.

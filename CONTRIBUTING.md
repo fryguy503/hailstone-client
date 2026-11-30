@@ -99,4 +99,4 @@ AI-assisted changes are welcome under the same rules; the person submitting them
 - Keep pull requests focused. Describe what changed and why, and note how you tested.
 - Do not commit build output, logs, captures containing account data, passwords, auth keys or anything from your game folder.
 
-By contributing you agree that your work is released under the GNU General Public License, version 2 or (at your option) any later version ([LICENSE](LICENSE)), with the plugin and add-on exception in [NOTICE.md](NOTICE.md). Changes to [sdk/](sdk/) are released under its MIT licence ([sdk/LICENSE](sdk/LICENSE)).
+By contributing you agree that your work is released under the GNU General Public License, version 2 only ([LICENSE](LICENSE)), with the plugin and add-on exception in [NOTICE.md](NOTICE.md). Changes to [sdk/](sdk/) are released under its MIT licence ([sdk/LICENSE](sdk/LICENSE)).
