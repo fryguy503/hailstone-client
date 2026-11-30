@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
+#include "core/build_info.h"
 #include "core/log.h"
 #include "game/mouse_look.h"
 #include "platform/paths.h"
@@ -141,6 +142,11 @@ Window::Window(const WindowDesc& desc) {
         bundled_vulkan_ = true;
         log::info("Vulkan: the bundled {}", reinterpret_cast<const char*>(u.c_str()));
     }
+    // Our own name for the system's sound mixer (PipeWire, PulseAudio): without it SDL calls every program built on it
+    // "SDL Application", and the mixer puts them all on one line with one volume. No identifier: SDL would take it
+    // as the window's class (X11 WM_CLASS, Wayland app_id), which stays the executable's name.
+    SDL_SetAppMetadata("Hailstone", release_version(), nullptr);
+    SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_TYPE_STRING, "game");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS))
         throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
     // Gamepads (docs/gamepad.md): without them the client still runs. SDL sends SDL_EVENT_GAMEPAD_ADDED for the pads
