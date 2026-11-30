@@ -17,6 +17,7 @@
 #include "net/augment_packets.h"
 #include "net/group_packets.h"
 #include "net/market_packets.h"
+#include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/task_packets.h"
 #include "net/tribute_packets.h"
@@ -121,6 +122,49 @@ TEST_CASE("group vitals: snapshots require capability and polling, expire and fo
     REQUIRE(rig.conn.group_vital(kKnown));
     rig.conn.receive_zone_packet_for_test(encode_delete_spawn(kKnown));
     CHECK_FALSE(rig.conn.group_vital(kKnown));
+}
+
+TEST_CASE("group vitals: exact values stay available through the camp countdown until logout") {
+    using namespace std::chrono_literals;
+    ManualClock clock;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    REQUIRE(add_known(rig));
+    conn.receive_zone_packet_for_test(encode(GroupUpdateB{1, "Gennro", {{0, "Gennro", 0, {}}, {1, "Known", 0, {}}}}));
+    conn.receive_zone_packet_for_test(encode(HailstoneSettings{kServerGroupVitals}));
+    clock.hold();
+
+    const auto count_packets = [&](std::uint16_t opcode) {
+        return std::ranges::count(rig.server.zone_log, opcode, &AppPacket::opcode);
+    };
+    conn.request_group_vitals();
+    REQUIRE(rig.until([&] { return count_packets(kOpHsGroupVitalsRequest) == 1; }));
+    conn.receive_zone_packet_for_test(encode_group_vitals({{kKnown, {100, 120}, {}, {}}}));
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    REQUIRE(conn.group_vital(kKnown));
+    CHECK(conn.group_vital(kKnown)->hp.current == 100);
+
+    clock.advance(1s);
+    conn.request_group_vitals();
+    REQUIRE(rig.until([&] { return count_packets(kOpHsGroupVitalsRequest) == 2; }));
+    conn.receive_zone_packet_for_test(encode_group_vitals({{kKnown, {90, 120}, {}, {}}}));
+    REQUIRE(conn.group_vital(kKnown));
+    CHECK(conn.group_vital(kKnown)->hp.current == 90);
+
+    rig.server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    CHECK_FALSE(conn.group_vital(kKnown));
+    clock.advance(1s);
+    conn.request_group_vitals();
+    conn.send_zone_packet(encode_random_request(1, 1)); // fence the attempted poll with the zone link still open
+    REQUIRE(rig.until([&] { return count_packets(to_wire(Op::RandomReq)) == 1; }));
+    CHECK(count_packets(kOpHsGroupVitalsRequest) == 2);
 }
 
 TEST_CASE("server keyed state: another caster's cast is kept only for a known spawn and goes with it") {

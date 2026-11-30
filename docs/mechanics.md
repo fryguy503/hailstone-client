@@ -1569,6 +1569,11 @@ Tests: `tests/hover_respawn_test.cpp`, `tests/player_placement_test.cpp`; protoc
   other stand prints 12683.
 - Item, say, and achievement links in chat can be clicked during the countdown without interrupting it. New
   inspection requests stop when the client sends OP_Logout.
+- Group membership, member targeting, roles, mentoring and Group Finder stay usable during the countdown. RoF2's
+  Disband (`CEverQuest::Disband` @0x525840) and Group Finder operate while the camp timer runs. Raid invitations,
+  including those from an expedition or shared task, and leaving a raid also work. These actions send through the
+  current zone until logout and leave the countdown running. On servers that offer exact group and pet vitals,
+  their snapshots stay available and refresh through the countdown.
 - At the end the position history goes (when not riding), then OP_Logout.
 - A zone change ends a camp silently. Checked: EnterZone -> ResetClientStateForZone(1) @0x5319f0 clears 0xddf8a0 and
   0xdd2664.

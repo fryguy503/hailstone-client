@@ -507,7 +507,7 @@ public:
         else if (id == "DeclineButton" || id == "DisbandButton") c.group_disband();
         else if (id == "LFGButton") c.group_search_toggle_from_group_window(); // the group finder
         else if (int pet_row = index_after(id, "PetGauge"); pet_row >= 1 && pet_row <= 5) {
-            if (c.state() != net::ConnectionState::InZone) return false;
+            if (!c.in_zone_before_exit()) return false;
             const auto* member = other_member(c, pet_row - 1);
             const auto* pet = member ? c.group_member_pet(*member) : nullptr;
             if (!pet) return false;

@@ -379,14 +379,14 @@ constexpr std::int64_t kGroupVitalsLifetimeMs = 3000;
 } // namespace
 
 const GroupVital* GameConnection::group_vital(std::uint32_t spawn_id) const {
-    if (state_ != ConnectionState::InZone || zone_change_pending_ || !group_vitals_received_ms_ ||
+    if (!in_zone_before_exit() || zone_change_pending_ || !group_vitals_received_ms_ ||
         session_now_ms() - *group_vitals_received_ms_ >= kGroupVitalsLifetimeMs) return nullptr;
     const auto it = std::ranges::find(group_vitals_, spawn_id, &GroupVital::spawn_id);
     return it == group_vitals_.end() ? nullptr : &*it;
 }
 
 void GameConnection::request_group_vitals() {
-    if (!group_vitals_offered_ || state_ != ConnectionState::InZone || zone_change_pending_) return;
+    if (!group_vitals_offered_ || !in_zone_before_exit() || zone_change_pending_) return;
     const auto now = session_now_ms();
     if (group_vitals_requested_ms_ && now - *group_vitals_requested_ms_ < kGroupVitalsPollMs) return;
     group_vitals_requested_ms_ = now;
@@ -396,7 +396,7 @@ void GameConnection::request_group_vitals() {
 
 void GameConnection::handle_group_vitals(const AppPacket& p) {
     if (!group_vitals_offered_ || !group_vitals_waiting_ || !group_vitals_requested_ms_ ||
-        state_ != ConnectionState::InZone || zone_change_pending_) return;
+        !in_zone_before_exit() || zone_change_pending_) return;
     const auto now = session_now_ms();
     if (now - *group_vitals_requested_ms_ >= kGroupVitalsLifetimeMs) return;
     if (auto v = decode_group_vitals(p)) {
@@ -721,7 +721,7 @@ void GameConnection::handle_group(Op op, const AppPacket& p) {
 // ---------------------------------------------------------------- groups
 
 void GameConnection::group_invite(const std::string& name) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // Cmd_invite @0x4e8c10: while invited, /invite accepts.
     if (!group_.inviter.empty()) {
         accept_group_invite();
@@ -755,7 +755,7 @@ void GameConnection::group_invite(const std::string& name) {
 }
 
 void GameConnection::accept_group_invite() {
-    if (state_ != ConnectionState::InZone || group_.inviter.empty()) return;
+    if (!in_zone_before_exit() || group_.inviter.empty()) return;
     // Send_OP_GroupFollow2 @0x525690.
     chat(ChatEvent::Kind::System, strings_.format(12283, std::vector<std::string>{group_.inviter})); // You notify %1 that you agree to join the group.
     GroupFollow f;
@@ -770,7 +770,7 @@ void GameConnection::accept_group_invite() {
 }
 
 void GameConnection::decline_group_invite() {
-    if (state_ != ConnectionState::InZone || group_.inviter.empty()) return;
+    if (!in_zone_before_exit() || group_.inviter.empty()) return;
     // Cmd_disband @0x4e8c50, the invited branch.
     chat(ChatEvent::Kind::System, strings_.format(12289, std::vector<std::string>{group_.inviter})); // You cancel the invitation to join %1's group.
     GroupCancel c;
@@ -783,7 +783,7 @@ void GameConnection::decline_group_invite() {
 }
 
 void GameConnection::group_disband() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (!group_.inviter.empty()) return decline_group_invite();
     // CEverQuest::Disband @0x525840: a member leaves ({me, me}); the leader removes the member in the group slot
     // GroupMemberTargeted (+0x1214, read as a raw slot index) with {member, leader} and "You remove %1 from the
@@ -813,7 +813,7 @@ const game::Spawn* GameConnection::group_member_pet(std::uint32_t owner_id) cons
 }
 
 void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // Spawn handles are spawn ids (0 none -> -1).
     game::GroupTargetWorld w;
     std::optional<std::size_t> slot;
@@ -860,7 +860,7 @@ void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
 }
 
 void GameConnection::group_make_leader(const std::string& name) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // Cmd_makeleader @0x4ef340.
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
         chat(ChatEvent::Kind::System, strings_.format(id, args));
@@ -1017,7 +1017,7 @@ bool GameConnection::can_use_command_now() {
 
 void GameConnection::send_group_role(const std::string& member, std::int32_t role, bool on) {
     // Send_OP_GroupRoles @0x525d30: in a group; a mercenary takes only role 1 (else 0x1db7, colour 0xd).
-    if (state_ != ConnectionState::InZone || !group_.active) return;
+    if (!in_zone_before_exit() || !group_.active) return;
     // Every entry point (including a menu opened before leadership or membership changed) checks the current
     // roster. The server confirms the change; a request never changes the local role flags.
     // Hailstone, not RoF2: the leader (0x1db1) and CanUseCommandNow checks are Cmd_grouproles' (@0x4f8360); the
@@ -1045,6 +1045,7 @@ std::uint32_t GameConnection::group_member_roles(int slot) const {
 
 void GameConnection::grouproles_command(const std::string& args) {
     // Cmd_grouproles @0x4f8360.
+    if (!in_zone_before_exit()) return;
     if (!can_use_command_now()) return;
     if (!group_.active) return system(0xcdc, {}, 0xd);
     if (args.empty()) {
@@ -1155,6 +1156,7 @@ void GameConnection::grouproles_command(const std::string& args) {
 }
 
 void GameConnection::groupleader_command() {
+    if (!in_zone_before_exit()) return;
     // Cmd_groupleader @0x4ef690: "the leader is" (0x1db3) with the leader's name, or string 0x4c0 when there is
     // none, colour 0xf; no group: 0xcdc (colour 0xd).
     if (!group_.active) return system(0xcdc, {}, 0xd);
@@ -1162,9 +1164,9 @@ void GameConnection::groupleader_command() {
 }
 
 bool GameConnection::leadership_command(std::string_view h, const std::string& args) {
-    if (state_ != ConnectionState::InZone) return false;
     if (h == "Cmd_grouproles") { grouproles_command(args); return true; }
     if (h == "Cmd_groupleader") { groupleader_command(); return true; }
+    if (state_ != ConnectionState::InZone) return false;
     // The leadership commands: Gates of Discord first (else 0x2264, colour 0xf).
     if (h == "Cmd_gmarknpc") { mark_npc_command(args, 0, 0x2265); return true; } // /gmarknpc and /marknpc
     if (h == "Cmd_rmarknpc") { mark_npc_command(args, 0x10, 0x2266); return true; }
@@ -1670,7 +1672,7 @@ void GameConnection::leadership_purchase_button(std::uint32_t ability) {
 }
 
 bool GameConnection::send_group_mentor(const std::string& name, std::int32_t percent) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     if (!name.empty()) {
         // PlayerManagerClient::GetSpawnByName.
         bool here = std::any_of(world_.spawns.begin(), world_.spawns.end(),

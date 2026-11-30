@@ -39,7 +39,7 @@ void GameConnection::group_search_prepare() {
 
 void GameConnection::send_lfg(const LfgCommand& v) {
     // Send_OP_LFGCommand @0x5191c0: the local player's LFG flag (its name sprite) follows every send.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     social_.lfg = v.on;
     send_zone(encode(v));
 }
@@ -57,6 +57,7 @@ void GameConnection::group_search_error(int code) {
 }
 
 void GameConnection::group_search_post_player(bool update) {
+    if (!in_zone_before_exit()) return;
     group_search_prepare();
     auto& gs = group_search_;
     // GroupSearch_CheckPlayerFields @0x6785b0, then 0x6783b0: the record from the player page (comments cut to
@@ -85,6 +86,7 @@ void GameConnection::group_search_remove_player() {
 }
 
 void GameConnection::group_search_post_group(bool update) {
+    if (!in_zone_before_exit()) return;
     group_search_prepare();
     auto& gs = group_search_;
     // 0x679d30: a member who is not the group's leader may not post the group (6715); Update (0x679e00)
@@ -104,14 +106,14 @@ void GameConnection::group_search_post_group(bool update) {
     c.on = true;
     c.match_filter = gs.filters.exclusive;
     gs.lfp = c;
-    if (state_ == ConnectionState::InZone) send_zone(encode(c));
+    send_zone(encode(c));
 }
 
 void GameConnection::group_search_remove_group() {
     // 0x678310: a zeroed record, off.
     auto& gs = group_search_;
     gs.lfp = LfpCommand{};
-    if (state_ == ConnectionState::InZone) send_zone(encode(gs.lfp));
+    if (in_zone_before_exit()) send_zone(encode(gs.lfp));
 }
 
 bool GameConnection::group_search_player_changed() const {
@@ -132,6 +134,7 @@ bool GameConnection::group_search_group_changed() const {
 }
 
 void GameConnection::group_search_query_players() {
+    if (!in_zone_before_exit()) return;
     group_search_prepare();
     auto& gs = group_search_;
     // HandleQueryingForPlayers @0x679050: Show All asks for levels 1..100 of every class (0xffffffff) and keeps the
@@ -148,12 +151,12 @@ void GameConnection::group_search_query_players() {
         if (!game::group_search_range_ok(from, to)) return group_search_error(1);
         if (classes == 0) return group_search_error(2);
     }
-    if (state_ == ConnectionState::InZone)
-        send_zone(encode_lfg_matches_request(static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to), classes));
+    send_zone(encode_lfg_matches_request(static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to), classes));
     gs.last_query_ms = eq_time();
 }
 
 void GameConnection::group_search_query_groups() {
+    if (!in_zone_before_exit()) return;
     group_search_prepare();
     auto& gs = group_search_;
     // 0x678ed0: Show All 1..100 unfiltered, else the player page's range (6713).
@@ -166,8 +169,7 @@ void GameConnection::group_search_query_groups() {
         gs.groups_query_all = false;
         if (!game::group_search_range_ok(from, to)) return group_search_error(1);
     }
-    if (state_ == ConnectionState::InZone)
-        send_zone(encode_lfp_matches_request(static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to)));
+    send_zone(encode_lfp_matches_request(static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to)));
     gs.last_query_ms = eq_time();
 }
 

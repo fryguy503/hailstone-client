@@ -2983,8 +2983,8 @@ void GameConnection::set_target(std::uint32_t spawn_id) {
                 group_member_targeted_ = group_.slot_of(n);
             }
     }
-    if (state_ != ConnectionState::InZone) return;
-    send_zone(encode_target(false, spawn_id));
+    // Group disband on EQEmu reads the server's target, including during a camp countdown.
+    if (in_zone_before_exit()) send_zone(encode_target(false, spawn_id));
 }
 
 bool GameConnection::request_target_of_target() {

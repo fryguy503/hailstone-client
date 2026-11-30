@@ -413,6 +413,8 @@ public:
     bool zone_reentry() const { return state_ == ConnectionState::EnteringWorld && zone_reentry_; }
     // In a zone, the camp's 30 s included (the player is still there): what the plugins see as in_zone.
     bool in_zone() const { return state_ == ConnectionState::InZone || state_ == ConnectionState::Camping; }
+    // Actions that remain available during the countdown stop when the zone exit starts.
+    bool in_zone_before_exit() const { return in_zone() && zone_exit_ == ZoneExit::None; }
     const std::string& error() const { return error_; }
     // Where a finished camp goes (the camp kind at 0xdd2664: 0 character select, 1 the desktop, 2 the server list), once the
     // zone has dropped the link after OP_Logout (state Disconnected, error "Camped out."); nullopt otherwise.
@@ -4016,7 +4018,6 @@ private:
     bool tracking_request_retired_ = false;
     mutable bool tracking_admission_running_ = false;
     std::unordered_map<std::int32_t, ActorRef> tracking_actors_;
-    bool tracking_in_zone() const;
     std::optional<TrackingAdmission> tracking_admission() const;
     bool tracking_admission_current(TrackingAdmission admission) const;
     void retire_tracking();

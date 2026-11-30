@@ -33,7 +33,7 @@ struct RaidRequest {
     std::string member, leader;
 };
 
-std::vector<RaidRequest> invitations(const MockEqServer& server) {
+std::vector<RaidRequest> raid_requests(const MockEqServer& server) {
     std::vector<RaidRequest> result;
     for (const auto& packet : server.zone_log) {
         if (packet.opcode != to_wire(Op::RaidInvite)) continue;
@@ -61,7 +61,7 @@ void shared_task(GameConnection& conn) {
 
 } // namespace
 
-TEST_CASE("raid window: expedition and task buttons invite missing roster members into the raid") {
+TEST_CASE("raid window: expedition and task buttons invite missing roster members during camp") {
     Rig rig;
     REQUIRE(rig.to_zone());
     auto& conn = rig.conn;
@@ -74,13 +74,15 @@ TEST_CASE("raid window: expedition and task buttons invite missing roster member
     raid_update(conn, kRaidAddMember, "Existing");
     expedition(conn);
     shared_task(conn);
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
 
     REQUIRE(api.child_state("RaidWindow", "RAID_InviteExpedButton") == true);
     REQUIRE(api.child_state("RaidWindow", "RAID_InviteTaskButton") == true);
     REQUIRE(api.click_child("RaidWindow", "RAID_InviteExpedButton"));
     REQUIRE(api.click_child("RaidWindow", "RAID_InviteTaskButton"));
-    REQUIRE(rig.until([&] { return invitations(rig.server).size() == 2; }));
-    auto sent = invitations(rig.server);
+    REQUIRE(rig.until([&] { return raid_requests(rig.server).size() == 2; }));
+    auto sent = raid_requests(rig.server);
     CHECK(sent[0].action == kRaidAddMember);
     CHECK(sent[0].member == "ExpeditionOnly");
     CHECK(sent[0].leader == "Gennro");
@@ -92,6 +94,62 @@ TEST_CASE("raid window: expedition and task buttons invite missing roster member
         CHECK(packet.opcode != to_wire(Op::DzAddPlayer));
         CHECK(packet.opcode != to_wire(Op::SharedTaskAddPlayer));
     }
+
+    rig.server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    conn.raid_invite_expedition();
+    conn.raid_invite_shared_task();
+    conn.send_command("/raidinvite AnotherPlayer");
+    conn.send_command("/raiddisband");
+    conn.send_zone_packet(encode_random_request(1, 1)); // fence the actions while the zone link is still open
+    REQUIRE(rig.until([&] {
+        return std::ranges::any_of(rig.server.zone_log, [](const auto& p) { return p.opcode == to_wire(Op::RandomReq); });
+    }));
+    CHECK(raid_requests(rig.server).size() == 2);
+}
+
+TEST_CASE("raid commands: invite, answer and leave during the camp countdown") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+
+    conn.send_command("/raidinvite Outgoing");
+    raid_update(conn, kRaidInviteSent, "Gennro", "Inviter");
+    REQUIRE(conn.raid().inviter == "Inviter");
+    conn.send_command("/raiddecline");
+    raid_update(conn, kRaidInviteSent, "Gennro", "Leader");
+    conn.send_command("/raidaccept");
+    raid_update(conn, kRaidCreate, "Gennro", "Leader");
+    raid_update(conn, kRaidAddMember, "Gennro", "Leader");
+    conn.send_command("/raiddisband");
+
+    REQUIRE(rig.until([&] { return raid_requests(rig.server).size() == 4; }));
+    const auto sent = raid_requests(rig.server);
+    CHECK(sent[0].action == kRaidInvite);
+    CHECK(sent[0].member == "Outgoing");
+    CHECK(sent[1].action == kRaidInviteFail);
+    CHECK(sent[1].member == "Inviter");
+    CHECK(sent[2].action == kRaidAccept);
+    CHECK(sent[2].member == "Leader");
+    CHECK(sent[3].action == kRaidDisband);
+    CHECK(sent[3].member == "Gennro");
+    CHECK(sent[3].leader == "Gennro");
+    CHECK(conn.raid().inviter.empty());
+    CHECK(conn.state() == ConnectionState::Camping);
+    CHECK(rig.server.logouts == 0);
+
+    raid_update(conn, kRaidDisband, "Gennro", "Leader");
+    raid_update(conn, kRaidInviteSent, "Gennro", "AnotherLeader");
+    rig.server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    REQUIRE(conn.raid().inviter == "AnotherLeader");
+    conn.send_command("/raidaccept");
+    CHECK(conn.raid().inviter == "AnotherLeader"); // a stale click must leave the pending offer alone
 }
 
 TEST_CASE("raid roster invitations recheck lock, leadership, capacity and source membership") {
@@ -131,7 +189,7 @@ TEST_CASE("raid roster invitations recheck lock, leadership, capacity and source
             if (packet.opcode == to_wire(Op::DzListTimers)) return true;
         return false;
     }));
-    CHECK(invitations(rig.server).empty());
+    CHECK(raid_requests(rig.server).empty());
 }
 
 TEST_CASE("raid roster invitations can form a raid without expedition or task leadership") {
@@ -140,8 +198,8 @@ TEST_CASE("raid roster invitations can form a raid without expedition or task le
     auto& conn = rig.conn;
     expedition(conn);
     conn.raid_invite_expedition();
-    REQUIRE(rig.until([&] { return invitations(rig.server).size() == 2; }));
-    auto sent = invitations(rig.server);
+    REQUIRE(rig.until([&] { return raid_requests(rig.server).size() == 2; }));
+    auto sent = raid_requests(rig.server);
     CHECK(sent[0].action == kRaidInvite);
     CHECK(sent[0].member == "existing");
     CHECK(sent[1].action == kRaidInvite);
@@ -166,7 +224,7 @@ TEST_CASE("raid roster invitations refuse stale clicks while the interface is lo
     REQUIRE(api.click_child("RaidWindow", "RAID_InviteExpedButton"));
     REQUIRE(api.click_child("RaidWindow", "RAID_InviteTaskButton"));
     rig.run_for(std::chrono::milliseconds(20));
-    CHECK(invitations(rig.server).empty());
+    CHECK(raid_requests(rig.server).empty());
 }
 
 TEST_CASE("raid group moves retain delegates, marks and active ranks until a real disband") {

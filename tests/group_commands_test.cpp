@@ -3,8 +3,11 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <fstream>
 
+#include "app/lua_ui.h"
 #include "core/ini_file.h"
 #include "game/combat.h"
 #include "game/group_role_sets.h"
@@ -246,6 +249,180 @@ TEST_CASE("mock server: /dz, /task commands, the task window's shared task page 
     REQUIRE(rig.until([&] { return sent(server, Op::GroupRoles).size() == before + 9; }));
     conn.send_command("/grouproles roleset delete Raiders");
     REQUIRE(rig.until([&] { return conn.group_role_sets().find("Raiders") == -1; }));
+}
+
+TEST_CASE("mock server: the group Disband button works until camp sends Logout") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    group_up(server, "Leader", {"Leader", "Friend"});
+    REQUIRE(rig.until([&] { return conn.group().count() == 3; }));
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    REQUIRE(api.click_child("GroupWindow", "DisbandButton"));
+    REQUIRE(rig.until([&] { return !sent(server, Op::GroupDisband).empty(); }));
+    const auto requests = sent(server, Op::GroupDisband);
+    REQUIRE(requests.size() == 1);
+    const auto leave = decode_group_generic(requests.front());
+    REQUIRE(leave);
+    CHECK(leave->name1 == "Gennro");
+    CHECK(leave->name2 == "Gennro");
+    CHECK(server.camp_requests == 1);
+    CHECK(server.logouts == 0);
+    CHECK(conn.group().active); // membership changes only on the server's reply
+
+    server.zone.send_reliable(encode_group_generic(Op::GroupDisbandYou, {"Gennro", "Gennro"}));
+    REQUIRE(rig.until([&] { return !conn.group().active; }));
+    CHECK(conn.state() == ConnectionState::Camping);
+
+    group_up(server, "Leader", {"Leader", "Friend"});
+    REQUIRE(rig.until([&] { return conn.group().count() == 3; }));
+    server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    REQUIRE(conn.state() == ConnectionState::Camping); // still waiting for the zone to disconnect
+    api.click_child("GroupWindow", "DisbandButton");
+    conn.send_command("/disband");
+    conn.send_zone_packet(encode_random_request(1, 1)); // barrier behind anything the two entry points queued
+    REQUIRE(rig.until([&] { return !sent(server, Op::RandomReq).empty(); }));
+    CHECK(sent(server, Op::GroupDisband).size() == 1);
+}
+
+TEST_CASE("mock server: a camping group leader can target, remove, promote, and assign roles") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    group_up(server, "Gennro", {"Member", "Friend"});
+    const auto member = make_spawn("Member", 501, 0, 1, 0, 0, 0);
+    server.add_spawn(member);
+    REQUIRE(rig.until([&] { return conn.group().count() == 3 && conn.world().spawns.contains(member.spawn_id); }));
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    REQUIRE(rig.until([&] { return server.camp_requests == 1; }));
+    const auto first_action = server.zone_log.size();
+    REQUIRE(api.click_child("GroupWindow", "Gauge1"));
+    CHECK(conn.world().target_id == member.spawn_id);
+    conn.send_command("/disband");
+    REQUIRE(rig.until([&] { return !sent(server, Op::GroupDisband).empty(); }));
+
+    // EQEmu uses the client's target when deciding who the leader is removing.
+    const auto start = server.zone_log.begin() + static_cast<std::ptrdiff_t>(first_action);
+    const auto target = std::find_if(start, server.zone_log.end(), [](const AppPacket& p) {
+        return is_op(p, Op::TargetMouse);
+    });
+    const auto disband = std::find_if(start, server.zone_log.end(), [](const AppPacket& p) {
+        return is_op(p, Op::GroupDisband);
+    });
+    REQUIRE(target < disband);
+    CHECK(decode_target(*target) == member.spawn_id);
+    const auto remove = decode_group_generic(*disband);
+    REQUIRE(remove);
+    CHECK(remove->name1 == "Member");
+    CHECK(remove->name2 == "Gennro");
+
+    server.zone.send_reliable(encode_group_generic(Op::GroupDisbandOther, {"Gennro", "Member"}));
+    REQUIRE(rig.until([&] { return conn.group().count() == 2; }));
+    CHECK(conn.group().has_member("Friend"));
+    conn.send_command("/grouproles set Friend 2");
+    conn.send_command("/makeleader Friend");
+    REQUIRE(rig.until([&] { return !sent(server, Op::GroupMentor).empty(); }));
+    const auto roles = sent(server, Op::GroupRoles);
+    REQUIRE(roles.size() == 1);
+    const auto role = decode_group_role(roles.front());
+    REQUIRE(role);
+    CHECK(role->member == "Friend");
+    CHECK(role->leader == "Gennro");
+    CHECK(role->role == 2);
+    CHECK(role->on == 1);
+    const auto requests = sent(server, Op::GroupMakeLeader);
+    REQUIRE(requests.size() == 1);
+    const auto promote = decode_group_make_leader(requests.front());
+    REQUIRE(promote);
+    CHECK(promote->current_leader == "Gennro");
+    CHECK(promote->new_leader == "Friend");
+    CHECK(conn.state() == ConnectionState::Camping);
+    CHECK(server.logouts == 0);
+}
+
+TEST_CASE("mock server: group invitations and Group Finder work during camp") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    conn.group_search_post_player(false);
+    conn.group_search_post_group(false);
+    conn.group_search_query_players();
+    conn.group_search_query_groups();
+    REQUIRE(rig.until([&] {
+        return !sent(server, Op::LFGCommand).empty() && !sent(server, Op::LFPCommand).empty() &&
+               !sent(server, Op::LFGGetMatchesRequest).empty() && !sent(server, Op::LFPGetMatchesRequest).empty();
+    }));
+    CHECK(server.camp_requests == 1);
+    REQUIRE(conn.social().lfg);
+    REQUIRE(conn.group_search().lfp.on);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+
+    server.zone.send_reliable(encode(GroupInvite{"Gennro", "First"}));
+    REQUIRE(rig.until([&] { return conn.group().inviter == "First"; }));
+    REQUIRE(api.click_child("GroupWindow", "DeclineButton"));
+    REQUIRE(rig.until([&] { return !sent(server, Op::CancelInvite).empty(); }));
+    const auto cancel = decode_group_cancel(sent(server, Op::CancelInvite).front());
+    REQUIRE(cancel);
+    CHECK(cancel->inviter == "First");
+    CHECK(cancel->invitee == "Gennro");
+    CHECK(cancel->reason == kCancelDeclined);
+    CHECK(conn.group().inviter.empty());
+    CHECK(sent(server, Op::GroupDisband).empty());
+
+    conn.send_command("/invite Other");
+    REQUIRE(rig.until([&] { return !sent(server, Op::GroupInvite).empty(); }));
+    const auto invite = decode_group_invite(sent(server, Op::GroupInvite).front());
+    REQUIRE(invite);
+    CHECK(invite->inviter == "Gennro");
+    CHECK(invite->invitee == "Other");
+
+    server.zone.send_reliable(encode(GroupInvite{"Gennro", "Second"}, true));
+    REQUIRE(rig.until([&] { return conn.group().inviter == "Second"; }));
+    REQUIRE(api.click_child("GroupWindow", "FollowButton"));
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return !sent(server, Op::RandomReq).empty(); }));
+
+    const auto follows = sent(server, Op::GroupFollow2);
+    REQUIRE(follows.size() == 1);
+    const auto follow = decode_group_follow(follows.front());
+    REQUIRE(follow);
+    CHECK(follow->inviter == "Second");
+    CHECK(follow->invitee == "Gennro");
+    CHECK(conn.group().inviter.empty());
+    CHECK_FALSE(conn.social().lfg);
+    CHECK_FALSE(conn.group_search().lfp.on);
+    const auto lfg = sent(server, Op::LFGCommand);
+    const auto lfp = sent(server, Op::LFPCommand);
+    REQUIRE(lfg.size() == 2);
+    REQUIRE(lfp.size() == 2);
+    CHECK(lfg.front().data.at(4) == std::byte{1});
+    CHECK(lfp.front().data.at(4) == std::byte{1});
+    CHECK(lfg.back().data == encode(LfgCommand{}).data);
+    CHECK(lfp.back().data == encode(LfpCommand{}).data);
+    CHECK(conn.state() == ConnectionState::Camping);
+    CHECK(server.logouts == 0);
 }
 
 TEST_CASE("mock server: the group slot key alternates between a member and their current pet") {

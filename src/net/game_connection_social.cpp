@@ -1981,6 +1981,7 @@ void GameConnection::handle_hailstone_guild(const HailstoneGuild& g) {
 // ---------------------------------------------------------------- raids
 
 void GameConnection::raid_invite(const std::string& args) {
+    if (!in_zone_before_exit()) return;
     // Cmd_raidinvite @0x4de470 → Send_OP_RaidInvite_0047d410.
     if (raid_.locked) return system(8869);
     if (raid_.active && !iequals(raid_.leader, character_)) return system(5073);
@@ -2008,7 +2009,7 @@ void GameConnection::raid_invite(const std::string& args) {
 }
 
 void GameConnection::raid_invite_expedition() {
-    if (state_ != ConnectionState::InZone || !expedition_.info.assigned || raid_.locked ||
+    if (!in_zone_before_exit() || !expedition_.info.assigned || raid_.locked ||
         (raid_.active && !iequals(raid_.leader, character_)) || raid_.members.size() >= 72) return;
     if (interface_locked()) return system(game::kStrInterfaceLocked, {}, game::kLockedColor);
     // CRaidWnd::WndNotification @0x72d180: invite each expedition member missing from the raid through the normal
@@ -2019,7 +2020,7 @@ void GameConnection::raid_invite_expedition() {
 }
 
 void GameConnection::raid_invite_shared_task() {
-    if (state_ != ConnectionState::InZone || raid_.locked ||
+    if (!in_zone_before_exit() || raid_.locked ||
         (raid_.active && !iequals(raid_.leader, character_)) || raid_.members.size() >= 72) return;
     if (interface_locked()) return system(game::kStrInterfaceLocked, {}, game::kLockedColor);
     // The same notification handles the shared task's roster through the ordinary raid invitation sender.
@@ -2029,7 +2030,7 @@ void GameConnection::raid_invite_shared_task() {
 
 void GameConnection::answer_raid_invite(bool accept) {
     // CRaid::SendInviteResponse @0x47d700.
-    if (raid_.inviter.empty()) return;
+    if (!in_zone_before_exit() || raid_.inviter.empty()) return;
     if (accept && raid_.locked) return system(8869);
     RaidGeneral g;
     g.player_name = raid_.inviter;
@@ -2050,7 +2051,7 @@ void GameConnection::raid_leave() {
     // CRaid::RemoveRaidMember @0x47d910 (/raiddisband is a tail call to it, Cmd_raiddisband @0x4de510; the raid
     // window's Leave button): the leader with a raid target removes the target (and the raid target is cleared),
     // anyone else leaves: {5, me, member} (EQEmu's RaidCommandDisband: leader_name is the member to remove).
-    if (!raid_.active) return;
+    if (!in_zone_before_exit() || !raid_.active) return;
     RaidGeneral g;
     g.raid_id = raid_.id;
     g.action = kRaidDisband;
