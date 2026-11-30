@@ -540,11 +540,6 @@ hs.GemInfo = function(win, id, info)
   end
   return info
 end
-local tooltip = ui.SetTooltip
-ui.SetTooltip = function(text)
-  if testSpellGemsWindow() then gemTooltip = text end
-  return tooltip(text)
-end
 local clickChild = hs.ClickChild
 hs.ClickChild = function(win, id, phase)
   if win == "CastSpellWnd" then
@@ -616,18 +611,24 @@ end
     CHECK(book.x == first.x + 12 * 45);
     CHECK(book.y == first.y);
 
-    r.run("gemRecast = 1400");
+    r.run("seen, gemRecast = {}, 1400");
     r.mouse_to(first);
-    CHECK(r.truth("gemTooltip == 'Spirit of Wolf\\nRecast in 2s'"));
-    r.run("gemRecast = 600");
+    CHECK(r.saw("Spirit of Wolf"));
+    CHECK(r.saw("Recast in 2s"));
+    r.run("seen, gemRecast = {}, 600");
     r.s->frames(1);
-    CHECK(r.truth("gemTooltip == 'Spirit of Wolf\\nRecast in 1s'"));
-    r.run("gemSpell = 'Greater Wolf Form'");
+    CHECK(r.saw("Spirit of Wolf"));
+    CHECK(r.saw("Recast in 1s"));
+    CHECK_FALSE(r.saw("Recast in 2s"));
+    r.run("seen, gemSpell = {}, 'Greater Wolf Form'");
     r.s->frames(1);
-    CHECK(r.truth("gemTooltip == 'Greater Wolf Form\\nRecast in 1s'"));
-    r.run("gemRecast = 0");
+    CHECK(r.saw("Greater Wolf Form"));
+    CHECK_FALSE(r.saw("Spirit of Wolf"));
+    CHECK(r.saw("Recast in 1s"));
+    r.run("seen, gemRecast = {}, 0");
     r.s->frames(1);
-    CHECK(r.truth("gemTooltip == 'Greater Wolf Form'"));
+    CHECK(r.saw("Greater Wolf Form"));
+    CHECK_FALSE(r.saw("Recast in"));
     r.run("gemSpell = nil");
     r.mouse_to(ImVec2(1, 1));
 
