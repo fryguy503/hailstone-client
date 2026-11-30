@@ -235,8 +235,12 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, world_placement_get) == 992 &&
                offsetof(PluginHostApi, world_placement_cancel) == 1000 &&
                offsetof(PluginHostApi, write_chat_group) == 1008 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1016 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1024));
+               offsetof(PluginHostApi, ui_icon) == 1016 &&
+               offsetof(PluginHostApi, ui_font) == 1024 &&
+               offsetof(PluginHostApi, addon_version) == 1032 &&
+               offsetof(PluginHostApi, frame_section) == 1040 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1048 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1056));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
