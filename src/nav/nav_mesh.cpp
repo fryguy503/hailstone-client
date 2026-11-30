@@ -528,6 +528,28 @@ void find_links(const InputGeometry& geo, const rcPolyMesh& pm, Links& out) {
     }
 }
 
+// Height range a tile's heightfield covers. Recast stores span heights in 13 bits, so a tile taller
+// than ~8191 cells (2457 units at ch 0.3) loses its spans. Tall zones (deep invisible collision) broke
+// when every tile used the whole zone's height. Each tile now covers only its own triangles; if that
+// is still too tall, keep a window around the median triangle height (Recast clips the rest).
+std::pair<float, float> tile_height_range(const InputGeometry& geo, std::span<const std::uint32_t> tris, float ch) {
+    float lo = std::numeric_limits<float>::max();
+    float hi = std::numeric_limits<float>::lowest();
+    std::vector<float> mids;
+    mids.reserve(tris.size());
+    for (std::uint32_t i : tris) {
+        const float* t = geo.triangle(i);
+        lo = std::min({lo, t[1], t[4], t[7]});
+        hi = std::max({hi, t[1], t[4], t[7]});
+        mids.push_back((t[1] + t[4] + t[7]) / 3.0f);
+    }
+    const float limit = 8191.0f * ch * 0.95f;
+    if (hi - lo <= limit) return {lo - ch, hi + ch};
+    std::nth_element(mids.begin(), mids.begin() + mids.size() / 2, mids.end());
+    const float y0 = std::clamp(mids[mids.size() / 2] - limit * 0.5f, lo, hi - limit);
+    return {y0, y0 + limit};
+}
+
 } // namespace
 
 std::vector<unsigned char> build_tile(const InputGeometry& geo, int tx, int ty) {
@@ -556,10 +578,11 @@ std::vector<unsigned char> build_tile(const InputGeometry& geo, int tx, int ty) 
     const float ts = p.tile_size();
     const float border = static_cast<float>(cfg.borderSize) * p.cell_size;
     cfg.bmin[0] = geo.bmin().x + static_cast<float>(tx) * ts - border;
-    cfg.bmin[1] = geo.bmin().y;
+    const auto [tile_y0, tile_y1] = tile_height_range(geo, tris, p.cell_height);
+    cfg.bmin[1] = tile_y0;
     cfg.bmin[2] = geo.bmin().z + static_cast<float>(ty) * ts - border;
     cfg.bmax[0] = geo.bmin().x + static_cast<float>(tx + 1) * ts + border;
-    cfg.bmax[1] = geo.bmax().y;
+    cfg.bmax[1] = tile_y1;
     cfg.bmax[2] = geo.bmin().z + static_cast<float>(ty + 1) * ts + border;
 
     rcContext ctx(false);
@@ -1205,7 +1228,7 @@ namespace {
 constexpr std::uint32_t kCacheMagic = 0x4d4e5348; // "HSNM" read little-endian
 // The file's layout (4: the builder's fingerprint). A change in what the builder makes is caught by the
 // fingerprint (builder_fingerprint); raising this as well does no harm when a change might slip past its scene.
-constexpr std::uint32_t kCacheVersion = 4;
+constexpr std::uint32_t kCacheVersion = 5;
 // FNV-1a over the bytes before it: a damaged file is refused before any tile reaches Detour.
 std::uint64_t checksum(std::span<const std::byte> b) {
     std::uint64_t h = kFnvOffset;
