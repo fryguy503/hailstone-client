@@ -120,6 +120,12 @@ function checkGem(id, y0, y1, rec)
   local top, cr, cg, cb, ca = hs.GemOverlay(W, id, y0, y1)
   eqv(info.top, top, 'top') eqv(info.overlay ~= nil, top ~= nil, 'overlay')
   eqv(info.coolR, cr, 'coolR') eqv(info.coolG, cg, 'coolG') eqv(info.coolB, cb, 'coolB') eqv(info.coolA, ca, 'coolA')
+  if info.overlay then
+    local expected = table.pack(hs.GemOverlay(W, id, y0 + 0.75, y1 + 0.25))
+    local reused = table.pack(hs.GemOverlay(W, id, y0 + 0.75, y1 + 0.25, info.overlay))
+    eqv(reused.n, expected.n, 'reused overlay count')
+    for i = 1, expected.n do eqv(reused[i], expected[i], 'reused overlay ' .. i) end
+  end
   return 'ok'
 end
 function checkBuff(w, id)

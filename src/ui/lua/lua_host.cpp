@@ -790,9 +790,9 @@ bool plugin_reserved(std::string_view key) {
            key.starts_with(managed_frame::kSettingsPrefix);
 }
 
-// value = ui.GetSetting(key [, default])   -- a saved string, or default. A plugin's code reads its own key
+// value = ui.GetSetting(key [, default [, previous]])   -- a saved string, or default. A plugin's code reads its own key
 // ("plugin.<tag>.<key>"), else the pack's of that name (the palette, a window's place it took over), never a
-// reserved one (plugin_reserved).
+// reserved one (plugin_reserved). If the previous string still matches, return it without copying the value to Lua.
 int lua_get_setting(lua_State* L) {
     std::size_t len = 0;
     const char* key_text = luaL_checklstring(L, 1, &len);
@@ -812,7 +812,10 @@ int lua_get_setting(lua_State* L) {
         lua_settop(L, 2);
         return 1;
     }
-    lua_pushlstring(L, value->data(), value->size());
+    std::size_t previous_len = 0;
+    const char* previous = lua_type(L, 3) == LUA_TSTRING ? lua_tolstring(L, 3, &previous_len) : nullptr;
+    if (previous && *value == std::string_view(previous, previous_len)) lua_pushvalue(L, 3);
+    else lua_pushlstring(L, value->data(), value->size());
     return 1;
 }
 

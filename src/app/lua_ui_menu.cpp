@@ -116,8 +116,8 @@ bool menu_command_offered(int command, const std::function<bool(std::string_view
 }
 
 void CascadeMenu::load(const GameDir& game, std::uint32_t expansions, std::int32_t pvp_rules,
-                       const std::function<bool(int)>& offered, bool layout_profiles, bool hotbar_manager) {
-    if (loaded_ && layout_profiles_ == layout_profiles && hotbar_manager_ == hotbar_manager) return;
+                       const std::function<bool(int)>& offered, bool layout_profiles, bool hotbar_manager, bool buff_manager) {
+    if (loaded_ && layout_profiles_ == layout_profiles && hotbar_manager_ == hotbar_manager && buff_manager_ == buff_manager) return;
     // Hailstone: a server's own CascadeMenu.txt lays the menu out; the player's game folder's does not (its rows
     // and their order change with the client version), Hailstone's layout does.
     constexpr std::string_view kFile = "uifiles/default/CascadeMenu.txt";
@@ -127,10 +127,10 @@ void CascadeMenu::load(const GameDir& game, std::uint32_t expansions, std::int32
         std::ostringstream ss;
         ss << in.rdbuf();
         log::info("ui: EQ menu from the server's {}", path->string());
-        load_text(ss.str(), expansions, pvp_rules, offered, layout_profiles, hotbar_manager);
+        load_text(ss.str(), expansions, pvp_rules, offered, layout_profiles, hotbar_manager, buff_manager);
         return;
     }
-    load_text(hailstone_layout(), expansions, pvp_rules, offered, layout_profiles, hotbar_manager);
+    load_text(hailstone_layout(), expansions, pvp_rules, offered, layout_profiles, hotbar_manager, buff_manager);
 }
 
 // Hailstone's EQ menu. Its own grouping, not a client's file: the windows by what they are about, the ones a key
@@ -225,10 +225,11 @@ std::string_view CascadeMenu::hailstone_layout() {
 }
 
 void CascadeMenu::load_text(std::string_view file, std::uint32_t expansions, std::int32_t pvp_rules,
-                            const std::function<bool(int)>& offered, bool layout_profiles, bool hotbar_manager) {
+                            const std::function<bool(int)>& offered, bool layout_profiles, bool hotbar_manager, bool buff_manager) {
     loaded_ = true;
     layout_profiles_ = layout_profiles;
     hotbar_manager_ = hotbar_manager;
+    buff_manager_ = buff_manager;
     sorted_ = file == hailstone_layout();
     menus_.assign(1, {});
     std::vector<std::string> left_out;
@@ -305,10 +306,13 @@ void CascadeMenu::load_text(std::string_view file, std::uint32_t expansions, std
         top.insert(options == top.end() ? where : std::next(options),
                    {1, icon, "Layout Profiles", kMenuLayoutProfiles, -1});
     }
-    if (hotbar_manager) {
+    if (hotbar_manager || buff_manager) {
         auto options = at(game::KeyCommand::TOGGLE_OPTIONSWIN);
-        top.insert(options == top.end() ? top.end() : std::next(options),
-                   {1, icon, "Hotbar Manager", kMenuHotbarManager, -1});
+        auto insert_at = options == top.end() ? top.end() : std::next(options);
+        if (hotbar_manager)
+            insert_at = std::next(top.insert(insert_at, {1, icon, "Hotbar Manager", kMenuHotbarManager, -1}));
+        if (buff_manager)
+            top.insert(insert_at, {1, icon, "Buff & Song Bar Manager", kMenuBuffSongBarManager, -1});
     }
     plugin_menu_ = -1;
     apply_plugin_entries();

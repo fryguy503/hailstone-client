@@ -57,7 +57,8 @@ std::optional<BuffOverlayText> buff_counter_overlay(const SpellCounters& c) {
     }
     if (value <= 0) return std::nullopt;
     static constexpr std::uint32_t kColours[4] = {0xffff8c00, 0xffffff00, 0xffff0000, 0xff00ff00};
-    return BuffOverlayText{std::format("{}", value), kColours[type]};
+    static constexpr std::string_view kTypes[4] = {"Co", "D", "C", "P"};
+    return BuffOverlayText{std::format("{}", value), kColours[type], kTypes[type]};
 }
 
 std::optional<BuffOverlayText> buff_limit_overlay(const SpellData& spell, std::span<const BuffSlot> effects) {
@@ -66,7 +67,7 @@ std::optional<BuffOverlayText> buff_limit_overlay(const SpellData& spell, std::s
     for (const BuffSlot& e : effects)
         if (e.spell == spell.id) hits = static_cast<std::int32_t>(e.num_hits);
     if (hits <= 0) return std::nullopt;
-    return BuffOverlayText{std::format("{}", hits), 0xffffffff};
+    return BuffOverlayText{std::format("{}", hits), 0xffffffff, {}};
 }
 
 } // namespace hailstone::game

@@ -1140,7 +1140,7 @@ int GetIO(lua_State *L) {
 	const auto frame = static_cast<lua_Integer>(imgui_frame());
 	if (lua_rawgetp(L, LUA_REGISTRYINDEX, &kReal) != LUA_TTABLE) {
 		lua_pop(L, 1);
-		lua_createtable(L, 0, 13);
+		lua_createtable(L, 0, 14);
 		lua_pushvalue(L, -1);
 		lua_rawsetp(L, LUA_REGISTRYINDEX, &kReal);
 		lua_newtable(L); // the view
@@ -1177,6 +1177,7 @@ int GetIO(lua_State *L) {
 		lua_pushboolean(L, io.WantTextInput); lua_setfield(L, real, "typing"); // a text field has the keyboard
 	}
 	lua_pushnumber(L, ui_scale()); lua_setfield(L, real, "uiScale"); // the EQ fonts' scale over their XML sizes
+	lua_pushinteger(L, ui_font_revision()); lua_setfield(L, real, "fontRevision"); // the text floor can change within a frame
 	lua_rawgetp(L, LUA_REGISTRYINDEX, &kView);
 	return 1;
 }

@@ -19,6 +19,9 @@ namespace hailstone::render { class VkContext; struct FrameInfo; }
 
 namespace hailstone::ui {
 
+// Changes when the UI fonts are rebuilt, including a new face at the same size.
+std::uint32_t ui_font_revision();
+
 namespace detail {
 // Shared by the default, sized UI, chat and nameplate fonts.
 ImFontConfig ui_font_config();

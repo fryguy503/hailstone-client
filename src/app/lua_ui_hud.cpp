@@ -225,17 +225,15 @@ void buff_button(UiHost& host, const game::BuffSlot& b, Child& out) {
 // `own`: one of the player's buffs (the target's too while the player is its own target), which the player's
 // buff-timer hold (SPA 436) also stops; the zone's buff suspension stops anyone's suspendable buffs, as EQEmu's
 // BuffProcess does for every mob.
-std::optional<BuffInfo> buff_info(UiHost& host, const game::BuffSlot& b, bool own) {
-    const auto* s = b.empty() ? nullptr : host.conn->spell_table().get(b.spell);
-    if (!s) return std::nullopt;
+BuffInfo buff_info(const net::GameConnection& c, const game::BuffSlot& b, const game::SpellData& spell, bool own) {
     BuffInfo info;
     info.spell = b.spell;
-    info.name = s->name;
-    info.beneficial = s->beneficial();
-    const auto& st = host.conn->spell_state();
-    info.ms_left = game::buff_is_permanent(b.tics, s)
+    info.name = spell.name;
+    info.beneficial = spell.beneficial();
+    const auto& st = c.spell_state();
+    info.ms_left = game::buff_is_permanent(b.tics, &spell)
                        ? -1
-                       : static_cast<std::int64_t>(game::buff_ms_left(b, s, own && st.buff_timers_on_hold,
+                       : static_cast<std::int64_t>(game::buff_ms_left(b, &spell, own && st.buff_timers_on_hold,
                                                                       st.zone_suspends_buffs, now_ms()));
     return info;
 }
@@ -373,8 +371,11 @@ public:
     std::optional<BuffInfo> buff(UiHost& host, std::string_view id, unsigned) override {
         int i = index_after(id, "Buff");
         if (!host.conn || i < 0) return std::nullopt;
-        const auto* b = target_buff(*host.conn, i);
-        return b ? buff_info(host, *b, host.conn->target_buffs_are_own()) : std::nullopt;
+        const auto& c = *host.conn;
+        const auto* b = target_buff(c, i);
+        const auto* s = b && !b->empty() ? c.spell_table().get(b->spell) : nullptr;
+        if (!s) return std::nullopt;
+        return buff_info(c, *b, *s, c.target_buffs_are_own());
     }
 
 private:
@@ -542,9 +543,9 @@ public:
         const auto& c = *host.conn;
         const auto& buffs = c.spell_state().buffs;
         const auto& b = buffs[static_cast<std::size_t>(first_ + i)];
-        auto info = buff_info(host, b, true);
-        const auto* s = info ? c.spell_table().get(b.spell) : nullptr;
-        if (!s) return info;
+        const auto* s = b.empty() ? nullptr : c.spell_table().get(b.spell);
+        if (!s) return std::nullopt;
+        auto info = buff_info(c, b, *s, true);
         // CBuffWindow::PostDraw @0x6426a0: the buff window (type 0) by CSpellDisplayManager +0x40..+0x42, the
         // song window (type 1, ShortDurationBuffWindow) by +0x43..+0x45. The counters and hits come from all of
         // the local player's effects (CharacterZoneClient::GetMaxEffects).
@@ -552,18 +553,31 @@ public:
         bool songs = first_ == game::kLongBuffSlots;
         std::span<const game::BuffSlot> effects(buffs.data(), buffs.size());
         if ((overlays & kBuffTimerOverlay) && c.client_option(songs ? O::ShowSongTimer : O::ShowBuffTimer))
-            info->timer = game::buff_time_overlay(*s, info->ms_left);
-        if ((overlays & kBuffCounterOverlay) && c.client_option(songs ? O::ShowSongCounters : O::ShowBuffCounters))
-            info->counter = game::buff_counter_overlay(game::spell_counters(*s, effects));
-        if ((overlays & kBuffLimitOverlay) && c.client_option(songs ? O::ShowSongLimitUse : O::ShowBuffLimitUse))
-            info->limit = game::buff_limit_overlay(*s, effects);
+            info.timer = game::buff_time_overlay(*s, info.ms_left);
+        if (overlays & kBuffPresentationDetails) {
+            // A zone-in list supplies remaining ticks, not the original applied duration. Use the spell's
+            // nominal duration at the buff's recorded level, bounded by the time the server actually sent.
+            if (info.ms_left >= 0) {
+                const auto ticks = host.character ? host.character->spell_duration(*s, b.level) : 0;
+                info.nominal_ms = std::max(static_cast<std::int64_t>(std::max(ticks, b.tics)) * 6000, info.ms_left);
+            }
+            const std::span<const game::BuffSlot> slot(&b, 1);
+            if ((overlays & kBuffCounterOverlay) && b.counters_known)
+                info.counter = game::buff_counter_overlay(game::spell_counters(*s, slot));
+            if (overlays & kBuffLimitOverlay) info.limit = game::buff_limit_overlay(*s, slot);
+        } else {
+            if ((overlays & kBuffCounterOverlay) && c.client_option(songs ? O::ShowSongCounters : O::ShowBuffCounters))
+                info.counter = game::buff_counter_overlay(game::spell_counters(*s, effects));
+            if ((overlays & kBuffLimitOverlay) && c.client_option(songs ? O::ShowSongLimitUse : O::ShowBuffLimitUse))
+                info.limit = game::buff_limit_overlay(*s, effects);
+        }
         // CBuffWindow::OnProcessFrame: the fade under 19 s, except a bard's own short song (the profile's class).
         bool short_song = false;
-        if (info->ms_left > 0 && info->ms_left / 1000 < 19 && host.character) {
+        if (info.ms_left > 0 && info.ms_left / 1000 < 19 && host.character) {
             std::uint8_t cls = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
             short_song = c.bard_cast_bard(*s, cls) && host.character->spell_duration(*s, b.level, true) < 4;
         }
-        info->fade = game::buff_fade(info->ms_left, now_ms(), short_song);
+        info.fade = game::buff_fade(info.ms_left, now_ms(), short_song);
         return info;
     }
 

@@ -618,6 +618,8 @@ API 1.13 adds:
   bar's settings are read from changes: the pack's settings (`ui.SetSetting`, a character's file loaded), the
   character's UI.ini and the paging rules. A pack that keeps what it read reads again only when it changed; a bar's
   shown state is the window's own and is not counted.
+- `hs.UI.hotbars.Context([into])` refills and returns a plain `into` table when supplied.
+  Without it the call returns a fresh table.
 - `hs.UI.character.PulsingSong()` (flat `hs.PulsingSong`), a Hailstone extension: `spellId, name` for the local
   bard's repeating song after the initial cast, or nil during the initial cast, after the song ends and outside the
   zone. The spell-bar refresh confirms that the song pulses; when the server sends none, the client goes by the cast

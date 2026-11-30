@@ -328,8 +328,14 @@ hs.GemInfo = function(_, id, info)
   info.shown = id == 'CSPW_Spell0'
   if info.shown then
     info.tex, info.tooltip, info.left = testSpellIcon, 'Courage', fake.recast
+    info.overlay = fake.recast > 0 and 0.625 or nil
   end
   return info
+end
+local placeOverlay = hs.GemOverlay
+hs.GemOverlay = function(win, id, y0, y1, fraction)
+  gemFraction = fraction
+  return placeOverlay(win, id, y0, y1, fraction)
 end
 local setTooltip = ui.SetTooltip
 ui.SetTooltip = function(text)
@@ -350,12 +356,14 @@ end
         };
         r.mouse_to(r.centre(modern ? "##CSPW_Spell0" : "##gem"));
         CHECK(shows("1m 02s"));
+        CHECK(r.truth("gemFraction == 0.625"));
         r.run("fake.recast = 1");
         r.s->frames(2);
         CHECK(shows("1s"));
-        r.run("fake.recast = 0");
+        r.run("fake.recast = 0; gemFraction = nil");
         r.s->frames(2);
         CHECK(shows(""));
+        CHECK(r.truth("gemFraction == nil"));
         CHECK(r.no_errors());
     }
 }
@@ -527,8 +535,15 @@ end
 local gemInfo = hs.GemInfo
 hs.GemInfo = function(win, id, info)
   info = gemInfo(win, id, info)
-  if id == "CSPW_Spell0" then info.tex, info.tooltip = testSpellIcon, "Spirit of Wolf" end
+  if id == "CSPW_Spell0" then
+    info.tex, info.tooltip, info.left = testSpellIcon, gemSpell or "Spirit of Wolf", gemRecast
+  end
   return info
+end
+local tooltip = ui.SetTooltip
+ui.SetTooltip = function(text)
+  if testSpellGemsWindow() then gemTooltip = text end
+  return tooltip(text)
 end
 local clickChild = hs.ClickChild
 hs.ClickChild = function(win, id, phase)
@@ -600,6 +615,21 @@ end
     auto book = r.centre("##book");
     CHECK(book.x == first.x + 12 * 45);
     CHECK(book.y == first.y);
+
+    r.run("gemRecast = 1400");
+    r.mouse_to(first);
+    CHECK(r.truth("gemTooltip == 'Spirit of Wolf\\nRecast in 2s'"));
+    r.run("gemRecast = 600");
+    r.s->frames(1);
+    CHECK(r.truth("gemTooltip == 'Spirit of Wolf\\nRecast in 1s'"));
+    r.run("gemSpell = 'Greater Wolf Form'");
+    r.s->frames(1);
+    CHECK(r.truth("gemTooltip == 'Greater Wolf Form\\nRecast in 1s'"));
+    r.run("gemRecast = 0");
+    r.s->frames(1);
+    CHECK(r.truth("gemTooltip == 'Greater Wolf Form'"));
+    r.run("gemSpell = nil");
+    r.mouse_to(ImVec2(1, 1));
 
     // An old saved Vertical still uses a single column of unchanged size.
     r.run("ui.SetSetting('hud.vertical.CastSpellWnd', '1')");

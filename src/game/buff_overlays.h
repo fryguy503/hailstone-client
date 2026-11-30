@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "game/counter_spas.h"
 
@@ -36,6 +37,7 @@ SpellCounters spell_counters(const SpellData& spell, std::span<const BuffSlot> e
 struct BuffOverlayText {
     std::string text;
     std::uint32_t argb = 0xffffffff;
+    std::string_view counter_type; // short cure type label; empty for other overlays
 };
 
 // CBuffWindow_DrawBuffTimeOverlays: nothing for a spell without a duration formula (EQ_Spell +0x1c) or under a

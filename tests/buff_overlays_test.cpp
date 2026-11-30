@@ -73,6 +73,7 @@ TEST_CASE("buff counter overlay: the original's pick and colours") {
     REQUIRE(o);
     CHECK(o->text == "3");
     CHECK(o->argb == 0xffffff00); // disease
+    CHECK(o->counter_type == "D");
     // Corruption with a base in 1..999998 starts the pick with its counters left; a later base below that value
     // takes over (the base is compared with the value).
     c.base = {4, 5, 0, 0};
@@ -84,14 +85,17 @@ TEST_CASE("buff counter overlay: the original's pick and colours") {
     o = game::buff_counter_overlay(c);
     CHECK(o->text == "3");
     CHECK(o->argb == 0xffff8c00); // corruption
+    CHECK(o->counter_type == "Co");
     c.base = {0, 0, 9, 3};
     c.left = {0, 0, 4, 1};
     o = game::buff_counter_overlay(c);
     CHECK(o->text == "1"); // curse 4 picked, then poison's base 3 < 4
     CHECK(o->argb == 0xff00ff00);
+    CHECK(o->counter_type == "P");
     c.base = {0, 0, 9, 0};
     o = game::buff_counter_overlay(c);
     CHECK(o->argb == 0xffff0000); // curse
+    CHECK(o->counter_type == "C");
     // A corruption base past 999998 leaves 999999, drawn when nothing else takes over.
     c.base = {1000000, 0, 0, 0};
     c.left = {5, 0, 0, 0};

@@ -102,7 +102,7 @@ struct Child {
 struct BuffInfo {
     std::uint32_t spell = 0;
     std::int64_t ms_left = 0; // < 0: permanent
-    std::string name;
+    std::string_view name; // borrows the connection's spell table for this synchronous read
     bool beneficial = true;
     // What CBuffWindow::PostDraw draws over the button (game/buff_overlays.h): the buff and song windows only,
     // each when its option is on.
@@ -111,11 +111,13 @@ struct BuffInfo {
     double fade = 1.0;
     // A removable pet buff's entity and wire slot, so a menu can verify its selection before acting.
     std::uint32_t pet = 0, pet_slot = 0;
+    std::optional<std::int64_t> nominal_ms; // duration estimate for Modern's progress tracks
 };
 // The overlays StockWindow::buff fills in (`overlays`, a mask of these): each costs a format or a look at every effect,
 // so a window works out only those its caller asks for.
 inline constexpr unsigned kBuffTimerOverlay = 1, kBuffCounterOverlay = 2, kBuffLimitOverlay = 4;
 inline constexpr unsigned kBuffAllOverlays = kBuffTimerOverlay | kBuffCounterOverlay | kBuffLimitOverlay;
+inline constexpr unsigned kBuffPresentationDetails = 8;
 
 struct HotButtonInfo {
     std::string kind = "empty"; // "spell", "item", "button", "empty"

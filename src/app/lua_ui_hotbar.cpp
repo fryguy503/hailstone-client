@@ -13,6 +13,7 @@
 #include <lua.hpp>
 
 #include "app/actions_ui.h"
+#include "app/lua_ui_record.h"
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
 #include "game/hot_button_sets.h"
@@ -426,10 +427,10 @@ int HotBarCheckRange(lua_State* L) {
     return 0;
 }
 
-// context = hs.UI.hotbars.Context()   -- what the paging rules test now: shift, ctrl, alt, combat, pet, target.
+// context = hs.UI.hotbars.Context([into])   -- the current paging context: shift, ctrl, alt, combat, pet, target.
 int HotBarContext(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
-    lua_createtable(L, 0, 6);
+    record::push(L, 1, 6);
     auto put = [L](const char* key, bool value) {
         lua_pushboolean(L, value);
         lua_setfield(L, -2, key);

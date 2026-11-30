@@ -20,6 +20,7 @@
 
 #include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
+#include "ui/text_floor.h"
 #include "ui/texture_ids.h"
 #include "scratch_dir.h"
 
@@ -318,6 +319,11 @@ TEST_CASE("Lua UI: GetIO gives one read-only table, its values the frame's") {
             lua.frame();
             ImGui::Render();
         }
+        CHECK(lua.run_for_test("", "fontBefore = ui.GetIO().fontRevision; return type(fontBefore)") == "number");
+        const float previous_floor = hailstone::ui::text_floor_px();
+        hailstone::ui::set_text_floor_px(previous_floor + 1);
+        CHECK(lua.run_for_test("", "return ui.GetIO().fontRevision ~= fontBefore") == "true");
+        hailstone::ui::set_text_floor_px(previous_floor);
         REQUIRE(luaL_dostring(L, "return frames[1].same and frames[2].same, frames[1].ctrl, frames[2].ctrl, "
                                  "frames[1].width, frames[2].width, rawequal(frames[1].t, frames[2].t) and "
                                  "not frames[1].write and frames[1].wrote and getmetatable(frames[1].t) == false") ==

@@ -35,7 +35,7 @@ local function drawGem(g, x0, y0, size, alpha, filled)
   local info
   if filled then
     info = gemInfo[g]
-    info.top = info.overlay and API.spells.GemOverlay(GEMS, GEM_IDS[g], y0, y1) or nil
+    info.top = info.overlay and API.spells.GemOverlay(GEMS, GEM_IDS[g], y0, y1, info.overlay) or nil
   else
     info = API.spells.GemInfo(GEMS, GEM_IDS[g], gemInfo[g], y0, y1)
   end

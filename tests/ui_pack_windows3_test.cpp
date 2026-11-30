@@ -2,6 +2,354 @@
 #include <doctest/doctest.h>
 
 #include "ui_pack_session.h"
+#include "core/frame_sections.h"
+#include "game/counter_spas.h"
+#include "mq_test_world.h"
+
+TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and keeps separate character settings") {
+    test::ScratchDir scratch("ui_pack_buff_song_manager");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_character_settings(dir / "character-modern.txt");
+    s.lua.set_entry_scripts({"menus.lua", "buffmanager.lua", "buffs.lua", "songs.lua"});
+    s.lua.set_setting("hud.buffLayout.BuffWindow", "vertical");
+    s.lua.set_setting("hud.buffNames.BuffWindow", "1");
+    s.lua.set_setting("hud.buffHideTime.BuffWindow", "1");
+    s.frames(2);
+    REQUIRE(s.api.replaces("BuffSongBarManagerWindow"));
+    CHECK_FALSE(s.api.shown("BuffSongBarManagerWindow"));
+    REQUIRE(s.api.click_child("EQMainWnd", "EQButton", "left"));
+    auto run = [&](const char* code) {
+        INFO(code);
+        lua_State* lua = s.lua.state();
+        const int rc = luaL_dostring(lua, code);
+        REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+    };
+    run(R"lua(
+        local root = assert(hs.UI.menus.Cascades()[1])
+        for row, item in ipairs(root.items) do
+          if item.text == 'Buff & Song Bar Manager' then hs.UI.menus.CascadeClick(1, row); return end
+        end
+        error('manager is missing from the EQ menu')
+    )lua");
+    CHECK(s.api.shown("BuffSongBarManagerWindow"));
+    s.frames(2);
+    const auto* manager = ImGui::FindWindowByName("Buff & Song Bar Manager##hailstone");
+    REQUIRE(manager);
+    CHECK(manager->Active);
+    run(R"lua(
+        local C = dofile('lib/buffconfig.lua')
+        local buffs, songs = table.unpack(C.Windows)
+        local legacy = C.Read(buffs)
+        assert(legacy.layout == 'list' and legacy.names and legacy.timer == 'off')
+        assert(not C.HasCustom(buffs) and not C.HasCustom(songs))
+        local numbered = C.Preset(buffs, 'Numbered Spell List')
+        assert(numbered.slotPlace == 'leading' and numbered.names and not numbered.progress and numbered.timer == 'off')
+        local full = C.Preset(songs, 'Full-Width Countdown')
+        assert(full.trackWidth == 'row' and full.trackPlace == 'behind' and full.trackDualContrast)
+        assert(full.trackFillSource == 'status' and C.Preset(buffs, 'Full-Width Countdown').trackFillSource == 'fixed')
+        assert(C.Normalize(songs, {progress = true, trackFill = '#a8edcf'}).trackFillSource == 'fixed')
+        assert(#C.Presets == 13 and C.Sample(buffs, 'mixed')[4].slot == 5)
+        full.trackTemplate = '{name} = 100%; {time}'
+        full.trackX, full.good = -12, '#12AABB'
+        assert(C.Write(songs, full) and ui.FlushSettings())
+        local saved = C.Read(songs)
+        assert(saved.trackTemplate == full.trackTemplate and saved.trackX == -12 and saved.good == '#12aabb')
+        assert(saved.trackFillSource == 'status' and C.Read(buffs).trackFillSource == 'fixed')
+        assert(C.Read(buffs).timer == 'off' and not C.HasCustom(buffs))
+        local prior = C.Stored(songs)
+        assert(C.Write(songs, C.Default(songs)) and C.Restore(songs, prior))
+        assert(C.Read(songs).preset == 'Full-Width Countdown')
+    )lua");
+    s.frames(2);
+    for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
+    CHECK(s.lua.load_status().errors.empty());
+}
+
+TEST_CASE("UI packs (modern): Buff and Song bars reuse the Lua records of stable effects") {
+    test::ScratchDir scratch("ui_pack_buff_song_allocations");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_character_settings(dir / "character-modern.txt");
+    s.lua.set_entry_scripts({"buffmanager.lua", "buffs.lua", "songs.lua"});
+
+    auto spells = std::make_shared<game::SpellTable>();
+    auto& buffs = net::GameConnectionTestAccess::spells(s.conn).buffs;
+    std::string spell_lines;
+    for (int i = 0; i < 24; ++i) {
+        const auto spell = static_cast<std::uint32_t>(7000 + i);
+        const auto slot = static_cast<std::size_t>(i < 16 ? i : game::kLongBuffSlots + i - 16);
+        std::vector<std::string> columns(237, "0");
+        for (int c = 86; c <= 97; ++c) columns[static_cast<std::size_t>(c)] = "254";
+        columns[0] = std::to_string(spell);
+        columns[1] = "A long protective enchantment for a mountain encampment " + std::to_string(i);
+        columns[16] = "3";
+        columns[17] = "600";
+        columns[83] = "1";
+        if (i == 0) {
+            columns[20] = "20";
+            columns[86] = std::to_string(game::kSpaDiseaseCounter);
+            columns[176] = "20";
+        }
+        for (std::size_t c = 0; c < columns.size(); ++c) {
+            if (c != 0) spell_lines += '^';
+            spell_lines += columns[c];
+        }
+        spell_lines += '\n';
+        buffs[slot].spell = spell;
+        buffs[slot].tics = 300;
+        buffs[slot].received_ms = net::GameConnection::now_ms();
+    }
+    REQUIRE(spells->parse(spell_lines) == 24);
+    s.conn.set_spell_table_for_test(spells);
+
+    auto run = [&](const char* code) {
+        lua_State* lua = s.lua.state();
+        const int rc = luaL_dostring(lua, code);
+        REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+    };
+    constexpr int kFrames = 60;
+    auto measured = [&](const char* phase, std::size_t tray_limit, std::size_t manager_limit, bool edit_unrelated = false) {
+        INFO(phase);
+        s.frames(20);
+        core::frame_sections::current_bytes().clear();
+        for (int frame = 0; frame < kFrames; ++frame) {
+            if (edit_unrelated) s.lua.set_setting("hud.audit.unrelated", std::to_string(frame));
+            s.frames(1);
+        }
+        const auto sections = core::frame_sections::take_bytes();
+        auto measured_window = [&](std::string_view name) {
+            const auto found = std::find_if(sections.begin(), sections.end(), [name](const auto& row) {
+                return row.first == name;
+            });
+            REQUIRE(found != sections.end());
+            return found->second;
+        };
+        const auto buff_bytes = measured_window("Lua window Buffs");
+        const auto song_bytes = measured_window("Lua window Songs");
+        const auto manager_bytes = measured_window("Lua window Buff & Song Bar Manager");
+        CAPTURE(buff_bytes);
+        CAPTURE(song_bytes);
+        CAPTURE(manager_bytes);
+        CHECK(buff_bytes < kFrames * tray_limit);
+        CHECK(song_bytes < kFrames * tray_limit);
+        CHECK(manager_bytes < kFrames * manager_limit);
+        CHECK(s.lua.load_status().errors.empty());
+    };
+
+    s.api.show("BuffWindow", false);
+    s.api.show("ShortDurationBuffWindow", false);
+    measured("both trays closed", 64, 64);
+    s.api.show("BuffWindow", true);
+    s.api.show("ShortDurationBuffWindow", true);
+    measured("visible legacy layout with 16 buffs and eight songs", 128, 64);
+    measured("legacy layout while unrelated settings change", 128, 64, true);
+    const auto* buff_tray = ImGui::FindWindowByName("###modern.BuffWindow");
+    const auto* song_tray = ImGui::FindWindowByName("###modern.ShortDurationBuffWindow");
+    REQUIRE(buff_tray);
+    REQUIRE(song_tray);
+    CHECK(buff_tray->Active);
+    CHECK(song_tray->Active);
+    run(R"lua(
+        local C = dofile("lib/buffconfig.lua")
+        local buffs, songs = table.unpack(C.Windows)
+        assert(C.Write(buffs, C.Preset(buffs, "Numbered Spell List")))
+        assert(C.Write(songs, C.Preset(songs, "Full-Width Countdown")))
+        assert(C.Live(buffs).names and C.Live(songs).progress)
+    )lua");
+    measured("applied presets", 128, 64);
+    run(R"lua(
+        local C = dofile("lib/buffconfig.lua")
+        local buffs, songs = table.unpack(C.Windows)
+        local list, bars = C.Read(buffs), C.Read(songs)
+        list.width, bars.width = 350, 390
+        bars.trackText, bars.trackTemplate = "custom", "{slot} {name} while the enchantment timer reads {time}"
+        assert(C.Write(buffs, list) and C.Write(songs, bars))
+        local liveList, liveBars = C.Live(buffs), C.Live(songs)
+        ui.SetSetting("hud.audit.unrelated", "before")
+        assert(C.Live(buffs) == liveList and C.Live(songs) == liveBars)
+    )lua");
+    measured("clipped names and countdown text while unrelated settings change", 128, 64, true);
+    s.api.show("BuffWindow", false);
+    s.frames(2);
+    buffs[0].tics = 8;
+    buffs[0].received_ms = net::GameConnection::now_ms();
+    s.api.show("BuffWindow", true);
+    s.frames(2);
+    run(R"lua(
+        local first = modern_buff_tray.LiveItems("BuffWindow", true)[1]
+        assert(first and first.spell == 7000 and first.totalMs == 48000)
+    )lua");
+    s.api.show("BuffSongBarManagerWindow", true);
+    measured("manager Design preview open", 128, 256);
+    const auto* manager = ImGui::FindWindowByName("Buff & Song Bar Manager##hailstone");
+    REQUIRE(manager);
+    CHECK(manager->Active);
+    s.api.show("BuffSongBarManagerWindow", false);
+    s.frames(1);
+    s.lua.set_setting("test.buffManager.demo", "1");
+    s.lua.set_setting("test.buffManager.view", "presets");
+    s.api.show("BuffSongBarManagerWindow", true);
+    measured("manager Presets gallery open", 128, 256);
+    CHECK(manager->Active);
+    run(R"lua(
+        local C = dofile("lib/buffconfig.lua")
+        local buffs = C.Windows[1]
+        assert(C.Restore(buffs, ""))
+        ui.SetSetting("hud.buffNames.BuffWindow", "1")
+        assert(C.Live(buffs).legacy and C.Live(buffs).names)
+        ui.SetSetting("hud.buffNames.BuffWindow", "")
+        assert(not C.Live(buffs).names)
+    )lua");
+
+    s.api.show("BuffSongBarManagerWindow", false);
+    s.api.show("BuffWindow", false);
+    s.api.show("ShortDurationBuffWindow", false);
+    s.conn.set_client_option_for_session(game::ClientOption::ShowBuffCounters, 1);
+    s.conn.set_client_option_for_session(game::ClientOption::ShowBuffLimitUse, 1);
+    buffs[1] = buffs[0]; // two copies of one spell with distinct counters and hits
+    buffs[0].counters_known = buffs[1].counters_known = true;
+    buffs[0].slot_data[0] = 3;
+    buffs[1].slot_data[0] = 5;
+    buffs[0].num_hits = 11;
+    buffs[1].num_hits = 7;
+    lua_pushlightuserdata(s.lua.state(), &s);
+    lua_setglobal(s.lua.state(), "buffTestTexture");
+    run(R"lua(
+        function checkBuffPresentations(managedFirst, secondCounter)
+            local tray = modern_buff_tray
+            local window = 'BuffWindow'
+            local art, slot = hs.UI.windows.ChildArt, hs.UI.buffs.Slot
+            local artCalls, slotCalls = 0, 0
+            hs.UI.windows.ChildArt = function(w, child, part)
+                assert(w == window and part == 'decal')
+                artCalls = artCalls + 1
+                local index = tonumber(child:match('^Buff(%d+)$'))
+                return buffTestTexture, index, 0.25, index + 0.5, 0.75
+            end
+            hs.UI.buffs.Slot = function(...)
+                slotCalls = slotCalls + 1
+                return slot(...)
+            end
+            local a = tray.LiveItems(window, managedFirst)
+            local b = tray.LiveItems(window, not managedFirst)
+            assert(a == tray.LiveItems(window, managedFirst) and b == tray.LiveItems(window, not managedFirst))
+            hs.UI.windows.ChildArt, hs.UI.buffs.Slot = art, slot
+            assert(artCalls == 16 and slotCalls == 84, ('art %d, slots %d'):format(artCalls, slotCalls))
+            local legacy, managed = a, b
+            if managedFirst then legacy, managed = b, a end
+            assert(legacy ~= managed and legacy[1] ~= managed[1])
+            assert(legacy[1].counter == '8' and legacy[2].counter == '8')
+            assert(legacy[1].limit == '7' and legacy[2].limit == '7')
+            assert(managed[1].counter == '3' and managed[1].counterType == 'D')
+            assert(managed[2].counter == secondCounter and managed[2].counterType == (secondCounter and 'D'))
+            assert(managed[1].limit == '11' and managed[2].limit == '7')
+            assert(managed[1].totalMs == 48000 and legacy[1].totalMs <= managed[1].totalMs)
+            for i = 1, 16 do
+                local l, m = legacy[i], managed[i]
+                assert(l.name == m.name and l.spell == m.spell)
+                assert(m.tex == buffTestTexture and l.tex == m.tex)
+                assert(l.u0 == i - 1 and l.u0 == m.u0 and l.u1 == m.u1 and l.v0 == m.v0 and l.v1 == m.v1)
+            end
+        end
+    )lua");
+    s.frames(1);
+    run("checkBuffPresentations(false, '5')");
+    buffs[1].counters_known = false;
+    s.frames(1);
+    run("checkBuffPresentations(true, nil)");
+}
+
+TEST_CASE("UI packs (modern): Buff and Song labels expand only the template tokens they use") {
+    test::ScratchDir scratch("ui_pack_buff_song_templates");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_entry_scripts({"buffs.lua", "songs.lua"});
+    s.frames(2);
+    auto run = [&](const char* code) {
+        INFO(std::string(code));
+        lua_State* lua = s.lua.state();
+        const int rc = luaL_dostring(lua, code);
+        INFO(std::string(rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+        REQUIRE(rc == LUA_OK);
+    };
+    run(R"lua(
+        local Tray = dofile('lib/bufftray.lua')
+        local C = dofile('lib/buffconfig.lua')
+        local window = C.Windows[1]
+        local cfg = C.Preset(window, 'Full-Width Countdown')
+        cfg.trackText, cfg.trackDualContrast, cfg.timerFormat = 'custom', false, 'seconds'
+        cfg.width, cfg.permanent = 400, false
+        cfg.trackTemplate = '{{name}} {time0} {TIME} { time } {other} {slot}'
+        local item = { slot = 2, name = 'Guard', ms = 16000, good = true, totalMs = 32000 }
+        local items = { item }
+        local gsub = string.gsub
+        local draw = ui.DrawText
+        buffLabelTest = { cfg = cfg, item = item, expansions = 0, text = {} }
+        local test = buffLabelTest
+        string.gsub = function(source, pattern, ...)
+            if pattern == '{(%a+)}' then test.expansions = test.expansions + 1 end
+            return gsub(source, pattern, ...)
+        end
+        ui.DrawText = function(x, y, r, g, b, a, text, ...)
+            test.text[text] = true
+            return draw(x, y, r, g, b, a, text, ...)
+        end
+        ui.window('Buff template fixture', function()
+            test.text = {}
+            ui.SetNextWindowSize(1200, 200)
+            ui.Begin('Buff template fixture')
+            local x, y = ui.GetCursorScreenPos()
+            Tray.Preview(window, cfg, items, x, y, 1100, 150)
+            ui.End()
+        end)
+        function checkBuffLabel(count, text)
+            assert(test.expansions == count, ('actual expansions %d, expected %d'):format(test.expansions, count))
+            assert(test.text[text], 'missing drawn text: ' .. text)
+        end
+    )lua");
+    s.frames(2);
+    run("checkBuffLabel(1, '{Guard} {time0} {TIME} { time } {other} 2'); buffLabelTest.item.ms = 15000");
+    s.frames(1);
+    run("checkBuffLabel(1, '{Guard} {time0} {TIME} { time } {other} 2'); buffLabelTest.item.name = 'Ward'");
+    s.frames(1);
+    run("checkBuffLabel(2, '{Ward} {time0} {TIME} { time } {other} 2'); buffLabelTest.cfg.trackTemplate = '{{time}} {slot} {time}'");
+    s.frames(1);
+    run("checkBuffLabel(3, '{15s} 2 15s'); buffLabelTest.item.name = 'Aura'");
+    s.frames(1);
+    run("checkBuffLabel(3, '{15s} 2 15s'); buffLabelTest.item.ms = 14000");
+    s.frames(1);
+    run("checkBuffLabel(4, '{14s} 2 14s'); buffLabelTest.cfg.trackTemplate = '{name} {time} {name}'");
+    s.frames(1);
+    run("checkBuffLabel(5, 'Aura 14s Aura'); buffLabelTest.cfg.trackTemplate = 'Øverall 100% {slot}'");
+    s.frames(1);
+    run("checkBuffLabel(6, 'Øverall 100% 2'); buffLabelTest.item.name, buffLabelTest.item.ms = 'Light', -1");
+    s.frames(1);
+    run("checkBuffLabel(6, 'Øverall 100% 2'); buffLabelTest.cfg.trackTemplate = '{slot} {name} {time}'");
+    s.frames(1);
+    run("checkBuffLabel(7, '2 Light '); buffLabelTest.cfg.permanent = true");
+    s.frames(1);
+    run("checkBuffLabel(8, '2 Light ∞')");
+    CHECK(s.lua.load_status().errors.empty());
+}
 
 TEST_CASE("UI packs: server shroud catalogs and storage draw in both packs") {
     for (const char* pack : {"modern", "gamepad"}) {

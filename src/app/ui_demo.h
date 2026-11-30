@@ -21,7 +21,8 @@ namespace hailstone::ui { class UiTextures; }
 namespace hailstone::app {
 
 enum class DemoScreen { Login, Servers, Characters, NoCharacters, Loading, InGame, Items,
-                        ClientChat, ClientChatExpanded, HotbarManager, UnitFrames };
+                        ClientChat, ClientChatExpanded, HotbarManager, BuffSongManager, BuffSongPresets,
+                        BuffSongPositions, BuffSongOverlay, BuffSongHud, UnitFrames };
 
 // Parses the --ui-demo screen names.
 bool parse_demo_screen(std::string_view name, DemoScreen& out);
@@ -46,8 +47,8 @@ public:
     bool quit_requested() const { return quit_; }
     // Item icons for the items screen (optional; needs the game files).
     void set_item_icons(ui::ItemIconCache* icons) { item_icons_ = icons; }
-    bool hotbar_demo() const { return screen_ == DemoScreen::HotbarManager; }
-    void set_hotbar_textures(ui::UiTextures* textures);
+    bool uses_modern_textures() const;
+    void set_modern_textures(ui::UiTextures* textures);
 
 private:
     struct ModernPreview;

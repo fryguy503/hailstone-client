@@ -356,7 +356,9 @@ void usage() {
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
         "                     density and opacity\n"
         "  --ui-demo SCREEN   developer UI demo: login, servers, chars, nochars, loading, game, items,\n"
-        "                     client-chat, client-chat-expanded, hotbar-manager, or unit-frames\n"
+        "                     client-chat, client-chat-expanded, hotbar-manager, buff-song-manager,\n"
+        "                     buff-song-presets, buff-song-positions, buff-song-overlay, buff-song-hud,\n"
+        "                     or unit-frames\n"
         "  --ui-scale S       UI scale (default: the display's content scale)\n"
         "  --no-audio         never open an audio device (sound settings: audio.* in hailstone.ini)\n"
         "  --validation       enable the Vulkan validation layer\n"
@@ -1234,14 +1236,14 @@ int main(int argc, char** argv) {
         // Item icons for the demo's items screen; destroyed before the ImGui layer.
         std::unique_ptr<GameDir> icon_game;
         std::unique_ptr<ui::ItemIconCache> item_icons;
-        std::unique_ptr<ui::UiTextures> hotbar_textures;
+        std::unique_ptr<ui::UiTextures> modern_textures;
         if (ui_demo && !opts.game_dir.empty()) {
             icon_game = std::make_unique<GameDir>(open_game_dir(opts.game_dir, opts.classic_dir));
             item_icons = std::make_unique<ui::ItemIconCache>(vk, *icon_game);
             ui_demo->set_item_icons(item_icons.get());
-            if (ui_demo->hotbar_demo()) {
-                hotbar_textures = std::make_unique<ui::UiTextures>(vk, *icon_game);
-                ui_demo->set_hotbar_textures(hotbar_textures.get());
+            if (ui_demo->uses_modern_textures()) {
+                modern_textures = std::make_unique<ui::UiTextures>(vk, *icon_game);
+                ui_demo->set_modern_textures(modern_textures.get());
             }
         }
 

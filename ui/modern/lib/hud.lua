@@ -345,7 +345,11 @@ local function menu(window, title, opts)
   ui.TextDisabled(title)
   ui.Separator()
   local own = ui.GetSetting("hud.lock." .. window) == "1"
-  if ui.MenuItem(opts.lockLabel or "Lock this frame", own) then ui.SetSetting("hud.lock." .. window, own and "0" or "1") end
+  if opts.localLock then own = opts.localLock() end
+  if ui.MenuItem(opts.lockLabel or "Lock this frame", own) then
+    if opts.setLocalLock then opts.setLocalLock(not own)
+    else ui.SetSetting("hud.lock." .. window, own and "0" or "1") end
+  end
   local all = ui.GetSetting("hud.locked") == "1"
   if ui.MenuItem("Lock all frames", all) then ui.SetSetting("hud.locked", all and "0" or "1") end
   local layout = hud.Unlocked()

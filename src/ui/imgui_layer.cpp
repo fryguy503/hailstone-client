@@ -35,6 +35,7 @@ void check_vk(VkResult r) {
 // here the Arial-class font found below.
 constexpr std::array<float, 7> kUiFontSizes = {0, 10, 12, 13, 14, 16, 20};
 std::array<ImFont*, 7> g_ui_fonts{};
+std::uint32_t g_ui_font_revision = 0;
 // The font list a chat window's font indexes (/chatfontsize 0..10, CChatWindow::SetChatFont: CXWndManager +0x118):
 // EQGraphicsDX9's font table @0x100b2100, Arial at these cell heights, fonts 5, 6 and 10 bold (weight 700; the
 // others 100 or 0, drawn regular).
@@ -323,6 +324,7 @@ ImGuiLayer::~ImGuiLayer() {
 }
 
 void ImGuiLayer::build_fonts() {
+    ++g_ui_font_revision;
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
     // The next frame takes its base size from the new atlas's first font, as the first frame did: ImGui keeps the size
@@ -457,7 +459,7 @@ void ImGuiLayer::set_min_text_size(float points) {
     points = std::max(points, 0.0f);
     if (points == min_text_points_) return;
     min_text_points_ = points;
-    g_text_floor_px = std::round(min_text_points_ * scale_);
+    set_text_floor_px(std::round(min_text_points_ * scale_));
     fonts_dirty_ = true; // the UI and name plate fonts are built no smaller
 }
 
@@ -693,8 +695,14 @@ bool keyboard_for_ui(int requested) {
 }
 
 float ui_scale() { return g_ui_scale; }
+std::uint32_t ui_font_revision() { return g_ui_font_revision; }
 float text_floor_px() { return g_text_floor_px; }
-void set_text_floor_px(float px) { g_text_floor_px = std::max(px, 0.0f); }
+void set_text_floor_px(float px) {
+    px = std::max(px, 0.0f);
+    if (g_text_floor_px == px) return;
+    g_text_floor_px = px;
+    ++g_ui_font_revision;
+}
 void set_ui_scale(float scale) { g_ui_scale = scale; }
 
 ImFont* chat_font(int index) {

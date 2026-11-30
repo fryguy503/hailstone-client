@@ -415,7 +415,8 @@ struct UiApi::Impl {
         if (!host.keep_cpp_windows) offered = [&](int command) { return menu_command_offered(command, replaces); };
         const bool profiles = layout_profiles_ready() && replaces("LayoutProfilesWindow");
         const bool hotbars = host.trusted_ui && replaces("HotbarManagerWindow");
-        cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, profiles, hotbars);
+        const bool buff_bars = host.trusted_ui && replaces("BuffSongBarManagerWindow");
+        cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, profiles, hotbars, buff_bars);
     }
 
     explicit Impl(UiHost& h) : host(h) {
@@ -1004,7 +1005,7 @@ bool may_replace(std::string_view name, const UiHost& host) {
     static constexpr std::string_view kPackOnly[] = {
         "PluginConsent", "AddonPolicy", "ServerManagement", "ConfirmationDialogBox", "TradeWnd", "GiveWnd", "QuantityWnd",
         "BazaarConfirmationWnd", "GroupInvite", "RespawnWnd", "LargeDialogWindow", "TaskSelectWnd", "LayoutProfilesWindow",
-        "HotbarManagerWindow"};
+        "HotbarManagerWindow", "BuffSongBarManagerWindow"};
     if (!host.trusted_ui && (name == "PluginConsent" || name == "AddonPolicy" || name == "ServerManagement")) return false;
     if (ui::lua::LuaUi::caller_tag().empty()) return true;
     return std::find(std::begin(kPackOnly), std::end(kPackOnly), name) == std::end(kPackOnly);
@@ -1366,12 +1367,19 @@ int GemTint(lua_State* L) {
     return 4;
 }
 
-// top, r, g, b, a = hs.GemOverlay(name, child, y0, y1)   -- a spell gem's cool-down rectangle (CSpellGemWnd::Draw):
+// top, r, g, b, a = hs.GemOverlay(name, child, y0, y1 [, fraction])   -- a spell gem's cool-down rectangle (CSpellGemWnd::Draw):
 // from `top` to y1 in the colour given; nil while the gem has none
+// Pass GemInfo's overlay fraction from the same gem and frame to place it without reading the child again.
 int GemOverlay(lua_State* L) {
     std::optional<double> overlay;
     std::uint32_t argb = 0;
-    { // the Child gone before the checks below (a failed one longjmps past its destructor)
+    const double fraction = lua_type(L, 5) == LUA_TNUMBER ? lua_tonumber(L, 5) : -1.0;
+    if (fraction >= 0.0 && fraction <= 1.0) {
+        luaL_checkstring(L, 1);
+        luaL_checkstring(L, 2);
+        overlay = fraction;
+        argb = cool_down_color();
+    } else { // the Child gone before the checks below (a failed one longjmps past its destructor)
         StockWindow* w = nullptr;
         Child c = Impl::of(L).child(L, w);
         overlay = c.gem_overlay;
@@ -1544,43 +1552,60 @@ void push_overlay(lua_State* L, const std::optional<game::BuffOverlayText>& o) {
     lua_pushnumber(L, static_cast<double>(c & 0xff) / 255.0);
 }
 
-// spellId, msLeft, name, beneficial, fade [, counter, cr, cg, cb, limit, lr, lg, lb] [, petId, slot] =
-// hs.BuffSlot(name, child [, overlays [, removalDetails]])   -- the buff the button shows, nil if none
+// spellId, msLeft, name, beneficial, fade [, counter, cr, cg, cb, limit, lr, lg, lb] [, petId, slot] [, nominalMs, counterType] =
+// hs.BuffSlot(name, child [, overlays [, removalDetails [, presentationDetails [, previousName]]]]) -- nil for an empty slot
 // msLeft is negative for a permanent buff; fade is
 // the buff / song window's alpha factor for it (under 19 s left it fades out once a second,
 // CBuffWindow::OnProcessFrame; 1 otherwise). With overlays true also the button's counter and limit overlays as
 // hs.BuffOverlay(name, child, "counter") and (..., "limit") give them (each text, r, g, b; nils for none), in the one
 // call; without it they are not worked out. A true fourth argument appends the entity and server slot of a
-// removable pet buff (two nils otherwise).
+// removable pet buff (two nils otherwise). The fifth argument appends nominal duration in ms and the short cure
+// type label. For the player's buff and song trays it also reads overlays from that slot instead of stock options.
+// Pass the previous name to reuse the caller's Lua string when the name is unchanged.
 int BuffSlot(lua_State* L) {
     auto& m = Impl::of(L);
     StockWindow* w = m.window(luaL_checkstring(L, 1));
     const char* child = w ? luaL_checkstring(L, 2) : nullptr;
     const bool overlays = lua_toboolean(L, 3) != 0;
     const bool removal_details = lua_toboolean(L, 4) != 0;
-    auto b = w ? w->buff(m.host, child, overlays ? kBuffCounterOverlay | kBuffLimitOverlay : 0u) : std::nullopt;
+    const bool presentation = lua_toboolean(L, 5) != 0;
+    std::size_t previous_size = 0;
+    const char* previous = lua_type(L, 6) == LUA_TSTRING ? lua_tolstring(L, 6, &previous_size) : nullptr;
+    const unsigned mask = (overlays ? kBuffCounterOverlay | kBuffLimitOverlay : 0u) |
+                          (presentation ? kBuffPresentationDetails : 0u);
+    auto b = w ? w->buff(m.host, child, mask) : std::nullopt;
     if (!b) {
         lua_pushnil(L);
         return 1;
     }
     lua_pushinteger(L, b->spell);
     lua_pushinteger(L, b->ms_left);
-    lua_pushstring(L, b->name.c_str());
+    if (previous && b->name == std::string_view(previous, previous_size)) lua_pushvalue(L, 6);
+    else lua_pushlstring(L, b->name.data(), b->name.size());
     lua_pushboolean(L, b->beneficial);
     lua_pushnumber(L, b->fade);
     if (overlays) {
         push_overlay(L, b->counter);
         push_overlay(L, b->limit);
     }
-    if (!removal_details) return overlays ? 13 : 5;
-    if (b->pet) {
-        lua_pushinteger(L, b->pet);
-        lua_pushinteger(L, b->pet_slot);
-    } else {
-        lua_pushnil(L);
-        lua_pushnil(L);
+    if (removal_details) {
+        if (b->pet) {
+            lua_pushinteger(L, b->pet);
+            lua_pushinteger(L, b->pet_slot);
+        } else {
+            lua_pushnil(L);
+            lua_pushnil(L);
+        }
     }
-    return overlays ? 15 : 7;
+    if (presentation) {
+        if (b->nominal_ms) lua_pushinteger(L, *b->nominal_ms);
+        else lua_pushnil(L);
+        if (b->counter && !b->counter->counter_type.empty()) {
+            const auto type = b->counter->counter_type;
+            lua_pushlstring(L, type.data(), type.size());
+        } else lua_pushnil(L);
+    }
+    return 5 + (overlays ? 8 : 0) + (removal_details ? 2 : 0) + (presentation ? 2 : 0);
 }
 
 // text, r, g, b = hs.BuffOverlay(name, child, which)   -- what a buff window draws over the button, nil if
@@ -2530,10 +2555,14 @@ int UiIniGet(lua_State* L) {
     auto& m = Impl::of(L);
     const char* section = luaL_checkstring(L, 1);
     const char* key = luaL_checkstring(L, 2);
-    auto& v = plugin::lua_keep<std::optional<std::string>>(L); // (across the push: lua_keep.h)
+    // Modern's HUD reads the four fade settings once per frame. Keep the optional value across the push in the
+    // state's scratch box so the first HUD window does not produce four temporary userdata objects.
+    plugin::LuaScratch<std::optional<std::string>> value(L);
+    auto& v = *value;
     plugin::cxx_guard(L, [&] { v = m.layout.get(section, key); });
     if (v) lua_pushlstring(L, v->data(), v->size());
     else lua_pushnil(L);
+    value.release();
     return 1;
 }
 
@@ -2903,6 +2932,9 @@ int CascadeClick(lua_State* L) {
     } else if (cmd && *cmd == kMenuHotbarManager) {
         if (m.host.trusted_ui)
             if (StockWindow* w = m.window("HotbarManagerWindow")) w->set_shown(m.host, true);
+    } else if (cmd && *cmd == kMenuBuffSongBarManager) {
+        if (m.host.trusted_ui)
+            if (StockWindow* w = m.window("BuffSongBarManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd >= kMenuPluginFirst) { // a plugin's entry: its command line, as the plugin
         run_plugin_menu(m.host, static_cast<std::size_t>(*cmd - kMenuPluginFirst));
     } else if (cmd && m.host.run_command) m.host.run_command(*cmd);
@@ -3388,6 +3420,7 @@ void UiApi::clear_layout_profile_undo() {
     if (std::exchange(m.layout_profile_reloading, false)) m.reload_layout = false;
     show("LayoutProfilesWindow", false);
     show("HotbarManagerWindow", false);
+    show("BuffSongBarManagerWindow", false);
 }
 
 const std::filesystem::path& UiApi::layout_file() const { return impl_->layout_file; }

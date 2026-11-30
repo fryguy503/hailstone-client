@@ -42,7 +42,8 @@ for i = 0, GEMS - 1 do
   local id = "CSPW_Spell" .. i
   local heldSpell
   all[i + 1] = {
-    id = id, hit = "##" .. id, n = i + 1, info = {}, ring = { 1, 1, 1, 0.9 }, icon = { radius = 6 },
+    id = id, hit = "##" .. id, n = i + 1, numberText = tostring(i + 1),
+    info = {}, ring = { 1, 1, 1, 0.9 }, icon = { radius = 6 },
     -- (a quick right click forgets the spell only when let go on the gem: slid off, or the gem gone mid-press
     -- (T.RightPressFrame's outside), it does nothing, as a hot button's)
     onClick = function(phase, outside)
@@ -263,6 +264,12 @@ local function altLabels(tiles, n, s)
   ui.Foreground(false)
 end
 
+local function tilePosition(k, x, y, stepX, stepY)
+  local col, row = k % perLine, k // perLine
+  if vert then col, row = row, col end
+  return x + col * stepX, y + row * stepY, col, row
+end
+
 local function body(x, y, w, h, s)
   local inset = PAD * s
   local fontScale
@@ -271,15 +278,14 @@ local function body(x, y, w, h, s)
     s = s * tileScale
     ui.SetWindowFontScale(fontScale * tileScale)
   end
-  local function at(k) -- the k-th tile's corner (0-based)
-    local col, row = k % perLine, k // perLine
-    if vert then col, row = row, col end
-    return x + inset + col * (cellWidth + GAP) * s, y + inset + row * (size + GAP) * s, col, row
-  end
-  local alt = ui.GetIO().alt
   local labelled, hovering = 0, false
+  local firstX, firstY = x + inset, y + inset
+  local stepX, stepY = (cellWidth + GAP) * s, (size + GAP) * s
   local sz = size * s
   local labelWidth = (NAME_SPACE - 12) * s
+  local io = ui.GetIO()
+  local alt = io.alt
+  local fontRevision = names and io.fontRevision
   local lineHeight
   if names then
     local _, lh = T.TextSize("Ag", T.font.small)
@@ -288,7 +294,7 @@ local function body(x, y, w, h, s)
   for k = 1, count do
     local g = gems[k]
     local info = g.info
-    local gx, gy, col, row = at(k - 1)
+    local gx, gy, col, row = tilePosition(k - 1, firstX, firstY, stepX, stepY)
     local tex = info.tex
     if type(tex) ~= "userdata" then tex = nil end
     local ring = nil
@@ -301,15 +307,14 @@ local function body(x, y, w, h, s)
     g.icon.alpha = ia
     T.Icon(gx, gy, sz, s, tex, info.u0, info.v0, info.u1, info.v1, ring, g.icon)
     if tex then
-      -- the refresh: the game's cool-down rectangle, from `top` to the bottom (hs.GemOverlay only while there is
-      -- one: its top is worked out from where the tile is)
-      local top = info.overlay and API.spells.GemOverlay(WINDOW, g.id, gy, gy + sz)
+      -- Place the refresh rectangle with the same fraction read by GemInfo and the game's pixel rounding.
+      local top = info.overlay and API.spells.GemOverlay(WINDOW, g.id, gy, gy + sz, info.overlay)
       if top and top < gy + sz then
         ui.DrawRectFilled(gx, math.max(top, gy), gx + sz, gy + sz, 0, 0, 0, 0.62, 6 * s)
         ui.DrawLine(gx + 2 * s, math.max(top, gy), gx + sz - 2 * s, math.max(top, gy), C.accent[1], C.accent[2], C.accent[3], 0.9, 1.5 * s)
       end
     else
-      T.Text(gx + sz / 2, gy + sz / 2 - 7 * s, tostring(g.n), C.faint, T.font.small, "center")
+      T.Text(gx + sz / 2, gy + sz / 2 - 7 * s, g.numberText, C.faint, T.font.small, "center")
     end
     local tip = info.tooltip
     if alt and tex and tip and tip ~= "" then
@@ -320,8 +325,8 @@ local function body(x, y, w, h, s)
       t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10] = gx, gy, gx + sz, gy + sz, col, row, gx + cellWidth * s, nil
     end
     if names and tip and tip ~= "" then
-      if g.nameSource ~= tip or g.nameWidth ~= labelWidth then
-        g.nameSource, g.nameWidth = tip, labelWidth
+      if g.nameSource ~= tip or g.nameWidth ~= labelWidth or g.fontRevision ~= fontRevision then
+        g.nameSource, g.nameWidth, g.fontRevision = tip, labelWidth, fontRevision
         g.label = T.Fit(tip, labelWidth, T.font.small)
       end
       T.Text(gx + sz + 6 * s, gy + (sz - lineHeight) / 2, g.label, C.text, T.font.small)
@@ -344,7 +349,12 @@ local function body(x, y, w, h, s)
       local t, left = hoverTile, info.left or 0
       t[1], t[2] = g.n, tip:match("^[^\n]*")
       t[3], t[4], t[5], t[6], t[7], t[8], t[9] = gx, gy, gx + sz, gy + sz, col, row, gx + cellWidth * s
-      t[10] = left > 0 and ("Recast in " .. T.LongDuration(left + 999)) or nil
+      local duration = left > 0 and T.LongDuration(left + 999) or nil
+      if g.recastDuration ~= duration then
+        g.recastDuration = duration
+        g.recastLabel = duration and ("Recast in " .. duration) or nil
+      end
+      t[10] = g.recastLabel
       hovering = true
     end
     if T.DragFrom(WINDOW, g.id) then clicked = false end
@@ -356,7 +366,7 @@ local function body(x, y, w, h, s)
     T.RightPressFrame(key, g.onClick, hovered)
   end
   -- the spell book
-  local bx, by = at(count)
+  local bx, by = tilePosition(count, firstX, firstY, stepX, stepY)
   local book = vert and "CSPW_SpellBookV" or "CSPW_SpellBookH"
   local clicked = T.Hit("##book", bx, by, bx + sz, by + sz)
   ui.DrawRectFilled(bx, by, bx + sz, by + sz, C.ink[1], C.ink[2], C.ink[3], 0.05, 6 * s)
