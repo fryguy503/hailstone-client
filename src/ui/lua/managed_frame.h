@@ -39,6 +39,7 @@ struct Descriptor {
     bool follow_presets = true;
     std::vector<Option> options;
     std::optional<Rect> rect;
+    std::uint64_t registration = 0;
     // ui.managed_frame_settings' last decode, kept until the settings revision moves (ui/settings_revision.h: a
     // setting written, a character's file or a layout profile loaded), so a window may read it every frame.
     std::optional<Settings> decoded;

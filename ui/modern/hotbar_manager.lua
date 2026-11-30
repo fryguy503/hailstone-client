@@ -20,6 +20,11 @@ local offsets, placementInputs = {}, {}
 local pages = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }
 local optionalPages = { "None", table.unpack(pages) }
 local gridSizes = { "4 px", "8 px", "16 px" }
+local gridSteps = { 4, 8, 16 }
+local simulationKeys, simulationLabels = { "combat", "pet", "target" }, { "Combat", "Pet", "Target" }
+local previewState, previewGeometry, placementRect = {}, {}, {}
+local previewedPage
+local profileNames, profileOptions = nil, { "Modern default" }
 local lastSeen = {}
 local titleDrag
 local barNames = {}
@@ -121,16 +126,18 @@ local function pageOption(label, key, value, optional, width, s, change)
 end
 
 local function previewContext()
-  local context = {}
   local live = Layout.context()
-  for _, key in ipairs({ "combat", "pet", "target" }) do
+  for _, key in ipairs(simulationKeys) do
     local test = State.simulation[key]
-    if test == nil then context[key] = live[key] == true else context[key] = test end
+    if test == nil then previewState[key] = live[key] == true else previewState[key] = test end
   end
-  return context
+  return previewState
 end
 
-local function setPreviewPage(value) State.previewPages[State.selected] = (value - 1) % 10 + 1 end
+local function setPreviewPage(_, value) State.previewPages[State.selected] = (value - 1) % 10 + 1 end
+local function stepPreviewPage(delta) setPreviewPage(nil, previewedPage + delta) end
+local function changeText(key, value) State.setText(State.selected, textKind, key, value) end
+local function leaveBindings() State.mode = "manager" end
 
 local function offset(label, key, bar, width, s)
   fieldLabel(label, width, s)
@@ -184,9 +191,8 @@ local function firstColumn(bar, width, s, context)
   elseif tab == 3 then
     columnTitle("Base page")
     pageOption("Starting page", "defaultPage", bar.defaultPage, false, width, s)
-    local paging = API.hotbars.Paging(State.selected) or {}
-    local page = State.previewPages[State.selected] or (State.hasDraftStart(State.selected) and bar.defaultPage) or paging.basePage or bar.defaultPage
-    pageOption("Preview page", "previewPage", page, false, width, s, function(_, value) setPreviewPage(value) end)
+    local page = State.previewBasePage(State.selected, bar)
+    pageOption("Preview page", "previewPage", page, false, width, s, setPreviewPage)
     ui.TextWrapped("Manual page changes set the base page. Temporary overrides restore it when the condition ends.")
     local effective = State.previewPage(State.selected, context)
     if effective ~= page then ui.TextDisabled("Temporary override: page " .. effective) end
@@ -211,19 +217,18 @@ local function firstColumn(bar, width, s, context)
     local picked = choose("textKind", indexOf(kinds, textKind), kinds)
     if picked then textKind = kinds[picked] end
     local text = bar.textStyles[textKind]
-    local function change(key, value) State.setText(State.selected, textKind, key, value) end
-    slider("Text size", "textSize", text, 8, 16, " px", width, s, change)
-    option("Text position", "textAnchor", text, State.textCorners, width, s, change)
+    slider("Text size", "textSize", text, 8, 16, " px", width, s, changeText)
+    option("Text position", "textAnchor", text, State.textCorners, width, s, changeText)
     fieldLabel("Text color", width, s)
     local r, g, b = text.textColor:match("^#(%x%x)(%x%x)(%x%x)$")
     if r then
       ui.SetNextItemWidth(-1)
       local nr, ng, nb, changed = ui.ColorEdit3("##text-color", tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255)
       if changed then
-        change("textColor", ("#%02x%02x%02x"):format(math.floor(nr * 255 + 0.5), math.floor(ng * 255 + 0.5), math.floor(nb * 255 + 0.5)))
+        changeText("textColor", ("#%02x%02x%02x"):format(math.floor(nr * 255 + 0.5), math.floor(ng * 255 + 0.5), math.floor(nb * 255 + 0.5)))
       end
     end
-    toggle("Text outline", "outline", text, change)
+    toggle("Text outline", "outline", text, changeText)
   end
 end
 
@@ -281,8 +286,8 @@ local function drawGlobal(width, s)
   columnTitle("Placement")
   toggle("Snap bars to grid", "snap", globals, State.setGlobal)
   fieldLabel("Grid spacing", width, s)
-  local grid = choose("grid-spacing", indexOf({ 4, 8, 16 }, globals.snapSize), gridSizes)
-  if grid then State.setGlobal("snapSize", ({ 4, 8, 16 })[grid]) end
+  local grid = choose("grid-spacing", indexOf(gridSteps, globals.snapSize), gridSizes)
+  if grid then State.setGlobal("snapSize", gridSteps[grid]) end
   ui.Spacing()
   columnTitle("Button behavior")
   option("Button lock override", "buttonLockOverride", globals, State.buttonLockOverrides, width, s, State.setGlobal)
@@ -305,9 +310,13 @@ local function drawProfiles(width, s)
   ui.Spacing()
   columnTitle("Load a layout")
   local names = State.profileNames()
-  table.insert(names, 1, "Modern default")
-  local picked = choose("profile", indexOf(names, selectedProfile), names, math.min(width, 280 * s))
-  if picked then selectedProfile = names[picked] end
+  if names ~= profileNames then
+    profileNames = names
+    table.move(names, 1, #names, 2, profileOptions)
+    for i = #names + 2, #profileOptions do profileOptions[i] = nil end
+  end
+  local picked = choose("profile", indexOf(profileOptions, selectedProfile), profileOptions, math.min(width, 280 * s))
+  if picked then selectedProfile = profileOptions[picked] end
   ui.SameLine()
   ui.BeginDisabled(not selectedProfile)
   if button("Load layout", 86 * s, 26 * s) and selectedProfile then
@@ -318,31 +327,33 @@ local function drawProfiles(width, s)
   ui.TextWrapped("Layout profiles store hotbar appearance and positions. Key assignments and actions stay with the character.")
 end
 
+local function inlineIfFits(text, padding, rightEdge)
+  local _, _, right = ui.GetItemRect()
+  if right + ui.CalcTextSize(text) + padding <= rightEdge then ui.SameLine() end
+end
+
 local function drawPreview(bar, geometry, context, width, height, s)
   local page = State.previewPage(State.selected, context)
   local x, y = ui.GetCursorScreenPos()
   rect(x, y, width, height, C.inset, 5 * s)
   ui.DrawRect(x, y, x + width, y + height, C.frameBorder[1], C.frameBorder[2], C.frameBorder[3], 0.58, 5 * s, 1)
   if ui.BeginChild("##live-preview", width, height, false, ui.WindowFlags.NoScrollbar | ui.WindowFlags.NoScrollWithMouse) then
-    local function inlineIfFits(text, padding)
-      local _, _, right = ui.GetItemRect()
-      if right + ui.CalcTextSize(text) + padding * s <= x + width then ui.SameLine() end
-    end
+    local rightEdge = x + width
     ui.SetCursorPos(8 * s, 5 * s)
     ui.Text("Live preview")
     local reason = Layout.hiddenReason(bar, context)
     local visibility = reason and ((bar.enabled and " · Hidden · " or " · ") .. reason) or ""
     local summary = "· Page " .. page .. " / 10" .. visibility
-    inlineIfFits(summary, 16)
+    inlineIfFits(summary, 16 * s, rightEdge)
     ui.TextDisabled(summary)
     if tab == 2 or tab == 3 then
-      for _, key in ipairs({ "combat", "pet", "target" }) do
-        local label = key:sub(1, 1):upper() .. key:sub(2)
-        inlineIfFits(label, 23)
+      for i, key in ipairs(simulationKeys) do
+        local label = simulationLabels[i]
+        inlineIfFits(label, 23 * s, rightEdge)
         if button(label, 0, 20 * s, context[key]) then State.simulation[key] = not context[key] end
       end
     elseif reason and bar.enabled then
-      inlineIfFits("Visibility settings", 23)
+      inlineIfFits("Visibility settings", 23 * s, rightEdge)
       if button("Visibility settings", 0, 20 * s) then tab = 2 end
     end
     local _, headerBottom = ui.GetCursorPos()
@@ -352,8 +363,9 @@ local function drawPreview(bar, geometry, context, width, height, s)
       ui.SetCursorPos(4 * s, tileTop)
       local px, py = ui.GetCursorScreenPos()
       ui.SetWindowFontScale(scale / s)
+      previewedPage = page
       local _, barHeight = Tiles.preview(bar, geometry, State.selected, page, px, py, scale,
-        function(delta) setPreviewPage(page + delta) end, Bindings.key, State.settings().rangeCue, context)
+        stepPreviewPage, Bindings.key, State.settings().rangeCue, context)
       ui.SetWindowFontScale(1)
       ui.SetCursorPos(4 * s, tileTop)
       ui.Dummy(1, barHeight)
@@ -388,8 +400,9 @@ local function drawSidebar(width, height, s)
       else ui.DrawCircle(x + 8 * s, y + rowHeight / 2 - s, 3 * s, dot[1], dot[2], dot[3], 0.85, 1) end
       T.Text(x + 20 * s, y + 3 * s, "Hotbar " .. i, selected and C.text or C.muted, T.font.small)
       if bar.enabled then
-        local paging = API.hotbars.Paging(i) or {}
-        T.Text(x + available - 6 * s, y + 4 * s, "P" .. (paging.effectivePage or bar.defaultPage), C.faint, T.font.tiny, "right")
+        local paging = Layout.paging(i)
+        local page = paging and paging.effectivePage or bar.defaultPage
+        T.Text(x + available - 6 * s, y + 4 * s, "P" .. page, C.faint, T.font.tiny, "right")
       end
     end
     ui.Separator()
@@ -451,7 +464,7 @@ local function drawEditor(width, height, s)
       local context = previewContext()
       local _, availableHeight = ui.GetContentRegionAvail()
       local io = ui.GetIO()
-      local geometry = Layout.geometry(bar, bar.count, hud.WindowScale(State.window(State.selected)), io.width, io.height)
+      local geometry = Layout.geometry(bar, bar.count, hud.WindowScale(State.window(State.selected)), io.width, io.height, previewGeometry)
       local fitWidth = math.min(s * 0.82, (available - 8 * s) / geometry.width)
       local desiredHeight = math.max(76 * s, math.ceil(geometry.height * fitWidth + 34 * s))
       local controlsHeight = math.min(186 * s, availableHeight * 0.54)
@@ -653,7 +666,8 @@ local function nudgeButton(label, direction, s)
 end
 
 local function drawPlacement(x, y, w, h, s)
-  State.placementRect = { x = x, y = y, w = w, h = h }
+  placementRect.x, placementRect.y, placementRect.w, placementRect.h = x, y, w, h
+  State.placementRect = placementRect
   T.Text(x + 13 * s, y + 13 * s, "Place bars", C.text, T.font.normal)
   ui.SetCursorScreenPos(x + w - 218 * s, y + 10 * s)
   local cancel = button("Cancel placement", 135 * s, 30 * s)
@@ -721,7 +735,6 @@ ui.window("Hotbar Manager", function()
     testOpened = false
     return
   end
-  API.windows.Replace(WINDOW)
   if not testOpened then
     testOpened = true
     if ui.GetSetting("test.show." .. WINDOW) == "1" then State.open() end
@@ -739,7 +752,7 @@ ui.window("Hotbar Manager", function()
     status, profileName, selectedProfile, offsets = "", "", nil, {}
   end
   if State.mode == "bind" then
-    Bindings.draw(function() State.mode = "manager" end)
+    Bindings.draw(leaveBindings)
   elseif State.mode == "place" then
     local io = ui.GetIO()
     local compact = io.width < 396 * (io.uiScale or 1)

@@ -168,7 +168,7 @@ local function ruledNotes()
     for n = 1, #SLOT_BUTTONS do
       local b = pad.cross_slot(set, n)
       if b and notes[b] == nil then
-        context = context or (API.hotbars.Context and API.hotbars.Context()) or {}
+        context = context or PG.context()
         local _, why = PG.override(b, context)
         notes[b] = why or false
         if why then ruledBars[#ruledBars + 1] = b end

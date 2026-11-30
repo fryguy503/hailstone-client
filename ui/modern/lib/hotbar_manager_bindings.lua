@@ -5,12 +5,15 @@ local API = hs.UI
 local Host = API.hotbars.Bindings
 local Actions = dofile("lib/hotbar_manager_actions.lua")
 local State = dofile("lib/hotbar_manager_state.lua")
+local Layout = dofile("lib/hotbar_layout.lua")
 local B = {}
 local active, focusOnOpen, hudFrame = false, false, -2
 local bar, slot, page, bank = 1, 1, 1, 1
 local lastPointer, lastFocus = {}, {}
 local cached = {}
-for i = 1, 12 do cached[i] = {} end
+for i = 1, 12 do cached[i] = Layout.slotRecord() end
+local captureRecord, readout, owners, seen = {}, {}, {}, {}
+local conflictKey, conflictMessage
 
 local ink = { 0.93, 0.95, 0.98, 1 }
 local muted = { 0.68, 0.73, 0.80, 1 }
@@ -24,14 +27,14 @@ local hover = { 0.16, 0.22, 0.29, 1 }
 
 local function labelFor(index)
   local sourceBar, sourcePage, sourceSlot = Actions.source(bar, page, index)
-  local info = API.hotbars.PageInfo(sourceBar or bar, sourcePage or page, sourceSlot or index, cached[index])
+  local info = API.hotbars.PageInfo(sourceBar or bar, sourcePage or page, sourceSlot or index, Layout.prepareSlot(cached[index]))
   if not info or info.kind == "empty" then return "Empty" end
   if not info.label or info.label == "" then return "Unnamed action" end
   return info.label
 end
 
 local function livePage(index)
-  local paging = API.hotbars.Paging(index)
+  local paging = Layout.paging(index)
   return paging and paging.effectivePage or 1
 end
 
@@ -94,13 +97,13 @@ function B.hover(index, button, pointer, clicked)
   chooseTile("hud", index, button, pointer, clicked, hudFrame)
 end
 
--- The slot's key text; nil when the host gives no bindings (a pack built on Modern runs untrusted: the binding calls
--- are the built-in interface's alone), so the bar falls back to the window's own key text.
+-- The slot's key text. On the ordinary bars, use the alternate only if the primary is empty. A requested bank
+-- shows just that assignment. Nil tells an untrusted pack to use the stock window's key text.
 function B.key(index, button, bindingBank)
   if not Host then return nil end
   local primary, alternate = Host("read", index, button)
   if primary == nil then return nil end
-  if bindingBank == 2 then return alternate or "" end
+  if bindingBank == 2 or (bindingBank == nil and primary == "") then return alternate or "" end
   return primary
 end
 
@@ -187,9 +190,38 @@ local function pushStyle(s)
   ui.PushStyleVar(ui.StyleVar.ItemSpacing, 6 * s, 6 * s)
 end
 
+local function drawReadout(key)
+  local label = labelFor(slot)
+  local hidden = slot > State.bar(bar).count and " · Outside the visible HUD slots" or ""
+  if readout.page ~= page or readout.slot ~= slot or readout.label ~= label or readout.key ~= key or readout.hidden ~= hidden then
+    readout.page, readout.slot, readout.label, readout.key, readout.hidden = page, slot, label, key, hidden
+    readout.text = "Page " .. page .. " · Button " .. slot .. " · " .. label .. " · " .. (key == "" and "Unbound" or key) .. hidden
+  end
+  ui.TextWrapped(readout.text)
+end
+
+local function conflictText(capture)
+  for command in pairs(seen) do seen[command] = nil end
+  local count, changed = 0, capture.key ~= conflictKey
+  for _, conflict in ipairs(capture.conflicts) do
+    if not seen[conflict.command] then
+      count = count + 1
+      if owners[count] ~= conflict.label then owners[count], changed = conflict.label, true end
+      seen[conflict.command] = true
+    end
+  end
+  if count ~= #owners then changed = true end
+  for i = count + 1, #owners do owners[i] = nil end
+  if changed then
+    conflictKey = capture.key
+    conflictMessage = conflictKey .. " is assigned to " .. table.concat(owners, " and ") .. "."
+  end
+  return conflictMessage
+end
+
 function B.draw(onDone)
   if not active then return end
-  local capture = Host("poll")
+  local capture = Host("poll", captureRecord)
   if not capture or capture.escape then
     B.close(false)
     onDone(false)
@@ -243,22 +275,13 @@ function B.draw(onDone)
     end
 
     local key = B.key(bar, slot, bank) or ""
-    local hidden = slot > State.bar(bar).count and " · Outside the visible HUD slots" or ""
-    ui.TextWrapped("Page " .. page .. " · Button " .. slot .. " · " .. labelFor(slot) .. " · " .. (key == "" and "Unbound" or key) .. hidden)
+    drawReadout(key)
     ui.BeginDisabled(pending or key == "")
     if ui.Button("Clear assignment", 0, 27 * s) then Host("clear") end
     ui.EndDisabled()
     if pending then
-      local owners, seen = {}, {}
-      for _, conflict in ipairs(capture.conflicts) do
-        if not seen[conflict.command] then
-          owners[#owners + 1] = conflict.label
-          seen[conflict.command] = true
-        end
-      end
-      local message = capture.key .. " is assigned to " .. table.concat(owners, " and ") .. "."
       ui.PushStyleColor(ui.Col.Text, table.unpack(warning))
-      ui.TextWrapped(message)
+      ui.TextWrapped(conflictText(capture))
       ui.PopStyleColor()
       ui.PushStyleColor(ui.Col.Button, table.unpack(accent))
       if ui.Button("Move key here") then Host("resolve", "move") end

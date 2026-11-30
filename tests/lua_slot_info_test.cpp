@@ -339,6 +339,12 @@ TEST_CASE("Lua hotbar paging saves starting rules and inspects other pages witho
         lua_setglobal(L, "hs");
         CHECK(run(L, R"(
 local h = hs.UI.hotbars
+hotbarPaging, hotbarContext = {}, {}
+assert(rawequal(h.Paging(6, hotbarPaging), hotbarPaging))
+assert(rawequal(h.Context(hotbarContext), hotbarContext))
+assert(not h.Context().shift and not rawequal(h.Paging(6), h.Paging(6)))
+local view = setmetatable({}, {__newindex = function() error('wrote into a view') end})
+assert(not rawequal(h.Context(view), view) and not rawequal(h.Paging(6, view), view))
 local slot = {}
 assert(h.PageInfo(6, 5, 1, slot) == slot)
 assert(slot.label == 'Another action')
@@ -367,11 +373,18 @@ return hs.UI.hotbars.SetPaging(6, {
         CHECK(run(L, "return hs.UI.hotbars.Paging(6).basePage") == "5");
         store.set_paging_context({true, true, true, true, true});
         CHECK(run(L, "return hs.UI.hotbars.Paging(6).effectivePage") == "2");
+        CHECK(run(L, R"(
+local h = hs.UI.hotbars
+assert(rawequal(h.Paging(6, hotbarPaging), hotbarPaging) and hotbarPaging.effectivePage == 2)
+assert(rawequal(h.Context(hotbarContext), hotbarContext) and hotbarContext.shift and hotbarContext.ctrl)
+return true
+)") == "true");
         CHECK(api.click_child("HotButtonWnd6", "HB_PageDownButton", "left"));
         CHECK(run(L, "return hs.UI.hotbars.Paging(6).basePage") == "6");
         CHECK(store.page(5) == 1);
         store.set_paging_context({});
         CHECK(store.page(5) == 5);
+        CHECK(run(L, "hs.UI.hotbars.Context(hotbarContext) return hotbarContext.shift") == "false");
         CHECK(run(L, R"(
 return hs.UI.hotbars.SetPaging(6, {
   defaultPage = 4, shiftPage = 11, ctrlPage = 0, altPage = 0, combatPage = 0, petPage = 0

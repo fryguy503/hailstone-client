@@ -11,6 +11,7 @@ local RULES = {
 }
 
 local notes = {} -- the note for each rule, page shown and page picked: made once
+local pagingRecord, contextRecord, emptyContext = {}, {}, {}
 local function note(bar, rule, page, base)
   local key = bar * 1000000 + rule * 10000 + page * 100 + base
   local text = notes[key]
@@ -23,11 +24,16 @@ local function note(bar, rule, page, base)
 end
 
 -- For bar `bar` (1-based): the page shown and a note saying why, while a paging rule holds; nil otherwise.
--- `context` is hs.UI.hotbars.Context()'s (asked for when not given: one call can serve every bar).
+-- The cross hotbar uses one context for all of its bars during a draw.
+function P.context()
+  return (API.hotbars.Context and API.hotbars.Context(contextRecord)) or emptyContext
+end
+
+-- `context` can be shared across several calls within a draw.
 function P.override(bar, context)
-  local paging = API.hotbars.Paging and API.hotbars.Paging(bar)
+  local paging = API.hotbars.Paging and API.hotbars.Paging(bar, pagingRecord)
   if not paging or not paging.effectivePage then return nil end
-  context = context or (API.hotbars.Context and API.hotbars.Context()) or {}
+  context = context or P.context()
   for i, rule in ipairs(RULES) do
     local page = paging[rule[1]] or 0
     if page > 0 and context[rule[2]] then

@@ -9,12 +9,30 @@ local actions = dofile("lib/hotbar_manager_actions.lua")
 local snap = dofile("lib/snap.lua")
 local T, C = hud.T, hud.T.color
 local SLOT_COUNT = 12
-local labelFrame, labels = -1, {}
+local PANEL = { radius = 6 }
+local labelFrame, labelCount = -1, 0
+local labels, labelXs, labelYs = {}, {}, {}
 
 local function clamp(value, low, high) return math.min(math.max(value, low), high) end
 
-local function overlaps(a, b)
-  return a.x < b.x + b.w and a.x + a.w > b.x and a.y < b.y + b.h and a.y + a.h > b.y
+local function overlaps(body, x, y, w, h)
+  return x < body.x + body.w and x + w > body.x and y < body.y + body.h and y + h > body.y
+end
+
+local function labelFree(x, y, w, h, toolbar)
+  if toolbar and overlaps(toolbar, x, y, w, h) then return false end
+  for i = 1, labelCount do
+    if overlaps(labels[i], x, y, w, h) then return false end
+  end
+  return true
+end
+
+local function addLabelEdges(other, nx, ny, w, h, gap, maxX, maxY)
+  labelXs[nx + 1] = clamp(other.x - w - gap, 0, maxX)
+  labelXs[nx + 2] = clamp(other.x + other.w + gap, 0, maxX)
+  labelYs[ny + 1] = clamp(other.y - h - gap, 0, maxY)
+  labelYs[ny + 2] = clamp(other.y + other.h + gap, 0, maxY)
+  return nx + 2, ny + 2
 end
 
 -- The labels never change the size or position of the bar that owns them. Shift them aside if other labels
@@ -25,42 +43,39 @@ local function labelPosition(x, y, w, h, labelW, labelH, s, inPlacement)
   local maxX, maxY = io.width - labelW, io.height - labelH
   local above, below = y - labelH - gap, y + h + gap
   local preferredY = above >= 0 and above or below <= maxY and below or y
-  local preferred = { x = clamp(x, 0, maxX), y = clamp(preferredY, 0, maxY), w = labelW, h = labelH }
-  if not inPlacement then return preferred.x, preferred.y end
+  local px, py = clamp(x, 0, maxX), clamp(preferredY, 0, maxY)
+  if not inPlacement then return px, py end
 
   local frame = ui.GetFrameCount()
-  if frame ~= labelFrame then labelFrame, labels = frame, {} end
+  if frame ~= labelFrame then labelFrame, labelCount = frame, 0 end
   local toolbar = state.placementRect
-  local function free(candidate)
-    if toolbar and overlaps(candidate, toolbar) then return false end
-    for _, other in ipairs(labels) do if overlaps(candidate, other) then return false end end
-    return true
-  end
-  local result = preferred
-  if not free(preferred) then
-    local xs = {preferred.x, clamp(x + w - labelW, 0, maxX), 0, maxX}
-    local ys = {preferred.y, clamp(above, 0, maxY), clamp(below, 0, maxY), clamp(y, 0, maxY), 0, maxY}
-    local function addEdges(other)
-      xs[#xs + 1] = clamp(other.x - labelW - gap, 0, maxX)
-      xs[#xs + 1] = clamp(other.x + other.w + gap, 0, maxX)
-      ys[#ys + 1] = clamp(other.y - labelH - gap, 0, maxY)
-      ys[#ys + 1] = clamp(other.y + other.h + gap, 0, maxY)
+  local resultX, resultY = px, py
+  if not labelFree(px, py, labelW, labelH, toolbar) then
+    labelXs[1], labelXs[2], labelXs[3], labelXs[4] = px, clamp(x + w - labelW, 0, maxX), 0, maxX
+    labelYs[1], labelYs[2], labelYs[3] = py, clamp(above, 0, maxY), clamp(below, 0, maxY)
+    labelYs[4], labelYs[5], labelYs[6] = clamp(y, 0, maxY), 0, maxY
+    local nx, ny = 4, 6
+    for i = 1, labelCount do
+      nx, ny = addLabelEdges(labels[i], nx, ny, labelW, labelH, gap, maxX, maxY)
     end
-    for _, other in ipairs(labels) do addEdges(other) end
-    if toolbar then addEdges(toolbar) end
+    if toolbar then nx, ny = addLabelEdges(toolbar, nx, ny, labelW, labelH, gap, maxX, maxY) end
     local distance = math.huge
-    for _, cy in ipairs(ys) do
-      for _, cx in ipairs(xs) do
-        local score = math.abs(cx - preferred.x) + math.abs(cy - preferred.y)
-        if score < distance then
-          local candidate = { x = cx, y = cy, w = labelW, h = labelH }
-          if free(candidate) then result, distance = candidate, score end
+    for row = 1, ny do
+      local cy = labelYs[row]
+      for col = 1, nx do
+        local cx = labelXs[col]
+        local score = math.abs(cx - px) + math.abs(cy - py)
+        if score < distance and labelFree(cx, cy, labelW, labelH, toolbar) then
+          resultX, resultY, distance = cx, cy, score
         end
       end
     end
   end
-  labels[#labels + 1] = result
-  return result.x, result.y
+  labelCount = labelCount + 1
+  local rect = labels[labelCount]
+  if not rect then rect = {} labels[labelCount] = rect end
+  rect.x, rect.y, rect.w, rect.h = resultX, resultY, labelW, labelH
+  return resultX, resultY
 end
 
 local function bar(index)
@@ -80,7 +95,8 @@ local function bar(index)
     end
   end
 
-  local config, settings, geometry, context, placing, bindingMode, binding, shown, identified, barLabel, canPlace
+  local config, settings, context, placing, bindingMode, binding, shown, identified, barLabel, canPlace
+  local geometry, resizeGeometry, resizeCandidate = {}, {}, {}
   local bindSlot, bindPage, bindBank
   local opts = { resizable = { 40, 40 }, lockLabel = "Lock bar position" }
   local appearance = {}
@@ -98,7 +114,7 @@ local function bar(index)
   opts.size = function(s)
     local io = ui.GetIO()
     resizeScale = s
-    geometry = layout.geometry(config, config.count, s, io.width, io.height)
+    layout.geometry(config, config.count, s, io.width, io.height, geometry)
     return geometry.width, geometry.height
   end
 
@@ -109,11 +125,13 @@ local function bar(index)
     local main, other = horizontal and w or h, horizontal and startH or startW
     local io = ui.GetIO()
     local legacy = config.legacyColumns ~= nil
-    local candidate = { scale = config.scale, gap = config.gap, spinner = config.spinner, rows = 1 }
+    local candidate = resizeCandidate
+    candidate.scale, candidate.gap, candidate.spinner, candidate.rows = config.scale, config.gap, config.spinner, 1
+    candidate.legacyColumns = nil
     local shape, mainDist, otherDist = nil, math.huge, math.huge
     for i = 1, config.count do
       if legacy then candidate.legacyColumns = i else candidate.rows = i end
-      local size = layout.geometry(candidate, config.count, resizeScale, io.width, io.height)
+      local size = layout.geometry(candidate, config.count, resizeScale, io.width, io.height, resizeGeometry)
       local primary = math.abs((horizontal and size.width or size.height) - main)
       local secondary = math.abs((horizontal and size.height or size.width) - other)
       if primary < mainDist or primary == mainDist and secondary < otherDist then
@@ -296,7 +314,7 @@ local function bar(index)
       local clicked = ui.InvisibleButton("##place_body", w, h, ui.ButtonFlags.EnableNav)
       placementInput("body", clicked, x, y, w, h)
     end
-    if config.frame or placing then T.Panel(x, y, x + w, y + h, s, { radius = 6 }) end
+    if config.frame or placing then T.Panel(x, y, x + w, y + h, s, PANEL) end
     if placing or binding or identified then
       local color = C.accent
       local selected = index == state.selected or binding or identified
@@ -306,7 +324,7 @@ local function bar(index)
       ui.PopStyleVar()
     end
 
-    local paging = API.hotbars.Paging and API.hotbars.Paging(index)
+    local paging = layout.paging(index)
     local page = bindPage or paging and paging.effectivePage
     if not page then
       local pageLabel = API.windows.Text(window, "HB_HorizontalCurrentPageLabel")
@@ -330,23 +348,23 @@ local function bar(index)
       local dx, dy = layout.cell(g, i, config.flipSlots, config.flipRows)
       local bx, by = x + dx * s, y + dy * s
       local info, sourceBar
+      local into = layout.prepareSlot(t)
       if state.mode and API.hotbars.PageInfo then
         local sourcePage, sourceSlot
         sourceBar, sourcePage, sourceSlot = actions.source(index, page, i)
         if sourceBar or binding then
-          info = API.hotbars.PageInfo(sourceBar or index, sourcePage or page, sourceSlot or i, t.info)
+          info = API.hotbars.PageInfo(sourceBar or index, sourcePage or page, sourceSlot or i, into)
         end
       end
-      if not info then info = API.hotbars.Info(window, id, t.info) end
+      if not info then info = API.hotbars.Info(window, id, into) end
       local key
       if binding or config.keys then
         if binds.key then
-          key = binds.key(index, i, bindBank or 1)
-          if not binding and key == "" then key = binds.key(index, i, 2) end
+          key = binds.key(index, i, bindBank)
         end
         if key == nil then key = API.windows.Text(window, id) end
       end
-      tiles.tile(t, info, config, bx, by, sz, s, key, settings.rangeCue, placing or (binding and bindSlot == i))
+      tiles.tile(t, info, config, page, bx, by, sz, s, key, settings.rangeCue, placing or (binding and bindSlot == i))
 
       if binding then
         local clicked = hitSlot(i, bx, by, sz, true)

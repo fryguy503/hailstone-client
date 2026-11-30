@@ -29,6 +29,7 @@
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
 #include "core/config.h"
+#include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/process_serial.h"
 #include "game/bazaar.h"
@@ -1040,6 +1041,45 @@ TEST_CASE("Unit Frame Manager: Party presets keep exact readouts and member and 
     CHECK(r.run("return next(partyCards) == nil") == "true");
 }
 
+TEST_CASE("Unit Frame Manager: unchanged custom frames and editor reuse their Lua allocations") {
+    RolePackRig r("modern", {"group.lua", "unit_frame_manager.lua"});
+    r.group("Leader");
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    net::Spawn member;
+    member.name = "Member";
+    member.spawn_id = 20;
+    member.class_ = 2;
+    member.level = 55;
+    member.race = 1;
+    member.hp_percent = 78;
+    conn.receive_zone_packet_for_test(net::encode(member));
+    r.t.api->show("GroupWindow", true);
+    REQUIRE(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        assert(uf.Apply('Party', 'Class Blocks', false))
+        uf.Open('Party')
+        return true
+    )lua") == "true");
+    r.frames(30);
+    REQUIRE(ImGui::FindWindowByName("Unit Frame Manager##hailstone") != nullptr);
+    REQUIRE(r.t.api->replaces("GroupWindow"));
+
+    auto& sections = core::frame_sections::current_bytes();
+    sections.clear();
+    constexpr int sample_frames = 60;
+    r.frames(sample_frames);
+    const auto bytes_for = [&](std::string_view name) {
+        const auto entry = std::find_if(sections.begin(), sections.end(),
+                                        [&](const auto& row) { return row.first == name; });
+        REQUIRE(entry != sections.end());
+        return entry->second;
+    };
+    CHECK(bytes_for("Lua window Group") < 512 * sample_frames);
+    CHECK(bytes_for("Lua window Unit Frame Manager") < 512 * sample_frames);
+    sections.clear();
+}
+
 TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply across frames") {
     RolePackRig r("modern", {"unit_frame_manager.lua"});
     const auto click = [&](std::string_view label) {
@@ -1096,6 +1136,31 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
       for _, id in ipairs(uf.Frames()) do assert(uf.Get(id) == nil, id) end
       return uf.DraftChanges() == 0
     )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: the search catalog follows multiword queries and shows matching fields") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    REQUIRE(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        uf.Open('Party')
+        local text = ui.TextWrapped
+        ui.TextWrapped = function(label, ...)
+          searchLabels[label] = true
+          return text(label, ...)
+        end
+        local input = ui.InputTextWithHint
+        ui.InputTextWithHint = function(id, ...)
+          if id == '##unit-frame-search' then return searchInput end
+          return input(id, ...)
+        end
+        searchInput, searchLabels = 'PARTY health width', {}
+        return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run("return searchLabels['Party / Health / Width in slot (%)'] and not searchLabels['Player / Health / Width in slot (%)']") == "true");
+    REQUIRE(r.run("searchInput, searchLabels = 'width HEALTH Player', {}; return true") == "true");
+    r.frames(2);
+    CHECK(r.run("return searchLabels['Player / Health / Width in slot (%)'] and not searchLabels['Party / Health / Width in slot (%)']") == "true");
 }
 
 TEST_CASE("Unit Frame Manager: new presets preserve each frame's available readouts") {
@@ -1311,12 +1376,148 @@ TEST_CASE("Unit Frame Manager: position and color links use the staged source an
       assert(not uf.EditDraft('Player', 'linkColors', 'Target'))
       assert(uf.DraftPreview('Target').background[2] == 64 / 255)
       assert(uf.DraftPreview('Target').width == 360)
+      local playerDraft, targetDraft = uf.DraftPreview('Player'), uf.DraftPreview('Target')
+      local design, placement = uf.PreviewRevision(), uf.PreviewPositionRevision(true)
+      assert(uf.EditDraft('Player', 'x', 32))
+      assert(uf.PreviewRevision() == design and uf.PreviewPositionRevision(true) ~= placement)
+      assert(uf.DraftPreview('Player') == playerDraft and playerDraft.x == 32)
+      assert(uf.DraftPreview('Target') == targetDraft and targetDraft.width == 360)
       assert(uf.StageCopy('Target', 'Party', 'Frame colors'))
       assert(uf.DraftPreview('Party').background[2] == 64 / 255)
       assert(uf.ApplyDraft())
       assert(uf.Get('Target').background[2] == 64 / 255 and uf.Get('Target').width == 360)
       assert(uf.Get('Party').background[2] == 64 / 255)
+      local playerStyle, targetStyle = uf.Get('Player'), uf.Get('Target')
+      assert(uf.Move('Player', 35, 12))
+      assert(uf.Get('Player') == playerStyle and playerStyle.x == 35)
+      assert(uf.Get('Target') == targetStyle and targetStyle.width == 360)
+      assert(uf.Position('Player').x == 35 and uf.Position('Target').attach == 'Player')
+      uf.BeginDraft()
+      assert(uf.EditDraft('Player', 'x', 36))
+      assert(uf.Move('Player', 37, 12))
+      assert(not uf.ApplyDraft() and uf.Position('Player').x == 37 and uf.DraftValue('Player', 'x') == 36)
       return true
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: moving a preview also moves attached cards without rebuilding them") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    REQUIRE(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        uf.Open('Player')
+        assert(uf.EditDraft('Target', 'attach', 'Player'))
+        local linked = uf.DraftPreview('Target')
+        local anchor, layout = uf.AnchorPosition, uf.Layout
+        previewLayouts = 0
+        uf.AnchorPosition = function(cfg, w, h, scale, reference)
+          if cfg == linked then linkedReferenceX = reference.x end
+          return anchor(cfg, w, h, scale, reference)
+        end
+        uf.Layout = function(...)
+          previewLayouts = previewLayouts + 1
+          return layout(...)
+        end
+        return true
+    )lua") == "true");
+    r.frames(3);
+    REQUIRE(r.run(R"lua(
+        assert(linkedReferenceX and previewLayouts > 0)
+        initialReferenceX, initialLayouts = linkedReferenceX, previewLayouts
+        return dofile('lib/unit_frames.lua').EditDraft('Player', 'x', 24)
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run("return linkedReferenceX > initialReferenceX and previewLayouts == initialLayouts") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: draft paint retains geometry and width follows only matching links") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    REQUIRE(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        uf.Open('Player')
+        assert(uf.EditDraft('Player', 'width', 120))
+        assert(uf.EditDraft('Party', 'attach', 'Player'))
+        assert(uf.EditDraft('Party', 'match', true))
+        assert(uf.EditDraft('Party', 'linkColors', 'Player'))
+        assert(uf.EditDraft('Target', 'attach', 'Party'))
+        assert(uf.EditDraft('Target', 'match', true))
+        assert(uf.EditDraft('Target', 'linkColors', 'Party'))
+        playerDraft, partyDraft, targetDraft = uf.DraftPreview('Player'), uf.DraftPreview('Party'), uf.DraftPreview('Target')
+        castDraft = uf.DraftPreview('Cast')
+        previewLayouts, seenLayouts, reusedLayouts = {}, {}, {}
+        local layout = uf.Layout
+        uf.Layout = function(c, entries, width, geometry)
+          local result = layout(c, entries, width, geometry)
+          previewLayouts[c] = (previewLayouts[c] or 0) + 1
+          if seenLayouts[geometry] then reusedLayouts[c] = true end
+          seenLayouts[result] = true
+          return result
+        end
+        return true
+    )lua") == "true");
+    r.frames(3);
+    REQUIRE(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        assert(previewLayouts[playerDraft] and previewLayouts[partyDraft] and previewLayouts[targetDraft])
+        previewLayouts, reusedLayouts = {}, {}
+        local paint, fill = partyDraft.background, playerDraft.bars.health.color
+        assert(uf.EditDraft('Player', 'background', '#901020'))
+        assert(uf.EditDraft('Player', 'health.color', '#301050'))
+        assert(uf.EditDraft('Player', 'opacity', 50))
+        assert(uf.EditDraft('Player', 'health.opacity', 70))
+        assert(uf.EditDraft('Party', 'trackOpacity', 68))
+        assert(uf.DraftPreview('Player') == playerDraft and uf.DraftPreview('Party') == partyDraft)
+        assert(partyDraft.background == paint and paint[1] == 144 / 255 and targetDraft.background[1] == paint[1])
+        assert(playerDraft.bars.health.color == fill and fill[3] == 80 / 255)
+        assert(playerDraft.opacity == 50 and playerDraft.bars.health.opacity == 70 and partyDraft.trackOpacity == 68)
+        assert(uf.Preview('Player').opacity ~= playerDraft.opacity)
+        return true
+    )lua") == "true");
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        assert(next(previewLayouts) == nil)
+        assert(uf.EditDraft('Player', 'width', 144))
+        assert(playerDraft.width == 144 and partyDraft.width == 144 and targetDraft.width == 144)
+        return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        assert(previewLayouts[playerDraft] and previewLayouts[partyDraft] and previewLayouts[targetDraft])
+        assert(reusedLayouts[playerDraft] and reusedLayouts[partyDraft] and reusedLayouts[targetDraft])
+        for cfg in pairs(previewLayouts) do
+          assert(cfg == playerDraft or cfg == partyDraft or cfg == targetDraft or cfg == castDraft)
+        end
+        assert(uf.IsStock('Cast', true))
+        local stockOpacity = uf.DraftValue('Cast', 'opacity')
+        assert(uf.EditDraft('Cast', 'opacity', 47) and not uf.IsStock('Cast', true))
+        assert(uf.DraftPreview('Cast') == castDraft and castDraft.opacity == 47)
+        assert(uf.EditDraft('Cast', 'opacity', stockOpacity) and uf.IsStock('Cast', true))
+        assert(uf.ApplyDraft())
+        assert(uf.Get('Target').width == 144 and uf.Get('Target').background[1] == 144 / 255)
+        return true
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: cached clipping follows a font face change at the same size") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    CHECK(r.run(R"lua(
+        local uf = dofile('lib/unit_frames.lua')
+        local realIO, realTextSize = ui.GetIO, ui.CalcTextSize
+        local realPushFont, realPopFont = ui.PushFont, ui.PopFont
+        local io = setmetatable({fontRevision = 1}, {__index = realIO()})
+        local owner, glyphWidth = {}, 5
+        ui.GetIO = function() return io end
+        ui.CalcTextSize = function(text) return #text * glyphWidth, 13 end
+        local function ignoreFont() end
+        ui.PushFont, ui.PopFont = ignoreFont, ignoreFont
+        local original = uf.Fit(owner, 'name', 'abcdefgh', 30, 3, 1)
+        assert(original == 'abc...')
+        glyphWidth, io.fontRevision = 6, 2
+        local nextFace = uf.Fit(owner, 'name', 'abcdefgh', 30, 3, 1)
+        ui.GetIO, ui.CalcTextSize = realIO, realTextSize
+        ui.PushFont, ui.PopFont = realPushFont, realPopFont
+        return nextFace == 'ab...'
     )lua") == "true");
 }
 
@@ -1963,6 +2164,36 @@ TEST_CASE("Unit Frame Manager: Extended Targets preserves server slots, genuine 
       for _, value in ipairs(unitText) do values[value] = true end
       return values['80%'] and values['137%'] and not values['99%']
     )lua") == "true");
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      local draw = uf.Draw
+      uf.Draw = function(cfg, layout, x, y, scale, prefix, unit)
+        if prefix == 'xt.managed.2' then
+          currentHealth, currentThreat = nil, nil
+          for _, row in ipairs(layout.rows) do
+            if row.entry.id == 'health' then currentHealth = row.entry.fraction end
+            if row.entry.id == 'aggro' then currentThreat = row.entry.fraction end
+          end
+        end
+        return draw(cfg, layout, x, y, scale, prefix, unit)
+      end
+      return true
+    )lua") == "true");
+    aggro.entries = {{net::kAggroXTarget1 + 2, 89}};
+    r.t.conn.receive_zone_packet_for_test(net::encode(aggro));
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local values = {}
+      for _, value in ipairs(unitText) do values[value] = true end
+      return values['89%'] and not values['137%'] and math.abs(currentThreat - .89) < .001
+    )lua") == "true");
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Extended Targets', 'health.show', 'Below full')") == "true");
+    r.t.conn.world_for_test().spawns.at(102).hp_percent = 100;
+    reset_managed_frame_draw(r);
+    CHECK(r.run("return currentHealth == nil") == "true");
+    r.t.conn.world_for_test().spawns.at(102).hp_percent = 30;
+    reset_managed_frame_draw(r);
+    CHECK(r.run("return math.abs(currentHealth - .3) < .001") == "true");
 }
 
 TEST_CASE("Modern Player: mana and endurance readouts are independently configurable") {

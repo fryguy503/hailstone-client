@@ -403,13 +403,15 @@ int PluginConsent(lua_State* L) {
         plugin::ConsentWording words;
         std::string hex, file;
     };
-    Consent& c = plugin::lua_keep<Consent>(L);
+    plugin::LuaScratch<Consent> scratch(L);
+    Consent& c = *scratch;
     plugin::cxx_guard(L, [&] {
         c.q = h.plugin_consent && !plugin_code() && h.trusted_ui ? h.plugin_consent() : std::nullopt;
         if (c.q) c.words = plugin::consent_wording(*c.q, c.q->server);
     });
     const auto& q = c.q;
     if (!q) {
+        scratch.release();
         lua_pushnil(L);
         return 1;
     }
@@ -450,6 +452,7 @@ int PluginConsent(lua_State* L) {
         lua_rawseti(L, -2, ++i);
     }
     lua_setfield(L, -2, "plugins");
+    scratch.release();
     return 1;
 }
 

@@ -13,11 +13,12 @@ local WINDOW = "TargetWindow"
 local MAX_BUFFS = 85
 
 -- The con colour the game tints the target box with (nil: the target does not con, yourself or a corpse).
+local targetTint = { 0, 0, 0, 1 }
 local function conColor()
   if API.windows.ChildShown(WINDOW, "A_TargetBoxStaticAnimTop") ~= true then return nil end
   local r, g, b = API.windows.ChildColor(WINDOW, "A_TargetBoxStaticAnimTop", "decal")
   if not r then r, g, b = API.windows.ChildColor(WINDOW, "A_TargetBoxStaticAnimTop") end
-  if r then return { r, g, b, 1 } end
+  if r then targetTint[1], targetTint[2], targetTint[3] = r, g, b; return targetTint end
   return nil
 end
 
@@ -32,10 +33,10 @@ local buffs, nBuffs = {}, 0
 local function targetBuffs()
   nBuffs = 0
   for i = 1, MAX_BUFFS do
-    local spell, ms, name, good = API.buffs.Slot(WINDOW, IDS[i])
+    local b = buffs[nBuffs + 1]
+    local spell, ms, name, good = API.buffs.Slot(WINDOW, IDS[i], nil, nil, nil, b and b.name)
     if spell then
       nBuffs = nBuffs + 1
-      local b = buffs[nBuffs]
       if not b then
         b = {}
         buffs[nBuffs] = b
@@ -80,30 +81,46 @@ local function read()
   top = (64 + (hasTot and 20 or 0) + (aggroOn and 32 or 0))
 end
 
+local geometryState = { effects = {}, captions = {} }
+local targetHP = { id = "health", tint = C.hp }
+local targetOfTargetHP = { id = "totHealth", tint = C.hp }
+local targetAggro = { id = "aggro", label = "Aggro" }
+local targetBars = { targetHP }
+
 local function customGeometry(cfg)
+  local g = geometryState
   local frac, _, raw = API.character.Gauge(6)
   local dead = raw == -3
-  local bars = { { id = "health", fraction = dead and 0 or frac, tint = C.hp, value = dead and "Corpse" or nil } }
+  local bars, count = targetBars, 1
+  targetHP.fraction, targetHP.value = dead and 0 or frac, dead and "Corpse" or nil
   if hasTot and cfg.showTot ~= false then
-    bars[#bars + 1] = { id = "totHealth", fraction = tot, tint = C.hp, label = totText }
+    targetOfTargetHP.fraction, targetOfTargetHP.label = tot, totText
+    count = count + 1
+    bars[count] = targetOfTargetHP
   end
   local mine, other, otherPct
   if aggroOn and cfg.showAggro ~= false then
     mine = tonumber((API.character.Label(305))) or math.floor((aggro or 0) * 100 + 0.5)
     local col = mine >= 100 and C.danger or (mine > 75 and C.endurance or C.pet)
-    bars[#bars + 1] = { id = "aggro", fraction = math.min(1, mine / 100), tint = col, label = "Aggro", value = "Aggro " .. mine .. "%" }
+    targetAggro.fraction, targetAggro.tint = math.min(1, mine / 100), col
+    if targetAggro.percent ~= mine then targetAggro.percent, targetAggro.value = mine, "Aggro " .. mine .. "%" end
+    count = count + 1
+    bars[count] = targetAggro
     other, otherPct = API.character.Label(303) or "", API.character.Label(307) or ""
   end
 
-  local effects = {}
+  for i = #bars, count + 1, -1 do bars[i] = nil end
+  local effects, effectCount = g.effects, 0
   if cfg.showAuras ~= false then
     for i = 1, nBuffs do
       local b = buffs[i]
       if (b.good and cfg.showBuffs ~= false) or (not b.good and cfg.showDebuffs ~= false) then
-        effects[#effects + 1] = b
+        effectCount = effectCount + 1
+        effects[effectCount] = b
       end
     end
   end
+  for i = #effects, effectCount + 1, -1 do effects[i] = nil end
   local place = cfg.auraPlace or "Below"
   local side = place == "Left" or place == "Right"
   local gap = cfg.auraGap or GAP
@@ -115,18 +132,24 @@ local function customGeometry(cfg)
   local auraHeight = #effects > 0 and (math.ceil(#effects / columns) * (icon + gap) - gap) or 0
   local auraGap = #effects > 0 and (cfg.barGap or 3) or 0
   local barsWidth = math.max(1, innerWidth - (side and auraWidth + auraGap or 0))
-  local vitals = UF.Layout(cfg, bars, barsWidth)
+  local vitals = UF.Layout(cfg, bars, barsWidth, g.vitals)
   local totLine = vitals.rects.totHealth and totText and totText ~= "" and cfg.showTotName ~= false
   local topLine = vitals.rects.aggro and other and other ~= "" and cfg.showAggroTop ~= false
-  local captions = {}
+  local captions, captionCount = g.captions, 0
   local status = dead and "Corpse" or nil
   local headerStatus = UF.HeaderStatus(cfg, status, vitals.rects.health)
-  if headerStatus then captions[#captions + 1] = headerStatus end
+  if headerStatus then captionCount, captions[1] = 1, headerStatus end
   for _, bar in ipairs(bars) do
     local text = not (dead and bar.id == "health") and UF.HeaderText(cfg, bar)
-    if text then captions[#captions + 1] = text end
+    if text then captionCount = captionCount + 1; captions[captionCount] = text end
   end
-  local headerText = table.concat(captions, "  ·  ")
+  for i = #captions, captionCount + 1, -1 do captions[i] = nil end
+  local a, b, c, d = captions[1], captions[2], captions[3], captions[4]
+  if a ~= g.caption1 or b ~= g.caption2 or c ~= g.caption3 or d ~= g.caption4 then
+    g.caption1, g.caption2, g.caption3, g.caption4 = a, b, c, d
+    g.headerText = table.concat(captions, "  ·  ")
+  end
+  local headerText = g.headerText or ""
   local header = cfg.showHeader ~= false and (UF.NameText(cfg, true, vitals.rects.health) or cfg.showCon ~= false
     or headerText ~= "")
   local headerHeight = header and 24 or 0
@@ -137,13 +160,12 @@ local function customGeometry(cfg)
   else
     frameHeight = frameHeight + auraHeight + auraGap
   end
-  return {
-    vitals = vitals, mine = mine, other = other, otherPct = otherPct, topLine = topLine, totLine = totLine,
-    detailsHeight = detailsHeight, headerText = headerText, status = status, health = raw and raw >= 0 and frac or nil,
-    barsWidth = barsWidth, height = math.max(32, 2 * cfg.padding + headerHeight + frameHeight),
-    effects = effects, auraPlace = place, auraSize = icon, auraColumns = columns, auraGap = gap,
-    auraWidth = auraWidth, auraHeight = auraHeight, auraSpacing = auraGap, headerHeight = headerHeight,
-  }
+  g.vitals, g.mine, g.other, g.otherPct, g.topLine, g.totLine = vitals, mine, other, otherPct, topLine, totLine
+  g.detailsHeight, g.headerText, g.status, g.health = detailsHeight, headerText, status, raw and raw >= 0 and frac or nil
+  g.barsWidth, g.height = barsWidth, math.max(32, 2 * cfg.padding + headerHeight + frameHeight)
+  g.auraPlace, g.auraSize, g.auraColumns, g.auraGap = place, icon, columns, gap
+  g.auraWidth, g.auraHeight, g.auraSpacing, g.headerHeight = auraWidth, auraHeight, auraGap, headerHeight
+  return g
 end
 
 local opts = {
@@ -192,6 +214,30 @@ local function drawBuff(b, ix, yy, icon, s, cfg)
   end
 end
 
+local customUnit, customPanel = {}, {}
+local hits = {
+  health = { id = "##unitframe.target.health", window = WINDOW, child = "TargetHP" },
+  totHealth = { id = "##unitframe.target.totHealth", window = "TargetOfTargetWindow", child = "TargetOfTarget_HP" },
+  aggro = { id = "##unitframe.target.aggro" },
+}
+
+local function hitCustomBar(cfg, id, bx, by, s, tooltip)
+  local g, hit = geometry, hits[id]
+  local rect = g.vitals.rects[id]
+  if not rect then return end
+  local x0, y0 = bx + rect.x * s, by + rect.y * s
+  local clicked = T.Hit(hit.id, x0, y0, x0 + rect.w * s, y0 + rect.h * s, id == "health")
+  local dragged = hit.window and hud.DragItem()
+  if hit.window and clicked and not dragged and not ui.GetIO().alt then API.windows.ClickChild(hit.window, hit.child, "left") end
+  if cfg.tooltip ~= false and tooltip and ui.IsItemHovered() then
+    if id == "aggro" then
+      tooltip = string.format("Your share of %s's hate: %d%%", name, g.mine)
+      if g.topLine then tooltip = tooltip .. string.format("\nMost hated besides you: %s (%s%%)", g.other, g.otherPct) end
+    end
+    ui.SetTooltip(tooltip)
+  end
+end
+
 local function drawCustom(cfg, x, y, w, h, s)
   local g = geometry
   local tint = conColor()
@@ -199,10 +245,12 @@ local function drawCustom(cfg, x, y, w, h, s)
   if con then GLOW[1], GLOW[2], GLOW[3] = con[1], con[2], con[3] end
   local selected = cfg.selection and name ~= "" and cfg.selectionColor
   local outline = con and cfg.conOutline ~= false and GLOW
-  UF.Panel(cfg, x, y, w, h, s, { highlight = selected or UF.LowAlert(cfg, g.health) or outline })
+  customPanel.highlight = selected or UF.LowAlert(cfg, g.health) or outline
+  UF.Panel(cfg, x, y, w, h, s, customPanel)
   local ox, oy = x + cfg.padding * s, y + cfg.padding * s
   local caption = API.character.Label(28, true) or name
   if caption == "" then caption = "No target" end
+  customUnit.name, customUnit.status, customUnit.conColor = caption, g.status, tint
   if g.headerHeight > 0 then
     local nx = ox
     local right = x + w - cfg.padding * s
@@ -227,7 +275,7 @@ local function drawCustom(cfg, x, y, w, h, s)
       local text = conName and conName ~= "" and headline .. " (" .. conName .. ")" or headline
       local tx, alignment = UF.TextAnchor(cfg.nameAnchor, nameX, nameW)
       T.Text(tx, oy, T.Fit(text, nameW, T.font.normal),
-        UF.NameColor(cfg, { conColor = tint }) or con or C.text, T.font.normal, alignment)
+        UF.NameColor(cfg, customUnit) or con or C.text, T.font.normal, alignment)
     end
   end
 
@@ -237,26 +285,10 @@ local function drawCustom(cfg, x, y, w, h, s)
   if g.auraPlace == "Right" then ax = bx + (g.barsWidth + g.auraSpacing) * s end
   if g.auraPlace == "Above" then by = by + (g.auraHeight + g.auraSpacing) * s end
   if g.auraPlace == "Below" then ay = by + (g.vitals.height + g.detailsHeight + g.auraSpacing) * s end
-  UF.Draw(cfg, g.vitals, bx, by, s, "target", {
-    name = caption, status = g.status, conColor = tint,
-  })
-
-  local function hit(id, onClick, tooltip)
-    local rect = g.vitals.rects[id]
-    if not rect then return end
-    local x0, y0 = bx + rect.x * s, by + rect.y * s
-    local clicked = T.Hit("##unitframe.target." .. id, x0, y0, x0 + rect.w * s, y0 + rect.h * s, id == "health")
-    local dragged = onClick and hud.DragItem()
-    if onClick and clicked and not dragged and not ui.GetIO().alt then onClick() end
-    if cfg.tooltip ~= false and tooltip and ui.IsItemHovered() then ui.SetTooltip(tooltip) end
-  end
-  hit("health", function() API.windows.ClickChild(WINDOW, "TargetHP", "left") end)
-  hit("totHealth", function() API.windows.ClickChild("TargetOfTargetWindow", "TargetOfTarget_HP", "left") end, totText)
-  if g.mine then
-    local tooltip = string.format("Your share of %s's hate: %d%%", name, g.mine)
-    if g.topLine then tooltip = tooltip .. string.format("\nMost hated besides you: %s (%s%%)", g.other, g.otherPct) end
-    hit("aggro", nil, tooltip)
-  end
+  UF.Draw(cfg, g.vitals, bx, by, s, "target", customUnit)
+  hitCustomBar(cfg, "health", bx, by, s)
+  hitCustomBar(cfg, "totHealth", bx, by, s, totText)
+  if g.mine then hitCustomBar(cfg, "aggro", bx, by, s, true) end
   local width = g.barsWidth * s
   local lineY = by + (g.vitals.height + 2) * s
   if g.totLine then

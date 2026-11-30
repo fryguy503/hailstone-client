@@ -12,9 +12,9 @@ local function addressKey(bar, page, slot)
   return ((bar - 1) * pages + page - 1) * slots + slot
 end
 
-local function address(key)
+local function coordinates(key)
   local index = key - 1
-  return { index // (pages * slots) + 1, index // slots % pages + 1, index % slots + 1 }
+  return index // (pages * slots) + 1, index // slots % pages + 1, index % slots + 1
 end
 
 function A.dirty() return next(remapped) ~= nil end
@@ -42,7 +42,7 @@ end
 
 local function original(key)
   -- An unmapped slot may have changed through an ordinary cursor drop since its last staged move.
-  if not remapped[key] then originals[key] = Hotbars.ActionSpec(table.unpack(address(key))) end
+  if not remapped[key] then originals[key] = Hotbars.ActionSpec(coordinates(key)) end
   return originals[key]
 end
 
@@ -59,7 +59,7 @@ end
 
 function A.source(bar, page, slot)
   local from = remapped[addressKey(bar, page, slot)]
-  if from then return table.unpack(address(from)) end
+  if from then return coordinates(from) end
 end
 
 -- Turn the draft permutation into a bounded chain of swaps. Expected specs refer to the unmodified store,
@@ -74,7 +74,7 @@ local function swaps()
     if wanted ~= current then
       local source = at[wanted] or wanted
       result[#result + 1] = {
-        from = address(key), to = address(source), fromSpec = originals[key], toSpec = originals[source],
+        from = { coordinates(key) }, to = { coordinates(source) }, fromSpec = originals[key], toSpec = originals[source],
       }
       actual[key], actual[source] = wanted, current
       at[wanted], at[current] = key, source

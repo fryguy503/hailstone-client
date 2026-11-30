@@ -73,35 +73,37 @@ picker("TaskTemplateSelectWnd", "Monster Mission Selection", "Select Monster", t
 
 local PROGRESS = "ShroudProgressWnd"
 local progressOptions = { size = function() return 510, 310 end, resizable = { 390, 240 }, place = centered }
+local function drawProgress(_, _, _, _, s)
+  W.List(PROGRESS, "Progress", 0, -99 * s, { columns = { { "Category", 0 }, { "Unlocked", 80 }, { "Next form", 150 } } })
+  ui.Separator()
+  ui.BeginChild("##progressDescription", 0, 0, false)
+  local description = W.Text(PROGRESS, "Description")
+  ui.TextWrapped(description ~= "" and description or "Choose a category to see its details.")
+  ui.EndChild()
+end
 ui.window("Spirit Shroud Progress", function()
   if not API.session.InGame() then return end
-  hud.Dialog(PROGRESS, "Spirit Shroud Progress", progressOptions, function(_, _, _, _, s)
-    W.List(PROGRESS, "Progress", 0, -99 * s, { columns = { { "Category", 0 }, { "Unlocked", 80 }, { "Next form", 150 } } })
-    ui.Separator()
-    ui.BeginChild("##progressDescription", 0, 0, false)
-    local description = W.Text(PROGRESS, "Description")
-    ui.TextWrapped(description ~= "" and description or "Choose a category to see its details.")
-    ui.EndChild()
-  end)
+  hud.Dialog(PROGRESS, "Spirit Shroud Progress", progressOptions, drawProgress)
 end)
 
 local BANK = "AltStorageWnd"
 local bankOptions = { size = function() return 415, 380 end, resizable = { 325, 280 }, place = centered }
+local function drawBank(_, _, _, _, s)
+  local count, timer = W.Text(BANK, "CountLabel"), W.Text(BANK, "TimerLabel")
+  if count ~= "" then K.Muted("Items: " .. count) end
+  if timer ~= "" then
+    if count ~= "" then ui.SameLine(0, 12 * s) end
+    K.Muted("Time remaining: " .. timer)
+  end
+  local status = W.Text(BANK, "Status")
+  if status ~= "" then ui.TextWrapped(status) end
+  W.List(BANK, "ItemList", 0, -44 * s, { columns = { { "Item", 0 }, { "Quantity", 65 } } })
+  ui.Separator()
+  W.ButtonRow(BANK, {
+    { "GetButton", "Withdraw", { primary = true } }, { "InspectButton", "Inspect" }, { "DoneButton", "Done" },
+  }, 29 * s)
+end
 ui.window("Shroud Bank", function()
   if not API.session.InGame() then return end
-  hud.Dialog(BANK, "Shroud Bank", bankOptions, function(_, _, _, _, s)
-    local count, timer = W.Text(BANK, "CountLabel"), W.Text(BANK, "TimerLabel")
-    if count ~= "" then K.Muted("Items: " .. count) end
-    if timer ~= "" then
-      if count ~= "" then ui.SameLine(0, 12 * s) end
-      K.Muted("Time remaining: " .. timer)
-    end
-    local status = W.Text(BANK, "Status")
-    if status ~= "" then ui.TextWrapped(status) end
-    W.List(BANK, "ItemList", 0, -44 * s, { columns = { { "Item", 0 }, { "Quantity", 65 } } })
-    ui.Separator()
-    W.ButtonRow(BANK, {
-      { "GetButton", "Withdraw", { primary = true } }, { "InspectButton", "Inspect" }, { "DoneButton", "Done" },
-    }, 29 * s)
-  end)
+  hud.Dialog(BANK, "Shroud Bank", bankOptions, drawBank)
 end)

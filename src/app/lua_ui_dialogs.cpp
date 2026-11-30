@@ -19,6 +19,7 @@
 #include <lua.hpp>
 
 #include "app/actions_ui.h"
+#include "app/lua_ui_record.h"
 #include "app/spell_ui.h"
 #include "app/ui_input.h"
 #include "core/path_utf8.h"
@@ -1075,12 +1076,11 @@ int HotbarBindings(lua_State* L) {
     if (op != "poll") return 0;
     const auto* capture = actions.hotbar_binding_capture();
     if (!capture) return 0;
-    lua_createtable(L, 0, 4);
+    record::push(L, 2, 4);
     lua_pushboolean(L, capture->escape); lua_setfield(L, -2, "escape");
-    lua_pushlstring(L, capture->message.data(), capture->message.size()); lua_setfield(L, -2, "message");
-    const auto key = binding_text(capture->key);
-    lua_pushlstring(L, key.data(), key.size()); lua_setfield(L, -2, "key");
-    lua_createtable(L, static_cast<int>(capture->conflicts.size()), 0);
+    record::text(L, "message", capture->message);
+    record::text(L, "key", binding_text(capture->key));
+    record::subrecord(L, "conflicts", 0);
     lua_Integer row = 1;
     for (const auto [command, bank] : capture->conflicts) {
         const int hot = command - static_cast<int>(game::KeyCommand::HOT1_1);
@@ -1090,13 +1090,14 @@ int HotbarBindings(lua_State* L) {
             label = "Hotbar " + std::to_string(hot / game::kHotButtons + 1) + ", button " + std::to_string(hot % game::kHotButtons + 1);
         else if (host.conn && id) label = host.conn->strings().format(id, {});
         if (label.empty()) label = game::command_name(command);
-        lua_createtable(L, 0, 3);
-        lua_pushlstring(L, label.data(), label.size()); lua_setfield(L, -2, "label");
+        record::element(L, row, 3);
+        record::text(L, "label", label);
         lua_pushinteger(L, command); lua_setfield(L, -2, "command");
         lua_pushinteger(L, bank + 1); lua_setfield(L, -2, "bank");
         lua_rawseti(L, -2, row++);
     }
-    lua_setfield(L, -2, "conflicts");
+    record::trim(L, row);
+    lua_pop(L, 1);
     return 1;
 }
 

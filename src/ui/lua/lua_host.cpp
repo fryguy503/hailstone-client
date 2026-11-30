@@ -1,6 +1,7 @@
 // The Lua UI host: script loading, hot reload, the window registry, settings and error handling, with portable
 // file access and no debugging console (Hailstone can be inspected directly).
 #include "ui/lua/lua_host.h"
+#include "ui/lua/lua_chunk.h"
 #include "ui/lua/lua_gc_live.h"
 #include "ui/lua/managed_frame.h"
 
@@ -40,6 +41,21 @@ namespace fs = std::filesystem;
 namespace {
 
 std::optional<fs::path> inside(const fs::path& root, std::string_view given);
+
+// These stock libraries are imported by many Modern windows. Keep their compiled code per Lua state.
+constexpr std::array<std::string_view, 17> kReusableLibraries{
+    "lib/theme.lua", "lib/hud.lua", "lib/widgets.lua", "lib/itemtools.lua",
+    "lib/stml.lua", "lib/layout.lua", "lib/style.lua", "lib/palettes.lua",
+    "lib/items.lua", "lib/compare_lines.lua", "lib/textselect.lua", "lib/snap.lua",
+    "lib/markets.lua", "lib/dialogs_kit.lua", "lib/escape.lua", "lib/progress.lua",
+    "lib/quests_kit.lua",
+};
+
+struct CompiledLibrary {
+    std::string path;
+    std::string source;
+    int ref = LUA_NOREF;
+};
 
 struct Script {
     std::string file;    // its name in the UI's folder, "<tag>/<name>" in a plugin's (LuaUi::set_folders)
@@ -123,6 +139,8 @@ struct LuaUi::Impl {
     fs::path dir;      // the scripts
     fs::path root;     // dofile paths are relative to it (the UI's folder)
     std::vector<fs::path> bases; // approved pack bases, nearest first; no settings/global environment of their own
+    std::array<CompiledLibrary, kReusableLibraries.size()> compiled_libraries;
+    std::string library_source; // reused while checking for edits, including edits with unchanged file times
     LuaUi::DataRoots presentation_data;
     std::vector<fs::path> active_import_files; // protected source/data imports; a file cannot enter itself again
     std::vector<LuaUi::Folder> folders; // more folders of windows (plugins'), set_folders
@@ -132,6 +150,7 @@ struct LuaUi::Impl {
     std::vector<Script> scripts;
     std::vector<Window> windows;
     std::map<std::string, managed_frame::Descriptor, std::less<>> managed_frames;
+    std::uint64_t managed_frame_revision = 0;
     std::array<std::optional<managed_frame::Rect>, kBuiltinManagedFrames.size()> managed_builtin_rects;
     std::uint64_t managed_frame_stamp = 0;
     std::string running_file, running_tag; // the script loading or the window drawing (ui.window's file)
@@ -548,7 +567,8 @@ struct LuaUi::Impl {
     void load_file(Script& s) {
         callback_generations[s.file]=std::make_shared<int>(0);
         maintain_callbacks();
-        std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == s.file; });
+        if (std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == s.file; }))
+            ++managed_frame_revision;
         // Drop the windows this file registered before; the reloaded script registers them again.
         for (std::size_t i = 0; i < windows.size();) {
             if (windows[i].file == s.file) {
@@ -578,7 +598,8 @@ struct LuaUi::Impl {
             if (status == LUA_OK) status = lua_pcall(L, 0, 0, 0);
         }
         if (status != LUA_OK) {
-            std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == s.file; });
+            if (std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == s.file; }))
+                ++managed_frame_revision;
             report(s, lua_tostring(L, -1));
             lua_pop(L, 1);
         }
@@ -614,7 +635,8 @@ struct LuaUi::Impl {
     // Drops a script and the windows it registered.
     void unload_file(const std::string& file) {
         callback_generations.erase(file);
-        std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == file; });
+        if (std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == file; }))
+            ++managed_frame_revision;
         for (std::size_t i = 0; i < windows.size();) {
             if (windows[i].file == file) {
                 luaL_unref(L, LUA_REGISTRYINDEX, windows[i].draw_ref);
@@ -893,10 +915,12 @@ int lua_managed_frame_register(lua_State* L) {
         core::cxx_guard(L, [&] {
             frame.id = id;
             frame.owner = owner;
+            frame.registration = ui.managed_frame_revision + 1;
             if (ui.running_tag == owner) frame.source = ui.running_file;
             auto key = frame.key;
             registered = ui.managed_frames.emplace(std::move(key), std::move(frame)).second;
         });
+        if (registered) ++ui.managed_frame_revision;
         return registered;
     }());
     return 1;
@@ -910,6 +934,7 @@ int lua_managed_frame_unregister(lua_State* L) {
     if (!id.empty() && !owner.empty() && ui.folder_dir(owner)) {
         core::cxx_guard(L, [&] { removed = ui.managed_frames.erase(managed_frame::key(owner, id)) != 0; });
     }
+    if (removed) ++ui.managed_frame_revision;
     lua_pushboolean(L, removed);
     return 1;
 }
@@ -943,6 +968,19 @@ managed_frame::Descriptor* managed_frame_argument(lua_State* L) {
     const auto* key = lua_tolstring(L, 1, &length);
     const auto it = frames.find(std::string_view(key, length));
     return it == frames.end() ? nullptr : &it->second;
+}
+
+int lua_managed_frame_revision(lua_State* L) {
+    const auto& ui = LuaUi::Impl::of(L);
+    if (lua_isnoneornil(L, 1)) {
+        lua_pushinteger(L, static_cast<lua_Integer>(ui.managed_frame_revision));
+    } else if (const auto* frame = managed_frame_argument(L)) {
+        lua_pushinteger(L, static_cast<lua_Integer>(frame->registration));
+    } else {
+        lua_pushnil(L);
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(settings_revision()));
+    return 2;
 }
 
 int lua_managed_frame_settings(lua_State* L) {
@@ -1118,6 +1156,44 @@ std::optional<fs::path> inside(const fs::path& root, std::string_view given) {
     return p;
 }
 
+// Use the same text mode as luaL_loadfilex. Let that loader handle signatures, shebangs and read errors.
+bool read_reusable_source(const char* path, std::string& source) {
+    constexpr std::size_t max_source = 1024 * 1024;
+    std::ifstream file(path);
+    source.clear();
+    char buffer[8192];
+    while (file.read(buffer, sizeof(buffer)) || file.gcount() > 0) {
+        source.append(buffer, static_cast<std::size_t>(file.gcount()));
+        if (source.size() > max_source) return false;
+    }
+    if (!file.eof() || file.bad()) return false;
+    return source.empty() || (source.front() != '#' && static_cast<unsigned char>(source.front()) != 0xef);
+}
+
+int load_dofile_chunk(lua_State* L, LuaUi::Impl& ui, const char* given, const char* tag) {
+    const char* path = lua_tostring(L, 2);
+    const auto selected = std::find(kReusableLibraries.begin(), kReusableLibraries.end(), given);
+    if (tag || selected == kReusableLibraries.end() || !read_reusable_source(path, ui.library_source))
+        return luaL_loadfilex(L, path, "t");
+
+    auto& library = ui.compiled_libraries[static_cast<std::size_t>(selected - kReusableLibraries.begin())];
+    if (library.ref == LUA_NOREF || library.path != path || library.source != ui.library_source) {
+        lua_pushfstring(L, "@%s", path);
+        const int status = luaL_loadbufferx(L, ui.library_source.data(), ui.library_source.size(), lua_tostring(L, -1), "t");
+        lua_remove(L, -2); // chunk source name
+        if (status != LUA_OK) return status;
+        const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        luaL_unref(L, LUA_REGISTRYINDEX, library.ref);
+        library.ref = ref;
+        library.path = path;
+        library.source.swap(ui.library_source);
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, library.ref);
+    push_chunk_instance(L);
+    lua_remove(L, -2); // compiled template
+    return LUA_OK;
+}
+
 // dofile(path): a path relative to the UI's folder ("lib/sidl.lua"), or in a plugin's dofile (upvalue 1: its tag)
 // to the plugin's folder, falling back to the UI's own when the plugin's lacks the file (its "lib/hud.lua"), so a
 // plugin's windows can look like the pack's; a plugin's file runs with the plugin's globals. Nothing outside those
@@ -1149,7 +1225,7 @@ int lua_dofile(lua_State* L) {
         }
     }
     if (!found) return luaL_error(L, "dofile: '%s' is not in the UI's folder", given);
-    if (luaL_loadfilex(L, lua_tostring(L, 2), "t") != LUA_OK) return lua_error(L);
+    if (load_dofile_chunk(L, ui, given, tag) != LUA_OK) return lua_error(L);
     if (tag) {
         ui.push_env(tag);
         lua_setupvalue(L, -2, 1); // its _ENV: the plugin's globals
@@ -1926,7 +2002,7 @@ void LuaUi::Impl::make_env(const std::string& tag) {
         }
         lua_pop(L, 1);
     }
-    for (const char* name : {"window", "managed_frame_register", "managed_frame_unregister", "managed_frames",
+    for (const char* name : {"window", "managed_frame_register", "managed_frame_unregister", "managed_frames", "managed_frame_revision",
                              "managed_frame_settings", "managed_frame_set_settings",
                              "managed_frame_publish_rect", "managed_frame_rect"}) {
         lua_getfield(L, real_ui, name);
@@ -2103,6 +2179,7 @@ LuaUi::LuaUi(fs::path scripts, fs::path settings, std::vector<fs::path> approved
              {"managed_frame_register", &lua_managed_frame_register},
              {"managed_frame_unregister", &lua_managed_frame_unregister},
              {"managed_frames", &lua_managed_frames},
+             {"managed_frame_revision", &lua_managed_frame_revision},
              {"managed_frame_settings", &lua_managed_frame_settings},
              {"managed_frame_set_settings", &lua_managed_frame_set_settings},
              {"managed_frame_publish_rect", &lua_managed_frame_publish_rect},
@@ -2401,7 +2478,8 @@ void LuaUi::set_folders(std::vector<Folder> folders) {
         if(found==folders.end()) {
             impl_->callback_generations.erase("@owner:"+old.tag);
             for(const auto& script:impl_->scripts)if(script.tag==old.tag)impl_->callback_generations.erase(script.file);
-            std::erase_if(impl_->managed_frames, [&](const auto& entry) { return entry.second.owner == old.tag; });
+            if (std::erase_if(impl_->managed_frames, [&](const auto& entry) { return entry.second.owner == old.tag; }))
+                ++impl_->managed_frame_revision;
         }
     }
     impl_->folders = std::move(folders);

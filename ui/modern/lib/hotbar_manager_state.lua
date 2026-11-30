@@ -59,7 +59,8 @@ for _, key in ipairs(pageFields) do pageKey[key] = true end
 local geometryFields = { "scale", "gap", "count", "rows", "spinner", "anchor", "x", "y", "flipSlots", "flipRows" }
 
 local draft, baseline, placement
-local frame, bars, globals = nil, {}, nil
+local bars, globals, globalsRevision = {}, nil, nil
+local profileNames, profileRevision
 local changed = false
 
 local function copy(t)
@@ -130,14 +131,19 @@ for i = 1, #State.textKinds do
   for _, definition in ipairs(textFields) do textKeys[i][definition[1]] = "text." .. i .. "." .. definition[1] end
 end
 
-local function loadBar(index)
-  local result, authored = { textStyles = {} }, {}
-  local legacy = layout.legacy(index)
-  local paging = API.hotbars.Paging and API.hotbars.Paging(index) or {}
+-- The host revision includes unrelated UI settings. Check the next values in scratch records, and only publish
+-- a new snapshot when this bar changed. Previously returned snapshots stay available to their callers.
+local pendingBar, pendingLegacy, pendingGlobals = { values = { textStyles = {} }, authored = {} }, {}, {}
+for _, kind in ipairs(State.textKinds) do pendingBar.values.textStyles[kind] = {} end
+
+local function readBar(index)
+  local result, authored = pendingBar.values, pendingBar.authored
+  local legacy = layout.legacy(index, pendingLegacy)
+  local paging = layout.paging(index)
   for _, definition in ipairs(fields) do
     local key, default = definition[1], definition[2]
     local value = legacy[key]
-    if pageKey[key] then value = paging[key] end
+    if pageKey[key] then value = paging and paging[key] end
     if value == nil then value = default end
     local extended = not stock[key] and not pageKey[key] and key ~= "enabled"
     local saved = extended and ui.GetSetting(keyFor(index, key), "") or ""
@@ -146,40 +152,41 @@ local function loadBar(index)
   end
   if not authored.rows then result.rows = math.ceil(result.count / math.max(1, legacy.columns or SLOT_COUNT)) end
   result.rows = math.min(result.count, result.rows)
-  if not authored.rows then result.legacyColumns = legacy.columns or SLOT_COUNT end
+  result.legacyColumns = not authored.rows and (legacy.columns or SLOT_COUNT) or nil
   result.automaticPosition = result.anchor == 0 and not authored.x and not authored.y and not legacy.positionSaved
+  authored.textStyles = nil
   for i, kind in ipairs(State.textKinds) do
-    local style = {}
+    local style = result.textStyles[kind]
     for _, definition in ipairs(textFields) do
       local key = definition[1]
       local saved = ui.GetSetting(keyFor(index, textKeys[i][key]), "")
       style[key] = normalize(saved, definition, textDefaults[kind][key])
       if saved ~= "" then authored["textStyles"] = true end
     end
-    result.textStyles[kind] = style
   end
-  return { values = result, authored = authored }
 end
 
 local function resetCache()
-  frame, bars, globals = nil, {}, nil
+  bars, globals, globalsRevision = {}, nil, nil
+  profileNames = nil
 end
 
 -- What the bars' settings are read from (the pack's settings, the character's UI.ini, the paging rules) moves the
 -- host's settings revision, so they are read again only after a change, not every frame. A host without it: each frame.
-local function refresh()
-  local now = API.hotbars.SettingsRevision and API.hotbars.SettingsRevision() or ui.GetFrameCount()
-  if frame ~= now then
-    frame, bars, globals = now, {}, nil
-  end
+local function settingsRevision()
+  return API.hotbars.SettingsRevision and API.hotbars.SettingsRevision() or ui.GetFrameCount()
 end
 
 local function live(index)
-  refresh()
+  local revision = settingsRevision()
   local entry = bars[index]
-  if not entry then
-    entry = loadBar(index)
-    bars[index] = entry
+  if not entry or entry.revision ~= revision then
+    readBar(index)
+    if not entry or not equal(entry.values, pendingBar.values) or not equal(entry.authored, pendingBar.authored) then
+      entry = copy(pendingBar)
+      bars[index] = entry
+    end
+    entry.revision = revision
   end
   -- Shown or hidden is the window's own state (its key, /windows), which the revision does not follow.
   entry.values.enabled = API.windows.Shown(State.window(index)) == true
@@ -203,13 +210,14 @@ end
 
 function State.settings()
   if draft then return draft.globals end
-  refresh()
-  if not globals then
-    globals = {}
+  local revision = settingsRevision()
+  if globalsRevision ~= revision then
     for _, definition in ipairs(globalFields) do
       local key, fallback = definition[1], definition[2]
-      globals[key] = normalize(ui.GetSetting(definition.setting), definition, fallback)
+      pendingGlobals[key] = normalize(ui.GetSetting(definition.setting), definition, fallback)
     end
+    if not globals or not equal(globals, pendingGlobals) then globals = copy(pendingGlobals) end
+    globalsRevision = revision
   end
   return globals
 end
@@ -279,6 +287,7 @@ function State.endPlacement(keep)
     State.identify = State.selected
   else
     draft = placement.draft
+    profileNames = nil
     State.selected, State.identify = placement.selected, placement.identify
   end
   placement = nil
@@ -401,12 +410,15 @@ local function decodeBar(text)
 end
 
 function State.profileNames()
+  local revision = API.hotbars.SettingsRevision and API.hotbars.SettingsRevision()
+  if revision and profileNames and profileRevision == revision then return profileNames end
   local names = {}
   for id in ui.GetSetting(PROFILE .. "names", ""):gmatch("%x+") do
     if #id <= 64 and #id % 2 == 0 then names[#names + 1] = profileName(id) end
   end
   for name in pairs(draft.profiles) do names[#names + 1] = name end
   table.sort(names)
+  profileNames, profileRevision = names, revision
   return names
 end
 
@@ -421,6 +433,7 @@ function State.saveProfile(name)
   end
   if #names >= 32 then return false, "You can save up to 32 hotbar layouts per character." end
   draft.profiles[name] = copy(draft.bars)
+  profileNames = nil
   draft.active = name
   mark()
   return true
@@ -553,15 +566,21 @@ function State.apply(applyBindings)
   return true
 end
 
+function State.previewBasePage(index, bar)
+  local base = State.previewPages and State.previewPages[index]
+  if base then return base end
+  if State.hasDraftStart(index) then return bar.defaultPage end
+  local paging = layout.paging(index)
+  return paging and paging.basePage or bar.defaultPage
+end
+
 function State.previewPage(index, context)
   local bar = State.bar(index)
-  local base = State.previewPages and State.previewPages[index]
-  local paging = API.hotbars.Paging(index) or {}
   local io = ui.GetIO()
   return (io.shift and bar.shiftPage > 0 and bar.shiftPage) or
     (io.ctrl and bar.ctrlPage > 0 and bar.ctrlPage) or (io.alt and bar.altPage > 0 and bar.altPage) or
     (context.combat and bar.combatPage > 0 and bar.combatPage) or (context.pet and bar.petPage > 0 and bar.petPage) or
-    base or (State.hasDraftStart(index) and bar.defaultPage) or paging.basePage or bar.defaultPage
+    State.previewBasePage(index, bar)
 end
 
 function State.hasDraftStart(index)

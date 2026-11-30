@@ -24,7 +24,7 @@ for i = 1, 5 do
   SLOTS[i] = {
     gauge = "Gauge" .. i, hit = "##Gauge" .. i, hp = "group.hp" .. i, mana = "group.mana" .. i,
     endurance = "group.end" .. i, pet = "group.pet" .. i, petGauge = "PetGauge" .. i,
-    details = "Hailstone_PartyMember" .. i,
+    details = "Hailstone_PartyMember" .. i, prefix = "group." .. i,
     m = { i = i, hpText = { font = T.font.tiny }, manaText = { font = T.font.tiny },
       enduranceText = { font = T.font.tiny }, petText = { font = T.font.tiny } },
     tint = { 0, 0, 0, 1 }, color = { 0, 0, 0, 1 },
@@ -85,8 +85,10 @@ local INVITED_BUTTONS = { { "FollowButton", "Accept", true, "##FollowButton" }, 
 local GROUP_BUTTONS = { { "InviteButton", "Invite", nil, "##InviteButton" }, { "DisbandButton", "Disband", nil, "##DisbandButton" } }
 local BUTTON_OPTS = {}
 local customRows, customCards = {}, {}
+local customCardPool, heights, tops = {}, {}, {}
 local selfRow = { i = 0 }
-local SELF_SLOT = { gauge = "PlayerHP", petGauge = "PetHP", hit = "##GroupSelf" }
+local SELF_SLOT = { gauge = "PlayerHP", petGauge = "PetHP", hit = "##GroupSelf", prefix = "group.0" }
+local selfColor = { 0, 0, 0, 1 }
 
 local function memberDetails(m)
   if m.i == 0 then
@@ -94,7 +96,8 @@ local function memberDetails(m)
     m.name, m.level, m.class = name, tonumber(API.character.Label(2)), API.character.Label(3)
     m.leader = red == 0 and green == 1 and blue == 0
     m.classColor = social.Class(m.class) and social.ClassColor(m.class) or nil
-    m.color = m.leader and { red, green, blue, 1 } or nil
+    selfColor[1], selfColor[2], selfColor[3] = red, green, blue
+    m.color = m.leader and selfColor or nil
     m.roles = roles.Mask("PlayerWindow")
     return
   end
@@ -110,8 +113,9 @@ local function memberDetails(m)
   m.offline, m.linkdead, m.selected = (flags & 4) ~= 0, (flags & 8) ~= 0, (flags & 16) ~= 0
 end
 
-local function gauge(cfg, id, index, fraction, tint, own)
-  local out = { id = id, fraction = fraction, tint = tint }
+local function gauge(cfg, out, index, fraction, tint, own)
+  local id = out.id
+  out.fraction, out.tint, out.current, out.maximum = fraction, tint, nil, nil
   local exact = UF.Exact(cfg, id)
   -- The exact-vitals feed can supply a fraction before the ordinary percent packet arrives.
   if fraction == nil and (not exact or own and id ~= "pet") then return out end
@@ -143,13 +147,15 @@ end
 
 local function customBars(cfg, m)
   local own, i = m.i == 0, m.i
-  local bars = {
-    gauge(cfg, "health", own and 1 or 10 + i, m.dead and 0 or m.hpKnown and m.hp or nil,
-      m.tint, own),
-    gauge(cfg, "mana", own and 2 or 30 + i, m.manaKnown and m.mana or nil, nil, own),
-    gauge(cfg, "endurance", own and 3 or 35 + i, m.enduranceKnown and m.endurance or nil, nil, own),
-  }
-  if cfg.showPet ~= false then bars[#bars + 1] = gauge(cfg, "pet", 16 + i, m.pet, nil, own) end
+  local bars = m.customBars
+  if not bars then
+    bars = { { id = "health" }, { id = "mana" }, { id = "endurance" } }
+    m.customBars, m.petBar = bars, { id = "pet" }
+  end
+  gauge(cfg, bars[1], own and 1 or 10 + i, m.dead and 0 or m.hpKnown and m.hp or nil, m.tint, own)
+  gauge(cfg, bars[2], own and 2 or 30 + i, m.manaKnown and m.mana or nil, nil, own)
+  gauge(cfg, bars[3], own and 3 or 35 + i, m.enduranceKnown and m.endurance or nil, nil, own)
+  bars[4] = cfg.showPet ~= false and gauge(cfg, m.petBar, 16 + i, m.pet, nil, own) or nil
   return bars
 end
 
@@ -174,6 +180,17 @@ local orderValues = {
   health = function(m) return m.hpKnown and m.hp or 1 end,
 }
 
+local sortConfig, sortValue
+local function sortMembers(a, b)
+  if sortConfig.pinSelf and (a.i == 0) ~= (b.i == 0) then return a.i == 0 end
+  if sortConfig.pinLeader and a.leader ~= b.leader then return a.leader end
+  if sortValue then
+    local av, bv = sortValue(a), sortValue(b)
+    if av ~= bv then return av < bv end
+  end
+  return a.i < b.i
+end
+
 local function customSize(cfg, s)
   for i = #customRows, 1, -1 do customRows[i] = nil end
   for i = #customCards, 1, -1 do customCards[i] = nil end
@@ -191,18 +208,8 @@ local function customSize(cfg, s)
     selfVitals(selfRow)
     if selfRow.name ~= "" then customRows[#customRows + 1] = selfRow end
   end
-  local by = orderValues[cfg.sort]
-  if by or cfg.pinSelf or cfg.pinLeader then
-    table.sort(customRows, function(a, b)
-      if cfg.pinSelf and (a.i == 0) ~= (b.i == 0) then return a.i == 0 end
-      if cfg.pinLeader and a.leader ~= b.leader then return a.leader end
-      if by then
-        local av, bv = by(a), by(b)
-        if av ~= bv then return av < bv end
-      end
-      return a.i < b.i
-    end)
-  end
+  sortConfig, sortValue = cfg, orderValues[cfg.sort]
+  if sortValue or cfg.pinSelf or cfg.pinLeader then table.sort(customRows, sortMembers) end
 
   local count = #customRows
   local units = cfg.showEmpty and frame.grouped and (cfg.showSelf and 6 or 5) or math.max(1, count)
@@ -211,19 +218,29 @@ local function customSize(cfg, s)
   local width = math.min(cfg.width, (space - (columns - 1) * cfg.gap) / columns)
   local padding = math.min(cfg.padding, math.max(0, math.floor(width / 5)))
   local rows = math.ceil(units / columns)
-  local heights, tops = {}, {}
+  for row = 1, rows do heights[row] = 0 end
   for i = 1, units do
     local m = customRows[i]
+    local card = customCardPool[i]
+    if not card then card = { captions = {} }; customCardPool[i] = card end
     local layout, readouts
     if m then
       local bars = customBars(cfg, m)
-      layout = UF.Layout(cfg, bars, width - 2 * padding)
-      local captions = {}
+      layout = UF.Layout(cfg, bars, width - 2 * padding, card.retainedLayout)
+      card.retainedLayout = layout
+      local captions, n, changed = card.captions, 0, false
       for _, bar in ipairs(bars) do
         local caption = UF.HeaderText(cfg, bar)
-        if caption then captions[#captions + 1] = caption end
+        if caption then
+          n = n + 1
+          changed = changed or captions[n] ~= caption
+          captions[n] = caption
+        end
       end
-      if #captions > 0 then readouts = table.concat(captions, "  ") end
+      changed = changed or #captions ~= n
+      for ix = #captions, n + 1, -1 do captions[ix] = nil end
+      if changed then card.captionText = n > 0 and table.concat(captions, "  ") or nil end
+      readouts = card.captionText
     end
     local row, column
     if cfg.fillDown then row, column = (i - 1) % rows + 1, math.floor((i - 1) / rows) + 1
@@ -238,8 +255,9 @@ local function customSize(cfg, s)
     local petName = layout and layout.rects.pet and cfg.petName and m.petName or nil
     local height = layout and math.max(22, 2 * padding + header + layout.height + (petName and 15 or 0)) or 24
     heights[row] = math.max(heights[row] or 0, height)
-    customCards[i] = { member = m, layout = layout, x = (column - 1) * (width + cfg.gap),
-      row = row, header = header, readouts = readouts, height = height, petName = petName }
+    card.member, card.layout, card.x = m, layout, (column - 1) * (width + cfg.gap)
+    card.row, card.header, card.readouts, card.height, card.petName = row, header, readouts, height, petName
+    customCards[i] = card
   end
   local y = cfg.showHeader ~= false and HEAD + 4 or PAD
   for row = 1, rows do
@@ -326,6 +344,7 @@ local function drawButtons(x, cy, w, s)
   end
 end
 
+local customUnit = {}
 local function drawCustomCard(cfg, card, x, y, w, s)
   local m, h = card.member, card.height * s
   local opacity = cfg.opacity / 100
@@ -371,6 +390,7 @@ local function drawCustomCard(cfg, card, x, y, w, s)
   local sx, sw = x + pad, w - 2 * pad
   local roleHovered = false
   local name = cfg.slotNumbers and m.i > 0 and (m.i .. ". " .. m.name) or m.name
+  customUnit.name, customUnit.status, customUnit.classColor, customUnit.alpha = name, m.status, m.classColor, fade
   if card.header > 0 then
     local textY = y + pad + 2 * s
     local nameFont = cfg.textSize == "Large" and T.font.normal or cfg.textSize == "Small" and T.font.tiny or T.font.small
@@ -401,7 +421,7 @@ local function drawCustomCard(cfg, card, x, y, w, s)
     if headName then
       local available = nameArea - iconW - 4 * s
       if available >= 12 * s then
-        local nameColor = UF.NameColor(cfg, { classColor = m.classColor }) or m.color or C.text
+        local nameColor = UF.NameColor(cfg, customUnit) or m.color or C.text
         local tx, alignment = UF.TextAnchor(cfg.nameAnchor, nameX, available)
         nameW = T.Text(tx, textY, T.Fit(headName, available, nameFont), nameColor, nameFont, alignment, alpha)
         nextX = tx + nameW * (alignment == "right" and 0 or alignment == "center" and 0.5 or 1)
@@ -412,8 +432,7 @@ local function drawCustomCard(cfg, card, x, y, w, s)
     end
   end
   local barY = y + pad + card.header * s
-  UF.Draw(cfg, card.layout, sx, barY, s, "group." .. m.i,
-    { name = name, status = m.status, classColor = m.classColor, alpha = fade })
+  UF.Draw(cfg, card.layout, sx, barY, s, slot.prefix, customUnit)
   if card.petName then
     local label = T.Fit(card.petName, math.max(1, sw), T.font.tiny)
     T.Text(sx, barY + (card.layout.height + 2) * s, label, C.pet, T.font.tiny, nil, alpha)

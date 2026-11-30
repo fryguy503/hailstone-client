@@ -11,7 +11,12 @@ local WINDOW_OPTS = {
   panelOpts = { radius = 22 },
 }
 local function drawWindow(x, y, w, h, s)
-  if modern then modern.menuAnchor = { x, y, x + w, y + h, s = s } end
+  if modern then
+    local anchor = modern.menuAnchor
+    if not anchor or anchor[1] ~= x or anchor[2] ~= y or anchor[3] ~= x + w or anchor[4] ~= y + h or anchor.s ~= s then
+      modern.menuAnchor = { x, y, x + w, y + h, s = s }
+    end
+  end
   local _, open = API.windows.ChildState(WINDOW, "EQButton")
   local clicked = T.Hit("##menu", x, y, x + w, y + h)
   if hud.DragItem() then clicked = false end -- a drag moves the frame

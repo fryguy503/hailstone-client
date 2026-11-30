@@ -826,6 +826,36 @@ assert(preview and preview.bars.health and preview.bars.rage == nil, "the previe
     for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
 }
 
+TEST_CASE("UI modern unit frames: cached captions follow exact values, formatting, and fallbacks") {
+    const char* check = R"lua(
+local f = dofile("lib/unit_frames.lua")
+local settings = { readout = "Exact + percent", fallback = "Percent", hideFull = false }
+local c = { bars = { health = settings }, groupDigits = true, abbreviate = false }
+local hp = { id = "health", current = 1234567, maximum = 2000000, fraction = .62 }
+assert(f.Readout(c, hp) == "1,234,567 / 2,000,000 (62%)")
+hp.current, hp.fraction = 765432, .38
+assert(f.Readout(c, hp) == "765,432 / 2,000,000 (38%)")
+settings.readout = "Missing"
+assert(f.Readout(c, hp) == "−1,234,568")
+settings.readout = "Current"
+hp.current = -1234567890
+assert(f.Readout(c, hp) == "-1,234,567,890")
+hp.current = 1234567890123
+assert(f.Readout(c, hp) == "1,234,567,890,123")
+c.groupDigits = false
+assert(f.Readout(c, hp) == "1234567890123")
+hp.current, c.abbreviate = 1200, true
+assert(f.Readout(c, hp) == "1.2k")
+hp.maximum = nil
+assert(f.Readout(c, hp) == "38%")
+settings.fallback = "Dash"
+assert(f.Readout(c, hp) == "—")
+settings.hideFull, hp.fraction = true, 1
+assert(f.Readout(c, hp) == nil)
+)lua";
+    for (const std::string& failure : run_modern(check)) CHECK_MESSAGE(false, failure);
+}
+
 // Show pulsing bard songs (a Hailstone extension) on a customised Player or Cast starts from the stock Player menu's
 // setting and follows it, until the manager sets it for that frame.
 TEST_CASE("UI modern unit frames: the pulsing bard songs toggle starts from the stock setting") {

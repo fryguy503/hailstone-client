@@ -182,6 +182,7 @@ end
 -- window -> where the drag has taken it before snapping ({ x, y }), while one goes on with the grid on: each
 -- frame's mouse move is too small to reach the next grid line on its own
 local drags = {}
+local managedReference, managedFallback = {}, { anchor = "Default layout" }
 
 local function managedPlace(id, x, y, w, h, s, W, H)
   local manager = shared.unitFrames
@@ -191,15 +192,20 @@ local function managedPlace(id, x, y, w, h, s, W, H)
   local frame = ui.GetFrameCount()
   if (not r or frame - r.frame > 1) and ui.managed_frame_rect then
     local rx, ry, rw, rh = ui.managed_frame_rect(pose.attach)
-    if rx then r = { x = rx, y = ry, w = rw, h = rh, frame = frame } end
+    if rx then
+      r = managedReference
+      r.x, r.y, r.w, r.h, r.frame, r.screen = rx, ry, rw, rh, frame, false
+    end
   end
   if pose.attach == "Screen" then
     local default = pose.anchor == "Default layout"
-    r = { x = default and x or 0, y = default and y or 0, w = W, h = H, screen = true }
+    r = managedReference
+    r.x, r.y, r.w, r.h, r.screen = default and x or 0, default and y or 0, W, H, true
   elseif not r or frame - r.frame > 1 then
-    r = { x = x, y = y, w = W, h = H, screen = true }
-    local fallback = { x = pose.x, y = pose.y, anchor = "Default layout" }
-    local px, py = manager.AnchorPosition(fallback, w, h, s, r)
+    r = managedReference
+    r.x, r.y, r.w, r.h, r.screen = x, y, W, H, true
+    managedFallback.x, managedFallback.y = pose.x, pose.y
+    local px, py = manager.AnchorPosition(managedFallback, w, h, s, r)
     return px, py, pose
   end
   local px, py = manager.AnchorPosition(pose, w, h, s, r)

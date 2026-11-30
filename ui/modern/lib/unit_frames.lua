@@ -45,6 +45,8 @@ local exact = { ["Current / Max"] = true, Current = true, Missing = true, ["Exac
 local anchors = { "Default layout", "Top left", "Top center", "Top right", "Center left", "Center", "Center right",
   "Bottom left", "Bottom center", "Bottom right" }
 local positionKeys = { anchor = true, attach = true, x = true, y = true, snap = true, match = true }
+-- Attach and match also affect frame width, so their edits still invalidate the styled geometry.
+local positionOnly = { x = true, y = true, anchor = true, snap = true }
 local linkedColors = { background = true, border = true, nameTint = true, textColor = true, track = true,
   selectionColor = true, lowColor = true }
 
@@ -528,17 +530,26 @@ local function decode(raw)
   return result
 end
 
-local function encode(records)
+local encodedRecords = setmetatable({}, { __mode = "k" })
+local function encodeRecord(frame, record)
+  local encoded = encodedRecords[record]
+  if not encoded then
+    local edits, keys = {}, {}
+    for key in pairs(record.edits) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for _, key in ipairs(keys) do edits[#edits + 1] = key .. "=" .. tostring(record.edits[key]) .. ";" end
+    encoded = frame .. ";" .. record.preset .. ";" .. table.concat(edits)
+    encodedRecords[record] = encoded
+  end
+  return encoded
+end
+
+local function encode(records, changedFrame, changedRecord)
   local parts = {}
   for _, frame in ipairs(F.frames) do
     local record = records[frame]
-    if record and builtins[frame] then
-      local edits, keys = {}, {}
-      for key in pairs(record.edits) do keys[#keys + 1] = key end
-      table.sort(keys)
-      for _, key in ipairs(keys) do edits[#edits + 1] = key .. "=" .. tostring(record.edits[key]) .. ";" end
-      parts[#parts + 1] = frame .. ";" .. record.preset .. ";" .. table.concat(edits)
-    end
+    if frame == changedFrame then record = changedRecord end
+    if record then parts[#parts + 1] = encodeRecord(frame, record) end
   end
   return "2:" .. table.concat(parts, "|")
 end
@@ -546,15 +557,50 @@ end
 local setting, records, configs = nil, {}, {}
 local draft, draftBase
 local pulsingDefault
+local draftConfigs, positions, linkChoices = {}, {}, {}
+local previewRevision = 0
+local draftGeometryRevision, draftFrameRevisions = 0, {}
+local savedPositionRevision, draftPositionRevision = 0, 0
+local lastSettings
+local revision = ui.managed_frame_revision
+if type(revision) == "function" then
+  local _, settings = revision()
+  if type(settings) ~= "number" then revision = nil end
+else
+  revision = nil
+end
+local readSetting = revision and ui.GetSetting or T.Setting
+
+local function invalidateDraft()
+  draftConfigs, linkChoices, draftFrameRevisions = {}, {}, {}
+  previewRevision = previewRevision + 1
+end
+
+local function invalidateSaved()
+  configs, positions = {}, {}
+  previewRevision = previewRevision + 1
+end
+
 local function reload()
-  local pulsing = T.Setting(PULSING_SETTING)
-  if pulsing ~= pulsingDefault then pulsingDefault, configs = pulsing, {} end
-  local raw = T.Setting(storage) or ""
-  if raw ~= setting then
+  if revision then
+    local _, settings = revision()
+    if settings == lastSettings then return end
+    lastSettings = settings
+  end
+  local pulsing = readSetting(PULSING_SETTING) == "1"
+  local pulsingChanged = pulsing ~= pulsingDefault
+  local raw = readSetting(storage) or ""
+  local recordsChanged = raw ~= setting
+  if recordsChanged then
     local fresh = decode(raw)
-    for _, frame in ipairs(F.frames) do records[frame], configs[frame] = fresh[frame], nil end
+    for _, frame in ipairs(F.frames) do records[frame] = fresh[frame] end
     setting = raw
   end
+  if pulsingChanged then
+    pulsingDefault = pulsing
+    invalidateDraft()
+  end
+  if recordsChanged or pulsingChanged then invalidateSaved() end
 end
 
 local function clone(record)
@@ -589,6 +635,65 @@ local function valueOf(frame, record, key)
     if v ~= nil then return v end
   end
   return fieldDefault(field)
+end
+
+local function stock(record)
+  if not record then return true end
+  if record.preset == F.presets[1] and not record.edits.match then
+    for key in pairs(record.edits) do if not positionKeys[key] then return false end end
+    return true
+  end
+  return false
+end
+
+local function sourceOf(frame, state, field, follows)
+  local seen
+  while state do
+    local row = state[frame]
+    local target = valueOf(frame, row, field)
+    if not target or not lookups[target] or target == frame or (seen and seen[target])
+        or (follows and not follows(frame, row)) then break end
+    seen = seen or {}
+    seen[frame], frame = true, target
+  end
+  return frame
+end
+
+local function followsMatchedWidth(frame, record)
+  return valueOf(frame, record, "match")
+end
+
+local function effectiveWidth(frame, state)
+  local source = sourceOf(frame, state, "attach", followsMatchedWidth)
+  return valueOf(source, state[source], "width") or valueOf(frame, state[frame], "width")
+end
+
+local function effectiveColor(frame, key, state)
+  local source = sourceOf(frame, state, "linkColors")
+  return valueOf(source, state[source], key) or valueOf(frame, state[frame], key)
+end
+
+local function positionActive(c)
+  return c.x ~= 0 or c.y ~= 0 or c.anchor ~= anchors[1] or c.attach ~= "Screen"
+end
+
+local function refreshPosition(c, frame, record)
+  if not c then return end
+  for key in pairs(positionOnly) do c[key] = valueOf(frame, record, key) end
+  c.positionActive = positionActive(c)
+end
+
+local function savePosition(frame, record)
+  local raw = encode(records, frame, record)
+  if ui.SetSetting(storage, raw) == false then return false, "Could not save unit frame settings." end
+  if revision then
+    local _, current = revision()
+    lastSettings = current
+  end
+  setting, records[frame], positions[frame] = raw, record, nil
+  refreshPosition(configs[frame], frame, record)
+  savedPositionRevision = savedPositionRevision + 1
+  return true
 end
 
 local function registerAddon(desc)
@@ -628,8 +733,16 @@ local function flatten(frame, record)
   return settings
 end
 
+local addonRevision, addonSettings, frameList
+
 local function refreshAddons()
   if type(ui.managed_frames) ~= "function" or type(ui.managed_frame_settings) ~= "function" then return end
+  if revision then
+    local descriptors, settings = revision()
+    if addonRevision == descriptors and addonSettings == settings then return end
+    addonRevision, addonSettings = descriptors, settings
+  end
+  local changed = false
   local live = {}
   for _, desc in ipairs(ui.managed_frames() or {}) do
     live[desc.key] = true
@@ -638,10 +751,10 @@ local function refreshAddons()
     if new or additions[desc.key].signature ~= signature then
       desc.signature = signature
       registerAddon(desc)
-      configs[desc.key] = nil
+      changed, frameList = true, nil
     end
     local fresh = recordFromFlat(desc.key, ui.managed_frame_settings(desc.key))
-    if not equivalent(records[desc.key], fresh) then records[desc.key], configs[desc.key] = fresh, nil end
+    if not equivalent(records[desc.key], fresh) then records[desc.key], changed = fresh, true end
     if new and draft and not draftBase[desc.key] and not draft[desc.key] then
       draftBase[desc.key], draft[desc.key] = clone(fresh), clone(fresh)
     end
@@ -650,13 +763,19 @@ local function refreshAddons()
     if not live[id] then
       additions[id], specs[id], lookups[id], F.resources[id], resolvedPresets[id], records[id], configs[id] =
         nil, nil, nil, nil, nil, nil, nil
+      changed, frameList = true, nil
     end
+  end
+  if changed then
+    invalidateSaved()
+    invalidateDraft()
   end
 end
 
 function F.Frames()
   reload()
   refreshAddons()
+  if frameList then return frameList end
   local result, extra = { table.unpack(F.frames) }, {}
   for id in pairs(additions) do extra[#extra + 1] = id end
   table.sort(extra, function(a, b)
@@ -665,6 +784,7 @@ function F.Frames()
     return ax < bx
   end)
   for _, id in ipairs(extra) do result[#result + 1] = id end
+  frameList = result
   return result
 end
 
@@ -701,7 +821,8 @@ local function commit(nextRecords, durable)
   if durable and type(ui.FlushSettings) == "function" and not ui.FlushSettings() then
     return rollback("Could not write unit frame settings to disk.", true)
   end
-  setting, records, configs = raw, nextRecords, {}
+  setting, records = raw, nextRecords
+  invalidateSaved()
   return true
 end
 
@@ -743,13 +864,16 @@ local function edit(values, frame, key, value)
   local v = allowed(field, value)
   if v == nil then return false end
   if field.dynamic and not canLink(frame, v, values, key) then return false end
-  local record = values[frame] or { preset = F.presets[1], edits = {} }
+  local record = values[frame]
+  local keepExplicit = key == "showPulsingSongs" and (not record or record.edits[key] == nil)
+  if v == valueOf(frame, record, key) and not keepExplicit then return true, false end
+  record = record or { preset = F.presets[1], edits = {} }
   local inherited = presetValues(frame, record.preset)[key]
   if inherited == nil then inherited = fieldDefault(field) end
   -- A choice made here sticks, even one that matches the stock setting it starts from.
   if v == inherited and key ~= "showPulsingSongs" then record.edits[key] = nil else record.edits[key] = v end
   values[frame] = (record.preset ~= F.presets[1] or next(record.edits)) and record or nil
-  return true
+  return true, true
 end
 
 local function stage(values, frame, name, scope)
@@ -783,6 +907,12 @@ end
 
 function F.Edit(frame, key, value)
   reload()
+  if builtins[frame] and positionOnly[key] then
+    local data = { [frame] = clone(records[frame]) }
+    local ok, changed = edit(data, frame, key, value)
+    if ok and changed then return savePosition(frame, data[frame]) end
+    return ok
+  end
   local values = cloneRecords(records)
   if not edit(values, frame, key, value) then return false end
   return commit(values)
@@ -812,6 +942,7 @@ function F.BeginDraft()
   F.Frames()
   draftBase, draft = cloneRecords(records), cloneRecords(records)
   draftOwner = character()
+  invalidateDraft()
 end
 
 local function draftRecords()
@@ -825,15 +956,85 @@ function F.DraftPreset(frame)
   return record and record.preset or F.presets[1]
 end
 function F.DraftValue(frame, key) return valueOf(frame, draftRecords()[frame], key) end
-function F.EditDraft(frame, key, value) return edit(draftRecords(), frame, key, value) end
-function F.StagePreset(frame, name, scope) return stage(draftRecords(), frame, name, scope) end
+
+local function markDraftGeometry(frame)
+  draftGeometryRevision = draftGeometryRevision + 1
+  draftFrameRevisions[frame] = draftGeometryRevision
+end
+
+local function refreshDraftWidths(data)
+  for id, c in pairs(draftConfigs) do
+    local width = effectiveWidth(id, data)
+    if c.width ~= width then
+      c.width = width
+      markDraftGeometry(id)
+    end
+  end
+end
+
+local function refreshDraftPaint(frame, key, field, data)
+  if linkedColors[key] then
+    for id, c in pairs(draftConfigs) do
+      if id == frame or sourceOf(id, data, "linkColors") == frame then
+        F.Color(effectiveColor(id, key, data), c[key])
+      end
+    end
+    return
+  end
+  local c = draftConfigs[frame]
+  if not c then return end
+  local id, name = key:match("^([%w_%-]+)%.([%w_%-]+)$")
+  local settings = id == "extra" and c.extra or id and c.bars[id] or c
+  name = name or key
+  local value = valueOf(frame, data[frame], key)
+  if field.kind == "color" then F.Color(value, settings[name]) else settings[name] = value end
+end
+
+function F.EditDraft(frame, key, value)
+  local data = draftRecords()
+  local wasStock = stock(data[frame])
+  local ok, changed = edit(data, frame, key, value)
+  if changed then
+    if positionOnly[key] then
+      refreshPosition(draftConfigs[frame], frame, data[frame])
+      draftPositionRevision = draftPositionRevision + 1
+    else
+      local field = lookups[frame][key]
+      if key == "width" then
+        refreshDraftWidths(data)
+      elseif field.kind == "color" or key == "opacity" or key == "trackOpacity" or key:match("%.opacity$") then
+        refreshDraftPaint(frame, key, field, data)
+      else
+        invalidateDraft()
+        return ok
+      end
+      if wasStock ~= stock(data[frame]) then markDraftGeometry(frame) end
+    end
+  end
+  return ok
+end
+
+function F.StagePreset(frame, name, scope)
+  local ok = stage(draftRecords(), frame, name, scope)
+  if ok then invalidateDraft() end
+  return ok
+end
+
+function F.PreviewRevision() return previewRevision end
+function F.PreviewPositionRevision(useDraft) return useDraft and draftPositionRevision or savedPositionRevision end
+function F.DraftGeometryRevision() return draftGeometryRevision end
+function F.DraftFrameRevision(frame) return draftFrameRevisions[frame] end
 
 local function linkTargets(frame, field, sentinel)
   local frames = F.Frames()
+  local cached = linkChoices[frame]
+  if not cached then cached = {}; linkChoices[frame] = cached end
+  if cached[field] then return cached[field] end
   local choices, data = { sentinel }, draftRecords()
   for _, id in ipairs(frames) do
     if id ~= frame and canLink(frame, id, data, field) then choices[#choices + 1] = id end
   end
+  cached[field] = choices
   return choices
 end
 function F.AttachmentTargets(frame) return linkTargets(frame, "attach", "Screen") end
@@ -847,16 +1048,6 @@ local copySections = {
     "health.readout", "health.readoutPlace", "health.readoutAlign" },
 }
 
-local function sourceOf(frame, state, field, follows)
-  local seen = { [frame] = true }
-  while state do
-    local target = valueOf(frame, state[frame], field)
-    if not target or not lookups[target] or seen[target] or (follows and not follows(frame, state[frame])) then break end
-    seen[target], frame = true, target
-  end
-  return frame
-end
-
 function F.StageCopy(source, dest, section)
   local data, fields = draftRecords(), copySections[section]
   if not fields or not (lookups[source] and lookups[dest]) or source == dest then return false end
@@ -868,6 +1059,7 @@ function F.StageCopy(source, dest, section)
     if name == "health.readout" and exact[v] and not allowed(lookups[dest][name], v) then v = "Percent" end
     if v ~= nil then edit(data, dest, name, v) end
   end
+  invalidateDraft()
   return true
 end
 
@@ -897,9 +1089,11 @@ end
 
 function F.DiscardDraft() F.BeginDraft() end
 
-function F.Color(hex)
-  return { tonumber(hex:sub(2, 3), 16) / 255, tonumber(hex:sub(4, 5), 16) / 255, tonumber(hex:sub(6, 7), 16) / 255,
-    (tonumber(hex:sub(8, 9), 16) or 255) / 255 }
+function F.Color(hex, into)
+  local color = into or {}
+  color[1], color[2], color[3], color[4] = tonumber(hex:sub(2, 3), 16) / 255, tonumber(hex:sub(4, 5), 16) / 255,
+    tonumber(hex:sub(6, 7), 16) / 255, (tonumber(hex:sub(8, 9), 16) or 255) / 255
+  return color
 end
 
 local function config(frame, record, state)
@@ -917,32 +1111,37 @@ local function config(frame, record, state)
   end
   c.columns = c.columns or 1
   c.selectionBorder = c.selection
-  if c.match and c.attach ~= "Screen" and state then
-    local from = sourceOf(frame, state, "attach", function(id, row) return valueOf(id, row, "match") end)
-    c.width = valueOf(from, state[from], "width") or c.width
-  end
-  c.positionActive = c.x ~= 0 or c.y ~= 0 or c.anchor ~= anchors[1] or c.attach ~= "Screen"
+  if c.match and c.attach ~= "Screen" and state then c.width = effectiveWidth(frame, state) end
+  c.positionActive = positionActive(c)
   return c
 end
 
 function F.Position(frame)
   reload()
+  local pose = positions[frame]
+  if pose ~= nil then return pose or nil end
   local row = records[frame]
-  if not row or not next(row.edits) then return nil end
+  if not row or not next(row.edits) then positions[frame] = false; return nil end
   local x, y = valueOf(frame, row, "x"), valueOf(frame, row, "y")
   local anchor, attach = valueOf(frame, row, "anchor"), valueOf(frame, row, "attach")
-  if x == 0 and y == 0 and anchor == anchors[1] and attach == "Screen" then return nil end
-  return { x = x, y = y, anchor = anchor, attach = attach, snap = valueOf(frame, row, "snap") }
+  if x == 0 and y == 0 and anchor == anchors[1] and attach == "Screen" then positions[frame] = false; return nil end
+  pose = { x = x, y = y, anchor = anchor, attach = attach, snap = valueOf(frame, row, "snap") }
+  positions[frame] = pose
+  return pose
 end
 
 function F.Move(frame, x, y)
   reload()
-  local data = cloneRecords(records)
-  local function offset(key, n)
-    local field = lookups[frame][key]
-    return edit(data, frame, key, math.max(field.low, math.min(field.high, math.floor(n + 0.5))))
-  end
-  if offset("x", x) and offset("y", y) then return commit(data) end
+  local fields = lookups[frame]
+  if not fields then return false end
+  local builtin = builtins[frame] ~= nil
+  local data = builtin and { [frame] = clone(records[frame]) } or cloneRecords(records)
+  local okX, changedX = edit(data, frame, "x", math.max(fields.x.low, math.min(fields.x.high, math.floor(x + 0.5))))
+  local okY, changedY = edit(data, frame, "y", math.max(fields.y.low, math.min(fields.y.high, math.floor(y + 0.5))))
+  if not (okX and okY) then return false end
+  if not (changedX or changedY) then return true end
+  if builtin then return savePosition(frame, data[frame]) end
+  return commit(data)
 end
 
 function F.ResetPosition(frame)
@@ -950,15 +1149,6 @@ function F.ResetPosition(frame)
   local data = cloneRecords(records)
   for key in pairs(positionKeys) do edit(data, frame, key, lookups[frame][key].value) end
   return commit(data)
-end
-
-local function stock(record)
-  if not record then return true end
-  if record.preset == F.presets[1] and not record.edits.match then
-    for key in pairs(record.edits) do if not positionKeys[key] then return false end end
-    return true
-  end
-  return false
 end
 
 function F.IsStock(frame, useDraft)
@@ -977,13 +1167,15 @@ end
 function F.Preview(frame)
   reload()
   if not lookups[frame] then return nil end
-  return F.Get(frame) or config(frame, records[frame], records)
+  if not configs[frame] then configs[frame] = config(frame, records[frame], records) end
+  return configs[frame]
 end
 
 function F.DraftPreview(frame)
   local data = draftRecords()
   if not lookups[frame] then return nil end
-  return config(frame, data[frame], data)
+  if not draftConfigs[frame] then draftConfigs[frame] = config(frame, data[frame], data) end
+  return draftConfigs[frame]
 end
 
 function F.AnchorPosition(c, w, h, s, reference)
@@ -1030,26 +1222,65 @@ end
 
 local function format(c, n)
   if c.abbreviate and math.abs(n) >= 1000 then return string.format("%.1fk", n / 1000) end
-  return c.groupDigits and T.Thousands(n) or tostring(n)
+  if not c.groupDigits then return tostring(n) end
+  local whole = math.floor(n)
+  local magnitude = math.abs(whole)
+  if magnitude < 1000 and whole ~= math.mininteger then return tostring(whole) end
+  -- Format ordinary resource counts in one pass. Keep the general formatter for larger Lua numbers.
+  if magnitude >= 1000 and magnitude < 1000000000000 then
+    local sign = whole < 0 and "-" or ""
+    local part = magnitude % 1000
+    local head = magnitude // 1000
+    if head < 1000 then return string.format("%s%d,%03d", sign, head, part) end
+    local middle = head % 1000
+    head = head // 1000
+    if head < 1000 then return string.format("%s%d,%03d,%03d", sign, head, middle, part) end
+    return string.format("%s%d,%03d,%03d,%03d", sign, head // 1000, head % 1000, middle, part)
+  end
+  return T.Thousands(n)
 end
 
+local percentages = {}
+local function percentText(fraction)
+  if fraction == nil then return nil end
+  local rounded = math.floor(math.max(0, math.min(1, fraction)) * 100 + 0.5)
+  local text = percentages[rounded]
+  if not text then text = rounded .. "%"; percentages[rounded] = text end
+  return text
+end
+
+local captionCache = setmetatable({}, { __mode = "k" })
 function F.Readout(c, entry)
   local b = c.bars[entry.id]
   local current, maximum, frac = entry.current, entry.maximum, entry.fraction
-  if b.readout == "Hidden" or (b.hideFull and frac and frac >= 1) then return nil end
-  if b.readout == "Threat summary" or b.readout == "Spell and time" then return entry.value end
-  local pct = frac and (math.floor(math.max(0, math.min(1, frac)) * 100 + 0.5) .. "%") or nil
-  if b.readout == "Percent" then return pct end
+  local mode, fallback = b.readout, b.fallback
+  if mode == "Hidden" or (b.hideFull and frac and frac >= 1) then return nil end
+  if mode == "Threat summary" or mode == "Spell and time" then return entry.value end
+  if mode == "Percent" then return percentText(frac) end
   if type(current) ~= "number" or type(maximum) ~= "number" or maximum <= 0 then
-    if b.fallback == "Dash" then return "—" end
-    if b.fallback == "Percent" then return pct end
+    if fallback == "Dash" then return "—" end
+    if fallback == "Percent" then return percentText(frac) end
     return nil
   end
-  if b.readout == "Current" then return format(c, current) end
-  if b.readout == "Missing" then return "−" .. format(c, math.max(0, maximum - current)) end
-  local amount = format(c, current) .. " / " .. format(c, maximum)
-  if b.readout == "Exact + percent" and pct then return amount .. " (" .. pct .. ")" end
-  return amount
+  if mode == "Missing" then current, maximum = math.max(0, maximum - current), nil end
+  if mode == "Current" then maximum = nil end
+  local pct = mode == "Exact + percent" and percentText(frac) or nil
+  local cache = captionCache[entry]
+  if not cache then cache = {}; captionCache[entry] = cache end
+  local numericStyle = cache.digits ~= c.groupDigits or cache.abbreviate ~= c.abbreviate
+  local newCurrent = numericStyle or cache.current ~= current
+  local newMaximum = numericStyle or cache.maximum ~= maximum
+  if newCurrent then cache.currentText = format(c, current) end
+  if newMaximum then cache.maximumText = maximum and format(c, maximum) or nil end
+  if newCurrent or newMaximum or cache.mode ~= mode or cache.percent ~= pct then
+    cache.mode, cache.digits, cache.abbreviate = mode, c.groupDigits, c.abbreviate
+    cache.percent, cache.current, cache.maximum = pct, current, maximum
+    if mode == "Missing" then cache.text = "−" .. cache.currentText
+    elseif pct then cache.text = cache.currentText .. " / " .. cache.maximumText .. " (" .. pct .. ")"
+    elseif cache.maximumText then cache.text = cache.currentText .. " / " .. cache.maximumText
+    else cache.text = cache.currentText end
+  end
+  return cache.text
 end
 
 function F.HeaderText(c, entry)
@@ -1068,6 +1299,24 @@ end
 function F.NameText(c, name, health)
   if c.showName and c.nameSlot ~= "Hidden" and
       ((c.nameSlot ~= "Health bar" and not c.nameInside) or not health or c.bars.health.show == "Never") then return name end
+end
+
+-- Keep only the last fit for each text element on a retained card. Width, font and scale can all change.
+local fitCache = setmetatable({}, { __mode = "k" })
+function F.Fit(owner, slot, text, width, font, scale)
+  if text == "" then return text end
+  local fits = fitCache[owner]
+  if not fits then fits = {}; fitCache[owner] = fits end
+  local last = fits[slot]
+  if not last then last = {}; fits[slot] = last end
+  local fontRevision = ui.GetIO().fontRevision
+  if last.text ~= text or last.width ~= width or last.font ~= font or last.scale ~= scale
+      or last.fontRevision ~= fontRevision then
+    last.text, last.width, last.font, last.scale = text, width, font, scale
+    last.fontRevision = fontRevision
+    last.fitted = T.Fit(text, width, font)
+  end
+  return last.fitted
 end
 
 function F.HeaderStatus(c, status, health)
@@ -1113,8 +1362,10 @@ local function rect(layout, row, x, y, width, inset, column)
   if not inset and (useColumn or row.caption and (place == "Inside bar" or place == "Left of bar"
       or place == "Fill edge" or place == "Value column")) then row.height = math.max(row.height, 13) end
   local dy = math.max(0, y + b.y)
-  local r = { x = dx0 + leftSpace, y = dy + above, w = math.max(1, w - localSpace), h = row.height,
-    top = dy, width = w, finish = dy + above + row.height + below }
+  local r = row.box
+  r.x, r.y, r.w, r.h = dx0 + leftSpace, dy + above, math.max(1, w - localSpace), row.height
+  r.top, r.width, r.finish = dy, w, dy + above + row.height + below
+  r.valueX, r.valueWidth = nil, nil
   if useColumn then
     r.valueX, r.valueWidth = layout.valueX, layout.valueWidth
   elseif localSpace > 0 then
@@ -1126,36 +1377,96 @@ local function rect(layout, row, x, y, width, inset, column)
   return r.finish
 end
 
-function F.Layout(c, entries, width)
+local function lane(layout, key)
+  local rows = layout.lanes[key]
+  if not rows then rows = {}; layout.lanes[key] = rows end
+  return rows
+end
+
+local function railWidth(layout, c, side)
+  if #lane(layout, side) > 0 then return math.floor(layout.barWidth * c.railWidth / 100) end
+  if c.reserveRails then
+    for _, b in pairs(c.bars) do
+      if b.place == side and b.show ~= "Never" then return math.floor(layout.barWidth * c.railWidth / 100) end
+    end
+  end
+  return 0
+end
+
+local function sideRows(layout, rows, x, y, cell, gap, finish)
+  for _, row in ipairs(rows) do
+    local bottom = rect(layout, row, x, y, cell)
+    finish, y = math.max(finish, bottom), bottom + gap
+  end
+  return finish
+end
+
+local function placeRow(layout, c, row, x, y, w, column)
+  if row.entry.id ~= "health" then return rect(layout, row, x, y, w, false, column) end
+  local before, after = lane(layout, "Left of health"), lane(layout, "Right of health")
+  if (#before == 0 and #after == 0) or w < 16 then
+    local finish = rect(layout, row, x, y, w, false, column)
+    for _, sibling in ipairs(before) do finish = rect(layout, sibling, x, finish + c.barGap, w) end
+    for _, sibling in ipairs(after) do finish = rect(layout, sibling, x, finish + c.barGap, w) end
+    return finish
+  end
+  local cell = math.max(1, math.floor(w * c.healthSideWidth / 100))
+  local gap = math.min(c.barGap, math.floor(w / 12))
+  local beforeW, afterW = #before > 0 and cell + gap or 0, #after > 0 and cell + gap or 0
+  local finish = rect(layout, row, x + beforeW, y, math.max(1, w - beforeW - afterW), false, column)
+  finish = sideRows(layout, before, x, row.rect.y, cell, c.barGap, finish)
+  return sideRows(layout, after, x + w - cell, row.rect.y, cell, c.barGap, finish)
+end
+
+local function stack(layout, c, rows, x, y, w, column)
+  for _, row in ipairs(rows) do y = placeRow(layout, c, row, x, y, w, column) + c.barGap end
+  return y
+end
+
+local mainLanes = { "Above main", "Main stack", "Split row", "Below main" }
+local rails = { "Left rail", "Right rail" }
+local insetLanes = { "Inside health top", "Inside health bottom" }
+
+function F.BarCaption(c, entry)
+  local bar = c.bars[entry.id]
+  if bar and bar.show ~= "Never" and entry.fraction ~= nil
+      and (bar.show ~= "Below full" or entry.fraction < 1) then
+    return bar, F.Readout(c, entry)
+  end
+end
+
+-- A live window can keep one layout per card; the editor may also build independent layouts.
+function F.Layout(c, entries, width, layout)
   local totalWidth = math.max(1, width or c.width - c.padding * 2)
-  local layout = { width = totalWidth, barWidth = totalWidth, height = 0, rects = {}, rows = {} }
-  local lanes = {}
-  local function lane(key)
-    local l = lanes[key]
-    if not l then l = {}; lanes[key] = l end
-    return l
+  layout = layout or { rects = {}, rows = {}, lanes = {}, slots = {} }
+  layout.width, layout.barWidth, layout.height = totalWidth, totalWidth, 0
+  layout.valueWidth, layout.valueX = nil, nil
+  local rows = layout.rows
+  for i = #rows, 1, -1 do rows[i] = nil end
+  for id in pairs(layout.rects) do layout.rects[id] = nil end
+  for _, list in pairs(layout.lanes) do
+    for i = #list, 1, -1 do list[i] = nil end
   end
+
   local health
-  for _, entry in ipairs(entries) do
-    local b = c.bars[entry.id]
-    if b and b.show ~= "Never" and entry.fraction ~= nil
-        and (b.show ~= "Below full" or entry.fraction < 1) then
-      local row = { entry = entry, settings = b, height = b.height, caption = F.Readout(c, entry) }
+  local reverse = c.order == "Reverse"
+  local first, last, step = 1, #entries, 1
+  if reverse then first, last, step = last, first, -1 end
+  for i = first, last, step do
+    local entry = entries[i]
+    local b, caption = F.BarCaption(c, entry)
+    if b then
+      local row = layout.slots[entry.id]
+      if not row then row = { box = {} }; layout.slots[entry.id] = row end
+      row.entry, row.settings, row.height, row.caption = entry, b, b.height, caption
+      row.rect, row.clip = nil, nil
       if entry.id == "health" then health = row end
-      layout.rows[#layout.rows + 1] = row
+      if row ~= health or reverse or c.order == "Health first" then rows[#rows + 1] = row end
     end
   end
-  if c.order ~= "Health first" then
-    local reordered = {}
-    if c.order == "Reverse" then
-      for i = #layout.rows, 1, -1 do reordered[#reordered + 1] = layout.rows[i] end
-    else
-      for _, row in ipairs(layout.rows) do if row ~= health then reordered[#reordered + 1] = row end end
-      if health then reordered[#reordered + 1] = health end
-    end
-    layout.rows = reordered
-  end
-  for _, row in ipairs(layout.rows) do
+  if health and not reverse and c.order ~= "Health first" then rows[#rows + 1] = health end
+
+  for _, row in ipairs(rows) do
     local place = row.settings.place
     if not health and (insets(place) or besideHealth(place)) then place = "Below main" end
     if columnLane(place) and row.settings.readoutPlace == "Value column" and row.settings.readout ~= "Hidden" then
@@ -1166,76 +1477,38 @@ function F.Layout(c, entries, width)
         layout.barWidth = layout.valueX - gutter
       end
     end
-    local rows = lane(place)
-    rows[#rows + 1] = row
-  end
-  local function railWidth(side)
-    if #lane(side) > 0 then return math.floor(layout.barWidth * c.railWidth / 100) end
-    if c.reserveRails then
-      for _, b in pairs(c.bars) do
-        if b.place == side and b.show ~= "Never" then return math.floor(layout.barWidth * c.railWidth / 100) end
-      end
-    end
-    return 0
-  end
-  local function placeRow(row, x, y, w, column)
-    if row ~= health then return rect(layout, row, x, y, w, false, column) end
-    local before, after = lane("Left of health"), lane("Right of health")
-    if (#before == 0 and #after == 0) or w < 16 then
-      local finish = rect(layout, row, x, y, w, false, column)
-      for _, siblings in ipairs({ before, after }) do
-        for _, sibling in ipairs(siblings) do finish = rect(layout, sibling, x, finish + c.barGap, w) end
-      end
-      return finish
-    end
-    local cell = math.max(1, math.floor(w * c.healthSideWidth / 100))
-    local gap = math.min(c.barGap, math.floor(w / 12))
-    local beforeW, afterW = #before > 0 and cell + gap or 0, #after > 0 and cell + gap or 0
-    local finish = rect(layout, row, x + beforeW, y, math.max(1, w - beforeW - afterW), false, column)
-    local function addSide(rows, start)
-      local sy = row.rect.y
-      for _, sibling in ipairs(rows) do
-        local bottom = rect(layout, sibling, start, sy, cell)
-        finish, sy = math.max(finish, bottom), bottom + c.barGap
-      end
-    end
-    addSide(before, x)
-    addSide(after, x + w - cell)
-    return finish
-  end
-  local function stack(rows, x, y, w, column)
-    for _, row in ipairs(rows) do y = placeRow(row, x, y, w, column) + c.barGap end
-    return y
+    local list = lane(layout, place)
+    list[#list + 1] = row
   end
 
-  local left, right = railWidth("Left rail"), railWidth("Right rail")
+  local left, right = railWidth(layout, c, "Left rail"), railWidth(layout, c, "Right rail")
   local core = math.max(1, layout.barWidth - left - right)
-  local bodyY = stack(lane("Top edge"), 0, 0, layout.barWidth, true)
+  local bodyY = stack(layout, c, lane(layout, "Top edge"), 0, 0, layout.barWidth, true)
   local y = bodyY
-  for _, key in ipairs({ "Above main", "Main stack", "Split row", "Below main" }) do
-    local rows = lane(key)
-    if key == "Split row" and #rows > 0 then
-      local split = math.max(1, (core - (#rows - 1) * c.barGap) / #rows)
+  for _, key in ipairs(mainLanes) do
+    local list = lane(layout, key)
+    if key == "Split row" and #list > 0 then
+      local split = math.max(1, (core - (#list - 1) * c.barGap) / #list)
       local end_y = y
-      for i, row in ipairs(rows) do
-        end_y = math.max(end_y, placeRow(row, left + (i - 1) * (split + c.barGap), y, split))
+      for i, row in ipairs(list) do
+        end_y = math.max(end_y, placeRow(layout, c, row, left + (i - 1) * (split + c.barGap), y, split))
       end
       y = end_y + c.barGap
     else
-      y = stack(rows, left, y, core, true)
+      y = stack(layout, c, list, left, y, core, true)
     end
   end
-  for _, side in ipairs({ "Left rail", "Right rail" }) do
+  for _, side in ipairs(rails) do
     local start, w = side == "Left rail" and 0 or layout.barWidth - right + c.barGap,
       math.max(1, (side == "Left rail" and left or right) - c.barGap)
-    y = math.max(y, stack(lane(side), start, bodyY, w))
+    y = math.max(y, stack(layout, c, lane(layout, side), start, bodyY, w))
   end
-  stack(lane("Bottom edge"), 0, y, layout.barWidth, true)
+  stack(layout, c, lane(layout, "Bottom edge"), 0, y, layout.barWidth, true)
   if health and health.rect then
     local box = health.rect
-    for _, side in ipairs({ "Inside health top", "Inside health bottom" }) do
+    for _, side in ipairs(insetLanes) do
       local depth = 1
-      for _, row in ipairs(lane(side)) do
+      for _, row in ipairs(lane(layout, side)) do
         row.height = math.min(row.height, math.max(1, box.h - depth - 1))
         local yy = side == "Inside health top" and box.y + depth or box.y + box.h - row.height - depth
         rect(layout, row, box.x + 1, yy, math.max(1, box.w - 2), true)
@@ -1259,7 +1532,12 @@ end
 local function paint(c, row, unit)
   local b, entry = row.settings, row.entry
   local pct = math.max(0, math.min(1, entry.fraction))
-  if b.paint == "Health gradient" then return { 1 - pct * 0.85, 0.25 + pct * 0.57, 0.19, 1 } end
+  if b.paint == "Health gradient" then
+    local color = row.gradient
+    if not color then color = { 0, 0, 0.19, 1 }; row.gradient = color end
+    color[1], color[2] = 1 - pct * 0.85, 0.25 + pct * 0.57
+    return color
+  end
   if b.paint == "Threat level" then
     if pct >= 1 then return c.aggroAlert or T.color.danger end
     if pct * 100 >= (c.aggroThreshold or 75) then return c.aggroWarning or T.color.endurance end
@@ -1277,19 +1555,20 @@ local function fillRect(b, x, y, w, h, fraction)
   return x, y, x + w * fraction, y + h
 end
 
+local function gradientBand(x0, x1, y0, height, yTop, yBottom, inset, r, g, b, dr, dg, db, alpha)
+  if yTop >= yBottom then return end
+  local t, u = (yTop - y0) / height, (yBottom - y0) / height
+  ui.DrawRectGradient(x0 + inset, yTop, x1 - inset, yBottom,
+    r - dr * t, g - dg * t, b - db * t, alpha, r - dr * u, g - dg * u, b - db * u, alpha)
+end
+
 local function softGradient(x0, y0, x1, y1, color, alpha, radius)
   local height = y1 - y0
   local r, g, b = color[1], color[2], color[3]
   local dr, dg, db = 0.16 + r * 0.12, 0.16 + g * 0.12, 0.16 + b * 0.12
   r, g, b = r * 0.84 + 0.16, g * 0.84 + 0.16, b * 0.84 + 0.16
-  local function band(yTop, yBottom, inset)
-    if yTop >= yBottom then return end
-    local t, u = (yTop - y0) / height, (yBottom - y0) / height
-    ui.DrawRectGradient(x0 + inset, yTop, x1 - inset, yBottom,
-      r - dr * t, g - dg * t, b - db * t, alpha, r - dr * u, g - dg * u, b - db * u, alpha)
-  end
   if radius < 1 then
-    band(y0, y1, 0)
+    gradientBand(x0, x1, y0, height, y0, y1, 0, r, g, b, dr, dg, db, alpha)
     return
   end
   -- The Lua gradient primitive draws straight edges. Keep rounded shoulders with a bounded number of bands.
@@ -1299,10 +1578,10 @@ local function softGradient(x0, y0, x1, y1, color, alpha, radius)
     local a, z = (i - 1) * step, i * step
     local dy = radius - (a + z) / 2
     local inset = radius - math.sqrt(radius * radius - dy * dy)
-    band(y0 + a, y0 + z, inset)
-    band(y1 - z, y1 - a, inset)
+    gradientBand(x0, x1, y0, height, y0 + a, y0 + z, inset, r, g, b, dr, dg, db, alpha)
+    gradientBand(x0, x1, y0, height, y1 - z, y1 - a, inset, r, g, b, dr, dg, db, alpha)
   end
-  band(y0 + radius, y1 - radius, 0)
+  gradientBand(x0, x1, y0, height, y0 + radius, y1 - radius, 0, r, g, b, dr, dg, db, alpha)
 end
 
 local function diagonalStripes(rx, ry, rw, rh, x0, y0, x1, y1, scale, alpha, radius)
@@ -1354,9 +1633,12 @@ local function drawBar(c, row, x, y, s, prefix, unit)
     ui.PushClipRect(x + box.x * s, y + box.y * s, x + (box.x + box.w) * s, y + (box.y + box.h) * s, true)
   end
   if b.texture == "Hailstone" and b.fill == "Left to right" then
-    T.Bar(prefix .. "." .. entry.id, rx, ry, rx + rw, ry + rh, s, fraction, color,
-      { radius = c.barRadius, alpha = alpha, fillAlpha = b.opacity / 100, track = track,
-        trackAlpha = c.trackOpacity / 100, noTrail = not b.smooth })
+    local opts = row.barOpts
+    if not opts then opts = {}; row.barOpts = opts end
+    opts.radius, opts.alpha, opts.fillAlpha = c.barRadius, alpha, b.opacity / 100
+    opts.track, opts.trackAlpha, opts.noTrail = track, c.trackOpacity / 100, not b.smooth
+    if row.barPrefix ~= prefix then row.barPrefix, row.barId = prefix, prefix .. "." .. entry.id end
+    T.Bar(row.barId, rx, ry, rx + rw, ry + rh, s, fraction, color, opts)
   else
     ui.DrawRectFilled(rx, ry, rx + rw, ry + rh, track[1], track[2], track[3], alpha * c.trackOpacity / 100, radius)
     if fraction > 0 then
@@ -1398,13 +1680,14 @@ local function drawBar(c, row, x, y, s, prefix, unit)
   local nameW = name and math.min(T.TextSize(name, font) + 2 * pad, rw * (sharesBar and 0.48 or 1)) or 0
   if name then
     local tx, a = F.TextAnchor(c.nameAnchor, rx + pad, math.max(1, (sharesBar or status) and rw / 2 - 2 * pad or rw - 2 * pad))
-    T.Text(tx, ry + (rh - th) / 2, T.Fit(name, math.max(1, nameW - 2 * pad), font),
+    T.Text(tx, ry + (rh - th) / 2, F.Fit(row, "name", name, math.max(1, nameW - 2 * pad), font, s),
       F.NameColor(c, unit) or c.textColor, font, a, alpha)
   end
   if status then
     local left = rx + ((name or sharesBar) and rw / 2 or 0) + pad
     local tx, a = F.TextAnchor(c.statusAnchor, left, math.max(1, rx + rw - left - pad))
-    T.Text(tx, ry + (rh - th) / 2, T.Fit(status, math.max(1, rx + rw - left - pad), font), c.textColor, font, a, alpha)
+    T.Text(tx, ry + (rh - th) / 2, F.Fit(row, "status", status, math.max(1, rx + rw - left - pad), font, s),
+      c.textColor, font, a, alpha)
   end
   if status and (place == "Inside bar" or place == "Fill edge") then caption = nil end
   if caption then
@@ -1419,7 +1702,7 @@ local function drawBar(c, row, x, y, s, prefix, unit)
     local a = name and place == "Inside bar" and "right" or b.readoutAlign:lower()
     local tx = a == "left" and left + pad or a == "center" and (left + right) / 2 or right - pad
     if right > left + 2 * pad then
-      local fitted = T.Fit(caption, right - left - 2 * pad, font)
+      local fitted = F.Fit(row, "caption", caption, right - left - 2 * pad, font, s)
       if place == "Fill edge" then
         if b.fill == "Top to bottom" or b.fill == "Bottom to top" then
           local upward = b.fill == "Bottom to top"
@@ -1441,8 +1724,9 @@ local function drawBar(c, row, x, y, s, prefix, unit)
   if row.clip then ui.PopClipRect() end
 end
 
+local noUnit = {}
 function F.Draw(c, layout, x, y, s, prefix, unit)
-  unit = unit or {}
+  unit = unit or noUnit
   if layout.valueX then
     local gx = x + (layout.valueX + layout.barWidth) / 2 * s
     local color = c.border

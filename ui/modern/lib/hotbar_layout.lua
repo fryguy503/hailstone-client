@@ -1,9 +1,21 @@
--- Shared geometry for the Modern HUD and the Hotbar Manager preview.
+-- Shared views and geometry for the Modern HUD and the Hotbar Manager.
 if modernHotbarLayout then return modernHotbarLayout end
 local API = hs.UI
 local L = {}
 local lastPosition = {}
 local DEFAULT_COUNT = 12
+
+function L.slotRecord()
+  return { info = {}, tint = {}, faceColor = {} }
+end
+
+-- The host clears these fields on a slot that does not use them. Keep the arrays with the caller so the next spell
+-- or social can fill them again, and let the host still return nil for an absent field.
+function L.prepareSlot(record)
+  local info = record.info
+  info.tint, info.color = record.tint, record.faceColor
+  return info
+end
 
 function L.window(index)
   return index == 1 and "HotButtonWnd" or "HotButtonWnd" .. index
@@ -13,29 +25,30 @@ local function setting(name, fallback)
   return tonumber(ui.GetSetting(name)) or fallback
 end
 
-function L.legacy(index)
+function L.legacy(index, into)
   local window = L.window(index)
   local raw = ui.GetSetting("hud.pos." .. window) or ""
   local x, y = raw:match("^(-?[%d.]+),(-?[%d.]+)$")
   local columns = math.max(1, math.min(DEFAULT_COUNT, math.floor(setting("hud.perRow." .. window, DEFAULT_COUNT))))
   local fadeOpacity = tonumber(API.settings.UiIni("Main", "GlobalFadeToAlpha")) or 128
   local fadeDelay = tonumber(API.settings.UiIni("Main", "GlobalFadeDelay")) or 2000
-  return {
-    enabled = API.windows.Shown(window) == true,
-    scale = API.hotbars.Setting(index, "PercentSize") or 100,
-    spinner = API.hotbars.Setting(index, "ShowSpinner") ~= false,
-    keys = API.hotbars.Setting(index, "ShowKeyMap") ~= false,
-    columns = columns, rows = math.ceil(DEFAULT_COUNT / columns),
-    opacity = math.floor(setting("hud.alpha." .. window, 1) * 100 + 0.5),
-    fade = ui.GetSetting("hud.fades." .. window) == "1",
-    fadeOpacity = math.floor(math.max(0, math.min(255, fadeOpacity)) * 100 / 255 + 0.5),
-    fadeDelay = fadeDelay, x = tonumber(x) or 0, y = tonumber(y) or 0, positionSaved = x ~= nil and y ~= nil,
-  }
+  local result = into or {}
+  result.enabled = API.windows.Shown(window) == true
+  result.scale = API.hotbars.Setting(index, "PercentSize") or 100
+  result.spinner = API.hotbars.Setting(index, "ShowSpinner") ~= false
+  result.keys = API.hotbars.Setting(index, "ShowKeyMap") ~= false
+  result.columns, result.rows = columns, math.ceil(DEFAULT_COUNT / columns)
+  result.opacity = math.floor(setting("hud.alpha." .. window, 1) * 100 + 0.5)
+  result.fade = ui.GetSetting("hud.fades." .. window) == "1"
+  result.fadeOpacity = math.floor(math.max(0, math.min(255, fadeOpacity)) * 100 / 255 + 0.5)
+  result.fadeDelay = fadeDelay
+  result.x, result.y, result.positionSaved = tonumber(x) or 0, tonumber(y) or 0, x ~= nil and y ~= nil
+  return result
 end
 
 -- With an explicit Rows setting, distribute a partial last row across the layout if needed to draw the requested
 -- number of rows. Inherited layouts keep their exact stock columns and a partial last row.
-function L.geometry(bar, count, scale, maxW, maxH)
+function L.geometry(bar, count, scale, maxW, maxH, into)
   local size = math.floor(44 * bar.scale / 100)
   local columns, rows
   if bar.legacyColumns then
@@ -53,12 +66,13 @@ function L.geometry(bar, count, scale, maxW, maxH)
   if maxW then size = math.min(size, math.floor((maxW / scale - extraW - 2 * pad - (columns - 1) * gap) / columns)) end
   if maxH then size = math.min(size, math.floor((maxH / scale - extraH - 2 * pad - (rows - 1) * gap) / rows)) end
   size = math.max(1, size)
-  return {
-    size = size, gap = gap, cols = columns, rows = rows, count = count, balanced = not bar.legacyColumns,
-    vertical = vertical, pager = pager, left = pad + extraW, top = pad + extraH,
-    width = columns * (size + gap) - gap + extraW + 2 * pad,
-    height = rows * (size + gap) - gap + extraH + 2 * pad,
-  }
+  local result = into or {}
+  result.size, result.gap, result.cols, result.rows, result.count = size, gap, columns, rows, count
+  result.balanced, result.vertical, result.pager = not bar.legacyColumns, vertical, pager
+  result.left, result.top = pad + extraW, pad + extraH
+  result.width = columns * (size + gap) - gap + extraW + 2 * pad
+  result.height = rows * (size + gap) - gap + extraH + 2 * pad
+  return result
 end
 
 function L.cell(g, index, flipSlots, flipRows)
@@ -105,14 +119,23 @@ end
 
 -- Combat, pet ownership and target presence come from the game's current session, independently of what other
 -- HUD windows the player has open. The manager can pass isolated manual preview values to L.shown.
-local contextFrame, context
+local contextFrame, context = nil, {}
 function L.context()
   local frame = ui.GetFrameCount()
   if frame ~= contextFrame then
     contextFrame = frame
-    context = API.hotbars.Context and API.hotbars.Context() or {}
+    if API.hotbars.Context then context = API.hotbars.Context(context) end
   end
   return context
+end
+
+-- Read the current page even when another window changed it in this frame. Keep one record per bar for draw calls.
+local pagingRecords = {}
+function L.paging(index)
+  if not API.hotbars.Paging then return end
+  local into = pagingRecords[index]
+  if not into then into = {} pagingRecords[index] = into end
+  return API.hotbars.Paging(index, into)
 end
 
 function L.recordPosition(index, x, y, w, h)

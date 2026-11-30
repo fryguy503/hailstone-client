@@ -25,7 +25,7 @@ ui.window("Cast", function()
   if not cfg or cfg.dockMode ~= "Detached" then return end
   local cast = Cast.State()
   shown = Cast.Shown(cfg, cast, hud.Unlocked())
-  if shown then layout = Cast.Layout(cfg, cast) end
+  if shown then layout = Cast.Layout(cfg, cast, nil, layout) end
   OPTS.inputs = not cfg.clickThrough
   -- Keep the real replacement claimed via Cast.State(), but allow a detached bar to remain visible when idle.
   hud.Window(nil, Cast.window, OPTS, body)

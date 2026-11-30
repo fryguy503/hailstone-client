@@ -8,8 +8,10 @@ local M = {}
 local BUTTONS = 12
 local ids, hits = {}, {}
 local noShadow = { 0, 0, 0, 0 }
+local noStyles, previewPanel = {}, { radius = 5 }
 local previewTiles = {}
-local colorCache, colorCount = {}, 0
+local COLOR_LIMIT = 128
+local colorCache, colorOrder, nextColor = {}, {}, 1
 
 for i = 1, BUTTONS do
   ids[i], hits[i] = "HB_Button" .. i, "##HB_Button" .. i
@@ -19,15 +21,29 @@ M.ids, M.hits = ids, hits
 
 function M.new()
   local tiles = {}
-  for i = 1, BUTTONS do tiles[i] = { info = {}, wrap = {}, color = { 0, 0, 0, 1 } } end
+  for i = 1, BUTTONS do
+    local tile = L.slotRecord()
+    tile.wrap, tile.color = {}, { 0, 0, 0, 1 }
+    tiles[i] = tile
+  end
   return tiles
 end
 
-local function wrapLabel(cache, label, width)
+local function wrapLabel(wrap, page, label, width)
+  local cache = wrap[page]
+  if not cache then
+    cache = { lines = {} }
+    wrap[page] = cache
+  end
   local full = T.TextSize(label, T.font.tiny)
-  if cache.label == label and cache.width == width and cache.full == full then return cache.lines, cache.count, cache.height end
-  local lines, count, line = cache.lines or {}, 0, ""
-  for word in label:gmatch("%S+") do
+  local fontRevision = ui.GetIO().fontRevision
+  if cache.label == label and cache.width == width and cache.full == full and cache.fontRevision == fontRevision then
+    return cache.lines, cache.count, cache.height
+  end
+  local lines, count, line = cache.lines, 0, ""
+  local first, last = label:find("%S+")
+  while first do
+    local word = label:sub(first, last)
     local joined = line == "" and word or line .. " " .. word
     if T.TextSize(joined, T.font.tiny) > width and line ~= "" then
       count = count + 1
@@ -35,10 +51,13 @@ local function wrapLabel(cache, label, width)
     else
       line = joined
     end
+    first, last = label:find("%S+", last + 1)
   end
   if line ~= "" then count = count + 1; lines[count] = line end
+  for i = count + 1, #lines do lines[i] = nil end
   local _, height = T.TextSize("Ag", T.font.tiny)
-  cache.label, cache.width, cache.full, cache.lines, cache.count, cache.height = label, width, full, lines, count, height
+  cache.label, cache.width, cache.full, cache.count, cache.height = label, width, full, count, height
+  cache.fontRevision = fontRevision
   return lines, count, height
 end
 
@@ -53,10 +72,10 @@ local function textColor(hex, default)
   local value = #hex == 7 and tonumber(hex:sub(2), 16)
   if not value then return default end
   rgb = { ((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255, 1 }
-  if colorCount < 128 then
-    colorCache[hex] = rgb
-    colorCount = colorCount + 1
-  end
+  local oldest = colorOrder[nextColor]
+  if oldest then colorCache[oldest] = nil end
+  colorOrder[nextColor], colorCache[hex] = hex, rgb
+  nextColor = nextColor % COLOR_LIMIT + 1
   return rgb
 end
 
@@ -88,15 +107,12 @@ local function styledText(text, x, y, size, s, st, fallback, anchor, colorOverri
   ui.PopFont()
 end
 
-local function drawFace(tile, info, x, y, size, s, textBottom, style, background)
+local function drawFace(tile, info, page, x, y, size, s, textBottom, style, background)
   local label, face = info.label, info.social
   if background then
     ui.DrawRectFilled(x + 1, y + 1, x + size - 1, y + size - 1, C.accent[1], C.accent[2], C.accent[3], 0.10, 6 * s)
   end
   ui.PushClipRect(x, y, x + size, textBottom, true)
-  local lines, count, lineHeight = wrapLabel(tile.wrap, label, size - 4 * s)
-  local countShown = math.min(count, 3)
-  local ty = math.max(y, y + (textBottom - y - countShown * lineHeight) / 2)
   local color = C.text
   if face then
     color = tile.color
@@ -109,6 +125,9 @@ local function drawFace(tile, info, x, y, size, s, textBottom, style, background
   if style then
     styledText(label, x, y, size, s, style, color, "Bottom left")
   else
+    local lines, count, lineHeight = wrapLabel(tile.wrap, page, label, size - 4 * s)
+    local countShown = math.min(count, 3)
+    local ty = math.max(y, y + (textBottom - y - countShown * lineHeight) / 2)
     for i = 1, countShown do
       T.Text(x + size / 2, ty + (i - 1) * lineHeight, lines[i], color, T.font.tiny, "center")
     end
@@ -122,10 +141,10 @@ local function drawFace(tile, info, x, y, size, s, textBottom, style, background
   end
 end
 
-function M.tile(tile, info, bar, x, y, size, s, key, rangeCue, showEmpty)
+function M.tile(tile, info, bar, page, x, y, size, s, key, rangeCue, showEmpty)
   local empty, tex, label = info.kind == "empty", info.tex, info.label
   if empty and not showEmpty and not bar.grid then return end
-  local styles = bar.textStyles or {}
+  local styles = bar.textStyles or noStyles
   local stack = bar.counts and info.stackCount and tostring(info.stackCount)
   local textBottom = y + size
   if stack then
@@ -146,7 +165,7 @@ function M.tile(tile, info, bar, x, y, size, s, key, rangeCue, showEmpty)
     end
     ui.DrawImage(tex, x + p, y + p, x1 - p, y1 - p, u0, v0, u1, v1, 1, 1, 1, info.iconAlpha or 1)
   elseif not empty and label ~= "" then
-    drawFace(tile, info, x, y, size, s, textBottom, bar.actionText and styles["Action names"], background)
+    drawFace(tile, info, page, x, y, size, s, textBottom, bar.actionText and styles["Action names"], background)
   end
   if info.cooldown then
     local top = y + size * info.cooldown
@@ -216,7 +235,7 @@ end
 function M.preview(bar, g, index, page, x, y, s, selectPage, keyOf, rangeCue, context)
   local w, h = g.width * s, g.height * s
   ui.PushStyleVar(ui.StyleVar.Alpha, ui.GetStyleAlpha() * bar.opacity / 100)
-  if bar.frame then T.Panel(x, y, x + w, y + h, s, { radius = 5 }) end
+  if bar.frame then T.Panel(x, y, x + w, y + h, s, previewPanel) end
   local tiles = previewTiles[index] or M.new()
   previewTiles[index] = tiles
   M.pager(g, page, x, y, w, h, s, selectPage)
@@ -225,10 +244,9 @@ function M.preview(bar, g, index, page, x, y, s, selectPage, keyOf, rangeCue, co
   for i = 1, g.count do
     local dx, dy = L.cell(g, i, bar.flipSlots, bar.flipRows)
     local sourceBar, sourcePage, sourceSlot = actions.source(index, page, i)
-    local info = API.hotbars.PageInfo(sourceBar or index, sourcePage or page, sourceSlot or i, tiles[i].info)
-    local key = bar.keys and keyOf and keyOf(index, i, 1)
-    if key == "" then key = keyOf(index, i, 2) end
-    if info then M.tile(tiles[i], info, bar, x + dx * s, y + dy * s, g.size * s, s, key, cue) end
+    local info = API.hotbars.PageInfo(sourceBar or index, sourcePage or page, sourceSlot or i, L.prepareSlot(tiles[i]))
+    local key = bar.keys and keyOf and keyOf(index, i)
+    if info then M.tile(tiles[i], info, bar, page, x + dx * s, y + dy * s, g.size * s, s, key, cue) end
   end
   ui.PopStyleVar()
   return w, h
