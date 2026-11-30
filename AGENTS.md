@@ -100,6 +100,7 @@ build/hailstone/hailstone          # the client; the dev tree is build/hailstone
 - Match the surrounding code: naming, comment density, error handling. Comments explain why and cite the original where it matters; they do not narrate the code.
 - Write small counts, sizes, slots and limits in decimal (`32`, not `0x20`). Keep hex for bit masks and flags, opcodes, addresses and offsets in the original, and values the original or a packet format documents in hex.
 - Lua UI packs are in `ui/<pack>/` (`modern`, `gamepad`). A window works in every pack that has it; change the shared `hs.*` API (`src/app/lua_ui*.cpp`) with care, since both packs and user scripts call it.
+- **Lua UI performance.** Before designing, editing or reviewing a Lua window or its native draw or bridge path, read [Lua UI performance](docs/dev-ui.md#lua-ui-performance). Back new built-in Lua windows with C++ views through `hs.UI`. Keep shared state, data preparation and expensive drawing in C++. Use Lua for layout, styling and input. Refresh views when inputs change, reuse storage on both sides of the bridge and aim for zero avoidable allocations on steady-state frames. Measure allocation and frame-time impact for new windows and changed hot paths.
 - Keep a change focused. Do not reformat unrelated code, rename things in passing or add speculative features.
 
 ## Plugins, scripts and add-ons

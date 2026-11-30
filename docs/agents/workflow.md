@@ -13,10 +13,12 @@ review with evidence a second person can reproduce.
    symptom. A request about an add-on, server or deployment can span
    several repositories. Find the owner of each proposed change first.
 2. Open the repository instructions and [briefing](README.md), then read
-   the applicable area docs and existing tests. When resuming, read the
-   previous handoff and verify its branch, revision and diff against the
-   actual workspace. Read any instructions that apply to a sibling
-   repository before working there.
+   the applicable area docs and existing tests. Read the [Lua UI performance
+   guidance](../dev-ui.md#lua-ui-performance) before designing, editing or
+   reviewing a Lua window or its native draw or bridge path. When resuming, read the previous
+   handoff and verify its branch, revision and diff against the actual
+   workspace. Read any instructions that apply to a sibling repository
+   before working there.
 3. From the candidate checkout, identify its location, current HEAD,
    status and linked worktrees. Run these in the repository and keep
    private paths and remote URLs local.
@@ -101,6 +103,7 @@ repository access.
 ```text
 Work in the Hailstone checkout at <path> on <task>.
 Read AGENTS.md and docs/agents/README.md, then open the pages for this task.
+For Lua windows, native drawing or bridge work, read Lua UI performance in docs/dev-ui.md before designing, editing or reviewing.
 Check the branch, base and existing diff before editing.
 Trace the normal entry point and identify the affected compatibility contract.
 Verify the result with the documented checks that this environment supports.
@@ -145,12 +148,23 @@ ends in findings or local commits, not a push, an approval or a merge,
 unless the maintainer explicitly asks for that step, each time. The rules
 are in [AGENTS.md, Git workflow](../../AGENTS.md#git-workflow).
 
+Before approving or merging a Lua UI change, verify where the view is owned,
+what refreshes it and what storage is reused. For new windows and changes to
+per-frame paths, verify the [warmed allocation and frame-time evidence](validation.md#lua-ui-performance-evidence)
+and any focused regression test. If a measurement is blocked, record the
+reason and the remaining check for the maintainer to resolve before merge.
+
 ## Handoff
 
 Keep a handoff with the task or PR. Use repo-relative paths in a shared
 report. Give a local recipient a separate worktree location when they
 need it. Recheck evidence when HEAD, fixtures or the build configuration
 change.
+
+For Lua UI work, include the performance guidance in delegated tasks and
+handoffs to reviewers who only receive a diff or excerpt. Include the
+actual section so the recipient can review it before starting.
+[Lua UI performance](../dev-ui.md#lua-ui-performance)
 
 ```text
 Outcome and scope:
@@ -174,7 +188,7 @@ information to run the interaction and update the result.
 ## Maintaining the handbook
 
 - Add shared policy to [AGENTS.md](../../AGENTS.md). Keep the tool entry
-  files as pointers to that file and the briefing.
+  files short and point them to that file and the briefing.
 - For a new workflow, add a route to the [briefing](README.md) when it
   helps readers find it. Describe the task, owning entry point, contract,
   example, test commands and what success looks like. Link to existing

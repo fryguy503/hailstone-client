@@ -175,3 +175,20 @@ A handoff can say “eight fixture-free CTest shards passed on Linux with CEF
 disabled, and the packet layout case passed under MSVC. The recorded vector
 and live-server checks need a run with the appropriate fixtures and server.”
 Use the actual results for your change.
+
+### Lua UI performance evidence
+
+For new windows and changes to a per-frame Lua UI path, name the C++ view owner, the signals
+that refresh derived data and the buffers or records the window reuses.
+Record warmed per-window Lua `KB/frame` and draw time for stable frames and
+representative updates. Check Modern and Gamepad where both expose the path.
+For a window without a baseline, report the absolute measurements and the
+work that still allocates. Record any blocked measurement, the reason and
+the exact setup needed to complete it.
+[Lua UI performance](../dev-ui.md#lua-ui-performance)
+
+For especially hot windows, add a focused allocation regression test when
+practical. Draw the real window through its pack, warm it, then clear the
+counters and sample a fixed number of frames. Confirm that the intended
+window drew and assert a Lua allocation budget for that fixture.
+[Per-window allocation attribution test](../../tests/lua_gc_test.cpp)

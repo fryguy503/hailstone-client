@@ -200,6 +200,31 @@ edits. A plugin's `dofile` uses its own folder lookup and globals as usual.
 
 A server or `hailstone.ini` that names `classic` (the removed Classic UI) gets Modern (`ui::find_ui_pack`).
 
+### Lua UI performance
+
+Lua windows draw on the frame's time budget, and allocations in the draw path add work for the collector on later
+frames. Read this section before designing, editing or reviewing a Lua window or its native draw or bridge path.
+
+- Back new built-in Lua windows with a shared C++ view. Expose the view and its actions through the existing
+  [`hs.UI` API](ui-api.md#adding-a-new-client-feature). Keep authoritative state and bulk filtering, sorting, formatting
+  and expensive drawing in C++. Let Lua handle layout, styling and input for each pack. Both packs use
+  `hs.UI.map.DrawMinimap` for the map drawing and supply their own controls.
+- Refresh derived data when its inputs change. Reuse native buffers and Lua tables across frames. Use a revision-aware
+  read when the API provides one, or pass retained storage to APIs such as [`hs.UI.chat.Windows(into)`](ui-api.md#chat-tabs-and-windows).
+  Its next fill may overwrite the same records. Keep caches scoped to their owner and invalidate them when the owning
+  window, character session or other source of the data changes.
+- Aim for zero avoidable allocations and minimal work on warmed frames with unchanged inputs. Cache labels and formatted
+  text until their displayed values change. Keep temporary tables, closures, repeated bridge calls and full-list copies
+  out of per-frame loops. Skip draw-only preparation for hidden windows and clip long lists so work follows visible rows.
+- For a new window or a changed per-frame path, measure warmed idle draws and representative updates in Modern and
+  Gamepad wherever affected. Compare the same inputs and settings before and after, and record the window's `KB/frame`
+  and section time under **Frame sections** in [`/perf`](#the-performance-window). `KB/frame` measures Lua allocation.
+  Profile native allocations where the C++ path changes and use `--bench` for p95 and p99 frame time when a change can
+  affect FPS. Explain any remaining recurring allocation and the work that requires it.
+
+For especially hot windows, add a focused allocation regression test through the normal draw entry point when it can
+be exercised deterministically. Follow the [test and review evidence guide](agents/validation.md#lua-ui-performance-evidence).
+
 ### Modern look and palettes
 
 `ui/modern` is a modern HUD over the same `hs.*` answers and clicks, with no game UI art (`game_art=icons`): translucent rounded panels, eased bars with a trail for lost health, icon tiles. Colours and drawing pieces are in `lib/theme.lua`; `lib/style.lua` restyles ImGui's own pieces through `ui.Col` / `ui.StyleVar`, skipping names the client lacks.
