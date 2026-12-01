@@ -11,14 +11,13 @@ local roles = dofile("lib/role_icons.lua")
 local social = dofile("lib/social.lua")
 local buffmenu = dofile("lib/buffmenu.lua")
 local UF = dofile("lib/unit_frames.lua")
-local Cast
+local Cast = dofile("lib/player_cast.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "PlayerWindow"
 local ROLE_COLORS = { C.mana, C.accent, C.endurance }
 local CAST_H = 24 -- the cast bar's row (design pixels)
-local CAST_BAR_SETTING = "player.alwaysShowCastBar"
-local SHOW_PULSING_SONGS = "player.showPulsingSongs"
+local CUSTOM_PLAYER_CAST_COLOR = UF.Color("#6652ab")
 local MANA_READOUT = "player.manaReadout"
 local ENDURANCE_READOUT = "player.enduranceReadout"
 local MANA_H, ENDURANCE_H, READOUT_H = 9, 6, 16
@@ -45,7 +44,6 @@ local SHORT = {
 }
 -- A class's short name: the server's where its plugin named the class (API.character.ClassName), else the table's.
 local HAS_CLASS_NAMES = API.Supports and API.Supports("character", "ClassName") == true
-local HAS_PULSING_SONG = API.Supports and API.Supports("character", "PulsingSong") == true
 local function shortName(c)
   if HAS_CLASS_NAMES then
     for id = 1, 16 do
@@ -160,7 +158,7 @@ local function combatState(cx, cy, r, s, cfg)
 end
 
 -- What this frame's options and body read, set before hud.Window each frame (made once, not every frame).
-local frame = { caster = false, casting = false, showCastBar = false, manaFrac = nil, attack = nil }
+local frame = { caster = false, showCastBar = false, manaFrac = nil, attack = nil }
 local GLOW = { 0, 0, 0, 0 }
 local PANEL_OPTS = { glowWidth = 3 }
 local NO_TRAIL = { noTrail = true }
@@ -276,7 +274,7 @@ local function customVitals(cfg)
   frame.effectDock = effectDock(cfg, innerWidth, left)
   local dock = frame.effectDock
   local dockWidth = dock and dock.side and dock.width + dock.spacing or 0
-  frame.vitals = UF.Layout(cfg, bars, math.max(1, innerWidth - left - dockWidth), frame.vitals)
+  frame.vitals = UF.LiveLayout(cfg, bars, math.max(1, innerWidth - left - dockWidth), frame.vitals)
   frame.health = frame.vitals.rects.health
   frame.healthFraction = bars[1].fraction
   local nameRow = header and (UF.NameText(cfg, true, frame.health) or frame.roleMask ~= 0 or frame.headerText ~= "")
@@ -302,16 +300,10 @@ local OPTS = {
   end,
   panelOpts = PANEL_OPTS,
   menu = function()
-    local always = T.Setting(CAST_BAR_SETTING) == "1"
-    if ui.MenuItem("Always show cast bar", always) then ui.SetSetting(CAST_BAR_SETTING, always and "0" or "1") end
-    if HAS_PULSING_SONG then
-      local show = T.Setting(SHOW_PULSING_SONGS) == "1"
-      if ui.MenuItem("Show pulsing bard songs", show) then ui.SetSetting(SHOW_PULSING_SONGS, show and "0" or "1") end
-    end
     readoutMenu("Mana readout", MANA_READOUT, frame.manaReadout)
     readoutMenu("Endurance readout", ENDURANCE_READOUT, frame.enduranceReadout)
     if ui.MenuItem("Unit Frame Manager") then UF.Open("Player") end
-    if ui.MenuItem("Cast Frame Settings") then UF.Open("Cast") end
+    if ui.MenuItem("Cast Frame Settings") then UF.Open("Cast", "cast", "Visibility") end
   end,
 }
 
@@ -534,26 +526,23 @@ local function body(x, y, w, h, s)
     Cast.Draw(castCfg, layout, cx + inset, cy + inset, s, "cast.player")
   elseif frame.showCastBar then
     local x0, x1 = x + pad, x + w - pad
-    if cfg and cfg.castWidth then x1 = x0 + (x1 - x0) * cfg.castWidth / 100 end
     local cy = y + h - pad - (frame.castRow - 2) * s
     local _, th = T.TextSize("Ag", T.font.tiny)
+    local cast = frame.cast
+    local pulse = frame.castCfg.showPulsingSongs and cast.pulsing
     local done, text, textRight = nil, nil, x1
-    if frame.pulsingSong then
-      done, text = 1, frame.pulsingSong
+    if pulse then
+      done, text = 1, pulse
       local status = "Pulsing"
       local statusWidth = T.TextSize(status, T.font.tiny)
       T.Text(x1, cy, status, cfg and C.muted or C.text, T.font.tiny, "right")
       textRight = x1 - statusWidth - (cfg and 5 or 8) * s
-    elseif frame.casting then
-      local left, _, raw = API.character.Gauge(7)
-      done = (left and raw ~= -1) and (1 - left) or 0
-      text = API.character.Label(134) or ""
+    elseif cast.casting then
+      done, text = cast.fraction, cast.name
     end
-    if text and (not cfg or cfg.showCastName ~= false) then
-      T.Text(x0, cy, T.Fit(text, textRight - x0, T.font.tiny), C.text, T.font.tiny)
-    end
+    if text then T.Text(x0, cy, T.Fit(text, textRight - x0, T.font.tiny), C.text, T.font.tiny) end
     T.Bar("player.cast", x0, cy + th + 2 * s, x1, cy + th + (2 + frame.castHeight) * s, s, done,
-      cfg and cfg.castColor or C.cast, NO_TRAIL)
+      cfg and CUSTOM_PLAYER_CAST_COLOR or C.cast, NO_TRAIL)
   end
   if dock then drawEffects(cfg, dock, effectsX, effectsY, s) end
   if cfg and cfg.showAuras and effectMenuSource then buffmenu.Draw(effectMenuSource) end
@@ -572,37 +561,24 @@ ui.window("Player", function()
   frame.manaHeight = READOUT_HEIGHT[frame.manaReadout] or MANA_H
   frame.enduranceHeight = READOUT_HEIGHT[frame.enduranceReadout] or ENDURANCE_H
   if cfg then customVitals(cfg) end
-  frame.castCfg = UF.Get("Cast")
+  local castCfg, styledCast = UF.Get("Cast", true)
+  local cast = Cast.State()
+  frame.cast, frame.castCfg = cast, castCfg
   frame.castLayout = nil
-  if frame.castCfg then
-    Cast = Cast or dofile("lib/player_cast.lua")
-    local cast = Cast.State()
-    frame.showCastBar = frame.castCfg.dockMode ~= "Detached" and Cast.Shown(frame.castCfg, cast, hud.Unlocked())
-    if frame.showCastBar then
-      local width = cfg and cfg.width - 2 * cfg.padding or 280
-      local dock = cfg and frame.effectDock
-      if dock and dock.side then width = width - dock.width - dock.spacing end
-      -- An attached Cast uses its configured width up to the Player frame's available width.
-      frame.castLayout = Cast.Layout(frame.castCfg, cast, math.min(width, frame.castCfg.width) - 2 * frame.castCfg.padding,
-        frame.retainedCastLayout)
-      frame.retainedCastLayout = frame.castLayout
-      frame.castRow = frame.castLayout.height + 2 * frame.castCfg.padding + 4
-    end
+  frame.showCastBar = castCfg.dockMode == "Attached" and Cast.Shown(castCfg, cast, styledCast and hud.Unlocked())
+  if styledCast and frame.showCastBar then
+    local width = cfg and cfg.width - 2 * cfg.padding or 280
+    local dock = cfg and frame.effectDock
+    if dock and dock.side then width = width - dock.width - dock.spacing end
+    -- An attached Cast uses its configured width up to the Player frame's available width.
+    frame.castLayout = Cast.Layout(castCfg, cast, math.min(width, castCfg.width) - 2 * castCfg.padding,
+      frame.retainedCastLayout)
+    frame.retainedCastLayout = frame.castLayout
+    frame.castRow = frame.castLayout.height + 2 * castCfg.padding + 4
   else
-    frame.casting = API.windows.Shown("CastingWindow")
-    frame.pulsingSong = nil
-    -- A customised Player keeps its own toggle, which starts from the stock menu's setting (lib/unit_frames.lua).
-    local showPulsing = (cfg and cfg.showPulsingSongs)
-      or (not cfg and T.Setting(SHOW_PULSING_SONGS) == "1")
-    if HAS_PULSING_SONG and showPulsing then
-      local _, name = API.character.PulsingSong()
-      frame.pulsingSong = name
-    end
-    local castMode = cfg and cfg.castMode or "Stock"
-    frame.showCastBar = (not cfg or cfg.showCast ~= false) and castMode ~= "Never" and
-      (frame.casting or frame.pulsingSong ~= nil or castMode == "Always" or (castMode == "Stock" and T.Setting(CAST_BAR_SETTING) == "1"))
-    frame.castHeight = cfg and cfg.castHeight or 7
-    frame.castRow = cfg and CAST_H + frame.castHeight - 7 or CAST_H
+    -- Keep the built-in row's appearance for visibility-only changes.
+    frame.castHeight = cfg and 17 or 7
+    frame.castRow = CAST_H + frame.castHeight - 7
   end
   local attacking = (not cfg or cfg.showAutoAttack ~= false) and API.windows.ChildShown(WINDOW, "A_AttackIndicatorAnimTop") == true
   local glow, attack = nil, nil

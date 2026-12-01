@@ -11,7 +11,6 @@
 // u8 is_pet, u8 is_merc. The window keeps 1000 entries of 0x54 bytes; the list shows the trimmed name only, with
 // ':' before pets and mercenaries; there is no distance column and no direction. Track sends 0x695e {spawn id}.
 
-#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -37,7 +36,11 @@ struct TrackEntry {
     std::int32_t position = -1;  // the entry's index in the reply; -1 unused
     std::uint32_t flags = 0;
 };
-using TrackList = std::array<TrackEntry, kTrackEntries>;
+// Always kTrackEntries entries. They are on the heap (88 KB inline): a GameConnection holds one, and code and tests
+// keep GameConnections on the stack, where several of them overran MSVC's 1 MB main-thread stack.
+struct TrackList : std::vector<TrackEntry> {
+    TrackList() : std::vector<TrackEntry>(static_cast<std::size_t>(kTrackEntries)) {}
+};
 
 // The seven sort predicates (std::sort's less; 0x779080..00779190): 0 reply order; 1 names A..Z; 2 nearest
 // first; 3 players first, then level high to low; 4 names Z..A; 5 farthest first; 6 players first, then level low

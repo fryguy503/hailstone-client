@@ -569,7 +569,7 @@ private:
     }
 
     void receive_all() {
-        std::array<std::byte, 65536> buf;
+        std::span<std::byte> buf(recv_buf_);
         for (int n = 0; n < 4096 && socket_.is_open(); ++n) {
             platform::Endpoint from;
             auto size = socket_.recv_from(buf, from);
@@ -822,6 +822,9 @@ private:
     std::thread thread_;
     std::atomic<bool> stop_{false};
     platform::UdpSocket socket_;
+    // receive_all's datagram buffer. Not on the stack: update() runs it on the caller's thread, under whatever the
+    // game loop or a test already holds there (Windows gives a thread 1 MB).
+    std::vector<std::byte> recv_buf_ = std::vector<std::byte>(65536);
     platform::Endpoint peer_;
     std::string host_;               // as connect() was given it
     std::shared_ptr<Lookup> lookup_; // while host_'s name is looked up

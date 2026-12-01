@@ -16,6 +16,7 @@
 #include <lua.hpp>
 
 #include "lua_ui_api_mock.h"
+#include "mq_test_world.h"
 
 #include "app/actions_ui.h"
 #include "app/gamepad.h"
@@ -24,6 +25,7 @@
 #include "core/config.h"
 #include "core/game_dir.h"
 #include "core/sha256.h"
+#include "game/counter_spas.h"
 #include "game/hotbuttons.h"
 #include "game/lua_social.h"
 #include "game/mechanics/character.h"
@@ -277,6 +279,127 @@ return rec.tooltip == 'Courage' and rec.overlay == nil and rec.left == 0
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);
+}
+
+// hs.BuffSlot's fifth argument (the Buff & Song Bar Manager's layouts, a Hailstone extension): the nominal duration
+// and the cure type, and each slot's own counters and hits in place of CBuffWindow::PostDraw's sums.
+TEST_CASE("Lua slot reads: hs.BuffSlot's presentation details and its reused name") {
+    namespace mech = game::mechanics;
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    hailstone::test::ScratchDir scratch("lua_buff_presentation");
+    GameDir game(scratch.path());
+    net::GameConnection conn(game, {});
+    conn.world_for_test().player_id = 7;
+    // 400: duration formula 3 (30 x level ticks) capped at 600, a disease counter of 20 (SPA 35), 20 hits; its name
+    // is longer than Lua's interned strings, so a new copy of it is an allocation
+    const std::string name = "A long protective enchantment for a mountain encampment";
+    std::vector<std::string> f(237, "0");
+    f[0] = "400";
+    f[1] = name;
+    f[16] = "3";
+    f[17] = "600";
+    f[20] = "20";
+    f[86] = std::to_string(game::kSpaDiseaseCounter);
+    f[176] = "20";
+    std::string line;
+    for (std::size_t i = 0; i < f.size(); ++i) line += (i ? "^" : "") + f[i];
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(line) == 1);
+    conn.set_spell_table_for_test(table);
+    conn.set_client_option_for_session(game::ClientOption::ShowBuffCounters, 1);
+    conn.set_client_option_for_session(game::ClientOption::ShowBuffLimitUse, 1);
+    // two copies of the spell: slot 0's counters known (3 left), slot 1's not (5 in its slot data)
+    auto& buffs = net::GameConnectionTestAccess::spells(conn).buffs;
+    for (std::size_t i = 0; i < 2; ++i) {
+        buffs[i].spell = 400;
+        buffs[i].level = 10; // 300 ticks by the formula
+        buffs[i].tics = 10;
+        buffs[i].received_ms = net::GameConnection::now_ms();
+    }
+    buffs[0].counters_known = true;
+    buffs[0].slot_data[0] = 3;
+    buffs[1].slot_data[0] = 5;
+    buffs[0].num_hits = 11;
+    buffs[1].num_hits = 7;
+
+    mech::GameTables tables;
+    mech::CharacterSheet sheet;
+    sheet.class_id = 2;
+    sheet.level = 50;
+    mech::Character character(sheet, tables, [](std::int32_t) -> const game::SpellData* { return nullptr; });
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    host.character = &character;
+    app::UiApi api(host);
+    lua_State* L = luaL_newstate();
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    api.begin_frame();
+
+    // spellId .. fade, counter + rgb, limit + rgb, then nominalMs and counterType (no removal details asked)
+    REQUIRE(run(L, R"lua(
+function details(child, ...)
+  local r = table.pack(hs.BuffSlot('BuffWindow', child, true, false, true, ...))
+  return r
+end
+return 'ok'
+)lua") == "ok");
+    CHECK(run(L, "return details('Buff0').n") == "15");
+    CHECK(run(L, "return details('Buff0')[14]") == "1800000"); // 300 ticks, not the 10 left
+    CHECK(run(L, "return details('Buff0')[6]") == "3");        // this slot's own counters
+    CHECK(run(L, "return details('Buff0')[15]") == "D");
+    CHECK(run(L, "return details('Buff0')[10]") == "11"); // this slot's own hits
+    CHECK(run(L, "return details('Buff1')[6]") == "nil"); // counters not sent for this slot: none shown
+    CHECK(run(L, "return details('Buff1')[15]") == "nil");
+    CHECK(run(L, "return details('Buff1')[10]") == "7");
+    // without the fifth argument, PostDraw's rule: the counters summed over both copies, the hits of the last
+    CHECK(run(L, "return select('#', hs.BuffSlot('BuffWindow', 'Buff0', true))") == "13");
+    CHECK(run(L, "return (select(6, hs.BuffSlot('BuffWindow', 'Buff0', true)))") == "8");
+    CHECK(run(L, "return (select(10, hs.BuffSlot('BuffWindow', 'Buff1', true)))") == "7");
+    // with removal details too, the two come after the pet's entity and slot
+    CHECK(run(L, "local r = table.pack(hs.BuffSlot('BuffWindow', 'Buff0', false, true, true)) return r.n .. ' ' .. r[8]") ==
+          "9 1800000");
+
+    // the nominal duration is never shorter than the ticks the server sent
+    buffs[1].tics = 400;
+    buffs[1].received_ms = net::GameConnection::now_ms();
+    CHECK(run(L, "return details('Buff1')[14]") == "2400000");
+    CHECK(run(L, "local d = details('Buff1') return d[14] >= d[2]") == "true");
+    // a permanent buff has none
+    buffs[1].tics = -1;
+    CHECK(run(L, "return details('Buff1')[14]") == "nil");
+    // without the character's formula, the ticks the server sent
+    host.character = nullptr;
+    CHECK(run(L, "return details('Buff0')[14]") == "60000");
+    host.character = &character;
+
+    // previousName: an unchanged name is the caller's own string, so polling makes none
+    CHECK(run(L, R"lua(
+local previous = (select(3, hs.BuffSlot('BuffWindow', 'Buff0')))
+local function poll(prev)
+  collectgarbage('collect')
+  collectgarbage('stop')
+  local before = collectgarbage('count')
+  for _ = 1, 200 do
+    local _, _, n = hs.BuffSlot('BuffWindow', 'Buff0', true, false, true, prev)
+    assert(n == previous)
+  end
+  local grown = (collectgarbage('count') - before) * 1024
+  collectgarbage('restart')
+  return grown
+end
+local reused, fresh = poll(previous), poll(nil)
+assert(fresh >= 200 * #previous, ('fresh %d bytes'):format(fresh))
+assert(reused < 1024, ('reused %d bytes'):format(reused))
+-- a different name passed is not returned
+local _, _, other = hs.BuffSlot('BuffWindow', 'Buff0', false, false, false, 'Another name entirely')
+assert(other == previous)
+return 'ok'
+)lua") == "ok");
+    lua_close(L);
 }
 
 TEST_CASE("Hotbar activation sees a physical Shift chord that starts and ends in one frame") {

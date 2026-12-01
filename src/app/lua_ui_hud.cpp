@@ -555,12 +555,20 @@ public:
         if ((overlays & kBuffTimerOverlay) && c.client_option(songs ? O::ShowSongTimer : O::ShowBuffTimer))
             info.timer = game::buff_time_overlay(*s, info.ms_left);
         if (overlays & kBuffPresentationDetails) {
-            // A zone-in list supplies remaining ticks, not the original applied duration. Use the spell's
-            // nominal duration at the buff's recorded level, bounded by the time the server actually sent.
+            // Hailstone extension for the Buff & Song Bar Manager's layouts (RoF2 has no progress track, and the
+            // stock layout keeps the PostDraw rule below): a progress bar's full length. A zone-in list sends the
+            // ticks left, not the duration the buff landed with, so this is the spell's duration at the buff's
+            // recorded caster level by the local player's own duration formula, never shorter than the ticks the
+            // server sent or the time left. The safest behaviour, for display only: another caster's focus effects
+            // and duration rules are not known here (docs/unknowns.md, "Buff tray nominal duration").
             if (info.ms_left >= 0) {
                 const auto ticks = host.character ? host.character->spell_duration(*s, b.level) : 0;
                 info.nominal_ms = std::max(static_cast<std::int64_t>(std::max(ticks, b.tics)) * 6000, info.ms_left);
             }
+            // Hailstone extension: the manager's own counter and limit switches (in Lua) decide whether these show,
+            // in place of ShowBuffCounters / ShowSongCounters / ShowBuffLimitUse, and each button counts its own
+            // slot, where PostDraw sums the counters over every effect of the spell (two copies show the same
+            // total). A slot whose counters the server has not sent shows none.
             const std::span<const game::BuffSlot> slot(&b, 1);
             if ((overlays & kBuffCounterOverlay) && b.counters_known)
                 info.counter = game::buff_counter_overlay(game::spell_counters(*s, slot));

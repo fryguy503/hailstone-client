@@ -528,25 +528,71 @@ void find_links(const InputGeometry& geo, const rcPolyMesh& pm, Links& out) {
     }
 }
 
-// Height range a tile's heightfield covers. Recast stores span heights in 13 bits, so a tile taller
-// than ~8191 cells (2457 units at ch 0.3) loses its spans. Tall zones (deep invisible collision) broke
-// when every tile used the whole zone's height. Each tile now covers only its own triangles; if that
-// is still too tall, keep a window around the median triangle height (Recast clips the rest).
-std::pair<float, float> tile_height_range(const InputGeometry& geo, std::span<const std::uint32_t> tris, float ch) {
+// Height range a tile's heightfield covers. Recast stores span heights in 13 bits (RC_SPAN_HEIGHT_BITS), so a tile
+// taller than 8191 cells (2457 units at ch 0.3) loses its spans. Tall zones (deep invisible collision) broke when
+// every tile used the whole zone's height. Each tile covers only its own triangles. If that is still too tall, a
+// window is kept round the walkable triangles, where a floor can come out, padded by the agent's clearance above and
+// its climb below; Recast clips the rest. When the walkable triangles do not fit either, the window is centred on
+// the height that halves their ground area, so the most standing room is kept: a few tall wall faces, or the small
+// top of a tall wall, do not pull it off the floor beside them. All triangles count only where the tile has no
+// walkable one. The bounds sit on the zone's height grid, so neighbouring tiles quantise heights alike.
+std::pair<float, float> tile_height_range(const InputGeometry& geo, std::span<const std::uint32_t> tris,
+                                          const BuildParams& p) {
+    const float ch = p.cell_height;
     float lo = std::numeric_limits<float>::max();
     float hi = std::numeric_limits<float>::lowest();
-    std::vector<float> mids;
-    mids.reserve(tris.size());
+    float walk_lo = lo;
+    float walk_hi = hi;
+    struct Ground {
+        float mid;
+        float area; // seen from above
+    };
+    std::vector<Ground> ground;
     for (std::uint32_t i : tris) {
         const float* t = geo.triangle(i);
-        lo = std::min({lo, t[1], t[4], t[7]});
-        hi = std::max({hi, t[1], t[4], t[7]});
-        mids.push_back((t[1] + t[4] + t[7]) / 3.0f);
+        const float tlo = std::min({t[1], t[4], t[7]});
+        const float thi = std::max({t[1], t[4], t[7]});
+        lo = std::min(lo, tlo);
+        hi = std::max(hi, thi);
+        if (geo.area(i) == RC_WALKABLE_AREA) {
+            walk_lo = std::min(walk_lo, tlo);
+            walk_hi = std::max(walk_hi, thi);
+            const float area = 0.5f * std::abs((t[3] - t[0]) * (t[8] - t[2]) - (t[5] - t[2]) * (t[6] - t[0]));
+            ground.push_back({(t[1] + t[4] + t[7]) / 3.0f, area});
+        }
     }
+    const float base = geo.bmin().y;
+    const auto on_grid = [&](float y) { return base + std::floor((y - base) / ch) * ch; };
     const float limit = 8191.0f * ch * 0.95f;
-    if (hi - lo <= limit) return {lo - ch, hi + ch};
-    std::nth_element(mids.begin(), mids.begin() + mids.size() / 2, mids.end());
-    const float y0 = std::clamp(mids[mids.size() / 2] - limit * 0.5f, lo, hi - limit);
+    if (hi - lo <= limit) return {on_grid(lo - ch), hi + ch};
+
+    float y0 = 0.0f;
+    const float below = p.agent_climb + ch;
+    const float above = p.agent_height + p.agent_climb + ch;
+    if (!ground.empty() && (walk_hi + above) - (walk_lo - below) <= limit) {
+        y0 = (walk_lo - below + walk_hi + above - limit) * 0.5f; // every floor fits: centre on them
+    } else {
+        if (ground.empty()) {
+            for (std::uint32_t i : tris) {
+                const float* t = geo.triangle(i);
+                ground.push_back({(t[1] + t[4] + t[7]) / 3.0f, 1.0f});
+            }
+        }
+        std::sort(ground.begin(), ground.end(), [](const Ground& a, const Ground& b) { return a.mid < b.mid; });
+        float total = 0.0f;
+        for (const Ground& g : ground) total += g.area;
+        float run = 0.0f;
+        float centre = ground.back().mid;
+        for (const Ground& g : ground) {
+            run += g.area;
+            if (run * 2.0f >= total) {
+                centre = g.mid;
+                break;
+            }
+        }
+        y0 = centre - limit * 0.5f;
+    }
+    y0 = on_grid(std::clamp(y0, lo - ch, hi + ch - limit));
     return {y0, y0 + limit};
 }
 
@@ -578,7 +624,7 @@ std::vector<unsigned char> build_tile(const InputGeometry& geo, int tx, int ty) 
     const float ts = p.tile_size();
     const float border = static_cast<float>(cfg.borderSize) * p.cell_size;
     cfg.bmin[0] = geo.bmin().x + static_cast<float>(tx) * ts - border;
-    const auto [tile_y0, tile_y1] = tile_height_range(geo, tris, p.cell_height);
+    const auto [tile_y0, tile_y1] = tile_height_range(geo, tris, p);
     cfg.bmin[1] = tile_y0;
     cfg.bmin[2] = geo.bmin().z + static_cast<float>(ty) * ts - border;
     cfg.bmax[0] = geo.bmin().x + static_cast<float>(tx + 1) * ts + border;
@@ -1226,9 +1272,10 @@ void NavMesh::for_each_polygon(const std::function<void(std::span<const glm::vec
 
 namespace {
 constexpr std::uint32_t kCacheMagic = 0x4d4e5348; // "HSNM" read little-endian
-// The file's layout (4: the builder's fingerprint). A change in what the builder makes is caught by the
-// fingerprint (builder_fingerprint); raising this as well does no harm when a change might slip past its scene.
-constexpr std::uint32_t kCacheVersion = 5;
+// The file's layout (4: the builder's fingerprint), raised also when a change in what the builder makes might slip
+// past the fingerprint's scene (builder_fingerprint). Bastion .9 already used version 5 for the earlier tile
+// height selection. Version 6 rebuilds those caches with the current selection based on walkable ground.
+constexpr std::uint32_t kCacheVersion = 6;
 // FNV-1a over the bytes before it: a damaged file is refused before any tile reaches Detour.
 std::uint64_t checksum(std::span<const std::byte> b) {
     std::uint64_t h = kFnvOffset;

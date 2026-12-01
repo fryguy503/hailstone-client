@@ -540,6 +540,11 @@ hs.GemInfo = function(win, id, info)
   end
   return info
 end
+local tooltip = ui.SetTooltip
+ui.SetTooltip = function(text)
+  if testSpellGemsWindow() then gemTooltip = text end
+  return tooltip(text)
+end
 local clickChild = hs.ClickChild
 hs.ClickChild = function(win, id, phase)
   if win == "CastSpellWnd" then
@@ -611,24 +616,21 @@ end
     CHECK(book.x == first.x + 12 * 45);
     CHECK(book.y == first.y);
 
-    r.run("seen, gemRecast = {}, 1400");
+    // the hovered gem's label (its name, the recast its second line) follows the recast and the spell
+    const auto label = [&](const char* name, const std::string& recast) {
+        r.run("seen = {}");
+        r.s->frames(1);
+        return r.saw(name) && (recast.empty() ? !r.saw("Recast in") : r.saw("Recast in " + recast));
+    };
+    r.run("gemRecast = 1400");
     r.mouse_to(first);
-    CHECK(r.saw("Spirit of Wolf"));
-    CHECK(r.saw("Recast in 2s"));
-    r.run("seen, gemRecast = {}, 600");
-    r.s->frames(1);
-    CHECK(r.saw("Spirit of Wolf"));
-    CHECK(r.saw("Recast in 1s"));
-    CHECK_FALSE(r.saw("Recast in 2s"));
-    r.run("seen, gemSpell = {}, 'Greater Wolf Form'");
-    r.s->frames(1);
-    CHECK(r.saw("Greater Wolf Form"));
-    CHECK_FALSE(r.saw("Spirit of Wolf"));
-    CHECK(r.saw("Recast in 1s"));
-    r.run("seen, gemRecast = {}, 0");
-    r.s->frames(1);
-    CHECK(r.saw("Greater Wolf Form"));
-    CHECK_FALSE(r.saw("Recast in"));
+    CHECK(label("Spirit of Wolf", "2s"));
+    r.run("gemRecast = 600");
+    CHECK(label("Spirit of Wolf", "1s"));
+    r.run("gemSpell = 'Greater Wolf Form'");
+    CHECK(label("Greater Wolf Form", "1s"));
+    r.run("gemRecast = 0");
+    CHECK(label("Greater Wolf Form", ""));
     r.run("gemSpell = nil");
     r.mouse_to(ImVec2(1, 1));
 

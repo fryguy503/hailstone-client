@@ -1350,6 +1350,15 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     social line's trailing spaces when it reads the character INI is not confirmed.
   - Settle: trace how the character INI's [Socials] lines are read (the cache, or GetPrivateProfileString), and a
     file with a duplicate key imported against the original.
+- **Buff tray nominal duration.** `player` (Modern's Buff & Song Bar Manager, a Hailstone extension.)
+  - Unknown: a buff's full duration as it landed. A zone-in buff list and `OP_Buff` send the ticks left, not the
+    duration the caster gave it, and another caster's focus effects and duration rules are not known.
+  - Now: a progress bar's full length (`hs.BuffSlot`'s `nominalMs`) is the spell's duration at the buff's recorded
+    caster level by the local player's own duration formula (`mechanics::Character::spell_duration`), never shorter than the
+    ticks the server sent or the time left. Display only; nothing else reads it. Another caster's focused buff can
+    start part-empty or fill past where the bar would sit with its real duration.
+  - Settle: the server sending the applied duration (no RoF2 field carries it), or a rule from captures relating a
+    landed buff's ticks to its caster's duration focus.
 - **Legacy layout in custom UI packs.** `player`
   - Now: `/import` loads the compatible window and chat layout through `UI.ini`. Pack-specific windows use their own placement.
   - Settle: confirm the equivalent windows and placement rules in each pack.

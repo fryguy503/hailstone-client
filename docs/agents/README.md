@@ -20,7 +20,7 @@ managed runner with the same starting context.
 | Trace a symptom to its owning layer | [Codebase map](codebase.md) | [Code overview](../code-overview.md) and the linked implementation |
 | Change a packet, command, timer or gameplay rule | [Compatibility contracts](contracts.md) | [Mechanics](../mechanics.md), [protocol](../protocol/session.md) and [worked recipes](recipes.md) |
 | Add, change or review a Lua window, its native draw code or its bridge | [Lua UI performance](../dev-ui.md#lua-ui-performance) | [UI API](../ui-api.md), [worked recipes](recipes.md) and [validation](validation.md) |
-| Update a key binding or persisted option | [Worked recipes](recipes.md) | [UI API](../ui-api.md) and [folder layout](../layout.md) |
+| Update a window, key binding or persisted option | [Worked recipes](recipes.md) | [Developer UI](../dev-ui.md), [UI API](../ui-api.md) and [folder layout](../layout.md) |
 | Extend the host API, write an add-on or support a server | [Compatibility contracts](contracts.md) | [Plugins and scripts](../plugins.md), [add-ons](../addons.md) and [server support](../../server/README.md) |
 | Fix assets, rendering, audio or platform behavior | [Codebase map](codebase.md) | [Graphics](../graphics.md), [file formats](../formats/) and [validation](validation.md) |
 | Configure a build, choose tests or report a skipped fixture | [Validation](validation.md) | [CI and local builds](../ci.md), [parser hardening](../hardening.md) and [mock server](../../tests/mock_server/README.md) |

@@ -236,3 +236,17 @@ TEST_CASE("Tracking death: an outgoing hook can replace tracking but cannot revi
     CHECK(tracked_packets(rig) == std::vector<std::uint32_t>{expected});
     hooks.remove(owner);
 }
+
+// The window's 1000 entries are on the heap, not inside the GameConnection: tests keep several connections in one
+// stack frame (server_files_test's refusal case has five), and with the list inline that frame alone took 670 KB of
+// MSVC's 1 MB main-thread stack.
+TEST_CASE("tracking: the list always has its 1000 entries, outside the connection") {
+    game::TrackList list;
+    CHECK(list.size() == static_cast<std::size_t>(game::kTrackEntries));
+    list[5].spawn_id = 7;
+    list = {};
+    CHECK(list.size() == static_cast<std::size_t>(game::kTrackEntries));
+    CHECK(list[5].spawn_id == 0);
+    CHECK(sizeof(game::TrackList) <= 64);
+    CHECK(sizeof(net::GameConnection) < 128 * 1024);
+}

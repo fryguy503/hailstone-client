@@ -132,6 +132,8 @@ private:
     Fate next_outgoing_fate();
 
     platform::UdpSocket socket_;
+    // poll's datagram buffer, off the stack: a test's frame already holds its connections and servers there.
+    std::vector<std::byte> recv_buf_ = std::vector<std::byte>(65536);
     platform::Endpoint client_;
     soe::SessionParams params_;
     int opcode_bytes_;

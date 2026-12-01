@@ -1,15 +1,21 @@
 # Live smoke test (tools/live_smoke.sh, docs/ci.md "Live smoke tests"): NPCs.
-# Hail an NPC, trade it an item it has no use for (PEQ's guards hand it back), and kill an NPC with #damage.
+# Hail an NPC, trade an NPC an item it has no use for (the server hands it back), and kill an NPC with #damage.
 # Stock PEQ's Qeynos Hills; any GM character.
 zone qeytoqrg
 say #summonitem 13005
 wait 2
 hail Guard
 expect-chat Hail, Guard
-give Guard 13005
+# The trade is with an NPC spawned for it: the guards patrol, and the client cancels a trade whose partner walks out
+# of reach (playprobe sees a walking NPC only at its updates, about 50 units apart). #spawn [name] [race] [level]
+# [texture] [health]; with no quest script of its own, the server's default trade handler hands the item back.
+say #spawn Smoke_Trader 1 5 0 1000
+wait 2
+give Smoke_Trader 13005
 expect-chat you can have it back
 expect-item 13005
-kill rat
+# Killing it is the kill step, and leaves nothing behind (a #spawn is gone when the zone shuts down anyway).
+kill Smoke_Trader
 # Leave no rations behind: #nukeitem clears every copy from the GM itself (nothing targeted), the cursor too.
 say #nukeitem 13005
 wait 2

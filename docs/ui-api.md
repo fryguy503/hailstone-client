@@ -210,7 +210,10 @@ Only the display points the interfaces offer take actions and sections; any othe
 - `RaidWindow` `member_actions`;
 - `MapViewWnd` `controls`;
 - `MapViewWnd` `map.canvas`;
-- the map toolbar's buttons, `MapViewWnd` `toolbar.<button>` (`toolbar.zin`, `toolbar.mapcontrols`, ...).
+- the map toolbar's buttons, `MapViewWnd` `toolbar.<button>` (`toolbar.zin`, `toolbar.mapcontrols`, ...);
+- `UnitFrameManager` `addon.settings` in Modern, an add-on section with `after` placement and the frame's local ID.
+  The pack lists and draws only the section whose owner and ID match `context.frame`, the selected managed frame's
+  opaque key. Check for `ui.managed_frame_open` before registering this section. See [Unit Frame Manager](plugins.md#unit-frame-manager).
 
 `RegisterSection(window,section,'before'|'after'|'replace',id,callback[,options])` registers a drawing callback
 receiving `window,section,placement,context`. `DrawSection(window,section,placement,context)` is the presenter entry;
@@ -620,6 +623,24 @@ API 1.13 adds:
   shown state is the window's own and is not counted.
 - `hs.UI.hotbars.Paging(bar [, into])` and `hs.UI.hotbars.Context([into])` refill and return a plain `into` table
   when supplied, so a draw loop can reuse its records. Without the optional table, each call returns a fresh one.
+- `previousName`, the sixth argument of `hs.UI.buffs.Slot` (flat `hs.BuffSlot`): the name the slot returned last.
+  While the name is unchanged, the call returns that same string, so a window that polls each frame makes no new
+  one.
+- `presentationDetails`, the fifth argument of `hs.UI.buffs.Slot` (flat `hs.BuffSlot`), a Hailstone extension for
+  layouts beyond the stock tray's: when true, two results follow the others, `nominalMs` (a timed effect's full
+  duration for a progress bar, nil for a permanent one) and `counterType` (the short cure type label of the counter
+  overlay, such as `"D"` for disease, nil without one). For the player's buff and song windows it also gives each
+  button's own counters and hits, whether or not the stock counter options are on, where RoF2's buttons show the
+  counters summed over every copy of the spell and follow those options. `nominalMs` is the spell's duration at the
+  buff's caster level by the player's own formula, never shorter than the time the server sent (docs/unknowns.md
+  "Buff tray nominal duration").
+- `fraction`, the fifth argument of `hs.UI.spells.GemOverlay` (flat `hs.GemOverlay`): the `overlay` fraction
+  `hs.UI.spells.GemInfo` gave for the same gem in the same frame, so the rectangle is placed without reading the gem
+  again. Out of 0..1 or not a number, it is ignored.
+- `previous`, the third argument of `ui.GetSetting(key, default, previous)`: the string the call returned last.
+  While the saved value still matches, that same string is returned.
+- `ui.GetIO().fontRevision`: a number that changes when the font atlas is rebuilt or the minimum text size changes,
+  for caches of text measurements and clipped labels.
 - `hs.UI.character.PulsingSong()` (flat `hs.PulsingSong`), a Hailstone extension: `spellId, name` for the local
   bard's repeating song after the initial cast, or nil during the initial cast, after the song ends and outside the
   zone. The spell-bar refresh confirms that the song pulses; when the server sends none, the client goes by the cast
@@ -628,7 +649,12 @@ API 1.13 adds:
   `ui.managed_frame_unregister(id)` and `ui.managed_frames()` (an add-on's own frames in the manager);
   `ui.managed_frame_settings(id)` (the player's choices for one); `ui.managed_frame_set_settings(key, values)` (the
   built-in interface only); `ui.managed_frame_publish_rect(id, x, y, width, height)` and
-  `ui.managed_frame_rect(key)` (a drawn frame's rectangle, for another to attach to).
+  `ui.managed_frame_rect(key)` (a drawn frame's rectangle, for another to attach to); `ui.managed_frame_open(id)`
+  (opens the manager on the add-on frame's **Add-on Settings** page, the `UnitFrameManager` `addon.settings`
+  section). The built-in interface's side of that request is its own: `ui.window(name, draw, true)`, a third
+  argument only the built-in interface's `Unit Frame Manager` window may give, makes that window the presenter
+  `ui.managed_frame_open` looks for, and `ui.managed_frame_take_open()`, which add-ons do not see, gives it the
+  requested frame's key and clears the request while it draws.
 
 Check `API.version.minor >= 13` (or feature-check the method) before relying on them.
 

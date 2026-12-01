@@ -98,6 +98,7 @@ TEST_CASE("UI packs (modern): Buff and Song bars reuse the Lua records of stable
         columns[16] = "3";
         columns[17] = "600";
         columns[83] = "1";
+        columns[200] = "1"; // suspendable: held below, so no countdown changes while a phase is measured
         if (i == 0) {
             columns[20] = "20";
             columns[86] = std::to_string(game::kSpaDiseaseCounter);
@@ -114,6 +115,10 @@ TEST_CASE("UI packs (modern): Buff and Song bars reuse the Lua records of stable
     }
     REQUIRE(spells->parse(spell_lines) == 24);
     s.conn.set_spell_table_for_test(spells);
+    // The countdowns follow the real clock: a phase that crossed a whole second rebuilt the time text of every effect
+    // (13 KB in the Songs window), which a slow build (the sanitizers') did on most runs. A zone that suspends buffs
+    // holds them, so a phase measures only what changes with nothing else changing.
+    net::GameConnectionTestAccess::spells(s.conn).zone_suspends_buffs = true;
 
     auto run = [&](const char* code) {
         lua_State* lua = s.lua.state();
@@ -348,6 +353,144 @@ TEST_CASE("UI packs (modern): Buff and Song labels expand only the template toke
     run("checkBuffLabel(7, '2 Light '); buffLabelTest.cfg.permanent = true");
     s.frames(1);
     run("checkBuffLabel(8, '2 Light ∞')");
+    CHECK(s.lua.load_status().errors.empty());
+}
+
+// CBuffWindow::OnProcessFrame fades a buff under 19 s; an applied draft or preset keeps that cue.
+TEST_CASE("UI packs (modern): Buff and Song icons fade under 19 s in the stock layout and in a preset") {
+    test::ScratchDir scratch("ui_pack_buff_song_fade");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_entry_scripts({"buffs.lua", "songs.lua"});
+    s.frames(2);
+    auto run = [&](const char* code) {
+        INFO(std::string(code));
+        lua_State* lua = s.lua.state();
+        const int rc = luaL_dostring(lua, code);
+        INFO(std::string(rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+        REQUIRE(rc == LUA_OK);
+    };
+    lua_pushlightuserdata(s.lua.state(), &s);
+    lua_setglobal(s.lua.state(), "buffFadeTexture");
+    run(R"lua(
+        local Tray = dofile('lib/bufftray.lua')
+        local C = dofile('lib/buffconfig.lua')
+        local window = C.Windows[1]
+        local stock = C.Live(window)
+        assert(stock.legacy)
+        buffFadeTest = { cfg = stock, alphas = {} }
+        local test = buffFadeTest
+        -- the icon's art is drawn with the tray's opacity times the fade (its alpha, the image's last argument)
+        local image = ui.DrawImage
+        ui.DrawImage = function(tex, ...)
+            if tex == buffFadeTexture then test.alphas[#test.alphas + 1] = select(12, ...) end
+            return image(tex, ...)
+        end
+        local items = { { slot = 1, name = 'Guard', ms = 9000, good = true, totalMs = 32000, fade = 0.5,
+                          tex = buffFadeTexture, u0 = 0, v0 = 0, u1 = 1, v1 = 1 } }
+        ui.window('Buff fade fixture', function()
+            test.alphas = {}
+            ui.SetNextWindowSize(800, 200)
+            ui.Begin('Buff fade fixture')
+            local x, y = ui.GetCursorScreenPos()
+            Tray.Preview(window, test.cfg, items, x, y, 700, 150)
+            ui.End()
+        end)
+        function checkBuffFade(fade)
+            local expected = C.Normalize(window, test.cfg).opacity / 100 * fade
+            assert(#test.alphas >= 1, 'no icon drawn')
+            for _, a in ipairs(test.alphas) do
+                assert(math.abs(a - expected) < 1e-6, ('alpha %.4f, expected %.4f'):format(a, expected))
+            end
+        end
+        function useBuffPreset(name) test.cfg = C.Preset(window, name) end
+    )lua");
+    s.frames(2);
+    run("checkBuffFade(0.6); useBuffPreset('Numbered Spell List')"); // 0.2 + 0.8 * 0.5
+    s.frames(2);
+    run("checkBuffFade(0.6); useBuffPreset('Full-Width Countdown')");
+    s.frames(2);
+    run("checkBuffFade(0.6)");
+    CHECK(s.lua.load_status().errors.empty());
+}
+
+TEST_CASE("UI packs (modern): a dragged fixed-anchor Buff tray saves its place once, when the mouse is let go") {
+    test::ScratchDir scratch("ui_pack_buff_tray_drag");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_character_settings(dir / "character-modern.txt");
+    s.lua.set_entry_scripts({"buffs.lua"});
+    s.lua.set_setting("hud.unlocked", "1"); // layout mode: a drag anywhere on the frame moves it
+    auto run = [&](const char* code) {
+        INFO(std::string(code));
+        lua_State* lua = s.lua.state();
+        const int rc = luaL_dostring(lua, code);
+        INFO(std::string(rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+        REQUIRE(rc == LUA_OK);
+    };
+    run(R"lua(
+        local C = dofile('lib/buffconfig.lua')
+        local window = C.Windows[1]
+        local cfg = C.Preset(window, 'Numbered Spell List')
+        cfg.anchor, cfg.offsetX, cfg.offsetY, cfg.hideEmpty, cfg.show = 'top-left', 100, 120, false, true
+        assert(C.Write(window, cfg))
+        buffTrayWrites = 0
+        local set = ui.SetSetting
+        ui.SetSetting = function(key, ...)
+            if key == 'hud.buffManager.settings.' .. window then buffTrayWrites = buffTrayWrites + 1 end
+            return set(key, ...)
+        end
+        function buffTrayOffsets()
+            local live = C.Live(window)
+            return live.offsetX .. ',' .. live.offsetY .. ',' .. buffTrayWrites
+        end
+    )lua");
+    s.api.show("BuffWindow", true);
+    s.frames(3);
+    const auto* tray = ImGui::FindWindowByName("###modern.BuffWindow");
+    REQUIRE(tray);
+    const auto read = [&] {
+        lua_State* lua = s.lua.state();
+        REQUIRE(luaL_dostring(lua, "return buffTrayOffsets()") == LUA_OK);
+        std::string v = lua_tostring(lua, -1);
+        lua_settop(lua, 0);
+        return v;
+    };
+    REQUIRE(read() == "100,120,0");
+    const ImVec2 start = tray->Pos;
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 from(tray->Pos.x + tray->Size.x / 2, tray->Pos.y + tray->Size.y / 2);
+    io.AddMousePosEvent(from.x, from.y);
+    s.frames(1);
+    io.AddMouseButtonEvent(0, true);
+    s.frames(1);
+    for (int i = 1; i <= 10; ++i) {
+        io.AddMousePosEvent(from.x + 8.0f * static_cast<float>(i), from.y + 6.0f * static_cast<float>(i));
+        s.frames(1);
+    }
+    CHECK(read() == "100,120,0"); // nothing written while the mouse is down
+    CHECK(tray->Pos.x > start.x + 40); // drawn where it is dragged meanwhile
+    io.AddMouseButtonEvent(0, false);
+    s.frames(2);
+    io.AddMousePosEvent(-1000, -1000);
+    s.frames(2);
+    int x = 0, y = 0, writes = 0;
+    REQUIRE(std::sscanf(read().c_str(), "%d,%d,%d", &x, &y, &writes) == 3);
+    CHECK(writes == 1);
+    CHECK(x > 140);
+    CHECK(y > 150);
     CHECK(s.lua.load_status().errors.empty());
 }
 

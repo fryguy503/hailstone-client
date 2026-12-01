@@ -257,10 +257,14 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
     test::ScratchDir scratch("map_lines_test");
     std::filesystem::create_directories(scratch.path() / "maps");
     {
-        // Through the player (at the origin), its ends 1000 away; and one 5000 away.
+        // Two crossing lines through the player (at the origin) and one in a distant part of a dense map.
         std::ofstream f(scratch.path() / "maps" / "qeynos2.txt");
         f << "L -1000, 0, 0,  1000, 0, 0,  0, 255, 0\n";
+        f << "L 0, -1000, 0,  0, 1000, 0,  0, 255, 255\n";
         f << "L 5000, 5000, 0,  5100, 5000, 0,  255, 255, 0\n";
+        for (int x = 10000; x < 12048; ++x) f << "L " << x << ", 20000, 0,  " << x << ", 20010, 0,  255, 0, 0\n";
+        std::ofstream other(scratch.path() / "maps" / "qeynos.txt");
+        other << "L -100, 0, 0,  100, 0, 0,  255, 128, 255\n";
     }
     ImGuiContext* ctx = ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -280,10 +284,29 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
         lua_newtable(L);
         api.register_functions(L);
         lua_setglobal(L, "hs");
-        constexpr ImU32 kNear = IM_COL32(0, 255, 0, 0), kFar = IM_COL32(255, 255, 0, 0);
-        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) > 0);
-        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50, true)", kNear) > 0); // turned with the heading
+        constexpr ImU32 kNear = IM_COL32(0, 255, 0, 0), kCross = IM_COL32(0, 255, 255, 0);
+        constexpr ImU32 kFar = IM_COL32(255, 255, 0, 0), kOther = IM_COL32(255, 128, 255, 0);
+        std::vector<ImVec2> vertices;
+        const auto by_y = [](const ImVec2& a, const ImVec2& b) { return a.y < b.y; };
+        REQUIRE(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear, nullptr, &vertices) > 0);
+        CHECK(std::max_element(vertices.begin(), vertices.end(), by_y)->y < 255.0f);
+        host.heading = 64.0f;
+        REQUIRE(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50, true)", kNear, nullptr, &vertices) > 0);
+        CHECK(std::max_element(vertices.begin(), vertices.end(), by_y)->y > 310.0f); // tilted with the heading
+        std::vector<ImU32> order;
+        for (const auto* dl : ImGui::GetDrawData()->CmdLists)
+            for (const auto& vertex : dl->VtxBuffer) {
+                const ImU32 rgb = vertex.col & 0x00ffffffu;
+                if ((rgb == kNear || rgb == kCross) && (order.empty() || order.back() != rgb)) order.push_back(rgb);
+            }
+        CHECK(order == std::vector<ImU32>{kCross, kNear}); // loaded newest first, before and after culling
         CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kFar) == 0);
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 8000)", kFar) > 0); // zoom out of the cached square
+        host.feet[0] = host.feet[1] = -5050.0f;
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 100)", kFar) > 0); // moved to a new region
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 100)", kNear) == 0);
+        host.feet[0] = host.feet[1] = 0.0f;
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) > 0);
         CHECK(marked_vertices(L, "hs.DrawZoneMap(0, 0, 600, 500, 1)", kFar) > 0); // the whole zone: both
         // Numbers past any screen or map (a float cast of them is undefined): nothing drawn, nothing returned; a
         // centre that is not finite falls back to the zone's middle.
@@ -295,6 +318,8 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
         REQUIRE(luaL_dostring(L, "return select('#', hs.DrawMinimap(1e300, 0, 1, 1))") == LUA_OK);
         CHECK(lua_tointeger(L, -1) == 0);
         lua_settop(L, 0);
+        CHECK(marked_vertices(L, "hs.ShowZoneMap('qeynos'); hs.DrawMinimap(300, 250, 100, 50)", kOther) > 0);
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) == 0);
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

@@ -7,8 +7,15 @@ local snap = dofile("lib/snap.lua")
 local E, C = UF.editor, T.color
 
 local modes = { "Design", "Arrange", "Presets & Copy" }
+local addonMode = "Add-on Settings"
+local addonModes = { table.unpack(modes) }
+addonModes[#addonModes + 1] = addonMode
+local settingsWindow, settingsSection = "UnitFrameManager", "addon.settings"
 local tabs = { "Layout", "Appearance", "Text slots", "Visibility" }
-local states = { "Full party", "Low health", "Out of range", "Casting", "Server data unavailable" }
+local states = { "Full party", "Low health", "Out of range", "Casting", "Pulsing song", "Server data unavailable" }
+local idleCast = { fraction = 0 }
+local activeCast = { casting = true, fraction = 0.69, name = "Purifying Rhythms", remaining = 2400 }
+local pulsingCast = { fraction = 0, pulsing = "Purifying Rhythms" }
 local copySections = { "Health appearance", "Frame colors", "Text slots" }
 local scope = { "All eligible frames", "This frame" }
 local empty = {}
@@ -58,7 +65,7 @@ local examples = {
     { name = "Dunstan", class = "Druid", tint = { 0.37, 0.79, 0.52, 1 }, values = { health = 0.88, mana = 0.63, endurance = 0.97 } },
   },
   Cast = {
-    { name = "Color Slant", values = { cast = 0.48 } },
+    { values = {} },
   },
   ["Extended Targets"] = {
     { name = "a stone guardian", tint = { 0.95, 0.63, 0.36, 1 }, values = { health = 0.64, aggro = 0.61 } },
@@ -157,7 +164,7 @@ local function extraTab(row, element)
     return "Text slots"
   end
   if row.kind == "color" or row.key == "aggroThreshold" or row.key == "conOutline" then return "Appearance" end
-  if row.key == "dockMode" or row.key == "castHeight" or row.key == "castWidth" or row.kind == "integer" then return "Layout" end
+  if row.key == "dockMode" or row.kind == "integer" then return "Layout" end
   return "Visibility"
 end
 
@@ -337,9 +344,6 @@ local function presets(frames, s)
 end
 
 local function sampleRows(frame, c)
-  if E.sample == "Casting" and frame == "Cast" then
-    return { { name = "Purifying Rhythms", values = { cast = 0.61 } } }
-  end
   local fixed = examples[frame] or (UF.Kind(frame) == "raid" and examples.raid)
   if fixed then
     local samples = {}
@@ -418,7 +422,7 @@ local function effectIcons(c, slot, frame, icons)
   return icons
 end
 
-local function previewGroup(frame, c, width, s, stock, castDock, group)
+local function previewGroup(frame, c, width, s, stock, castDock, castSample, group)
   -- A retained group has the same sample, renderer, and configuration apart from its width and paint.
   local reuse = group and group.c == c and group.stock == stock
   if not reuse then
@@ -432,9 +436,13 @@ local function previewGroup(frame, c, width, s, stock, castDock, group)
   cardW = math.max(1, cardW)
   local padding = c.padding
   local rootW = cardW * cols + (cols - 1) * c.gap * s
+  if frame == "Cast" then
+    group.attached = c.dockMode == "Attached" and not c.hidden
+    group.hidden = not group.attached and (c.hidden or not Cast.Visible(c, castSample))
+  end
   if reuse and group.width == rootW and group.columns == cols then return group end
   group.width, group.columns, group.gap = rootW, cols, c.gap * s
-  if c.hidden then group.height = 48 * s; return group end
+  if c.hidden or group.attached or group.hidden then group.height = 48 * s; return group end
 
   local maxRows = #samples
   local rowCount = math.ceil(maxRows / cols)
@@ -470,9 +478,8 @@ local function previewGroup(frame, c, width, s, stock, castDock, group)
       if frame == "Player" then
         if stock then header, badge, headerName = 35, 57, sample.name end
         if c.showXp or c.showAA then foot = foot + 22 end
-        if castDock and c.castMode ~= "Never" and (stock or castDock.castMode == "Always" or E.sample == "Casting") then
-          castLayout = Cast.Layout(castDock, { casting = true, fraction = 0.69, name = "Purifying Rhythms", remaining = 2400 },
-            math.max(1, cardW / s - 2 * padding), card and card.cast)
+        if castDock then
+          castLayout = Cast.Layout(castDock, castSample, math.max(1, cardW / s - 2 * padding), card and card.cast)
           foot = foot + castLayout.height + 4
         end
       elseif frame ~= "Cast" then
@@ -482,8 +489,7 @@ local function previewGroup(frame, c, width, s, stock, castDock, group)
       local bars
       if frame == "Cast" then
         header = 0
-        bars = Cast.Layout(c, { casting = true, fraction = sample.values.cast, name = sample.name,
-          remaining = E.sample == "Casting" and 2400 or 1600 }, barWidth, card and card.bars)
+        bars = Cast.Layout(c, castSample, barWidth, card and card.bars)
       else
         bars = UF.Layout(c, entries, barWidth, card and card.bars)
       end
@@ -594,7 +600,8 @@ local function previewEffects(group, card, x, y, stacksY, s, bounds)
 end
 
 local noTrail = { noTrail = true }
-local stockCast = { text = "Purifying Rhythms", right = "2.4s", font = T.font.tiny, noTrail = true }
+-- The stock Player cast row's options: playerFooter fills in the sample's text.
+local stockCast = { font = T.font.tiny, noTrail = true }
 
 local function shortMeter(id, caption, percentage, left, right, y, s, fraction, color)
   T.Text(left, y, caption, C.muted, T.font.tiny)
@@ -613,7 +620,9 @@ local function playerFooter(group, card, y, fullX, fullW, s, castDock)
   if card.cast then
     local castH = card.cast.height * s
     if group.stockCast then
-      T.Bar("unit.preview.stock-cast", fullX, y, fullX + fullW, y + castH, s, 0.69, C.cast, stockCast)
+      local fraction = card.cast.name and group.castSample.pulsing and 1 or group.castSample.fraction
+      stockCast.text, stockCast.right = card.cast.name, card.cast.readout
+      T.Bar("unit.preview.stock-cast", fullX, y, fullX + fullW, y + castH, s, fraction, C.cast, stockCast)
     else
       Cast.Draw(castDock, card.cast, fullX, y, s, "unit.preview.attached-cast")
     end
@@ -779,7 +788,7 @@ local function drawPreviewGroup(group, s, bounds, castDock, originX, originY)
   end
   T.Text(x + 7 * s, y + 3 * s, title, focus and C.heading or C.muted, T.font.small)
   if hovered and arranging then ui.SetTooltip("Drag to position " .. frameLabel(frame)) end
-  if group.c.hidden or group.attached then
+  if group.c.hidden or group.attached or group.hidden then
     local message = group.attached and "Attached to Player" or "Hidden"
     T.Text(x + 7 * s, y + 26 * s, message, C.faint, T.font.tiny)
     return
@@ -807,17 +816,17 @@ local function buildScene(width, s, frames, board)
   local layouts, order = board.layouts, board.order
   local count = 0
   local cast = config("Cast")
-  local attached = cast.dockMode == "Attached" and cast.castMode ~= "Never" and not cast.hidden
-  local stockCast = attached and UF.IsStock("Cast", useDraft)
+  local castSample = E.sample == "Casting" and activeCast or E.sample == "Pulsing song" and pulsingCast or idleCast
+  local castDock = cast.dockMode == "Attached" and not cast.hidden and Cast.Visible(cast, castSample) and cast or nil
+  local stockCast = castDock and UF.IsStock("Cast", useDraft)
   local function add(frame, space)
     local revision = useDraft and UF.DraftFrameRevision(frame) or nil
     local group = layouts[frame]
     if not group or group.space ~= space or group.revision ~= revision then
-      group = previewGroup(frame, config(frame), space, fit, UF.IsStock(frame, useDraft), attached and cast or nil, group)
+      group = previewGroup(frame, config(frame), space, fit, UF.IsStock(frame, useDraft), castDock, castSample, group)
       group.space, group.revision = space, revision
-      if frame == "Cast" and attached then group.attached, group.height = true, 48 * fit end
     end
-    group.stockCast = stockCast
+    group.stockCast, group.castSample = stockCast, castSample
     layouts[frame] = group
     count = count + 1
     order[count] = group
@@ -860,7 +869,7 @@ local function buildScene(width, s, frames, board)
     if not sceneFrames[id] then nextY = line({ id }, nextY) end
   end
   local height = nextY - y + edge - gap
-  board.fit, board.height, board.castDock = fit, height, attached and cast or nil
+  board.fit, board.height, board.castDock = fit, height, castDock
   local anchor = board.screenAnchor
   anchor.x, anchor.y, anchor.w, anchor.h = x + edge, y + edge, full, height - 2 * edge
   board.positionRevision = nil
@@ -1086,9 +1095,44 @@ local function stacked(frames, query, s, height)
 end
 
 local rawSearch, normalizedSearch
+-- The selected add-on frame's settings section. ListActions builds fresh tables, so its answer is kept until the
+-- selected frame or the managed frames' registry revision moves (an add-on's settings section registered or
+-- retired moves it too), or drawing the page found nothing to draw (addonStale).
+local addonFrame, addonRegistry, addonContext
+local function addonSettings(frame)
+  if not UF.IsAddon(frame) or type(ui.managed_frame_take_open) ~= "function" or
+      type(ui.managed_frame_revision) ~= "function" or
+      not API.Supports or not API.Supports("extensions", "ListActions") then return nil end
+  local registry = ui.managed_frame_revision()
+  if addonFrame == frame and addonRegistry == registry then return addonContext end
+  addonFrame, addonRegistry, addonContext = frame, registry, nil
+  local context = { frame = frame }
+  local sections = API.extensions.ListActions(settingsWindow, settingsSection, context).sections
+  if sections[1] and sections[1].enabled then addonContext = context end
+  return addonContext
+end
+local function addonStale() addonFrame, addonRegistry, addonContext = nil, nil, nil end
+
+-- An add-on's open request (ui.managed_frame_open): opens the manager on its frame's settings page, or on the frame
+-- when it has none. True when that opened the manager or changed what it shows; a repeat of a request already
+-- honoured changes nothing.
+local function honour(requested)
+  local opened = not E.open
+  UF.Open()
+  UF.Frames()
+  if not UF.IsAddon(requested) then return opened end
+  local mode = addonSettings(requested) and addonMode or E.mode
+  if E.frame == requested and E.mode == mode then return opened end
+  choose(requested, UF.resources[requested][1] or "Frame")
+  E.mode, E.search, E.drag = mode, "", nil
+  return true
+end
+
 local function draw(s)
   local frames = UF.Frames()
   if not UF.Kind(E.frame) then choose("Party", "health") end
+  local addon = addonSettings(E.frame)
+  if E.mode == addonMode and not addon then E.mode = nil end
   E.mode = E.mode or modes[1]
   E.sample = E.sample or states[1]
   E.element = E.element or UF.resources[E.frame][1] or "Frame"
@@ -1097,15 +1141,22 @@ local function draw(s)
   if E.drag and not ui.IsMouseDown(0) then E.drag = nil end
 
   local width = ui.GetContentRegionAvail()
-  local searchWidth = math.min(290 * s, width)
-  ui.SetNextItemWidth(searchWidth)
-  E.search = ui.InputTextWithHint("##unit-frame-search", "Find a setting...", E.search or "", 81)
-  local mode = buttonRow(modes, E.mode, "uf-view-", s)
+  if E.mode ~= addonMode then
+    ui.SetNextItemWidth(math.min(290 * s, width))
+    E.search = ui.InputTextWithHint("##unit-frame-search", "Find a setting...", E.search or "", 81)
+  end
+  local mode = buttonRow(addon and addonModes or modes, E.mode, "uf-view-", s)
   if mode and mode ~= E.mode then
     E.mode, E.search, E.drag = mode, "", nil
     if mode == "Presets & Copy" then E.preset = UF.DraftPreset(E.frame) end
   end
   ui.Separator()
+
+  if E.mode == addonMode then
+    ui.Text(frameLabel(E.frame))
+    if API.extensions.DrawSection(settingsWindow, settingsSection, "after", addon) == 0 then addonStale() end
+    return
+  end
 
   local _, remaining = ui.GetContentRegionAvail()
   local height = math.max(65 * s, remaining - 42 * s)
@@ -1152,7 +1203,14 @@ local function draw(s)
 end
 
 ui.window("Unit Frame Manager", function()
-  if not API.session.InGame() or not E.open then return end
+  -- An add-on's open request (ui.managed_frame_open) is taken only once the manager can show it: one made before a
+  -- character is in the world waits in the host until then.
+  if not API.session.InGame() then return end
+  local requested = ui.managed_frame_take_open and ui.managed_frame_take_open()
+  -- Focus only when the request opens the manager or changes what it shows: an add-on that repeats its request
+  -- each frame must not keep taking focus from the window the player is using.
+  local focus = requested and honour(requested)
+  if not E.open then return end
   local io = ui.GetIO()
   local s = io.uiScale or 1
   local width, height = math.max(180, io.width - 24), math.max(180, io.height - 24)
@@ -1160,6 +1218,7 @@ ui.window("Unit Frame Manager", function()
   ui.SetNextWindowPos(math.max(0, (io.width - w) / 2), math.max(0, (io.height - h) / 2), ui.Cond.FirstUseEver)
   ui.SetNextWindowSize(w, h, ui.Cond.FirstUseEver)
   ui.SetNextWindowSizeConstraints(math.min(390 * s, width), math.min(420 * s, height), width, height)
+  if focus then ui.SetNextWindowFocus() end
   style.Push()
   local visible, open = ui.Begin("Unit Frame Manager##hailstone", true, ui.WindowFlags.NoCollapse)
   local ok, err = true, nil
@@ -1169,4 +1228,4 @@ ui.window("Unit Frame Manager", function()
   E.open = open
   if not open then E.drag, E.savedPreview, E.feedback = nil, false, nil end
   if not ok then error(err, 0) end
-end)
+end, true)

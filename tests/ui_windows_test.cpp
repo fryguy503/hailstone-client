@@ -47,7 +47,9 @@
 #include "net/pet_packets.h"
 #include "net/settings_packets.h"
 #include "net/social_packets.h"
+#include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "plugin/policy.h"
 #include "manual_clock.h"
 #include "scratch_dir.h"
 #include "ui/lua/lua_host.h"
@@ -1163,6 +1165,189 @@ TEST_CASE("Unit Frame Manager: the search catalog follows multiword queries and 
     CHECK(r.run("return searchLabels['Player / Health / Width in slot (%)'] and not searchLabels['Party / Health / Width in slot (%)']") == "true");
 }
 
+TEST_CASE("Unit Frame Manager: an add-on settings page opens only for its owning frame") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    const auto first = r.scratch.path() / "first-addon";
+    const auto second = r.scratch.path() / "second-addon";
+    fs::create_directory(first);
+    fs::create_directory(second);
+    constexpr auto first_owner = "plugin:first-addon";
+    constexpr auto second_owner = "plugin:second-addon";
+    constexpr auto floor = plugin::kCapRead | plugin::kCapUi;
+    r.t.host.plugin_caps = [](std::string_view) { return floor; };
+    r.lua->set_caller_scope([](std::string_view tag) {
+        return std::make_shared<plugin::CallerScope>(std::uint32_t{floor}, tag);
+    });
+    for (const auto& path : {first, second}) {
+        std::ofstream(path / "editor.lua") << R"lua(
+          assert(ui.managed_frame_register('fixture', {title = 'Editor Fixture', kind = 'unit'}))
+          assert(ui.managed_frame_register('basic', {title = 'Basic Fixture', kind = 'unit'}))
+          assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', 'fixture',
+            function(window, section, placement, context)
+              assert(window == 'UnitFrameManager' and section == 'addon.settings' and placement == 'after')
+              for _, frame in ipairs(ui.managed_frames()) do
+                if frame.id == 'fixture' then assert(context.frame == frame.key) end
+              end
+              ui.Text('Fixture settings')
+              paints = (paints or 0) + 1
+            end))
+        )lua";
+    }
+    r.lua->set_folders({{first_owner, first}, {second_owner, second}});
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.Open('Player')
+      assert(uf.StagePreset('Player', 'Aura Rail', false))
+      local button = ui.Button
+      ui.Button = function(label, ...)
+        buttons[label] = true
+        local clicked = button(label, ...)
+        if label == nextClick then nextClick = nil; return true end
+        return clicked
+      end
+      buttons = {}
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run("return buttons['Apply draft###uf-apply'] and not buttons['Add-on Settings###uf-view-Add-on Settings']") == "true");
+    CHECK(r.run("return not ui.managed_frame_open('fixture')") == "true");
+    CHECK(r.lua->run_for_test(first_owner, "return not ui.managed_frame_open('missing') and ui.managed_frame_take_open == nil") == "true");
+    REQUIRE(r.run("buttons = {}; return true") == "true");
+    REQUIRE(r.lua->run_for_test(first_owner, "return ui.managed_frame_open('fixture')") == "true");
+    r.frames(2);
+    CHECK(r.lua->run_for_test(first_owner, "return paints == 2") == "true");
+    CHECK(r.lua->run_for_test(second_owner, "return paints == nil") == "true");
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      local rows = hs.UI.extensions.ListActions('UnitFrameManager', 'addon.settings', {frame = uf.editor.frame})
+      return #rows.sections == 1 and rows.sections[1].owner == 'plugin:first-addon'
+        and buttons['Add-on Settings###uf-view-Add-on Settings'] and not buttons['Apply draft###uf-apply']
+        and uf.DraftPreset('Player') == 'Aura Rail' and uf.Get('Player') == nil
+    )lua") == "true");
+    REQUIRE(r.run("buttons = {}; nextClick = 'Design###uf-view-Design'; return true") == "true");
+    r.frames(1);
+    CHECK(r.run("return nextClick == nil and buttons['Apply draft###uf-apply']") == "true");
+    REQUIRE(r.run("buttons = {}; nextClick = 'Add-on Settings###uf-view-Add-on Settings'; return true") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(first_owner, "return paints == 3") == "true");
+    CHECK(r.run("return nextClick == nil and not buttons['Apply draft###uf-apply']") == "true");
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      for _, frame in ipairs(ui.managed_frames()) do
+        if frame.id == 'basic' then uf.Open(frame.key); break end
+      end
+      buttons = {}
+      return true
+    )lua") == "true");
+    r.frames(1);
+    CHECK(r.run("return not buttons['Add-on Settings###uf-view-Add-on Settings']") == "true");
+    REQUIRE(r.lua->run_for_test(second_owner, "return ui.managed_frame_open('fixture')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(second_owner, R"lua(
+      local context = {frame = ui.managed_frames()[2].key}
+      return paints == 1 and #hs.UI.extensions.ListActions('UnitFrameManager', 'addon.settings', context).sections == 0
+    )lua") == "true");
+    r.lua->set_folders({{first_owner, first}});
+    REQUIRE(r.run("buttons = {}; return true") == "true");
+    r.frames(1);
+    CHECK(r.run("return buttons['Apply draft###uf-apply'] and not buttons['Add-on Settings###uf-view-Add-on Settings']") == "true");
+    REQUIRE(r.run("ui.window('Unit Frame Manager', function() end); return true") == "true");
+    CHECK(r.lua->run_for_test(first_owner, "return not ui.managed_frame_open('fixture')") == "true");
+}
+
+namespace {
+// A Unit Frame Manager with one add-on frame, "fixture", whose settings section counts its draws (paints) and keeps
+// its handle (handle). The pack counts ui.SetNextWindowFocus and ListActions calls (focusCalls, listCalls) and reads
+// the world through `inGame`.
+struct SettingsAddonRig {
+    RolePackRig r{"modern", {"unit_frame_manager.lua"}};
+    static constexpr auto owner = "plugin:settings-addon";
+    SettingsAddonRig() {
+        const auto folder = r.scratch.path() / "settings-addon";
+        fs::create_directory(folder);
+        constexpr auto floor = plugin::kCapRead | plugin::kCapUi;
+        r.t.host.plugin_caps = [](std::string_view) { return floor; };
+        r.lua->set_caller_scope([](std::string_view tag) {
+            return std::make_shared<plugin::CallerScope>(std::uint32_t{floor}, tag);
+        });
+        std::ofstream(folder / "editor.lua") << R"lua(
+          assert(ui.managed_frame_register('fixture', {title = 'Editor Fixture', kind = 'unit'}))
+          handle = assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', 'fixture',
+            function() paints = (paints or 0) + 1 end))
+        )lua";
+        r.lua->set_folders({{owner, folder}});
+        REQUIRE(r.run(R"lua(
+          inGame, focusCalls, listCalls = true, 0, 0
+          hs.InGame = function() return inGame end
+          local list = hs.ExtensionListActions
+          hs.ExtensionListActions = function(...) listCalls = listCalls + 1; return list(...) end
+          local focus = ui.SetNextWindowFocus
+          ui.SetNextWindowFocus = function(...) focusCalls = focusCalls + 1; return focus(...) end
+          return true
+        )lua") == "true");
+    }
+    std::string addon(const char* code) { return r.lua->run_for_test(owner, code); }
+};
+} // namespace
+
+TEST_CASE("Unit Frame Manager: an add-on's open request waits for the world and takes focus once") {
+    SettingsAddonRig a;
+    auto& r = a.r;
+    REQUIRE(r.run("inGame = false; return true") == "true");
+    r.frames(1);
+
+    // Asked before a character is in the world: nothing opens, and the request is kept until one is.
+    REQUIRE(a.addon("return ui.managed_frame_open('fixture')") == "true");
+    r.frames(3);
+    CHECK(r.run("return not dofile('lib/unit_frames.lua').editor.open and focusCalls == 0") == "true");
+    CHECK(a.addon("return paints == nil") == "true");
+    REQUIRE(r.run("inGame = true; return true") == "true");
+    r.frames(1);
+    CHECK(r.run(R"lua(
+      local E = dofile('lib/unit_frames.lua').editor
+      return E.open and E.mode == 'Add-on Settings' and focusCalls == 1
+    )lua") == "true");
+    CHECK(a.addon("return paints == 1") == "true");
+
+    // A request repeated each frame for what is already shown takes no focus.
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(a.addon("return ui.managed_frame_open('fixture')") == "true");
+        r.frames(1);
+    }
+    CHECK(r.run("return focusCalls == 1") == "true");
+    CHECK(a.addon("return paints == 5") == "true");
+
+    // A request that changes the page takes focus again.
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').editor.mode = 'Design'; return true") == "true");
+    r.frames(1);
+    REQUIRE(a.addon("return ui.managed_frame_open('fixture')") == "true");
+    r.frames(1);
+    CHECK(r.run(R"lua(
+      local E = dofile('lib/unit_frames.lua').editor
+      return E.mode == 'Add-on Settings' and focusCalls == 2
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: an add-on's settings page is listed again only when its sections change") {
+    SettingsAddonRig a;
+    auto& r = a.r;
+    r.frames(1);
+    REQUIRE(a.addon("return ui.managed_frame_open('fixture')") == "true");
+    r.frames(2);
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Add-on Settings'") == "true");
+
+    // The page stays drawn without listing the sections again.
+    REQUIRE(r.run("listCalls = 0; return true") == "true");
+    r.frames(4);
+    CHECK(r.run("return listCalls == 0") == "true");
+    CHECK(a.addon("return paints == 6") == "true");
+
+    // Retiring the section is seen without a frame change: the page goes and the manager returns to Design.
+    REQUIRE(a.addon("return hs.UI.extensions.Remove(handle)") == "true");
+    r.frames(1);
+    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Design' and listCalls == 1") == "true");
+}
+
 TEST_CASE("Unit Frame Manager: new presets preserve each frame's available readouts") {
     RolePackRig r("modern", {"unit_frame_manager.lua"});
     CHECK(r.run(R"lua(
@@ -1346,6 +1531,73 @@ TEST_CASE("Unit Frame Manager: value columns and adjacent bars use bounded posit
           return ltr75 > ltr25 and rtl75 < rtl25 and ltr25 >= x and rtl25 < x + 200
         )lua") == "true");
     });
+}
+
+TEST_CASE("Unit Frame Manager: live layouts reuse geometry and refresh resource rows") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Apply('Party', 'Value Ledger', false))
+      assert(uf.Edit('Party', 'mana.readoutPlace', 'Left of bar'))
+      assert(uf.Edit('Party', 'mana.hideFull', true))
+      assert(uf.Edit('Party', 'order', 'Reverse'))
+      local cfg = assert(uf.Get('Party'))
+      local resources = {
+        {id = 'health', fraction = 0.8, current = 8000, maximum = 10000},
+        {id = 'mana', fraction = 0.9, current = 900, maximum = 1000},
+        {id = 'endurance', fraction = 0.4, current = 320, maximum = 800},
+        {id = 'pet', fraction = 0.5},
+      }
+      local width = 260
+      local layout
+      -- LiveLayout keeps the one retained layout (UF.Layout's fourth argument) and lays it out again only when the
+      -- bar geometry can have changed.
+      local layOut, laidOut = uf.Layout, 0
+      uf.Layout = function(...) laidOut = laidOut + 1; return layOut(...) end
+      local function draw(reuse)
+        local previous, count = layout, laidOut
+        layout = uf.LiveLayout(cfg, resources, width, layout)
+        assert(previous == nil or layout == previous, "the retained layout is kept")
+        assert((laidOut == count) == reuse, reuse and "geometry is reused" or "geometry is laid out again")
+        local fresh = layOut(cfg, resources, width)
+        assert(layout.height == fresh.height and #layout.rows == #fresh.rows)
+        for i, row in ipairs(layout.rows) do
+          local expected = fresh.rows[i]
+          assert(row.entry == expected.entry and row.caption == expected.caption)
+          assert(row.rect ~= nil and row.rect == layout.rects[row.entry.id])
+          for key, value in pairs(expected.rect) do assert(row.rect[key] == value) end
+          for key, value in pairs(row.rect) do assert(expected.rect[key] == value) end
+        end
+      end
+
+      draw(false)
+      local health = layout.rects.health
+      resources[1] = {id = 'health', fraction = 0.2, current = 2000, maximum = 10000}
+      draw(true)
+      assert(layout.rects.health == health)
+      resources[2].fraction, resources[2].current = 1, 1000
+      draw(false)
+      assert(layout.rects.mana and not layout.rects.mana.valueWidth)
+      draw(true)
+      resources[4].fraction = nil
+      draw(false)
+      assert(not layout.rects.pet)
+      resources[2], resources[3] = resources[3], resources[2]
+      draw(false)
+      resources[2].id, resources[3].id = resources[3].id, resources[2].id
+      draw(false)
+      width = 0
+      draw(false)
+      width = -5
+      draw(true)
+      width = 180
+      draw(false)
+      assert(uf.Edit('Party', 'health.height', 30))
+      cfg = assert(uf.Get('Party'))
+      draw(false)
+      assert(layout.rects.health.h == 30)
+      return true
+    )lua") == "true");
 }
 
 TEST_CASE("Unit Frame Manager: position and color links use the staged source and reject cycles") {
@@ -1842,11 +2094,10 @@ TEST_CASE("Modern Group and Pet: each resource has a saved readout mode") {
     CHECK(saved.setting("pet.hpDisplay") == "value");
 }
 
-TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame height between casts") {
+TEST_CASE("Unit Frame Manager: Cast visibility controls the stock Player cast row") {
     RolePackRig r("modern", {"player.lua"});
     REQUIRE(r.run(R"lua(
-      local load, menuItem, gauge, label = dofile, ui.MenuItem, hs.Gauge, hs.Label
-      castMenuLabel = 'Always show cast bar'
+      local load, gauge, label = dofile, hs.Gauge, hs.Label
       dofile = function(path)
         local module = load(path)
         if path == 'lib/hud.lua' then
@@ -1862,14 +2113,6 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
           end
         end
         return module
-      end
-      ui.MenuItem = function(name, checked, ...)
-        local clicked = menuItem(name, checked, ...)
-        if name == castMenuLabel then
-          local x0, y0, x1, y1 = ui.GetItemRect()
-          castMenuX, castMenuY, castMenuChecked = (x0 + x1) / 2, (y0 + y1) / 2, checked
-        end
-        return clicked
       end
       hs.Gauge = function(id, ...)
         if id == 7 then castGaugeRead = true end
@@ -1893,6 +2136,8 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     REQUIRE(table->parse(mq_test::spell_line({{0, "717"}, {1, "Fixture Song"}, {13, "600000"}})) == 1);
     r.t.conn.set_spell_table_for_test(table);
     auto& cast = net::GameConnectionTestAccess::spells(r.t.conn).casting;
+    const auto character_settings = r.scratch.path() / "character.txt";
+    r.lua->set_character_settings(character_settings);
 
     const auto draw = [&](const char* expected) {
         REQUIRE(r.run("castTrackDrawn, castFraction, castGaugeRead, castLabel, drewPulsing, drewFixtureSong = nil; "
@@ -1921,38 +2166,19 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     cast = {};
     CHECK(draw(hidden) == idle_height);
 
-    const auto click_menu = [&](std::string_view label, bool checked) {
-        REQUIRE(r.run(std::format("castMenuX, castMenuY, castMenuChecked = nil; castMenuLabel = '{}'; return true",
-                                  label)) == "true");
-        auto& io = ImGui::GetIO();
-        const auto* frame = ImGui::FindWindowByName("###modern.PlayerWindow");
-        REQUIRE(frame);
-        io.AddMousePosEvent(frame->Pos.x + 10, frame->Pos.y + 12);
-        r.frames(2);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
-        r.frames(1);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
-        r.frames(3);
-        CHECK(r.run(checked ? "return castMenuChecked == true" : "return castMenuChecked == false") == "true");
-        REQUIRE(r.run("return castMenuX ~= nil and castMenuY ~= nil") == "true");
-        lua_State* state = r.lua->state();
-        lua_getglobal(state, "castMenuX");
-        lua_getglobal(state, "castMenuY");
-        io.AddMousePosEvent(static_cast<float>(lua_tonumber(state, -2)), static_cast<float>(lua_tonumber(state, -1)));
-        lua_pop(state, 2);
-        r.frames(2);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-        r.frames(1);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        r.frames(2);
+    const auto apply_cast = [&](std::string_view key, std::string_view value) {
+        REQUIRE(r.run(std::format("local uf = dofile('lib/unit_frames.lua'); "
+                                  "assert(uf.EditDraft('Cast', '{}', {})); assert(uf.ApplyDraft()); return true",
+                                  key, value)) == "true");
     };
 
-    click_menu("Always show cast bar", false);
-    CHECK(r.lua->setting("player.alwaysShowCastBar") == "1");
-    r.lua->set_character_settings(r.scratch.path() / "character.txt"); // flush the shared settings before reopening
+    apply_cast("castMode", "'Always'");
     {
         ui::lua::LuaUi saved({}, r.scratch.path() / "pack.txt");
-        CHECK(saved.setting("player.alwaysShowCastBar") == "1");
+        saved.set_character_settings(character_settings);
+        const auto setting = r.lua->setting("hud.unitFrames.v2");
+        CHECK_FALSE(setting.empty());
+        CHECK(saved.setting("hud.unitFrames.v2") == setting);
     }
     CHECK(draw(empty) == cast_height);
     start_cast();
@@ -1960,8 +2186,7 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     cast = {};
     CHECK(draw(empty) == cast_height);
 
-    click_menu("Always show cast bar", true);
-    CHECK(r.lua->setting("player.alwaysShowCastBar") == "0");
+    apply_cast("castMode", "'Casting'");
     CHECK(draw(hidden) == idle_height);
 
     cast.spell = 717;
@@ -1969,8 +2194,7 @@ TEST_CASE("Modern Player: Always show cast bar keeps the cast row and frame heig
     cast.song_pulse_start_ms = cast.eta_ms;
     CHECK(r.run("local id, name = hs.UI.character.PulsingSong(); return id == 717 and name == 'Fixture Song'") == "true");
     CHECK(draw(hidden) == idle_height);
-    click_menu("Show pulsing bard songs", false);
-    CHECK(r.lua->setting("player.showPulsingSongs") == "1");
+    apply_cast("showPulsingSongs", "true");
     CHECK(draw("return castTrackDrawn and castFraction == 1 and drewPulsing and drewFixtureSong "
                "and not castGaugeRead") == cast_height);
     cast = {};
@@ -1983,16 +2207,24 @@ namespace {
 constexpr const char* kManagedFrameDrawHook = R"lua(
   unitBars, unitText, unitHits = {}, {}, {}
   local load, text, invisible = dofile, ui.DrawText, ui.InvisibleButton
+  local filled, castBar = ui.DrawRectFilled, nil
   dofile = function(path)
     local module = load(path)
     if path == 'lib/theme.lua' then
       local bar = module.Bar
       module.Bar = function(key, x0, y0, x1, y1, scale, fraction, ...)
-        unitBars[key] = {fraction=fraction, width=(x1-x0)/scale, height=(y1-y0)/scale}
-        return bar(key, x0, y0, x1, y1, scale, fraction, ...)
+        local entry = {fraction=fraction, width=(x1-x0)/scale, height=(y1-y0)/scale, fills=0}
+        unitBars[key] = entry
+        if key == 'cast.player.cast' or key == 'cast.window.cast' then castBar = entry end
+        bar(key, x0, y0, x1, y1, scale, fraction, ...)
+        castBar = nil
       end
     end
     return module
+  end
+  ui.DrawRectFilled = function(...)
+    if castBar then castBar.fills = castBar.fills + 1 end
+    return filled(...)
   end
   ui.DrawText = function(x, y, r, g, b, a, value, ...)
     unitText[#unitText + 1] = tostring(value)
@@ -2042,18 +2274,26 @@ TEST_CASE("Unit Frame Manager: Cast timing follows the live spell and renders in
     profile.name = "Soloist";
     profile.class_ = 8;
     r.t.conn.set_profile_for_test(profile);
+    net::GameConnectionTestAccess::state(r.t.conn) = net::ConnectionState::InZone;
     r.t.api->show("PlayerWindow", true);
     auto table = std::make_shared<game::SpellTable>();
     REQUIRE(table->parse(mq_test::spell_line({{0, "717"}, {1, "Fixture Song"}, {13, "60000"}})) == 1);
     r.t.conn.set_spell_table_for_test(table);
     auto& cast = net::GameConnectionTestAccess::spells(r.t.conn).casting;
     const auto remaining = [&] { return r.t.api->child_text("CastingWindow", "Hailstone_CastTimeRemaining").value_or(""); };
+    const auto start_cast = [&](std::int64_t left_ms) {
+        cast.spell = 717;
+        cast.eta_ms = net::GameConnection::now_ms() + left_ms;
+    };
+    const auto interrupt_cast = [&] {
+        r.t.conn.receive_zone_packet_for_test(net::encode(net::InterruptCast{r.t.conn.world().player_id, 439, {}}));
+        r.t.conn.receive_zone_packet_for_test(net::encode(net::ManaChange{100, 100, 717, 0, 0}));
+    };
 
     reset_managed_frame_draw(r);
     CHECK(remaining().empty());
     CHECK(r.run("return not unitBars['player.cast'] and not unitBars['cast.window.cast']") == "true");
-    cast.spell = 717;
-    cast.eta_ms = net::GameConnection::now_ms() + 12300;
+    start_cast(12300);
     const auto ms = remaining();
     REQUIRE_FALSE(ms.empty());
     CHECK(std::stoi(ms) > 0);
@@ -2063,16 +2303,28 @@ TEST_CASE("Unit Frame Manager: Cast timing follows the live spell and renders in
 
     REQUIRE(r.run(R"lua(
       local uf = dofile('lib/unit_frames.lua')
-      assert(uf.Edit('Cast', 'width', 252))
-      assert(uf.Edit('Cast', 'castMode', 'Always'))
+      assert(uf.StagePreset('Player', 'Combat Strip', true))
+      assert(uf.EditDraft('Cast', 'cast.texture', 'Hailstone'))
+      assert(uf.EditDraft('Cast', 'castMode', 'Always'))
+      assert(uf.ApplyDraft())
       return true
     )lua") == "true");
     reset_managed_frame_draw(r);
     CHECK(r.run(R"lua(
       local bar = unitBars['cast.player.cast']
-      return bar and bar.fraction > 0 and bar.fraction < 1 and not unitBars['player.cast'] and not unitBars['cast.window.cast']
+      return bar and bar.fraction > 0 and bar.fraction < 1 and bar.fills == 4
+        and not unitBars['player.cast'] and not unitBars['cast.window.cast']
     )lua") == "true");
-    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Cast', 'dockMode', 'Detached')") == "true");
+    interrupt_cast();
+    reset_managed_frame_draw(r);
+    CHECK(r.run("local bar = unitBars['cast.player.cast']; return bar and bar.fraction == 0 and bar.fills == 1") == "true");
+
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Edit('Cast', 'dockMode', 'Detached'))
+      return true
+    )lua") == "true");
+    start_cast(12300);
     reset_managed_frame_draw(r);
     CHECK(r.run(R"lua(
       local bar = unitBars['cast.window.cast']
@@ -2083,16 +2335,64 @@ TEST_CASE("Unit Frame Manager: Cast timing follows the live spell and renders in
       return false
     )lua") == "true");
 
-    cast = {};
+    interrupt_cast();
     reset_managed_frame_draw(r);
     CHECK(remaining().empty());
     CHECK(r.run(R"lua(
       local bar = unitBars['cast.window.cast']
-      return bar and (bar.fraction or 0) == 0 and not unitBars['cast.player.cast']
+      return bar and bar.fraction == 0 and bar.fills == 1 and not unitBars['cast.player.cast']
     )lua") == "true");
     REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Cast', 'castMode', 'Casting')") == "true");
+    start_cast(12300);
+    reset_managed_frame_draw(r);
+    interrupt_cast();
     reset_managed_frame_draw(r);
     CHECK(r.run("return not unitBars['cast.window.cast'] and not unitBars['cast.player.cast']") == "true");
+
+    start_cast(54000);
+    reset_managed_frame_draw(r);
+    CHECK(r.run("local bar = unitBars['cast.window.cast']; return bar and bar.fraction < 0.2 and bar.fills == 4") == "true");
+
+    cast.spell = 717;
+    cast.eta_ms = net::GameConnection::now_ms() - 1;
+    cast.song_pulse_start_ms = cast.eta_ms;
+    reset_managed_frame_draw(r);
+    CHECK(r.run("return not unitBars['cast.window.cast'] and not unitBars['cast.player.cast']") == "true");
+
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Cast', 'showPulsingSongs', true)") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local bar = unitBars['cast.window.cast']
+      if not bar or bar.fraction ~= 1 or unitBars['cast.player.cast'] or unitBars['player.cast'] then return false end
+      for _, value in ipairs(unitText) do
+        if value:find('Fixture Song', 1, true) and value:find('Pulsing', 1, true) then return true end
+      end
+      return false
+    )lua") == "true");
+
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Cast', 'dockMode', 'Attached')") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local bar = unitBars['cast.player.cast']
+      return bar and bar.fraction == 1 and not unitBars['player.cast'] and not unitBars['cast.window.cast']
+    )lua") == "true");
+
+    // Always keeps the empty bar with a preset's Cast too (the preset's own choice is Casting).
+    cast = {};
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.StagePreset('Player', 'Combat Strip', true))
+      assert(uf.EditDraft('Cast', 'cast.texture', 'Hailstone'))
+      assert(uf.EditDraft('Cast', 'castMode', 'Always'))
+      assert(uf.ApplyDraft())
+      return true
+    )lua") == "true");
+    reset_managed_frame_draw(r);
+    CHECK(r.run(R"lua(
+      local bar = unitBars['cast.player.cast']
+      return bar and bar.fraction == 0 and not unitBars['player.cast'] and not unitBars['cast.window.cast']
+    )lua") == "true");
 }
 
 TEST_CASE("Unit Frame Manager: Extended Targets preserves server slots, genuine aggro, and row actions") {

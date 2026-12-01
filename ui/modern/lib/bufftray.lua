@@ -632,7 +632,9 @@ local function drawIcon(b, parts, c, s, x, y, icon, warning, ring, d)
     lineBox(x, y, icon, icon, C.borderHi, a, r, s)
   else
     local tex, u0, v0, u1, v1 = iconArt(b)
-    local faded = a * (c.legacy and (0.2 + 0.8 * (b.fade or 1)) or 1)
+    -- CBuffWindow::OnProcessFrame's fade under 19 s (hs.BuffSlot's fade, 1 for a bard's own short song), in every
+    -- layout: a draft or preset changes the tray's looks, not this RoF2 cue
+    local faded = a * (0.2 + 0.8 * (b.fade or 1))
     local options = d.icon
     options.alpha, options.wellAlpha, options.radius = faded, a, c.iconRadius
     T.Icon(x, y, icon, s, tex, u0, v0, u1, v1, nil, options)
@@ -830,6 +832,7 @@ function tray.Register(name, window)
   local sizeKey, perRowKey, lockKey = "hud.size." .. window, "hud.perRow." .. window, "hud.lock." .. window
   local oldW, oldH
   local demoConfig
+  local movedX, movedY -- a fixed-anchor tray's offsets while it is dragged, saved once the mouse is let go
   local function collect()
     local now = ui.GetFrameCount()
     if now == frame then return end
@@ -872,6 +875,11 @@ function tray.Register(name, window)
       c, custom = demoConfig, false
       return true
     end
+    if movedX and not ui.IsMouseDown(ui.Mouse.Left) then
+      local x, y = movedX, movedY
+      movedX, movedY = nil, nil
+      if c then save({offsetX = x, offsetY = y}) end
+    end
     if not shown then return false end
     c, custom = Config.Live(window)
     if arranging then return true end
@@ -900,7 +908,7 @@ function tray.Register(name, window)
     collect()
     if c.anchor == "auto" then return x, y end
     local scale = ui.GetIO().uiScale or 1
-    local px, py = c.offsetX * scale, c.offsetY * scale
+    local px, py = (movedX or c.offsetX) * scale, (movedY or c.offsetY) * scale
     return c.anchor:find("right", 1, true) and W - w - px or px,
       c.anchor:find("bottom", 1, true) and H - h - py or py
   end
@@ -910,7 +918,7 @@ function tray.Register(name, window)
     local scale = ui.GetIO().uiScale or 1
     local offsetX = round((c.anchor:find("right", 1, true) and (W - w - x) or x) / scale)
     local offsetY = round((c.anchor:find("bottom", 1, true) and (H - h - y) or y) / scale)
-    save({offsetX = offsetX, offsetY = offsetY})
+    movedX, movedY = offsetX, offsetY
     return true
   end
   function win.onResetPosition()

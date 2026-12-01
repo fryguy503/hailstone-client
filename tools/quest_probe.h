@@ -891,8 +891,9 @@ private:
         return true;
     }
 
-    // Where to stand by a spawn: beside it, and for one that walks (a patrolling guard), 1.5 s ahead on its way,
-    // so it walks to us rather than off while we trade. The lead is capped so a stale velocity cannot throw us far.
+    // Where to stand by a spawn: beside it, and for one that walks, 1.5 s ahead on its way, so it walks to us rather
+    // than off while we trade. The lead is capped so a stale velocity cannot throw us far. EQEmu's NPC updates carry
+    // no deltas (a walking guard's velocity is zero here), so against it this is only "beside".
     static glm::vec3 beside(const game::Spawn& s) {
         glm::vec3 lead(0.0f);
         if (!s.stalled && !s.is_corpse) {

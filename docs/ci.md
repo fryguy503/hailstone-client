@@ -183,9 +183,9 @@ picks the binary (default `build/playprobe`) and `LIVE_SMOKE_LOGS` the log folde
 
 - `zoning.quest`: after each zone-in the client's possessions match the server's; `#goto` moves within a zone.
 - `items.quest`: a summoned item reaches the inventory and stays after a zone-in.
-- `npc.quest`: hail an NPC, trade it an item it hands back, kill an NPC. The guards patrol, so the runner meets a
-  walking guard 1.5 s ahead on its way and follows it while the trade is open; a trade the client still cancels out
-  of reach is tried again beside the guard, up to 3 trades in all.
+- `npc.quest`: hail a guard, trade an item to an NPC `#spawn`ed for it (it hands the item back), kill that NPC. The
+  trade is not with a guard: they patrol, playprobe sees a walking NPC only at its updates (about 50 units apart, as
+  it does not step spawns between them), and the client cancels a trade whose partner walks out of reach.
 - `combat.quest`: `#spawn` an NPC and give it an item to drop (`#npcloot add`), kill it with auto attack and loot
   the item. The melee step passes only when the server reports our hits (OP_Damage from us to it, or the killing
   blow in OP_Death) and it dies. An NPC flees at low HP faster than the runner's `#goto` can follow, so one that

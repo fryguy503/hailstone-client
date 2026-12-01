@@ -276,6 +276,14 @@ public:
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     // This render attempt's model pose, also for intentionally hidden/clipped actors; not visibility evidence.
     bool current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const;
+    // current_render_transform's answer from one render attempt's poses: none unless `frame` is the attempt's
+    // (prepared_frame) and the device's current frame (frames_begun); then a spawn's drawn pose (`drawn`, the
+    // attempt's last_draws_), else the pose kept for a modeled spawn it did not draw (`undrawn`: hidden on purpose,
+    // clipped or out of range).
+    static bool render_attempt_transform(const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
+                                         const std::unordered_map<std::uint32_t, glm::mat4>& undrawn,
+                                         std::uint64_t prepared_frame, std::uint64_t frames_begun, std::uint32_t id,
+                                         std::uint64_t frame, glm::mat4& world);
     static ActorDraw render_pose(const game::Spawn& spawn, const assets::CharacterModel& model, const game::HeightTables* tables);
     // Actor vfFC(0): the authored head/name role's posed world translation.
     // Missing role metadata leaves the output alone and returns false.
@@ -521,6 +529,9 @@ private:
     std::vector<Prepared> prepared_;
     std::vector<std::uint8_t> seen_; // record's: which prepared_ show in its view
     std::vector<std::uint32_t> prepared_ids_; // prepare_spawns' spawns, for draw_prepared
+    using SpawnEntry = decltype(game::WorldState::spawns)::value_type;
+    std::vector<const SpawnEntry*> spawn_order_, rider_order_; // prepare_spawns scratch
+    std::vector<ActorDraw> spawn_draws_; // prepare_spawns scratch
 
     VkContext& vk_;
     SceneLighting lighting_ = classic_full_bright();
@@ -546,7 +557,7 @@ private:
     std::unordered_map<std::uint32_t, SpawnState> spawns_;
     std::unordered_set<std::uint32_t> drawn_;
     std::unordered_map<std::uint32_t, ActorDraw> last_draws_; // the spawns drawn last frame, for spawn_pose
-    std::unordered_map<std::uint32_t, glm::mat4> current_render_transforms_;
+    std::unordered_map<std::uint32_t, glm::mat4> undrawn_transforms_; // current poses absent from last_draws_
     std::uint64_t current_render_frame_ = 0;
     // drawn_bone's poses of last_draws_, by spawn. An entry is marked stale when its spawn's last_draws_ entry is
     // written, and keeps its storage for the next pose.

@@ -310,7 +310,7 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     prepared_.clear();
     prepared_ids_.clear();
     last_draws_.clear();
-    current_render_transforms_.clear();
+    undrawn_transforms_.clear();
     current_render_frame_ = 0;
     bone_cache_.clear();
     return kept;
@@ -1005,9 +1005,21 @@ bool ActorRenderer::drawn_transform(std::uint32_t id, glm::mat4& world) const {
 }
 
 bool ActorRenderer::current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const {
-    if (!frame || frame != current_render_frame_ || frame != vk_.frames_begun()) return false;
-    const auto it = current_render_transforms_.find(id);
-    if (it == current_render_transforms_.end()) return false;
+    return render_attempt_transform(last_draws_, undrawn_transforms_, current_render_frame_, vk_.frames_begun(), id,
+                                    frame, world);
+}
+
+bool ActorRenderer::render_attempt_transform(const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
+                                             const std::unordered_map<std::uint32_t, glm::mat4>& undrawn,
+                                             std::uint64_t prepared_frame, std::uint64_t frames_begun,
+                                             std::uint32_t id, std::uint64_t frame, glm::mat4& world) {
+    if (!frame || frame != prepared_frame || frame != frames_begun) return false;
+    if (const auto it = drawn.find(id); it != drawn.end() && it->second.model) {
+        world = instance_matrix(it->second);
+        return true;
+    }
+    const auto it = undrawn.find(id);
+    if (it == undrawn.end()) return false;
     world = it->second;
     return true;
 }
@@ -1528,7 +1540,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
                                    bool defer_lighting) {
     drawn_.clear();
     last_draws_.clear();
-    current_render_transforms_.clear();
+    undrawn_transforms_.clear();
     current_render_frame_ = vk_.frames_begun();
     last_spawn_poses_.clear();
     empty_ids_.clear();
@@ -1544,27 +1556,33 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         for (auto& [id, d] : dresser_->take()) ready_.insert_or_assign(id, std::move(d));
     core::WorkBudget budget(build_budget_ms_);
     using Ms = std::chrono::duration<double, std::milli>;
-    std::vector<ActorDraw> draws;
-    std::vector<std::uint32_t> ids;
+    spawn_draws_.clear();
+    prepared_ids_.clear();
     dt = std::clamp(dt, 0.0f, 0.25f);
     clock_ += dt;
     now_ms_ = static_cast<std::uint32_t>(clock_ * 1000.0) + 1;
     // Mounts before their riders: a rider is drawn on its mount's pose of this frame.
-    std::vector<std::uint32_t> order;
-    order.reserve(world.spawns.size());
-    for (const auto& [id, s] : world.spawns)
-        if (!s.mount_id) order.push_back(id);
-    for (const auto& [id, s] : world.spawns)
-        if (s.mount_id) order.push_back(id);
-    for (std::uint32_t id : order) {
-        const game::Spawn& s = world.spawns.at(id);
+    spawn_order_.clear();
+    rider_order_.clear();
+    spawn_order_.reserve(world.spawns.size());
+    for (const auto& entry : world.spawns) {
+        auto& order = entry.second.mount_id ? rider_order_ : spawn_order_;
+        order.push_back(&entry);
+    }
+    spawn_order_.insert(spawn_order_.end(), rider_order_.begin(), rider_order_.end());
+    for (const auto* entry : spawn_order_) {
+        const auto& [id, s] = *entry;
         auto actor = choose_model(s);
-        if (actor.model) {
+        // Visible models already have their final pose in last_draws_. Keep a separate pose only
+        // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
+        const auto remember_undrawn = [&] {
+            if (!actor.model) return;
             ActorDraw pose = render_pose(s, *actor.model, world.height_tables.get());
-            if (const auto mount = last_draws_.find(s.mount_id); s.mount_id && mount != last_draws_.end())
+            if (const auto mount = s.mount_id ? last_draws_.find(s.mount_id) : last_draws_.end();
+                mount != last_draws_.end())
                 seat_rider(mount->second, pose, world.height_tables.get());
-            current_render_transforms_[id] = instance_matrix(pose);
-        }
+            undrawn_transforms_[id] = instance_matrix(pose);
+        };
         // A spawn hidden on purpose (the player in first person, a market-hidden one) keeps its state, and so the
         // look it wears: evict_idle_looks frees only looks no state holds, so it is drawn again in that look at once.
         // Otherwise it is as if it were gone: its dressing is dropped and it comes back as a new state.
@@ -1575,10 +1593,12 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             ready_.erase(id);
         };
         if (id == hide_id) {
+            remember_undrawn();
             keep();
             continue;
         }
         if (hidden_ && hidden_->contains(id)) {
+            remember_undrawn();
             keep();
             empty_ids_.push_back(id);
             continue;
@@ -1589,7 +1609,10 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         const game::SpawnDraw what =
             game::spawn_draw(actor.actor, actor.model != nullptr, glm::distance(pos, camera_pos), actor_clip_);
         if (what == game::SpawnDraw::Empty || what == game::SpawnDraw::Clipped) empty_ids_.push_back(id);
-        if (what != game::SpawnDraw::Model) continue;
+        if (what != game::SpawnDraw::Model) {
+            remember_undrawn();
+            continue;
+        }
         const auto& model = actor.model;
         float heading = s.display_valid ? s.display_heading : s.heading;
         float scale = s.heights.model_scale; // the actor's scale: SetHeights' +0x31c (game/spawn_heights.h)
@@ -1882,13 +1905,14 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             if (md != last_draws_.end()) seat_rider(md->second, a, world.height_tables.get());
         }
         a.motion_key = std::uint64_t{id} + 1;
-        draws.push_back(a);
-        ids.push_back(id);
+        spawn_draws_.push_back(a);
+        prepared_ids_.push_back(id);
         last_draws_[id] = a;
-        current_render_transforms_[id] = instance_matrix(a);
         if (auto cached = bone_cache_.find(id); cached != bone_cache_.end()) cached->second.valid = false;
         last_spawn_poses_[id] = {pos, heading};
     }
+    spawn_order_.clear();
+    rider_order_.clear();
     // drawn_bone's poses of spawns no longer drawn are dropped once every kBoneCacheSweepMs, not each frame: such an
     // entry is never read meanwhile (drawn_bone asks last_draws_ first, and drawing the spawn again marks it stale).
     if (static_cast<std::uint32_t>(now_ms_ - last_bone_sweep_ms_) >= kBoneCacheSweepMs) {
@@ -1903,14 +1927,14 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         return true;
     });
     evict_idle_looks();
-    prepare(frame, draws, upload, defer_lighting);
+    prepare(frame, spawn_draws_, upload, defer_lighting);
+    spawn_draws_.clear();
     if (stats_.dressed)
         log::debug("dressed {} spawns in {:.2f} ms, uploaded in {:.2f} ms ({} meshes on the GPU, {} waiting)",
                    stats_.dressed, stats_.dress_ms, stats_.upload_ms, models_.size(), stats_.undressed);
     // Inside "actors prepare_spawns": what of it was new appearances, and their upload.
     if (stats_.dress_ms > 0.0) core::frame_sections::add("actors new appearances", static_cast<float>(stats_.dress_ms));
     if (stats_.upload_ms > 0.0) core::frame_sections::add("actors upload", static_cast<float>(stats_.upload_ms));
-    prepared_ids_ = std::move(ids);
 }
 
 std::optional<bool> ActorRenderer::jump_animation_playing(std::uint32_t id) const {

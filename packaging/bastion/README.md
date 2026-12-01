@@ -12,6 +12,8 @@ Use this request in the update workspace.
 2. The operator signs the candidate with the offline key and returns the signed `hailstone-update.txt`. The update workspace pairs that manifest with the byte-identical ZIP and Setup from the original candidate.
 3. Run `Publish-GitHubProduction.ps1 -PublishDraft` with the approved commit, signed files and pinned public key. Report the live release, the verified feed version and the Production launcher check.
 
+For the portable signing kit, run `./Sign-Stable.ps1` in PowerShell 7 from the extracted folder on the offline signing account. The script defaults to `BastionOfflineSigning/bastion-update-key.secret` under that account's `LOCALAPPDATA`. Pass `-SigningKey` if the original key was saved elsewhere. Return only `signed-production/hailstone-update.txt` from the kit.
+
 Launcher 2.9.27 and later using this Production feed check for each new signed version from the same GitHub branch. Routine Hailstone updates require only a client release and feed promotion.
 
 ## Configure the fork

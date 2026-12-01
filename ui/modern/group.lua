@@ -226,7 +226,7 @@ local function customSize(cfg, s)
     local layout, readouts
     if m then
       local bars = customBars(cfg, m)
-      layout = UF.Layout(cfg, bars, width - 2 * padding, card.retainedLayout)
+      layout = UF.LiveLayout(cfg, bars, width - 2 * padding, card.retainedLayout)
       card.retainedLayout = layout
       local captions, n, changed = card.captions, 0, false
       for _, bar in ipairs(bars) do

@@ -25,10 +25,25 @@ F.editor = { frame = "Party", all = true, category = "Bars", resource = "health"
 
 local storage = "hud.unitFrames.v2"
 -- Show pulsing bard songs (a Hailstone extension: RoF2's CastingWindow shows only during the cast itself) starts
--- from the stock Player menu's setting, so customising Player or Cast keeps what the player chose there.
+-- from the former Player menu's setting, so Cast keeps what the player chose there.
 local PULSING_SETTING = "player.showPulsingSongs"
+-- Show cast bar's Always (a Hailstone extension for the same reason: the empty bar stays between casts) is Cast's
+-- default while the former Player menu's Always show cast bar is on, so Cast keeps that choice too. Nothing writes
+-- either setting now; a choice made under Cast is saved with Cast and wins over them.
+local ALWAYS_SETTING = "player.alwaysShowCastBar"
+-- ui.managed_frame_revision's second value is the settings revision: with it the saved frames are read again only
+-- when it moves, and read straight from the host (T.Setting keeps a frame's first read).
+local revision = ui.managed_frame_revision
+if type(revision) == "function" then
+  local _, settings = revision()
+  if type(settings) ~= "number" then revision = nil end
+else
+  revision = nil
+end
+local readSetting = revision and ui.GetSetting or T.Setting
 local function fieldDefault(field)
-  if field.key == "showPulsingSongs" then return T.Setting(PULSING_SETTING) == "1" end
+  if field.key == "showPulsingSongs" then return readSetting(PULSING_SETTING) == "1" end
+  if field.key == "castMode" and readSetting(ALWAYS_SETTING) == "1" then return "Always" end
   return field.value
 end
 
@@ -52,6 +67,10 @@ local linkedColors = { background = true, border = true, nameTint = true, textCo
 
 function F.Kind(frame)
   return builtins[frame] or (additions[frame] and additions[frame].kind)
+end
+
+function F.IsAddon(frame)
+  return additions[frame] ~= nil
 end
 
 function F.Label(frame)
@@ -208,12 +227,6 @@ local function extras(frame)
       toggle("showXp", "Experience bar", true), toggle("showAA", "AA experience", true),
       toggle("showCombat", "Combat indicator", true), toggle("showRest", "Rest timer", true),
       toggle("showAutoAttack", "Auto-attack glow", true),
-      choice("castMode", "Cast bar", "Stock", { "Stock", "Casting", "Always", "Never" }),
-      toggle("showCastName", "Cast spell name", true),
-      toggle("showPulsingSongs", "Show pulsing bard songs", false),
-      integer("castHeight", "Cast bar height", 17, 8, 40),
-      integer("castWidth", "Cast bar width (%)", 100, 25, 100),
-      color("castColor", "Cast fill color", "#6652ab"),
       table.unpack(effectFields(false, false)),
     }
   end
@@ -512,6 +525,21 @@ local function presetValues(frame, name)
   return values
 end
 
+local castVisibility = { castMode = true, showPulsingSongs = true }
+local legacyPlayerCast = {
+  castMode = "castMode", showPulsingSongs = "showPulsingSongs", showCastName = "showCastName",
+  castHeight = "cast.height", castWidth = "cast.width", castColor = "cast.color",
+}
+
+local function stock(frame, record)
+  if not record then return true end
+  if record.preset ~= F.presets[1] or record.edits.match then return false end
+  for key in pairs(record.edits) do
+    if not positionKeys[key] and not (frame == "Cast" and castVisibility[key]) then return false end
+  end
+  return true
+end
+
 local function decode(raw)
   local result = {}
   if type(raw) ~= "string" or #raw > 65536 then return result end
@@ -521,11 +549,30 @@ local function decode(raw)
     if builtins[frame] and presets[name] then
       local record = { preset = name, edits = {} }
       for key, value in values:gmatch("([%w_.%-]+)=([^;]+);") do
-        local v = allowed(lookups[frame][key], value)
+        local moved = frame == "Player" and legacyPlayerCast[key]
+        local field = moved and lookups.Cast[moved] or lookups[frame][key]
+        local v = allowed(field, value)
         if v ~= nil then record.edits[key] = v end
       end
       result[frame] = record
     end
+  end
+  local player, cast = result.Player, result.Cast
+  if player then
+    local wasStock = stock("Cast", cast)
+    for oldKey, newKey in pairs(legacyPlayerCast) do
+      local value = player.edits[oldKey]
+      if value ~= nil and (wasStock or castVisibility[newKey]) then
+        cast = cast or { preset = F.presets[1], edits = {} }
+        -- Detached bars already used Cast alone. Keep explicit Cast edits, including false.
+        if cast.edits.dockMode ~= "Detached" and cast.edits[newKey] == nil then
+          cast.edits[newKey] = value
+          result.Cast = cast
+        end
+      end
+      player.edits[oldKey] = nil
+    end
+    if player.preset == F.presets[1] and not next(player.edits) then result.Player = nil end
   end
   return result
 end
@@ -556,20 +603,12 @@ end
 
 local setting, records, configs = nil, {}, {}
 local draft, draftBase
-local pulsingDefault
 local draftConfigs, positions, linkChoices = {}, {}, {}
 local previewRevision = 0
 local draftGeometryRevision, draftFrameRevisions = 0, {}
 local savedPositionRevision, draftPositionRevision = 0, 0
 local lastSettings
-local revision = ui.managed_frame_revision
-if type(revision) == "function" then
-  local _, settings = revision()
-  if type(settings) ~= "number" then revision = nil end
-else
-  revision = nil
-end
-local readSetting = revision and ui.GetSetting or T.Setting
+local pulsingDefault, alwaysDefault
 
 local function invalidateDraft()
   draftConfigs, linkChoices, draftFrameRevisions = {}, {}, {}
@@ -582,25 +621,26 @@ local function invalidateSaved()
 end
 
 local function reload()
+  -- The saved frames and the cast bar's defaults are settings: nothing to read again until the settings
+  -- revision moves (a setting written, a character's settings or a layout profile loaded).
   if revision then
     local _, settings = revision()
     if settings == lastSettings then return end
     lastSettings = settings
   end
-  local pulsing = readSetting(PULSING_SETTING) == "1"
-  local pulsingChanged = pulsing ~= pulsingDefault
+  local pulsing, always = readSetting(PULSING_SETTING), readSetting(ALWAYS_SETTING)
+  if pulsing ~= pulsingDefault or always ~= alwaysDefault then
+    pulsingDefault, alwaysDefault = pulsing, always
+    invalidateSaved()
+    invalidateDraft()
+  end
   local raw = readSetting(storage) or ""
-  local recordsChanged = raw ~= setting
-  if recordsChanged then
+  if raw ~= setting then
     local fresh = decode(raw)
     for _, frame in ipairs(F.frames) do records[frame] = fresh[frame] end
     setting = raw
+    invalidateSaved()
   end
-  if pulsingChanged then
-    pulsingDefault = pulsing
-    invalidateDraft()
-  end
-  if recordsChanged or pulsingChanged then invalidateSaved() end
 end
 
 local function clone(record)
@@ -635,15 +675,6 @@ local function valueOf(frame, record, key)
     if v ~= nil then return v end
   end
   return fieldDefault(field)
-end
-
-local function stock(record)
-  if not record then return true end
-  if record.preset == F.presets[1] and not record.edits.match then
-    for key in pairs(record.edits) do if not positionKeys[key] then return false end end
-    return true
-  end
-  return false
 end
 
 local function sourceOf(frame, state, field, follows)
@@ -864,10 +895,12 @@ local function edit(values, frame, key, value)
   local v = allowed(field, value)
   if v == nil then return false end
   if field.dynamic and not canLink(frame, v, values, key) then return false end
-  local record = values[frame]
-  local keepExplicit = key == "showPulsingSongs" and (not record or record.edits[key] == nil)
-  if v == valueOf(frame, record, key) and not keepExplicit then return true, false end
-  record = record or { preset = F.presets[1], edits = {} }
+  -- Unchanged: nothing to save. Show pulsing songs is unchanged only once it is a choice of the frame's own (see below).
+  if v == valueOf(frame, values[frame], key)
+      and (key ~= "showPulsingSongs" or (values[frame] and values[frame].edits[key] ~= nil)) then
+    return true, false
+  end
+  local record = values[frame] or { preset = F.presets[1], edits = {} }
   local inherited = presetValues(frame, record.preset)[key]
   if inherited == nil then inherited = fieldDefault(field) end
   -- A choice made here sticks, even one that matches the stock setting it starts from.
@@ -992,7 +1025,7 @@ end
 
 function F.EditDraft(frame, key, value)
   local data = draftRecords()
-  local wasStock = stock(data[frame])
+  local wasStock = stock(frame, data[frame])
   local ok, changed = edit(data, frame, key, value)
   if changed then
     if positionOnly[key] then
@@ -1008,7 +1041,7 @@ function F.EditDraft(frame, key, value)
         invalidateDraft()
         return ok
       end
-      if wasStock ~= stock(data[frame]) then markDraftGeometry(frame) end
+      if wasStock ~= stock(frame, data[frame]) then markDraftGeometry(frame) end
     end
   end
   return ok
@@ -1153,22 +1186,22 @@ end
 
 function F.IsStock(frame, useDraft)
   reload()
-  return stock((useDraft and draftRecords() or records)[frame])
+  return stock(frame, (useDraft and draftRecords() or records)[frame])
 end
 
-function F.Get(frame)
+function F.Get(frame, includeStock)
   reload()
+  if not lookups[frame] then return nil end
   local record = records[frame]
-  if stock(record) then return nil end
+  local styled = not stock(frame, record)
+  if not styled and not includeStock then return nil end
   if not configs[frame] then configs[frame] = config(frame, record, records) end
+  if includeStock then return configs[frame], styled end
   return configs[frame]
 end
 
 function F.Preview(frame)
-  reload()
-  if not lookups[frame] then return nil end
-  if not configs[frame] then configs[frame] = config(frame, records[frame], records) end
-  return configs[frame]
+  return (F.Get(frame, true))
 end
 
 function F.DraftPreview(frame)
@@ -1200,9 +1233,15 @@ function F.AnchorPosition(c, w, h, s, reference)
   return x + c.x * s, y + c.y * s
 end
 
-function F.Open(frame)
+function F.Open(frame, element, tab)
   if not F.editor.open then F.BeginDraft() end
-  if lookups[frame] then F.editor.frame = frame end
+  if lookups[frame] then
+    F.editor.frame = frame
+    if element then F.editor.element = element end
+    if tab then
+      F.editor.tab, F.editor.mode, F.editor.search = tab, "Design", ""
+    end
+  end
   F.editor.open = true
 end
 
@@ -1517,6 +1556,43 @@ function F.Layout(c, entries, width, layout)
       end
     end
   end
+  return layout
+end
+
+-- Whether F.Layout would place these entries' bars as it placed the retained layout's: bar geometry depends on the
+-- config, the width, which resources show and in what order, and whether each has a caption (F.Layout's rect);
+-- values and caption text do not. The rows take the new entries and captions as they are compared (a mismatch is
+-- laid out again, which sets them all).
+local function liveRowsMatch(c, entries, layout)
+  local ids, captioned = layout.liveIds, layout.liveCaptioned
+  if #ids ~= #entries then return false end
+  for i, entry in ipairs(entries) do
+    local b, caption = F.BarCaption(c, entry)
+    if ids[i] ~= (b and entry.id or false) or captioned[i] ~= (caption ~= nil) then return false end
+    if b then
+      local row = layout.slots[entry.id]
+      row.entry, row.caption = entry, caption
+    end
+  end
+  return true
+end
+
+-- F.Layout for a live window that draws the same frame each frame: with the same config (F.Get gives a new one when
+-- its settings change), width and bar shape it keeps the retained layout's geometry and only refreshes its values.
+-- The retained layout must be this function's own: a caller that changes a layout after F.Layout cannot use it.
+function F.LiveLayout(c, entries, width, layout)
+  local totalWidth = math.max(1, width or c.width - c.padding * 2)
+  if layout and layout.liveConfig == c and layout.width == totalWidth and liveRowsMatch(c, entries, layout) then
+    return layout
+  end
+  layout = F.Layout(c, entries, width, layout)
+  local ids, captioned = layout.liveIds or {}, layout.liveCaptioned or {}
+  for i, entry in ipairs(entries) do
+    local b, caption = F.BarCaption(c, entry)
+    ids[i], captioned[i] = b and entry.id or false, caption ~= nil
+  end
+  for i = #ids, #entries + 1, -1 do ids[i], captioned[i] = nil, nil end
+  layout.liveConfig, layout.liveIds, layout.liveCaptioned = c, ids, captioned
   return layout
 end
 

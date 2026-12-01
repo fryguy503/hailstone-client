@@ -33,8 +33,8 @@ struct UiDemo::ModernPreview {
     ModernPreview(ui::ChatView& view, const std::filesystem::path& scratch, DemoScreen demo)
         : lua(platform::ui_packs_dir() / "modern", scratch / "modern.txt"), screen(demo) {
         std::filesystem::create_directories(scratch);
-        const bool hotbars = screen == DemoScreen::HotbarManager;
         const auto layout = scratch / "UI_Demo.ini";
+        const bool hotbars = screen == DemoScreen::HotbarManager;
         {
             std::ofstream layout_file(layout);
             layout_file << "[ChatManager]\nChatWindow0_Name=Main Chat\n";
@@ -260,9 +260,9 @@ UiDemo::UiDemo(DemoScreen start) : screen_(start) {
         });
         modern_preview_ = std::make_unique<ModernPreview>(game_.chat, scratch_, start);
     } else if (start == DemoScreen::HotbarManager || start == DemoScreen::UnitFrames ||
-               start == DemoScreen::BuffSongManager ||
-               start == DemoScreen::BuffSongPresets || start == DemoScreen::BuffSongPositions ||
-               start == DemoScreen::BuffSongOverlay || start == DemoScreen::BuffSongHud) {
+               start == DemoScreen::BuffSongManager || start == DemoScreen::BuffSongPresets ||
+               start == DemoScreen::BuffSongPositions || start == DemoScreen::BuffSongOverlay ||
+               start == DemoScreen::BuffSongHud) {
         game_.chat.lines.clear();
         modern_preview_ = std::make_unique<ModernPreview>(game_.chat, scratch_, start);
     }
@@ -360,7 +360,8 @@ void UiDemo::show(DemoScreen s) {
 }
 
 bool UiDemo::uses_modern_textures() const {
-    return modern_preview_ && (screen_ == DemoScreen::HotbarManager || modern_preview_->has_buff_bars());
+    return modern_preview_ && (screen_ == DemoScreen::HotbarManager || screen_ == DemoScreen::UnitFrames ||
+                               modern_preview_->has_buff_bars());
 }
 
 void UiDemo::set_modern_textures(ui::UiTextures* textures) {

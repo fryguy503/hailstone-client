@@ -1,7 +1,6 @@
 // The Lua UI host: script loading, hot reload, the window registry, settings and error handling, with portable
 // file access and no debugging console (Hailstone can be inspected directly).
 #include "ui/lua/lua_host.h"
-#include "ui/lua/lua_chunk.h"
 #include "ui/lua/lua_gc_live.h"
 #include "ui/lua/managed_frame.h"
 
@@ -51,6 +50,8 @@ constexpr std::array<std::string_view, 17> kReusableLibraries{
     "lib/quests_kit.lua",
 };
 
+// A library compiled once per edit (load_dofile_chunk): `ref` is the registry's reference to its maker, a function
+// that returns a new closure of the library's code for each import.
 struct CompiledLibrary {
     std::string path;
     std::string source;
@@ -75,6 +76,7 @@ struct Window {
     int draw_ref = LUA_NOREF; // registry reference to the draw function
     bool enabled = true;      // the player's choice (saved as enabled.<name>)
     bool failed = false;      // a script error turned it off until the file reloads (or, with no file, it is retried)
+    bool managed_frame_settings = false;
     std::string error;        // with no file (registered outside its folder's loading): its error, shown on its own
     const char* section = nullptr; // its name in the frame's timed sections (core/frame_sections.h)
 };
@@ -141,6 +143,7 @@ struct LuaUi::Impl {
     std::vector<fs::path> bases; // approved pack bases, nearest first; no settings/global environment of their own
     std::array<CompiledLibrary, kReusableLibraries.size()> compiled_libraries;
     std::string library_source; // reused while checking for edits, including edits with unchanged file times
+    std::string library_wrapped; // reused while compiling a library again (load_dofile_chunk)
     LuaUi::DataRoots presentation_data;
     std::vector<fs::path> active_import_files; // protected source/data imports; a file cannot enter itself again
     std::vector<LuaUi::Folder> folders; // more folders of windows (plugins'), set_folders
@@ -149,6 +152,8 @@ struct LuaUi::Impl {
     fs::path settings_file;
     std::vector<Script> scripts;
     std::vector<Window> windows;
+    std::vector<bool> window_coverage;
+    bool window_coverage_dirty = true;
     std::map<std::string, managed_frame::Descriptor, std::less<>> managed_frames;
     std::uint64_t managed_frame_revision = 0;
     std::array<std::optional<managed_frame::Rect>, kBuiltinManagedFrames.size()> managed_builtin_rects;
@@ -572,8 +577,7 @@ struct LuaUi::Impl {
         // Drop the windows this file registered before; the reloaded script registers them again.
         for (std::size_t i = 0; i < windows.size();) {
             if (windows[i].file == s.file) {
-                luaL_unref(L, LUA_REGISTRYINDEX, windows[i].draw_ref);
-                windows.erase(windows.begin() + static_cast<long>(i));
+                erase_window(i);
             } else {
                 ++i;
             }
@@ -615,6 +619,31 @@ struct LuaUi::Impl {
             if (folders[i].tag == tag) return static_cast<int>(i) + 1;
         return -1;
     }
+
+    void erase_window(std::size_t index) {
+        luaL_unref(L, LUA_REGISTRYINDEX, windows[index].draw_ref);
+        windows.erase(windows.begin() + static_cast<long>(index));
+        window_coverage_dirty = true;
+    }
+
+    // Take the coverage snapshot before drawing. A callback may append windows, which join
+    // this frame's iteration but only affect the snapshot on the next frame.
+    void refresh_window_coverage() {
+        if (!window_coverage_dirty) return;
+        window_coverage_dirty = false;
+        window_coverage.clear();
+        if (std::none_of(windows.begin(), windows.end(), [](const Window& w) { return !w.tag.empty(); })) return;
+        const std::size_t n = windows.size();
+        std::vector<int> layers(n);
+        for (std::size_t i = 0; i < n; ++i) layers[i] = layer(windows[i].tag);
+        window_coverage.assign(n, false);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (layers[i] <= 0) continue;
+            for (std::size_t j = 0; j < n; ++j)
+                if (layers[j] < layers[i] && windows[j].name == windows[i].name) window_coverage[j] = true;
+        }
+    }
+
     // Whether another window of the same name covers w.
     bool covered(const Window& w) const {
         const int mine = layer(w.tag);
@@ -639,8 +668,7 @@ struct LuaUi::Impl {
             ++managed_frame_revision;
         for (std::size_t i = 0; i < windows.size();) {
             if (windows[i].file == file) {
-                luaL_unref(L, LUA_REGISTRYINDEX, windows[i].draw_ref);
-                windows.erase(windows.begin() + static_cast<long>(i));
+                erase_window(i);
             } else {
                 ++i;
             }
@@ -669,8 +697,7 @@ struct LuaUi::Impl {
             // (and any window it registered from outside a load)
             for (std::size_t i = 0; i < windows.size();) {
                 if (!listed(windows[i].tag)) {
-                    luaL_unref(L, LUA_REGISTRYINDEX, windows[i].draw_ref);
-                    windows.erase(windows.begin() + static_cast<long>(i));
+                    erase_window(i);
                 } else {
                     ++i;
                 }
@@ -983,6 +1010,32 @@ int lua_managed_frame_revision(lua_State* L) {
     return 2;
 }
 
+int lua_managed_frame_open(lua_State* L) {
+    auto& ui = LuaUi::Impl::of(L);
+    auto* frame = g_caller_tag.empty() ? nullptr : managed_frame_argument(L);
+    const bool requested = frame && std::any_of(ui.windows.begin(), ui.windows.end(), [&](const Window& window) {
+        return window.managed_frame_settings && window.enabled && !window.failed && !ui.covered(window);
+    });
+    if (requested) {
+        for (auto& [key, candidate] : ui.managed_frames) candidate.open_requested = &candidate == frame;
+    }
+    lua_pushboolean(L, requested);
+    return 1;
+}
+
+// ui.managed_frame_take_open(): the built-in interface's manager takes the frame key an add-on asked to open (and
+// clears the request). Add-ons never see it (pack_global hides it). A request stays here until the manager takes it,
+// so one made before a character is in the world waits for the manager to be able to show it.
+int lua_managed_frame_take_open(lua_State* L) {
+    if (!g_caller_tag.empty() || g_drawing != "Unit Frame Manager") return 0;
+    for (auto& [key, frame] : LuaUi::Impl::of(L).managed_frames) {
+        if (!std::exchange(frame.open_requested, false)) continue;
+        lua_pushlstring(L, key.data(), key.size());
+        return 1;
+    }
+    return 0;
+}
+
 int lua_managed_frame_settings(lua_State* L) {
     if (auto* frame = managed_frame_argument(L)) {
         const auto revision = settings_revision();
@@ -1075,6 +1128,7 @@ int lua_managed_frame_rect(lua_State* L) {
 
 // ui.window(name, draw): registers (or replaces) a window drawn by calling draw() each frame. A plugin's window
 // covers the UI's of the same name (Window). The window is the caller's (LuaUi::caller_tag).
+// The pack's Unit Frame Manager can opt into add-on settings requests with a third argument of true.
 int lua_window(lua_State* L) {
     auto& ui = LuaUi::Impl::of(L);
     const char* name = luaL_checkstring(L, 1);
@@ -1082,6 +1136,8 @@ int lua_window(lua_State* L) {
     lua_pushvalue(L, 2);
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     const std::string& tag = g_caller_tag;
+    const bool managed_settings = tag.empty() && std::string_view(name) == "Unit Frame Manager" &&
+                                  lua_isboolean(L, 3) && lua_toboolean(L, 3);
     if (!tag.empty() && !ui.folder_dir(tag)) { // a plugin's code after its folder went: nothing to draw it in
         luaL_unref(L, LUA_REGISTRYINDEX, ref);
         return 0;
@@ -1093,6 +1149,7 @@ int lua_window(lua_State* L) {
             w.draw_ref = ref;
             w.file = ui.running_tag == tag ? ui.running_file : std::string();
             w.failed = false; // (a new draw function: it may draw again)
+            w.managed_frame_settings = managed_settings;
             w.error.clear();
             return 0;
         }
@@ -1108,7 +1165,9 @@ int lua_window(lua_State* L) {
     w.tag = tag;
     w.draw_ref = ref;
     w.enabled = ui.saved_enabled(name) && ui.saved_enabled(name, tag);
+    w.managed_frame_settings = managed_settings;
     ui.windows.push_back(std::move(w));
+    ui.window_coverage_dirty = true;
     return 0;
 }
 
@@ -1157,6 +1216,7 @@ std::optional<fs::path> inside(const fs::path& root, std::string_view given) {
 }
 
 // Use the same text mode as luaL_loadfilex. Let that loader handle signatures, shebangs and read errors.
+// C++ work only: called inside core::cxx_guard.
 bool read_reusable_source(const char* path, std::string& source) {
     constexpr std::size_t max_source = 1024 * 1024;
     std::ifstream file(path);
@@ -1170,27 +1230,54 @@ bool read_reusable_source(const char* path, std::string& source) {
     return source.empty() || (source.front() != '#' && static_cast<unsigned char>(source.front()) != 0xef);
 }
 
+// Loads the pack's import of `given` (its file's path at stack index 2) and leaves a function to call, as
+// luaL_loadfilex would. A reusable library's text is compiled once per edit inside a maker,
+//     return function(_ENV) return function(...) <the file> end end
+// with Lua's public API alone. Each import calls the maker with the globals: a new closure of the shared code, with
+// an _ENV upvalue cell of its own set to the globals (as lua_load gives a chunk), fresh locals and its own results.
+// The wrapper adds no line, so line numbers and the "@path" source stay the file's. The file is read and compared
+// each import, so an edit (even one that keeps the file's time) is picked up. A plugin's dofile (tag) always loads
+// the file, and a file the wrapper cannot compile is loaded on its own, for the error luaL_loadfilex would give.
 int load_dofile_chunk(lua_State* L, LuaUi::Impl& ui, const char* given, const char* tag) {
     const char* path = lua_tostring(L, 2);
     const auto selected = std::find(kReusableLibraries.begin(), kReusableLibraries.end(), given);
-    if (tag || selected == kReusableLibraries.end() || !read_reusable_source(path, ui.library_source))
-        return luaL_loadfilex(L, path, "t");
+    if (tag || selected == kReusableLibraries.end()) return luaL_loadfilex(L, path, "t");
 
     auto& library = ui.compiled_libraries[static_cast<std::size_t>(selected - kReusableLibraries.begin())];
-    if (library.ref == LUA_NOREF || library.path != path || library.source != ui.library_source) {
+    bool readable = false, current = false;
+    core::cxx_guard(L, [&] {
+        readable = read_reusable_source(path, ui.library_source);
+        current = readable && library.ref != LUA_NOREF && library.path == path && library.source == ui.library_source;
+    });
+    if (!readable) return luaL_loadfilex(L, path, "t");
+    if (!current) {
+        static constexpr std::string_view head = "return function(_ENV) return function(...) ";
+        static constexpr std::string_view tail = "\nend end";
+        core::cxx_guard(L, [&] {
+            ui.library_wrapped.assign(head);
+            ui.library_wrapped += ui.library_source;
+            ui.library_wrapped += tail;
+        });
         lua_pushfstring(L, "@%s", path);
-        const int status = luaL_loadbufferx(L, ui.library_source.data(), ui.library_source.size(), lua_tostring(L, -1), "t");
+        if (luaL_loadbufferx(L, ui.library_wrapped.data(), ui.library_wrapped.size(), lua_tostring(L, -1), "t") != LUA_OK) {
+            lua_pop(L, 1); // the wrapped file's error
+            const int status = luaL_loadbufferx(L, ui.library_source.data(), ui.library_source.size(), lua_tostring(L, -1), "t");
+            lua_remove(L, -2); // chunk source name
+            return status;     // (compiled on its own, it runs uncached)
+        }
         lua_remove(L, -2); // chunk source name
-        if (status != LUA_OK) return status;
+        lua_call(L, 0, 1); // the maker
         const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
         luaL_unref(L, LUA_REGISTRYINDEX, library.ref);
         library.ref = ref;
-        library.path = path;
-        library.source.swap(ui.library_source);
+        core::cxx_guard(L, [&] {
+            library.path = path;
+            library.source.swap(ui.library_source);
+        });
     }
     lua_rawgeti(L, LUA_REGISTRYINDEX, library.ref);
-    push_chunk_instance(L);
-    lua_remove(L, -2); // compiled template
+    lua_pushglobaltable(L);
+    lua_call(L, 1, 1);
     return LUA_OK;
 }
 
@@ -1786,6 +1873,11 @@ int call_pack(lua_State* L) {
 // The env's fallback to the pack's globals, and the plugin's ui to the pack's ui (upvalue 1 that table, 2 S, 3 the
 // tag): the value as push_in gives it.
 int pack_global(lua_State* L) {
+    // The built-in interface's own half of an add-on request: an add-on that took it could swallow another's.
+    if (lua_type(L, 2) == LUA_TSTRING && std::string_view(lua_tostring(L, 2)) == "managed_frame_take_open") {
+        lua_pushnil(L);
+        return 1;
+    }
     lua_pushvalue(L, 2);
     lua_rawget(L, lua_upvalueindex(1)); // 3
     push_in(L, 3, lua_upvalueindex(2), lua_upvalueindex(3));
@@ -2004,7 +2096,7 @@ void LuaUi::Impl::make_env(const std::string& tag) {
     }
     for (const char* name : {"window", "managed_frame_register", "managed_frame_unregister", "managed_frames", "managed_frame_revision",
                              "managed_frame_settings", "managed_frame_set_settings",
-                             "managed_frame_publish_rect", "managed_frame_rect"}) {
+                             "managed_frame_publish_rect", "managed_frame_rect", "managed_frame_open"}) {
         lua_getfield(L, real_ui, name);
         lua_pushvalue(L, tag_at);
         lua_pushcclosure(L, &call_as, 2);
@@ -2184,6 +2276,8 @@ LuaUi::LuaUi(fs::path scripts, fs::path settings, std::vector<fs::path> approved
              {"managed_frame_set_settings", &lua_managed_frame_set_settings},
              {"managed_frame_publish_rect", &lua_managed_frame_publish_rect},
              {"managed_frame_rect", &lua_managed_frame_rect},
+             {"managed_frame_open", &lua_managed_frame_open},
+             {"managed_frame_take_open", &lua_managed_frame_take_open},
              {"GetSetting", &lua_get_setting},
              {"SetSetting", &lua_set_setting},
              {"FlushSettings", &lua_flush_settings},
@@ -2318,6 +2412,12 @@ void LuaUi::set_limits_for_test(std::size_t memory, std::chrono::milliseconds pa
 
 std::string_view LuaUi::drawing_window() { return g_drawing; }
 std::string_view LuaUi::caller_tag() { return g_caller_tag; }
+void LuaUi::managed_frames_changed(lua_State* L) { ++Impl::of(L).managed_frame_revision; }
+bool LuaUi::matches_managed_frame(lua_State* L, std::string_view key, std::string_view owner, std::string_view id) {
+    const auto& frames = Impl::of(L).managed_frames;
+    const auto frame = frames.find(key);
+    return frame != frames.end() && frame->second.owner == owner && frame->second.id == id;
+}
 
 LuaUi::HostScope::HostScope() : before_(std::move(g_caller_tag)) { g_caller_tag.clear(); }
 LuaUi::HostScope::~HostScope() { g_caller_tag = std::move(before_); }
@@ -2484,6 +2584,7 @@ void LuaUi::set_folders(std::vector<Folder> folders) {
     }
     impl_->folders = std::move(folders);
     impl_->folders_changed = true;
+    impl_->window_coverage_dirty = true;
     impl_->maintain_callbacks();
 }
 
@@ -2504,23 +2605,10 @@ void LuaUi::frame(bool draw) {
     lap.mark("Lua script scan");
     if (draw && m.show_control) m.draw_control();
     // Each name's top layer draws (Window); by index, since a draw function can add windows.
-    // (Only with plugin windows; each window's layer found once, and names compared only among the plugins' and the
-    // pack's windows they could cover.)
-    std::vector<bool> covered;
-    if (draw && std::any_of(m.windows.begin(), m.windows.end(), [](const Window& w) { return !w.tag.empty(); })) {
-        const std::size_t n = m.windows.size();
-        std::vector<int> layers(n);
-        for (std::size_t i = 0; i < n; ++i) layers[i] = m.layer(m.windows[i].tag);
-        covered.assign(n, false);
-        for (std::size_t i = 0; i < n; ++i) {
-            if (layers[i] <= 0) continue; // (a plugin's window covers; the pack's never does)
-            for (std::size_t j = 0; j < n; ++j)
-                if (j != i && layers[j] < layers[i] && m.windows[j].name == m.windows[i].name) covered[j] = true;
-        }
-    }
+    if (draw) m.refresh_window_coverage();
     for (std::size_t i = 0; draw && i < m.windows.size(); ++i) {
         Window& w = m.windows[i];
-        if (!w.enabled || w.failed || (i < covered.size() && covered[i])) continue;
+        if (!w.enabled || w.failed || (i < m.window_coverage.size() && m.window_coverage[i])) continue;
         ImGuiErrorRecoveryState state;
         ImGui::ErrorRecoveryStoreState(&state);
         const std::size_t begun = windows_begun();

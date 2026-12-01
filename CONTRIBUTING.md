@@ -97,7 +97,7 @@ AI-assisted changes are welcome under the same rules; the person submitting them
 
 - One topic per commit. The subject says what changed ("Spell book: a right click moves spells between slots"); the body says why and what was checked.
 - Keep pull requests focused. Describe what changed and why, and note how you tested.
-- Before designing, editing or reviewing a Lua window or its native draw or bridge path, read the [Lua UI performance guidance](docs/dev-ui.md#lua-ui-performance). For new windows and changes to per-frame paths, include the [performance evidence](docs/agents/validation.md#lua-ui-performance-evidence) in the pull request.
+- A new built-in Lua window is backed by C++ data. A pull request that adds a window or changes a per-frame UI path gives its allocation and frame-time numbers. See [Lua UI performance](docs/dev-ui.md#lua-ui-performance).
 - Do not commit build output, logs, captures containing account data, passwords, auth keys or anything from your game folder.
 
 By contributing you agree that your work is released under the GNU General Public License, version 2 only ([LICENSE](LICENSE)), with the plugin and add-on exception in [NOTICE.md](NOTICE.md). Changes to [sdk/](sdk/) are released under its MIT licence ([sdk/LICENSE](sdk/LICENSE)).

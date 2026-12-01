@@ -409,6 +409,8 @@ local function decodeBar(text)
   return result
 end
 
+-- The saved and drafted layout names, sorted. The table is cached and shared until the settings move or a name is
+-- drafted (callers compare it by identity to see a change): read it, never change it.
 function State.profileNames()
   local revision = API.hotbars.SettingsRevision and API.hotbars.SettingsRevision()
   if revision and profileNames and profileRevision == revision then return profileNames end

@@ -151,6 +151,11 @@ TEST_CASE("Lua UI: reusable library code preserves fresh dofile state, edits and
 
         std::ofstream(source, std::ios::binary) << "\xef\xbb\xbf#!/usr/bin/env lua\nreturn 'edited'\n";
         run("assert(dofile('lib/theme.lua') == 'edited')");
+        // Compiled inside the maker, a library keeps its own line numbers, and one ending in a comment still loads.
+        std::ofstream(source) << "local x = 1\nerror('boom')\n";
+        run("local ok, err = pcall(dofile, 'lib/theme.lua'); assert(not ok and err:find('theme.lua:2: boom', 1, true))");
+        std::ofstream(source) << "return 'commented' -- no newline";
+        run("assert(dofile('lib/theme.lua') == 'commented')");
         std::ofstream(source) << "return )\n";
         run("local ok, err = pcall(dofile, 'lib/theme.lua'); assert(not ok and err:find('theme.lua:1:', 1, true))");
     }
@@ -521,6 +526,22 @@ TEST_CASE("Lua UI: a plugin's window covers the pack's of the same name; ui.base
         lua.set_folders({{"plug", plug}, {"other", other}}); // a folder change rescans every folder
         reset();
         frame();
+        CHECK(folder_global(lua, "plug", "plug_draws") == "1");
+        CHECK(global(L, "pack_draws") == "nil");
+
+        // Adding a window to a listed folder, then only changing folder priority, each changes the cover.
+        std::ofstream(other / "pet.lua") << "ui.window('Pet', function() draws = (draws or 0) + 1 end)\n";
+        lua.rescan_for_test();
+        reset();
+        frame();
+        CHECK(folder_global(lua, "other", "draws") == "1");
+        CHECK(folder_global(lua, "plug", "plug_draws") == "nil");
+        CHECK(global(L, "pack_draws") == "nil");
+
+        lua.set_folders({{"other", other}, {"plug", plug}});
+        reset();
+        frame();
+        CHECK(folder_global(lua, "other", "draws") == "1");
         CHECK(folder_global(lua, "plug", "plug_draws") == "1");
         CHECK(global(L, "pack_draws") == "nil");
 

@@ -2219,6 +2219,29 @@ end)
   `key` with `ui.managed_frame_settings(key)` or `ui.managed_frame_set_settings(key, values)`. Only the pack can
   store or reset managed settings. The setter replaces the flat table with primitives, or clears it with `nil`.
 
+An add-on can draw a dedicated **Add-on Settings** view for its frame. Check for `ui.managed_frame_open` before
+registering. The section ID is the same local ID given to `ui.managed_frame_register`:
+
+```lua
+if registered and ui.managed_frame_open then
+    settings = hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', id,
+        function(window, section, placement, context)
+            drawSettings()
+        end)
+end
+```
+
+Only the matching frame can list or draw its section in the pack, and the callback runs with the add-on's own
+permissions. `context.frame` is the pack's opaque key. Use the space below the manager's navigation and keep the
+add-on's settings and save controls in the callback. The manager preserves its own draft while the page is open.
+
+With the section registered, `ui.managed_frame_open(id)` can open the manager and select the add-on's settings page
+from a command or a click. It returns false if the ID is inactive or the current UI does not offer an active
+presenter. Keep the add-on's independent settings window available when the page or request is unavailable.
+A request made before a character is in the world waits and opens the manager once one is. The manager takes
+focus only when a request opens it or changes the frame or page it shows, so repeating a request does not take
+focus from another window.
+
 #### What plugin windows may call
 
 Reading the game and drawing need no capability beyond `ui`. An `hs` function that acts needs the plugin's capability

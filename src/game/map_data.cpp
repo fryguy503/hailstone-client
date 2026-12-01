@@ -313,6 +313,7 @@ void MapView::zoom_out() {
 void MapView::clear() {
     remove_marked_lines();
     remove_marked_label();
+    ++line_geometry_revision_;
     lines.clear();
     labels.clear();
     placed_.clear();
@@ -331,6 +332,7 @@ void MapView::measure_label(MapLabel& label, const MapMeasure& measure) {
 }
 
 void MapView::load(const std::function<std::optional<std::string>(int layer)>& read, const MapMeasure& measure) {
+    ++line_geometry_revision_;
     std::string buffer;
     for (int layer = 0; layer < 4; ++layer) {
         auto text = read(layer);
@@ -409,6 +411,7 @@ void MapView::add_line(const glm::vec3& a, const glm::vec3& b, std::uint32_t col
     l.color = color;
     l.layer = layer;
     lines.push_front(l);
+    ++line_geometry_revision_;
 }
 
 void MapView::add_label(const glm::vec3& pos, std::uint32_t argb, int size, const std::string& text,
@@ -446,6 +449,7 @@ void MapView::end_line(const glm::vec3& p) {
 }
 
 void MapView::remove_marked_lines() {
+    if (!marked_lines.empty()) ++line_geometry_revision_;
     for (MapLine* m : marked_lines)
         lines.remove_if([m](const MapLine& l) { return &l == m; });
     marked_lines.clear();
@@ -466,7 +470,7 @@ void MapView::clear_active_layer() {
     std::erase_if(marked_lines, [layer](const MapLine* l) { return l->layer == layer; });
     if (marked_label && marked_label->layer == layer) marked_label = nullptr;
     if (selected_label && selected_label->layer == layer) selected_label = nullptr;
-    lines.remove_if([layer](const MapLine& l) { return l.layer == layer; });
+    if (lines.remove_if([layer](const MapLine& l) { return l.layer == layer; })) ++line_geometry_revision_;
     labels.remove_if([layer](const MapLabel& l) { return l.layer == layer; });
     placed_.clear();
 }
@@ -504,12 +508,14 @@ bool MapView::join_lines_at_intersect(bool ctrl) {
     if (ctrl) {
         if (!(da0 <= 250000.0f || da1 <= 250000.0f)) return false;
         move_nearer(a, da0, da1);
+        ++line_geometry_revision_;
         return true;
     }
     float db0 = d2(b.start), db1 = d2(b.end);
     if (!(da0 <= 250000.0f || da1 <= 250000.0f || db0 <= 250000.0f || db1 <= 250000.0f)) return false;
     move_nearer(a, da0, da1);
     move_nearer(b, db0, db1);
+    ++line_geometry_revision_;
     return true;
 }
 

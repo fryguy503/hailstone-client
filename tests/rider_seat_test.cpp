@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <unordered_map>
+
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/character.h"
@@ -230,4 +232,47 @@ TEST_CASE("a seated rider's top is its model's top in the mount's bone frame (it
     REQUIRE(render::ActorRenderer::seat_rider(mount, rider, nullptr));
     REQUIRE(render::ActorRenderer::rider_top(rider, top));
     CHECK(near(top, {12.0f, 0.0f, 4.0f + 3.0f * 2.0f})); // the seat (12, 0, 4), the top 3 at the mount's scale 2
+}
+
+TEST_CASE("a render attempt's transform: the drawn pose, else the one kept for an undrawn actor, in its frame only") {
+    auto model = model_with("HUM", {"HUM_TRACK"});
+    game::Spawn spawn;
+    spawn.display_valid = true;
+    spawn.display_position = {10, 20, 30};
+    spawn.display_heading = 128;
+    const auto pose = render::ActorRenderer::render_pose(spawn, model, nullptr);
+    std::unordered_map<std::uint32_t, render::ActorDraw> drawn{{7, pose}};
+    const glm::mat4 kept = glm::translate(glm::mat4(1.0f), glm::vec3(1, 2, 3));
+    std::unordered_map<std::uint32_t, glm::mat4> undrawn{{7, glm::mat4(1.0f)}, {9, kept}};
+    const auto same = [](const glm::mat4& a, const glm::mat4& b) {
+        for (int column = 0; column < 4; ++column)
+            if (glm::length(a[column] - b[column]) > 1e-4f) return false;
+        return true;
+    };
+    // (id, frame asked for, the attempt's frame, the device's current frame)
+    const auto at = [&](std::uint32_t id, std::uint64_t frame, std::uint64_t prepared, std::uint64_t begun,
+                        glm::mat4& world) {
+        return render::ActorRenderer::render_attempt_transform(drawn, undrawn, prepared, begun, id, frame, world);
+    };
+
+    glm::mat4 world(0.0f);
+    // A drawn actor gives the pose it was drawn in, ahead of anything kept for it.
+    REQUIRE(at(7, 5, 5, 5, world));
+    CHECK(same(world, render::ActorRenderer::draw_matrix(pose)));
+    CHECK(near(glm::vec3(world[3]), {10, 20, 30}));
+    // One the attempt did not draw gives the pose kept for it.
+    REQUIRE(at(9, 5, 5, 5, world));
+    CHECK(same(world, kept));
+    // Neither: false, and the matrix is left alone.
+    glm::mat4 untouched(2.0f);
+    CHECK_FALSE(at(11, 5, 5, 5, untouched));
+    CHECK(same(untouched, glm::mat4(2.0f)));
+    // Another frame's attempt, a frame the device has moved past, or no frame: nothing.
+    CHECK_FALSE(at(7, 6, 5, 6, world));
+    CHECK_FALSE(at(7, 5, 5, 6, world));
+    CHECK_FALSE(at(9, 0, 0, 0, world));
+    // A drawn entry with no model is not a pose: the kept one answers.
+    drawn[9] = render::ActorDraw{};
+    REQUIRE(at(9, 5, 5, 5, world));
+    CHECK(same(world, kept));
 }

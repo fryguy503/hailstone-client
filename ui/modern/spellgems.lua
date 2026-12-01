@@ -264,7 +264,7 @@ local function altLabels(tiles, n, s)
   ui.Foreground(false)
 end
 
-local function tilePosition(k, x, y, stepX, stepY)
+local function tilePosition(k, x, y, stepX, stepY) -- the k-th tile's corner (0-based), its column and row
   local col, row = k % perLine, k // perLine
   if vert then col, row = row, col end
   return x + col * stepX, y + row * stepY, col, row
@@ -278,14 +278,13 @@ local function body(x, y, w, h, s)
     s = s * tileScale
     ui.SetWindowFontScale(fontScale * tileScale)
   end
-  local labelled, hovering = 0, false
   local firstX, firstY = x + inset, y + inset
   local stepX, stepY = (cellWidth + GAP) * s, (size + GAP) * s
+  local alt = ui.GetIO().alt
+  local labelled, hovering = 0, false
   local sz = size * s
   local labelWidth = (NAME_SPACE - 12) * s
-  local io = ui.GetIO()
-  local alt = io.alt
-  local fontRevision = names and io.fontRevision
+  local fontRevision = names and ui.GetIO().fontRevision
   local lineHeight
   if names then
     local _, lh = T.TextSize("Ag", T.font.small)
@@ -349,12 +348,15 @@ local function body(x, y, w, h, s)
       local t, left = hoverTile, info.left or 0
       t[1], t[2] = g.n, tip:match("^[^\n]*")
       t[3], t[4], t[5], t[6], t[7], t[8], t[9] = gx, gy, gx + sz, gy + sz, col, row, gx + cellWidth * s
-      local duration = left > 0 and T.LongDuration(left + 999) or nil
-      if g.recastDuration ~= duration then
-        g.recastDuration = duration
-        g.recastLabel = duration and ("Recast in " .. duration) or nil
+      if left > 0 then
+        local duration = T.LongDuration(left + 999)
+        if g.recastDuration ~= duration then
+          g.recastDuration, g.recastText = duration, "Recast in " .. duration
+        end
+        t[10] = g.recastText
+      else
+        g.recastDuration, g.recastText, t[10] = nil, nil, nil
       end
-      t[10] = g.recastLabel
       hovering = true
     end
     if T.DragFrom(WINDOW, g.id) then clicked = false end

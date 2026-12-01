@@ -26,6 +26,10 @@ constexpr std::size_t kMaximum = 128, kPerOwner = 32;
 constexpr char kRegistry = 0;
 std::atomic<std::uint64_t> gGeneration = 0;
 
+bool managed_settings_point(std::string_view window, std::string_view section) {
+    return window == "UnitFrameManager" && section == "addon.settings";
+}
+
 struct Entry {
     OwnedUiCallback owner;
     std::string handle, window, section, id, label, placement;
@@ -74,6 +78,7 @@ bool point(std::string_view window, std::string_view section) {
         {"MapViewWnd", "controls"},
         {"MapViewWnd", "map.canvas"},
         {"MapViewWnd", "toolbar.*"},
+        {"UnitFrameManager", "addon.settings"},
     };
     return std::ranges::any_of(kDeclared, [&](const Declared& d) {
         if (d.window != window) return false;
@@ -91,6 +96,8 @@ bool ready(lua_State* L, const Entry& e) {
     return permitted;
 }
 void retire(lua_State* L, Entry& e, int state = lua_upvalueindex(1)) {
+    // The Unit Frame Manager keeps which add-on frames have a settings page until the managed frames' revision moves.
+    if (e.active && managed_settings_point(e.window, e.section)) ui::lua::LuaUi::managed_frames_changed(L);
     e.active = false;
     if (e.callback) {
         lua_getiuservalue(L, state, 1);
@@ -119,10 +126,22 @@ Entry* find(Registry& r, std::string_view handle) {
     for (const auto& e : r.entries) if (e->active && e->handle == handle) return e.get();
     return nullptr;
 }
-void ordered(Call& call, Registry& r, std::string_view window, std::string_view section, bool action, std::string_view placement = {}) {
+std::string_view settings_frame_at(lua_State* L, int at) {
+    if (!ui::lua::LuaUi::caller_tag().empty() || !plugin::caller_name().empty() || !lua_istable(L, at)) return {};
+    raw_field(L, at, "frame");
+    std::size_t length = 0;
+    const char* key = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : nullptr;
+    lua_pop(L, 1);
+    return key ? std::string_view(key, length) : std::string_view{};
+}
+
+void ordered(lua_State* L, Call& call, Registry& r, std::string_view window, std::string_view section,
+             bool action, std::string_view placement = {}, std::string_view frame = {}) {
+    const bool managed = managed_settings_point(window, section);
     for (const auto& e : r.entries)
         if (e->active && e->action == action && e->window == window && e->section == section &&
-            (action || placement.empty() || e->placement == placement))
+            (action || placement.empty() || e->placement == placement) &&
+            (!managed || (!frame.empty() && ui::lua::LuaUi::matches_managed_frame(L, frame, e->owner.source.tag, e->id))))
             call.entries.push_back(e);
     std::ranges::sort(call.entries, [](const auto& a, const auto& b) {
         if (a->priority != b->priority) return a->priority < b->priority;
@@ -204,6 +223,8 @@ int Register(lua_State* L, bool action) {
     std::string_view label, placement;
     if (action) label = text(L, 4, 256);
     else { placement = text(L, 3); if (placement != "before" && placement != "after" && placement != "replace") return luaL_error(L, "Expected before, after or replace"); }
+    if (managed_settings_point(window, section) && (action || placement != "after" || ui::lua::LuaUi::caller_tag().empty()))
+        return luaL_error(L, "Unit Frame Manager settings require an add-on section with 'after' placement");
     luaL_checktype(L, callbackAt, LUA_TFUNCTION);
     if (!lua_isnoneornil(L, optionsAt)) { ui::lua::unview(L, optionsAt); luaL_checktype(L, optionsAt, LUA_TTABLE); }
     auto& call = plugin::lua_keep<Call>(L);
@@ -265,6 +286,7 @@ int Register(lua_State* L, bool action) {
     lua_getiuservalue(L, lua_upvalueindex(1), 1);
     lua_pushvalue(L, callbackAt); lua_rawseti(L, -2, e.callback); lua_pop(L, 1);
     r.entries.push_back(call.entry); // capacity is reserved; the callback table has a bounded preallocated array
+    if (managed_settings_point(window, section)) ui::lua::LuaUi::managed_frames_changed(L);
     lua_pushlstring(L, e.handle.data(), e.handle.size()); return 1;
 }
 int RegisterAction(lua_State* L) { return Register(L, true); }
@@ -285,7 +307,7 @@ int ListActions(lua_State* L) {
     if (!point(window, section)) return luaL_error(L, "Not a display point an interface offers (docs/ui-api.md)");
     const bool selected = selection(L, 3);
     auto& r = registry(L); auto& call = plugin::lua_keep<Call>(L);
-    plugin::cxx_guard(L, [&] { prune(L, r); ordered(call, r, window, section, true); });
+    plugin::cxx_guard(L, [&] { prune(L, r); ordered(L, call, r, window, section, true); });
     lua_createtable(L, static_cast<int>(call.entries.size()), 0); int i = 0;
     for (const auto& e : call.entries) {
         if (!visible(*e)) continue;
@@ -296,7 +318,8 @@ int ListActions(lua_State* L) {
         lua_pushinteger(L, e->priority); lua_setfield(L, -2, "priority"); lua_rawseti(L, -2, ++i);
     }
     call.entries.clear();
-    plugin::cxx_guard(L, [&] { ordered(call, r, window, section, false); });
+    const auto frame = managed_settings_point(window, section) ? settings_frame_at(L, 3) : std::string_view{};
+    plugin::cxx_guard(L, [&] { ordered(L, call, r, window, section, false, {}, frame); });
     lua_createtable(L, static_cast<int>(call.entries.size()), 0); i = 0;
     for (const auto& e : call.entries) {
         if (!visible(*e)) continue;
@@ -342,12 +365,19 @@ int DrawSection(lua_State* L) {
     const auto window = text(L, 1), section = text(L, 2), placement = text(L, 3, 16);
     if (!point(window, section) || (placement != "before" && placement != "after" && placement != "replace")) return luaL_error(L, "Invalid display point or placement");
     const bool replacement = placement == "replace";
-    if (!ImGui::GetCurrentContext() || !GImGui->WithinFrameScope || !GImGui->CurrentWindow) {
+    const bool managed = managed_settings_point(window, section);
+    const auto frame = managed ? settings_frame_at(L, 4) : std::string_view{};
+    if ((managed && (frame.empty() || ui::lua::LuaUi::drawing_window() != "Unit Frame Manager")) ||
+        !ImGui::GetCurrentContext() || !GImGui->WithinFrameScope || !GImGui->CurrentWindow) {
         if (replacement) lua_pushboolean(L, false); else lua_pushinteger(L, 0);
         return 1;
     }
     auto& r = registry(L); auto& call = plugin::lua_keep<Call>(L);
-    plugin::cxx_guard(L, [&] { prune(L, r); context(L, 4, call); ordered(call, r, window, section, false, placement); });
+    plugin::cxx_guard(L, [&] {
+        prune(L, r);
+        context(L, 4, call);
+        ordered(L, call, r, window, section, false, placement, frame);
+    });
     int count = 0;
     if (call.error.empty()) for (const auto& e : call.entries) {
         if (!ready(L, *e)) continue;

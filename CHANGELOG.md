@@ -1,14 +1,19 @@
 # Changelog
 
 ## Unreleased
-
-- Modern Buff and Song bars skip hidden trays and reuse layout, preview data and shortened labels. Unrelated UI settings changes leave their cached layouts intact.
-- The spell bars reuse cooldown data from their spell gems when drawing the recast shading.
-- Modern has a **Buff & Song Bar Manager** in the EQ menu and both trays' frame menus. Set each tray's layout, element positions, timers, status colors and counters independently, preview thirteen presets, and style full-width duration bars with spell-status fills and separate text colors over the filled and empty portions.
+- Unit Frame Manager puts all cast bar controls under **Cast**. **Always** and **Show pulsing bard songs** work with both attached and detached bars, including when using a preset. The Modern Player frame's right-click menu no longer has **Always show cast bar** and **Show pulsing bard songs**; its **Cast Frame Settings** opens them under Cast. What you chose in the old menu carries over (**Show cast bar** starts at **Always** if you had it on) until you change it there, and the cast bar height, width, color and spell name set on a customized Player move to Cast.
+- Modern's cast bar returns to empty immediately when a spell is interrupted.
+- `/nav` and the other navigation commands find paths in very tall zones, such as Fortress Mechanotus and Dreadspire Keep. Their navigation mesh was built with no floors, so nothing could path there.
 - Hailstone has its own line in the system's sound mixer (PipeWire, PulseAudio), named Hailstone, with its own volume. It was listed as "SDL Application", on one line with every other program built on SDL.
+- The minimap reuses nearby map lines as you move and skips copying off-map spawn data. The Performance window shows map marker collection, line drawing and filter geometry separately.
+- Lua UI windows reuse add-on window precedence between frames and update it when a window is added, removed or its folder priority changes.
+- Custom Modern Player, Target and Party frames reuse their bar geometry while resource values and captions change.
+- Character rendering reuses spawn preparation buffers and calculates the world transform for a prepared actor when a geometry query needs it.
 - Right-clicking a corpse you cannot loot, such as one out of range, considers it and shows its decay timer in chat, as RoF2 does. Hailstone adds a switch for it, **Right-Click Corpse Consider** in the Interface options, on by default.
 - Server Management and server add-ons can disable the client's Fast Camp shortcut while preserving players' saved settings. A Lua add-on uses `hailstone.set_flag("block_fast_camp")`.
 - The Alt. Currency page's **Reclaim** puts back every item of the selected currency you carry, in your packs, bags, worn slots or on the cursor, as RoF2's does. It was enabled only with the currency's item on the cursor; now, as in RoF2, it is enabled for any currency that has an item, whether you carry any or not, and it and Create Item send the currency's entry as the server listed it. On the gamepad pack, X on a currency reclaims it.
+- The Alt. Currency page's **Create Item** is enabled as in RoF2: for a currency that has an item while you hold any of it, whatever is on your cursor. It was off while the cursor held something, and on for a currency with no item.
+- The Alt. Currency page's **Create Item** asks how many as RoF2 does: the quantity dialog opens at the button, up to what you hold or the currency's max stack, whichever is smaller (Shift takes that many, Ctrl one). A currency whose max stack is 0 no longer hands out one item.
 - The chat menu's **Tab Font Size** sets the size of a chat window's tab names (or its name, with one tab), 10 to 30 px. The spell bar's menu (right-click the bar around the gems) has **Tooltip Font Size**, 10 to 30 px (20 by default), for the gems' labels. Hovering a gem now shows its label, as holding Alt does, with the recast under it.
 - Modern's spell bar: hold Alt to see every memorized gem's number and spell name beside it.
 - Mail sent in game to a bare name goes to the right server. Once the chat server had connected, the address was made with the server list's name instead of the server's short name.
@@ -20,6 +25,7 @@
 - `/afollow debug [on|off]` writes a trace to the log five times a second: where you are and how you move, and while following, where the one you follow is, the trail and how the follow steers. Turn it on for the leader too, and the logs line up by their timestamps.
 - Another player who levitates is drawn at the height they float at while they move. They were drawn on the ground while moving and jumped up to their height when they stopped.
 - `/afollow` in water keeps to the depth the one you follow swims at. Its trail's points in the water are reached at their depth, not by swimming over them, and when you are near enough across you still swim straight up or down to their depth. Before, you could stay at the surface while they dived. Levitating, `/afollow` holds the move-down key while the trail ahead, or the one you follow, is lower than you, so you sink with a leader who sinks instead of floating over them and catching on what they passed under.
+- Modern has a **Buff & Song Bar Manager** in the EQ menu and both trays' frame menus. Set each tray's layout, element positions, timers, status colors and counters independently, preview thirteen presets, and style full-width duration bars with spell-status fills and separate text colors over the filled and empty portions. A tray keeps RoF2's look and counters until you apply a draft. After that, as a Hailstone extension, each icon shows its own cure counters and limited-use hits, switched by the manager's own checkboxes (which start from the stock counter options), where RoF2 sums a spell's counters over every copy of it. The trays' old frame-menu settings (Layout, Icons per row, Icon size, spell names, slot numbers, remaining time, empty slots, window background, title bar and resizing) moved into the manager; the frame menu now has only **Buff & Song Bar Manager**.
 - The bazaar search results, the point merchants' goods and dragging an item out of an inventory slot use Alt as the modifier, as RoF2 does: Alt + click inspects or previews, and Alt + drag puts a hot button for the slot instead of the item on the cursor. They took Shift or Ctrl by mistake.
 - `/useitem` with the name or id of an augment (such as a clickable augment in your charm) uses it, as in MacroQuest: the item it sits in is used, worn or in a bag, and the server casts the augment's click. It did nothing before. Augments in items inside bags are found too.
 - MacroQuest's `/itemnotify loot4 rightmouseup` (and under `/shiftkey`) loots that slot of the loot window straight into your inventory, as a right click on it does. It did nothing, so scripts such as E3 could not loot with it.
@@ -33,7 +39,7 @@
 - UI add-on artwork uses UTF-8 paths for its texture cache on Windows.
 - Custom builds can set a display version shown at login and in the in-game Help window.
 - Inventory add-ons can read quest flags and bag types and preview which empty slots accept the item on the cursor.
-- **Unit Frame Manager** in the Modern EQ menu previews and arranges Player, Target, Party, Cast, and Extended Targets. Set bar placement, textures, readouts, and visibility, then compare your draft with the saved layout before applying. The 12 presets include the stock appearance, exact value columns, class-colored cards, and a compact party strip. Target of Target HP is available wherever the server supplies it. Lua add-ons can register their own frames and controls.
+- **Unit Frame Manager** in the Modern EQ menu previews and arranges Player, Target, Party, Cast, and Extended Targets. Set bar placement, textures, readouts, and visibility, then compare your draft with the saved layout before applying. The 12 presets include the stock appearance, exact value columns, class-colored cards, and a compact party strip. Target of Target HP is available wherever the server supplies it. Lua add-ons can register their own frames, controls, and settings pages.
 - Music that an emitter or the zone asks for before its file is read no longer stalls the game while the sound archives are indexed or the file is read: it starts a moment later, once the file has been read in the background.
 - Modern windows share compiled copies of frequently used Lua libraries, reducing the amount of live Lua memory the collector has to scan. Each window still gets its own library state.
 - Modern's Blocked Spells, Blocked Pet Spells and Server Plugins dialogs reuse draw data, reducing Lua allocation while closed.
@@ -294,6 +300,17 @@
 - A hostile server can no longer make the client use hundreds of megabytes with one packet: the chat server's channel list keeps its first 64 names, a mailbox list longer than its count is refused at once, a spell interruption keeps its first nine arguments, and a point merchant's list is read in place and keeps at most 4096 items.
 - A task description for a task slot RoF2 does not have is dropped, and one task keeps at most 256 objectives.
 - The client ends a session on the server's "no such session" reply only when it has the form EQEmu sends (six bytes with a zero connect code, or ours). A spoofed short reply no longer disconnects you.
+
+## 0.7.4-bastion.10
+
+- In Modern, open Cast Frame Settings from the Player frame menu, or select Cast in the Unit Frame Manager. Set visibility, pulsing bard songs, and appearance there for attached and detached bars. Your saved Player cast bar choices carry over.
+- The Modern cast bar clears as soon as a spell is interrupted. A new cast starts from its own progress.
+- The Buff & Song Bar Manager now contains the former tray menu controls. Presets and custom layouts keep the low-time effect fade, and fixed-anchor trays save their new position when you finish dragging.
+- Alternate Currency Create Item opens a quantity picker for eligible currency, even when your cursor is occupied. Choose up to your balance or one stack, whichever is smaller. Hold Shift to create the maximum or Ctrl to create one.
+- Navigation in very tall zones keeps more walkable ground in the mesh, including around tall walls and across tile boundaries. Existing navigation caches rebuild the next time each zone is used.
+- The minimap, custom Player, Target and Party frames, and character rendering do less repeated work each frame. The Performance window breaks out minimap marker, line, and filter work. Tracking and network reads also use less stack memory on Windows.
+- Add-ons can put a settings page on their own frame in the Unit Frame Manager. Open it from the frame or an add-on shortcut while keeping your layout draft.
+- Update through the Bastion Launcher. Windows Setup uses your registered install folder for upgrades and offers an editable `C:\hailstone` default for fresh installs.
 
 ## 0.7.4-bastion.9
 

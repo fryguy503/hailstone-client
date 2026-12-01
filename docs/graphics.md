@@ -199,6 +199,8 @@ it).
 
 - **Posing and skinning** (`render::ActorRenderer::prepare`): bone slices are given out on the main thread in order;
   instances are posed and skinned on the workers, each into its slice.
+- **Actor transforms**: the frame-scoped geometry query uses the final draw pose for prepared actors. Hidden or
+  clipped actors with a model keep their separate transform for the same render attempt.
 - **Drawn bones** (effects, name plate, spells on a character): its skeleton is posed at most once a frame and kept
   until the spawn is drawn again; poses of spawns no longer drawn are dropped once a second.
 - **Particle quads** (`render::ParticleRenderer::draw`): modern gathers particles in view on the workers and sorts on

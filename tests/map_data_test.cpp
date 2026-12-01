@@ -234,9 +234,11 @@ TEST_CASE("Map editing: lines walked, marked, joined and cleared") {
     m.active_layer = 2;
     m.current_color = 0xff102030;
     m.start_line(glm::vec3(0, 0, 0));
+    const auto empty_revision = m.line_geometry_revision();
     // 0x6cab70 compares the current point with max + p (here 1000 + p).
     m.add_point(glm::vec3(-1000, 0, 0)); // |0 - 0| and |0 - 1000|: added
     REQUIRE(m.lines.size() == 1);
+    CHECK(m.line_geometry_revision() != empty_revision);
     CHECK(m.lines.front().layer == 2);
     CHECK(m.lines.front().color == 0xff102030u);
     CHECK(m.lines.front().end == glm::vec3(-1000, 0, 0));
@@ -247,23 +249,34 @@ TEST_CASE("Map editing: lines walked, marked, joined and cleared") {
     CHECK(m.lines.size() == 2);
 
     // Two crossing lines meet at their crossing.
-    m.lines.clear();
-    m.lines.push_front(MapLine{glm::vec3(0, 0, 0), glm::vec3(90, 0, 0), 0xff000000, 1});
-    MapLine* a = &m.lines.front();
-    m.lines.push_front(MapLine{glm::vec3(100, -50, 0), glm::vec3(100, 50, 0), 0xff000000, 1});
+    const auto old_map_revision = m.line_geometry_revision();
+    m.clear();
+    CHECK(m.line_geometry_revision() != old_map_revision);
+    const auto clear_revision = m.line_geometry_revision();
+    m.load([](int layer) -> std::optional<std::string> {
+        if (layer != 1) return std::nullopt;
+        return "L 0, 0, 0, 90, 0, 0, 0, 0, 0\nL 100, -50, 0, 100, 50, 0, 0, 0, 0\n";
+    }, {});
+    CHECK(m.line_geometry_revision() != clear_revision);
+    REQUIRE(m.lines.size() == 2);
+    MapLine* a = &m.lines.back();
     MapLine* b = &m.lines.front();
     m.mark_line(a);
     m.mark_line(b);
     m.mark_line(b); // once
     CHECK(m.marked_lines.size() == 2);
+    const auto loaded_revision = m.line_geometry_revision();
     CHECK(m.join_lines_at_intersect(false));
+    CHECK(m.line_geometry_revision() != loaded_revision);
     CHECK(a->end == glm::vec3(100, 0, 0));
     CHECK(b->end == glm::vec3(100, 0, 0)); // a tie (equal distances) moves the end
     m.mark_line(nullptr);
     CHECK_FALSE(m.join_lines_at_intersect(false));
     m.mark_line(b);
+    const auto joined_revision = m.line_geometry_revision();
     m.remove_marked_lines();
     CHECK(m.lines.size() == 1);
+    CHECK(m.line_geometry_revision() != joined_revision);
 
     // Labels: added on the active layer, removed when marked, the active layer cleared.
     auto measure = fixed_measure(5, 10);
@@ -276,9 +289,15 @@ TEST_CASE("Map editing: lines walked, marked, joined and cleared") {
     CHECK(m.labels.size() == 1);
     CHECK(m.labels.front().text == "here");
     m.active_layer = 2;
+    const auto layer_revision = m.line_geometry_revision();
     m.clear_active_layer();
     CHECK(m.labels.empty());
     CHECK(m.lines.size() == 1); // layer 1
+    CHECK(m.line_geometry_revision() == layer_revision);
+    m.active_layer = 1;
+    m.clear_active_layer();
+    CHECK(m.lines.empty());
+    CHECK(m.line_geometry_revision() != layer_revision);
     // Not on the current zone: nothing is added.
     m.current_zone = false;
     m.add_label(glm::vec3(0), 0xff000000, 1, "x", measure);

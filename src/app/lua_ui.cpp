@@ -1559,9 +1559,11 @@ void push_overlay(lua_State* L, const std::optional<game::BuffOverlayText>& o) {
 // CBuffWindow::OnProcessFrame; 1 otherwise). With overlays true also the button's counter and limit overlays as
 // hs.BuffOverlay(name, child, "counter") and (..., "limit") give them (each text, r, g, b; nils for none), in the one
 // call; without it they are not worked out. A true fourth argument appends the entity and server slot of a
-// removable pet buff (two nils otherwise). The fifth argument appends nominal duration in ms and the short cure
-// type label. For the player's buff and song trays it also reads overlays from that slot instead of stock options.
-// Pass the previous name to reuse the caller's Lua string when the name is unchanged.
+// removable pet buff (two nils otherwise). A true fifth argument, presentationDetails (API 1.13), appends the
+// nominal duration in ms and the short cure type label; for the player's buff and song trays it also reads the
+// overlays from that slot alone, whatever the stock counter options say (a Hailstone extension, see
+// kBuffPresentationDetails in lua_ui_hud.cpp). previousName (API 1.13), the name this slot gave last: while the
+// name is unchanged that same Lua string is returned, so a caller polling every frame makes no new string.
 int BuffSlot(lua_State* L) {
     auto& m = Impl::of(L);
     StockWindow* w = m.window(luaL_checkstring(L, 1));

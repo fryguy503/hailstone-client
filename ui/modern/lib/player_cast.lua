@@ -5,7 +5,6 @@ if modern.playerCast then return modern.playerCast end
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local UF = dofile("lib/unit_frames.lua")
-local C = T.color
 local M = { window = "CastingWindow" }
 local HAS_PULSING = API.Supports and API.Supports("character", "PulsingSong")
 local at
@@ -30,12 +29,17 @@ function M.State()
   return state
 end
 
-function M.Shown(cfg, cast, arrange)
-  if arrange then return true end
+-- Stock and Casting show the bar while a spell is cast, as RoF2's CastingWindow. Always (the empty bar kept between
+-- casts) and a pulsing song after its first cast are Hailstone extensions: RoF2's window shows only during the cast
+-- itself. The former Player menu's Always show cast bar is Cast's default for castMode (lib/unit_frames.lua).
+function M.Visible(cfg, cast)
   local mode = cfg.castMode
-  return UF.Allowed(cfg) and mode ~= "Never" and
-    (cast.casting or (cfg.showPulsingSongs and cast.pulsing) or mode == "Always" or
-      (mode == "Stock" and T.Setting("player.alwaysShowCastBar") == "1"))
+  return mode ~= "Never" and
+    (cast.casting or (cfg.showPulsingSongs and cast.pulsing ~= nil) or mode == "Always")
+end
+
+function M.Shown(cfg, cast, arrange)
+  return arrange or (UF.Allowed(cfg) and M.Visible(cfg, cast))
 end
 
 function M.Layout(cfg, cast, width, layout)
@@ -73,6 +77,10 @@ function M.Layout(cfg, cast, width, layout)
 end
 
 function M.Draw(cfg, layout, x, y, s, prefix)
+  local fraction = layout.castEntries[1].fraction
+  -- Clear the fill animation when progress drops at the end of a cast or the start of the next one.
+  if layout.drawnFraction == nil or fraction < layout.drawnFraction then UF.Reset(prefix) end
+  layout.drawnFraction = fraction
   local readout = layout.readout
   if layout.heading > 0 then
     local width = layout.width * s

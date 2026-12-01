@@ -187,8 +187,23 @@ int parse_int(const std::optional<std::string>& v, int fallback) {
 
 // ---------------------------------------------------------------- the shared state
 
+struct MapLineBounds {
+    glm::vec2 low, high;
+
+    bool excludes(const glm::vec3& a, const glm::vec3& b) const {
+        return std::max(a.x, b.x) < low.x || std::min(a.x, b.x) > high.x ||
+               std::max(a.y, b.y) < low.y || std::min(a.y, b.y) > high.y;
+    }
+    bool contains(const MapLineBounds& other) const {
+        return low.x <= other.low.x && low.y <= other.low.y && high.x >= other.high.x && high.y >= other.high.y;
+    }
+};
+
 struct MapState {
     game::MapView view;
+    std::optional<MapLineBounds> minimap_bounds;
+    std::uint64_t minimap_line_revision = 0;
+    std::vector<const game::MapLine*> minimap_lines;
     std::string zone;      // the zone whose map is loaded (CMapViewWnd +0x260 szZoneName)
     bool box_valid = false; // the zone's box was there when it was loaded
     bool editing = false;  // +0x354: the toolbar was opened from the map (the map is saved when it changes)
@@ -251,6 +266,22 @@ struct MapState {
     MapState() {
         view.set_zone_extents(-1000, 1000, -1000, 1000);
         view.set_zoom(2.0f);
+    }
+
+    const std::vector<const game::MapLine*>& lines_near(const MapLineBounds& bounds, float margin) {
+        const auto revision = view.line_geometry_revision();
+        if (minimap_line_revision != revision || !minimap_bounds || !minimap_bounds->contains(bounds)) {
+            // Keep nearby lines in their original painting order. The margin accommodates movement and zooming
+            // between searches. Exact visibility, layer and height checks still use the current view.
+            const MapLineBounds expanded{bounds.low - margin, bounds.high + margin};
+            minimap_bounds.reset();
+            minimap_lines.clear();
+            for (const auto& line : view.lines)
+                if (!expanded.excludes(line.start, line.end)) minimap_lines.push_back(&line);
+            minimap_bounds = expanded;
+            minimap_line_revision = revision;
+        }
+        return minimap_lines;
     }
 
     std::optional<glm::vec3> player_map(const UiHost& h) const {
@@ -1334,9 +1365,13 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
                     break;
                 }
         }
+        auto lookup = [&](const net::GameConnection::ActorRef& actor) -> const game::Spawn* {
+            if (!current() || !c.matches(actor)) return nullptr;
+            return &c.world().spawns.at(actor.id);
+        };
         auto copy = [&](const net::GameConnection::ActorRef& actor) -> std::optional<game::Spawn> {
-            if (!current() || !c.matches(actor)) return std::nullopt;
-            return c.world().spawns.at(actor.id);
+            if (const auto* spawn = lookup(actor)) return *spawn;
+            return std::nullopt;
         };
         auto filter_input = [&](const game::Spawn& sp, bool group) {
             mq::MapFilterSpawnInput input;
@@ -1350,14 +1385,17 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
         MapMarkers out;
         out.layer = active_layer;
         for (const auto& actor : actors) {
-            auto sp = copy(actor);
-            if (!sp) continue;
+            const auto* spawn = lookup(actor);
+            if (!spawn) continue;
+            const bool visible = !in_view || in_view(spawn_map(*spawn));
+            const bool is_target = spawn->id == c.world().target_id;
+            // Offscreen non-targets cannot contribute marker geometry. Copy the spawn only if it can be used,
+            // and keep using validated snapshots across provider callbacks, which can change the live world.
+            if (!visible && !is_target) continue;
+            std::optional<game::Spawn> sp(*spawn);
             const bool group = std::any_of(group_actors.begin(), group_actors.end(), [&](const auto& candidate) {
                 return candidate && *candidate == actor;
             });
-            const glm::vec3 at = spawn_map(*sp);
-            const bool visible = !in_view || in_view(at);
-            const bool is_target = sp->id == c.world().target_id;
             const bool custom = show_custom && visible;
             std::optional<mq::MapFilterMark> filtered;
             // The current target also feeds TargetLine/TargetRadius/TargetMelee when it is outside the minimap's
@@ -1932,18 +1970,25 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     const glm::vec2 here = zv.P(me->x, me->y);
     // The minimap's square: in a busy zone's thousands of lines, most are outside it.
     const float reach = zv.reach > 0.0f ? zv.reach + 1.0f : 0.0f;
+    const MapLineBounds bounds{zv.reach_from - reach, zv.reach_from + reach};
     auto out_of_reach = [&](const glm::vec3& a, const glm::vec3& b) {
-        return reach > 0.0f && (std::max(a.x, b.x) < zv.reach_from.x - reach || std::min(a.x, b.x) > zv.reach_from.x + reach ||
-                                std::max(a.y, b.y) < zv.reach_from.y - reach || std::min(a.y, b.y) > zv.reach_from.y + reach);
+        return reach > 0.0f && bounds.excludes(a, b);
     };
     auto in_circle = [&](const glm::vec3& m) { return inside(zv.P(m.x, m.y)); };
     const auto markers = !vanilla && v.current_zone
         ? map_markers(h, h.map_filters, v.active_layer, v.show_group, true,
                       r > 0.0f ? std::function<bool(const glm::vec3&)>(in_circle) : nullptr)
         : MapMarkers{};
-    for (const auto& l : v.lines)
+    lap.mark("map marker collection");
+    const auto draw_line = [&](const game::MapLine& l) {
         if (!out_of_reach(l.start, l.end) && v.line_shown(l, feet))
             seg(zv.P(l.start.x, l.start.y), zv.P(l.end.x, l.end.y), faded(ink(l.color), v.z_fade(l.start.z, l.end.z, feet)), w);
+    };
+    if (reach > 0.0f) {
+        for (const auto* line : s.lines_near(bounds, reach * 0.25f)) draw_line(*line);
+    } else {
+        for (const auto& line : v.lines) draw_line(line);
+    }
     lap.mark("map view lines");
     if (vanilla) return;
     if (v.line_active) seg(zv.P(v.current_point.x, v.current_point.y), here, ink(v.current_color), w);
@@ -1973,7 +2018,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
             }
         }
     }
-    lap.mark("map view lines");
+    lap.mark("map filter geometry");
     if (zv.labels && normal_labels) {
         ImFont* f = ImGui::GetFont();
         float fs = ImGui::GetFontSize();

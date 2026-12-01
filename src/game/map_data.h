@@ -94,7 +94,7 @@ public:
     float line_offset_x = 0, line_offset_y = 0;      // +0x238 / +0x23c
     float scale_diff_x = 0, scale_diff_y = 0;        // +0x240 / +0x244
     float scale_x = 0, scale_y = 0;                  // +0x248 / +0x24c
-    std::list<MapLine> lines;                        // +0x250, newest first
+    std::list<MapLine> lines;                        // +0x250, newest first; use the methods below to change geometry
     std::list<MapLabel> labels;                      // +0x254, newest first
     int next_label_id = 0;                           // +0x258
     bool line_active = false;                        // +0x25c: a line is being walked
@@ -156,6 +156,8 @@ public:
     // Lines and labels shown: the layer filter (layer < 4), and the height filter around `feet` when it is on.
     bool layer_shown(int layer) const { return layer >= 0 && layer < 4 && (layer_filter & (1 << layer)); }
     bool line_shown(const MapLine& l, std::optional<float> feet) const;
+    // Changes when lines are added, removed or moved. Layer visibility, colour and height fade stay live.
+    std::uint64_t line_geometry_revision() const { return line_geometry_revision_; }
     bool label_shown(const MapLabel& l, std::optional<float> feet) const;
     // Auto Z's opacity (kAutoZFloor..1) for a thing spanning heights a..b: 1 with Auto Z off or no feet, and while
     // the span is within its side's range of the feet (a ramp whose span holds the feet is whole).
@@ -222,6 +224,7 @@ private:
     void place_pass();
 
     std::deque<Placed> placed_; // newest first
+    std::uint64_t line_geometry_revision_ = 0;
 };
 
 } // namespace hailstone::game

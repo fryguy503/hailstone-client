@@ -119,6 +119,16 @@ TEST_CASE("nav: a tall zone (12000 units of geometry, over Recast's span height)
     REQUIRE(r.found());
     CHECK_FALSE(r.partial);
     CHECK(std::abs(r.points.back().z - 400.0f) < 2.0f);
+    // The tile that holds the wall: its 8 tall sides outnumber the floor's triangles there, and the floor beside
+    // the wall must still come out (the window follows the walkable triangles, not all of them).
+    for (glm::vec3 goal : {glm::vec3{90, 50, 400}, glm::vec3{92, 45, 400}}) {
+        CAPTURE(goal.x);
+        nav::PathResult w = z->mesh().find_path({20, 20, 400}, goal);
+        REQUIRE(w.found());
+        CHECK_FALSE(w.partial);
+        CHECK(glm::length(glm::vec2(w.points.back()) - glm::vec2(goal)) < 1.0f);
+        CHECK(std::abs(w.points.back().z - 400.0f) < 2.0f);
+    }
 }
 
 TEST_CASE("nav: a path goes round a wall, never through it") {

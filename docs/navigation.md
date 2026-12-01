@@ -53,6 +53,12 @@ rasterised, so there is no separate tool and no hand-made file.
   It is ground for the mesh, so a path can cross water whose bottom is too deep or too steep to walk ("Water" below).
 - Triangles wholly outside the terrain's box, 200 units round it, are left out (the movement sweep still has them).
   Zones park unused objects at z -32768, which would stretch the heightfield past Recast's span heights.
+- Each tile's heightfield covers only its own triangles' heights. Recast keeps span heights in 13 bits (8191 cells,
+  about 2457 units), and some zones' collision is taller than that (Fortress Mechanotus' invisible walls run from
+  about -8780 to 3105). A tile still taller than that keeps a window round its walkable triangles, padded by the
+  agent's height and climb, and Recast clips the rest. Where the walkable triangles do not fit either, the window is
+  centred on the height that halves their ground area, so tall wall faces, or a wall's small top, do not move it off
+  the floor beside them.
 - A triangle whose record normal faces up within 55 degrees is ground. A triangle facing down is never ground, only an
   obstacle (the sweep skips back faces).
 

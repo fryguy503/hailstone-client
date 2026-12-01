@@ -41,9 +41,8 @@ std::optional<net::AppPacket> SoeEndpoint::take() {
 }
 
 void SoeEndpoint::poll() {
-    std::array<std::byte, 65536> buffer;
     platform::Endpoint from;
-    while (auto size = socket_.recv_from(buffer, from)) on_datagram(ByteSpan(buffer.data(), *size), from);
+    while (auto size = socket_.recv_from(recv_buf_, from)) on_datagram(ByteSpan(recv_buf_.data(), *size), from);
 }
 
 // ---------------------------------------------------------------- session

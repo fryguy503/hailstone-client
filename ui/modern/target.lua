@@ -132,7 +132,7 @@ local function customGeometry(cfg)
   local auraHeight = #effects > 0 and (math.ceil(#effects / columns) * (icon + gap) - gap) or 0
   local auraGap = #effects > 0 and (cfg.barGap or 3) or 0
   local barsWidth = math.max(1, innerWidth - (side and auraWidth + auraGap or 0))
-  local vitals = UF.Layout(cfg, bars, barsWidth, g.vitals)
+  local vitals = UF.LiveLayout(cfg, bars, barsWidth, g.vitals)
   local totLine = vitals.rects.totHealth and totText and totText ~= "" and cfg.showTotName ~= false
   local topLine = vitals.rects.aggro and other and other ~= "" and cfg.showAggroTop ~= false
   local captions, captionCount = g.captions, 0
