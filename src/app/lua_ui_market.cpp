@@ -4,6 +4,7 @@
 // models lay its state out as the original windows do (addresses at each class).
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <format>
@@ -83,6 +84,10 @@ public:
     }
 
     void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id == "BZW_RefreshWares_Button") {
+            out.enabled = host.conn && host.conn->can_refresh_trader_wares();
+            return;
+        }
         if (!host.conn) return;
         const auto& t = host.conn->trader_state();
         bool selected = t.selected >= 0 && t.selected < static_cast<int>(t.slots.size());
@@ -124,6 +129,51 @@ public:
         const auto& t = host.conn->trader_state();
         if (n >= static_cast<int>(t.slots.size())) return nullptr;
         return host.conn->inventory().at(t.slots[static_cast<std::size_t>(n)].where);
+    }
+
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (!host.conn || id != "BZW_WaresList") return nullptr;
+        const auto& t = host.conn->trader_state();
+        wares_.rows.clear();
+        wares_.selected = -1;
+        if (t.slots.empty()) return &wares_;
+        const auto& inventory = host.conn->inventory();
+        std::array<int, net::kSlotGeneral10 - net::kSlotGeneral1 + 1> satchels{};
+        int ordinal = 0;
+        for (std::int16_t i = net::kSlotGeneral1; i <= net::kSlotGeneral10; ++i) {
+            const auto* bag = inventory.at(net::ItemSlot::possessions(i));
+            if (bag && bag->is_bag() && bag->bag_type == game::kBagTraderSatchel)
+                satchels[static_cast<std::size_t>(i - net::kSlotGeneral1)] = ++ordinal;
+        }
+        wares_.rows.reserve(t.slots.size());
+        for (std::size_t i = 0; i < t.slots.size(); ++i) {
+            const auto& slot = t.slots[i];
+            const int bag_slot = slot.where.slot - net::kSlotGeneral1;
+            if (bag_slot < 0 || bag_slot >= static_cast<int>(satchels.size())) continue;
+            const int satchel = satchels[static_cast<std::size_t>(bag_slot)];
+            if (satchel == 0) continue;
+            const auto* item = inventory.at(slot.where);
+            if (!item || item->id != slot.item_id || item->serial != slot.serial) continue;
+            if (static_cast<int>(i) == t.selected) wares_.selected = static_cast<int>(wares_.rows.size());
+            const auto count = item->stackable() ? item->stack_count : 1;
+            ListRow row;
+            row.texts = {std::to_string(i), item->name, std::to_string(count), std::to_string(slot.price),
+                         t.trader && slot.active ? "1" : "0", std::to_string(item->id),
+                         std::to_string(satchel),
+                         game::has_trader_instance_serial(item->serial) ? item->serial : std::string()};
+            wares_.rows.push_back(std::move(row));
+        }
+        return &wares_;
+    }
+
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
+        if (!host.conn || id != "BZW_WaresList" || right ||
+            row < 0 || static_cast<std::size_t>(row) >= wares_.rows.size()) return false;
+        // Use the displayed snapshot. The connection checks that the serial still occupies this slot.
+        const auto& texts = wares_.rows[static_cast<std::size_t>(row)].texts;
+        if (!host.conn->trader_select_instance(atoi_text(texts[0]), texts[7])) return false;
+        wares_.selected = row;
+        return true;
     }
 
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
@@ -171,11 +221,17 @@ public:
             c.trader_list();
         } else if (id == "BZW_OfflineMode_Button") {
             c.offlinemode_command(); // CBazaarWnd::WndNotification @0x63a31b: Cmd_offlinemode
+        } else if (id == "BZW_RefreshWares_Button") {
+            return c.refresh_trader_wares();
         } else {
             return false;
         }
         return true;
     }
+
+private:
+    ListData wares_ = make_list({{"Slot", 32}, {"Item", 170}, {"Qty", 42}, {"Copper", 72}, {"Live", 36},
+                                {"Item ID", 64}, {"Satchel", 48}, {"Serial", 136}});
 };
 
 // ---------------------------------------------------------------- BazaarSearchWnd (CBazaarSearchWnd)

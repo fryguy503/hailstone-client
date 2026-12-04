@@ -79,6 +79,7 @@ bool GameConnection::open_trader_window() {
         trader_prices_.load(own_files().trader_prices()); // the original's BZR_<name>_<server>.ini
         trader_.slots.clear();
         trader_.selected = -1;
+        trader_.selected_instance = false;
         trader_.entered_price = 0;
         bazaar_text(10, eq(strings_, 6750)); // Welcome to your Bazaar Manager Window.
         load_trader_slots();
@@ -86,22 +87,71 @@ bool GameConnection::open_trader_window() {
             trader_.start_pending = false;
             trader_start();
         }
+    } else if (trader_.selected_instance) {
+        trader_select(trader_.selected);
     }
     return true;
 }
 
 void GameConnection::close_trader_window() { trader_.window_open = false; }
 
-void GameConnection::load_trader_slots() {
+bool GameConnection::can_refresh_trader_wares() const {
+    return state_ == ConnectionState::InZone && game::is_bazaar_zone(zone_id()) &&
+           !trader_.trader && !trader_.start_pending && !trader_.end_pending &&
+           game_feature(game::kFeatureBazaarSell) != 0;
+}
+
+bool GameConnection::refresh_trader_wares() {
+    if (!can_refresh_trader_wares()) return false;
+    const auto path = own_files().trader_prices();
+    if (path.empty()) return false;
+    if (trader_prices_.path() != path) trader_prices_.load(path);
+    load_trader_slots(false);
+    return true;
+}
+
+void GameConnection::load_trader_slots(bool report) {
     // CBazaarWnd_LoadTraderItems @0x63bcf0.
+    const auto* selected = selected_slot(trader_);
+    const auto previous = selected ? std::optional{*selected} : std::nullopt;
+    const bool exact = trader_.selected_instance;
+    const auto draft = trader_.entered_price;
     auto load = game::load_trader_items(inventory_, trader_prices_);
     trader_.slots = std::move(load.slots);
-    if (!trader_.slots.empty()) {
-        bazaar_text(10, eq(strings_, 6746, {std::to_string(trader_.slots.size())}));
-        bazaar_text(10, eq(strings_, 6747));
-    } else {
-        bazaar_text(10, eq(strings_, load.has_satchel ? 6748 : 6749));
+    if (report) {
+        if (!trader_.slots.empty()) {
+            bazaar_text(10, eq(strings_, 6746, {std::to_string(trader_.slots.size())}));
+            bazaar_text(10, eq(strings_, 6747));
+        } else {
+            bazaar_text(10, eq(strings_, load.has_satchel ? 6748 : 6749));
+        }
     }
+    if (!previous) return;
+    const bool has_serial = game::has_trader_instance_serial(previous->serial);
+    const auto same = std::find_if(trader_.slots.begin(), trader_.slots.end(), [&](const auto& item) {
+        return item.item_id == previous->item_id && item.serial == previous->serial &&
+               (has_serial || item.where.same(previous->where));
+    });
+    if (same == trader_.slots.end()) {
+        trader_select(-1);
+        return;
+    }
+    const auto slot = static_cast<int>(same - trader_.slots.begin());
+    if (exact && !trader_select_instance(slot, previous->serial)) {
+        trader_select(-1);
+        return;
+    }
+    trader_.selected = slot;
+    trader_.entered_price = report ? same->price : draft;
+}
+
+void GameConnection::reload_imported_trader_prices() {
+    if (trader_.trader || trader_.start_pending || trader_.end_pending) return;
+    // A prepared, hidden window can have no wares yet. Refresh its cached defaults too.
+    const auto path = own_files().trader_prices();
+    if (path.empty() || (!trader_.window_open && trader_prices_.path() != path)) return;
+    trader_prices_.load(path);
+    load_trader_slots();
 }
 
 void GameConnection::trader_select(int slot) {
@@ -111,7 +161,22 @@ void GameConnection::trader_select(int slot) {
     // buttons; an empty slot leaves no selection.
     auto sel = game::select_trader_slot(trader_.slots, inventory_, slot);
     trader_.selected = sel.selected;
+    trader_.selected_instance = false;
     trader_.entered_price = sel.price;
+}
+
+bool GameConnection::trader_select_instance(int index, std::string_view serial) {
+    if (index < 0 || static_cast<std::size_t>(index) >= trader_.slots.size() ||
+        !game::has_trader_instance_serial(serial)) return false;
+    const auto& slot = trader_.slots[static_cast<std::size_t>(index)];
+    const auto* item = inventory_.at(slot.where);
+    if (!item || slot.serial != serial || item->serial != serial || item->id != slot.item_id) return false;
+    if (std::count_if(trader_.slots.begin(), trader_.slots.end(),
+                      [serial](const auto& other) { return other.serial == serial; }) != 1) return false;
+    trader_.selected = index;
+    trader_.selected_instance = true;
+    trader_.entered_price = slot.price;
+    return true;
 }
 
 bool GameConnection::trader_lookup_item(int slot) {
@@ -141,14 +206,28 @@ bool GameConnection::store_trader_price(std::uint32_t price) {
     // CBazaarWnd::sub_00638f70 @0x638f70: every slot holding the same item
     // (same merchant slot, or the same id and charges, or the same stackable
     // id) takes the price; the INI is updated and eqstr 6751 printed.
-    const game::TraderSlot* picked = selected_slot(trader_);
+    if (trader_.end_pending) return false;
+    game::TraderSlot* picked = selected_slot(trader_);
     if (!picked) return false;
-    const game::TraderSlot sel = *picked;
-    const Item* sel_item = inventory_.at(sel.where);
+    const Item* sel_item = inventory_.at(picked->where);
     if (!sel_item) return false;
-    if ((!sel.serial.empty() && sel.serial != sel_item->serial) ||
-        (sel.item_id != 0 && sel.item_id != sel_item->id)) return false;
+    if ((!picked->serial.empty() && picked->serial != sel_item->serial) ||
+        (picked->item_id != 0 && picked->item_id != sel_item->id)) return false;
     if (price != 0 && refuse_kept(sel_item, "offer for sale")) return false;
+    if (trader_.selected_instance) {
+        if (trader_price_pending(picked->serial) ||
+            (!trader_price_requests_.empty() && trader_price_reply_due_ == 0)) {
+            bazaar_text(15, "Wait for Trader price updates to finish.");
+            return false;
+        }
+        if (!trader_prices_.save_instance(*sel_item, price)) {
+            bazaar_text(15, "Could not save the price for this Trader item.");
+            return false;
+        }
+        picked->price = price;
+        bazaar_text(10, eq(strings_, 6751, {sel_item->name, game::coin_compact(price)}));
+        return true;
+    }
     bool any = false;
     for (auto& s : trader_.slots) {
         const Item* it = inventory_.at(s.where);
@@ -156,6 +235,7 @@ bool GameConnection::store_trader_price(std::uint32_t price) {
         bool same = it->id == sel_item->id && (it->charges == sel_item->charges || sel_item->stackable());
         if (!same) continue;
         s.price = price;
+        trader_prices_.erase_instance(*it);
         any = true;
     }
     if (!any) return false;
@@ -165,16 +245,83 @@ bool GameConnection::store_trader_price(std::uint32_t price) {
     return true;
 }
 
+bool GameConnection::trader_price_pending(std::string_view serial) const {
+    return std::any_of(trader_price_requests_.begin(), trader_price_requests_.end(),
+                       [serial](const auto& request) { return request.update.serial == serial; });
+}
+
+bool GameConnection::can_mutate_trader_copy(const game::TraderSlot& slot) {
+    // Stock EQEmu's TraderPriceUpdate uses the item ID for live changes. Add can list every
+    // matching satchel copy, and repricing or withdrawing a listed serial can change other copies.
+    const auto matching = [&](const auto& copy) {
+        return copy.item_id == slot.item_id && !copy.where.same(slot.where) && copy.active;
+    };
+    if (!game::trader_satchel_has_other_copy(inventory_, slot) &&
+        std::none_of(trader_.slots.begin(), trader_.slots.end(), matching)) return true;
+    bazaar_text(15, "Trader can change matching copies together. End Trader to set prices by copy.");
+    if (trader_lists_pending_ == 0) trader_list();
+    return false;
+}
+
+void GameConnection::send_trader_price(const game::TraderSlot& slot, std::uint32_t price, bool refresh_after_ack) {
+    const bool sending = trader_price_requests_.empty();
+    if (trader_.end_pending || (!sending && trader_price_reply_due_ == 0) ||
+        trader_price_requests_.size() >= static_cast<std::size_t>(kTraderSlots)) {
+        bazaar_text(15, "Wait for Trader price updates to finish.");
+        return;
+    }
+    trader_price_requests_.push_back({{kTraderPriceUpdate, slot.serial, 0, price}, trader_.selected_instance,
+                                      refresh_after_ack});
+    if (sending) dispatch_trader_price();
+}
+
+void GameConnection::dispatch_trader_price() {
+    // Hailstone: send one price update at a time. RoF2 acknowledges the update without a
+    // serial and uses the selected slot, which can change while the packet is in flight.
+    while (!trader_price_requests_.empty()) {
+        const auto& request = trader_price_requests_.front();
+        const auto slot = std::find_if(trader_.slots.begin(), trader_.slots.end(),
+                                       [&](const auto& item) { return item.serial == request.update.serial; });
+        const auto* item = slot == trader_.slots.end() ? nullptr : inventory_.at(slot->where);
+        if (item && item->id == slot->item_id && item->serial == request.update.serial &&
+            (!request.exact || can_mutate_trader_copy(*slot))) {
+            trader_price_reply_due_ = session_now_ms() + 5000;
+            send_zone(encode(request.update));
+            return;
+        }
+        trader_price_requests_.pop_front();
+    }
+    trader_price_reply_due_ = 0;
+}
+
+void GameConnection::check_trader_price_reply() {
+    if (trader_price_reply_due_ == 0 || session_now_ms() < trader_price_reply_due_) return;
+    trader_price_reply_due_ = 0;
+    // EQEmu processes these requests in order on the reliable zone stream. A complete reply to
+    // this List, sent after the update, can settle it. Keep older List replies ahead of the barrier.
+    bazaar_text(15, "A Trader price update is awaiting confirmation. Refreshing live listings. End Trader if updates stay paused.");
+    const auto before = trader_lists_pending_;
+    trader_list();
+    if (trader_lists_pending_ > before) trader_price_barrier_ = trader_lists_pending_;
+}
+
+void GameConnection::reset_trader_price_updates() {
+    trader_price_requests_.clear();
+    trader_price_reply_due_ = 0;
+    trader_lists_pending_ = trader_price_barrier_ = 0;
+}
+
 void GameConnection::trader_set_price() {
     // CBazaarWnd::WndNotification, the Set Price button.
     std::uint32_t price = trader_.entered_price;
-    if (trader_.selected == -1 || !store_trader_price(price) || !trader_.trader) return;
-    const auto& s = *selected_slot(trader_); // store_trader_price checked it
-    if (!s.active) {
+    const auto* slot = selected_slot(trader_);
+    if (!slot || (slot->active && trader_.trader && trader_.selected_instance && !can_mutate_trader_copy(*slot)) ||
+        !store_trader_price(price) || !trader_.trader) return;
+    if (!slot->active) {
         bazaar_text(15, eq(strings_, 6753)); // Click Add to add this item to your bazaar list.
         return;
     }
-    send_zone(encode(TraderPrice{kTraderPriceUpdate, s.serial, 0, price}));
+    send_trader_price(*slot, price);
     bazaar_text(15, eq(strings_, 6752));
 }
 
@@ -186,27 +333,33 @@ void GameConnection::trader_add() {
     if (refuse_kept_id(sel.item_id, "sell")) return;
     const Item* selected = inventory_.at(sel.where);
     if (!selected || selected->id != sel.item_id || selected->serial != sel.serial) return;
+    if (trader_.selected_instance) {
+        if (!sel.active && can_mutate_trader_copy(sel) && store_trader_price(price)) send_trader_price(sel, price, true);
+        return;
+    }
     for (auto& s : trader_.slots) {
         if (s.active || s.item_id != sel.item_id) continue;
         const Item* item = inventory_.at(s.where);
         if (!item || item->id != s.item_id || item->serial != s.serial || refuse_kept(item, "sell")) continue;
-        send_zone(encode(TraderPrice{kTraderPriceUpdate, s.serial, 0, price}));
+        send_trader_price(s, price);
     }
 }
 
 void GameConnection::trader_remove() {
     // The Remove button: price 0 for the selected item.
     const game::TraderSlot* s = selected_slot(trader_);
-    if (!s || !trader_.trader) return;
-    send_zone(encode(TraderPrice{kTraderPriceUpdate, s->serial, 0, 0}));
+    if (!s || !trader_.trader || !s->active || trader_price_pending(s->serial)) return;
+    if (trader_.selected_instance && !can_mutate_trader_copy(*s)) return;
+    send_trader_price(*s, 0);
 }
 
 void GameConnection::trader_clear_price() {
     // The Clear button: the price goes to 0, is stored, and an active item is withdrawn.
+    const auto* slot = selected_slot(trader_);
+    if (slot && slot->active && trader_.trader && trader_.selected_instance && !can_mutate_trader_copy(*slot)) return;
     trader_.entered_price = 0;
-    if (trader_.selected == -1 || !store_trader_price(0) || !trader_.trader) return;
-    const auto& s = *selected_slot(trader_); // store_trader_price checked it
-    send_zone(encode(TraderPrice{kTraderPriceUpdate, s.serial, 0, 0}));
+    if (!slot || !store_trader_price(0) || !trader_.trader) return;
+    if (slot->active) send_trader_price(*slot, 0);
 }
 
 bool GameConnection::stall_under_player() const {
@@ -221,7 +374,7 @@ int GameConnection::trader_start() {
     // not in a trader spot (eqstr 6743), -2 when nothing has a price (6754).
     // The spot is 0x4431a0: a bazaar zone, and the switch under the player (pTouchingSwitch, +0x2d4, set by the
     // floor test's CollsnCallbackForFloor) has type 0x99 or 0x9b (0x5101b0: EQSwitch +0x26), the stalls.
-    if (!game::is_bazaar_zone(zone_id()) || !stall_under_player()) {
+    if (trader_.end_pending || !game::is_bazaar_zone(zone_id()) || !stall_under_player()) {
         bazaar_text(15, eq(strings_, 6743));
         return -1;
     }
@@ -252,40 +405,55 @@ int GameConnection::trader_start() {
 
 void GameConnection::trader_end() {
     // Send_OP_Trader_00638030 @0x638030: {2, 0, 0}; the active flags clear.
+    if (trader_.end_pending) return;
+    trader_.end_pending = trader_.trader || trader_.start_pending;
     send_zone(encode_trader_action(kTraderEnd));
     trader_.start_pending = false;
+    reset_trader_price_updates();
     for (auto& s : trader_.slots) s.active = false;
 }
 
 void GameConnection::trader_list() {
     // The List button (trader mode): {11, 0, 0}.
-    if (trader_.trader) send_zone(encode_trader_action(kTraderListItems));
+    if (!trader_.trader || trader_.end_pending || trader_lists_pending_ >= static_cast<std::size_t>(kTraderSlots) ||
+        !send_zone(encode_trader_action(kTraderListItems))) return;
+    ++trader_lists_pending_;
 }
 
 void GameConnection::handle_trader_message(const TraderMessage& m) {
     // CBazaarWnd::HandleTraderMsg @0x63c450 (HandleWorldMessage_Bazaar; action 21 there).
-    auto sel_name = [&]() -> std::string {
-        const game::TraderSlot* s = selected_slot(trader_);
-        return s ? s->name : std::string();
-    };
     switch (m.action) {
     case kTraderEnd:
         bazaar_text(13, eq(strings_, 6741));
         system(6741);
         trader_.trader = false;
-        for (auto& s : trader_.slots) s.active = false;
+        trader_.start_pending = false;
+        trader_.end_pending = false;
+        reset_trader_price_updates();
+        // A live List can show a different price than the copy's saved price. Restore the
+        // inactive wares before another Begin, without changing the selected copy's draft.
+        load_trader_slots(false);
         break;
     case kTraderPriceUpdate: {
-        game::TraderSlot* picked = selected_slot(trader_);
-        if (!picked) break; // no selection, or the slots were cleared since (a zone change)
-        auto& sel = *picked;
-        switch (m.word1) {
-        case 0: sel.active = false; bazaar_text(15, eq(strings_, 6733)); break;
-        case 1: sel.active = true; bazaar_text(15, eq(strings_, 6736, {sel_name()})); break;
-        case 2: sel.active = false; bazaar_text(15, eq(strings_, 6735, {sel_name()})); break;
-        case 3: sel.active = true; bazaar_text(15, eq(strings_, 6734, {sel_name()})); break;
-        default: break;
+        if (trader_price_requests_.empty() || m.word1 > 3) break;
+        // Hailstone: match the serial-less status to the only update in flight, not the selection.
+        // A late status still belongs to this update. Its pending List becomes an ordinary snapshot.
+        const auto request = std::move(trader_price_requests_.front());
+        trader_price_requests_.pop_front();
+        trader_price_barrier_ = 0;
+        const auto slot = std::find_if(trader_.slots.begin(), trader_.slots.end(),
+                                       [&](const auto& item) { return item.serial == request.update.serial; });
+        if (slot != trader_.slots.end()) {
+            switch (m.word1) {
+            case 0: slot->active = false; bazaar_text(15, eq(strings_, 6733)); break;
+            case 1: slot->active = true; bazaar_text(15, eq(strings_, 6736, {slot->name})); break;
+            case 2: slot->active = false; bazaar_text(15, eq(strings_, 6735, {slot->name})); break;
+            case 3: slot->active = true; bazaar_text(15, eq(strings_, 6734, {slot->name})); break;
+            default: break;
+            }
         }
+        if (request.refresh_after_ack) trader_list();
+        dispatch_trader_price();
         break;
     }
     case kTraderBuyItem:
@@ -302,7 +470,12 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
         trader_reconcile();
         break;
     case kTraderListItems: {
+        if (!trader_.trader || trader_.end_pending || m.listing.size() != static_cast<std::size_t>(kTraderSlots)) break;
+        if (trader_lists_pending_ > 0) --trader_lists_pending_;
+        const bool recovered = trader_price_barrier_ != 0 && --trader_price_barrier_ == 0;
+        if (recovered) trader_price_requests_.pop_front();
         bazaar_text(15, eq(strings_, 6737));
+        for (auto& slot : trader_.slots) slot.active = false;
         int found = 1;
         for (std::size_t i = 0; i < m.listing.size(); ++i) {
             const auto& [serial, price] = m.listing[i];
@@ -312,11 +485,15 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
                 bazaar_text(10, eq(strings_, 6739, {std::to_string(i + 1)}));
             } else {
                 it->active = true;
-                it->price = price;
+                if (!trader_price_pending(serial)) it->price = price;
                 bazaar_text(10, eq(strings_, 6738, {std::to_string(found++), it->name, game::coin_compact(price)}));
             }
         }
         bazaar_text(10, eq(strings_, 6740));
+        if (recovered) {
+            bazaar_text(15, "Live Trader listings refreshed. Price updates can continue.");
+            dispatch_trader_price();
+        }
         break;
     }
     case kTraderCustomerBrowsing: {
@@ -328,11 +505,11 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
         break;
     }
     case kTraderAck2:
+        trader_.start_pending = false;
         if (m.word1 == 0) {
             bazaar_text(13, eq(strings_, 6742));
             trader_.trader = true;
-            trader_.start_pending = false;
-            send_zone(encode_trader_action(kTraderListItems));
+            trader_list();
         } else if (m.word1 == 12) {
             bazaar_text(13, eq(strings_, 6743));
         } else {
@@ -353,6 +530,8 @@ void GameConnection::trader_reconcile() {
     // every slot, then CBazaarWnd_RebuildTraderItems refills the slots.
     for (const auto& s : trader_.slots)
         send_zone(encode(TraderPrice{kTraderReconcile, s.serial, s.count, s.price}));
+    const auto* selected = selected_slot(trader_);
+    const std::string exact_serial = trader_.selected_instance && selected ? selected->serial : std::string();
     auto prices = std::map<std::string, std::pair<std::uint32_t, bool>>{};
     for (const auto& s : trader_.slots) prices[s.serial] = {s.price, s.active};
     auto load = game::load_trader_items(inventory_, trader_prices_);
@@ -362,7 +541,14 @@ void GameConnection::trader_reconcile() {
             s.price = it->second.first;
             s.active = it->second.second;
         }
-    if (trader_.selected >= static_cast<int>(trader_.slots.size())) trader_.selected = -1;
+    if (!exact_serial.empty()) {
+        const auto exact = std::find_if(trader_.slots.begin(), trader_.slots.end(),
+                                        [&](const auto& s) { return s.serial == exact_serial; });
+        if (exact == trader_.slots.end()) trader_select(-1);
+        else trader_.selected = static_cast<int>(exact - trader_.slots.begin());
+    } else if (trader_.selected >= static_cast<int>(trader_.slots.size())) {
+        trader_select(-1);
+    }
 }
 
 // ---------------------------------------------------------------- shopping at a trader
@@ -1586,8 +1772,13 @@ void GameConnection::reset_market_for_zone() {
     trader_.window_open = false;
     trader_.trader = false;
     trader_.start_pending = false;
+    trader_.end_pending = false;
     trader_.slots.clear();
     trader_.selected = -1; // it indexed the slots just cleared
+    trader_.selected_instance = false;
+    trader_.entered_price = 0;
+    trader_prices_ = {};
+    reset_trader_price_updates();
     trader_.customers.clear();
     // CBazaarSearchWnd::OnZone @0x633780 forgets the traders and the first opening; the window and its Hide Traders
     // state, the found trader and the find time stay (the window is hidden by the zone change).

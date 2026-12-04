@@ -632,7 +632,18 @@ Testing: `test.tab.TaskWnd.TaskSubwindows=2`, `test.tab.TributeBenefitWnd=guild`
 Helpers: `lib/markets.lua` (coin chips; `M.Table`, a sortable, filterable table over a copy of a list child's rows) and `lib/markets_points.lua`.
 
 - **BazaarSearchWnd**: filters in a side column; results sortable by item, quantity, price, trader or a picked stat; double-click buys, right-click inspects (Alt+right-click previews), Alt+left-click inspects.
-- **BazaarWnd**: (a Hailstone extension) Ctrl+Shift+left-click an item icon to open Bazaar Search and look up its name with the default filters. The Trader's selection and price entry are preserved. The shortcut is available once the current search finishes.
+- **BazaarWnd**: Ctrl+Shift+left-click an item icon to open Bazaar Search and look up its name with default filters
+  (a Hailstone extension). The selection and draft remain in place. The shortcut waits for the current search to finish.
+  When the Trader window has loaded its slots, `BZW_WaresList` can be read through `hs.ListInfo` and
+  `hs.ListRow` while the window is visible or hidden. Each row's `texts` contains the zero-based `BZR_BazaarSlotN`
+  suffix, item name, current quantity, configured price in copper, live flag (`"1"` or `"0"`), item ID,
+  one-based Trader's Satchel ordinal, and the server serial (empty when unavailable).
+  With eight columns, `hs.ListClick` selects the exact displayed copy by its zero-based list row index.
+  The slot suffix can differ from the list row index, and a stale row whose slot no longer contains its serial won't
+  select a replacement. The regular buttons save a price for the selected copy. While Trader is active, exact
+  listing actions require a unique item ID among the Trader's Satchels to avoid stock EQEmu's grouped updates. The
+  `BZW_RefreshWares_Button` child silently refreshes satchel contents when Trader is inactive and keeps the same
+  item selected if it remains in a satchel. Check the eight-column capability before querying that child's state.
 - **BazaarConfirmationWnd**, **BarterWnd**, **BarterMerchantWnd**, **BarterSearchWnd**.
 - **PointMerchantWnd** and **NewPointMerchantWnd**: right-click inspects, Alt+right-click previews, and Alt+left-click inspects too.
 - **MarketplaceWnd**: category tree, the shelf as grid, list or landing page, quantity, buy pages and 3D preview (`hs.ItemPreviewImage(w, h, "marketplace")`).

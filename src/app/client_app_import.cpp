@@ -288,8 +288,12 @@ CharacterImportUi::Result ClientApp::restore_character_import() {
 }
 
 std::string ClientApp::character_import_market_error(std::string_view id) const {
-    if (id == "BZR.ini" && conn_->trader_state().trader)
-        return "End trader mode before changing trader prices.";
+    if (id == "BZR.ini") {
+        const auto& trader = conn_->trader_state();
+        if (trader.trader) return "End trader mode before changing trader prices.";
+        if (trader.start_pending) return "Wait for the trader start to finish before changing trader prices.";
+        if (trader.end_pending) return "Wait for the server to confirm that trader mode ended before changing trader prices.";
+    }
     if (id == "BART.ini" && conn_->barter_window().buyer_mode)
         return "End buyer mode before changing barter settings.";
     return {};

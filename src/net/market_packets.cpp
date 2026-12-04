@@ -134,7 +134,7 @@ std::optional<TraderMessage> decode_trader_message(const AppPacket& p) {
         m.action = r.le<std::uint32_t>();
         switch (m.action) {
         case kTraderListItems:
-            if (p.data.size() >= kTraderBeginSize) {
+            if (p.data.size() == kTraderBeginSize) {
                 std::vector<std::string> serials(kTraderSlots);
                 for (auto& s : serials) s = r.fixed_string(kItemGuidSize);
                 for (int i = 0; i < kTraderSlots; ++i)

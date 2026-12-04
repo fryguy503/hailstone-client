@@ -772,6 +772,14 @@ selection and lets you clear a setting or an entire file.
 | `userdata/HB_<n>_<name>_<server>.ini` | `HB_<n>.ini` for saved hotbar sets |
 | `eqclient.ini` | `chat.ini`, `options.ini`, and the character's `hailstone.ini` for supported filters, colors, game, display, audio and mouse preferences, and key bindings |
 
+Trader prices from `[ItemToSell]` refresh for the active character as soon as they are imported or restored, including
+when an add-on has prepared and hidden the stock Trader window. Finish starting or end an active Trader session before
+replacing those prices.
+Add-ons can set an individual copy's price in `[ItemInstanceToSell]` in the character's `BZR.ini`. The key
+identifies the item and its server serial. Clearing one copy saves a zero for it. Stock `[ItemToSell]` imports
+update the default price for copies without a specific override. Setting a group price in the stock Trader
+window replaces the overrides of matching copies currently in the satchels.
+
 Character and layout INIs also supply their relevant game options. Original values without a Hailstone mapping,
 including legacy interface defaults, are retained in `imported-settings/` or in the corresponding character INI.
 Modern and Gamepad use their own window placement for pack-specific windows. Blocked buff settings are read on zone-in.

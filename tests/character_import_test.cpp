@@ -113,7 +113,7 @@ TEST_CASE("Character import routes supported INI settings and preserves unmatche
          "[BlockedSpells]\nBlockedSpellID0=5\n[HBLoadouts]\nHBSet1.inuse=1\nHBSet1.name=Raid\nHBSet1.fileNum=7\n"
          "[MailOptions]\nNewMailAudioNotification=0\n"},
         {{Kind::Layout, "UI_Varen_main.ini"}, "[Main]\nContextMenus=0\n[PlayerWindow]\nXPosWindowed=42\n"},
-        {{Kind::Trader, "BZR_Varen_main.ini"}, "[123]\nPrice=3000\n"},
+        {{Kind::Trader, "BZR_Varen_main.ini"}, "[ItemToSell]\n123=3000\n"},
         {{Kind::Barter, "userdata/BART_Varen_main.ini"}, "[Barter]\nWelcome=Welcome\n"},
         {{Kind::HotbarSet, "userdata/HB_7_Varen_main.ini"}, "[HotButtons]\nPage1Button1=Future type\n"},
         {{Kind::Shared, "eqclient.ini"}, "[KeyMaps]\nkeymapping_forward_1=17\nKEYMAP_UNSUPPORTED=Q\n"
@@ -146,7 +146,7 @@ TEST_CASE("Character import routes supported INI settings and preserves unmatche
     CHECK(ini("options.ini").get_int("Main", "ContextMenus", -1) == 0);
     CHECK(ini("options.ini").get_int("Options", "LootNoDrop", -1) == 2);
     CHECK(ini("UI.ini").get_int("PlayerWindow", "XPosWindowed", -1) == 42);
-    CHECK(ini("BZR.ini").get_int("123", "Price", -1) == 3000);
+    CHECK(ini("BZR.ini").get_int("ItemToSell", "123", -1) == 3000);
     CHECK(ini("BART.ini").get_string("Barter", "Welcome") == "Welcome");
     CHECK(ini("HB_7.ini").get_string("HotButtons", "Page1Button1") == "Future type");
     CHECK(ini("chat.ini").get_int("Options", "PetAttacks", -1) == 1);
@@ -170,6 +170,21 @@ TEST_CASE("Character import routes supported INI settings and preserves unmatche
     CHECK(keys.get_bool("audio.combat_music", false));
     CHECK_FALSE(keys.get_bool("audio.reverse_sound", true));
     CHECK(keys.get_bool("audio.environment", false));
+}
+
+TEST_CASE("Character import of stock Bazaar prices preserves per-copy Trader overrides") {
+    const CharacterImportInput source{{Kind::Trader, "BZR_Varen_main.ini"}, "[ItemToSell]\n5023=6000\n"};
+    CharacterImportFiles current{{"BZR.ini", "[ItemToSell]\n5023=3000\n[ItemInstanceToSell]\n5023:4131=9000\n"}};
+    const auto plan = plan_character_import(std::span(&source, 1), current);
+    REQUIRE(plan.error.empty());
+    REQUIRE(plan.rows.size() == 1);
+    std::string error;
+    const auto next = select_character_import(plan, current, all_rows(plan), true, error);
+    REQUIRE(next);
+    IniFile prices;
+    prices.parse(next->at("BZR.ini").value());
+    CHECK(prices.get_int("ItemToSell", "5023", -1) == 6000);
+    CHECK(prices.get_int("ItemInstanceToSell", "5023:4131", -1) == 9000);
 }
 
 TEST_CASE("Character import preserves files without native settings and bounds destination names") {

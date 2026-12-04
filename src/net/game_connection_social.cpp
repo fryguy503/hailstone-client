@@ -1259,10 +1259,7 @@ void GameConnection::reload_imported_options(bool chat, bool options, bool trade
         load_chat_filters();
         send_server_filter();
     }
-    if (trader && trader_.window_open && !trader_.trader) {
-        trader_prices_.load(own_files().trader_prices());
-        load_trader_slots();
-    }
+    if (trader) reload_imported_trader_prices();
     if (barter && barter_window_.open && !barter_window_.buyer_mode) barter_load_ini();
 }
 

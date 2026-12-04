@@ -10,6 +10,32 @@
 
 namespace hailstone::game {
 
+namespace {
+
+constexpr std::string_view kInstancePriceSection = "ItemInstanceToSell";
+
+std::string instance_price_key(const net::Item& item) {
+    if (!has_trader_instance_serial(item.serial)) return {};
+    // IniFile treats names as case-insensitive, while EQEmu's alphanumeric serials are case-sensitive.
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string key = std::to_string(item.id) + ":";
+    key.reserve(key.size() + item.serial.size() * 2);
+    for (const char c : item.serial) {
+        const auto value = static_cast<unsigned char>(c);
+        key += hex[value >> 4];
+        key += hex[value & 15];
+    }
+    return key;
+}
+
+} // namespace
+
+bool has_trader_instance_serial(std::string_view serial) {
+    constexpr std::string_view characters = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    return serial.size() <= 16 && serial.find_first_not_of('0') != std::string_view::npos &&
+           serial.find_first_not_of(characters) == std::string_view::npos;
+}
+
 std::string trader_price_key(const net::Item& item) {
     // CBazaarWnd_ReadTraderItemFromIni @0x63a6c0: IsValidSpellID(GetSpellID(item, 0)) and charges >= 1.
     const auto& click = item.effects[net::kEffectClick];
@@ -28,6 +54,9 @@ void TraderPrices::load(const std::filesystem::path& path) {
 bool TraderPrices::save() const { return !path_.empty() && ini_.save(path_); }
 
 std::optional<std::uint32_t> TraderPrices::get(const net::Item& item) const {
+    if (const auto instance = instance_price_key(item); !instance.empty())
+        if (auto value = ini_.get(kInstancePriceSection, instance); value && !value->empty() && (*value)[0] != '*')
+            return static_cast<std::uint32_t>(core::msvc_atoi(*value));
     const std::string key = trader_price_key(item);
     auto v = ini_.get("ItemToSell", key);
     // Older versions saved one item-wide price for charged spells above the old 16-bit cutoff.
@@ -40,6 +69,20 @@ std::optional<std::uint32_t> TraderPrices::get(const net::Item& item) const {
 void TraderPrices::set(const net::Item& item, std::uint32_t copper) {
     // CBazaarWnd::sub_00638f70: "%d" of the price under the item's key.
     ini_.set("ItemToSell", trader_price_key(item), std::to_string(copper));
+}
+
+bool TraderPrices::save_instance(const net::Item& item, std::uint32_t copper) {
+    const auto key = instance_price_key(item);
+    if (key.empty() || path_.empty()) return false;
+    auto updated = ini_;
+    updated.set(kInstancePriceSection, key, std::to_string(copper));
+    if (!updated.save(path_)) return false;
+    ini_ = std::move(updated);
+    return true;
+}
+
+void TraderPrices::erase_instance(const net::Item& item) {
+    if (const auto key = instance_price_key(item); !key.empty()) ini_.erase(kInstancePriceSection, key);
 }
 
 TraderLoad load_trader_items(const Inventory& inventory, const TraderPrices& prices) {
@@ -63,6 +106,18 @@ TraderLoad load_trader_items(const Inventory& inventory, const TraderPrices& pri
         }
     }
     return out;
+}
+
+bool trader_satchel_has_other_copy(const Inventory& inventory, const TraderSlot& slot) {
+    for (std::int16_t s = net::kSlotGeneral1; s <= net::kSlotGeneral10; ++s) {
+        const auto* bag = inventory.at(net::ItemSlot::possessions(s));
+        if (!bag || !bag->is_bag() || bag->bag_type != kBagTraderSatchel) continue;
+        for (const auto& copy : bag->contents) {
+            if (copy.item.id == slot.item_id &&
+                (s != slot.where.slot || copy.index != static_cast<std::uint32_t>(slot.where.sub))) return true;
+        }
+    }
+    return false;
 }
 
 std::array<std::uint32_t, 4> split_price(std::uint32_t copper) {

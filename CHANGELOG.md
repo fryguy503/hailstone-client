@@ -3,6 +3,8 @@
 ## Unreleased
 - `/toggleinspect on` and `/toggleinspect off` remember the character's choice after relaunch.
 - The game keeps running when the graphics driver resets (a Windows "display driver stopped responding and has recovered", a Linux GPU recovery). The screen shows the loading screen for a few seconds while the graphics are rebuilt and the zone is loaded again; you stay logged in and in place. If it happens again within 30 seconds, frame generation and the temporal upscalers are turned off until the next start; a third time, the client closes with an error as before. `/debug_gpulost` tries it without a driver reset.
+- Imported and restored Bazaar prices refresh immediately in a prepared Trader window, including when an add-on keeps it hidden. Add-ons can read each Trader satchel item's price without changing the stock selection.
+- Bazaar add-ons can price copies separately before starting Trader, keep those prices when the stock window reopens, and refresh inactive Trader's Satchels without opening the stock window.
 - In the classic lighting, rain and snow bring the fog in as the original does: over the weather's fade-in the fog closes to 100 and its far end to 1000, and the zone's own fog returns when the weather has faded out. A lightning strike lights the scene white for its frame. Legacy particle switches set to come on at night also come on while the weather is in, as in the original.
 - **F11** toggles the compact **Network Bar**, hidden by default. Choose Compact, Signal or History and pick which readings to show. Right-click the bar to change its scale or readings.
 - The Modern Hotbar Manager can style and lay out Actions and the renamed Discipline Window. Preview each window, change its palette and tile layout, or reset its appearance without clearing its assigned buttons. Discipline cooldown shading and countdown text have independent switches.
@@ -335,6 +337,12 @@
 - A hostile server can no longer make the client use hundreds of megabytes with one packet: the chat server's channel list keeps its first 64 names, a mailbox list longer than its count is refused at once, a spell interruption keeps its first nine arguments, and a point merchant's list is read in place and keeps at most 4096 items.
 - A task description for a task slot RoF2 does not have is dropped, and one task keeps at most 256 objectives.
 - The client ends a session on the server's "no such session" reply only when it has the form EQEmu sends (six bytes with a zero connect code, or ours). A spoofed short reply no longer disconnects you.
+
+## 0.7.4-bastion.12
+
+- Bazaar prices refresh immediately after a character settings import or restore, even when a Trader add-on keeps the standard window hidden.
+- Compatible Trader add-ons can price identical copies separately before you start Trader. Those prices survive reopening the window, and the add-on can refresh your satchels while Trader is inactive.
+- Live price replies apply to the listing you updated even if you select another item. Trader refreshes listings after a delayed reply and protects duplicate copies from unintended edits. To change individual prices on servers that group identical items, stop Trader, make your edits, and start it again.
 
 ## 0.7.4-bastion.11
 
