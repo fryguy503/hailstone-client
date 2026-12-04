@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "core/byte_io.h"
+#include "core/hook_list.h"
 
 #define BCDEC_IMPLEMENTATION
 #include <bcdec.h>
@@ -877,7 +878,27 @@ bool starts_with(std::span<const std::byte> data, std::string_view magic) {
     return true;
 }
 
+core::HookList<TextureDecoder, 8>& texture_decoders() {
+    static core::HookList<TextureDecoder, 8> list;
+    return list;
+}
+
+const TextureDecoder* registered_decoder(std::span<const std::byte> data) {
+    for (const TextureDecoder& d : texture_decoders().entries())
+        if (d.matches(data)) return &d;
+    return nullptr;
+}
+
 } // namespace
+
+bool register_texture_decoder(const TextureDecoder& decoder) {
+    if (!decoder.matches || !decoder.decode || !decoder.describe) return false;
+    return texture_decoders().add(decoder);
+}
+
+std::size_t texture_decoder_count() { return texture_decoders().size(); }
+
+void truncate_texture_decoders_for_tests(std::size_t count) { texture_decoders().truncate_for_tests(count); }
 
 std::optional<Image> decode_texture(std::span<const std::byte> data, const TextureOptions& options,
                                     std::string* error) {
@@ -897,6 +918,7 @@ std::optional<Image> decode_texture(std::span<const std::byte> data, const Textu
             }
             return img;
         }
+        if (const TextureDecoder* d = registered_decoder(data)) return d->decode(data, options, error);
         if (auto tga = read_tga_header(data)) return decode_tga(data, *tga);
         fail("unrecognised texture format");
     } catch (const std::exception& e) {
@@ -916,6 +938,7 @@ std::string describe_texture(std::span<const std::byte> data) {
             ByteReader r(data);
             return describe_bmp(read_bmp_header(r));
         }
+        if (const TextureDecoder* d = registered_decoder(data)) return d->describe(data);
         if (auto tga = read_tga_header(data)) return describe_tga(*tga);
         if (is_png(data)) return "PNG";
     } catch (const std::exception&) {

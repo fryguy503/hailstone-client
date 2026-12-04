@@ -698,16 +698,18 @@ local function detailsTab(x, y, w, h, s, st)
   -- the game's spell display text
   local dy = by + 36 * s
   local extended = API.settings.Option("show_extended_spell_data")
-  if details.id ~= e.id or details.extended ~= extended then
+  local colors = API.settings.Option("qol_colors") -- (Options > QoL's colours: new ones, the text again)
+  if details.id ~= e.id or details.extended ~= extended or details.colors ~= colors then
     local _, raw = API.spells.Details(e.id)
-    details = { id = e.id, extended = extended, lines = stml.Lines(raw or "", C.text) }
+    details = { id = e.id, extended = extended, colors = colors, lines = stml.Lines(raw or "", C.text) }
   end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, dy - wy)
   ui.BeginChild("##details", w, y + h - dy, false)
   ui.PushFont(T.font.small)
   local lw = ui.GetContentRegionAvail()
-  for _, l in ipairs(details.lines or {}) do stml.DrawLine(l, lw) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, l in ipairs(details.lines or {}) do stml.DrawLine(l, lw, nil, key) end
   ui.PopFont()
   ui.EndChild()
 end

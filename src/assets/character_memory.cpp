@@ -62,7 +62,9 @@ std::size_t CharacterMesh::retained_bytes(std::unordered_set<const EmitterDefini
     std::size_t bytes = sizeof(*this) + vector_bytes(vertices) + vector_bytes(indices) + vector_bytes(parts) +
                         material_bytes(materials) + vector_bytes(tints) +
                         emitter_bytes(emitters, shared_clouds ? *shared_clouds : local_clouds,
-                                      shared_animations ? *shared_animations : local_animations);
+                                      shared_animations ? *shared_animations : local_animations) +
+                        vector_bytes(glows);
+    for (const MeshGlow& g : glows) bytes += g.model.size();
     return bytes;
 }
 

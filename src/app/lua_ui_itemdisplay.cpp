@@ -18,6 +18,7 @@
 #include "app/lua_ui.h"
 #include "app/lua_ui_record.h"
 #include "app/lua_ui_windows.h"
+#include "app/spell_ui.h"
 #include "app/ui_input.h"
 #include "core/log.h"
 #include "game/augments.h"
@@ -338,6 +339,11 @@ public:
             std::string solvent = host.conn ? host.conn->augment_solvent_text(static_cast<std::uint32_t>(window_key(host)))
                                             : std::string();
             if (!solvent.empty()) *out.text += solvent + "<BR>";
+            if (const auto* it = item(host);
+                it && (!host.find_option || host.find_option("item_show_id").value_or(1) != 0)) {
+                if (!out.text->empty() && !out.text->ends_with("<BR>")) *out.text += "<BR>";
+                *out.text += std::format("Item ID: {}<BR>", it->id);
+            }
             return;
         }
         if (id == "Hailstone_EvolvingFinalResult") {
@@ -580,17 +586,19 @@ private:
         auto now = net::GameConnection::now_ms();
         const net::GameConnection& c = *host.conn;
         const auto presentation_revision = c.server_ext().item_presentation_revision(c);
-        // The augments are part of the key: a refreshed item (same serial) with a new augment builds again at once.
-        std::string sig = std::to_string(it->item_class) + ":" + it->serial;
-        for (const auto& child : it->contents) sig += "/" + std::to_string(child.index) + ":" + std::to_string(child.item.id);
-        sig += "/c:" + std::to_string(game::class_names_revision()); // its class lists name a server's classes
-        if (it->is_evolving)
-            sig += std::format("/e:{}:{}:{}:{}:{}", it->evolving.final_item_id, it->evolving.evolve_level,
-                               it->evolving.evolve_max_level, it->evolving.progress, it->evolving.activated);
-        if (cached_presentation_revision_ != presentation_revision ||
-            (cached_ && (cached_id_ != it->id || cached_serial_ != sig))) { layout_.reset(); build_flags_ = 1; }
-        if (cached_ && cached_id_ == it->id && cached_serial_ == sig &&
-            cached_presentation_revision_ == presentation_revision && now - built_ms_ < 1000) return &*cached_;
+        // Spell Slot Details (the QoL tab), as the server's [qol] allows it (app/qol_policy.h), and its colours.
+        const bool extended = host.get_option ? host.get_option("show_extended_spell_data") > 0
+                                              : c.client_option(game::ClientOption::ShowExtendedSpellData);
+        const auto colors = spell_slot_colors(host.slot_colors, host.get_option);
+        // The key, compared field by field each frame (no string built): a new key builds again at once.
+        const bool same = cached_ && key_.matches(*it, extended, colors);
+        if (cached_presentation_revision_ != presentation_revision || (cached_ && !same)) {
+            layout_.reset();
+            build_flags_ = 1;
+        }
+        // Otherwise once a second: the display also reads the character (usable, compared), the level, the heading
+        // (a compass) and the server plugin's lines, which have no change signal to key on.
+        if (same && cached_presentation_revision_ == presentation_revision && now - built_ms_ < 1000) return &*cached_;
         // BuildItemInfo's 0x7b28a0 on the shown item (the stats-disabled bytes: game/augments.h), with
         // GetGameFeature(UseItem) and GetGameFeature(Ornament); the item's header slot is its ItemGlobalIndex.
         net::Item& shown = (*host.item_displays)[static_cast<std::size_t>(n_)];
@@ -605,6 +613,8 @@ private:
         ctx.player_classes = c.player_class_mask();
         ctx.modified = modified_;
         ctx.heading = host.in_game ? host.heading : -1.0f; // a compass item's direction
+        ctx.show_extended_spell_data = extended;
+        ctx.slot_colors = colors;
         const game::mechanics::Character* ch = host.character;
         std::uint32_t classes = ctx.player_classes;
         // A server's client may answer CanUseItem / CanEquipItem true for everything and write its own "Level
@@ -625,8 +635,7 @@ private:
         ctx.spells = &c.spell_table();
         ctx.db_string = [&c](std::uint32_t id, std::uint32_t type) { return c.strings().db_string(id, type); };
         cached_ = game::build_item_display(*it, ctx);
-        cached_id_ = it->id;
-        cached_serial_ = sig;
+        key_.store(*it, extended, colors);
         cached_presentation_revision_ = presentation_revision;
         built_ms_ = now;
         return &*cached_;
@@ -689,8 +698,47 @@ private:
     std::optional<game::ItemDisplayLayout> layout_;
     std::array<int, 2> size_{};
     int build_flags_ = -1; // a BuildItemInfo to do: its flags (1 SetItem, 0 the Modified button), -1 none
-    std::uint32_t cached_id_ = 0;
-    std::string cached_serial_;
+    // What the display was built from. The augments are in it (a refreshed item, same serial, with a new augment builds
+    // again at once), the server's class names (its class lists name them), Spell Slot Details and its colours, and an
+    // evolving item's state. Kept in place: a rebuild copies into the same strings and vector.
+    struct Key {
+        std::uint32_t id = 0;
+        std::uint8_t item_class = 0;
+        std::string serial;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> augments; // (index, item id)
+        std::uint64_t class_names = 0;
+        bool extended = false;
+        game::SpellSlotColors colors;
+        std::uint8_t evolving = 0;
+        net::EvolvingInfo evolve; // (only while evolving)
+
+        static bool same_evolve(const net::EvolvingInfo& a, const net::EvolvingInfo& b) {
+            return a.final_item_id == b.final_item_id && a.evolve_level == b.evolve_level &&
+                   a.evolve_max_level == b.evolve_max_level && a.progress == b.progress && a.activated == b.activated;
+        }
+        bool matches(const net::Item& it, bool ext, const game::SpellSlotColors& c) const {
+            if (id != it.id || item_class != it.item_class || serial != it.serial || extended != ext || colors != c ||
+                class_names != game::class_names_revision() || evolving != it.is_evolving ||
+                augments.size() != it.contents.size())
+                return false;
+            for (std::size_t i = 0; i < augments.size(); ++i)
+                if (augments[i].first != it.contents[i].index || augments[i].second != it.contents[i].item.id)
+                    return false;
+            return !evolving || same_evolve(evolve, it.evolving);
+        }
+        void store(const net::Item& it, bool ext, const game::SpellSlotColors& c) {
+            id = it.id;
+            item_class = it.item_class;
+            serial = it.serial;
+            augments.clear();
+            for (const auto& child : it.contents) augments.emplace_back(child.index, child.item.id);
+            class_names = game::class_names_revision();
+            extended = ext;
+            colors = c;
+            evolving = it.is_evolving;
+            evolve = it.is_evolving ? it.evolving : net::EvolvingInfo{};
+        }
+    } key_;
     std::uint64_t cached_presentation_revision_ = 0;
     std::int64_t built_ms_ = 0;
 };

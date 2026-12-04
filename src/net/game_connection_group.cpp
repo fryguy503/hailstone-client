@@ -937,6 +937,10 @@ void GameConnection::pet_command_words(const std::string& args) {
     bool other = t && t->id != world_.player_id;
     if (parsed->leader_target) {
         if (t && t->is_npc) target = t->id;
+    } else if (parsed->target_id != 0 && parsed->target_id != world_.player_id &&
+               world_.spawns.count(parsed->target_id)) {
+        // "/pet attack <spawn id>": Hailstone's extension (game::ParsedPetCommand::target_id).
+        target = parsed->target_id;
     } else if (!parsed->named_target.empty()) {
         // GetNearestSpawnMaybe with NAME, #NAME, a_NAME, #a_NAME.
         const glm::vec3 from = world_.player() ? world_.player()->position : glm::vec3(0.0f);

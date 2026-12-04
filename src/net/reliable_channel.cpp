@@ -164,16 +164,16 @@ std::int32_t reliable_give_time(ReliableChannel& ch, std::int64_t now, const Rel
     return wait;
 }
 
-void reliable_ack_one(ReliableChannel& ch, std::int64_t sequence, std::int64_t now) {
-    if (sequence < ch.oldest_unacked_seq || sequence >= ch.next_seq) return;
+std::optional<std::int32_t> reliable_ack_one(ReliableChannel& ch, std::int64_t sequence, std::int64_t now) {
+    if (sequence < ch.oldest_unacked_seq || sequence >= ch.next_seq) return std::nullopt;
     ReliableSlot& s = ch.slot(sequence);
-    if (!s.used) return;
+    if (!s.used) return std::nullopt;
     // Deliberate difference: the original (AckOne @0x8ccca0) takes an ack for a slot that holds a packet but has not
     // gone out yet (first_send 0), and its round trip from time 0 clamps to 0x7fffffff ms and wrecks the rtt. A server
     // acknowledges only what it received, so a stock one never sends such an ack (EQEmu's peer likewise ignores an ack
     // for a sequence not in its sent list, ReliableStreamConnection::Ack); it is ignored, and the packet is sent and
     // acknowledged as usual.
-    if (s.first_send == 0) return;
+    if (s.first_send == 0) return std::nullopt;
     ch.wake_time = 0;
     if (ch.window_full) {
         if (ch.congestion_window < ch.threshold) {
@@ -183,13 +183,17 @@ void reliable_ack_one(ReliableChannel& ch, std::int64_t sequence, std::int64_t n
             ch.congestion_window = (step > 1 ? step : 1) + ch.congestion_window;
         }
     }
+    std::optional<std::int32_t> sample;
     if (s.last_send == s.first_send) {
         std::int32_t elapsed = reliable_elapsed(now, s.first_send);
         ch.rtt = core::wrapped_div(static_cast<std::uint32_t>(elapsed) + static_cast<std::uint32_t>(ch.rtt) * 3, 4);
+        if (s.send_count == 1 && s.first_wire_send != 0)
+            sample = reliable_elapsed(now, s.first_wire_send);
     }
     ch.last_acked_first_send = s.first_send;
     s = ReliableSlot{};
     while (ch.oldest_unacked_seq < ch.next_seq && !ch.slot(ch.oldest_unacked_seq).used) ++ch.oldest_unacked_seq;
+    return sample && *sample >= 0 ? sample : std::nullopt;
 }
 
 std::int64_t reliable_widen(const ReliableChannel& ch, std::uint16_t sequence) {
@@ -198,14 +202,17 @@ std::int64_t reliable_widen(const ReliableChannel& ch, std::uint16_t sequence) {
     return ack;
 }
 
-void reliable_ack_all(ReliableChannel& ch, std::uint16_t sequence, std::int64_t now) {
+std::optional<std::int32_t> reliable_ack_all(ReliableChannel& ch, std::uint16_t sequence, std::int64_t now) {
     std::int64_t ack = reliable_widen(ch, sequence);
     if (ch.oldest_unacked_seq > ack) {
         ch.rtt += 400;
         if (ch.rtt >= ch.resend_delay_cap) ch.rtt = ch.resend_delay_cap;
-        return;
+        return std::nullopt;
     }
-    for (std::int64_t s = ch.oldest_unacked_seq; s <= ack; ++s) reliable_ack_one(ch, s, now);
+    std::optional<std::int32_t> newest;
+    for (std::int64_t s = ch.oldest_unacked_seq; s <= ack; ++s)
+        if (auto sample = reliable_ack_one(ch, s, now)) newest = sample;
+    return newest;
 }
 
 } // namespace hailstone::net

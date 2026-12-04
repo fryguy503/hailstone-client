@@ -55,7 +55,17 @@ struct HotButtonGlobals {
     std::uint8_t run_walk = 0;                // 0xddf670 __RunWalkState
     std::uint8_t toggle_89c = 0;              // 0xddf89c
     std::optional<float> controlled_speed;    // pinstControlledPlayer +0x7c; nullopt: none
+    // Hailstone (option buttons_while_casting), not RoF2's: while IsItemPending, a button that can neither cast, use
+    // an item nor use a skill (free_while_pending) is still pressed, and a social is pressed while stunned too; what
+    // it runs keeps its own checks. Off (the default here): RoF2's, every button is refused then.
+    bool free_while_pending = false;
 };
+
+// Whether a button of hotbutton type `type` can be pressed while IsItemPending with free_while_pending on: a social
+// (4; its lines are commands with their own checks), an action (6: who, invite, sit, windows), a pet command (8) or a
+// leadership ability (11). Attacks (1), skills (2, 3, 9), items (5, 12, 13), spell gems (7) and combat abilities
+// (10) stay refused.
+bool free_while_pending(std::uint8_t type);
 
 enum class HotButtonWindow : std::uint8_t { Options, Inventory, SpellBook };
 

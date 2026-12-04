@@ -11,6 +11,7 @@
 
 #include "core/character_copy.h"
 #include "core/character_files.h"
+#include "core/config.h"
 #include "scratch_dir.h"
 #include "ui/dev_screens.h"
 
@@ -231,4 +232,95 @@ TEST_CASE("Character copy: the server's last copy can still be undone when the l
     REQUIRE(undo_character_copy("box", r.backup, s.servers) >= 0);
     ui::select_profile(v, 0);
     CHECK(v.box.copy_backup.empty()); // undone: nothing left to undo
+}
+
+TEST_CASE("Character copy: Window and frame rate merges those keys into each target's own settings") {
+    Setup s;
+    const fs::path src = s.dir("World One", "Alpha");
+    write(src / "hailstone.ini", "window.x=100\nwindow.y=200\nwindow.width=1600\nwindow.height=900\n"
+                                 "window.maximized=0\ndisplay.window_mode=windowed\ndisplay.resolution=1600x900\n"
+                                 "display.max_fps=60\ndisplay.background_fps=10\ngraphics.render_scale=0.5\n"
+                                 "keys.forward=W\n");
+    // Beta has settings of its own; Delta has never played (no folder at all)
+    const fs::path beta = s.dir("World One", "Beta");
+    write(beta / "hailstone.ini", "window.x=5\ndisplay.max_fps=144\ngraphics.render_scale=1\nkeys.forward=Up\n");
+    const fs::path shared = s.scratch.path() / "hailstone.ini";
+    write(shared, "assets.dir=/games/eq\ngraphics.render_scale=0.75\nkeys.forward=E\ndisplay.max_fps=30\n");
+
+    const auto before_beta = read(beta / "hailstone.ini");
+    const CopyReport r = copy_character_settings("box", {"World One", "Alpha"},
+                                                 {{"World One", "Beta"}, {"World One", "Delta"}},
+                                                 static_cast<unsigned>(CopyPart::Window), s.backups,
+                                                 "20261203-120000", s.servers, shared);
+    CHECK(r.failed.empty());
+    CHECK(r.characters == 2);
+    CHECK(r.files == 2);
+
+    Config b;
+    REQUIRE(b.load(beta / "hailstone.ini"));
+    CHECK(b.get_int("window.x", 0) == 100); // the place too
+    CHECK(b.get_int("window.y", 0) == 200);
+    CHECK(b.get_int("window.width", 0) == 1600);
+    CHECK(b.get_string("display.resolution") == "1600x900");
+    CHECK(b.get_string("display.window_mode") == "windowed");
+    CHECK(b.get_int("display.max_fps", 0) == 60);
+    CHECK(b.get_int("display.background_fps", 0) == 10);
+    CHECK(b.get_string("graphics.render_scale") == "1"); // its other settings and keys stay its own
+    CHECK(b.get_string("keys.forward") == "Up");
+
+    // a character with no file yet starts from the shared settings that are not shared keys, as a first entry would
+    Config d;
+    REQUIRE(d.load(s.dir("World One", "Delta") / "hailstone.ini"));
+    CHECK(d.get_string("graphics.render_scale") == "0.75");
+    CHECK(d.get_string("keys.forward") == "E");
+    CHECK_FALSE(d.get("assets.dir").has_value());
+    CHECK(d.get_int("display.max_fps", 0) == 60);
+    CHECK(d.get_int("window.x", 0) == 100);
+
+    // nothing else of Alpha's went
+    CHECK(read(beta / "UI.ini") == "beta ui");
+    CHECK_FALSE(fs::exists(s.dir("World One", "Delta") / "UI.ini"));
+
+    // undo: Beta's file as it was, Delta's made file gone
+    REQUIRE(undo_character_copy("box", r.backup, s.servers) == 2);
+    CHECK(read(beta / "hailstone.ini") == before_beta);
+    CHECK_FALSE(fs::exists(s.dir("World One", "Delta") / "hailstone.ini"));
+}
+
+TEST_CASE("Character copy: with Client settings, Window and frame rate adds nothing more") {
+    Setup s;
+    const CopyReport r = copy_character_settings(
+        "box", {"World One", "Alpha"}, {{"World One", "Beta"}},
+        CopyPart::Settings | CopyPart::Window, s.backups, "20261203-120000", s.servers);
+    CHECK(r.files == 1);
+    CHECK(read(s.dir("World One", "Beta") / "hailstone.ini") == "alpha settings");
+    // a source with no window keys copies nothing for Window alone
+    write(s.dir("World One", "Alpha") / "hailstone.ini", "graphics.render_scale=0.5\n");
+    const CopyReport none = copy_character_settings("box", {"World One", "Alpha"}, {{"World Two", "Gamma"}},
+                                                    static_cast<unsigned>(CopyPart::Window), s.backups,
+                                                    "20261203-120001", s.servers);
+    CHECK(none.characters == 0);
+    CHECK(none.backup.empty());
+    CHECK_FALSE(fs::exists(s.dir("World Two", "Gamma") / "hailstone.ini"));
+}
+
+TEST_CASE("Character copy: a character not among the targets keeps every file as it was") {
+    Setup s;
+    // Gamma and an Epsilon with settings of its own are in the same set, but only Beta and the new Delta are picked
+    const fs::path epsilon = s.dir("World One", "Epsilon");
+    write(epsilon / "UI.ini", "epsilon ui");
+    write(epsilon / "hailstone.ini", "window.x=7\ndisplay.max_fps=30\n");
+    write(s.dir("World One", "Alpha") / "hailstone.ini", "window.x=100\ndisplay.max_fps=60\n");
+    const fs::path shared = s.scratch.path() / "hailstone.ini";
+    write(shared, "graphics.render_scale=0.75\n");
+    const auto gamma_before = snapshot(s.dir("World Two", "Gamma"));
+    const auto epsilon_before = snapshot(epsilon);
+    for (const unsigned parts : {kCopyAll, static_cast<unsigned>(CopyPart::Window)}) {
+        const CopyReport r = copy_character_settings("box", {"World One", "Alpha"},
+                                                     {{"World One", "Beta"}, {"World One", "Delta"}}, parts, s.backups,
+                                                     "20261203-130000", s.servers, shared);
+        CHECK(r.characters == 2);
+        CHECK(snapshot(s.dir("World Two", "Gamma")) == gamma_before);
+        CHECK(snapshot(epsilon) == epsilon_before);
+    }
 }

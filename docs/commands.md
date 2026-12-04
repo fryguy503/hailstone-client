@@ -60,7 +60,7 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
 | `/usercolor` | Chat colours: no argument shows the help page. |
 | `/chatfontsize <0..10>` | The active chat window's font size. |
 | `/clearchat`, `/clearallchat` | Empty the active chat window, or all of them. |
-| `/log [on\|off] [name]` | Log chat to a file in the character's folder: `eqlog_<character>_<server>.txt`, or `<name>_<character>_<server>.txt`, as the original names it (docs/layout.md). |
+| `/log [on\|off] [name]` | Log chat to a file in the character's folder: `eqlog_<character>_<server>.txt`, or `<name>_<character>_<server>.txt`, as the original names it (docs/layout.md). Hailstone: the on / off message shows the file's full path, not the bare name. |
 | `/secondslog [on\|off]` | Kept as a setting; nothing reads it, as in the original. |
 
 ## Information
@@ -100,7 +100,7 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
 | `/melody <gems>`, `/stopsong` | Twist songs; stop singing. |
 | `/discipline <name>`, `/stopdisc` | Use a discipline; end the active one. |
 | `/doability <n \| name>` | Use an ability or skill: button 1-10 of the Actions window, as RoF2, or (Hailstone's) a skill, discipline or activated AA by name (below). |
-| `/pet <command>` | Pet commands (attack, back off, follow, guard, sit and the rest). |
+| `/pet <command>` | Pet commands (attack, back off, follow, guard, sit and the rest). `/pet attack <name>` attacks the nearest spawn of that name; `/pet attack <spawn id>` attacks that spawn (Hailstone's extension, as scripts send it). |
 | `/shield`, `/shieldgroup` | Shield your target. |
 | `/targetgroupbuff [on\|off]`, `/tgb` | Group spells land on the target's group. |
 | `/xtarget [n \| show \| target \| set \| add \| remove \| auto]` | The extended target window: `/xtarget` alone prints the usage. |
@@ -113,7 +113,8 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
 
 `/doability <name>` uses the player's skill, discipline or activated AA of that name, in any case, as its Ability
 Book row uses it. A name more than one kind has is the skill's first, then the discipline's, then the AA's. A
-discipline's name may leave out its rank.
+discipline's name may leave out its rank. The name may be in double quotes (`/doability "Bash"`); quoted, even a
+number is a name.
 
 ## Movement and position
 
@@ -150,7 +151,7 @@ discipline's name may leave out its rank.
 | `/acompare`, `/aclearcompare` | Compare achievements with your target (a player within 20 units); clear the comparison. |
 | `/inspect`, `/open` | Inspect and open an adventure chest. |
 | `/reveal` | Ask the server to reveal your target, within 75 units. Stock EQEmu does not answer it. |
-| `/toggleinspect` | Allow or refuse being inspected. |
+| `/toggleinspect [on\|off]` | Set automatic inspection when right-clicking another player without opening the player menu. The choice is saved per character. With no argument, show the current setting. |
 | `/invwinlabels [on\|off]` | Labels in the inventory window. |
 
 ## Spells, abilities and progression
@@ -253,6 +254,7 @@ These are not in the original client.
 | `/perf` | The performance window. |
 | `/servermanagement` | Open the policy editor in the built-in Modern interface when the server enables it and your account meets the GM status threshold. |
 | `/debug_animinfo` | For finding animation faults: your target's (or your own) model and where its clips come from, what its upper and lower body play (time, cross-fade, `(lent)` for a clip borrowed from another model, `?` for one the model does not hold), and the bones the pose leaves at their rest frame (points left out). |
+| `/debug_gpulost` | For testing recovery from a graphics driver reset: the GPU device is treated as lost at the next frame, and the client rebuilds its graphics and loads the zone again as it would after a real reset (docs/research/device-loss.md). Not for scripts or plugins. |
 | `/chattabs [help]` | List Hailstone's chat tab commands. |
 | `/chattabs status` | List chat windows by ID and bracket the selected tab in each window. |
 | `/chattabs next`, `/chattabs prev` | Cycle through tabs in the current chat window. |
@@ -275,7 +277,7 @@ one, the server's add-on rules decide whether it may.
 | `/moveto loc <y> <x> [z] \| id [#] \| dist <n> \| off` | Walk in a straight line, without the mesh; it stops within 10 unless `dist` (or `mdist`, also inline after `loc` or `id`) set another distance. |
 | `/stick [<distance>] [behind] [id <#>]`, `/stick off`, `/stick pause`, `/stick unpause` | Stay with the target or a spawn. MQ2MoveUtils' `hold`, `snaproll`, `uw`, `delaystrafe`, `moveback` and `imsafe` are taken too (docs/navigation.md). |
 | `/target ...`, `/face ...` | Target or face by MacroQuest's spawn search (`/target` is above). |
-| `/mapfilter [help \| option [show\|hide\|on\|off] \| color R G B \| radius]` | MacroQuest's map filters: spawn types, colours, target lines, paths and circles, markers, vectors and custom spawn searches. `vanilla` shows only the map background, without labels, marks, routes or overlays; navigation keeps working. Settings are shared by every character; a custom search lasts until cleared or the client exits. `on`/`off` are aliases for `show`/`hide`. `targetpath` is Hailstone's own: it keeps a silent server path on the target (MQ2Map's only lets a right-click on a map label through), asked once the target has stayed selected for half a second and at most once a second. NPC marks follow the server's map policy (docs/plugins.md "Map policy"), and a server whose `[commands]` rules deny `/mapfilter` switches the saved options off while you play there. |
+| `/mapfilter [help \| option [show\|hide\|on\|off] \| color R G B \| radius]` | MacroQuest's map filters: spawn types, colours, target lines, paths and circles, markers, vectors and custom spawn searches. `vanilla` shows only the map background, without labels, marks, routes or overlays; navigation keeps working. Settings are shared by every character; a custom search lasts until cleared or the client exits. `on`/`off` are aliases for `show`/`hide`. `targetpath` is Hailstone's own: it keeps a silent server path on the target (MQ2Map's only lets a right-click on a map label through), asked once the target has stayed selected for half a second and at most once a second. NPC marks follow the server's map policy (docs/plugins.md "Map policy"), and a server whose `[commands]` rules deny `/mapfilter` switches the saved options off while you play there. The Options window's QoL tab has rows for two pairs of these filters (NPCs in consider colours; the target line), which set the same saved options. |
 | `/look <angle>` | Look up or down (MacroQuest's): 128 straight up, -128 straight down, 0 or nothing level. The look keys and Look Spring take it from there. |
 | `/keypress <command> [hold\|release]` | Press a key command by name. |
 | `/echo <text>` | Print a line to chat. As in MacroQuest, `\a` then a colour letter colours what follows (`\ayYellow \agGreen\ax`), `\n` breaks the line and `\\` is a backslash. A colour that comes from a `${...}` in a typed line (a server's text) does not colour. |
@@ -382,6 +384,16 @@ Display has **Tab Target Through Walls and Doors** and **Tab Target Off-Screen**
 
 The other bars' buttons, pages, potion belt slots and extended target slots have keys to bind but none by default.
 
+While a spell is cast, or another request waits on the server (an item click, memorizing), RoF2 refuses every hot
+button with "You can't use that command right now." Hailstone's option `buttons_while_casting` (hailstone.ini
+`game.buttons_while_casting`, Options > General "Hot Buttons While Casting", on by default) still presses the buttons
+that can neither cast, use an item nor use a skill: socials, actions (who, invite, sit, the windows), pet commands and
+leadership abilities (`game::free_while_pending`). A social's lines are commands, a plugin's or a script's too, and
+each keeps its own checks, so one that would cast or use an item is refused by that command. Spell gem, skill, combat
+ability, attack and item buttons stay refused. While stunned the option still presses a social, so its plugin and
+script commands run (each refuses on its own when it cannot act: the pet command, camp, a cast); every other button
+stays refused as in RoF2. Off, every hot button is refused in both cases as in RoF2. Commands a plugin or script sends by itself (`mq.cmd`) were never held by this check.
+
 ### Chat
 
 | Action | Key |
@@ -441,8 +453,10 @@ Housing item placement has its keys on Shift+Z, Shift+Q, Shift+W, Shift+E, Shift
 
 F10 toggles all in-game UI presentations, including addon windows, captions and selection/navigation overlays. Press it again to restore the interface; its window visibility and layout settings are retained. Remap **Toggle UI Display** in Options > Keys > Windows (either binding). Loading and pregame screens remain visible.
 
-Bound by default but doing nothing in Hailstone yet: F11 (network statistics), Alt+W (selector
-window), Alt+K (music player), Shift+Alt+R (release the mouse cursor), and the voice
+F11 toggles the **Network Bar**, which starts hidden. It uses the existing network statistics binding in Options > Keys.
+
+Bound by default but doing nothing in Hailstone yet: Alt+W (selector window),
+Alt+K (music player), Shift+Alt+R (release the mouse cursor), and the voice
 keys Num + and Ctrl+Tab (Hailstone has no voice chat).
 
 ### Fixed shortcuts

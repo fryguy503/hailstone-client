@@ -495,6 +495,8 @@ std::string_view spell_resist_type_desc(int resist) {
     }
 }
 
+int spell_min_level(const SpellData& spell) { return min_spell_level(spell); }
+
 std::int64_t spell_calc_value(int calc, std::int64_t base, std::int64_t max, int tick, int minlevel, int level) {
     if (calc == 0) return base;
     if (calc == 100) {

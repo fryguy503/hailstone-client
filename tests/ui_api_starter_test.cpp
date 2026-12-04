@@ -217,8 +217,9 @@ TEST_CASE("UI Options (gamepad): Hailstone's own options carry the tag on the Ad
         {"Game",
          {{"Anonymous", "anonymous"},
           {"Auto-inventory fills pack stacks first", "pack_stacks_first"},
-          {"Put down items while casting", "cast_put_down"}},
-         {"Auto-inventory fills pack stacks first", "Put down items while casting"},
+          {"Put down items while casting", "cast_put_down"},
+          {"Hot buttons while casting", "buttons_while_casting"}},
+         {"Auto-inventory fills pack stacks first", "Put down items while casting", "Hot buttons while casting"},
          {"Anonymous"}},
     };
     for (const auto& page : pages) {

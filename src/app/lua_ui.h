@@ -29,6 +29,7 @@
 #include "game/char_select_camera.h"
 #include "game/hotbuttons.h"
 #include "game/pet_buttons.h"
+#include "game/spell_slot_colors.h"
 #include "mq/tlo.h"
 #include "plugin/consent.h"
 #include "ui/ui_packs.h"
@@ -41,7 +42,7 @@ namespace hailstone { class GameDir; }
 namespace hailstone::assets { class CharacterLibrary; struct CharacterModel; }
 namespace hailstone::mq { class ScriptHost; class Registry; class MapFilters; class ChatTextFilters; struct Context; }
 namespace hailstone::ui {
-class UiTextures; class UiIni; struct ChatView; struct ServerSelectView; struct LoginView; struct BoxLaunchView; struct CharacterSelectView;
+class UiTextures; class UiIni; struct ChatView; struct ServerSelectView; struct LoginView; struct BoxLaunchView; struct BoxPickView; struct CharacterSelectView;
 struct CharacterCreateView;
 struct AddonPolicyView;
 namespace lua { class LuaUi; }
@@ -60,6 +61,7 @@ struct UiHost {
     std::function<std::vector<ui::UiPack>()> interface_list;
     std::function<ui::InterfaceStatus()> interface_status;
     net::GameConnection* conn = nullptr;   // the world / zone connection, null before login
+    float real_fps = 0.0f, real_frame_ms = 0.0f; // successful real presents; zero before measured
     // Wall-clock seconds for display timers; empty uses the system clock.
     std::function<std::int64_t()> unix_time;
     bool in_game = false;                  // a character is in the world
@@ -129,6 +131,9 @@ struct UiHost {
     // The options the options window changes, by name ("music", "effects", "realism": 0..100; "environment",
     // "combat_music": 0 / 1): hailstone.ini's audio.* keys.
     std::function<int(std::string_view option)> get_option;
+    // Spell Slot Details' colours as the player set them (Options > QoL; the client's QolOptions::slot_colors), read
+    // in place of the eight qol_color_* options (app/spell_ui.h spell_slot_colors). nullptr: read the options.
+    const game::SpellSlotColors* slot_colors = nullptr;
     std::function<void(std::string_view option, int value)> set_option;
     // The option by name, nullopt for one the client does not have (hs.Option), and the choices of one the client
     // lists (hs.OptionChoices: "resolution").
@@ -241,6 +246,9 @@ struct UiHost {
     // The Find window's Walk there: the navigator walks the player to the NPC (/nav id), the guide path showing;
     // "" when the walk started, else why not.
     std::function<std::string(std::uint32_t spawn)> walk_to;
+    // The QoL tab's Shift + click on a map's open ground (hs.MapWalkTo): the navigator walks the player to that world
+    // point, its height ignored on arrival; "" when the walk started, else why not.
+    std::function<std::string(const glm::vec3& world)> walk_to_point;
     const std::vector<glm::vec3>* guide_line = nullptr;
 
     // A quantity dialog a window opened (CQuantityWnd::Open with that window as the owner; the stack split's
@@ -427,6 +435,12 @@ struct UiHost {
     // its panel asked (ui::BoxLaunchAction as an int, and the row; the client takes it).
     ui::BoxLaunchView* box_launch = nullptr;
     std::optional<std::pair<int, int>> box_launch_action;
+    // Hailstone: the in-game Box Set window's sets (ui::BoxPickView; null outside the world), what it asked
+    // (ui::BoxPickAction as an int, and the index), and whether hs.BoxSets was read since the client last looked
+    // (the online states are read again only while the window reads them).
+    ui::BoxPickView* box_pick = nullptr;
+    std::optional<std::pair<int, int>> box_pick_action;
+    bool box_pick_asked = false;
     ui::CharacterSelectView* char_select = nullptr;
     std::optional<int> char_select_action;
     // Hailstone: the client's own character creation (ui::character_create_screen) drawn by a UI pack, the same way:
@@ -492,7 +506,7 @@ public:
     // Adds the functions to the `hs` table on the top of the stack.
     void register_functions(lua_State* L);
     // Once per frame before the scripts run (frame count, per-frame caches).
-    void begin_frame();
+    void begin_frame(bool has_ui_frame = true);
 
     // CTipWnd::Activate(tip, 0) on the context tip window (help\\tips\\ctx*.html; the table at 0xb503ac): false when
     // its options keep it hidden.

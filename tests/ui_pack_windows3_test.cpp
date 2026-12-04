@@ -4,6 +4,7 @@
 #include "ui_pack_session.h"
 #include "core/frame_sections.h"
 #include "game/counter_spas.h"
+#include "game/spells.h"
 #include "mq_test_world.h"
 
 TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and keeps separate character settings") {
@@ -32,11 +33,20 @@ TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and
         REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua, -1)));
     };
     run(R"lua(
-        local root = assert(hs.UI.menus.Cascades()[1])
-        for row, item in ipairs(root.items) do
-          if item.text == 'Buff & Song Bar Manager' then hs.UI.menus.CascadeClick(1, row); return end
+        local menu = hs.UI.menus
+        local submenu
+        for row, item in ipairs(assert(menu.Cascades()[1]).items) do
+          assert(item.text ~= 'Buff & Song Bar Manager')
+          if item.text == 'UI Managers' then
+            assert(item.kind == 'submenu')
+            submenu = row
+          end
         end
-        error('manager is missing from the EQ menu')
+        menu.CascadeHover(1, assert(submenu))
+        local items = assert(menu.Cascades()[2]).items
+        assert(#items == 1 and items[1].text == 'Buff & Song Bar Manager')
+        menu.CascadeClick(2, 1)
+        assert(#menu.Cascades() == 0)
     )lua");
     CHECK(s.api.shown("BuffSongBarManagerWindow"));
     s.frames(2);
@@ -58,9 +68,13 @@ TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and
         assert(#C.Presets == 13 and C.Sample(buffs, 'mixed')[4].slot == 5)
         full.trackTemplate = '{name} = 100%; {time}'
         full.trackX, full.good = -12, '#12AABB'
+        assert(full.timerBgOpacity == 50) -- the on-icon timer's box, half see-through
+        assert(full.hitsBgOpacity == 50)
+        full.timerBgOpacity, full.hitsBgOpacity = 35, 20
         assert(C.Write(songs, full) and ui.FlushSettings())
         local saved = C.Read(songs)
         assert(saved.trackTemplate == full.trackTemplate and saved.trackX == -12 and saved.good == '#12aabb')
+        assert(saved.timerBgOpacity == 35 and saved.hitsBgOpacity == 20)
         assert(saved.trackFillSource == 'status' and C.Read(buffs).trackFillSource == 'fixed')
         assert(C.Read(buffs).timer == 'off' and not C.HasCustom(buffs))
         local prior = C.Stored(songs)
@@ -70,6 +84,82 @@ TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and
     s.frames(2);
     for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
     CHECK(s.lua.load_status().errors.empty());
+}
+
+TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available editor") {
+    test::ScratchDir scratch("ui_pack_managers_menu");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Config config;
+    app::ActionsUi actions(config, dir / "hailstone.ini");
+    Session s(dir, "modern");
+    s.host.actions = &actions;
+    s.host.hot_buttons = &actions.hot_buttons();
+    s.lua.set_character_settings(dir / "character-modern.txt");
+    s.lua.set_entry_scripts({"menus.lua"});
+    s.frames(2);
+    auto run = [&](const char* code) {
+        INFO(code);
+        lua_State* lua = s.lua.state();
+        const int rc = luaL_dostring(lua, code);
+        REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+    };
+    auto toggle_menu = [&] { REQUIRE(s.api.click_child("EQMainWnd", "EQButton", "left")); };
+    toggle_menu();
+    run(R"lua(
+        local menu = hs.UI.menus
+        function managersRow()
+          for row, item in ipairs(assert(menu.Cascades()[1]).items) do
+            assert(item.text ~= 'Buff & Song Bar Manager' and item.text ~= 'Hotbar Manager'
+                and item.text ~= 'Unit Frame Manager')
+            if item.text == 'UI Managers' then return row end
+          end
+        end
+        assert(not managersRow())
+    )lua");
+    toggle_menu();
+    s.lua.set_entry_scripts({"menus.lua", "buffmanager.lua", "hotbar_manager.lua", "unit_frame_manager.lua"});
+    s.lua.rescan_for_test();
+    s.frames(2);
+    constexpr std::array window_names{
+        "Buff & Song Bar Manager##hailstone", "Hotbar Manager##hotbar-manager", "Unit Frame Manager##hailstone"
+    };
+    for (std::size_t i = 0; i < window_names.size(); ++i) {
+        CAPTURE(window_names[i]);
+        toggle_menu();
+        lua_pushinteger(s.lua.state(), static_cast<lua_Integer>(i + 1));
+        lua_setglobal(s.lua.state(), "managerChoice");
+        run(R"lua(
+            local menu = hs.UI.menus
+            local row = assert(managersRow())
+            assert(menu.Cascades()[1].items[row].kind == 'submenu')
+            menu.CascadeHover(1, row)
+            local items = assert(menu.Cascades()[2]).items
+            assert(#items == 3 and items[1].text == 'Buff & Song Bar Manager'
+                and items[2].text == 'Hotbar Manager' and items[3].text == 'Unit Frame Manager')
+            menu.CascadeClick(2, managerChoice)
+            assert(#menu.Cascades() == 0)
+        )lua");
+        s.frames(2);
+        const auto* window = ImGui::FindWindowByName(window_names[i]);
+        REQUIRE(window);
+        CHECK(window->Active);
+    }
+    for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
+    CHECK(s.lua.load_status().errors.empty());
+    s.host.trusted_ui = false;
+    toggle_menu();
+    run(R"lua(
+        local menu = hs.UI.menus
+        menu.CascadeHover(1, assert(managersRow()))
+        local items = assert(menu.Cascades()[2]).items
+        assert(#items == 1 and items[1].text == 'Unit Frame Manager')
+    )lua");
 }
 
 TEST_CASE("UI packs (modern): Buff and Song bars reuse the Lua records of stable effects") {
@@ -1882,11 +1972,11 @@ TEST_CASE("UI packs (modern): Hotbar Manager moves by its title and remembers it
 namespace {
 
 // Intercept widget bounds while leaving the native ImGui calls and their return values intact.
-struct HotbarManagerControls {
+struct ManagerControls {
     Session& session;
     lua_State* lua = session.lua.state();
 
-    explicit HotbarManagerControls(Session& current) : session(current) {
+    explicit ManagerControls(Session& current) : session(current) {
         run(R"lua(
             hotbarTestRects = {}
             hotbarTestText = {}
@@ -1989,7 +2079,7 @@ struct HotbarManagerFixture {
     Config config;
     app::ActionsUi actions{config, dir / "hailstone.ini"};
     Session session{dir, "modern"};
-    HotbarManagerControls controls{session};
+    ManagerControls controls{session};
 
     explicit HotbarManagerFixture(const std::string& tag) : scratch(tag) {
         ImGui::GetIO().IniFilename = nullptr;
@@ -2017,6 +2107,101 @@ struct HotbarManagerFixture {
 };
 
 } // namespace
+
+TEST_CASE("UI packs (modern): Buff Bar slot slider trims empty slots and keeps active effects") {
+    test::ScratchDir scratch("ui_pack_buff_slot_limit");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session session(dir, "modern");
+    const auto settings = dir / "character-modern.txt";
+    session.lua.set_character_settings(settings);
+    session.lua.set_entry_scripts({"buffmanager.lua", "buffs.lua"});
+    session.lua.set_setting("hud.buffManager.settings.BuffWindow",
+                            "slotNumbers=1;timer=off;anchor=top-left;");
+    session.api.show("BuffWindow", false);
+    session.api.show("BuffSongBarManagerWindow", true);
+    ManagerControls controls(session);
+    controls.run(R"lua(
+        local slider = ui.SliderInt
+        ui.SliderInt = function(label, value, min, max, ...)
+            local nextValue = slider(label, value, min, max, ...)
+            if label == '##buff-maxVisibleSlots' then
+                assert(min == 10 and max == 42)
+                slotLimitDrawnAt, slotLimitDisabled = ui.GetFrameCount(), ui.IsItemDisabled()
+            end
+            return nextValue
+        end
+    )lua");
+    session.frames(3);
+    controls.run("assert(modern_buff_config.Read('BuffWindow').maxVisibleSlots == 42)");
+    controls.click("##buff-group-Layout");
+    controls.click("Order and slots##Order and slots");
+    controls.run("assert(slotLimitDrawnAt == ui.GetFrameCount() and slotLimitDisabled)");
+    controls.click("Show empty slots##buff-emptySlots");
+    controls.run("assert(slotLimitDrawnAt == ui.GetFrameCount() and not slotLimitDisabled)");
+    controls.click("##buff-maxVisibleSlots", -1);
+    controls.run("assert(modern_buff_config.Read('BuffWindow').maxVisibleSlots == 42)");
+    controls.click("Apply draft##buff-apply");
+    std::ifstream input(settings);
+    REQUIRE(input);
+    const std::string saved{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    CHECK(saved.find("maxVisibleSlots=10;") != std::string::npos);
+    controls.click("Song Bar##buff-scope-ShortDurationBuffWindow");
+    controls.run("assert(slotLimitDrawnAt ~= ui.GetFrameCount())");
+    lua_pushinteger(session.lua.state(), game::kLongBuffSlots);
+    lua_setglobal(session.lua.state(), "lastBuffSlot");
+    controls.run(R"lua(
+        local C = modern_buff_config
+        local config = C.Read('BuffWindow')
+        assert(config.emptySlots and config.maxVisibleSlots == 10)
+        assert(C.Read('ShortDurationBuffWindow').maxVisibleSlots == nil)
+        visibleSlotLimit = config.maxVisibleSlots
+        assert(lastBuffSlot > visibleSlotLimit)
+        effectsForSlotLimit = { {slot = 3, name = 'Guard', ms = -1, good = true},
+                                {slot = lastBuffSlot, name = 'Ward', ms = -1, good = true} }
+        modern_buff_tray.LiveItems = function() return effectsForSlotLimit end
+        drawnBuffSlots, seenBuffSlots = {}, {}
+        local draw = ui.DrawText
+        ui.DrawText = function(x, y, r, g, b, a, value, ...)
+            local slot = tonumber(value)
+            if slot and not seenBuffSlots[slot] then
+                seenBuffSlots[slot] = true
+                drawnBuffSlots[#drawnBuffSlots + 1] = slot
+            end
+            return draw(x, y, r, g, b, a, value, ...)
+        end
+    )lua");
+    session.api.show("BuffSongBarManagerWindow", false);
+    session.api.show("BuffWindow", true);
+    session.frames(2);
+    controls.run(R"lua(
+        local slots = table.concat(drawnBuffSlots, ',')
+        assert(#drawnBuffSlots == visibleSlotLimit, slots)
+        for slot = 1, visibleSlotLimit - 1 do
+            assert(drawnBuffSlots[slot] == slot, slots)
+        end
+        assert(drawnBuffSlots[visibleSlotLimit] == lastBuffSlot, slots)
+        drawnBuffSlots, seenBuffSlots = {}, {}
+        effectsForSlotLimit = {}
+        for slot = lastBuffSlot - visibleSlotLimit, lastBuffSlot do
+            effectsForSlotLimit[#effectsForSlotLimit + 1] = {slot = slot, name = 'Ward', ms = -1, good = true}
+        end
+    )lua");
+    session.frames(1);
+    controls.run(R"lua(
+        local slots = table.concat(drawnBuffSlots, ',')
+        assert(#drawnBuffSlots == visibleSlotLimit + 1, slots)
+        for index, effect in ipairs(effectsForSlotLimit) do
+            assert(drawnBuffSlots[index] == effect.slot, slots)
+        end
+    )lua");
+    CHECK(session.lua.load_status().errors.empty());
+}
 
 TEST_CASE("UI packs (modern): Hotbar Manager fits every preview slot in HUD order") {
     struct RestoreScale {
@@ -2249,6 +2434,90 @@ TEST_CASE("UI packs (modern): Hotbar Manager Apply writes toolbar and bar edits 
     CHECK_FALSE(bar_two_visible());
     controls.run("assert(ui.GetSetting('hud.hotbar.2.showIn') == 'In combat')");
     CHECK(s.lua.load_status().errors.empty());
+}
+
+TEST_CASE("UI packs (modern): Hotbar Manager stages and saves Discipline and Actions settings independently") {
+    HotbarManagerFixture fixture("ui_pack_managed_action_windows");
+    auto& s = fixture.session;
+    const auto& controls = fixture.controls;
+    s.lua.set_entry_scripts({"actions.lua", "combatability.lua", "hotbar_manager.lua", "hotbuttons.lua"});
+    s.api.show("ActionsWindow", false);
+    s.api.show("CombatAbilityWnd", false);
+    REQUIRE(s.lua.set_setting("hud.pos.CombatAbilityWnd", "324,200"));
+    REQUIRE(s.lua.set_setting("hud.size.CombatAbilityWnd", "340,220"));
+    controls.run(R"lua(
+        local beginTab = ui.BeginTabItem
+        ui.BeginTabItem = function(label, ...)
+            local visible = beginTab(label, ...)
+            if label == 'Socials' then hotbarTestRects['Preview Socials'] = { ui.GetItemRect() } end
+            return visible
+        end
+    )lua");
+    s.frames(3);
+    for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
+    REQUIRE(s.lua.load_status().errors.empty());
+
+    controls.click("Discipline Window");
+    controls.click("Show cooldown overlay");
+    controls.click("Show cooldown timers");
+    controls.run(R"lua(
+        local S = dofile('lib/managed_action_windows.lua')
+        local discipline = S.get('CombatAbilityWnd')
+        assert(not discipline.overlay and not discipline.timers and S.dirty())
+        assert(ui.GetSetting('hud.actionWindow.CombatAbilityWnd.overlay', '') == '')
+    )lua");
+    controls.click("Actions");
+    controls.click("Preview Socials");
+    controls.run(R"lua(
+        assert(hotbarTestText['Page 1 of 10'] == ui.GetFrameCount())
+        assert(hs.UI.windows.TabPage('ActionsWindow', 'ACTW_ActionsSubwindows') == 0)
+    )lua");
+    controls.click("Show tile borders");
+    controls.click("Lock position");
+    controls.run(R"lua(
+        local S = dofile('lib/managed_action_windows.lua')
+        local actions = S.get('ActionsWindow')
+        assert(not actions.borders and actions.positionLocked)
+        assert(not S.get('CombatAbilityWnd').overlay)
+    )lua");
+    CHECK_FALSE(s.api.shown("ActionsWindow"));
+    CHECK_FALSE(s.api.shown("CombatAbilityWnd"));
+
+    controls.click("Revert");
+    controls.run(R"lua(
+        local S = dofile('lib/managed_action_windows.lua')
+        local discipline, actions = S.get('CombatAbilityWnd'), S.get('ActionsWindow')
+        assert(discipline.overlay and discipline.timers and actions.borders and not actions.positionLocked)
+        assert(not S.dirty())
+    )lua");
+
+    controls.click("Lock position");
+    controls.click("Discipline Window");
+    controls.click("Show cooldown overlay");
+    controls.click("Show cooldown timers");
+    controls.click("Apply changes");
+    const auto saved = fixture.saved_settings();
+    CHECK(saved.find("hud.actionWindow.CombatAbilityWnd.overlay=0\n") != std::string::npos);
+    CHECK(saved.find("hud.actionWindow.CombatAbilityWnd.timers=0\n") != std::string::npos);
+    CHECK(saved.find("hud.actionWindow.ActionsWindow.positionLocked=1\n") != std::string::npos);
+
+    s.api.show("HotbarManagerWindow", false);
+    s.frames(2);
+    s.api.show("HotbarManagerWindow", true);
+    s.frames(3);
+    controls.click("Discipline Window");
+    controls.click("Reset window");
+    controls.click("Apply changes");
+    CHECK(s.lua.setting("hud.pos.CombatAbilityWnd").empty());
+    CHECK(s.lua.setting("hud.size.CombatAbilityWnd").empty());
+    controls.run(R"lua(
+        local S = dofile('lib/managed_action_windows.lua')
+        local discipline = S.get('CombatAbilityWnd')
+        assert(discipline.overlay and discipline.timers and S.get('ActionsWindow').positionLocked)
+        assert(not S.dirty())
+    )lua");
+    REQUIRE(s.lua.load_status().errors.empty());
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 
 TEST_CASE("UI packs (modern): Place bars preserves live positions and lets the mouse move absolute and anchored bars") {
@@ -3821,6 +4090,128 @@ TEST_CASE("UI packs (modern): an item display draws the shown item's stats, and 
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Modern inventory can reuse a paint record while public slot snapshots stay independent") {
+    test::ScratchDir scratch("ui_pack_inventory_records");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    lua_State* L = s.lua.state();
+    auto run = [&](const char* code) {
+        const int rc = luaL_dostring(L, code);
+        REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
+    };
+    auto& inventory = net::GameConnectionTestAccess::inventory(s.conn);
+    const auto slot = net::ItemSlot::possessions(23);
+    net::Item item;
+    item.id = 1001;
+    item.name = "An unusually long inventory item name for a stable paint";
+    item.effects[net::kEffectClick].effect = 123;
+    item.effects[net::kEffectClick].extra[2] = 900;
+    item.effects[net::kEffectClick].extra[3] = 14;
+    REQUIRE(inventory.put(slot, item));
+    run(R"lua(
+        local get = hs.UI.inventory.Item
+        storage = { mine = 15, cooldown = 0.2, cooldownLeftMs = 50 }
+        local fresh = get(23)
+        assert(get(23, nil, storage) == storage and storage.mine == 15)
+        for k,v in pairs(fresh) do assert(storage[k] == v, k) end
+        for k,v in pairs(storage) do assert(k == "mine" or fresh[k] == v, k) end
+        local protected = setmetatable({}, {__metatable = false, __newindex = function() error("callback") end})
+        assert(get(23, nil, protected).id == fresh.id and next(protected) == nil)
+        assert(get(23, nil, false).id == fresh.id and fresh ~= get(23))
+        function repeatedReads()
+          for i = 1, 60 do assert(get(23, nil, storage) == storage) end
+        end
+
+        local items = dofile("lib/items.lua")
+        items.Slot = function(id, x, y, w, scale, item) painted = item end
+        function draw() return items.DrawInvSlot(23, nil, 0, 0, 32, 1) end
+        function publicSlot() return items.InvSlot(23, nil, 0, 0, 32, 1) end
+        first = publicSlot()
+        assert(first == painted and first ~= publicSlot())
+        assert(select("#", draw()) == 0)
+        drawRecord = painted
+        assert(drawRecord ~= first and drawRecord.id == first.id)
+        draw()
+        assert(painted == drawRecord)
+        local decorated = {id=777, name="hook result"}
+        hs.UI.inventory.Item = function() return decorated end
+        draw()
+        assert(painted == decorated)
+        hs.UI.inventory.Item = get
+        draw()
+        assert(painted == drawRecord and decorated.id == 777)
+        hs.UI.inventory.Item = function(...)
+          assert(select("#", ...) == 2)
+          return decorated
+        end
+        local preloaded = dofile("lib/items.lua")
+        preloaded.Slot = function(_, _, _, _, _, value) painted = value end
+        preloaded.DrawInvSlot(23, nil, 0, 0, 32, 1)
+        assert(painted == decorated)
+        hs.UI.inventory.Item = get
+        local original = items.InvSlot
+        local sawOverride = false
+        items.InvSlot = function(...)
+          assert(select("#", ...) == 7)
+          local fresh = original(...)
+          assert(fresh == painted and fresh ~= drawRecord and fresh ~= first)
+          sawOverride = true
+          return fresh
+        end
+        draw()
+        assert(sawOverride)
+        items.InvSlot = original
+        items.DrawInvSlot(23, nil, 0, 0, 32, 1, nil, items)
+        assert(painted ~= drawRecord and painted ~= first)
+        local replayed = false
+        local inherited = setmetatable({InvSlot = function(...) replayed = true return original(...) end}, {__index=items})
+        inherited.DrawInvSlot(23, nil, 0, 0, 32, 1, nil, inherited)
+        assert(replayed and painted ~= drawRecord and painted ~= first)
+    )lua");
+    lua_getglobal(L, "repeatedReads");
+    const auto before = s.lua.allocated_bytes();
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+    CHECK(s.lua.allocated_bytes() - before < 256);
+
+    auto revision = inventory.revision();
+    s.conn.set_item_recast_timer(nullptr, 150, 14);
+    run(R"lua(
+        draw()
+        assert(painted == drawRecord and painted.cooldownLeftMs > 0 and painted.cooldown ~= nil)
+        heldDuringCooldown = publicSlot()
+        assert(first.cooldownLeftMs == nil and heldDuringCooldown.cooldownLeftMs > 0)
+    )lua");
+    s.conn.reset_all_item_recast_timers();
+    CHECK(inventory.revision() == revision);
+    run("draw(); assert(painted.cooldown == nil and painted.cooldownLeftMs == nil and heldDuringCooldown.cooldown ~= nil)");
+    REQUIRE(inventory.take(slot).has_value());
+    run(R"lua(
+        draw()
+        assert(painted == nil and publicSlot() == nil)
+        assert(hs.Item(23, nil, storage) == nil and hs.Item(65536, nil, storage) == nil)
+        assert(storage.id == 1001 and storage.mine == 15)
+    )lua");
+    net::Item bag;
+    bag.id = 1002;
+    bag.name = "Different bag";
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    REQUIRE(inventory.put(slot, bag));
+    run(R"lua(
+        draw()
+        assert(painted == drawRecord and painted.id == 1002 and painted.bagSlots == 4)
+        assert(first.id == 1001 and first.bagSlots == 0 and heldDuringCooldown.id == 1001)
+        local latest = publicSlot()
+        assert(latest == painted and latest ~= drawRecord and latest.name == "Different bag")
+    )lua");
+}
+
 TEST_CASE("Modern bag tooltip shows the carried item's remaining recast") {
     test::ScratchDir scratch("ui_pack_item_recast_test");
     const auto dir = scratch.path();
@@ -3966,6 +4357,7 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
         ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
         {
             Session s(dir, pack);
+            if (pack == std::string_view("gamepad")) s.lua.set_entry_scripts({"itemdisplay.lua"});
             namespace mech = game::mechanics;
             mech::GameTables tables;
             tables.class_levels.parse("60^1^400^0^300^3^6^0.9^0^1.25\n");
@@ -3984,8 +4376,12 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
             mech::Character ch(sheet, tables, [](std::int32_t) -> const game::SpellData* { return nullptr; });
             ch.process_all_stats();
             s.host.character = &ch;
-            int option = 1;
-            s.host.find_option = [&](std::string_view o) -> std::optional<int> { return o == "item_compare" ? option : 1; };
+            int compare_option = 1;
+            std::optional<int> item_id_option;
+            s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+                if (o == "item_show_id") return item_id_option;
+                return o == "item_compare" ? compare_option : 1;
+            };
 
             net::Item helm = old_helm;
             helm.id = 1001;
@@ -4011,6 +4407,11 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
                 lua_settop(L, 0);
                 return b;
             };
+            // With the teal "Effect:" label (Spell Slot Details) a pack may draw the line in runs: the label, then
+            // the words.
+            auto seen_label_line = [&](const std::string& label, const std::string& last_word, const std::string& whole) {
+                return seen(whole) || (seen(label) && seen(last_word));
+            };
             s.frames(3);
             // The HP change for you beside the item's HP in the stat grid, not as a line of its own below it.
             const std::string heading = pack == std::string("modern") ? "vs your Old Helm (Head)"
@@ -4020,7 +4421,8 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
             CHECK(seen("60"));
             CHECK(seen("+50"));
             CHECK(seen("Gains Proc: Frost & Fire"));
-            CHECK(seen("Effect: Frost & Fire (Combat)"));
+            CHECK(seen_label_line("Effect:", "(Combat)", "Effect: Frost & Fire (Combat)"));
+            CHECK(seen("Item ID: 1001"));
             CHECK_FALSE(seen("+50 HP"));
             CHECK_FALSE(seen("+50 HP (" + std::to_string(ch.max_hp(true)) + " to " + std::to_string(ch.max_hp(true) + 50) + ")"));
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
@@ -4051,13 +4453,46 @@ TEST_CASE("UI packs: the item display compares the item with what you wear") {
                 REQUIRE(luaL_dostring(L, "ui.window('Compare tooltip test', function() end)") == LUA_OK);
             }
 
-            option = 0;
+            compare_option = 0;
             REQUIRE(luaL_dostring(L, "test_seen = {}") == LUA_OK);
             s.frames(2);
             CHECK_FALSE(seen(heading));
             CHECK_FALSE(seen("+50"));
             CHECK_FALSE(seen("Gains Proc: Frost & Fire"));
-            CHECK(seen("Effect: Frost & Fire (Combat)"));
+            CHECK(seen_label_line("Effect:", "(Combat)", "Effect: Frost & Fire (Combat)"));
+
+            item_id_option = 0;
+            REQUIRE(luaL_dostring(L, "test_seen = {}") == LUA_OK);
+            s.frames(1);
+            CHECK_FALSE(seen("Item ID: 1001"));
+            CHECK(seen_label_line("Effect:", "(Combat)", "Effect: Frost & Fire (Combat)"));
+
+            item_id_option = 1;
+            REQUIRE(luaL_dostring(L, "test_seen = {}") == LUA_OK);
+            s.frames(1);
+            CHECK(seen("Item ID: 1001"));
+
+            if (pack == std::string_view("gamepad")) {
+                auto& long_item = displays.front();
+                ++long_item.id;
+                for (int i = 0; i < 420; ++i) long_item.effects[net::kEffectProc].name += " Frost and fire";
+                s.frames(3);
+                auto* details = ImGui::FindWindowByName("Item Details");
+                REQUIRE(details);
+                REQUIRE(details->DC.ChildWindows.Size == 1);
+                const auto* content = details->DC.ChildWindows.front();
+                REQUIRE(content->ScrollMax.y > 0.0f);
+                ImGui::FocusWindow(details);
+                ImGui::GetIO().AddMousePosEvent(content->Pos.x + content->Size.x / 2,
+                                               content->Pos.y + content->Size.y / 2);
+                s.frames(2);
+                const auto* hovered = ImGui::GetCurrentContext()->HoveredWindow;
+                INFO((hovered ? hovered->Name : "No hovered window"));
+                REQUIRE(hovered == content);
+                ImGui::GetIO().AddMouseWheelEvent(0.0f, -100.0f);
+                s.frames(2);
+                CHECK(content->Scroll.y == content->ScrollMax.y);
+            }
         }
         ImGui::DestroyContext(ctx);
     }

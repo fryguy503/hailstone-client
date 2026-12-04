@@ -57,6 +57,25 @@ std::optional<Image> decode_texture(std::span<const std::byte> data, const Textu
 // read from the header alone; for tools and diagnostics.
 std::string describe_texture(std::span<const std::byte> data);
 
+// A decoder for a format the game's archives do not hold, added by an extension (core/extensions.h,
+// docs/extensions.md). decode_texture and describe_texture ask the registered decoders, in order, after the built-in
+// formats with a magic (DDS, PNG, BMP) and before TGA, which has none. `matches` looks at the first bytes only;
+// `decode` returns nullopt with *error set (or throws) for data it matched but cannot decode. Not the original's.
+struct TextureDecoder {
+    bool (*matches)(std::span<const std::byte> data) = nullptr;
+    std::optional<Image> (*decode)(std::span<const std::byte> data, const TextureOptions& options,
+                                   std::string* error) = nullptr;
+    std::string (*describe)(std::span<const std::byte> data) = nullptr;
+};
+
+// Adds `decoder` for every later decode: from any thread, before or while textures load. False when one of its
+// functions is missing or 8 are registered already.
+bool register_texture_decoder(const TextureDecoder& decoder);
+// How many are registered; and, for tests that add one of their own, dropping those after the first `count` (no
+// texture may decode meanwhile).
+std::size_t texture_decoder_count();
+void truncate_texture_decoders_for_tests(std::size_t count);
+
 // Decompresses a BCn image to RGBA8 (all mip levels): BC4 to (r, 0, 0, 255) and BC5 to (r, g, 0, 255), as the GPU
 // samples them. RGBA8 images are returned unchanged.
 Image to_rgba8(const Image& image);

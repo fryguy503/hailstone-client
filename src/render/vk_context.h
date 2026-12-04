@@ -218,6 +218,10 @@ public:
     // Its instance and device requirements are added here; one the GPU or the loader cannot meet, or that says no,
     // is dropped (logged), and External then falls back.
     VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler = nullptr);
+    // A context with no instance or device, lost from the start: what stands in while a lost device is made again
+    // (ClientApp::recover_device) and a try fails. Nothing can be drawn with it; destroying it destroys nothing.
+    struct Unusable {};
+    VkContext(platform::Window& window, Unusable) noexcept;
     ~VkContext();
     VkContext(const VkContext&) = delete;
     VkContext& operator=(const VkContext&) = delete;
@@ -229,9 +233,24 @@ public:
     std::optional<FrameInfo> begin_frame_commands();
     void begin_scene(const FrameInfo& frame, const glm::vec4& clear_color);
     void begin_overlay(const FrameInfo& frame);
-    // Copies the scene's colour and depth so far (the opaque world) for the water to refract and reflect, then goes
-    // on rendering into the scene target. At most once per frame, inside the scene.
-    void begin_translucent(const FrameInfo& frame);
+    // The screen-space HUD uses the same attachment format as the ordinary overlay. Refresh its transparent image
+    // between these calls, then blend it into the ordinary overlay at the HUD's place in the draw order.
+    bool hud_cache_supported() const {
+        return hud_cache_pipeline_ != VK_NULL_HANDLE && hud_cache_format_ == swapchain_format_ && !hud_cache_failed_;
+    }
+    bool hud_cache_valid() const { return hud_cache_valid_; }
+    // A swapchain rebuild can discard the HUD within begin_frame_commands, after the UI's paint decision.
+    bool hud_cache_refresh_pending() const { return resize_pending_ || surface_watch_ > 0; }
+    // The window's framebuffer size the swapchain was made for (its own extent may be the surface's currentExtent
+    // instead, for good on some desktops: render/swapchain_size.h).
+    VkExtent2D swapchain_made_for() const { return made_for_; }
+    void invalidate_hud_cache() { hud_cache_valid_ = false; }
+    bool begin_hud_cache(const FrameInfo& frame);
+    void end_hud_cache(const FrameInfo& frame);
+    void composite_hud_cache(const FrameInfo& frame);
+    // Copies opaque depth for translucent effects, plus colour when visible water needs it, then resumes rendering.
+    // At most once per frame, inside the scene.
+    void begin_translucent(const FrameInfo& frame, bool copy_color = true);
     // Snapshot opaque-world depth for projectors before actors are drawn. The
     // later translucent split can refresh both opaque color and depth.
     bool begin_depth_projectors(const FrameInfo& frame);
@@ -384,6 +403,17 @@ public:
     void retire_after_upload(std::uint64_t serial, std::function<void()> release);
     // Waits for the device to be idle; what was retired is released.
     void wait_idle();
+
+    // The device was lost (docs/research/device-loss.md): a call of this context's returned VK_ERROR_DEVICE_LOST.
+    // From then on nothing waits on the GPU: begin_frame_commands returns nullopt, end_frame submits nothing, uploads
+    // record nothing, wait_idle and retire release at once. The owner tears down what holds the device's objects and
+    // makes the context again.
+    bool device_lost() const { return device_lost_; }
+    // The call that found it, for the log.
+    const std::string& device_lost_reason() const { return device_lost_reason_; }
+    // /debug_gpulost: at the next begin_frame_commands, between frames, the device is waited for (really) and then
+    // taken as lost, so recovery can be tried without a GPU reset.
+    void simulate_device_lost();
     static constexpr VkDeviceSize kMaxStagingInFlight = VkDeviceSize{256} << 20;
     // The frame slot the next begin_frame_commands uses (per-frame resources picked before it, by the UI).
     std::uint32_t next_frame_slot() const { return frame_index_; }
@@ -522,7 +552,7 @@ private:
     void destroy_point_shadow_map();
     void write_water_descriptors();
     void begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color);
-    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color);
+    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section);
     bool scene_secondary_ = false; // set_scene_secondary
 
     platform::Window& window_;
@@ -578,6 +608,9 @@ private:
     Image create_target(VkFormat format, VkImageUsageFlags usage, VkSampleCountFlagBits samples,
                         VkImageAspectFlags aspect, VkExtent2D extent = {});
     void destroy_target(Image& image);
+    void begin_overlay_rendering(VkCommandBuffer cmd, VkImageView view, VkAttachmentLoadOp load, float clear_alpha);
+    void create_hud_cache();
+    void destroy_hud_cache();
     // One full-screen triangle of `pipeline` into all of `target` (`extent`), which is left readable by fragment
     // shaders; `push` is the pipeline's push constants.
     void draw_into(VkCommandBuffer cmd, const Image& target, VkExtent2D extent, VkPipeline pipeline,
@@ -636,6 +669,14 @@ private:
     std::array<Image, 2> pictures_{};
     Image generated_;
     Image overlay_;
+    Image hud_cache_; // transparent, at the window's pixel size, retained across real frames
+    VkDescriptorSet hud_cache_set_ = VK_NULL_HANDLE;
+    VkPipelineLayout hud_cache_layout_ = VK_NULL_HANDLE;
+    VkPipeline hud_cache_pipeline_ = VK_NULL_HANDLE;
+    VkFormat hud_cache_format_ = VK_FORMAT_UNDEFINED;
+    bool hud_cache_valid_ = false;
+    bool hud_cache_initialized_ = false; // invalidate_hud_cache discards pixels, not the Vulkan image layout
+    bool hud_cache_failed_ = false;
     std::unique_ptr<FrameGen> frame_gen_;
     std::uint32_t picture_index_ = 0;
     bool picture_ready_ = false;   // the last frame left its picture, at this size
@@ -689,6 +730,7 @@ private:
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
+    bool opaque_copies_initialized_ = false;
     std::array<Image, kBloomLevels> bloom_{};
     std::array<VkExtent2D, kBloomLevels> bloom_extent_{};
     bool scene_open_ = false; // rendering into the scene target is begun
@@ -784,6 +826,18 @@ private:
     bool recording_ = false; // frame frames_begun_ is being recorded (begun, not yet submitted)
     void recycle_upload(const Upload& u);
     void collect_retired();
+    // The destructor's work, also run when the constructor fails part way: what was made goes, the device first.
+    void destroy();
+    std::optional<FrameInfo> begin_frame_commands_impl();
+    FrameOutcome end_frame_impl(const FrameInfo& frame);
+    // Sets device_lost_ (once; logged) and lets go of everything waiting on the GPU.
+    void note_device_lost(std::string_view where);
+    // vkWaitForFences in slices of a second, logging once while the GPU does not answer: a hang that no GPU reset
+    // ends (TDR switched off) shows in the log. Only success or an error ends it (vk_check), never the time.
+    void wait_fence(VkFence fence, const char* what);
+    bool device_lost_ = false;
+    bool simulate_lost_pending_ = false; // simulate_device_lost, taken at the next begin_frame_commands
+    std::string device_lost_reason_;
     bool screenshots_supported_ = false; // the swapchain was made with TRANSFER_SRC
     std::filesystem::path screenshot_path_;
     std::uint32_t screenshot_max_width_ = 0;

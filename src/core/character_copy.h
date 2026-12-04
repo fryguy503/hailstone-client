@@ -25,14 +25,22 @@ enum class CopyPart : unsigned {
     Options = 8,    // options.ini
     Settings = 16,  // the character's hailstone.ini (its client settings and key bindings)
     Scripts = 32,   // scripts.ini (the Lua scripts started for the character)
+    // Hailstone: only the window and frame-rate keys of the character's hailstone.ini (copy_window_key), merged into
+    // the target's own file; its other settings and keys stay. Nothing more with Settings, which copies the whole file.
+    Window = 64,
 };
-constexpr unsigned kCopyAll = 63;
+constexpr unsigned kCopyAll = 127;
+
+// A key of a character's hailstone.ini that CopyPart::Window copies: the window's place, size and mode
+// (window.*, display.window_mode, display.resolution: a box window's own, core/config.h set_display_per_character)
+// and the frame rates (display.max_fps, display.background_fps).
+bool copy_window_key(std::string_view key);
 
 constexpr unsigned operator|(CopyPart a, CopyPart b) { return static_cast<unsigned>(a) | static_cast<unsigned>(b); }
 constexpr unsigned operator|(unsigned a, CopyPart b) { return a | static_cast<unsigned>(b); }
 
 // The files of `parts` that exist in the character folder `from` (file names as found there, sorted). Names are
-// matched ignoring case, as Windows does.
+// matched ignoring case, as Windows does. CopyPart::Window copies keys, not a file, and adds none.
 std::vector<std::string> copy_part_files(const std::filesystem::path& from, unsigned parts);
 
 struct CopyTarget {
@@ -52,10 +60,14 @@ struct CopyReport {
 // target that fails halfway gets back what it had. A target equal to the source (or listed twice) is skipped, a
 // target whose folder does not exist yet is created, and a file the source lacks is left alone in the target. The
 // source is only read. `stamp` names the backup folder (e.g. "20261129-153000"); when it exists, "-2", "-3"...
-// follow it.
+// follow it. CopyPart::Window (without Settings) sets the source's window keys in each target's hailstone.ini, backed
+// up as any file; a target without one gets a file that starts as `shared_settings`' (hailstone.ini's) keys that are
+// not shared, as a first entry would (core/config.h attach_character), so its other settings are not lost to
+// defaults.
 CopyReport copy_character_settings(std::string_view profile, const CopyTarget& from, const std::vector<CopyTarget>& to,
                                    unsigned parts, const std::filesystem::path& backups_root, std::string_view stamp,
-                                   const std::filesystem::path& servers = platform::servers_dir());
+                                   const std::filesystem::path& servers = platform::servers_dir(),
+                                   const std::filesystem::path& shared_settings = {});
 
 // A saved server's backups: servers/<id>/copy-backups (docs/layout.md "Box sets").
 std::filesystem::path copy_backups_dir(std::string_view id,

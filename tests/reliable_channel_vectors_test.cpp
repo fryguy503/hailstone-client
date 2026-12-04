@@ -172,15 +172,18 @@ TEST_CASE("reliable channel: acknowledgements blend the round trip and grow it o
         auto& d = ch.slot(s);
         d.used = true;
         d.first_send = d.last_send = 1000;
+        d.first_wire_send = 1050;
+        d.send_count = 1;
         d.length = 10;
     }
     ch.slot(1).last_send = 1500; // sent twice: no blend
-    reliable_ack_all(ch, 1, 1200);
+    ch.slot(1).send_count = 2;
+    CHECK(reliable_ack_all(ch, 1, 1200) == 150); // from the wire send, excluding the retransmitted slot
     CHECK(ch.rtt == (200 + 3 * 800) / 4); // seq 0 blended, seq 1 not
     CHECK(ch.oldest_unacked_seq == 2);
     CHECK(ch.last_acked_first_send == 1000);
     std::int32_t before = ch.rtt;
-    reliable_ack_all(ch, 0, 1300); // duplicate
+    CHECK_FALSE(reliable_ack_all(ch, 0, 1300)); // duplicate
     CHECK(ch.rtt == before + 400);
     // T = min(1.25 rtt + 300, 8000): the first resend of a fresh channel comes 1300 ms after the send.
     ReliableChannel fresh;
@@ -193,21 +196,25 @@ TEST_CASE("reliable channel: an ack for a packet that never went out is ignored"
     ReliableChannel ch;
     ch.slots.resize(8);
     ch.next_seq = 2;
-    ch.slot(0) = {.used = true, .first_send = 1000, .last_send = 1000, .length = 10};
+    ch.slot(0) = {
+        .used = true, .first_send = 1000, .last_send = 1000, .send_count = 1, .length = 10, .first_wire_send = 1050
+    };
     ch.slot(1) = {.used = true, .length = 10};
-    reliable_ack_one(ch, 1, 50000);
+    CHECK_FALSE(reliable_ack_one(ch, 1, 50000));
     CHECK(ch.rtt == 800);
     CHECK(ch.slot(1).used);
     CHECK(ch.oldest_unacked_seq == 0);
     // A cumulative ack over both takes the sent one only.
-    reliable_ack_all(ch, 1, 1200);
+    CHECK(reliable_ack_all(ch, 1, 1200) == 150);
     CHECK(ch.rtt == (200 + 3 * 800) / 4);
     CHECK_FALSE(ch.slot(0).used);
     CHECK(ch.slot(1).used);
     CHECK(ch.oldest_unacked_seq == 1);
     // Once it has gone out, its ack counts.
     ch.slot(1).first_send = ch.slot(1).last_send = 1300;
-    reliable_ack_one(ch, 1, 1400);
+    ch.slot(1).first_wire_send = 1350;
+    ch.slot(1).send_count = 1;
+    CHECK(reliable_ack_one(ch, 1, 1400) == 50);
     CHECK_FALSE(ch.slot(1).used);
     CHECK(ch.oldest_unacked_seq == 2);
 }

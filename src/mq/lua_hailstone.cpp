@@ -335,6 +335,10 @@ public:
         }
         return out;
     }
+    // The script answers only through these hooks (map_visible's and map_spawn's own guards).
+    bool map_hooks(const net::GameConnection&) const override {
+        return (active() && (s_->caps & plugin::kCapUi) && has("map_visible")) || has("map_spawn");
+    }
     bool map_visible(const net::GameConnection&, const game::Spawn& spawn, std::uint32_t purpose) const override {
         if (!active() || !(s_->caps & plugin::kCapUi) || !hook("map_visible")) return true;
         push_spawn(L(), spawn);

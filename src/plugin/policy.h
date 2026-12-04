@@ -253,6 +253,39 @@ struct TloRules {
     }
 };
 
+// [qol]: the Options window's QoL tab features (game/qol_options.h, docs/dev-ui.md "QoL tab"), each on unless the
+// server turns it off. Off, the feature stops on that server while the player's own choice is kept for others.
+struct QolRules {
+    bool npc_level = true;          // npc_level: an NPC's level after its name
+    bool npc_class = true;          // npc_class: an NPC's class after its name
+    bool spell_slot_details = true; // spell_slot_details: Show extended spell data's lines
+    bool buff_slot_details = true;  // buff_slot_details: a buff or song tooltip's effect slots
+    bool map_npcs = true;           // map_npcs: NPCs on the map (the NPC and NPCConColor map filters)
+    bool map_target_line = true;    // map_target_line: the line to the target (the TargetLine map filter)
+    bool map_click_target = true;   // map_click_target: a click on an NPC's map mark targets it
+    bool map_shift_nav = true;      // map_shift_nav: Shift + click on the map walks there
+    bool all_on() const {
+        return npc_level && npc_class && spell_slot_details && buff_slot_details && map_npcs && map_target_line &&
+               map_click_target && map_shift_nav;
+    }
+};
+
+// The [qol] keys, in the order above, with their fields.
+struct QolRuleKey {
+    std::string_view key;
+    bool QolRules::*field;
+};
+inline constexpr QolRuleKey kQolRuleKeys[] = {
+    {"npc_level", &QolRules::npc_level},
+    {"npc_class", &QolRules::npc_class},
+    {"spell_slot_details", &QolRules::spell_slot_details},
+    {"buff_slot_details", &QolRules::buff_slot_details},
+    {"map_npcs", &QolRules::map_npcs},
+    {"map_target_line", &QolRules::map_target_line},
+    {"map_click_target", &QolRules::map_click_target},
+    {"map_shift_nav", &QolRules::map_shift_nav},
+};
+
 // The server's rules: its hailstone.cfg, or none.
 struct Rules {
     bool configured = false; // false: no hailstone.cfg, no rules
@@ -281,6 +314,7 @@ struct Rules {
     // [movement] solid_ladders: the player's movement meets a ladder as one solid slab, not its rails and rungs
     // (game/zone_ladders.h, CollisionMesh::set_solid_ladders).
     bool solid_ladders = true;
+    QolRules qol; // [qol]
     // [web] allow: the hosts scripts and plugins may open (and those below them); empty: any (core/web_url.h).
     std::vector<std::string> web_allow;
     // [addons] suggest: add-ons the server suggests to its players (docs/addons.md "Suggested add-ons"), as

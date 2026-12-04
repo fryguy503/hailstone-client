@@ -9,20 +9,21 @@
 -- drop on an action bar (hs.PickUp), as on the stock window.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
-local tiles = dofile("lib/hudx_tiles.lua")
 local W = dofile("lib/widgets.lua")
+local Actions = dofile("lib/actions_window.lua")
+local Settings = dofile("lib/managed_action_windows.lua")
 local T = hud.T
-local C = T.color
 local WINDOW = "ActionsWindow"
 local TABS = "ACTW_ActionsSubwindows"
 
 local ORD = { "First", "Second", "Third", "Fourth", "Fifth", "Sixth" }
 local DRAG = "Drag onto an action bar to make a hot button"
 
-local function hint(text)
+local function hint(text, colors)
+  local faint = (colors or T.color).faint
   ui.PushFont(T.font.small)
   ui.PushTextWrapPos(0)
-  ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, text)
+  ui.TextColored(faint[1], faint[2], faint[3], 1, text)
   ui.PopTextWrapPos()
   ui.PopFont()
 end
@@ -41,13 +42,8 @@ local MAIN_TILES = {
   mainTile("AMP_EndFindButton", "End Find", "Stop showing the path"),
   mainTile("AMP_CampButton", "Camp", "Sit down and log out"),
 }
-local MAIN_GRID = { minW = 92, h = 32 }
-local ABILITY_GRID = { minW = 120, h = 34 }
-local COMBAT_GRID = { minW = 120, h = 40 }
-local SOCIAL_GRID = { minW = 96, h = 30 }
-
-local function mainPage(s)
-  tiles.Grid(WINDOW, MAIN_TILES, MAIN_GRID)
+local function mainPage(settings, s, colors)
+  Actions.Grid(WINDOW, MAIN_TILES, "main", settings, s, colors)
 end
 
 -- A button's tile, kept while the name on it is the same (its tooltip is made from the name). make(id, name) -> tile.
@@ -82,7 +78,7 @@ end
 local abilityLists = { AAP_ = {}, ACP_ = {} }
 
 -- The ability buttons of a page: the skill on each, or an empty tile that picks one.
-local function abilityTiles(prefix, count)
+local function abilityTiles(prefix, count, settings, s, colors)
   local list, ids = abilityLists[prefix], ABILITY_IDS[prefix]
   local filled = 0
   for i = 1, count do
@@ -92,15 +88,15 @@ local function abilityTiles(prefix, count)
     list[i] = cachedTile(id, name, abilityTile)
   end
   for i = count + 1, #list do list[i] = nil end
-  tiles.Grid(WINDOW, list, ABILITY_GRID)
+  Actions.Grid(WINDOW, list, "abilities", settings, s, colors)
   return filled
 end
 
-local function abilitiesPage(s)
-  local n = abilityTiles("AAP_", 6)
+local function abilitiesPage(settings, s, colors)
+  local n = abilityTiles("AAP_", 6, settings, s, colors)
   ui.Dummy(0, 2 * s)
   hint(n == 0 and "Put your skills (Sneak, Hide, Forage, Begging...) on these buttons." or
-    "Right-click a button to change its skill.")
+    "Right-click a button to change its skill.", colors)
 end
 
 local RANGE_TILE = { "ACP_RangeAttackButton", "Range Attack", { drag = true, tooltip = "Fire your ranged weapon\n" .. DRAG } }
@@ -112,15 +108,15 @@ local COMBAT_OFF = {
   { "ACP_MeleeAttackButton", "Melee Attack", { drag = true, tooltip = MELEE_TIP } }, RANGE_TILE,
 }
 
-local function combatPage(s)
+local function combatPage(settings, s, colors)
   local _, melee = API.windows.ChildState(WINDOW, "ACP_MeleeAttackButton")
-  tiles.Grid(WINDOW, melee and COMBAT_ON or COMBAT_OFF, COMBAT_GRID)
+  Actions.Grid(WINDOW, melee and COMBAT_ON or COMBAT_OFF, "combat", settings, s, colors)
   ui.Dummy(0, 2 * s)
-  W.Heading("Combat abilities")
-  local n = abilityTiles("ACP_", 4)
+  Actions.CombatHeading(colors)
+  local n = abilityTiles("ACP_", 4, settings, s, colors)
   ui.Dummy(0, 2 * s)
   hint(n == 0 and "Put your combat skills (Kick, Bash, Taunt...) on these buttons." or
-    "Right-click a button to change its skill.")
+    "Right-click a button to change its skill.", colors)
 end
 
 local SOCIAL_IDS = {}
@@ -129,12 +125,13 @@ local socialList = {}
 local PREV_OPTS, NEXT_OPTS = { tooltip = "Previous page" }, { tooltip = "Next page" }
 local PAGE_TEXT = {} -- "Page n of 10" by the page label
 
-local function socialsPage(s)
+local function socialsPage(settings, s, colors)
   -- the page arrows and number
   local page = W.Text(WINDOW, "ASP_CurrentSocialPageLabel")
   local x, y = ui.GetCursorScreenPos()
   local w = ui.GetContentRegionAvail()
   local bh, bw = 24 * s, 30 * s
+  PREV_OPTS.colors, NEXT_OPTS.colors = colors, colors
   if T.Button("##socleft", x, y, x + bw, y + bh, s, "<", PREV_OPTS) then
     API.windows.ClickChild(WINDOW, "ASP_SocialPageLeftButton", "left")
   end
@@ -147,7 +144,8 @@ local function socialsPage(s)
     pageText = "Page " .. (page ~= "" and page or "1") .. " of 10"
     PAGE_TEXT[page] = pageText
   end
-  T.Text(x + w / 2, y + (bh - th) / 2, pageText, C.text, T.font.small, "center")
+  local C = colors or T.color
+  T.Text(x + w / 2, y + (bh - th) / 2, pageText, C.text, T.font.small, "center", nil, C.textShadow)
   ui.SetCursorScreenPos(x, y)
   ui.Dummy(w, bh + 4 * s)
   local filled = 0
@@ -157,31 +155,26 @@ local function socialsPage(s)
     if name ~= "" then filled = filled + 1 end
     socialList[i] = cachedTile(id, name, socialTile)
   end
-  if filled == 0 then hint("No socials on this page.") end
+  if filled == 0 then hint("No socials on this page.", colors) end
   ui.Dummy(0, 2 * s)
-  tiles.Grid(WINDOW, socialList, SOCIAL_GRID)
+  Actions.Grid(WINDOW, socialList, "socials", settings, s, colors)
 end
 
 local PAGES = { [0] = mainPage, [1] = abilitiesPage, [2] = combatPage, [3] = socialsPage }
-local TAB_PAGES = { { "Main", 0 }, { "Abilities", 1 }, { "Combat", 2 }, { "Socials", 3 } }
-local testTab = false
 
 local OPTS = {
   size = function() return 300, 290 end,
   resizable = { 200, 180 },
+  managedSettings = Settings.get,
 }
 
-local function body(x, y, w, h, s)
-  if not testTab then -- testing: test.tab.ActionsWindow.ACTW_ActionsSubwindows=n opens page n once
-    testTab = true
-    local t = tonumber(ui.GetSetting("test.tab." .. WINDOW .. "." .. TABS) or "")
-    if t then API.windows.SetTabPage(WINDOW, TABS, t) end
+local function body(x, y, w, h, s, settings, colors)
+  local page = W.Tabs(WINDOW, TABS, Actions.tabs)
+  if ui.BeginChild("##actionspage", 0, 0, false) then
+    ui.Dummy(0, 2 * s)
+    local draw = PAGES[page] or mainPage
+    draw(settings, s, colors)
   end
-  local page = W.Tabs(WINDOW, TABS, TAB_PAGES)
-  ui.BeginChild("##actionspage", 0, 0, false)
-  ui.Dummy(0, 2 * s)
-  local draw = PAGES[page] or mainPage
-  draw(s)
   ui.EndChild()
 end
 

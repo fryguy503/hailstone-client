@@ -19,7 +19,6 @@ BoxSet raid() {
     s.delay = 7;
     s.max_loading = 6;
     s.launcher = true;
-    s.arrange = true;
     s.background_fps = -1;
     s.relaunch = true;
     s.entries.push_back({"tank1", "Server One", "Bigtank", "tanks", true, false});
@@ -47,7 +46,6 @@ TEST_CASE("Box sets: the file keeps every set, its options and its entries") {
     CHECK(r.delay == 7);
     CHECK(r.max_loading == 6);
     CHECK(r.launcher);
-    CHECK(r.arrange);
     CHECK(r.background_fps == -1);
     CHECK(r.relaunch);
     REQUIRE(r.entries.size() == 2);
@@ -175,4 +173,12 @@ TEST_CASE("Box status: a window's status and the launcher's commands go through 
     CHECK(box_state_loading(BoxWindowState::Entering));
     CHECK_FALSE(box_state_loading(BoxWindowState::InWorld));
     CHECK_FALSE(box_state_loading(BoxWindowState::CharacterSelect));
+}
+
+TEST_CASE("Box sets: an old set's arrange key is ignored and not written again") {
+    const BoxSets old = parse_box_sets("[Set:Old]\narrange=1\nrelaunch=1\nentry1=alpha|||\n");
+    REQUIRE(old.sets.size() == 1);
+    CHECK(old.sets[0].relaunch);
+    REQUIRE(old.sets[0].entries.size() == 1);
+    CHECK(box_sets_text(old).find("arrange") == std::string::npos);
 }

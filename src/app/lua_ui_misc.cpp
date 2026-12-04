@@ -161,6 +161,9 @@ public:
             out.enabled = layout.enabled(b); // the constructor disables all; SyncHotButtonStates enables the held ones
             out.action = true;               // the constructor's bAction: the right button reaches a disabled one
             if (int i = layout.command_of(b); i >= 0) out.checked = pet_command_checked(c, layout, i);
+        } else if (id == "PetHPGauge") {
+            const auto focused = c.pets().focused;
+            out.checked = focused != 0 && c.target() == focused;
         } else if (int n = index_after(id, "PetBuff"); n >= 0) {
             const auto& buffs = c.pet_buffs();
             if (n >= static_cast<int>(buffs.size())) {

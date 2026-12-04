@@ -38,6 +38,7 @@
 #include "audio/audio_system.h"
 #include "core/asset_folder.h"
 #include "core/config.h"
+#include "core/extensions.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "core/wipe.h"
@@ -126,6 +127,7 @@ struct Options {
     float grass_density = 100.0f;                 // --grass-density: how thick the lawn is, percent
     std::optional<glm::vec3> flora_push;          // --flora-push: a foot the viewer's flora bends away from
     std::optional<std::string> textures; // --textures DIR: replacement textures (assets/texture_overrides.h)
+    bool no_relief = false;              // --no-relief: a pack's height maps not drawn in relief (display.relief)
     bool no_material_maps = false;       // --no-material-maps: a pack's colour without its normal and roughness maps
     int time_type = -1;           // viewer OP_NewZone time_type; -1: 1 with a sky, 0 without
     int vision = 0;               // --vision: 1 infravision, 2 ultravision (the race's innate)
@@ -247,7 +249,7 @@ void usage() {
         "                     shot <file>, state, close, droplink; app/input_script.h; a virtual pad is attached; testing)\n"
         "  --window-size WxH  the window's size in pixels (default: the client's window as it last closed, else\n"
         "                     1280x720; a --window-size run does not save its window)\n"
-        "  --window-rect X,Y,W,H  the window's place and size (a box set's grid); not saved either\n"
+        "  --window-rect X,Y,W,H  the window's place and size; not saved either\n"
         "  --minimized        start the window minimized\n"
         "  --background-fps N display.background_fps for this run (-1: draw nothing while another window has the\n"
         "                     focus)\n"
@@ -286,8 +288,8 @@ void usage() {
         "  --lighting MODE    classic (the original's vertex lighting, default), smooth (the classic, per pixel),\n"
         "                     modern (docs/graphics.md) or none (full-bright; the viewer only)\n"
         "                     The client takes --lighting, --msaa, --tonemap, --exposure, --shadows, --light-shadows,\n"
-        "                     --no-ao, --depth-prepass, --bloom, --render-scale, --sharpness, --upscaler, --frame-gen\n"
-        "                     and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
+        "                     --no-ao, --depth-prepass, --no-relief, --bloom, --render-scale, --sharpness, --upscaler,\n"
+        "                     --frame-gen and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
         "                     in the Options window takes over and is saved); their defaults are the viewer's\n"
         "  --msaa N           samples per pixel (1, 2, 4, 8; default 4)\n"
         "  --tonemap NAME     none, agx, aces or soft (default: agx with --lighting modern, soft with smooth,\n"
@@ -297,6 +299,7 @@ void usage() {
         "  --light-shadows N  how many lights cast shadows (0 off; default 8, at most 8), modern\n"
         "  --no-ao            no screen-space ambient occlusion (--lighting modern)\n"
         "  --depth-prepass    draw the opaque geometry depth-only first, then colour it (--lighting modern)\n"
+        "  --no-relief        a texture pack's height maps not drawn in relief (--lighting modern)\n"
         "  --gpu-timing       viewer, with --frames: log each pass's mean GPU time over the timed frames\n"
         "  --bloom N          bloom strength 0..1 (--lighting modern; default 0.5)\n"
         "  --render-scale P   draw the 3D view at P percent of its size (33..100) and upscale it (--upscaler)\n"
@@ -354,7 +357,8 @@ void usage() {
         "                     dag 0xe; size=S in a model's look gives it its own spawn size;\n"
         "                     --spell-effect N [--spell-stage S]: replay spellsnew.eff effect N's stage S\n"
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
-        "                     density and opacity\n"
+        "                     density and opacity; --spell-id N plays it as EQ spell N (an M2 pack's\n"
+        "                     [spell N] looks)\n"
         "  --ui-demo SCREEN   developer UI demo: login, servers, chars, nochars, loading, game, items,\n"
         "                     client-chat, client-chat-expanded, hotbar-manager, unit-frames,\n"
         "                     buff-song-manager, buff-song-presets, buff-song-positions, buff-song-overlay,\n"
@@ -370,6 +374,9 @@ void usage() {
         "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"
         "                     that match from run to run: the wind, water and sky at the same moment)\n"
+        "  --record DIR       model viewer: save each frame as DIR/frame_00000.png ... (--record-every N: every\n"
+        "                     Nth; --record-width W: frames wider shrunk by a whole factor to fit, quicker to\n"
+        "                     save); with --frame-dt and --frames, a clip to make a video of (ffmpeg)\n"
         "  --fly X Y Z        viewer: the camera flies X Y Z units a second (with --frame-dt, frame N of one run\n"
         "                     and N+1 of another are two frames of the flight: flicker in motion)\n"
         "  --pan D            viewer: the camera turns D degrees a second (positive to the left; with --frame-dt,\n"
@@ -514,6 +521,8 @@ Options parse_args(int argc, char** argv) {
             o.grass_density = std::strtof(argv[++i], nullptr);
         } else if (arg("--no-ao")) {
             o.scene.ambient_occlusion = false;
+        } else if (arg("--no-relief")) {
+            o.no_relief = true;
         } else if (arg("--gpu-timing")) {
             o.gpu_timing = true;
         } else if (arg("--depth-prepass")) {
@@ -607,7 +616,7 @@ Options parse_args(int argc, char** argv) {
             std::sscanf(argv[++i], "%dx%d", &o.window_width, &o.window_height);
             o.window_size_given = true;
         } else if (arg("--window-rect")) {
-            // X,Y,W,H: the window's place and size (a box set's grid), not saved
+            // X,Y,W,H: the window's place and size, not saved
             need(1);
             int x = 0, y = 0, w = 0, h = 0;
             if (std::sscanf(argv[++i], "%d,%d,%d,%d", &x, &y, &w, &h) == 4 && w >= 160 && h >= 120) {
@@ -694,6 +703,15 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--frame-dt")) {
             need(1);
             o.frame_dt = std::strtof(argv[++i], nullptr);
+        } else if (arg("--record")) {
+            need(1);
+            o.model.record = argv[++i];
+        } else if (arg("--record-every")) {
+            need(1);
+            o.model.record_every = std::max(1, std::atoi(argv[++i]));
+        } else if (arg("--record-width")) {
+            need(1);
+            o.model.record_width = std::max(0, std::atoi(argv[++i]));
         } else if (arg("--orbit")) {
             need(1);
             o.model.orbit = std::strtof(argv[++i], nullptr);
@@ -755,6 +773,9 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--spell-stage")) {
             need(1);
             o.model.spell_stage = std::atoi(argv[++i]);
+        } else if (arg("--spell-id")) {
+            need(1);
+            o.model.spell_id = std::atoi(argv[++i]);
         } else if (arg("--anim-time")) {
             need(1);
             o.model.anim_time = std::strtof(argv[++i], nullptr);
@@ -870,6 +891,8 @@ int main(int argc, char** argv) {
                 platform::textures_dir()));
             assets::texture_overrides().set_material_maps(!opts.no_material_maps &&
                                                           config.get_bool("display.material_maps", true));
+            // The built-in extensions' settings (core/extensions.h), hailstone.ini's, before the viewer loads.
+            extensions::configure(config);
         }
         if (!opts.model.codes.empty()) {
             auto m = opts.model;
@@ -1059,6 +1082,7 @@ int main(int argc, char** argv) {
             zone_renderer = std::make_unique<render::ZoneRenderer>(vk, *zone, shader_dir, options);
             zone_renderer->set_hide_flames(opts.modern);
             zone_renderer->set_lod_scale(opts.tree_detail);
+            zone_renderer->set_relief(!opts.no_relief);
             const auto& s = zone_renderer->stats();
             log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                       s.draws, s.chunks, s.textures, s.missing_textures);
@@ -1200,6 +1224,8 @@ int main(int argc, char** argv) {
             if (bolt_spells.load(fx_game))
                 if (const game::SpellData* sp = bolt_spells.get(static_cast<std::uint32_t>(opts.spell_bolt)))
                     bolt_style = game::projectile_style(*sp);
+            // No server here to fly a bolt spell's missile: the viewer throws the bolt itself.
+            bolt_style.server_missile = false;
             if (bolt_style.form != game::ProjectileForm::None && opts.modern) {
                 bolts = std::make_unique<game::SpellProjectiles>();
                 bolt_renderer = std::make_unique<render::SpellFxRenderer>(vk, shader_dir);
@@ -1656,7 +1682,7 @@ int main(int argc, char** argv) {
                     // Before the colour copy (water reflects the sky) and every translucent draw.
                     if (!background_first) draw_background();
                     vk.gpu_mark(*f, "sky");
-                    vk.begin_translucent(*f);
+                    vk.begin_translucent(*f, zone_renderer->water_in_view(vp));
                     zone_renderer->draw(*f, vp, camera.position, draw_view, t, render::ZonePhase::Translucent);
                     vk.gpu_mark(*f, "depth copy, translucent");
                 } else {
@@ -1707,7 +1733,7 @@ int main(int argc, char** argv) {
                                   static_cast<int>(p.top_middle.x + bw * 0.5f), static_cast<int>(p.top_middle.y + bh));
                 }
                 plate_layer->begin(*f, ImGui::GetBackgroundDrawList(), glm::vec4(0.0f, 0.0f, disp.x, disp.y), camera.near_plane,
-                                   draw_view.far_plane);
+                                   draw_view.far_plane, ImGui::GetTime());
                 for (const auto& tp : test_plates) {
                     app::NameplateText plate;
                     plate.pos = tp.top_middle * scale;

@@ -465,7 +465,7 @@ function State.loadProfile(name)
   return true
 end
 
-function State.apply(applyBindings)
+function State.apply(applyBindings, stageWindows)
   local undo = {}
   local function put(write, value, previous)
     local ok, error = write(value)
@@ -551,6 +551,10 @@ function State.apply(applyBindings)
       if not setting(PROFILE .. "names", table.concat(names, ",")) then return false, "Could not save the layout list." end
     end
     if draft.active ~= baseline.active and not setting(PROFILE .. "active", draft.active) then return false, "Could not name the active layout." end
+    if stageWindows then
+      local ok, message = stageWindows(setting)
+      if not ok then return false, message or "Could not save the window settings." end
+    end
     if not API.hotbars.FlushLayout() or not ui.FlushSettings() then return false, "Could not save this character's hotbar layout." end
     return applyBindings()
   end

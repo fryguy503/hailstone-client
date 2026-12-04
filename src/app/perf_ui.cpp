@@ -205,6 +205,24 @@ FrameRates frame_rates(const std::vector<float>& ms, const std::vector<std::uint
 
 void PerfUi::begin_frame() {
     auto now = Clock::now();
+    // Measure the cadence of real presents, including elapsed time on skipped iterations. The HUD's cadence
+    // remains independent of the performance window's Pause button and of generated images.
+    if (real_presented_) {
+        if (real_presented_at_ != Clock::time_point{}) {
+            real_frame_ms_ = std::chrono::duration<float, std::milli>(now - real_presented_at_).count();
+            ++real_frames_in_sample_;
+            const auto sample = now - real_sample_at_;
+            if (sample >= std::chrono::milliseconds{250}) {
+                real_fps_ = static_cast<float>(real_frames_in_sample_) / std::chrono::duration<float>(sample).count();
+                real_frames_in_sample_ = 0;
+                real_sample_at_ = now;
+            }
+        } else {
+            real_sample_at_ = now;
+        }
+        real_presented_at_ = now;
+        real_presented_ = false;
+    }
     if (frames_++ > 0) {
         float frame = std::chrono::duration<float, std::milli>(now - frame_start_).count();
         // Into vectors that come back from the ring (add_swap): no allocation a frame, even with the window closed.

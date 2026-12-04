@@ -372,6 +372,8 @@ local function generalTab()
       "Hailstone: auto-inventory tops up part stacks in your packs before an empty worn slot, so arrows join the stack in your quiver. Off: as in the original, an empty worn slot that takes the item comes first.")
     check("cast_put_down", "Put Down Items While Casting",
       "Hailstone: while you cast a spell (not a bard song), a click on an inventory slot still puts down or swaps the item on your cursor; only picking one up is refused, with a message. Off: as in the original, a click on an inventory slot does nothing while you cast.")
+    check("buttons_while_casting", "Hot Buttons While Casting",
+      "Hailstone: while you cast a spell, hot buttons that run socials (with their plugin and script commands), actions, pet commands or leadership abilities still work. Commands that cast or use an item refuse on their own. Socials also work while you are stunned. Spell gem, skill, combat ability, attack and item buttons stay blocked. Off: as in the original, every hot button says you can't use that command until the cast ends.")
     bit("click_through", 1, "Click Through Self", "Click through yourself.")
     bit("click_through", 2, "Click Through Pets", "Click through pets.")
     bit("click_through", 4, "Click Through Mercs", "Click through mercenaries.")
@@ -555,6 +557,15 @@ local function displayTab()
     if want and want > 0 and now and want ~= now then
       note("Restart the game to change the UI scale (now " .. now .. " %).")
     end
+    local refresh = API.settings.Option("ui_refresh_fps")
+    if refresh ~= nil then
+      local uncapped = 121 -- slider endpoint after 120 FPS, saved as 0 by the host option
+      row("UI Refresh Rate", "Hailstone: caps routine HUD redraws independently of the game frame rate. Input can refresh the HUD immediately. Uncapped redraws it every frame.", function()
+        local shown = refresh == 0 and "Uncapped" or (refresh .. " FPS")
+        local v, changed = ui.SliderInt("##ui_refresh_fps", refresh == 0 and uncapped or refresh, 15, uncapped, shown)
+        if changed then setOption("ui_refresh_fps", v >= uncapped and 0 or v) end
+      end, "ui_refresh_fps")
+    end
     check("pc_names", "Show Player Names", "The names over other players.")
     check("own_name", "Show My Name",
       "Hailstone: your own name over your head in the third-person views, with your title and guild as /shownames sets them for everyone.")
@@ -565,6 +576,8 @@ local function displayTab()
       "Hailstone: an item's tooltip and its details show what wearing it instead of what you wear would change: your HP, mana, AC, stats and resists as the game works them out, caps included.")
     check("item_compare_verdict", "Upgrade Verdict",
       "Hailstone: the comparison also says Upgrade, Downgrade or Mixed, weighing the changes by what matters for your class. It is a guide: the numbers are always shown.")
+    check("item_show_id", "Show Item ID",
+        "Hailstone: shows the item ID at the bottom of the inspection window's description.")
     check("con_name_colour", "Con-Coloured NPC Names", "Hailstone: NPC names take their consider colour, as your target's does. Off keeps them yellow.")
     check("target_plate_highlight", "Highlight Target Name",
       "Hailstone: makes your target's name easy to spot, on a dark background with a coloured edge and a small bouncing arrow above it. Turn it off to show the name as plain text in its colour.")
@@ -581,8 +594,6 @@ local function displayTab()
       "Hailstone: the NPC target keys (Tab, F8) also select nearby NPCs outside the camera view, including behind you, as the original does.")
     check("replace_gem_spell", "Drop Replaces a Memorized Spell",
       "Hailstone: a spell dragged from the spell book onto a gem that holds another spell memorizes in its place. Off, forget the old spell first, as in the original.")
-    check("show_extended_spell_data", "Show extended spell data",
-      "Hailstone: the Spell Info window and the books' spell details also show recovery and recast times, range, each effect slot and the landing and wear-off messages. Off, only what the original shows.")
     check("hotbutton_extras", "More Hot Button States",
       "Hailstone: hot buttons of the Actions window's skills show their timers, Melee Attack lights while auto attack is on, Sit while sitting.")
     check("offer_layout_copy", "Offer Layouts to New Characters",
@@ -895,6 +906,8 @@ local function graphicsTab()
     check("distance_blur", "Distance Blur", "Softens the far distance a little (modern lighting).")
     check("depth_prepass", "Depth Pre-pass",
       "Draws the zone's shapes once without lighting first, then lights only what is in front, so surfaces hidden behind others are not lit (modern lighting). Applies at once, so you can compare.")
+    check("relief", "Ground Relief",
+      "Texture packs built with photo ground and maps give the ground depth up close: stones and grass clumps hide one another and cast small shadows (modern lighting). Applies at once.")
     check("horizon_hills", "Horizon Hills",
       "Land, hills and mountains past the edges of outdoor zones, in the zone's own ground, so the world does not end in haze (modern lighting; scenery only).")
     check("zone_fog", "Zone Edge Fog",
@@ -1429,6 +1442,84 @@ local function advancedTab()
   end)
 end
 
+-- Hailstone's display conveniences (game/qol_options.h; docs/dev-ui.md "QoL tab"), each a switch. The map rows set
+-- /mapfilter's own filters (mq/map_filter.h), so the two always agree. A server's [qol] can turn any of them off
+-- (app/qol_policy.h): its row then says so, and the player's choice stays for other servers.
+local function qolCheck(name, label, tooltip)
+  if API.settings.Option(name .. "_blocked") == 1 then
+    row(label, tooltip, function() ui.Text("Off on this server") end, name)
+  else
+    check(name, label, tooltip)
+  end
+end
+
+-- The spell and item windows' colours: label, option, what it colours.
+local QOL_COLOURS = {
+  { "Label Colour", "qol_color_label", "labels such as Slot 1:, Range:, Effect: and Bane:" },
+  { "Number Colour", "qol_color_number", "the numbers in each effect slot line" },
+  { "Duration Colour", "qol_color_duration", "the spell's duration" },
+  { "Message Colour", "qol_color_message", "the cast on you, cast on others and wears off messages" },
+  { "Description Colour", "qol_color_description", "a spell's description after Spell Effect:" },
+  { "Recast Colour", "qol_color_recast", "an item's recast time and type and Spell Info's Recast" },
+  { "Effect Colour", "qol_color_effect", "the effect after Effect: and Focus Effect:" },
+  { "Slot Text Colour", "qol_color_slot_text", "the words of each effect slot line (its numbers take the Number Colour)" },
+}
+
+local function qolTab()
+  section("NPCs", function()
+    qolCheck("qol_npc_level", "NPC Level",
+      "Hailstone: an NPC's level after its name, on its name plate, in the target window and on the map, as [12]. Merchants, bankers and trainers show none.")
+    qolCheck("qol_npc_class", "NPC Class",
+      "Hailstone: an NPC's class after its name, on its name plate and in the target window, as [12 WAR]. Only the classes players can be.")
+  end)
+  section("Spells", function()
+    qolCheck("show_extended_spell_data", "Spell Slot Details",
+      "Hailstone: the Spell Info window and the books' spell details also show recovery and recast times, range, each effect slot and the landing and wear-off messages. Off, only what the original shows.")
+    qolCheck("qol_buff_slot_details", "Buff Slot Details",
+      "Hailstone: a buff or song's tooltip also lists its effect slots, in the colours below, with the values at your level.")
+    -- The spell and item windows' colours (game/spell_slot_colors.h), with Spell Slot Details off too: ImGui's
+    -- colour editor per colour (a click on its swatch opens the picker); Default Colors puts all four back.
+    local canReset = true
+    for _, c in ipairs(QOL_COLOURS) do
+      local name = c[2]
+      local rgb = API.settings.Option(name)
+      if rgb then
+        canReset = canReset and canChange(name)
+        row(c[1], "Hailstone: the colour of " .. c[3] .. " in the spell and item windows.", function()
+          if not canChange(name) then ui.BeginDisabled() end
+          ui.SetNextItemWidth(220 * U)
+          local r, g, b, changed = ui.ColorEdit3("##" .. name, (rgb >> 16 & 0xff) / 255, (rgb >> 8 & 0xff) / 255, (rgb & 0xff) / 255)
+          if changed then
+            local function byte(v) return math.max(0, math.min(255, math.floor(v * 255 + 0.5))) end
+            setOption(name, byte(r) << 16 | byte(g) << 8 | byte(b))
+          end
+          if not canChange(name) then ui.EndDisabled() end
+        end, name)
+      end
+    end
+    row("", nil, function()
+      if not canReset then ui.BeginDisabled() end
+      if ui.Button("Default Colors##qol") and canReset then
+        for _, c in ipairs(QOL_COLOURS) do setOption(c[2], -1) end
+      end
+      if not canReset then ui.EndDisabled() end
+    end)
+  end)
+  section("Map", function()
+    qolCheck("qol_map_npcs", "NPCs in Consider Colours",
+      "Hailstone: the map and minimap mark living NPCs in their consider colours (/mapfilter npc and npcconcolor).")
+    qolCheck("qol_map_target_line", "Line to Your Target",
+      "Hailstone: the map and minimap draw a line from you to your target (/mapfilter target and targetline).")
+    qolCheck("qol_map_click_target", "Click an NPC to Target It",
+      "Hailstone: a click on an NPC's mark on the map or minimap targets it. A click elsewhere on the minimap still opens the map.")
+    qolCheck("qol_map_shift_nav", "Shift-Click to Walk There",
+      "Hailstone: Shift + click on the map or minimap walks you there (the navigator, as /nav), or to the NPC whose mark you clicked.")
+    if API.settings.Option("qol_map_held") == 1 then
+      note("The map draws none of these now: vanilla maps are on, or this server does not allow /mapfilter.")
+    end
+  end)
+end
+
 -- The plugins' options (hs.PluginOptions; docs/plugins.md "Plugin windows"), one section per plugin: a switch, or
 -- a slider over the option's range. `options`: this frame's hs.PluginOptions(), which pages() reads once (each call
 -- runs every option's get).
@@ -1462,7 +1553,7 @@ end
 
 -- ---------------------------------------------------------------- window
 local TABS = {
-  { "General", generalTab }, { "Display", displayTab, "section:display" },
+  { "General", generalTab }, { "Display", displayTab, "section:display" }, { "QoL", qolTab },
   { "Graphics", graphicsTab, "section:graphics" }, { "Audio", audioTab },
   { "Controls", controlsTab }, { "Chat", chatTab }, { "Colors", colorsTab }, { "Advanced", advancedTab },
 }

@@ -246,6 +246,40 @@ bool detail::ImGuiVisibility::wants_keyboard(int requested) const {
     return visible_ && ImGui::GetCurrentContext() && keyboard_for_ui(requested);
 }
 
+struct ImGuiLayer::LiveOverlays {
+    ImDrawList world{ImGui::GetDrawListSharedData()};
+    ImDrawList foreground{ImGui::GetDrawListSharedData()};
+    ImDrawData data;
+
+    void reset() {
+        const auto& viewport = *ImGui::GetMainViewport();
+        for (ImDrawList* list : {&world, &foreground}) {
+            list->_ResetForNewFrame();
+            list->_SetPixelDensity(viewport.FramebufferScale.x);
+            list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+            list->PushClipRect(viewport.Pos, {viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y});
+        }
+    }
+
+    void draw(ImDrawList& list, const render::FrameInfo& frame) {
+        if (list.VtxBuffer.empty()) return;
+        const auto& viewport = *ImGui::GetMainViewport();
+        data.Clear();
+        data.Valid = true;
+        data.DisplayPos = viewport.Pos;
+        data.DisplaySize = viewport.Size;
+        data.FramebufferScale = viewport.FramebufferScale;
+        data.Textures = &ImGui::GetPlatformIO().Textures;
+        // World text can grow the font atlas on a frame with no ImGui::Render(). Upload new pages now,
+        // before the next EndFrame publishes the list that the backend normally uses.
+        for (ImTextureData* texture : ImGui::GetIO().Fonts->TexList)
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates)
+                ImGui_ImplVulkan_UpdateTexture(texture);
+        data.AddDrawList(&list);
+        ImGui_ImplVulkan_RenderDrawData(&data, frame.cmd);
+    }
+};
+
 ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const ImGuiLayerDesc& desc)
     : window_(window), vk_(vk) {
     IMGUI_CHECKVERSION();
@@ -278,11 +312,28 @@ ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const Im
     configure_keys();
 
     if (!ImGui_ImplSDL3_InitForVulkan(window_.sdl_window())) throw std::runtime_error("ImGui_ImplSDL3_InitForVulkan failed");
-    window_.set_event_listener([](const SDL_Event& ev) { ImGui_ImplSDL3_ProcessEvent(&ev); });
+    window_.set_event_listener([this](const SDL_Event& ev) {
+        ImGui_ImplSDL3_ProcessEvent(&ev);
+        switch (ev.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        case SDL_EVENT_WINDOW_RESTORED:
+            window_changed_ = true;
+            break;
+        default:
+            break;
+        }
+    });
     // The gamepad is the window's (platform::Window opens it): the backend gets it only in menu mode
     // (apply_pad_navigation), never opening pads itself.
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
 
+    attach_device();
+}
+
+void ImGuiLayer::attach_device() {
+    if (backend_ready_) return;
     // The backend's own textures (the font atlas, made again as it grows). The client's (item icon sheets, spell
     // icons, the stock UI art the Lua windows draw, browser tabs) come from pools of their own that grow as they fill
     // (ui/imgui_vk_textures.h).
@@ -302,8 +353,8 @@ ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const Im
     info.DescriptorPoolSize = kBackendSets; // the backend makes its own pool (image and sampler descriptors, split in 1.92)
     info.PipelineCache = vk_.pipeline_cache();
     info.MinImageCount = min_image_count_;
-    // Vertex buffers rotate per RenderDrawData call; at least one per frame in flight.
-    info.ImageCount = std::max({vk_.image_count(), render::VkContext::kFramesInFlight, min_image_count_});
+    // RenderDrawData rotates its buffers once per call. A cached frame can submit the HUD and both live lists.
+    info.ImageCount = std::max({vk_.image_count(), 3 * render::VkContext::kFramesInFlight, min_image_count_});
     info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     info.UseDynamicRendering = true;
     info.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -312,14 +363,24 @@ ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const Im
     info.CheckVkResultFn = check_vk;
     if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("ImGui_ImplVulkan_Init failed");
     init_imgui_textures(vk_.device());
+    backend_ready_ = true;
+}
+
+void ImGuiLayer::release_device() {
+    if (!backend_ready_) return;
+    vk_.wait_idle();
+    shutdown_imgui_textures();
+    // Its textures (the font atlas) are marked destroyed; ImGui asks for them again once a backend is up
+    // (ImFontAtlasUpdateNewFrame: a texture the backend destroyed is created again).
+    ImGui_ImplVulkan_Shutdown();
+    backend_ready_ = false;
 }
 
 ImGuiLayer::~ImGuiLayer() {
-    vk_.wait_idle();
-    shutdown_imgui_textures();
     window_.set_event_listener({});
-    ImGui_ImplVulkan_Shutdown();
+    release_device();
     ImGui_ImplSDL3_Shutdown();
+    live_overlays_.reset();
     ImGui::DestroyContext();
 }
 
@@ -463,8 +524,69 @@ void ImGuiLayer::set_min_text_size(float points) {
     fonts_dirty_ = true; // the UI and name plate fonts are built no smaller
 }
 
+namespace {
+
+// A window drawn on the last frame under `pos`, between frames. ImGui's own FindHoveredWindowEx tests WasActive,
+// which outside a frame is the frame before the last: a window first drawn on the last repaint would not count, and
+// one closed on it still would. Active is the last frame's; the hit test is FindHoveredWindowEx's.
+bool window_at(const ImGuiContext& g, const ImVec2& pos) {
+    const ImVec2 padding_regular = g.Style.TouchExtraPadding;
+    const ImVec2 padding_for_resize =
+        ImMax(g.Style.TouchExtraPadding, ImVec2(g.Style.WindowBorderHoverPadding, g.Style.WindowBorderHoverPadding));
+    for (const ImGuiWindow* window : g.Windows) {
+        if (!window->Active || window->Hidden || (window->Flags & ImGuiWindowFlags_NoMouseInputs)) continue;
+        const ImVec2 pad = (window->Flags & (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize))
+                               ? padding_regular
+                               : padding_for_resize;
+        if (!window->OuterRectClipped.ContainsWithPad(pos, pad)) continue;
+        if (window->HitTestHoleSize.x != 0) {
+            const ImVec2 hole_pos(window->Pos.x + static_cast<float>(window->HitTestHoleOffset.x),
+                                  window->Pos.y + static_cast<float>(window->HitTestHoleOffset.y));
+            const ImVec2 hole_size(static_cast<float>(window->HitTestHoleSize.x),
+                                   static_cast<float>(window->HitTestHoleSize.y));
+            if (ImRect(hole_pos, ImVec2(hole_pos.x + hole_size.x, hole_pos.y + hole_size.y)).Contains(pos)) continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool detail::queued_input_needs_refresh(bool mouse_look) {
+    const ImGuiContext& g = *GImGui;
+    for (const ImGuiInputEvent& event : g.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_MousePos) {
+            if (mouse_look) continue;
+            if (g.IO.WantCaptureMouse) return true; // including leaving a hovered window
+            if (window_at(g, ImVec2(event.MousePos.PosX, event.MousePos.PosY))) return true;
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ImGuiLayer::needs_refresh(bool mouse_look) const {
+    const ImGuiContext& g = *GImGui;
+    if (pending_ini_ || fonts_dirty_ || window_changed_ || !focus_request_.empty() || pad_nav_ != pad_nav_applied_ ||
+        g.ActiveId || g.IO.WantTextInput || ImGui::GetTopMostPopupModal())
+        return true;
+    if (pad_nav_ && std::ranges::any_of(window_.input().pad.axes, [](float value) { return value != 0.0f; }))
+        return true;
+    const auto& pad = window_.pad_pointer();
+    const auto& fast = window_.fast_pointer();
+    const ImVec2 pointer = pad.active ? ImVec2(pad.x, pad.y) : ImVec2(fast.x, fast.y);
+    if (g.IO.MouseDrawCursor != (pad.active || fast.active) ||
+        ((pad.active || fast.active) && (pointer.x != g.IO.MousePos.x || pointer.y != g.IO.MousePos.y)) ||
+        (pad.active && (pad.wheel != 0.0f || pad.left != pointer_left_ || pad.right != pointer_right_)))
+        return true;
+    return detail::queued_input_needs_refresh(mouse_look);
+}
+
 void ImGuiLayer::new_frame() {
     if (frame_open_) end_frame_without_render();
+    window_changed_ = false;
     if (pending_ini_) {
         detail::switch_ini_settings(ini_path_, *pending_ini_);
         pending_ini_.reset();
@@ -641,16 +763,40 @@ std::string ImGuiLayer::debug_state() const {
     return out;
 }
 
-void ImGuiLayer::render(const render::FrameInfo& frame) {
+void ImGuiLayer::start_live_overlays(bool cached) {
+    live_overlays_active_ = cached;
+    if (!cached) return;
+    if (!live_overlays_) live_overlays_ = std::make_unique<LiveOverlays>();
+    live_overlays_->reset();
+}
+
+ImDrawList* ImGuiLayer::world_draw_list() {
+    return live_overlays_active_ ? &live_overlays_->world : ImGui::GetBackgroundDrawList();
+}
+
+ImDrawList* ImGuiLayer::foreground_draw_list() {
+    return live_overlays_active_ ? &live_overlays_->foreground : ImGui::GetForegroundDrawList();
+}
+
+void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
     vk_.begin_overlay(frame);
-    if (!frame_open_) return;
-    const bool draw = visibility_.finish_frame(true);
+    const bool draw = frame_open_ && visibility_.finish_frame(true);
     frame_open_ = false;
-    if (!draw) return;
-    ImDrawData* data = ImGui::GetDrawData();
-    if (data->DisplaySize.x <= 0.0f || data->DisplaySize.y <= 0.0f) return;
-    // The backend sets its own viewport and scissor, replacing the frame's Y-flipped viewport.
-    ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+    ImDrawData* data = draw ? ImGui::GetDrawData() : nullptr;
+    if (!cached) {
+        if (data) ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+        return;
+    }
+
+    if (data && vk_.begin_hud_cache(frame)) {
+        ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
+        vk_.end_hud_cache(frame);
+        data = nullptr;
+    }
+    live_overlays_->draw(live_overlays_->world, frame);
+    if (data) ImGui_ImplVulkan_RenderDrawData(data, frame.cmd); // allocation failure falls back to direct drawing
+    else if (vk_.hud_cache_valid()) vk_.composite_hud_cache(frame);
+    live_overlays_->draw(live_overlays_->foreground, frame);
 }
 
 void ImGuiLayer::end_frame_without_render() {

@@ -44,6 +44,12 @@ public:
     void clear();
 
     bool follows(std::uint32_t serial) const { return projectiles_.follows(serial); }
+    // game::SpellProjectiles::set_wanted.
+    void set_wanted(game::SpellProjectiles::Wanted wanted) { projectiles_.set_wanted(std::move(wanted)); }
+    const game::SpellProjectiles& projectiles() const { return projectiles_; }
+    // Hides a projectile an extension's look flies in place of (SpellParticles::update_projectiles), then makes
+    // the frame's pieces again.
+    void hide(std::span<const std::uint32_t> ids);
     // Their light: one at each projectile's head, a flash at each burst; the `max` brightest.
     std::vector<game::LightSource> lights(std::size_t max) const;
 

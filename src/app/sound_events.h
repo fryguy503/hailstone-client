@@ -7,7 +7,9 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -16,6 +18,7 @@
 #include "assets/sound_files.h"
 #include "audio/individual_sounds.h"
 #include "audio/sound_control.h"
+#include "game/effect_hooks.h"
 #include "game/sound_rules.h"
 #include "game/spawn_states.h"
 #include "game/world_state.h"
@@ -29,6 +32,7 @@ struct SoundCue;
 }
 namespace hailstone::audio {
 class AudioSystem;
+struct Pcm;
 }
 
 namespace hailstone::app {
@@ -56,6 +60,9 @@ public:
 
     // Once a frame in the zone, after the connection's update.
     void update(net::GameConnection& conn, const LocalMotion& me, std::uint32_t now_ms);
+    // The extensions' sounds playing at a place this frame (the missile looks' loops, SpellParticles::flying_sounds):
+    // each loops there; one no longer given fades out.
+    void set_placed_loops(const std::vector<game::PlacedStageSound>& sounds);
     void reset(); // zone change
 
 private:
@@ -76,6 +83,13 @@ private:
     void play_cue(net::GameConnection& conn, const net::SoundCue& cue);
     void hit_cue(net::GameConnection& conn, const net::SoundCue& cue);
     void spell_cue(net::GameConnection& conn, const net::SoundCue& cue);
+    // An extension's sound (an M2 spell look's kit sound) at a spawn, decoded once by its name; its voice, or 0.
+    std::uint32_t play_extra_at(const game::Spawn& s, const game::StageSound& sound, bool local);
+    // Such a sound, decoded once by its name; null when it does not decode.
+    std::shared_ptr<const audio::Pcm> decoded(const game::StageSound& sound);
+    // Fades out the sounds of `caster`'s cast (of spell `spell` only, when not 0); and those whose cast time is up.
+    void end_cast_sounds(std::uint32_t caster, std::uint32_t spell = 0);
+    void end_due_cast_sounds();
     void update_spawn(std::uint32_t id, const game::Spawn& s, bool local, const LocalMotion& me, const glm::vec3& listener,
                       std::uint32_t now_ms);
     void update_local(const game::Spawn& s, const LocalMotion& me, std::uint32_t now_ms, SpawnState& st);
@@ -84,6 +98,18 @@ private:
     audio::AudioSystem& audio_;
     std::vector<assets::SpellEffectSounds> spell_effects_;           // SpellsNew.eff
     std::vector<std::array<std::int32_t, 3>> old_effects_;           // spells.eff's stage sounds
+    // The extensions' sounds, decoded, by name (null: it did not decode).
+    std::unordered_map<std::string, std::shared_ptr<const audio::Pcm>> extra_sounds_;
+    // The extensions' sounds of a cast going on (a precast kit's, on its caster): faded out as the cast ends, by its
+    // cast time, its landing, an interrupt or the caster's next cast.
+    struct CastSound {
+        std::uint32_t caster = 0;
+        std::uint32_t spell = 0;
+        std::uint32_t voice = 0;
+        std::uint32_t ends_ms = 0;
+    };
+    std::vector<CastSound> cast_sounds_;
+    std::uint32_t now_ms_ = 0;
     game::SpawnStates<SpawnState> spawns_; // by spawn id and incarnation
     std::uint32_t my_id_ = 0; // the local player's spawn id, this frame
     std::vector<std::uint32_t> alive_; // the spawns with a loop this frame (kept for its capacity)

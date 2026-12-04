@@ -5,12 +5,15 @@
 #include <doctest/doctest.h>
 
 #include <cstring>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include <imgui.h>
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "game/bazaar.h"
 #include "mock_server/harness.h"
 #include "net/item_packets.h"
 #include "net/market_packets.h"
@@ -188,4 +191,122 @@ TEST_CASE("Bazaar search: a left click with Alt inspects the row, Shift or Ctrl 
     REQUIRE(rig.until([&] { return inspects() >= 1; }));
     CHECK(inspects() == 1);
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Trader: Ctrl+Shift+click looks up the item in Bazaar Search") {
+    std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    MockConfig config = MockConfig::standard();
+    MockZone bazaar;
+    bazaar.id = static_cast<std::uint16_t>(game::kBazaarZoneId);
+    bazaar.short_name = "bazaar";
+    bazaar.long_name = "The Bazaar";
+    config.zones[bazaar.id] = bazaar;
+    auto& character = config.characters.front();
+    character.zone_id = bazaar.id;
+    const std::string long_name = "Longsword of the Silver Crown and the Shimmering Sapphire Flame";
+    REQUIRE(long_name.size() == 63);
+    const std::string second_name = "Ring of Takish";
+    net::Item satchel = make_item(17000, "Trader's Satchel", 24);
+    satchel.item_class = 1;
+    satchel.bag_type = game::kBagTraderSatchel;
+    satchel.bag_slots = 8;
+    auto first = make_item(5023, long_name, 24);
+    first.slot = net::ItemSlot::possessions(24, 0);
+    auto second = make_item(5678, second_name, 24);
+    second.slot = net::ItemSlot::possessions(24, 1);
+    satchel.contents = {{0, first}, {1, second}};
+    character.inventory.push_back(satchel);
+
+    Rig rig(config);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.open_trader_window());
+    REQUIRE(conn.trader_state().slots.size() == 2);
+
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    Lua lua(api);
+    auto click = [&](int slot) {
+        return lua.flag("return hs.ClickChild('BazaarWnd', 'BZR_BazaarSlot" + std::to_string(slot) + "', 'left')");
+    };
+    auto search_name_is = [&](const std::string& name) {
+        return lua.flag("return hs.WindowText('BazaarSearchWnd', 'BZR_ItemNameInput') == '" + name + "'");
+    };
+    auto shop_packets = [&] {
+        std::vector<net::AppPacket> packets;
+        for (const auto& packet : rig.server.zone_log)
+            if (net::is_op(packet, net::Op::TraderShop)) packets.push_back(packet);
+        return packets;
+    };
+
+    auto& io = ImGui::GetIO();
+    CHECK(click(0));
+    CHECK(conn.trader_state().selected == 0);
+    io.KeyCtrl = true;
+    CHECK(click(1));
+    CHECK(conn.trader_state().selected == 1);
+    io.KeyCtrl = false;
+    io.KeyShift = true;
+    CHECK(click(0));
+    CHECK(conn.trader_state().selected == 0);
+    conn.trader_enter_price(12345);
+    io.KeyCtrl = true;
+    CHECK(click(199));
+    CHECK_FALSE(conn.bazaar_search_open());
+
+    CHECK(click(0));
+    CHECK(conn.bazaar_search_open());
+    CHECK(lua.flag("return hs.WindowShown('BazaarSearchWnd')"));
+    CHECK(search_name_is(long_name));
+    CHECK(conn.trader_state().selected == 0);
+    CHECK(conn.trader_state().entered_price == 12345);
+    REQUIRE(conn.bazaar_search_state().searching);
+
+    CHECK(click(1));
+    CHECK(search_name_is(long_name));
+    CHECK(conn.trader_state().selected == 0);
+    CHECK_FALSE(lua.flag("return hs.LookupTraderItem(1)"));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::TraderShop) >= 2; }));
+    auto packets = shop_packets();
+    REQUIRE(packets.size() == 2);
+    CHECK(packets[0].data == net::encode_trader_shop_action(net::kBazaarFirstOpen).data);
+    net::BazaarQuery expected;
+    expected.name = long_name;
+    expected.max_cost = 9999999;
+    CHECK(packets[1].data == net::encode(expected).data);
+    const auto initial_query = net::decode_bazaar_query(packets[1]);
+    REQUIRE(initial_query);
+    CHECK(initial_query->name == long_name);
+
+    conn.receive_zone_packet_for_test(net::encode(net::BazaarResults{}));
+    REQUIRE_FALSE(conn.bazaar_search_state().searching);
+    CHECK(lua.flag("return hs.SetWindowText('BazaarSearchWnd', 'BZR_MinPriceInput', '100')"));
+    CHECK(lua.flag("return #hs.ComboInfo('BazaarSearchWnd', 'BZR_PlayersCombobox') >= 2"));
+    CHECK(lua.flag("return hs.ComboSelect('BazaarSearchWnd', 'BZR_PlayersCombobox', 1)"));
+    CHECK(click(1));
+    CHECK(search_name_is(second_name));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::TraderShop) >= 3; }));
+    packets = shop_packets();
+    REQUIRE(packets.size() == 3);
+    expected.name = second_name;
+    CHECK(packets[2].data == net::encode(expected).data);
+    CHECK(conn.trader_state().selected == 0);
+    CHECK(conn.trader_state().entered_price == 12345);
+    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::Trader) == 0);
+
+    conn.receive_zone_packet_for_test(net::encode(net::BazaarResults{}));
+    CHECK(lua.flag("hs.ShowWindow('BazaarSearchWnd', false); return not hs.WindowShown('BazaarSearchWnd')"));
+    CHECK(lua.flag("hs.ShowWindow('BazaarSearchWnd', true); return hs.WindowShown('BazaarSearchWnd')"));
+    CHECK(search_name_is(""));
+
+    io.KeyCtrl = io.KeyShift = false;
+    CHECK(lua.flag("return not hs.UI.inventory.LookupTraderItem(199)"));
+    CHECK(lua.flag("return hs.UI.inventory.LookupTraderItem(1)"));
+    CHECK(search_name_is(second_name));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::TraderShop) >= 4; }));
+    packets = shop_packets();
+    REQUIRE(packets.size() == 4);
+    CHECK(packets[3].data == net::encode(expected).data);
 }

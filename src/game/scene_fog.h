@@ -59,13 +59,25 @@ public:
     SceneFogFrame frame(const SceneFogInput& in);
     const ZoneFogInput& zone() const { return zone_; } // after the fixes
 
+    // CDisplay +0x134 / +0x138 (float bits): the fog distances SetFog stored last, which the weather's fog band reads
+    // (CDisplay::ApplyWeatherState).
+    std::uint32_t display_start() const { return display_start_; }
+    std::uint32_t display_end() const { return display_end_; }
+    // ApplyWeatherState's CDisplay::SetFog(1, start, end, +0x13c, +0x140..+0x142), with the last frame's camera region
+    // and ClipPlane. `raining` is CDisplay +0x158 (bRain). Only the stored fields change: the next frame's SetFog draws.
+    void set_weather_fog(std::uint32_t start, std::uint32_t end, bool raining);
+
 private:
     SceneFogFrame step(const SceneFogInput& in); // one frame of the original's
+    void keep(const SetFogResult& r);             // SetFog's writes to CDisplay
     ZoneFogInput zone_;   // after the fixes
     bool zone_sky_ = false;
     std::uint32_t light_level_ = 0xbf800000u; // -1: not set yet
     std::array<std::int32_t, 3> fog_colour_{};
     std::uint32_t display_start_ = 0, display_end_ = 0, display_density_ = 0;
+    std::array<std::uint8_t, 3> display_rgb_{}; // CDisplay +0x140..+0x142
+    std::uint8_t camera_region_ = 0;            // the last frame's
+    int clip_plane_ = 15;                       // the last frame's
     std::uint8_t sky_flag_ = 1;
 };
 

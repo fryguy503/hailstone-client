@@ -193,6 +193,7 @@ void add_layout_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     out.push_back(std::make_unique<StockWindow>("LayoutProfilesWindow", false));
     out.push_back(std::make_unique<StockWindow>("HotbarManagerWindow", false));
     out.push_back(std::make_unique<StockWindow>("BuffSongBarManagerWindow", false));
+    out.push_back(std::make_unique<StockWindow>("UnitFrameManagerWindow", false));
 }
 
 } // namespace hailstone::app

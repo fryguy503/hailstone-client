@@ -99,6 +99,8 @@ end
 
 -- A search box of the script's own (it filters what is shown; the game is not asked). Returns the lowered needle.
 local searches = {}
+function M.ResetSearch(key) searches[key] = nil end
+
 function M.Search(key, hint, width)
   ui.SetNextItemWidth(width or -1)
   local v = ui.InputTextWithHint("##search" .. key, hint or "Filter", searches[key] or "", 64)

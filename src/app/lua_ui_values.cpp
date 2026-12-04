@@ -13,6 +13,7 @@
 #include "game/mechanics/character.h"
 #include "game/mechanics/item_stats.h"
 #include "game/mechanics/shown_stats.h"
+#include "game/qol_options.h"
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "net/game_connection.h"
@@ -575,6 +576,13 @@ void mark_visible_name(const UiHost& host, const net::GameConnection& conn,
     if (!conn.spawn_invisible(spawn, rank)) game::apply_name_invisibility(name, marker);
 }
 
+// Hailstone (the QoL tab's NPC level and NPC class, game/qol_options.h): the target's caption takes the name plate's
+// " [12 WAR]" too. Asked for with the same flag as the marks: the name as the name plate shows it.
+void tag_npc_name(const UiHost& host, const game::Spawn& spawn, std::string& name) {
+    if (!host.get_option || !spawn.is_npc || spawn.is_corpse) return;
+    game::append_npc_tag(name, spawn, host.get_option("qol_npc_level") > 0, host.get_option("qol_npc_class") > 0);
+}
+
 } // namespace
 
 LabelValue ui_label(const UiHost& host, int type, bool mark_invisibility) {
@@ -587,6 +595,7 @@ LabelValue ui_label(const UiHost& host, int type, bool mark_invisibility) {
         const auto& world = c->world();
         const auto* named = type == 1 ? world.player() : spawn(world, world.target_id);
         if (named) mark_visible_name(host, *c, *named, v.text);
+        if (named && type == 28 && !v.text.empty()) tag_npc_name(host, *named, v.text);
     }
     return v;
 }
@@ -672,7 +681,10 @@ GaugeValue stock_gauge(const UiHost& host, int type, bool mark_invisibility) {
         const auto* t = spawn(world, world.target_id);
         if (!t) return {-1, {}};
         GaugeValue g{t->is_corpse ? -3 : spawn_hp_percent(host, c, *t) * 10, trim_name(t->name)};
-        if (mark_invisibility) mark_visible_name(host, c, *t, g.text);
+        if (mark_invisibility) {
+            mark_visible_name(host, c, *t, g.text);
+            tag_npc_name(host, *t, g.text);
+        }
         return g;
     }
     case 7: { // GetCastingGaugeValue @0x761fb0: (ETA - now) * 1000 / the spell's cast time

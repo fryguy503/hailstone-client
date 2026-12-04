@@ -189,6 +189,124 @@ TEST_CASE("Map filters: vanilla is a persistent client choice with a separate se
     CHECK_FALSE(filters.vanilla_mode());
 }
 
+TEST_CASE("Map filters: the QoL tab's rows set /mapfilter's own filters") {
+    MapFilters filters;
+    CHECK_FALSE(map_npcs_con_on(filters));
+    CHECK_FALSE(map_target_line_on(filters));
+
+    // NPCs in consider colours: NPC and NPCConColor, with All brought back on.
+    run(filters, "all hide");
+    set_map_npcs_con(filters, true);
+    CHECK(map_npcs_con_on(filters));
+    CHECK(filters.enabled(MapFilter::Npc));
+    CHECK(filters.enabled(MapFilter::NpcConColor));
+    CHECK(filters.enabled(MapFilter::All));
+    run(filters, "npcconcolor hide"); // /mapfilter and the row agree
+    CHECK_FALSE(map_npcs_con_on(filters));
+    set_map_npcs_con(filters, true);
+    set_map_npcs_con(filters, false);
+    CHECK_FALSE(filters.state(MapFilter::Npc).enabled);
+    CHECK_FALSE(filters.state(MapFilter::NpcConColor).enabled);
+    CHECK(filters.enabled(MapFilter::All));
+
+    // The target line: Target and TargetLine; off keeps the target's mark.
+    set_map_target_line(filters, true);
+    CHECK(map_target_line_on(filters));
+    CHECK(filters.enabled(MapFilter::TargetLine));
+    set_map_target_line(filters, false);
+    CHECK_FALSE(map_target_line_on(filters));
+    CHECK(filters.enabled(MapFilter::Target));
+    CHECK_FALSE(filters.state(MapFilter::TargetLine).enabled);
+}
+
+TEST_CASE("Map filters: the QoL rows keep the saved choice while the filters are held") {
+    Config config;
+    MapFilters filters(&config);
+    CHECK_FALSE(map_filters_held(filters));
+    set_map_npcs_con(filters, true);
+    CHECK(config.get_bool("mapfilter.NPCConColor.enabled", false)); // saved as /mapfilter saves it
+
+    filters.set_suspended(true); // the server does not allow /mapfilter
+    CHECK(map_filters_held(filters));
+    CHECK(map_npcs_con_on(filters));
+    CHECK_FALSE(filters.enabled(MapFilter::Npc));
+    filters.set_suspended(false);
+
+    run(filters, "vanilla show"); // vanilla maps draw no filters either
+    CHECK(map_filters_held(filters));
+    run(filters, "vanilla off");
+    filters.set_vanilla_locked(true);
+    CHECK(map_filters_held(filters));
+    filters.set_vanilla_locked(false);
+    CHECK_FALSE(map_filters_held(filters));
+}
+
+TEST_CASE("Map filters: the QoL tab's NPC level ends a living NPC's label") {
+    MapFilters filters;
+    filters.set_enabled(MapFilter::Npc, true);
+    filters.set_enabled(MapFilter::Pc, true);
+    MapFilterSpawnInput input;
+    input.player_level = 50;
+
+    game::Spawn rat;
+    rat.id = 10;
+    rat.name = "a_rat01";
+    rat.is_npc = true;
+    rat.level = 12;
+    rat.class_id = 1;
+    auto mark = filters.spawn_mark(rat, input);
+    REQUIRE(mark);
+    const std::string plain = mark->label;
+    input.npc_level = true;
+    mark = filters.spawn_mark(rat, input);
+    REQUIRE(mark);
+    CHECK(mark->label == plain + " [12]"); // the level alone: no class tag on the map
+
+    game::Spawn banker = rat;
+    banker.name = "Banker_Bob00";
+    banker.class_id = 40;
+    mark = filters.spawn_mark(banker, input);
+    REQUIRE(mark);
+    CHECK(mark->label.find('[') == std::string::npos);
+
+    game::Spawn player;
+    player.id = 20;
+    player.name = "Soandso";
+    player.level = 30;
+    player.class_id = 1;
+    mark = filters.spawn_mark(player, input);
+    REQUIRE(mark);
+    CHECK(mark->label == "Soandso");
+}
+
+TEST_CASE("Map filters: a server's [qol] holds an option off and keeps the saved choice") {
+    MapFilters filters;
+    set_map_npcs_con(filters, true);
+    set_map_target_line(filters, true);
+    const auto before = filters.revision();
+    filters.set_held(MapFilter::Npc, true);
+    CHECK(filters.revision() != before);
+    CHECK(filters.held(MapFilter::Npc));
+    CHECK_FALSE(filters.enabled(MapFilter::Npc));
+    CHECK_FALSE(filters.enabled(MapFilter::NpcConColor)); // it needs NPC
+    CHECK(map_npcs_con_on(filters));                     // the saved choice stays
+    CHECK(filters.enabled(MapFilter::TargetLine));
+
+    game::Spawn rat;
+    rat.id = 10;
+    rat.name = "a_rat01";
+    rat.is_npc = true;
+    CHECK_FALSE(filters.spawn_mark(rat, MapFilterSpawnInput{}));
+
+    filters.set_held(MapFilter::TargetLine, true);
+    CHECK_FALSE(filters.enabled(MapFilter::TargetLine));
+    CHECK(filters.enabled(MapFilter::Target));
+    filters.set_held(MapFilter::Npc, false);
+    filters.set_held(MapFilter::TargetLine, false);
+    CHECK(filters.enabled(MapFilter::NpcConColor));
+    CHECK(filters.enabled(MapFilter::TargetLine));
+}
+
 TEST_CASE("Map filters: colours clamp, reset and refuse options without a colour") {
     MapFilters filters;
     run(filters, "pc color 300 -2 nope");

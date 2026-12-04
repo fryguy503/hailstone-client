@@ -197,6 +197,16 @@ TEST_CASE("photo materials: the rules files") {
     changed.classes[1].shading = 0.6f;
     CHECK(changed.signature(r.tiles[1]) != r.signature(r.tiles[1]));
     CHECK(changed.signature(r.tiles[0]) == r.signature(r.tiles[0])); // (grass alone: the rock is not in it)
+    // the relief: 1 unless set, in the signature only when set (tiles made before it keep theirs)
+    CHECK(grass->relief == doctest::Approx(1.0));
+    MaterialRules deeper = r;
+    deeper.classes[1].relief = 0.5f;
+    CHECK(deeper.signature(r.tiles[1]) != r.signature(r.tiles[1]));
+    CHECK(r.signature(r.tiles[1]).find("relief") == std::string::npos);
+    auto low = parse_material_rules("[grass]\nasset = leafy_grass\nrelief = 0.4\n", {});
+    REQUIRE(low);
+    CHECK(low->classes[0].relief == doctest::Approx(0.4));
+    CHECK_FALSE(parse_material_rules("[grass]\nasset = leafy_grass\nrelief = 5\n", {}));
 
     std::string error;
     CHECK_FALSE(parse_material_rules(kMaterials, {{"z", "edge = grass sand"}}, &error));
@@ -313,6 +323,29 @@ TEST_CASE("photo materials: a tile keeps the original's layout and takes the pho
     CHECK(column_mean(*out.color, 66, 72, 1) < column_mean(*out.color, 80, 112, 1) * 1.15);
     // flat normals stay flat and unit length
     CHECK(column_mean(*out.normal, 0, 128, 2) > 0.99);
+    // the height: the materials' displacement about the middle, as deep as each material's relief
+    REQUIRE(out.height);
+    CHECK(out.height->width == 128);
+    CHECK(column_mean(*out.height, 16, 48, 0) == doctest::Approx(0.5).epsilon(0.1));
+    CHECK(column_mean(*out.height, 80, 112, 0) == doctest::Approx(0.5).epsilon(0.1));
+    auto spread = [](const assets::Image& img, std::uint32_t x0, std::uint32_t x1) {
+        double sum = 0, sq = 0, n = 0;
+        for (std::uint32_t y = 0; y < img.height; ++y)
+            for (std::uint32_t x = x0; x < x1; ++x) {
+                const double v = std::to_integer<int>(img.mips[0][(std::size_t(y) * img.width + x) * 4]) / 255.0;
+                sum += v;
+                sq += v * v;
+                ++n;
+            }
+        return std::sqrt(std::max(sq / n - (sum / n) * (sum / n), 0.0));
+    };
+    CHECK(spread(*out.height, 80, 112) > 0.1);
+    MaterialRules flat_rock = r;
+    flat_rock.classes[1].relief = 0.0f;
+    Outputs smooth = compose_tile(edge, flat_rock, orig, lib, 128, true);
+    REQUIRE(smooth.height);
+    CHECK(spread(*smooth.height, 80, 112) < 0.02);
+    CHECK(spread(*smooth.height, 16, 48) > 0.1);
     // a zone's own colour for a material is the one the tile is made with (one far from the art's grass changes the
     // texels where the materials meet)
     MaterialTile odd = edge;
@@ -326,6 +359,7 @@ TEST_CASE("photo materials: a tile keeps the original's layout and takes the pho
     REQUIRE(one.color);
     CHECK_FALSE(one.normal);
     CHECK_FALSE(one.rough);
+    CHECK_FALSE(one.height);
     CHECK(column_mean(*one.color, 40, 56, 2) == doctest::Approx(0.35).epsilon(0.08)); // still the original's colour
 
     // a uniform tile stays uniform to its edges (the original is not wrapped round onto itself)
@@ -383,6 +417,13 @@ TEST_CASE("photo materials: fetching what is missing") {
     CHECK(error.ends_with(": HTTP 404"));
 }
 
+// The hash of the scan's other texture.
+std::uint64_t other_hash(const ScanResult& scanned, std::uint64_t hash) {
+    for (const TextureInfo& t : scanned.textures)
+        if (t.hash != hash) return t.hash;
+    return 0;
+}
+
 TEST_CASE("photo materials: a build composes the planned tiles and remembers the rules they were made by") {
     test::ScratchDir dir("materials-build");
     const fs::path assets = dir.path() / "assets";
@@ -428,13 +469,22 @@ TEST_CASE("photo materials: a build composes the planned tiles and remembers the
     JobStatus s = build(plan);
     CHECK(s.state == JobStatus::State::Done);
     CHECK(s.failures == 0);
-    CHECK(s.files_written == 6); // each texture's colour, normal and roughness
+    CHECK(s.files_written == 7); // each texture's colour, normal and roughness, and the tile's height
     CHECK(width_of("") == 256);
     CHECK(width_of(".n") == 256);
+    CHECK(width_of(".h") == 256);
+    const fs::path height_file = pack / "by-hash" / (hash_name(edge->hash) + ".h.dds");
+    CHECK_FALSE(fs::exists(pack / "by-hash" / (hash_name(other_hash(scanned, edge->hash)) + ".h.dds")));
     CHECK(read_material_record(pack) == std::map<std::uint64_t, std::string>{{edge->hash, "rules-1"}});
 
     // nothing to make while the rules are the same
     CHECK(build(plan).total == 0);
+    // a pack made before height maps gains only them
+    fs::remove(height_file);
+    s = build(plan);
+    CHECK(s.total == 1);
+    CHECK(s.files_written == 1);
+    CHECK(fs::exists(height_file));
     // changed rules make the tile again
     auto changed = std::make_shared<MaterialPlan>(*plan);
     changed->tiles[edge->hash].signature = "rules-2";
@@ -446,6 +496,7 @@ TEST_CASE("photo materials: a build composes the planned tiles and remembers the
     CHECK(s.total == 1);
     CHECK(width_of("") == 128);
     CHECK(read_material_record(pack).empty());
+    CHECK_FALSE(fs::exists(height_file)); // (the old tile's relief would not fit the new picture)
 
     // a plan without its images fails the build
     JobOptions o;

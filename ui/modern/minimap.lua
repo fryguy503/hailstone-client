@@ -1,8 +1,9 @@
 -- Minimap: a frame of this UI's own (no stock window), from the gamepad UI's (ui/gamepad/hud.lua). The zone map in a
 -- circle around the player (hs.DrawMinimap: the map window's lines, the group, a /find path; what the stock map shows,
--- no other players or NPCs), the zone's name above it and the game clock below. A click opens the map window, the
--- wheel or + / - zoom, a right click turns rotation with the player on or off; Alt+right-click the frame's menu (which also has Auto Z
--- and its ranges above and below you, hud.AutoZControls).
+-- no other players or NPCs), the zone's name above it and the game clock below. A click opens the map window (a click
+-- on an NPC's mark targets it, Shift + click walks there: the QoL tab's map clicks), the wheel or + / - zoom, a right
+-- click turns rotation with the player on or off; Alt+right-click the frame's menu (which also has Auto Z and its
+-- ranges above and below you, hud.AutoZControls).
 -- Shown or hidden from any frame's menu (All frames > Minimap: hud.minimap).
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
@@ -10,11 +11,27 @@ local FL = dofile("lib/find.lua")
 local T = hud.T
 local C = T.color
 
-local RANGES = { 150, 300, 600, 1200, 2400 }
+-- The circle's radius in map units, closest first. The four closest spread a camp's NPCs apart enough to click one.
+local RANGES = { 40, 60, 80, 100, 150, 225, 300, 600, 1200, 2400 }
+local DEFAULT_RANGE = 600
+local OLD_RANGES = { 150, 300, 600, 1200, 2400 } -- minimap.zoom, a place in this list, before minimap.range
 local NO_ROWS = {}
 
-local function zoom() return math.max(1, math.min(#RANGES, tonumber(ui.GetSetting("minimap.zoom")) or 3)) end
-local function setZoom(step) ui.SetSetting("minimap.zoom", math.max(1, math.min(#RANGES, zoom() + step))) end
+-- The saved range (minimap.range) as a place in RANGES: the nearest. Without one, the old minimap.zoom's range.
+local function zoom()
+  local want = tonumber(ui.GetSetting("minimap.range"))
+  if not want then
+    local old = tonumber(ui.GetSetting("minimap.zoom"))
+    want = old and OLD_RANGES[math.floor(old)] or DEFAULT_RANGE
+  end
+  local best, bestD = 1, math.huge
+  for i, r in ipairs(RANGES) do
+    local d = math.abs(r - want)
+    if d < bestD then best, bestD = i, d end
+  end
+  return best
+end
+local function setZoom(step) ui.SetSetting("minimap.range", RANGES[math.max(1, math.min(#RANGES, zoom() + step))]) end
 local function rotating() return ui.GetSetting("minimap.rotate") == "1" end
 
 local function clock()
@@ -98,11 +115,22 @@ local function drawWindow(x, y, w, h, s)
     T.Text(px, py - th / 2, "N", C.danger, T.font.small, "center")
   end
   if hovered then
-    ui.SetTooltip(string.format("%s\nClick: the map   Wheel: zoom (range %d)\nRight-click: %s", zone, RANGES[zoom()],
-      rotating() and "north up" or "turn with the player"))
+    -- the QoL tab's map clicks (docs/dev-ui.md "QoL tab"), which the host refuses while a switch is off
+    local npc = API.map.NpcAt and API.map.NpcAt(mx, my, true, 8 * s)
+    local clickTarget = npc and API.settings.Option("qol_map_click_target") == 1
+    local shiftWalk = API.settings.Option("qol_map_shift_nav") == 1
+    ui.SetTooltip(string.format("%s\n%s   Wheel: zoom (range %d)\n%sRight-click: %s", zone,
+      clickTarget and "Click: target" or "Click: the map", RANGES[zoom()],
+      shiftWalk and "Shift-click: walk there\n" or "", rotating() and "north up" or "turn with the player"))
     local wheel = ui.GetIO().wheel or 0
     if wheel ~= 0 then setZoom(wheel > 0 and -1 or 1) end
-    if ui.IsMouseReleased(ui.Mouse.Left) and not dragged then API.windows.Show("MapViewWnd", true) end
+    if ui.IsMouseReleased(ui.Mouse.Left) and not dragged then
+      if ui.GetIO().shift and shiftWalk and API.map.WalkTo then
+        API.map.WalkTo(mx, my, true, 8 * s)
+      elseif not (clickTarget and API.map.ClickTarget(mx, my, true, 8 * s)) then
+        API.windows.Show("MapViewWnd", true)
+      end
+    end
     if ui.IsMouseClicked(ui.Mouse.Right) and not ui.GetIO().alt then
       ui.SetSetting("minimap.rotate", rotating() and "0" or "1")
       T.TakeRightClick()

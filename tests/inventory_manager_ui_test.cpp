@@ -115,6 +115,9 @@ assert(hs.UI.Supports("inventory", "CanPlace"))
 assert(hs.Item(24).questItem == true and hs.Item(25).questItem == false)
 assert(hs.Item(25).bagType == nil)
 assert(hs.Item(26).bagType == 58 and hs.Item(26).bagSize == 2 and hs.Item(26).bagSlots == 32)
+local reused = { callerField = true }
+assert(hs.Item(26, nil, reused) == reused and reused.bagType == 58 and reused.bagSize == 2)
+assert(hs.Item(25, nil, reused) == reused and reused.bagType == nil and reused.bagSize == nil and reused.callerField)
 local items = {}
 for _, row in ipairs(hs.AllItems()) do
   items[row.place] = row.item

@@ -23,17 +23,17 @@ TEST_CASE("Stats window: the player it built goes when the connection leaves the
     conn.enter_world("Gennro");
     REQUIRE(until([&] { return conn.state() == net::ConnectionState::InZone; }));
 
-    app::StatsUi stats(game); // closed: draw() builds the player without drawing a window
-    stats.draw(conn);
+    app::StatsUi stats(game); // the player updates without starting an ImGui frame
+    stats.update(conn);
     REQUIRE(stats.character() != nullptr);
     stats.forget();
     CHECK(stats.character() == nullptr);
 
-    stats.draw(conn);
+    stats.update(conn);
     REQUIRE(stats.character() != nullptr);
     conn.disconnect();
     REQUIRE(conn.state() != net::ConnectionState::InZone);
-    stats.draw(conn);
+    stats.update(conn);
     CHECK(stats.character() == nullptr);
 }
 
@@ -50,14 +50,14 @@ TEST_CASE("Stats window: the player stays through the camp countdown") {
     REQUIRE(until([&] { return conn.state() == net::ConnectionState::InZone; }));
 
     app::StatsUi stats(game);
-    stats.draw(conn);
+    stats.update(conn);
     REQUIRE(stats.character() != nullptr);
     const auto str = stats.character()->stats().stats.str;
     CHECK(str > 0);
 
     conn.camp();
     REQUIRE(conn.state() == net::ConnectionState::Camping);
-    stats.draw(conn);
+    stats.update(conn);
     REQUIRE(stats.character() != nullptr);
     CHECK(stats.character()->stats().stats.str == str);
 }

@@ -4,7 +4,7 @@
 // together, each in a Hailstone window of its own, as MacroQuest's AutoLogin profiles do. Kept per saved server in
 // servers/<id>/boxsets.ini, beside server.ini (core/server_profile.h):
 //   [Boxsets]     last=<the set picked last>
-//   [Set:<name>]  pacing (delay or ready), delay, max_loading, launcher, arrange, background_fps, relaunch, and
+//   [Set:<name>]  pacing (delay or ready), delay, max_loading, launcher, background_fps, relaunch, and
 //                 entry1, entry2 ... = <username>|<world>|<character>|<tag>|<flags>
 // The entries are characters, not accounts: one account plays one character at a time, so a set holds an account at
 // most once. No password is ever written here (they are in the system keyring, platform/credentials.h).
@@ -42,7 +42,6 @@ struct BoxSet {
     // This window: false plays the first entry that is on (as the box set always did); true stays at the login
     // screen as the launcher and starts every entry in a window of its own.
     bool launcher = false;
-    bool arrange = false;   // lays the windows out in a grid over the displays
     int background_fps = 0; // the windows' display.background_fps while launched from the set: 0 their own, -1 none
     bool relaunch = false;  // starts a window that crashed again (three times at most)
 };

@@ -1,11 +1,13 @@
 #include "app/sound_events.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <span>
 
 #include "audio/audio_system.h"
 #include "audio/listener.h"
+#include "audio/pcm.h"
 #include "audio/sound_control.h"
 #include "core/game_dir.h"
 #include "core/log.h"
@@ -104,7 +106,34 @@ SoundEvents::SoundEvents(audio::AudioSystem& audio, const GameDir& game) : audio
     }
 }
 
-void SoundEvents::reset() { spawns_.clear(); }
+void SoundEvents::reset() {
+    spawns_.clear();
+    cast_sounds_.clear();
+}
+
+namespace {
+// How long a cast sound fades out over as its cast ends, and how long past its cast time it may run waiting for the
+// landing (Hailstone's).
+constexpr std::int32_t kCastSoundFadeMs = 200;
+constexpr std::uint32_t kCastSoundSlackMs = 250;
+} // namespace
+
+void SoundEvents::end_cast_sounds(std::uint32_t caster, std::uint32_t spell) {
+    std::erase_if(cast_sounds_, [&](const CastSound& s) {
+        if (s.caster != caster || (spell != 0 && s.spell != spell)) return false;
+        audio_.fade_out(s.voice, kCastSoundFadeMs);
+        return true;
+    });
+}
+
+void SoundEvents::end_due_cast_sounds() {
+    std::erase_if(cast_sounds_, [&](const CastSound& s) {
+        if (!audio_.sound_playing(s.voice)) return true;
+        if (static_cast<std::int32_t>(now_ms_ - s.ends_ms) < 0) return false;
+        audio_.fade_out(s.voice, kCastSoundFadeMs);
+        return true;
+    });
+}
 
 void SoundEvents::play_at(const game::Spawn& s, std::int32_t wave, bool local, int volume_percent) {
     if (wave == 0 || volume_percent <= audio::kSilentPercent) return;
@@ -191,6 +220,33 @@ void SoundEvents::spell_cue(net::GameConnection& conn, const net::SoundCue& c) {
     bool cast = c.kind == net::SoundCue::Kind::BeginCast;
     const game::Spawn* caster = find_spawn(world, c.source);
     const game::Spawn* target = cast ? caster : find_spawn(world, c.target);
+    // Hailstone: an extension's sounds for the stage (an M2 spell look's kit sounds, game/effect_hooks.h), at the
+    // caster or the struck spawn, in place of the game's sound or beside it.
+    if (game::effect_source_count() > 0) {
+        game::SpellStageRequest request;
+        request.spell = c.spell;
+        request.effect = sp->spell_anim >= 1 ? static_cast<std::uint32_t>(sp->spell_anim) : 0;
+        request.stage = cast ? game::EffectStage::Cast : game::EffectStage::Impact;
+        bool replaces = false;
+        std::vector<game::StageSound> sounds;
+        // A cast ends the caster's cast before it, and a landing the cast of its spell (not a proc's landing in
+        // the middle of another cast): their sounds stop.
+        end_cast_sounds(c.source, cast ? 0 : c.spell);
+        if (game::start_extra_spell_sound(request, sounds, replaces)) {
+            for (const game::StageSound& s : sounds) {
+                const bool on_caster = s.on_caster || cast || !target;
+                const game::Spawn* on = on_caster ? caster : target;
+                if (!on) continue;
+                const std::uint32_t voice = play_extra_at(*on, s, (on_caster ? c.source : c.target) == my_id_);
+                // The cast's own sound lasts as long as the cast does.
+                if (voice && cast)
+                    cast_sounds_.push_back({c.source, c.spell, voice,
+                                            now_ms_ + static_cast<std::uint32_t>(std::max(c.cast_ms, 0)) +
+                                                kCastSoundSlackMs});
+            }
+            if (replaces) return;
+        }
+    }
     game::SpellEffectStageInput in;
     in.stage = cast ? kStageCast : kStageImpact;
     in.have_caster = caster != nullptr;
@@ -211,6 +267,37 @@ void SoundEvents::spell_cue(net::GameConnection& conn, const net::SoundCue& c) {
     const game::Spawn* at = out.sound_at_target ? target : caster;
     std::uint32_t at_id = out.sound_at_target ? (cast ? c.source : c.target) : c.source;
     play_at(*at, *out.sound, at_id == my_id_);
+}
+
+std::shared_ptr<const audio::Pcm> SoundEvents::decoded(const game::StageSound& sound) {
+    auto it = extra_sounds_.find(sound.name);
+    if (it == extra_sounds_.end()) {
+        std::shared_ptr<const audio::Pcm> pcm;
+        if (sound.data)
+            if (auto d = audio::decode_sound(*sound.data)) pcm = std::make_shared<const audio::Pcm>(std::move(*d));
+        if (!pcm) log::warn("spell sound {}: not a sound file that decodes (WAV or MP3)", sound.name);
+        it = extra_sounds_.emplace(sound.name, std::move(pcm)).first;
+    }
+    return it->second;
+}
+
+std::uint32_t SoundEvents::play_extra_at(const game::Spawn& s, const game::StageSound& sound, bool local) {
+    auto pcm = decoded(sound);
+    if (!pcm) return 0;
+    // As PlayerClient::PlaySound places a spawn's: its position, its height for the distances.
+    const glm::vec3 at = s.display_valid ? s.display_position : s.position;
+    return audio_.play_sound(std::move(pcm), audio::spawn_sound_control(at, height_of(s), local));
+}
+
+void SoundEvents::set_placed_loops(const std::vector<game::PlacedStageSound>& sounds) {
+    std::vector<std::uint32_t> keys;
+    for (const game::PlacedStageSound& s : sounds) {
+        auto pcm = decoded(s.sound);
+        if (!pcm) continue;
+        audio_.set_sound_loop(s.key, std::move(pcm), s.position);
+        keys.push_back(s.key);
+    }
+    audio_.drop_sound_loops_except(keys);
 }
 
 void SoundEvents::play_cue(net::GameConnection& conn, const net::SoundCue& c) {
@@ -237,6 +324,9 @@ void SoundEvents::play_cue(net::GameConnection& conn, const net::SoundCue& c) {
     case net::SoundCue::Kind::BeginCast:
     case net::SoundCue::Kind::SpellLanded:
         spell_cue(conn, c);
+        break;
+    case net::SoundCue::Kind::CastInterrupted:
+        end_cast_sounds(c.source);
         break;
     case net::SoundCue::Kind::SpawnWave:
         // PlayerClient::PlaySound(wave) at a spawn (HitBySpell's Teleport sound).
@@ -309,7 +399,9 @@ void SoundEvents::update_spawn(std::uint32_t id, const game::Spawn& s, bool loca
 void SoundEvents::update(net::GameConnection& conn, const LocalMotion& me, std::uint32_t now_ms) {
     const game::WorldState& world = conn.world();
     my_id_ = world.player_id;
+    now_ms_ = now_ms;
     for (const net::SoundCue& c : conn.take_sound_cues()) play_cue(conn, c);
+    end_due_cast_sounds();
 
     alive_.clear();
     const glm::vec3 listener = audio_.listener();

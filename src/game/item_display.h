@@ -16,6 +16,7 @@
 #include <string_view>
 #include <vector>
 
+#include "game/spell_slot_colors.h"
 #include "net/item_packets.h"
 
 namespace hailstone::game {
@@ -39,7 +40,7 @@ struct ItemDisplayContext {
     std::uint32_t player_classes = 0; // the classes bit mask (bit 0 Warrior; NMS multiclass may set several)
     // PcZoneClient::CanEquipItem(item, slot, 0) for any possessions slot (the name line's colour).
     std::function<bool(const net::Item&)> can_equip;
-    // CEverQuest::GetDeityDesc(id) for deity ids 201..217.
+    // CEverQuest::GetDeityDesc(id) for deity ids 201..216 and Agnostic (396).
     std::function<std::string(std::uint32_t deity)> deity_name;
     const SpellTable* spells = nullptr;
     // dbstr_us.txt (lore groups: type 7; spell descriptions: type 6).
@@ -53,6 +54,11 @@ struct ItemDisplayContext {
     ItemDescriptionAppender item_description_append;
     bool modified = false;               // the window's Modified view (+0x2e8)
     bool show_spell_descriptions = true; // eqclient.ini Defaults/ShowSpellDescriptions (default 1)
+    // Hailstone (Spell Slot Details, the QoL tab: show_extended_spell_data as the server's [qol] allows it): the
+    // generated effect slots of a spell without a description, a proc's rate and required level, a weapon's
+    // delay/damage ratio. Off: none of them, as the original.
+    bool show_extended_spell_data = true;
+    SpellSlotColors slot_colors; // their colours (game/spell_slot_colors.h; Options > QoL)
     // The player's heading (0..512, the compass's; pinstLocalPlayer +0x80): a compass item's direction. < 0 none.
     float heading = -1.0f;
     // A trophy tribute benefit by id (personal, or the guild's with `guild`): its name and description, for the

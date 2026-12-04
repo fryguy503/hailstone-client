@@ -1,0 +1,143 @@
+// ClientApp: recovery from a lost GPU device (docs/research/device-loss.md). Hailstone's own.
+//
+// VkContext notes the loss (VK_ERROR_DEVICE_LOST from a fence wait, a submit, a present) and from then on draws
+// nothing and waits for nothing; the frame loop calls recover_device at the top of its next turn. Everything holding
+// the device's objects goes, the context is made again in place (the renderers, the UI and the members hold it by
+// reference), then all of it is made again and the zone is loaded again behind the loading screen. The connection
+// (its session thread keeps the link alive, as through a zone load), the game state, plugins, scripts and the UI's
+// windows carry on.
+
+#include "app/client_app_internal.h"
+
+#include <new>
+
+#include "render/vk_util.h"
+
+namespace hailstone::app::client_internal {
+
+void ClientApp::recover_device() {
+    const std::string reason = vk_.device_lost_reason();
+    const DeviceLossAction action = device_loss_.on_loss(Clock::now());
+    if (action == DeviceLossAction::GiveUp)
+        throw render::DeviceLost("the GPU device was lost three times within " +
+                                 std::to_string(DeviceLossPolicy::kWindow.count()) + " seconds (last: " + reason + ")");
+    if (action == DeviceLossAction::RecoverSafe && !safe_graphics_) {
+        // The second loss soon after: the costliest GPU work goes for this session (not saved), as the renderers are
+        // made again below. MSAA stays as the client started (apply_scene_options).
+        safe_graphics_ = true;
+        upscaler_at_start_ = render::Upscaler::Fsr1;
+        log::warn("GPU device lost again within {} s: frame generation and the temporal upscalers are off until the "
+                  "client starts again", DeviceLossPolicy::kWindow.count());
+    }
+    const std::string zone_name = pre_game_loaded_ ? std::string() : loaded_zone_name_;
+    log::info("GPU recovery: tearing down the renderer{}", zone_name.empty() ? "" : " (zone " + zone_name + ")");
+
+    // 1. Everything holding the lost device's objects, before the context. WorldObjects first: unload_zone would give
+    // it a new renderer on the lost device.
+    const bool all_art = ui_textures_ ? ui_textures_->all_art() : true;
+    const render::VkContext::Vsync saved_vsync = vk_.vsync();
+    world_objects_.reset();
+    unload_zone(true); // the zone's renderers, the actor renderer, the previews; character select's scene too
+    actor_kept_.reset();
+    ui_host_.textures = nullptr;
+    ui_host_.char_library = nullptr;
+    retired_ui_textures_.reset();
+    ui_textures_.reset();
+    spell_ui_.reset();
+    item_ui_.reset();
+    spell_particles_.reset();
+    spell_bolts_.reset();
+    actor_emitters_.reset();
+    actor_glows_.reset();
+    emitter_reader_library_.reset();
+    level_effects_wired_ = {};
+    weather_renderer_.reset();
+    precipitation_loaded_ = false;
+    fire_renderer_.reset();
+    target_ring_renderer_.reset();
+    iso_hover_renderer_.reset();
+    iso_marker_renderer_.reset();
+    plate_layer_.reset();
+    web_textures_.reset();
+    spawn_renderer_.reset();
+    scene_recorder_.reset();
+    shadow_recorder_.reset();
+    zone_fog_build_.reset();
+    zone_fog_field_ = {};
+    ui_.release_device();
+
+    // 2. The context, made again in place: destroying the lost one lets go of its device (and instance); a failed try
+    // leaves an Unusable one, so the object is always alive (a give-up's throw destroys it with the rest). A try at
+    // once, after a short random wait so the clients on one GPU (a box set) do not all upload at the same moment, then
+    // one a second while the driver starts again.
+    vk_.~VkContext();
+    new (&vk_) render::VkContext(window_, render::VkContext::Unusable{});
+    {
+        std::mt19937 rng(std::random_device{}());
+        std::uniform_int_distribution<int> stagger_ms(0, 1000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(stagger_ms(rng)));
+    }
+    std::string last_error;
+    bool made = false;
+    for (int attempt = 0; attempt < DeviceLossPolicy::kTries && !made; ++attempt) {
+        if (attempt > 0) {
+            // Window events go on meanwhile (the system must not take the window for hung); a quit ends the tries.
+            const auto until = Clock::now() + DeviceLossPolicy::kRetryInterval;
+            while (Clock::now() < until) {
+                if (!window_.poll_events()) {
+                    quit_ = true;
+                    log::info("GPU recovery: the window was closed while the device was being made again");
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }
+        vk_.~VkContext();
+        try {
+            // No upscaler provider: its create is called once per load (sdk/hailstone_upscaler.h); display.upscaler
+            // External falls back to the client's own (VkContext::set_scene_options).
+            new (&vk_) render::VkContext(window_, opts_.validation, nullptr);
+            made = true;
+        } catch (const std::exception& e) {
+            new (&vk_) render::VkContext(window_, render::VkContext::Unusable{});
+            last_error = e.what();
+            log::warn("GPU recovery: try {} of {}: {}", attempt + 1, DeviceLossPolicy::kTries, last_error);
+        }
+    }
+    if (!made)
+        throw std::runtime_error("the GPU device was lost (" + reason + ") and could not be made again within " +
+                                 std::to_string(DeviceLossPolicy::kRetryFor.count()) + " seconds: " + last_error);
+    log::info("GPU recovery: {} ready", vk_.gpu_description());
+
+    // 3. The context's settings, the UI's backend and the renderers, as at start.
+    vk_.screenshot_generated(opts_.screenshot_generated);
+    apply_scene_options();
+    vk_.set_vsync(saved_vsync);
+    // The /viewport rectangle is given again by the frame loop (update_view_area) before the next frame.
+    ui_.attach_device();
+    spawn_renderer_ = std::make_unique<render::SpawnRenderer>(vk_, shader_dir_);
+    world_objects_ = std::make_unique<WorldObjects>(vk_, game_, shader_dir_);
+    spell_ui_ = std::make_unique<SpellUi>(vk_, game_);
+    item_ui_ = std::make_unique<ItemUi>(vk_, game_);
+    ui_textures_ = std::make_unique<ui::UiTextures>(vk_, game_);
+    ui_textures_->set_all_art(all_art);
+    ui_host_.textures = ui_textures_.get();
+    make_effect_renderers();
+    apply_particle_densities();
+    weather_renderer_ = std::make_unique<render::WeatherRenderer>(vk_, shader_dir_);
+    load_precipitation();
+    // The browser's tab images: each tab's next frame from the helper fills them again.
+    if (browser_) web_textures_ = std::make_unique<ui::WebTextures>(vk_);
+    scene_recorder_ = std::make_unique<render::SceneRecorder>(vk_);
+    shadow_recorder_ = std::make_unique<render::SceneRecorder>(vk_, false);
+
+    // 4. The scene. Character select loads its own again on its next frame (pre_game_loaded_ is false); a zone is
+    // loaded again here and its spawns dressed behind the loading screen, as after a zone change.
+    if (!zone_name.empty() && conn_) {
+        load_zone(zone_name, true);
+        if (screen_ == Screen::InGame && player_ready_) begin_zone_settle();
+    }
+    log::info("GPU recovery: done");
+}
+
+} // namespace hailstone::app::client_internal

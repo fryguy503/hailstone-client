@@ -15,6 +15,7 @@
 #include "core/character_files.h"
 #include "core/ini_file.h"
 #include "core/log.h"
+#include "core/process_serial.h"
 #include "core/saturate.h"
 #include "game/bazaar.h"
 #include "game/distance.h"
@@ -111,6 +112,27 @@ void GameConnection::trader_select(int slot) {
     auto sel = game::select_trader_slot(trader_.slots, inventory_, slot);
     trader_.selected = sel.selected;
     trader_.entered_price = sel.price;
+}
+
+bool GameConnection::trader_lookup_item(int slot) {
+    // Hailstone: the Trader window's Ctrl+Shift+click lookup is not the original's; it sends the ordinary search
+    // (action 7) a Bazaar Search query with the window's defaults would send.
+    // Bazaar replies have no query identifier. Wait for the current results before requesting another set.
+    if (!trader_.window_open || bazaar_.searching || slot < 0 || slot >= static_cast<int>(trader_.slots.size()))
+        return false;
+    const auto& ware = trader_.slots[static_cast<std::size_t>(slot)];
+    const Item* item = inventory_.at(ware.where);
+    if (!item || item->name.empty() || item->id != ware.item_id ||
+        (!ware.serial.empty() && item->serial != ware.serial) || !open_bazaar_search())
+        return false;
+
+    BazaarQuery query;
+    query.name = item->name.substr(0, kBazaarQueryNameMax);
+    query.max_cost = game::kBazaarDefaultMaxPrice;
+    bazaar_.trader_lookup_name = query.name;
+    bazaar_.trader_lookup_revision = core::next_process_serial();
+    bazaar_search(query);
+    return true;
 }
 
 void GameConnection::trader_enter_price(std::uint32_t copper) { trader_.entered_price = copper; }
@@ -462,7 +484,11 @@ bool GameConnection::open_bazaar_search() {
     return true;
 }
 
-void GameConnection::close_bazaar_search() { bazaar_search_open_ = false; }
+void GameConnection::close_bazaar_search() {
+    bazaar_search_open_ = false;
+    bazaar_.trader_lookup_name.clear();
+    bazaar_.trader_lookup_revision = 0;
+}
 
 void GameConnection::bazaar_welcome() { send_zone(encode_trader_shop_action(kBazaarWelcome)); }
 

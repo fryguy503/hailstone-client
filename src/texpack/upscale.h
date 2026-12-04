@@ -80,7 +80,7 @@ struct UpscaleSettings {
 
 // The pack images (RGBA8, level 0, upright) of one texture, those of `wanted` that apply.
 struct Outputs {
-    std::optional<assets::Image> color, masked, keyed, normal, rough;
+    std::optional<assets::Image> color, masked, keyed, normal, rough, height; // height: photo materials only
     std::optional<assets::Image>& of(FileKind kind);
 };
 // The most texels upscale_texture makes (the pack's image, and the colour model's output before it is scaled to

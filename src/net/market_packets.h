@@ -154,6 +154,7 @@ struct BazaarQuery {
     std::uint32_t augment = 0;
 };
 inline constexpr std::size_t kBazaarQuerySize = 132;
+inline constexpr std::size_t kBazaarQueryNameMax = 63;
 AppPacket encode(const BazaarQuery& v);
 std::optional<BazaarQuery> decode_bazaar_query(const AppPacket& p);
 

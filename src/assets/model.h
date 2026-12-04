@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,15 @@ struct DetailLayer {
     float uv_scale = 1.0f;
 };
 
+// A material whose colour and texture coordinates change over time (an M2 batch's tracks), sampled as it is drawn.
+class MaterialAnimation {
+public:
+    virtual ~MaterialAnimation() = default;
+    // At `time_ms` on the scene's clock: the colour and alpha its texels are multiplied by, and the transform of its
+    // texture coordinates (applied as glm::vec2(uv * glm::vec3(u, v, 1))).
+    virtual void sample(std::uint64_t time_ms, glm::vec4& color, glm::mat3& uv) const = 0;
+};
+
 struct Material {
     std::string name;
     BlendMode blend = BlendMode::Opaque;
@@ -116,6 +126,11 @@ struct Material {
     std::vector<DetailLayer> detail_layers;
     std::string detail_palette;
     std::uint32_t banner_base_tint = 0; // a guild banner's cloth colour; tint_layer is its emblem on UV2
+    // An M2 batch's: its colour, transparency and texture motion over time; null for every other material.
+    std::shared_ptr<const MaterialAnimation> animation;
+    // An additive one whose texels' alpha (and its animation's) scales what it adds (an M2's blend 4); else added
+    // whole.
+    bool additive_by_alpha = false;
 };
 
 struct Vertex {

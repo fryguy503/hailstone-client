@@ -1,0 +1,188 @@
+# Device loss recovery
+
+How the client keeps the game running when the GPU is reset (a Windows TDR, a Linux GPU recovery, a driver crash or
+update): the renderer is rebuilt on a new device and the zone is loaded again behind the loading screen, while the
+connection, the game state, plugins, scripts and the UI's windows carry on.
+
+- Code: `render/vk_context.{h,cpp}` (detection and the context's own rebuild), `app/client_app_device.cpp`
+  (`ClientApp::recover_device`), `app/device_loss.h` (when to give up), `ui/imgui_layer.cpp` (the UI backend's
+  release and attach), `render/vk_util.h` (`DeviceLost`).
+- Tests: `tests/device_loss_test.cpp` (the give-up policy, the retry timing, `vk_check`). The recovery itself needs a
+  GPU and is tried with `/debug_gpulost`.
+
+Before this, every Vulkan result went through `vk_check`, which threw a plain `std::runtime_error`, so a lost device
+ended the client with the error box.
+
+## What a reset looks like
+
+Windows (TDR, "Timeout Detection and Recovery"):
+
+1. A submission does not finish. The main thread is usually waiting on the frame's fence at the top of
+   `VkContext::begin_frame_commands`.
+2. After `TdrDelay` (2 seconds by default) Windows resets the adapter and restarts the display driver. The screen
+   blanks briefly.
+3. Calls on the old device return `VK_ERROR_DEVICE_LOST`: fence waits and status, `vkQueueSubmit2`,
+   `vkAcquireNextImageKHR`, `vkQueuePresentKHR`, `vkDeviceWaitIdle`, query results.
+4. For a few seconds after, the driver may still be starting: `vkCreateDevice` can fail and
+   `vkEnumeratePhysicalDevices` can return nothing or stale handles.
+
+Linux is similar (amdgpu's `lockup_timeout`, NVIDIA's own watchdog), with the vendor's timeout in place of `TdrDelay`.
+
+Two consequences shape the design:
+
+- **The trigger is `VK_ERROR_DEVICE_LOST`, never a timeout.** A slow frame is only slow; a device rebuilt while the old
+  one still works through a long submission wastes memory and recovers nothing.
+- **A reset with no watchdog never comes.** With TDR switched off (`TdrLevel=0`) or a long Linux timeout, a wait on the
+  GPU blocks for good.
+
+A TDR resets the whole adapter, so every boxed client on that GPU loses its device at once.
+
+What the specification allows after a loss (Vulkan spec, "Lost Device"):
+
+- Destroying and freeing objects of the lost device is valid, and is how it is torn down.
+- Memory mapped with `vkMapMemory` stays mapped and may be read and written; its contents are undefined.
+- Commands that wait may return `VK_ERROR_DEVICE_LOST` instead of waiting.
+
+## Detection: a latch in `VkContext`
+
+`vk_check` throws `render::DeviceLost` (a `std::runtime_error`) for `VK_ERROR_DEVICE_LOST`. Every `VkContext` call that
+can return it catches that and sets `device_lost()` instead, logging the call that found it:
+
+- `begin_frame_commands` and `end_frame` (the frame's fence, acquire, submit, present, the screenshot's readback);
+- `submit_upload`, `release_finished_uploads`, `immediate_submit` (the uploads' submits and waits);
+- `wait_idle`.
+
+Once set:
+
+- `begin_frame_commands` returns `std::nullopt`. The frame loop already handles that as a frame the GPU had no image
+  for (a minimised window): the game steps, the UI ends its frame without drawing, automation is told the world is
+  unavailable.
+- `end_frame` submits nothing. `submit_upload` and `immediate_submit` record nothing. `wait_idle` and
+  `collect_retired` wait for nothing. `recreate_swapchain` gives up.
+- What waits on the GPU (uploads in flight, retired objects) stays queued and is let go when the context is destroyed,
+  after the objects that hold the device's handles. Nothing that a frame being recorded still names goes first.
+
+So a loss never unwinds through game logic: `unload_zone` and `load_zone` call `vk_.wait_idle()` in the middle of
+world-state changes, and renderers upload in the middle of a frame.
+
+Fence waits are made in slices of a second. A wait still going after two seconds logs "GPU not responding" once, and a
+line when the GPU answers again. Only success or `VK_ERROR_DEVICE_LOST` ends the wait.
+
+## Recovery: `ClientApp::recover_device`
+
+The frame loop checks `vk_.device_lost()` at the top of each turn, between frames, and recovers there. Recovery runs on
+the main thread and blocks it for a few seconds, as a zone load does: the connection's session thread
+(`net/session.cpp`) keeps the link alive meanwhile.
+
+### 1. Teardown
+
+Everything holding an object of the old device goes, before the context:
+
+| Holder | After recovery |
+|---|---|
+| `world_objects_` (first: `unload_zone` would give it a new renderer on the lost device) | Made again |
+| The zone: `unload_zone(true)` takes the zone, flora, sky, decal and geometry renderers, the actor renderer, the zone's particles and the item previews | Loaded again (step 4) |
+| `actor_kept_` (models kept across zone changes) | Dropped; built again on demand |
+| `ui_textures_`, `retired_ui_textures_`, `spell_ui_`, `item_ui_` | Made again |
+| `spell_particles_`, `spell_bolts_`, `actor_emitters_`, `actor_glows_` | Made again (`make_effect_renderers`) |
+| `weather_renderer_` | Made again; its textures read again (`load_precipitation`) |
+| `spawn_renderer_`, `scene_recorder_`, `shadow_recorder_` | Made again |
+| `fire_renderer_`, the target rings, the name plate layer | Made again on first use |
+| `web_textures_` | Made again when the browser runs; each tab's next frame fills it |
+| `ui_` (`ui::ImGuiLayer`) | `release_device()`, then `attach_device()` on the new device. The ImGui context, its windows and settings stay; ImGui asks for its font atlas again by itself |
+
+`unload_zone(true)` keeps what has nothing to do with the GPU and would have gone on had the device not been lost: the
+weather, the missiles in flight and the zone's sounds. The rest of a zone change's clearing still happens: boats and
+NPC walls, collision (built again from the same files), the navigation mesh (a `/nav` route in progress stops), iso
+clicks.
+
+### 2. The context, made again in place
+
+`vk_` is a member by value and the renderers, the UI and other members hold it by reference, so it is destroyed and
+constructed again in the same storage (placement new; the references then name the new object). The whole context goes,
+instance and surface included, which also covers an instance a driver restart left stale.
+
+- A failed constructor lets go of what it made (`VkContext::destroy`) and the storage gets an `Unusable` context (no
+  instance, no device, lost from the start), so the object is always alive, even when the client then gives up.
+- The GPU is picked with the same rule as at start (`choose_gpu`, `HAILSTONE_GPU_NAME`), never by its old handle. The
+  client reads no device UUID or LUID (AGENTS.md: no real hardware identifiers).
+- A try after a random wait of up to a second (the clients on one GPU do not all upload at once), then one a second for
+  10 seconds (`DeviceLossPolicy`), window events pumped between tries. A window closed meanwhile ends the client as a
+  quit.
+- The pipeline cache file is not written from a lost device (its data may be anything), and is read again by the new
+  one, so pipelines build quickly.
+
+The external upscaler (sdk/hailstone_upscaler.h) is not started again: its `create` is documented as called once. The
+new context has no provider, so `display.upscaler` External falls back to the client's own upscaler, as when a provider
+fails.
+
+### 3. Settings and renderers
+
+The scene options (`apply_scene_options`, with the sample count and upscaler the client started with), the vertical
+sync and the screenshot setting are given to the new context; the `/viewport` rectangle comes with the next frame. The
+UI backend is attached and the holders above are made again, as at start.
+
+### 4. The scene
+
+A zone that was loaded is loaded again (`load_zone(name, true)`) and its spawns are dressed behind the loading screen
+(`begin_zone_settle`), as after a zone change. Character select loads its own scene again on its next frame. The login
+screen has none.
+
+## For contributors: adding something that holds GPU objects
+
+Anything that makes Vulkan objects has to take part in recovery, or it keeps handles of a dead device:
+
+- **One device.** The client has one `VkDevice`, `VkContext`'s. Do not make another (the model viewer and `main.cpp`'s
+  tool modes have their own contexts and are not recovered).
+- **Waits and submits go through `VkContext`**: `submit_upload`, `immediate_submit`, `wait_idle`, `retire`,
+  `retire_after_upload`. They stop waiting once the device is lost. A raw `vkWaitForFences`, `vkQueueSubmit2`,
+  `vkDeviceWaitIdle` or present elsewhere throws `DeviceLost` through `vk_check`, which still ends the client.
+- **Hold `VkContext&`.** The context is rebuilt in the same storage, so a reference to it stays good. A copied
+  `VkDevice`, `VkQueue`, `VmaAllocator` or pipeline cache does not.
+- **Join `ClientApp::recover_device`.** A per-zone object (made in `load_zone`, reset in `unload_zone`) is covered by the
+  zone's reload. Anything else is reset in the teardown, before `ui_.release_device()` if it holds ImGui textures, and
+  made again after the context, with the settings and callbacks it got at start. Raw pointers to it kept elsewhere
+  (`ui_host_`) are cleared and set again there too. A member made on first use only needs the reset.
+- **Destructors and reset paths create nothing on the device.** They run after the loss (`WorldObjects::set_zone`
+  makes a new renderer, so `recover_device` destroys `world_objects_` before `unload_zone`).
+- **Check it** with `/debug_gpulost` under `--validation`, in game and at character select (docs/agents/recipes.md,
+  "Add a renderer or other GPU-owning member").
+
+## When to give up
+
+`DeviceLossPolicy` counts losses less than 30 seconds apart:
+
+- the first recovers;
+- the second turns off frame generation and the temporal and external upscalers for the rest of the session (not
+  saved; MSAA stays as the client started), then recovers;
+- the third, or a device not made within the retry window, ends the client as before: the log line, the error box,
+  exit 1, the Options change saved.
+
+## Testing
+
+- Unit tests (`tests/device_loss_test.cpp`): the give-up policy, the retry timing, `vk_check` throwing `DeviceLost` for
+  -4 and a plain `runtime_error` for other results.
+- `/debug_gpulost` (the player's; scripts and plugins are refused): at the next frame the device is waited for, really,
+  then taken as lost. The old device is still alive, so it tries teardown, the rebuild and the reload, not a driver
+  restart. Run it under the validation layers (`--validation`): a leaked or reused object of the old device shows
+  there.
+- A real reset:
+  - Windows: `dxcap -forcetdr` (Graphics Tools) forces a TDR.
+  - Linux amdgpu: reading `/sys/kernel/debug/dri/<n>/amdgpu_gpu_recover` resets the GPU.
+- Live: a session on a stock EQEmu server through a forced TDR, in game and at character select, and with several
+  boxed clients.
+
+## Open
+
+- `/debug_gpulost` has been tried in the client and recovered. A real TDR or amdgpu reset has not been tried yet
+  (docs/todo.md).
+- A `DeviceLost` thrown by a renderer's own call outside `VkContext` still ends the client. Creation calls do not return
+  `VK_ERROR_DEVICE_LOST`; waits, submits and presents are all in `VkContext`, so this is not expected, but it is not
+  caught.
+- `VK_EXT_device_fault` is not read: when the client's own work caused the reset, the log does not say which pass hung.
+- The experimental shared GPU textures (docs/graphics.md "Shared GPU textures") are not handled specially: the new
+  context joins the broker again as at start.
+- A browser tab whose page does not repaint stays blank until it does.
+- How long each vendor's driver takes to start again after a TDR, for NVIDIA, AMD and Intel on Windows and Linux. The
+  retry window covers it until it is measured.
+- Whether the Steam overlay, OBS or other Vulkan layers recover with the client.

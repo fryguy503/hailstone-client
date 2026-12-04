@@ -60,4 +60,7 @@ std::string_view spell_resist_type_desc(int resist);
 // MacroQuest's CalcValue: an effect's value at `level` after `tick` ticks, by its formula `calc`.
 std::int64_t spell_calc_value(int calc, std::int64_t base, std::int64_t max, int tick, int minlevel, int level);
 
+// MacroQuest's CalcMinSpellLevel: the lowest level any class gets the spell, 1 when none of them can.
+int spell_min_level(const SpellData& spell);
+
 } // namespace hailstone::game

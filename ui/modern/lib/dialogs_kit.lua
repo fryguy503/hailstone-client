@@ -39,7 +39,8 @@ end
 
 local function drawLines(lines, onLink)
   local width = ui.GetContentRegionAvail()
-  for _, line in ipairs(lines) do stml.DrawLine(line, width, onLink) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, line in ipairs(lines) do stml.DrawLine(line, width, onLink, key) end
 end
 
 local function drawBlocks(blocks, onLink)

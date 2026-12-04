@@ -27,10 +27,11 @@
 
 namespace hailstone::app::client_internal {
 
-void ClientApp::load_zone(const std::string& short_name) {
+void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
     log_memory("zone load: before unload");
-    unload_zone();
-    if (audio_) {
+    unload_zone(gpu_reload);
+    loaded_zone_name_ = short_name; // unload_zone clears it again, a failed load included
+    if (audio_ && !gpu_reload) {
         audio_->set_zone(short_name);
         sound_events_->reset();
     }
@@ -82,7 +83,7 @@ void ClientApp::load_zone(const std::string& short_name) {
                 if (door.particle && switch_particles_ && !switch_particles_->active(door)) door.particle = false;
                 if (conn_)
                     if (const auto time = conn_->current_time_of_day())
-                        game::update_particle_switch_day_night(door, time->hour);
+                        game::update_particle_switch_day_night(door, time->hour, weather_.rain_screen());
             };
             door_particles_.start = [this](game::Door& door, std::int32_t effect) {
                 const auto* me = conn_ ? conn_->world().player() : nullptr;
@@ -163,6 +164,7 @@ void ClientApp::load_zone(const std::string& short_name) {
         if (spell_particles_) spell_particles_->clear();
         if (spell_bolts_) spell_bolts_->clear();
         if (actor_emitters_) actor_emitters_->clear();
+        if (actor_glows_) actor_glows_->clear();
         collision_task.wait();
         collision_ = tested_collision ? std::move(*tested_collision) : std::move(*built_collision);
         // Built only after the renderer selected/uploaded this zone's refined terrain and replacement objects.
@@ -205,7 +207,7 @@ void ClientApp::load_zone(const std::string& short_name) {
         log::warn("cannot load zone {}: {}", short_name, e.what());
         game_view_.chat.add(ui::ChatChannel::Error,
                             "This zone's scenery cannot be loaded (" + short_name + "); spawns are still shown.");
-        unload_zone();
+        unload_zone(gpu_reload);
     }
     world_objects_->set_zone(zone_ ? &*zone_ : nullptr, nullptr);
     try {
@@ -344,7 +346,7 @@ void ClientApp::update_zone_settle() {
     zone_entered_ = now;
 }
 
-void ClientApp::unload_zone() {
+void ClientApp::unload_zone(bool gpu_reload) {
     close_character_import();
     retire_world_geometry();
     zone_settle_.cancel();
@@ -356,15 +358,17 @@ void ClientApp::unload_zone() {
         camera_.fov_units = pre_game_saved_fov_;
     }
     pre_game_world_.reset();
-    missiles_.clear(); // CEverQuest_ClearZoneWorldState -> EQMissile_UpdateAll
-    missile_particle_cues_.clear();
-    weather_.reset();
-    weather_look_ = {};
-    haze_blend_.reset();
-    // CEverQuest_ClearZoneWorldState @0x4939b0: Weather_StopEffect, EmitterSetRaining(0), EmitterSetWind(0). The
-    // original's emitters fade out over their release time; set_zone("") cuts the loops at once during the load
-    // screen (a deliberate presentation choice, audio/audio_system.cpp).
-    if (audio_) audio_->set_zone("");
+    missile_particle_cues_.clear(); // for the spell effects, made again after a lost device too
+    if (!gpu_reload) {
+        missiles_.clear(); // CEverQuest_ClearZoneWorldState -> EQMissile_UpdateAll
+        weather_.reset();
+        weather_look_ = {};
+        haze_blend_.reset();
+        // CEverQuest_ClearZoneWorldState @0x4939b0: Weather_StopEffect, EmitterSetRaining(0), EmitterSetWind(0). The
+        // original's emitters fade out over their release time; set_zone("") cuts the loops at once during the load
+        // screen (a deliberate presentation choice, audio/audio_system.cpp).
+        if (audio_) audio_->set_zone("");
+    }
     if (zone_renderer_ || world_geometry_renderer_ || world_decal_renderer_) vk_.wait_idle();
     world_geometry_renderer_.reset();
     world_decal_renderer_.reset();
@@ -408,6 +412,7 @@ void ClientApp::unload_zone() {
     zone_line_.set_buried({});
     if (world_objects_) world_objects_->set_zone(nullptr, nullptr); // its models read the zone's archives
     zone_.reset();
+    loaded_zone_name_.clear();
 }
 
 void ClientApp::load_precipitation() {
@@ -492,6 +497,13 @@ game::SceneFogFrame ClientApp::scene_fog_frame(float sky_hour, double t) {
     in.actor_light = player_light_.update(static_cast<std::uint32_t>(t * 1000.0), feet_ + glm::vec3(0, 0, floor_offset_),
                                           collision_ ? &*collision_ : nullptr);
     in.clip_plane = opts_.clip_plane;
+    // bRain: while a weather is on, the fog keeps the band it moved (game/weather.h), and a lightning strike's frame
+    // lights the scene white (CDisplay_UpdateSkyWeatherAndFog). The modern lighting has its own storm haze and
+    // lightning (render::weather_haze, render::lightning_flash), which would come on top of these: it keeps the
+    // zone's fog, and the band ApplyWeatherState moves is put back each frame.
+    const bool classic = lighting_mode_ == render::LightingMode::Classic;
+    in.raining = classic && weather_.weather_fog();
+    in.lightning = classic && weather_flash_;
     if (step_clock_.fixed()) in.steps = static_cast<int>(frame_steps_.size()); // per step of the game clock
     return scene_fog_.frame(in);
 }
@@ -919,6 +931,7 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "depth_prepass") return config_.get_bool("display.depth_prepass", false) ? 1 : 0;
     if (name == "color_grade") return config_.get_bool("display.color_grade", true) ? 1 : 0;
     if (name == "horizon_hills") return horizon_hills_ ? 1 : 0;
+    if (name == "relief") return relief_ ? 1 : 0;
     if (name == "volumetric_clouds") return volumetric_clouds_ ? 1 : 0;
     // Hailstone: the modern lighting's darkness controls, percent (render::daylight's ambient and baked_lamps).
     if (name == "ambient_light") return ambient_light_;
@@ -1002,6 +1015,13 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
     if (name == "grass_density") {
         grass_density_ = render::grass_density_percent(value);
         config_.set_int("display.grass_density", grass_density_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "relief") {
+        // A texture pack's height maps in relief (render/zone_renderer.h set_relief), from the next frame.
+        relief_ = value != 0;
+        config_.set_bool("display.relief", relief_);
         save_config_soon();
         return true;
     }

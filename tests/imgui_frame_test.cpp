@@ -9,6 +9,7 @@
 #include <imgui_internal.h>
 
 #include "ui/imgui_frame.h"
+#include "ui/refresh_schedule.h"
 
 using hailstone::ui::imgui_frame;
 
@@ -36,4 +37,37 @@ TEST_CASE("imgui_frame: follows ImGui's frames, across its int wrap and a new co
     ImGui::DestroyContext(ctx);
     // No context: it stands where it was.
     CHECK(imgui_frame() == before_wrap + 3);
+}
+
+TEST_CASE("UI refresh scheduler: 30 Hz independently of present cadence") {
+    using namespace std::chrono_literals;
+    hailstone::ui::RefreshSchedule schedule;
+    const auto start = hailstone::ui::RefreshSchedule::Clock::time_point{};
+    int paints = 0;
+    for (int i = 0; i < 300; ++i) {
+        // All the simulated ticks below are part of the 3D scene's first second.
+        const auto display_now = start + (1000000000ns * i) / 300;
+        if (schedule.due(display_now, 30, false)) {
+            ++paints;
+            schedule.painted(display_now, 30);
+        }
+    }
+    CHECK(paints == 30);
+}
+
+TEST_CASE("UI refresh scheduler: urgent interaction, live rate changes and uncapped mode") {
+    using namespace std::chrono_literals;
+    hailstone::ui::RefreshSchedule schedule;
+    const auto start = hailstone::ui::RefreshSchedule::Clock::time_point{};
+    REQUIRE(schedule.due(start, 30, false));
+    schedule.painted(start, 30);
+    CHECK_FALSE(schedule.due(start + 5ms, 30, false));
+    CHECK(schedule.due(start + 5ms, 30, true));
+    schedule.painted(start + 5ms, 30);
+    CHECK_FALSE(schedule.due(start + 35ms, 30, false));
+    CHECK(schedule.due(start + 39ms, 30, false));
+    CHECK(schedule.due(start + 6ms, 120, false));
+    CHECK(schedule.due(start + 6ms, 0, false));
+    schedule.reset();
+    CHECK(schedule.due(start + 7ms, 30, false));
 }

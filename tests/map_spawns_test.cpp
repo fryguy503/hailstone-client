@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -24,6 +25,7 @@
 
 #include "app/guide_path.h"
 #include "app/lua_ui.h"
+#include "game/map_data.h"
 #include "game/server_ext.h"
 #include "game/server_ext_chain.h"
 #include "mq/map_filter.h"
@@ -104,6 +106,7 @@ void draw_prepared(lua_State* L) {
 struct MarkerFilter final : game::ServerExtension {
     bool deny_group = false, deny_npcs = false, marks = false, deny_find = false, second_mark = false;
     bool hover_labels = false;
+    bool no_hooks = false; // says it has no map hooks (map_hooks): the maps then never ask it per spawn
     std::uint32_t flags = 0;
     mutable int self_queries = 0, group_queries = 0;
     mutable std::size_t visible_queries = 0;
@@ -123,6 +126,7 @@ struct MarkerFilter final : game::ServerExtension {
         if (callback) callback();
         return life;
     }
+    bool map_hooks(const net::GameConnection&) const override { return !no_hooks; }
     bool map_visible(const net::GameConnection&, const game::Spawn& sp, std::uint32_t purpose) const override {
         if (purpose != 0) return !(deny_find && sp.is_npc); // independent Find admission
         ++visible_queries;
@@ -862,6 +866,62 @@ TEST_CASE("Map spawns: no provider retains stock group markers and a denied grou
     CHECK(r.group(kMapDraws[0]) > ordinary);
 }
 
+TEST_CASE("Map spawns: an extension without map hooks is not asked per spawn, and the stock marks stay") {
+    auto filter = std::make_shared<MarkerFilter>();
+    filter->deny_group = true; // would hide the group, if it were asked
+    filter->marks = true;      // would mark the rat, if it were asked
+    filter->no_hooks = true;
+    MarkerRig r(filter);
+    r.filters.set_enabled(mq::MapFilter::Npc, true);
+    constexpr ImU32 kNpc = IM_COL32(0x40, 0x40, 0x40, 0);
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        CHECK(r.group(draw) > 0);
+        CHECK(marked_vertices(r.L, draw, kNpc) > 0);
+        CHECK(marked_vertices(r.L, draw) == 0); // no custom mark
+    }
+    CHECK(filter->visible_queries == 0);
+    CHECK(filter->mark_queries == 0);
+    // With hooks it is asked again, and its answers count.
+    filter->no_hooks = false;
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        CHECK(r.group(draw) == 0);
+    }
+    CHECK(filter->visible_queries > 0);
+}
+
+TEST_CASE("Map spawns: the minimap's marker collection does not copy every spawn in view") {
+    // Stock, nothing to mark but the group: the spawns in the circle are read in place. Each used to be copied a few
+    // times a frame (allocating its strings and lists), which made the minimap hitch in a busy zone.
+    auto allocations = [](std::size_t count) {
+        MarkerRig r;
+        for (std::size_t i = 0; i < count; ++i) {
+            const float x = static_cast<float>(static_cast<int>(i % 20) * 10 - 100);
+            const float y = static_cast<float>(static_cast<int>(i / 20) * 10 - 100);
+            r.world.add(static_cast<std::uint32_t>(2000 + i), "Busy_NPC_" + std::to_string(i), true, 10,
+                        game::server_to_world({x, y, 0.0f}));
+        }
+        const std::string draw = "hs.UI.map.DrawMinimap(300, 250, 100, 500)";
+        REQUIRE(luaL_loadstring(r.L, draw.c_str()) == LUA_OK);
+        for (int i = 0; i < 3; ++i) {
+            lua_pushvalue(r.L, -1);
+            draw_prepared(r.L);
+        }
+        fuzz::start_allocation_count();
+        lua_pushvalue(r.L, -1);
+        draw_prepared(r.L);
+        const auto counted = fuzz::stop_allocation_count();
+        lua_pop(r.L, 1);
+        return counted.calls;
+    };
+    const auto few = allocations(20), many = allocations(400);
+    CAPTURE(few);
+    CAPTURE(many);
+    // 380 more spawns in view: a few more for the actor list's growth, nothing per spawn.
+    CHECK(many < few + 60);
+}
+
 TEST_CASE("Map spawns: a zone map with labels off shows the nearest eligible NPC name on hover") {
     auto filter = std::make_shared<MarkerFilter>();
     filter->marks = true;
@@ -1084,4 +1144,114 @@ TEST_CASE("Map policy: a reentrant connection transition never labels the old po
     CHECK(r.policy("context") == std::to_string(replacement.conn->interaction_context()));
     CHECK(r.policy("name").empty());
     r.host.conn = nullptr;
+}
+
+namespace {
+
+// Runs `code` in one map frame (the draw and the calls after it, as a pack makes them); results go in globals.
+void map_frame(lua_State* L, const std::string& code) {
+    ImGui::GetIO().DisplaySize = ImVec2(800, 600);
+    ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(600, 500));
+    ImGui::Begin("map", nullptr, ImGuiWindowFlags_NoTitleBar);
+    if (luaL_dostring(L, code.c_str()) != LUA_OK) {
+        FAIL(lua_tostring(L, -1));
+        lua_settop(L, 0);
+    }
+    ImGui::End();
+    ImGui::Render();
+}
+
+lua_Number global_number(lua_State* L, const char* name) {
+    lua_getglobal(L, name);
+    const lua_Number n = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : -1;
+    lua_pop(L, 1);
+    return n;
+}
+
+bool global_true(lua_State* L, const char* name) {
+    lua_getglobal(L, name);
+    const bool b = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    return b;
+}
+
+} // namespace
+
+TEST_CASE("Map clicks: the QoL tab's click targets the NPC under it, Shift + click walks there") {
+    MarkerRig r;
+    r.filters.set_enabled(mq::MapFilter::Npc, true);
+    r.filters.set_color(mq::MapFilter::Npc, 0x123456); // kMark
+    std::map<std::string, int, std::less<>> options{{"qol_map_click_target", 1}, {"qol_map_shift_nav", 1}};
+    r.host.get_option = [&](std::string_view o) {
+        const auto it = options.find(o);
+        return it == options.end() ? 0 : it->second;
+    };
+    std::vector<std::uint32_t> walked_to;
+    std::vector<glm::vec3> walked_points;
+    r.host.walk_to = [&](std::uint32_t id) { walked_to.push_back(id); return std::string(); };
+    r.host.walk_to_point = [&](const glm::vec3& w) { walked_points.push_back(w); return std::string(); };
+    r.world.conn->set_target(0);
+
+    // The rat (spawn 10) is 50 units away: 10 pixels from the minimap's centre at range 500. Its mark is the cross
+    // whose vertices lie nearest the centre (Fippy, the other NPC, is twice as far).
+    const std::string draw = "hs.DrawMinimap(300, 250, 100, 500)";
+    std::vector<ImVec2> vertices;
+    r.api->begin_frame();
+    REQUIRE(marked_vertices(r.L, draw, std::nullopt, nullptr, &vertices) > 0);
+    ImVec2 nearest = vertices.front();
+    for (const auto& p : vertices)
+        if (std::hypot(p.x - 300, p.y - 250) < std::hypot(nearest.x - 300, nearest.y - 250)) nearest = p;
+    ImVec2 rat{};
+    int count = 0;
+    for (const auto& p : vertices)
+        if (std::hypot(p.x - nearest.x, p.y - nearest.y) < 8.0f) {
+            rat.x += p.x; rat.y += p.y; ++count;
+        }
+    rat.x /= static_cast<float>(count);
+    rat.y /= static_cast<float>(count);
+    const std::string at = std::to_string(rat.x) + ", " + std::to_string(rat.y);
+
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; npc = hs.MapNpcAt(" + at + ", true); none = hs.MapNpcAt(300, 160, true)"
+                   "; zoneNpc = hs.MapNpcAt(" + at + ", false)");
+    CHECK(global_number(r.L, "npc") == 10);
+    CHECK(global_number(r.L, "none") == -1);    // open ground
+    CHECK(global_number(r.L, "zoneNpc") == -1); // the zone map was not drawn this frame
+
+    // Click to target.
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; ok, why = hs.MapClickTarget(" + at + ", true)");
+    CHECK(global_true(r.L, "ok"));
+    CHECK(r.world.conn->world().target_id == 10u);
+    r.world.conn->set_target(0);
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; ok, why = hs.MapClickTarget(300, 160, true)");
+    CHECK_FALSE(global_true(r.L, "ok")); // nothing there
+    options["qol_map_click_target"] = 0;  // switched off, or the server's [qol] turns it off
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; ok, why = hs.MapClickTarget(" + at + ", true)");
+    CHECK_FALSE(global_true(r.L, "ok"));
+    CHECK(r.world.conn->world().target_id == 0u);
+
+    // Shift + click: to the NPC, else the spot.
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; ok, why = hs.MapWalkTo(" + at + ", true)");
+    CHECK(global_true(r.L, "ok"));
+    CHECK(walked_to == std::vector<std::uint32_t>{10});
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; ok, why = hs.MapWalkTo(300, 200, true)");
+    CHECK(global_true(r.L, "ok"));
+    REQUIRE(walked_points.size() == 1);
+    // 50 pixels above the centre, at range 500 (k 0.2), north up: 250 map units north of the player at the origin.
+    const glm::vec3 north = game::map_to_world(glm::vec3(0, -250, 0));
+    CHECK(walked_points[0].x == doctest::Approx(north.x).epsilon(1e-3));
+    CHECK(walked_points[0].y == doctest::Approx(north.y).epsilon(1e-3));
+    options["qol_map_shift_nav"] = 0;
+    r.api->begin_frame();
+    map_frame(r.L, draw + "; ok, why = hs.MapWalkTo(300, 200, true)");
+    CHECK_FALSE(global_true(r.L, "ok"));
+    CHECK(walked_points.size() == 1);
 }

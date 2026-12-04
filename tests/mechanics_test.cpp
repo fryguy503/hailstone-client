@@ -24,6 +24,7 @@
 #include "game/world_state.h"
 #include "game_files.h"
 #include "net/zone_packets.h"
+#include "stml_plain.h"
 
 using namespace hailstone;
 using namespace hailstone::game;
@@ -1086,9 +1087,9 @@ TEST_CASE("Cast time: the hybrid quick cast's limits and the 50% floor; the Spel
     ctx.character = &ch;
     ctx.player_class = 2;
     ctx.player_level = 60;
-    CHECK(build_spell_display(nuke, ctx).description.find("Cast: 4.0 (2.0 sec)<BR>") != std::string::npos);
+    CHECK(stml_without_colors(build_spell_display(nuke, ctx).description).find("Cast: 4.0 (2.0 sec)<BR>") != std::string::npos);
     ctx.character = nullptr; // no character yet: the spell's own time
-    CHECK(build_spell_display(nuke, ctx).description.find("Cast: 4.0<BR>") != std::string::npos);
+    CHECK(stml_without_colors(build_spell_display(nuke, ctx).description).find("Cast: 4.0<BR>") != std::string::npos);
 }
 
 TEST_CASE("Spell Display: \"(x sec)\" when a cast time modifier is non-zero, even when they cancel out") {
@@ -1113,7 +1114,7 @@ TEST_CASE("Spell Display: \"(x sec)\" when a cast time modifier is non-zero, eve
         Character ch(c, w.tables, w.lookup());
         REQUIRE(ch.casting_time_modifier(nuke) == -601);
         ctx.character = &ch;
-        CHECK(build_spell_display(nuke, ctx).description.find("Cast: 4.0 (3.4 sec)<BR>") != std::string::npos);
+        CHECK(stml_without_colors(build_spell_display(nuke, ctx).description).find("Cast: 4.0 (3.4 sec)<BR>") != std::string::npos);
     }
     // A worn +15% focus (SPA 127 base -15) offsets it: the time is 3999 ms, still shown as adjusted.
     w.spell(500, {{127, -15, 100}});
@@ -1124,7 +1125,7 @@ TEST_CASE("Spell Display: \"(x sec)\" when a cast time modifier is non-zero, eve
     CHECK(ch.focus_casting_time_modifier(nuke) == 600);
     CHECK(cast_time_ms(ch, nuke) == 3999);
     ctx.character = &ch;
-    CHECK(build_spell_display(nuke, ctx).description.find("Cast: 4.0 (4.0 sec)<BR>") != std::string::npos);
+    CHECK(stml_without_colors(build_spell_display(nuke, ctx).description).find("Cast: 4.0 (4.0 sec)<BR>") != std::string::npos);
     // Nothing modifies a cleric's cast: the plain line.
     c.class_id = 2;
     c.possessions[1] = {};
@@ -1132,7 +1133,7 @@ TEST_CASE("Spell Display: \"(x sec)\" when a cast time modifier is non-zero, eve
     Character cleric(c, w.tables, w.lookup());
     ctx.character = &cleric;
     ctx.player_class = 2;
-    CHECK(build_spell_display(nuke, ctx).description.find("Cast: 4.0<BR>") != std::string::npos);
+    CHECK(stml_without_colors(build_spell_display(nuke, ctx).description).find("Cast: 4.0<BR>") != std::string::npos);
 }
 
 TEST_CASE("Spell range: eligible SPA 129 sources extend range, truncating each share separately") {

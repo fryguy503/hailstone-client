@@ -30,7 +30,7 @@ void ClientApp::draw_text_overlay() {
     if (!conn_) return;
     auto frame = conn_->text_overlay().frame(static_cast<std::uint32_t>(net::GameConnection::now_ms()));
     if (!frame) return;
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    ImDrawList* dl = ui_.foreground_draw_list();
     ImVec2 display = ImGui::GetIO().DisplaySize;
     float left = static_cast<float>(static_cast<int>(display.x * 0.25f));
     float top = static_cast<float>(static_cast<int>(display.y * 0.33f));
@@ -72,10 +72,10 @@ void ClientApp::update_market_hidden(bool in_game) {
 }
 
 void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                                VkExtent2D extent, float far_plane) {
+                                VkExtent2D extent, float far_plane, float dt, double seconds) {
     plate_hits_.clear();
     if (!conn_) return;
-    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImDrawList* dl = ui_.world_draw_list();
     // The 3D view's pixels to its place in the window (/viewport).
     float sx = view_area_.w / static_cast<float>(extent.width), sy = view_area_.h / static_cast<float>(extent.height);
     dl->PushClipRect(ImVec2(view_area_.x, view_area_.y), ImVec2(view_area_.x + view_area_.w, view_area_.y + view_area_.h));
@@ -98,7 +98,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // plain.
     if (!plate_layer_) plate_layer_ = std::make_unique<NameplateLayer>(vk_, shader_dir_);
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
-                        far_plane);
+                        far_plane, seconds);
     auto* canvas_registry = automation_ ? &automation_->nameplates() : nullptr;
     const bool canvas_active = canvas_registry && !canvas_registry->empty() && plate_layer_->supports_canvas();
     NameplateCanvasPaintStyle canvas_style;
@@ -124,6 +124,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // "Offline ", "Trader ", "Buyer ": looked up once a frame, not once a player (the Bazaar's hundreds of traders).
     const game::NameSpriteMarketTexts market_texts = game::name_sprite_market_texts(conn_->strings());
     const bool pet_owner_names = conn_->client_option(game::ClientOption::PetOwnerNames);
+    // The QoL tab's NPC tag, as the server's [qol] allows it (option_value: app/qol_policy.h).
+    const bool npc_level = option_value("qol_npc_level").value_or(0) != 0;
+    const bool npc_class = option_value("qol_npc_class").value_or(0) != 0;
     for (const auto& [id, s] : world.spawns) {
         if (market_hidden_.contains(id)) continue; // the same viewer awareness as actors and picking
         // ToggleNpcNameSprites / ToggleCharacterNameSprites; the player's own name too, as the original draws it (not
@@ -191,6 +194,8 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         }
         if (!plate_market_prefix_.empty()) label.insert(0, plate_market_prefix_);
         if (!player) label = game::name_sprite_with_marks(s, label, marks);
+        // Hailstone (the QoL tab's NPC level and NPC class, game/qol_options.h): " [12 WAR]" after an NPC's name.
+        if (npc) game::append_npc_tag(label, s, npc_level, npc_class);
         conn_->server_ext().nameplate_text(*conn_, s, label);
         plate.pos = glm::vec2(px, py);
         plate.depth = clip.w;
@@ -245,7 +250,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     if (canvas_active) {
         game::NameplateCanvasFrame canvas_frame;
         canvas_frame.now_ms = static_cast<double>(net::GameConnection::now_ms());
-        canvas_frame.dt_ms = static_cast<double>(ImGui::GetIO().DeltaTime) * 1000.0;
+        canvas_frame.dt_ms = static_cast<double>(dt) * 1000.0;
         canvas_frame.font_size = ui::plate_font_size();
         if (canvas_frame.font_size <= 0.0f)
             canvas_frame.font_size = canvas_style.font ? canvas_style.font->LegacySize : ImGui::GetFontSize();
@@ -328,7 +333,6 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_);
     else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     game::plate_draw_order(plate_boxes_, plate_order_);
-    const float dt = ImGui::GetIO().DeltaTime;
     for (std::size_t i = 0; i < plate_count_; ++i)
         plates_[i].plate.alpha = plate_fade_.step(plates_[i].id, plate_alpha_[i], dt, plates_[i].plate.target);
     plate_fade_.end_frame();
@@ -413,6 +417,8 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
 void ClientApp::update_ui_host() {
     UiHost& h = ui_host_;
     h.conn = conn_.get();
+    h.real_fps = perf_ui_.real_fps();
+    h.real_frame_ms = perf_ui_.real_frame_ms();
     if (!h.item_preview_image) {
         h.item_preview_image = [this](int w, int ht, int view) -> void* {
             auto& slot = previews_[view == 1 ? 1 : 0];
@@ -618,6 +624,11 @@ void ClientApp::update_ui_host() {
             return nav_->go_to_spawn_guarded(id, 10.0f,
                 find_walk_eligibility([this] { return conn_.get(); }, *conn_, id));
         };
+        h.walk_to_point = [this](const glm::vec3& world) -> std::string {
+            if (!nav_) return "walking is not available";
+            // A map click knows no height (the player's is given): arrival ignores it (`flat`).
+            return nav_->go_to_point(world, 4.0f, "the spot on the map", false, true);
+        };
     }
     for (int i = 0; i < 3; ++i) h.feet[i] = feet_[i];
     h.zone_box_valid = collision_ && collision_->bounds();
@@ -737,6 +748,7 @@ void ClientApp::update_ui_host() {
             if (item_ui_) item_ui_->inspect(item);
         };
         h.get_option = [this](std::string_view o) { return option_value(o).value_or(0); };
+        h.slot_colors = &qol_.slot_colors;
         h.find_option = [this](std::string_view o) { return option_value(o); };
         h.set_option = [this](std::string_view o, int v) { set_option_value(o, v); };
         h.option_choices = [this](std::string_view o) { return option_choices(o); };

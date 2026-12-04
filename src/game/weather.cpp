@@ -1,21 +1,28 @@
 #include "game/weather.h"
 
 #include <algorithm>
+#include <bit>
+
+#include "game/scene_fog.h"
 
 namespace hailstone::game {
 
 namespace {
 
-// What StartWeather asks of the display, the sound manager and the chat. The weather's fog band (SetFog) is not
-// applied: the client's fog has no weather yet (docs/unknowns.md, Fog).
+// What StartWeather asks of the display, the sound manager and the chat. The fog band goes to CDisplay's fog fields
+// (game::SceneFog). StartWeather's own CDisplay_UpdateSkyWeatherAndFog is not run here: the app runs it once a frame
+// (ClientApp::scene_fog_frame) with bRain, and it reads and keeps the same fields.
 class Effects : public WeatherEffects {
 public:
-    Effects(const std::function<std::int32_t()>& random, std::int32_t zone_id, bool& raining, bool& windy,
-            std::int32_t& thunder, std::uint32_t& message)
-        : random_(random), zone_id_(zone_id), raining_(raining), windy_(windy), thunder_(thunder), message_(message) {}
-    void set_fog(std::uint32_t, std::uint32_t) override {}
-    float fog_near() override { return 0.0f; }
-    float fog_far() override { return 0.0f; }
+    Effects(const std::function<std::int32_t()>& random, std::int32_t zone_id, SceneFog* fog,
+            const WeatherDisplay& display, bool& raining, bool& windy, std::int32_t& thunder, std::uint32_t& message)
+        : random_(random), zone_id_(zone_id), fog_(fog), display_(display), raining_(raining), windy_(windy),
+          thunder_(thunder), message_(message) {}
+    void set_fog(std::uint32_t near_bits, std::uint32_t far_bits) override {
+        if (fog_) fog_->set_weather_fog(near_bits, far_bits, display_.raining != 0);
+    }
+    float fog_near() override { return fog_ ? std::bit_cast<float>(fog_->display_start()) : 0.0f; }
+    float fog_far() override { return fog_ ? std::bit_cast<float>(fog_->display_end()) : 0.0f; }
     void update_sky_weather_and_fog() override {}
     void play_wave(std::int32_t id) override { thunder_ = id; }
     void emitter_raining(bool on) override { raining_ = on; }
@@ -28,6 +35,8 @@ public:
 private:
     const std::function<std::int32_t()>& random_;
     std::int32_t zone_id_;
+    SceneFog* fog_;
+    const WeatherDisplay& display_;
     bool& raining_;
     bool& windy_;
     std::int32_t& thunder_;
@@ -58,12 +67,13 @@ WeatherKind Weather::kind() const {
                : static_cast<WeatherKind>(precipitation_.kind());
 }
 
-void Weather::update(double now, bool outdoor, const std::function<std::int32_t()>& random, std::int32_t zone_id) {
+void Weather::update(double now, bool outdoor, const std::function<std::int32_t()>& random, std::int32_t zone_id,
+                     SceneFog* fog) {
     const std::uint32_t ms = frame_ms(now);
     display_.frame_time = ms;
     thunder_ = 0;
     message_ = 0;
-    Effects fx(random, zone_id, raining_, windy_, thunder_, message_);
+    Effects fx(random, zone_id, fog, display_, raining_, windy_, thunder_, message_);
 
     // RealRender_World (@0x49ca10) clears +9, in zone time types 1, 2 and 5 with bRain set runs StartWeather, and
     // later in the frame Weather_Update: so a message starts at the end of its frame and fades from the next.

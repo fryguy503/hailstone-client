@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <format>
 #include <memory>
@@ -26,6 +27,12 @@
 // and EQEmu's server defaults (common/net/daybreak_connection.h) otherwise.
 
 namespace hailstone::net {
+
+std::optional<double> SessionStats::incoming_loss_percent() const {
+    if (!sync_their_sent) return std::nullopt;
+    const auto lost = sync_their_sent - std::min(sync_their_sent, sync_our_received);
+    return 100.0 * static_cast<double>(lost) / static_cast<double>(sync_their_sent);
+}
 
 namespace {
 
@@ -75,6 +82,8 @@ public:
         stop_thread();
         std::lock_guard lock(mutex_);
         reset();
+        static std::atomic<std::uint64_t> next_epoch{1};
+        network_.epoch = next_epoch.fetch_add(1, std::memory_order_relaxed);
         connect_code_ = static_cast<std::uint32_t>(rng_());
         state_ = SessionState::Connecting;
         auto now = now_();
@@ -350,6 +359,9 @@ private:
         ping_last_ = ping_low_ = ping_high_ = ping_count_ = 0;
         ping_total_ = 0;
         sync_ = {};
+        network_ = {};
+        last_ack_rtt_.reset();
+        stat_wire_send_.reset();
     }
 
     SessionStats stats() const override {
@@ -384,6 +396,7 @@ private:
         s.sync_our_received = sync_[1];
         s.sync_their_sent = sync_[2];
         s.sync_their_received = sync_[3];
+        if (state_ == SessionState::Connected) s.network = network_;
         return s;
     }
 
@@ -413,7 +426,8 @@ private:
         if (deaf_) return; // simulate_link_loss
         if (opt_.trace) opt_.trace(true, packet);
         Bytes datagram = soe::encode_datagram(params_, packet);
-        if (!socket_.send_to(peer_, datagram)) {
+        const bool sent = socket_.send_to(peer_, datagram);
+        if (!sent) {
             // Logged once an outage (the network gone while Wi-Fi drops fails every datagram), then summed up when
             // a send works again: one line, not one a datagram.
             if (failed_sends_++ == 0) log::warn("session: {} (further send errors are counted)", socket_.last_error());
@@ -422,8 +436,45 @@ private:
             failed_sends_ = 0;
         }
         last_send_ = now_();
+        if (sent && state_ == SessionState::Connected) observe_wire_send(packet, clock_ms(last_send_));
         ++datagrams_sent_;
         bytes_sent_ += datagram.size();
+    }
+
+    void observe_wire_part(ByteSpan packet, std::int64_t now) {
+        if (packet.size() < 4 || u8(packet[0]) != 0) return;
+        const auto sequence = static_cast<std::uint16_t>((u8(packet[2]) << 8) | u8(packet[3]));
+        switch (u8(packet[1])) {
+        case soe::op::Packet:
+        case soe::op::Fragment: {
+            const auto seq = reliable_widen(channel_, sequence);
+            if (seq < channel_.oldest_unacked_seq || seq >= channel_.next_seq) return;
+            auto& slot = channel_.slot(seq);
+            if (slot.used && slot.first_wire_send == 0) slot.first_wire_send = now;
+            break;
+        }
+        case soe::op::SessionStatRequest:
+            stat_wire_send_ = StatWireSend{sequence, now};
+            break;
+        }
+    }
+
+    // Outbound small packets can spend up to hold_time in the multi-buffer. Start telemetry at their actual send
+    // without touching the clock used by resend or the stat timestamp echoed for /netstats.
+    void observe_wire_send(ByteSpan packet, std::int64_t now) {
+        if (packet.size() < 2 || u8(packet[0]) != 0) return;
+        if (u8(packet[1]) != soe::op::Combined) {
+            observe_wire_part(packet, now);
+            return;
+        }
+        auto parts = packet.subspan(2);
+        while (!parts.empty()) {
+            const auto size = u8(parts.front());
+            parts = parts.subspan(1);
+            if (size > parts.size()) return;
+            observe_wire_part(parts.first(size), now);
+            parts = parts.subspan(size);
+        }
     }
 
     // UdpConnection_BufferedSend @0x8c49b0: a protocol packet of at most 255 bytes joins the multi-buffer (00 03,
@@ -558,14 +609,26 @@ private:
     void on_ack(std::uint16_t seq) {
         const std::int64_t from = channel_.oldest_unacked_seq;
         const std::int64_t to = reliable_widen(channel_, seq);
-        reliable_ack_all(channel_, seq, clock_ms(now_()));
+        record_ack_rtt(reliable_ack_all(channel_, seq, clock_ms(now_())));
         release_acked(from, to);
     }
 
     void on_out_of_order_ack(std::uint16_t seq) {
         const std::int64_t sequence = reliable_widen(channel_, seq);
-        reliable_ack_one(channel_, sequence, clock_ms(now_()));
+        record_ack_rtt(reliable_ack_one(channel_, sequence, clock_ms(now_())));
         release_acked(sequence, sequence);
+    }
+
+    void record_ack_rtt(std::optional<std::int32_t> sample) {
+        if (!sample) return;
+        if (last_ack_rtt_) {
+            const auto change = static_cast<float>(std::abs(*sample - *last_ack_rtt_));
+            const float previous = network_.jitter_ms.value_or(change);
+            network_.jitter_ms = previous + (change - previous) / 16.0f;
+        }
+        last_ack_rtt_ = sample;
+        network_.ping_ms = sample;
+        ++network_.revision;
     }
 
     void receive_all() {
@@ -786,13 +849,22 @@ private:
             return v;
         };
         auto now = std::chrono::duration_cast<milliseconds>(now_().time_since_epoch()).count();
-        auto ping = static_cast<std::int32_t>(static_cast<std::uint16_t>((now & 0xffff) - be(2, 2)));
+        const auto echoed_sequence = be(2, 2);
+        auto ping = static_cast<std::int32_t>(static_cast<std::uint16_t>((now & 0xffff) - echoed_sequence));
         ping_last_ = ping;
         ping_total_ += ping;
         ping_low_ = ping_count_ ? std::min(ping_low_, ping) : ping;
         ping_high_ = ping_count_ ? std::max(ping_high_, ping) : ping;
         ++ping_count_;
         sync_ = {datagrams_sent_, datagrams_received_, be(24, 8), be(32, 8)};
+        if (stat_wire_send_ && echoed_sequence == stat_wire_send_->sequence) {
+            const auto wire_ping = reliable_elapsed(now + 1, stat_wire_send_->at);
+            if (wire_ping >= 0) {
+                network_.ping_ms = wire_ping;
+                ++network_.revision;
+            }
+            stat_wire_send_.reset();
+        }
     }
 
     // Answers a server-initiated stat request the way EQEmu's own peer does.
@@ -862,6 +934,10 @@ private:
     std::uint64_t stall_received_ = 0, stall_sent_ = 0; // counters at the owner's last update()
     std::int64_t longest_stall_ms_ = 0;
     std::int32_t ping_last_ = 0, ping_low_ = 0, ping_high_ = 0, ping_count_ = 0;
+    SessionNetworkSample network_;
+    std::optional<std::int32_t> last_ack_rtt_;
+    struct StatWireSend { std::uint16_t sequence; std::int64_t at; };
+    std::optional<StatWireSend> stat_wire_send_;
     std::int64_t ping_total_ = 0;
     std::array<std::uint64_t, 4> sync_{}; // our sent, our received, their sent, their received
     std::uint64_t keepalives_sent_ = 0;

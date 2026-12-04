@@ -152,6 +152,7 @@ local LIST = "BZR_ItemList"
 local F = M.form()
 local results = {}
 local searched, lastDrawn = false, -10
+local lookupRevision
 
 local FILTERS = {
   { "combo", "BZR_PlayersCombobox", "Trader" },
@@ -189,6 +190,15 @@ ui.window("Bazaar Search", function()
   local frame = ui.GetFrameCount()
   if frame - lastDrawn > 2 then searched = false end -- (re)opened
   lastDrawn = frame
+  local lookup = API.windows.Text(SW, "Hailstone_BazaarLookupRevision") or ""
+  if lookup ~= lookupRevision then
+    lookupRevision = lookup
+    if lookup ~= "" then
+      M.refresh(SW, LIST)
+      results.offset, results.focusNext = 0, nil
+      F.kb.open, F.pick = false, nil
+    end
+  end
   local n = tonumber(API.windows.Text(SW, "BZR_SearchResultLabel") or "") or 0
   local searching = not M.enabled(SW, "BZR_QueryButton")
   local hints = M.hints(F, { { "a", "Buy / choose" }, { "y", "Inspect" }, { "x", "Find Items" }, { "b", "Close" } })
@@ -227,7 +237,8 @@ ui.window("Bazaar Search", function()
       local selY = y1 - bh - T.px(70)
       local _, sel = M.list(SW, LIST, results, rx0, y0, x1, selY - T.px(14), {
         rowH = 60, select = "focus", inspect = true,
-        empty = searching and "Searching..." or (searched and "Nothing matches these filters." or "Set the filters, then Find Items (X)."),
+        empty = searching and "Searching..." or
+          ((searched or lookup ~= "") and "Nothing matches these filters." or "Set the filters, then Find Items (X)."),
         draw = function(r, rx, ry, rx1, ry1)
           local t = r.texts
           local qty = tonumber(t[3] or "") or 1

@@ -14,6 +14,7 @@
 #include "core/float_chars.h"
 #include "game/combat.h"
 #include "game/doors.h"
+#include "game/qol_options.h"
 #include "game/world_state.h"
 #include "mq/spawn_search.h"
 #include "mq/tlo.h"
@@ -222,7 +223,7 @@ void MapFilters::save(Config& config) const {
 
 bool MapFilters::enabled(MapFilter filter) const {
     if (!valid(filter)) return filter == F::Invalid;
-    if (suspended_) return false;
+    if (suspended_ || held_[index_of(filter)]) return false;
     const auto& spec = kSpecs[index_of(filter)];
     return states_[index_of(filter)].enabled && enabled(spec.parent);
 }
@@ -313,6 +314,14 @@ void MapFilters::set_vanilla_locked(bool locked) {
     if (vanilla_locked_ == locked) return;
     vanilla_locked_ = locked;
     ++revision_; // the server's lock changes the effective mode, but is never saved as the player's choice
+}
+
+bool MapFilters::held(MapFilter filter) const { return valid(filter) && held_[index_of(filter)]; }
+
+void MapFilters::set_held(MapFilter filter, bool held) {
+    if (!valid(filter) || held_[index_of(filter)] == held) return;
+    held_[index_of(filter)] = held;
+    ++revision_; // as set_suspended: the effective state changes, the saved choices do not
 }
 
 void MapFilters::set_suspended(bool suspended) {
@@ -412,6 +421,7 @@ std::optional<MapFilterMark> MapFilters::spawn_mark(const game::Spawn& spawn, co
     }
     out.label = game::spawn_label(spawn);
     if (type == game::eSpawnType::CORPSE && !icontains(out.label, "corpse")) out.label += "'s Corpse";
+    if (input.npc_level && type == game::eSpawnType::NPC) game::append_npc_tag(out.label, spawn, true, false);
     return out;
 }
 
@@ -474,6 +484,35 @@ void update_map_filter_target_path(MapFilters& filters, net::GameConnection& con
     state.owns_path = connection.find_spawn(state.target, {false, true});
     if (state.owns_path) state.generation = connection.find_path_generation();
 }
+
+bool map_npcs_con_on(const MapFilters& filters) {
+    return filters.state(F::All).enabled && filters.state(F::Npc).enabled && filters.state(F::NpcConColor).enabled;
+}
+
+void set_map_npcs_con(MapFilters& filters, bool on) {
+    if (on) {
+        filters.set_enabled(F::All, true);
+        filters.set_enabled(F::Npc, true);
+        filters.set_enabled(F::NpcConColor, true);
+    } else {
+        filters.set_enabled(F::NpcConColor, false);
+        filters.set_enabled(F::Npc, false);
+    }
+}
+
+bool map_target_line_on(const MapFilters& filters) {
+    return filters.state(F::All).enabled && filters.state(F::Target).enabled && filters.state(F::TargetLine).enabled;
+}
+
+void set_map_target_line(MapFilters& filters, bool on) {
+    if (on) {
+        filters.set_enabled(F::All, true);
+        filters.set_enabled(F::Target, true);
+    }
+    filters.set_enabled(F::TargetLine, on);
+}
+
+bool map_filters_held(const MapFilters& filters) { return filters.suspended() || filters.vanilla_mode(); }
 
 void run_map_filter_command(MapFilters& filters, std::string_view args, const MapFilterCommandInput& input,
                             const std::function<void(std::string_view)>& say) {

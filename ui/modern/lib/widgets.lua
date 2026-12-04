@@ -545,7 +545,8 @@ function W.Stml(win, id, w, h)
   end
   ui.BeginChild("##stml" .. id, w or 0, h or 0, false)
   local width = ui.GetContentRegionAvail()
-  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink, key) end
   ui.EndChild()
 end
 

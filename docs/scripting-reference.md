@@ -1121,7 +1121,7 @@ plus `cooldown` (0..1 of the recast left) on the slot readers while a recast run
 | AltCurrencies | ([showMissing]) → {{name, count, icon, maxStack}} | Alternate currencies in the InventoryWindow list's order | — |
 | UiTexture | (file) → tex, w, h \| nil | Texture from uifiles/default | — |
 | UiAnimation | (name) → tex, u0, v0, u1, v1, w, h \| nil | First frame of a named installed XML animation, with its authored dimensions | — |
-| Option | (name) → int\|nil | Client option value (ui/<pack>/options.lua). `fast_camp_blocked` (read only) is 1 while the server's rules (`[camping] client_fast_camp = off`) or an add-on's `block_fast_camp` turn Fast Camp off; `fast_camp` then reads 0 and SetOption leaves the saved choice alone | — |
+| Option | (name) → int\|nil | Client option value (ui/<pack>/options.lua). `fast_camp_blocked` (read only) is 1 while the server's rules (`[camping] client_fast_camp = off`) or an add-on's `block_fast_camp` turn Fast Camp off; `fast_camp` then reads 0 and SetOption leaves the saved choice alone. Likewise `<option>_blocked` for the QoL tab's options (`qol_npc_level`, `qol_npc_class`, `show_extended_spell_data`, `qol_buff_slot_details`, `qol_map_npcs`, `qol_map_target_line`, `qol_map_click_target`, `qol_map_shift_nav`) is 1 while the server's `[qol]` turns that feature off. `qol_colors` (read only) is a fingerprint of the eight Spell Slot Details colours that changes when any of them does, for a window keeping coloured spell text | — |
 | SetOption | (name, int) → — | Change, apply and save a client option | commands |
 | OptionChoices | (name) → {string} | Choices the client lists for an option (e.g. "resolution") | — |
 | PlaySoundTest | (name) → bool | Plays one of the Individual Sounds options (`own_footsteps`, `pet_footsteps`, `other_footsteps`, `open_bag`, `open_bank`, `money`, `thunder`, `equip`, `creature_ambient`, `beep`: the chosen Beep sound) once at its volume; false for another name | — |
@@ -1234,6 +1234,7 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | ClickSlot | (slot, bagSlot\|nil, "left"\|"leftheld"\|"right"\|phase [, outside]) → ok | Game slot logic: pick up, drop, swap, split, use | actions |
 | HasSlot | (slot, bagSlot\|nil) → bool | ClickSlot can act there now: in game, a possessions slot 0..33, and with bagSlot a place inside the bag that general slot holds (empty places count) | — |
 | SlotItem | (name, child) → item\|nil | Item in a window's item slot (loot, bank, trade…; `MerchantWnd` `ItemList:<row>` a merchant's row, `ItemDisplayWindow` `Hailstone_Item` the shown item) | — |
+| LookupTraderItem | (slot) → ok | Opens Bazaar Search and submits a name query for an occupied 0-based Trader slot. Returns false when Trader is closed, the item is unavailable, or a search is already running. | actions |
 | BagInfo | (bagWindow) → name, slots, combine, where, slot \| nil | "Pack1".."Pack10" (general slots 23..32), "BankPack1".."BankPack24", "SharedBankPack1".."SharedBankPack2" or "WorldContainer". where: "inventory", "bank" or "other" | — |
 | BagSlotItem | (bagWindow, index) → item\|nil | Item in a bag slot (0-based) | — |
 | BagSlotClick | (bagWindow, index [, button [, outside]]) → ok | Slot logic on a bag slot | actions |

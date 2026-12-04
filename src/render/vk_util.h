@@ -30,8 +30,19 @@ inline constexpr bool screenshot_format_supported(VkFormat f) {
            f == VK_FORMAT_R8G8B8A8_SRGB;
 }
 
+// The GPU device was lost (VK_ERROR_DEVICE_LOST: a GPU reset, a driver crash or update). VkContext catches it where
+// its own calls can return it and starts recovery (docs/research/device-loss.md); elsewhere it ends the client as any
+// other failure does.
+class DeviceLost : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 inline void vk_check(VkResult r, const char* what) {
-    if (r != VK_SUCCESS) throw std::runtime_error(std::string(what) + " failed: VkResult " + std::to_string(r));
+    if (r == VK_SUCCESS) return;
+    const std::string message = std::string(what) + " failed: VkResult " + std::to_string(r);
+    if (r == VK_ERROR_DEVICE_LOST) throw DeviceLost(message);
+    throw std::runtime_error(message);
 }
 
 // A shader module from a .spv file (read_spirv_file's checks).

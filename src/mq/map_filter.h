@@ -114,6 +114,8 @@ struct MapFilterSpawnInput {
     int player_level = 0;
     std::int32_t pvp_rules = 0;
     const SpawnSearchMatcher* custom = nullptr;
+    // Hailstone (the QoL tab's NPC level, game/qol_options.h): a living NPC's label ends with its level, " [12]".
+    bool npc_level = false;
 };
 
 class MapFilters {
@@ -148,6 +150,10 @@ public:
     // command could no longer change, no longer applies. The saved settings stay for servers that allow it.
     bool suspended() const { return suspended_; }
     void set_suspended(bool suspended);
+    // A server's [qol] (map_npcs: NPC, map_target_line: TargetLine) holds one option off the same way: it, and the
+    // options that need it, read as off while the saved choice stays.
+    bool held(MapFilter filter) const;
+    void set_held(MapFilter filter, bool held);
 
     void set_custom(std::string_view text, const game::GuildState* guild = nullptr);
     void clear_custom();
@@ -172,6 +178,7 @@ private:
     bool vanilla_enabled_ = false;
     bool vanilla_locked_ = false;
     bool suspended_ = false;
+    std::array<bool, kCount> held_{};
 
     void changed();
     void persist();
@@ -205,6 +212,19 @@ struct MapFilterTargetPathState {
 // Disabling the option only stops a path this updater still owns.
 void update_map_filter_target_path(MapFilters& filters, net::GameConnection& connection,
                                    MapFilterTargetPathState& state, std::chrono::steady_clock::time_point now);
+
+// The Options window's QoL tab (game/qol_options.h): two rows that set /mapfilter filters themselves, so the tab and
+// /mapfilter never disagree. On reads the saved choices (as /mapfilter's status does), not whether a server lock or
+// vanilla mode hides them now (map_filters_held).
+//   NPCs on the map in consider colours: All, NPC and NPCConColor. Off turns NPCConColor and NPC off.
+//   Target line on the map: All, Target and TargetLine. Off turns only TargetLine off; the target's own mark stays.
+bool map_npcs_con_on(const MapFilters& filters);
+void set_map_npcs_con(MapFilters& filters, bool on);
+bool map_target_line_on(const MapFilters& filters);
+void set_map_target_line(MapFilters& filters, bool on);
+// /mapfilter draws nothing now: the server does not allow the command, or vanilla maps are on (the player's
+// /mapfilter vanilla, or the server's lock).
+bool map_filters_held(const MapFilters& filters);
 
 // /mapfilter, help and status. `say` receives one chat line at a time; the caller decides colour and squelch handling.
 void run_map_filter_command(MapFilters& filters, std::string_view args, const MapFilterCommandInput& input,

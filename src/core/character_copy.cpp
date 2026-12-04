@@ -10,6 +10,7 @@
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
 #include "core/character_files.h"
+#include "core/config.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 #include "core/server_profile.h"
@@ -159,6 +160,11 @@ std::string plural(int n, const char* one, const char* many) {
 
 } // namespace
 
+bool copy_window_key(std::string_view key) {
+    return key.starts_with("window.") || key == "display.window_mode" || key == "display.resolution" ||
+           key == "display.max_fps" || key == "display.background_fps";
+}
+
 std::vector<std::string> copy_part_files(const fs::path& from, unsigned parts) {
     std::vector<std::string> out;
     for (std::string& name : folder_files(from))
@@ -169,7 +175,7 @@ std::vector<std::string> copy_part_files(const fs::path& from, unsigned parts) {
 
 CopyReport copy_character_settings(std::string_view profile, const CopyTarget& from, const std::vector<CopyTarget>& to,
                                    unsigned parts, const fs::path& backups_root, std::string_view stamp,
-                                   const fs::path& servers) {
+                                   const fs::path& servers, const fs::path& shared_settings) {
     CopyReport report;
     const CharacterFiles src = character_files(profile, from.world, from.character, servers);
     if (src.empty() || (parts & kCopyAll) == 0 || stamp.empty()) return report;
@@ -183,7 +189,24 @@ CopyReport copy_character_settings(std::string_view profile, const CopyTarget& f
         }
         source.emplace_back(name, std::move(*text));
     }
-    if (source.empty()) return report;
+    // CopyPart::Window: the source's window keys, set in each target's own hailstone.ini below (the whole file goes
+    // with Settings already).
+    std::vector<std::pair<std::string, std::string>> window_keys;
+    if (has(parts, CopyPart::Window) && !has(parts, CopyPart::Settings)) {
+        const std::vector<std::string> settings = copy_part_files(src.dir, static_cast<unsigned>(CopyPart::Settings));
+        if (!settings.empty()) {
+            auto text = read_text_file(src.dir / utf8_path(settings.front()));
+            if (!text) {
+                report.failed.push_back(from.character + ": could not read " + settings.front());
+                return report;
+            }
+            Config cfg;
+            cfg.parse(*text);
+            for (auto& [k, v] : cfg.entries())
+                if (copy_window_key(k)) window_keys.emplace_back(std::move(k), std::move(v));
+        }
+    }
+    if (source.empty() && window_keys.empty()) return report;
 
     std::error_code ec;
     fs::path backup = backups_root / utf8_path(stamp);
@@ -210,9 +233,30 @@ CopyReport copy_character_settings(std::string_view profile, const CopyTarget& f
         const std::vector<std::string> existing = folder_files(dst.dir);
         ManifestTarget entry{target.world, target.character, {}, {}};
         std::vector<std::pair<std::string, std::string>> before; // target name, old contents
-        std::vector<std::string> names;                          // target name per source file
+        std::vector<std::string> names;                          // target name per file written
+        std::vector<std::pair<std::string, std::string>> files = source; // name, contents: what this target gets
         std::string why;
-        for (const auto& [name, contents] : source) {
+        if (!window_keys.empty()) {
+            // its own hailstone.ini with the window keys over it; none yet: the shared settings a first entry takes
+            Config cfg;
+            auto own = std::find_if(existing.begin(), existing.end(),
+                                    [](const std::string& e) { return iequals(e, "hailstone.ini"); });
+            if (own != existing.end()) {
+                if (auto text = read_text_file(dst.dir / utf8_path(*own))) cfg.parse(*text);
+                else why = "could not read " + *own;
+            } else if (!shared_settings.empty()) {
+                if (auto text = read_text_file(shared_settings)) {
+                    Config shared;
+                    shared.parse(*text);
+                    for (const auto& [k, v] : shared.entries())
+                        if (!Config::is_shared_key(k)) cfg.set(k, v);
+                }
+            }
+            for (const auto& [k, v] : window_keys) cfg.set(k, v);
+            files.emplace_back("hailstone.ini", cfg.to_string());
+        }
+        for (const auto& [name, contents] : files) {
+            if (!why.empty()) break;
             auto same = std::find_if(existing.begin(), existing.end(),
                                      [&n = name](const std::string& e) { return iequals(e, n); });
             if (same == existing.end()) {
@@ -245,14 +289,14 @@ CopyReport copy_character_settings(std::string_view profile, const CopyTarget& f
         }
         std::size_t written = 0;
         if (why.empty())
-            for (; written < source.size(); ++written)
-                if (!write_file_atomic(dst.dir / utf8_path(names[written]), source[written].second)) {
+            for (; written < files.size(); ++written)
+                if (!write_file_atomic(dst.dir / utf8_path(names[written]), files[written].second)) {
                     why = "could not write " + names[written];
                     break;
                 }
         if (why.empty()) {
             ++report.characters;
-            report.files += static_cast<int>(source.size());
+            report.files += static_cast<int>(files.size());
             continue;
         }
 

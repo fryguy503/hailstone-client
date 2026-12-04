@@ -14,10 +14,12 @@
 #include <imgui_impl_vulkan.h>
 
 #include "assets/jpeg_read.h"
+#include "assets/png_read.h"
 #include "assets/texture.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "core/sha256.h"
 #include "render/gpu.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
@@ -345,7 +347,8 @@ const UiTextures::Texture* UiTextures::interface_file(const std::filesystem::pat
     const auto written = std::filesystem::last_write_time(file, ec);
     if (ec) return nullptr;
     const File::DiskVersion version{size, written};
-    const std::string key = "ui:" + generic_path_utf8(file);
+    // The leading \x01 keeps these apart from file()'s names (which a caller picks) and content_key()'s NUL.
+    const std::string key = "\x01ui:" + generic_path_utf8(file);
     ++lookups_;
     if (auto it = files_.find(key); it != files_.end()) {
         if (it->second.disk_version == version) {
@@ -372,6 +375,77 @@ const UiTextures::Texture* UiTextures::interface_file(const std::filesystem::pat
     return slot.entry ? &slot.entry->info : nullptr;
 }
 
+namespace {
+constexpr std::string_view image_prefix = "assets/";
+constexpr std::size_t image_name_length = image_prefix.size() + 64 + 4;
+
+// The leading NUL separates this LRU namespace from game and ordinary interface paths.
+using ContentKey = std::array<char, 1 + image_name_length>;
+ContentKey content_key(std::string_view relative) {
+    ContentKey key{};
+    std::copy(relative.begin(), relative.end(), key.begin() + 1);
+    return key;
+}
+} // namespace
+
+std::optional<assets::Image> read_interface_content(std::string_view relative, const std::filesystem::path& file) {
+    if (relative.size() != image_name_length || !relative.starts_with(image_prefix) || !relative.ends_with(".png"))
+        return std::nullopt;
+    const auto expected = relative.substr(image_prefix.size(), 64);
+    if (expected.find_first_not_of("0123456789abcdef") != std::string_view::npos) return std::nullopt;
+    std::ifstream input(file, std::ios::binary | std::ios::ate);
+    const auto size = input.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(UiTextures::kMaxInterfaceImageBytes)) return std::nullopt;
+    std::vector<char> bytes(static_cast<std::size_t>(size));
+    input.seekg(0);
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) || input.peek() != std::char_traits<char>::eof())
+        return std::nullopt;
+    auto image = assets::decode_png(std::as_bytes(std::span(bytes)));
+    if (!image || image->format != assets::PixelFormat::RGBA8 || image->mips.empty()) return std::nullopt;
+    std::array<std::byte, 8> dimensions{};
+    for (unsigned i = 0; i < 4; ++i) {
+        dimensions[i] = static_cast<std::byte>((image->width >> (8*i)) & 0xff);
+        dimensions[i+4] = static_cast<std::byte>((image->height >> (8*i)) & 0xff);
+    }
+    Sha256 hash;
+    hash.update(dimensions);
+    hash.update(image->mips.front());
+    if (to_hex(hash.finish()) != expected) return std::nullopt;
+    return image;
+}
+
+const UiTextures::Texture* UiTextures::cached_interface_content(std::uint64_t scope, std::string_view relative) {
+    if (!scope || relative.size() != image_name_length) return nullptr;
+    const auto key = content_key(relative);
+    const auto found = files_.find(std::string_view(key.data(), key.size()));
+    if (found == files_.end()) return nullptr;
+    auto& slot = found->second;
+    if (!slot.entry || std::find(slot.image_scopes.begin(), slot.image_scopes.end(), scope) == slot.image_scopes.end()) return nullptr;
+    slot.used = ++lookups_;
+    return &slot.entry->info;
+}
+
+const UiTextures::Texture* UiTextures::load_interface_content(std::uint64_t scope, std::string_view relative,
+                                                            const std::filesystem::path& approved) {
+    if (!scope) return nullptr;
+    auto image = read_interface_content(relative, approved);
+    if (!image) return nullptr;
+    const auto key = content_key(relative);
+    const std::string_view name(key.data(), key.size());
+    auto found = files_.find(name);
+    if (found == files_.end()) {
+        auto entry = upload(std::move(*image), std::string(relative));
+        if (!entry) return nullptr;
+        make_room();
+        found = files_.emplace(std::string(name), File{std::move(entry), 0, std::nullopt}).first;
+    }
+    auto& slot = found->second;
+    std::rotate(slot.image_scopes.rbegin(), slot.image_scopes.rbegin() + 1, slot.image_scopes.rend());
+    slot.image_scopes.front() = scope;
+    slot.used = ++lookups_;
+    return &slot.entry->info;
+}
+
 void UiTextures::retire(std::unique_ptr<Entry> e) {
     if (!e) return;
     if (e->set) texture_id_removed(reinterpret_cast<const void*>(e->set));
@@ -390,7 +464,10 @@ std::unique_ptr<UiTextures::Entry> UiTextures::make(std::span<const std::byte> d
         log::warn("ui art: {}: {}", what, error);
         return nullptr;
     }
-    assets::Image rgba = assets::to_rgba8(*image);
+    return upload(assets::to_rgba8(*image), what);
+}
+
+std::unique_ptr<UiTextures::Entry> UiTextures::upload(assets::Image rgba, const std::string& what) {
     rgba.mips.resize(1);
     auto e = std::make_unique<Entry>();
     e->info.width = static_cast<int>(rgba.width);

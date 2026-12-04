@@ -115,30 +115,37 @@ TEST_CASE("Box launcher: Skip and Stop leave windows out; a stale status does no
     CHECK(l.windows()[2].state == BoxWindowState::Crashed);
 }
 
-TEST_CASE("Box launcher: the windows' grid shares the displays by area") {
-    CHECK(arrange_box_windows(0, {{0, 0, 1920, 1080}}).empty());
-    CHECK(arrange_box_windows(3, {}).empty());
-    auto one = arrange_box_windows(1, {{0, 0, 1920, 1080}});
-    REQUIRE(one.size() == 1);
-    CHECK(one[0] == BoxRect{0, 0, 1920, 1080});
-    auto four = arrange_box_windows(4, {{0, 0, 1920, 1080}});
-    REQUIRE(four.size() == 4);
-    CHECK(four[3] == BoxRect{960, 540, 960, 540});
-    // two displays side by side, the second four times the area: it takes most of the windows
-    auto two = arrange_box_windows(6, {{0, 0, 1920, 1080}, {1920, 0, 3840, 2160}});
-    REQUIRE(two.size() == 6);
-    int on_second = 0;
-    for (const auto& r : two) {
-        on_second += r.x >= 1920 ? 1 : 0;
-        CHECK(r.w > 0);
-        CHECK(r.h > 0);
-    }
-    CHECK(on_second >= 4);
-    // 72 windows on one display all fit inside it
-    auto many = arrange_box_windows(72, {{0, 0, 2560, 1440}});
-    REQUIRE(many.size() == 72);
-    for (const auto& r : many) {
-        CHECK(r.x + r.w <= 2560);
-        CHECK(r.y + r.h <= 1440);
-    }
+TEST_CASE("Box launcher: added from a window already playing, its own row by account and the rest chosen") {
+    BoxSet set = set_of(5, BoxPacing::Delay, 5);
+    set.entries[3].on = false; // off in the set, but chosen: the window's ticks win
+    BoxLauncher l;
+    CHECK(l.add(set, {1, 2, 3}, "ACCT2") == 2); // acct2 is this window's: never started
+    REQUIRE(l.windows().size() == 3);
+    CHECK(l.windows()[0].self);
+    CHECK(l.windows()[0].entry.username == "acct2");
+    CHECK(l.windows()[0].state == BoxWindowState::InWorld);
+    CHECK(l.windows()[1].entry.username == "acct1");
+    CHECK(l.windows()[2].entry.username == "acct3");
+    CHECK(l.loading(t0) == 0);              // (this window is in the world: it holds no one up)
+    REQUIRE(l.due(t0) == std::size_t{1});   // the first at once
+    l.started(1, 7, t0);
+    CHECK_FALSE(l.due(t0 + seconds(4)));
+    REQUIRE(l.due(t0 + seconds(5)) == std::size_t{2});
+    l.started(2, 8, t0 + seconds(5));
+
+    // more of the same set: a running window is left as it is, one that ended starts again, a new one joins
+    CHECK(l.exited(8, 0) == false);
+    CHECK(l.add(set, {1, 3, 4}, "acct2") == 2);
+    REQUIRE(l.windows().size() == 4);
+    CHECK(l.windows()[1].process == 7); // acct1 still runs
+    CHECK(l.windows()[2].state == BoxWindowState::Waiting);
+    CHECK(l.windows()[3].entry.username == "acct4");
+    CHECK(l.add(set, {3, 4}, "acct2") == 0); // both wait already
+    CHECK(l.add(set, {9}, "acct2") == 0);    // no such entry
+
+    // a window whose account is in no set entry has no row of its own
+    BoxLauncher solo;
+    CHECK(solo.add(set, {0}, "elsewhere") == 1);
+    REQUIRE(solo.windows().size() == 1);
+    CHECK_FALSE(solo.windows()[0].self);
 }

@@ -211,7 +211,8 @@ TEST_CASE("EQ menu: Hailstone's layout") {
     // In alphabetical order: the submenus, the other rows, then Help, Report a Bug and Camp & Quit.
     CHECK(menu.row_texts(0) == std::vector<std::string>{"Actions >", "Character >", "Hotkeys >", "Inventory >",
                                                         "Navigation >", "Players >", "Quests >", "Real Estate >", "-",
-                                                        "Box Set", "Claims", "Lua Scripts", "Mail", "Marketplace", "Options",
+                                                        "Box Set", "Claims", "Lua Scripts", "Mail", "Marketplace",
+                                                        "Network Bar", "Options",
                                                         "Web Browser", "-", "Help", "Report a Bug", "Camp & Quit"});
     // (the Advanced Inventory, added after Inventory, first)
     CHECK(menu.row_texts(2) == std::vector<std::string>{"Advanced Inventory", "Bandolier", "Barter Search",
@@ -404,6 +405,10 @@ TEST_CASE("hs UI interface image: discoverable read-only binding refuses unmanag
         app::UiHost host;
         UiTable hs(host);
         CHECK(hs.run("return hs.UI.assets.InterfaceImage == hs.UiInterfaceImage") == "true");
+        CHECK(hs.run("return hs.UI.Supports('assets', 'InterfaceImageByHash')") == "true");
+        CHECK(hs.run("return hs.UI.Describe('assets', 'InterfaceImageByHash').requiredCaps") == "0");
+        CHECK(hs.run("return hs.UI.assets.InterfaceImageByHash('assets/atlas.png')") == "nil");
+        CHECK(ui::lua::interface_image_scope(hs.L) == 0);
         CHECK(hs.run("return hs.UI.Supports('assets', 'InterfaceImage')") == "true");
         CHECK(hs.run("return hs.UI.Describe('assets', 'InterfaceImage').requiredCaps") == "0");
         CHECK(hs.run("return hs.UI.assets.InterfaceImage('assets/atlas.png')") == "nil");

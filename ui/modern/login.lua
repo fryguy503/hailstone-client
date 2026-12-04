@@ -665,7 +665,7 @@ local BL = dofile("lib/boxlaunch.lua")
 
 local function characterLabel(c)
   local who = c.level > 0 and string.format("  \194\183  %d %s", c.level, c.classes) or ""
-  return c.name .. who .. "  \194\183  " .. c.world
+  return c.name .. who .. "  \194\183  " .. c.world .. (c.checked == false and "  \194\183  not checked yet" or "")
 end
 local box = {
   tab = nil,        -- the tab to select next frame
@@ -681,6 +681,9 @@ local box = {
   copyTag = "",
   password = "",    -- the password saved for the accounts without one
   launchSeen = nil, -- the launch the Launch tab last opened for
+  -- New account's fields (the password not kept); copyFrom: the account whose character's settings the new one gets
+  acct = { username = "", password = "", world = "", character = "", copyFrom = nil, copyParts = 64 },
+  acctSent = false, -- New account was asked: its fields clear once the status says it was added
 }
 local COPY_PARTS = {
   { 1, "Window layout", "The windows' places and sizes, the chat windows, the UI's per-character settings" },
@@ -689,7 +692,23 @@ local COPY_PARTS = {
   { 8, "Game options", "The Options window's game settings" },
   { 16, "Client settings and keys", "Graphics, sound, mouse and key bindings kept for the character" },
   { 32, "Lua scripts' autorun", "Which Lua scripts start by themselves for the character (the Scripts window's Autorun); the scripts and their own settings are shared already" },
+  { 64, "Window and frame rate", "Only the window's place, size, mode and resolution and the frame rates, from the client settings; the character's other settings and keys stay" },
 }
+
+-- The copy's parts as checkboxes, two to a row; returns the parts as ticked. Window and frame rate is part of Client
+-- settings and keys, so it is shown ticked and greyed out while that is ticked.
+local function copyPartChecks(parts, s)
+  for k, p in ipairs(COPY_PARTS) do
+    if k % 2 == 0 then ui.SameLine(280 * s) end
+    local within = p[1] == 64 and (parts & 16) ~= 0
+    ui.BeginDisabled(within)
+    local v, changed = ui.Checkbox(p[2] .. "##copypart" .. p[1], within or (parts & p[1]) ~= 0)
+    ui.EndDisabled()
+    if changed then parts = v and (parts | p[1]) or (parts & ~p[1]) end
+    P.Tip(within and "Included: Client settings and keys copies the whole file" or p[3])
+  end
+  return parts
+end
 local BG_FPS = { { 0, "Each window's own setting" }, { 30, "30 frames a second" }, { 10, "10 frames a second" },
   { 5, "5 frames a second" }, { -1, "Nothing (only the focused window draws)" } }
 
@@ -845,6 +864,79 @@ local function boxSetHeader(view, set, s)
   end
 end
 
+-- New account: an account and the character it plays, added to the set without logging in (hs.LoginDo
+-- "boxAccountNew"). The character is assumed to exist; the account's first character select checks it.
+local function boxNewAccount(view, set, s)
+  local f = box.acct
+  if box.acctSent and view.boxStatus.text ~= "" then
+    if not view.boxStatus.error then f.username, f.world, f.character, f.copyFrom = "", "", "", nil end
+    box.acctSent = false
+  end
+  if not ui.BeginPopup("##boxacct") then return end
+  P.Muted("An account and the character it plays")
+  local w = 240 * s
+  ui.SetNextItemWidth(w)
+  if ui.IsWindowAppearing() then ui.SetKeyboardFocusHere() end
+  f.username = ui.InputTextWithHint("##acctuser", "Username", f.username, 64)
+  local saved = accountOf(view, f.username)
+  ui.SetNextItemWidth(w)
+  f.password = ui.InputTextWithHint("##acctpass", saved and saved.passwordSaved and "Password (saved already)"
+    or "Password", f.password, 128, ui.InputTextFlags.Password)
+  P.Tip("Kept in your system's keyring, as Save my password does: the account's window logs in with it")
+  ui.SetNextItemWidth(w)
+  if #view.worlds > 0 then
+    if ui.BeginCombo("##acctworld", f.world ~= "" and f.world or "World") then
+      for _, wn in ipairs(view.worlds) do
+        if ui.Selectable(wn, wn == f.world) then f.world = wn end
+      end
+      ui.EndCombo()
+    end
+  else
+    f.world = ui.InputTextWithHint("##acctworld", "World, as the server lists it", f.world, 64)
+  end
+  ui.SetNextItemWidth(w)
+  f.character = ui.InputTextWithHint("##acctchar", "Character (empty: character select)", f.character, 64)
+  -- another character's settings for the new one, ready for its first login
+  local fromIndex, from = nil, nil
+  for i, e in ipairs(set.entries) do
+    if e.character ~= "" and f.copyFrom and lower(e.username) == lower(f.copyFrom) then fromIndex, from = i, e end
+  end
+  ui.SetNextItemWidth(w)
+  if ui.BeginCombo("##acctcopy", from and ("Settings of " .. from.character) or "No settings copied",
+      ui.ComboFlags.HeightLarge) then
+    if ui.Selectable("No settings copied", from == nil) then f.copyFrom = nil end
+    for _, e in ipairs(set.entries) do
+      if e.character ~= "" then
+        ui.PushID(e.username)
+        if ui.Selectable(e.character .. "  \194\183  " .. e.username, from == e) then f.copyFrom = e.username end
+        ui.PopID()
+      end
+    end
+    ui.EndCombo()
+  end
+  P.Tip("Copies that character's settings to the new one now, so its first login starts with them. Its files are "
+    .. "backed up as Copy settings does: Undo puts them back.")
+  if from then f.copyParts = copyPartChecks(f.copyParts, s) end
+  local ready = f.username ~= "" and (f.password ~= "" or (saved and saved.passwordSaved))
+    and (from == nil or (f.copyParts ~= 0 and f.character ~= ""))
+  ui.BeginDisabled(not ready)
+  if ui.Button("Add to the set") then
+    API.pregame.LoginDo("boxAccountNew", f.username, f.password, f.world, f.character, fromIndex or 0,
+      from and f.copyParts or 0)
+    f.password = ""
+    box.acctSent = true
+    ui.CloseCurrentPopup()
+  end
+  ui.EndDisabled()
+  ui.SameLine()
+  if ui.Button("Cancel") then
+    f.password = ""
+    ui.CloseCurrentPopup()
+  end
+  P.Faint("Nothing is checked with the server now: the account's first login checks the character.")
+  ui.EndPopup()
+end
+
 -- The Characters tab: the set's entries, a search, tags, a selection, adding accounts.
 local function boxCharacters(view, set, s, bh)
   -- adding: the saved accounts not in the set yet
@@ -872,7 +964,14 @@ local function boxCharacters(view, set, s, bh)
   end
   ui.EndDisabled()
   P.Tip("One account plays one character at a time, so a set holds each account once. An account is saved here "
-    .. "once you log in with it with Remember me ticked.")
+    .. "once you log in with it with Remember me ticked, or with New account.")
+  ui.SameLine()
+  ui.BeginDisabled(not view.canSavePasswords or view.boxLaunching)
+  if ui.Button("New account...") then ui.OpenPopup("##boxacct") end
+  ui.EndDisabled()
+  P.Tip(view.canSavePasswords and "Add an account and the character it plays without logging in with it"
+    or NO_KEYRING_NOTE)
+  boxNewAccount(view, set, s)
   ui.SameLine()
   ui.SetNextItemWidth(170 * s)
   box.filter = ui.InputTextWithHint("##boxfilter", "Search", box.filter, 64)
@@ -972,8 +1071,13 @@ local function boxCharacters(view, set, s, bh)
         end
         ui.TableNextColumn()
         local pill, col
+        local unchecked = false
+        for _, c in ipairs((accountOf(view, e.username) or {}).characters or {}) do
+          if c.checked == false and c.name == e.character and c.world == e.world then unchecked = true end
+        end
         if not e.saved then pill, col = "not a saved account", C.danger
         elseif not e.passwordSaved then pill, col = "no saved password", C.gold
+        elseif unchecked and not e.online then pill, col = "not checked yet", C.muted
         elseif e.online then pill, col = "playing now", C.good
         elseif plays then pill, col = "this window", C.accent
         elseif e.on and e.minimized then pill, col = "minimized", C.muted end
@@ -1052,10 +1156,7 @@ local function boxOptions(view, set, s)
   end)
   ui.EndTable()
   end
-  local v, changed = ui.Checkbox("Lay the windows out in a grid over the screens", set.arrange)
-  if changed then API.pregame.LoginDo("boxSetOption", "arrange", v) end
-  P.Tip("Each window gets a place in a grid over every display, sized to fit them all")
-  v, changed = ui.Checkbox("Start a window again when it crashes (three times at most)", set.relaunch)
+  local v, changed = ui.Checkbox("Start a window again when it crashes (three times at most)", set.relaunch)
   if changed then API.pregame.LoginDo("boxSetOption", "relaunch", v) end
 end
 
@@ -1106,13 +1207,7 @@ local function boxCopy(view, set, s)
   ui.EndTable()
   end
   P.Muted("What")
-  for k, p in ipairs(COPY_PARTS) do
-    if k % 2 == 0 then ui.SameLine(280 * s) end
-    local on = (box.copyParts & p[1]) ~= 0
-    local v, changed = ui.Checkbox(p[2], on)
-    if changed then box.copyParts = v and (box.copyParts | p[1]) or (box.copyParts & ~p[1]) end
-    P.Tip(p[3])
-  end
+  box.copyParts = copyPartChecks(box.copyParts, s)
   -- the targets
   local to, playing, unset = {}, 0, 0
   for i, e in ipairs(set.entries) do

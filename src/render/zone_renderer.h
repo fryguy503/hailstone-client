@@ -18,6 +18,7 @@
 
 #include "assets/object_animation.h"
 #include "assets/zone_flora.h"
+#include "render/culling.h"
 #include "render/gpu.h"
 #include "render/horizon.h"
 #include "render/lod_bands.h"
@@ -224,7 +225,20 @@ public:
     void point_reach(const glm::vec3& light, float radius, PointReach& out) const;
     void draw_point_shadow(const FrameInfo& frame, const PointReach& reach, std::uint32_t face);
     // Whether the zone has water surfaces (the water map is worth drawing).
-    bool has_water() const;
+    bool has_water() const { return !water_draws_.empty(); }
+    // Conservative test for the water pass's opaque-scene colour dependency. Use the same camera as draw().
+    bool water_in_view(const glm::mat4& view_proj) const;
+    // One water draw's part of water_in_view: a distant one only while the distant land shows, its box in the
+    // frustum, and one of its chunks' boxes in it too (chunks: anything with box_min and box_max).
+    template <class Chunks>
+    static bool water_draw_seen(const Frustum& frustum, bool show_distant, bool distant, const Box& box,
+                                const Chunks& chunks) {
+        if (distant && !show_distant) return false;
+        if (!box_in_frustum(frustum, box)) return false;
+        for (const auto& chunk : chunks)
+            if (box_in_frustum(frustum, {chunk.box_min, chunk.box_max})) return true;
+        return false;
+    }
     // The zone's animation clock (assets/object_animation.h), ms since the zone was loaded: the objects that play their
     // own animation are drawn where it has them at this time, from the next pass of the frame on.
     void set_animation_time(std::uint64_t ms) { animation_ms_ = ms; }
@@ -266,6 +280,8 @@ public:
     void set_lod_scale(float scale) { lod_scale_ = std::clamp(scale, 0.25f, 4.0f); }
     // Leaves the placed objects' flame meshes out of draw (the modern lighting draws its own: render/fire_renderer.h).
     void set_hide_flames(bool hide) { hide_flames_ = hide; }
+    // A texture pack's height maps drawn in relief (zone.frag; display.relief), from the next draw.
+    void set_relief(bool on) { relief_ = on; }
 
 private:
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
@@ -281,6 +297,7 @@ private:
         std::array<std::uint32_t, 4> extra_slots{}; // the effect's other textures (shader slots 1..4)
         std::uint32_t mode = 0;                    // zone.frag's effect
         std::uint32_t maps = 0; // a texture pack's normal map slot | roughness map slot << 16 (kClassic; 0 = none)
+        std::uint32_t height_slot = 0; // a texture pack's height map (kClassic, opaque, with maps; 0 = none)
         Pass pass = Pass::Opaque;
         float alpha_ref = 0.0f;
         float opacity = 1.0f;
@@ -350,6 +367,7 @@ private:
     ZoneRenderStats stats_;
     VertexLighting lighting_ = VertexLighting::Classic;
     bool hide_flames_ = false;
+    bool relief_ = true;
     struct SceneUniforms { // std140, zone.vert's Scene block
         glm::mat4 view_proj{1.0f};
         glm::vec4 fog_color{0.0f};
@@ -367,6 +385,7 @@ private:
     VkDescriptorSetLayout scene_layout_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> scene_sets_{};
     std::vector<Draw> draws_;
+    std::vector<const Draw*> water_draws_; // draws_ is fixed once the zone's geometry has been uploaded
     std::vector<const Draw*> draw_order_; // draw()'s order of draws, reused from call to call
     bool opaque_blends_background_ = false; // opaque_blends_background, worked out once draws_ is set
     // Each draw's triangles in pieces of the zone with their bounding box (build), in draw order and, within a draw,

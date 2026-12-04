@@ -111,6 +111,9 @@ bool ExtensionChain::map_visible(const net::GameConnection& c, const Spawn& spaw
     const bool denied = each(c, [&](const ServerExtension& e) { return !e.map_visible(c, spawn, purpose); });
     return !denied;
 }
+bool ExtensionChain::map_hooks(const net::GameConnection& c) const {
+    return each(c, [&](const ServerExtension& e) { return e.map_hooks(c); });
+}
 MapPolicy ExtensionChain::map_policy(const net::GameConnection& c) const {
     MapPolicy out;
     std::vector<PolicyStamp> stamps;

@@ -523,21 +523,23 @@ local function detailsPane(x, y, w, h, s)
   end
   -- the description
   local extended = e.kind == "disc" and API.settings.Option("show_extended_spell_data")
-  if details.key ~= e.key or details.extended ~= extended then
+  local colors = e.kind == "disc" and API.settings.Option("qol_colors") -- (Options > QoL's colours)
+  if details.key ~= e.key or details.extended ~= extended or details.colors ~= colors then
     local raw = e.description
     if e.kind == "disc" and e.spell > 0 then
       local _, text = API.spells.Details(e.spell)
       raw = text or ""
     end
     if raw == "" then raw = "No description." end
-    details = { key = e.key, extended = extended, lines = stml.Lines(raw, C.text) }
+    details = { key = e.key, extended = extended, colors = colors, lines = stml.Lines(raw, C.text) }
   end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, dy - wy)
   ui.BeginChild("##details", w, y + h - dy, false)
   ui.PushFont(T.font.small)
   local lw = ui.GetContentRegionAvail()
-  for _, l in ipairs(details.lines or {}) do stml.DrawLine(l, lw) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, l in ipairs(details.lines or {}) do stml.DrawLine(l, lw, nil, key) end
   ui.PopFont()
   ui.EndChild()
 end

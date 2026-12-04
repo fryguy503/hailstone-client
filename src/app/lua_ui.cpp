@@ -104,23 +104,24 @@ struct UiApi::Impl {
     std::unordered_map<std::string_view, StockWindow*> windows_by_name;
     std::size_t windows_indexed = 0;
     std::map<std::string, std::uint64_t, std::less<>> replaced_at; // screen -> frame of its last hs.ReplaceWindow
-    std::uint64_t frame = 0; // begin_frame's count (64-bit: it never wraps); replaced_at's entries are never after it
+    std::uint64_t frame = 0; // main-loop frame (list snapshots)
+    std::uint64_t ui_frame = 0; // ImGui frames (window replacements and cursor input)
     // hs.ReplaceWindow and hs.WindowShown take any name a script gives (the packs' own windows are not all stock
     // ones): the names kept per window are bounded. Only the last few frames' replacements count (replaces()), so
     // past kMaxNamed names the older ones are dropped; a name past it while all are recent is not kept.
     static constexpr std::size_t kMaxNamed = 1024;
     bool note_replaced(std::string_view name) {
         if (auto it = replaced_at.find(name); it != replaced_at.end()) {
-            it->second = frame;
+            it->second = ui_frame;
             return true;
         }
         if (replaced_at.size() >= kMaxNamed)
-            std::erase_if(replaced_at, [this](const auto& e) { return frame - e.second > 2; });
+            std::erase_if(replaced_at, [this](const auto& e) { return ui_frame - e.second > 2; });
         if (replaced_at.size() >= kMaxNamed) return false;
-        replaced_at.emplace(name, frame);
+        replaced_at.emplace(name, ui_frame);
         return true;
     }
-    ScreenReplacements screens{&replaced_at, &frame}; // hs.LoginScreen .. (app/lua_ui_pregame.cpp)
+    ScreenReplacements screens{&replaced_at, &ui_frame}; // hs.LoginScreen .. (app/lua_ui_pregame.cpp)
     // The cursor's hotbutton: a left press made while it was held, and the frame such a press came up (a click
     // that put it nowhere: it is dropped the next frame, as a click on the world drops CCursorAttachment's button).
     bool pressed_holding = false;
@@ -409,14 +410,17 @@ struct UiApi::Impl {
         // the window (its script calls hs.ReplaceWindow every frame, so by the EQ button's click it has).
         auto replaces = [this](std::string_view name) {
             auto it = replaced_at.find(name);
-            return it != replaced_at.end() && frame - it->second <= 2;
+            return it != replaced_at.end() && ui_frame - it->second <= 2;
         };
         std::function<bool(int)> offered;
         if (!host.keep_cpp_windows) offered = [&](int command) { return menu_command_offered(command, replaces); };
-        const bool profiles = layout_profiles_ready() && replaces("LayoutProfilesWindow");
-        const bool hotbars = host.trusted_ui && replaces("HotbarManagerWindow");
-        const bool buff_bars = host.trusted_ui && replaces("BuffSongBarManagerWindow");
-        cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, profiles, hotbars, buff_bars);
+        const CascadeWindowAvailability menu_windows{
+            .layout_profiles = layout_profiles_ready() && replaces("LayoutProfilesWindow"),
+            .hotbar_manager = host.trusted_ui && replaces("HotbarManagerWindow"),
+            .buff_manager = host.trusted_ui && replaces("BuffSongBarManagerWindow"),
+            .unit_frame_manager = replaces("UnitFrameManagerWindow"),
+        };
+        cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, menu_windows);
     }
 
     explicit Impl(UiHost& h) : host(h) {
@@ -628,19 +632,29 @@ bool slot_args(lua_State* L, int first, std::int16_t& slot, std::int16_t& bag) {
     return true;
 }
 
-// The item table of hs.Item.
-int push_item(lua_State* L, const net::Item* item) {
+// The item table of hs.Item and the exchange, window and bag slot readers.
+static int push_item_record(lua_State* L, const net::Item* item, int into) {
     if (!item) {
         lua_pushnil(L);
         return 1;
     }
-    lua_createtable(L, 0, 22);
+    if (into && lua_istable(L, into)) {
+        record::push(L, into, 23);
+        // The current item only supplies these fields while cooling down or when it is a bag.
+        record::clear(L, "cooldown");
+        record::clear(L, "cooldownLeftMs");
+        record::clear(L, "bagType");
+        record::clear(L, "bagSize");
+        record::text(L, "name", item->name.c_str());
+    } else {
+        lua_createtable(L, 0, 21);
+        lua_pushstring(L, item->name.c_str());
+        lua_setfield(L, -2, "name");
+    }
     auto set_int = [&](const char* k, lua_Integer v) {
         lua_pushinteger(L, v);
         lua_setfield(L, -2, k);
     };
-    lua_pushstring(L, item->name.c_str());
-    lua_setfield(L, -2, "name");
     set_int("id", item->id);
     set_int("icon", item->icon);
     set_int("count", item->stackable() ? item->stack_count : 1);
@@ -671,6 +685,10 @@ int push_item(lua_State* L, const net::Item* item) {
     lua_pushboolean(L, game::sell_refusal(*item) == 0);
     lua_setfield(L, -2, "sellable"); // a merchant buys it (game::sell_refusal)
     return 1;
+}
+
+int push_item(lua_State* L, const net::Item* item) {
+    return push_item_record(L, item, 0);
 }
 
 namespace {
@@ -728,18 +746,27 @@ int SlotName(lua_State* L) {
     return 1;
 }
 
-// hs.Item(slot [, bagSlot]) -> nil or { name, id, icon, count, charges, stackSize, stackable, bagSlots, weight,
-// bagType and bagSize on containers, magic, lore, questItem, type, size, ac, hp, mana, cooldown, cooldownLeftMs };
-// cooldown is the slot's recast shading fraction. cooldownLeftMs is the remaining milliseconds.
+// hs.Item(slot [, bagSlot [, into]]) -> nil or { name, id, icon, count, charges, stackSize, stackable, bagSlots, weight,
+// bagType and bagSize on containers, magic, lore, questItem, type, size, ac, hp, mana, category, sellable, cooldown,
+// cooldownLeftMs }; cooldown is the slot's recast shading fraction and cooldownLeftMs is the remaining milliseconds.
 // Both cooldown fields are absent while idle.
+// A plain into table receives the current fields, preserves caller fields and is returned. Empty slots return nil
+// without changing into. Omitting into or passing a value with a metatable or of another type gives a fresh record.
 int Item(lua_State* L) {
     auto& h = Impl::of(L).host;
     if (!h.conn || !h.in_game) return push_item(L, nullptr);
     std::int16_t slot = 0, bag = -1;
     if (!slot_args(L, 1, slot, bag)) return push_item(L, nullptr);
     const net::Item* item = h.conn->inventory().at(net::ItemSlot::possessions(slot, bag));
-    push_item(L, item);
+    push_item_record(L, item, 3);
     Impl::of(L).set_item_cool_down(L, item, "inv:{}:{}", slot, bag);
+    return 1;
+}
+
+// ok = hs.CanReuseItemRecord(reader) -- whether reader is the stock Item function accepting a private output
+// record. A Lua or hook dispatcher keeps receiving its historical arguments and may return its own table.
+int CanReuseItemRecord(lua_State* L) {
+    lua_pushboolean(L, lua_tocfunction(L, 1) == Item);
     return 1;
 }
 
@@ -765,8 +792,9 @@ int Money(lua_State* L) {
 }
 
 // text [, r, g, b] = hs.Label(eqType [, markInvisibility])
-// The text a game label with this EQType shows. markInvisibility (Hailstone): the name plate's "(Name)" / "[Name]"
-// on the player's (1) and target's (28) names, for a spawn the player sees; the original's labels show them plain.
+// The text a game label with this EQType shows. markInvisibility (Hailstone): the name as the name plate shows it,
+// the original's labels show them plain: the name plate's "(Name)" / "[Name]" on the player's (1) and target's (28)
+// names, for a spawn the player sees, and on an NPC target's name the QoL tab's " [12 WAR]" (game/qol_options.h).
 int Label(lua_State* L) {
     const bool mark_invisibility = lua_isboolean(L, 2) && lua_toboolean(L, 2);
     LabelValue v = ui_label(Impl::of(L).host, held_int(luaL_checkinteger(L, 1)), mark_invisibility);
@@ -779,7 +807,7 @@ int Label(lua_State* L) {
 
 // fraction, text, value [, r, g, b] = hs.Gauge(eqType [, markInvisibility])
 // fraction 0..1, nil when the gauge is empty/unavailable; markInvisibility (Hailstone) as hs.Label's, on the
-// name captions of gauges 1, 6 and 27.
+// name captions of gauges 1, 6 and 27 (the QoL tag on gauge 6's).
 // value is __GetGaugeValueFromEQ's own (0..1000, -1 nothing drawn at all, -2 full in dark red, -3 empty: a corpse,
 // -110..-10 and -2000..-1000 the special bands); r, g, b the fill tint CGaugeWnd::Draw gives a special value
 // (gauge_fill), nil for a normal one.
@@ -955,22 +983,43 @@ int UiImage(lua_State* L) {
     return 3;
 }
 
-// texture, width, height = hs.UI.assets.InterfaceImage(relativeUiPath)
-// A raster owned by the active UI, its approved bases, or the current plugin folder.
-int UiInterfaceImage(lua_State* L) {
+int interface_image(lua_State* L, bool content_addressed) {
     auto& h = Impl::of(L).host;
     std::size_t length = 0;
     const char* relative = luaL_checklstring(L, 1, &length);
     const ui::UiTextures::Texture* texture = nullptr;
     plugin::cxx_guard(L, [&] {
-        const auto path = ui::lua::interface_image_path(L, std::string_view(relative, length));
-        if (path && h.textures) texture = h.textures->interface_file(*path);
+        if (!h.textures) return;
+        const std::string_view name(relative, length);
+        if (content_addressed) {
+            if (name.size() != 75 || !name.starts_with("assets/") || !name.ends_with(".png")) return;
+            const auto scope = ui::lua::interface_image_scope(L);
+            if (!scope) return;
+            texture = h.textures->cached_interface_content(scope, name);
+            if (texture) return;
+            if (const auto path = ui::lua::interface_image_path(L, name))
+                texture = h.textures->load_interface_content(scope, name, *path);
+        } else if (const auto path = ui::lua::interface_image_path(L, name)) {
+            texture = h.textures->interface_file(*path);
+        }
     });
     if (!texture) { lua_pushnil(L); return 1; }
     lua_pushlightuserdata(L, texture->id);
     lua_pushinteger(L, texture->width);
     lua_pushinteger(L, texture->height);
     return 3;
+}
+
+// texture, width, height = hs.UI.assets.InterfaceImage(relativeUiPath)
+// An editable raster in the current caller's folder, selected UI or its approved bases.
+int UiInterfaceImage(lua_State* L) {
+    return interface_image(L, false);
+}
+
+// texture, width, height = hs.UI.assets.InterfaceImageByHash(relativeUiPath)
+// An owner-approved, content-addressed RGBA image; reacquire its current texture each frame.
+int UiInterfaceImageByHash(lua_State* L) {
+    return interface_image(L, true);
 }
 
 // texture, u0, v0, u1, v1, width, height = hs.UiAnimation(name)
@@ -1005,7 +1054,7 @@ bool may_replace(std::string_view name, const UiHost& host) {
     static constexpr std::string_view kPackOnly[] = {
         "PluginConsent", "AddonPolicy", "ServerManagement", "ConfirmationDialogBox", "TradeWnd", "GiveWnd", "QuantityWnd",
         "BazaarConfirmationWnd", "GroupInvite", "RespawnWnd", "LargeDialogWindow", "TaskSelectWnd", "LayoutProfilesWindow",
-        "HotbarManagerWindow", "BuffSongBarManagerWindow"};
+        "HotbarManagerWindow", "BuffSongBarManagerWindow", "UnitFrameManagerWindow"};
     if (!host.trusted_ui && (name == "PluginConsent" || name == "AddonPolicy" || name == "ServerManagement")) return false;
     if (ui::lua::LuaUi::caller_tag().empty()) return true;
     return std::find(std::begin(kPackOnly), std::end(kPackOnly), name) == std::end(kPackOnly);
@@ -1964,6 +2013,14 @@ int SpellGemClick(lua_State* L) {
     return 1;
 }
 
+// ok = hs.LookupTraderItem(slot)   -- start a Bazaar name search for a 0-based Trader slot
+int LookupTraderItem(lua_State* L) {
+    auto* conn = Impl::of(L).host.conn;
+    const auto slot = integer_as<int>(luaL_checkinteger(L, 1));
+    lua_pushboolean(L, conn && slot && conn->trader_lookup_item(*slot));
+    return 1;
+}
+
 // item = hs.SlotItem(name, child)   -- the item in an item slot of a window (loot, bank, trade, give, ...)
 // Active live inventory items include cooldownLeftMs (remaining recast milliseconds), as in hs.Item.
 int SlotItem(lua_State* L) {
@@ -2784,7 +2841,7 @@ int SetSlider(lua_State* L) {
 // DrawQuantity writes a stack's count in a dark box at its bottom right.
 int CursorAttachment(lua_State* L) {
     auto& m = Impl::of(L);
-    map_entry(m.replaced_at, std::string_view("CursorAttachment")) = m.frame;
+    map_entry(m.replaced_at, std::string_view("CursorAttachment")) = m.ui_frame;
     const net::Item* held = m.host.conn && m.host.in_game ? m.host.conn->inventory().cursor() : nullptr;
     auto icon = held && m.host.textures ? m.host.textures->item_icon(held->icon) : std::nullopt;
     const game::HotButton* button = !held && m.host.in_game && m.host.cursor_button ? &*m.host.cursor_button : nullptr;
@@ -2937,6 +2994,8 @@ int CascadeClick(lua_State* L) {
     } else if (cmd && *cmd == kMenuBuffSongBarManager) {
         if (m.host.trusted_ui)
             if (StockWindow* w = m.window("BuffSongBarManagerWindow")) w->set_shown(m.host, true);
+    } else if (cmd && *cmd == kMenuUnitFrameManager) {
+        if (StockWindow* w = m.window("UnitFrameManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd >= kMenuPluginFirst) { // a plugin's entry: its command line, as the plugin
         run_plugin_menu(m.host, static_cast<std::size_t>(*cmd - kMenuPluginFirst));
     } else if (cmd && m.host.run_command) m.host.run_command(*cmd);
@@ -3299,7 +3358,7 @@ int DebugScreens(lua_State* L) {
         lua_pushboolean(L, w->shown(m.host));
         lua_setfield(L, -2, "shown");
         auto it = m.replaced_at.find(w->screen());
-        lua_pushboolean(L, it != m.replaced_at.end() && m.frame - it->second < 3);
+        lua_pushboolean(L, it != m.replaced_at.end() && m.ui_frame - it->second < 3);
         lua_setfield(L, -2, "replaced");
         lua_rawseti(L, -2, ++i);
     }
@@ -3325,9 +3384,10 @@ UiApi::~UiApi() {
     h.show_window = nullptr;
 }
 
-void UiApi::begin_frame() {
+void UiApi::begin_frame(bool has_ui_frame) {
     Impl& m = *impl_;
     ++m.frame;
+    if (has_ui_frame) ++m.ui_frame;
     m.host.hot_range_check = false;
     if (m.reload_layout) { // a copied layout (__CopyLayout's unk_ApplyWindowPositions)
         m.reload_layout = false;
@@ -3337,14 +3397,15 @@ void UiApi::begin_frame() {
     for (auto& w : m.windows) w->frame(m.host);
     if (m.host.in_game) m.context_tips_on_show();
     if (!m.host.in_game) m.host.cursor_button.reset();
-    if (m.host.cursor_button) {
+    if (has_ui_frame && m.host.cursor_button) {
         // Gone with a right click or Escape, or a left click that put it nowhere (last frame's release).
-        if ((m.stray_release && *m.stray_release + 1 == m.frame && m.stray_serial == m.host.cursor_serial) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        const bool missed = m.stray_release && *m.stray_release + 1 == m.ui_frame &&
+                            m.stray_serial == m.host.cursor_serial;
+        if (missed || ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             m.host.cursor_button.reset();
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m.pressed_holding = true;
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && m.pressed_holding) {
-            m.stray_release = m.frame;
+            m.stray_release = m.ui_frame;
             m.stray_serial = m.host.cursor_serial;
         }
     }
@@ -3353,8 +3414,10 @@ void UiApi::begin_frame() {
         // Deactivated when the memorize is sent (CSpellBookWnd::GetSpellMemTicksLeft @0x75db20) and when the book
         // hides (unk_CSpellBookWnd_HideWorker: a type 1 attachment); a right click (mouse-look) or Escape too.
         bool memorizing = m.host.conn && m.host.conn->spell_state().memorizing.has_value();
-        if (!m.host.in_game || !m.host.conn || !m.host.conn->spell_book_open() || (m.cursor_spell_memorizing && !memorizing) ||
-            ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        const bool cancelled = has_ui_frame &&
+            (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
+        if (!m.host.in_game || !m.host.conn || !m.host.conn->spell_book_open() ||
+            (m.cursor_spell_memorizing && !memorizing) || cancelled)
             m.host.cursor_spell.reset();
         m.cursor_spell_memorizing = memorizing;
     } else {
@@ -3423,6 +3486,7 @@ void UiApi::clear_layout_profile_undo() {
     show("LayoutProfilesWindow", false);
     show("HotbarManagerWindow", false);
     show("BuffSongBarManagerWindow", false);
+    show("UnitFrameManagerWindow", false);
 }
 
 const std::filesystem::path& UiApi::layout_file() const { return impl_->layout_file; }
@@ -3630,7 +3694,7 @@ bool UiApi::activate_tip_of_day(bool force) {
 bool UiApi::replaces(std::string_view screen) const {
     if (impl_->host.keep_cpp_windows) return false;
     auto it = impl_->replaced_at.find(screen);
-    return it != impl_->replaced_at.end() && impl_->frame - it->second <= 2;
+    return it != impl_->replaced_at.end() && impl_->ui_frame - it->second <= 2;
 }
 
 bool UiApi::shown(std::string_view screen) const {
@@ -3816,17 +3880,16 @@ void UiApi::register_functions(lua_State* L) {
     static const luaL_Reg fns[] = {
         {"InGame", InGame}, {"UiReady", UiReady}, {"GameState", GameState}, {"Name", Name}, {"SlotName", SlotName},
         {"ClassName", ClassName}, {"ClassNamesRevision", ClassNamesRevision},
-        {"Item", Item}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
+        {"Item", Item}, {"CanReuseItemRecord", CanReuseItemRecord}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
         {"GaugeValues", GaugeValues}, {"PulsingSong", PulsingSong},
-        {"ClickSlot", ClickSlot}, {"HasSlot", HasSlot}, {"AltCurrencies", AltCurrencies}, {"UiTexture", UiTexture},
-        {"UiImage", UiImage}, {"UiInterfaceImage", UiInterfaceImage}, {"UiAnimation", UiAnimation},
+        {"ClickSlot", ClickSlot}, {"HasSlot", HasSlot}, {"AltCurrencies", AltCurrencies}, {"UiTexture", UiTexture}, {"UiImage", UiImage}, {"UiInterfaceImage", UiInterfaceImage}, {"UiInterfaceImageByHash", UiInterfaceImageByHash}, {"UiAnimation", UiAnimation},
         {"ReplaceWindow", ReplaceWindow}, {"WindowPlaced", WindowPlaced}, {"ShowWindow", ShowWindow}, {"WindowButton", WindowButton},
         {"WindowText", WindowText}, {"ChildShown", ChildShown}, {"WindowList", WindowList}, {"ChildArt", ChildArtFn},
         {"GemTint", GemTint}, {"GemOverlay", GemOverlay}, {"GemInfo", GemInfo}, {"ButtonCoolDown", ButtonCoolDown}, {"CoolDownColor", CoolDownColor}, {"ItemPreview", ItemPreview}, {"ItemPreviewImage", ItemPreviewImage}, {"ItemPreviewControl", ItemPreviewControl}, {"BuffSlot", BuffSlot}, {"BuffOverlay", BuffOverlay}, {"ClickChild", ClickChild}, {"ClickChildAt", ClickChildAt},
         {"HotButton", HotButton}, {"HotButtonFace", HotButtonFace}, {"HotButtonChecked", HotButtonChecked}, {"HotButtonState", HotButtonState}, {"HotButtonInfo", HotButtonInfoFn}, {"HotButtonPageInfo", HotButtonPageInfoFn}, {"ClickHotButton", ClickHotButton}, {"PickUp", PickUp}, {"PressButtonFrom", PressButtonFrom},
         {"HotBarFlushLayout", HotBarFlushLayout},
         {"HoldingButton", HoldingButton}, {"ClearCursorButton", ClearCursorButton}, {"SpellGemClick", SpellGemClick},
-        {"SlotItem", SlotItem}, {"ListInfo", ListInfo}, {"ListRow", ListRowFn}, {"ListClick", ListClick},
+        {"SlotItem", SlotItem}, {"LookupTraderItem", LookupTraderItem}, {"ListInfo", ListInfo}, {"ListRow", ListRowFn}, {"ListClick", ListClick},
         {"SetWindowText", SetWindowText}, {"ChildState", ChildState}, {"WindowTitle", WindowTitle},
         {"ChildGauge", ChildGauge}, {"ChildColor", ChildColor}, {"TabPage", TabPage}, {"ChildTooltip", ChildTooltip},
         {"SetTabPage", SetTabPage}, {"DebugScreens", DebugScreens}, {"ChildUnder", ChildUnder},
@@ -3857,9 +3920,9 @@ void UiApi::register_functions(lua_State* L) {
     // The functions that only read: the rest may change what a window's lists hold, so each drops the lists read
     // this frame (Impl::list) before it runs. A function missing here costs only a list built again.
     static constexpr std::string_view kReads[] = {
-        "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues",
+        "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "CanReuseItemRecord", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues",
         "PulsingSong", "HasSlot",
-        "AltCurrencies", "UiTexture", "UiImage", "UiInterfaceImage", "UiAnimation", "ReplaceWindow", "WindowShown", "WindowPlaced", "WindowText", "ChildShown",
+        "AltCurrencies", "UiTexture", "UiImage", "UiInterfaceImage", "UiInterfaceImageByHash", "UiAnimation", "ReplaceWindow", "WindowShown", "WindowPlaced", "WindowText", "ChildShown",
         "WindowList", "ChildArt", "GemTint", "GemOverlay", "ButtonCoolDown", "CoolDownColor", "ItemPreviewImage",
         "BuffSlot", "BuffOverlay", "HotButton", "HotButtonFace", "HotButtonChecked", "HotButtonState", "HotButtonInfo", "HotButtonPageInfo",
         "GemInfo", "HoldingButton", "SlotItem", "ListInfo", "ListRow", "ChildState", "WindowTitle", "ChildGauge",

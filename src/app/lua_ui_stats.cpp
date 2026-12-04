@@ -13,10 +13,38 @@
 
 #include "app/lua_ui.h"
 #include "game/mechanics/character.h"
+#include "net/game_connection.h"
 
 namespace hailstone::app {
 
 namespace {
+
+//   pingMs, incomingLossPct, jitterMs, fps, frameMs, sessionEpoch, networkSample = hs.GetNetworkStats()
+//   Drive the HUD with measured zone RTT after outbound buffering, inbound datagram loss from the last server reply,
+//   and smoothed variation between acknowledged RTT samples. Missing measurements return nil individually.
+//   FPS is averaged over real presents; frameMs is their latest interval. Generated frames do not count.
+//   sessionEpoch changes with the zone connection, and networkSample changes when a new RTT sample arrives.
+int GetNetworkStats(lua_State* L) {
+    const auto& h = *static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const auto stats = h.conn && h.conn->in_zone() ? h.conn->zone_session_stats() : std::nullopt;
+    const net::SessionStats* zone = stats && stats->network.epoch ? &*stats : nullptr;
+    if (zone && zone->network.ping_ms) lua_pushinteger(L, *zone->network.ping_ms);
+    else lua_pushnil(L);
+    const auto loss = zone ? zone->incoming_loss_percent() : std::nullopt;
+    if (loss) lua_pushnumber(L, *loss);
+    else lua_pushnil(L);
+    if (zone && zone->network.jitter_ms) lua_pushnumber(L, *zone->network.jitter_ms);
+    else lua_pushnil(L);
+    if (h.real_fps > 0.0f) lua_pushnumber(L, h.real_fps);
+    else lua_pushnil(L);
+    if (h.real_frame_ms > 0.0f) lua_pushnumber(L, h.real_frame_ms);
+    else lua_pushnil(L);
+    if (zone) lua_pushinteger(L, static_cast<lua_Integer>(zone->network.epoch));
+    else lua_pushnil(L);
+    if (zone && zone->network.revision) lua_pushinteger(L, static_cast<lua_Integer>(zone->network.revision));
+    else lua_pushnil(L);
+    return 7;
+}
 
 int CharacterStats(lua_State* L) {
     auto& h = *static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
@@ -61,7 +89,9 @@ int CharacterStats(lua_State* L) {
 } // namespace
 
 void register_stats_api(lua_State* L, UiHost& h) {
-    static const luaL_Reg fns[] = {{"CharacterStats", CharacterStats}, {nullptr, nullptr}};
+    static const luaL_Reg fns[] = {
+        {"CharacterStats", CharacterStats}, {"GetNetworkStats", GetNetworkStats}, {nullptr, nullptr}
+    };
     lua_pushlightuserdata(L, &h);
     luaL_setfuncs(L, fns, 1);
 }

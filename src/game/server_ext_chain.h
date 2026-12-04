@@ -53,6 +53,7 @@ public:
     std::optional<FollowProfile> follow_profile(const net::GameConnection& c) const override;
     std::optional<MountProfile> mount_profile(const net::GameConnection& c) const override;
     bool map_visible(const net::GameConnection& c, const Spawn& spawn, std::uint32_t purpose) const override;
+    bool map_hooks(const net::GameConnection& c) const override; // any member's
     MapPolicy map_policy(const net::GameConnection& c) const override;
     std::uint64_t lifecycle_revision(const net::GameConnection& c) const override;
     bool merchant_right_click(net::GameConnection& c, std::uint32_t merchant, const net::ItemSlot& slot,

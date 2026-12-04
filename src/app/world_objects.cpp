@@ -51,7 +51,10 @@ assets::Mesh to_mesh(const assets::CharacterMesh& c) {
         m.vertices.push_back(out);
     }
     m.indices = c.indices;
-    m.parts = c.parts;
+    // An M2 item's animated parts (its glowing, pulsing and scrolling layers) need the actor renderer's surfaces
+    // (assets::MaterialAnimation): on the ground they are left out, as its glows and effects are for now.
+    for (const auto& p : c.parts)
+        if (p.material >= c.materials.size() || !c.materials[p.material].animation) m.parts.push_back(p);
     m.materials = c.materials;
     return m;
 }

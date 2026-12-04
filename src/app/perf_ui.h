@@ -142,10 +142,13 @@ public:
     // At the end of `phase`: the time since the last mark (or begin_frame) is charged to it.
     void mark(FramePhase phase);
     // After the frame is presented: how many images it put on the screen (VkContext::frames_presented).
-    void set_presented(std::uint32_t images, bool generated) {
+    void set_presented(std::uint32_t images, bool generated, bool real_presented) {
         current_presented_ = static_cast<std::uint8_t>(images);
         current_generated_ = generated ? 1u : 0u;
+        real_presented_ = real_presented;
     }
+    float real_fps() const { return real_fps_; }
+    float real_frame_ms() const { return real_frame_ms_; }
     void draw(const PerfInputs& in);
 
     void toggle() { open_ = !open_; }
@@ -194,6 +197,10 @@ private:
     Clock::time_point sections_at_{};
     std::uint8_t current_presented_ = 1;
     std::uint8_t current_generated_ = 0;
+    bool real_presented_ = false;
+    Clock::time_point real_presented_at_{}, real_sample_at_{};
+    unsigned real_frames_in_sample_ = 0;
+    float real_fps_ = 0.0f, real_frame_ms_ = 0.0f;
     std::size_t head_ = 0;  // next slot to write
     std::size_t count_ = 0; // filled slots
     NetRate world_rate_, zone_rate_;

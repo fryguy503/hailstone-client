@@ -87,6 +87,7 @@ ProjectileStyle projectile_style(const SpellData& sp) {
     case kTargetSummoned:
         s.form = falls ? ProjectileForm::Comet : ProjectileForm::Bolt;
         s.server_missile = sp.target_type == kTargetOptional;
+        if (s.server_missile) s.form = ProjectileForm::Bolt; // it follows the server's missile
         break;
     case kTargetAETarget:
         s.form = ProjectileForm::Rain;
@@ -127,6 +128,8 @@ glm::vec3 element_light(SpellElement e) {
 Projectile& SpellProjectiles::add(std::uint32_t spell, const ProjectileStyle& style, std::uint32_t caster,
                                   std::uint32_t target, double now) {
     Projectile p;
+    p.id = ++next_id_;
+    if (p.id == 0) p.id = ++next_id_;
     p.spell = spell;
     p.caster = caster;
     p.target = target;
@@ -147,6 +150,7 @@ void SpellProjectiles::own_cast(std::uint32_t spell, const ProjectileStyle& styl
                                 std::uint32_t target, double now, double cast_seconds) {
     if (style.form != ProjectileForm::Bolt && style.form != ProjectileForm::Comet) return;
     if (style.server_missile || target == 0 || target == caster) return;
+    if (wanted_ && !wanted_(spell)) return;
     own_cast_ended(caster, now); // a new cast replaces one still waiting
     Projectile& p = add(spell, style, caster, target, now);
     p.arrive_at = now + std::max(cast_seconds, 0.0);
@@ -178,6 +182,8 @@ double SpellProjectiles::landed(std::uint32_t spell, const ProjectileStyle& styl
         return p.missile ? 0.0 : std::max(0.0, p.arrive_at - now);
     }
     if (source == target || source == 0) return 0.0;
+    // One the server does not throw only for a spell that wants one (an extension's missile look).
+    if (!style.server_missile && wanted_ && !wanted_(spell)) return 0.0;
     // Another's spell (or a proc): its projectile leaves now.
     if (style.form == ProjectileForm::Rain) {
         // One comet on the target, two more round it.
@@ -241,7 +247,13 @@ void SpellProjectiles::burst(Projectile& p, double now) {
     for (int i = 0; i < n; ++i) spark(p, now, i, true);
 }
 
+void SpellProjectiles::hide(std::uint32_t id) {
+    for (Projectile& p : projectiles_)
+        if (p.id == id) p.hidden = true;
+}
+
 void SpellProjectiles::spark(const Projectile& p, double now, int index, bool is_burst) {
+    if (p.hidden) return;
     SparkKind k = spark_kind(p.style.element);
     ProjectileSpark s;
     s.element = p.style.element;

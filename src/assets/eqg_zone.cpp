@@ -25,6 +25,7 @@
 #include "assets/wld.h"
 #include "assets/zone.h"
 #include "assets/zone_fires.h"
+#include "assets/zone_hooks.h"
 #include "core/asset_folder.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
@@ -1197,6 +1198,7 @@ Zone load_zone(const GameDir& game, std::string_view name, const ZoneLoadCancel&
     }
     if (std::size_t n = add_environment_emitters(game, zone)) log::info("{}: {} environment emitters", zone.name, n);
     apply_model_overrides(zone);
+    run_zone_hooks(zone);
     return zone;
 }
 

@@ -14,11 +14,35 @@ using Clock = std::chrono::steady_clock;
 
 } // namespace
 
+void SocialUi::update(net::GameConnection& conn, Clock::time_point now) {
+    const auto& g = conn.guild();
+    const auto& r = conn.raid();
+
+    // CRaid_HandleInvite: "click the accept button in the raid window".
+    if (!r.inviter.empty() && !raid_invited_) raid_.open = true;
+    raid_invited_ = !r.inviter.empty();
+
+    // The guild invitation lapses after the original dialog's 10 s; testing accepts.
+    if (!g.inviter.empty()) {
+        if (guild_invite_seen_ == Clock::time_point{}) guild_invite_seen_ = now;
+        if (auto_accept_ && now - guild_invite_seen_ > std::chrono::seconds(2)) conn.answer_guild_invite(true);
+        else if (now - guild_invite_seen_ > std::chrono::seconds(10)) conn.answer_guild_invite(false);
+    } else {
+        guild_invite_seen_ = {};
+    }
+    if (!r.inviter.empty() && auto_accept_) {
+        if (raid_invite_seen_ == Clock::time_point{}) raid_invite_seen_ = now;
+        else if (now - raid_invite_seen_ > std::chrono::seconds(2)) {
+            conn.answer_raid_invite(true);
+            raid_invite_seen_ = {};
+        }
+    }
+}
+
 void SocialUi::draw(net::GameConnection& conn) {
     const auto& g = conn.guild();
     const auto& r = conn.raid();
     const auto& s = conn.social();
-    auto now = Clock::now();
 
     // ---- guild
     guild_.in_guild = g.in_guild();
@@ -55,31 +79,12 @@ void SocialUi::draw(net::GameConnection& conn) {
         v.leader = m.name == r.leader;
         raid_.groups[m.group < 12 ? m.group : 12].push_back(std::move(v));
     }
-    // CRaid_HandleInvite: "click the accept button in the raid window".
-    if (!r.inviter.empty() && !raid_invited_) raid_.open = true;
-    raid_invited_ = !r.inviter.empty();
 
     // ---- friends
     friends_.friends = s.friends;
     friends_.ignored.clear();
     for (const auto& i : s.ignored) friends_.ignored.push_back(i.substr(i.rfind('.') == std::string::npos ? 0 : i.rfind('.') + 1));
     friends_.chat_connected = conn.chat_server_connected();
-
-    // The guild invitation lapses after the original dialog's 10 s; testing accepts.
-    if (!g.inviter.empty()) {
-        if (guild_invite_seen_ == Clock::time_point{}) guild_invite_seen_ = now;
-        if (auto_accept_ && now - guild_invite_seen_ > std::chrono::seconds(2)) conn.answer_guild_invite(true);
-        else if (now - guild_invite_seen_ > std::chrono::seconds(10)) conn.answer_guild_invite(false);
-    } else {
-        guild_invite_seen_ = {};
-    }
-    if (!r.inviter.empty() && auto_accept_) {
-        if (raid_invite_seen_ == Clock::time_point{}) raid_invite_seen_ = now;
-        else if (now - raid_invite_seen_ > std::chrono::seconds(2)) {
-            conn.answer_raid_invite(true);
-            raid_invite_seen_ = {};
-        }
-    }
 
     ui::SocialActions a;
     // Each off while its Lua window (ui/<pack>) runs.

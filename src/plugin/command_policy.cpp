@@ -27,6 +27,7 @@ constexpr ExtendedCommand kExtended[] = {
     {"/click", "Left- or right-click your target as the mouse would."},
     {"/ctrlkey", "Run a command with Ctrl held for its clicks.", kHelpers},
     {"/debug_animinfo", "Inspect model and animation state."},
+    {"/debug_gpulost", "Take the GPU device as lost, to test recovery."},
     {"/destroy", "Destroy the item on your cursor."},
     {"/destroycursor", "Destroy a cursor item after checking its ID."},
     {"/docommand", "Run another command.", kHelpers},

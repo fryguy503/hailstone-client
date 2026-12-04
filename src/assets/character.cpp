@@ -25,6 +25,7 @@
 #include <unordered_set>
 
 #include "assets/eqg_character.h"
+#include "assets/item_model_hooks.h"
 #include "assets/wld_particles.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -743,6 +744,15 @@ void SharedCharacterCache::next_zone() {
     ++generation_;
 }
 
+void SharedCharacterCache::item_pack(std::uint64_t pack) {
+    if (item_pack_ && *item_pack_ != pack) {
+        for (const auto& kv : dresses) owners.erase(kv.second.value.get());
+        dresses.clear();
+        items.clear();
+    }
+    item_pack_ = pack;
+}
+
 bool CharacterLibrary::unaffected(const std::vector<std::string>& names) const {
     if (zone_names_.empty()) return true;
     return std::none_of(names.begin(), names.end(), [&](const std::string& n) { return zone_names_.contains(n); });
@@ -750,6 +760,7 @@ bool CharacterLibrary::unaffected(const std::vector<std::string>& names) const {
 
 bool CharacterLibrary::shares(const void* p) const {
     Lock lock(*mutex_);
+    check_item_pack(); // a mesh built under another pack is not handed out again, so its GPU copy is not kept
     if (!shared_ || !p) return false;
     auto it = shared_->owners.find(p);
     if (it == shared_->owners.end() || !unaffected(it->second.lookups)) return false;
@@ -1129,11 +1140,24 @@ const CharacterLibrary::TrackLoc* CharacterLibrary::track(const std::string& nam
 std::optional<std::vector<std::byte>> CharacterLibrary::read_file(std::string_view name) const {
     Lock lock(*mutex_);
     const std::size_t* index = files().find(lower(name));
+    // An extension item model's texture (.blp): where it came from, for the log (--verbose).
+    const bool item_texture = lower(name).ends_with(".blp");
     if (!index) {
         if (eqg_)
-            if (auto data = eqg_->read_file(name)) return data;
-        return own_ ? own_->read_file(name) : std::nullopt;
+            if (auto data = eqg_->read_file(name)) {
+                if (item_texture) log::debug("character file {}: from the EQG models", name);
+                return data;
+            }
+        if (own_)
+            if (auto data = own_->read_file(name)) {
+                if (item_texture) log::debug("character file {}: from Hailstone's own models", name);
+                return data;
+            }
+        // The textures of an extension's item models (assets/item_model_hooks.h).
+        return read_extra_item_file(name);
     }
+
+    if (item_texture) log::debug("character file {}: from the game's archives", name);
     return archives_[*index]->archive->read(name);
 }
 

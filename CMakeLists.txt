@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.3 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.4 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -313,6 +313,7 @@ add_library(hailstone_engine STATIC
   src/game/item_display.cpp
   src/game/augments.cpp
   src/game/spell_display.cpp
+  src/game/spell_slot_colors.cpp
   src/game/targeting.cpp
   src/game/gamepad_bindings.cpp
   src/game/clicks.cpp
@@ -389,6 +390,7 @@ add_library(hailstone_engine STATIC
   src/app/perf_ui.cpp
   src/app/shared_memory_options.cpp
   src/app/fast_camp_option.cpp
+  src/app/qol_policy.cpp
   src/app/frame_bench.cpp
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
@@ -417,6 +419,8 @@ add_library(hailstone_engine STATIC
   src/assets/eqg_zone.cpp
   src/assets/flora.cpp
   src/assets/zone_flora.cpp
+  src/assets/zone_hooks.cpp
+  src/assets/item_model_hooks.cpp
   src/assets/animation_track.cpp
   src/assets/character_memory.cpp
   src/assets/character.cpp
@@ -491,6 +495,7 @@ add_library(hailstone_engine STATIC
   src/game/scene_light.cpp
   src/game/cloud_patches.cpp
   src/game/particles.cpp
+  src/game/effect_hooks.cpp
   src/game/spell_effect_timers.cpp
   src/game/sine_table.cpp
   src/game/collision.cpp
@@ -608,6 +613,7 @@ add_library(hailstone_engine STATIC
   src/game/item_options.cpp
   src/game/nameplate_overlap.cpp
   src/game/nameplate_style.cpp
+  src/game/qol_options.cpp
   src/game/accessibility.cpp
   src/game/option_commands.cpp
   src/game/output_file.cpp
@@ -653,6 +659,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_group_search.cpp
   src/app/lua_ui_marketplace.cpp
   src/app/lua_ui_map.cpp
+  src/app/map_pick.cpp
   src/app/lua_ui_map_overlay.cpp
   src/app/lua_ui_player.cpp
   src/app/window_notify_run.cpp
@@ -733,6 +740,7 @@ add_library(hailstone_engine STATIC
   src/audio/individual_sounds.cpp
   src/app/sound_events.cpp
   src/app/actor_emitters.cpp
+  src/app/actor_glows.cpp
   src/app/spell_particles.cpp
   src/app/spell_bolts.cpp
   src/app/zone_particles.cpp
@@ -782,6 +790,20 @@ target_include_directories(hailstone_engine PRIVATE ${PROJECT_BINARY_DIR}/genera
 # Lua 5.5.1 (third_party/lua, MIT), for the Lua UI (src/ui/lua): compiled as C.
 file(GLOB HAILSTONE_LUA_SOURCES CONFIGURE_DEPENDS third_party/lua/*.c)
 add_library(hailstone_lua STATIC ${HAILSTONE_LUA_SOURCES})
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  get_filename_component(hailstone_lua_linker "${CMAKE_LINKER}" NAME_WE)
+  get_filename_component(hailstone_lua_librarian "${CMAKE_AR}" NAME_WE)
+  string(TOLOWER "${hailstone_lua_linker}" hailstone_lua_linker)
+  string(TOLOWER "${hailstone_lua_librarian}" hailstone_lua_librarian)
+  if(hailstone_lua_linker STREQUAL "link" AND hailstone_lua_librarian STREQUAL "lib")
+    # Optimize the interpreter and instruction-count checks together in production builds.
+    set_property(SOURCE third_party/lua/lvm.c third_party/lua/ldebug.c APPEND PROPERTY
+      COMPILE_OPTIONS "$<$<CONFIG:Release>:/GL>")
+    set_property(TARGET hailstone_lua APPEND PROPERTY
+      STATIC_LIBRARY_OPTIONS "$<$<CONFIG:Release>:/LTCG>")
+    target_link_options(hailstone_lua INTERFACE "$<$<CONFIG:Release>:/LTCG>")
+  endif()
+endif()
 target_include_directories(hailstone_lua PUBLIC third_party/lua)
 set_target_properties(hailstone_lua PROPERTIES LINKER_LANGUAGE C)
 if(NOT MSVC)
@@ -959,6 +981,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/clouds.comp
   shaders/fg_synth.frag
   shaders/fg_composite.frag
+  shaders/hud_cache.frag
 )
 add_dependencies(hailstone_engine hailstone_shaders)
 hailstone_add_shader_variant(hailstone_actor_preview_shader actor_preview.frag shaders/actor.frag -DHAILSTONE_PREVIEW=1)
@@ -1021,7 +1044,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
   set(HAILSTONE_HAS_TRIUNE ON)
 endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
 # Windows: a Release (or MinSizeRel) client is a GUI program, so no console window opens beside it; main() stays the
@@ -1046,10 +1069,15 @@ if(WIN32)
 endif()
 # The Lua UI packs (ui/<name>) next to the executable, kept in step with the source (cmake/SyncUiPacks.cmake): a
 # changed script is copied, a removed one deleted, the others left as they are (so the running client reloads only
-# what changed); other packs there are left alone.
-add_custom_command(TARGET hailstone POST_BUILD
+# what changed); other packs there are left alone. A target of its own with no output, so it runs on every build, not
+# only when the executable relinks (a Lua-only change used to reach the folder only with a manual copy); hailstone
+# depends on it, so building just that target (Visual Studio's F5) syncs too.
+add_custom_target(hailstone_ui_sync ALL
   COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/ui -DDST=$<TARGET_FILE_DIR:hailstone>/ui
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SyncUiPacks.cmake)
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SyncUiPacks.cmake
+  COMMENT "Syncing the Lua UI packs"
+  VERBATIM)
+add_dependencies(hailstone hailstone_ui_sync)
 add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:hailstone>/icons
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/pictures $<TARGET_FILE_DIR:hailstone>/pictures
@@ -1442,6 +1470,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/frame_bench_test.cpp
     tests/frame_pace_test.cpp
     tests/config_save_debounce_test.cpp
+    tests/device_loss_test.cpp
     tests/zone_entry_test.cpp
     tests/alt_currency_reclaim_test.cpp
     tests/alt_currency_ui_test.cpp
@@ -1497,6 +1526,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plate_test_test.cpp
     tests/nameplate_overlap_test.cpp
     tests/nameplate_style_test.cpp
+    tests/qol_options_test.cpp
+    tests/qol_policy_test.cpp
+    tests/map_pick_test.cpp
     tests/accessibility_test.cpp
     tests/nameplate_canvas_api_test.cpp
     tests/lua_nameplate_lifetime_test.cpp
@@ -1534,6 +1566,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/tradeskill_combine_test.cpp
     tests/missiles_test.cpp
     tests/combat_particles_test.cpp
+    tests/model_viewer_test.cpp
     tests/class_names_test.cpp
     tests/multiclass_test.cpp
     tests/server_ext_chain_test.cpp
@@ -1555,6 +1588,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/window_notify_test.cpp
     tests/window_child_test.cpp
     tests/imgui_frame_test.cpp
+    tests/hud_refresh_test.cpp
+    tests/hud_game_updates_test.cpp
     tests/popup_test.cpp
     tests/typed_escapes_test.cpp
     tests/notify_state_test.cpp
@@ -1713,6 +1748,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/texpack_test.cpp
     tests/texpack_materials_test.cpp
     tests/gltf_mesh_test.cpp
+    tests/actor_glows_test.cpp
+    tests/extension_hooks_test.cpp
     tests/texpack_trees_test.cpp
     tests/lod_bands_test.cpp
     tests/zone_models_test.cpp
@@ -1828,12 +1865,20 @@ if(HAILSTONE_BUILD_TESTS)
   endif()
 endif()
 
+# Extensions (docs/extensions.md): each cmake/extensions/<name>.cmake adds its sources to the engine and its tests to
+# hailstone_tests; generated/extensions.cpp lists them for core/extensions.h.
+include(Extensions)
+
 # libFuzzer targets for the parsers: cmake -DHAILSTONE_LIBFUZZER=ON -DCMAKE_CXX_COMPILER=clang++ (implies HAILSTONE_SANITIZE).
 if(HAILSTONE_LIBFUZZER)
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "HAILSTONE_LIBFUZZER needs Clang")
   endif()
-  foreach(target pfs wld texture soe packets decoders zip gpucache models server_cfg)
+  set(HAILSTONE_FUZZ_TARGETS pfs wld texture soe packets decoders zip gpucache models server_cfg)
+  if(HAILSTONE_M2)
+    list(APPEND HAILSTONE_FUZZ_TARGETS m2) # the M2 models extension's readers (cmake/extensions/m2.cmake)
+  endif()
+  foreach(target ${HAILSTONE_FUZZ_TARGETS})
     string(TOUPPER ${target} upper)
     add_executable(fuzz_${target} tests/fuzz_libfuzzer.cpp)
     target_compile_definitions(fuzz_${target} PRIVATE HAILSTONE_FUZZ_${upper})

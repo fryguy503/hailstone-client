@@ -241,7 +241,8 @@ public:
     // page's ([CombatSkills]); an empty one does nothing; any other number prints its usage (13256 and 13257,
     // colour 0x111). UseSkill on the target. Hailstone's extension: a name instead of a number uses the player's
     // ability of that name through `use_named` (app::use_ability_named: a skill, then a discipline, then an activated
-    // AA); none by that name, or no `use_named`, prints "No ability by that name.".
+    // AA); a name may be in double quotes (`"Bash"`, always a name then); none by that name, or no `use_named`,
+    // prints "No ability by that name [<name>]." (the name as typed, trimmed, without its quotes).
     // `use_named`: nullopt when the player has no ability of that name, else whether it was used.
     using NamedAbility = std::function<std::optional<bool>(std::string_view name)>;
     void doability_command(net::GameConnection& conn, const game::mechanics::Character* ch, const AbilityView& view,

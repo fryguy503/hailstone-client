@@ -123,7 +123,7 @@ TEST_CASE("UI interfaces: installed records and actual loading status are indepe
 
 TEST_CASE("UI contract: discovery reports client structure independently of game and permission state") {
     ContractUi ui;
-    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.13");
+    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.18");
     CHECK(ui.run("return hs.UI.session.InGame()") == "false");
     CHECK(ui.run("return hs.UI.Supports('session', 'InGame') and hs.UI.Supports('chat')") == "true");
     CHECK(ui.run("return hs.UI.Supports('missing') or hs.UI.Supports('chat', 'Missing')") == "false");
@@ -141,6 +141,22 @@ TEST_CASE("UI contract: discovery reports client structure independently of game
     CHECK(ui.run("local d = hs.UI.Describe() d.modules[1].name='changed' d.version.major=999 "
                  "return hs.UI.Describe().version.major == 1 and hs.UI.Describe().modules[1].name ~= 'changed'") == "true");
     CHECK(ui.run("return hs.UI.Supports()").starts_with("error:"));
+}
+
+TEST_CASE("UI contract: the network HUD returns seven scalar slots with independent availability") {
+    ContractUi ui;
+    CHECK(ui.run("return hs.UI.Supports('network', 'Stats') and hs.UI.network.Stats == hs.GetNetworkStats") == "true");
+    CHECK(ui.run(R"lua(
+        local stats = table.pack(hs.UI.network.Stats())
+        return stats.n == 7 and next(stats) == 'n'
+    )lua") == "true");
+    ui.host.real_fps = 120.0f;
+    ui.host.real_frame_ms = 9.5f;
+    CHECK(ui.run(R"lua(
+        local ping, loss, jitter, fps, frame, epoch, sample = hs.UI.network.Stats()
+        return ping == nil and loss == nil and jitter == nil and fps == 120 and frame == 9.5
+            and epoch == nil and sample == nil
+    )lua") == "true");
 }
 
 TEST_CASE("UI contract: unlisted, missing and mistyped registered fields fail validation") {
@@ -178,6 +194,20 @@ TEST_CASE("UI contract: namespaced mutations retain same-frame list invalidation
     CHECK(ui.run("return hs.UI.windows.ListClick('serverselect', 'ServerList', 0, 'left')") == "true");
     CHECK(ui.run("return (hs.ListInfo('serverselect', 'ServerList'))") == "2");
     CHECK(ui.run("return hs.UI.windows.ListRow('serverselect', 'ServerList', 1)[1]") == "Beta");
+}
+
+TEST_CASE("UI contract: replaced windows survive cached presentation frames") {
+    ContractUi ui;
+    ui.api.begin_frame();
+    ui.run("return hs.WindowShown('InventoryWindow')");
+    REQUIRE(ui.api.replaces("InventoryWindow"));
+    for (int i = 0; i < 12; ++i) ui.api.begin_frame(false);
+    CHECK(ui.api.replaces("InventoryWindow"));
+    ui.api.begin_frame();
+    ui.api.begin_frame();
+    CHECK(ui.api.replaces("InventoryWindow"));
+    ui.api.begin_frame();
+    CHECK_FALSE(ui.api.replaces("InventoryWindow"));
 }
 
 TEST_CASE("UI contract: repeated registration republishes guarded aliases and retained readers share the cache") {

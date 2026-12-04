@@ -292,15 +292,16 @@ void GameConnection::update_inspect() {
 
 void GameConnection::toggle_inspect_command(const std::string& args) {
     // Cmd_toggleinspect @0x4e7f20.
-    if (iequals(args, strings_.format(12947, std::vector<std::string>{}))) {
-        inspect_others_ = true;
-    } else if (iequals(args, strings_.format(12946, std::vector<std::string>{}))) {
-        inspect_others_ = false;
+    const bool on = iequals(args, strings_.format(12947, std::vector<std::string>{}));
+    if (on || iequals(args, strings_.format(12946, std::vector<std::string>{}))) {
+        const auto option = game::ClientOption::InspectOthers;
+        client_options_.set(option, on ? 1 : 0);
+        save_client_option(option);
     } else {
         system(13210);
         system(13211);
     }
-    system(inspect_others_ ? 13212 : 13213);
+    system(inspect_others() ? 13212 : 13213);
 }
 
 // ---------------------------------------------------------------- right click
@@ -322,7 +323,7 @@ void GameConnection::right_click_player(std::uint32_t spawn_id) {
         return;
     }
     if (it->second.is_npc) return;
-    if (inspect_others_) inspect(spawn_id);
+    if (inspect_others()) inspect(spawn_id);
 }
 
 // ---------------------------------------------------------------- surname

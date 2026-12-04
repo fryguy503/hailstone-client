@@ -90,8 +90,9 @@ bool write_pack_info(const std::filesystem::path& pack_dir, const PackInfo& info
 
 // The by-hash/ files a pack holds, as "<hash><suffix>" (no extension).
 std::set<std::string> pack_contents(const std::filesystem::path& pack_dir);
-// The files of `info` the pack still lacks.
-std::vector<FileKind> missing_files(const TextureInfo& info, bool maps, const std::set<std::string>& contents);
+// The files of `info` the pack still lacks (`material`: a photo material tile's, pack_files).
+std::vector<FileKind> missing_files(const TextureInfo& info, bool maps, const std::set<std::string>& contents,
+                                    bool material = false);
 
 struct JobStatus {
     enum class State : std::uint8_t { Idle, Running, Paused, Stopping, Done, Cancelled, Failed };

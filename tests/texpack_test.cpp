@@ -182,6 +182,12 @@ TEST_CASE("texpack: what the models run on, and the files a texture gets") {
     CHECK_FALSE(reflects_edges(t));
     CHECK(pack_files(t, true) == std::vector<FileKind>{FileKind::Color, FileKind::Normal, FileKind::Rough});
     CHECK(pack_files(t, false) == std::vector<FileKind>{FileKind::Color});
+    // a photo material tile also gets its height map, with the maps only
+    CHECK(pack_files(t, true, true) ==
+          std::vector<FileKind>{FileKind::Color, FileKind::Normal, FileKind::Rough, FileKind::Height});
+    CHECK(pack_files(t, false, true) == std::vector<FileKind>{FileKind::Color});
+    CHECK(suffix(FileKind::Height) == ".h");
+    CHECK(kind_from_suffix(".h") == FileKind::Height);
     t.masked_variant = t.keyed_variant = true;
     CHECK(pack_files(t, false) == std::vector<FileKind>{FileKind::Color, FileKind::Masked, FileKind::Keyed});
 
@@ -376,6 +382,10 @@ TEST_CASE("texpack: pack files are DX10 DDS with their mips, in the WLD meshes' 
     REQUIRE(rf);
     CHECK(rf->format == assets::PixelFormat::BC4);
     CHECK(rf->mips.size() == 5);
+    auto hf = assets::decode_texture(encode_pack_file(solid(16, 16, 200, 200, 200), FileKind::Height, false));
+    REQUIRE(hf);
+    CHECK(hf->format == assets::PixelFormat::BC4);
+    CHECK(std::abs(std::to_integer<int>(assets::to_rgba8(*hf).mips[0][0]) - 200) <= 2);
 }
 
 TEST_CASE("texpack: scan, the scan's cache and a whole build") {

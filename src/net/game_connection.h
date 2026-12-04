@@ -283,11 +283,14 @@ struct SoundCue {
         Wave,        // EqSoundManager::WavePlay(spell = the wave id, 0): a 2D sound of the sound table
         SpawnWave,   // PlayerClient::PlaySound(spell = the wave id) at spawn `target`
         NewMail,     // MailMgr_OnNewMail @0x469a30: the "YouveGotMail" sound (MailMgr +0xdc), WavePlay(id, 0)
+        CastInterrupted, // Hailstone: OP_InterruptCast for spawn `source`; it plays nothing of the game's, and ends
+                         // an extension's sound for the cast (app::SoundEvents)
     };
     Kind kind = Kind::Hit;
     std::uint32_t source = 0, target = 0;
     std::int32_t damage = 0;
     std::uint32_t spell = 0;
+    std::int32_t cast_ms = 0; // BeginCast: the cast time
     std::uint8_t door_type = 0, door_state = 0;
     glm::vec3 position{0.0f};
     bool environment = false; // a Hit from an environmental type (0xf3..0xfd) or a spell: Hit1..4 only, no FlshHit
@@ -514,6 +517,11 @@ public:
     // down or swap the cursor item and only a pickup is refused, with a line (move_blocked_by_cast), a deliberate
     // difference from RoF2. Off: RoF2's, every left click on a slot does nothing then, silently (click_slot).
     void set_cast_put_down(bool on) { cast_put_down_ = on; }
+    // Hailstone (option buttons_while_casting): while a cast or another request is pending (IsItemPending), the hot
+    // buttons that can neither cast, use an item nor use a skill are still pressed (game::free_while_pending), a
+    // deliberate difference from RoF2. Off: RoF2's, every hot button is refused then.
+    void set_buttons_while_casting(bool on) { buttons_while_casting_ = on; }
+    bool buttons_while_casting() const { return buttons_while_casting_; }
     void reground() { world_.reground(); }
     // The player's FeetWet (+0xa1), BodyWet (+0xa2) and fly mode (Spawn::local_fly_mode) from this frame's
     // movement, on its spawn.
@@ -2905,8 +2913,7 @@ public:
     std::uint8_t click_through_mask() const {
         return static_cast<std::uint8_t>(client_options_.get(game::ClientOption::ClickThroughMask));
     }
-    bool inspect_others() const { return inspect_others_; }
-    void set_inspect_others(bool on) { inspect_others_ = on; }
+    bool inspect_others() const { return client_option(game::ClientOption::InspectOthers); }
     // CEverQuest::RightClickedOnPlayer for a trader or buyer (player or NPC): its shop or barter window; for any
     // other player: inspect.
     void right_click_player(std::uint32_t spawn_id);
@@ -2996,6 +3003,7 @@ public:
     void close_trader_window();
     const game::TraderState& trader_state() const { return trader_; }
     void trader_select(int slot);                 // a click on a trader slot
+    bool trader_lookup_item(int slot);             // search the Bazaar for the item without selecting it
     void trader_enter_price(std::uint32_t copper); // the money buttons
     void trader_set_price();                      // Set Price
     void trader_add();                            // Add (trader mode)
@@ -3717,6 +3725,7 @@ private:
     bool cast_animation_fallback_ = true; // set_cast_animation_fallback
     bool pack_stacks_first_ = true; // set_pack_stacks_first
     bool cast_put_down_ = true; // set_cast_put_down
+    bool buttons_while_casting_ = true; // set_buttons_while_casting
     // The spell whose landing animation the zone was last told of (OP_Animation), and until when (now_ms()) a landing
     // of it on another target sends none: an area spell or a group song lands on each target with an OP_Action of its
     // own, and the animation is one.
@@ -4143,7 +4152,6 @@ private:
     game::DuelState duel_;
     std::optional<game::InspectView> inspect_;
     std::int64_t inspect_check_ms_ = 0;
-    bool inspect_others_ = true; // eqclient.ini [Defaults] InspectOthers (TRUE unless set)
     std::optional<Confirmation> confirmation_;
     std::vector<game::BandolierSet> bandolier_;
     std::optional<BookView> book_;

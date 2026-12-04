@@ -103,10 +103,6 @@ void ClientApp::auto_scribe(Clock::time_point now) {
 
 void ClientApp::draw_items() {
     if (!item_ui_ || !conn_) return;
-    // A bank window hiding closes every bag window (CBankWnd::OnShow @0x627760 -> CContainerMgr::CloseAllContainers
-    // @0x65d4e0), carried bags too, each with its close wave. Checked every frame so a hide still closes them when
-    // no key or click follows.
-    prune_bag_windows(*conn_);
     if (opts_.show_items && player_ready_) {
         // Testing aid (--show-items).
         if (items_since_ == Clock::time_point{}) items_since_ = Clock::now();
@@ -150,7 +146,8 @@ void ClientApp::draw_items() {
             opts_.show_items = 0;
         }
     }
-    item_ui_->draw(*conn_, stats_ui_ ? stats_ui_->character() : nullptr);
+    item_ui_->draw(*conn_, stats_ui_ ? stats_ui_->character() : nullptr,
+                   option_value("item_show_id").value_or(1) != 0);
     if (game_view_.chat.clicked_link) {
         item_ui_->link_clicked(*conn_, *game_view_.chat.clicked_link);
         game_view_.chat.clicked_link.reset();

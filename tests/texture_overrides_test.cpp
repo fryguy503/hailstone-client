@@ -357,6 +357,7 @@ TEST_CASE("texture packs: by content hash before name, the masked variant, maps,
     write(dir / "leaf.dds", bc4_dds(40));
     write(dir / "leaf.m.dds", bc4_dds(50));
     write(dir / "leaf.r.dds", bc4_dds(60));
+    write(dir / "leaf.h.dds", bc4_dds(70));
 
     TextureOverrides& o = texture_overrides();
     o.set_folder(dir);
@@ -394,6 +395,10 @@ TEST_CASE("texture packs: by content hash before name, the masked variant, maps,
     REQUIRE(rough);
     CHECK(red_of(*rough, 0, 0) == 60);
     CHECK_FALSE(decode_texture_map("leaf.bmp", b, TextureMap::Normal, true));
+    auto height = decode_texture_map("leaf.bmp", b, TextureMap::Height, true);
+    REQUIRE(height);
+    CHECK(red_of(*height, 0, 0) == 70);
+    CHECK_FALSE(decode_texture_map("w1.bmp", a, TextureMap::Height, true));
 
     o.set_folder({});
     CHECK_FALSE(o.has_hashed());

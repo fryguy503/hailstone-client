@@ -18,10 +18,16 @@ struct ActorSurface {
     glm::vec4 params{40.0f, 0.2f, 0.0f, 0.0f}; // shininess, gloss, environment strength, coverage UV scale
     glm::uvec4 slots{}; // native normal, octahedral environment, flags, coverage/second diffuse/banner cloth tint
     glm::vec4 slide{0.0f}; // authored colour and alpha UV velocities
+    // kActorSurfaceAnimated: this frame's colour and alpha the texels are multiplied by, and the texture coordinates'
+    // transform, its rows (u' = dot(uv_u.xyz, (u, v, 1)), v' likewise): an M2 batch's (assets::MaterialAnimation).
+    glm::vec4 tint{1.0f};
+    glm::vec4 uv_u{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec4 uv_v{0.0f, 1.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(ActorSurface) == 48);
+static_assert(sizeof(ActorSurface) == 96);
 static_assert(offsetof(ActorSurface, slots) == 16);
 static_assert(offsetof(ActorSurface, slide) == 32);
+static_assert(offsetof(ActorSurface, tint) == 48);
 
 constexpr std::uint32_t kActorSurfaceSpecular = 1;
 constexpr std::uint32_t kActorSurfaceReflective = 2;
@@ -31,6 +37,20 @@ constexpr std::uint32_t kActorSurfaceCoverage = 16;
 constexpr std::uint32_t kActorSurfaceWaterFall = 32;
 constexpr std::uint32_t kActorSurfaceLava = 64;
 constexpr std::uint32_t kActorSurfaceBanner = 128;
+constexpr std::uint32_t kActorSurfaceAnimated = 256; // tint and uv_u / uv_v apply
+constexpr std::uint32_t kActorSurfaceAlphaAdd = 512; // added scaled by its alpha (the additive pass adds whole)
+
+// An animated part's record for this frame: `animation` sampled at `time_ms` into `surface`.
+inline void animate_actor_surface(ActorSurface& surface, const assets::MaterialAnimation& animation,
+                                  std::uint64_t time_ms) {
+    glm::vec4 color(1.0f);
+    glm::mat3 uv(1.0f);
+    animation.sample(time_ms, color, uv);
+    surface.tint = color;
+    // glm::vec2(uv * glm::vec3(u, v, 1)): its rows.
+    surface.uv_u = glm::vec4(uv[0][0], uv[1][0], uv[2][0], 0.0f);
+    surface.uv_v = glm::vec4(uv[0][1], uv[1][1], uv[2][1], 0.0f);
+}
 
 // A part drawn with the lava surface: Lava, and Lava2 as the zone draws it (zone_renderer.cpp: RegionLava2's own
 // formula is not settled). Both read e_TextureDiffuse1 and e_TextureNormal0 as their second layer and normal.

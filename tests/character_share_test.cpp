@@ -9,6 +9,8 @@
 #include <thread>
 
 #include "assets/character.h"
+#include "assets/item_model_hooks.h"
+#include "assets/texture_overrides.h"
 #include "game/appearance.h"
 #include "game_files.h"
 #include "pfs_fixtures.h"
@@ -172,6 +174,59 @@ TEST_CASE("shared character cache: what a library builds from the global archive
     REQUIRE(shared->items.contains(5));
     CHECK(has(shared->items.at(5).lookups, "aIT5"));
 
+}
+
+namespace pack_item {
+
+bool on = false; // the pack in use gives IT5 a model
+
+std::optional<ExtraItemModel> find(std::uint32_t number) {
+    if (!on || number != 5) return std::nullopt;
+    ExtraItemModel m;
+    m.mesh.vertices.resize(3);
+    m.mesh.indices = {0, 1, 2};
+    return m;
+}
+
+} // namespace pack_item
+
+TEST_CASE("shared character cache: another texture pack builds the item models and the dresses holding them again") {
+    const std::size_t before = item_model_source_count();
+    REQUIRE(register_item_model_source(ItemModelSource{pack_item::find, nullptr, nullptr}));
+    pack_item::on = false;
+    auto shared = std::make_shared<SharedCharacterCache>();
+    auto global = archive("gequip.s3d", {"it5.bmp"});
+    CharacterLibrary a({global}, {}, 1);
+    a.set_shared_cache(shared);
+    CHECK_FALSE(a.item_mesh(5)); // character select: no pack, the game's model (none here)
+    REQUIRE(shared->items.contains(5));
+    // A dressed mesh in the shared cache, as one holding IT5 would be.
+    auto model = std::make_shared<const CharacterModel>();
+    auto mesh = std::make_shared<const CharacterMesh>();
+    auto names = std::make_shared<const std::vector<std::string>>();
+    shared->dresses.emplace(std::pair{model.get(), std::string("key")},
+                            SharedCharacterCache::Entry<std::shared_ptr<const CharacterMesh>>{mesh, names, 1});
+    shared->owners[mesh.get()] = {names, nullptr};
+    CHECK(a.shares(mesh.get()));
+
+    pack_item::on = true;
+    CHECK_FALSE(a.item_mesh(5)); // the same pack: the answer built under it stands
+
+    // The character's settings set the pack as the zone loads: a new generation, the same folder or another.
+    const std::filesystem::path folder = texture_overrides().folder();
+    texture_overrides().set_folder(folder);
+    CharacterLibrary b({global}, {}, 1); // the next zone's library
+    b.set_shared_cache(shared);
+    CHECK_FALSE(b.shares(mesh.get())); // dropped, so its GPU copy is not kept for the next zone
+    CHECK(shared->dresses.empty());
+    CHECK_FALSE(shared->owners.contains(mesh.get()));
+    const auto fresh = b.item_mesh(5);
+    REQUIRE(fresh);
+    CHECK(fresh->mesh.indices.size() == 3);
+    CHECK(a.item_mesh(5)); // the library of before drops its own copy too
+
+    pack_item::on = false;
+    truncate_item_model_sources_for_tests(before);
 }
 
 TEST_CASE("shared character cache: next_zone keeps what was handed out since the last zone change") {

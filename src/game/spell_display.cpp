@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <format>
+#include <optional>
 #include <vector>
 
 #include "game/dbstr_types.h"
@@ -11,21 +12,32 @@
 #include "game/mechanics/tables.h"
 #include "game/spell_description.h"
 #include "game/spell_effect_text.h"
+#include "game/spell_slot_colors.h"
 #include "game/spells.h"
 
 namespace hailstone::game {
 
 namespace {
 
-// Hailstone extension (ShowExtendedSpellData, on by default): CSpellDisplayWnd::SetSpell shows only the duration,
-// level, skill, mana, cast time, timer index (0x317) and description (0x213b). These lines come after them.
-std::string extended_spell_data(const SpellData& spell, const SpellDisplayContext& ctx) {
-    std::string text;
-    if (spell.recovery_time > 0) text += std::format("Recovery: {:.2f} sec<BR>", spell.recovery_time / 1000.0);
-    if (spell.recast_time > 0) text += std::format("Recast: {:.2f} sec<BR>", spell.recast_time / 1000.0);
-    if (spell.range > 0) text += std::format("Range: {}<BR>", spell.range);
-    if (spell.ae_range > 0) text += std::format("AE Range: {}<BR>", spell.ae_range);
+// Hailstone extension (Spell Slot Details, the QoL tab; the hailstone-qol add-on's line): an instant spell's raw
+// damage per mana at `level`: the losses of its HP slots (SPA 0) there, by MacroQuest's CalcValue as the slot lines
+// compute them, over its mana. No focus, critical, resist or target count is in it. A spell with a duration (a DoT)
+// gets none: its total depends on how many ticks land. nullopt without mana or damage.
+std::optional<double> damage_per_mana(const SpellData& spell, int level) {
+    if (spell.mana <= 0 || spell.duration_formula != 0 || spell.duration_cap != 0) return std::nullopt;
+    const int minlevel = spell_min_level(spell);
+    std::int64_t damage = 0;
+    for (std::size_t i = 0; i < spell.effect.size(); ++i) {
+        if (spell.effect[i] != 0) continue; // SPA 0: current HP
+        const std::int64_t v = spell_calc_value(spell.formula[i], spell.base[i], spell.max[i], 0, minlevel, level);
+        if (v < 0) damage -= v;
+    }
+    if (damage <= 0) return std::nullopt;
+    return static_cast<double>(damage) / static_cast<double>(spell.mana);
+}
 
+// The slot lines' context: values at the reader's level, RoF2 stacking, skill and faction names from the strings.
+SpellEffectTextContext effect_text_context(const SpellDisplayContext& ctx) {
     SpellEffectTextContext effects;
     effects.spells = ctx.spells;
     effects.level = ctx.player_level > 0 ? ctx.player_level : effects.level; // values as at the reader's level
@@ -39,15 +51,49 @@ std::string extended_spell_data(const SpellData& spell, const SpellDisplayContex
         return ctx.db_string && faction >= 0 ? ctx.db_string(static_cast<std::uint32_t>(faction), eFactionName)
                                              : std::string();
     };
-    for (const auto& line : spell_effect_lines(spell, effects)) text += escape_stml(line) + "<BR>";
+    return effects;
+}
 
-    if (!spell.cast_on_you.empty()) text += "Cast on you: " + escape_stml(spell.cast_on_you) + "<BR>";
-    if (!spell.cast_on_other.empty()) text += "Cast on others: " + escape_stml(spell.cast_on_other) + "<BR>";
-    if (!spell.wear_off.empty()) text += "Wears off: " + escape_stml(spell.wear_off) + "<BR>";
+// Hailstone extension (ShowExtendedSpellData, on by default): CSpellDisplayWnd::SetSpell shows only the duration,
+// level, skill, mana, cast time, timer index (0x317) and description (0x213b). These lines come after them.
+// The labels in teal and slot numbers in gold (game/spell_slot_colors.h).
+std::string extended_spell_data(const SpellData& spell, const SpellDisplayContext& ctx) {
+    std::string text;
+    auto line = [&](std::string_view label, const std::string& value, std::uint32_t color = 0) {
+        text += stml_label_line(label, value, color, ctx.slot_colors.label) + "<BR>";
+    };
+    if (spell.recovery_time > 0) line("Recovery:", std::format("{:.2f} sec", spell.recovery_time / 1000.0));
+    if (spell.recast_time > 0)
+        line("Recast:", std::format("{:.2f} sec", spell.recast_time / 1000.0), ctx.slot_colors.recast);
+    if (spell.range > 0) line("Range:", std::format("{}", spell.range));
+    if (spell.ae_range > 0) line("AE Range:", std::format("{}", spell.ae_range));
+    // (the hailstone-qol add-on's lines) A detrimental spell's resist type and adjustment, by MacroQuest's names.
+    if (spell.spell_type == 0 && spell.resist != 0) {
+        line("Resist Type:", escape_stml(spell_resist_type_desc(spell.resist)));
+        if (spell.resist_adj != 0) line("Resist Adjust:", std::format("{}", spell.resist_adj));
+    }
+    if (const auto dpm = damage_per_mana(spell, ctx.player_level > 0 ? ctx.player_level : 1))
+        line("Damage per Mana:", std::format("{:.2f}{}", *dpm, spell.ae_range > 0 ? " (per target)" : ""));
+
+    const SpellEffectTextContext effects = effect_text_context(ctx);
+    for (const auto& slot : spell_effect_lines(spell, effects)) text += stml_slot_line(escape_stml(slot), ctx.slot_colors) + "<BR>";
+
+    if (!spell.cast_on_you.empty()) line("Cast on you:", escape_stml(spell.cast_on_you), ctx.slot_colors.message);
+    if (!spell.cast_on_other.empty()) line("Cast on others:", escape_stml(spell.cast_on_other), ctx.slot_colors.message);
+    if (!spell.wear_off.empty()) line("Wears off:", escape_stml(spell.wear_off), ctx.slot_colors.message);
     return text;
 }
 
 } // namespace
+
+std::string spell_slot_stml(const SpellData& spell, const SpellDisplayContext& ctx) {
+    std::string out;
+    for (const auto& slot : spell_effect_lines(spell, effect_text_context(ctx))) {
+        if (!out.empty()) out += "<BR>";
+        out += stml_slot_line(escape_stml(slot), ctx.slot_colors);
+    }
+    return out;
+}
 
 std::string format_duration_hms(std::int32_t seconds) {
     std::int32_t h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;
@@ -70,8 +116,10 @@ std::string format_duration_hms(std::int32_t seconds) {
 
 SpellDisplay build_spell_display(const SpellData& spell, const SpellDisplayContext& ctx) {
     auto str = [&](std::uint32_t id) { return ctx.strings ? ctx.strings->format(id, {}) : std::string(); };
+    // Hailstone: each line's label in the label colour (game/spell_slot_colors.h; with Spell Slot Details off too).
     auto fmt = [&](std::uint32_t id, std::vector<std::string> args) {
-        return ctx.strings ? ctx.strings->format(id, args) : std::string();
+        std::string line = ctx.strings ? ctx.strings->format(id, args) : std::string();
+        return stml_leading_label(line, ctx.slot_colors);
     };
     SpellDisplay d;
     d.title = str(0xc1d) + "  " + spell.name; // "Spell:" + "  " + the name
@@ -79,8 +127,11 @@ SpellDisplay build_spell_display(const SpellData& spell, const SpellDisplayConte
     // CSpellDisplayWnd_FormatSpellDuration: SpellDuration at the player's level, in 6-second ticks.
     std::int32_t seconds = ctx.character ? ctx.character->spell_duration(spell, static_cast<std::uint8_t>(ctx.player_level)) * 6 : 0;
     if (spell.duration_formula != 0) {
-        if (seconds >= 1) t += fmt(0xc1e, {format_duration_hms(seconds)}) + "<BR>";
-        else t += str(0xc1f) + "<BR>";
+        std::string duration = seconds >= 1 && ctx.strings ? ctx.strings->format(0xc1e, std::vector<std::string>{format_duration_hms(seconds)})
+                                                            : str(0xc1f);
+        // Hailstone: in the duration colour, as the item window's (game/spell_slot_colors.h).
+        if (!duration.empty()) duration = stml_colored(ctx.slot_colors.duration, duration);
+        t += duration + "<BR>";
     }
     // EQ_Spell::GetSpellLevelNeeded for the player's class: Level, Skill, Mana.
     std::uint8_t level = ctx.player_class >= 1 && ctx.player_class <= 16 ? spell.class_level[ctx.player_class - 1u] : 255;
@@ -111,7 +162,10 @@ SpellDisplay build_spell_display(const SpellData& spell, const SpellDisplayConte
         const auto description = ctx.db_string(static_cast<std::uint32_t>(spell.description_id), eSpellDescription);
         std::string text = spell_description_text(spell, description,
                                                   ctx.character, ctx.player_level, ctx.player_class);
-        if (text.rfind("Unknown", 0) != 0) t += fmt(0x213b, {text}) + "<BR>";
+        // Hailstone: the label and the description in their colours (game/spell_slot_colors.h).
+        if (text.rfind("Unknown", 0) != 0 && ctx.strings)
+            t += stml_label_rest(ctx.strings->format(0x213b, std::vector<std::string>{text}), ctx.slot_colors.description,
+                                 ctx.slot_colors) + "<BR>";
     }
     if (ctx.show_extended_spell_data) {
         const std::string extended = extended_spell_data(spell, ctx);

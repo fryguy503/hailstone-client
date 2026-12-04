@@ -7,7 +7,9 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 
+#include "app/ui_refresh_option.h"
 #include "core/atomic_file.h"
 #include "core/config.h"
 #include "core/ini_file.h"
@@ -51,6 +53,39 @@ TEST_CASE("Settings files: a number setting that is NaN or an infinity reads as 
     CHECK(c.get_float("g", 9.0f) == 9.0f);
     CHECK(c.get_float("h", 9.0f) == 9.0f); // past float's range: strtof's HUGE_VALF
     CHECK(c.get_float("missing", 9.0f) == 9.0f);
+}
+
+TEST_CASE("Settings files: the UI refresh rate defaults to 30 and is shared across characters") {
+    auto refresh_rate = [](const Config& config) {
+        return app::normalize_ui_refresh_fps(config.get_int("ui.refresh_fps", app::kDefaultUiRefreshFps));
+    };
+    test::ScratchDir tmp("ui_refresh_rate");
+    const auto shared_path = tmp.path() / "hailstone.ini";
+    const auto char_path = tmp.path() / "character" / "hailstone.ini";
+    Config config;
+    CHECK(refresh_rate(config) == 30);
+    Config character;
+    character.set_int("display.render_scale", 75);
+    REQUIRE(character.save(char_path));
+    REQUIRE(config.attach_character(char_path));
+    CHECK(refresh_rate(config) == 30);
+    config.set_int("ui.refresh_fps", 0);
+    REQUIRE(config.save(shared_path));
+    REQUIRE(character.load(char_path));
+    CHECK_FALSE(character.get("ui.refresh_fps"));
+    character.set_int("ui.refresh_fps", 60);
+    REQUIRE(character.save(char_path));
+    Config reloaded;
+    REQUIRE(reloaded.load(shared_path));
+    REQUIRE(reloaded.attach_character(char_path));
+    CHECK(refresh_rate(reloaded) == 0);
+    constexpr std::pair<int, int> rates[] = {{-1, 30}, {1, 15}, {15, 15}, {120, 120}, {121, 120}};
+    for (auto [stored, expected] : rates) {
+        reloaded.set_int("ui.refresh_fps", stored);
+        CHECK(refresh_rate(reloaded) == expected);
+    }
+    reloaded.set("ui.refresh_fps", "invalid");
+    CHECK(refresh_rate(reloaded) == 30);
 }
 
 TEST_CASE("Settings files: written whole, through a temporary file") {

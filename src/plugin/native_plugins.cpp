@@ -577,6 +577,10 @@ public:
         if (!run(h().mount_profile, &raw) || !l_ || !active() || l_->unload_pending || !l_->can(kCapExtend) || raw.size < sizeof(raw) || raw.instant_acceleration > 1) return std::nullopt;
         return game::MountProfile{raw.instant_acceleration != 0};
     }
+    // The plugin answers only through these hooks (map_visible's and map_spawn's own guards).
+    bool map_hooks(const net::GameConnection&) const override {
+        return l_ && ((active() && l_->can(kCapUi | kCapExtend) && h().map_visible) || h().map_spawn);
+    }
     bool map_visible(const net::GameConnection& c, const game::Spawn& s, std::uint32_t purpose) const override {
         if (!l_ || !active() || !l_->can(kCapUi | kCapExtend) || !h().map_visible) return true;
         const auto value = spawn_struct(c, s);

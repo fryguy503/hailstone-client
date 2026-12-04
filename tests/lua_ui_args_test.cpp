@@ -3,6 +3,8 @@
 // conversion that holds NaN and out-of-range values, and an UiApi takes its handlers off the host when it goes.
 #include <doctest/doctest.h>
 
+#include <map>
+
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -18,6 +20,7 @@
 #include "net/item_packets.h"
 #include "mq_test_world.h"
 #include "scratch_dir.h"
+#include "stml_plain.h"
 
 using namespace hailstone;
 
@@ -58,7 +61,7 @@ TEST_CASE("hs API: an open Spell Info window follows the extended spell data set
         };
         const auto book_details = [&] { return run(L, "return select(2, hs.UI.spells.Details(200))"); };
         const auto extended = window_details();
-        CHECK(extended.find("Range: 100<BR>") != std::string::npos);
+        CHECK(stml_without_colors(extended).find("Range: 100<BR>") != std::string::npos);
         CHECK(book_details() == extended);
         world.conn->change_client_option(O::ShowExtendedSpellData, 0);
         const auto compact = window_details();
@@ -69,6 +72,53 @@ TEST_CASE("hs API: an open Spell Info window follows the extended spell data set
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("hs API: SpellSlotLines hands its text only when it changed, nil while the option is off") {
+    mq_test::World world("hailstone_spell_slot_lines_test");
+    {
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.conn = world.conn.get();
+        host.game = world.game.get();
+        std::map<std::string, int, std::less<>> options{{"qol_buff_slot_details", 1}};
+        host.get_option = [&](std::string_view o) {
+            auto it = options.find(o);
+            return it == options.end() ? -1 : it->second;
+        };
+        app::UiApi api(host);
+        lua_State* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        api.begin_frame();
+        REQUIRE(run(L, "r1, t1 = hs.UI.spells.SlotLines(200) return type(r1) .. ' ' .. type(t1)") == "number string");
+        // The same lines: the number alone, nothing built or pushed.
+        CHECK(run(L, "return select('#', hs.UI.spells.SlotLines(200, r1))") == "1");
+        CHECK(run(L, "return hs.UI.spells.SlotLines(200, r1) == r1") == "true");
+        CHECK(run(L, "return select(2, hs.UI.spells.SlotLines(200, r1 - 1)) == t1") == "true"); // an old number: the text
+        // A new colour: new lines, a new number, the text again.
+        options["qol_color_label"] = 0x123456;
+        CHECK(run(L, "r2, t2 = hs.UI.spells.SlotLines(200, r1) return r2 ~= r1 and type(t2) == 'string'") == "true");
+        options["qol_color_label"] = -1; // back to the default: still kept
+        CHECK(run(L, "return select('#', hs.UI.spells.SlotLines(200, r1))") == "1");
+        // The client's own copy of the colours, when the host has one, in place of the options.
+        game::SpellSlotColors live;
+        host.slot_colors = &live;
+        options["qol_color_label"] = 0x123456; // (not read now)
+        CHECK(run(L, "return select('#', hs.UI.spells.SlotLines(200, r1))") == "1");
+        live.label = 0xff654321;
+        CHECK(run(L, "r3 = hs.UI.spells.SlotLines(200, r1) return r3 ~= r1") == "true");
+        host.slot_colors = nullptr;
+        options["qol_color_label"] = -1;
+        // Off (the player, or the server's [qol]), or no such spell: nil.
+        options["qol_buff_slot_details"] = 0;
+        CHECK(run(L, "return hs.UI.spells.SlotLines(200)") == "nil");
+        options["qol_buff_slot_details"] = 1;
+        CHECK(run(L, "return hs.UI.spells.SlotLines(999999)") == "nil");
+        lua_close(L);
+    }
 }
 
 TEST_CASE("hs API: number_to_int holds NaN, the infinities and values past int's range") {

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "game/scene_fog.h"
 #include "game/weather.h"
 
 using namespace hailstone::game;
@@ -216,4 +217,67 @@ TEST_CASE("weather: a 30 % chance of a second strike within a second, with the o
     w.update(t + 0.61, true, random);
     CHECK(w.lightning());
     CHECK(w.thunder() == Weather::kThunder1);
+}
+
+TEST_CASE("weather: the fog band closes in with the fade in and the zone's fog returns when it ends") {
+    // An outdoor zone whose fog lies past ApplyWeatherState's floors (100 and 1000), well inside the far plane.
+    ZoneFogInput zone;
+    zone.fog_minclip = 400.0f;
+    zone.fog_maxclip = 2000.0f;
+    zone.minclip = 50.0f;
+    zone.maxclip = 3000.0f;
+    zone.fog_density = 0.3f;
+    zone.time_type = 1;
+    SceneFog fog;
+    fog.set_zone(zone, true);
+    Weather w;
+    SceneFogInput in;
+    in.clip_plane = 20;
+    double t = 0.0;
+    auto frame = [&] {
+        w.update(t, true, fifty, 1, &fog);
+        in.raining = w.weather_fog();
+        t += kFrame;
+        return fog.frame(in).view;
+    };
+    ViewDistance v = frame();
+    CHECK(v.fog_start == 400.0f);
+    CHECK(v.fog_end == 2000.0f);
+    CHECK_FALSE(w.weather_fog());
+
+    w.handle_message(0, 10);
+    v = frame(); // the message starts at the frame's end: bRain is set, the band has not moved
+    CHECK(w.weather_fog());
+    CHECK(v.fog_start == 400.0f);
+    v = frame(); // the first step: 1/64 of the way to the floors
+    CHECK(v.fog_start == 395.0f); // 400 - 4.6875, truncated
+    CHECK(v.fog_end == 1984.0f);  // 2000 - 15.625, truncated
+    CHECK_FALSE(w.rain_screen());
+    for (int i = 0; i < 70; ++i) v = frame();
+    CHECK(v.fog_start == 100.0f);
+    CHECK(v.fog_end == 1000.0f);
+    CHECK(w.rain_screen()); // bRainScreen once faded in: the mode-2 particle switches turn on
+
+    // The fade out gives back 43 of the 64 steps; the zone's own fog returns once bRain is cleared.
+    w.handle_message(0xff, 0);
+    v = frame();
+    v = frame();
+    CHECK(v.fog_start == 104.0f); // 100 + 4.6875
+    CHECK(v.fog_end == 1015.0f);
+    for (int i = 0; i < 42; ++i) v = frame();
+    CHECK(w.weather_fog());
+    CHECK(v.fog_start == 301.0f); // 100 + 43 x 4.6875
+    v = frame();                  // the fade out ends: bRain and bRainScreen are cleared
+    CHECK_FALSE(w.weather_fog());
+    CHECK_FALSE(w.rain_screen());
+    CHECK(v.fog_start == 400.0f);
+    CHECK(v.fog_end == 2000.0f);
+}
+
+TEST_CASE("weather: the weather plays out without CDisplay's fog fields") {
+    Weather w;
+    w.handle_message(0, 10);
+    for (int i = 0; i < 70; ++i) w.update(i * kFrame, true, fifty);
+    CHECK(w.raining());
+    CHECK(w.rain_screen());
 }

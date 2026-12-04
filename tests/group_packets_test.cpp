@@ -372,6 +372,19 @@ TEST_CASE("pets: /pet words as cmd_pet reads them") {
     auto k = c("kill large rat");
     CHECK(k->command == 2);
     CHECK(k->named_target == "large_rat");
+    CHECK(k->target_id == 0);
+    // A spawn id after an attack word (Hailstone's extension); the words are kept as a name too, for a zone
+    // without that spawn.
+    auto id = c("attack 1234");
+    CHECK(id->command == 2);
+    CHECK_FALSE(id->uses_target);
+    CHECK(id->target_id == 1234);
+    CHECK(id->named_target == "1234");
+    CHECK(c("kill 77")->target_id == 77);
+    CHECK(c("attack 0")->target_id == 0);
+    CHECK(c("attack 12ab")->target_id == 0);
+    CHECK(c("attack 12 34")->target_id == 0);
+    CHECK(c("attack 99999999999")->target_id == 0); // past 32 bits
     CHECK_FALSE(c("dance"));
     CHECK_FALSE(c(""));
 }

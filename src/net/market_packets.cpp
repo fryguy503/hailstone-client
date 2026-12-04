@@ -236,7 +236,7 @@ AppPacket encode(const BazaarQuery& v) {
     w.le(v.stat);
     w.le(v.slot);
     w.le(v.type);
-    w.fixed_string(v.name.substr(0, 63), 64);
+    w.fixed_string(v.name.substr(0, kBazaarQueryNameMax), kBazaarQueryNameMax + 1);
     w.le(v.min_cost);
     w.le(v.max_cost);
     w.le(v.min_level);

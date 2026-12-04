@@ -79,7 +79,7 @@ local function drawWindow(x, y, w, h, s)
         if checked then item = slotItem end
       end
       if n % perRow ~= 0 then ui.SameLine(0, gap) end
-      W.Slot(WINDOW, id, size, nil, "Trader's Satchel")
+      W.Slot(WINDOW, id, size, nil, "Trader's Satchel · Ctrl+Shift+click to search the Bazaar")
       n = n + 1
     end
   end

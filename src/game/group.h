@@ -112,6 +112,10 @@ struct ParsedPetCommand {
     bool uses_target = false; // attack / qattack: the current target goes in the packet
     bool leader_target = false; // leader: the target if it is an NPC
     std::string named_target;
+    // Hailstone's extension, not RoF2's: the words after an attack word are a spawn id when they are all digits
+    // ("/pet attack 1234", as scripts send it). The caller attacks that spawn when the zone has it, else looks the
+    // words up as a name, as cmd_pet does. docs/unknowns.md.
+    std::uint32_t target_id = 0;
     // The pet window's toggle byte the word writes first (command indexes 4..13, game/pet_buttons.h), whether or
     // not the command is then sent.
     PetToggleAction toggle = PetToggleAction::None;

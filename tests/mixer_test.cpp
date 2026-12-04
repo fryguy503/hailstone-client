@@ -181,6 +181,11 @@ TEST_CASE("Mixer: volume, buses, loops and fades") {
     m.render(out.data(), 100);
     CHECK(out[0] < 0.05f);
     CHECK(out[2 * 50] == doctest::Approx(0.5).epsilon(0.05));
+    // Faded out before its fade-in has begun (still silent): it ends, not playing unheard for ever.
+    id = m.play(constant(1000, 10, 1.0f), 1.0f, 100, 0, Bus::Effects);
+    m.set_volume(id, 0.0f, 50);
+    m.render(out.data(), 10);
+    CHECK_FALSE(m.alive(id));
     // Master 0 (mute).
     m.set_master(0.0f);
     id = m.play(constant(1000, 100, 1.0f), 1.0f, 0, 1, Bus::Effects);
@@ -923,6 +928,65 @@ TEST_CASE("Audio system: /beep's sounds, a game folder's named sound or the tone
     const std::size_t none = silent.mixer().voice_count();
     silent.play_tone_2d(1280.0, 250, SoundGroup::Beep);
     CHECK(silent.mixer().voice_count() == none);
+}
+
+TEST_CASE("Audio system: a decoded sound not of the sound table plays as a wave does, and not out of reach") {
+    test::ScratchDir dir("audio_extra_sound");
+    std::filesystem::create_directories(dir.path() / "sounds");
+    std::ofstream(dir.path() / "soundassets.txt") << "1^Unknown\n";
+    GameDir game(dir.path());
+    AudioSystem audio(game, AudioSettings{}, false);
+    audio.set_self_advance(false);
+    audio.set_listener({0, 0, 0}, 0.0f);
+    auto pcm = std::make_shared<const Pcm>(make_tone(audio.mixer().rate(), 440.0, 200, 5, 0.5f));
+    const std::size_t before = audio.mixer().voice_count();
+    // 2D, and at a spawn 20 units off.
+    CHECK(audio.play_sound(pcm, SoundControl{}) != 0);
+    CHECK(audio.play_sound(pcm, spawn_sound_control({20, 0, 0}, 6.0f, false)) != 0);
+    CHECK(audio.mixer().voice_count() == before + 2);
+    CHECK(mix_is_audible(audio.mixer()));
+    // Beyond its reach it does not start; nor does a missing sound.
+    CHECK(audio.play_sound(pcm, spawn_sound_control({5000, 0, 0}, 6.0f, false)) == 0);
+    CHECK(audio.play_sound(nullptr, SoundControl{}) == 0);
+    CHECK(audio.mixer().voice_count() == before + 2);
+}
+
+TEST_CASE("Audio system: a looping sound follows its place, fades in, and fades out once dropped or out of reach") {
+    test::ScratchDir dir("audio_sound_loop");
+    std::ofstream(dir.path() / "soundassets.txt") << "1^Unknown\n";
+    GameDir game(dir.path());
+    AudioSystem audio(game, AudioSettings{}, false);
+    audio.set_self_advance(false);
+    audio.set_listener({0, 0, 0}, 0.0f);
+    auto pcm = std::make_shared<const Pcm>(make_tone(audio.mixer().rate(), 440.0, 100, 5, 0.5f));
+    auto render = [&](std::uint32_t ms) {
+        const std::size_t frames = audio.mixer().rate() * ms / 1000;
+        std::vector<float> out(2 * frames);
+        audio.mixer().render(out.data(), frames);
+    };
+    const std::size_t idle = audio.mixer().voice_count();
+    audio.set_sound_loop(7, pcm, {10, 0, 0});
+    audio.update(10);
+    CHECK(audio.mixer().voice_count() == idle + 1);
+    // It loops past its 100 ms, as it moves, one voice throughout.
+    for (int i = 0; i < 5; ++i) {
+        audio.set_sound_loop(7, pcm, {10.0f + static_cast<float>(i), 0, 0});
+        audio.update(20 + static_cast<std::uint32_t>(i) * 100);
+        render(100);
+    }
+    CHECK(audio.mixer().voice_count() == idle + 1);
+    // Out of reach it stops, and starts again in reach.
+    audio.set_sound_loop(7, pcm, {5000, 0, 0});
+    audio.update(600);
+    render(200);
+    CHECK(audio.mixer().voice_count() == idle);
+    audio.set_sound_loop(7, pcm, {10, 0, 0});
+    audio.update(700);
+    CHECK(audio.mixer().voice_count() == idle + 1);
+    // Dropped: it fades out over 0.15 s.
+    audio.drop_sound_loops_except({});
+    render(200);
+    CHECK(audio.mixer().voice_count() == idle);
 }
 
 TEST_CASE("Audio system: audio.mute_in_background silences the output without the focus, and is on by default") {

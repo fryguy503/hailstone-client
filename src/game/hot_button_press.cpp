@@ -58,13 +58,17 @@ void do_action(HotButtonGlobals& g, std::int32_t action, HotButtonQueries& q) {
 
 } // namespace
 
+bool free_while_pending(std::uint8_t type) { return type == 4 || type == 6 || type == 8 || type == 11; }
+
 void do_hot_button(HotButtonGlobals& g, const HotButtonRecord& r, std::int32_t mouse, HotButtonQueries& q) {
-    if (g.stand_state && *g.stand_state == kStandStunned) {
+    // Hailstone (free_while_pending): a social is queued while stunned too; its commands, a plugin's or a script's,
+    // keep their own checks (the pet command, camp, a cast refuse a player out of control).
+    if (g.stand_state && *g.stand_state == kStandStunned && !(g.free_while_pending && r.type == 4)) {
         q.cant_use_command();
         return;
     }
     if (mouse != 0 && (r.type == 5 || r.type == 13)) return;
-    if (g.item_pending > 0) {
+    if (g.item_pending > 0 && !(g.free_while_pending && free_while_pending(r.type))) {
         q.cant_use_command();
         return;
     }

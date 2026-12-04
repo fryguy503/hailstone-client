@@ -52,9 +52,8 @@ Short entries stay on one line.
 
 - **Legacy particle switches** `player` (`app/switch_particles.*`, `assets/legacy_particles.*`).
   - Explicit-position stage-2 slots are drawn from the player's old `spells.eff`; actor-dependent old selectors are skipped.
-  - Native day/night switch mode 2 also activates with `CDisplay::bRainScreen` (`0x488030`); that is not connected, only its hour test is applied.
   - Closing a switch removes its particles at once, not with the native one-second shutdown fade.
-  - Waterfall seen live (Stonebrunt). Open: the unsupported selectors, the rain-screen override, the shutdown tail, the slot level gates (not tried with a low-level character).
+  - Waterfall seen live (Stonebrunt). Open: the unsupported selectors, the shutdown tail, the slot level gates (not tried with a low-level character).
 
 ## Server add-on policy
 
@@ -467,6 +466,15 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     "Trades out of reach"), when the NPC dies or leaves, or when the Give window is hidden.
   - Settle: the log says which close it was (`trade with <name>: cancelled, ...`, `trade: the give window was closed`);
     the next occurrence settles it.
+- **Trade answers nobody asked for.** `player` (docs/mechanics.md "Trade answers nobody asked for"). Hailstone cancels a
+  TradeRequestAck that does not answer its own waiting request, closes an open trade with it, and refuses requests while
+  its own waits. A deliberate change from the original, against EQEmu re-pointing the trade.
+  - Not checked against the original's code: only the existing notes on Handle_OP_TradeRequestAck @0x4c2070
+    (IsOkToTransact, then Activate or the busy reply). Whether it also compares the answer with the window's partner is
+    not known.
+  - Not seen live; mock-server tests only.
+  - Settle: the analysis of 0x4c2070 and CTradeWnd::Activate for a partner change; a live two-client run with a third
+    player's answer arriving during a trade.
 - **Which zone version the server runs.** `player`
   - RoF2's zone-in packets do not say. With a live asset folder and no `.s3d`, the revamped `.eqg` of bazaar,
     highpasshold or lavastorm loads only when OP_NewZone's safe point stands on its floor (at most 10 units above it;
@@ -515,6 +523,13 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     original's phase against its clock.
 
 ## Navigation (a Hailstone addition, docs/navigation.md)
+
+- **Shift + click on a map: the walk's height.** `player` (the QoL tab, docs/dev-ui.md "QoL tab")
+  - Unknown: the map is flat, so a click gives no height; in a zone with floors above one another the spot is ambiguous.
+  - Now: the walk's goal is at the player's own height, so the navigator takes the floor nearest it, and arrival
+    ignores height (`go_to_point`'s `flat`).
+  - Settle: live tries in zones with stacked floors (Qeynos Catacombs, Plane of Knowledge's library); a map layer's
+    height range, if one is shown, could choose the floor instead.
 
 - **Find's navigation line and rainbow strands.** `player` Use the static zone collision. Need live acceptance:
   readability, winding stairs, moving platforms (not part of this ground query).
@@ -673,6 +688,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle (what -2 marks and how the buff window shows each): tracing the original's buff duration function and its callers.
 - **Buff caster ids** `player` (DoT stacking, the distance modifier of effect values) are taken from the server's buff
   packets. The original keeps only the ones its own landing prediction wrote.
+- **`/pet attack <spawn id>`.** `player`
+  - Unknown: whether RoF2's cmd_pet (0x4e2150) takes a spawn id after an attack word; it is only known to take a name.
+  - Now: Hailstone's extension: words that are all digits and the id of a spawn in the zone, other than you, are
+    that spawn (`game::ParsedPetCommand::target_id`); otherwise they are looked up as a name, as before.
+  - Settle: cmd_pet's handling of the words after an attack word, or the same command typed in a RoF2 client.
 - **Combat line filters and pets.** `player`
   - Keep bTempPet, and classify the focused pet or a temporary pet whose MasterID matches the local player, as
     ReportSuccessfulHit @0x52efd3 does. Permanent-plus-swarm live acceptance is open.
@@ -1200,7 +1220,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   colour sets, sun and moon colours, the bounce light. Sun and moon follow a simple full turn per day (the classic
   layers); the modern sky turns about a tilted pole of its own (docs/graphics.md, Sky).
 - **Fog.** `player`
-  - Not applied: the area fog distance blend, the weather fog band, lightning fog.
+  - Not applied: the area fog distance blend.
+  - The weather's fog band and the lightning frame are the classic lighting's only (docs/graphics.md, Weather). The
+    weather band and the bRainScreen override are not yet seen live against a server's rain.
   - The area fog needs `weather.ini [AreaFogSettings]`, which neither the RoF2 nor the live install has, so it shows nowhere.
   - The modern lighting has its own: the haze eased between places, a storm fog band and the lightning in the haze
     (docs/graphics.md, Modern lighting).
@@ -1649,3 +1671,129 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - Not traced: the rest of `0x10070440` (it makes nothing when a definition's byte at `+4` is 0; the loaded
     definitions have no such flag here).
   - Hailstone: at most 64 effects run at once, a newer stopping the oldest (the original sets no limit here).
+
+## MPQ archives (the M2 models extension, docs/m2-models.md)
+
+- **Which case the patch sort folds to.** `trace` (`assets/mpq/mpq_archive_set.cpp` mpq_search_order)
+  - Unknown: whether the reference client's case-insensitive comparison (PatchFiles::PatchFiles' CompareStrings,
+    SStrCmpI) folds to upper or lower case. It changes the order only of patch names that differ first at `_` or another
+    character between `Z` and `a`.
+  - Now: upper case.
+  - Settle: SStrCmpI's case table, or two such patches in the client.
+- **The stock client's patch pattern.** `trace` (`assets/mpq/mpq_archive_set.cpp`)
+  - Unknown: the reference reconstruction searches `patch-*.MPQ` and `patch-<locale>-*.MPQ`, and says the stock client
+    took one character there.
+  - Now: any name, as the reconstruction does. A stock folder has no other names, so its order is the same.
+  - Settle: the stock binary's pattern strings.
+- **Archives other tools make.** `trace` (`assets/mpq/mpq.h`)
+  - Unknown: which of the refused storage kinds a model author's MPQ tool writes: PKWARE implode, Huffman, LZMA,
+    sparse, HET/BET-only tables, a compressed hi-block table.
+  - Now: each is refused with an error naming it. The reference client's own archives use none: every file of a full
+    data folder reads, and so does every file of 69 patch archives made with MPQ tools (docs/m2-models.md "Checked
+    against").
+  - Settle: archives made with each tool's other settings (MPQ Editor's compressions, StormLib's version 3 and 4
+    archives); add what they use.
+- **A BGRA BLP of alpha depth 0.** `trace` (`assets/blp/blp.cpp` bgra_level)
+  - Unknown: whether its stored alpha byte means anything.
+  - Now: it is drawn opaque, as a palettized file of depth 0 is. The three BGRA files of a reference data folder have
+    depths 1, 8 and 136, and keep their stored alpha.
+  - Settle: a BGRA file of depth 0 whose alpha byte is not 255, and how the original draws it.
+- **A file in smaller sectors than the header says.** `trace` (`assets/mpq/mpq.cpp` table_sector_size)
+  - Unknown: what the reference client does with such a file. Its own enUS/backup-enUS.MPQ declares 16 KiB sectors and
+    stores its files in 4 KiB ones; none of its game data is stored so.
+  - Now: the sector size the file's own sector table fits (docs/formats/mpq.md "Sector size").
+  - Settle: the client's sector read (SFile) for such a file, or StormLib's handling of that archive.
+
+## M2 models (the M2 models extension, docs/m2-models.md)
+
+- **An M2's size in a zone.** `player` (`assets/m2/m2_models.h`)
+  - Unknown: what scale makes a reference data folder's model the size of the zone's own objects. Its models are in
+    yards; its trees at scale 3 stand well over qeynos2's.
+  - Now: each `.m2ref` and `placements.txt` line gives its scale, 1 when it gives none.
+  - Settle: a scale that fits for each kind of model, chosen by eye in a zone; then perhaps a default per folder.
+- **What an M2 batch left out would draw.** `player` (`assets/m2/m2.cpp` m2_static_mesh)
+  - Unknown: how the layers drawn over a base layer, the modulate blends (5, 6) and the replaceable textures should
+    look here.
+  - Now: those batches are left out and logged; a model with nothing left is not used.
+  - Settle: the layers' texture coordinate and blend combos, a modulate pass in the renderers, and the tables that
+    give replaceable textures.
+- **Item model numbers from 1,000,000,000.** `player` (`assets/m2/m2_models.h` m2_item_model, docs/m2-models.md "Item
+  models")
+  - Unknown: that EQEmu sends an `idfile` of `IT1000000000` as that number in the spawn and wear-change packets
+    (thought to go through a signed integer, so no higher than 2,147,483,647); and that a stock RoF2 client holds
+    nothing, and does nothing worse, for a number it has no model for.
+  - Now: the documented range is 1,000,000,000 to 2,147,483,647; Hailstone parses the number into 32 bits, and a
+    number past them is no model.
+  - Settle: an item of that `idfile` on a test server, seen by a stock RoF2 client and by Hailstone.
+- **An M2 item's size in the hand.** `player` (`assets/m2/m2_models.h`)
+  - Unknown: what scale fits a reference data folder's weapon or shield to a hand. Its one-handed sword is 1.6 yards
+    long, the game's IT1 2.75 units; at scale 2 the sword looked right on a human in the model viewer.
+  - Now: each `[model <n>]` block of `m2/eq_item_model_overrides.txt` gives its scale, 1 when it gives none.
+  - Settle: a scale chosen by eye for each kind of item, on several races.
+- **An M2 track's keys out of order.** `player` (`assets/m2/m2.cpp` read_keys)
+  - Unknown: what the client draws for a track whose times are not in order. Its key search (CM2Model::FindKey
+    @0x008284D0) walks on from the key it found the frame before, or searches by halves, so its result depends on
+    what played before.
+  - Now: only the keys from the last one out of order on are kept. In the patch archives checked, such tracks start
+    with a few junk keys and then run in order; the base reference data folder has none.
+  - Settle: such a model watched in the client, if the difference shows.
+- **An M2 sequence's bounds.** `player` (`assets/m2/m2.cpp` m2_pose)
+  - Unknown: why about 2% of a reference data folder's poses (8,296 of 353,636) put a vertex outside the box the file
+    gives their sequence. The worst stay out through the whole sequence, so they are likely props and geosets the
+    sequence keeps hidden.
+  - Now: posed as the client's bone code reads; the box is not used.
+  - Settle: the geosets' visibility tracks, read with the colour and transparency tracks, then the check again.
+- **An M2 plane or sphere particle's life seed.** `player` (`assets/m2/m2_particles.cpp` create)
+  - Unknown: the client's plane and sphere emitters (CPlaneParticleEmitter::CreateParticle @0x009815C0,
+    CSphereParticleEmitter::CreateParticle @0x00981950) do not set a new particle's life seed, so it keeps what the
+    reused slot last held; whether that is intended, and how it shows, is not known.
+  - Now: every particle gets its own random seed, so lives vary by the life variation as the base emitter's do.
+  - Settle: an emitter with a life variation watched in the client.
+- **M2 particle heads and tails.** `player` (`assets/m2/m2.h` M2ParticleFlags)
+  - Unknown: the reference client's emitter setup, as reconstructed, takes flag 0x20000 as "draw a head" and 0x40000 as
+    "draw a tail" (CM2Model's emitter setup, CParticleEmitter2::SetParticleStyle @0x00978D00). Another model viewer,
+    given the same files, draws every particle as a head, so Holy_Precast_High_Base.m2's tail-only emitters show there
+    as dots and a white cloud where they are tails here.
+  - Now: as the reconstruction reads: 0x20000 heads, 0x40000 tails.
+  - Settle: that spell's effect captured in the reference client itself.
+- **An M2 model particle's tumble.** `player` (`assets/m2/m2_particles.cpp` create)
+  - Unknown: the reconstruction of CParticleEmitter2::CreateParticle @0x009799C0 gives a particle drawn as a model a
+    tumble about x from the tumble's least to its most, but about y and z (a random 0..1, plus 1) times the span, the
+    least left out: up to twice as fast as the span. Whether that is the client or a misreading is not known.
+  - Now: as the reconstruction reads. A reference data folder's model particles tumble about z alone (the ice wave's
+    spans are a hundredth of a radian), so it decides only how fast a cone of cold's shards or a whirlwind turns.
+  - Settle: the function's disassembly, or a whirlwind state watched in the client.
+- **Where an M2 spell look's models stand.** `player` (`app/spell_particles.cpp` start_extra, `game/m2_effects.cpp`
+  M2KitRun)
+  - Unknown: where a reference look's kit's weapon and special points go on an EQ model, which has neither; whether a
+    model should turn with its point's bone; what size a reference spell model should be for an EQ model.
+  - Now: at EQ's spell points (head, chest, hands, mouth for breath), a weapon point at its hand, a special one at the
+    chest, a point the model lacks at the feet; turned with the spawn's heading, not the bone (a pack tips a model
+    that points down or up, as Cone of Cold's do, with `pitch`); at the SpellVisualEffectName row's scale times the
+    stage's (1 when not given).
+  - Settle: the looks watched on several races and sizes in the client.
+- **When a spell kit's sound plays.** `player` (`app/sound_events.cpp` spell_cue, `game/m2_effects.cpp` m2_spell_sound)
+  - Unknown: whether the reference client loops a precast kit's sound while the cast goes on, or plays it once; how
+    loud and how far a kit's sound carries (SoundEntries' volume and distances).
+  - Now: each kit's sound plays once, where the game's stage sound would, at a spawn's own sound's volume and reach;
+    the precast kit's from the cast's start until it ends (its cast time, the landing, an interrupt or the next cast),
+    then fades out over 0.2 s.
+  - Settle: the client's kit sound playing traced (CSpellVisualKit's sound setup), or a cast heard in it.
+- **Where a state look shows.** `player` (`app/spell_particles.cpp` update_states)
+  - Unknown: which buffs of other spawns a stock server sends (only the target's, OP_TargetBuffs, is used), and
+    whether the reference client's state kit restarts when a buff is refreshed.
+  - Now: state looks on the player, its focused pet and its target only, for the player's own casts (by caster id
+    or name), one a spell on a spawn, kept through a refresh; a look on the target ends when the target changes; a
+    buff whose caster the server does not name shows none.
+  - Settle: a server's buff packets for group members and other spawns traced.
+- **A spell kit's extra models.** `player` (`assets/m2/m2_spells.cpp` SpellDbcTables::kit)
+  - Unknown: where SpellVisualKitModelAttach's attachments other than a kit's slots (AttachSelectKit's 17, 19-25 and
+    34) are on a spawn, and how its pitch and roll turn the model.
+  - Now: such an attachment at the feet (m2spells' comment says so); the yaw used as the model's turn, the pitch and
+    roll not used.
+  - Settle: the client's kit setup for attached models traced (CGUnit_C's attachment ids for those numbers).
+- **The alpha key's threshold.** `player` (`assets/m2/m2.cpp`)
+
+  - Unknown: the alpha below which an M2's alpha-key texel (blend 1) is cut.
+  - Now: Masked's, 0.5.
+  - Settle: the original's alpha reference for that blend.

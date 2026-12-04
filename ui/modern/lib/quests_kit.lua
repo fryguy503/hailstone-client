@@ -247,7 +247,8 @@ function K.Stml(win, id, raw)
     byId[id] = c
   end
   local width = ui.GetContentRegionAvail()
-  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink) end
+  local key = stml.FontKey() -- (once, not once a line)
+  for _, line in ipairs(c.lines) do stml.DrawLine(line, width, c.onLink, key) end
   return #c.lines
 end
 

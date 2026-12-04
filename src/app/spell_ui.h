@@ -5,9 +5,12 @@
 // passes the player's clicks back to the connection.
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
+#include "game/spell_slot_colors.h"
 #include "ui/spell_windows.h"
 
 namespace hailstone { class GameDir; }
@@ -23,9 +26,14 @@ public:
     SpellUi(render::VkContext& vk, const GameDir& game);
     ~SpellUi();
 
+    // Apply a pending book toggle even when the HUD reuses its last image. Returns whether one was consumed.
+    bool update(net::GameConnection& conn);
+    // update's toggle: opens the book when it is closed and closes it when open (the connection's rules may refuse
+    // the opening). Returns `toggle`.
+    static bool apply_book_toggle(net::GameConnection& conn, bool toggle);
     // `character` (the stats port) gives the descriptions CalcAffectChange and SpellDuration.
     void draw(net::GameConnection& conn, const game::mechanics::Character* character = nullptr);
-    // Asks the connection to open or close the book on the next draw
+    // Asks the connection to open or close the book on the next update
     // (GameConnection::open_spell_book / close_spell_book).
     void toggle_book() { toggle_ = !toggle_; }
     bool book_open() const { return book_.open; }
@@ -45,7 +53,20 @@ struct DescriptionPlayer {
 };
 DescriptionPlayer description_player(const net::GameConnection& conn, const game::mechanics::Character* character);
 game::SpellDisplay spell_display(const game::SpellData& spell, const net::GameConnection& conn,
-                                 const game::mechanics::Character* character, bool extended);
+                                 const game::mechanics::Character* character, bool extended,
+                                 const game::SpellSlotColors& colors = {});
+// Buff Slot Details (QoL): the spell's effect slot lines alone, coloured (game::spell_slot_stml), at the player's level.
+std::string spell_slot_text(const game::SpellData& spell, const net::GameConnection& conn,
+                            const game::SpellSlotColors& colors);
+// Spell Slot Details' colours as the player set them (Options > QoL: qol_color_*, through hs.Option's reader); the
+// defaults without one.
+game::SpellSlotColors spell_slot_colors(const std::function<int(std::string_view option)>& get_option);
+// The same, from the client's own copy (UiHost::slot_colors) when there is one: a copy of 32 bytes in place of eight
+// option lookups by name, each frame a window that shows them is open. Tests without one read the options.
+inline game::SpellSlotColors spell_slot_colors(const game::SpellSlotColors* live,
+                                               const std::function<int(std::string_view option)>& get_option) {
+    return live ? *live : spell_slot_colors(get_option);
+}
 // Hailstone: the gem tooltip's "Recast in" countdown (ms; 0 for none): the gem timer and the spell's linked timer,
 // not the global recovery lock, as the packs' hs.GemInfo `left` (the overlay's own timer) gives it.
 std::int64_t gem_recast_left_ms(const game::SpellGem& gem, const game::SpellData& spell, const game::SpellState& st,

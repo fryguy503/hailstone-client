@@ -138,6 +138,10 @@ Under **Client & gameplay**, set **Client Fast Camp** to **Off** to require the 
 client's own logout. This saves `[camping] client_fast_camp = off` in `client_files/hailstone.cfg`.
 Server-controlled Fast Camp offers can still be handled by an add-on. The setting defaults to **On**.
 
+Under **QoL**, turn off any of the features on players' QoL options tab (NPC level and class, spell slot details,
+NPCs and the target line on the map, map clicks). Each saves a `[qol]` key in `client_files/hailstone.cfg` and
+defaults to **On**. Players see "Off on this server" on that row, and keep their own choice for other servers.
+
 Use **TLO access** to set which top-level objects can be looked up by name. The rules cover the player's own
 `${...}` text, hotkeys and Lua socials as well as scripts and add-ons. A blocked lookup reads as `NULL` (`nil` in
 Lua), and the client says once in chat, per script or plugin and root, that the server blocks it. These rules are

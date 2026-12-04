@@ -35,6 +35,7 @@ std::optional<Body> body(const net::GameConnection& conn, std::uint32_t id) {
 
 void projectile_pieces(const game::SpellProjectiles& projectiles, double now, std::vector<render::SpellFxPiece>& out) {
     for (const Projectile& p : projectiles.projectiles()) {
+        if (p.hidden) continue;
         auto element = static_cast<std::uint8_t>(p.style.element);
         bool bolt = p.style.form == ProjectileForm::Bolt;
         bool lightning = p.style.element == SpellElement::Lightning;
@@ -122,6 +123,7 @@ void projectile_pieces(const game::SpellProjectiles& projectiles, double now, st
 std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& projectiles, double now, std::size_t max) {
     std::vector<std::pair<float, game::LightSource>> all;
     for (const Projectile& p : projectiles.projectiles()) {
+        if (p.hidden) continue;
         glm::vec3 color = game::element_light(p.style.element);
         float s = std::sqrt(p.size);
         switch (p.phase) {
@@ -211,6 +213,13 @@ void SpellBolts::update(const net::GameConnection& conn, double now,
     now_ = now;
     pieces_.clear();
     projectile_pieces(projectiles_, now, pieces_);
+}
+
+void SpellBolts::hide(std::span<const std::uint32_t> ids) {
+    if (ids.empty()) return;
+    for (std::uint32_t id : ids) projectiles_.hide(id);
+    pieces_.clear();
+    projectile_pieces(projectiles_, now_, pieces_);
 }
 
 void SpellBolts::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,

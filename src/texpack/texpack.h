@@ -81,8 +81,8 @@ struct ArchiveCacheDeleter { void operator()(ArchiveCache* c) const; };
 std::unique_ptr<ArchiveCache, ArchiveCacheDeleter> make_archive_cache();
 
 // The pack's files of one texture: <hash><suffix>.dds.
-enum class FileKind : std::uint8_t { Color, Masked, Keyed, Normal, Rough };
-std::string_view suffix(FileKind kind); // "", ".m", ".k", ".n", ".r"
+enum class FileKind : std::uint8_t { Color, Masked, Keyed, Normal, Rough, Height };
+std::string_view suffix(FileKind kind); // "", ".m", ".k", ".n", ".r", ".h"
 std::optional<FileKind> kind_from_suffix(std::string_view suffix);
 
 // Whether a texture is data rather than a picture (the game's own normal maps, EQG terrain coverage, palette and
@@ -96,12 +96,14 @@ inline constexpr std::uint32_t kTinySide = 16;
 // Whether the models run on it (not data, not tiny).
 bool uses_models(const TextureInfo& info);
 
-// The files a texture gets in a pack, with or without its normal and roughness maps.
-std::vector<FileKind> pack_files(const TextureInfo& info, bool maps);
+// The files a texture gets in a pack, with or without its normal and roughness maps. A tile made from photo materials
+// (`material`, texpack/materials.h) also gets a height map with the maps: the materials' displacement, which the
+// zones draw in relief.
+std::vector<FileKind> pack_files(const TextureInfo& info, bool maps, bool material = false);
 
 // A pack file: `rgba` (level 0, upright) with its full mip chain as a DX10 DDS: colour BC7 (mips by
 // assets::build_color_mips, the transparent texels grown over only in the masked and keyed variants), normals BC5
-// (averaged and renormalised), roughness BC4. Stored in the rows the WLD meshes read: a BMP source's are flipped, and
+// (averaged and renormalised), roughness and height BC4. Stored in the rows the WLD meshes read: a BMP source's are flipped, and
 // its normal map's green inverted with them, so every pack normal map has green toward +v (PBRify's normals are
 // DirectX's way, green down the picture).
 std::vector<std::byte> encode_pack_file(assets::Image rgba, FileKind kind, bool bmp);

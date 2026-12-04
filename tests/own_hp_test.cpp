@@ -79,7 +79,7 @@ TEST_CASE("Own HP: the windows add the items' HP that EQEmu's HP update leaves o
     CHECK(app::ui_label(host, 18).text == "200");
 
     host.character = &ch;
-    app::share_own_hp_items(conn, &ch); // as StatsUi::draw does each in-zone frame
+    app::share_own_hp_items(conn, &ch); // as StatsUi::update does each in-zone frame
     CHECK(app::ui_label(host, 17).text == "362"); // Cur_HP
     CHECK(app::ui_label(host, 18).text == "462"); // Max_HP
     CHECK(app::ui_label(host, 19).text == "78");  // 362 / 462

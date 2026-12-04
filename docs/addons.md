@@ -273,8 +273,9 @@ documented Lua interfaces. An add-on that copies the client's own code (outside 
 
 ## The manifest
 
-An add-on is a GitHub repository with `hailstone-addon.txt`. **A repository without one is refused** ("it is not a
-Hailstone add-on"). The format is in `core/addon_manifest.h`:
+An add-on is a GitHub repository with `hailstone-addon.txt`, as an asset of its newest release or in its default
+branch (where the client looks is below). **A repository with neither is refused** ("it is not a Hailstone add-on").
+The format is in `core/addon_manifest.h`:
 
 ```
 hailstone-addon 1

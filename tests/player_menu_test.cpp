@@ -2,6 +2,7 @@
 // app::open_player_menu): which spawns have it, and what each row sends, against the mock server.
 #include <doctest/doctest.h>
 
+#include <fstream>
 #include <string>
 #include <utility>
 
@@ -12,6 +13,7 @@
 #include "app/lua_ui_windows.h"
 #include "game/interact.h"
 #include "mock_server/harness.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -50,6 +52,63 @@ TEST_CASE("player menu: only another plain player has it") {
     s = pc;
     s.buyer = true; // its barter window
     CHECK_FALSE(game::opens_player_menu(s, false));
+}
+
+TEST_CASE("player menu: /toggleinspect remembers each character's choice after relaunch") {
+    ScratchDir servers("toggleinspect");
+    ConnectionOptions options = quick_options();
+    options.profile_id = "test-server";
+    options.servers_dir = servers.path();
+    MockConfig config = MockConfig::standard();
+    config.characters.push_back(MockCharacter{.name = "Other", .inventory = {}});
+
+    {
+        Rig first(config, options);
+        REQUIRE(first.to_zone());
+        CHECK(first.conn.inspect_others());
+        first.conn.send_command("/toggleinspect off");
+        CHECK_FALSE(first.conn.inspect_others());
+    }
+    {
+        Rig other(config, options);
+        REQUIRE(other.to_zone("Other"));
+        CHECK(other.conn.inspect_others());
+    }
+    {
+        Rig restored(config, options);
+        REQUIRE(restored.to_zone());
+        auto& conn = restored.conn;
+        CHECK_FALSE(conn.inspect_others());
+        conn.send_command("/toggleinspect");
+        CHECK_FALSE(conn.inspect_others());
+
+        const std::uint32_t bob = add_player(conn, 4100, "Bob");
+        auto count = [&](Op op) { return MockEqServer::count(restored.server.zone_log, op); };
+        conn.right_click_player(bob);
+        // The next reliable packet confirms that any earlier inspect request would have arrived.
+        conn.send_command("/tgb");
+        REQUIRE(restored.until([&] { return count(Op::TGB) == 1; }));
+        CHECK(count(Op::InspectRequest) == 0);
+
+        app::UiHost host;
+        host.conn = &conn;
+        const auto rows = app::player_menu_rows(host, bob);
+        REQUIRE_FALSE(rows.empty());
+        REQUIRE(rows.back().text == "Inspect");
+        REQUIRE(static_cast<bool>(rows.back().act));
+        rows.back().act();
+        REQUIRE(restored.until([&] { return count(Op::InspectRequest) == 1; }));
+
+        conn.send_command("/toggleinspect on");
+        CHECK(conn.inspect_others());
+    }
+    Rig restored(config, options);
+    std::ofstream(restored.dir.path() / "eqclient.ini") << "[Defaults]\nInspectOthers=FALSE\n";
+    restored.game.rescan();
+    REQUIRE(restored.to_zone());
+    CHECK(restored.conn.inspect_others());
+    restored.conn.right_click_player(add_player(restored.conn, 4100, "Bob"));
+    REQUIRE(restored.until([&] { return MockEqServer::count(restored.server.zone_log, Op::InspectRequest) == 1; }));
 }
 
 TEST_CASE("player menu: the rows and what each sends") {

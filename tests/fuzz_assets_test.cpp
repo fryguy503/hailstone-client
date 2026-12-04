@@ -1,6 +1,6 @@
 // Fuzz-style tests for the file parsers, driven by small synthetic fixtures (no EQ files needed): PFS/S3D/EQG
 // archives, WLD, EQG models/zones/heightmaps/meshes/animations, DDS/BMP/TGA textures, XMI, sound and effect tables
-// and ini text. Each seed is cut at many lengths and mutated with a fixed seed; parsers may report an error by
+// and ini text; with the M2 models extension, its MPQ archives, BLP, DBC, M2, skin and .anim files and text files. Each seed is cut at many lengths and mutated with a fixed seed; parsers may report an error by
 // exception but must not crash, hang or allocate on a bogus length. Run with -DHAILSTONE_SANITIZE=ON for the full value.
 
 #include <doctest/doctest.h>
@@ -45,6 +45,18 @@
 #include "scratch_dir.h"
 #include "pfs_fixtures.h"
 #include "wld_fixtures.h"
+#if defined(HAILSTONE_HAS_M2)
+#include "assets/blp/blp.h"
+#include "assets/dbc/dbc.h"
+#include "assets/m2/m2.h"
+#include "assets/m2/m2_models.h"
+#include "assets/m2/m2_particles.h"
+#include "assets/m2/m2_spells.h"
+#include "assets/m2/override_text.h"
+#include "assets/mpq/mpq.h"
+#include "m2/m2_fuzz_seeds.h"
+#include "mpq/mpq_writer.h"
+#endif
 
 using namespace hailstone;
 using namespace hailstone::assets;
@@ -834,3 +846,170 @@ TEST_CASE("fuzz: the land's terrain cache") {
         }
     });
 }
+
+#if defined(HAILSTONE_HAS_M2)
+
+// The M2 models extension's readers (docs/m2-models.md): what a player's archive folder or texture pack hands it.
+
+TEST_CASE("fuzz: MPQ archives (M2 models extension)") {
+    fuzz::QuietLog quiet;
+    using test::MpqPack;
+    using test::MpqTestFile;
+    Bytes text = text_bytes("the quick brown fox jumps over the lazy dog, again and again and again and again\n");
+    while (text.size() < 1500) text.insert(text.end(), text.begin(), text.begin() + 80);
+    MpqTestFile zlib{"a.txt", text, MpqPack::Zlib};
+    zlib.encrypted = true;
+    MpqTestFile bzip{"b.txt", text, MpqPack::Bzip2};
+    bzip.single_unit = true;
+    bzip.sector_crc = true;
+    MpqTestFile plain{"c\\d.bin", Bytes(700, std::byte{7})};
+    plain.encrypted = true;
+    plain.fix_key = true;
+    MpqTestFile gone{"e.txt", {}};
+    gone.delete_marker = true;
+    test::MpqTestOptions v2;
+    v2.format_version = 1;
+    v2.sector_shift = 1;
+    sweep("MpqArchive", {test::make_mpq({zlib, bzip, plain, gone}), test::make_mpq({zlib, plain}, v2)}, 32, 1500,
+          [](std::span<const std::byte> d) {
+              const MpqArchive a = MpqArchive::from_memory(Bytes(d.begin(), d.end()));
+              for (const char* name : {"a.txt", "b.txt", "c\\d.bin", "e.txt", "(listfile)"}) {
+                  (void)a.entry(name);
+                  try {
+                      (void)a.read(name);
+                  } catch (const MpqError&) {
+                  }
+              }
+              (void)a.listfile();
+          });
+}
+
+TEST_CASE("fuzz: BLP textures and DBC tables (M2 models extension)") {
+    fuzz::QuietLog quiet;
+    // BLP2: a header, a palette, then the mips. Palettized 4 x 4 with 8-bit alpha, and DXT1 4 x 4 with two mips.
+    auto blp = [](std::uint8_t encoding, std::uint8_t alpha_depth, std::uint8_t alpha_type, std::uint8_t mips,
+                  std::vector<Bytes> levels) {
+        ByteWriter w;
+        w.fixed_string("BLP2", 4);
+        w.le<std::uint32_t>(1);
+        for (std::uint8_t b : {encoding, alpha_depth, alpha_type, mips}) w.le(b);
+        w.le<std::uint32_t>(4);
+        w.le<std::uint32_t>(4);
+        std::uint32_t at = 148 + 1024;
+        std::vector<std::uint32_t> offsets(16, 0), sizes(16, 0);
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            offsets[i] = at;
+            sizes[i] = static_cast<std::uint32_t>(levels[i].size());
+            at += sizes[i];
+        }
+        for (std::uint32_t o : offsets) w.le(o);
+        for (std::uint32_t z : sizes) w.le(z);
+        Rng rng(encoding);
+        w.bytes(fuzz::random_bytes(rng, 1024));
+        for (const Bytes& l : levels) w.bytes(l);
+        return w.take();
+    };
+    Rng rng(0xb1b);
+    const std::vector<Bytes> blps = {blp(1, 8, 0, 0, {fuzz::random_bytes(rng, 32)}),
+                                     blp(2, 0, 0, 1, {fuzz::random_bytes(rng, 8), fuzz::random_bytes(rng, 8),
+                                                      fuzz::random_bytes(rng, 8)}),
+                                     blp(3, 8, 0, 0, {fuzz::random_bytes(rng, 64)})};
+    sweep("decode_blp", blps, 20, 600, [](std::span<const std::byte> d) {
+        std::string err;
+        (void)decode_blp(d, &err);
+    });
+    sweep("read_dbc", {test::m2_fuzz_seeds().dbc}, 20, 600, [](std::span<const std::byte> d) {
+        std::string err;
+        const auto t = read_dbc(d, &err);
+        if (!t) return;
+        for (std::uint32_t r = 0; r < std::min<std::uint32_t>(t->rows(), 64) + 1; ++r)
+            for (std::uint32_t f = 0; f < std::min<std::uint32_t>(t->fields(), 64) + 1; ++f) {
+                (void)t->i32(r, f);
+                (void)t->f32(r, f);
+                (void)t->string(r, f);
+            }
+        (void)t->row_of(7);
+    });
+}
+
+TEST_CASE("fuzz: M2 models, skins and .anim files, posed and run (M2 models extension)") {
+    fuzz::QuietLog quiet;
+    const test::M2FuzzSeeds seeds = test::m2_fuzz_seeds();
+    const auto skin = read_m2_skin(seeds.skin);
+    REQUIRE(skin);
+    // A model that reads is posed, gives its static mesh with the seed's skin, and runs its emitters and ribbons.
+    auto exercise = [&](M2Model& m, const std::optional<M2Skin>& with) {
+        for (std::size_t sequence = 0; sequence < std::min<std::size_t>(m.sequences.size(), 2) + 1; ++sequence) {
+            const auto pose = m2_pose(m, sequence, 250, 250);
+            for (const M2Vertex& v : m.vertices) (void)m2_skin_vertex(v, pose);
+            for (std::size_t i = 0; i < m.particle_emitters.size(); ++i) {
+                M2EmitterRun run(m, i);
+                for (int f = 0; f < 3; ++f)
+                    run.update(0.1f, sequence, static_cast<std::uint32_t>(f * 100), 0, m2_emitter_matrix(m.particle_emitters[i], pose));
+                for (const M2Particle& p : run.particles()) (void)run.look(p);
+            }
+            for (std::size_t i = 0; i < m.ribbons.size(); ++i) {
+                M2RibbonRun run(m, i);
+                for (int f = 0; f < 3; ++f)
+                    run.update(0.1f, sequence, static_cast<std::uint32_t>(f * 100), 0, m2_ribbon_matrix(m.ribbons[i], pose));
+                (void)run.strip();
+            }
+        }
+        if (with) {
+            (void)m2_static_mesh(m, *with);
+            for (const M2Skin::Batch& b : with->batches) (void)m2_posed_batch(m, *with, b);
+            (void)m2_has_item_effects(m, *with);
+        }
+        (void)m2_still(m);
+        (void)m2_attachment(m, 0);
+    };
+    sweep("read_m2", {seeds.model}, 16, 1500, [&](std::span<const std::byte> d) {
+        std::string err;
+        if (auto m = read_m2(d, &err)) exercise(*m, skin);
+    });
+    const auto model = read_m2(seeds.model);
+    REQUIRE(model);
+    sweep("read_m2_skin", {seeds.skin}, 16, 800, [&](std::span<const std::byte> d) {
+        std::string err;
+        if (const auto s = read_m2_skin(d, &err)) {
+            M2Model m = *model;
+            exercise(m, s);
+        }
+    });
+    sweep("read_m2_anim", {seeds.anim}, 0, 800, [&](std::span<const std::byte> d) {
+        M2Model m = *model;
+        std::string err;
+        if (read_m2_anim(m, 1, d, &err)) exercise(m, skin);
+    });
+}
+
+TEST_CASE("fuzz: the M2 models extension's text files") {
+    fuzz::QuietLog quiet;
+    const std::vector<Bytes> seeds = {
+        text_bytes("# items\n[model 1000000000]\nm2model = Item\\Sword.m2\nm2texture = Sword.blp\nscale = 2\n"
+                   "kind = blade\nturn = 90\noffset = 0 0 1\nown_effects = no\nitemdbc = 19019\n"
+                   "effect0_m2model = Spells\\Glow.mdx\neffect0_scale = 1.5\n[model 63]\nkind = shield\n"),
+        text_bytes("[itemdbc 19019]\nm2model = a.m2\nm2texture = a.blp\n[spell 2345]\ncast_m2model = Spells\\X.m2\n"
+                   "cast_hand_scale = 2\ncast_sound = a.wav 50, b.wav 50\nmissile_m2model = m.m2\n"
+                   "impact_attach0_m2model = i.m2\nimpact_attach0_offset = 0 0 1\n[spellvisual 7]\nkit = 3\n"),
+        text_bytes("model = World\\Crate.m2\nfile = crate.m2\nscale = 1.5\ntexture = a.blp\nroll = 10\n"
+                   "tilt = 5\nturn = 90\noffset = 1 2 3\nkind = other\n"),
+        text_bytes("crate.m2 1 2 3 90 1.5\nhouse.m2ref -1 -2 -3\n# a comment\nmpq = archives\nmpq_locale = enUS\n")};
+    sweep("M2 text files", seeds, 0, 1500, [](std::span<const std::byte> d) {
+        const std::string_view text(reinterpret_cast<const char*>(d.data()), d.size());
+        std::vector<std::string> problems;
+        std::string err;
+        (void)parse_override_blocks(text, &problems);
+        (void)parse_eq_item_model_overrides(text, &problems);
+        (void)parse_item_visuals(text, &problems);
+        (void)parse_spell_visuals(text, &problems);
+        (void)parse_eqspell_overrides(text, &problems);
+        (void)parse_spell_sound(text);
+        (void)parse_m2ref(text, &err);
+        (void)parse_placements(text, &problems);
+        (void)parse_pack_assets(text, "pack", &problems);
+        (void)override_blocks_from(text, 1000000000);
+    });
+}
+
+#endif

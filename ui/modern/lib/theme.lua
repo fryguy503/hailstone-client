@@ -106,6 +106,27 @@ end
 -- through the global ui_palette, which every pack's theme sets up the same way).
 T.palettes = PALETTES
 function T.Palette() return modern_palette end
+
+-- Window-specific palettes use the same tokens and colour-vision overlay without changing the rest of the HUD.
+modern_window_colors = modern_window_colors or {}
+local windowColors = modern_window_colors
+function T.WindowColors(id)
+  if not id or id == "" or id == modern_palette then return nil end
+  local entry = windowColors[id]
+  if not entry then
+    entry = { colors = {} }
+    windowColors[id] = entry
+  end
+  if entry.generation ~= modern_palette_gen then
+    local colors = paletteColors(id)
+    local mode = type(modern_colour_vision) == "number" and PALETTES.colourVisionModes[modern_colour_vision + 1]
+    local over = mode and PALETTES.colourVision[mode]
+    for key, value in pairs(colors) do entry.colors[key] = over and over[key] or value end
+    entry.generation = modern_palette_gen
+  end
+  return entry.colors
+end
+
 function T.SetPalette(id)
   ui.SetSetting("palette", id)
   applyPalette(id)
@@ -364,14 +385,15 @@ function T.HoverFx(x0, y0, x1, y1, s, radius)
 end
 
 -- A small rounded button with a label; returns clicked. opts: enabled (default true), primary, danger (the danger
--- colour, for what cannot be undone), width.
+-- colour, for what cannot be undone), width, and colors for a window-specific palette.
 function T.Button(id, x0, y0, x1, y1, s, label, opts)
   opts = opts or NO_OPTS
+  local colors = opts.colors or C
   local enabled = opts.enabled ~= false
   local clicked = T.Hit(id, x0, y0, x1, y1)
   local hovered, active = ui.IsItemHovered(), ui.IsItemActive()
   local rad = 5 * s
-  local base = (opts.danger and C.danger) or (opts.primary and C.accent) or C.ink
+  local base = (opts.danger and colors.danger) or (opts.primary and colors.accent) or colors.ink
   local fill = (opts.primary or opts.danger) and 0.22 or 0.06
   if enabled and active then fill = fill + 0.10 elseif enabled and hovered then fill = fill + 0.06 end
   if not enabled then fill = 0.03 end
@@ -380,7 +402,8 @@ function T.Button(id, x0, y0, x1, y1, s, label, opts)
   ui.PushFont(T.font.small) -- (one push for the line's height and the label)
   local _, th = ui.CalcTextSize("Ag")
   if label and label ~= "" then
-    drawText((x0 + x1) / 2, y0 + (y1 - y0 - th) / 2, label, enabled and C.text or C.faint, "center")
+    drawText((x0 + x1) / 2, y0 + (y1 - y0 - th) / 2, label, enabled and colors.text or colors.faint,
+      "center", nil, colors.textShadow)
   end
   ui.PopFont()
   if opts.tooltip and hovered then ui.SetTooltip(opts.tooltip) end

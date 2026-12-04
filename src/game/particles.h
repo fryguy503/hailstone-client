@@ -182,6 +182,13 @@ glm::uvec2 flipbook_grid(std::uint32_t frames);
 inline constexpr std::uint32_t kWorldBasisBillboard = 0x100;
 // Generated Find strands keep their segment tangent in axes[1] and turn their width toward the camera.
 inline constexpr std::uint32_t kTrailStrandBillboard = 0x101;
+// An extension's mesh triangle (game/effect_hooks.h): its corners are position + axes[0], axes[1] and axes[2], each
+// with its own texture coordinates (Particle::uvs); the texture's grid and the rotation are not used.
+inline constexpr std::uint32_t kTriangleBillboard = 0x102;
+// An extension's particle tail (game/effect_hooks.h): placed as kTrailStrandBillboard (along axes[1], its width toward
+// the camera), but its texture runs along it: u 0 at position - axes[1] / 2 (the particle) to 1 at the far end, v
+// across, as an M2 particle's tail (CParticleEmitter2::BuildVertex @0x0097BE80).
+inline constexpr std::uint32_t kTailBillboard = 0x103;
 
 // One particle: the DLL's 0x80-byte ring record (polar about the emitter's axis, plus a world drift) and what the
 // update works out for drawing it.
@@ -206,6 +213,7 @@ struct Particle {
     glm::vec3 drift{0.0f}; // world: transverse motion, gravity, wind
     float age = 0.0f, lifetime = 1.0f;
     float rotation0 = 0.0f, spin = 0.0f; // 512ths, 512ths / s
+    std::array<glm::vec2, 3> uvs{};      // a kTriangleBillboard particle's corners' texture coordinates
 };
 
 struct Emitter {

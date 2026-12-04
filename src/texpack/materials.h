@@ -38,6 +38,9 @@ struct MaterialClass {
     double magnify = 3.0; // drawn this many times its real size (EQ's ground reads better a little coarse)
     float detail = 1.0f;  // strength of the photo's detail (a power of its luminance ratio)
     float shading = 0.0f; // how much of the original's own painted shading under the detail radius stays
+    // How deep its relief is in the height map, against a material of 1 (its displacement's spread): grass lower
+    // than rock. Hailstone's own (the zones' relief, docs/graphics.md "Relief").
+    float relief = 1.0f;
     // The colour the material has in the art (0..1): where a two-material tile's split starts.
     float colour[3] = {0.3f, 0.3f, 0.3f};
 };
@@ -148,7 +151,9 @@ private:
 // 56- and 108-unit grass) show it at one scale.
 std::uint32_t material_repeats(const MaterialClass& cls, double units);
 
-// One tile's pack images (upright, RGBA8, `size` square): colour, and with `maps` the normal and roughness maps.
+// One tile's pack images (upright, RGBA8, `size` square): colour, and with `maps` the normal, roughness and height
+// maps (the height 0.5 at the materials' mean displacement, kHeightSpread a deviation of a relief-1 material).
+inline constexpr float kHeightSpread = 0.18f;
 Outputs compose_tile(const MaterialTile& tile, const MaterialRules& rules, const assets::Image& original,
                      MaterialLibrary& library, std::uint32_t size, bool maps);
 

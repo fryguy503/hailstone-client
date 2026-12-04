@@ -220,6 +220,9 @@ void ClientApp::login_action(ui::LoginAction action) {
     case ui::LoginAction::BoxPasswords:
         box_save_passwords();
         break;
+    case ui::LoginAction::BoxAccountNew:
+        box_add_account();
+        break;
     case ui::LoginAction::PlayCharacter:
         play_character();
         break;
@@ -556,6 +559,7 @@ void ClientApp::reload_server_files(bool at_login) {
     if (auto strings = game_.find("eqlsstr_us.txt")) net::load_login_strings(*strings);
     bool stats_open = stats_ui_ && stats_ui_->is_open();
     stats_ui_ = std::make_unique<StatsUi>(game_);
+    ui_host_.character = nullptr; // (the last stats window's player went with it)
     stats_ui_->set_open(stats_open);
     // Called from the login screen's actions in draw_ui, before the screen picture is drawn beneath it
     // (draw_screen_picture_behind) and before the Lua UI draws this frame, or at a zone-in before draw_ui. The old
@@ -587,11 +591,22 @@ void ClientApp::reload_server_files(bool at_login) {
     spell_ui_ = std::make_unique<SpellUi>(vk_, game_);
     item_ui_.reset();
     item_ui_ = std::make_unique<ItemUi>(vk_, game_);
+    make_effect_renderers();
+}
+
+void ClientApp::make_effect_renderers() {
     spell_particles_ = std::make_unique<SpellParticles>(vk_, game_, shader_dir_, [this] {
         return collision_ ? &*collision_ : nullptr;
     });
     spell_bolts_ = std::make_unique<SpellBolts>(vk_, shader_dir_);
+    // Hailstone's own bolts are the server's bolt spells'; another spell gets a projectile only for an extension's
+    // missile look to fly on (SpellParticles::update_projectiles), never drawn itself. Set here so that every
+    // maker (start, a server files reload, a GPU recovery) gets it.
+    spell_bolts_->set_wanted([this](std::uint32_t spell) {
+        return spell_particles_ && conn_ && spell_particles_->has_missile_look(*conn_, spell);
+    });
     actor_emitters_ = std::make_unique<ActorEmitters>(vk_, game_, shader_dir_);
+    actor_glows_ = std::make_unique<ActorGlows>(vk_, game_, shader_dir_);
     emitter_reader_library_.reset(); // the new emitters have no reader yet
     level_effects_wired_ = {};       // nor callbacks (a new object can take an old one's address)
 }
@@ -610,6 +625,7 @@ void ClientApp::back_to_login(std::string message, bool is_error) {
     game_view_.chat.lines.clear();
     ++game_view_.chat.revision;
     if (stats_ui_) stats_ui_->forget(); // its player reads the connection's spell table
+    ui_host_.character = nullptr; // (the player it pointed at went with it)
     retire_world_geometry(); // retire callbacks before the connection they may inspect
     conn_.reset();
     ui_host_.conn = nullptr; // (update_ui_host sets it each frame; the windows must not reach the freed one before)
@@ -884,6 +900,7 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
         copts.server_access_dir = profile_dir(files_profile_, login_view_.servers_dir) / ".admission";
     }
     if (stats_ui_) stats_ui_->forget(); // its player reads the last connection's spell table
+    ui_host_.character = nullptr; // (the player it pointed at went with it)
     conn_ = std::make_unique<net::GameConnection>(game_, copts);
     ui_host_.conn = conn_.get(); // the last connection is gone
     // The new connection's rules are its own: the last one's serial must not hide them, and character select's
@@ -935,6 +952,7 @@ void ClientApp::camp_finished(std::uint32_t kind) {
     net::WorldTicket ticket = conn_->ticket();
     if (ui_api_) ui_api_->save_layout();
     if (stats_ui_) stats_ui_->forget(); // its player reads the connection's spell table
+    ui_host_.character = nullptr; // (the player it pointed at went with it)
     retire_world_geometry(); // retire callbacks before the connection they may inspect
     conn_.reset();
     ui_host_.conn = nullptr; // (update_ui_host sets it each frame; the windows must not reach the freed one before)

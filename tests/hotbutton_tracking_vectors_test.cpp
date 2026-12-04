@@ -242,6 +242,59 @@ TEST_CASE("vectors: CHotButtonWnd_DoHotButton") {
     });
 }
 
+TEST_CASE("hot buttons while casting: with free_while_pending, a social, action, pet or leadership button is pressed, and a social while stunned") {
+    // Hailstone's option buttons_while_casting (game::free_while_pending); off is RoF2's, as the vectors above check.
+    const Json none;
+    auto press = [&](std::uint8_t type, std::int32_t value, bool free) {
+        HotButtonGlobals g;
+        g.stand_state = std::uint8_t{0};
+        g.item_pending = 1; // a cast in progress
+        g.free_while_pending = free;
+        HotButtonRecord r;
+        r.type = type;
+        r.value = value;
+        Press q(none, none);
+        do_hot_button(g, r, 0, q);
+        return q.calls;
+    };
+    const std::vector<std::string> refused{"get_string 12084", "dsp_chat 2113941300 273 1 1"};
+    // RoF2's: every button is refused while a request is pending.
+    CHECK(press(4, 3, false) == refused);
+    CHECK(press(6, 0, false) == refused);
+    // Hailstone's: a social is queued (its commands, a plugin's or a script's too, keep their own checks), an action
+    // and a leadership ability run.
+    CHECK(press(4, 3, true) == std::vector<std::string>{"set_current_social 3"});
+    CHECK(press(6, 0, true) == std::vector<std::string>{"who"});
+    CHECK(press(11, 9, true) == std::vector<std::string>{"leadership_activate_ability 1 1"});
+    // What can cast, use an item or a skill stays refused.
+    CHECK(press(7, 2, true) == refused);  // a spell gem
+    CHECK(press(2, 0, true) == refused);  // a skill
+    CHECK(press(9, 30, true) == refused); // a skill by number
+    CHECK(press(10, 140, true) == refused); // a combat ability
+    CHECK(press(5, 23, true) == refused); // an item slot
+    CHECK(press(1, 0, true) == refused); // auto attack
+    CHECK(free_while_pending(8)); // a pet command
+    CHECK_FALSE(free_while_pending(12));
+    CHECK_FALSE(free_while_pending(13));
+    // Stunned: a social is still queued (its plugin and script commands keep their own checks); the rest refused.
+    auto stunned = [&](std::uint8_t type, std::int32_t value, bool free) {
+        HotButtonGlobals g;
+        g.stand_state = kStandStunned;
+        g.free_while_pending = free;
+        HotButtonRecord r;
+        r.type = type;
+        r.value = value;
+        Press q(none, none);
+        do_hot_button(g, r, 0, q);
+        return q.calls;
+    };
+    CHECK(stunned(4, 3, true) == std::vector<std::string>{"set_current_social 3"});
+    CHECK(stunned(4, 3, false) == refused);
+    CHECK(stunned(6, 0, true) == refused);
+    CHECK(stunned(11, 9, true) == refused);
+    CHECK(stunned(7, 2, true) == refused);
+}
+
 TEST_CASE("vectors: CHotButton_RightClick (0x54fc10)") {
     hailstone::test::each_vector("CHotButton_RightClick.jsonl", [](const Json& rec) -> std::string {
         const Json& in = rec["in"];

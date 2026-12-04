@@ -43,6 +43,13 @@ void Mixer::ramp(Voice& v, float volume, std::int32_t fade_ms) const {
         if (v.target <= 0.0f) v.done = true;
         return;
     }
+    // Faded out while still silent (a voice just started, fading in from 0): there is nothing to ramp, and a step of
+    // 0 would leave it playing unheard for ever. It ends now.
+    if (v.target <= 0.0f && v.volume <= 0.0f) {
+        v.step = 0.0f;
+        v.done = true;
+        return;
+    }
     float frames = static_cast<float>(fade_ms) * static_cast<float>(rate_) / 1000.0f;
     v.step = (v.target - v.volume) / std::max(frames, 1.0f);
 }

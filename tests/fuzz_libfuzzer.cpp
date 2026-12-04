@@ -34,6 +34,18 @@
 #include "net/zone_packets.h"
 #include "platform/gpu_ipc.h"
 #include "render/gpu_cache_protocol.h"
+#if defined(HAILSTONE_FUZZ_M2)
+#include <string>
+
+#include "assets/blp/blp.h"
+#include "assets/dbc/dbc.h"
+#include "assets/m2/m2.h"
+#include "assets/m2/m2_models.h"
+#include "assets/m2/m2_particles.h"
+#include "assets/m2/m2_spells.h"
+#include "assets/m2/override_text.h"
+#include "assets/mpq/mpq.h"
+#endif
 #if defined(HAILSTONE_FUZZ_DECODERS)
 #include <iterator>
 
@@ -198,6 +210,64 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             default: (void)hailstone::render::gpu_cache::decode_texture(body); break;
             }
         }
+#elif defined(HAILSTONE_FUZZ_M2)
+        // The M2 models extension's readers (docs/m2-models.md): byte 0 picks the reader, the rest is the file. An
+        // .anim file is fed to the model that byte 1 says how many of the next bytes (in KiB) make up.
+        if (size >= 1) {
+            namespace a = hailstone::assets;
+            const auto body = in.subspan(1);
+            const std::string_view text(reinterpret_cast<const char*>(body.data()), body.size());
+            std::string error;
+            switch (data[0] % 7) {
+            case 0: {
+                const auto archive = a::MpqArchive::from_memory(std::vector<std::byte>(body.begin(), body.end()));
+                for (const std::string& name : archive.listfile()) {
+                    try {
+                        (void)archive.read(name);
+                    } catch (const a::MpqError&) {
+                    }
+                }
+                break;
+            }
+            case 1: (void)a::decode_blp(body, &error); break;
+            case 2:
+                if (const auto t = a::read_dbc(body, &error))
+                    for (std::uint32_t r = 0; r < t->rows() && r < 64; ++r)
+                        for (std::uint32_t f = 0; f < t->fields() && f < 64; ++f) (void)t->string(r, f);
+                break;
+            case 3:
+                if (const auto m = a::read_m2(body, &error)) {
+                    const auto pose = a::m2_pose(*m, 0, 100, 100);
+                    for (std::size_t i = 0; i < m->particle_emitters.size(); ++i) {
+                        a::M2EmitterRun run(*m, i);
+                        run.update(0.1f, 0, 100, 100, a::m2_emitter_matrix(m->particle_emitters[i], pose));
+                        for (const auto& p : run.particles()) (void)run.look(p);
+                    }
+                }
+                break;
+            case 4: (void)a::read_m2_skin(body, &error); break;
+            case 5:
+                if (!body.empty()) {
+                    const std::size_t split = std::min<std::size_t>(std::size_t{data[1]} * 1024, body.size() - 1);
+                    if (auto m = a::read_m2(body.subspan(1, split), &error))
+                        for (std::size_t s = 0; s < m->sequences.size() && s < 4; ++s)
+                            (void)a::read_m2_anim(*m, s, body.subspan(1 + split), &error);
+                }
+                break;
+            default: {
+                std::vector<std::string> problems;
+                (void)a::parse_override_blocks(text, &problems);
+                (void)a::parse_eq_item_model_overrides(text, &problems);
+                (void)a::parse_item_visuals(text, &problems);
+                (void)a::parse_spell_visuals(text, &problems);
+                (void)a::parse_eqspell_overrides(text, &problems);
+                (void)a::parse_m2ref(text, &error);
+                (void)a::parse_placements(text, &problems);
+                (void)a::parse_pack_assets(text, "pack", &problems);
+                break;
+            }
+            }
+        }
 #elif defined(HAILSTONE_FUZZ_SERVER_CFG)
         hailstone::fuzz_server_cfg::feed(in);
 #elif defined(HAILSTONE_FUZZ_ZIP)
@@ -214,7 +284,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         (void)hailstone::read_binary_header(in);
         (void)hailstone::parse_addon_index(text, hailstone::Ed25519PublicKey{});
 #else
-#error "define one of HAILSTONE_FUZZ_PFS, HAILSTONE_FUZZ_WLD, HAILSTONE_FUZZ_TEXTURE, HAILSTONE_FUZZ_SOE, HAILSTONE_FUZZ_PACKETS, HAILSTONE_FUZZ_DECODERS, HAILSTONE_FUZZ_ZIP, HAILSTONE_FUZZ_GPUCACHE, HAILSTONE_FUZZ_MODELS, HAILSTONE_FUZZ_SERVER_CFG"
+#error "define one of HAILSTONE_FUZZ_PFS, HAILSTONE_FUZZ_WLD, HAILSTONE_FUZZ_TEXTURE, HAILSTONE_FUZZ_SOE, HAILSTONE_FUZZ_PACKETS, HAILSTONE_FUZZ_DECODERS, HAILSTONE_FUZZ_ZIP, HAILSTONE_FUZZ_GPUCACHE, HAILSTONE_FUZZ_MODELS, HAILSTONE_FUZZ_SERVER_CFG, HAILSTONE_FUZZ_M2"
 #endif
     } catch (const std::exception&) {
 #if defined(HAILSTONE_FUZZ_SERVER_CFG)

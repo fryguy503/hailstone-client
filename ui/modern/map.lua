@@ -4,6 +4,8 @@
 --   * zoom with the wheel (around the cursor, or around you while following) or the buttons, Fit (the whole zone),
 --     Follow (centred on you; zooming keeps it, panning stops it);
 --   * dragging pans, a double click centres there;
+--   * a click on an NPC's mark targets it, Shift + click walks there (the QoL tab's map clicks: hs.MapClickTarget,
+--     hs.MapWalkTo);
 --   * markers of your own, kept per zone (ui/settings/modern.txt, map.markers.<zone>): right-click the map to put
 --     one there, or "Mark my spot"; the list at the right centres on one, renames or removes it;
 --   * Auto Z (hs.MapAutoZ): lines and labels well above or below you fade, here and on the minimap; the arrow
@@ -602,6 +604,21 @@ local function body(x, y, w, h, s)
     if hovered and ui.IsMouseDoubleClicked(ui.Mouse.Left) then
       M.follow = false
       M.cx, M.cy = toMap(mouseX, mouseY)
+    end
+    -- the QoL tab's map clicks (docs/dev-ui.md "QoL tab"): a click on an NPC's mark targets it, Shift + click walks
+    -- to it or to the spot. A press that moves more than a few pixels is a pan, not a click. The host says no
+    -- (hs.MapClickTarget / MapWalkTo) while a switch is off, here or by the server.
+    if hovered and ui.IsMouseClicked(ui.Mouse.Left) then M.pressAt = { mouseX, mouseY } end
+    if M.pressAt and ui.IsMouseReleased(ui.Mouse.Left) then
+      local p = M.pressAt
+      M.pressAt = nil
+      if own and hovered and math.abs(mouseX - p[1]) <= 4 * s and math.abs(mouseY - p[2]) <= 4 * s then
+        if io.shift then
+          if API.map.WalkTo then API.map.WalkTo(mouseX, mouseY, false, 8 * s) end
+        elseif API.map.ClickTarget then
+          API.map.ClickTarget(mouseX, mouseY, false, 8 * s)
+        end
+      end
     end
     if own and hovered and ui.IsMouseClicked(ui.Mouse.Right) and not ui.GetIO().alt then
       M.menuAt = { toMap(mouseX, mouseY) }

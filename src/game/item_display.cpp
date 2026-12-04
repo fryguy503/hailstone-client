@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "game/augments.h"
+#include "game/spell_slot_colors.h"
 #include "game/character_property_sets.h"
 #include "game/eq_names.h"
 #include "game/eq_strings.h"
@@ -263,6 +264,10 @@ std::string spell_effect_text(const net::Item& item, const ItemDisplayContext& c
     std::string out;
     // A charm whose stat scale is below 1 shows no effects.
     bool show = !(item.charm_file_id != 0 && static_cast<std::int32_t>(item.scaled_value) < 1);
+    // Hailstone: the lines' labels in the label colour (game/spell_slot_colors.h), with Spell Slot Details off too;
+    // the effect lines' text after the label in the effect colour, the recast's in the recast colour.
+    auto effect = [&](const std::string& line) { return stml_label_rest(line, ctx.slot_colors.effect, ctx.slot_colors); };
+    auto recast = [&](const std::string& line) { return stml_label_rest(line, ctx.slot_colors.recast, ctx.slot_colors); };
     auto name_of = [](const net::ItemEffect& e, const SpellData* s) {
         if (!e.name.empty()) return description_plaintext(e.name);
         if (s && !s->name.empty()) return description_plaintext(s->name);
@@ -290,14 +295,15 @@ std::string spell_effect_text(const net::Item& item, const ItemDisplayContext& c
             default: how = str(ctx, 0xbdb); break;
             }
             const SpellData* spell = effect_spell(e, ctx.spells);
-            out += str_args(ctx, 0xbdc, {name_of(e, spell), how}) + "<BR>";
+            out += effect(str_args(ctx, 0xbdc, {name_of(e, spell), how})) + "<BR>";
             if (spell && ctx.show_spell_descriptions) described.push_back({e, *spell, net::kEffectClick});
             if (e.recast_delay() > 0) {
                 // 0x4f1a70: the recast delay as time text; "Recast Type: n" when it has one.
                 std::uint32_t s = e.recast_delay();
                 std::string t = s >= 60 ? std::format("{}m {}s", s / 60, s % 60) : std::format("{}s", s);
-                std::string line = str_args(ctx, 0x2412, {t});
-                if (e.recast_type() != -1) line += ", " + str_args(ctx, 0x2417, {std::to_string(e.recast_type())});
+                std::string line = recast(str_args(ctx, 0x2412, {t}));
+                if (e.recast_type() != -1)
+                    line += ", " + recast(str_args(ctx, 0x2417, {std::to_string(e.recast_type())}));
                 out += line + "<BR>";
             }
         }
@@ -305,11 +311,23 @@ std::string spell_effect_text(const net::Item& item, const ItemDisplayContext& c
             const auto& x = item.effects[static_cast<std::size_t>(kind)];
             if (!x.displayable()) return;
             const SpellData* s = effect_spell(x, ctx.spells);
-            if (suffix) out += str_args(ctx, 0xbdc, {name_of(x, s), str(ctx, fmt)}) + "<BR>";
-            else out += str_args(ctx, fmt, {name_of(x, s)}) + "<BR>";
+            if (suffix) out += effect(str_args(ctx, 0xbdc, {name_of(x, s), str(ctx, fmt)})) + "<BR>";
+            else out += effect(str_args(ctx, fmt, {name_of(x, s)})) + "<BR>";
             if (s && ctx.show_spell_descriptions) described.push_back({x, *s, kind});
         };
         line(net::kEffectProc, 0xbd5, true);   // Effect: name (Combat)
+        // Hailstone (Spell Slot Details; the hailstone-qol add-on's lines): the proc's rate modifier (the proc
+        // block's last dword, signed: 50 procs half again as often) and the level it needs (level2: EQEmu's
+        // ProcLevel2 / MacroQuest's RequiredLevel; EQEmu fires no proc below it), red when the player is below it.
+        if (const auto& p = item.effects[net::kEffectProc]; ctx.show_extended_spell_data && p.displayable()) {
+            if (const auto rate = static_cast<std::int32_t>(p.proc_rate()); rate != 0)
+                out += stml_label_line("Proc Rate:", std::format("{:+}%", rate), 0, ctx.slot_colors.label) + "<BR>";
+            if (p.level2 > 0) {
+                const std::string level = std::format("{}", p.level2);
+                out += (ctx.player_level < p.level2 ? stml_colored(kRed, "Proc Required Level: " + level)
+                                                    : stml_label_line("Proc Required Level:", level, 0, ctx.slot_colors.label)) + "<BR>";
+            }
+        }
         line(net::kEffectWorn, 0xbd8, true);   // Effect: name (Worn)
         line(net::kEffectFocus, 0x159a, false); // Focus Effect: name
         line(net::kEffectBard, 0x159a, false);
@@ -345,14 +363,16 @@ std::string bane_body_name(const ItemDisplayContext& ctx, std::uint32_t set_id) 
 // ItemDisplay_BuildBaneDamageText @0x69d420 (the item, then its augments).
 std::string bane_text(const net::Item& item, const ItemDisplayContext& ctx, bool recurse) {
     std::string out;
+    // Hailstone: the label in the label colour (game/spell_slot_colors.h), with Spell Slot Details off too.
+    auto label = [&](const std::string& line) { return stml_leading_label(line, ctx.slot_colors); };
     std::uint32_t race = item.bane_dmg_race, body = item.bane_dmg_body;
     std::int32_t amount = race ? static_cast<std::int32_t>(item.bane_dmg_race_amt) : item.bane_dmg_amt;
     if ((race || body) && amount > 0) {
         std::string r = race ? race_name(race) : std::string(), b = body ? bane_body_name(ctx, body) : std::string();
         std::string a = std::to_string(amount);
-        if (!race) out = str_args(ctx, 0xbcf, {b, a});
-        else if (!body) out = str_args(ctx, 0xbce, {r, a});
-        else out = str_args(ctx, 0xbd0, {b, r, a});
+        if (!race) out = label(str_args(ctx, 0xbcf, {b, a}));
+        else if (!body) out = label(str_args(ctx, 0xbce, {r, a}));
+        else out = label(str_args(ctx, 0xbd0, {b, r, a}));
         out += "<BR>";
     }
     if (recurse)
@@ -378,7 +398,7 @@ std::string skill_mod_text(const net::Item& item, const ItemDisplayContext& ctx,
         } else {
             line = str_args(ctx, 0xbd1, {"INVALID SKILL", std::to_string(value)});
         }
-        out += line;
+        out += stml_leading_label(line, ctx.slot_colors); // Hailstone: a coloured label (game/spell_slot_colors.h)
         if (!line.empty()) out += "<BR>";
     }
     if (recurse)
@@ -412,18 +432,28 @@ std::vector<std::string> generated_spell_details(const SpellData& spell, const I
     return lines;
 }
 
-// Prefer GetSpellDescriptionText's authored text. Custom spells can supply effect records without a dbstr entry.
-// Hailstone extension: without authored text the original shows no block; here the effect slots and duration are
-// generated instead (docs/item-compare.md), for stock spells without a description too.
+// GetSpellDescriptionText's authored text first. Custom spells can supply effect records without a dbstr entry.
+// Hailstone extension (Spell Slot Details, the QoL tab): the effect slots and duration follow, under the authored text
+// or in its place (docs/item-compare.md), as the Spell Info window adds them under its description. Off, only the
+// authored text shows, as the original.
 std::string spell_details(const SpellData& spell, const ItemDisplayContext& ctx, net::ItemEffectKind kind,
                           std::uint32_t format_id) {
+    std::string out;
     if (ctx.db_string && spell.description_id > 0) {
         const auto text = ctx.db_string(static_cast<std::uint32_t>(spell.description_id), 6);
         const auto formatted = spell_description_text(spell, text, ctx.character, ctx.player_level, ctx.player_class);
-        if (!formatted.empty()) return str_args(ctx, format_id, {formatted}) + "<BR>";
+        if (!formatted.empty()) {
+            out = str_args(ctx, format_id, {formatted});
+            out = stml_label_rest(out, ctx.slot_colors.description, ctx.slot_colors); // Hailstone: the label and description coloured
+            out += "<BR>";
+        }
     }
-    std::string out;
-    for (const auto& line : generated_spell_details(spell, ctx, kind)) out += description_plaintext(line) + "<BR>";
+    if (!ctx.show_extended_spell_data) return out;
+    // Slot lines in teal and gold, the duration in green (game/spell_slot_colors.h).
+    for (const auto& line : generated_spell_details(spell, ctx, kind)) {
+        const auto text = description_plaintext(line);
+        out += (line.starts_with("Slot ") ? stml_slot_line(text, ctx.slot_colors) : stml_colored(ctx.slot_colors.duration, text)) + "<BR>";
+    }
     return out;
 }
 
@@ -564,12 +594,20 @@ std::string effects_text(const net::Item& item, const ItemDisplayContext& ctx) {
         if (item.tradeskills) d += str(ctx, 0x236b) + "<BR>";
         d += augment_effects_restriction(item, aug_strings(ctx)); // ItemType 54 with an AugRestrictions text
         d += meal_size_text(item, ctx);
+        // Hailstone (Spell Slot Details; the hailstone-qol add-on's line): a weapon's delay over its damage, the usual
+        // measure of its speed for what it hits (lower is better).
+        if (ctx.show_extended_spell_data && is_weapon(item) && item.delay > 0)
+            d += stml_label_line("Delay/Damage Ratio:", std::format("{:.2f}", static_cast<double>(item.delay) /
+                                                                             static_cast<double>(item.damage)), 0, ctx.slot_colors.label) + "<BR>";
         for (const auto& [effect, spell, kind] : described) {
             const auto details = spell_details(spell, ctx, kind, 0x213b);
             if (details.empty()) continue;
             d += "<BR><C " + color_tag(kSpellName) + ">" +
                  description_plaintext(effect.name.empty() ? spell.name : effect.name) + "</C><BR>";
-            if (effect.level > 0) d += str_args(ctx, 0x1aa4, {std::to_string(effect.level)}) + "<BR>";
+            if (effect.level > 0) {
+                const auto level = str_args(ctx, 0x1aa4, {std::to_string(effect.level)});
+                d += stml_leading_label(level, ctx.slot_colors) + "<BR>";
+            }
             d += details;
         }
     } else if (item.item_class == 1) {
@@ -595,12 +633,15 @@ std::vector<std::string> item_effect_detail_lines(const net::ItemEffect& effect,
     if (!ctx.show_spell_descriptions) return {};
     const SpellData* spell = effect_spell(effect, ctx.spells);
     if (!spell) return {};
+    std::vector<std::string> lines;
     if (ctx.db_string && spell->description_id > 0) {
         const auto text = ctx.db_string(static_cast<std::uint32_t>(spell->description_id), 6);
         const auto formatted = spell_description_text(*spell, text, ctx.character, ctx.player_level, ctx.player_class);
-        if (!formatted.empty()) return {description_plaintext(formatted)};
+        if (!formatted.empty()) lines.push_back(description_plaintext(formatted));
     }
-    return generated_spell_details(*spell, ctx, kind);
+    if (!ctx.show_extended_spell_data) return lines; // Spell Slot Details off: the authored text alone
+    for (auto& line : generated_spell_details(*spell, ctx, kind)) lines.push_back(std::move(line));
+    return lines;
 }
 
 std::int32_t weapon_damage_bonus(std::int32_t level, std::uint8_t player_class, const net::Item& item) {
@@ -694,12 +735,15 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
         info(t.a);
         if (!t.b.empty()) info(t.b);
     }
-    // The deities (no label): 9 on the first line.
+    // The deities (no label): 9 on the first line. A fixed RoF2 bug: BuildItemInfo (@0x6a9b98) names bit k-1 as
+    // deity 200+k, one off from its own CanUseItemDeity (@0x4462c0: Agnostic, 396, is bit 0 and deity d bit d-200),
+    // so a Tunare item read Veeshan. The names here follow CanUseItemDeity, the rule the equip check uses.
     if (std::uint32_t deity = m::item_deity(item)) {
         TwoLines t;
-        for (int k = 1; k < 18; ++k)
-            if (deity & (1u << (k - 1))) {
-                std::string name = ctx.deity_name ? ctx.deity_name(static_cast<std::uint32_t>(200 + k)) : std::string();
+        for (std::uint32_t bit = 0; bit < 17; ++bit)
+            if (deity & (1u << bit)) {
+                const std::uint32_t deity_id = bit == 0 ? 396 : 200 + bit;
+                std::string name = ctx.deity_name ? ctx.deity_name(deity_id) : std::string();
                 (t.count <= 8 ? t.a : t.b) += name + " ";
                 ++t.count;
             }

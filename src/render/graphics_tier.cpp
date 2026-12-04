@@ -23,7 +23,9 @@ constexpr std::uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 // Radial flora (the Options window's Radial Flora, ShowGrass): off on Low; Medium and High keep the player's.
 // The volumetric clouds (a compute pass each frame): off on Low, the painted cloud layer instead; Medium and High keep
 // the player's.
-constexpr std::size_t kKeyCount = 15;
+// The ground's relief (a texture pack's height maps, a ray march per pixel): off on Low; on (the default) on Medium and
+// High.
+constexpr std::size_t kKeyCount = 16;
 
 constexpr std::array<TierSetting, kKeyCount> kLow = {{
     {"display.shadows", "0"},
@@ -41,6 +43,7 @@ constexpr std::array<TierSetting, kKeyCount> kLow = {{
     {"display.frame_gen", "0"},
     {"display.lighting", "classic"},
     {"display.grass", "0"},
+    {"display.relief", "0"},
 }};
 
 constexpr std::array<TierSetting, kKeyCount> kMedium = {{
@@ -59,6 +62,7 @@ constexpr std::array<TierSetting, kKeyCount> kMedium = {{
     {"display.frame_gen", "", true},
     {"display.lighting", "", true},
     {"display.grass", "", true},
+    {"display.relief", ""},
 }};
 
 constexpr std::array<TierSetting, kKeyCount> kHigh = {{
@@ -77,6 +81,7 @@ constexpr std::array<TierSetting, kKeyCount> kHigh = {{
     {"display.frame_gen", "", true},
     {"display.lighting", "", true},
     {"display.grass", "", true},
+    {"display.relief", ""},
 }};
 
 } // namespace

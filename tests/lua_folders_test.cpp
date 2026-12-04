@@ -391,7 +391,7 @@ TEST_CASE("Lua UI: managed frame registration, ownership, profiles, and source r
             local uf = dofile('lib/unit_frames.lua')
             local list = ui.managed_frames()
             local raid, alt = list[1].key, list[2].key
-            assert(#uf.Frames() == 7 and uf.Kind('Raid') == nil)
+            assert(#uf.Frames() == 8 and uf.Kind('Raid') == nil)
             assert(uf.Kind(raid) == 'raid' and uf.Label(raid) == 'Raid Roster')
             assert(uf.Style('Player') == 'Hailstone Default')
             uf.BeginDraft()
@@ -400,7 +400,7 @@ TEST_CASE("Lua UI: managed frame registration, ownership, profiles, and source r
             assert(uf.EditDraft(raid, 'extra.accent', '#3344CC88'))
             assert(ui.managed_frame_settings(raid).preset == 'Class Blocks')
             assert(uf.ApplyDraft())
-            for _, id in ipairs({'Player', 'Target', 'Party', 'Cast', 'Extended Targets'}) do
+            for _, id in ipairs({'Player', 'Target', 'Pet', 'Party', 'Cast', 'Extended Targets'}) do
                 assert(uf.Preset(id) == 'Aura Rail', id)
             end
             assert(ui.managed_frame_settings(raid).preset == 'Aura Rail')
@@ -419,7 +419,7 @@ TEST_CASE("Lua UI: managed frame registration, ownership, profiles, and source r
         reopened.set_folders({both[1]});
         check_pack(reopened, R"lua(
             local uf = modern.unitFrames
-            assert(#uf.Frames() == 6)
+            assert(#uf.Frames() == 7)
             for _, key in ipairs(uf.Frames()) do assert(uf.Kind(key) ~= 'raid') end
         )lua");
     }

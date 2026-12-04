@@ -859,8 +859,10 @@ void note_tab_update(int w, std::uint64_t seq, double now) {
     if (seq <= c.cleared || group_at(c.group).selected == w + 1) return;
     c.unread = true;
     if (!c.flash) return;
-    // Messages during a pulse leave its timing alone. A later message starts a fresh pulse.
-    if (!c.unread_at || now - *c.unread_at >= 5.0) c.unread_at = now;
+    // The first unread message starts the pulse; later ones leave it alone, during it and after it, while the tab
+    // stays highlighted. A busy tab would otherwise blink again with every line and never settle. Selecting the
+    // tab (or clearing it) ends it, and the next message after that pulses again.
+    if (!c.unread_at) c.unread_at = now;
 }
 
 double tab_clock() { return ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0; }

@@ -13,6 +13,8 @@
 
 namespace hailstone::game {
 
+class SceneFog;
+
 enum class WeatherKind : std::int32_t { Rain = 0, Snow = 1, None = 0xff };
 
 class Weather {
@@ -24,8 +26,9 @@ public:
     // next step time is the frame time - 1), so the fades count frames, as in the original. `outdoor`: zone time
     // types 1, 2 and 5, the only ones StartWeather runs in. `random` gives non-negative numbers (Random() and the
     // CRT's rand(); only their remainders are used). `zone_id`: the local character's zone (0x48 has its own rain
-    // message).
-    void update(double now, bool outdoor, const std::function<std::int32_t()>& random, std::int32_t zone_id = 0);
+    // message). `fog`: CDisplay's fog fields, which ApplyWeatherState's fog band moves (none: the band is not applied).
+    void update(double now, bool outdoor, const std::function<std::int32_t()>& random, std::int32_t zone_id = 0,
+                SceneFog* fog = nullptr);
 
     // What falls (the precipitation manager's kind; None before any weather).
     WeatherKind kind() const;
@@ -35,6 +38,13 @@ public:
     // once the fade out is (weather state +7 / +8; LightningStrike also turns the wind on in the snow).
     bool raining() const { return raining_; }
     bool windy() const { return windy_; }
+    // CDisplay +0x158 (bRain): set when a weather starts, cleared when its fade out ends. While it is set the
+    // per-frame fog (CDisplay_ApplyWeatherFog) keeps CDisplay's stored distances, the weather's band, instead of the
+    // zone's, and SetFog leaves the far end past the fade margin.
+    bool weather_fog() const { return display_.raining != 0; }
+    // CDisplay +0x159 (bRainScreen): set when a weather has faded in, cleared when its fade out ends. Day/night
+    // particle switches of mode 2 are on while it is (CDisplay_UpdateDayNightSwitch @0x488030).
+    bool rain_screen() const { return display_.weather_on != 0; }
     // The sky's StormWeather (any precipitation) rather than ClearWeather.
     bool storm() const { return precipitation() > 0.0f; }
     // A lightning strike this frame (+9; the original lights that one frame white).

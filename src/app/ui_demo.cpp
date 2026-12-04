@@ -410,6 +410,7 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::BoxCopy:
         case ui::LoginAction::BoxCopyUndo:
         case ui::LoginAction::BoxPasswords:
+        case ui::LoginAction::BoxAccountNew:
         case ui::LoginAction::AccountsChanged:
         case ui::LoginAction::ForgetAccount:
         case ui::LoginAction::PlayCharacter:

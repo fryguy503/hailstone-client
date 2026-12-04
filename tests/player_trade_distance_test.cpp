@@ -748,3 +748,83 @@ TEST_CASE("player trade: another player's request is refused as busy while our o
     CHECK(c.trade()->open);
     CHECK(c.trade()->partner_id == kPartner);
 }
+
+namespace {
+constexpr std::uint32_t kOther = 4101;
+
+void add_other(net::GameConnection& c) {
+    game::Spawn pc;
+    pc.id = kOther;
+    pc.name = "Other";
+    pc.position = c.world().player()->position + glm::vec3{-3, 0, 0};
+    pc.heights.avatar_height = 6;
+    c.world_for_test().spawns[kOther] = pc;
+}
+
+std::vector<net::CancelTrade> cancels_sent(const test::Rig& rig) {
+    std::vector<net::CancelTrade> out;
+    for (const auto& packet : rig.server.zone_log)
+        if (net::is_op(packet, net::Op::CancelTrade))
+            if (auto cancel = net::decode_cancel_trade(packet)) out.push_back(*cancel);
+    return out;
+}
+} // namespace
+
+// A deliberate difference (see Op::TradeRequestAck in game_connection_commerce.cpp): EQEmu restarts our trade with
+// whoever answers, so an answer that is not to our own waiting request is cancelled.
+
+TEST_CASE("player trade: an answer from someone else during a trade cancels it and closes the window") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    c.destroy_cursor();
+    open_trade(c);
+    add_other(c);
+    const std::uint32_t me = c.world().player_id;
+    c.receive_zone_packet_for_test(net::encode_trade_request_ack({me, kOther}));
+    REQUIRE(rig.until([&] { return cancels_sent(rig).size() == 1; }));
+    const auto cancels = cancels_sent(rig);
+    CHECK(cancels[0].from_id == kOther);
+    CHECK(cancels[0].action == me);
+    CHECK_FALSE(c.trade()); // the server's trade with Partner is gone
+    // The open window made us busy: Other gets the original's busy tell.
+    CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::ChannelMessage) >= 1);
+}
+
+TEST_CASE("player trade: an answer nobody asked for opens nothing and is cancelled") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    add_other(c);
+    const std::uint32_t me = c.world().player_id;
+    c.receive_zone_packet_for_test(net::encode_trade_request_ack({me, kOther}));
+    REQUIRE(rig.until([&] { return cancels_sent(rig).size() == 1; }));
+    CHECK(cancels_sent(rig)[0].from_id == kOther);
+    CHECK_FALSE(c.trade());
+    rig.run_for(std::chrono::milliseconds(30));
+    CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::ChannelMessage) == 0); // not busy: no tell
+}
+
+TEST_CASE("player trade: an answer from someone else while ours waits is cancelled and ours still opens") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    add_partner(c);
+    add_other(c);
+    c.destroy_cursor();
+    c.give_to(kPartner);
+    REQUIRE(c.trade());
+    REQUIRE(c.trade()->requested);
+    const std::uint32_t me = c.world().player_id;
+    c.receive_zone_packet_for_test(net::encode_trade_request_ack({me, kOther}));
+    REQUIRE(rig.until([&] { return cancels_sent(rig).size() == 1; }));
+    CHECK(cancels_sent(rig)[0].from_id == kOther);
+    REQUIRE(c.trade());
+    CHECK(c.trade()->requested);
+    CHECK(c.trade()->partner_id == kPartner);
+
+    c.receive_zone_packet_for_test(net::encode_trade_request_ack({me, kPartner}));
+    REQUIRE(c.trade());
+    CHECK(c.trade()->open);
+    CHECK(cancels_sent(rig).size() == 1);
+}

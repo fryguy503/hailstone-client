@@ -44,9 +44,10 @@ struct ProjectileStyle {
     float area = 0.0f;           // a rain's reach (the spell's AE range)
 };
 
-// Detrimental direct damage (a current-HP effect below zero, no duration) on one target is a bolt, or a comet when
-// its name says it falls (comet, meteor, star, hail...); on an area round a target (target type 8) it is a rain.
-// Everything else (buffs, damage over time, lifetaps, point-blank areas) has none.
+// Detrimental direct damage (a current-HP effect below zero, no duration) on one target is a bolt (one the server
+// throws, target type 1, follows its missile), or a comet when its name says it falls (comet, meteor, star,
+// hail...); on an area round a target (target type 8) it is a rain. Everything else (buffs, damage over time,
+// lifetaps, point-blank areas) has none. Which of these are thrown is set_wanted's.
 ProjectileStyle projectile_style(const SpellData& spell);
 
 // An element's light: the colour its projectile lights the scene with (linear, about 1 at its brightest channel).
@@ -60,9 +61,11 @@ struct Projectile {
         Burst,
         Fizzle, // the landing never came
     };
+    std::uint32_t id = 0; // its own, from 1
     std::uint32_t spell = 0;
     std::uint32_t caster = 0, target = 0;
     ProjectileStyle style;
+    bool hidden = false; // an extension's look flies in its place: nothing of it is drawn, lit or shed
     Phase phase = Phase::Waiting;
     double arrive_at = 0.0;  // when it reaches the target (planned)
     double launch_at = 0.0;  // when it left
@@ -114,6 +117,11 @@ public:
     static constexpr double kBurst = 0.75, kCometBurst = 1.1, kFizzle = 0.35;
     static constexpr double kTrail = 0.16;         // seconds of path the trail keeps
 
+    // Which spells a projectile the server does not throw is thrown for (the game: those an extension gives a missile
+    // look; app::SpellBolts draws none of those itself). Not set: every one (the viewer, the tests).
+    using Wanted = std::function<bool(std::uint32_t spell)>;
+    void set_wanted(Wanted wanted) { wanted_ = std::move(wanted); }
+
     // Any cast's start (OP_BeginCast): remembered for a server missile of it.
     void cast_begun(std::uint32_t spell, const ProjectileStyle& style, std::uint32_t caster, double now);
     // The player's own cast at `target`: its projectile arrives `cast_seconds` from now.
@@ -135,6 +143,8 @@ public:
 
     void update(double now, const ProjectileWorld& world);
     void clear();
+    // Hides projectile `id` (Projectile::hidden) for the rest of its flight and burst.
+    void hide(std::uint32_t id);
 
     const std::vector<Projectile>& projectiles() const { return projectiles_; }
     const std::vector<ProjectileSpark>& sparks() const { return sparks_; }
@@ -162,6 +172,8 @@ private:
     };
     std::unordered_map<std::uint32_t, LastCast> last_cast_;
     std::uint32_t counter_ = 0;
+    std::uint32_t next_id_ = 0;
+    Wanted wanted_;
     std::optional<double> last_update_;
 };
 

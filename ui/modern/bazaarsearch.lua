@@ -30,6 +30,7 @@ local COMBOS = {
 
 local searched = false -- a search was asked for since the window opened (for the empty state)
 local lastDrawn = 0
+local lookupRevision
 local nameActive = false -- the name field had the keyboard last frame (Enter there searches)
 
 local function price(r)
@@ -123,6 +124,14 @@ local TABLE_OPTS = {
 }
 local function drawWindow(x, y, w, h, s)
   lastDrawn = ui.GetTime()
+  local lookup = W.Text(WINDOW, "Hailstone_BazaarLookupRevision")
+  if lookup ~= lookupRevision then
+    lookupRevision = lookup
+    if lookup ~= "" then
+      M.ResetSearch("bzs")
+      M.Refresh(WINDOW, LIST)
+    end
+  end
   local lh, btnH = M.Heights(s)
   local sideW = SIDE_W * s
 
@@ -165,7 +174,8 @@ local function drawWindow(x, y, w, h, s)
   tableNeedle = needle
   opts.filter = needle ~= "" and resultFilter or nil
   opts.filterKey = needle
-  opts.empty = searching and "Searching..." or (searched and "Nothing matches these filters." or "Set the filters and press Find Items.")
+  opts.empty = searching and "Searching..." or
+    ((searched or lookup ~= "") and "Nothing matches these filters." or "Set the filters and press Find Items.")
   local shownRows, _, sel = M.Table(WINDOW, LIST, rw, h - lh - 8 * s - barH, cols, opts)
 
   -- ---------------------------------------------------------------- the selected result

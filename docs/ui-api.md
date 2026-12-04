@@ -572,6 +572,37 @@ needs a new major and an explicit migration.
 The API version is independent of the Hailstone release and the plugin SDK ABI, and describes host support, not a
 server's. Flat `hs` bindings use the same guarded closures as the namespaced methods.
 
+API 1.16 adds two packaged artwork reads, both returning a texture, its pixel width and height, or nil.
+`API.assets.InterfaceImage(relativeUiPath)` searches the calling folder, selected interface and approved bases.
+It checks the file's size and modification time on each request for editable artwork.
+`API.assets.InterfaceImageByHash("assets/<64 lowercase SHA-256 hex>.png")` checks the caller's decoded PNG on first use
+against the SHA-256 of its little-endian uint32 width and height followed by its top-first RGBA8 pixels and serves that immutable image from the bounded texture cache. A removed or reloaded owner loses
+its grant. Eviction requires the next caller to resolve and verify the image again. Acquire a current texture
+for every frame. A missing file, mismatched digest or undecodable raster returns nil.
+
+`API.inventory.CanReuseItemRecord(reader)` identifies the host's `Item` reader. A slot painter can opt into
+the third output-table argument when `CanReuseItemRecord(API.inventory.Item)` returns true.
+An overridden reader continues to receive its usual slot and bag arguments.
+
+API 1.15 adds, for the QoL tab's Buff Slot Details (docs/dev-ui.md "QoL tab"):
+
+- `hs.UI.spells.SlotLines(id [, known])` (flat `hs.SpellSlotLines`): `rev, stml`: the spell's effect slot lines alone,
+  coloured as Spell Info's (the QoL tab's colours), joined by `<BR>` (`""` for none), at the player's level. `rev`
+  changes when the lines do; pass the last one back as `known` and only `rev` comes back while nothing changed, so a
+  tooltip asking every frame builds and allocates nothing. nil while `qol_buff_slot_details` is off (or the server's
+  `[qol] buff_slot_details` turns it off) or for an unknown spell.
+
+API 1.14 adds, for the QoL tab's map clicks (docs/dev-ui.md "QoL tab"):
+
+- `hs.UI.map.NpcAt(x, y, minimap [, radius])` (flat `hs.MapNpcAt`): the spawn id of the living NPC whose mark the zone
+  map (or, with `minimap`, the minimap) drew nearest that screen point this frame, within `radius` pixels (default 8);
+  nil when there is none, or the view shows another zone.
+- `hs.UI.map.ClickTarget(x, y, minimap [, radius])` (flat `hs.MapClickTarget`, the target capability): targets that
+  NPC. Returns `ok, why`; false while the player's switch or the server's `[qol]` turns the feature off, the
+  server's `[commands]` deny `/target`, or no mark is there.
+- `hs.UI.map.WalkTo(x, y, minimap [, radius])` (flat `hs.MapWalkTo`, the move capability): walks to that NPC, else to
+  the spot (the navigator; `/nav`'s rule applies). Returns `ok, why`.
+
 API 1.13 adds:
 
 - `procRate` and `procLevel` on `hs.DisplayItemData(n)`'s record: the proc's rate modifier (signed) and the level the
@@ -598,7 +629,7 @@ API 1.13 adds:
   ignored). The texts are shared by every character.
 - The `left` field of `hs.UI.spells.GemInfo` (flat `hs.GemInfo`): a memorized gem's recast time left in milliseconds,
   from the timer its cool-down overlay draws (0 when ready).
-- `hs.UI.spells.SpellDetails` (flat `hs.SpellDetails`) text follows the character's **Show extended spell data**
+- `hs.UI.spells.SpellDetails` (flat `hs.SpellDetails`) text follows the character's **Spell Slot Details**
   option (`show_extended_spell_data`, on by default): with it, recovery, recast, range, effect slots and the landing
   and wear-off messages follow the original's lines.
 - For the Hotbar Manager, in `hs.UI.hotbars`: `PageInfo(bar, page, slot [, into])` (any page's slot, without turning
@@ -649,7 +680,9 @@ API 1.13 adds:
   `ui.managed_frame_unregister(id)` and `ui.managed_frames()` (an add-on's own frames in the manager);
   `ui.managed_frame_settings(id)` (the player's choices for one); `ui.managed_frame_set_settings(key, values)` (the
   built-in interface only); `ui.managed_frame_publish_rect(id, x, y, width, height)` and
-  `ui.managed_frame_rect(key)` (a drawn frame's rectangle, for another to attach to); `ui.managed_frame_open(id)`
+  `ui.managed_frame_rect(key)` (a drawn frame's rectangle, for another to attach to); `ui.managed_frame_revision(id)`
+  (the active registration's identifier and the settings revision, to keep a settings table until either changes;
+  with no argument, a revision for the registry); `ui.managed_frame_open(id)`
   (opens the manager on the add-on frame's **Add-on Settings** page, the `UnitFrameManager` `addon.settings`
   section). The built-in interface's side of that request is its own: `ui.window(name, draw, true)`, a third
   argument only the built-in interface's `Unit Frame Manager` window may give, makes that window the presenter
@@ -807,6 +840,32 @@ fields).
 
 Limits: 128 registrations per VM, 16 per source, 16 per method. After 8 nested hooked calls, calls use the original
 method. Hooks do not cross independent script/plugin Lua states.
+
+## Trader item lookups
+
+UI API 1.17 adds `hs.UI.inventory.LookupTraderItem(slot)`, the same lookup as Ctrl+Shift+left-click in the Trader window.
+Pass a 0-based Trader slot index, matching the suffix in `BZR_BazaarSlot0`, `BZR_BazaarSlot1`, and so on.
+The call requires `actions`. It returns true when it opens Bazaar Search and submits the clicked item's name
+with the default filters. It returns false if Trader is closed, the slot has no current item, or a search is
+already running. Wait for `hs.UI.windows.ChildState("BazaarSearchWnd", "BZR_QueryButton")` to report enabled
+before reading the results in `BZR_ItemList` with `hs.UI.windows.ListInfo` and `hs.UI.windows.ListRow`.
+
+## Network and rendering telemetry
+
+UI API 1.18 adds `hs.UI.network.Stats()` for compact network meters. The seven return values, in order, are
+`pingMs, incomingLossPct, jitterMs, fps, frameMs, sessionEpoch, networkSample`. Unavailable values are nil.
+
+- Ping is the most recent measured round trip from a UDP send to its reliable acknowledgment or periodic
+  session-stat reply. The local send buffer's wait is excluded.
+  Jitter is smoothed absolute variation between successive RTTs from reliable acknowledgments and needs at least two.
+- Incoming loss is the percentage of server datagrams missing on this session, estimated from the cumulative
+  counters in the latest session-stat exchange. The zone's regular exchange runs every 30 seconds.
+- FPS counts real frames successfully presented over a short sample. Frame time is the latest interval between
+  those frames in milliseconds. Generated frames and the frequency of Lua HUD redraws do not affect the count.
+- The opaque session epoch changes when the zone connection changes. The sample number changes on each new RTT.
+  A history display can use the epoch to clear old data and the sample number to skip duplicate readings.
+
+Reading the metrics sends no requests. Network values are only available while the zone connection is active.
 
 ## Adding a new client feature
 

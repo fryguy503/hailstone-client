@@ -57,7 +57,6 @@ void write_set(IniFile& ini, const BoxSet& set) {
     ini.set_int(section, "delay", set.delay);
     ini.set_int(section, "max_loading", set.max_loading);
     ini.set_int(section, "launcher", set.launcher ? 1 : 0);
-    ini.set_int(section, "arrange", set.arrange ? 1 : 0);
     ini.set_int(section, "background_fps", set.background_fps);
     ini.set_int(section, "relaunch", set.relaunch ? 1 : 0);
     for (std::size_t i = 0; i < set.entries.size(); ++i) {
@@ -80,7 +79,6 @@ std::optional<BoxSet> read_set(const IniFile& ini, const std::string& section) {
     set.delay = std::clamp(ini.get_int(section, "delay", set.delay), 0, kBoxMaxDelay);
     set.max_loading = std::clamp(ini.get_int(section, "max_loading", set.max_loading), 1, kBoxMaxLoading);
     set.launcher = ini.get_int(section, "launcher", 0) != 0;
-    set.arrange = ini.get_int(section, "arrange", 0) != 0;
     set.background_fps = std::clamp(ini.get_int(section, "background_fps", 0), -1, 1000);
     set.relaunch = ini.get_int(section, "relaunch", 0) != 0;
     // entry1, entry2 ... in order; a gap ends them

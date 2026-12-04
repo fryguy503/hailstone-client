@@ -294,7 +294,7 @@ local fades = {}
 -- A window's opacity this frame: its own Opacity setting times the Options window's Window Transparency, or with
 -- the window's Fades box ticked (hud.fades.<window>) the Fade-to Transparency once the mouse has been away for the
 -- Fade Delay, eased over the Fade Duration either way, as CXWnd::OnProcessFrame fades a window with Fades on.
-local function windowAlpha(key, k, layout, appearance)
+local function windowAlpha(key, k, layout, appearance, ownOpacity)
   if appearance and appearance.editing then return 1 end
   local g, now = fadeSettings(), ui.GetTime()
   local f = fades[key]
@@ -303,7 +303,7 @@ local function windowAlpha(key, k, layout, appearance)
     fades[key] = f
   end
   local target = g.alpha
-  local opacity = appearance and appearance.opacity or num(k.alpha, 1.0)
+  local opacity = ownOpacity or (appearance and appearance.opacity) or num(k.alpha, 1.0)
   local fade = appearance and appearance.fade
   if fade == nil then fade = Setting(k.fades) == "1" end
   if fade and not layout then
@@ -549,6 +549,7 @@ end
 --                                title bar is drawn and the frame is as tall as it (opts.titleHeight, design pixels);
 --                                the body draws the title bar itself (the frame does not draw one)
 --   opts.titleHeight = 26        the title bar's height in design pixels (a rolled up frame's height)
+--   opts.allowSmall = true       a fixed-size frame can be shorter than ImGui's default minimum height
 --   body(x, y, w, h, s)          draws into the frame's screen rectangle
 function hud.Window(screen, title, opts, body)
   opts.screen = screen
@@ -644,7 +645,7 @@ function hud.Window(screen, title, opts, body)
   if opts.behindEditor then flags = flags | ui.WindowFlags.NoBringToFrontOnFocus end
   -- a rolled up frame is a title bar, and shorter than ImGui's smallest window (its WindowMinSize): it may be one
   -- (its size is set here every frame, so the auto-resize has nothing to do)
-  if rolled then flags = flags | ui.WindowFlags.AlwaysAutoResize end
+  if rolled or opts.allowSmall then flags = flags | ui.WindowFlags.AlwaysAutoResize end
 
   local alpha = windowAlpha(key, k, layout, opts.appearance)
   noteRect(key, x, y, w, h)
@@ -810,12 +811,14 @@ end
 --   opts.key                     the place's key when one script draws several windows of one screen name
 --   opts.resizable = { minW, minH }   resized from its right and bottom edges (hud.size.<window>, design pixels);
 --                                body gets the current contents' size
+--   opts.managedSettings(key) -> settings, reset revision   per-window palette, opacity, and position lock
 -- A resizable dialog's bottom-right corner resizes it as its edges do; its scale (hud.scale.<window>, text and all)
 -- is the right-click menu's slider, or Ctrl+mouse wheel over it. A dialog with a close box also
 -- has a roll-up button beside it (and a double click on its title bar): rolled up, only the title bar is drawn
 -- (hud.rolled.<window>, kept until it is unrolled, closing and opening it again included).
---   body(x, y, w, h, s)          draws the contents at that screen rectangle
+--   body(x, y, w, h, s [, settings, colors])   draws the contents at that screen rectangle
 local dialogLayoutGeneration = {}
+local dialogResetRevision = {}
 function hud.Dialog(screen, title, opts, body)
   local key = opts.key or screen
   local shown, sx, sy = gameShown(screen)
@@ -826,6 +829,15 @@ function hud.Dialog(screen, title, opts, body)
   local generation = API.layoutProfiles and API.layoutProfiles.Generation and API.layoutProfiles.Generation() or 0
   local restored = generation ~= (dialogLayoutGeneration[key] or 0)
   dialogLayoutGeneration[key] = generation
+  local managed, colors
+  if opts.managedSettings then
+    local resetRevision
+    managed, resetRevision = opts.managedSettings(key)
+    restored = restored or resetRevision ~= (dialogResetRevision[key] or 0)
+    dialogResetRevision[key] = resetRevision
+    colors = T.WindowColors(managed.theme)
+  end
+  local locked = managed and managed.positionLocked
   local io = ui.GetIO()
   local ownScale = num(k.scale, 1.0)
   local s = (io.uiScale or 1) * ownScale
@@ -864,7 +876,7 @@ function hud.Dialog(screen, title, opts, body)
   -- this frame (before Begin) is snapped and kept. ImGui works the drag out from the mouse each frame, not from the
   -- last place, so the snapping does not hold it back.
   local snapped = false
-  local g = snap.Grid()
+  local g = not locked and snap.Grid()
   if g and not reset and not restored and not testPos then
     snapped = true
     local rx, ry, rw, rh = ui.FindWindowRect(k.id)
@@ -891,12 +903,13 @@ function hud.Dialog(screen, title, opts, body)
     ui.SetNextWindowSize(math.min((savedW or dw) * s, io.width), math.min((savedH or dh) * s, io.height),
       ui.Cond.Always)
   end
-  local alpha = windowAlpha(key, k, false)
-  style.Push()
+  local alpha = windowAlpha(key, k, false, nil, managed and managed.opacity / 100)
+  style.Push(colors)
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 10 * s, 8 * s)
   ui.PushStyleVar(ui.StyleVar.Alpha, alpha)
   local flags = ui.WindowFlags.NoSavedSettings | ui.WindowFlags.NoResize
       | ui.WindowFlags.NoScrollbar | ui.WindowFlags.NoScrollWithMouse
+  if locked then flags = flags | ui.WindowFlags.NoMove end
   if not opts.resizable then flags = flags | ui.WindowFlags.AlwaysAutoResize end
   -- the roll-up: ImGui's collapse button beside the close box, the state kept in the setting (applied every frame,
   -- so a click or a double click on the title bar, which ImGui applies after it, still toggles it)
@@ -908,8 +921,10 @@ function hud.Dialog(screen, title, opts, body)
   else
     flags = flags | ui.WindowFlags.NoCollapse
   end
-  local gameTitle = API.windows.Title(screen)
-  if gameTitle and gameTitle ~= "" and not opts.keepTitle then title = gameTitle end
+  if not opts.keepTitle then
+    local gameTitle = API.windows.Title(screen)
+    if gameTitle and gameTitle ~= "" then title = gameTitle end
+  end
   local failure = nil
   local visible, open = ui.Begin(windowName(k, title), opts.closable ~= false or nil, flags, rollable)
   if opts.closable == false then open = true
@@ -922,19 +937,19 @@ function hud.Dialog(screen, title, opts, body)
     local ww, wh = ui.GetWindowSize()
     noteRect(key, wx, wy, ww, wh)
   end
-  if not restored and (math.abs(wx - x) >= 1 or math.abs(wy - y) >= 1) then
+  if not restored and not locked and (math.abs(wx - x) >= 1 or math.abs(wy - y) >= 1) then
     ui.SetSetting(k.pos, string.format("%d,%d", math.floor(wx), math.floor(wy)))
   end
   if visible then
     do -- an opaque layer of the window colour: the scene, and the text of windows behind, showed through the window
       -- colour alone; the Opacity setting fades it with the rest
       local ww, wh = ui.GetWindowSize()
-      local wc = T.color.window
+      local wc = (colors or T.color).window
       ui.DrawRectFilled(wx, wy, wx + ww, wy + wh, wc[1], wc[2], wc[3], alpha, 8)
     end
     -- fields, check boxes, combo boxes and buttons outlined in the palette's frameBorder (3:1 against the window), the
     -- window's own edge keeping its hairline
-    local fb = T.color.frameBorder
+    local fb = (colors or T.color).frameBorder
     ui.PushStyleColor(ui.Col.Border, fb[1], fb[2], fb[3], fb[4])
     ui.PushStyleVar(ui.StyleVar.FrameBorderSize, 1)
     ui.PushStyleVar(ui.StyleVar.Alpha, alpha) -- the contents fade with the window (not its menu, below)
@@ -948,10 +963,10 @@ function hud.Dialog(screen, title, opts, body)
       w = math.max(w, opts.resizable[1] * s)
       h = math.max(h, opts.resizable[2] * s)
     end
-    local ok, err = pcall(body, cx, cy, w, h, s)
+    local ok, err = pcall(body, cx, cy, w, h, s, managed, colors)
     if not ok then failure = err end
     ui.SetCursorPos(cpx, cpy)
-    local c = T.color.accent
+    local c = (colors or T.color).accent
     local windowHovered = ui.IsWindowHovered(ui.HoveredFlags.ChildWindows)
     if opts.resizable then
       -- the right and bottom edges, below the title bar and short of the corner, and the corner grip change its size

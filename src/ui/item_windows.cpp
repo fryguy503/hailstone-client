@@ -184,8 +184,9 @@ std::string weight_text(std::int32_t tenths) { return std::format("{}.{}", tenth
 } // namespace
 
 std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFormatter& format_flags,
-                                         const game::ItemDescriptionAppender& description_append,
-                                         const game::ItemDisplayContext& effect_context) {
+                                        const game::ItemDescriptionAppender& description_append,
+                                        const game::ItemDisplayContext& effect_context,
+                                        bool show_item_id) {
     std::vector<std::string> out;
     // Flags (CItemDisplayWnd_CreateItemFlagsString).
     std::string flags;
@@ -287,7 +288,6 @@ std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFo
     if (it.favor != 0) out.push_back(std::format("Personal Tribute: {} favor{}", it.favor, per_item));
     if (it.guild_favor != 0) out.push_back(std::format("Guild Tribute: {} favor{}", it.guild_favor, per_item));
     if (!it.lore.empty() && it.lore != it.name && it.lore[0] != '*') out.push_back("Lore: " + it.lore);
-    out.push_back(std::format("Item ID: {}", it.id));
     if (description_append)
         if (auto text = description_append(it); text && !text->empty()) {
             // The fallback draws plain lines with TextUnformatted, so markup
@@ -301,6 +301,7 @@ std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFo
                 if ((*text)[end] == '\r' && start < text->size() && (*text)[start] == '\n') ++start;
             }
         }
+    if (show_item_id) out.push_back(std::format("Item ID: {}", it.id));
 
     return out;
 }
@@ -527,7 +528,8 @@ ItemWindowsActions item_windows(ItemWindowsState& state, const ItemWindowsInput&
             ImGui::SameLine();
             ImGui::BeginGroup();
             ImGui::TextColored(kGold, "%s", it.name.c_str());
-            for (const auto& line : item_info_lines(it, in.item_flags, in.item_description_append, in.item_effect_context))
+            for (const auto& line : item_info_lines(it, in.item_flags, in.item_description_append,
+                                                    in.item_effect_context, in.show_item_id))
                 ImGui::TextUnformatted(line.c_str());
             ImGui::EndGroup();
         }

@@ -8,7 +8,6 @@
 local API = hs.UI
 local style = dofile("lib/style.lua")
 local T = dofile("lib/theme.lua")
-local UF = dofile("lib/unit_frames.lua")
 local C = T.color
 
 -- A game row's colour made readable on this UI's panel: one too close to the panel's brightness (the spell menu's
@@ -140,6 +139,7 @@ local cascadeShownBefore = false
 local openedAt = nil
 
 local function inRect(mx, my, r) return r and mx >= r[1] and mx < r[3] and my >= r[2] and my < r[4] end
+local function cascadeText(text) return text == "Combat Abilities" and "Discipline Window" or text or "" end
 
 ui.window("EQ Menu", function()
   if not (API.session.UiReady or API.session.InGame)() then return end
@@ -151,11 +151,6 @@ ui.window("EQ Menu", function()
     return
   end
   local management = API.serverManagement
-  if API.session.InGame() then
-    local items = menus[1].items
-    items[#items + 1] = { kind = "separator" }
-    items[#items + 1] = { kind = "unitframes", text = "Unit Frame Manager" }
-  end
   if management and management.Available() then
     local items = menus[1].items
     items[#items + 1] = { kind = "separator" }
@@ -190,7 +185,7 @@ ui.window("EQ Menu", function()
     for _, item in ipairs(menu.items) do
       if item.kind == "separator" then h = h + SEP
       else
-        textW = math.max(textW, (ui.CalcTextSize(item.text or "")))
+        textW = math.max(textW, (ui.CalcTextSize(cascadeText(item.text))))
         h = h + ROW
       end
     end
@@ -248,15 +243,16 @@ ui.window("EQ Menu", function()
             ui.DrawRectFilled(rx0, ry0 + 7 * s, rx0 + 3 * s, ry1 - 7 * s, C.accent[1], C.accent[2], C.accent[3], fade, 2 * s)
           end
           local ic = (not enabled and C.faint) or (lit and C.accent) or C.muted
-          icons.Draw(item.text, rx0 + PADX / 2 + 6 * s + ICON / 2, (ry0 + ry1) / 2, ICON, ic, (enabled and 1 or 0.5) * fade)
+          local text = cascadeText(item.text)
+          icons.Draw(text, rx0 + PADX / 2 + 6 * s + ICON / 2, (ry0 + ry1) / 2, ICON, ic, (enabled and 1 or 0.5) * fade)
           local c = (not enabled and C.faint) or (lit and C.text) or C.text
           local _, th = ui.CalcTextSize("Ag")
-          T.Text(rx0 + PADX / 2 + 6 * s + ICON + 12 * s, ry0 + (ROW - th) / 2, item.text or "", c, T.font.normal, nil, fade)
+          T.Text(rx0 + PADX / 2 + 6 * s + ICON + 12 * s, ry0 + (ROW - th) / 2, text, c, T.font.normal, nil, fade)
           if item.kind == "submenu" then
             chevron(rx1 - 12 * s, (ry0 + ry1) / 2, 4 * s, lit and C.accent or C.faint, (enabled and 1 or 0.4) * fade)
           end
           -- hovering a row tells the game: a submenu row opens its submenu, another row closes this menu's
-          if hov and enabled and item.kind ~= "management" and item.kind ~= "unitframes" and cascadeHovered[m] ~= i then
+          if hov and enabled and item.kind ~= "management" and cascadeHovered[m] ~= i then
             cascadeHovered[m] = i
             for k = m + 1, #menus do cascadeHovered[k] = nil end
             API.menus.CascadeHover(m, i)
@@ -264,9 +260,6 @@ ui.window("EQ Menu", function()
           if clicked and enabled then
             if item.kind == "management" then
               management.Open()
-              API.menus.CascadeClose()
-            elseif item.kind == "unitframes" then
-              UF.Open()
               API.menus.CascadeClose()
             else API.menus.CascadeClick(m, i) end
           end

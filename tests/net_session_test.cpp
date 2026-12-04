@@ -470,6 +470,7 @@ struct FakeServer {
     std::uint16_t last_cumulative_ack = 0xffff;
     int reliable_from_client = 0;
     int datagrams = 0; // decoded datagrams from the client, handshake excluded
+    bool answer_connection_stats = false;
 
     FakeServer() {
         std::string err;
@@ -531,6 +532,15 @@ struct FakeServer {
             last_cumulative_ack = seq;
         } else if (op == soe::op::OutOfOrderAck) {
             acked.insert(seq);
+        } else if (op == soe::op::SessionStatRequest && answer_connection_stats) {
+            ByteWriter reply;
+            reply.le<std::uint8_t>(0);
+            reply.le<std::uint8_t>(soe::op::SessionStatResponse);
+            reply.be<std::uint16_t>(seq);
+            reply.zeros(20);
+            reply.be<std::uint64_t>(100);
+            reply.be<std::uint64_t>(static_cast<std::uint64_t>(datagrams));
+            send(reply.take());
         } else if (op == soe::op::Packet) {
             if (reliable_from_client++ == 0 && drop_first_reliable) return;
             std::vector<Bytes> out;
@@ -670,6 +680,90 @@ TEST_CASE("session: reconnect clears a previous peer-disconnect receipt") {
     session->update();
     CHECK(session->state() == SessionState::Disconnected);
     CHECK_FALSE(session->peer_disconnected());
+}
+
+TEST_CASE("session loopback: the HUD measures passive latency and resets on reconnect") {
+    using namespace std::chrono_literals;
+    FakeServer server;
+    server.answer_connection_stats = true;
+    test::ManualClock clock;
+    clock.hold();
+    SessionOptions options;
+    options.clock = clock.source();
+    options.stat_interval = 500ms;
+    auto session = Session::create(options);
+    auto tick_until = [&](FakeServer& peer, auto ready) {
+        const auto deadline = std::chrono::steady_clock::now() + 8s;
+        while (!ready() && std::chrono::steady_clock::now() < deadline) {
+            peer.poll(false);
+            session->update();
+            std::this_thread::sleep_for(1ms);
+        }
+        REQUIRE(ready());
+    };
+
+    session->connect("127.0.0.1", server.port());
+    tick_until(server, [&] { return session->state() == SessionState::Connected; });
+    const auto epoch = session->stats().network.epoch;
+    CHECK(epoch != 0);
+    CHECK_FALSE(session->stats().network.ping_ms);
+    CHECK_FALSE(session->stats().incoming_loss_percent());
+    CHECK(server.datagrams == 0);
+
+    session->send(AppPacket(0x4242, str("first")), true);
+    session->update();
+    clock.advance(options.hold_time - 1ms);
+    session->update();
+    server.poll(false);
+    CHECK(server.datagrams == 0);
+    clock.advance(1ms);
+    session->update();
+    clock.advance(10ms);
+    tick_until(server, [&] { return session->stats().network.revision == 1; });
+    CHECK(session->stats().network.ping_ms == 10);
+    CHECK_FALSE(session->stats().network.jitter_ms);
+
+    session->send(AppPacket(0x4243, str("second")), true);
+    session->update();
+    session->send(AppPacket(0x4244, str("combined")), false);
+    clock.advance(options.hold_time);
+    session->update();
+    clock.advance(30ms);
+    tick_until(server, [&] { return session->stats().network.revision == 2; });
+    CHECK(session->stats().network.ping_ms == 30);
+    CHECK(session->stats().network.jitter_ms == 20.0f);
+    CHECK(server.received.size() == 3);
+    CHECK(server.datagrams == 2);
+
+    clock.advance(options.stat_interval - options.hold_time * 2 - 40ms);
+    session->update();
+    clock.advance(options.hold_time);
+    session->update();
+    clock.advance(23ms);
+    tick_until(server, [&] { return session->stats().network.revision == 3; });
+    CHECK(session->stats().network.ping_ms == 23);
+    CHECK(session->stats().ping_last == options.hold_time.count() + 23); // the original /netstats path
+    REQUIRE(session->stats().incoming_loss_percent());
+    CHECK(server.datagrams == 3);
+
+    FakeServer next_zone;
+    session->connect("127.0.0.1", next_zone.port());
+    CHECK(session->stats().network.epoch == 0);
+    tick_until(next_zone, [&] { return session->state() == SessionState::Connected; });
+    CHECK(session->stats().network.epoch != epoch);
+    CHECK(session->stats().network.revision == 0);
+    CHECK_FALSE(session->stats().network.ping_ms);
+    CHECK_FALSE(session->stats().network.jitter_ms);
+}
+
+TEST_CASE("session stats: incoming loss is unavailable without server counts and bounded with them") {
+    SessionStats stats;
+    CHECK_FALSE(stats.incoming_loss_percent());
+    stats.sync_their_sent = 1000;
+    stats.sync_our_received = 980;
+    CHECK(stats.incoming_loss_percent() == 2.0);
+    stats.sync_our_received = 1001; // snapshots can straddle the response or duplicate traffic
+    CHECK(stats.incoming_loss_percent() == 0.0);
 }
 
 TEST_CASE("session loopback: handshake, resend in both directions, fragment reassembly") {

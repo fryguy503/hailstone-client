@@ -82,6 +82,13 @@ struct SessionOptions {
     std::function<void(bool sent, std::span<const std::byte> packet)> trace;
 };
 
+// Passive gameplay HUD measurements. Epoch is zero outside an active connection.
+struct SessionNetworkSample {
+    std::uint64_t epoch = 0, revision = 0;
+    std::optional<std::int32_t> ping_ms;
+    std::optional<float> jitter_ms;
+};
+
 // The session's traffic since it connected (the performance window; the same counters as the closing report).
 struct SessionStats {
     std::uint64_t datagrams_sent = 0, datagrams_received = 0;
@@ -100,6 +107,10 @@ struct SessionStats {
     std::int32_t ping_count = 0;
     // At the last reply: our datagram counts then, and the server's own as it carried them.
     std::uint64_t sync_our_sent = 0, sync_our_received = 0, sync_their_sent = 0, sync_their_received = 0;
+    SessionNetworkSample network;
+
+    // Estimated cumulative loss on the server-to-client direction, when measured.
+    std::optional<double> incoming_loss_percent() const;
 };
 
 class Session {

@@ -585,6 +585,10 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     in.box.sets.sets[0].entries.push_back({"alt", "", "", "", true, false});
     CHECK_FALSE(ui::box_ready(in)); // alt has no saved password
     CHECK(ui::box_missing_passwords(in) == std::vector<std::string>{"alt"});
+    // the in-game Box Set window asks only for the entries ticked there
+    CHECK(ui::box_missing_passwords(in, in.box.sets.sets[0], {0}).empty());
+    CHECK(ui::box_missing_passwords(in, in.box.sets.sets[0], {0, 1}) == std::vector<std::string>{"alt"});
+    CHECK(ui::box_missing_passwords(in, in.box.sets.sets[0], {7}).empty()); // no such entry
     in.box.sets.sets[0].entries[1].on = false; // left out: it can play
     CHECK(ui::box_ready(in));
     in.box_launching = true;
@@ -670,6 +674,117 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(keyring.size() == 1);
     REQUIRE(ui::delete_login_profile(out, cfg));
     CHECK(keyring.size() == 0);
+}
+
+TEST_CASE("Login accounts: the box set's New account adds an account and its character without a login") {
+    using namespace hailstone;
+    TempServers servers;
+    Config cfg;
+    platform::MemoryCredentials keyring;
+    ui::LoginView in;
+    in.credentials = &keyring;
+    ui::load_login_settings(in, cfg, servers.path);
+    in.name = "Box Server";
+    in.host = "play.example.org";
+    in.port = 5998;
+    REQUIRE(ui::store_login_settings(in, cfg));
+    auto& b = in.box;
+    auto add = [&](std::string user, std::string pw, std::string world, std::string character) {
+        b.new_username = std::move(user);
+        b.new_password = std::move(pw);
+        b.new_world = std::move(world);
+        b.new_character = std::move(character);
+        return ui::box_add_account(in);
+    };
+    CHECK(add("alt", "pw", "World A", "Altchar") == "Pick a set first, or make one.");
+    CHECK(b.new_password.empty()); // wiped, refused or not
+    BoxSet set;
+    set.name = "Raid";
+    b.sets.sets = {set};
+    b.selected = 0;
+    CHECK_FALSE(add("", "pw", "", "").empty());
+    CHECK_FALSE(add("bad|name", "pw", "", "").empty());
+    CHECK_FALSE(add("alt", "pw", "World A", "Two Words").empty());
+    CHECK(add("alt", "", "World A", "Altchar") == "Type the account's password: its box window logs in with it.");
+    in.worlds = {"World A", "World B"};
+    CHECK(add("alt", "pw", "", "Altchar") == "Pick the world Altchar is on.");
+    CHECK(keyring.size() == 0); // nothing taken while refused
+
+    // added: the account saved with its password in the keyring, the character unchecked, the entry playing it
+    CHECK(add(" alt ", "pw", "World A", "Altchar") == "");
+    CHECK(keyring.load("play.example.org:5998", "alt") == std::optional<std::string>("pw"));
+    REQUIRE(in.accounts.size() == 1);
+    CHECK(in.accounts[0].username == "alt");
+    CHECK(in.accounts[0].save_password);
+    CHECK(in.accounts[0].character == "Altchar");
+    REQUIRE(in.accounts[0].characters.size() == 1);
+    CHECK(in.accounts[0].characters[0].unchecked());
+    REQUIRE(b.sets.sets[0].entries.size() == 1);
+    CHECK(b.sets.sets[0].entries[0].username == "alt");
+    CHECK(b.sets.sets[0].entries[0].world == "World A");
+    CHECK(b.sets.sets[0].entries[0].character == "Altchar");
+    CHECK(b.new_username.empty());
+    CHECK(ui::quick_characters(in).empty()); // not listed until a character select shows it
+    CHECK(ui::box_missing_passwords(in).empty());
+
+    // the same account again, its password saved already: another character, the entry plays it
+    CHECK(add("ALT", "", "World B", "Other") == "");
+    REQUIRE(in.accounts.size() == 1);
+    CHECK(in.accounts[0].characters.size() == 2);
+    CHECK(in.accounts[0].character == "Altchar"); // (the one it played stays its own)
+    REQUIRE(b.sets.sets[0].entries.size() == 1);
+    CHECK(b.sets.sets[0].entries[0].character == "Other");
+    CHECK(b.sets.sets[0].entries[0].world == "World B");
+    // no character: the entry stops at character select; the server's only world needs no pick
+    in.worlds = {"World A"};
+    CHECK(add("third", "pw3", "", "Solo") == "");
+    CHECK(b.sets.sets[0].entries.back().world == "World A");
+    CHECK(add("fourth", "pw4", "", "") == "");
+    CHECK(b.sets.sets[0].entries.back().character.empty());
+    // the login fields' own account keeps the password the card saved
+    in.username = "fifth";
+    in.save_password = false;
+    CHECK(add("fifth", "pw5", "World A", "Fifthchar") == "");
+    CHECK(in.save_password);
+
+    // saved and read again: the unchecked character is still unchecked
+    REQUIRE(ui::store_login_settings(in, cfg));
+    CHECK(keyring.load("play.example.org:5998", "fifth") == std::optional<std::string>("pw5"));
+    CHECK(save_box_sets("box-server", b.sets, servers.path));
+    ui::LoginView out;
+    out.credentials = &keyring;
+    ui::load_login_settings(out, cfg, servers.path);
+    const SavedAccount* alt = nullptr;
+    for (const auto& a : out.accounts)
+        if (a.username == "alt") alt = &a;
+    REQUIRE(alt);
+    REQUIRE(alt->characters.size() == 2);
+    CHECK(alt->characters[0].unchecked());
+    CHECK(alt->save_password);
+    REQUIRE(out.box.sets.sets.size() == 1);
+    CHECK(out.box.sets.sets[0].entries.size() == 4);
+    // the account's character select replaces World A's list: the real one is checked, a mistyped one goes
+    CHECK(note_account_characters("box-server", "alt", "World A", {{"Altchar", "", 20, "WAR"}}, servers.path));
+    CHECK(note_account_characters("box-server", "third", "World A", {{"Real", "", 5, "CLR"}}, servers.path));
+    ui::LoginView again;
+    again.credentials = &keyring;
+    ui::load_login_settings(again, cfg, servers.path);
+    for (const auto& a : again.accounts) {
+        if (a.username == "alt") {
+            REQUIRE(a.characters.size() == 2);
+            for (const auto& c : a.characters) {
+                if (c.name == "Altchar") {
+                    CHECK_FALSE(c.unchecked());
+                    CHECK(c.level == 20);
+                } else {
+                    CHECK(c.unchecked()); // (World B's is not checked by World A's list)
+                }
+            }
+        } else if (a.username == "third") {
+            REQUIRE(a.characters.size() == 1);
+            CHECK(a.characters[0].name == "Real"); // "Solo" was not on the account
+        }
+    }
 }
 
 TEST_CASE("Login accounts: the worlds the login server listed, for the World lists") {

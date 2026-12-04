@@ -156,10 +156,11 @@ std::set<std::string> pack_contents(const fs::path& pack_dir) {
     return out;
 }
 
-std::vector<FileKind> missing_files(const TextureInfo& info, bool maps, const std::set<std::string>& contents) {
+std::vector<FileKind> missing_files(const TextureInfo& info, bool maps, const std::set<std::string>& contents,
+                                    bool material) {
     std::vector<FileKind> out;
     const std::string base = hash_name(info.hash);
-    for (FileKind k : pack_files(info, maps))
+    for (FileKind k : pack_files(info, maps, material))
         if (!contents.contains(base + std::string(suffix(k)))) out.push_back(k);
     return out;
 }
@@ -335,7 +336,9 @@ void PackJob::run() {
             const auto recorded = material_record_.find(t.hash);
             const bool redo = tile ? recorded == material_record_.end() || recorded->second != tile->signature
                                    : recorded != material_record_.end();
-            auto files = redo ? pack_files(t, options_.settings.maps) : missing_files(t, options_.settings.maps, contents);
+            // (A pack made before height maps gains only them.)
+            auto files = redo ? pack_files(t, options_.settings.maps, tile != nullptr)
+                              : missing_files(t, options_.settings.maps, contents, tile != nullptr);
             if (files.empty()) {
                 ++complete;
                 continue;
@@ -562,6 +565,12 @@ void PackJob::encoder(unsigned index, unsigned count) {
         }
         item->outputs = {};
         item->sources.reset();
+        // A texture no longer made from materials keeps no height map of the tile it was (the zones would draw the
+        // new picture in that relief).
+        if (!item->material && error.empty() && !cancel_ && !item->files.empty()) {
+            std::error_code ec;
+            fs::remove(dir / (base + std::string(suffix(FileKind::Height)) + ".dds"), ec);
+        }
         std::unique_lock lock(mutex_);
         release_bytes(item->bytes);
         if (!error.empty()) {

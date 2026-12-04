@@ -1,0 +1,171 @@
+// A folder of MPQ archives (assets/mpq/mpq_archive_set.h, docs/formats/mpq.md "Archive order"): the search order,
+// reading through it with delete markers, archives that do not open, and the process's folder (the texture
+// pack's m2/assets.txt), opened on first use.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "assets/mpq/mpq_archive_set.h"
+#include "core/path_utf8.h"
+#include "mpq/mpq_writer.h"
+#include "scratch_dir.h"
+
+using namespace hailstone;
+using namespace hailstone::assets;
+using namespace hailstone::test;
+
+namespace {
+
+void write_file(const std::filesystem::path& p, const std::vector<std::byte>& bytes) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// The paths, relative to `data`, '/' between folders.
+std::vector<std::string> relative(const std::vector<std::filesystem::path>& paths, const std::filesystem::path& data) {
+    std::vector<std::string> out;
+    for (const auto& p : paths) out.push_back(generic_path_utf8(std::filesystem::relative(p, data)));
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("MPQ archive set: the patches first, then the base archives in the client's order, then the others") {
+    test::ScratchDir dir("mpq_order");
+    const auto data = dir.path() / "Data";
+    for (const char* name : {"common.MPQ", "common-2.MPQ", "expansion.MPQ", "lichking.MPQ", "patch.MPQ", "Patch-2.mpq",
+                             "patch-3.MPQ", "patch-A.MPQ", "mymodels.MPQ", "aaa.MPQ", "readme.txt", "enUS/locale-enUS.MPQ",
+                             "enUS/patch-enUS.MPQ", "enUS/patch-enUS-2.MPQ", "enUS/patch-enUS-3.MPQ", "enUS/extra.MPQ",
+                             "deDE/locale-deDE.MPQ", "deDE/patch-deDE-9.MPQ"})
+        write_file(data / name, {});
+
+    CHECK(mpq_locales(data) == std::vector<std::string>{"deDE", "enUS"});
+    REQUIRE(mpq_data_folder(dir.path()));
+    CHECK(*mpq_data_folder(dir.path()) == data);
+    CHECK(*mpq_data_folder(data) == data); // a folder without a Data child is itself the data folder
+
+    CHECK(relative(mpq_search_order(data, "enUS"), data) ==
+          std::vector<std::string>{"patch-A.MPQ", "patch-3.MPQ", "Patch-2.mpq", "enUS/patch-enUS-3.MPQ",
+                                   "enUS/patch-enUS-2.MPQ", "patch.MPQ", "enUS/patch-enUS.MPQ", "expansion.MPQ",
+                                   "lichking.MPQ", "common.MPQ", "common-2.MPQ", "enUS/locale-enUS.MPQ", "aaa.MPQ",
+                                   "enUS/extra.MPQ", "mymodels.MPQ"});
+    // Without a locale, the locale folders' archives are not searched.
+    CHECK(relative(mpq_search_order(data, ""), data) ==
+          std::vector<std::string>{"patch-A.MPQ", "patch-3.MPQ", "Patch-2.mpq", "patch.MPQ", "expansion.MPQ",
+                                   "lichking.MPQ", "common.MPQ", "common-2.MPQ", "aaa.MPQ", "mymodels.MPQ"});
+}
+
+TEST_CASE("MPQ archive set: a name reads from the first archive that has it; a delete marker hides the rest") {
+    test::ScratchDir dir("mpq_set");
+    const auto data = dir.path() / "Data";
+    MpqTestFile base_a{"Models\\a.m2", mpq_bytes("base a")};
+    MpqTestFile base_b{"Models\\b.m2", mpq_bytes("base b")};
+    MpqTestFile patched_a{"models/A.M2", mpq_bytes("patched a")};
+    MpqTestFile gone_b{"Models\\b.m2"};
+    gone_b.delete_marker = true;
+    MpqTestFile local_c{"Models\\c.m2", mpq_bytes("local c"), MpqPack::Zlib};
+    write_file(data / "common.MPQ", make_mpq({base_a, base_b}));
+    write_file(data / "patch.MPQ", make_mpq({patched_a, gone_b}));
+    write_file(data / "enUS" / "locale-enUS.MPQ", make_mpq({local_c}));
+    write_file(data / "broken.MPQ", mpq_bytes("not an archive"));
+
+    const auto set = MpqArchiveSet::open(dir.path());
+    REQUIRE(set);
+    CHECK(set->locale() == "enUS");
+    REQUIRE(set->archives().size() == 3); // broken.MPQ is left out
+    CHECK(set->archives()[0].name == "patch.MPQ");
+    CHECK(set->read("Models\\a.m2") == mpq_bytes("patched a"));
+    CHECK_FALSE(set->read("Models\\b.m2"));
+    CHECK_FALSE(set->source("Models\\b.m2"));
+    CHECK(set->read("models/c.m2") == mpq_bytes("local c"));
+    REQUIRE(set->source("Models\\c.m2"));
+    CHECK(set->source("Models\\c.m2")->name == "enUS/locale-enUS.MPQ");
+    CHECK_FALSE(set->read("Models\\d.m2"));
+    const auto names = set->listed_names();
+    CHECK(std::find(names.begin(), names.end(), "Models\\c.m2") != names.end());
+    // Listed by common.MPQ and patch.MPQ, once; a.m2 in either spelling, once, as the first archive spells it.
+    CHECK(std::count(names.begin(), names.end(), "Models\\b.m2") == 1);
+    CHECK(std::count(names.begin(), names.end(), "models/A.M2") == 1);
+    CHECK(std::count(names.begin(), names.end(), "Models\\a.m2") == 0);
+
+    // A folder whose archives all fail, and one that is not a folder.
+    test::ScratchDir empty("mpq_empty");
+    write_file(empty.path() / "junk.MPQ", mpq_bytes("junk"));
+    CHECK_THROWS(MpqArchiveSet::open(empty.path()));
+    CHECK_THROWS(MpqArchiveSet::open(empty.path() / "missing"));
+}
+
+TEST_CASE("MPQ archive set: the process's folder opens on first use and again when it changes") {
+    test::ScratchDir dir("mpq_global");
+    write_file(dir.path() / "models.MPQ", make_mpq({MpqTestFile{"tree.m2", mpq_bytes("tree")}}));
+    set_mpq_folder({});
+    CHECK_FALSE(mpq_archives());
+    set_mpq_folder(dir.path());
+    const auto first = mpq_archives();
+    REQUIRE(first);
+    CHECK(first->read("tree.m2") == mpq_bytes("tree"));
+    CHECK(mpq_archives() == first); // kept
+    set_mpq_folder(dir.path());
+    CHECK(mpq_archives() == first); // the same setting changes nothing
+    set_mpq_folder(dir.path() / "missing");
+    CHECK_FALSE(mpq_archives()); // does not open: null, logged
+    set_mpq_folder({});
+}
+
+// HAILSTONE_MPQ_DIR: a real archive folder (one holding Data, or the archives). Without it this passes and checks
+// nothing. Every model, skin and texture name the listfiles give reads, through the search order, and starts with its
+// format's magic: up to 400 of each kind, spread over the list.
+TEST_CASE("MPQ archive set: a real folder's models, skins and textures read with their formats' magic") {
+    const char* env = std::getenv("HAILSTONE_MPQ_DIR");
+    if (!env || !*env) {
+        MESSAGE("HAILSTONE_MPQ_DIR is not set: skipped");
+        return;
+    }
+    const auto set = MpqArchiveSet::open(env);
+    REQUIRE(set);
+    const auto names = set->listed_names();
+    struct Kind {
+        const char* extension;
+        std::vector<std::string_view> magics;
+        std::vector<std::string> names;
+    };
+    // The WMO's first chunk is MVER, its id stored backwards.
+    Kind kinds[] = {{".m2", {"MD20", "MD21"}, {}}, {".skin", {"SKIN"}, {}}, {".wmo", {"REVM"}, {}},
+                    {".blp", {"BLP2", "BLP1"}, {}}};
+    auto lower_ends = [](const std::string& s, std::string_view end) {
+        if (s.size() < end.size()) return false;
+        for (std::size_t i = 0; i < end.size(); ++i) {
+            char c = s[s.size() - end.size() + i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != end[i]) return false;
+        }
+        return true;
+    };
+    for (const std::string& n : names)
+        for (Kind& k : kinds)
+            if (lower_ends(n, k.extension)) k.names.push_back(n);
+    for (Kind& k : kinds) {
+        CAPTURE(k.extension);
+        const std::size_t step = std::max<std::size_t>(1, k.names.size() / 400);
+        std::size_t checked = 0;
+        for (std::size_t i = 0; i < k.names.size(); i += step) {
+            CAPTURE(k.names[i]);
+            std::optional<std::vector<std::byte>> data;
+            CHECK_NOTHROW(data = set->read(k.names[i]));
+            if (!data) continue; // hidden by a delete marker
+            REQUIRE(data->size() >= 4);
+            const std::string magic(reinterpret_cast<const char*>(data->data()), 4);
+            CHECK(std::find(k.magics.begin(), k.magics.end(), magic) != k.magics.end());
+            ++checked;
+        }
+        MESSAGE(std::string(k.extension) << ": " << checked << " of " << k.names.size() << " checked");
+    }
+}

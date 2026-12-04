@@ -47,6 +47,7 @@
 
 #include "app/lua_ui_map_overlay.h"
 #include "app/lua_ui_windows.h"
+#include "app/map_pick.h"
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
@@ -260,6 +261,16 @@ struct MapState {
     std::optional<game::AtlasIndex> atlas_index; // every page and zone link (built when first wanted)
     std::map<std::string, game::AtlasPage> atlas_pages; // the modern map's pages (hs.AtlasPageData), by lower-case file
     std::string atlas_pending;            // AtlasWnd +0x220: a page link clicked, opened on the next frame
+
+    // The QoL tab's map clicks (app/map_pick.h): the living NPCs' marks the zone map (0) and the minimap (1) drew,
+    // the view's mapping, the frame it was drawn in, and whether it was the player's own zone.
+    struct PickView {
+        std::vector<app::MapPickMark> npcs;
+        app::MapScreenMapping mapping;
+        int frame = -1;
+        bool own_zone = false;
+    };
+    std::array<PickView, 2> pick_views;
 
     // CMapViewWnd's constructor: the zone box +-1000 at zoom 0 (range 200), then SetZoom(2) (range 1000), which
     // later zones keep (SetZoneExtents keeps the range while zoomed).
@@ -1150,13 +1161,27 @@ struct SpawnMark {
     game::MapSpawnMark mark;
     glm::vec3 at{0.0f};
 };
+// A mark keeps of its spawn only what the maps read, not the whole record: every mark is filled in again each frame,
+// and a copy of game::Spawn (800 bytes and its strings and lists) per NPC in view, with /mapfilter npc on in a busy
+// zone, was a cost the minimap paid every frame.
 struct GroupSpawn {
     net::GameConnection::ActorRef actor;
-    game::Spawn spawn;
+    glm::vec3 at{0.0f};  // map coordinates (spawn_map)
+    std::string name;    // as sent: the hover label
+};
+// The filter geometry's inputs (add_filter_geometry): the direction arrow, the marker's turn, the target's melee
+// circle.
+struct MarkMotion {
+    glm::vec3 velocity{0.0f};
+    float speed_run = 0.0f, heading = 0.0f;
+    float melee_radius = 0.0f, model_scale = 0.0f, avatar_height = 0.0f;
+    static MarkMotion of(const game::Spawn& s) {
+        return {s.velocity, s.speed_run, s.heading, s.melee_radius, s.heights.model_scale, s.heights.avatar_height};
+    }
 };
 struct FilteredSpawn {
     net::GameConnection::ActorRef actor;
-    game::Spawn spawn;
+    MarkMotion motion;
     game::MapSpawnMark mark;
     glm::vec3 at{0.0f};
     mq::MapFilter marker_filter = mq::MapFilter::Invalid;
@@ -1240,11 +1265,11 @@ void append_map_marker(std::vector<MapFilterLine>& lines, glm::vec3 center, mq::
     }
 }
 
-game::mechanics::SkillActor map_melee_actor(const game::Spawn& spawn) {
+game::mechanics::SkillActor map_melee_actor(const MarkMotion& spawn) {
     game::mechanics::SkillActor actor;
     actor.melee_radius = spawn.melee_radius;
-    actor.scale = spawn.heights.model_scale;
-    actor.avatar_height = spawn.heights.avatar_height;
+    actor.scale = spawn.model_scale;
+    actor.avatar_height = spawn.avatar_height;
     return actor;
 }
 
@@ -1253,11 +1278,11 @@ void add_filter_geometry(const net::GameConnection& connection, const mq::MapFil
     for (const auto& spawn : markers.filtered) {
         if (filters.enabled(mq::MapFilter::Vector)) {
             glm::vec2 delta;
-            if (spawn.spawn.speed_run > 0.0f) {
-                const glm::vec3 velocity = game::world_to_server(spawn.spawn.velocity);
+            if (spawn.motion.speed_run > 0.0f) {
+                const glm::vec3 velocity = game::world_to_server(spawn.motion.velocity);
                 delta = {-velocity.x, -velocity.y};
             } else {
-                const float angle = game::heading_to_yaw(spawn.spawn.heading);
+                const float angle = game::heading_to_yaw(spawn.motion.heading);
                 delta = {-std::sin(angle), -std::cos(angle)};
             }
             if (glm::dot(delta, delta) > 0.0f)
@@ -1265,7 +1290,7 @@ void add_filter_geometry(const net::GameConnection& connection, const mq::MapFil
         }
         if (filters.enabled(mq::MapFilter::Marker)) {
             const auto& state = filters.state(spawn.marker_filter);
-            append_map_marker(markers.lines, spawn.at, state.marker, state.marker_size, spawn.spawn.heading, spawn.mark.rgb);
+            append_map_marker(markers.lines, spawn.at, state.marker, state.marker_size, spawn.motion.heading, spawn.mark.rgb);
         }
     }
 
@@ -1287,7 +1312,7 @@ void add_filter_geometry(const net::GameConnection& connection, const mq::MapFil
     if (filters.enabled(mq::MapFilter::TargetRadius))
         circle(mq::MapFilter::TargetRadius, target->at, filters.state(mq::MapFilter::TargetRadius).radius);
     if (filters.enabled(mq::MapFilter::TargetMelee)) {
-        const auto a = map_melee_actor(*player), b = map_melee_actor(target->spawn);
+        const auto a = map_melee_actor(MarkMotion::of(*player)), b = map_melee_actor(target->motion);
         circle(mq::MapFilter::TargetMelee, target->at, game::mechanics::melee_range(&a, &b));
     }
 }
@@ -1369,12 +1394,10 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
             if (!current() || !c.matches(actor)) return nullptr;
             return &c.world().spawns.at(actor.id);
         };
-        auto copy = [&](const net::GameConnection::ActorRef& actor) -> std::optional<game::Spawn> {
-            if (const auto* spawn = lookup(actor)) return *spawn;
-            return std::nullopt;
-        };
+        const bool npc_level = h.get_option && h.get_option("qol_npc_level") > 0; // the QoL tab's NPC level
         auto filter_input = [&](const game::Spawn& sp, bool group) {
             mq::MapFilterSpawnInput input;
+            input.npc_level = npc_level;
             input.target = sp.id == c.world().target_id;
             input.group = group;
             input.player_level = static_cast<int>(c.player_status().level);
@@ -1382,69 +1405,85 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
             input.custom = custom_matcher ? &*custom_matcher : nullptr;
             return input;
         };
+        // Whether a plugin's or script's map_visible or map_spawn can answer (ServerExtension::map_hooks). Without
+        // one, nothing in the loop below runs a provider's code: the live spawn is read in place (nothing can change
+        // the world under it), and no spawn is asked for a custom mark, the stock answer being none. With one, each
+        // provider call is given an owned copy and the spawn is looked up again after it. Either way a mark takes only
+        // the fields it needs, in the checks after the final source query: copies of every spawn in view each
+        // frame were the minimap's hitches in a busy zone.
+        const bool hooks = c.server_ext().map_hooks(c);
+        if (!current()) return {};
         MapMarkers out;
         out.layer = active_layer;
         for (const auto& actor : actors) {
-            const auto* spawn = lookup(actor);
-            if (!spawn) continue;
-            const bool visible = !in_view || in_view(spawn_map(*spawn));
-            const bool is_target = spawn->id == c.world().target_id;
-            // Offscreen non-targets cannot contribute marker geometry. Copy the spawn only if it can be used,
-            // and keep using validated snapshots across provider callbacks, which can change the live world.
+            const game::Spawn* live = lookup(actor);
+            if (!live) continue;
+            const bool visible = !in_view || in_view(spawn_map(*live));
+            const bool is_target = live->id == c.world().target_id;
+            // Offscreen non-targets cannot contribute marker geometry.
             if (!visible && !is_target) continue;
-            std::optional<game::Spawn> sp(*spawn);
             const bool group = std::any_of(group_actors.begin(), group_actors.end(), [&](const auto& candidate) {
                 return candidate && *candidate == actor;
             });
-            const bool custom = show_custom && visible;
+            const bool custom = hooks && show_custom && visible;
             std::optional<mq::MapFilterMark> filtered;
             // The current target also feeds TargetLine/TargetRadius/TargetMelee when it is outside the minimap's
             // circle: those lines and arcs can still cross into view. Its own dot and label remain clipped.
-            if (filters && (visible || is_target)) {
-                filtered = filters->spawn_mark(*sp, filter_input(*sp, group));
+            // (spawn_mark is the client's own: it calls no provider.)
+            if (filters) {
+                filtered = filters->spawn_mark(*live, filter_input(*live, group));
                 if (filtered && !visible && !filtered->is_target()) filtered.reset();
             }
             if (!group && !custom && !filtered) continue;
             if (!visible && !(filtered && filtered->is_target())) continue;
-            const bool npc_check = policy_npc(filtered, *sp);
-            const bool allowed = c.server_ext().map_visible(c, *sp, 0); // HAILSTONE_MAP_VISIBLE_MARKER
-            // (npc_find_visible asks the HAILSTONE_MAP_FIND hook and pins the actor it asked about)
-            const bool npc_allowed = npc_check && allowed && npc_marks && c.npc_find_visible(sp->id, npc_server_only);
-            sp = copy(actor);
-            if (!sp || !allowed) continue;
-            const glm::vec3 admitted_at = spawn_map(*sp);
-            const bool admitted_visible = !in_view || in_view(admitted_at);
-            if (filters && (admitted_visible || sp->id == c.world().target_id)) {
-                filtered = filters->spawn_mark(*sp, filter_input(*sp, group));
-                if (filtered && !admitted_visible && !filtered->is_target()) filtered.reset();
-                if (policy_npc(filtered, *sp) && !npc_allowed) filtered.reset();
+            const bool npc_check = policy_npc(filtered, *live);
+            bool admitted_visible = visible;
+            bool npc_allowed = false;
+            if (hooks) {
+                const game::Spawn asked = *live; // owned: the provider may change the world
+                const bool allowed = c.server_ext().map_visible(c, asked, 0); // HAILSTONE_MAP_VISIBLE_MARKER
+                // (npc_find_visible asks the HAILSTONE_MAP_FIND hook and pins the actor it asked about)
+                npc_allowed = npc_check && allowed && npc_marks && c.npc_find_visible(asked.id, npc_server_only);
+                live = lookup(actor);
+                if (!live || !allowed) continue;
+                admitted_visible = !in_view || in_view(spawn_map(*live));
+                if (filters && (admitted_visible || live->id == c.world().target_id)) {
+                    filtered = filters->spawn_mark(*live, filter_input(*live, group));
+                    if (filtered && !admitted_visible && !filtered->is_target()) filtered.reset();
+                } else {
+                    filtered.reset();
+                }
             } else {
-                filtered.reset();
+                // map_visible is the stock yes, so only the NPC policy is left to ask.
+                npc_allowed = npc_check && npc_marks && c.npc_find_visible(live->id, npc_server_only);
             }
+            if (policy_npc(filtered, *live) && !npc_allowed) filtered.reset();
             if (!group && !custom && !filtered) continue;
             if (!admitted_visible && !(filtered && filtered->is_target())) continue;
             std::optional<game::MapSpawnMark> mark;
             if (custom) {
                 game::MapSpawnMark d;
-                game::Con con = game::con_level(*sp, static_cast<int>(c.player_status().level), c.pvp_rules());
+                game::Con con = game::con_level(*live, static_cast<int>(c.player_status().level), c.pvp_rules());
                 if (con != game::Con::None) d.rgb = game::con_rgb(con);
-                d.label = game::display_name(sp->name);
-                mark = c.server_ext().map_spawn(c, *sp, d);
-                sp = copy(actor);
-                if (!sp) continue;
+                d.label = game::display_name(live->name);
+                const game::Spawn asked = *live;
+                mark = c.server_ext().map_spawn(c, asked, d);
+                live = lookup(actor);
+                if (!live) continue;
             }
             // A filtered mark replaces Hailstone's stock group dot for that actor, so one spawn is not drawn twice.
-            if (group && !filtered && same_group() && member(*sp)) out.group.push_back({actor, *sp});
+            // (Their places, names and motion are filled in by the checks below.)
+            if (group && !filtered && same_group() && member(*live)) out.group.push_back({actor, {}, {}});
             if (filtered && (admitted_visible || filtered->is_target())) {
                 game::MapSpawnMark m;
                 m.rgb = filtered->rgb;
                 m.layer = active_layer;
                 m.label = std::move(filtered->label);
-                out.filtered.push_back({actor, *sp, std::move(m), spawn_map(*sp), filtered->marker_filter,
+                out.filtered.push_back({actor, {}, std::move(m), spawn_map(*live), filtered->marker_filter,
                                         filtered->is_target(), npc_allowed});
             }
             if (mark) {
-                const glm::vec3 mark_at = spawn_map(*sp);
+                const glm::vec3 mark_at = spawn_map(*live);
                 if (!in_view || in_view(mark_at)) out.custom.push_back({actor, std::move(*mark), mark_at});
             }
         }
@@ -1463,10 +1502,13 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
         // further provider calls, so a later member's callback cannot leave an earlier member's stale snapshot.
         if (!current() || source() != stamp || !current()) return {};
         if (!same_group()) out.group.clear();
+        // Nothing below calls a provider, so a looked-up spawn stays valid while it is read. A mark takes the few
+        // fields it needs (GroupSpawn, MarkMotion), not a copy of the spawn.
         std::erase_if(out.group, [&](GroupSpawn& g) {
-            auto sp = copy(g.actor);
+            const game::Spawn* sp = lookup(g.actor);
             if (!sp || !member(*sp)) return true;
-            g.spawn = std::move(*sp);
+            g.at = spawn_map(*sp);
+            g.name = sp->name;
             return false;
         });
         std::vector<GroupSpawn> ordered;
@@ -1479,15 +1521,15 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
         }
         out.group = std::move(ordered);
         std::erase_if(out.custom, [&](SpawnMark& m) {
-            auto sp = copy(m.actor);
+            const game::Spawn* sp = lookup(m.actor);
             if (!sp) return true;
             m.at = spawn_map(*sp);
             return in_view && !in_view(m.at);
         });
         std::erase_if(out.filtered, [&](FilteredSpawn& f) {
-            auto sp = copy(f.actor);
+            const game::Spawn* sp = lookup(f.actor);
             if (!sp) return true;
-            f.spawn = *sp;
+            f.motion = MarkMotion::of(*sp);
             f.at = spawn_map(*sp);
             if (!filters) return true;
             const auto mark = filters->spawn_mark(*sp, filter_input(*sp, same_group() && member(*sp)));
@@ -1660,7 +1702,7 @@ int DrawMap(lua_State* L) {
     if (mouse_in) {
         float best = 5.0f;
         for (const auto& sp : members) {
-            glm::vec3 m = spawn_map(sp.spawn);
+            const glm::vec3& m = sp.at;
             glm::vec2 p = T(m.x, m.y);
             float d = std::hypot(p.x - mx, p.y - my);
             if (d < best) {
@@ -1838,7 +1880,7 @@ int DrawMap(lua_State* L) {
     if (v.current_zone && me) {
         // Group members: a thick X in the group colour, opaque and named when hovered.
         for (const auto& sp : members) {
-            glm::vec3 m = spawn_map(sp.spawn);
+            const glm::vec3& m = sp.at;
             glm::vec2 p = T(m.x, m.y);
             bool lit = &sp == hover_member;
             ImU32 col = color(v.group_color, lit ? 0xff : 0xbf);
@@ -1847,8 +1889,8 @@ int DrawMap(lua_State* L) {
             for (const auto& o : d) line(gx + o[0], gy + o[1], gx + o[2], gy + o[3], col);
             if (lit) {
                 MapFont f = map_font(1);
-                std::string name = game::display_name(sp.spawn.name);
-                float extent = text_width(f, sp.spawn.name);
+                std::string name = game::display_name(sp.name);
+                float extent = text_width(f, sp.name);
                 float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
                 dl->AddText(f.font, fs, S(gx - std::trunc(extent / 2), gy - f.height - 2), col, name.c_str(), nullptr, 500.0f * k);
             }
@@ -1919,6 +1961,9 @@ struct ZoneView {
     // line wholly outside the square round it is passed over without projecting it.
     float reach = 0.0f;
     glm::vec2 reach_from{0.0f};
+    // The QoL tab's map clicks: which MapState::pick_views entry this view fills (-1 none), and P's mapping.
+    int pick_view = -1;
+    app::MapScreenMapping mapping;
 };
 
 // The map files' colours are chosen for the map window's light background; on a dark view the dark ones are
@@ -1940,6 +1985,13 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     const float r = zv.circle, w = zv.width;
     auto at = [&](glm::vec2 p) { return ImVec2(zv.c.x + p.x, zv.c.y + p.y); };
     auto inside = [&](glm::vec2 p) { return r <= 0.0f || glm::dot(p, p) <= r * r; };
+    MapState::PickView* pick = zv.pick_view >= 0 ? &s.pick_views[static_cast<std::size_t>(zv.pick_view)] : nullptr;
+    if (pick) {
+        pick->npcs.clear();
+        pick->mapping = zv.mapping;
+        pick->frame = ImGui::GetFrameCount();
+        pick->own_zone = s.view.current_zone;
+    }
     // A segment's part inside the circle (|a + t (b - a)| <= r, t in 0..1); the rectangle clips by itself.
     auto seg = [&](glm::vec2 a, glm::vec2 b, ImU32 col, float width) {
         glm::vec2 d = b - a;
@@ -2075,6 +2127,10 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         const glm::vec2 p = zv.P(mk.at.x, mk.at.y);
         if (!inside(p)) return;
         const ImVec2 q = at(p);
+        // A living NPC's mark (one the server's NPC map policy let through, or the target's) can be clicked.
+        if constexpr (requires { mk.npc_allowed; })
+            if (pick && (mk.npc_allowed || (mk.target && mk.marker_filter == mq::MapFilter::Npc)))
+                pick->npcs.push_back({mk.actor.id, q.x, q.y});
         const float fade = v.z_fade(mk.at.z, feet);
         const ImU32 col = faded(color(mk.mark.rgb, 255), fade);
         dl->AddLine(ImVec2(q.x - 2.0f * w, q.y), ImVec2(q.x + 3.0f * w, q.y), col, w);
@@ -2132,7 +2188,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     lap.mark("map view spawn marks");
     if (v.current_zone && v.show_group)
         for (const auto& sp : markers.group) {
-            glm::vec3 m = spawn_map(sp.spawn);
+            const glm::vec3& m = sp.at;
             glm::vec2 p = zv.P(m.x, m.y);
             if (!inside(p)) continue;
             dl->AddCircleFilled(at(p), 4.0f * w, color(v.group_color, 0xff));
@@ -2193,6 +2249,8 @@ int DrawMinimap(lua_State* L) {
     };
     zv.reach = range; // the circle's radius r is `range` map units, however the map turns
     zv.reach_from = glm::vec2(me->x, me->y);
+    zv.pick_view = 1;
+    zv.mapping = {glm::vec2(cx, cy), glm::vec2(me->x, me->y), k, sn, cs};
     draw_zone_view(s, h, zv);
     MapOverlayView overlay;
     overlay.minimap = true;
@@ -2264,6 +2322,8 @@ int DrawZoneMap(lua_State* L) {
     zv.labels = labels;
     zv.hovered = hovered;
     zv.P = [&](float x, float y) { return glm::vec2((x - cx) * k, (y - cy) * k); };
+    zv.pick_view = 0;
+    zv.mapping = {glm::vec2(zv.c.x, zv.c.y), glm::vec2(cx, cy), k, 0.0f, 1.0f};
     ImGui::GetWindowDrawList()->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
     draw_zone_view(s, h, zv);
     MapOverlayView overlay;
@@ -2690,6 +2750,96 @@ int MapRightClick(lua_State* L) {
     return 0;
 }
 
+// ---- the QoL tab's map clicks (app/map_pick.h; docs/dev-ui.md "QoL tab")
+
+// The view a click asks about, as last drawn: only this frame's or the one before (a pack calls after its draw), and
+// only the player's own zone's map. Null otherwise.
+const MapState::PickView* recent_pick_view(const MapState& s, bool minimap) {
+    const auto& v = s.pick_views[minimap ? 1 : 0];
+    const int now = ImGui::GetFrameCount();
+    if (v.frame < 0 || now - v.frame > 1 || !v.own_zone) return nullptr;
+    return &v;
+}
+
+// A click's reach, in screen pixels: the optional argument (the pack's scale applied), else 8; 1 to 64.
+float pick_radius(lua_State* L, int index) {
+    const lua_Number r = luaL_optnumber(L, index, 8.0);
+    return std::isfinite(r) ? std::clamp(static_cast<float>(r), 1.0f, 64.0f) : 8.0f;
+}
+
+std::optional<std::uint32_t> npc_under(lua_State* L, const MapState::PickView& v) {
+    const float x = static_cast<float>(luaL_checknumber(L, 1)), y = static_cast<float>(luaL_checknumber(L, 2));
+    return app::pick_map_mark(v.npcs, x, y, pick_radius(L, 4));
+}
+
+bool qol_switch_on(const UiHost& h, std::string_view option) { return h.get_option && h.get_option(option) > 0; }
+
+int push_result(lua_State* L, bool ok, std::string_view why) {
+    lua_pushboolean(L, ok);
+    lua_pushlstring(L, why.data(), why.size());
+    return 2;
+}
+
+// id = hs.MapNpcAt(x, y, minimap [, radius])   -- the living NPC whose mark the zone map (minimap: the minimap) drew
+// nearest that screen point this frame, within `radius` pixels (default 8); nil when none, or on another zone's map.
+int MapNpcAt(lua_State* L) {
+    const MapState::PickView* v = recent_pick_view(*state_of(L), lua_toboolean(L, 3) != 0);
+    const auto id = v ? npc_under(L, *v) : std::nullopt;
+    if (id) lua_pushinteger(L, *id);
+    else lua_pushnil(L);
+    return 1;
+}
+
+// ok, why = hs.MapClickTarget(x, y, minimap [, radius])   -- the QoL tab's click to target: targets the NPC whose mark
+// is under the point (as hs.MapNpcAt finds it). False and why when the switch is off or the server's [qol] turns it
+// off, the server's [commands] rules deny /target (their notice goes to chat), or no NPC's mark is there.
+int MapClickTarget(lua_State* L) {
+    UiHost& h = *host_of(L);
+    const MapState::PickView* v = recent_pick_view(*state_of(L), lua_toboolean(L, 3) != 0);
+    if (!h.in_game || !h.conn || !v) return push_result(L, false, "not on your zone's map");
+    if (!qol_switch_on(h, "qol_map_click_target")) return push_result(L, false, "click to target is off");
+    const auto id = npc_under(L, *v);
+    if (!id) return push_result(L, false, "no NPC there");
+    bool targeted = false;
+    plugin::cxx_guard(L, [&] {
+        if (!h.conn->allow_server_command("/target")) return;
+        h.conn->set_target(*id);
+        targeted = true;
+    });
+    return push_result(L, targeted, targeted ? "" : "this server blocks /target");
+}
+
+// ok, why = hs.MapWalkTo(x, y, minimap [, radius])   -- the QoL tab's Shift + click: walks to the NPC whose mark is
+// under the point (as the Find window's Walk there), else to that place of the map (the navigator, as /nav; the map
+// has no height, so the walk starts at the player's: docs/unknowns.md). False and why when the switch is off or the
+// server's [qol] turns it off, the server's [commands] rules deny /nav (their notice goes to chat), or the navigator
+// cannot go there.
+int MapWalkTo(lua_State* L) {
+    UiHost& h = *host_of(L);
+    const MapState::PickView* v = recent_pick_view(*state_of(L), lua_toboolean(L, 3) != 0);
+    if (!h.in_game || !h.conn || !v || !h.feet_valid) return push_result(L, false, "not on your zone's map");
+    if (!qol_switch_on(h, "qol_map_shift_nav")) return push_result(L, false, "Shift-click to walk is off");
+    const auto id = npc_under(L, *v);
+    const float x = static_cast<float>(luaL_checknumber(L, 1)), y = static_cast<float>(luaL_checknumber(L, 2));
+    const auto at = id ? std::nullopt : app::screen_to_map(v->mapping, glm::vec2(x, y));
+    if (!id && !at) return push_result(L, false, "not on the map");
+    lua_settop(L, 4);
+    auto& why = plugin::lua_keep<std::string>(L);
+    plugin::cxx_guard(L, [&] {
+        if (!h.conn->allow_server_command("/nav")) {
+            why = "this server blocks /nav";
+        } else if (id) {
+            why = h.walk_to ? h.walk_to(*id) : "walking is not available";
+        } else {
+            auto me = h.conn->world().player();
+            const float z = me ? me->position.z : h.feet[2];
+            why = h.walk_to_point ? h.walk_to_point(game::map_to_world(glm::vec3(at->x, at->y, z)))
+                                  : "walking is not available";
+        }
+    });
+    return push_result(L, why.empty(), why);
+}
+
 } // namespace
 
 std::vector<std::uint32_t> map_command(StockWindow& w, UiHost& h, std::string_view args) {
@@ -3090,6 +3240,7 @@ void register_map_api(lua_State* L, UiHost& host, std::vector<std::unique_ptr<St
                                    {"AtlasIndex", AtlasIndex}, {"AtlasPageData", AtlasPageData}, {"AtlasTexture", AtlasTexture},
                                    {"ZoneLinks", ZoneLinks}, {"ZoneRoute", ZoneRoute}, {"ZoneExits", ZoneExits},
                                    {"ZoneExitWalk", ZoneExitWalk}, {"ShowZoneMap", ShowZoneMap}, {"MapZoneShown", MapZoneShown},
+                                   {"MapNpcAt", MapNpcAt}, {"MapClickTarget", MapClickTarget}, {"MapWalkTo", MapWalkTo},
                                    {nullptr, nullptr}};
     lua_pushlightuserdata(L, state);
     lua_pushlightuserdata(L, &host);

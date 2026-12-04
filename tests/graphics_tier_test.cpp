@@ -115,6 +115,7 @@ TEST_CASE("graphics tier: Low draws with the classic lighting and no radial flor
     apply_graphics_tier(c, GraphicsTier::Low);
     CHECK(c.get_string("display.lighting") == "classic");
     CHECK_FALSE(c.get_bool("display.grass", true)); // radial flora off
+    CHECK_FALSE(c.get_bool("display.relief", true)); // the ground's relief off
     apply_graphics_tier(c, GraphicsTier::Medium);
     CHECK(c.get_string("display.lighting") == "classic"); // not forced back to modern
     c.set("display.lighting", "modern");

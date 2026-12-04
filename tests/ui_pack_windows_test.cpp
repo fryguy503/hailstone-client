@@ -1390,6 +1390,22 @@ end
             run("sharedLeft, expectedTime, redFills, redArea, timerDraws = 30, '0:30', 0, 0, 0");
             s.frames(1);
             CHECK(run("return tostring(redFills == 2 and timerDraws >= 2 and redArea < fullArea)") == "true");
+            if (std::string_view(pack) == "modern") {
+                constexpr auto overlay = "hud.actionWindow.CombatAbilityWnd.overlay";
+                constexpr auto timers = "hud.actionWindow.CombatAbilityWnd.timers";
+                REQUIRE(s.lua.set_setting(overlay, "0"));
+                run("redFills, timerDraws = 0, 0");
+                s.frames(1);
+                CHECK(run("return tostring(redFills == 0 and timerDraws >= 2)") == "true");
+
+                REQUIRE(s.lua.set_setting(overlay, "1"));
+                REQUIRE(s.lua.set_setting(timers, "0"));
+                run("redFills, timerDraws = 0, 0");
+                s.frames(1);
+                CHECK(run("return tostring(redFills == 2 and timerDraws == 0)") == "true");
+
+                REQUIRE(s.lua.set_setting(timers, "1"));
+            }
             run("sharedLeft, redFills, timerDraws = 0, 0, 0");
             s.frames(1);
             CHECK(run("return tostring(redFills == 0 and timerDraws == 0)") == "true");

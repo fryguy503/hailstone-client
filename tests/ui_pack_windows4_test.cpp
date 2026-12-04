@@ -3,7 +3,260 @@
 
 #include <cmath>
 
+#include "app/lua_ui_menu.h"
+#include "core/frame_sections.h"
+#include "platform/window.h"
+#include "ui/text_floor.h"
 #include "ui_pack_session.h"
+
+TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the character's HUD scale") {
+    namespace sections = core::frame_sections;
+    const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui";
+    constexpr std::string_view screen = "NetworkBarWindow";
+    const auto command = static_cast<int>(game::KeyCommand::NETSTAT);
+    REQUIRE(app::toggle_command_window(command));
+    REQUIRE(std::string_view(app::toggle_command_window(command)) == screen);
+
+    struct ScaleGuard {
+        float original = ui::ui_scale();
+        float floor = ui::text_floor_px();
+        ~ScaleGuard() {
+            ui::set_ui_scale(original);
+            ui::set_text_floor_px(floor);
+        }
+    } scale_guard;
+    ui::set_ui_scale(1.0f);
+    ui::set_text_floor_px(0.0f);
+
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        test::ScratchDir scratch("ui_pack_network_bar");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(source / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(),
+                                                                            ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        Config config;
+        app::ActionsUi actions(config, dir / "hailstone.ini");
+        REQUIRE(actions.keymap().binding(command, 0) == game::KeyCombo{0x57}); // F11 scan code
+        Session session(dir, pack);
+        session.host.actions = &actions;
+        session.display_size = ImVec2(1920.0f, 1080.0f);
+        const auto character = dir / "character-ui.txt";
+        session.lua.set_character_settings(character);
+        session.lua.set_entry_scripts({"networkbar.lua"});
+        auto* lua = session.lua.state();
+        auto run = [lua](const char* script) {
+            const auto rc = luaL_dostring(lua, script);
+            INFO((rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+            REQUIRE(rc == LUA_OK);
+        };
+        run(R"lua(
+            fixtureTime, queries = 0, 0
+            ping, loss, jitter, fps, frameMs, epoch, sample = 42, 0.8, 4, 118, 8.5, 1, 1
+            hs.GetNetworkStats = function()
+                queries = queries + 1
+                return ping, loss, jitter, fps, frameMs, epoch, sample
+            end
+            ui.GetTime = function() return fixtureTime end
+        )lua");
+
+        const auto dispatch_f11 = [&] {
+            platform::InputState input;
+            input.key_events = {{0x57, true, false}, {0x57, true, true}, {0x57, false, false}};
+            int toggles = 0;
+            for (const auto& event : actions.process_keys(input, true)) {
+                if (!event.down || event.command != command) continue;
+                const auto* target = app::toggle_command_window(event.command);
+                REQUIRE(target);
+                REQUIRE(session.api.replaces(target));
+                session.api.toggle(target);
+                ++toggles;
+            }
+            CHECK(toggles == 1);
+        };
+
+        const auto bar = [] {
+            auto* ctx = ImGui::GetCurrentContext();
+            const auto found = std::find_if(ctx->Windows.begin(), ctx->Windows.end(), [](const auto* window) {
+                return window->Active && std::string_view(window->Name).ends_with(".NetworkBarWindow");
+            });
+            return found == ctx->Windows.end() ? nullptr : *found;
+        };
+        const auto measure = [&](const char* label, int frames, const char* update) {
+            constexpr std::string_view name = "Lua window NetworkBarWindow";
+            double total_ms = 0.0;
+            std::size_t total_bytes = 0;
+            int measured_frames = 0;
+            // The fixture changes time/data outside the measured draw, holding them steady for the idle run.
+            for (int i = 0; i < frames; ++i) {
+                if (update) run(update);
+                sections::take();
+                sections::take_bytes();
+                session.frames(1);
+                for (const auto& [key, ms] : sections::take()) {
+                    if (name == key) {
+                        total_ms += ms;
+                        ++measured_frames;
+                    }
+                }
+                for (const auto& [key, bytes] : sections::take_bytes()) {
+                    if (name == key) total_bytes += bytes;
+                }
+            }
+            CHECK(measured_frames == frames);
+            MESSAGE(pack << " Network Bar " << std::string(label) << ": " << static_cast<double>(total_bytes) / frames
+                         << " B/frame, " << total_ms / frames << " ms/frame");
+            return total_bytes;
+        };
+
+        session.frames(4);
+        REQUIRE(session.api.replaces(screen));
+        CHECK(app::menu_command_offered(command, [&](std::string_view key) { return session.api.replaces(key); }));
+        CHECK_FALSE(session.api.shown(screen));
+        CHECK(bar() == nullptr);
+        CHECK(measure("hidden", 30, nullptr) == 0);
+        run("assert(queries == 0, 'hidden bar sampled telemetry')");
+
+        dispatch_f11();
+        session.frames(4);
+        REQUIRE(session.api.shown(screen));
+        REQUIRE(bar());
+        run("assert(queries > 0, 'visible bar missed telemetry')");
+        const auto compact = bar()->Size;
+        CHECK(compact.x <= 180.0f);
+        CHECK(compact.y <= 26.0f);
+        constexpr const char* next_sample = "fixtureTime = fixtureTime + 1; ping = 40 + sample % 9; sample = sample + 1";
+        measure("compact steady", 60, nullptr);
+        measure("compact changing", 60, next_sample);
+        REQUIRE(session.lua.set_setting("hud.networkBar.style", "history"));
+        measure("history changing", 60, next_sample);
+        measure("history steady", 60, nullptr);
+        REQUIRE(session.lua.set_setting("hud.networkBar.style", ""));
+
+        REQUIRE(session.lua.set_setting("hud.scale.NetworkBarWindow", "1.5"));
+        session.frames(3);
+        REQUIRE(bar());
+        CHECK(bar()->Size.x > compact.x);
+        CHECK(bar()->Size.y > compact.y);
+        const auto scaled_height = bar()->Size.y;
+        REQUIRE(session.lua.set_setting("hud.scale", "1.2"));
+        session.frames(3);
+        REQUIRE(bar());
+        CHECK(bar()->Size.y > scaled_height);
+
+        lua_pushcfunction(lua, [](lua_State* L) {
+            const auto x = static_cast<float>(luaL_checknumber(L, 1));
+            const auto y = static_cast<float>(luaL_checknumber(L, 2));
+            const char* text = luaL_checkstring(L, 3);
+            const auto requested = static_cast<float>(luaL_optnumber(L, 4, ImGui::GetFontSize()));
+            const float floor = ui::text_floor_px();
+            const auto size = ImGui::GetFont()->CalcTextSizeA(ui::floor_text_px(requested, floor), 10000.0f, 0.0f, text);
+            const auto* window = ImGui::GetCurrentWindowRead();
+            lua_pushboolean(L, requested >= floor && x >= window->Pos.x && y >= window->Pos.y &&
+                               x + size.x <= window->Pos.x + window->Size.x &&
+                               y + size.y <= window->Pos.y + window->Size.y);
+            return 1;
+        });
+        lua_setglobal(lua, "networkTextFits");
+
+        run(R"lua(
+            local drawText, drawLine = ui.DrawText, ui.DrawLine
+            function clearNetworkDraws()
+                networkText, traceLines = {}, 0
+            end
+            clearNetworkDraws()
+            ui.DrawText = function(x, y, r, g, b, a, text, ...)
+                networkText[text] = true
+                if checkNetworkTextFit then
+                    assert(networkTextFits(x, y, text, ...), 'Large text must fit the bar: ' .. text)
+                end
+                return drawText(x, y, r, g, b, a, text, ...)
+            end
+            ui.DrawLine = function(x0, y0, x1, y1, ...)
+                if x0 ~= x1 then traceLines = traceLines + 1 end
+                return drawLine(x0, y0, x1, y1, ...)
+            end
+            function networkDrawContains(text)
+                for drawn in pairs(networkText) do
+                    if drawn:find(text, 1, true) then return true end
+                end
+                return false
+            end
+            fixtureTime, ping, sample = fixtureTime + 1, 42, sample + 1
+        )lua");
+        session.frames(1);
+        run(R"lua(
+            assert(networkDrawContains('42') and networkDrawContains('118'), 'Compact must show ping and FPS')
+            assert(not networkDrawContains('0.8%'), 'Compact packet loss is opt-in')
+        )lua");
+
+        REQUIRE(session.lua.set_setting("hud.networkBar.style", "signal"));
+        run("clearNetworkDraws()");
+        session.frames(1);
+        run(R"lua(
+            assert(networkDrawContains('42') and networkDrawContains('0.8%'), 'Signal must show ping and loss')
+            assert(not networkDrawContains('118'), 'Signal FPS is opt-in')
+        )lua");
+
+        REQUIRE(session.lua.set_setting("hud.networkBar.metrics", "31")); // All five readings.
+        run("clearNetworkDraws()");
+        session.frames(1);
+        run(R"lua(
+            assert(networkDrawContains('42') and networkDrawContains('0.8%') and networkDrawContains('118'),
+                   'The enabled ping, loss and FPS readings must appear')
+            assert(networkDrawContains('4 ms') and networkDrawContains('8.5'), 'Jitter and frame time must appear')
+        )lua");
+        REQUIRE(bar());
+        const auto before_floor = bar()->Size;
+        ui::set_text_floor_px(28.0f);
+        run("clearNetworkDraws(); checkNetworkTextFit = true");
+        session.frames(2);
+        REQUIRE(bar());
+        CHECK(bar()->Size.x > before_floor.x);
+        CHECK(bar()->Size.y > before_floor.y);
+        run("assert(networkDrawContains('0.8%') and networkDrawContains('8.5')); checkNetworkTextFit = false");
+        ui::set_text_floor_px(0.0f);
+
+        REQUIRE(session.lua.set_setting("hud.networkBar.style", "history"));
+        REQUIRE(session.lua.set_setting("hud.networkBar.metrics", ""));
+        run("clearNetworkDraws(); fixtureTime, sample = fixtureTime + 1, sample + 1");
+        session.frames(1);
+        run(R"lua(
+            assert(networkDrawContains('42') and networkDrawContains('118'), 'History must show ping and FPS')
+            assert(traceLines >= 2 and traceLines <= 60, 'History needs two bounded 30-second traces')
+        )lua");
+        run("clearNetworkDraws(); fixtureTime, epoch, sample, ping, fps = fixtureTime + 1, 2, nil, nil, nil");
+        session.frames(1);
+        run(R"lua(
+            assert(networkDrawContains('—') and not networkDrawContains('42'), 'Missing data cannot reuse the old ping')
+            assert(traceLines == 0, 'History cannot retain the old session')
+            assert(ui.FlushSettings())
+        )lua");
+        session.lua.set_character_settings(dir / "other-character-ui.txt");
+        CHECK(session.lua.setting("hud.networkBar.style").empty());
+        CHECK(session.lua.setting("hud.scale.NetworkBarWindow").empty());
+        session.lua.set_character_settings(character);
+        CHECK(session.lua.setting("hud.networkBar.style") == "history");
+        CHECK(session.lua.setting("hud.scale.NetworkBarWindow") == "1.5");
+
+        const auto layout_file = session.api.layout_file();
+        REQUIRE(session.api.save_layout());
+        session.api.load_layout(dir / "defaults.ini", dir / "UI_Other_Character.ini", {});
+        CHECK_FALSE(session.api.shown(screen));
+        session.api.load_layout(dir / "defaults.ini", layout_file, {});
+        CHECK(session.api.shown(screen));
+
+        dispatch_f11();
+        session.frames(2);
+        CHECK_FALSE(session.api.shown(screen));
+        CHECK(bar() == nullptr);
+        CHECK(session.lua.load_status().errors.empty());
+    }
+}
 
 TEST_CASE("UI packs: hotbar cooldown labels switch from minutes to hours, rounding up") {
     const auto ui_source = fs::path(__FILE__).parent_path().parent_path() / "ui";
@@ -1318,7 +1571,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     return (module ~= "interfaces" or member ~= "Status") and supports(module, member)
                 end
                 local combo, selectable, checkbox, text = ui.BeginCombo, ui.Selectable, ui.Checkbox, ui.DrawText
-                local button, wrapped = ui.Button, ui.TextWrapped
+                local button, wrapped, slider = ui.Button, ui.TextWrapped, ui.SliderInt
                 local buttons = { ["Open caption settings"] = "action", ["Open visibility settings"] = "visibility action" }
                 local notices = { ["captions: Captions are active."] = "section notice",
                     ["captions: Captions own the brackets."] = "captions reason",
@@ -1331,6 +1584,16 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     local clicked = button(label, ...)
                     if buttons[label] then record(buttons[label]) end
                     return clicked
+                end
+                ui.SliderInt = function(label, value, low, high, fmt)
+                    local newValue, changed = slider(label, value, low, high, fmt)
+                    if label == "##ui_refresh_fps" then
+                        local x0, y0, x1, y1 = ui.GetItemRect()
+                        widgets["refresh minimum"] = { x0 + 3, (y0 + y1) / 2 }
+                        widgets["refresh uncapped"] = { x1 - 3, (y0 + y1) / 2 }
+                        refreshText = fmt
+                    end
+                    return newValue, changed
                 end
                 ui.TextWrapped = function(label, ...)
                     wrapped(label, ...)
@@ -1365,6 +1628,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     end
                     local key = notices[label] or buttons[label]
                     if key or label == "Interface" or label == "Find trail" or label == "Bracket Invis vs. Undead"
+                        or label == "UI Refresh Rate"
                         or label == "Target through walls and doors" or label == "Target off-screen" then
                         local x, y = ...
                         local w, h = ui.CalcTextSize(label)
@@ -1512,6 +1776,26 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
             CHECK(settings.at("tab_target_offscreen") == 0);
             CHECK(changes["tab_target_through_walls"] == std::vector<int>{1, 0});
             CHECK(changes["tab_target_offscreen"] == std::vector<int>{1, 0});
+
+            settings["ui_refresh_fps"] = 30;
+            if (std::string_view(pack) == "modern") {
+                s.frames(3);
+                REQUIRE(luaL_dostring(L, "assert(refreshText == '30 FPS')") == LUA_OK);
+                click(point("refresh minimum"));
+                CHECK(settings.at("ui_refresh_fps") == 15);
+                click(point("refresh uncapped"));
+                CHECK(settings.at("ui_refresh_fps") == 0);
+                REQUIRE(luaL_dostring(L, "assert(refreshText == 'Uncapped')") == LUA_OK);
+            } else {
+                ImGui::GetIO().AddMouseWheelEvent(0, 10);
+                s.frames(3);
+                click(point("UI Refresh Rate"));
+                CHECK(settings.at("ui_refresh_fps") == 35);
+                settings["ui_refresh_fps"] = 120;
+                s.frames(1);
+                click(point("UI Refresh Rate"));
+                CHECK(settings.at("ui_refresh_fps") == 0);
+            }
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         }
     }

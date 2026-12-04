@@ -465,12 +465,19 @@ void ActionsUi::doability_command(net::GameConnection& conn, const mech::Charact
     // Hailstone's extension: anything that does not start as a number is the name of one of the player's abilities,
     // used as the Ability Book's row of that name is (the plugins' use_ability, by name, in any case): a skill first,
     // then a discipline, then an activated AA. RoF2's /doability takes only a button number, which stays as it was.
-    const bool numeric = name.empty() || std::isdigit(static_cast<unsigned char>(name.front())) ||
-                         name.front() == '-' || name.front() == '+';
+    // A name in double quotes (`/doability "Bash"`, as scripts quote names with spaces) is always a name.
+    const bool quoted = name.size() >= 2 && name.front() == '"' && name.back() == '"';
+    if (quoted) {
+        name = name.substr(1, name.size() - 2);
+        while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.remove_prefix(1);
+        while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.remove_suffix(1);
+    }
+    const bool numeric = !quoted && (name.empty() || std::isdigit(static_cast<unsigned char>(name.front())) ||
+                                     name.front() == '-' || name.front() == '+');
     if (!numeric) {
         const std::optional<bool> used = use_named ? use_named(name) : std::nullopt;
         // Found but refused for the moment (not in the world): nothing to say, as its hot button says nothing.
-        if (!used.has_value()) messages_.push_back({"No ability by that name.", 0x111});
+        if (!used.has_value()) messages_.push_back({"No ability by that name [" + std::string(name) + "].", 0x111});
         return;
     }
     const std::int64_t wide = std::int64_t{core::msvc_atoi(args)} - 1;
@@ -689,6 +696,7 @@ void ActionsUi::hot_button(net::GameConnection& conn, const mech::Character* ch,
     game::HotButtonGlobals g;
     g.stand_state = ps.stand_state;
     g.item_pending = conn.spell_state().pending;
+    g.free_while_pending = conn.buttons_while_casting();
     g.range_attack_ready = state_.attack.primary_ready ? 1 : 0; // 0xde0864, the primary swing's ready flag
     g.group_invited = conn.group().inviter.empty() ? 0 : 1;
     g.run_walk = conn.running() ? 1 : 0;

@@ -68,9 +68,19 @@ inline constexpr int kMenuHotbarManager = 0x10004;
 // Hailstone's "Box Set" row (BoxLaunchWnd: the box set launched from this window, hs.BoxLaunch), before Lua Scripts.
 inline constexpr int kMenuBoxSet = 0x10005;
 inline constexpr int kMenuBuffSongBarManager = 0x10006;
+inline constexpr int kMenuUnitFrameManager = 0x10007;
 // Hailstone: the plugins' menu entries (plugin/ui_bridge.h) in a "Plugins" submenu; entry i's row returns
 // kMenuPluginFirst + i.
 inline constexpr int kMenuPluginFirst = 0x20000;
+
+struct CascadeWindowAvailability {
+    bool layout_profiles = false;
+    bool hotbar_manager = false;
+    bool buff_manager = false;
+    bool unit_frame_manager = false;
+
+    bool operator==(const CascadeWindowAvailability&) const = default;
+};
 
 class CascadeMenu {
 public:
@@ -80,14 +90,14 @@ public:
     // (menu_command_offered; every row when it is empty); a command name the key map does not know (a later
     // client's) drops its row. A submenu left empty goes, and so do the separators that no longer part two rows.
     // Hailstone adds "Lua Scripts", "Web Browser" and "Report a Bug" (kMenuScripts, kMenuWebBrowser, kMenuReportBug)
-    // to the top menu before Help, else before Camp & Quit. Layout Profiles is also offered when supported.
+    // to the top menu before Help, else before Camp & Quit. Layout Profiles and the UI Managers submenu
+    // are offered when the interface draws their windows.
     //
     // Hailstone: the rows come from hailstone_layout(), the same whatever game folder the player uses (a live
     // client's CascadeMenu.txt differs from RoF2's), unless the server's files bring a CascadeMenu.txt: that one
     // lays the menu out instead. The game folder's own file is not read.
     void load(const GameDir& game, std::uint32_t expansions, std::int32_t pvp_rules,
-              const std::function<bool(int)>& offered = {}, bool layout_profiles = false, bool hotbar_manager = false,
-              bool buff_manager = false);
+              const std::function<bool(int)>& offered = {}, CascadeWindowAvailability windows = {});
     // Hailstone's own layout, in CascadeMenu.txt's format (flag^kind^icon^text^command; the icon a cell of the
     // player's menuicons01.tga, the command a key map name).
     // Loaded, it is put in alphabetical order: the submenus first, then the other rows, then Help, Report a Bug and
@@ -95,8 +105,7 @@ public:
     static std::string_view hailstone_layout();
     // load() from CascadeMenu.txt's text (the tests).
     void load_text(std::string_view text, std::uint32_t expansions, std::int32_t pvp_rules,
-                   const std::function<bool(int)>& offered = {}, bool layout_profiles = false, bool hotbar_manager = false,
-                   bool buff_manager = false);
+                   const std::function<bool(int)>& offered = {}, CascadeWindowAvailability windows = {});
     // The rows of menu `menu` (0 the top one): their texts, a submenu's with " >", a separator "-".
     std::vector<std::string> row_texts(int menu) const;
     int menu_count() const { return static_cast<int>(menus_.size()); }
@@ -140,9 +149,7 @@ private:
     std::vector<Menu> menus_; // menus_[0] is the top menu
     std::vector<Open> open_;  // the top menu, then each submenu
     bool loaded_ = false;
-    bool layout_profiles_ = false;
-    bool hotbar_manager_ = false;
-    bool buff_manager_ = false;
+    CascadeWindowAvailability windows_;
     std::vector<std::string> plugin_labels_;
     int plugin_menu_ = -1; // its index in menus_ (the last), -1 none
     void apply_plugin_entries();

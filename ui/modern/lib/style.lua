@@ -9,7 +9,7 @@ local style = {}
 
 -- ImGui's colours from the palette's (lib/palettes.lua). Worked out again when the palette changes (theme.lua's
 -- modern_palette_gen), so a change shows at once.
-local function colors()
+local function colors(C)
   local A, I = C.accent, C.ink
   local function a(c, alpha) return { c[1], c[2], c[3], alpha } end
   return {
@@ -76,11 +76,12 @@ local VARS = { -- name -> value or { x, y }; scaled by the UI scale where they a
 -- { idx, x, y or false, ... }. Pushed by every frame and dialog every frame, so kept for every script (each dofile of
 -- this file makes a new copy of the rest) and worked out again only when the palette changes.
 modern_style = modern_style or { gen = nil }
-local cache = modern_style
+local default = modern_style
+default.palettes = default.palettes or {}
 
-local function build()
+local function build(cache, palette)
   local cl, nc = {}, 0
-  for name, c in pairs(colors()) do
+  for name, c in pairs(colors(palette)) do
     local idx = ui.Col[name]
     if idx then
       cl[nc * 5 + 1], cl[nc * 5 + 2], cl[nc * 5 + 3], cl[nc * 5 + 4], cl[nc * 5 + 5] = idx, c[1], c[2], c[3], c[4]
@@ -106,9 +107,17 @@ end
 -- the counts pushed, a stack so nested pushes pop what they pushed
 local pushedColors, pushedVars, depth = {}, {}, 0
 
-function style.Push()
+function style.Push(palette)
   T.TestPaletteCycle()
-  if cache.gen ~= modern_palette_gen or not cache.colors then build() end
+  local cache = default
+  if palette then
+    cache = default.palettes[palette]
+    if not cache then
+      cache = {}
+      default.palettes[palette] = cache
+    end
+  end
+  if cache.gen ~= modern_palette_gen or not cache.colors then build(cache, palette or C) end
   local nc, nv
   if ui.PushStyleColors then
     nc = ui.PushStyleColors(cache.colors)

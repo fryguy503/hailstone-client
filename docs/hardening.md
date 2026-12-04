@@ -42,6 +42,7 @@ length) fails the test, as does a call over 2 s.
 | Server configuration | `plugin::parse_server_cfg`, with enabled/disabled policies, malformed headers/lines, identity lists, embedded NULs, binary input, truncations and seeded mutations, up to 16 KiB per input (`tests/fuzz_server_cfg.h`) | never throw or over-allocate; every add-on identity kept is a normalized owner/repo; disabled add-on rules remain inactive, invalid enabled policies refuse installed add-ons' files but never the server's own, explicit blocks win |
 | Shared GPU textures | the transport's frame header (`gpu_ipc_wire::decode_header`), the broker's request parser (`gpu_cache::decode_request`, with the texture recipe it carries) and the recipe decoder (`gpu_cache::decode_texture`) | errors by `std::exception` |
 | Assets | PFS (multi-block), WLD (mesh fixtures plus every fragment type 0x03-0x37, `build_mesh` with its parts checked against its indices and vertices, `build_skeleton_pose`), EQG TER/MOD, ZON, heightmap ZON/DAT, ECO, TOG, water, EQGS/EQGM meshes, animations, EQGL layers, PTS/PRT points and emitters, texture animation lists, radial flora (ECO flora layers, RFD definitions), `Resources/OnDemandResources.txt`, DDS/BMP (all depths, RLE)/TGA, DDS cube maps made octahedral, WLD detail palette maps, JPEG, XMI, `_sounds.eff`, spellsnew, the old `spells.eff` (switch particles), EDD, sound-bank/asset/emt/race text, ini, zone-line tags | no crash/hang/huge allocation; errors by `std::exception` |
+| M2 models extension | MPQ archives (header versions 1 and 2, every way of storing a file), BLP, DBC, M2 models (posed, their emitters and ribbons run, the static mesh and posed batches), skins, `.anim` files, and its text files (override blocks, `eq_item_model_overrides.txt`, `item_visuals.txt`, `spell_visuals.txt`, `eqspell_overrides.txt`, `.m2ref`, `placements.txt`, `assets.txt`); built with the extension only | no crash/hang/huge allocation; errors by `std::exception` |
 
 #### libFuzzer targets
 
@@ -54,7 +55,9 @@ Optional libFuzzer targets (`-DHAILSTONE_LIBFUZZER=ON`, Clang) come from `tests/
 - `fuzz_server_cfg`: server configuration and opt-in policy invariants, up to 16 KiB of text;
 - `fuzz_gpucache`: the shared GPU texture transport's frame header, broker requests and texture recipes;
 - `fuzz_models`: EQGL layers, PTS, PRT, texture animations, ECO flora, RFD and the old `spells.eff`, byte 0
-  choosing.
+  choosing;
+- `fuzz_m2` (with the M2 models extension): MPQ archives, BLP, DBC, M2 models (posed, their emitters run), skins,
+  `.anim` files and the extension's text files, byte 0 choosing.
 
 They were first built with Clang on 2026-11-26 (`fuzz_decoders` lacked four decoders' headers until then), and the
 nightly run (docs/ci.md "Nightly run") builds and runs them all on corpora kept between nights. A first two-minute run

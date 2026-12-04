@@ -30,6 +30,7 @@ inline constexpr std::uint32_t kBazaarZoneId = 151;
 // (200 by default). What the original holds is not known (docs/unknowns.md); past these, new ones are dropped.
 inline constexpr std::size_t kBazaarTradersKept = 4096;
 inline constexpr std::size_t kBazaarResultsKept = 4096;
+inline constexpr std::uint32_t kBazaarDefaultMaxPrice = 9999999; // platinum
 inline bool is_bazaar_zone(std::uint32_t zone_id) {
     if (zone_id > 1000) zone_id &= 0x7fff;
     return zone_id == kBazaarZoneId;
@@ -102,6 +103,9 @@ struct BazaarSearchState {
     std::uint16_t voucher_cost = 0;
     bool first_open_sent = false; // UnknownPadding[0x33]: action 26 is sent once per zone
     bool searching = false;       // a query went out and its "done" has not come back
+    // Trader lookups replace the search form once per lookup, even for repeated searches for the same item.
+    std::string trader_lookup_name;
+    std::uint32_t trader_lookup_revision = 0;
     // Find Trader and Hide Traders (CBazaarSearchWnd::WndNotification @0x635990): the trader Find Trader last found
     // (+0x24c, the ctor's -1, a Hide Traders click's 0), when (+0x240, __EQGetTime), and the button's checked state
     // (+0x9244, from the UI ini's HideTraders). PlayerZoneClient::IsInvisible hides the other traders while it is on.

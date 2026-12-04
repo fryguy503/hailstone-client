@@ -70,6 +70,8 @@ const std::array<ClientOptionInfo, kClientOptionCount> kClientOptions = {{
     {O::TrackAutoUpdate, "track_auto_update", "Defaults", "TrackAutoUpdate", 0, 0, 1, false,
      ClientOptionInfo::Text::TrueFalse},
     {O::InvWinLabels, "inv_win_labels", "Defaults", "InvWinLabels", 1, 0, 1, false, ClientOptionInfo::Text::TrueFalse},
+    // Keep Hailstone's default on when the character and eqclient.ini have no setting.
+    {O::InspectOthers, "inspect_others", "Defaults", "InspectOthers", 1, 0, 1, false, ClientOptionInfo::Text::TrueFalse},
     {O::TargetGroupBuff, "target_group_buff", "Defaults", "TargetGroupBuff", kTargetGroupBuffUnset, kTargetGroupBuffUnset,
      0x7fffffff},
     {O::HideCorpses, "hide_corpses", "Hailstone", "HideCorpses", static_cast<int>(HideCorpseMode::None),

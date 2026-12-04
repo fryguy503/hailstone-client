@@ -51,7 +51,7 @@ struct WeatherState {
 struct WeatherDisplay {
     std::uint32_t frame_time = 0; // +0x154 (__EQGetTime at the frame's sky update)
     std::uint8_t raining = 0;     // +0x158 (bRain)
-    std::uint8_t weather_on = 0;  // +0x159
+    std::uint8_t weather_on = 0;  // +0x159 (bRainScreen)
 };
 
 // Weather_HandleWeatherMessage: kind and intensity become pending (+0xc,

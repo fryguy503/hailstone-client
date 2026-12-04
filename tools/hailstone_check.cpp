@@ -112,6 +112,10 @@ int main(int argc, char** argv) {
         std::printf("  map: %s\n", r.map_vanilla ? "vanilla" : "normal");
         std::printf("  NPC collision: %s\n", r.npc_collision ? "on" : "off");
         std::printf("  passable ladders climbed: %s\n", r.passable_ladders ? "on" : "off");
+        std::string qol_off;
+        for (const auto& k : plugin::kQolRuleKeys)
+            if (!(r.qol.*k.field)) qol_off += std::string(qol_off.empty() ? "" : ", ") + std::string(k.key);
+        std::printf("  QoL features turned off: %s\n", qol_off.empty() ? "none" : qol_off.c_str());
         commands = std::move(r.commands);
         if (commands.enabled) std::printf("  commands by default: %s\n", commands.default_allow ? "allowed" : "blocked");
     }

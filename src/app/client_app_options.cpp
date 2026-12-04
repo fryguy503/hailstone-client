@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <limits>
 #include "app/fast_camp_option.h"
+#include "app/qol_policy.h"
 #include "app/frame_pace.h"
+#include "app/ui_refresh_option.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
+#include "core/extensions.h"
 #include "game/appearance.h"
 #include "mq/calc.h"
+#include "mq/map_filter.h"
 
 namespace hailstone::app {
 
@@ -69,6 +73,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     if (name == "vsync") return static_cast<int>(vk_.vsync());
     if (name == "max_fps") return opts_.max_fps;
     if (name == "background_fps") return background_fps_;
+    if (name == "ui_refresh_fps") return ui_refresh_fps_;
     if (name == "fov") return static_cast<int>(std::lround(camera_.fov_units * kDegreesPerFovUnit));
     if (name == "ui_scale") return std::clamp(config_.get_int("ui.scale", 0), 0, 300);
     if (name == "ui_scale_now") return static_cast<int>(std::lround(ui::ui_scale() * 100.0f));
@@ -141,6 +146,9 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     } else if (name == "background_fps") {
         background_fps_ = background_fps_setting(value);
         config_.set_int("display.background_fps", background_fps_);
+    } else if (name == "ui_refresh_fps") {
+        ui_refresh_fps_ = normalize_ui_refresh_fps(value);
+        config_.set_int("ui.refresh_fps", ui_refresh_fps_);
     } else if (name == "fov") {
         // Degrees across (below an aspect of 2); below 0 the original's 90 units (63.3 degrees).
         float units = value < 0 ? game::kStockFovUnits : std::clamp(static_cast<float>(value), 45.0f, 120.0f) / kDegreesPerFovUnit;
@@ -166,6 +174,7 @@ void ClientApp::apply_frame_options() {
     const int max_fps = max_fps_arg_ ? *max_fps_arg_ : config_.get_int("display.max_fps", 0);
     opts_.max_fps = max_fps == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, max_fps); // as read before auto came
     background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
+    ui_refresh_fps_ = normalize_ui_refresh_fps(config_.get_int("ui.refresh_fps", kDefaultUiRefreshFps));
     float fov = config_float("display.fov", 0.0f);
     (iso() ? iso_saved_fov_ : camera_.fov_units) = fov > 0.0f ? fov : game::kStockFovUnits;
 }
@@ -455,6 +464,9 @@ int ClientApp::shared_cache_disk_mib() const {
 }
 
 std::optional<int> ClientApp::option_value(std::string_view o) const {
+    // Hailstone: the server's [qol] over the QoL tab's options (app/qol_policy.h): 0 while it turns one off.
+    if (auto blocked = app::qol_blocked_option(server_rules(), o)) return *blocked ? 1 : 0;
+    if (app::qol_allowed(server_rules(), o) == false) return 0;
     // The game options (game/client_options.h): the character's, so only with a connection.
     if (auto id = game::find_client_option(o)) return conn_ ? std::optional<int>(conn_->client_options().get(*id)) : std::nullopt;
     // The boxes of the character's own state (auto split, auto consent, show helm): once the profile is in.
@@ -490,6 +502,9 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // Hailstone: a slot click may put down or swap while casting (GameConnection::set_cast_put_down), on by default;
     // off is RoF2's, every slot click does nothing during the cast.
     if (o == "cast_put_down") return config_.get_bool("game.cast_put_down", true) ? 1 : 0;
+    // Hailstone: hot buttons that cannot cast, use an item or a skill are pressed while casting
+    // (GameConnection::set_buttons_while_casting), on by default; off is RoF2's, every hot button is refused.
+    if (o == "buttons_while_casting") return config_.get_bool("game.buttons_while_casting", true) ? 1 : 0;
     // Hailstone: the right-click menu on other players (game::opens_player_menu), on by default.
     if (o == "player_menu") return player_menu_ ? 1 : 0;
     if (o == "right_click_consider") return right_click_consider_ ? 1 : 0;
@@ -524,6 +539,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // default. Read by the UI packs only.
     if (o == "item_compare") return config_.get_bool("items.compare", true) ? 1 : 0;
     if (o == "item_compare_verdict") return config_.get_bool("items.compare_verdict", true) ? 1 : 0;
+    if (o == "item_show_id") return config_.get_bool("items.show_id", true) ? 1 : 0;
     // Hailstone: the target's name on a dark plate edged in its colour with a bobbing marker (draw_nameplates), on by default.
     if (o == "target_plate_highlight") return target_plate_highlight_ ? 1 : 0;
     // Hailstone: names a nearer name covers fade (draw_nameplates), on by default.
@@ -533,6 +549,15 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // Hailstone: the name plates' text (game/nameplate_style.h); the face is its place in
     // option_choices("plate_font_face"), 0 the UI's, -1 one not in the list.
     if (auto v = game::plate_style_option(plate_style_, o)) return v;
+    // Hailstone: the QoL tab's own switches (game/qol_options.h), and its rows over /mapfilter's filters
+    // (mq/map_filter.h): qol_map_npcs, qol_map_target_line, and qol_map_held (read only) while they draw nothing.
+    if (auto v = game::qol_option(qol_, o)) return v;
+    if (automation_) {
+        const auto& filters = automation_->map_filters();
+        if (o == "qol_map_npcs") return mq::map_npcs_con_on(filters) ? 1 : 0;
+        if (o == "qol_map_target_line") return mq::map_target_line_on(filters) ? 1 : 0;
+        if (o == "qol_map_held") return mq::map_filters_held(filters) ? 1 : 0;
+    }
     // Hailstone: colour_vision, con_labels, min_text_size, screen_effects (game/accessibility.h).
     if (auto v = game::accessibility_option(accessibility_, o)) return v;
     if (o == "plate_font_face") {
@@ -606,6 +631,8 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
 }
 
 void ClientApp::set_option_value(std::string_view o, int v) {
+    // A QoL option the server turns off keeps the player's choice for other servers; *_blocked cannot be set.
+    if (app::qol_blocked_option(server_rules(), o) || app::qol_allowed(server_rules(), o) == false) return;
     if (auto id = game::find_client_option(o)) {
         if (conn_) conn_->change_client_option(*id, v);
         return;
@@ -706,6 +733,11 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         save_config_soon();
         return;
     }
+    if (o == "item_show_id") {
+        config_.set_bool("items.show_id", v != 0);
+        save_config_soon();
+        return;
+    }
     if (o == "con_name_colour") {
         con_name_colour_ = v != 0;
         config_.set_bool("display.con_name_colour", v != 0);
@@ -739,6 +771,18 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         game::store_plate_style(plate_style_, config_);
         save_config_soon();
         apply_plate_font();
+        return;
+    }
+    if (game::set_qol_option(qol_, o, v)) {
+        game::store_qol_options(qol_, config_);
+        save_config_soon();
+        return;
+    }
+    if (automation_ && (o == "qol_map_npcs" || o == "qol_map_target_line")) {
+        auto& filters = automation_->map_filters(); // saved into config_ by MapFilters itself
+        if (o == "qol_map_npcs") mq::set_map_npcs_con(filters, v != 0);
+        else mq::set_map_target_line(filters, v != 0);
+        save_config_soon();
         return;
     }
     if (game::set_accessibility_option(accessibility_, o, v)) {
@@ -801,6 +845,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         config_.set_bool("game.cast_put_down", v != 0);
         save_config_soon();
         if (conn_) conn_->set_cast_put_down(v != 0);
+        return;
+    }
+    if (o == "buttons_while_casting") {
+        config_.set_bool("game.buttons_while_casting", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_buttons_while_casting(v != 0);
         return;
     }
     if (o == "player_menu") {
@@ -926,6 +976,8 @@ void ClientApp::apply_settings() {
         assets::texture_folder_setting(config_.get_string("display.texture_folder", ""), platform::textures_dir());
     if (textures != assets::texture_overrides().folder() || !settings_applied_) assets::texture_overrides().set_folder(textures);
     assets::texture_overrides().set_material_maps(config_.get_bool("display.material_maps", true));
+    // The built-in extensions' settings (core/extensions.h, docs/extensions.md); before any zone loads with them.
+    extensions::configure(config_);
     pc_names_ = config_.get_bool("display.pc_names", true);
     npc_names_ = config_.get_bool("display.npc_names", true);
     con_name_colour_ = config_.get_bool("display.con_name_colour", true);
@@ -946,6 +998,7 @@ void ClientApp::apply_settings() {
                               render::kFloraReach, render::kMaxFloraReach);
     grass_density_ = render::grass_density_percent(config_.get_int("display.grass_density", 100));
     horizon_hills_ = config_.get_bool("display.horizon_hills", true);
+    relief_ = config_.get_bool("display.relief", true);
     volumetric_clouds_ = config_.get_bool("display.volumetric_clouds", true);
     ambient_light_ = std::clamp(config_.get_int("display.ambient_light", 100), 0, 100);
     baked_lamp_light_ = std::clamp(config_.get_int("display.baked_lamp_light", 100), 0,
@@ -973,6 +1026,7 @@ void ClientApp::apply_settings() {
     if (auto text = config_.get("display.viewport")) viewport_ = game::parse_viewport(*text);
     apply_font_face();
     plate_style_ = game::load_plate_style(config_);
+    qol_ = game::load_qol_options(config_);
     apply_plate_font();
     accessibility_ = game::load_accessibility(config_);
     apply_accessibility();
@@ -1016,6 +1070,7 @@ void ClientApp::apply_connection_settings() {
     conn_->set_cast_animation_fallback(config_.get_bool("game.cast_animation_fallback", true));
     conn_->set_pack_stacks_first(config_.get_bool("game.pack_stacks_first", true));
     conn_->set_cast_put_down(config_.get_bool("game.cast_put_down", true));
+    conn_->set_buttons_while_casting(config_.get_bool("game.buttons_while_casting", true));
 }
 
 void ClientApp::use_character_settings(const std::filesystem::path& character_dir) {

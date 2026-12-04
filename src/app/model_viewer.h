@@ -3,6 +3,9 @@
 // Character model viewer (--model): draws one or more classic character
 // models in a row, animated and dressed, optionally standing in a zone.
 
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -37,12 +40,27 @@ struct ModelViewerOptions {
     int clip_plane = 15;
     int spell_effect = 0; // --spell-effect: a spellsnew.eff effect replayed on the models (0 none)
     int spell_stage = 0;  // its stage: 0 cast, 1 projectile, 2 impact
+    int spell_id = 0;     // --spell-id: the EQ spell it plays as, for an extension's [spell <n>] looks (0 none)
     bool ride = false;    // --ride: the models in pairs, the second of each seated on the first (a mount)
     float frame_dt = 0.0f; // --frame-dt: > 0, the clock moves this many seconds a frame, not with the wall clock
     float orbit = 0.0f;    // --orbit: the camera circles the first model at this many degrees a second
     float spin = 0.0f;     // --spin: the models turn on the spot at this many degrees a second
     bool screenshot_generated = false; // --screenshot-generated (with --frame-gen): the in-between frame too
+    std::string record;   // --record: a folder each recorded frame is saved to, frame_00000.png ...; empty: none
+    int record_every = 1; // --record-every: every this many frames
+    int record_width = 0; // --record-width: frames wider are shrunk by a whole factor until they fit; 0 as drawn
 };
+
+// The file --record saves frame `frame` to (every `every` frames: the n-th saved is frame_<n>.png, five digits), or
+// nullopt for a frame it skips or when `dir` is empty.
+inline std::optional<std::filesystem::path> record_frame_path(const std::filesystem::path& dir, int frame, int every) {
+    if (dir.empty() || frame < 0) return std::nullopt;
+    every = std::max(every, 1);
+    if (frame % every != 0) return std::nullopt;
+    char name[32];
+    std::snprintf(name, sizeof name, "frame_%05d.png", frame / every);
+    return dir / name;
+}
 
 int run_model_viewer(const ModelViewerOptions& options);
 

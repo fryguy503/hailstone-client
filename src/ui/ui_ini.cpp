@@ -74,6 +74,8 @@ WindowIniInfo window_ini_info(std::string_view screen) {
     };
     for (const Entry& e : kWindows)
         if (e.screen == screen) return {std::string(e.section.empty() ? e.screen : e.section), e.flags, e.version};
+    // The Network Bar starts hidden on a new character and remembers that character's visibility choice.
+    if (screen == "NetworkBarWindow") return {"NetworkBarWindow", 0xfffffdff, 1};
     // CItemDisplayManager::CreateWindowInstance @006a1ae0: EnableIniStorage(0xfffffeff, "ItemDisplay%d") with the
     // number of displays made before it (ItemDisplayWindow is the first, ItemDisplayWindow#2 the second, ...).
     if (screen == "ItemDisplayWindow") return {"ItemDisplay0", 0xfffffeff, 1};

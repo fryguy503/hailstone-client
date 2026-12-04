@@ -79,6 +79,7 @@ enum class ClientOption : std::uint8_t {
     TrackAutoUpdate,         // Defaults TrackAutoUpdate (the tracking window's check box, CTrackingWnd +0x230: written
                              // TRUE / FALSE when clicked, read back as the window opens; missing FALSE)
     InvWinLabels,            // Defaults InvWinLabels (0xde09e4; /invwinlabels; TRUE / FALSE)
+    InspectOthers,           // Defaults InspectOthers (/toggleinspect; TRUE / FALSE)
     TargetGroupBuff,         // Defaults TargetGroupBuff (/targetgroupbuff writes "0" / "1"; DoMainLoop @0x53d936 reads it
                              // with GetEQClientInt, default "*NULL*", and sends its atoi unless it starts with '*'):
                              // kTargetGroupBuffUnset when missing

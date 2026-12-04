@@ -227,14 +227,35 @@ local function invSlot(slot, bagSlot)
   bySub[k] = rec
   return rec
 end
-function items.InvSlot(slot, bagSlot, x, y, size, s, placeholder)
-  local item = API.inventory.Item(slot, bagSlot)
+local function paintInvSlot(rec, item, slot, x, y, size, s, placeholder)
   local where = API.inventory.SlotName(slot) or ""
-  local rec = invSlot(slot, bagSlot)
   rec.item = item
   items.Slot(rec.id, x, y, size, s, item, placeholder, where, rec.onClick, rec.opts)
   if item then tools.Marks(x, y, size, s, item, rec.place) end
+end
+
+function items.InvSlot(slot, bagSlot, x, y, size, s, placeholder)
+  local rec = invSlot(slot, bagSlot)
+  local item = API.inventory.Item(slot, bagSlot)
+  paintInvSlot(rec, item, slot, x, y, size, s, placeholder)
   return item
+end
+
+local originalInvSlot, originalSlot, originalItem = items.InvSlot, items.Slot, API.inventory.Item
+local reusableItem = API.inventory.CanReuseItemRecord and API.inventory.CanReuseItemRecord(originalItem)
+-- Paint-only callers opt into a reusable record. Modern also supplies its selected
+-- library so composed or decorated slot painters retain the public snapshot behavior.
+function items.DrawInvSlot(slot, bagSlot, x, y, size, s, placeholder, painters)
+  local paint = (painters or items).InvSlot
+  if not reusableItem or paint ~= originalInvSlot or (painters and (painters.Slot ~= originalSlot or items.Slot ~= originalSlot))
+      or API.inventory.Item ~= originalItem then
+    paint(slot, bagSlot, x, y, size, s, placeholder)
+    return
+  end
+  local rec = invSlot(slot, bagSlot)
+  rec.drawItem = rec.drawItem or {}
+  local item = API.inventory.Item(slot, bagSlot, rec.drawItem)
+  paintInvSlot(rec, item, slot, x, y, size, s, placeholder)
 end
 
 return items

@@ -70,7 +70,7 @@ for r = 1, 26 do
     KEY_IDS[r][c] = "IDW_Row" .. r .. "Col" .. c .. "Key" -- Hailstone's: the row's comparison key
   end
 end
-local HINTS = { { "x", "Link in chat" }, { "b", "Close" } }
+local HINTS = { { "rs", "Scroll" }, { "x", "Link in chat" }, { "b", "Close" } }
 
 ui.window("Item Details", function()
   if not W.shown(IDW) then return end
@@ -91,8 +91,22 @@ ui.window("Item Details", function()
       T.unfont()
       y1 = y1 - bh - T.px(12)
     end
-    ui.PushClipRect(x0, y0, x1, y1, true)
-    local y = y0
+    -- Keep the title and action button in place while the item's details scroll.
+    local appearing = ui.IsWindowAppearing()
+    local ry = W.focused() and pad.mode() == "menu" and pad.axis("ry") or 0
+    if W.pressed("x") then API.windows.ClickChild(IDW, "IconButton", "left") end
+    ui.SetCursorScreenPos(x0, y0)
+    ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
+    ui.BeginChild("##item-details", w, math.max(1, y1 - y0), false)
+    ui.PopStyleVar()
+    if appearing then
+      ui.SetScrollY(0)
+    elseif math.abs(ry) > 0.3 and ui.GetScrollMaxY() > 0 then
+      ui.SetScrollY(ui.GetScrollY() + ry * T.px(16))
+    end
+    local _, y = ui.GetCursorScreenPos()
+    w = ui.GetContentRegionAvail()
+    x1 = x0 + w
     -- the icon (the stock window's icon button)
     local tex, u0, v0, u1, v1 = API.windows.ChildArt(IDW, "IconButton", "decal")
     local s = T.px(80)
@@ -102,7 +116,6 @@ ui.window("Item Details", function()
       ui.SetCursorScreenPos(x0, y)
       if ui.InvisibleButton("##linkicon", s, s) then API.windows.ClickChild(IDW, "IconButton", "left") end
     end
-    if W.pressed("x") then API.windows.ClickChild(IDW, "IconButton", "left") end
     T.font(20)
     local _, lh = ui.CalcTextSize("Ag")
     -- the info lines (flags, class / race, slots, ...) beside the icon
@@ -175,7 +188,7 @@ ui.window("Item Details", function()
     -- the rest of the comparison: the verdict, what it is compared with, the changes the grid has no row for
     if compare then
       ui.DrawLine(x0, y, x1, y, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
-      y = I.comparison(compare, x0, y + T.px(6), x1, y1, shownKeys) + T.px(6)
+      y = I.comparison(compare, x0, y + T.px(6), x1, math.huge, shownKeys) + T.px(6)
     end
     -- the description
     local desc = G.plain(textOf("ItemDescription"))
@@ -184,8 +197,9 @@ ui.window("Item Details", function()
       y = wrap("ItemDescription", desc, x0, y + T.px(12), w, C.text)
     end
     T.unfont()
-    ui.PopClipRect()
+    ui.SetCursorScreenPos(x0, y)
     ui.Dummy(1, 1)
+    ui.EndChild()
   end
   if W.finish() then API.windows.Show(IDW, false) end
 end)

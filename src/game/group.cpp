@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <string_view>
 
 namespace hailstone::game {
@@ -131,6 +132,11 @@ std::optional<ParsedPetCommand> parse_pet_command(const std::string& args) {
             // Spaces become underscores, as spawn names have them.
             p.named_target.assign(rest);
             std::replace(p.named_target.begin(), p.named_target.end(), ' ', '_');
+            // A spawn id (Hailstone's extension, ParsedPetCommand::target_id): digits alone, above 0.
+            std::uint32_t id = 0;
+            const char* end = rest.data() + rest.size();
+            const auto [at, ec] = std::from_chars(rest.data(), end, id);
+            if (ec == std::errc() && at == end && id != 0) p.target_id = id;
         }
         return p;
     }

@@ -5,6 +5,7 @@ local T = dofile("lib/theme.lua")
 local style = dofile("lib/style.lua")
 local snap = dofile("lib/snap.lua")
 local E, C = UF.editor, T.color
+local menuWindow = "UnitFrameManagerWindow"
 
 local modes = { "Design", "Arrange", "Presets & Copy" }
 local addonMode = "Add-on Settings"
@@ -12,7 +13,7 @@ local addonModes = { table.unpack(modes) }
 addonModes[#addonModes + 1] = addonMode
 local settingsWindow, settingsSection = "UnitFrameManager", "addon.settings"
 local tabs = { "Layout", "Appearance", "Text slots", "Visibility" }
-local states = { "Full party", "Low health", "Out of range", "Casting", "Pulsing song", "Server data unavailable" }
+local states = { "Full party", "Low health", "Out of range", "Casting", "Pulsing song", "Server data unavailable", "No pet" }
 local idleCast = { fraction = 0 }
 local activeCast = { casting = true, fraction = 0.69, name = "Purifying Rhythms", remaining = 2400 }
 local pulsingCast = { fraction = 0, pulsing = "Purifying Rhythms" }
@@ -57,6 +58,10 @@ local examples = {
       health = 0.64, totHealth = 0.84, aggro = 0.61,
     } },
   },
+  Pet = {
+    { name = "Vabtik", petTargetName = "a stone guardian", petTargetLine = "» a stone guardian",
+      values = { health = 0.82, petTarget = 0.54 }, maximum = 2300 },
+  },
   Party = {
     { name = "Corvan", class = "Warrior", tint = { 0.78, 0.53, 0.34, 1 }, values = { health = 0.92, endurance = 0.82 } },
     { name = "Hesketh", class = "Cleric", tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.97, mana = 0.72, endurance = 0.91 } },
@@ -78,6 +83,9 @@ local examples = {
     { name = "Iriya", class = "Cleric", tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.86, mana = 0.81, endurance = 0.93 } },
   },
 }
+local noPet = { { name = "No pet", values = {}, empty = true } }
+local extraPet = { name = "Karn", health = { id = "health", fraction = 0.96, current = 1728, maximum = 1800 } }
+local petCommands = { "Attack", "Back Off", "Follow", "Guard", "Sit", "Stay", "Taunt", "Hold" }
 
 local function selectedButton(label, selected, width, height)
   if selected then
@@ -151,6 +159,10 @@ local function extraElement(frame, key)
     if key == "showTot" or key == "showTotName" then return "totHealth" end
     if key:lower():find("aggro", 1, true) then return "aggro" end
   end
+  if frame == "Pet" then
+    if key == "showPetTarget" or key == "showPetTargetName" then return "petTarget" end
+    if key == "showPetCommands" or key == "petCommandColumns" then return "Commands" end
+  end
   if frame == "Cast" and (key == "dockMode" or key == "showPulsingSongs" or key:lower():find("cast", 1, true)) then return "cast" end
   return "Frame"
 end
@@ -160,7 +172,8 @@ local function extraTab(row, element)
     if row.key == "showAuraTimes" then return "Text slots" end
     return row.kind == "toggle" and "Visibility" or "Layout"
   end
-  if row.key == "showAggroTop" or row.key == "showTotName" or row.key == "showCastName" or row.key == "showCastTime" then
+  if row.key == "showAggroTop" or row.key == "showTotName" or row.key == "showPetTargetName"
+      or row.key == "showCastName" or row.key == "showCastTime" then
     return "Text slots"
   end
   if row.kind == "color" or row.key == "aggroThreshold" or row.key == "conOutline" then return "Appearance" end
@@ -237,6 +250,7 @@ local function elementsFor(frame)
   if elements then return elements end
   elements = { "Frame" }
   for _, id in ipairs(resources) do elements[#elements + 1] = id end
+  if frame == "Pet" then elements[#elements + 1] = "Commands" end
   for _, row in ipairs(UF.Fields(frame, "Extras") or empty) do
     if isEffect(row.key) then elements[#elements + 1] = "Effects"; break end
   end
@@ -276,7 +290,7 @@ local function design(s)
     else
       count = fields(frame, tab, nil, nil, s)
     end
-  elseif element ~= "Effects" then
+  elseif element ~= "Effects" and element ~= "Commands" then
     count = fields(frame, "Bars", element, barField, s, tab)
     if tab == "Appearance" then
       ui.SeparatorText("Shared tracks and health")
@@ -344,6 +358,7 @@ local function presets(frames, s)
 end
 
 local function sampleRows(frame, c)
+  if frame == "Pet" and E.sample == "No pet" then return noPet end
   local fixed = examples[frame] or (UF.Kind(frame) == "raid" and examples.raid)
   if fixed then
     local samples = {}
@@ -386,34 +401,42 @@ local function entriesFor(frame, c, sample, index)
     local fraction = sample.values[id]
     if id == "health" and index == 1 and E.sample == "Low health" then fraction = 0.19 end
     local allowed = (id ~= "aggro" or c.showAggro ~= false) and (id ~= "totHealth" or c.showTot ~= false)
+      and (id ~= "petTarget" or c.showPetTarget)
       and (id ~= "pet" or c.showPet ~= false)
     if allowed and fraction ~= nil then
       local item = { id = id, fraction = fraction }
-      if E.sample ~= "Server data unavailable" then
+      if E.sample ~= "Server data unavailable" and id ~= "petTarget" then
         local maximum = sample.maximum or (id == "mana" and 7350 or id == "endurance" and 6800 or 9987)
         item.current, item.maximum = math.floor(fraction * maximum + 0.5), maximum
       end
       if id == "aggro" then item.value = "You " .. math.floor(fraction * 100) .. "%" end
       if id == "totHealth" then item.name = sample.totName end
+      if id == "petTarget" and c.showPetTargetName then item.name = sample.petTargetName end
       entries[#entries + 1] = item
     end
   end
   return entries
 end
 
-local function effectIcons(c, slot, frame, icons)
-  if (frame ~= "Player" and frame ~= "Target") or not c.showAuras then return icons or { h = 0 } end
+local function effectIcons(c, slot, frame, sample, icons)
+  if (frame ~= "Player" and frame ~= "Target" and frame ~= "Pet") or not c.showAuras
+      or (frame == "Pet" and sample.empty) then return icons or { h = 0 } end
   if not icons then
     icons = { h = 0 }
+    local prefix = frame == "Pet" and "PetBuff" or "Buff"
     for i = 1, frame == "Target" and 7 or 4 do
       local good = i % 3 ~= 0
       if (good and c.showBuffs ~= false) or (not good and c.showDebuffs ~= false) then
-        icons[#icons + 1] = { good = good, slot = i - 1, time = 43 - i * 4 }
+        icons[#icons + 1] = { good = good, id = prefix .. (i - 1), time = (43 - i * 4) .. "s" }
       end
     end
   end
   local space = c.auraGap or 3
   local size = c.auraSize or 21
+  if frame == "Pet" then
+    if c.auraPlace == "Left" or c.auraPlace == "Right" then slot = slot / 3 end
+    size = math.min(size, math.max(1, slot))
+  end
   local fit = math.max(1, math.floor((slot + space) / (size + space)))
   icons.columns = math.max(1, math.min(c.auraColumns or 12, fit, #icons))
   icons.size, icons.gap = size, space
@@ -440,6 +463,7 @@ local function previewGroup(frame, c, width, s, stock, castDock, castSample, gro
     group.attached = c.dockMode == "Attached" and not c.hidden
     group.hidden = not group.attached and (c.hidden or not Cast.Visible(c, castSample))
   end
+  if frame == "Pet" then group.hidden = c.hideNoPet and E.sample == "No pet" end
   if reuse and group.width == rootW and group.columns == cols then return group end
   group.width, group.columns, group.gap = rootW, cols, c.gap * s
   if c.hidden or group.attached or group.hidden then group.height = 48 * s; return group end
@@ -468,12 +492,23 @@ local function previewGroup(frame, c, width, s, stock, castDock, castSample, gro
         headerName = UF.NameText(c, sample.name, health)
         headerStatus = UF.HeaderStatus(c, status, health)
         headerValue = health and UF.HeaderText(c, health)
+        if frame == "Pet" then
+          for _, item in ipairs(entries) do
+            if item.id == "petTarget" then
+              local caption = UF.HeaderText(c, item)
+              if caption then headerValue = headerValue and headerValue .. "  ·  " .. caption or caption end
+              break
+            end
+          end
+          if not c.showHeader then headerName, headerValue = nil, nil end
+        end
       end
-      if headerName or headerStatus or headerValue then header = 18 end
-      local icons = effectIcons(c, cardW / s - padding * 2, frame, card and card.icons)
-      local above = c.auraPlace == "Above" and icons.h > 0 and icons.h + c.barGap or 0
-      local side = (c.auraPlace == "Left" or c.auraPlace == "Right") and icons.h > 0 and icons.w + c.barGap or 0
-      local below = c.auraPlace == "Below" and icons.h > 0 and icons.h + c.barGap or 0
+      if headerName or headerStatus or headerValue then header = frame == "Pet" and 22 or 18 end
+      local icons = effectIcons(c, cardW / s - padding * 2, frame, sample, card and card.icons)
+      local sectionGap = frame == "Pet" and c.gap or c.barGap
+      local above = c.auraPlace == "Above" and icons.h > 0 and icons.h + sectionGap or 0
+      local side = (c.auraPlace == "Left" or c.auraPlace == "Right") and icons.h > 0 and icons.w + sectionGap or 0
+      local below = c.auraPlace == "Below" and icons.h > 0 and icons.h + sectionGap or 0
       local castLayout
       if frame == "Player" then
         if stock then header, badge, headerName = 35, 57, sample.name end
@@ -499,7 +534,38 @@ local function previewGroup(frame, c, width, s, stock, castDock, castSample, gro
         aggroTop = bars.rects.aggro and c.showAggroTop
         foot = foot + (totName and 16 or 0) + (aggroTop and 16 or 0)
       end
+      local petParts
+      if frame == "Pet" then
+        petParts = card and card.petParts or {}
+        if c.showPetTargetName and bars.rects.petTarget then
+          petParts.target = sample.petTargetLine
+          foot = foot + 16
+        end
+        if c.showOtherPets and not sample.empty then
+          local extraEntries = petParts.entries
+          if not extraEntries then
+            local hp = extraPet.health
+            extraEntries = { E.sample == "Server data unavailable" and { id = hp.id, fraction = hp.fraction } or hp }
+            petParts.entries = extraEntries
+          end
+          local hp = extraEntries[1]
+          petParts.other = UF.Layout(c, extraEntries, barWidth, petParts.other)
+          petParts.otherName = c.showHeader and UF.NameText(c, extraPet.name, hp)
+          petParts.otherReadout = c.showHeader and UF.HeaderText(c, hp)
+          petParts.otherHeader = (petParts.otherName or petParts.otherReadout) and 22 or 0
+          local otherHeight = petParts.otherHeader + petParts.other.height
+          if otherHeight > 0 then
+            if header + bars.height + foot > 0 then foot = foot + c.gap end
+            petParts.otherY = foot
+            foot = foot + otherHeight
+          end
+        end
+      end
       local mainHeight = math.max(header + bars.height + foot, side > 0 and icons.h or 0)
+      if petParts then
+        petParts.commandsY = mainHeight + ((mainHeight + above) > 0 and c.gap or 0)
+        if c.showPetCommands then mainHeight = petParts.commandsY + math.ceil(#petCommands / c.petCommandColumns) * 28 end
+      end
       local cardH = math.max(mainHeight + 2 * padding + above + below, c.rowHeight or 0) * s
       local row = c.fillDown and (i - 1) % rowCount + 1 or (i - 1) // cols + 1
       local col = c.fillDown and (i - 1) // rowCount or (i - 1) % cols
@@ -516,7 +582,7 @@ local function previewGroup(frame, c, width, s, stock, castDock, castSample, gro
             right = string.format("%d%%", math.floor(health.fraction * 100)), font = T.font.tiny, noTrail = true,
           }
         end
-        if stock and (frame == "Target" or frame == "Player") then
+        if stock and (frame == "Target" or frame == "Player" or frame == "Pet") then
           card.stockPanel = { glow = frame == "Target" and sample.tint or nil }
         elseif alpha < 1 then
           card.faded = setmetatable({}, { __index = c })
@@ -526,6 +592,8 @@ local function previewGroup(frame, c, width, s, stock, castDock, castSample, gro
       card.headerName, card.headerStatus, card.headerValue = headerName, headerStatus, headerValue
       card.cast, card.bars, card.header, card.badge = castLayout, bars, header, badge
       card.totName, card.aggroTop = totName, aggroTop
+      if petParts and not petParts.otherKey then petParts.otherKey = card.key .. ".additional" end
+      card.petParts = petParts
       card.icons, card.above, card.side, card.below = icons, above, side, below
       card.h, card.w, card.row, card.col = cardH, cardW, row, col
       rows[row] = math.max(rows[row], cardH)
@@ -563,6 +631,7 @@ local function previewHit(group, card, id, x, y, w, h, bounds)
 end
 
 local previewIcon = { radius = 3 }
+local effectWindows = { Player = "PlayerWindow", Target = "TargetWindow", Pet = "PetInfoWindow" }
 local function previewEffects(group, card, x, y, stacksY, s, bounds)
   local c, icons = group.c, card.icons
   if icons.h == 0 then return end
@@ -576,8 +645,7 @@ local function previewEffects(group, card, x, y, stacksY, s, bounds)
     local ring = icon.good and C.good or C.bad
     local tex, u0, v0, u1, v1
     if API.windows and API.windows.ChildArt then
-      tex, u0, v0, u1, v1 = API.windows.ChildArt(group.id == "Target" and "TargetWindow" or "PlayerWindow",
-        "Buff" .. icon.slot, "decal")
+      tex, u0, v0, u1, v1 = API.windows.ChildArt(effectWindows[group.id], icon.id, "decal")
       if type(tex) ~= "userdata" then tex = nil end
     end
     local size = icons.size * s
@@ -589,7 +657,7 @@ local function previewEffects(group, card, x, y, stacksY, s, bounds)
       ui.DrawCircleFilled(ix + m * 1.35, iy + m * 0.58, 1.7 * s, ring[1], ring[2], ring[3], 1)
     end
     if c.showAuraTimes then
-      T.Text(ix + size / 2, iy + size - 11 * s, icon.time .. "s", C.text, T.font.tiny, "center")
+      T.Text(ix + size / 2, iy + size - 11 * s, icon.time, C.text, T.font.tiny, "center")
     end
     if E.mode == "Design" then
       local clicked, hovered = previewHit(group, card, "effect-" .. i, ix, iy, size, size, bounds)
@@ -627,6 +695,55 @@ local function playerFooter(group, card, y, fullX, fullW, s, castDock)
       Cast.Draw(castDock, card.cast, fullX, y, s, "unit.preview.attached-cast")
     end
     return fullX, y, fullW, castH
+  end
+end
+
+local function petFooter(group, card, x, y, bx, by, barW, s, bounds)
+  local c, parts = group.c, card.petParts
+  local fullX, fullW = x + c.padding * s, card.w - 2 * c.padding * s
+  local footerY = by + (card.header + card.bars.height) * s
+  if parts.target then
+    T.Text(bx, footerY, UF.Fit(card, "petTargetName", parts.target, barW, T.font.tiny, s), C.muted, T.font.tiny)
+    if E.mode == "Design" and previewHit(group, card, "petTargetName", bx, footerY, barW, 16 * s, bounds) then
+      choose("Pet", "petTarget", "Text slots")
+    end
+  end
+  if parts.otherY then
+    footerY = footerY + parts.otherY * s
+    local name, readout = parts.otherName, parts.otherReadout
+    if name then
+      local width = readout and barW * 0.6 or barW
+      local tx, align = UF.TextAnchor(c.nameAnchor, bx, width)
+      T.Text(tx, footerY, UF.Fit(card, "otherPetName", name, width, T.font.small, s),
+        UF.NameColor(c, extraPet) or C.text, T.font.small, align)
+    end
+    if readout then
+      local width = name and barW * 0.4 or barW
+      local tx, align = UF.TextAnchor(c.statusAnchor, bx + barW - width, width)
+      T.Text(tx, footerY, UF.Fit(card, "otherPetReadout", readout, width, T.font.tiny, s),
+        c.textColor, T.font.tiny, align)
+    end
+    local height = parts.otherHeader + parts.other.height
+    UF.Draw(c, parts.other, bx, footerY + parts.otherHeader * s, s, parts.otherKey, extraPet)
+    if E.mode == "Design" and previewHit(group, card, "otherPet", bx, footerY, barW, height * s, bounds) then
+      choose("Pet", "Frame", "Visibility")
+    end
+  end
+  if not c.showPetCommands then return end
+  local cols, cellGap = c.petCommandColumns, 4 * s
+  local commandY = y + (c.padding + card.above + parts.commandsY) * s
+  local cellWidth = math.max(1, (fullW - (cols - 1) * cellGap) / cols)
+  local a = C.inset
+  for index, command in ipairs(petCommands) do
+    local left = fullX + ((index - 1) % cols) * (cellWidth + cellGap)
+    local top = commandY + ((index - 1) // cols) * 28 * s
+    ui.DrawRectFilled(left, top, left + cellWidth, top + 24 * s, a[1], a[2], a[3], 0.8, 3 * s)
+    local caption = UF.Fit(card, index, command, math.max(1, cellWidth - 4 * s), T.font.tiny, s)
+    T.Text(left + cellWidth / 2, top + 4 * s, caption, C.muted, T.font.tiny, "center")
+  end
+  if E.mode == "Design" and previewHit(group, card, "Commands", fullX, commandY, fullW,
+      math.ceil(#petCommands / cols) * 28 * s, bounds) then
+    choose("Pet", "Commands")
   end
 end
 
@@ -678,7 +795,7 @@ local function previewCard(group, card, x, y, s, bounds, castDock)
     local left = label and available * 0.58 or available
     local rightStart = name and nameX + left or nameX
     local nx, na = UF.TextAnchor(c.nameAnchor, nameX, left)
-    local sx, sa = UF.TextAnchor(card.headerStatus and c.statusAnchor or "Right", rightStart, endX - rightStart)
+    local sx, sa = UF.TextAnchor((card.headerStatus or frame == "Pet") and c.statusAnchor or "Right", rightStart, endX - rightStart)
     if name then
       local tint = UF.NameColor(c, unit) or (group.stock and frame == "Target" and sample.tint)
         or (sample.empty and C.muted or C.text)
@@ -755,6 +872,8 @@ local function previewCard(group, card, x, y, s, bounds, castDock)
       T.Text(bx, endY, "Top: " .. examples.Party[1].name, C.muted, T.font.tiny, "left", card.alpha)
       T.Text(endX, endY, "93%", C.muted, T.font.tiny, "right", card.alpha)
     end
+  elseif frame == "Pet" then
+    petFooter(group, card, x, y, bx, by, math.max(1, barW), s, bounds)
   end
   previewEffects(group, card, x, y, by, s, bounds)
 end
@@ -799,9 +918,9 @@ local function drawPreviewGroup(group, s, bounds, castDock, originX, originY)
   end
 end
 
-local sidebarFrames = { "Cast", "Extended Targets" }
-local stackedFrames = { "Party", "Cast", "Extended Targets" }
-local sceneFrames = { Player = true, Target = true, Party = true, Cast = true, ["Extended Targets"] = true }
+local sidebarFrames = { "Pet", "Cast", "Extended Targets" }
+local stackedFrames = { "Pet", "Party", "Cast", "Extended Targets" }
+local sceneFrames = { Player = true, Target = true, Pet = true, Party = true, Cast = true, ["Extended Targets"] = true }
 
 local function buildScene(width, s, frames, board)
   local x, y = 0, 0
@@ -852,6 +971,7 @@ local function buildScene(width, s, frames, board)
   if pair and config("Party").columns >= 4 then
     nextY = line({ "Party" }, nextY)
     nextY = two("Cast", "Extended Targets", nextY)
+    nextY = line({ "Pet" }, nextY)
   elseif pair then
     local party = add("Party", half)
     party.nominalX, party.nominalY = x + edge, nextY
@@ -1206,10 +1326,16 @@ ui.window("Unit Frame Manager", function()
   -- An add-on's open request (ui.managed_frame_open) is taken only once the manager can show it: one made before a
   -- character is in the world waits in the host until then.
   if not API.session.InGame() then return end
+  -- Consume the EQ menu's open request; the editor owns its draft and close state.
+  local focus = API.windows.Shown(menuWindow)
+  if focus then
+    API.windows.Show(menuWindow, false)
+    UF.Open()
+  end
   local requested = ui.managed_frame_take_open and ui.managed_frame_take_open()
   -- Focus only when the request opens the manager or changes what it shows: an add-on that repeats its request
   -- each frame must not keep taking focus from the window the player is using.
-  local focus = requested and honour(requested)
+  if requested and honour(requested) then focus = true end
   if not E.open then return end
   local io = ui.GetIO()
   local s = io.uiScale or 1

@@ -1191,6 +1191,7 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
 
 void add_hud_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     out.push_back(std::make_unique<PlayerWindow>());
+    out.push_back(std::make_unique<StockWindow>("NetworkBarWindow", false));
     out.push_back(std::make_unique<TargetWindow>());
     out.push_back(std::make_unique<GroupWindow>());
     out.push_back(std::make_unique<BuffWindow>("BuffWindow", 0, game::kLongBuffSlots));

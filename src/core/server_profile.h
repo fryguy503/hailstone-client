@@ -33,6 +33,10 @@ struct SavedCharacter {
     std::string world;   // the world's name as the login server lists it
     int level = 0;
     std::string classes; // short ("WAR", "SHD/CLR")
+    // Typed in on the box set screen's New account, not seen at character select yet (Hailstone's own): no level and
+    // no classes, kept as "0" in server.ini. The account's next character select replaces its world's list
+    // (note_account_characters), so a real one gets its level and classes and a mistyped one goes.
+    bool unchecked() const { return level == 0 && classes.empty(); }
 };
 
 struct SavedAccount {

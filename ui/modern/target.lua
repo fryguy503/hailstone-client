@@ -52,7 +52,7 @@ end
 local ICON, GAP, PER_ROW = 22, 3, 12
 
 -- What the frame shows this frame, read once it is known to show (hideWhen and size: hud.Window calls them first).
-local name, frame = "", -1
+local name, nameFrame, frame = "", -1, -1
 local tot, totText, totRaw, hasTot, aggro, aggroOn, top, rows
 local custom, geometry
 
@@ -60,16 +60,22 @@ local custom, geometry
 -- draining from the last one's. (Told apart by name: the hs API gives the target's name, not its spawn id, so a
 -- switch between two of one name keeps the trail.)
 local lastName = ""
-local function read()
+local function readName()
   local f = ui.GetFrameCount()
-  if f == frame then return end
-  frame = f
+  if f == nameFrame then return end
+  nameFrame = f
   name = API.character.Label(28) or ""
   if name ~= lastName then
     lastName = name
     T.BarReset("target.hp")
     if UF.Reset then UF.Reset("target") end
   end
+end
+local function read()
+  local f = ui.GetFrameCount()
+  if f == frame then return end
+  frame = f
+  readName()
   if name ~= "" then targetBuffs() else nBuffs = 0 end
   tot, totText, totRaw = API.character.Gauge(27, true)
   hasTot = totRaw ~= nil and totRaw ~= -1 and totText and totText ~= ""
@@ -170,6 +176,7 @@ end
 
 local opts = {
   managed = "Target",
+  bodyOnlySize = true,
   size = function()
     read()
     if custom then
@@ -179,7 +186,7 @@ local opts = {
     return 300, top + (rows > 0 and (rows * (ICON + GAP) + 6) or 0)
   end,
   hideWhen = function()
-    read()
+    readName()
     return name == "" and (not custom or custom.hideNoTarget ~= false)
   end,
   panel = false,
@@ -309,6 +316,7 @@ local function drawCustom(cfg, x, y, w, h, s)
 end
 
 local function body(x, y, w, h, s)
+  read()
   if custom then return drawCustom(custom, x, y, w, h, s) end
   local con = conColor()
   local frameH = top * s

@@ -677,7 +677,7 @@ ui.window("HUD Minimap", function()
         ui.SetSetting("minimap.rotate", mini.rotate)
       end
     end
-    -- zoom buttons on the lower right of the ring (as WoW's), the clock below
+    -- zoom buttons on the lower right of the ring (as minimaps commonly have), the clock below
     local a1, a2 = math.rad(35), math.rad(60)
     if ringButton("##minizoomin", cx + math.cos(a1) * (r + T.px(2)), cy + math.sin(a1) * (r + T.px(2)), T.px(16), "+") then
       miniZoom(-1)

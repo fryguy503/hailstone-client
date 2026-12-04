@@ -41,6 +41,16 @@ local GAMEPLAY = {
   toggle("movement.passable_ladders", "Passable ladders", "on", "Walk or swim into passable ladders to climb them."),
   toggle("movement.solid_ladders", "Solid ladders", "on", "Treat ladder faces as a single surface for movement."),
 }
+local QOL = { -- [qol]: the Options window's QoL tab features (docs/dev-ui.md "QoL tab")
+  toggle("qol.npc_level", "NPC level", "on", "Show an NPC's level after its name: name plates, target window, map."),
+  toggle("qol.npc_class", "NPC class", "on", "Show an NPC's class after its name: name plates, target window."),
+  toggle("qol.spell_slot_details", "Spell slot details", "on", "Show recast, range and effect slots in Spell Info."),
+  toggle("qol.buff_slot_details", "Buff slot details", "on", "Show a buff or song's effect slots in its tooltip."),
+  toggle("qol.map_npcs", "NPCs on the map", "on", "Allow the map's NPC marks (the NPC and NPCConColor filters)."),
+  toggle("qol.map_target_line", "Line to the target", "on", "Allow the map's line to the target (the TargetLine filter)."),
+  toggle("qol.map_click_target", "Click to target on the map", "on", "A click on an NPC's map mark targets it."),
+  toggle("qol.map_shift_nav", "Shift-click to walk on the map", "on", "Shift + click on the map walks there."),
+}
 local SCRIPTS = {
   toggle("scripts.player", "Player Lua scripts", "off", "Allow players' own Lua scripts."),
   input("scripts.player_caps", "Player script capabilities", "all", "Capabilities granted to allowed player scripts.", 256, "read, ui"),
@@ -88,7 +98,7 @@ local reviewing, confirmClose, addPackage, localMessage
 local addonTloSelection
 local conflicts = {}
 local fieldsById = {}
-for _, collection in ipairs({ GAMEPLAY, SCRIPTS, SOCIALS, ASSETS, ADDONS }) do
+for _, collection in ipairs({ GAMEPLAY, QOL, SCRIPTS, SOCIALS, ASSETS, ADDONS }) do
   for _, field in ipairs(collection) do fieldsById[field.id] = field end
 end
 local changeLabels = {
@@ -524,6 +534,7 @@ local PAGES = {
   { label = "Commands", draw = commands },
   { label = "TLO access", draw = tlos },
   { label = "Client & gameplay", title = "Client & gameplay", description = "Set client access, movement rules, and ability behavior.", fields = GAMEPLAY },
+  { label = "QoL", title = "QoL features", description = "Allow or turn off the features on players' QoL options tab.", fields = QOL },
   { label = "Add-ons", draw = addons },
   { label = "Scripts & plugins", title = "Scripts & plugins", description = "Manage player extensions and server autorun scripts.", fields = SCRIPTS },
   { label = "Socials", title = "Lua socials", description = "Set how scripts attached to social buttons can run.", fields = SOCIALS },

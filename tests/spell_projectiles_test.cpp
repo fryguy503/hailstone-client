@@ -3,6 +3,7 @@
 
 #include <cmath>
 
+#include "app/spell_bolts.h"
 #include "game/spell_projectiles.h"
 #include "game/spells.h"
 
@@ -43,6 +44,15 @@ void run(SpellProjectiles& p, double from, double to, const ProjectileWorld& w) 
     for (double t = from; t <= to + 1e-9; t += 1.0 / 60.0) p.update(t, w);
 }
 
+// A projectile's style as the viewer throws one (projectile_style gives the game only server missiles' bolts).
+ProjectileStyle thrown(ProjectileForm form, SpellElement element) {
+    ProjectileStyle s;
+    s.form = form;
+    s.element = element;
+    if (form == ProjectileForm::Rain) s.area = 10.0f;
+    return s;
+}
+
 } // namespace
 
 TEST_CASE("projectile styles from the spell's target, resist and name") {
@@ -57,6 +67,8 @@ TEST_CASE("projectile styles from the spell's target, resist and name") {
     CHECK(s.element == SpellElement::Lightning);
     s = projectile_style(nuke("Rain of Fire", kTargetAETarget, 2));
     CHECK(s.form == ProjectileForm::Rain);
+    s = projectile_style(nuke("Ice Comet", kTargetOptional, 3)); // the server throws it: a bolt on its missile
+    CHECK(s.form == ProjectileForm::Bolt);
     s = projectile_style(nuke("Bolt of Flame", kTargetOptional, 2));
     CHECK(s.form == ProjectileForm::Bolt);
     CHECK(s.server_missile);
@@ -73,10 +85,29 @@ TEST_CASE("projectile styles from the spell's target, resist and name") {
     CHECK(projectile_style(nuke("Lifetap", kTargetTap, 1)).form == ProjectileForm::None);
 }
 
+TEST_CASE("a projectile the server does not throw is thrown only for a spell that wants one") {
+    SpellProjectiles p;
+    auto w = world();
+    p.set_wanted([](std::uint32_t spell) { return spell == 78; });
+    auto style = thrown(ProjectileForm::Bolt, SpellElement::Fire);
+    p.own_cast(77, style, 1, 2, 0.0, 1.0);                // not wanted: no bolt waits for the cast
+    CHECK(p.landed(77, style, 3, 2, 0.0, 80.0f) == 0.0); // nor leaves at another's landing; the impact plays at once
+    CHECK(p.landed(79, thrown(ProjectileForm::Rain, SpellElement::Fire), 3, 2, 0.0, 80.0f) == 0.0);
+    CHECK(p.projectiles().empty());
+    CHECK(p.landed(78, style, 3, 2, 0.0, 80.0f) > 0.0);   // wanted (a missile look to fly)
+    p.own_cast(78, style, 1, 2, 0.0, 1.0);
+    CHECK(p.projectiles().size() == 2);
+    // A bolt spell the server throws follows its missile, wanted or not.
+    auto server = projectile_style(nuke("Bolt of Flame", kTargetOptional, 2));
+    p.cast_begun(80, server, 4, 0.0);
+    CHECK(p.follow_missile(5, 4, 2, 0.1));
+    run(p, 0.1, 0.2, w);
+}
+
 TEST_CASE("the player's bolt leaves in time to arrive as the cast ends, and bursts on the landing") {
     SpellProjectiles p;
     auto w = world();
-    auto style = projectile_style(nuke("Fire Bolt", kTargetSingle, 2));
+    auto style = thrown(ProjectileForm::Bolt, SpellElement::Fire);
     p.own_cast(77, style, 1, 2, 0.0, 2.0);
     run(p, 0.0, 1.0, w);
     REQUIRE(p.projectiles().size() == 1);
@@ -97,7 +128,7 @@ TEST_CASE("the player's bolt leaves in time to arrive as the cast ends, and burs
 TEST_CASE("an interrupted cast's bolt never leaves; one that never lands fizzles") {
     SpellProjectiles p;
     auto w = world();
-    auto style = projectile_style(nuke("Fire Bolt", kTargetSingle, 2));
+    auto style = thrown(ProjectileForm::Bolt, SpellElement::Fire);
     p.own_cast(77, style, 1, 2, 0.0, 3.0);
     run(p, 0.0, 0.5, w);
     p.own_cast_ended(1, 0.5);
@@ -114,7 +145,7 @@ TEST_CASE("an interrupted cast's bolt never leaves; one that never lands fizzles
 TEST_CASE("another's bolt leaves on the landing, and the impact waits for it") {
     SpellProjectiles p;
     auto w = world();
-    auto style = projectile_style(nuke("Fire Bolt", kTargetSingle, 2));
+    auto style = thrown(ProjectileForm::Bolt, SpellElement::Fire);
     double wait = p.landed(77, style, 1, 2, 0.0, 80.0f);
     CHECK(wait == doctest::Approx(80.0 / SpellProjectiles::kBoltSpeed));
     run(p, 0.0, wait - 0.05, w);
@@ -125,10 +156,44 @@ TEST_CASE("another's bolt leaves on the landing, and the impact waits for it") {
     CHECK(p.projectiles()[0].head.x == doctest::Approx(80.0f).epsilon(0.02));
 }
 
+TEST_CASE("each projectile has its own id; a hidden one sheds nothing and is neither drawn nor lit") {
+    SpellProjectiles p;
+    auto w = world();
+    auto style = thrown(ProjectileForm::Bolt, SpellElement::Fire);
+    const double wait = p.landed(77, style, 1, 2, 0.0, 80.0f);
+    p.landed(78, style, 1, 2, 0.0, 80.0f);
+    REQUIRE(p.projectiles().size() == 2);
+    CHECK(p.projectiles()[0].id != 0);
+    CHECK(p.projectiles()[0].id != p.projectiles()[1].id);
+    // The second shown, the first hidden (an extension's look flies in its place).
+    const std::uint32_t hidden = p.projectiles()[0].id;
+    p.hide(hidden);
+    p.hide(9999); // no such one: nothing
+    run(p, 0.0, wait - 0.05, w);
+    REQUIRE(p.projectiles().size() == 2);
+    CHECK(p.projectiles()[0].hidden);
+    CHECK_FALSE(p.projectiles()[1].hidden);
+    std::vector<hailstone::render::SpellFxPiece> pieces, shown;
+    hailstone::app::projectile_pieces(p, wait - 0.05, pieces);
+    CHECK_FALSE(pieces.empty());
+    CHECK(hailstone::app::projectile_lights(p, wait - 0.05, 8).size() == 1); // the second's alone
+    // Alone, the hidden one draws nothing and sheds no sparks, in flight or as it bursts.
+    SpellProjectiles alone;
+    alone.landed(77, style, 1, 2, 0.0, 80.0f);
+    alone.hide(alone.projectiles()[0].id);
+    run(alone, 0.0, wait + 0.1, w);
+    REQUIRE(alone.projectiles().size() == 1);
+    CHECK(alone.projectiles()[0].phase == Projectile::Phase::Burst);
+    CHECK(alone.sparks().empty());
+    hailstone::app::projectile_pieces(alone, wait + 0.1, shown);
+    CHECK(shown.empty());
+    CHECK(hailstone::app::projectile_lights(alone, wait + 0.1, 8).empty());
+}
+
 TEST_CASE("another's bolt whose caster is gone before it leaves is dropped, not kept until the next zone") {
     SpellProjectiles p;
     auto w = world();
-    auto style = projectile_style(nuke("Fire Bolt", kTargetSingle, 2));
+    auto style = thrown(ProjectileForm::Bolt, SpellElement::Fire);
     double wait = p.landed(77, style, 9, 2, 0.0, 80.0f); // spawn 9 has no hands: not in the world
     run(p, 0.0, wait, w);
     REQUIRE(p.projectiles().size() == 1);
@@ -140,7 +205,7 @@ TEST_CASE("another's bolt whose caster is gone before it leaves is dropped, not 
 TEST_CASE("a comet falls onto its target's foot; a rain drops three") {
     SpellProjectiles p;
     auto w = world();
-    auto comet = projectile_style(nuke("Ice Comet", kTargetSingle, 3));
+    auto comet = thrown(ProjectileForm::Comet, SpellElement::Cold);
     double wait = p.landed(78, comet, 1, 2, 0.0, 80.0f);
     CHECK(wait == doctest::Approx(SpellProjectiles::kCometFall));
     run(p, 0.0, 0.2, w);
@@ -151,7 +216,7 @@ TEST_CASE("a comet falls onto its target's foot; a rain drops three") {
     CHECK(p.projectiles()[0].head.z == doctest::Approx(0.0f).epsilon(0.05));
 
     SpellProjectiles r;
-    r.landed(79, projectile_style(nuke("Rain of Fire", kTargetAETarget, 2)), 1, 2, 0.0, 80.0f);
+    r.landed(79, thrown(ProjectileForm::Rain, SpellElement::Fire), 1, 2, 0.0, 80.0f);
     CHECK(r.projectiles().size() == 3);
 }
 

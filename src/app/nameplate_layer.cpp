@@ -170,10 +170,11 @@ NameplateLayer::~NameplateLayer() {
 }
 
 void NameplateLayer::begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane,
-                           float far_plane) {
+                           float far_plane, double animation_time) {
     slot_ = frame.frame_slot;
     dl_ = dl;
     plates_ = 0;
+    animation_time_ = animation_time;
     if (!usable_) return;
     const ImVec2 fb = ImGui::GetIO().DisplayFramebufferScale;
     view_ = glm::vec4(view.x * fb.x, view.y * fb.y, view.z * fb.x, view.w * fb.y);
@@ -288,7 +289,7 @@ bool NameplateLayer::paint(const NameplateText& p) const {
         ImVec2 a(px - w * 0.5f - padx, py - pady), b(px + w * 0.5f + padx, py + fs + pady);
         dl_->AddRectFilled(a, b, fade(IM_COL32(0, 0, 0, 150)), fs * 0.35f);
         dl_->AddRect(a, b, color, fs * 0.35f, std::max(1.5f, fs * 0.1f), 0);
-        const float bob = std::abs(std::sin(static_cast<float>(ImGui::GetTime()) * 4.0f)) * fs * 0.3f;
+        const float bob = static_cast<float>(std::abs(std::sin(animation_time_ * 4.0))) * fs * 0.3f;
         const float tip = a.y - fs * 0.25f - bob, half = fs * 0.4f;
         ImVec2 t0(px - half, tip - half * 1.2f), t1(px + half, tip - half * 1.2f), t2(px, tip);
         dl_->AddTriangleFilled(ImVec2(t0.x, t0.y + 1.5f), ImVec2(t1.x, t1.y + 1.5f), ImVec2(t2.x, t2.y + 1.5f), shadow);

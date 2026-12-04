@@ -428,6 +428,9 @@ void ZoneRenderer::upload(Prepared& p) {
               p.vertices.size() * sizeof(GpuVertex) / (1024 * 1024), p.indices.size(),
               p.indices.size() * sizeof(std::uint32_t) / (1024 * 1024), p.instances.size() - 1);
     draws_ = std::move(p.draws);
+    water_draws_.clear();
+    for (const Draw& draw : draws_)
+        if (draw.liquid == Liquid::Water) water_draws_.push_back(&draw);
     opaque_blends_background_ = std::any_of(draws_.begin(), draws_.end(), blends_background);
     chunks_ = std::move(p.chunks);
     instance_origins_.clear();
@@ -1558,7 +1561,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), 0 = none.
     auto map_slot_for = [&](const std::string& name, assets::TextureMap map) -> std::uint32_t {
         if (name.empty()) return 0;
-        std::string key = name + (map == assets::TextureMap::Normal ? "#n" : "#r");
+        std::string key = name + (map == assets::TextureMap::Normal ? "#n" : map == assets::TextureMap::Height ? "#h" : "#r");
         if (auto it = slots.find(key); it != slots.end()) return it->second;
         std::uint32_t slot = 0;
         auto image = assets::decode_texture_map(name, zone.read_file(name), map, true, zone.name);
@@ -1620,6 +1623,9 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             d.extra = {e.shininess, e.gloss, e.env_strength, 0.0f};
             // A material's own normal map and highlight win over a texture pack's.
             if ((d.surface & (kNormalMap | kSpecular)) != 0u) d.maps = 0;
+            // A pack's height map: the relief (zone.frag), on opaque surfaces only. It moves the texture coordinates,
+            // and the depth pre-pass's alpha test (zone_depth.frag) reads the unmoved ones.
+            if (d.maps != 0u && st.alpha_unused()) d.height_slot = map_slot_for(key.frames.front(), assets::TextureMap::Height);
         }
         // RegionLava draws more than lava (energy, slime, mist): the shader makes a fire-coloured texture lava, and
         // one named so whatever its colour.
@@ -2268,7 +2274,7 @@ void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t f
     pc.tex = {d.frame_slots[frame_index], d.extra_slots[0], d.extra_slots[1], d.extra_slots[2]};
     // The heightmap tiles bind their third detail map in slot 4.
     pc.tex2 = {d.extra_slots[3], d.mode, flags, d.maps};
-    pc.params = glm::vec4(d.alpha_ref, d.opacity, d.param_z, 0.0f);
+    pc.params = glm::vec4(d.alpha_ref, d.opacity, d.param_z, static_cast<float>(relief_ ? d.height_slot : 0u));
     pc.slide = d.slide;
     pc.extra = d.extra;
     pc.extra2 = d.extra2;
@@ -2304,9 +2310,8 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     std::vector<const Draw*>& order = draw_order_; // kept from call to call (two or three a frame)
     order.clear();
     order.reserve(draws_.size());
-    if (phase == ZonePhase::Translucent)
-        for (const auto& d : draws_)
-            if (modern_water(d)) order.push_back(&d);
+    if (phase == ZonePhase::Translucent && modern)
+        order.insert(order.end(), water_draws_.begin(), water_draws_.end());
     for (const auto& d : draws_) {
         if (d.flame && hide_flames_) continue;
         if (phase == ZonePhase::Opaque && late(d)) continue;
@@ -2472,8 +2477,16 @@ bool ZoneRenderer::map_moves(std::uint32_t layer) const {
                        [&](const Draw& d) { return d.liquid == Liquid::Water && moves(d); });
 }
 
-bool ZoneRenderer::has_water() const {
-    return std::any_of(draws_.begin(), draws_.end(), [](const Draw& d) { return d.liquid == Liquid::Water; });
+bool ZoneRenderer::water_in_view(const glm::mat4& view_proj) const {
+    if (water_draws_.empty()) return false;
+    const Frustum frustum = frustum_from(view_proj);
+    for (const Draw* water : water_draws_) {
+        const auto chunks = std::span(chunks_).subspan(water->first_chunk, water->chunk_count);
+        if (water_draw_seen(frustum, show_distant_, water->distant || water->land_trees,
+                            {water->box_min, water->box_max}, chunks))
+            return true;
+    }
+    return false;
 }
 
 void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {

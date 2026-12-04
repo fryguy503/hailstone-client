@@ -10,6 +10,9 @@ C.Scenarios = { {"mixed", "Mixed effects"}, {"raid", "Raid load"}, {"bard", "Bar
 
 function C.Title(window) return window == SONG and "Song Bar" or "Buff Bar" end
 function C.Capacity(window) return window == SONG and 20 or 42 end
+function C.ShowsEmptySlots(config)
+  return config.emptySlots and config.sort == "slot" and config.filter == "all" and not config.hidePermanent
+end
 
 local function put(target, changes)
   for key, value in pairs(changes or {}) do target[key] = value end
@@ -22,8 +25,8 @@ end
 local function choice(key, label, default, options, enabled)
   return {key = key, label = label, type = "select", default = default, options = options, enabled = enabled}
 end
-local function range(key, label, default, min, max, enabled)
-  return {key = key, label = label, type = "range", default = default, min = min, max = max, enabled = enabled}
+local function range(key, label, default, min, max, enabled, window)
+  return {key = key, label = label, type = "range", default = default, min = min, max = max, enabled = enabled, window = window}
 end
 local function color(key, label, default, enabled)
   return {key = key, label = label, type = "color", default = default, enabled = enabled}
@@ -73,7 +76,9 @@ C.Pages = {
     group("Order and slots", choice("direction", "Growth direction", "forward", {{"forward", "Forward"}, {"reverse", "Reverse"}}),
       choice("sort", "Sort effects", "slot", {{"slot", "Slot order"}, {"expiry", "Shortest first"}, {"name", "Spell name"},
         {"detrimental", "Detrimental first"}, {"hits", "Limited-use hits first"}}),
-      check("emptySlots", "Show empty slots", false), check("slotNumbers", "Show slot numbers", false))),
+      check("emptySlots", "Show empty slots", false),
+      range("maxVisibleSlots", "Maximum Visible Slots", C.Capacity(BUFF), 10, C.Capacity(BUFF), C.ShowsEmptySlots, BUFF),
+      check("slotNumbers", "Show slot numbers", false))),
   page("Element Positions",
     group("Slot number", positioned({check("slotNumbers", "Show slot numbers", false),
       choice("slotPlace", "Slot number position", "icon-tl", slot_corners, on("slotNumbers")),
@@ -81,13 +86,15 @@ C.Pages = {
       color("slotBackground", "Slot background", "#101824", on("slotNumbers"))}, "slot", "Slot", on("slotNumbers"))),
     group("Timer", positioned({choice("timer", "Standalone timer", "below", {{"off", "Hidden"}, {"below", "Outside icon"}, {"overlay", "On icon"}}),
       choice("timerOutside", "Outside timer position", "inline", outside, is("timer", "below")),
-      choice("timerOverlay", "Icon timer position", "icon-bottom", timer_corners, is("timer", "overlay"))}, "timer", "Timer", uses_timer)),
+      choice("timerOverlay", "Icon timer position", "icon-bottom", timer_corners, is("timer", "overlay")),
+      range("timerBgOpacity", "Icon timer background opacity (%)", 50, 0, 100, is("timer", "overlay"))}, "timer", "Timer", uses_timer)),
     group("Spell icon", positioned({choice("iconOrder", "Icon order", "start", {{"start", "Before text"}, {"end", "After text"}})}, "icon", "Icon")),
     group("Spell name", positioned({check("names", "Show spell names", false),
       choice("namePlace", "Name position", "inline", {{"inline", "Main line"}, {"above", "Above main line"}, {"below", "Below main line"}}, on("names")),
       choice("nameAlign", "Name alignment", "auto", {{"auto", "Match layout"}, table.unpack(align)}, on("names"))}, "name", "Name", on("names"))),
     group("Cure badge", positioned({choice("curePlace", "Cure badge position", "icon-tr", badges, on("cures"))}, "cure", "Cure badge", on("cures"))),
-    group("Hit badge", positioned({choice("hitsPlace", "Hit badge position", "icon-tl", badges, on("hits"))}, "hits", "Hit badge", on("hits"))),
+    group("Hit badge", positioned({choice("hitsPlace", "Hit badge position", "icon-tl", badges, on("hits")),
+      range("hitsBgOpacity", "Hit badge background opacity (%)", 50, 0, 100, on("hits"))}, "hits", "Hit badge", on("hits"))),
     group("Status symbol", positioned({choice("symbolPlace", "Status symbol position", "icon-bl", badges, on("statusSymbols"))}, "symbol", "Status symbol", on("statusSymbols"))),
     group("Title", positioned({choice("titleAlign", "Title alignment", "left", align, on("title"))}, "title", "Title", on("title"))),
     group("Active count", positioned({choice("countPlace", "Active count position", "header", {{"header", "In header"}, {"footer", "Below effects"}}, on("count")),
@@ -161,7 +168,9 @@ end
 function C.Default(window, out)
   out = out or {}
   out.preset = "Modern defaults"
-  for key, f in pairs(fields) do out[key] = f.default end
+  for key, f in pairs(fields) do
+    if not f.window or f.window == window then out[key] = f.default else out[key] = nil end
+  end
   if window == SONG then out.iconSize, out.warnAt, out.offsetY = 26, 6, 35 end
   return out
 end
@@ -176,17 +185,19 @@ function C.Normalize(window, config, out)
   config = config or {}
   for key, f in pairs(fields) do
     local value = config[key]
-    if f.type == "checkbox" then
-      if value == true or value == "1" then out[key] = true end
-      if value == false or value == "0" then out[key] = false end
-    elseif f.type == "range" then
-      local number = tonumber(value)
-      if number and number == number then out[key] = math.floor(math.max(f.min, math.min(f.max, number)) + 0.5) end
-    elseif f.type == "select" then
-      for _, option in ipairs(f.options) do if value == option[1] then out[key] = value; break end end
-    elseif f.type == "color" then
-      if type(value) == "string" and value:match("^#%x%x%x%x%x%x$") then out[key] = value:lower() end
-    else out[key] = clean_text(value, out[key], 120) end
+    if value ~= nil and out[key] ~= nil then
+      if f.type == "checkbox" then
+        if value == true or value == "1" then out[key] = true end
+        if value == false or value == "0" then out[key] = false end
+      elseif f.type == "range" then
+        local number = tonumber(value)
+        if number and number == number then out[key] = math.floor(math.max(f.min, math.min(f.max, number)) + 0.5) end
+      elseif f.type == "select" then
+        for _, option in ipairs(f.options) do if value == option[1] then out[key] = value; break end end
+      elseif f.type == "color" then
+        if type(value) == "string" and value:match("^#%x%x%x%x%x%x$") then out[key] = value:lower() end
+      else out[key] = clean_text(value, out[key], 120) end
+    end
   end
   out.preset = clean_text(config.preset, out.preset, 48)
   return out
@@ -303,7 +314,9 @@ function C.Write(window, config)
   if window ~= BUFF and window ~= SONG then return false, "Unknown effect bar." end
   local normalized = C.Normalize(window, config)
   local n = {"preset=" .. encode(normalized.preset) .. ";"}
-  for _, key in ipairs(ordered) do n[#n + 1] = key .. "=" .. encode(normalized[key]) .. ";" end
+  for _, key in ipairs(ordered) do
+    if normalized[key] ~= nil then n[#n + 1] = key .. "=" .. encode(normalized[key]) .. ";" end
+  end
   if not ui.SetSetting(setting(window), table.concat(n)) then return false, "Could not save the " .. C.Title(window) .. "." end
   return true
 end

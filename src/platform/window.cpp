@@ -181,22 +181,6 @@ Window::Window(const WindowDesc& desc) {
     normal_.height = desc.height;
 }
 
-std::vector<DisplayArea> Window::usable_display_areas() {
-    std::vector<DisplayArea> out;
-    int count = 0;
-    SDL_DisplayID* displays = SDL_GetDisplays(&count);
-    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
-    for (int i = 0; displays && i < count; ++i) {
-        SDL_Rect r;
-        if (!SDL_GetDisplayUsableBounds(displays[i], &r) || r.w <= 0 || r.h <= 0) continue;
-        const DisplayArea a{r.x, r.y, r.w, r.h};
-        if (displays[i] == primary) out.insert(out.begin(), a);
-        else out.push_back(a);
-    }
-    SDL_free(displays);
-    return out;
-}
-
 bool Window::on_a_display(int x, int y) {
     // A place on a monitor that is still there (a saved place on an unplugged screen is not used).
     int count = 0;

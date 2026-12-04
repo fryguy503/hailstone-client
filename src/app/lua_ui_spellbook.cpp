@@ -21,6 +21,11 @@
 //   title, stml = hs.SpellDetails(id) -- the spell display window's text (game/spell_display.h: duration, level,
 //                                   skill, mana, cast time, timers, the effect description), STML lines.
 //                                   Includes the extended data when the character's option is enabled.
+//   rev [, stml] = hs.SpellSlotLines(id [, known]) -- (QoL: Buff Slot Details, for a buff or song's tooltip) the
+//                                   spell's effect slot lines alone, coloured, joined by <BR> ("" for none), and a
+//                                   number that changes when they do: pass the last one back as `known` and the text
+//                                   comes only when it changed. nil while the option is off (or the server's [qol]
+//                                   turns it off) or for an unknown spell.
 //   sets = hs.SpellSets()        -- 10 of { name, inUse, spells = { id or -1 x12 } }
 //   hs.SaveSpellSet(name)        -- the gems as a set (SaveLoadout)
 //   n = hs.SaveSpellSet(name, spells) -- (Hailstone's set editor) `spells` (gem 1..12: id, or -1 / nil for none) as
@@ -219,6 +224,54 @@ int ShowSpell(lua_State* L) {
     return 0;
 }
 
+// hs.SpellSlotLines' cache: the last few spells' lines. A buff tray asks every frame while a tooltip is open; the
+// lines change only with the spell, the player's level or a colour, so a frame on the same buff builds nothing,
+// pushes one number and allocates nothing.
+struct SlotLinesCache {
+    struct Entry {
+        std::uint32_t spell = 0; // 0: empty
+        std::int32_t level = 0;
+        game::SpellSlotColors colors;
+        lua_Integer revision = 0;
+        std::string text;
+    };
+    std::array<Entry, 8> entries;
+    std::size_t next = 0;
+    lua_Integer revision = 0;
+};
+
+int SpellSlotLines(lua_State* L) {
+    auto& h = host(L);
+    const auto id = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
+    const lua_Integer known = luaL_optinteger(L, 2, 0);
+    const game::SpellData* s = h.conn ? h.conn->spell_table().get(id) : nullptr;
+    // The option as the server's [qol] buff_slot_details allows it (app/qol_policy.h).
+    if (!s || !h.get_option || h.get_option("qol_buff_slot_details") <= 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    auto& cache = plugin::lua_state_value<SlotLinesCache>(L);
+    const std::int32_t level = h.conn->player_status().level;
+    const game::SpellSlotColors colors = spell_slot_colors(h.slot_colors, h.get_option);
+    SlotLinesCache::Entry* e = nullptr;
+    for (auto& x : cache.entries)
+        if (x.spell == id && x.level == level && x.colors == colors) e = &x;
+    if (!e) {
+        e = &cache.entries[cache.next];
+        cache.next = (cache.next + 1) % cache.entries.size();
+        e->spell = 0; // (empty until it is built)
+        plugin::cxx_guard(L, [&] { e->text = spell_slot_text(*s, *h.conn, colors); });
+        e->spell = id;
+        e->level = level;
+        e->colors = colors;
+        e->revision = ++cache.revision;
+    }
+    lua_pushinteger(L, e->revision);
+    if (e->revision == known) return 1;
+    lua_pushlstring(L, e->text.data(), e->text.size());
+    return 2;
+}
+
 int SpellDetails(lua_State* L) {
     auto& h = host(L);
     const game::SpellData* s =
@@ -231,7 +284,10 @@ int SpellDetails(lua_State* L) {
     // The display in a box the state owns across the pushes (plugin/lua_keep.h).
     game::SpellDisplay& d = plugin::lua_keep<game::SpellDisplay>(L);
     plugin::cxx_guard(L, [&] {
-        d = spell_display(*s, c, h.character, c.client_option(game::ClientOption::ShowExtendedSpellData));
+        // The character's choice, as the server's [qol] spell_slot_details allows it (app/qol_policy.h).
+        const bool extended = h.get_option ? h.get_option("show_extended_spell_data") > 0
+                                           : c.client_option(game::ClientOption::ShowExtendedSpellData);
+        d = spell_display(*s, c, h.character, extended, spell_slot_colors(h.slot_colors, h.get_option));
     });
     lua_pushlstring(L, d.title.data(), d.title.size());
     lua_pushlstring(L, d.description.data(), d.description.size());
@@ -383,6 +439,7 @@ void register_spellbook_api(lua_State* L, UiHost& h) {
                                    {"SpellBookMemorize", SpellBookMemorize}, {"ShowSpell", ShowSpell},
                                    {"SpellBookSwap", SpellBookSwap},
                                    {"SpellDetails", SpellDetails}, {"DisplaySpellId", DisplaySpellId},
+                                   {"SpellSlotLines", SpellSlotLines},
                                    {"DisplayItemData", DisplayItemData},
                                    {"SpellSets", SpellSets},       {"SaveSpellSet", SaveSpellSet},
                                    {"MemorizeSpellSet", MemorizeSpellSet}, {"DeleteSpellSet", DeleteSpellSet},

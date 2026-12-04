@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/server_profile.h"
 #include "game/item_links.h"
 #include "game/option_commands.h"
@@ -199,10 +200,18 @@ void GameConnection::log_command(const std::string& args) {
     // saved (TRUE / FALSE). Colour 0x111.
     auto c = game::log_command(args, word(strings_, 12946), word(strings_, 12947),
                                client_options_.on(game::ClientOption::Log));
+    const std::filesystem::path was = chat_log_path_;
     client_options_.set(game::ClientOption::Log, c.on ? 1 : 0);
     open_chat_log(c.name);
     if (!c.on) close_chat_log();
-    system(c.on ? game::kStrLogOn : game::kStrLogOff, {c.name}, 0x111);
+    // Hailstone: 13221 / 13222 ("Logging to '%1.txt' ...") get the file's full path without its .txt, not the bare
+    // name the original passes: the file is <name>_<character>_<server>.txt in the character's folder, which the
+    // name alone does not say. Off names the file that was being written, not eqlog's. The name stays when no
+    // path is known yet (no character or server).
+    const std::filesystem::path& shown = c.on || was.empty() ? chat_log_path_ : was;
+    std::filesystem::path stem = shown;
+    if (stem.extension() == ".txt") stem.replace_extension();
+    system(c.on ? game::kStrLogOn : game::kStrLogOff, {shown.empty() ? c.name : path_utf8(stem)}, 0x111);
     save_client_option(game::ClientOption::Log);
 }
 

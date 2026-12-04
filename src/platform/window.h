@@ -42,14 +42,6 @@ struct WindowDesc {
     bool minimized = false;
 };
 
-// A display's area left to windows (without the task bar or dock), in desktop coordinates.
-struct DisplayArea {
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-};
-
 // How the window fills the screen: a normal window, a borderless window the size of its display, or exclusive
 // fullscreen at a chosen display mode.
 enum class WindowMode : std::uint8_t { Windowed, Borderless, Fullscreen };
@@ -251,9 +243,6 @@ public:
     // (platform/paths.h bundled_vulkan_library: MoltenVK on macOS), for volkInitializeCustom; volk's own search does
     // not look beside the binary. Null otherwise: volk finds the system's Vulkan itself.
     PFN_vkGetInstanceProcAddr bundled_vulkan_loader() const;
-
-    // Every display's usable area, the primary first (empty when the system gives none).
-    static std::vector<DisplayArea> usable_display_areas();
 
 private:
     static bool on_a_display(int x, int y);

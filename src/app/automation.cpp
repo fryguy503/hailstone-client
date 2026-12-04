@@ -548,6 +548,10 @@ void Automation::frame() {
     net::GameConnection* connection = m.conn();
     // Checked every frame: a GM status rule can change the answer without a new hailstone.cfg.
     m.map_filters.set_suspended(connection && !connection->server_command_allowed("/mapfilter"));
+    // The server's [qol] map_npcs and map_target_line (docs/dev-ui.md "QoL tab").
+    const auto* rules = connection && connection->server_rules() ? &*connection->server_rules() : nullptr;
+    m.map_filters.set_held(mq::MapFilter::Npc, rules && !rules->qol.map_npcs);
+    m.map_filters.set_held(mq::MapFilter::TargetLine, rules && !rules->qol.map_target_line);
     if (connection) mq::update_map_filter_target_path(m.map_filters, *connection, m.map_filter_target_path, now);
     m.hooks.pulse();
     // Who this client is to the others' scripts (MQ's GetClientIdentification: login name, server, character).

@@ -33,17 +33,18 @@ public:
     explicit StatsUi(const GameDir& game);
     ~StatsUi();
 
+    void update(net::GameConnection& conn);
     void draw(net::GameConnection& conn);
     void toggle() { open_ = !open_; }
     void set_open(bool open) { open_ = open; }
     bool is_open() const { return open_; }
-    // The player as the original computes it, rebuilt by draw() each frame
+    // The player as the original computes it, rebuilt by update() each game frame
     // (null before the first in-zone frame). Movement reads it for STR, STA,
     // skills and TotalEffect.
     const game::mechanics::Character* character() const { return character_.get(); }
     // Drops that player. It reads its connection's spell table (spell_lookup) and server extension
     // (CharacterSheet::skill_rules), which go with the connection: the app calls this before it drops or replaces
-    // one, and draw() does when not in a zone (camping counts as in one).
+    // one, and update() does when not in a zone (camping counts as in one).
     void forget();
 
 private:

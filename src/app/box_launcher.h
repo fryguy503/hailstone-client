@@ -13,24 +13,13 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/box_sets.h"
 #include "core/box_status.h"
 
 namespace hailstone::app {
-
-struct BoxRect {
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-    bool operator==(const BoxRect&) const = default;
-};
-
-// `count` windows laid out over the displays' usable areas: shared out by area (each display gets its share, in
-// order), then on each a grid of the most 16:9 cells. Empty when there is no display or no window.
-std::vector<BoxRect> arrange_box_windows(std::size_t count, const std::vector<BoxRect>& displays);
 
 class BoxLauncher {
 public:
@@ -48,13 +37,17 @@ public:
         int launches = 0;
         bool quit_sent = false;
         bool skipped = false; // left out of this launch (Skip, Stop)
-        std::optional<BoxRect> rect;
         Clock::time_point started{};
     };
 
     // A new launch of `set`'s entries that are on. With `self_plays`, the first is this window's (already logging
-    // in: the caller does it). `rects` (when not empty) gives each entry's window its place, in order.
-    void start(const BoxSet& set, bool self_plays, Clock::time_point now, std::vector<BoxRect> rects = {});
+    // in: the caller does it).
+    void start(const BoxSet& set, bool self_plays, Clock::time_point now);
+    // Adds the entries of `set` at `entries` (indices into set.entries) from a window already playing (the in-game
+    // Box Set window). The entry whose account is `self_account` is this window's: shown, never started. With no
+    // launch yet this becomes one of `set`; an entry already in the launch waits to start again (as relaunch()). The
+    // set's pacing, background_fps and relaunch apply from here on. Returns how many now wait to start.
+    std::size_t add(const BoxSet& set, const std::vector<std::size_t>& entries, std::string_view self_account);
     void clear() { windows_.clear(); }
 
     const std::vector<Window>& windows() const { return windows_; }

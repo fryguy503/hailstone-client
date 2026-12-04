@@ -9,8 +9,10 @@
 namespace hailstone::render {
 
 ParticleTextureFrame particle_texture_frame(const assets::EmitterDefinition& definition, std::uint32_t frame) {
-    if (definition.texture_frames.empty())
+    if (definition.texture_frames.empty()) {
+        if (definition.grid.x > 0 && definition.grid.y > 0) return {definition.texture, definition.grid, frame};
         return {definition.texture, game::flipbook_grid(definition.frames), frame};
+    }
     return {definition.texture_frames[frame % definition.texture_frames.size()], glm::uvec2(1), 0};
 }
 

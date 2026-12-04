@@ -21,7 +21,7 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec4 v_color;
-layout(location = 2) flat in uint v_texture; // bit 31: additive (modern)
+layout(location = 2) flat in uint v_texture; // bit 31: additive (modern); 30, 29: repeats across, up and down
 layout(location = 3) in vec4 v_shade;        // rgb the light (linear), w the depth it fades over (modern)
 layout(location = 4) in vec4 v_haze;         // rgb the haze in front of it, w how much of it shows through
 
@@ -31,7 +31,11 @@ layout(location = 2) out float o_reactive; // the temporal upscaler's reactive m
 #include "reactive.glsl"
 
 void main() {
-    vec4 c = texture(textures[nonuniformEXT(v_texture & 0x7fffffffu)], v_uv) * v_color;
+    // A repeating texture (an extension's scrolled mesh layer) wrapped here, the sampler clamping every other; the
+    // unwrapped coordinates' gradients keep the seam from picking the smallest mip.
+    bvec2 wrap = bvec2((v_texture & 0x40000000u) != 0u, (v_texture & 0x20000000u) != 0u);
+    vec2 uv = mix(v_uv, fract(v_uv), vec2(wrap));
+    vec4 c = textureGrad(textures[nonuniformEXT(v_texture & 0x1fffffffu)], uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
     vec3 light = to_linear(c.rgb) * v_shade.rgb; // the scene target is linear
     if (pc.params.x < 0.5) {
         o_color = vec4(light, c.a);

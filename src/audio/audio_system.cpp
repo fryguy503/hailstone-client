@@ -295,6 +295,9 @@ void AudioSystem::set_zone(const std::string& short_name) {
     for (auto& [id, l] : loops_)
         if (l.voice) mixer_->stop(l.voice);
     loops_.clear();
+    for (auto& [key, l] : sound_loops_)
+        if (l.voice) mixer_->stop(l.voice);
+    sound_loops_.clear();
     placed_.clear();
     zone_name_ = short_name;
     // The waves of the zones before the last go, the global ones stay (LoadGlobalWaves keeps those for the session).
@@ -380,6 +383,25 @@ std::uint32_t AudioSystem::play_wave(const std::string& file, const SoundControl
     }
     auto pcm = library_->wave(file);
     if (!pcm) return 0; // still decoding (or missing): this play is skipped
+    return start_voice(std::move(pcm), c);
+}
+
+std::uint32_t AudioSystem::play_sound(std::shared_ptr<const Pcm> pcm, const SoundControl& control) {
+    if (!pcm || control.volume <= 0.0f) return 0;
+    SoundControl c = control;
+    c.echo *= static_cast<float>(settings_.realism) / 100.0f;
+    if (c.positional()) {
+        glm::vec3 d = c.position - listener_;
+        if (c.max_distance * c.max_distance <= glm::dot(d, d)) return 0;
+    }
+    std::erase_if(pooled_, [&](const Pooled& p) { return !mixer_->alive(p.voice); });
+    auto busy = std::count_if(pooled_.begin(), pooled_.end(),
+                              [&](const Pooled& p) { return p.positional == c.positional() && p.pool == c.pool; });
+    if (busy >= pool_voices(c.pool, c.positional())) return 0;
+    return start_voice(std::move(pcm), c);
+}
+
+std::uint32_t AudioSystem::start_voice(std::shared_ptr<const Pcm> pcm, const SoundControl& c) {
     MilesLevels l = c.positional() ? levels(c) : MilesLevels{};
     float start[2] = {l.left, l.right};
     std::uint32_t v =
@@ -469,6 +491,25 @@ void AudioSystem::update(std::uint32_t now_ms) {
         c.max_distance = l.max;
         if (l.volume_percent < kFullVolumePercent) c.volume *= option_volume_factor(l.volume_percent, true);
         l.voice = play_wave(*name, c);
+    }
+
+    // Hailstone's looping sounds that follow a place (set_sound_loop).
+    for (auto& [key, l] : sound_loops_) {
+        SoundControl c = spawn_sound_control(l.position, l.height, false);
+        glm::vec3 d = listener_ - l.position;
+        if (glm::dot(d, d) >= c.max_distance * c.max_distance) {
+            if (l.voice) release(l.voice, kSoundLoopFadeOutMs);
+            l.voice = 0;
+            continue;
+        }
+        if (l.voice && mixer_->alive(l.voice)) {
+            for (auto& p : placed_)
+                if (p.voice == l.voice) p.control.position = l.position;
+            continue;
+        }
+        c.loops = 0;
+        c.fade_ms = kSoundLoopFadeInMs;
+        l.voice = play_sound(l.pcm, c);
     }
 
     // Without a device nothing pulls the mixer: advance it here so sounds still end on time.
@@ -620,6 +661,29 @@ void AudioSystem::drop_spawn_loops_except(const std::vector<std::uint32_t>& aliv
         if (std::find(alive_ids.begin(), alive_ids.end(), it->first) == alive_ids.end()) {
             if (it->second.voice) release(it->second.voice, 0);
             it = loops_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void AudioSystem::set_sound_loop(std::uint32_t key, std::shared_ptr<const Pcm> pcm, const glm::vec3& position,
+                                 float height) {
+    SoundLoop& l = sound_loops_[key];
+    if (l.pcm != pcm && l.voice) {
+        release(l.voice, kSoundLoopFadeOutMs);
+        l.voice = 0;
+    }
+    l.pcm = std::move(pcm);
+    l.position = position;
+    l.height = height;
+}
+
+void AudioSystem::drop_sound_loops_except(const std::vector<std::uint32_t>& keys) {
+    for (auto it = sound_loops_.begin(); it != sound_loops_.end();) {
+        if (std::find(keys.begin(), keys.end(), it->first) == keys.end()) {
+            if (it->second.voice) release(it->second.voice, kSoundLoopFadeOutMs);
+            it = sound_loops_.erase(it);
         } else {
             ++it;
         }

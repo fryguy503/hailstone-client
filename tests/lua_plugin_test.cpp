@@ -825,6 +825,11 @@ TEST_CASE("Lua plugin: the hailstone module's extension, packets, UI and readers
     REQUIRE(corpse);
     CHECK(corpse->label == "Corpse");
     CHECK_FALSE(corpse->hover_label);
+    // The maps ask map_hooks every frame: asking leaves nothing on the script's stack, so the hooks still answer.
+    for (int i = 0; i < 200000; ++i) REQUIRE(h.chain.map_hooks(c));
+    rat = h.chain.map_spawn(c, spawns.at(10), d);
+    REQUIRE(rat);
+    CHECK(rat->label == "a_rat01!");
     game::SpellData s7, s8;
     s7.id = 7;
     s8.id = 8;

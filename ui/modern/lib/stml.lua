@@ -221,6 +221,13 @@ local function drawPieces(p, onLink, sel, line)
   for j = m, 1, -1 do rects[j] = nil end
 end
 
+-- The current font's key for stml.DrawLine: measured once by a caller before its loop over many lines, not once a
+-- line (a line of several colours misses DrawLine's one-colour fast path and needs it).
+function stml.FontKey()
+  local w, h = ui.CalcTextSize("Wg il")
+  return w * 4096 + h
+end
+
 -- Draws one line, word-wrapped to width, each piece in its colour. A link is underlined while hovered; onLink(link)
 -- is called when one is clicked. The line's wrap is kept on it (segments.wrap) and worked out again only when the
 -- width or the font change, not every frame; key (optional): the font, else measured. sel, line: see stml.DrawLines.
@@ -232,10 +239,7 @@ function stml.DrawLine(segments, width, onLink, key, sel, line)
     ui.PopStyleColor()
     return
   end
-  if key == nil then
-    local w, h = ui.CalcTextSize("Wg il")
-    key = w * 4096 + h
-  end
+  if key == nil then key = stml.FontKey() end
   if segments.wrapKey ~= key or segments.wrapWidth ~= width then
     segments.wrap = wrap(segments, width, segments.wrap or {})
     segments.wrapKey, segments.wrapWidth = key, width

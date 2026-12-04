@@ -34,11 +34,17 @@ struct GpuVertex {
     glm::vec3 position;
     glm::vec2 uv;
     glm::vec4 color;
-    std::uint32_t texture; // bit 31: additive (modern)
+    std::uint32_t texture; // bit 31: additive (modern); 30, 29: repeats across, up and down
     glm::vec4 shade;       // rgb the light it is drawn in (linear), w how deep it fades into the scene (modern)
     glm::vec4 haze;        // rgb the haze's colour in front of it (linear), w how much of it shows through
 };
 constexpr std::uint32_t kAdditiveBit = 0x80000000u;
+// An extension's mesh layer whose texture repeats (EmitterDefinition::wrap): across, up and down. The shader wraps
+// its coordinates; every other particle's are clamped by the sampler.
+constexpr std::uint32_t kWrapUBit = 0x40000000u, kWrapVBit = 0x20000000u;
+std::uint32_t wrap_bits(const assets::EmitterDefinition& d) {
+    return ((d.wrap & 1u) ? kWrapUBit : 0u) | ((d.wrap & 2u) ? kWrapVBit : 0u);
+}
 
 glm::vec3 to_linear(const glm::vec3& c) {
     auto one = [](float v) {
@@ -96,7 +102,7 @@ bool particle_corners(const game::Particle& p, std::uint32_t billboard, const gl
         if (!(across > 1e-6f) || !(forward > 1e-6f) || !std::isfinite(across) || !std::isfinite(forward)) return false;
         ax = p.axes[0] * (hw / across);
         ay = p.axes[1] * (hh / forward);
-    } else if (billboard == game::kTrailStrandBillboard) {
+    } else if (billboard == game::kTrailStrandBillboard || billboard == game::kTailBillboard) {
         const float forward = glm::length(p.axes[1]);
         if (!(forward > 1e-6f) || !std::isfinite(forward)) return false;
         const glm::vec3 tangent = p.axes[1] / forward;
@@ -368,6 +374,20 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     auto quad = [&](GpuVertex* dst, const game::Particle& p, std::uint32_t tex, glm::uvec2 grid,
                     std::uint32_t atlas_frame, const glm::vec4& shade, const glm::vec4& haze, std::uint32_t billboard,
                     float depth_offset) {
+        if (billboard == game::kTriangleBillboard) {
+            // An extension's mesh triangle (game/effect_hooks.h): its own corners and texture coordinates, then three
+            // vertices at one point (no pixel) to fill the quad's six. `dst` is mapped memory meant for writing in
+            // order (often write-combined, across the bus): each vertex is made here and written, never read back.
+            const GpuVertex first{p.position + p.axes[0], p.uvs[0], p.color, tex, shade, haze};
+            dst[0] = first;
+            for (std::size_t i = 1; i < 3; ++i)
+                dst[i] = GpuVertex{p.position + p.axes[static_cast<glm::length_t>(i)], p.uvs[i], p.color, tex, shade,
+                                   haze};
+            dst[3] = first;
+            dst[4] = first;
+            dst[5] = first;
+            return true;
+        }
         std::array<glm::vec3, 4> corners;
         if (!particle_corners(p, billboard, right, up, corners)) return false;
         if (depth_offset != 0.0f) {
@@ -380,6 +400,22 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
         }
         glm::vec2 cell(static_cast<float>(atlas_frame % grid.x), static_cast<float>(atlas_frame / grid.x));
         glm::vec2 cs(1.0f / static_cast<float>(grid.x), 1.0f / static_cast<float>(grid.y));
+        if (billboard == game::kTailBillboard) {
+            // Corners 0 and 1 at the far end (u 1), 2 and 3 at the particle (u 0); v across, 0 on the left.
+            auto t = [&](int i, glm::vec2 uv) {
+                return GpuVertex{corners[static_cast<std::size_t>(i)], (cell + uv) * cs, p.color, tex, shade, haze};
+            };
+            // Made here and written, as above: the shared corners are not read back from `dst`.
+            const GpuVertex far_left = t(0, {1.0f, 0.0f});
+            const GpuVertex near_right = t(2, {0.0f, 1.0f});
+            dst[0] = far_left;
+            dst[1] = t(1, {1.0f, 1.0f});
+            dst[2] = near_right;
+            dst[3] = far_left;
+            dst[4] = near_right;
+            dst[5] = t(3, {0.0f, 0.0f});
+            return true;
+        }
         auto v = [&](int i, float u, bool top) {
             float row = (top != rows_bottom_up_) ? 0.0f : 1.0f;
             return GpuVertex{corners[static_cast<std::size_t>(i)], (cell + glm::vec2(u, row)) * cs, p.color, tex, shade,
@@ -513,10 +549,12 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
                 glm::vec3 light = (lit_by_definition[e.definition] ? scene_light.at(p.position) : glm::vec3(glow)) * h.absorb;
                 // It fades into the scene over a quarter of its size.
                 float soft = std::max(p.width, p.height) * p.size_factor * 0.25f;
-                std::uint32_t tex = fl.tex | (d.additive ? kAdditiveBit : 0u);
+                std::uint32_t tex = fl.tex | (d.additive ? kAdditiveBit : 0u) | wrap_bits(d);
                 // A flat one lying on what it meets (a rune circle on the ground) would fade away whole: it fades
                 // over a quarter unit.
-                if (d.billboard == 2 || d.billboard == game::kWorldBasisBillboard) soft = 0.25f;
+                if (d.billboard == 2 || d.billboard == game::kWorldBasisBillboard ||
+                    d.billboard == game::kTriangleBillboard)
+                    soft = 0.25f;
                 if (!quad(dst, p, tex, dl.grid, dl.separate_frames ? 0u : p.frame,
                           glm::vec4(light, std::max(soft, 0.25f)), glm::vec4(h.color, h.through), d.billboard,
                           d.depth_offset))
@@ -575,7 +613,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
                     if (written == n) break;
                     if (!shows(p, dl)) continue;
                     const FrameLook& fl = dl.frames[p.frame % dl.frames.size()];
-                    const auto texture = fl.tex | (!scene_ && d.additive ? kAdditiveBit : 0u);
+                    const auto texture = fl.tex | (!scene_ && d.additive ? kAdditiveBit : 0u) | wrap_bits(d);
                     if (!quad(dst + written * 6, p, texture, dl.grid, dl.separate_frames ? 0u : p.frame, shade,
                               glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), d.billboard, d.depth_offset))
                         empty_quad(dst + written * 6);
@@ -585,7 +623,9 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
         });
     }
     if (batches.empty()) return;
-    vmaFlushAllocation(vk_.allocator(), vertices_[slot].allocation, 0, VK_WHOLE_SIZE);
+    // Only what was written this frame (the buffer holds kMaxVertices); a no-op on coherent memory.
+    vmaFlushAllocation(vk_.allocator(), vertices_[slot].allocation, 0,
+                       static_cast<VkDeviceSize>(count) * sizeof(GpuVertex));
     VkCommandBuffer cmd = frame.cmd;
     VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vertices_[slot].buffer, &offset);

@@ -284,9 +284,12 @@ local function customVitals(cfg)
   frame.contentHeight = math.max(badge and 48 or 0, frame.headerHeight + frame.vitals.height)
 end
 
+local prepareBody
 local OPTS = {
   managed = "Player",
+  bodyOnlySize = true,
   size = function()
+    prepareBody()
     local cfg = frame.custom
     if cfg then
       local xp = cfg.showXp ~= false or cfg.showAA ~= false
@@ -300,6 +303,7 @@ local OPTS = {
   end,
   panelOpts = PANEL_OPTS,
   menu = function()
+    prepareBody()
     readoutMenu("Mana readout", MANA_READOUT, frame.manaReadout)
     readoutMenu("Endurance readout", ENDURANCE_READOUT, frame.enduranceReadout)
     if ui.MenuItem("Unit Frame Manager") then UF.Open("Player") end
@@ -341,6 +345,7 @@ local function drawCustomVitals(cfg, x, y, s, pad, name, firstClass, classStatus
 end
 
 local function body(x, y, w, h, s)
+  prepareBody()
   local cfg = frame.custom
   local caster = frame.caster
   local pad = (cfg and cfg.padding or 10) * s
@@ -548,13 +553,11 @@ local function body(x, y, w, h, s)
   if cfg and cfg.showAuras and effectMenuSource then buffmenu.Draw(effectMenuSource) end
 end
 
-ui.window("Player", function()
-  if not API.session.InGame() then return end
-  local cfg = UF.Get("Player")
-  frame.custom = cfg
-  OPTS.panel = not cfg
-  OPTS.inputs = not cfg or not cfg.clickThrough
-  if cfg and not UF.Allowed(cfg) and not hud.Unlocked() then API.windows.Shown(WINDOW); return end
+local bodyReady = false
+prepareBody = function()
+  if bodyReady then return end
+  bodyReady = true
+  local cfg = frame.custom
   local manaFrac, _, manaRaw = API.character.Gauge(2)
   frame.caster, frame.manaFrac = manaRaw ~= -1, manaFrac
   frame.manaReadout, frame.enduranceReadout = readoutMode(MANA_READOUT), readoutMode(ENDURANCE_READOUT)
@@ -580,6 +583,17 @@ ui.window("Player", function()
     frame.castHeight = cfg and 17 or 7
     frame.castRow = CAST_H + frame.castHeight - 7
   end
+end
+
+ui.window("Player", function()
+  if not API.session.InGame() then return end
+  local cfg = UF.Get("Player")
+  frame.custom = cfg
+  bodyReady = false
+  OPTS.panel = not cfg
+  OPTS.inputs = not cfg or not cfg.clickThrough
+  if cfg and not UF.Allowed(cfg) and not hud.Unlocked() then API.windows.Shown(WINDOW); return end
+  -- The frame border consumes the attack glow even when another UI owns the body.
   local attacking = (not cfg or cfg.showAutoAttack ~= false) and API.windows.ChildShown(WINDOW, "A_AttackIndicatorAnimTop") == true
   local glow, attack = nil, nil
   if attacking then

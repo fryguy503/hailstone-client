@@ -141,7 +141,7 @@ bool Config::attach_character(const std::filesystem::path& path) {
 bool Config::is_shared_key(std::string_view key) {
     // The client's own (asset folders, add-ons, updates, news, the browser, plugins and scripts it loads), the login
     // screen's (servers, worlds, the music there), the window's place and mode (one window, whoever plays in it), the
-    // computer's graphics tier (render/graphics_tier.h), and what is taken only at start (the sample count, the
+    // computer's graphics tier (render/graphics_tier.h), HUD refresh rate, and what is taken only at start (the sample count, the
     // upscaler, the UI pack and scale, the sound device, the navigation threads). MacroQuest's map filters and
     // /filter name texts are shared by every character, as MacroQuest.ini keeps them. The accessibility options are the
     // player's, not a character's (game/accessibility.h).
@@ -150,7 +150,7 @@ bool Config::is_shared_key(std::string_view key) {
                                                       "accessibility."};
     static constexpr std::string_view kKeys[] = {
         "display.window_mode", "display.resolution", "display.msaa", "display.upscaler", "display.gpu_tier", "ui.name", "ui.scale", "ui.cpp_windows",
-        "ui.dev_windows", "ui.perf_window", "ui.perf_log_hitches", "game.fixed_step", "audio.pregame_music",
+        "ui.refresh_fps", "ui.dev_windows", "ui.perf_window", "ui.perf_log_hitches", "game.fixed_step", "audio.pregame_music",
         "audio.enabled", "audio.soundfont", "audio.mix_ahead", "nav.threads", "nav.prebuild"};
     for (std::string_view p : kPrefixes)
         if (key.starts_with(p)) return true;

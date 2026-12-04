@@ -830,6 +830,55 @@ struct RolePackRig {
     }
 };
 
+void seed_pet_window(RolePackRig& r) {
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    conn.world_for_test().player_id = 10;
+    net::Spawn pet;
+    pet.spawn_id = 21;
+    pet.name = "Fixture Pet";
+    pet.race = 1;
+    pet.class_ = 13;
+    pet.npc = 1;
+    pet.is_pet = true;
+    pet.pet_owner_id = conn.world().player_id;
+    pet.hp_percent = 80;
+    pet.targetable = pet.targetable_with_hotkey = true;
+    conn.receive_zone_packet_for_test(net::encode(pet));
+    net::Spawn other = pet;
+    other.spawn_id = 22;
+    other.name = "Other Pet";
+    other.hp_percent = 55;
+    conn.receive_zone_packet_for_test(net::encode(other));
+    conn.set_pet_list({{pet.spawn_id, 13}, {other.spawn_id, 13}});
+    conn.set_window_pet(pet.spawn_id);
+
+    net::Spawn target = pet;
+    target.spawn_id = 23;
+    target.name = "Fixture Target";
+    target.is_pet = false;
+    target.pet_owner_id = 0;
+    target.hp_percent = 36;
+    conn.receive_zone_packet_for_test(net::encode(target));
+    ByteWriter target_id;
+    target_id.le(static_cast<std::uint32_t>(target.spawn_id));
+    conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::PetHoTT), target_id.take()));
+
+    auto spells = std::make_shared<game::SpellTable>();
+    REQUIRE(spells->parse(mq_test::spell_line({{0, "11"}, {1, "Fixture Ward"}, {83, "1"}})) == 1);
+    conn.set_spell_table_for_test(spells);
+    net::BuffIcons buffs;
+    buffs.entity_id = pet.spawn_id;
+    buffs.all_buffs = 1;
+    buffs.entries = {{7, 11, 10, 0, "Caster"}};
+    auto packet = net::encode(buffs, false);
+    packet.opcode = net::to_wire(net::Op::PetBuffWindow);
+    conn.receive_zone_packet_for_test(packet);
+    REQUIRE(conn.pets().focused == pet.spawn_id);
+    REQUIRE(conn.pet_buffs().size() == 1);
+    r.t.api->show("PetInfoWindow", true);
+}
+
 // The screen rectangle the script hook below saved for the drawn text starting with `prefix` (empty when none).
 std::vector<float> drawn_text_rect(RolePackRig& r) {
     std::vector<float> v;
@@ -1091,7 +1140,7 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
     };
     REQUIRE(r.run(R"lua(
       local uf = dofile('lib/unit_frames.lua')
-      assert(uf.Get('Player') == nil and uf.Get('Target') == nil and uf.Get('Party') == nil)
+      assert(uf.Get('Player') == nil and uf.Get('Target') == nil and uf.Get('Party') == nil and uf.IsStock('Pet'))
       uf.Open('Player')
       local button = ui.Button
       ui.Button = function(label, ...)
@@ -1115,7 +1164,7 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
         assert(uf.DraftPreset(id) == 'Class Blocks', id)
         assert(uf.Get(id) == nil, id)
       end
-      return uf.DraftChanges() == 5 and uf.Kind('Raid') == nil
+      return uf.DraftChanges() == 6 and uf.Kind('Raid') == nil
     )lua") == "true");
     click("Discard draft###uf-discard");
     CHECK(r.run("return dofile('lib/unit_frames.lua').DraftChanges() == 0") == "true");
@@ -1138,6 +1187,186 @@ TEST_CASE("Unit Frame Manager: preset buttons stage, compare, discard and apply 
       for _, id in ipairs(uf.Frames()) do assert(uf.Get(id) == nil, id) end
       return uf.DraftChanges() == 0
     )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: Pet presets and edits change the native Pet HUD after Apply") {
+    RolePackRig r("modern", {"pet.lua"});
+    seed_pet_window(r);
+    REQUIRE(r.run(R"lua(
+      petHits, petText, petCommands = {}, {}, {}
+      local button, text = ui.InvisibleButton, ui.DrawText
+      ui.DrawText = function(x, y, red, green, blue, alpha, value, ...)
+        if type(value) == 'string' then petText[value] = true end
+        return text(x, y, red, green, blue, alpha, value, ...)
+      end
+      ui.InvisibleButton = function(id, width, height, ...)
+        local x, y = ui.GetCursorScreenPos()
+        petHits[id] = { x + width / 2, y + height / 2 }
+        if id:find('^##Pet%d+_Button') then petCommands[id] = petHits[id] end
+        return button(id, width, height, ...)
+      end
+      function petTargetDrawn()
+        for value in pairs(petText) do
+          if value:find('Fixture Target', 1, true) then return true end
+        end
+        return false
+      end
+      return true
+    )lua") == "true");
+    r.frames(3);
+    constexpr auto window = "###modern.PetInfoWindow";
+    REQUIRE(ImGui::FindWindowByName(window));
+    CHECK(r.run(R"lua(
+      return petHits['##pethp'] and petHits['##Pet2HPGauge'] and petHits['##PetBuff0']
+        and petText['Fixture Pet'] and petText['80%'] and petText['Other Pet'] and petTargetDrawn()
+        and next(petCommands) ~= nil
+    )lua") == "true");
+
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.StagePreset('Pet', 'Value Ledger', false))
+      assert(uf.StageCopy('Player', 'Pet', 'Health appearance'))
+      assert(uf.DraftValue('Pet', 'health.color') == uf.DraftValue('Player', 'health.color'))
+      assert(uf.EditDraft('Pet', 'health.readout', 'Percent'))
+      assert(uf.EditDraft('Pet', 'width', 320))
+      assert(uf.EditDraft('Pet', 'anchor', 'Top left'))
+      assert(uf.EditDraft('Pet', 'x', 120))
+      assert(uf.EditDraft('Pet', 'y', 210))
+      assert(uf.EditDraft('Pet', 'petCommandColumns', 2))
+      assert(uf.EditDraft('Pet', 'showPetTarget', false))
+      assert(uf.EditDraft('Pet', 'hideNoPet', true))
+      assert(uf.IsStock('Pet') and not uf.IsStock('Pet', true))
+      assert(uf.IsStock('Player', true))
+      assert(uf.ApplyDraft())
+      assert(uf.Preset('Pet') == 'Value Ledger' and uf.Get('Pet').width == 320)
+      petHits, petText, petCommands = {}, {}, {}
+      return true
+    )lua") == "true");
+    r.frames(3);
+    const auto* panel = ImGui::FindWindowByName(window);
+    REQUIRE(panel);
+    CHECK(panel->Size.x == doctest::Approx(320));
+    CHECK(panel->Pos.x == doctest::Approx(120));
+    CHECK(panel->Pos.y == doctest::Approx(210));
+    CHECK(r.run(R"lua(
+      return petHits['##pethp'] and petHits['##Pet2HPGauge'] and petHits['##PetBuff0']
+        and petText['Fixture Pet'] and petText['80%'] and not petTargetDrawn()
+        and petCommands['##Pet0_Button'][2] < petCommands['##Pet2_Button'][2]
+    )lua") == "true");
+
+    const auto click_pet_bar = [&](std::string_view id) {
+        auto* state = r.lua->state();
+        const auto code = std::format("return table.unpack(assert(petHits['{}']))", id);
+        REQUIRE(luaL_dostring(state, code.c_str()) == LUA_OK);
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(static_cast<float>(lua_tonumber(state, -2)), static_cast<float>(lua_tonumber(state, -1)));
+        lua_pop(state, 2);
+        r.frames(2);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        r.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        r.frames(1);
+    };
+    click_pet_bar("##Pet2HPGauge");
+    CHECK(r.t.conn.target() == 22);
+    CHECK(r.run("return select(2, hs.UI.windows.ChildState('PetInfoWindow', 'PetHPGauge'))") == "false");
+    click_pet_bar("##pethp");
+    CHECK(r.t.conn.target() == 21);
+    CHECK(r.run("return select(2, hs.UI.windows.ChildState('PetInfoWindow', 'PetHPGauge'))") == "true");
+
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.EditDraft('Pet', 'showOtherPets', false))
+      assert(uf.EditDraft('Pet', 'showPetCommands', false))
+      assert(uf.EditDraft('Pet', 'showAuras', false))
+      assert(uf.EditDraft('Pet', 'petClick', false))
+      assert(uf.ApplyDraft())
+      petHits, petText, petCommands = {}, {}, {}
+      return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(r.run(R"lua(
+      return petText['Fixture Pet'] and not petText['Other Pet']
+        and not petHits['##PetBuff0'] and next(petCommands) == nil
+    )lua") == "true");
+    r.t.conn.set_target(23);
+    click_pet_bar("##pethp"); // the tooltip still uses the hit box while targeting is disabled
+    CHECK(r.t.conn.target() == 23);
+
+    r.t.conn.world_for_test().spawns.erase(21);
+    r.t.conn.world_for_test().spawns.erase(22);
+    r.frames(3);
+    CHECK_FALSE(panel->Active);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Apply('Pet', 'Hailstone Default', false))
+      return uf.IsStock('Pet') and uf.Position('Pet').x == 120
+    )lua") == "true");
+    r.t.api->show("PetInfoWindow", true);
+    r.frames(3);
+    CHECK(panel->Active);
+    CHECK(r.run("return petText['No pet'] == true") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: warmed Pet HUD and editor draws reuse their Lua allocations") {
+    RolePackRig r("modern", {"pet.lua", "unit_frame_manager.lua"});
+    seed_pet_window(r);
+    constexpr auto pet_section = "Lua window Pet";
+    constexpr auto editor_section = "Lua window Unit Frame Manager";
+    constexpr int sample_frames = 360;
+    const auto sample = [&](std::string_view scenario, std::string_view section, bool changing = false) {
+        auto& bytes = core::frame_sections::current_bytes();
+        auto& times = core::frame_sections::current();
+        bytes.clear();
+        times.clear();
+        if (changing) {
+            auto& spawns = r.t.conn.world_for_test().spawns;
+            for (int i = 0; i < sample_frames; ++i) {
+                spawns.at(21).hp_percent = static_cast<std::uint8_t>(60 + i % 21);
+                spawns.at(23).hp_percent = static_cast<std::uint8_t>(20 + i % 17);
+                r.frames(1);
+            }
+        } else {
+            r.frames(sample_frames);
+        }
+        const auto allocation = std::find_if(bytes.begin(), bytes.end(),
+                                             [&](const auto& row) { return row.first == section; });
+        const auto time = std::find_if(times.begin(), times.end(),
+                                       [&](const auto& row) { return row.first == section; });
+        REQUIRE(allocation != bytes.end());
+        REQUIRE(time != times.end());
+        MESSAGE(scenario, " - ", static_cast<double>(allocation->second) / sample_frames, " B/frame, ",
+                time->second / sample_frames, " ms/frame");
+        CHECK(allocation->second < 512 * sample_frames);
+        bytes.clear();
+        times.clear();
+    };
+    r.frames(30);
+    REQUIRE(ImGui::FindWindowByName("###modern.PetInfoWindow"));
+    sample("Stock Pet", pet_section);
+    sample("Stock Pet with changing HP", pet_section, true);
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').Open('Player'); return true") == "true");
+    r.frames(30);
+    REQUIRE(ImGui::FindWindowByName("Unit Frame Manager##hailstone"));
+    sample("Editor with stock frames", editor_section);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Apply('Pet', 'Value Ledger', false))
+      uf.Open('Pet')
+      return true
+    )lua") == "true");
+    r.frames(30);
+    sample("Pet editor with Value Ledger", editor_section);
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').editor.open = false; return true") == "true");
+    r.frames(3);
+    sample("Value Ledger Pet", pet_section);
+    sample("Value Ledger Pet with changing HP", pet_section, true);
+    r.t.api->show("PetInfoWindow", false);
+    r.frames(30);
+    CHECK_FALSE(ImGui::FindWindowByName("###modern.PetInfoWindow")->Active);
+    sample("Hidden Pet", pet_section);
 }
 
 TEST_CASE("Unit Frame Manager: the search catalog follows multiword queries and shows matching fields") {

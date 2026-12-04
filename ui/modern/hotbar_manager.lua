@@ -4,6 +4,9 @@ local Layout = dofile("lib/hotbar_layout.lua")
 local Tiles = dofile("lib/hotbar_tiles.lua")
 local Bindings = dofile("lib/hotbar_manager_bindings.lua")
 local Actions = dofile("lib/hotbar_manager_actions.lua")
+local WindowSettings = dofile("lib/managed_action_windows.lua")
+local Discipline = dofile("lib/discipline_window.lua")
+local ActionsWindow = dofile("lib/actions_window.lua")
 local hud = dofile("lib/hud.lua")
 local style = dofile("lib/style.lua")
 local T = dofile("lib/theme.lua")
@@ -29,6 +32,16 @@ local lastSeen = {}
 local titleDrag
 local barNames = {}
 for i = 1, 10 do barNames[i] = "Hotbar " .. i end
+local managedEditors = {
+  discipline = { window = "CombatAbilityWnd", title = "Discipline Window", preview = Discipline.Preview },
+  actions = { window = "ActionsWindow", title = "Actions", preview = ActionsWindow.Preview },
+}
+local windowGridLabels, windowGrids = { "Auto", "4 x 2", "2 x 4", "8 x 1" }, { 0, 4, 2, 8 }
+local windowThemeLabels, windowThemes = { "Use Modern palette" }, { "" }
+for _, palette in ipairs(T.palettes.list) do
+  windowThemeLabels[#windowThemeLabels + 1] = palette.name
+  windowThemes[#windowThemes + 1] = palette.id
+end
 
 local function rect(x, y, w, h, color, radius)
   ui.DrawRectFilled(x, y, x + w, y + h, color[1], color[2], color[3], color[4] or 1, radius or 0)
@@ -85,9 +98,10 @@ local function fieldLabel(label, width, s)
   ui.SameLine(math.min(width * 0.50, math.max(76 * s, width - 92 * s)), 0)
 end
 
-local function slider(label, key, object, min, max, suffix, width, s, change)
+local function slider(label, key, object, min, max, suffix, width, s, change, auto)
   fieldLabel(label, width, s)
   local value = object[key]
+  if auto and value == 0 then value = min end
   ui.SetNextItemWidth(math.max(26 * s, ui.GetContentRegionAvail() - 43 * s))
   ui.PushStyleColor(ui.Col.FrameBg, 0, 0, 0, 0)
   ui.PushStyleColor(ui.Col.FrameBgHovered, 0, 0, 0, 0)
@@ -109,8 +123,9 @@ local function slider(label, key, object, min, max, suffix, width, s, change)
   end
   ui.DrawCircleFilled(marker, middle, 6 * s, C.accent[1], C.accent[2], C.accent[3], alpha)
   ui.SameLine()
-  ui.Text(tostring(nextValue) .. (suffix or ""))
-  if changed then (change or update)(key, nextValue) end
+  local automatic = auto and nextValue == min
+  ui.Text(automatic and "Auto" or (tostring(nextValue) .. (suffix or "")))
+  if changed then (change or update)(key, automatic and 0 or nextValue) end
 end
 
 local function option(label, key, object, values, width, s, change)
@@ -382,7 +397,7 @@ local function navRow(label, selected, width, height)
 end
 
 local function drawSidebar(width, height, s)
-  local rowHeight = math.max(18 * s, math.min(24 * s, (height - 70 * s) / 12 - 2 * s))
+  local rowHeight = math.max(18 * s, math.min(24 * s, (height - 70 * s) / 14 - 2 * s))
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 9 * s, 15 * s)
   ui.PushStyleVar(ui.StyleVar.ItemSpacing, 3 * s, 2 * s)
   if ui.BeginChild("##hotbar-sidebar", width, height, true) then
@@ -405,6 +420,12 @@ local function drawSidebar(width, height, s)
         T.Text(x + available - 6 * s, y + 4 * s, "P" .. page, C.faint, T.font.tiny, "right")
       end
     end
+    if navRow("Discipline Window", section == "discipline", ui.GetContentRegionAvail(), rowHeight) then
+      section, State.identify = "discipline", nil
+    end
+    if navRow("Actions", section == "actions", ui.GetContentRegionAvail(), rowHeight) then
+      section, State.identify = "actions", nil
+    end
     ui.Separator()
     ui.TextDisabled("Manage")
     if navRow("Global settings", section == "global", ui.GetContentRegionAvail(), rowHeight) then section, State.identify = "global", nil end
@@ -412,6 +433,84 @@ local function drawSidebar(width, height, s)
   end
   ui.EndChild()
   ui.PopStyleVar(2)
+end
+
+local function windowUpdate(key, value)
+  WindowSettings.update(managedEditors[section].window, key, value)
+end
+
+local function windowLayoutControls(settings, discipline, s)
+  local width = ui.GetContentRegionAvail()
+  columnTitle("Layout")
+  if discipline then
+    fieldLabel("Grid", width, s)
+    local grid = choose("managedGrid", indexOf(windowGrids, settings.grid), windowGridLabels)
+    if grid then windowUpdate("grid", windowGrids[grid]) end
+  else
+    slider("Minimum button width", "width", settings, 63, 180, " px", width, s, windowUpdate, true)
+  end
+  slider("Tile height", "height", settings, discipline and 29 or 23, 64, " px", width, s, windowUpdate, true)
+  slider("Tile spacing", "gap", settings, 0, 16, " px", width, s, windowUpdate)
+  if discipline then
+    toggle("Show cooldown overlay", "overlay", settings, windowUpdate)
+    toggle("Show cooldown timers", "timers", settings, windowUpdate)
+  end
+end
+
+local function windowAppearanceControls(settings, discipline, s)
+  local width = ui.GetContentRegionAvail()
+  columnTitle("Appearance")
+  fieldLabel("Theme", width, s)
+  local theme = choose("managedTheme", indexOf(windowThemes, settings.theme), windowThemeLabels)
+  if theme then windowUpdate("theme", windowThemes[theme]) end
+  slider("Opacity", "opacity", settings, 30, 100, "%", width, s, windowUpdate)
+  toggle(discipline and "Show slot borders" or "Show tile borders", "borders", settings, windowUpdate)
+  if discipline then toggle("Show slot numbers", "numbers", settings, windowUpdate) end
+end
+
+local function drawManagedEditor(editor, width, s)
+  local settings = WindowSettings.get(editor.window)
+  ui.PushFont(T.font.normal)
+  ui.Text(editor.title)
+  ui.PopFont()
+  if width >= 360 * s then ui.SameLine(width - 210 * s) end
+  if button("Reset window", 95 * s, 26 * s) then WindowSettings.reset(editor.window) end
+  if width >= 210 * s then ui.SameLine() end
+  toggle("Lock position", "positionLocked", settings, windowUpdate)
+  ui.Separator()
+
+  local discipline = section == "discipline"
+  local wide = width >= 475 * s
+  local _, room = ui.GetContentRegionAvail()
+  local fieldsHeight = math.min((wide and (discipline and 156 or 122) or 258) * s, math.max(49 * s, room - 125 * s))
+  local columnWidth = wide and (width - 12 * s) / 2 or width
+  if ui.BeginChild("##window-layout", columnWidth, fieldsHeight, false) then
+    windowLayoutControls(settings, discipline, s)
+    if not wide then windowAppearanceControls(settings, discipline, s) end
+  end
+  ui.EndChild()
+  if wide then
+    ui.SameLine(0, 12 * s)
+    if ui.BeginChild("##window-appearance", columnWidth, fieldsHeight, false) then
+      windowAppearanceControls(settings, discipline, s)
+    end
+    ui.EndChild()
+  end
+
+  local _, previewHeight = ui.GetContentRegionAvail()
+  if previewHeight <= 18 * s then return end
+  if ui.BeginChild("##window-preview", width, previewHeight, true, ui.WindowFlags.NoScrollbar) then
+    ui.Text("Live preview")
+    local previewWidth, height = ui.GetContentRegionAvail()
+    local colors = T.WindowColors(settings.theme)
+    style.Push(colors)
+    ui.PushStyleVar(ui.StyleVar.Alpha, settings.opacity / 100)
+    local ok, error = pcall(editor.preview, previewWidth, height, s, settings, colors)
+    ui.PopStyleVar()
+    style.Pop()
+    if not ok then ui.Log(tostring(error)) end
+  end
+  ui.EndChild()
 end
 
 local function drawEditor(width, height, s)
@@ -479,6 +578,8 @@ local function drawEditor(width, height, s)
       ui.PopStyleVar()
       local _, previewRoom = ui.GetContentRegionAvail()
       drawPreview(bar, geometry, context, available, math.max(1, math.min(previewHeight, previewRoom)), s)
+    elseif managedEditors[section] then
+      drawManagedEditor(managedEditors[section], available, s)
     else
       ui.PushFont(T.font.normal)
       ui.Text(section == "global" and "Global settings" or "Layout profiles")
@@ -495,12 +596,14 @@ local function close()
   Bindings.revert()
   Actions.revert()
   State.finish()
+  WindowSettings.revert()
+  ActionsWindow.ResetPreview()
   API.windows.Show(WINDOW, false)
   closing, opened = false, false
   titleDrag = nil
 end
 
-local function dirty() return State.dirty() or Bindings.dirty() or Actions.dirty() end
+local function dirty() return State.dirty() or Bindings.dirty() or Actions.dirty() or WindowSettings.dirty() end
 
 local function applyActionsAndBindings()
   local valid, message = Actions.validate()
@@ -520,7 +623,8 @@ local function applyActionsAndBindings()
 end
 
 local function apply()
-  local ok, error = State.apply(applyActionsAndBindings)
+  local ok, error = State.apply(applyActionsAndBindings, WindowSettings.stage)
+  if ok then WindowSettings.commit() end
   status = ok and "Changes applied." or (error or "Could not apply hotbar changes.")
   return ok
 end
@@ -549,6 +653,7 @@ local function footer(x, y, w, s)
       Bindings.revert()
       Actions.revert()
       State.revert()
+      WindowSettings.revert()
       offsets, status = {}, "Changes reverted."
     end
     ui.SameLine()
@@ -748,7 +853,8 @@ ui.window("Hotbar Manager", function()
   end
   if not opened then
     opened = true
-    section, tab, textKind = "bar", 1, kinds[1]
+    local testSection = ui.GetSetting("test.section." .. WINDOW)
+    section, tab, textKind = managedEditors[testSection] and testSection or "bar", 1, kinds[1]
     status, profileName, selectedProfile, offsets = "", "", nil, {}
   end
   if State.mode == "bind" then

@@ -149,6 +149,12 @@ public:
     // sound). The last tone's samples are kept for the next of the same kind.
     void play_tone_2d(double hz, std::uint32_t ms, SoundGroup group);
     bool wave_playing(std::int32_t id);
+    // Hailstone: a decoded sound not of the sound table (an extension's: an M2 spell look's kit sound), played as a
+    // wave is (its control's pool, position and distances, the Realism option's reverb). The voice, or 0.
+    std::uint32_t play_sound(std::shared_ptr<const Pcm> pcm, const SoundControl& control);
+    // Fades such a voice out over fade_ms, after which it ends; whether it still plays.
+    void fade_out(std::uint32_t voice, std::int32_t fade_ms) { release(voice, fade_ms); }
+    bool sound_playing(std::uint32_t voice) { return alive(voice); }
 
     // A spawn's sound ids (PlayerClient::SetSounds), cached by race and gender.
     const game::SpawnSounds& spawn_sounds(std::int32_t race, std::uint8_t gender);
@@ -159,6 +165,15 @@ public:
     void set_spawn_loop(std::uint32_t spawn_id, std::int32_t wave, const glm::vec3& position, float height,
                         int volume_percent = kFullVolumePercent);
     void drop_spawn_loops_except(const std::vector<std::uint32_t>& alive);
+    // Hailstone: a looping decoded sound that follows a place (an extension's missile sound, as the reference client's
+    // CMissile plays its sound: looping, 0.5 s in, moved with the missile, 0.15 s out as it ends). Call each frame
+    // with its place, keyed by `key`; drop_sound_loops_except() fades the rest out. It sounds while the listener is in
+    // reach (a spawn's sound's, at `height`).
+    void set_sound_loop(std::uint32_t key, std::shared_ptr<const Pcm> pcm, const glm::vec3& position,
+                        float height = kSoundLoopHeight);
+    void drop_sound_loops_except(const std::vector<std::uint32_t>& keys);
+    static constexpr float kSoundLoopHeight = 6.0f;
+    static constexpr std::int32_t kSoundLoopFadeInMs = 500, kSoundLoopFadeOutMs = 150;
 
     // Without a device update() advances the mixer by the elapsed time; tools that render
     // the mixer themselves turn that off.
@@ -171,6 +186,8 @@ public:
 private:
     // EmitterSink
     std::uint32_t play_wave(const std::string& file, const SoundControl& control) override;
+    // A voice of `pcm` on the effects bus, placed as `c` says (the pool already checked).
+    std::uint32_t start_voice(std::shared_ptr<const Pcm> pcm, const SoundControl& c);
     void release(std::uint32_t voice, std::int32_t fade_ms) override;
     bool alive(std::uint32_t voice) override;
     std::uint32_t play_music(const MusicEntry& entry, float volume) override;
@@ -247,6 +264,13 @@ private:
         int volume_percent = kFullVolumePercent;
     };
     std::unordered_map<std::uint32_t, Loop> loops_;
+    struct SoundLoop {
+        std::shared_ptr<const Pcm> pcm;
+        std::uint32_t voice = 0;
+        glm::vec3 position{0.0f};
+        float height = kSoundLoopHeight;
+    };
+    std::unordered_map<std::uint32_t, SoundLoop> sound_loops_;
     std::size_t played_ = 0;
     std::uint32_t last_update_ms_ = 0;
     bool self_advance_ = true;

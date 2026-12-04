@@ -31,8 +31,38 @@ SceneFogFrame SceneFog::frame(const SceneFogInput& in) {
     return out;
 }
 
+void SceneFog::keep(const SetFogResult& r) {
+    sky_flag_ = r.sky_flag;
+    if (r.fog_start) display_start_ = *r.fog_start;
+    if (r.fog_end) display_end_ = *r.fog_end;
+    if (r.fog_density) display_density_ = *r.fog_density;
+    if (r.red) display_rgb_[0] = *r.red;
+    if (r.green) display_rgb_[1] = *r.green;
+    if (r.blue) display_rgb_[2] = *r.blue;
+}
+
+void SceneFog::set_weather_fog(std::uint32_t start, std::uint32_t end, bool raining) {
+    SetFogInput s;
+    s.on = 1;
+    s.start = start;
+    s.end = end;
+    s.density = display_density_;
+    s.red = display_rgb_[0];
+    s.green = display_rgb_[1];
+    s.blue = display_rgb_[2];
+    s.yon = bits(zone_far_plane(zone_, clip_plane_));
+    s.raining = raining;
+    s.sky_flag = sky_flag_;
+    s.camera_region = camera_region_;
+    s.clip = {std::clamp(clip_plane_, 0, 20), bits(zone_.minclip), bits(zone_.maxclip)};
+    s.zone_sky = zone_sky_;
+    keep(set_fog(mechanics::Fpu(), s));
+}
+
 SceneFogFrame SceneFog::step(const SceneFogInput& in) {
     const mechanics::Fpu fpu; // the game's 24-bit precision
+    camera_region_ = in.camera_region;
+    clip_plane_ = in.clip_plane;
     SceneFogFrame out;
     const float far = zone_far_plane(zone_, in.clip_plane);
     const std::array<std::uint8_t, 3> zone_rgb{byte_of(zone_.fog_color.r), byte_of(zone_.fog_color.g),
@@ -108,10 +138,7 @@ SceneFogFrame SceneFog::step(const SceneFogInput& in) {
     s.clip = {std::clamp(in.clip_plane, 0, 20), bits(zone_.minclip), bits(zone_.maxclip)};
     s.zone_sky = zone_sky_;
     SetFogResult r = set_fog(fpu, s);
-    sky_flag_ = r.sky_flag;
-    if (r.fog_start) display_start_ = *r.fog_start;
-    if (r.fog_end) display_end_ = *r.fog_end;
-    if (r.fog_density) display_density_ = *r.fog_density;
+    keep(r);
     out.sky = sky_flag_ != 0;
     out.view = render_view(*r.render, far);
     return out;

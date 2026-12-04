@@ -6,6 +6,7 @@
 #include <ctime>
 #include <imgui.h>
 
+#include "app/ui_input.h"
 #include "core/env.h"
 #include "game/bazaar.h"
 #include "game/mail.h"
@@ -95,9 +96,14 @@ void MarketUi::draw_trader(net::GameConnection& conn) {
             bool sel = t.selected == static_cast<int>(i);
             std::string label = s.name + " x" + std::to_string(s.count) + "  " + game::coin_compact(s.price) + (s.active ? "  *" : "");
             if (ImGui::Selectable((label + "##ts" + std::to_string(i)).c_str(), sel)) {
-                conn.trader_select(static_cast<int>(i));
-                auto p = game::split_price(t.entered_price);
-                for (int k = 0; k < 4; ++k) price_[k] = static_cast<int>(p[static_cast<std::size_t>(k)]);
+                const UiKeys keys = ui_keys();
+                if (keys.ctrl && keys.shift && !keys.alt) {
+                    conn.trader_lookup_item(static_cast<int>(i));
+                } else {
+                    conn.trader_select(static_cast<int>(i));
+                    auto p = game::split_price(t.entered_price);
+                    for (int k = 0; k < 4; ++k) price_[k] = static_cast<int>(p[static_cast<std::size_t>(k)]);
+                }
             }
         }
         ImGui::InputInt4("p g s c", price_);
@@ -128,16 +134,22 @@ void MarketUi::draw_trader(net::GameConnection& conn) {
 
 void MarketUi::draw_search(net::GameConnection& conn) {
     const auto& s = conn.bazaar_search_state();
+    if (lookup_revision_ != s.trader_lookup_revision) {
+        lookup_revision_ = s.trader_lookup_revision;
+        *std::copy(s.trader_lookup_name.begin(), s.trader_lookup_name.end(), search_name_) = '\0';
+    }
     bool open = true;
     ImGui::SetNextWindowSize(ImVec2(520, 460), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Bazaar search###market_search", &open)) {
         ImGui::InputText("Name", search_name_, sizeof search_name_);
         ImGui::SameLine();
+        ImGui::BeginDisabled(s.searching);
         if (ImGui::Button("Find")) {
             net::BazaarQuery q;
             q.name = search_name_;
             conn.bazaar_search(q);
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Welcome")) conn.bazaar_welcome();
         ImGui::Text("%zu traders, %zu results%s", s.traders.size(), s.results.size(), s.searching ? " (searching)" : "");

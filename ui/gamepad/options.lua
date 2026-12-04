@@ -332,6 +332,20 @@ local PAGES = {
     local r = optionRow("UI scale", "ui_scale", { "Automatic", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %", "250 %" },
       { 0, 75, 100, 125, 150, 175, 200, 250 })
     if r then rows[#rows + 1] = r end
+    local refresh = API.settings.Option("ui_refresh_fps")
+    if refresh ~= nil then
+      rows[#rows + 1] = { "UI Refresh Rate", refresh == 0 and "Uncapped" or (refresh .. " FPS"), function(dir)
+        local next = refresh
+        if refresh == 0 then
+          if dir < 0 then next = 120 end
+        elseif refresh == 120 and dir > 0 then
+          next = 0
+        else
+          next = math.max(15, math.min(120, refresh + dir * 5))
+        end
+        if next ~= refresh then API.settings.SetOption("ui_refresh_fps", next) end
+      end, option = "ui_refresh_fps", ext = true }
+    end
     rows[#rows + 1] = { section = "section:nameplates" }
     -- A third field true marks a Hailstone extension (Modern's tooltip for it starts "Hailstone:"); the row shows a
     -- Hailstone tag after its label, since Gamepad rows have no tooltips.
@@ -340,8 +354,9 @@ local PAGES = {
         { "Target ring cues", "target_ring_cues", true }, { "Target ring through models", "target_ring_xray", true },
         { "Target skips pets", "tab_skip_pets", true }, { "Target through walls and doors", "tab_target_through_walls", true },
         { "Target off-screen", "tab_target_offscreen", true }, { "Gem replaces spell", "replace_gem_spell", true },
-        { "Show extended spell data", "show_extended_spell_data", true }, { "Buff timers", "show_buff_timer" }, { "Song timers", "show_song_timer" },
+        { "Buff timers", "show_buff_timer" }, { "Song timers", "show_song_timer" },
         { "Compare items with what you wear", "item_compare", true }, { "Upgrade / downgrade verdict", "item_compare_verdict", true },
+        { "Show Item ID", "item_show_id", true },
         { "Context menus", "context_menus", true }, { "Player right-click menu", "player_menu", true },
         { "Right-click to consider", "right_click_consider" }, { "Right-click corpse consider", "right_click_corpse_consider" },
         { "More hot button states", "hotbutton_extras", true },
@@ -413,6 +428,7 @@ local PAGES = {
         { "Proc cast animations", "cast_animation_fallback", true },
         { "Auto-inventory fills pack stacks first", "pack_stacks_first", true },
         { "Put down items while casting", "cast_put_down", true },
+        { "Hot buttons while casting", "buttons_while_casting", true },
         { "Use tell windows", "use_tell_windows" },
         { "Attack until XTarget clear", "attack_until_xtarget_clear", true },
         { "Auto Target Attackers", "auto_target_xtarget", true }, { "Face target on attack", "face_on_attack", true },
@@ -445,6 +461,7 @@ local PAGES = {
       optionRow("Frame generation (Temporal, FSR 3.1)", "frame_gen", "bool"),
       optionRow("Ambient occlusion", "ao", "bool"),
       optionRow("Depth pre-pass", "depth_prepass", "bool"),
+      optionRow("Ground relief", "relief", "bool"),
       optionRow("Grass", "grass", "bool"),
       optionRow("Grass distance", "flora_distance", { 400, 1200, 100, " units" }),
       optionRow("Grass density", "grass_density", { 25, 300, 25, " %" }),
@@ -471,6 +488,46 @@ local PAGES = {
     for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
     return rows
   end, { "section:display", "section:graphics" } },
+  { "QoL", function()
+    -- Hailstone's display conveniences (game/qol_options.h; docs/dev-ui.md "QoL tab"), every one an extension. The
+    -- map rows set /mapfilter's own filters (mq/map_filter.h).
+    local rows = {}
+    for _, o in ipairs({ { "NPC level", "qol_npc_level" }, { "NPC class", "qol_npc_class" },
+        { "Spell slot details", "show_extended_spell_data", colours = true },
+        { "NPCs on the map in con colours", "qol_map_npcs" }, { "Line to your target on the map", "qol_map_target_line" },
+        { "Click an NPC on the map to target", "qol_map_click_target" },
+        { "Shift-click the map to walk there", "qol_map_shift_nav" } }) do
+      local x = optionRow(o[1], o[2], "bool")
+      if x and API.settings.Option(o[2] .. "_blocked") == 1 then -- the server's [qol] (app/qol_policy.h)
+        x[2], x[3], x.disabled = "Off on this server", nil, true
+      end
+      if x then
+        x.ext = true
+        rows[#rows + 1] = x
+      end
+      -- The spell and item windows' colours under it (game/spell_slot_colors.h; with the switch off too): A opens
+      -- this pack's colour picker on one (the window's QolColor children, app/lua_ui_dialogs.cpp); the last row puts
+      -- all four back.
+      if o.colours then
+        for _, c in ipairs({ { "Label colour", "qol_color_label", "Label" }, { "Number colour", "qol_color_number", "Number" },
+            { "Duration colour", "qol_color_duration", "Duration" }, { "Message colour", "qol_color_message", "Message" },
+            { "Description colour", "qol_color_description", "Description" }, { "Recast colour", "qol_color_recast", "Recast" },
+            { "Effect colour", "qol_color_effect", "Effect" }, { "Slot text colour", "qol_color_slot_text", "SlotText" } }) do
+          local rgb = API.settings.Option(c[2])
+          if rgb then
+            rows[#rows + 1] = { "   " .. c[1], ("#%06X"):format(rgb), ext = true, option = c[2],
+              press = function() API.windows.ClickChild(OW, "QolColor" .. c[3]) end }
+          end
+        end
+        rows[#rows + 1] = { "   Default colours", "Press A", ext = true, key = "qol_color_default",
+          press = function() API.windows.ClickChild(OW, "QolColorDefault") end }
+      end
+    end
+    if API.settings.Option("qol_map_held") == 1 then -- no arrows: a line to read
+      rows[#rows + 1] = { "Map filters", "Off now (vanilla maps or the server)" }
+    end
+    return rows
+  end },
   { "Camera", function()
     -- Hailstone's isometric camera (docs/isometric.md): the iso_* options.
     local rows = {}

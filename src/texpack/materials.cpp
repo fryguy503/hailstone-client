@@ -89,6 +89,8 @@ std::string MaterialRules::signature(const TileRule& tile) const {
         const float* colour = own ? own->data() : c->colour;
         s += " " + c->name + ":" + c->asset + "," + fmt(c->metres) + "," + fmt(c->magnify) + "," + fmt(c->detail) +
              "," + fmt(c->shading) + "," + fmt(colour[0]) + "/" + fmt(colour[1]) + "/" + fmt(colour[2]);
+        // (Only where set: the tiles made before it keep their signature, and gain their height maps alone.)
+        if (c->relief != 1.0f) s += ",relief " + fmt(c->relief);
     }
     return s;
 }
@@ -125,11 +127,13 @@ std::optional<MaterialRules> parse_material_rules(std::string_view materials_txt
         auto magnify = num("magnify", 3.0, 0.1, 100.0);
         auto detail = num("detail", 1.0, 0.0, 4.0);
         auto shading = num("shading", 0.0, 0.0, 2.0);
-        if (!metres || !magnify || !detail || !shading) return std::nullopt;
+        auto relief = num("relief", 1.0, 0.0, 4.0);
+        if (!metres || !magnify || !detail || !shading || !relief) return std::nullopt;
         c.metres = *metres;
         c.magnify = *magnify;
         c.detail = static_cast<float>(*detail);
         c.shading = static_cast<float>(*shading);
+        c.relief = static_cast<float>(*relief);
         if (auto text = ini.get(section, "colour")) {
             auto w = words(*text);
             bool ok = w.size() == 3;
@@ -644,7 +648,8 @@ Outputs compose_tile(const MaterialTile& tile, const MaterialRules& rules, const
         ga[c] = colour_a[c] / std::max(ma->mean[c], 1e-3f);
         if (b) gb[c] = colour_b[c] / std::max(mb->mean[c], 1e-3f);
     }
-    Planes color(size, size, 3), normal(size, size, 3), rough(size, size, 1);
+    Planes color(size, size, 3), normal(size, size, 3), rough(size, size, 1), height(size, size, 1);
+    const float ra_relief = a->relief * kHeightSpread, rb_relief = b ? b->relief * kHeightSpread : 0.0f;
     {
         const std::uint32_t sa = ma->diff.width, sb = mb ? mb->diff.width : 1;
         for (std::uint32_t y = 0; y < size; ++y) {
@@ -660,6 +665,9 @@ Outputs compose_tile(const MaterialTile& tile, const MaterialRules& rules, const
                 }
                 const float ra = ma->rough.at(x % sa, y % sa, 0), rb = mb ? mb->rough.at(x % sb, y % sb, 0) : 0.0f;
                 rough.px[i] = ra + (rb - ra) * t;
+                const float ha = ma->disp.at(x % sa, y % sa, 0) * ra_relief;
+                const float hb = mb ? mb->disp.at(x % sb, y % sb, 0) * rb_relief : 0.0f;
+                height.px[i] = std::clamp(0.5f + ha + (hb - ha) * t, 0.0f, 1.0f);
             }
         }
     }
@@ -693,6 +701,7 @@ Outputs compose_tile(const MaterialTile& tile, const MaterialRules& rules, const
         }
         out.normal = to_image(normal);
         out.rough = to_image(rough);
+        out.height = to_image(height);
     }
     return out;
 }

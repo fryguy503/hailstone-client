@@ -1,78 +1,12 @@
 #include "app/box_launcher.h"
 
 #include <algorithm>
-#include <cmath>
 
 #include "core/ascii_case.h"
 
 namespace hailstone::app {
 
-namespace {
-
-// The grid of `count` cells on a w x h area whose cells are the largest 16:9 windows.
-std::pair<int, int> best_grid(int count, int w, int h) {
-    int best_cols = 1;
-    double best = -1;
-    for (int cols = 1; cols <= count; ++cols) {
-        const int rows = (count + cols - 1) / cols;
-        const double cw = static_cast<double>(w) / cols;
-        const double ch = static_cast<double>(h) / rows;
-        const double fit = std::min(cw, ch * 16.0 / 9.0); // the width of the 16:9 window a cell holds
-        if (fit > best + 0.5) {
-            best = fit;
-            best_cols = cols;
-        }
-    }
-    return {best_cols, (count + best_cols - 1) / best_cols};
-}
-
-} // namespace
-
-std::vector<BoxRect> arrange_box_windows(std::size_t count, const std::vector<BoxRect>& displays) {
-    std::vector<BoxRect> out;
-    std::vector<BoxRect> usable;
-    for (const auto& d : displays)
-        if (d.w > 0 && d.h > 0) usable.push_back(d);
-    if (count == 0 || usable.empty()) return out;
-    // each display's share by its area, the rounding's leftovers to the largest
-    double total = 0;
-    for (const auto& d : usable) total += static_cast<double>(d.w) * d.h;
-    std::vector<std::size_t> share(usable.size(), 0);
-    std::size_t given = 0;
-    for (std::size_t i = 0; i < usable.size(); ++i) {
-        share[i] = static_cast<std::size_t>(std::floor(static_cast<double>(count) * usable[i].w * usable[i].h / total));
-        given += share[i];
-    }
-    while (given < count) {
-        // the display whose cells would be largest with one more
-        std::size_t pick = 0;
-        double best = -1;
-        for (std::size_t i = 0; i < usable.size(); ++i) {
-            const double per = static_cast<double>(usable[i].w) * usable[i].h / static_cast<double>(share[i] + 1);
-            if (per > best) {
-                best = per;
-                pick = i;
-            }
-        }
-        ++share[pick];
-        ++given;
-    }
-    for (std::size_t i = 0; i < usable.size(); ++i) {
-        if (share[i] == 0) continue;
-        const BoxRect& d = usable[i];
-        const auto [cols, rows] = best_grid(static_cast<int>(share[i]), d.w, d.h);
-        const int cw = d.w / cols;
-        const int ch = d.h / rows;
-        for (std::size_t k = 0; k < share[i]; ++k) {
-            const int col = static_cast<int>(k) % cols;
-            const int row = static_cast<int>(k) / cols;
-            out.push_back({d.x + col * cw, d.y + row * ch, cw, ch});
-        }
-    }
-    return out;
-}
-
-void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now, std::vector<BoxRect> rects) {
+void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now) {
     set_ = set;
     windows_.clear();
     any_started_ = false;
@@ -80,7 +14,6 @@ void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
         if (!e.on) continue;
         Window w;
         w.entry = e;
-        if (rects.size() > windows_.size()) w.rect = rects[windows_.size()];
         windows_.push_back(std::move(w));
     }
     if (self_plays && !windows_.empty()) {
@@ -92,6 +25,41 @@ void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
         last_start_ = now;
         any_started_ = true;
     }
+}
+
+std::size_t BoxLauncher::add(const BoxSet& set, const std::vector<std::size_t>& entries,
+                             std::string_view self_account) {
+    if (windows_.empty()) any_started_ = false; // (this window is already playing: the first start need not wait)
+    set_ = set;
+    if (!self_account.empty() && !find_account(self_account)) {
+        const auto e = std::find_if(set.entries.begin(), set.entries.end(),
+                                    [&](const BoxEntry& x) { return iequals(x.username, self_account); });
+        if (e != set.entries.end()) {
+            Window w;
+            w.entry = *e;
+            w.self = true;
+            w.state = BoxWindowState::InWorld; // (its own status follows, report())
+            w.launches = 1;
+            windows_.insert(windows_.begin(), std::move(w));
+        }
+    }
+    std::size_t waiting = 0;
+    for (const std::size_t k : entries) {
+        if (k >= set.entries.size()) continue;
+        const BoxEntry& e = set.entries[k];
+        if (!self_account.empty() && iequals(e.username, self_account)) continue;
+        if (const auto i = find_account(e.username)) {
+            if (!relaunch(*i)) continue; // this window's, or running, or already waiting
+            windows_[*i].entry = e;
+            ++waiting;
+            continue;
+        }
+        Window w;
+        w.entry = e;
+        windows_.push_back(std::move(w));
+        ++waiting;
+    }
+    return waiting;
 }
 
 bool BoxLauncher::queued() const {

@@ -278,7 +278,7 @@ TEST_CASE("mock server: /doability takes a skill's name") {
     });
     const auto messages = by_button.take_messages();
     REQUIRE(messages.size() == 1);
-    CHECK(messages.front().first == "No ability by that name.");
+    CHECK(messages.front().first == "No ability by that name [no such skill].");
     rig.run_for(std::chrono::milliseconds(20));
     CHECK(raw_count(rig.server.zone_log, kOpForage) == 2);
 }

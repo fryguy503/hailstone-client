@@ -1016,6 +1016,19 @@ A plugin that draws with Dear ImGui must be built with the client's Dear ImGui v
 the draw callbacks), so the client does not call `OnUpdateImGui` of a plugin built for an older ABI (it logs that when the
 plugin loads), and `imgui_context` and `web_view` give such a plugin nothing. Rebuild it against this SDK.
 
+`OnUpdateImGui` and Lua draw callbacks (`mq.imgui`) follow the UI refresh rate (Options "UI Refresh Rate",
+`ui.refresh_fps`, 30 by default): in game, the client paints the HUD only on a repaint and shows that image over
+the scene frames between, so these callbacks run only on a repaint. Input, a window change or an item on the cursor
+repaints at once. What follows from that:
+
+- Keep game work in `OnPulse` or the script's event handlers, which still run every frame.
+- Anything a callback draws is part of the HUD image, the background and foreground draw lists included. Marks drawn
+  at a world position (ESP boxes, path lines, labels over spawns) stay where the last repaint put them while the
+  camera moves, until the next repaint. "Uncapped" draws the HUD, and calls these callbacks, every frame.
+- ImGui's input state (`ImGui::IsKeyPressed`, `IsMouseClicked` and the like) changes only at a repaint. Read it
+  inside the draw callback; read from `OnPulse` it holds the last repaint's state on each frame between, so one
+  press can be seen on several of them.
+
 #### Fonts
 
 Besides `ImGui::GetFont()`, the UI's own face, a plugin drawing with the client's Dear ImGui can push:
@@ -2551,6 +2564,16 @@ solid_ladders = on        ; the player's movement meets a ladder as one solid sl
                           ; every race climbs it (default on). Off: the rungs, as in the original client, where a
                           ; small race slips between them and any race can stick partway up
 
+[qol]
+npc_level = on            ; the QoL tab's features (docs/dev-ui.md "QoL tab"), each on by default. Off: the feature
+npc_class = on            ; stops on this server, its row says so, and the player's choice stays for other servers.
+spell_slot_details = on   ; map_npcs holds the NPC map filter (and NPCConColor), map_target_line TargetLine;
+buff_slot_details = on    ; map_shift_nav also needs /nav allowed by [commands]
+map_npcs = on
+map_target_line = on
+map_click_target = on
+map_shift_nav = on
+
 [web]
 allow = example.org       ; the hosts scripts and plugins may open, and those below them (default: any;
                           ; docs/browser.md). The player's own /url and the server's OP_Weblink are not limited
@@ -2574,6 +2597,15 @@ The player's `/mapfilter vanilla` setting is shared by every character and saved
 locks the effective mode on without overwriting that saved choice. With no rule, or `vanilla = off`, the player's
 choice decides. A GM can switch the rule in Server Management (Client & gameplay, Vanilla maps). This is client-side and
 advisory: a modified client can ignore `hailstone.cfg`.
+
+#### QoL features
+
+`[qol]` turns off the features of the players' QoL options tab (docs/dev-ui.md "QoL tab") on this server. Each key is
+on unless set off; a server without the section, or without `hailstone.cfg`, leaves them all on. Off, the feature
+stops, the player's row reads "Off on this server", and their own choice is kept for other servers, as Fast Camp's
+rule does. `map_npcs` and `map_target_line` hold `/mapfilter`'s NPC and TargetLine options off the same way a
+`[commands]` block of `/mapfilter` holds them all. A GM can switch each one in Server Management (QoL). Like the
+rest of `hailstone.cfg`, it is advisory: a modified client can ignore it.
 
 #### Autoskill
 

@@ -7,20 +7,22 @@ local API = hs.UI
 local F = {}
 modern.unitFrames = F
 
-F.frames = { "Player", "Target", "Party", "Cast", "Extended Targets" }
-local builtins = { Player = "unit", Target = "unit", Party = "party", Cast = "cast", ["Extended Targets"] = "list" }
+F.frames = { "Player", "Target", "Pet", "Party", "Cast", "Extended Targets" }
+local builtins = { Player = "unit", Target = "unit", Pet = "unit", Party = "party", Cast = "cast",
+  ["Extended Targets"] = "list" }
 local additions = {}
 F.presets = { "Hailstone Default", "Class Blocks", "Aura Rail", "Dark Plates", "Compact Rows", "Focus Outline",
   "Value Ledger", "Twin Rails", "Glass", "Class Tiles", "Combat Strip", "Gilded Frames" }
 F.resources = {
   Player = { "health", "mana", "endurance" },
   Target = { "health", "totHealth", "aggro" },
+  Pet = { "health", "petTarget" },
   Party = { "health", "mana", "endurance", "pet" },
   Cast = { "cast" },
   ["Extended Targets"] = { "health", "mana", "endurance", "aggro" },
 }
 F.labels = { health = "Health", mana = "Mana", endurance = "Endurance", pet = "Pet health",
-  totHealth = "Target of Target HP", aggro = "Aggro", cast = "Cast progress" }
+  totHealth = "Target of Target HP", petTarget = "Pet Target HP", aggro = "Aggro", cast = "Cast progress" }
 F.editor = { frame = "Party", all = true, category = "Bars", resource = "health" }
 
 local storage = "hud.unitFrames.v2"
@@ -48,7 +50,7 @@ local function fieldDefault(field)
 end
 
 local colorDefaults = { health = "#e63d4d", mana = "#478fff", endurance = "#f7c242", pet = "#5cd68a",
-  totHealth = "#e63d4d", aggro = "#5cd68a", cast = "#609cdd" }
+  totHealth = "#e63d4d", petTarget = "#e63d4d", aggro = "#5cd68a", cast = "#609cdd" }
 local placement = { "Main stack", "Above main", "Below main", "Split row", "Left rail", "Right rail",
   "Top edge", "Bottom edge" }
 local fill = { "Left to right", "Right to left", "Bottom to top", "Top to bottom" }
@@ -95,7 +97,7 @@ local function geometry(frame)
   local kind = F.Kind(frame)
   local party = kind == "party"
   local raid = kind == "raid"
-  local defaultWidth = frame == "Extended Targets" and 205 or raid and 860 or party and 210 or 300
+  local defaultWidth = frame == "Extended Targets" and 205 or raid and 860 or party and 210 or frame == "Pet" and 240 or 300
   local fields = {
     integer("width", party and "Member width" or "Frame width", defaultWidth, raid and 300 or 118,
       raid and 1280 or party and 320 or 760),
@@ -131,10 +133,11 @@ local function position()
   }
 end
 
-local function visuals()
+local petUnavailableText = { showStatus = true, statusSlot = true, showRoles = true, showClass = true, showLevel = true }
+local function visuals(frame)
   local link = choice("linkColors", "Link frame colors", "Independent", { "Independent" })
   link.dynamic = true
-  return {
+  local fields = {
     toggle("showName", "Unit name", true), toggle("nameInside", "Name inside health bar", false),
     choice("nameSlot", "Name text slot", "Header", { "Header", "Health bar", "Hidden" }),
     choice("nameAnchor", "Name anchor", "Left", align),
@@ -152,6 +155,15 @@ local function visuals()
     integer("borderWidth", "Border thickness", 1, 0, 4),
     toggle("selection", "Highlight current target", false), color("selectionColor", "Selection color", "#eb955e"),
   }
+  if frame == "Pet" then
+    for i = #fields, 1, -1 do
+      local field = fields[i]
+      if petUnavailableText[field.key] then table.remove(fields, i)
+      elseif field.key == "nameColor" then field.options = { "Default", "Custom" }
+      elseif field.key == "statusAnchor" then field.label = "Name row readout anchor" end
+    end
+  end
+  return fields
 end
 
 local function show(frame)
@@ -182,17 +194,19 @@ local function show(frame)
   elseif frame == "Target" then
     fields[#fields + 1] = toggle("hideNoTarget", "Hide without a target", true)
     fields[#fields + 1] = toggle("showCorpse", "Show corpse targets", true)
+  elseif frame == "Pet" then
+    fields[#fields + 1] = toggle("hideNoPet", "Hide without a pet", false)
   end
   return fields
 end
 
 -- times: the stock Target shows a buff's duration under a minute, so a customised one does too.
-local function effectFields(enabled, times)
+local function effectFields(enabled, times, columns)
   return {
     toggle("showAuras", "Dock effects to frame", enabled),
     choice("auraPlace", "Effect dock", "Below", { "Above", "Below", "Left", "Right" }),
     integer("auraSize", "Effect icon size", 22, 12, 40),
-    integer("auraColumns", "Effect icons per row", 12, 1, 16),
+    integer("auraColumns", "Effect icons per row", columns or 12, 1, 16),
     integer("auraGap", "Icon spacing", 3, 0, 8),
     toggle("showBuffs", "Buffs", true), toggle("showDebuffs", "Detrimentals", true),
     toggle("showAuraTimes", "Effect duration", times), toggle("showAuraTooltips", "Effect tooltips", true),
@@ -240,14 +254,24 @@ local function extras(frame)
       table.unpack(effectFields(true, true)),
     }
   end
+  if frame == "Pet" then
+    return {
+      toggle("showPetTarget", "Show pet target HP", true), toggle("showPetTargetName", "Show pet target name", true),
+      toggle("showOtherPets", "Show additional pets", true), toggle("petClick", "Click pet health to target pet", true),
+      toggle("showPetCommands", "Show pet commands", true),
+      integer("petCommandColumns", "Commands per row", 4, 1, 7),
+      table.unpack(effectFields(true, false, 9)),
+    }
+  end
   return {}
 end
 
 local function barFields(frame, id)
-  local party, target = F.Kind(frame) == "party", frame == "Target"
+  local party, target, pet = F.Kind(frame) == "party", frame == "Target", frame == "Pet"
   local health = id == "health"
   local heights = party and { health = 10, mana = 4, endurance = 4, pet = 5 }
       or target and { health = 18, totHealth = 8, aggro = 8 }
+      or pet and { health = 10, petTarget = 5 }
       or { health = 16, mana = 9, endurance = 6, cast = 14, aggro = 8, pet = 5, totHealth = 8 }
   local places = { table.unpack(placement) }
   if not health and id ~= "cast" then
@@ -257,24 +281,24 @@ local function barFields(frame, id)
     places[#places + 1] = "Right of health"
   end
   local readouts = { "Hidden", "Percent" }
-  if not target and id ~= "cast" and frame ~= "Extended Targets" then
+  if not target and id ~= "cast" and id ~= "petTarget" and frame ~= "Extended Targets" then
     for _, value in ipairs({ "Current / Max", "Current", "Missing", "Exact + percent" }) do
       readouts[#readouts + 1] = value
     end
   end
   if id == "aggro" then readouts[#readouts + 1] = "Threat summary" end
   if id == "cast" then readouts[#readouts + 1] = "Spell and time" end
-  local readout = health and (party or target) and "Percent" or health and "Exact + percent" or "Hidden"
+  local readout = health and (party or target or pet) and "Percent" or health and "Exact + percent" or "Hidden"
   if id == "totHealth" then readout = "Percent" end
   if id == "aggro" then readout = "Threat summary" end
   if id == "cast" then readout = "Spell and time" end
   if frame == "Extended Targets" and health then readout = "Percent" end
   local defaultPlace = "Main stack"
   if party and (id == "mana" or id == "endurance") then defaultPlace = "Split row" end
-  if id == "pet" or id == "totHealth" or id == "aggro" then defaultPlace = "Below main" end
-  local paint = { "Custom", "Class" }
+  if id == "pet" or id == "totHealth" or id == "aggro" or id == "petTarget" then defaultPlace = "Below main" end
+  local paint = pet and { "Custom" } or { "Custom", "Class" }
   if target then paint[#paint + 1] = "Con" end
-  if health or id == "totHealth" then paint[#paint + 1] = "Health gradient" end
+  if health or id == "totHealth" or id == "petTarget" then paint[#paint + 1] = "Health gradient" end
   if id == "aggro" then paint[#paint + 1] = "Threat level" end
   return {
     choice("show", "Show bar", "When available", visibility),
@@ -284,13 +308,13 @@ local function barFields(frame, id)
     integer("x", "X offset", 0, -20, 20), integer("y", "Y offset", 0, -20, 20),
     choice("fill", "Fill direction", fill[1], fill),
     choice("paint", "Fill color source", target and id == "aggro" and "Threat level" or "Custom", paint),
-    color("color", "Custom fill", colorDefaults[id]),
+    color("color", "Custom fill", colorDefaults[pet and health and "pet" or id]),
     integer("opacity", "Fill opacity (%)", 100, 15, 100),
     choice("texture", "Bar texture", "Hailstone", { "Hailstone", "Flat", "Segmented",
       "Soft gradient", "Diagonal stripes", "Pips" }),
     toggle("smooth", "Smooth bar transitions", true),
     choice("readout", "Readout", readout, readouts),
-    choice("readoutPlace", "Readout placement", health and (party or target) and "Name row"
+    choice("readoutPlace", "Readout placement", health and (party or target or pet) and "Name row"
       or (id == "totHealth" or id == "aggro") and "Right of bar" or "Inside bar", valuePlace),
     choice("readoutAlign", "Readout alignment", "Right", align),
     choice("fallback", "Unavailable exact value", "Percent", { "Percent", "Blank", "Dash" }),
@@ -310,7 +334,7 @@ end
 
 local specs, lookups = {}, {}
 local function registerSpec(frame)
-  local spec = { Layout = geometry(frame), Appearance = visuals(), Visibility = show(frame), Extras = extras(frame),
+  local spec = { Layout = geometry(frame), Appearance = visuals(frame), Visibility = show(frame), Extras = extras(frame),
     Shared = barStyle(), Position = position(), Bars = {} }
   local desc = additions[frame]
   if desc then
@@ -479,6 +503,10 @@ local function presetValues(frame, name)
   for presetKey, value in pairs(presets[name]) do
     local key = presetKey
     if frame == "Target" then key = key:gsub("^mana%.", "aggro."):gsub("^endurance%.", "totHealth.") end
+    if frame == "Pet" then
+      key = key:gsub("^mana%.", "petTarget.")
+      if key == "health.paint" and value == "Class" then value = "Health gradient" end
+    end
     local v = allowed(lookups[frame][key], value)
     if v ~= nil then values[key] = v end
   end
@@ -1088,7 +1116,10 @@ function F.StageCopy(source, dest, section)
   for _, name in ipairs(fields) do
     local from = linkedColors[name] and sourceOf(source, data, "linkColors") or source
     local v = valueOf(from, data[from], name)
-    if name == "health.paint" and v == "Con" and not allowed(lookups[dest][name], v) then v = "Class" end
+    if name == "health.paint" and not allowed(lookups[dest][name], v) then
+      if dest == "Pet" then v = "Health gradient"
+      elseif v == "Con" then v = "Class" end
+    end
     if name == "health.readout" and exact[v] and not allowed(lookups[dest][name], v) then v = "Percent" end
     if v ~= nil then edit(data, dest, name, v) end
   end
@@ -1618,7 +1649,8 @@ local function paint(c, row, unit)
     if pct >= 1 then return c.aggroAlert or T.color.danger end
     if pct * 100 >= (c.aggroThreshold or 75) then return c.aggroWarning or T.color.endurance end
   end
-  if (entry.id == "health" or entry.id == "totHealth") and c.lowHealth and pct * 100 < c.lowThreshold then return c.lowColor end
+  if (entry.id == "health" or entry.id == "totHealth" or entry.id == "petTarget")
+      and c.lowHealth and pct * 100 < c.lowThreshold then return c.lowColor end
   if b.paint == "Class" and (entry.classColor or unit.classColor) then return entry.classColor or unit.classColor end
   if b.paint == "Con" and unit.conColor then return unit.conColor end
   return b.color

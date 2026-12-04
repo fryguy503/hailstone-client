@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -30,8 +31,8 @@
 #include "core/log.h"
 #include "core/lua_keep.h"
 #include "ui/layout_profile.h"
-#include "ui/settings_revision.h"
 #include "ui/ui_textures.h"
+#include "ui/settings_revision.h"
 
 namespace hailstone::ui::lua {
 
@@ -50,7 +51,7 @@ constexpr std::array<std::string_view, 17> kReusableLibraries{
     "lib/quests_kit.lua",
 };
 
-// A library compiled once per edit (load_dofile_chunk): `ref` is the registry's reference to its maker, a function
+// A library compiled once per edit: `ref` is the registry's reference to its maker, a function
 // that returns a new closure of the library's code for each import.
 struct CompiledLibrary {
     std::string path;
@@ -129,7 +130,8 @@ constexpr int kGcLuaMajorMul = 1000;
 constexpr int kGcMinorMul = 20; // Lua's default (LUAI_GENMINORMUL): a minor collection each 20 % the heap grows
 // A major collection this long or longer is logged.
 constexpr float kGcMajorLogMs = 8.0f;
-constexpr std::array<std::string_view, 5> kBuiltinManagedFrames{"Player", "Target", "Party", "Cast", "Extended Targets"};
+constexpr std::array<std::string_view, 6> kBuiltinManagedFrames{
+    "Player", "Target", "Pet", "Party", "Cast", "Extended Targets"};
 // The live heap is what the cycle found reachable (gc_live_bytes), not the heap when it ended: a sweep spread over
 // many frames ends with all the garbage the windows made meanwhile, which only the next cycle frees. Counted as
 // live, it raised both thresholds, so the next sweep was longer and its garbage more: a night with the Triune loot
@@ -139,11 +141,14 @@ constexpr std::array<std::string_view, 5> kBuiltinManagedFrames{"Player", "Targe
 struct LuaUi::Impl {
     lua_State* L = nullptr;
     fs::path dir;      // the scripts
+    std::map<std::string, std::uint64_t> image_scopes;
     fs::path root;     // dofile paths are relative to it (the UI's folder)
     std::vector<fs::path> bases; // approved pack bases, nearest first; no settings/global environment of their own
-    std::array<CompiledLibrary, kReusableLibraries.size()> compiled_libraries;
+    using Libraries = std::array<CompiledLibrary, kReusableLibraries.size()>;
+    Libraries compiled_libraries;
+    std::vector<Libraries> compiled_base_libraries;
     std::string library_source; // reused while checking for edits, including edits with unchanged file times
-    std::string library_wrapped; // reused while compiling a library again (load_dofile_chunk)
+    std::string library_wrapped; // reused while compiling a library again
     LuaUi::DataRoots presentation_data;
     std::vector<fs::path> active_import_files; // protected source/data imports; a file cannot enter itself again
     std::vector<LuaUi::Folder> folders; // more folders of windows (plugins'), set_folders
@@ -570,6 +575,7 @@ struct LuaUi::Impl {
     }
 
     void load_file(Script& s) {
+        image_scopes.erase(s.tag);
         callback_generations[s.file]=std::make_shared<int>(0);
         maintain_callbacks();
         if (std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == s.file; }))
@@ -673,7 +679,11 @@ struct LuaUi::Impl {
                 ++i;
             }
         }
-        std::erase_if(scripts, [&](const Script& x) { return x.file == file; });
+        std::erase_if(scripts, [&](const Script& x) {
+            if (x.file != file) return false;
+            image_scopes.erase(x.tag);
+            return true;
+        });
         maintain_callbacks();
     }
 
@@ -1230,7 +1240,12 @@ bool read_reusable_source(const char* path, std::string& source) {
     return source.empty() || (source.front() != '#' && static_cast<unsigned char>(source.front()) != 0xef);
 }
 
-// Loads the pack's import of `given` (its file's path at stack index 2) and leaves a function to call, as
+CompiledLibrary* reusable_library(LuaUi::Impl::Libraries& libraries, std::string_view name) {
+    const auto it = std::find(kReusableLibraries.begin(), kReusableLibraries.end(), name);
+    return it == kReusableLibraries.end() ? nullptr : &libraries[static_cast<std::size_t>(it - kReusableLibraries.begin())];
+}
+
+// Loads the resolved pack or base file and leaves a function to call, as
 // luaL_loadfilex would. A reusable library's text is compiled once per edit inside a maker,
 //     return function(_ENV) return function(...) <the file> end end
 // with Lua's public API alone. Each import calls the maker with the globals: a new closure of the shared code, with
@@ -1238,12 +1253,9 @@ bool read_reusable_source(const char* path, std::string& source) {
 // The wrapper adds no line, so line numbers and the "@path" source stay the file's. The file is read and compared
 // each import, so an edit (even one that keeps the file's time) is picked up. A plugin's dofile (tag) always loads
 // the file, and a file the wrapper cannot compile is loaded on its own, for the error luaL_loadfilex would give.
-int load_dofile_chunk(lua_State* L, LuaUi::Impl& ui, const char* given, const char* tag) {
-    const char* path = lua_tostring(L, 2);
-    const auto selected = std::find(kReusableLibraries.begin(), kReusableLibraries.end(), given);
-    if (tag || selected == kReusableLibraries.end()) return luaL_loadfilex(L, path, "t");
-
-    auto& library = ui.compiled_libraries[static_cast<std::size_t>(selected - kReusableLibraries.begin())];
+int load_library_chunk(lua_State* L, LuaUi::Impl& ui, const char* path, CompiledLibrary* cached) {
+    if (!cached) return luaL_loadfilex(L, path, "t");
+    auto& library = *cached;
     bool readable = false, current = false;
     core::cxx_guard(L, [&] {
         readable = read_reusable_source(path, ui.library_source);
@@ -1312,7 +1324,9 @@ int lua_dofile(lua_State* L) {
         }
     }
     if (!found) return luaL_error(L, "dofile: '%s' is not in the UI's folder", given);
-    if (load_dofile_chunk(L, ui, given, tag) != LUA_OK) return lua_error(L);
+    const char* path = lua_tostring(L, 2);
+    const int status = load_library_chunk(L, ui, path, tag ? nullptr : reusable_library(ui.compiled_libraries, given));
+    if (status != LUA_OK) return lua_error(L);
     if (tag) {
         ui.push_env(tag);
         lua_setupvalue(L, -2, 1); // its _ENV: the plugin's globals
@@ -1324,6 +1338,7 @@ int lua_dofile(lua_State* L) {
 struct FileImport {
     fs::path file;
     std::string path, tag, error;
+    CompiledLibrary* library = nullptr; // approved base's slot for the lifetime of this UI state
 };
 
 bool beneath_folder(const fs::path& root, const fs::path& file) {
@@ -1337,9 +1352,11 @@ bool beneath_folder(const fs::path& root, const fs::path& file) {
 // This protected frame includes loading and environment setup, so every error returns through the recursion guard.
 int call_import_file(lua_State* L) {
     const auto& load = *static_cast<FileImport*>(lua_touserdata(L, lua_upvalueindex(1)));
-    if (luaL_loadfilex(L, load.path.c_str(), "t") != LUA_OK) return lua_error(L);
+    auto& ui = LuaUi::Impl::of(L);
+    const int status = load_library_chunk(L, ui, load.path.c_str(), load.library);
+    if (status != LUA_OK) return lua_error(L);
     if (!load.tag.empty()) {
-        LuaUi::Impl::of(L).push_env(load.tag);
+        ui.push_env(load.tag);
         lua_setupvalue(L, -2, 1);
     }
     lua_call(L, 0, LUA_MULTRET);
@@ -1380,7 +1397,8 @@ int lua_import_file(lua_State* L, ImportKind kind) {
             load.error = "expected a relative Lua file without traversal";
             return;
         }
-        std::vector<fs::path> roots;
+        std::vector<fs::path> data_roots;
+        std::size_t first = 0;
         std::optional<fs::path> selected_data;
         if (data) {
             const auto& approved = ui.presentation_data;
@@ -1409,12 +1427,11 @@ int lua_import_file(lua_State* L, ImportKind kind) {
                         return;
                     }
                     if (i == 0) selected_data = *folder;
-                    if (!base_only || i != 0) roots.push_back(*folder);
+                    if (!base_only || i != 0) data_roots.push_back(*folder);
                 }
             }
         } else {
             // A base helper can decorate its parent while still importing a selected pack's different helper.
-            std::size_t first = 0;
             lua_Debug frame{};
             for (int level = 1; lua_getstack(L, level, &frame); ++level) {
                 if (!lua_getinfo(L, "S", &frame) || !frame.what || std::string_view(frame.what) == "C") continue;
@@ -1427,11 +1444,11 @@ int lua_import_file(lua_State* L, ImportKind kind) {
                 }
                 break;
             }
-            roots.assign(ui.bases.begin() + static_cast<std::ptrdiff_t>(first), ui.bases.end());
         }
+        const auto& roots = data ? data_roots : ui.bases;
         std::error_code ec;
-        for (const auto& root : roots) {
-            const auto candidate = inside(root, relative);
+        for (std::size_t i = first; i < roots.size(); ++i) {
+            const auto candidate = inside(roots[i], relative);
             if (!candidate || !fs::is_regular_file(*candidate, ec)) continue;
             if ((!data && beneath_folder(ui.root, *candidate)) ||
                 (data && base_only && selected_data && beneath_folder(*selected_data, *candidate))) {
@@ -1445,6 +1462,7 @@ int lua_import_file(lua_State* L, ImportKind kind) {
                 }
             load.file = *candidate;
             load.path = candidate->string();
+            if (!data && load.tag.empty()) load.library = reusable_library(ui.compiled_base_libraries[i], relative);
             return;
         }
         load.error = data ? "no approved presentation-data root supplies that Lua file" : "no approved base supplies that Lua file";
@@ -2021,6 +2039,19 @@ void push_wrapping(lua_State* L, int real, int cache, int tag) {
 int load_base_file(lua_State* L) { return lua_import_file(L, ImportKind::Base); }
 int load_data_file(lua_State* L) { return lua_import_file(L, ImportKind::Data); }
 
+std::uint64_t interface_image_scope(lua_State* L) {
+    const bool managed = lua_getfield(L, LUA_REGISTRYINDEX, kPackStateKey) == LUA_TBOOLEAN && lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    if (!managed) return 0;
+    auto& ui = LuaUi::Impl::of(L);
+    if (const auto found = ui.image_scopes.find(g_caller_tag); found != ui.image_scopes.end()) return found->second;
+    if (!g_caller_tag.empty() && !ui.folder_dir(g_caller_tag)) return 0;
+    static std::atomic<std::uint64_t> next{1};
+    const auto scope = next.fetch_add(1, std::memory_order_relaxed);
+    ui.image_scopes.emplace(g_caller_tag, scope);
+    return scope;
+}
+
 std::optional<fs::path> interface_image_path(lua_State* L, std::string_view relative) {
     const bool managed = lua_getfield(L, LUA_REGISTRYINDEX, kPackStateKey) == LUA_TBOOLEAN && lua_toboolean(L, -1);
     lua_pop(L, 1);
@@ -2193,6 +2224,7 @@ LuaUi::LuaUi(fs::path scripts, fs::path settings, std::vector<fs::path> approved
     m.dir = std::move(scripts);
     m.root = m.dir;
     m.bases = std::move(approved_bases);
+    m.compiled_base_libraries.resize(m.bases.size());
     m.presentation_data = std::move(presentation_data);
     m.settings_file = std::move(settings);
     m.L = lua_newstate(&Impl::alloc, &m, luaL_makeseed(nullptr));
@@ -2576,6 +2608,7 @@ void LuaUi::set_folders(std::vector<Folder> folders) {
     for(const auto& old:impl_->folders) {
         const auto found=std::find_if(folders.begin(),folders.end(),[&](const Folder& f){return f.tag==old.tag&&f.dir==old.dir;});
         if(found==folders.end()) {
+            impl_->image_scopes.erase(old.tag);
             impl_->callback_generations.erase("@owner:"+old.tag);
             for(const auto& script:impl_->scripts)if(script.tag==old.tag)impl_->callback_generations.erase(script.file);
             if (std::erase_if(impl_->managed_frames, [&](const auto& entry) { return entry.second.owner == old.tag; }))

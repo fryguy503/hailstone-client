@@ -276,3 +276,48 @@ TEST_CASE("a render attempt's transform: the drawn pose, else the one kept for a
     REQUIRE(at(9, 5, 5, 5, world));
     CHECK(same(world, kept));
 }
+
+TEST_CASE("an undrawn spawn's kept pose: its own, seated on its mount when the mount was drawn") {
+    auto horse = model_with("HRS", {"ROOT_BONE", "CHEST03_MOUNT01"});
+    auto rider_model = model_with("DKM", {"ROOT_BONE"});
+    rider_model.eqg = true;
+    game::Spawn mount_spawn;
+    mount_spawn.display_valid = true;
+    mount_spawn.display_position = {10, 20, 30};
+    mount_spawn.display_heading = 128;
+    mount_spawn.heights.model_scale = 2;
+    auto mount = render::ActorRenderer::render_pose(mount_spawn, horse, nullptr);
+    mount.clip = horse.clip("");
+    game::Spawn rider;
+    rider.display_valid = true;
+    rider.display_position = {100, 200, 300};
+    rider.display_heading = 384;
+    rider.heights.model_scale = 6;
+    rider.mount_id = 3;
+    const auto same = [](const glm::mat4& a, const glm::mat4& b) {
+        for (int column = 0; column < 4; ++column)
+            if (glm::length(a[column] - b[column]) > 1e-4f) return false;
+        return true;
+    };
+    const auto own = render::ActorRenderer::draw_matrix(render::ActorRenderer::render_pose(rider, rider_model, nullptr));
+    std::unordered_map<std::uint32_t, render::ActorDraw> drawn;
+
+    glm::mat4 world(0.0f);
+    // Its mount not drawn this attempt: the rider's own pose.
+    REQUIRE(render::ActorRenderer::undrawn_transform(rider, &rider_model, drawn, nullptr, world));
+    CHECK(same(world, own));
+    // Its mount drawn: seated in the mount's bone frame, as a drawn rider would be.
+    drawn[3] = mount;
+    REQUIRE(render::ActorRenderer::undrawn_transform(rider, &rider_model, drawn, nullptr, world));
+    CHECK(near(glm::vec3(world[3]), {10, 22, 27.75f}));
+    CHECK_FALSE(same(world, own));
+    // A spawn standing on its own ignores what else was drawn.
+    game::Spawn standing = rider;
+    standing.mount_id = 0;
+    REQUIRE(render::ActorRenderer::undrawn_transform(standing, &rider_model, drawn, nullptr, world));
+    CHECK(same(world, own));
+    // No model: nothing kept, the matrix left alone.
+    glm::mat4 untouched(2.0f);
+    CHECK_FALSE(render::ActorRenderer::undrawn_transform(rider, nullptr, drawn, nullptr, untouched));
+    CHECK(same(untouched, glm::mat4(2.0f)));
+}

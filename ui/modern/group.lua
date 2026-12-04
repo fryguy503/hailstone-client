@@ -274,7 +274,18 @@ local function customSize(cfg, s)
 end
 
 -- Exact values are requested only while hud.Window draws the group frame.
+local membersReady = false
+local function collectMembers()
+  if membersReady then return end
+  membersReady = true
+  for k = #members, 1, -1 do members[k] = nil end
+  for i = 1, 5 do
+    local m = member(i)
+    if m then members[#members + 1] = m end
+  end
+end
 local function size(s)
+  collectMembers()
   if frame.cfg then return customSize(frame.cfg, s) end
   local hp = vitals.Mode(HP_DISPLAY, "percent")
   local mana = vitals.Mode(MANA_DISPLAY, "none")
@@ -294,6 +305,7 @@ end
 
 local OPTS = {
   managed = "Party",
+  bodyOnlySize = true,
   size = size,
   menu = function()
     if ui.MenuItem("Unit Frame Manager") then UF.Open("Party") end
@@ -308,7 +320,9 @@ local OPTS = {
   hideWhen = function()
     if frame.invited then return false end
     local cfg = frame.cfg
-    return (not cfg or cfg.hideSolo ~= false) and #members == 0 and not frame.canInvite and not frame.grouped
+    if (cfg and cfg.hideSolo == false) or frame.canInvite or frame.grouped then return false end
+    collectMembers()
+    return #members == 0
   end,
 }
 
@@ -466,6 +480,7 @@ local function customBody(cfg, x0, y, w0, h, s)
 end
 
 local function body(x0, y, w0, h, s)
+  collectMembers()
   if frame.cfg then
     customBody(frame.cfg, x0, y, w0, h, s)
     return
@@ -539,11 +554,7 @@ end
 
 ui.window("Group", function()
   if not API.session.InGame() then return end
-  for k = #members, 1, -1 do members[k] = nil end
-  for i = 1, 5 do
-    local m = member(i)
-    if m then members[#members + 1] = m end
-  end
+  membersReady = false
   frame.invited = API.windows.ChildShown(WINDOW, "FollowButton") == true
   frame.canInvite = API.windows.ChildState(WINDOW, "InviteButton") == true
   frame.grouped = API.windows.ChildState(WINDOW, "DisbandButton") == true

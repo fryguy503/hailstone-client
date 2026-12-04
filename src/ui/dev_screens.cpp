@@ -1203,8 +1203,9 @@ std::vector<QuickCharacter> quick_characters(const LoginView& view) {
         last_user = view.profiles[static_cast<std::size_t>(view.selected)].username;
     for (const auto& a : view.accounts)
         for (const auto& c : a.characters)
-            out.push_back({a.username, c, a.save_password && can_save_passwords(view),
-                           a.username == last_user && c.name == a.character && c.world == a.world});
+            if (!c.unchecked()) // (typed in on the box set screen: listed once a character select shows it)
+                out.push_back({a.username, c, a.save_password && can_save_passwords(view),
+                               a.username == last_user && c.name == a.character && c.world == a.world});
     return out;
 }
 
@@ -1263,6 +1264,118 @@ std::vector<std::string> box_missing_passwords(const LoginView& view) {
         if (!keyring || a == view.accounts.end() || !a->save_password) out.push_back(e.username);
     }
     return out;
+}
+
+std::vector<std::string> box_missing_passwords(const LoginView& view, const BoxSet& set,
+                                               const std::vector<std::size_t>& entries) {
+    std::vector<std::string> out;
+    const bool keyring = can_save_passwords(view);
+    for (const std::size_t k : entries) {
+        if (k >= set.entries.size()) continue;
+        const BoxEntry& e = set.entries[k];
+        const auto a = std::find_if(view.accounts.begin(), view.accounts.end(),
+                                    [&](const SavedAccount& s) { return iequals(s.username, e.username); });
+        if (!keyring || a == view.accounts.end() || !a->save_password) out.push_back(e.username);
+    }
+    return out;
+}
+
+namespace {
+
+std::string trimmed(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return std::string(s);
+}
+
+// No control characters (line breaks among them) and none of `banned`: what server.ini's sections and keys and
+// boxsets.ini's entries cannot hold.
+bool plain_name(std::string_view s, std::string_view banned) {
+    for (const char c : s)
+        if (static_cast<unsigned char>(c) < 32 || c == 127 || banned.find(c) != std::string_view::npos) return false;
+    return true;
+}
+
+constexpr std::size_t kNewNameBytes = 64;
+
+} // namespace
+
+std::string box_add_account(LoginView& view) {
+    BoxSetsView& b = view.box;
+    struct Wipe {
+        std::string& s;
+        ~Wipe() { core::wipe(s); }
+    } wipe{b.new_password};
+    BoxSet* set = selected_box_set(view);
+    if (!set) return "Pick a set first, or make one.";
+    const std::string username = trimmed(b.new_username);
+    const std::string world = trimmed(b.new_world);
+    const std::string character = trimmed(b.new_character);
+    if (username.empty()) return "Type the account's username.";
+    // server.ini keeps an account as a [Account:<username>] section, boxsets.ini an entry as '|'-separated fields
+    if (username.size() > kNewNameBytes || !plain_name(username, "[]|=")) return "That username cannot be kept.";
+    if (character.size() > kNewNameBytes || !plain_name(character, "@|= ")) return "That character name cannot be kept.";
+    if (world.size() > kNewNameBytes || !plain_name(world, "|=")) return "That world name cannot be kept.";
+    if (!can_save_passwords(view)) return "There is no system keyring here, and box windows log in with saved passwords.";
+    auto acc = std::find_if(view.accounts.begin(), view.accounts.end(),
+                            [&](const SavedAccount& a) { return iequals(a.username, username); });
+    const bool known = acc != view.accounts.end();
+    if (b.new_password.empty() && (!known || !acc->save_password))
+        return "Type the account's password: its box window logs in with it.";
+    // the character's world: the one typed, else the server's only one
+    std::string on = world;
+    if (!character.empty() && on.empty()) {
+        if (view.worlds.size() != 1) return "Pick the world " + character + " is on.";
+        on = view.worlds.front();
+    }
+    const auto in_set = std::find_if(set->entries.begin(), set->entries.end(),
+                                     [&](const BoxEntry& e) { return iequals(e.username, username); });
+    if (in_set == set->entries.end() && set->entries.size() >= kBoxMaxEntries) return "The set is full.";
+    if (!b.new_password.empty() && !view.credentials->save(credential_server(view), known ? acc->username : username,
+                                                            b.new_password))
+        return "The keyring refused the password: " + view.credentials->error();
+    if (!known) {
+        SavedAccount a;
+        a.username = username;
+        view.accounts.push_back(std::move(a));
+        acc = view.accounts.end() - 1;
+    }
+    SavedAccount& a = *acc;
+    a.save_password = true;
+    // The login fields' account keeps its password only while they say to (store_login_settings): the same account
+    // typed there now says so, or saving the server would take the new password out of the keyring again.
+    if (iequals(view.username, a.username)) view.remember = view.save_password = true;
+    std::string name = character;
+    if (!character.empty()) {
+        const std::string key_name = saved_character_key_part(character);
+        const std::string key_world = saved_character_key_part(on);
+        const auto seen = std::find_if(a.characters.begin(), a.characters.end(), [&](const SavedCharacter& c) {
+            return iequals(c.name, key_name) && c.world == key_world;
+        });
+        if (seen != a.characters.end()) {
+            name = seen->name; // (already known: kept as the server spells it)
+        } else {
+            a.characters.push_back({key_name, key_world, 0, {}});
+            name = key_name;
+        }
+        if (a.character.empty()) {
+            a.character = name;
+            a.world = key_world;
+        }
+        on = key_world;
+    }
+    if (in_set != set->entries.end()) {
+        in_set->world = on;
+        in_set->character = name;
+    } else {
+        set->entries.push_back({a.username, on, name, {}, true, false});
+    }
+    b.status = {"Added " + a.username + (name.empty() ? std::string() : " (" + name + ")") + " to " + set->name + ".",
+                false};
+    b.new_username.clear();
+    b.new_world.clear();
+    b.new_character.clear();
+    return {};
 }
 
 bool box_ready(const LoginView& view) {

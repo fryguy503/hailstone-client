@@ -30,6 +30,7 @@ private:
 
     bool mail_open_ = false;
     char search_name_[64] = {};
+    std::uint32_t lookup_revision_ = 0;
     char mail_to_[128] = {}, mail_subject_[128] = {}, mail_body_[1024] = {};
     std::uint32_t mail_selected_ = 0;
     int price_[4] = {};

@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -33,6 +34,7 @@ struct ReliableSlot {
     std::int32_t packet = 0;     // +0x14: the logical packet (an index the owner understands)
     std::int32_t offset = 0;     // +0x18 less the packet's data start
     std::int32_t length = 0;     // +0x1c
+    std::int64_t first_wire_send = 0; // actual UDP send, for HUD latency only
 };
 
 struct ReliableChannel {
@@ -94,10 +96,11 @@ struct ReliableChannelHooks {
 std::int32_t reliable_give_time(ReliableChannel& ch, std::int64_t now, const ReliableChannelHooks& hooks);
 
 // UdpReliableChannel_AckOne @0x8ccca0: `elapsed` is the round trip of the
-// slot's first send (UdpConnection_GetClockElapsed).
-void reliable_ack_one(ReliableChannel& ch, std::int64_t sequence, std::int64_t now);
+// slot's first send (UdpConnection_GetClockElapsed). Returns the measured round trip only for a clean ACK.
+std::optional<std::int32_t> reliable_ack_one(ReliableChannel& ch, std::int64_t sequence, std::int64_t now);
 // UdpReliableChannel_AckAll @0x8cdf50: the 16-bit sequence of an 00 15.
-void reliable_ack_all(ReliableChannel& ch, std::uint16_t sequence, std::int64_t now);
+// One round trip per received ACK: the latest valid slot when acknowledging a batch.
+std::optional<std::int32_t> reliable_ack_all(ReliableChannel& ch, std::uint16_t sequence, std::int64_t now);
 // The 16-bit wire sequence widened next to next_seq (as AckAll does).
 std::int64_t reliable_widen(const ReliableChannel& ch, std::uint16_t sequence);
 

@@ -272,6 +272,7 @@ std::optional<Image>& Outputs::of(FileKind kind) {
     case FileKind::Keyed: return keyed;
     case FileKind::Normal: return normal;
     case FileKind::Rough: return rough;
+    case FileKind::Height: return height;
     }
     return color;
 }

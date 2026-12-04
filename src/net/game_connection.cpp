@@ -1321,10 +1321,11 @@ bool GameConnection::update_server_rules() {
             rules.commands = std::move(received.commands);
             rules.tlos = std::move(received.tlos);
             rules.client_fast_camp = received.client_fast_camp;
+            rules.qol = received.qol;
         }
     }
     const bool transient_policy = rules.commands.enabled || !rules.tlos.default_allow || !rules.tlos.block.empty() ||
-                                  !rules.client_fast_camp;
+                                  !rules.client_fast_camp || !rules.qol.all_on();
     log::info("server rules: {}", rules.configured ? std::format("{} ({} scripts and plugins of its own)", plugin::kServerCfgName,
                                                                  rules.server_files.size())
                                                    : std::string(transient_policy ? "client policy (transient login)"

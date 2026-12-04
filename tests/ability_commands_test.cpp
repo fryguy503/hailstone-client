@@ -1170,16 +1170,32 @@ TEST_CASE("/doability by name: a skill, then a discipline, then an activated AA,
         CHECK(pressed[2].type == game::HotButtonType::Social);
         CHECK(pressed[2].slot == game::kSocialCount + 7);
 
+        // A quoted name is the same name.
+        CHECK(doability("\"Kick\"").empty());
+        CHECK(doability(" \" lone strike \" ").empty());
+        REQUIRE(pressed.size() == 5);
+        CHECK(pressed[3].type == game::HotButtonType::Skill);
+        CHECK(pressed[4].type == game::HotButtonType::Social);
+        // Quoted, a number is a name too, not a button.
+        const auto quoted_number = doability("\"1\"");
+        REQUIRE(quoted_number.size() == 1);
+        CHECK(quoted_number.front().first == "No ability by that name [1].");
+        CHECK(pressed.size() == 5);
+        pressed.erase(pressed.begin() + 3, pressed.end());
+
         // None of the player's: says so and presses nothing.
         const auto none = doability("Flying Kick");
         REQUIRE(none.size() == 1);
-        CHECK(none.front().first == "No ability by that name.");
+        CHECK(none.front().first == "No ability by that name [Flying Kick].");
+        const auto none_quoted = doability("\"Flying Kick\"");
+        REQUIRE(none_quoted.size() == 1);
+        CHECK(none_quoted.front().first == "No ability by that name [Flying Kick].");
         CHECK(pressed.size() == 3);
         // Without the name lookup, the same.
         actions.doability_command(c, &ch, app::AbilityView{}, "Kick");
         const auto unlooked = actions.take_messages();
         REQUIRE(unlooked.size() == 1);
-        CHECK(unlooked.front().first == "No ability by that name.");
+        CHECK(unlooked.front().first == "No ability by that name [Kick].");
         // Found but not usable now (out of the world): nothing pressed and nothing said, as its hot button.
         host.in_game = false;
         CHECK(doability("Kick").empty());

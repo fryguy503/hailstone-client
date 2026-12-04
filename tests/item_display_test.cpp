@@ -1,6 +1,8 @@
 // The item display's text (game/item_display.h): CItemDisplayWnd_BuildItemInfo's lines and grid.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include "game/eq_strings.h"
 #include "game/item_compare.h"
 #include "game/item_display.h"
@@ -8,8 +10,10 @@
 #include "game/mechanics/tables.h"
 #include "game/spa_ids.h"
 #include "game/spell_display.h"
+#include "game/spell_slot_colors.h"
 #include "game/spells.h"
 #include "ui/item_windows.h"
+#include "stml_plain.h"
 
 #include <algorithm>
 #include <array>
@@ -77,10 +81,36 @@ TEST_CASE("build_item_display: info lines, then the grid in its columns and bloc
     CHECK(d.measured[7].empty()); // no deity
 }
 
+TEST_CASE("Item inspection shows the deities allowed by the item mask") {
+    net::Item item;
+    item.name = "Blessed Champion Arrows";
+    game::ItemDisplayContext ctx;
+    ctx.deity_name = [](std::uint32_t deity) -> std::string {
+        switch (deity) {
+        case 396: return "Agnostic";
+        case 201: return "Bertoxxulous";
+        case 215: return "Tunare";
+        case 216: return "Veeshan";
+        default: return {};
+        }
+    };
+
+    item.deity = 0x8000;
+    const auto arrows = game::build_item_display(item, ctx);
+    CHECK(arrows.measured[7] == "Tunare ");
+    CHECK(std::ranges::any_of(arrows.info, [](const auto& line) { return line.text == "Tunare "; }));
+
+    item.deity = 0x10000;
+    CHECK(game::build_item_display(item, ctx).measured[7] == "Veeshan ");
+
+    item.deity = 0x18003;
+    CHECK(game::build_item_display(item, ctx).measured[7] == "Agnostic Bertoxxulous Tunare Veeshan ");
+}
+
 TEST_CASE("Item descriptions show personal and guild tribute favor per item") {
     net::Item item;
     const game::ItemDisplayContext ctx;
-    const auto description = [&] { return game::build_item_display(item, ctx).description; };
+    const auto description = [&] { return stml_without_colors(game::build_item_display(item, ctx).description); };
     const auto native_has = [&](std::string_view line) {
         const auto lines = ui::item_info_lines(item);
         return std::find(lines.begin(), lines.end(), line) != lines.end();
@@ -124,7 +154,7 @@ TEST_CASE("Item descriptions show loot effects when the spell table cannot resol
     const auto loot = net::decode_item_packet(net::encode_item_packet(false, packet));
     REQUIRE(loot);
 
-    CHECK(game::build_item_display(loot->item, ctx).description ==
+    CHECK(stml_without_colors(game::build_item_display(loot->item, ctx).description) ==
           "Effect: Winter&apos;s Waltz &amp; &lt;Chill&gt; (Combat)<BR>Focus Effect: spell 50002<BR><BR>");
     const auto lines = ui::item_info_lines(loot->item);
     CHECK(std::find(lines.begin(), lines.end(), "Combat Effect:  Winter's Waltz & <Chill>") != lines.end());
@@ -141,11 +171,11 @@ TEST_CASE("Item descriptions show a click effect without a local spell record, a
     click.type = 1;
     click.effect = 1234; // as at 0x6a1c70, a valid ID shows its line without a spell record
     click.name = "Gate";
-    CHECK(game::build_item_display(it, ctx).description == "Effect: Gate (Any Slot)<BR><BR>");
+    CHECK(stml_without_colors(game::build_item_display(it, ctx).description) == "Effect: Gate (Any Slot)<BR><BR>");
     click.effect = -1; // masked, named: the extension
-    CHECK(game::build_item_display(it, ctx).description == "Effect: Gate (Any Slot)<BR><BR>");
+    CHECK(stml_without_colors(game::build_item_display(it, ctx).description) == "Effect: Gate (Any Slot)<BR><BR>");
     click.name.clear(); // stock EQEmu's "no effect"
-    CHECK(game::build_item_display(it, ctx).description.find("Effect:") == std::string::npos);
+    CHECK(stml_without_colors(game::build_item_display(it, ctx).description).find("Effect:") == std::string::npos);
 }
 
 TEST_CASE("Item descriptions show effect details from a spell record when dbstr has no description") {
@@ -208,7 +238,7 @@ TEST_CASE("Item descriptions show effect details from a spell record when dbstr 
     const auto display = [&] {
         const auto loot = net::decode_item_packet(net::encode_item_packet(false, packet));
         REQUIRE(loot);
-        return game::build_item_display(loot->item, ctx).description;
+        return stml_without_colors(game::build_item_display(loot->item, ctx).description);
     };
     const auto check_details = [&] {
         const auto text = display();
@@ -241,18 +271,152 @@ TEST_CASE("Item descriptions show effect details from a spell record when dbstr 
     ctx.db_string = [](std::uint32_t id, std::uint32_t type) {
         return id == 1234 && type == 6 ? std::string("An authored spell description.") : std::string();
     };
+    { // Spell Slot Details on: the slots follow the authored text
+        const auto text = display();
+        const auto authored_at = text.find("Spell Effect: An authored spell description.");
+        REQUIRE(authored_at != std::string::npos);
+        CHECK(text.find("Increase Fire Resist by 20", authored_at) != std::string::npos);
+        CHECK(text.find("Duration: 1m", authored_at) != std::string::npos);
+    }
+    { // their colours: the effect after its label, the recast time and type, the description
+        const auto coloured = net::decode_item_packet(net::encode_item_packet(false, packet));
+        REQUIRE(coloured);
+        const auto raw = game::build_item_display(coloured->item, ctx).description;
+        const std::string teal = "<C \"#6FC8C8\">";
+        CHECK(raw.find(teal + "Effect:</C><C \"#8AA3FF\"> Temper the Flesh") != std::string::npos);
+        CHECK(raw.find(teal + "Recast Time:</C><C \"#B8E07A\"> 10m 0s</C>, " + teal + "Recast Type:</C><C \"#B8E07A\"> 111</C>") !=
+              std::string::npos);
+        CHECK(raw.find(teal + "Spell Effect:</C><C \"#E8D9B5\"> An authored spell description.</C>") != std::string::npos);
+    }
+    { // the fallback window too
+        const auto authored = net::decode_item_packet(net::encode_item_packet(false, packet));
+        REQUIRE(authored);
+        const auto lines = ui::item_info_lines(authored->item, {}, {}, ctx);
+        const auto text_at = std::ranges::find(lines, "An authored spell description.");
+        REQUIRE(text_at != lines.end());
+        CHECK(std::find(text_at, lines.end(), "Slot 1: Increase Fire Resist by 20") != lines.end());
+    }
+    // Spell Slot Details off (the QoL tab): the authored text alone; without it, no block, as the original.
+    ctx.show_extended_spell_data = false;
     CHECK(display().find("Spell Effect: An authored spell description.") != std::string::npos);
     CHECK(display().find("Increase Fire Resist") == std::string::npos);
-    { // the fallback window prefers the authored text too
+    {
         const auto authored = net::decode_item_packet(net::encode_item_packet(false, packet));
         REQUIRE(authored);
         const auto lines = ui::item_info_lines(authored->item, {}, {}, ctx);
         CHECK(std::ranges::find(lines, "An authored spell description.") != lines.end());
         CHECK(std::ranges::find(lines, "Slot 1: Increase Fire Resist by 20") == lines.end());
     }
+    ctx.db_string = {};
+    CHECK(display().find("Effect: Temper the Flesh") != std::string::npos);
+    CHECK(display().find("Increase Fire Resist") == std::string::npos);
+    {
+        const auto off = net::decode_item_packet(net::encode_item_packet(false, packet));
+        REQUIRE(off);
+        const auto lines = ui::item_info_lines(off->item, {}, {}, ctx);
+        CHECK(std::ranges::find(lines, "Slot 1: Increase Fire Resist by 20") == lines.end());
+    }
+    ctx.show_extended_spell_data = true;
+    CHECK(display().find("Increase Fire Resist") != std::string::npos);
     ctx.show_spell_descriptions = false;
     CHECK(display().find("Effect: Temper the Flesh") != std::string::npos);
     CHECK(display().find("Spell Effect:") == std::string::npos);
+}
+
+TEST_CASE("build_item_display: Spell Slot Details adds a proc's rate and level and a weapon's ratio") {
+    game::EqStrings strings;
+    strings.set(0xbdc, "Effect: %1 %2");
+    strings.set(0xbd5, "(Combat)");
+    game::ItemDisplayContext ctx;
+    ctx.strings = &strings;
+    ctx.player_level = 55;
+    net::Item item;
+    item.id = 5001;
+    item.name = "Blade of Embers";
+    item.damage = 20;
+    item.delay = 30;
+    auto& proc = item.effects[net::kEffectProc];
+    proc.effect = -1; // masked: shown by its name
+    proc.name = "Flame Lick";
+    proc.level2 = 60;
+    proc.extra[4] = 50;
+    auto text = stml_without_colors(game::build_item_display(item, ctx).description);
+    CHECK(text.find("Effect: Flame Lick (Combat)") != std::string::npos);
+    CHECK(text.find("Proc Rate: +50%<BR>") != std::string::npos);
+    CHECK(game::build_item_display(item, ctx).description.find("<C \"#FF0000\">Proc Required Level: 60</C><BR>") !=
+          std::string::npos); // above the player: red, not teal
+    CHECK(text.find("Delay/Damage Ratio: 1.50<BR>") != std::string::npos);
+
+    ctx.player_level = 60;
+    proc.extra[4] = static_cast<std::uint32_t>(-20); // a signed modifier: less often
+    text = stml_without_colors(game::build_item_display(item, ctx).description);
+    CHECK(text.find("Proc Rate: -20%<BR>") != std::string::npos);
+    CHECK(text.find("Proc Required Level: 60<BR>") != std::string::npos);
+    CHECK(text.find("#FF0000") == std::string::npos);
+
+    proc.extra[4] = 0;
+    proc.level2 = 0;
+    item.item_type = 27; // arrows are not weapons
+    text = stml_without_colors(game::build_item_display(item, ctx).description);
+    CHECK(text.find("Proc Rate") == std::string::npos);
+    CHECK(text.find("Proc Required Level") == std::string::npos);
+    CHECK(text.find("Ratio") == std::string::npos);
+
+    item.item_type = 0;
+    proc.extra[4] = 50;
+    proc.level2 = 60;
+    ctx.show_extended_spell_data = false; // the original's lines only
+    text = stml_without_colors(game::build_item_display(item, ctx).description);
+    CHECK(text.find("Effect: Flame Lick (Combat)") != std::string::npos);
+    CHECK(text.find("Proc Rate") == std::string::npos);
+    CHECK(text.find("Proc Required Level") == std::string::npos);
+    CHECK(text.find("Ratio") == std::string::npos);
+}
+
+TEST_CASE("build_spell_display: Spell Slot Details adds the resist type and an instant nuke's damage per mana") {
+    game::SpellData sp;
+    sp.name = "Flame Bolt";
+    sp.mana = 100;
+    sp.spell_type = 0; // detrimental
+    sp.resist = 2;     // fire
+    sp.resist_adj = -50;
+    sp.class_level.fill(255);
+    sp.class_level[11] = 20; // wizard
+    sp.effect.fill(254);
+    sp.effect[0] = 0; // HP
+    sp.base[0] = -250;
+    sp.formula[0] = 0; // the base as it is
+    sp.effect[1] = 0;
+    sp.base[1] = -50;
+    game::SpellDisplayContext ctx;
+    ctx.player_level = 50;
+    ctx.show_extended_spell_data = true;
+    auto text = stml_without_colors(game::build_spell_display(sp, ctx).description);
+    CHECK(text.find("Resist Type: Fire<BR>Resist Adjust: -50<BR>") != std::string::npos);
+    CHECK(text.find("Damage per Mana: 3.00<BR>") != std::string::npos);
+
+    sp.ae_range = 25;
+    text = stml_without_colors(game::build_spell_display(sp, ctx).description);
+    CHECK(text.find("Damage per Mana: 3.00 (per target)<BR>") != std::string::npos);
+
+    sp.duration_formula = 1; // a DoT: none
+    sp.duration_cap = 10;
+    CHECK(stml_without_colors(game::build_spell_display(sp, ctx).description).find("Damage per Mana") == std::string::npos);
+
+    sp.duration_formula = sp.duration_cap = 0;
+    sp.spell_type = 1; // beneficial: no resist line
+    sp.base[0] = 250;  // a heal: no damage
+    sp.base[1] = 50;
+    text = stml_without_colors(game::build_spell_display(sp, ctx).description);
+    CHECK(text.find("Resist Type") == std::string::npos);
+    CHECK(text.find("Damage per Mana") == std::string::npos);
+
+    ctx.show_extended_spell_data = false;
+    sp.spell_type = 0;
+    sp.base[0] = -250;
+    text = stml_without_colors(game::build_spell_display(sp, ctx).description);
+    CHECK(text.find("Resist Type") == std::string::npos);
+    CHECK(text.find("Damage per Mana") == std::string::npos);
 }
 
 TEST_CASE("item_display_text_width: the longer of name and flags, then the other lines") {
@@ -341,6 +505,7 @@ TEST_CASE("build_spell_display: CSpellDisplayWnd::SetSpell's lines") {
     ctx.player_class = 2;
     ctx.player_level = 5;
     auto d = game::build_spell_display(sp, ctx);
+    d.description = stml_without_colors(d.description);
     CHECK(d.title == "Spell:  Minor Healing");
     CHECK(d.description.find("Level: 1<BR>") != std::string::npos);
     CHECK(d.description.find("Mana: 10<BR>") != std::string::npos);
@@ -376,10 +541,10 @@ TEST_CASE("build_spell_display: extended details supplement the spell descriptio
     game::SpellDisplayContext ctx;
     ctx.strings = &strings;
     ctx.db_string = [](std::uint32_t, std::uint32_t) { return "Wards the group."; };
-    const auto compact = game::build_spell_display(spell, ctx).description;
+    const auto compact = stml_without_colors(game::build_spell_display(spell, ctx).description);
     CHECK(compact == "Cast: 1.5 sec<BR>Spell Effect: Wards the group.<BR>");
     ctx.show_extended_spell_data = true;
-    const auto extended = game::build_spell_display(spell, ctx).description;
+    const auto extended = stml_without_colors(game::build_spell_display(spell, ctx).description);
     CHECK(extended.starts_with(compact + "<BR>"));
     CHECK(extended.find("Recovery: 2.50 sec<BR>Recast: 2.25 sec<BR>Range: 100<BR>AE Range: 12.5<BR>") != std::string::npos);
     CHECK(extended.find("Slot 1: Stacking: Block new spell if slot 3 is effect 'Max HP' and &lt; 2150<BR>") != std::string::npos);
@@ -389,7 +554,7 @@ TEST_CASE("build_spell_display: extended details supplement the spell descriptio
     CHECK(extended.ends_with("Cast on you: You feel protected.<BR>Cast on others:  looks &lt;protected&gt;.<BR>"
                              "Wears off: The ward &amp; its glow fade.<BR>"));
     ctx.db_string = {};
-    const auto no_description = game::build_spell_display(spell, ctx).description;
+    const auto no_description = stml_without_colors(game::build_spell_display(spell, ctx).description);
     CHECK(no_description.find("Spell Effect:") == std::string::npos);
     CHECK(no_description.find("Slot 1:") != std::string::npos);
 }
@@ -409,17 +574,17 @@ TEST_CASE("build_item_display: the meal size, the compass's direction and the ev
     food.name = "Bread";
     food.item_type = 14;
     food.cast_time_ = 20;
-    CHECK(game::build_item_display(food, ctx).description.find("This is a meal.<BR>") != std::string::npos);
+    CHECK(stml_without_colors(game::build_item_display(food, ctx).description).find("This is a meal.<BR>") != std::string::npos);
     food.item_type = 15;
     food.cast_time_ = 61;
-    CHECK(game::build_item_display(food, ctx).description.find("This is a miraculous drink!") != std::string::npos);
+    CHECK(stml_without_colors(game::build_item_display(food, ctx).description).find("This is a miraculous drink!") != std::string::npos);
     net::Item compass;
     compass.name = "Compass";
     compass.item_type = 40;
     ctx.heading = 128.0f; // west
-    CHECK(game::build_item_display(compass, ctx).description.find("The compass points West.") != std::string::npos);
+    CHECK(stml_without_colors(game::build_item_display(compass, ctx).description).find("The compass points West.") != std::string::npos);
     ctx.heading = 500.0f;
-    CHECK(game::build_item_display(compass, ctx).description.find("The compass points North.") != std::string::npos);
+    CHECK(stml_without_colors(game::build_item_display(compass, ctx).description).find("The compass points North.") != std::string::npos);
     net::Item ev;
     ev.name = "Evolving Thing";
     ev.id = 1234;
@@ -428,7 +593,7 @@ TEST_CASE("build_item_display: the meal size, the compass's direction and the ev
     ev.evolving.evolve_max_level = 5;
     ev.evolving.progress = 42.7;
     ev.evolving.final_item_id = 999;
-    auto text = game::build_item_display(ev, ctx).description;
+    auto text = stml_without_colors(game::build_item_display(ev, ctx).description);
     CHECK(text.find("Evolving: Level 2/5 42% <a WndNotify=\"27,1^1234^999^2^") != std::string::npos);
     CHECK(text.find("\">Final Result</a>") != std::string::npos);
 }
@@ -489,7 +654,7 @@ TEST_CASE("build_item_display: placeable, collectible and trophy lines") {
     CHECK(asked_guild);
     CHECK(d.description.find("This guild trophy grants your guild access to Mana Font.") != std::string::npos);
     it.unknown30 = 0xffffffff; // EQEmu's: none
-    CHECK(game::build_item_display(it, ctx).description.find("trophy") == std::string::npos);
+    CHECK(stml_without_colors(game::build_item_display(it, ctx).description).find("trophy") == std::string::npos);
 }
 
 TEST_CASE("build_item_display: the power percentage of a large power does not wrap") {
@@ -597,4 +762,95 @@ TEST_CASE("build_item_display: the stat rows carry the item comparison's keys") 
         CAPTURE(k);
         CHECK(keys.count(k) == 1);
     }
+}
+
+TEST_CASE("Spell Slot Details: teal labels, gold slot numbers, a green duration, pale yellow messages") {
+    const std::string teal = "<C \"#6FC8C8\">", gold = "<C \"#E6C86E\">", green = "<C \"#8FD18F\">",
+                      yellow = "<C \"#EDE3A6\">", aqua = "<C \"#BFE6DC\">", wheat = "<C \"#E8D9B5\">",
+                      lime = "<C \"#B8E07A\">", periwinkle = "<C \"#8AA3FF\">";
+    // The label, then the rest in the slot text colour with its numbers nested in gold.
+    CHECK(game::stml_slot_line("Slot 1: Increase Fire Resist by 20") ==
+          teal + "Slot 1:</C>" + aqua + " Increase Fire Resist by " + gold + "20</C></C>");
+    CHECK(game::stml_slot_line("Slot 12: Decrease HP by -1,250 per tick (L65) up to 12.5%") ==
+          teal + "Slot 12:</C>" + aqua + " Decrease HP by " + gold + "-1,250</C> per tick (L65) up to " + gold +
+              "12.5%</C></C>");
+    // Entities, tags and numbers that are part of a word stay as they are.
+    CHECK(game::stml_slot_line("Slot 2: 2H Slash &lt; 2150 x3") ==
+          teal + "Slot 2:</C>" + aqua + " 2H Slash &lt; " + gold + "2150</C> x3</C>");
+    CHECK(game::stml_slot_line("Cast: 1.5") == aqua + "Cast: " + gold + "1.5</C></C>"); // no "Slot N:", no label
+    // A label and the rest in its own colour (Spell Effect's description, an effect's name, a recast time).
+    CHECK(game::stml_label_rest("Recast Time: 5m 0s", game::kSlotRecastColor) == teal + "Recast Time:</C>" + lime + " 5m 0s</C>");
+    CHECK(game::stml_label_rest("no label here", game::kSlotEffectColor) == periwinkle + "no label here</C>");
+    CHECK(game::stml_label_line("Range:", "100") == teal + "Range:</C> 100");
+    CHECK(game::stml_label_line("Wears off:", "Gone.", game::kSlotMessageColor) ==
+          teal + "Wears off:</C> " + yellow + "Gone.</C>");
+
+    game::EqStrings strings;
+    strings.set(0xc1e, "Duration: %1");
+    strings.set(0xc23, "Cast: %1 sec");
+    game::SpellData spell;
+    spell.name = "Ward";
+    spell.cast_time = 1500;
+    spell.range = 100;
+    spell.duration_formula = 11;
+    spell.duration_cap = 10;
+    spell.effect.fill(game::SPA_NOSPELL);
+    spell.effect[0] = game::SPA_HP;
+    spell.base[0] = 20;
+    spell.max[0] = 20;
+    spell.formula[0] = 100;
+    spell.wear_off = "The ward fades.";
+    game::mechanics::CharacterSheet sheet;
+    game::mechanics::GameTables tables;
+    game::mechanics::Character character(sheet, tables, {});
+    game::SpellDisplayContext ctx;
+    ctx.strings = &strings;
+    ctx.character = &character;
+    ctx.player_level = 50;
+    ctx.show_extended_spell_data = true;
+    const auto text = game::build_spell_display(spell, ctx).description;
+    CHECK(text.starts_with(green + "Duration: "));
+    CHECK(text.find(teal + "Range:</C> 100<BR>") != std::string::npos);
+    CHECK(text.find(teal + "Slot 1:</C>") != std::string::npos);
+    CHECK(text.find(gold + "20</C>") != std::string::npos);
+    CHECK(text.find(teal + "Wears off:</C> " + yellow + "The ward fades.</C><BR>") != std::string::npos);
+    CHECK(text.find(teal + "Cast:</C> 1.5 sec<BR>") != std::string::npos); // the original's lines: a teal label
+    // The slot lines alone (a buff tooltip's): coloured as above, joined by <BR>, nothing else.
+    const auto slots = game::spell_slot_stml(spell, ctx);
+    CHECK(slots.starts_with(teal + "Slot 1:</C>"));
+    CHECK(slots.find(gold + "20</C>") != std::string::npos);
+    CHECK(slots.find("Range") == std::string::npos);
+    CHECK(slots.find("Wears off") == std::string::npos);
+    CHECK(slots.find("<BR>") == std::string::npos); // one slot: no join
+    game::SpellData none = spell;
+    none.effect.fill(game::SPA_NOSPELL);
+    CHECK(game::spell_slot_stml(none, ctx).empty());
+    // The player's colours (Options > QoL) replace the defaults.
+    ctx.slot_colors.label = 0xff112233;
+    ctx.slot_colors.number = 0xff445566;
+    ctx.slot_colors.duration = 0xff778899;
+    ctx.slot_colors.message = 0xffaabbcc;
+    const auto custom = game::build_spell_display(spell, ctx).description;
+    CHECK(custom.starts_with("<C \"#778899\">Duration: "));
+    CHECK(custom.find("<C \"#112233\">Range:</C> 100<BR>") != std::string::npos);
+    CHECK(custom.find("<C \"#445566\">20</C>") != std::string::npos);
+    CHECK(custom.find("<C \"#AABBCC\">The ward fades.</C>") != std::string::npos);
+    CHECK(custom.find(teal) == std::string::npos);
+    ctx.slot_colors = {};
+    // Spell Slot Details off: no extra lines, but the original's lines keep their colours.
+    ctx.show_extended_spell_data = false;
+    const auto off = game::build_spell_display(spell, ctx).description;
+    CHECK(off.find("Slot 1:") == std::string::npos);
+    CHECK(off.find("Range:") == std::string::npos);
+    CHECK(off.starts_with(green + "Duration: "));
+    CHECK(off.find(teal + "Cast:</C> 1.5 sec<BR>") != std::string::npos);
+
+    // A leading label: short, plain words before the colon.
+    CHECK(game::stml_leading_label("Effect: Gate (Any Slot)") == teal + "Effect:</C> Gate (Any Slot)");
+    CHECK(game::stml_leading_label("Recast Time: 10m 0s") == teal + "Recast Time:</C> 10m 0s");
+    CHECK(game::stml_leading_label("Wards the group: always") == teal + "Wards the group:</C> always");
+    CHECK(game::stml_leading_label("A very long sentence that keeps going: and then") ==
+          "A very long sentence that keeps going: and then");
+    CHECK(game::stml_leading_label("(L65): x") == "(L65): x");
+    CHECK(game::stml_leading_label("no colon") == "no colon");
 }

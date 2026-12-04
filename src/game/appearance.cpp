@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iterator>
 
+#include "assets/item_model_hooks.h"
 #include "game/appearance_data.h"
 
 namespace hailstone::game {
@@ -196,7 +197,11 @@ namespace hailstone::game {
 	}
 
 	bool is_shield_model(std::uint32_t m, const ActorTagTable* tags) {
+		// An extension's item model that says how it is held (assets/item_model_hooks.h; not the original's).
+		if (const assets::HeldKind k = assets::extra_held_kind(m); k != assets::HeldKind::Default)
+			return k == assets::HeldKind::Shield;
 		if (tags && tags->loaded()) return tags->is_shield(m);
+
 		return is_stock_shield_model(m);
 	}
 

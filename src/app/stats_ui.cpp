@@ -57,7 +57,7 @@ std::string pct_haste(std::int32_t v) {
 
 } // namespace
 
-void StatsUi::draw(net::GameConnection& conn) {
+void StatsUi::update(net::GameConnection& conn) {
     const auto& profile = conn.profile();
     // The camp countdown is still in the game (GameConnection::in_zone): the player stays and is rebuilt, or every
     // window that reads it (the inventory's stats, movement, the hot buttons) would show zero until the camp ends.
@@ -67,7 +67,6 @@ void StatsUi::draw(net::GameConnection& conn) {
         return;
     }
 
-    auto now = std::chrono::steady_clock::now();
     // The same live state the connection's regen ticks build the character from (its time sitting included).
     LiveState live = conn.live_state();
     // ProcessAllStats' first loop: the worn items' stats-disabled bytes (0x7b28a0) before the sums read them.
@@ -81,11 +80,18 @@ void StatsUi::draw(net::GameConnection& conn) {
                      [&conn](std::vector<SheetAbility>& out) { conn.aa_sheet_abilities_into(out); },
                      conn.zone_info() ? &*conn.zone_info() : nullptr, &conn.world());
     sheet_->prestige_limit = conn.game_feature(0x13); // GetGameFeature(UseItem): the membership's (-1 none)
+    character_ = std::make_unique<Character>(*sheet_, *tables_, spell_lookup(conn.spell_table()));
+    character_->process_all_stats();
+    share_own_hp_items(conn, character_.get());
+}
+
+void StatsUi::draw(net::GameConnection& conn) {
+    const auto& profile = conn.profile();
+    if (!profile || !character_) return;
+
+    const auto now = std::chrono::steady_clock::now();
     const CharacterSheet& sheet = *sheet_;
-    character_ = std::make_unique<Character>(sheet, *tables_, spell_lookup(conn.spell_table()));
-    Character& ch = *character_;
-    ch.process_all_stats();
-    share_own_hp_items(conn, &ch);
+    const Character& ch = *character_;
     const DerivedStats& d = ch.stats();
     std::int32_t max_hp = ch.max_hp();
     std::int32_t max_mana = ch.max_mana();

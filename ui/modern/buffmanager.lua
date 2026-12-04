@@ -216,6 +216,7 @@ local function setting(field, s)
       nextValue = combo(id, value, field.options)
     elseif kind == "range" then
       nextValue = ui.SliderInt("##" .. id, value, field.min, field.max, formatted)
+      nextValue = math.max(field.min, math.min(field.max, nextValue))
     elseif kind == "color" then
       local r, g, b, changed = ui.ColorEdit3("##" .. id, color(value))
       if changed then nextValue = ("#%02x%02x%02x"):format(math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5)) end
@@ -228,17 +229,17 @@ local function setting(field, s)
   if nextValue ~= value then edit(key, nextValue) end
 end
 
-local searchQuery, matches = nil, {}
+local searchQuery, searchBar, matches = nil, nil, {}
 local function search(query)
-  if searchQuery == query then return end
-  searchQuery = query
+  if searchQuery == query and searchBar == S.bar then return end
+  searchQuery, searchBar = query, S.bar
   for _, page in ipairs(Config.Pages) do
     for _, group in ipairs(page.groups) do
       local matched = matches[group]
       if not matched then matched = {}; matches[group] = matched end
       local count = 0
       for _, field in ipairs(group.fields) do
-        if fuzzy.match(query, field.label, groupInfo[group].contexts[field]) then
+        if (not field.window or field.window == S.bar) and fuzzy.match(query, field.label, groupInfo[group].contexts[field]) then
           count = count + 1
           matched[count] = field
         end
@@ -543,7 +544,7 @@ local function copyStyle()
     if page.name ~= "Position" and page.name ~= "Visibility" then
       for _, group in ipairs(page.groups) do
         for _, field in ipairs(group.fields) do
-          if from[field.key] ~= nil then to[field.key] = from[field.key] end
+          if from[field.key] ~= nil and to[field.key] ~= nil then to[field.key] = from[field.key] end
         end
       end
     end

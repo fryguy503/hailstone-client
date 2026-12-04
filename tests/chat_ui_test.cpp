@@ -524,6 +524,13 @@ TEST_CASE("Native chat tabs keep their identity, routing and flash settings acro
     CHECK(tabs::highlight_visible(2, 0.25));
     CHECK_FALSE(tabs::highlight_visible(2, 0.75));
     CHECK(tabs::highlight_visible(2, 5.25));
+    // A message after the pulse, the tab still unread: it stays lit and does not blink again.
+    ctx->Time = 6.0;
+    view.add(ui::ChatChannel::OOC, "second");
+    sync();
+    ctx->Time = 0.0;
+    CHECK(tabs::highlight_visible(2, 6.25));
+    CHECK(tabs::highlight_visible(2, 6.75));
     REQUIRE(tabs::set_highlight(2, false));
     CHECK(tabs::tab(2).unread);
     CHECK_FALSE(tabs::highlight_visible(2, 0.25));

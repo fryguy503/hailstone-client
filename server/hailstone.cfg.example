@@ -44,6 +44,18 @@ passable_ladders = on     ; walking or swimming into a ladder whose polygons are
                           ; ladders) climbs it. On by default, also without this file; off: as in the original
                           ; client, such a ladder is only mounted by a click from the top
 
+[qol]
+; The Options window's QoL tab features, each on unless turned off here. Off: the feature stops on this server and
+; the player's row says so; their own choice is kept for other servers.
+npc_level = on            ; an NPC's level after its name: name plates, the target window, map labels
+npc_class = on            ; an NPC's class after its name: name plates, the target window
+spell_slot_details = on   ; Spell Info's extra lines: recast, range, effect slots, landing and wear-off messages
+buff_slot_details = on    ; a buff or song tooltip's effect slots
+map_npcs = on             ; NPC marks on the map and minimap (the NPC and NPCConColor map filters)
+map_target_line = on      ; the line to the target on the map and minimap (the TargetLine map filter)
+map_click_target = on     ; a click on an NPC's map mark targets it
+map_shift_nav = on        ; Shift + click on the map walks there (/nav's rule applies too)
+
 [management]
 ; The editor requires server_management = 1 in hailstone.lua or the hailstone:server_management data bucket.
 ;min_status = 200        ; account status required to view and save policy once enabled (1 through 32767)

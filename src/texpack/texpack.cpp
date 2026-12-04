@@ -359,12 +359,14 @@ std::string_view suffix(FileKind kind) {
     case FileKind::Keyed: return ".k";
     case FileKind::Normal: return ".n";
     case FileKind::Rough: return ".r";
+    case FileKind::Height: return ".h";
     }
     return "";
 }
 
 std::optional<FileKind> kind_from_suffix(std::string_view s) {
-    for (FileKind k : {FileKind::Color, FileKind::Masked, FileKind::Keyed, FileKind::Normal, FileKind::Rough})
+    for (FileKind k :
+         {FileKind::Color, FileKind::Masked, FileKind::Keyed, FileKind::Normal, FileKind::Rough, FileKind::Height})
         if (suffix(k) == s) return k;
     return std::nullopt;
 }
@@ -390,13 +392,14 @@ bool reflects_edges(const TextureInfo& info) {
 
 bool uses_models(const TextureInfo& info) { return !is_data(info) && std::max(info.width, info.height) > kTinySide; }
 
-std::vector<FileKind> pack_files(const TextureInfo& info, bool maps) {
+std::vector<FileKind> pack_files(const TextureInfo& info, bool maps, bool material) {
     std::vector<FileKind> out{FileKind::Color};
     if (info.masked_variant) out.push_back(FileKind::Masked);
     if (info.keyed_variant) out.push_back(FileKind::Keyed);
     if (maps && uses_models(info)) {
         out.push_back(FileKind::Normal);
         out.push_back(FileKind::Rough);
+        if (material) out.push_back(FileKind::Height);
     }
     return out;
 }
@@ -529,7 +532,7 @@ std::vector<std::byte> encode_pack_file(Image img, FileKind kind, bool bmp) {
         box_mips(img, true);
         codec = Codec::Bc5;
         dxgi = kDxgiBc5;
-    } else if (kind == FileKind::Rough) {
+    } else if (kind == FileKind::Rough || kind == FileKind::Height) {
         box_mips(img, false);
         codec = Codec::Bc4;
         dxgi = kDxgiBc4;
@@ -546,7 +549,7 @@ std::vector<std::byte> encode_pack_file(Image img, FileKind kind, bool bmp) {
 
 double bytes_per_texel(FileKind kind) {
     // BC7 and BC5 are a byte a texel, BC4 half; the mips add a third.
-    return (kind == FileKind::Rough ? 0.5 : 1.0) * 4.0 / 3.0;
+    return (kind == FileKind::Rough || kind == FileKind::Height ? 0.5 : 1.0) * 4.0 / 3.0;
 }
 
 // ---- manifest and scan cache ---------------------------------------------------------------------------------------

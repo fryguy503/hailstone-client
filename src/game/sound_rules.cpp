@@ -1,5 +1,7 @@
 #include "game/sound_rules.h"
 
+#include "assets/item_model_hooks.h"
+
 namespace hailstone::game {
 
 namespace {
@@ -161,7 +163,16 @@ std::optional<std::int32_t> miss_sound(std::int32_t damage) {
 
 std::int32_t held_type(std::uint32_t it) {
     // The byte table @0x489f30 for IT1..IT62 picks a case: 0 -> 2, 1 -> 4, 2 -> 5, 3 -> the general rule.
+    // An extension's item model that says how it is held (assets/item_model_hooks.h; not the original's).
+    switch (assets::extra_held_kind(it)) {
+    case assets::HeldKind::Other: return 1;
+    case assets::HeldKind::Blade: return 2;
+    case assets::HeldKind::Shield: return 3;
+    case assets::HeldKind::Whip: return 5;
+    case assets::HeldKind::Default: break;
+    }
     static constexpr std::uint8_t kTable[62] = {0, 0, 0, 1, 0, 3, 0, 3, 0, 3, 3, 3, 3, 3, 3, 0, 0, 3, 0, 0, 3,
+
                                                 3, 0, 0, 0, 3, 3, 3, 3, 0, 3, 3, 3, 0, 0, 3, 0, 3, 0, 0, 0, 0,
                                                 0, 0, 3, 3, 3, 3, 3, 0, 0, 3, 0, 3, 3, 3, 0, 0, 0, 0, 2, 0};
     if (it == 10778) return 5;

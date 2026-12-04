@@ -42,7 +42,7 @@ layout(std430, set = 1, binding = 3) readonly buffer LightIndices { uint indices
 layout(push_constant) uniform Push {
     uvec4 tex;
     uvec4 tex2;   // slot 4, mode, flags, a texture pack's maps (normal slot | roughness slot << 16; 0 = none)
-    vec4 params;  // alpha_ref, opacity, coverage scale
+    vec4 params;  // alpha_ref, opacity, coverage scale, a texture pack's height map slot (relief)
     vec4 slide;
     vec4 extra;
     vec4 extra2;
@@ -50,7 +50,7 @@ layout(push_constant) uniform Push {
     vec4 extra4; // water: the reflection colour (rgb) and amount (a)
 } pc;
 
-layout(location = 0) in vec2 v_uv;
+layout(location = 0) in vec2 v_uv_in;
 layout(location = 1) in vec4 v_light;
 layout(location = 2) in vec3 v_world;
 layout(location = 3) in vec2 v_uv2;
@@ -95,6 +95,9 @@ vec4 tex(uint i, vec2 uv) { return texture(textures[nonuniformEXT(i)], uv); }
 bool g_modern;
 vec3 g_light;
 float g_shadow = 1.0; // the sun's or moon's shadow (modern)
+// The texture coordinates the pixel reads: v_uv_in, moved by a texture pack's height map (relief) where it has one.
+vec2 v_uv;
+float g_relief_shadow = 1.0; // the relief's own shadow from the sun or moon (relief)
 
 // A surface colour (display values) under the pixel's light.
 vec3 lit(vec3 albedo) { return g_modern ? to_linear(albedo) * g_light : albedo * g_light; }
@@ -160,7 +163,8 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
     // Alpha-tested leaves and grass let light through: wrapped, never fully dark on the far side.
     ndl = foliage ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
     g_shadow = shadow_visibility(shadow_map, scene.shadow_view_proj, scene.shadow_splits, scene.shadow_texel,
-                                 scene.shadow_params, scene.shadow_origin, scene.shadow_forward, v_world, n);
+                                 scene.shadow_params, scene.shadow_origin, scene.shadow_forward, v_world, n) *
+               g_relief_shadow;
     ndl *= g_shadow;
     // The baked colour, the special ambient and the zone's lights add as the classic shader adds them, in display
     // values: converted after the sum, dim interiors keep the brightness their builders gave them. The zone's lights
@@ -536,6 +540,68 @@ vec3 weathered(vec3 color, vec3 n, bool cutout) {
                           footprint, scene.to_light.xyz, scene.light.rgb * g_shadow);
 }
 
+// A texture pack's height map (red, 1 the top; render/zone_renderer.cpp height_slot) seen in relief: the texture
+// coordinates moved to where the view ray meets the height field below the surface (parallax occlusion mapping), and
+// the field's own shadow from the sun or moon. The frame is the texture coordinates' gradients along the surface,
+// from the screen derivatives (the meshes have no tangents). Hailstone's own: the original draws flat textures.
+// The relief's depth (world units; an EQ unit is about a foot), and the distances it fades out between.
+const float kReliefDepth = 0.6;
+const float kReliefNear = 120.0, kReliefFar = 260.0;
+const float kReliefShadow = 0.8; // the most of the sun a relief's own shadow takes
+float relief_height(uint slot, vec2 uv, vec2 dx, vec2 dy) {
+    return textureGrad(textures[nonuniformEXT(slot)], uv, dx, dy).r;
+}
+void relief(uint slot, vec3 n) {
+    vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
+    vec2 duv1 = dFdx(v_uv_in), duv2 = dFdy(v_uv_in);
+    vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+    float det = dot(dp1, dp2perp);
+    if (!(abs(det) > 1e-12)) return;
+    // The gradients of u and v along the surface: texture coordinates per world unit.
+    vec3 gu = (dp2perp * duv1.x + dp1perp * duv2.x) / det;
+    vec3 gv = (dp2perp * duv1.y + dp1perp * duv2.y) / det;
+    vec3 to_eye = scene.camera_pos.xyz - v_world;
+    float dist = length(to_eye);
+    vec3 view = to_eye / max(dist, 1e-4);
+    float ndv = dot(n, view);
+    // Faded out far off (too small to see, and costly) and at grazing angles (where the steps show).
+    float fade = (1.0 - smoothstep(kReliefNear, kReliefFar, dist)) * smoothstep(0.05, 0.3, ndv);
+    if (fade <= 0.0) return;
+    float depth = kReliefDepth * fade;
+    // How far the texture coordinates move over the relief's whole depth, along the view ray.
+    vec3 across = (view - n * ndv) / max(ndv, 0.15);
+    vec2 run = vec2(dot(across, gu), dot(across, gv)) * depth;
+    int steps = int(mix(24.0, 8.0, ndv));
+    float layer = 1.0 / float(steps);
+    float d = 0.0, prev_d = 0.0; // the ray's depth under the top, 0..1
+    float h = relief_height(slot, v_uv_in, duv1, duv2), prev_h = h;
+    for (int i = 0; i < 32 && i < steps && d < 1.0 - h; ++i) {
+        prev_d = d;
+        prev_h = h;
+        d += layer;
+        h = relief_height(slot, v_uv_in - run * d, duv1, duv2);
+    }
+    // Between the last step above the field and the first below it.
+    float below = (1.0 - h) - d, above = (1.0 - prev_h) - prev_d;
+    float t = abs(below - above) > 1e-5 ? below / (below - above) : 0.0;
+    float hit = mix(d, prev_d, clamp(t, 0.0, 1.0));
+    v_uv = v_uv_in - run * hit;
+    // The field's shadow: up from the hit toward the light, shadowed by what rises over the ray.
+    vec3 l = scene.to_light.xyz;
+    float ndl = dot(n, l);
+    if (ndl <= 0.0 || hit <= 0.0) return;
+    vec2 run_l = vec2(dot((l - n * ndl) / max(ndl, 0.15), gu), dot((l - n * ndl) / max(ndl, 0.15), gv)) * depth;
+    // Soft: what rises over the ray further from the hit shadows it less (a penumbra), and a relief's shadow never
+    // takes all the sun (a small stone's whole shadow read as a hole in the ground).
+    float over = 0.0;
+    for (int i = 1; i <= 8; ++i) {
+        float up = hit * float(i) / 8.0;
+        float hh = relief_height(slot, v_uv + run_l * up, duv1, duv2);
+        over = max(over, (hh - (1.0 - (hit - up))) * (1.0 - float(i) / 9.0));
+    }
+    g_relief_shadow = 1.0 - clamp(over * 4.0, 0.0, 1.0) * kReliefShadow * fade;
+}
+
 vec3 mapped_normal(vec3 n, vec4 surface, bool packed_channels) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
     vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
@@ -587,6 +653,10 @@ void main() {
     g_modern = scene.params.x > 0.5;
     float len = length(v_normal);
     vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
+    v_uv = v_uv_in;
+    uint height_slot = uint(pc.params.w + 0.5);
+    if (height_slot != 0u && g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u)
+        relief(height_slot, n);
     // The EQG materials' normal maps (modern): the tangent frame from the position's and the texture coordinates'
     // screen derivatives (the meshes carry no tangents), the map's green along +v as Direct3D's maps have it.
     bool has_surface = mode == 0u && (flags & kNormalMap) != 0u && !unlit;
@@ -596,7 +666,7 @@ void main() {
     // A texture pack's maps, on the classic effect in the modern lighting.
     uint normal_slot = pc.tex2.w & 0xffffu, rough_slot = pc.tex2.w >> 16;
     bool mapped = g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u;
-    vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL(n, v_world, v_uv, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
+    vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL(n, v_world, v_uv_in, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
     if (unlit) g_light = vec3(1.0);
     else if (g_modern) g_light = modern_light(n, sn, pc.params.x > 0.0);
     else if (scene.ambient.w > 0.5) {

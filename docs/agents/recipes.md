@@ -126,6 +126,27 @@ collision authority.
    evidence. The viewer can verify the visible seam. A symptom involving movement or collision also needs a
    check at the feature's gameplay entry point. What stays out of Git: [AGENTS.md, Git workflow](../../AGENTS.md#git-workflow).
 
+## Add a renderer or other GPU-owning member
+
+A new renderer, texture cache or anything else that makes Vulkan objects must survive a lost GPU device: the client
+tears down every holder of the old device's objects, rebuilds `VkContext` in place and makes them again
+([device loss](../research/device-loss.md)).
+
+1. Construct it from `vk_` and keep the `VkContext&`, not copies of the device, queue or allocator. Upload with
+   `submit_upload` or `immediate_submit` and free with `retire` or after `wait_idle`; never wait on a fence or
+   submit to the queue yourself.
+2. If it is made per zone (in `load_zone`, reset in `unload_zone`), the zone's reload already covers it. Otherwise add
+   it to [`ClientApp::recover_device`](../../src/app/client_app_device.cpp): reset it in the teardown, before
+   `ui_.release_device()` when it holds ImGui textures, and make it again (with any settings or callbacks it was
+   given at start) after the context is made. A raw pointer to it kept elsewhere (`ui_host_` and the like) is
+   cleared and set again there too.
+3. Its destructor and reset paths must not create anything on the device: the old device is lost while they run.
+4. In the client, with `--validation`, use it, then run `/debug_gpulost` in game and at character select. Check
+   that the validation log has no errors about objects of the old device and that the effect comes back after the
+   loading screen.
+5. Report the `/debug_gpulost` run as a simulated loss: the old device was still alive, so it does not show a
+   driver restart.
+
 ## Exercise login and zone behavior without the GUI
 
 For **world and zone entry**, the [mock EQEmu server](../../tests/mock_server/README.md) drives the real

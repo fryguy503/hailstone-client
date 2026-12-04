@@ -35,6 +35,9 @@ struct ActorSurface {
     vec4 params; // shininess, gloss, environment strength, coverage UV scale
     uvec4 slots; // native normal, octahedral environment, flags, coverage/second diffuse/banner cloth tint
     vec4 slide; // authored colour and alpha UV velocities
+    vec4 tint;  // flags 256: an M2 batch's colour and alpha this frame
+    vec4 uv_u;  // flags 256: its texture coordinates' transform, row by row
+    vec4 uv_v;
 };
 layout(std430, set = 0, binding = 1) readonly buffer Lighting {
     SCENE_LIGHTING_FIELDS
@@ -133,10 +136,13 @@ void main() {
     ActorSurface surface = lighting.surfaces[material & 4095u];
     bool waterfall = (surface.slots.z & 32u) != 0u;
     bool lava = (surface.slots.z & 64u) != 0u;
+    bool animated = (surface.slots.z & 256u) != 0u;
     vec2 color_uv = waterfall || lava ? v_uv + surface.slide.xy * lighting.time.w : v_uv;
+    if (animated) color_uv = vec2(dot(surface.uv_u.xyz, vec3(v_uv, 1.0)), dot(surface.uv_v.xyz, vec3(v_uv, 1.0)));
     vec2 secondary_uv = v_uv + surface.slide.zw * lighting.time.w;
     vec4 tex = texture(textures[colour_slot], color_uv);
     if (waterfall) tex.a = texture(textures[colour_slot], v_uv + surface.slide.zw * lighting.time.w).a;
+    if (animated) tex *= surface.tint;
     float lava_alpha = tex.a;
     if (lava) tex.a = 1.0;
     if ((surface.slots.z & 16u) != 0u)
@@ -281,6 +287,8 @@ void main() {
         if (glowing) color += zone_surface_glow(base, native_surface.b, false);
         color = actor_classic_fog(color);
     }
+    // An M2 add with alpha (blend 4): the additive pass adds whole, so its alpha scales it here.
+    if ((surface.slots.z & 512u) != 0u) color *= out_alpha;
     o_color = vec4(color, kPreview && kAdditive ? preview_additive_alpha(color) : out_alpha);
     // Additive, a fragment adds its colour as it is: one that adds little (a glow's faint spread) leaves the motion of
     // what is behind it.

@@ -38,7 +38,11 @@ local NAME = "Login"
 local WIDTH = 1180
 local ROW_H, GAP = 64, 10
 local st = {
-  page = "main",      -- "setup", "main", "account", "server", "more", "boxset", "boxlaunch", "addons", "notes"
+  page = "main",      -- "setup", "main", "account", "server", "more", "boxset", "boxlaunch", "boxaccount", "addons",
+                      -- "notes"
+  -- the box set's New account (not kept); copyFrom: the account whose character's settings the new one gets
+  acct = { username = "", password = "", world = "", character = "", copyFrom = nil, copyParts = 64 },
+  acctSent = false,   -- New account was asked: back to the set once the status says it was added
   setupStep = 1,      -- the Setup page's step (1 game files, 2 server, 3 account)
   edit = nil,         -- the keys up: { field, title, buf, password, digits, noBlank, back, submit, done }
   pick = nil,         -- a list to choose from: { title, items = { { label, sub, fn, current, disabled } }, back }
@@ -732,7 +736,8 @@ local function boxPlays(v, e)
     local a = accountOf(v, e.username)
     for _, c in ipairs(a and a.characters or {}) do
       if c.name == e.character and c.world == e.world then
-        return c.name .. (c.level > 0 and ("  ·  " .. c.level .. " " .. c.classes) or ""), c.world
+        return c.name .. (c.level > 0 and ("  ·  " .. c.level .. " " .. c.classes) or "")
+          .. (c.checked == false and "  ·  not checked yet" or ""), c.world
       end
     end
     return e.character, e.world
@@ -745,6 +750,7 @@ local function boxPlaysList(v, i, e, back)
   local a = accountOf(v, e.username)
   for _, c in ipairs(a and a.characters or {}) do
     local sub = (c.level > 0 and ("Level " .. c.level .. " " .. c.classes .. "  ·  ") or "") .. c.world
+      .. (c.checked == false and "  ·  not checked yet" or "")
     items[#items + 1] = { label = c.name, sub = sub, current = e.character == c.name and e.world == c.world,
       fn = function()
         API.pregame.LoginDo("boxEntrySet", i, "world", c.world)
@@ -845,6 +851,14 @@ local function boxPage(v, x0, y, x1, w)
     end
     y = y + rh + gap
   end
+  P.at(x0, y)
+  if P.button(F, "##boxacctopen", "New account", w, rh, { disabled = busy or v.boxLaunching or not v.canSavePasswords,
+        note = "Add an account and its character without logging in" }) then
+    st.page = "boxaccount"
+    st.acctSent = false
+    F:want("##acctuser")
+  end
+  y = y + rh + gap
   -- how it starts
   local hw = (w - gap) / 2
   P.at(x0, y)
@@ -883,6 +897,133 @@ local function boxPage(v, x0, y, x1, w)
   if P.button(F, "##back", "Back", bw, px(72), { glyph = "b", align = 0.5 }) then
     st.page = "more"
     F:want("##boxset")
+  end
+  return y + px(72)
+end
+
+-- What New account copies from another character (core/character_copy.h CopyPart bits).
+local ACCT_COPY = { { 64, "Window and frame rate" }, { 63, "Everything (client settings, layout, hot buttons, chat, options, scripts)" } }
+
+-- New account's source character in the set (its index and entry), when one is picked.
+local function acctCopySource(set, f)
+  if not set or not f.copyFrom then return nil, nil end
+  for i, e in ipairs(set.entries) do
+    if e.character ~= "" and e.username:lower() == f.copyFrom:lower() then return i, e end
+  end
+  return nil, nil
+end
+
+-- Whether New account's fields can be sent, and sends them (Add to the set, or Start).
+local function acctReady(v, set, f)
+  local saved = accountOf(v, f.username)
+  local from = acctCopySource(set, f)
+  return f.username ~= "" and (f.password ~= "" or (saved and saved.passwordSaved) or false)
+    and (from == nil or f.character ~= "")
+end
+local function acctSend(v, set, f)
+  if not acctReady(v, set, f) then return end
+  local fromIndex = acctCopySource(set, f)
+  API.pregame.LoginDo("boxAccountNew", f.username, f.password, f.world, f.character, fromIndex or 0,
+    fromIndex and f.copyParts or 0)
+  f.password = ""
+  st.acctSent = true
+end
+
+-- New account (hs.LoginDo "boxAccountNew"): an account and the character it plays added to the set without logging
+-- in. The character is assumed to exist; the account's first character select checks it. Settings from: another
+-- character's settings copied to the new one, ready for its first login.
+local function boxAccountPage(v, x0, y, x1, w)
+  local rh, gap = px(ROW_H), px(GAP)
+  local f = st.acct
+  local set = v.boxSets[v.boxSet]
+  if st.acctSent and v.boxStatus.text ~= "" then
+    st.acctSent = false
+    if not v.boxStatus.error then
+      f.username, f.world, f.character, f.copyFrom = "", "", "", nil
+      st.page = "boxset"
+      F:want("##boxacctopen")
+      return y
+    end
+  end
+  y = heading("New account in " .. (set and set.name or "the set"), x0, y, w)
+  P.at(x0, y)
+  if P.field(F, "##acctuser", "Username", f.username, w, rh, { placeholder = "The account's username", labelW = 160 }) then
+    openEdit({ title = "Username", text = f.username, back = "##acctuser", done = function(t) f.username = t end })
+  end
+  y = y + rh + gap
+  local saved = accountOf(v, f.username)
+  P.at(x0, y)
+  if P.field(F, "##acctpass", "Password", string.rep("*", #f.password), w, rh,
+        { placeholder = saved and saved.passwordSaved and "Saved already" or "Kept in the system keyring",
+          labelW = 160 }) then
+    openEdit({ title = "Password", password = true, back = "##acctpass", done = function(t) f.password = t end })
+  end
+  y = y + rh + gap
+  P.at(x0, y)
+  if P.field(F, "##acctworld", "World", f.world, w, rh,
+        { placeholder = #v.worlds > 0 and "Pick the character's world" or "As the server lists it", labelW = 160,
+          chevron = #v.worlds > 0 }) then
+    if #v.worlds > 0 then
+      local items = {}
+      for _, wn in ipairs(v.worlds) do
+        items[#items + 1] = { label = wn, current = wn == f.world, fn = function() f.world = wn end }
+      end
+      openPick("The character's world", items, "##acctworld")
+    else
+      openEdit({ title = "World", text = f.world, back = "##acctworld", done = function(t) f.world = t end })
+    end
+  end
+  y = y + rh + gap
+  P.at(x0, y)
+  if P.field(F, "##acctchar", "Character", f.character, w, rh,
+        { placeholder = "Empty: stop at character select", labelW = 160 }) then
+    openEdit({ title = "Character", text = f.character, back = "##acctchar", noBlank = true,
+      done = function(t) f.character = t end })
+  end
+  y = y + rh + gap
+  local _, from = acctCopySource(set, f)
+  local hw = (w - gap) / 2
+  P.at(x0, y)
+  if P.field(F, "##acctcopy", "Settings from", from and from.character or "", from and hw or w, rh,
+        { placeholder = "None copied", labelW = 160, chevron = true }) then
+    local items = { { label = "None copied", current = from == nil, fn = function() f.copyFrom = nil end } }
+    for _, e in ipairs(set and set.entries or {}) do
+      if e.character ~= "" then
+        items[#items + 1] = { label = e.character .. "  \194\183  " .. e.username, current = from == e,
+          fn = function() f.copyFrom = e.username end }
+      end
+    end
+    openPick("Copy another character's settings to it", items, "##acctcopy")
+  end
+  if from then
+    ui.SameLine(0, gap)
+    local what = ACCT_COPY[1][2]
+    for _, o in ipairs(ACCT_COPY) do if o[1] == f.copyParts then what = o[2] end end
+    if P.field(F, "##acctcopywhat", "Copy", what, hw, rh, { labelW = 90, chevron = true }) then
+      local items = {}
+      for _, o in ipairs(ACCT_COPY) do
+        items[#items + 1] = { label = o[2], current = o[1] == f.copyParts, fn = function() f.copyParts = o[1] end }
+      end
+      openPick("What to copy", items, "##acctcopywhat")
+    end
+  end
+  y = y + rh + gap
+  if from and f.character == "" then y = lines("Name the character to copy settings to it.", x0, y, x1) + gap end
+  y = lines("Nothing is checked with the server now: the account's first login checks the character.", x0, y, x1) + gap
+  if v.boxStatus.text ~= "" and v.boxStatus.error then y = lines(v.boxStatus.text, x0, y, x1) + gap end
+  y = y + px(8)
+  local ready = acctReady(v, set, f)
+  local bw = (w - gap) / 2
+  P.at(x0, y)
+  if P.button(F, "##acctadd", "Add to the set", w - bw - gap, px(72), { primary = ready, disabled = not ready,
+        glyph = "start", align = 0.5 }) then
+    acctSend(v, set, f)
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##acctback", "Back", bw, px(72), { glyph = "b", align = 0.5 }) then
+    f.password = ""
+    st.page = "boxset"
+    F:want("##boxacctopen")
   end
   return y + px(72)
 end
@@ -1360,7 +1501,7 @@ local function hints(v)
   if st.page == "setup" and st.setupStep < 3 then return HINTS_OTHER end -- (Start logs in from the account step)
   if st.page == "server" or st.page == "account" or st.page == "setup" then return HINTS_SERVER end
   if st.page == "boxset" then return HINTS_BOX end
-  if st.page == "boxlaunch" then return HINTS_OTHER end
+  if st.page == "boxlaunch" or st.page == "boxaccount" then return HINTS_OTHER end
   return HINTS_OTHER
 end
 
@@ -1401,6 +1542,15 @@ local function shortcuts(v)
     if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
       st.page = "boxset"
       F:want("##boxlaunch")
+    end
+    return
+  end
+  if st.page == "boxaccount" then
+    if P.press("start") then acctSend(v, v.boxSets[v.boxSet], st.acct) end
+    if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
+      st.acct.password = ""
+      st.page = "boxset"
+      F:want("##boxacctopen")
     end
     return
   end
@@ -1488,7 +1638,9 @@ ui.window(NAME, function()
     elseif test == "servers" and not v.transient then openPick("Server", serverList(v), "##server") end
   end
   if v.transient and (st.page == "server" or st.page == "setup") then st.page = "main" end
-  if (st.page == "boxset" or st.page == "boxlaunch") and not canBox(v) then st.page = "more" end
+  if (st.page == "boxset" or st.page == "boxlaunch" or st.page == "boxaccount") and not canBox(v) then
+    st.page = "more"
+  end
   if st.page == "account" and #v.characters == 0 then st.page = "main" end -- (the account is on Main then)
   -- the add-ons page follows view.addons.open (the client keeps it, as the other pack's card)
   if v.addons.open and st.page ~= "addons" then st.page = "addons"
@@ -1512,7 +1664,7 @@ ui.window(NAME, function()
     local sub = st.page == "server" and ("Server settings  ·  " .. serverName(v))
       or st.page == "more" and "More options" or st.page == "addons" and "Add-ons"
       or st.page == "notes" and "What's new" or st.page == "boxset" and "Box sets"
-      or st.page == "boxlaunch" and "Box set playing"
+      or st.page == "boxlaunch" and "Box set playing" or st.page == "boxaccount" and "Box sets  ·  New account"
       or st.page == "setup" and ("Welcome  ·  step " .. st.setupStep .. " of 3")
       or st.page == "account" and ("Log in  ·  " .. serverName(v)) or serverName(v)
     T.font(22)
@@ -1546,6 +1698,8 @@ ui.window(NAME, function()
       bottom = boxPage(v, x0, y, x1, w)
     elseif st.page == "boxlaunch" then
       bottom = boxLaunchPage(v, x0, y, x1, w)
+    elseif st.page == "boxaccount" then
+      bottom = boxAccountPage(v, x0, y, x1, w)
     elseif st.page == "setup" then
       bottom = setupPage(v, x0, y, x1, w)
     else

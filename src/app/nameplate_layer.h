@@ -57,7 +57,8 @@ public:
 
     // Starts a frame of plates on `dl`; `view`: the 3D view in window pixels (x, y, width, height), `near_plane` and
     // `far_plane` the projection's (they give the scene's view depth from its depth buffer).
-    void begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane, float far_plane);
+    void begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane, float far_plane,
+               double animation_time);
     bool draw(const NameplateText& plate);
     // The name's box under pos: the widest line by the lines' height (what the overlap rules measure).
     glm::vec2 size_of(const NameplateText& plate) const;
@@ -114,6 +115,7 @@ private:
     glm::vec4 view_{0.0f};
     glm::vec2 depth_terms_{0.0f};
     std::uint32_t plates_ = 0;
+    double animation_time_ = 0.0;
 };
 
 } // namespace hailstone::app

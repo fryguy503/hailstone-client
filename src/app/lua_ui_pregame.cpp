@@ -23,6 +23,7 @@
 
 #include "app/lua_ui_windows.h"
 #include "core/ascii_case.h"
+#include "core/character_copy.h"
 #include "core/lua_keep.h"
 #include "core/wipe.h"
 #include "core/server_profile.h"
@@ -367,6 +368,7 @@ void emit_saved_character(Out& o, const SavedCharacter& c) {
     o.str("world", c.world);
     o.integer("level", c.level);
     o.str("classes", c.classes);
+    o.boolean("checked", !c.unchecked());
 }
 
 // The picked server's box sets (core/box_sets.h) and the box set screen's state.
@@ -383,7 +385,6 @@ void emit_box_sets(Out& o, const ui::LoginView& v) {
         o.integer("delay", s.delay);
         o.integer("maxLoading", s.max_loading);
         o.boolean("launcher", s.launcher);
-        o.boolean("arrange", s.arrange);
         o.integer("backgroundFps", s.background_fps);
         o.boolean("relaunch", s.relaunch);
         o.table();
@@ -556,7 +557,8 @@ void emit_login(Out& o, const ui::LoginView& v) {
 //   sessionTicketAvailable (the app holds a returned ticket for this endpoint; no ticket value is exposed),
 //   servers {name, host, port, id, ui}, selected (0: a new server), name, host, port, username, password, remember,
 //   savePassword, canSavePasswords, music, ui, defaultUi, uiPacks {id, name, description, input, available, reason},
-//   accounts {username, passwordSaved, box, canBox, world, character, characters {name, world, level, classes}},
+//   accounts {username, passwordSaved, box, canBox, world, character, characters {name, world, level, classes,
+//   checked (false: typed in on the box set screen, not seen at character select yet)}},
 //   worlds, characters {name, world, level, classes, account, passwordSaved, last}, quick (0: none),
 //   gameFolders {path, label, live, usable} (the one in use first), gameFolderFixed, assetsDir, boxCount, boxReady,
 //   firstStart (the first-start setup: no login has gone through yet, and no saved server keeps an account),
@@ -758,7 +760,6 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
         else if (key == "maxLoading")
             set->max_loading = std::clamp(static_cast<int>(luaL_checkinteger(L, 3)), 1, kBoxMaxLoading);
         else if (key == "launcher") set->launcher = lua_toboolean(L, 3) != 0;
-        else if (key == "arrange") set->arrange = lua_toboolean(L, 3) != 0;
         else if (key == "relaunch") set->relaunch = lua_toboolean(L, 3) != 0;
         else if (key == "backgroundFps")
             set->background_fps = std::clamp(static_cast<int>(luaL_checkinteger(L, 3)), -1, 1000);
@@ -819,7 +820,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
             if (!set || v.box_launching) return false;
             const int from = index_arg(L, 2, set->entries.size());
             auto to = index_list(L, 3, set->entries.size());
-            const auto parts = static_cast<unsigned>(luaL_optinteger(L, 4, 0)) & 63u;
+            const auto parts = static_cast<unsigned>(luaL_optinteger(L, 4, 0)) & kCopyAll;
             if (from < 0 || to.empty() || parts == 0) return false;
             b.copy_from = from;
             b.copy_to = std::move(to);
@@ -847,6 +848,18 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
             b.password = std::move(pw);
             b.password_for = std::move(names);
             action = A::BoxPasswords;
+        } else if (what == "boxAccountNew") {
+            // an account and its character, without logging in (ui::box_add_account says what it took)
+            if (!set || v.box_launching || !ui::can_save_passwords(v)) return false;
+            std::string pw = luaL_optstring(L, 3, "");
+            b.new_username = luaL_checkstring(L, 2);
+            b.new_password = pw;
+            core::wipe(pw);
+            b.new_world = luaL_optstring(L, 4, "");
+            b.new_character = luaL_optstring(L, 5, "");
+            b.new_copy_from = index_arg(L, 6, set->entries.size());
+            b.new_copy_parts = static_cast<unsigned>(luaL_optinteger(L, 7, 0)) & kCopyAll;
+            action = A::BoxAccountNew;
         } else {
             return luaL_error(L, "hs.LoginDo: no action %s", lua_tostring(L, 1)) != 0;
         }
@@ -878,7 +891,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //   "boxSetPick", i    pick set i of boxSets; "boxSetNew" [, name], "boxSetDuplicate" [, name], "boxSetRename",
 //                      name, "boxSetDelete" (ask first)
 //   "boxSetOption", key, value  the picked set's pacing ("delay" or "ready"), delay (seconds), maxLoading,
-//                      launcher, arrange, backgroundFps (0 the windows' own, -1 draw nothing), relaunch
+//                      launcher, backgroundFps (0 the windows' own, -1 draw nothing), relaunch
 //   "boxEntryAdd", account [, character]  add a saved account (playing what it played last, or that character);
 //                      "boxEntryRemove", i; "boxEntryMove", i, to
 //   "boxEntrySet", i, key, value  entry i's on, minimized, tag, world, or character ("" stop at character select)
@@ -887,8 +900,16 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //   "boxPlay"          play the picked set (boxReady)
 //   "boxCopy", from, {to...}, parts  copy entry from's character's settings to the others' (core/character_copy.h
 //                      CopyPart bits: 1 layout, 2 hot buttons and socials, 4 chat, 8 options, 16 client settings and
-//                      keys, 32 the Lua scripts' autorun); the characters playing now are left out. "boxCopyUndo" undoes the last copy
+//                      keys, 32 the Lua scripts' autorun, 64 only the window and frame-rate keys of the client
+//                      settings, merged into the target's own); the characters playing now are left out.
+//                      "boxCopyUndo" undoes the last copy
 //   "boxPasswords", password, {account...}  save one password for these accounts in the keyring
+//   "boxAccountNew", account, password [, world [, character [, from, parts]]]  an account and the character it
+//                      plays added to the picked set without logging in: the account saved (password in the keyring;
+//                      "" keeps a saved one), the character kept unchecked until a character select shows it
+//                      (characters[].checked), and the account's entry playing it. With from (an entry of the set)
+//                      and parts (boxCopy's bits), that entry's character's settings are then copied to the new one,
+//                      ready for its first login. boxStatus says what was done or why not
 //   "character", name, c  the character it enters, on its world ("" choose at character select)
 //   "addonInspect"     fetch the add-on link's manifest (addons.offer, the install card)
 //   "addonInstall" [, "older"]  install the offer (the player said yes to what it asks); an offer older than the
@@ -1181,6 +1202,78 @@ int BoxLaunchDo(lua_State* L) {
     const bool ok = !needs_row || i >= 0;
     if (ok) h.box_launch_action = {static_cast<int>(*action), i};
     lua_pushboolean(L, ok);
+    return 1;
+}
+
+// view = hs.BoxSets([revision])   -- in the world: the server's box sets for the in-game Box Set window (Hailstone's
+// own), the picked one's characters and which are ticked to start; nil elsewhere. revision: as hs.LoginScreen's.
+// view: revision, sets {names}, selected (1-based; 0 none), rows {username, character, world, tag, on (ticked),
+//   online (its window runs now: never ticked), self (this window: never ticked)}, ticked, missing {accounts with no
+//   saved password}, blocked ("" a set can start; else why not), status {text, error}.
+// The ticks start from the set's own and last this run only: nothing here changes the saved set.
+int BoxSets(lua_State* L) {
+    UiHost& h = host_of(L);
+    if (!h.box_pick || plugin_window() || !h.trusted_ui) {
+        lua_pushnil(L);
+        return 1;
+    }
+    h.box_pick_asked = true;
+    const ui::BoxPickView& v = *h.box_pick;
+    return push_view(L, 1, [&v](auto& o) {
+        emit_strings(o, "sets", v.sets);
+        o.integer("selected", v.selected + 1);
+        o.table();
+        for (std::size_t i = 0; i < v.rows.size(); ++i) {
+            const ui::BoxPickRow& r = v.rows[i];
+            o.table();
+            o.str("username", r.username);
+            o.str("character", r.character);
+            o.str("world", r.world);
+            o.str("tag", r.tag);
+            o.boolean("on", r.on);
+            o.boolean("online", r.online);
+            o.boolean("self", r.self);
+            o.close(i);
+        }
+        o.close("rows");
+        o.integer("ticked", v.ticked);
+        emit_strings(o, "missing", v.missing);
+        o.str("blocked", v.blocked);
+        o.table();
+        o.str("text", v.status.text);
+        o.boolean("error", v.status.is_error);
+        o.close("status");
+    });
+}
+
+// ok = hs.BoxSetsDo(action [, i]): the in-game Box Set window's controls. "pick", i shows set i; "toggle", i ticks row
+// i or not (an online row or this window's cannot be); "all", on ticks every row that can be (on true) or none;
+// "start" starts the ticked rows, each in a window of its own, this window's launch (hs.BoxLaunch) showing them.
+// False outside the world or with no such set or row.
+int BoxSetsDo(lua_State* L) {
+    UiHost& h = host_of(L);
+    if (!h.box_pick || plugin_window() || !h.trusted_ui) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    using A = ui::BoxPickAction;
+    const std::string_view what = luaL_checkstring(L, 1);
+    std::optional<std::pair<int, int>> act;
+    if (what == "pick") {
+        const int i = index_arg(L, 2, h.box_pick->sets.size());
+        if (i >= 0) act = {static_cast<int>(A::PickSet), i};
+    } else if (what == "toggle") {
+        const int i = index_arg(L, 2, h.box_pick->rows.size());
+        if (i >= 0) act = {static_cast<int>(A::Toggle), i};
+    } else if (what == "all") {
+        act = {static_cast<int>(A::All), lua_toboolean(L, 2) ? 1 : 0};
+    } else if (what == "start") {
+        if (h.box_pick->blocked.empty()) act = {static_cast<int>(A::Start), 0};
+    } else {
+        return luaL_error(L, "hs.BoxSetsDo: no action %s", lua_tostring(L, 1));
+    }
+    if (act) h.box_pick_action = act;
+    lua_pushboolean(L, act.has_value());
     return 1;
 }
 
@@ -1583,6 +1676,7 @@ int CharacterCreateDo(lua_State* L) {
 
 void register_pregame_api(lua_State* L, UiHost& host, ScreenReplacements& screens) {
     static const luaL_Reg fns[] = {{"BoxLaunch", BoxLaunch}, {"BoxLaunchDo", BoxLaunchDo},
+                                   {"BoxSets", BoxSets},                 {"BoxSetsDo", BoxSetsDo},
                                    {"LoginScreen", LoginScreen},         {"LoginSet", LoginSet},
                                    {"LoginDo", LoginDo},                 {"ServerSelect", ServerSelect},
                                    {"ServerSelectDo", ServerSelectDo},   {"CharacterSelect", CharacterSelect},

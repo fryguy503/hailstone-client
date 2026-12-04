@@ -4,6 +4,7 @@
 #include "app/ui_visibility.h"
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
+#include "app/hud_refresh.h"
 #include "assets/zone_flora.h"
 #include "platform/precise_sleep.h"
 #include "core/build_info.h"
@@ -12,6 +13,7 @@
 #include "render/culling.h"
 #include "game/visual_surface_patch.h"
 #include "game/zone_exits.h"
+#include "ui/refresh_schedule.h"
 
 namespace hailstone::app {
 
@@ -20,6 +22,54 @@ namespace client_internal {
 namespace {
 // How long --bench waits for its /camp desktop (30 s for a player, at once for a GM) before it quits regardless.
 constexpr double kBenchCampSeconds = 60.0;
+
+struct UiBenchSample {
+    bool repaint = false;
+    bool reused = false;
+    double lua_ms = 0.0, record_ms = 0.0;
+    std::size_t lua_bytes = 0;
+    std::optional<float> gpu_ms;
+    HudPaintReason reason = HudPaintReason::FreeRunning;
+};
+
+struct UiBenchTotals {
+    int paints = 0, reuses = 0;
+    double lua_ms = 0.0, record_ms = 0.0, lua_bytes = 0.0;
+    double gpu_ms = 0.0;
+    int gpu_samples = 0;
+    std::array<int, static_cast<std::size_t>(HudPaintReason::Count)> reasons{};
+
+    void add(const UiBenchSample& frame) {
+        paints += frame.repaint;
+        if (frame.repaint) ++reasons[static_cast<std::size_t>(frame.reason)];
+        reuses += frame.reused;
+        lua_ms += frame.lua_ms;
+        record_ms += frame.record_ms;
+        lua_bytes += static_cast<double>(frame.lua_bytes);
+        if (frame.gpu_ms) {
+            gpu_ms += *frame.gpu_ms;
+            ++gpu_samples;
+        }
+    }
+};
+
+struct BenchGpuPass {
+    const char* name;
+    double ms = 0.0;
+    int samples = 0;
+};
+
+void add_bench_gpu_passes(std::vector<BenchGpuPass>& totals, std::span<const render::GpuSection> frame) {
+    for (const auto& section : frame) {
+        auto pass = std::ranges::find(totals, section.name, &BenchGpuPass::name);
+        if (pass == totals.end()) {
+            totals.push_back({section.name, section.ms, 1});
+        } else {
+            pass->ms += section.ms;
+            ++pass->samples;
+        }
+    }
+}
 } // namespace
 
 int ClientApp::run() {
@@ -54,8 +104,21 @@ int ClientApp::run() {
     // closed window does (/camp desktop), so the server holds no link-dead character for the next run's login.
     FrameBench bench(opts_.bench_frames, opts_.bench_settle);
     std::optional<double> bench_left_at; // when the bench asked to leave
+    UiBenchSample bench_ui_frame;
+    UiBenchTotals bench_ui;
+    std::uint64_t bench_gpu_serial = 0;
+    std::vector<render::GpuSection> bench_gpu_frame;
+    std::vector<BenchGpuPass> bench_gpu_passes;
+    ui::RefreshSchedule hud_schedule;
+    bool refresh_unsubmitted = false;
     for (int frame = 0; !quit_ && window_.poll_events(); ++frame) {
         if (opts_.frames && frame >= opts_.frames) break;
+        // A lost GPU device (render::VkContext::device_lost): made again, with everything drawn with it, between
+        // frames (docs/research/device-loss.md).
+        if (vk_.device_lost()) {
+            recover_device();
+            if (quit_) break;
+        }
         retired_ui_textures_.reset(); // the last frame, which may have drawn it, is submitted (waits for the GPU)
         perf_ui_.begin_frame();
         // The frame cap (display.max_fps, --max-fps), and display.background_fps while another window has the focus:
@@ -102,9 +165,34 @@ int ClientApp::run() {
         if (config_save_.take_due(now)) config_.save(config_path_); // the Options window's changes, once they stop
         if (dt > 0.0f) fps = fps * 0.95f + (1.0f / dt) * 0.05f;
         double t = std::chrono::duration<double>(now - start).count();
-        if (!bench_left_at && bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, frame_ms)) {
+        const auto before_bench = bench.times().size();
+        const bool finished_bench = !bench_left_at &&
+            bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, frame_ms);
+        const auto bench_count = bench.times().size();
+        if (bench_count < before_bench) {
+            bench_ui = {};
+            bench_gpu_passes.clear();
+        }
+        if (bench_count > before_bench) {
+            bench_ui.add(bench_ui_frame);
+            add_bench_gpu_passes(bench_gpu_passes, bench_gpu_frame);
+        }
+        bench_ui_frame = {};
+        bench_gpu_frame.clear();
+        if (finished_bench) {
             const std::string zone = conn_ ? conn_->world().zone_short_name : std::string();
             log::info("{}", bench_line(zone, bench_stats(bench.times()), bench_memory(vk_)));
+            const double count = static_cast<double>(bench_count);
+            log::info("bench-ui: fps_cap={} repaint_frames={} reused_frames={} lua_mean_ms={:.5f} "
+                      "record_mean_ms={:.5f} lua_mean_bytes={:.2f} gpu_ui_mean_ms={:.5f} gpu_samples={}",
+                      ui_refresh_fps_, bench_ui.paints, bench_ui.reuses, bench_ui.lua_ms / count,
+                      bench_ui.record_ms / count, bench_ui.lua_bytes / count,
+                      bench_ui.gpu_ms / std::max(1, bench_ui.gpu_samples), bench_ui.gpu_samples);
+            for (const auto& pass : bench_gpu_passes)
+                log::info("bench-gpu: mean_ms={:.5f} samples={} pass={}", pass.ms / pass.samples, pass.samples, pass.name);
+            const auto& reasons = bench_ui.reasons;
+            log::info("bench-hud: free_running={} deadline={} cache={} window={} cursor={} input={} game_request={}",
+                      reasons[0], reasons[1], reasons[2], reasons[3], reasons[4], reasons[5], reasons[6]);
             log_memory("bench", true);
             bench_left_at = t;
             window_close_request();
@@ -192,7 +280,47 @@ int ClientApp::run() {
                                              zone_settling(), automation_ && automation_->plugin_consent().has_value()));
         if (actions_ui_ && (screen_ != Screen::InGame || !player_ready_ || zone_settling()))
             actions_ui_->discard_hotbar_bindings();
-        ui_.new_frame();
+        HudCacheInputs cache_in;
+        cache_in.refresh_fps = ui_refresh_fps_;
+        cache_in.ui_visible = ui_.visible();
+        cache_in.in_game = screen_ == Screen::InGame && player_ready_;
+        cache_in.settling = zone_settling();
+        cache_in.modal = ui_host_.client_confirm || (automation_ && automation_->plugin_consent().has_value());
+        cache_in.cache_supported = vk_.hud_cache_supported();
+        const bool cached_hud = hud_cache_used(cache_in);
+        bool draw_hud = true;
+        if (cached_hud) {
+            std::uint32_t width = 0, height = 0;
+            window_.framebuffer_size(width, height);
+            const auto size = vk_.swapchain_made_for();
+            const auto& pad = window_.input().pad;
+            const bool pad_changed = std::ranges::any_of(pad.pressed, std::identity{}) ||
+                                     std::ranges::any_of(pad.released, std::identity{});
+            const bool dragging = ui_host_.cursor_button || ui_host_.cursor_spell || conn_->inventory().cursor() ||
+                std::ranges::any_of(conn_->cursor_coins(), [](std::uint32_t amount) { return amount != 0; });
+            HudPaintInputs paint_in;
+            paint_in.cache_valid = vk_.hud_cache_valid();
+            paint_in.refresh_unsubmitted = refresh_unsubmitted;
+            paint_in.refresh_pending = vk_.hud_cache_refresh_pending();
+            paint_in.framebuffer_width = width;
+            paint_in.framebuffer_height = height;
+            paint_in.swapchain_width = size.width;
+            paint_in.swapchain_height = size.height;
+            paint_in.dragging = dragging;
+            paint_in.close_top_window = ui_host_.close_top_window;
+            HudPaintReason reason = hud_paint_reason(paint_in);
+            // The input last: needs_refresh looks for the hovered window, which the other reasons make moot.
+            if (reason == HudPaintReason::Deadline) {
+                paint_in.input = pad_changed || ui_.needs_refresh(mouse_look_.active);
+                reason = hud_paint_reason(paint_in);
+            }
+            draw_hud = hud_schedule.due(now, ui_refresh_fps_, reason != HudPaintReason::Deadline);
+            bench_ui_frame.reason = reason;
+        } else {
+            hud_schedule.reset();
+            vk_.invalidate_hud_cache();
+        }
+        if (draw_hud) ui_.new_frame();
         update_lap.mark("gamepad, UI new frame");
         // The boats move first: the player is carried by, and collides with, a boat where it is drawn this frame.
         if (conn_) {
@@ -263,8 +391,16 @@ int ClientApp::run() {
             trace_spawn(dt);
         }
         update_lap.mark("spawn smoothing");
+        // Game requests and player stats must be serviced at scene cadence, even when their window is cached.
+        AbilityView ability;
+        if (ui_.visible() && screen_ == Screen::InGame && conn_ && update_in_game_ui(ability) && !draw_hud) {
+            draw_hud = true;
+            bench_ui_frame.reason = HudPaintReason::GameRequest;
+            ui_.new_frame();
+        }
+        update_lap.mark("in-game UI state");
         // Ctrl+Shift+D: the developer windows (info panel, spawn list, "Lua UI") on or off.
-        if (!(actions_ui_ && actions_ui_->hotbar_binding_capture()) &&
+        if (draw_hud && !(actions_ui_ && actions_ui_->hotbar_binding_capture()) &&
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D)) {
             game_view_.dev_windows = !game_view_.dev_windows;
             if (lua_ui_) lua_ui_->set_show_control(game_view_.dev_windows);
@@ -274,7 +410,7 @@ int ClientApp::run() {
         sync_item_preview();
         lap.mark("item preview sync");
         loading_under_question_ = automation_ && automation_->plugin_consent().has_value();
-        if (ui_.visible()) draw_ui(fps);
+        if (draw_hud && ui_.visible()) draw_ui(fps, ability);
         lap.mark("draw_ui");
         // UiHost's state (its connection, the session) every frame, whether or not a Lua UI draws: the stock
         // windows' state, /notify's actions and the scripts' Window reads use it with no UI (a pack that failed to
@@ -283,30 +419,38 @@ int ClientApp::run() {
         if (lua_ui_) {
             sync_plugin_windows();
             lap.mark("hs host update");
-            ui_api_->begin_frame();
+            ui_api_->begin_frame(draw_hud);
             lap.mark("hs api begin_frame");
+            const auto lua_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
             const std::size_t lua_bytes = lua_ui_->allocated_bytes();
-            lua_ui_->frame(ui_.visible());
-            ui_host_.close_top_window = false; // (a press no window took this frame)
+            lua_ui_->frame(draw_hud && ui_.visible());
+            if (draw_hud) ui_host_.close_top_window = false; // (a press no window took this frame)
             static constexpr const char* kLuaFrame = "Lua UI frame"; // one address for both (names match by it)
             lap.mark(kLuaFrame);
-            core::frame_sections::add_bytes(kLuaFrame, lua_ui_->allocated_bytes() - lua_bytes);
+            const auto allocated = lua_ui_->allocated_bytes() - lua_bytes;
+            core::frame_sections::add_bytes(kLuaFrame, allocated);
+            if (opts_.bench_frames) {
+                bench_ui_frame.lua_ms = std::chrono::duration<double, std::milli>(Clock::now() - lua_start).count();
+                bench_ui_frame.lua_bytes = allocated;
+            }
         }
-        if (ui_.visible() && screen_ == Screen::InGame && conn_) market_ui_.draw_confirmation_fallback(*conn_);
-        window_.set_text_input(std::exchange(web_text_input_, false) && ui_.visible()); // a page that has the keys (app/lua_ui_web.cpp)
+        if (draw_hud && ui_.visible() && screen_ == Screen::InGame && conn_) market_ui_.draw_confirmation_fallback(*conn_);
+        if (draw_hud)
+            window_.set_text_input(std::exchange(web_text_input_, false) && ui_.visible()); // a page that has the keys
         settle_frame_.ui = true; // UI maintenance ran; loading/settling presentations are always visible
-        if (screen_ == Screen::InGame && zone_settling() && !loading_under_question_) ui::loading_overlay(loading_view_);
+        if (draw_hud && screen_ == Screen::InGame && zone_settling() && !loading_under_question_)
+            ui::loading_overlay(loading_view_);
         // Its own rows: the scripts' and plugins' windows (and theirs inside it, "Script ..." and "Plugin ...").
         lap.mark("market confirmation, loading overlay");
-        if (automation_ && ui_.visible()) automation_->imgui(game_view_.dev_windows);
+        if (draw_hud && automation_ && ui_.visible()) automation_->imgui(game_view_.dev_windows);
         lap.mark("plugins and scripts imgui");
-        if (ui_.visible()) addon_policy_window();
+        if (draw_hud && ui_.visible()) addon_policy_window();
         // A permanent action asked under an interface Hailstone does not ship: the client's own question, drawn
         // whether or not the interface draws ConfirmationDialogBox (UiHost::client_confirm).
-        draw_client_confirm(ui_host_);
+        if (draw_hud) draw_client_confirm(ui_host_);
         // The server plugins' question waits: the loading screen (draw_ui's, or the settling's) is a window beneath
         // it, drawn after every other window and with the question raised again above it (ui::loading_overlay).
-        if (loading_under_question_ && ((screen_ == Screen::InGame && zone_settling()) ||
+        if (draw_hud && loading_under_question_ && ((screen_ == Screen::InGame && zone_settling()) ||
                                         (screen_ == Screen::Loading && loading_view_.waiting))) {
             ui::loading_overlay(loading_view_, false);
             ui::lua::raise_guarded_windows();
@@ -338,7 +482,7 @@ int ClientApp::run() {
             }
             perf.camera = camera_.position;
             perf.display = glm::vec2(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
-            if (ui_.visible()) perf_ui_.draw(perf);
+            if (draw_hud && ui_.visible()) perf_ui_.draw(perf);
             lap.mark("perf window");
         }
         perf_ui_.mark(FramePhase::Ui);
@@ -369,12 +513,14 @@ int ClientApp::run() {
         // Run weather before the mixer even when no frame will be drawn. The destination can send its initial
         // weather before scenery loads, so wait until the game is ready to consume it.
         const bool outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
+        weather_flash_ = false;
         if (in_world && conn_) {
             for (const auto& w : conn_->take_weather()) weather_.handle_message(w.kind, w.intensity);
             auto random = [this] { return std::uniform_int_distribution<std::int32_t>(0, 0x7fff)(weather_random_); };
             const std::uint16_t zone_id = conn_->zone_id();
             auto weather_step = [&](double at) {
-                weather_.update(at, outdoor, random, zone_id);
+                weather_.update(at, outdoor, random, zone_id, &scene_fog_);
+                weather_flash_ = weather_flash_ || weather_.lightning();
                 if (std::int32_t sound = weather_.thunder(); sound && audio_)
                     audio_->play_group_2d(sound, audio::SoundGroup::Thunder);
                 if (std::uint32_t message = weather_.message()) conn_->show_eqstr(message);
@@ -390,6 +536,7 @@ int ClientApp::run() {
                 update_listener();
                 audio_->set_hour(static_cast<int>(sky_hour));
                 sound_events_->update(*conn_, motion_, now_ms);
+                if (spell_particles_) sound_events_->set_placed_loops(spell_particles_->flying_sounds());
                 motion_.jumped = motion_.land_sound = false;
                 motion_.water_sounds.clear();
                 motion_.fall_damage.reset();
@@ -414,6 +561,7 @@ int ClientApp::run() {
                 }, true);
             }
             actor_emitters_->prepare();
+            if (actor_glows_) actor_glows_->prepare();
         }
         float brightness = (in_world || pre_game) && outdoor_light_ ? render::outdoor_brightness(sky_hour) : 1.0f;
         std::optional<game::SceneFogFrame> fog_frame;
@@ -451,11 +599,12 @@ int ClientApp::run() {
             if (slot.view) slot.view->prepare(dt);
         // A frame not drawn (the background frame rate, or a minimised window) runs as one the GPU had no image for.
         const bool screenshot_frame = !opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1;
-        vk_.set_gpu_timing(perf_ui_.open()); // the performance window's GPU passes
+        vk_.set_gpu_timing(perf_ui_.open() || opts_.bench_frames > 0);
         auto f = pace.draw || screenshot_frame ? vk_.begin_frame_commands() : std::nullopt;
         perf_ui_.mark(FramePhase::Wait);
         if (f) last_drawn = now;
         if (!f) {
+            refresh_unsubmitted |= cached_hud && draw_hud;
             if (automation_) automation_->world_unavailable();
             ui_.end_frame_without_render();
             weather_.discard_particle_steps(); // the next rendered frame only spawns its own drops
@@ -463,6 +612,16 @@ int ClientApp::run() {
             update_scene_particles(dt, in_world, pre_game, camera_.position);
             continue;
         }
+        refresh_unsubmitted = false;
+        if (opts_.bench_frames && vk_.gpu_sections_serial() != bench_gpu_serial) {
+            bench_gpu_serial = vk_.gpu_sections_serial();
+            // GPU timestamps arrive after the frame slot's fence, a few frames behind CPU samples.
+            const auto sections = vk_.gpu_sections();
+            bench_gpu_frame.assign(sections.begin(), sections.end());
+            for (const auto& section : sections)
+                if (std::string_view(section.name) == "UI") bench_ui_frame.gpu_ms = section.ms;
+        }
+        ui_.start_live_overlays(cached_hud);
         lap = core::frame_sections::Lap();
         const bool in_game = screen_ == Screen::InGame && player_ready_;
         if (!in_game && automation_) automation_->world_unavailable();
@@ -667,6 +826,7 @@ int ClientApp::run() {
                     zone_renderer_->set_lighting(lighting);
                     zone_renderer_->set_depth_prepass(vk_.scene_options().depth_prepass);
                     zone_renderer_->set_lod_scale(static_cast<float>(tree_detail_) / 100.0f);
+                    zone_renderer_->set_relief(relief_);
                 }
                 // The zone's exits for the map and its zone finder (UiHost::zone_exits), once its zone points are in.
                 if (in_game && zone_ && conn_ && ui_host_.zone_exits_zone == 0 && conn_->zone_id() != 0 &&
@@ -983,7 +1143,7 @@ int ClientApp::run() {
             if (modern || (in_game && (target_ring_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
                 rec.flush(*f); // the opaque world, before its copies are taken
                 lap.mark("scene record (opaque)");
-                vk_.begin_translucent(*f);
+                vk_.begin_translucent(*f, modern && zone_renderer_ && zone_renderer_->water_in_view(vp));
             }
             if (flora_renderer_ && grass_)
                 rec.add(*f, flora_renderer_.get(), [&](const render::FrameInfo& fr) {
@@ -1050,6 +1210,11 @@ int ClientApp::run() {
                     actor_emitters_->draw(fr, vp, camera_.view(), modern ? render::kParticleGlow : 1.0f,
                                           particle_lighting);
                 });
+            if (actor_glows_ && scene)
+                rec.add(*f, actor_glows_.get(), [&](const render::FrameInfo& fr) {
+                    actor_glows_->draw(fr, vp, camera_.view(), modern ? render::kParticleGlow : 1.0f,
+                                       particle_lighting);
+                });
             if (spell_particles_ && in_game)
                 rec.add(*f, spell_particles_.get(), [&](const render::FrameInfo& fr) {
                     spell_particles_->draw(fr, vp, camera_.view(), modern ? render::kParticleGlow : 1.0f,
@@ -1063,9 +1228,9 @@ int ClientApp::run() {
             if (in_game) { // character select draws no target, names or picking
                 if (ui_.visible()) {
                     if (nav_ && nav_->overlay())
-                        nav_->draw_overlay(ImGui::GetBackgroundDrawList(), plain_vp,
+                        nav_->draw_overlay(ui_.world_draw_list(), plain_vp,
                                            glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h));
-                    draw_nameplates(*f, plain_vp, vp, f->extent, lit.far_plane);
+                    draw_nameplates(*f, plain_vp, vp, f->extent, lit.far_plane, dt, t);
                     lap.mark("nameplates");
                     draw_text_overlay();
                     lap.mark("text overlay");
@@ -1092,17 +1257,25 @@ int ClientApp::run() {
         // Whatever the scene's branches did, the frame ends on the true camera (also when no picking ran above).
         camera_.position = unshaken_camera;
         lap.mark("scene other");
-        ui_.render(*f);
+        const auto ui_record_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
+        ui_.render(*f, cached_hud);
+        if (cached_hud && draw_hud && vk_.hud_cache_valid()) hud_schedule.painted(now, ui_refresh_fps_);
+        if (opts_.bench_frames) {
+            bench_ui_frame.repaint = draw_hud && ui_.visible();
+            bench_ui_frame.reused = cached_hud && !draw_hud && vk_.hud_cache_valid();
+            bench_ui_frame.record_ms =
+                std::chrono::duration<double, std::milli>(Clock::now() - ui_record_start).count();
+        }
         lap.mark("ImGui render");
         perf_ui_.mark(FramePhase::Record);
         try {
             const auto outcome = vk_.end_frame(*f);
             if (in_game && automation_) automation_->world_finish(outcome.submitted, outcome.presented);
+            perf_ui_.set_presented(vk_.frames_presented(), vk_.frame_generated(), outcome.presented);
         } catch (...) {
             retire_world_geometry();
             throw;
         }
-        perf_ui_.set_presented(vk_.frames_presented(), vk_.frame_generated());
         perf_ui_.mark(FramePhase::Present);
         settle_frame_.scene = in_game;
         update_zone_settle();
@@ -1324,10 +1497,17 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
             if (!render::box_in_frustum(frustum, render::sphere_box(center, radius))) return false;
             return !classic_reach || glm::dot(center - eye, ahead) - radius <= 500.0f;
         };
-        for (const auto& [id, spawn] : world.spawns)
-            if (const auto* mesh = actors->drawn_mesh(id); mesh && !mesh->emitters.empty())
+        actor_glow_list_.clear();
+        for (const auto& [id, spawn] : world.spawns) {
+            const auto* mesh = actors->drawn_mesh(id);
+            if (!mesh) continue;
+            if (!mesh->emitters.empty())
                 actor_emitter_list_.push_back({id, mesh, actors->drawn_standing(id), actors->drawn_alpha(id),
                                                in_view(id)});
+            if (!mesh->glows.empty())
+                actor_glow_list_.push_back({id, mesh, actors->drawn_standing(id), actors->drawn_alpha(id),
+                                            in_view(id)});
+        }
 
         const WorldObjects* objects = in_game ? world_objects_.get() : nullptr;
         if (objects) {
@@ -1345,6 +1525,11 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
                                     return actors->drawn_playing(id, code, time);
                                 });
         actor_emitters_->simulate_async(dt, bones);
+        if (actor_glows_) {
+            actor_glows_->set_view(camera_.view());
+            actor_glows_->update(dt, actor_glow_list_, bones);
+            actor_glows_->request_textures();
+        }
     }
 
     if (spell_particles_ && in_game && conn_) {
@@ -1364,6 +1549,7 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         spell_particles_->set_guide_line(guide_.line(), guide_.direction_only());
         spell_particles_->set_paths_visible(ui_.visible());
         spell_particles_->set_find_trail_style(find_trail_style_);
+        spell_particles_->set_view(camera_.view());
         spell_particles_->update(*conn_, cues, effect_packets, actor_renderer_.get(), dt);
         spell_particles_->request_textures();
         if (spell_bolts_)
@@ -1372,6 +1558,9 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
                     if (m.serial == serial && !m.done) return m.has_actor ? m.actor_position : m.position;
                 return std::nullopt;
             });
+        // An extension's missile looks fly on the projectiles, in place of their own drawing (game/effect_hooks.h).
+        if (spell_bolts_)
+            spell_bolts_->hide(spell_particles_->update_projectiles(*conn_, spell_bolts_->projectiles(), bolt_now, dt));
     }
 }
 

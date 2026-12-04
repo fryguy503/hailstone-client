@@ -175,6 +175,32 @@ public:
             host.pick_color(sample_rgb(index), [&host, index](std::uint32_t c) { set_user_color(host, index, c & 0xffffff); });
             return true;
         }
+        if (id.starts_with("QolColor")) {
+            // Hailstone's QoL tab: the spell and item windows' colours (game/qol_options.h). QolColor<name> (Label,
+            // Number, Duration, Message, Description, Recast, Effect, SlotText) opens the colour picker on that colour
+            // and keeps the answer; QolColorDefault puts them all back to the defaults (game/spell_slot_colors.h).
+            if (!host.find_option || !host.set_option) return true;
+            static constexpr std::pair<std::string_view, std::string_view> kColours[] = {
+                {"Label", "qol_color_label"}, {"Number", "qol_color_number"},
+                {"Duration", "qol_color_duration"}, {"Message", "qol_color_message"},
+                {"Description", "qol_color_description"}, {"Recast", "qol_color_recast"},
+                {"Effect", "qol_color_effect"}, {"SlotText", "qol_color_slot_text"}};
+            std::string_view rest = id.substr(std::string_view("QolColor").size());
+            if (rest == "Default") {
+                for (const auto& [child, option] : kColours) host.set_option(option, -1);
+                return true;
+            }
+            for (const auto& [child, option] : kColours) {
+                if (rest != child) continue;
+                std::optional<int> now = host.find_option(option);
+                if (!now) return true;
+                std::string name(option);
+                host.pick_color(static_cast<std::uint32_t>(*now), [&host, name](std::uint32_t argb) {
+                    host.set_option(name, static_cast<int>(argb & 0xffffffu));
+                });
+            }
+            return true;
+        }
         if (id.starts_with("TargetRingColor")) {
             // Hailstone's Target Ring rows (ClientApp ring options): TargetRingColor<n> opens the colour picker on con
             // section n's colour and keeps the answer; TargetRingColorDefault puts every section back to the ini's.
@@ -503,11 +529,15 @@ private:
         const game::SpellData* s = spell(host);
         if (!s) return nullptr;
         const auto& c = *host.conn;
-        const bool extended = c.client_option(game::ClientOption::ShowExtendedSpellData);
-        if (!cached_ || cached_id_ != s->id || cached_extended_ != extended) {
-            cached_ = spell_display(*s, c, host.character, extended);
+        // The character's choice, as the server's [qol] spell_slot_details allows it (app/qol_policy.h).
+        const bool extended = host.get_option ? host.get_option("show_extended_spell_data") > 0
+                                              : c.client_option(game::ClientOption::ShowExtendedSpellData);
+        const auto colors = spell_slot_colors(host.slot_colors, host.get_option); // Options > QoL
+        if (!cached_ || cached_id_ != s->id || cached_extended_ != extended || cached_colors_ != colors) {
+            cached_ = spell_display(*s, c, host.character, extended, colors);
             cached_id_ = s->id;
             cached_extended_ = extended;
+            cached_colors_ = colors;
         }
         return &*cached_;
     }
@@ -516,6 +546,7 @@ private:
     std::optional<game::SpellDisplay> cached_;
     std::uint32_t cached_id_ = 0;
     bool cached_extended_ = false;
+    game::SpellSlotColors cached_colors_;
 };
 
 

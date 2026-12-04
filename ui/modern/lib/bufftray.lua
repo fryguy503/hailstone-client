@@ -5,6 +5,7 @@ local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local buffmenu = dofile("lib/buffmenu.lua")
 local Config = dofile("lib/buffconfig.lua")
+local stml = dofile("lib/stml.lua")
 local T, C = hud.T, hud.T.color
 
 local tray = {}
@@ -220,26 +221,38 @@ local order = {
 }
 
 local function sorted(window, cfg, items, rows, occupied)
-  local n, last = 0, 0
+  if Config.ShowsEmptySlots(cfg) then
+    local last = 0
+    for _, buff in ipairs(items) do
+      occupied[buff.slot] = buff
+      last = math.max(last, buff.slot)
+    end
+    local displayed = cfg.legacy and last or cfg.maxVisibleSlots or Config.Capacity(window)
+    -- Reserve room for active effects, even those in slots above the chosen limit.
+    local blanks, visible = displayed - #items, 0
+    for slot = 1, math.max(displayed, last) do
+      local buff = occupied[slot]
+      if buff then
+        visible = visible + 1
+        rows[visible], occupied[slot] = buff, nil
+      elseif blanks > 0 then
+        visible = visible + 1
+        rows[visible], blanks = slots[slot], blanks - 1
+      end
+    end
+    for i = #rows, visible + 1, -1 do rows[i] = nil end
+    return #items
+  end
+  local n = 0
   for _, buff in ipairs(items) do
     if (cfg.filter == "all" or (cfg.filter == "beneficial" and buff.good)
         or (cfg.filter == "detrimental" and not buff.good)) and (not cfg.hidePermanent or isTimed(buff)) then
       n = n + 1
       rows[n] = buff
     end
-    last = math.max(last, buff.slot)
   end
   for i = #rows, n + 1, -1 do rows[i] = nil end
-  if cfg.emptySlots and cfg.sort == "slot" and cfg.filter == "all" and not cfg.hidePermanent then
-    for _, buff in ipairs(rows) do occupied[buff.slot] = buff end
-    local displayed = cfg.legacy and last or Config.Capacity(window)
-    for slot = 1, displayed do
-      rows[slot] = occupied[slot] or slots[slot]
-      occupied[slot] = nil
-    end
-  else
-    table.sort(rows, order[cfg.sort] or bySlot)
-  end
+  table.sort(rows, order[cfg.sort] or bySlot)
   return n
 end
 
@@ -465,13 +478,13 @@ local function counterText(value, kind, config)
   return kind and (kind .. " " .. value) or tostring(value)
 end
 
-local function addPart(d, at, key, text, px, color, background, fixed)
+local function addPart(d, at, key, text, px, color, background, fixed, backgroundAlpha)
   if not at or text == "" then return end
   local n = #d.parts + 1
   local part = d.partPool[n]
   if not part then part = {}; d.partPool[n] = part end
   part.at, part.key, part.value, part.size = at, key, text, px
-  part.color, part.bg, part.fixed = color, background, fixed
+  part.color, part.bg, part.fixed, part.bgAlpha = color, background, fixed, backgroundAlpha or 0.94
   d.parts[n] = part
 end
 
@@ -493,7 +506,8 @@ local function makeParts(b, c, warning, ring, d)
       or (warning and tint(c.warnColor, C.gold) or tint(c.timerColor, C.muted))
     if at then
       addPart(d, at, "timer", duration(b, c, c.timer == "overlay", d.durations), c.timerSize,
-        timerColor, c.timer == "overlay" and C.window or nil, c.timerFont == "mono" and isTimed(b))
+        timerColor, c.timer == "overlay" and C.window or nil, c.timerFont == "mono" and isTimed(b),
+        c.timer == "overlay" and (c.timerBgOpacity or 50) / 100 or nil)
     end
     if c.cures then
       addPart(d, c.curePlace, "cure", counterText(b.counter, b.counterType, c),
@@ -501,7 +515,8 @@ local function makeParts(b, c, warning, ring, d)
     end
     if c.hits then
       addPart(d, c.hitsPlace, "hits", counterText(b.limit, "H", c),
-        c.counterSize, legacy and C.gold or tint(c.counterColor, C.text), not legacy and badgeBg or nil)
+        c.counterSize, legacy and C.gold or tint(c.counterColor, C.text), not legacy and badgeBg or nil, nil,
+        (c.hitsBgOpacity or 50) / 100)
     end
     if c.statusSymbols then
       addPart(d, c.symbolPlace, "symbol", b.good and "+" or "-", c.counterSize, c.highlight and ring or C.text, badgeBg)
@@ -524,9 +539,11 @@ local function partAt(part, c, s, x, y, maxW, align, d, slot)
   local bw = math.min(maxW, partWidth(part, s))
   if align == "center" then x = x - bw / 2 elseif align == "right" then x = x - bw end
   x, y = x + dx, y + dy
-  if part.bg then fill(x, y - s, bw, px + 2 * s, part.bg, 0.94 * a, 3 * s) end
+  -- an on-icon timer's box at the manager's "Icon timer background opacity"; under half, the text keeps its shadow
+  if part.bg and part.bgAlpha > 0 then fill(x, y - s, bw, px + 2 * s, part.bg, part.bgAlpha * a, 3 * s) end
   local textX = part.bg and x + bw / 2 or placeX(x, x + bw, align)
-  textAt(textX, y, value, part.color or C.text, px, a, part.bg and "center" or align, part.fixed, not part.bg)
+  textAt(textX, y, value, part.color or C.text, px, a, part.bg and "center" or align, part.fixed,
+    not part.bg or part.bgAlpha < 0.5)
 end
 
 local function drawLineParts(parts, position, c, s, x, right, y, height, centered, d, slot)
@@ -668,6 +685,33 @@ local function drawIcon(b, parts, c, s, x, y, icon, warning, ring, d)
   end
 end
 
+-- QoL Buff Slot Details: the hovered buff's effect slot lines under its tooltip (hs.SpellSlotLines, coloured as
+-- Spell Info's). The text comes only when it changed (a new spell, level or colour) and is parsed once then; a frame
+-- on the same buff asks for one number and draws the kept pieces (stml.DrawLine keeps their wrap). nil: the option
+-- is off or the server turns it off. At most SLOT_LINES_MAX spells are kept; past that the cache starts again.
+local SLOT_LINES_MAX = 32
+local slotLines, slotLinesCount = {}, 0
+local function drawSlotLines(spell, s)
+  local entry = slotLines[spell]
+  local rev, text = API.spells.SlotLines(spell, entry and entry.rev)
+  if not rev then return end
+  if text then
+    if not entry then
+      if slotLinesCount >= SLOT_LINES_MAX then slotLines, slotLinesCount = {}, 0 end
+      entry = {}
+      slotLines[spell] = entry
+      slotLinesCount = slotLinesCount + 1
+    end
+    entry.rev, entry.lines = rev, stml.Lines(text)
+  end
+  local lines = entry and entry.lines
+  if not lines or #lines == 0 then return end
+  ui.Separator()
+  local fw, fh = ui.CalcTextSize("Wg il") -- (the font, for the kept wraps)
+  local key, width = fw * 4096 + fh, 380 * s
+  for i = 1, #lines do stml.DrawLine(lines[i], width, nil, key) end
+end
+
 local function drawCell(b, c, g, x, y, w, h, s, sampleFill, interactive, d)
   if b.empty and c.legacy and c.layout == "grid" and not c.names and not c.slotNumbers then return end
   local timed = not b.empty and isTimed(b)
@@ -745,6 +789,7 @@ local function drawCell(b, c, g, x, y, w, h, s, sampleFill, interactive, d)
       end
       ui.TextColored(ring[1], ring[2], ring[3], 1, name)
       ui.TextDisabled(T.LongDuration(b.ms))
+      if b.spell then drawSlotLines(b.spell, s) end
       ui.TextDisabled(buffmenu.Hint(MENU))
       ui.EndTooltip()
     end
@@ -824,7 +869,7 @@ function tray.Preview(window, config, items, x, y, width, height, sampleFill, op
 end
 
 function tray.Register(name, window)
-  local win = { frameMenu = true, panel = false }
+  local win = { frameMenu = true, panel = false, bodyOnlySize = true }
   local items, occupied, geometry, drawing = {}, {}, { lineHeights = {} }, newDrawScratch()
   local resizeMinimum, context = {12, 10}, {}
   local c, count, total, demo, custom
@@ -852,6 +897,8 @@ function tray.Register(name, window)
     oldW, oldH = tonumber(sw) or 0, tonumber(sh) or 0
     local maxW, maxH = math.max(1, io.width / scale), math.max(1, io.height / scale)
     measure(window, c, items, geometry, maxW, maxH, wrap, c.legacy and oldW, c.legacy and oldH)
+  end
+  local function resizing()
     win.resizable = c.allowResize and resizeMinimum or nil
     win.resizeEdge = c.layout == "rail" and "bottom" or "left"
   end
@@ -873,6 +920,7 @@ function tray.Register(name, window)
     if demo then
       demoConfig = demoConfig or Config.Preset(window, window == "BuffWindow" and "Numbered Spell List" or "Full-Width Countdown")
       c, custom = demoConfig, false
+      resizing()
       return true
     end
     if movedX and not ui.IsMouseDown(ui.Mouse.Left) then
@@ -882,30 +930,28 @@ function tray.Register(name, window)
     end
     if not shown then return false end
     c, custom = Config.Live(window)
+    resizing()
     if arranging then return true end
     local ctx = c.combatOnly and API.hotbars.Context(context)
     return c.show and not (ctx and not ctx.combat)
   end
   function win.hideWhen()
+    if not c.hideEmpty then return false end
     collect()
-    return c.hideEmpty and count == 0
+    return count == 0
   end
   function win.locked()
-    collect()
     return T.Setting("hud.locked") == "1" or win.localLock()
   end
   function win.localLock()
-    collect()
     return c.legacy and T.Setting(lockKey) == "1" or not c.legacy and c.locked
   end
   function win.setLocalLock(locked)
-    collect()
     if demo then return end
     if c.legacy then ui.SetSetting(lockKey, locked)
     else save({locked = locked}) end
   end
   function win.position(x, y, W, H, w, h)
-    collect()
     if c.anchor == "auto" then return x, y end
     local scale = ui.GetIO().uiScale or 1
     local px, py = (movedX or c.offsetX) * scale, (movedY or c.offsetY) * scale
@@ -928,6 +974,7 @@ function tray.Register(name, window)
   end
   function win.onResize(width, height)
     if demo then return end
+    collect()
     if c.legacy then
       if win.resizeEdge == "bottom" then oldH = round(height) else oldW = round(width) end
       ui.SetSetting(sizeKey, string.format("%d,%d", oldW, oldH))
@@ -948,6 +995,7 @@ function tray.Register(name, window)
     if ui.MenuItem("Buff & Song Bar Manager") then openManager() end
   end
   local function body(x, y, w, h, s)
+    collect()
     local simulated = demo and tonumber(T.Setting("test.buffManager.fill")) or nil
     draw(window, c, items, total, x, y, w, h, s, geometry, simulated, not demo, drawing)
     if not demo and buffmenu.Draw(window) then openManager() end

@@ -15,6 +15,11 @@ namespace hailstone::app {
 
 class SocialUi {
 public:
+    // The invitations' timers and the raid window opening for an invitation: every game frame, whether or not the
+    // HUD is painted.
+    void update(net::GameConnection& conn) { update(conn, std::chrono::steady_clock::now()); }
+    void update(net::GameConnection& conn, std::chrono::steady_clock::time_point now);
+    bool raid_open() const { return raid_.open; }
     void draw(net::GameConnection& conn);
     void toggle_guild() { guild_.open = !guild_.open; }
     void toggle_raid() { raid_.open = !raid_.open; }

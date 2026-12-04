@@ -40,7 +40,7 @@ vec3 motion_normal(vec3 n, int motion) {
 layout(push_constant) uniform Push {
     uvec4 tex;    // texture slots 0..3
     uvec4 tex2;   // slot 4, mode, flags, unused
-    vec4 params;  // alpha_ref, opacity, coverage scale, unused
+    vec4 params;  // alpha_ref, opacity, coverage scale, height map slot (zone.frag)
     vec4 slide;   // e_fSlide1X, 1Y, 2X, 2Y
     vec4 extra;   // mode-specific (detail scales + count; water Fresnel bias, power, UV scale)
     vec4 extra2;  // mode-specific (water colour 1)

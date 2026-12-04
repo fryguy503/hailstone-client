@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "core/ini_file.h"
+#include "core/path_utf8.h"
 #include "game/client_options.h"
 #include "game/hotbuttons.h"
 #include "game/chat_input.h"
@@ -452,8 +453,18 @@ TEST_CASE("option commands: the chat log is eqlog_<character>_<server>.txt, writ
     CHECK(read(raid).ends_with("] the game's line\n"));
 
     // Off: nothing more is written, and the file is closed (it can be moved or deleted); on again it is opened anew.
+    while (c.poll_chat()) {}
     A::log_command(c, "off"); // (Log is on: "off", or a toggle where the words are not known, turns it off)
     REQUIRE_FALSE(c.chat_logging());
+    {
+        // Hailstone: the message names the file that was written, by its full path (13222's own ".txt" ends it).
+        std::filesystem::path stem = raid;
+        stem.replace_extension();
+        const std::string arg = hailstone::path_utf8(stem);
+        auto e = c.poll_chat();
+        REQUIRE(e);
+        CHECK(e->text == c.strings().format(kStrLogOff, std::span<const std::string>(&arg, 1)));
+    }
     A::chat(c, "not logged");
     A::flush_chat_log(c);
     CHECK(A::chat_log_stream(c) == nullptr);
@@ -461,7 +472,19 @@ TEST_CASE("option commands: the chat log is eqlog_<character>_<server>.txt, writ
     std::error_code ec;
     std::filesystem::remove(raid, ec);
     CHECK_FALSE(ec);
-    A::client_options(c).set(ClientOption::Log, 1);
+    // On again: the message names the new file by its full path.
+    while (c.poll_chat()) {}
+    A::log_command(c, ""); // a toggle, Log being off
+    REQUIRE(c.chat_logging());
+    {
+        std::filesystem::path stem = c.chat_log_path();
+        CHECK(stem.filename() == "eqlog_Tester_testsrv.txt");
+        stem.replace_extension();
+        const std::string arg = hailstone::path_utf8(stem);
+        auto e = c.poll_chat();
+        REQUIRE(e);
+        CHECK(e->text == c.strings().format(kStrLogOn, std::span<const std::string>(&arg, 1)));
+    }
     A::open_chat_log(c, "raid");
     A::chat(c, "fourth line");
     A::flush_chat_log(c);
