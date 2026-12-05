@@ -35,7 +35,7 @@ std::vector<std::uint32_t> owned_banner_kits(const game::Inventory& inventory) {
 }
 
 bool GameConnection::guild_banner_context() const {
-    return state_ == ConnectionState::InZone && guild_.in_guild() && profile_ && profile_->character_id;
+    return in_zone_before_exit() && guild_.in_guild() && profile_ && profile_->character_id;
 }
 
 void GameConnection::reset_guild_banner() {

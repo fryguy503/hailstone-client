@@ -15,7 +15,7 @@ std::int32_t as_id(std::uint32_t spell) { return spell == game::kNoSpell ? -1 : 
 } // namespace
 
 bool GameConnection::memorize_set(const std::array<std::int32_t, game::kLoadoutGems>& spells) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     set_mem_.at = -1;
     // CCursorAttachment::RemoveAttachment(1): something held stays held, and the set is not memorized.
     if (inventory_.cursor()) {
@@ -59,7 +59,7 @@ bool GameConnection::memorize_set(const std::array<std::int32_t, game::kLoadoutG
 }
 
 void GameConnection::memorize_from_cursor(std::uint32_t spell, int gem) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     // CCursorAttachment::RemoveAttachment(1): something held stays held
     if (inventory_.cursor()) {
         spell_message(3345, {}, 0xf);

@@ -22,7 +22,7 @@ std::int64_t GameConnection::reward_now_ms() const {
 bool GameConnection::reward_request_ready(std::string* why) const {
     // The native manager senders check their live connection and received choices, not HP/death.
     // Eligibility and delivery remain the server's decision, including while a respawn is shown.
-    if (state_ == ConnectionState::InZone && !zone_change_pending_ && zone_session_ &&
+    if (in_zone_before_exit() && !zone_change_pending_ && zone_session_ &&
         zone_session_->state() == SessionState::Connected) return true;
     if (why) *why = "Reward requests require a connection to the current zone.";
     return false;
@@ -114,7 +114,7 @@ bool GameConnection::reward_inspect(game::RewardLane lane, std::uint64_t revisio
 bool GameConnection::handle_rewards(const AppPacket& p) {
     const auto op = from_wire(p.opcode);
     if (op != Op::AchievementReward && op != Op::RewardSelection) return false;
-    if (state_ != ConnectionState::InZone && state_ != ConnectionState::ZoneEntering) return true;
+    if (!in_zone_before_exit() && state_ != ConnectionState::ZoneEntering) return true;
     auto decoded = decode_reward_packet(p);
     if (!decoded) {
         log::warn("could not decode {} ({} bytes)", op_name(op), p.data.size());

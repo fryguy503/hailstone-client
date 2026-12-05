@@ -4,8 +4,21 @@
 
 #include "core/byte_io.h"
 #include "net/opcodes.h"
+#include "net/packet_io.h"
 
 namespace hailstone::net {
+
+std::optional<GuildBannerNotice> decode_guild_banner_notice(const AppPacket& p) {
+    const Op op = from_wire(p.opcode);
+    if (op != Op::GuildBannerPlanted && op != Op::GuildBannerPulledUp) return std::nullopt;
+    return detail::decode_with(p, [op](ByteReader& r) {
+        GuildBannerNotice notice;
+        r.skip(4);
+        if (op == Op::GuildBannerPlanted) notice.zone_id = r.le<std::uint32_t>();
+        notice.guild_id = r.le<std::uint32_t>();
+        return notice;
+    });
+}
 
 AppPacket encode_guild_banner_open(std::uint32_t guild_id, std::uint32_t character_id) {
     ByteWriter w;

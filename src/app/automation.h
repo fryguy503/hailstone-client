@@ -77,6 +77,10 @@ struct AutomationEnv {
     // The stock UI's icons for the plugins' own ImGui drawing (plugin::NativeEnv::ui_icon); null: none.
     std::function<std::optional<plugin::UiIconImage>(plugin::UiIconKind, std::int32_t)> ui_icon;
     std::function<void*(plugin::UiFontKind, std::int32_t)> ui_font; // the client's ImGui fonts (NativeEnv::ui_font)
+    // mq.CreateTexture's pictures (mq::ScriptEnv::texture); null: none.
+    std::function<std::optional<mq::ScriptTexture>(const std::filesystem::path&, std::string_view)> script_texture;
+    // A link a script opens on the player's click (mq::ScriptEnv::open_link): the player's page; null: none.
+    std::function<void(const std::string& url)> open_link;
     // The in-game browser for the scripts (mq.web) and plugins (the host table's web_*); null: none.
     plugin::WebAccess* web = nullptr;
     // The hot buttons for plugins (plugin::NativeEnv hot_button ...).
@@ -156,6 +160,11 @@ public:
     // Inside the ImGui frame: the scripts' and plugins' windows, the server plugins' question when no UI pack window
     // stands in for it ("PluginConsent", hs.ReplaceWindow), and with `dev` the "Plugins & Lua" window.
     void imgui(bool dev);
+    // An add-on draws through a callback that has not opted in to a cached HUD's skipped refreshes (a plugin's
+    // OnUpdateImGui before it calls request_ui_refresh, a script's mq.imgui window, an imgui hook): every routine
+    // refresh paints, as before refreshes could be skipped, so a window it opens from one call to the next is not
+    // late.
+    bool draws_every_refresh() const;
     // Before the connection goes: the plugins unload, the scripts stop.
     bool world_wanted() const; // NativePlugins::world_wanted
     void world_frame(HailstoneWorldFrame frame, plugin::WorldQueries queries);

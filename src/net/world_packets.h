@@ -103,6 +103,10 @@ struct CharCreate {
 AppPacket encode(const CharCreate& v);
 std::optional<CharCreate> decode_char_create(const AppPacket& p);
 
+inline constexpr std::uint16_t kOpServiceEndpointText = 0x03d9;
+using ServiceEndpointText = std::array<std::string, 16>;
+std::optional<ServiceEndpointText> decode_service_endpoint_text(const AppPacket& p);
+
 // OP_CharacterCreateRequest: the client sends it empty (make_empty); world
 // answers with the combination and stat tables it validates OP_CharacterCreate
 // against (world/client.cpp HandleCharacterCreateRequestPacket; DB tables
@@ -127,6 +131,7 @@ struct CharCreateData {
 };
 AppPacket encode(const CharCreateData& v); // server direction, for tests
 std::optional<CharCreateData> decode_char_create_data(const AppPacket& p);
+std::optional<std::vector<CharCreateCombo>> decode_race_change_options(const AppPacket& p);
 
 // World's validation of OP_CharacterCreate (CheckCharCreateInfoSoF): the
 // (class, race, deity, start_zone) combination must be listed, and each stat
@@ -259,6 +264,8 @@ struct ChatServerInfo {
     std::string character;
     char connection_type = 0; // EQ::versions::ucs* letter
     std::string mail_key;     // 8 hex digits
+
+    bool operator==(const ChatServerInfo&) const = default;
 };
 std::optional<ChatServerInfo> decode_chat_server(const AppPacket& p);
 
@@ -273,5 +280,46 @@ std::optional<ZoneServerInfo> decode_zone_server_info(const AppPacket& p);
 // OP_ZoneUnavail: zone short name in the first 16 bytes.
 std::optional<std::string> decode_zone_unavail(const AppPacket& p);
 
+inline constexpr std::uint16_t kOpCharacterStillInZone = 0x4dd5;
+inline constexpr std::uint16_t kOpWorldInvalidLogin = 0x7fd2;
+inline constexpr std::uint16_t kOpEntryLevelTooHigh = 0x0682;   // DoCharacterSelection: eqstr 5122 (a trial account's level cap)
+inline constexpr std::uint16_t kOpEntryCharacterInaccessible = 0x099e; // eqstr 5981 ("Illegal character" in ProcessGame's log)
+inline constexpr std::uint16_t kOpZonePlayerRejected = 0x30b4;
+inline constexpr std::uint16_t kOpEntryRaceUnavailable = 0x69d4; // u32; 0: eqstr 5118 (the race needs an expansion)
+inline constexpr std::uint16_t kOpZoneAddPlayerRejected = 0x6a0d;
+inline constexpr std::uint16_t kOpZoneDisconnect = 0x16ce;
+inline constexpr std::uint16_t kOpPetitionQueueUpdate = 0x1901;
+inline constexpr std::uint16_t kOpPendingZoneAssignment = 0x74fb;
+inline constexpr std::uint16_t kOpZoneTransfer = 0x5052;
+inline constexpr std::uint16_t kOpQuitCharacterSelect = 0x2414;
+inline constexpr std::uint16_t kOpAccountSessionKick = 0x40e5;
+inline constexpr std::uint16_t kOpLogoutPlayer = 0x03a4;
+inline constexpr std::uint16_t kOpPlayerIdleStatus = 0x5968;
+
+std::optional<std::uint32_t> decode_selected_zone_unavailable(const AppPacket& p);
+std::optional<std::uint32_t> decode_pending_zone_assignment(const AppPacket& p);
+
+struct ZoneTransfer {
+    std::uint16_t zone = 0, instance = 0;
+    float y = 0, x = 0, z = 0;
+    std::int32_t heading = 0;
+    std::uint32_t reason = 0;
+};
+std::optional<ZoneTransfer> decode_zone_transfer(const AppPacket& p);
+
+struct PetitionQueueUpdate {
+    std::uint32_t number = 0;
+    std::uint32_t priority = 0;
+    std::int32_t status = 0;
+    std::uint32_t sent_at = 0;
+    std::string account, assigned_to;
+    std::uint32_t queue_total = 0;
+    std::string character;
+};
+std::optional<PetitionQueueUpdate> decode_petition_queue_update(const AppPacket& p);
+
+inline constexpr std::size_t kAccountSessionKickReplySize = 72;
+AppPacket encode_account_session_kick_reply(bool allow);
+AppPacket encode_player_idle_status(bool idle);
 
 } // namespace hailstone::net

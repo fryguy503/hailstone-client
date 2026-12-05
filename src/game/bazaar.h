@@ -17,12 +17,16 @@
 #include <string_view>
 #include <vector>
 
+#include <glm/glm.hpp>
+
 #include "core/ini_file.h"
 #include "game/inventory.h"
 #include "net/item_packets.h"
 #include "net/market_packets.h"
 
 namespace hailstone::game {
+
+struct ObjectShape;
 
 // EQWorldData_IsBazaarZone @0x7dc6c0: the zone table's flag 0x10000000, which
 // only The Bazaar (151) has.
@@ -41,6 +45,9 @@ inline constexpr std::uint8_t kBagTraderSatchel = 51; // ItemBase_GetContainerTy
 // 0x5101b0 (the trader spot test of 0x4431a0): the switch's type (EQSwitch +0x26) is 0x99 or 0x9b, the
 // bazaar's trader stalls (0x9a is not one).
 inline bool is_trader_stall(std::uint8_t switch_type) { return switch_type == 0x99 || switch_type == 0x9b; }
+// The front of a live stall rug can coincide with the static floor or lie under a decorative mat.
+bool trader_stall_at_feet(std::uint8_t switch_type, const ObjectShape& shape, const glm::mat4& inverse,
+                         const glm::vec3& feet);
 
 // The [ItemToSell] key of an item in the BZR ini (CBazaarWnd_ReadTraderItemFromIni
 // @0x63a6c0): the item id, or "<id>:<charges>" for an item with a click

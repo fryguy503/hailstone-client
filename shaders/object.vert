@@ -23,6 +23,7 @@ layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec2 in_uv;
 layout(location = 3) in vec4 in_color;
+layout(location = 4) in vec4 in_tangent; // assets/mesh_tangents.h: xyz the texture's u, w the handedness; 0: none
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_world;
@@ -30,6 +31,7 @@ layout(location = 2) out float v_fog;
 layout(location = 3) out vec3 v_normal; // world space (the modern lighting, object.frag)
 layout(location = 4) out vec4 v_now;    // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 5) out vec4 v_then;   // and the last frame's
+layout(location = 6) out vec4 v_tangent; // in the world (lighting.glsl tangent_frame)
 
 #define MOTION_SET 1
 #include "motion.glsl"
@@ -52,6 +54,12 @@ float fog_factor(vec3 p) {
 void main() {
     vec4 world = models[pc.instance] * vec4(in_position, 1.0);
     v_normal = mat3(models[pc.instance]) * in_normal;
+    // The tangent by the placement itself (not the normal's matrix), its handedness turned where the placement mirrors.
+    mat3 placed = mat3(models[pc.instance]);
+    vec3 t = placed * in_tangent.xyz;
+    v_tangent = abs(in_tangent.w) > 0.5 && dot(t, t) > 0.0
+        ? vec4(normalize(t), determinant(placed) < 0.0 ? -in_tangent.w : in_tangent.w)
+        : vec4(0.0);
     v_uv = in_uv;
     v_world = world.xyz;
     v_fog = fog_factor(world.xyz);

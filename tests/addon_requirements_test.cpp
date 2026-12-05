@@ -373,10 +373,10 @@ TEST_CASE("addon requirements: a required script is found whatever its case, as 
     // The registry's name is the add-on's own folder: another spelling is the folder the loader would start only
     // where the file system folds case.
     CHECK(required_script_found(scratch.path(), "HELPER") ==
-          std::filesystem::exists(scratch.path() / "scripts" / "HELPER"));
+          std::filesystem::exists(scratch.path() / "scripts" / "lua" / "HELPER"));
     CHECK_FALSE(required_script_found(scratch.path(), "absent"));
     // A folder whose name differs only in case: the loader takes the exact (lower-case) one, never MixedCase's.
-    if (std::filesystem::exists(scratch.path() / "scripts" / "mixedcase")) {
+    if (std::filesystem::exists(scratch.path() / "scripts" / "lua" / "mixedcase")) {
         MESSAGE("case-insensitive file system: two folders differing only in case cannot exist");
         return;
     }
@@ -390,7 +390,7 @@ TEST_CASE("addon requirements: a required script is found whatever its case, as 
     a.startable = false;
     auto problems = addon_requirement_problems(r, {a});
     REQUIRE(problems.size() == 1);
-    CHECK(problems[0].message.find("scripts/MixedCase") != std::string::npos);
+    CHECK(problems[0].message.find("scripts/lua/MixedCase") != std::string::npos);
     a.kind = AddonKind::Plugin; // only scripts are looked up by a lower-cased name
     CHECK(addon_requirement_problems(r, {a}).empty());
 }
@@ -531,8 +531,8 @@ TEST_CASE("addon requirements: naming a repository never lifts caps, so a forged
     test::ScratchDir scratch("forged_registry");
     const fs::path data = scratch.path();
     const std::string own = "-- the player's own script\nmq.cmd('/say hi')\n";
-    fs::create_directories(data / "scripts" / "mine");
-    std::ofstream(data / "scripts" / "mine" / "init.lua", std::ios::binary) << own;
+    fs::create_directories(data / "scripts" / "lua" / "mine");
+    std::ofstream(data / "scripts" / "lua" / "mine" / "init.lua", std::ios::binary) << own;
     fs::create_directories(addons_dir(data));
     std::vector<InstalledAddon> forged;
     for (const char* source : {"owner/needed", "owner/allowed", "owner/suggested"}) {

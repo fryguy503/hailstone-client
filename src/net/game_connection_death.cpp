@@ -186,6 +186,7 @@ void GameConnection::handle_death(const Death& d) {
         respawn_spawn_pending_ = false;
         respawn_placement_.reset();
         death_tip_pending_ = true; // 0x531730: CEverQuest +0x39580 = 1 (the death tip at the next zone-in)
+        reset_server_movement();
         pstatus_.dead = true;
         invalidate_interaction_context();
         pstatus_.owner_status = 4;
@@ -384,7 +385,7 @@ void GameConnection::send_zone_line_position(glm::vec3 position) {
 }
 
 void GameConnection::move_to_zone(const game::MoveToZoneCall& m) {
-    if (state_ != ConnectionState::InZone || zone_change_pending_ || !zone_session_) return;
+    if (!in_zone_before_exit() || zone_change_pending_ || !zone_session_) return;
     ZoneChange z;
     z.char_name = character_;
     z.zone_id = static_cast<std::uint16_t>(m.zone & 0xffff);
@@ -403,7 +404,7 @@ void GameConnection::move_to_zone(const game::MoveToZoneCall& m) {
 
 void GameConnection::send_teleport_index_request(std::int32_t zone_point) {
     waiting_for_port_ = true;
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     ByteWriter w;
     w.le(static_cast<std::uint32_t>(zone_point));
     send_zone(AppPacket(game::kOpTeleportIndex, w.take()));

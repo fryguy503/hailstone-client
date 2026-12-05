@@ -105,6 +105,7 @@ struct SpellEmitterRequest {
     // Hailstone: an effect the server plays on a spawn (app/actor_emitters.h start_effect). It belongs to the effect
     // list, not to the actor's own mesh emitters, so rebuilding those (stop_actors) leaves it running.
     bool server_effect = false;
+    float shape_scale = 1.0f;
 };
 
 // An actor a stage can place emitters on.
@@ -233,6 +234,7 @@ struct Emitter {
     // Its particles are set from outside (set_still) and drawn as they are: no emission, no ageing.
     bool still = false;
     float scale = 1.0f; // the caller's scale (+0x88)
+    float shape_scale = 1.0f;
     float density = 1.0f, opacity = 1.0f;
     float duration = 0.0f;
     double age = 0.0; // s since it was made (a fixture's runs for hours)
@@ -287,7 +289,8 @@ public:
     // (emitter_duration_seconds), so an EDD definition without a duration of
     // its own (an environment emitter, duration 0) holds a lifetime's worth of
     // particles, not one tick's. Returns false for a definition index out of range.
-    bool add_fixture(std::size_t definition, const glm::mat4& node_world, std::uint32_t key = 0);
+    bool add_fixture(std::size_t definition, const glm::mat4& node_world, std::uint32_t key = 0,
+                     std::int32_t lifetime_ms = 0, float density = 1.0f);
     // The viewer's position for the distance-scaled emission rate
     // (emission_distance_factor); nullopt (the default) emits at full rate.
     void set_viewer(std::optional<glm::vec3> viewer) { viewer_ = viewer; }

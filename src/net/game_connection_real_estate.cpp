@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <format>
 #include <string>
 
 #include "core/log.h"
@@ -42,6 +43,33 @@ bool GameConnection::handle_real_estate(const AppPacket& p) {
     };
     auto changed = [this] { ++re_ui_.changes; };
     switch (p.opcode) {
+    case kOpRePlacementUpdate: {
+        const auto update = decode_re_placement_update(p);
+        if (!update) return bad();
+        if (in_zone_before_exit() && !zone_change_pending_) placement_.update_pending_item(*update);
+        return true;
+    }
+    case kOpReAnchorOffer: {
+        const auto offer = decode_re_anchor_offer(p);
+        if (!offer) return bad();
+        if (!in_zone_before_exit() || zone_change_pending_) return true;
+        discard_questions([](const Confirmation& c) { return c.id == kConfirmReAnchor; });
+        std::string destination;
+        if (offer->guild_anchor()) {
+            destination = offer->destination.empty() ? "a guild housing anchor"
+                : std::format("the housing anchor for guild {}", offer->destination);
+        } else {
+            destination = offer->destination.empty() ? "a personal housing anchor"
+                : std::format("a personal housing anchor in {}", offer->destination);
+        }
+        std::string prompt = std::format("{} offers to teleport you to {}. Accept?", offer->caster, destination);
+        Confirmation question{kConfirmReAnchor, std::move(prompt), {}, ItemSlot::invalid(),
+                              accept_re_anchor_offer(*offer)};
+        question.timeout_ms = 30000;
+        question.plain_text = true;
+        ask(std::move(question));
+        return true;
+    }
     case kOpReNop1:
     case kOpReNop2: return true;
     case kOpReCatalog: {
@@ -361,17 +389,17 @@ void GameConnection::real_estate_command(std::string_view args) {
 
 void GameConnection::re_search(std::uint32_t subtype, std::uint32_t id, std::string_view s0, std::string_view s1,
                                std::string_view s2, std::uint8_t flag) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_search(subtype, id, s0, s1, s2, flag));
 }
 
 void GameConnection::re_travel(std::uint32_t id, std::uint32_t secondary) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_travel(id, secondary));
 }
 
 void GameConnection::re_plot_select(std::uint32_t plot) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_plot_select(plot));
 }
 
@@ -410,7 +438,7 @@ bool GameConnection::re_can_purchase(std::uint32_t re, bool verbose) {
 
 void GameConnection::re_purchase(std::uint32_t price_key, std::uint32_t upkeep_key) {
     // CRealEstatePurchaseWnd's Purchase: 0x45be {the plot, the price and upkeep combos' keys}; the window hides.
-    if (state_ != ConnectionState::InZone || !re_can_purchase(re_ui_.purchase_re, true)) return;
+    if (!in_zone_before_exit() || !re_can_purchase(re_ui_.purchase_re, true)) return;
     send_zone(encode_re_purchase(re_ui_.purchase_re, price_key, upkeep_key));
     real_estate_.set_pending(static_cast<std::uint32_t>(now_ms()));
     set_real_estate_window(ReWindow::Purchase, false);
@@ -446,7 +474,7 @@ bool GameConnection::re_can_sell(bool verbose) {
 
 void GameConnection::re_sell() {
     // The confirm (eqstr 7634) is the window's; Yes sends 0x792c for the current estate.
-    if (state_ != ConnectionState::InZone || !re_can_sell(true)) return;
+    if (!in_zone_before_exit() || !re_can_sell(true)) return;
     send_zone(encode_re_sell(real_estate_.occupancy().current));
 }
 
@@ -471,7 +499,7 @@ bool GameConnection::re_can_transfer(bool verbose) {
 
 void GameConnection::re_transfer(std::uint32_t target, const std::string& name) {
     // RealEstate_SendTransferPlot @0x5b1470: 0x507f {the current estate, the target's name at +0x6c}.
-    if (state_ != ConnectionState::InZone || !re_can_transfer(true)) return;
+    if (!in_zone_before_exit() || !re_can_transfer(true)) return;
     auto t = world_.spawns.find(world_.target_id);
     if (t == world_.spawns.end()) return;
     // Hailstone: only to the player the question named. The original reads the target at the Yes, so a target
@@ -484,14 +512,14 @@ void GameConnection::re_transfer(std::uint32_t target, const std::string& name) 
 }
 
 void GameConnection::re_opt_out(bool opt_out) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_opt_out(real_estate_.occupancy().yard, opt_out));
 }
 
 void GameConnection::re_escrow(ReEscrowAction action, std::vector<ReEscrow::Entry> entries) {
     // CRealEstateManageWnd::SendEscrowFromCursor @0x741ee0: for the yard, and only an owned one (0x5b41d0). A
     // deposit with no entries given takes the cursor's coin (one denomination, platinum first) and empties it.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     std::uint32_t yard = real_estate_.occupancy().yard;
     if (!real_estate_.already_owned(yard)) return;
     if (action == ReEscrowAction::Deposit && entries.empty()) {
@@ -509,22 +537,22 @@ void GameConnection::re_escrow(ReEscrowAction action, std::vector<ReEscrow::Entr
 
 void GameConnection::re_save_access(std::uint32_t re, const ReAccess& access) {
     // CRealEstateManageWnd_SendQueuedUpdates @0x747ed0: 0x3146 per edited estate.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_access_save(re, access));
 }
 
 void GameConnection::re_to_storage(std::string_view key, std::uint32_t re, std::uint32_t item, std::uint32_t destination) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_to_storage(key, re, item, destination));
 }
 
 void GameConnection::re_to_inventory(std::string_view key, std::uint32_t re, std::uint32_t item) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_to_inventory(key, re, item));
 }
 
 void GameConnection::re_set_upkeep(std::uint32_t key) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     ReEscrow v;
     v.action = static_cast<std::uint32_t>(ReEscrowAction::SetUpkeep);
     v.re = real_estate_.occupancy().yard;
@@ -533,28 +561,28 @@ void GameConnection::re_set_upkeep(std::uint32_t key) {
 }
 
 void GameConnection::re_item_op(std::uint16_t op, std::uint32_t re, std::uint32_t item, std::uint32_t param) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(op == kOpReMenu5 ? encode_re_menu5(re, item) : encode_re_item_op(op, re, item, param));
 }
 
 void GameConnection::re_store_all() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_store_all());
 }
 
 void GameConnection::re_pack_crate(bool pack) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_pack_crate(pack));
 }
 
 void GameConnection::re_inspect(std::uint32_t re, std::uint32_t item) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_inspect(re, item));
 }
 
 void GameConnection::re_request_menu(std::string_view key, std::uint32_t re, std::uint32_t item, std::int32_t x,
                                      std::int32_t y, std::uint32_t f2f8) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode_re_menu_request(key, re, item, x, y, f2f8));
 }
 
@@ -562,7 +590,7 @@ bool GameConnection::re_request_placed_menu(std::uint32_t re, std::uint32_t item
                                             float actor_radius, std::int32_t x, std::int32_t y) {
     // CEverQuest::RMouseUp (not while placing): the player's +0x64.. and height; 0x542a90's body.
     const game::Spawn* me = world_.player();
-    if (!me || placement_.active() || state_ != ConnectionState::InZone) return false;
+    if (!me || placement_.active() || !in_zone_before_exit()) return false;
     if (!game::placed_menu_in_reach(actor, actor_radius, position_, me->heights.height, re, real_estate_.occupancy().current))
         return false;
     send_zone(encode_re_menu_request(re, item, x, y));
@@ -581,7 +609,7 @@ bool GameConnection::re_request_npc_item_menu(std::uint32_t spawn_id, std::int32
     // here the menu always).
     auto ids = re_npc_item(spawn_id);
     auto sp = world_.spawns.find(spawn_id);
-    if (!ids || sp == world_.spawns.end() || state_ != ConnectionState::InZone) return false;
+    if (!ids || sp == world_.spawns.end() || !in_zone_before_exit()) return false;
     if (!game::npc_item_menu_in_reach(sp->second.position, position_, ids->first, real_estate_.occupancy().current))
         return false;
     send_zone(encode_re_menu_request(ids->first, ids->second, x, y));
@@ -592,7 +620,7 @@ bool GameConnection::re_place_cursor_item(std::int32_t x, std::int32_t y) {
     // CEverQuest::LMouseUp @0x5388xx: a placeable item (ItemBase_IsPlaceable), unless (no current estate or Shift)
     // and wearable: then the request, or nothing while one is pending.
     const Item* held = inventory().cursor();
-    if (!held || held->placeable_flags() == 0 || state_ != ConnectionState::InZone || placement_.active()) return false;
+    if (!held || held->placeable_flags() == 0 || !in_zone_before_exit() || placement_.active()) return false;
     if (real_estate_.pending()) return true;
     RePlaceRequest q;
     q.key = held->serial.empty() ? std::string("0000000000000000") : held->serial;
@@ -607,7 +635,7 @@ bool GameConnection::re_place_cursor_item(std::int32_t x, std::int32_t y) {
 void GameConnection::re_place_row(const std::string& serial, std::uint32_t re, std::uint32_t item, std::int32_t x,
                                   std::int32_t y) {
     // CRealEstateItemsWnd's Place on a row of container type 0x0e: the row's serial and ids, the index -1s.
-    if (state_ != ConnectionState::InZone || real_estate_.pending()) return;
+    if (!in_zone_before_exit() || real_estate_.pending()) return;
     RePlaceRequest q;
     q.key = serial;
     q.re = re;
@@ -639,7 +667,7 @@ void GameConnection::placement_update(const glm::vec3& world, const glm::vec3& l
 
 bool GameConnection::placement_click(const glm::vec3& box_a, const glm::vec3& box_b) {
     // The listener's slot 2 (Send_Opcode_0x711a): only with a valid code; RealEstateManagerClient_SetRequestPending.
-    if (!placement_.active() || state_ != ConnectionState::InZone || real_estate_.pending()) return false;
+    if (!placement_.active() || !in_zone_before_exit() || real_estate_.pending()) return false;
     auto p = placement_.confirm(box_a, box_b);
     if (!p) return false;
     send_zone(std::move(*p));

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 
 #include "core/log.h"
 #include "game/coords.h"
@@ -27,48 +28,95 @@ bool GameConnection::dz_is_leader() const {
            same_name(expedition_.info.leader, character_);
 }
 
+bool GameConnection::kick_players_available(KickPlayersScope scope) const {
+    if (!in_zone_before_exit() || character_.empty()) return false;
+    if (scope == KickPlayersScope::Expedition) return dz_is_leader();
+    return tasks_.find(game::kTaskTypeShared, 0) && shared_task_is_leader();
+}
+
+void GameConnection::request_kick_players(KickPlayersScope scope) {
+    if (!kick_players_available(scope)) return;
+    const bool expedition = scope == KickPlayersScope::Expedition;
+    const auto& name = expedition ? expedition_.info.name : tasks_.find(game::kTaskTypeShared, 0)->title;
+    Confirmation prompt;
+    prompt.id = expedition ? kConfirmKickExpedition : kConfirmKickSharedTask;
+    const auto same_prompt = [&](const Confirmation& other) { return other.id == prompt.id; };
+    if ((confirmation_ && same_prompt(*confirmation_)) ||
+        std::any_of(confirm_queue_.begin(), confirm_queue_.end(), same_prompt)) return;
+    prompt.text = expedition ? "Remove everyone, including you, from the expedition"
+                             : "End the shared task and remove everyone, including you";
+    if (!name.empty()) prompt.text += expedition ? " \"" + name + "\"" : " from \"" + name + "\"";
+    prompt.text += "?";
+    prompt.plain_text = true;
+    prompt.timeout_ms = 10000;
+    prompt.data = expedition ? expedition_assignment_revision_ : tasks_.shared_assignment_revision;
+    ask(std::move(prompt));
+}
+
+void GameConnection::confirm_kick_players(const Confirmation& confirmation) {
+    const bool expedition = confirmation.id == kConfirmKickExpedition;
+    const auto scope = expedition ? KickPlayersScope::Expedition : KickPlayersScope::SharedTask;
+    const auto current = [this, &confirmation, expedition, scope] {
+        const auto revision = expedition ? expedition_assignment_revision_ : tasks_.shared_assignment_revision;
+        return confirmation.data == revision && kick_players_available(scope);
+    };
+    send_zone(encode_kick_players(character_, scope), true, current);
+}
+
 std::vector<glm::vec3> GameConnection::compass_points() const {
     std::vector<glm::vec3> v;
     for (const auto& c : expedition_.compass) v.push_back(c.at);
     // EQEmu sets the compass only when the adventure's way in is in this zone; the packet's x, y are already
     // zone-file order (it swaps the server's).
     if (adventure_.data.assigned && adventure_.data.compass) v.push_back({adventure_.data.x, adventure_.data.y, adventure_.data.z});
-    if (path_.active() && !path_.points().empty()) v.push_back(path_.points().front()); // the path's destination end
+    if (const auto& path = find_path(); !path.empty()) v.push_back(path.front()); // the path's destination end
     if (task_compass_) v.push_back(task_compass_->position); // the task NPC (0x76ff70)
     return v;
 }
 
 void GameConnection::dz_add_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone && !name.empty()) send_zone(encode_dz_add_player(name));
+    if (in_zone_before_exit() && !name.empty()) send_zone(encode_dz_add_player(name));
 }
 
 void GameConnection::dz_remove_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone && !name.empty()) send_zone(encode_dz_remove_player(name));
+    if (in_zone_before_exit() && !name.empty()) send_zone(encode_dz_remove_player(name));
 }
 
 void GameConnection::dz_make_leader(const std::string& name) {
-    if (state_ == ConnectionState::InZone && !name.empty()) send_zone(encode_dz_make_leader(name));
+    if (in_zone_before_exit() && !name.empty()) send_zone(encode_dz_make_leader(name));
 }
 
 void GameConnection::dz_swap_player(const std::string& add, const std::string& remove) {
-    if (state_ == ConnectionState::InZone && !add.empty() && !remove.empty()) send_zone(encode_dz_swap_player(add, remove));
+    if (in_zone_before_exit() && !add.empty() && !remove.empty()) send_zone(encode_dz_swap_player(add, remove));
 }
 
 void GameConnection::dz_quit() {
-    if (state_ == ConnectionState::InZone && expedition_.info.assigned) send_zone(encode_dz_quit());
+    if (in_zone_before_exit() && expedition_.info.assigned) send_zone(encode_dz_quit());
 }
 
 void GameConnection::dz_list_timers() {
-    if (state_ == ConnectionState::InZone) send_zone(encode_dz_list_timers());
+    if (in_zone_before_exit()) send_zone(encode_dz_list_timers());
 }
 
 void GameConnection::dz_player_list() {
-    if (state_ == ConnectionState::InZone && expedition_.info.assigned) send_zone(encode_dz_player_list());
+    if (in_zone_before_exit() && expedition_.info.assigned) send_zone(encode_dz_player_list());
+}
+
+std::optional<std::uint32_t> GameConnection::dz_entrance_switch() const {
+    if (!in_zone_before_exit() || !expedition_.info.assigned) return std::nullopt;
+    std::optional<std::uint32_t> found;
+    for (const auto& point : expedition_.compass) {
+        if (point.type != 1 || point.switch_id == 0 || point.switch_id == std::numeric_limits<std::uint32_t>::max())
+            continue;
+        if (found && *found != point.switch_id) return std::nullopt;
+        found = point.switch_id;
+    }
+    return found;
 }
 
 void GameConnection::dz_choose_zone(int index) {
     auto& c = expedition_.choices;
-    if (index >= 0 && index < static_cast<int>(c.size()) && state_ == ConnectionState::InZone)
+    if (index >= 0 && index < static_cast<int>(c.size()) && in_zone_before_exit())
         send_zone(encode_dz_choose_zone_reply(c[static_cast<std::size_t>(index)]));
     c.clear();
 }
@@ -77,7 +125,7 @@ void GameConnection::answer_dz_invite(bool accept) {
     if (!expedition_.invite) return;
     DzInvite inv = std::move(*expedition_.invite);
     expedition_.invite.reset();
-    if (state_ == ConnectionState::InZone) send_zone(encode_dz_invite_response(inv, accept));
+    if (in_zone_before_exit()) send_zone(encode_dz_invite_response(inv, accept));
 }
 
 void GameConnection::handle_dz(Op op, const AppPacket& p) {
@@ -86,6 +134,10 @@ void GameConnection::handle_dz(Op op, const AppPacket& p) {
     case Op::DzExpeditionInfo:
         if (auto v = decode_dz_info(p)) {
             bool fresh = v->assigned && !e.info.assigned;
+            if (e.info.assigned && (!v->assigned || v->name != e.info.name))
+                std::erase_if(e.compass, [](const DzCompassPoint& point) { return point.type == 1; });
+            if (v->assigned != e.info.assigned || v->name != e.info.name)
+                ++expedition_assignment_revision_;
             e.info = std::move(*v);
             if (!e.info.assigned) {
                 e.members.clear();
@@ -96,6 +148,7 @@ void GameConnection::handle_dz(Op op, const AppPacket& p) {
         }
         break;
     case Op::DzExpeditionInvite:
+        if (zone_exit_ != ZoneExit::None) break;
         if (auto v = decode_dz_invite(p)) {
             if (e.invite) send_zone(encode_dz_invite_response(*e.invite, false)); // a newer one replaces it
             std::string text = v->inviter + " invites you to join the expedition " + v->expedition; // this client's line
@@ -153,8 +206,21 @@ void GameConnection::handle_dz(Op op, const AppPacket& p) {
 // ---------------------------------------------------------------- commands
 
 bool GameConnection::dz_command(std::string_view h, const std::string& args) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     std::string_view rest = args;
+    if (h == "Cmd_kickplayers") {
+        const auto type = game::next_cmd_arg(rest);
+        const bool expedition = same_name(type, "exp");
+        if ((!expedition && !same_name(type, "task")) || !game::next_cmd_arg(rest).empty()) {
+            ui_message("Usage: /kickplayers exp or /kickplayers task");
+            return true;
+        }
+        const auto scope = expedition ? KickPlayersScope::Expedition : KickPlayersScope::SharedTask;
+        if (kick_players_available(scope)) request_kick_players(scope);
+        else ui_message(expedition ? "Only the expedition leader can remove everyone from the expedition."
+                                   : "Only the shared-task leader can end the shared task for everyone.");
+        return true;
+    }
     if (h == "Cmd_dzhelp") {
         // Cmd_dzhelp @0x4ec890: seven help lines.
         for (std::uint32_t id : {0xdd1u, 0xdd0u, 0xdcfu, 0xdcbu, 0xdccu, 0xdcdu, 0xdceu}) system(id);

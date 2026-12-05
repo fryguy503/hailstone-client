@@ -30,7 +30,8 @@ struct Option {
 
 struct Rect {
     std::array<lua_Number, 4> xywh{};
-    std::uint64_t frame = 0;
+    std::uint64_t frame = 0; // LuaUi's frame stamp when published (or when its window was last kept)
+    std::string window;      // the Lua window that published it
 };
 
 struct Descriptor {

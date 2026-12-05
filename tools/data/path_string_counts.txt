@@ -1,6 +1,6 @@
 # path::string() and generic_string() calls per file (tools/check_path_strings.py): `<count> <file>` per line.
 # Counts only go down (tools/check_path_strings.py --update lowers them). New code uses core/path_utf8.h.
-6 src/app/actions_ui.cpp
+2 src/app/actions_ui.cpp
 2 src/app/actions_ui_sets.cpp
 19 src/app/addon_install.cpp
 7 src/app/addon_manager.cpp
@@ -16,8 +16,6 @@
 1 src/app/client_app_zone.cpp
 5 src/app/lua_ui.cpp
 1 src/app/lua_ui_chat.cpp
-1 src/app/lua_ui_mail.cpp
-2 src/app/lua_ui_map.cpp
 1 src/app/lua_ui_pregame.cpp
 1 src/app/lua_ui_scripts.cpp
 8 src/app/main.cpp
@@ -40,10 +38,9 @@
 5 src/core/shared_file_cache.cpp
 3 src/game/map_files.cpp
 1 src/mq/lua_hailstone.cpp
-22 src/mq/lua_mq.cpp
+12 src/mq/lua_mq.cpp
 3 src/nav/zone_nav.cpp
-2 src/net/game_connection_bank.cpp
-1 src/net/game_connection_items.cpp
+1 src/net/game_connection_bank.cpp
 5 src/net/game_connection_social.cpp
 6 src/net/server_files.cpp
 2 src/platform/crash_log.cpp

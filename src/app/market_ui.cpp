@@ -20,7 +20,7 @@ MarketUi::MarketUi() {
 }
 
 void MarketUi::draw(net::GameConnection& conn, bool dev_windows) {
-    if (conn.state() != net::ConnectionState::InZone) return;
+    if (!conn.in_zone_before_exit()) return;
     // Each window here is off while its stock Lua window (ui/<pack>) stands in for it.
     using ui::lua::replaces;
 
@@ -70,7 +70,7 @@ void MarketUi::draw(net::GameConnection& conn, bool dev_windows) {
 }
 
 void MarketUi::draw_confirmation_fallback(net::GameConnection& conn) {
-    if (conn.state() != net::ConnectionState::InZone) return;
+    if (!conn.in_zone_before_exit()) return;
     const auto& c = conn.confirmation();
     if (!c || ui::lua::replaces("ConfirmationDialogBox")) return;
     if (ImGui::Begin("Confirm###market_confirm")) {

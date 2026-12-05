@@ -61,6 +61,10 @@ STOCK_ROF2_ADDITIONS = (
     ("MonsterMissionAbility", 0x34F4), ("MonsterMissionItem", 0x5F08),
     ("MonsterMissionSelect", 0x4EEA), ("MonsterMissionAssignment", 0x2E8D), ("MonsterMissionResult", 0x5A67),
     ("SetBodyType", 0x2115),
+    ("GuildDirectoryNameUpdate", 0x2DCB), ("GuildIdReassignment", 0x5E04),
+    ("GuildCreationResult", 0x6F22), ("GuildNeighborhoodCreated", 0x1D3C),
+    ("GuildPeaceResult", 0x2F3E), ("GuildWarResult", 0x6718),
+    ("GuildBannerPulledUp", 0x3651), ("GuildBannerPlanted", 0x72D3),
 )
 
 

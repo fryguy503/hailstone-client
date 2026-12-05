@@ -30,6 +30,7 @@
 #include "core/atomic_file.h"
 #include "core/binary_measurement.h"
 #include "core/frame_sections.h"
+#include "core/ui_revision.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 #include "core/process_serial.h"
@@ -248,6 +249,13 @@ struct NativePlugins::Impl {
     NativePlugins* self = nullptr;
     Hooks::Owner owner = 0;
     std::vector<std::unique_ptr<Loaded>> loaded;
+    // list_job's hashes, by file, while its size and time stay the same (list_from keeps them).
+    struct ListedHash {
+        std::uintmax_t size = 0;
+        fs::file_time_type time{};
+        Sha256Digest hash{};
+    };
+    mutable std::map<fs::path, ListedHash> listed_hashes;
     WorldGeometryHost world_geometry;
     Hooks::Owner world_callback_owner = 0;
     WorldPlacementHost world_placement;
@@ -402,6 +410,7 @@ struct Loaded {
     bool read_denied = false;   // ... HAILSTONE_CAP_READ (the readers)
     bool web_denied = false;    // ... HAILSTONE_CAP_WEB (web_*)
     std::atomic<bool> thread_warned{false}; // said once that it called the host from another thread
+    bool asks_ui_refresh = false; // it called request_ui_refresh: its OnUpdateImGui may skip routine refreshes
     // write_chat / write_chat_color from one of its own threads (not a lent one): shown at the next pulse, in order,
     // as MacroQuest's WriteChatColor posts a line from another thread to its main thread. Any of its threads may add.
     struct QueuedChat {
@@ -1063,6 +1072,18 @@ int h_frame_section(void* h, const char* name, float ms) {
         }
     }
     core::frame_sections::add(it->second, std::min(ms, 60000.0f));
+    return 1;
+}
+
+// A kept drawing's repaint (core/ui_revision.h request_refresh_by). The client's thread only, as every host function:
+// the plugin's capabilities and its record are not safe to read from another (a timer of its own asks from its next
+// callback instead).
+int h_request_ui_refresh(void* h, std::uint32_t delay_ms) {
+    Loaded& l = Loaded::of(h);
+    if (!l.can(kCapUi)) return 0;
+    l.asks_ui_refresh = true; // (NativePlugins::draws_every_refresh)
+    const auto delay = std::chrono::milliseconds(std::min<std::uint32_t>(delay_ms, 60000));
+    core::ui_revision::request_refresh_by(std::chrono::steady_clock::now() + delay);
     return 1;
 }
 
@@ -3589,16 +3610,42 @@ NativePlugins::~NativePlugins() {
     if (impl_->env.hooks) impl_->env.hooks->remove(impl_->owner);
 }
 
-std::vector<NativePlugins::Info> NativePlugins::list() const {
+std::vector<NativePlugins::Info> NativePlugins::list() const { return list_from(list_job()()); }
+
+std::function<std::vector<NativePlugins::Listed>()> NativePlugins::list_job() const {
+    return [dirs = impl_->dirs(), known = impl_->listed_hashes] {
+        std::vector<Listed> out;
+        for (const auto& file : plugin_files(dirs)) {
+            Listed l;
+            l.name = plugin_name(file);
+            // A name found again is shadowed by the first (the server's folder comes first): load would not pick it.
+            if (std::any_of(out.begin(), out.end(), [&](const Listed& o) { return iequal(o.name, l.name); })) continue;
+            l.file = file;
+            std::error_code ec;
+            l.size = fs::file_size(file, ec);
+            if (!ec) l.time = fs::last_write_time(file, ec);
+            if (!ec) {
+                if (auto it = known.find(file); it != known.end() && it->second.size == l.size && it->second.time == l.time)
+                    l.hash = it->second.hash;
+                else if (auto bytes = read_file(file))
+                    l.hash = sha256(*bytes);
+            }
+            out.push_back(std::move(l));
+        }
+        return out;
+    };
+}
+
+std::vector<NativePlugins::Info> NativePlugins::list_from(const std::vector<Listed>& listed) const {
     std::vector<Info> out;
-    for (const auto& file : plugin_files(impl_->dirs())) {
+    for (const Listed& e : listed) {
         Info i;
-        i.name = plugin_name(file);
-        // A name found again is shadowed by the first (the server's folder comes first): load would not pick it.
-        if (std::any_of(out.begin(), out.end(), [&](const Info& o) { return iequal(o.name, i.name); })) continue;
-        i.file = file;
-        if (auto bytes = read_file(file)) {
-            Sha256Digest h = sha256(*bytes);
+        i.name = e.name;
+        i.file = e.file;
+        if (e.hash) {
+            const Sha256Digest& h = *e.hash;
+            impl_->listed_hashes[e.file] = {e.size, e.time, h};
+            const fs::path& file = e.file;
             i.sha256 = to_hex(h);
             i.caps = impl_->env.policy ? impl_->env.policy->caps(FileKind::Plugin, h, i.name) : 0;
             i.server = impl_->env.policy && impl_->env.policy->server_file(FileKind::Plugin, h);
@@ -4063,6 +4110,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.ui_font = main_only<h_ui_font>;
     p.table.addon_version = main_only<h_addon_version>;
     p.table.frame_section = main_only<h_frame_section>;
+    p.table.request_ui_refresh = main_only<h_request_ui_refresh>;
     p.table.get_large_dialog = main_only<h_get_large_dialog>;
     p.table.answer_large_dialog = main_only<h_answer_large_dialog>;
     Hooks& hooks = *m.env.hooks;
@@ -4488,6 +4536,12 @@ void NativePlugins::recheck_consent() {
     if (m.pending.size() == before) return;
     ++m.consent_serial;
     for (const auto& f : allowed) load_file(f.name, nullptr, Asker::Rules);
+}
+
+bool NativePlugins::draws_every_refresh() const {
+    return std::any_of(impl_->loaded.begin(), impl_->loaded.end(), [](const auto& l) {
+        return l->update_imgui && !l->asks_ui_refresh && l->can(kCapUi) && l->imgui_compatible();
+    });
 }
 
 void NativePlugins::imgui() {

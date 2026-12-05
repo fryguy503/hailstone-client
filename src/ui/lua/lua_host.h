@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include "ui/lua/paint_tracking.h"
+
 struct lua_State;
 struct ImFont;
 
@@ -42,6 +44,8 @@ void set_ui_scale(float scale); // testing: the scale without an ImGui layer
 
 namespace lua {
 
+struct HudOtherWindow; // ui/lua/window_replay.h
+enum class PaintChange : std::uint8_t; // ui/lua/window_replay.h
 void register_ui_api(lua_State* L); // the global `ui` table (lua_imgui.cpp)
 
 // Whether a Lua window stands in for the stock window `screen` (its XML screen name: "PlayerWindow",
@@ -133,6 +137,45 @@ public:
     // lifetimes, saves settings and collects garbage. draw=false skips window/control/error rendering only;
     // source initializers still run under their ordinary owner scope when files change.
     void frame(bool draw = true);
+    // The cached HUD (docs/dev-ui.md "UI refresh rate"), set before each frame. `cache` records what each window's
+    // draw reads and which ImGui windows it begins (ui/lua/window_replay.h); `replay` lets a window whose inputs have
+    // not changed keep its last drawing instead of running; `input_reads`, on a key's or a world click's repaint, draws
+    // again the windows whose last draw read what it reached (paint::kKeys, kMouseLeft, kMouseRight). Turning the cache
+    // off forgets every recording.
+    void set_paint_cache(bool cache, bool replay, paint::Classes input_reads = 0);
+    // Whether a routine HUD refresh would show anything new: a window's inputs changed (or it reads what changes all
+    // the time), or something other than the Lua windows was drawn on the last refresh.
+    bool paint_needed(std::chrono::steady_clock::time_point now) const;
+    // paint_needed's reason: none (a routine refresh would show nothing new), the cache is off, the font atlas
+    // changed under a kept window, something other than the Lua windows was drawn, a Lua window's inputs changed.
+    enum class PaintNeed : std::uint8_t { None, NotCached, ReplayStale, OtherWindows, LuaWindows };
+    // `why`, when given and a Lua window needs drawing: the first such window and what changed (/debug_hudstats).
+    PaintNeed paint_need(std::chrono::steady_clock::time_point now,
+                         std::pair<std::string_view, PaintChange>* why = nullptr) const;
+    // The last drawn frame's ImGui windows that are not the Lua windows' (C++, plugins', scripts'), each drawn or kept
+    // (ui/lua/window_replay.h HudOtherWindow), for the performance window.
+    const std::vector<HudOtherWindow>& other_windows() const;
+    // After a drawn frame's ImGui Render.
+    void after_render();
+    // The font atlas changed under a kept window on the last frame: its glyphs may be wrong until a refresh with
+    // every window live, which the next frame (set_paint_cache) does.
+    bool replay_stale() const;
+    void invalidate_paint(); // forget every recording (a lost device)
+    // Called with each window as it is painted (its name): kept instead of drawn, or before a live draw, for host
+    // state its draw renews every frame (the screens it replaces: app UiApi::window_painted). A kept window's state
+    // stays; a live draw starts it again, so what that draw no longer asks for is dropped.
+    void set_paint_listener(std::function<void(std::string_view window, bool kept)> listener);
+    struct PaintStats {
+        std::size_t live = 0, kept = 0; // windows drawn and kept on the last drawn frame
+    };
+    PaintStats paint_stats() const;
+    // Each window drawn on every refresh, and the call that made it so (its last live draw's first Volatile one): a
+    // routine refresh with one of them is never skipped. With frame_stamped, those that keep a frame-stamped protocol
+    // instead (paint::kFrame): never kept while others draw, but no bar to a skipped refresh.
+    std::vector<std::pair<std::string, std::string>> volatile_windows(bool frame_stamped = false) const;
+    // The windows whose last live draw read any of `classes` (paint::kKeys, kMouseLeft, kMouseRight): what a key's or
+    // a world click's repaint draws again.
+    std::vector<std::string> windows_reading(paint::Classes classes) const;
 
     lua_State* state() const;
     // Every byte the state has allocated since it was made, freed since or not (it wraps: take differences). Each

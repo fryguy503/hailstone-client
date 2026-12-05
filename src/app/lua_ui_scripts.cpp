@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <new>
 #include <string>
 #include <string_view>
@@ -13,6 +14,7 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "core/file_writer.h"
 #include "game/slash_commands.h"
 #include "mq/lua_mq.h"
 #include "plugin/lua_keep.h"
@@ -36,6 +38,9 @@ struct FoundCache {
     std::vector<mq::ScriptHost::Found> found;
     std::chrono::steady_clock::time_point at{};
     bool valid = false;
+    // The list under way on the file thread (core/file_writer.h): the folders are read there every second, not on
+    // the frame.
+    std::future<std::vector<mq::ScriptHost::Listed>> listing;
     std::vector<Row> rows;
     std::vector<std::string> folders;
 };
@@ -78,10 +83,18 @@ int Scripts(lua_State* L) {
     auto& rows = c.rows;
     plugin::cxx_guard(L, [&] {
         auto now = std::chrono::steady_clock::now();
-        if (!c.valid || rescan || now - c.at >= kRescan) {
+        if (c.listing.valid() && c.listing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            c.found = h.scripts->found_from(c.listing.get());
+            c.valid = true;
+        }
+        if (!c.valid || rescan) {
+            // (the window's first look, or a rescan asked for: read here and now)
             c.found = h.scripts->found();
             c.at = now;
             c.valid = true;
+        } else if (!c.listing.valid() && now - c.at >= kRescan) {
+            c.at = now;
+            c.listing = core::file_writer().run(h.scripts->found_job());
         }
         c.folders.clear();
         for (const auto& f : h.scripts->folders()) c.folders.push_back(f.string());

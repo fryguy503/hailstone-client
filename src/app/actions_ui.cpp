@@ -120,7 +120,7 @@ void ActionsUi::copy_key_bindings(const std::filesystem::path& from_file) {
     copied.load(source);
     config_.set_bool("UseWASDDefault", use_wasd);
     copied.save(config_);
-    if (!config_.save(config_path_)) messages_.push_back({"Could not save this character's key bindings.", 0xd});
+    if (!config_.save_now(config_path_)) messages_.push_back({"Could not save this character's key bindings.", 0xd});
 
     // End any commands held under the old mapping before processing input with the new one.
     keymap_.release_all(pending_key_releases_);
@@ -219,7 +219,7 @@ void ActionsUi::write_char_ini(std::string_view section, std::string_view key, c
     char_ini_.set(section, key, value);
     if (char_ini_path_.empty()) return;
     store_.save(char_ini_);
-    if (!char_ini_.save(char_ini_path_)) log::warn("cannot write {}", char_ini_path_.string());
+    char_ini_.save_later(char_ini_path_); // (on the file thread, which logs a failure)
     dirty_ = false;
 }
 
@@ -231,7 +231,7 @@ void ActionsUi::copy_char_ini_sections(const IniFile& from, std::initializer_lis
             if (auto v = from.get(section, key)) char_ini_.set(section, key, *v);
     if (reload) store_.load(char_ini_);
     sets_.load(char_ini_); // ([HBLoadouts] may be one of them)
-    if (!char_ini_path_.empty() && !char_ini_.save(char_ini_path_)) log::warn("cannot write {}", char_ini_path_.string());
+    if (!char_ini_path_.empty()) char_ini_.save_later(char_ini_path_);
     dirty_ = false;
 }
 
@@ -245,7 +245,13 @@ std::optional<std::string> ActionsUi::hot_button_spec(int bar, int page, int but
 
 bool ActionsUi::set_hot_button_spec(int bar, int page, int button, const std::string& spec) {
     if (!hot_button_spec(bar, page, button)) return false;
-    store_.at(bar, page, button) = spec.empty() ? game::HotButton{} : game::parse_hot_button(spec);
+    game::HotButton next = spec.empty() ? game::HotButton{} : game::parse_hot_button(spec);
+    game::HotButton& slot = store_.at(bar, page, button);
+    // The same button again (a script setting its bar every frame) changes nothing and saves nothing.
+    if ((next.empty() && slot.empty()) || (!next.empty() && !slot.empty() &&
+                                           game::format_hot_button(next) == game::format_hot_button(slot)))
+        return true;
+    slot = std::move(next);
     changed();
     return true;
 }
@@ -266,8 +272,10 @@ void ActionsUi::save_character() {
     if (!dirty_ || char_ini_path_.empty()) return;
     store_.save(char_ini_);
     sets_.save(char_ini_);
-    if (!char_ini_.save(char_ini_path_)) log::warn("cannot write {}", char_ini_path_.string());
-    if (!store_.save_lua(lua_socials_dir())) log::warn("cannot write the Lua socials in {}", lua_socials_dir().string());
+    // On the file thread (core/file_writer.h): the frame hands the texts over; a file that already holds its text is
+    // not written, and a failure is logged there.
+    char_ini_.save_later(char_ini_path_);
+    store_.save_lua(lua_socials_dir());
     dirty_ = false;
 }
 
@@ -803,6 +811,13 @@ void ActionsUi::update(net::GameConnection& conn, const mech::Character* ch, con
     if (cleared.hide) state_.hidden = false;
     if (cleared.sneak) state_.sneaking = false;
     while (auto p = conn.poll_ability_packet()) {
+        if (p->opcode == net::kOpAbilityReuseTimer) {
+            if (const auto reuse = net::decode_skill_reuse_update(*p)) {
+                state_.timers.apply_reuse_update(reuse->skill, reuse->seconds * 1000u,
+                    static_cast<std::uint32_t>(net::GameConnection::now_ms()));
+            }
+            continue;
+        }
         auto op = net::from_wire(p->opcode);
         if (op == net::Op::SpawnAppearance) {
             auto a = net::decode_spawn_appearance(*p);

@@ -1,5 +1,6 @@
 // ClientApp: Login, server and character select, and the connection each frame.
 
+#include <cmath>
 #include <cstdlib>
 
 #include "app/client_app_internal.h"
@@ -490,6 +491,9 @@ void ClientApp::use_ui_pack(std::string_view id, bool force) {
     if (options_open && !options_section.empty()) lua_ui_->set_setting("options.section", options_section);
     lua_ui_->set_show_control(game_view_.dev_windows);
     lua_ui_->add_ui_api([this](lua_State* L) { register_ui_api(L); });
+    lua_ui_->set_paint_listener([this](std::string_view window, bool kept) {
+        if (ui_api_) ui_api_->window_painted(window, kept);
+    });
     lua_ui_->set_caller_scope(lua_caller_scope());
     lua_ui_->set_clipboard_check(lua_clipboard_check());
     ui_textures_->set_all_art(pack->game_art);
@@ -516,19 +520,39 @@ void ClientApp::sync_plugin_windows() {
     plugin::UiBridge* bridge = automation_ ? &automation_->plugin_ui() : nullptr;
     ui_host_.plugin_ui = bridge;
     const auto now = std::chrono::steady_clock::now();
+    // Each plugin's UI folder is worked out on the file thread (core/file_writer.h): ui::plugin_ui_folder checks up
+    // to three folders a plugin, each through two weakly_canonical calls that check every folder up the path, which
+    // with a few plugins took a frame-time spike every second. The frame takes the result while it is still for the
+    // running pack and the bridge's plugins (LuaUi::set_folders does nothing when the folders are the same).
+    if (plugin_ui_resolving_.valid() &&
+        plugin_ui_resolving_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto folders = plugin_ui_resolving_.get();
+        const bool current = plugin_ui_resolving_pack_ == ui_name_ &&
+                             (bridge ? bridge->folders() == plugin_ui_resolving_sources_
+                                     : plugin_ui_resolving_sources_.empty());
+        if (current) lua_ui_->set_folders(std::move(folders));
+    }
     const bool same_sources = bridge ? bridge->folders() == plugin_ui_sources_ : plugin_ui_sources_.empty();
     if (plugin_ui_pack_ == ui_name_ && same_sources && now < plugin_ui_rescan_) return;
+    if (plugin_ui_resolving_.valid()) return; // (one at a time: the next starts once this one is in)
     plugin_ui_pack_ = ui_name_;
     plugin_ui_sources_ = bridge ? bridge->folders() : decltype(plugin_ui_sources_){};
     plugin_ui_rescan_ = now + std::chrono::seconds(1);
-    std::vector<ui::lua::LuaUi::Folder> folders;
     const auto* pack = ui::find_ui_pack(ui_packs_, ui_name_);
-    if (bridge && pack)
-        for (const auto& [name, folder] : plugin_ui_sources_) {
-            const auto path = ui::plugin_ui_folder(folder, *pack);
-            if (!path.empty()) folders.push_back({name, path});
+    if (!bridge || !pack || plugin_ui_sources_.empty()) {
+        lua_ui_->set_folders({}); // (nothing to look for on the disk)
+        return;
+    }
+    plugin_ui_resolving_pack_ = ui_name_;
+    plugin_ui_resolving_sources_ = plugin_ui_sources_;
+    plugin_ui_resolving_ = core::file_writer().run([sources = plugin_ui_sources_, pack = *pack] {
+        std::vector<ui::lua::LuaUi::Folder> folders;
+        for (const auto& [name, folder] : sources) {
+            auto path = ui::plugin_ui_folder(folder, pack);
+            if (!path.empty()) folders.push_back({name, std::move(path)});
         }
-    lua_ui_->set_folders(std::move(folders));
+        return folders;
+    });
 }
 
 std::string ClientApp::wanted_ui_pack() const {
@@ -612,6 +636,7 @@ void ClientApp::make_effect_renderers() {
 }
 
 void ClientApp::back_to_login(std::string message, bool is_error) {
+    if (!is_error && screen_ == Screen::Characters && conn_) conn_->quit_character_select();
     const bool was_token = token_login_active_;
     token_login_active_ = false;
     core::wipe(opts_.login_launch.ticket);
@@ -624,6 +649,7 @@ void ClientApp::back_to_login(std::string message, bool is_error) {
     save_chat_history(true);
     game_view_.chat.lines.clear();
     ++game_view_.chat.revision;
+    core::ui_revision::bump(core::ui_revision::Source::Chat);
     if (stats_ui_) stats_ui_->forget(); // its player reads the connection's spell table
     ui_host_.character = nullptr; // (the player it pointed at went with it)
     retire_world_geometry(); // retire callbacks before the connection they may inspect
@@ -875,6 +901,13 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     // The add-on policy is decided against the rules this world session's zone-in brings, never the cached ones.
     addon_admission_.reset();
     net::ConnectionOptions copts;
+    copts.zone_audio_settings = [this] {
+        const auto settings = audio_ ? audio_->settings() : audio::load_audio_settings(config_);
+        return net::ZoneAudioSettings{settings.environment, settings.combat_music,
+                                      static_cast<std::uint32_t>(std::clamp(settings.realism, 0, 100)),
+                                      static_cast<std::uint32_t>(std::clamp(settings.music, 0, 100)),
+                                      static_cast<std::uint32_t>(std::clamp(settings.effects, 0, 100))};
+    };
     if (automation_) {
         copts.hooks = &automation_->hooks();
         copts.plugins = automation_->extensions(); // the plugins' server extensions (sdk/hailstone_plugin.h, ABI 2)
@@ -903,6 +936,15 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     ui_host_.character = nullptr; // (the player it pointed at went with it)
     conn_ = std::make_unique<net::GameConnection>(game_, copts);
     ui_host_.conn = conn_.get(); // the last connection is gone
+    conn_->set_trader_stall_probe([this] {
+        if (screen_ != Screen::InGame || !player_ready_ || !collision_ || !world_objects_ ||
+            conn_->eye_id() || local_body_movement_ || riding_id_ || movement_.standing_on()) return false;
+        const auto& body = movement_.controller().body;
+        const auto floor = movement_.floor_height();
+        return floor && body.fly_mode == game::mechanics::FlyMode::Ground && body.body_wet == 0 &&
+               body.velocity.z == 0.0f && std::abs(body.feet.z - *floor) <= 0.125f &&
+               world_objects_->trader_stall_at(body.feet);
+    });
     // The new connection's rules are its own: the last one's serial must not hide them, and character select's
     // scene is tried again.
     asset_rules_serial_ = 0;
@@ -975,6 +1017,7 @@ void ClientApp::camp_finished(std::uint32_t kind) {
     save_chat_history(true);
     game_view_.chat.lines.clear();
     ++game_view_.chat.revision; // the Lua chat windows ask again (hs.ChatText's version)
+    core::ui_revision::bump(core::ui_revision::Source::Chat);
     char_view_.status = {};
     char_view_.busy = false;
     start_game(ticket);
@@ -1003,6 +1046,7 @@ void ClientApp::window_close_request() {
         close_camp_.camped(); // a zone change that ends this camp camps again (app/close_camp.h)
         return;
     }
+    if ((screen_ == Screen::Characters || screen_ == Screen::Create) && conn_) conn_->quit_character_select();
     log::info("window close request: quitting");
     quit_ = true;
 }
@@ -1088,6 +1132,9 @@ void ClientApp::show_zone_client_messages(bool collapse) {
 void ClientApp::update_connection() {
     if (!conn_) return;
     if (window_.input().user_activity) conn_->note_user_activity();
+    const bool bubbles_on = ui_host_.chat_bubble_settings.options().enabled && screen_ == Screen::InGame;
+    conn_->set_chat_speech_enabled(bubbles_on);
+    if (!bubbles_on && !chat_bubbles_.empty()) clear_chat_bubbles();
     conn_->update();
     // A new hailstone.cfg may change which of the server's assets folder counts ([assets] player).
     bool assets_ruled = false;
@@ -1131,6 +1178,7 @@ void ClientApp::update_connection() {
     if (state != conn_->state()) player_ready_ = false;
     switch (state) {
     case S::CharacterSelect: {
+        char_view_.can_create = conn_->has_character_slot();
         // The rows are built again when the list or a character's classes change, not each frame.
         if (conn_->characters_serial() != characters_listed_serial_) {
             characters_listed_serial_ = conn_->characters_serial();
@@ -1262,15 +1310,17 @@ void ClientApp::update_connection() {
         if (automation_ &&
             automation_->chat_text_filters().hides_game_line(c->text, c->from_code, c->unfiltered, !c->group.empty()))
             continue;
+        if (c->speech.speaker) receive_chat_bubble(*c);
         if (c->group.empty())
             game_view_.chat.add(chat_channel(c->kind), std::move(c->text), c->rgb, c->color, std::move(c->peer),
                                 c->from_code,
-                                game::chat_channel_of_message(static_cast<std::int32_t>(c->color), c->string_id));
+                                game::chat_channel_of_message(static_cast<std::int32_t>(c->color), c->string_id),
+                                std::move(c->presentation));
         else
             game_view_.chat.add_chat_group(std::move(c->text), std::move(c->group), c->from_code);
     }
-    // Hailstone: the chat history every few minutes too (a crash keeps most of it).
-    if (screen_ == Screen::InGame && Clock::now() - chat_saved_ > std::chrono::minutes(3)) {
+    // Hailstone: the chat history's new lines every 10 s too, appended on the file thread (a crash keeps nearly all).
+    if (screen_ == Screen::InGame && Clock::now() - chat_saved_ > std::chrono::seconds(10)) {
         chat_saved_ = Clock::now();
         save_chat_history(false);
     }

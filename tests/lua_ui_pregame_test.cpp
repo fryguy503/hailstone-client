@@ -596,6 +596,12 @@ TEST_CASE("hs.CharacterSelect: the characters with their race and classes, and i
     CHECK(ui.host.char_select_action == static_cast<int>(A::Delete));
     ui("hs.CharacterSelectDo('create')");
     CHECK(ui.host.char_select_action == static_cast<int>(A::Create));
+    CHECK(ui("return hs.CharacterSelect().canCreate") == "true");
+    v.can_create = false;
+    ui.host.char_select_action.reset();
+    CHECK(ui("return hs.CharacterSelect().canCreate") == "false");
+    CHECK(ui("return hs.CharacterSelectDo('create')") == "false");
+    CHECK_FALSE(ui.host.char_select_action);
     // Return Home: only for a character the list lets go home
     ui.host.char_select_action.reset();
     CHECK(ui("local c = hs.CharacterSelect().characters[2] return tostring(c.canGoHome)") == "false");

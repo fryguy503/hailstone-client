@@ -108,7 +108,7 @@ Each milestone ends with something you can run. What each release added is in `C
 3. **M2, network to character select**: done.
 4. **M3, in zone**: done.
 5. **M4, characters**: done except the points in `docs/unknowns.md` (open: the tint of one-texture Luclin face materials).
-6. **M5, UI engine**: done except the remaining windows. Windows are Dear ImGui drawn by Lua scripts, in the `modern` and `gamepad` packs (`docs/dev-ui.md`). Missing: the stock zone guide windows (no data on EQEmu; the modern map has its own atlas, docs/navigation.md "Zone atlas").
+6. **UI engine**: done except the remaining windows. Windows are Dear ImGui drawn by Lua scripts in the `modern` and `gamepad` packs. The Zone Guide uses its server feed when available, and the modern map has an atlas.
 7. **M6, EQG zones**: mostly done; all 249 EQG zones load (`docs/formats/eqg.md`, modern lighting in `docs/graphics.md`). Missing: the original's RegionLava2 and RegionLavaH formulas and the classic look's sky-cube reflection.
 8. **M7, gameplay**: done except the points in `docs/unknowns.md` (rules: `docs/mechanics.md`; the bank has 16 or 24 slots).
 9. **M8, audio**: done except the open points in `docs/unknowns.md` (`docs/formats/audio.md`).

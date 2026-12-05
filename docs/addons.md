@@ -57,7 +57,7 @@ The client fetches the manifest and shows a card before it writes anything:
 | Group | What it shows | The player can |
 |---|---|---|
 | **Installed** (by the manager) | version, source, what it may do, its state | update, approve, switch auto-update, open its repository or folder, remove |
-| **In your folders** (in `scripts/`, `plugins/` or `upscalers/` by hand, or shipped with Hailstone) | name, kind | open its folder |
+| **In your folders** (in `scripts/lua/`, `plugins/` or `upscalers/` by hand, or shipped with Hailstone) | name, kind | open its folder |
 | **From <server>** (the picked server's own, `servers/<profile>/scripts/` and `plugins/`) | name, kind; a script: "Provided by <server>: it always runs there, and cannot be removed or turned off"; a compiled plugin: whether you allowed it | open its folder; a plugin: **Don't allow it any more** (allowed) or **Ask me again** (refused) |
 
 The server's own are the files the picked server sent at its last login (`server_files.txt`), listed so the player
@@ -297,7 +297,7 @@ signature <128 hex digits>
 | Record | |
 |---|---|
 | `hailstone-addon 1` | the first line; another version needs a newer Hailstone |
-| `name` | 1 to 32 letters, digits, `-` and `_`, starting with a letter or digit: its folder, `scripts/<name>/` or `plugins/<name>/`; a plugin's library is named after it |
+| `name` | 1 to 32 letters, digits, `-` and `_`, starting with a letter or digit: its folder, `scripts/lua/<name>/` or `plugins/<name>/`; a plugin's library is named after it |
 | `kind` | `script`, `plugin`, `tool`, `upscaler` or `ui` (UI packs, below) |
 | `version`, `min_client` | SemVer (`core/version.h`); `min_client` is optional |
 | `author`, `description` | optional, one line each of at most 200 bytes |
@@ -550,7 +550,7 @@ Everything is checked before anything is written; any failure refuses the whole 
 |---|---|
 | The manifest | a strict parse within 64 KiB; the parser is in the libFuzzer zip target and the random-input tests |
 | The capabilities | each word one this Hailstone knows, and at least one (`plugin::parse_caps_strict`); a tool or an upscaler none |
-| The name | not another add-on's, not already in `scripts/` or `plugins/`, not `config` for a script; see the note below |
+| The name | not another add-on's, not already in `scripts/lua/` or `plugins/`; see the note below |
 | The client | `min_client` against `release_version()`; a plugin, a tool or an upscaler needs a package for `update_platform()` |
 | The signature | unsigned add-ons are refused when `addons.allow_unsigned` is off |
 | The package | its size and SHA-256 against the manifest (a larger download is cut off at once); the manifest's size at most what the kind may unpack to plus 16 MiB for the zip's headers, so a manifest cannot fill the disk |
@@ -560,9 +560,9 @@ Everything is checked before anything is written; any failure refuses the whole 
 | The library | its header (ELF, PE or Mach-O, a universal file too; `core/binary_header.h`) is a shared library for this platform's system and architecture. Never loaded at the install; its ABI is checked at load |
 | A tool's program | its header is a program for this platform (ELF `ET_EXEC` or `ET_DYN`; a PE executable image that is not a DLL; a Mach-O `MH_EXECUTE`). Never run at the install |
 
-**The name.** Not another add-on's (any case), nor a folder or file already in `scripts/` or `plugins/` (by hand or
+**The name.** Not another add-on's (any case), nor a folder or file already in `scripts/lua/` or `plugins/` (by hand or
 with Hailstone), whichever kind the add-on is: a script never takes a plugin's name, nor a plugin a script's, since the
-player would not tell their windows apart. A script may not be named `config`. A `plugins/<name>/` that holds no
+player would not tell their windows apart. A `plugins/<name>/` that holds no
 library (only a plugin's leftover settings) is not taken: the install goes in beside those files, and any of them the
 package replaces is kept aside (see Files).
 
@@ -603,7 +603,7 @@ addons/
   kept-<time>/    what an undo found in previous/ that the journal did not name, and in kept-<time>/<name>/ the
                   player's files an install replaced (never removed by the client)
   install.lock    held by the one Hailstone that unpacks, installs, removes or records add-ons in this folder
-scripts/<name>/   an installed script
+scripts/lua/<name>/ an installed script
 plugins/<name>/   an installed plugin
 tools/<name>/     an installed tool (its program, its libraries, its data)
 upscalers/<name>/ an installed upscaler (its provider, the libraries it loads, their notices)

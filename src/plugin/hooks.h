@@ -114,6 +114,7 @@ public:
     void spawn(std::uint32_t spawn_id, bool added);
     bool has_spawn_hooks() const;
     void imgui();
+    bool has_imgui_hooks() const; // an imgui hook is registered (it runs on every HUD paint)
 
     struct Impl;
 

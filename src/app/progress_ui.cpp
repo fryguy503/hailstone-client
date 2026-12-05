@@ -4,9 +4,11 @@
 #include <glm/geometric.hpp>
 #include <imgui.h>
 
+#include "app/lua_ui_windows.h"
 #include "core/env.h"
 #include "core/log.h"
 #include "game/world_state.h"
+#include "game/zone_names.h"
 #include "net/game_connection.h"
 #include "ui/lua/lua_host.h"
 
@@ -14,14 +16,71 @@ namespace hailstone::app {
 
 using Clock = std::chrono::steady_clock;
 
+namespace {
+
+void draw_race_change(net::GameConnection& conn) {
+    const auto& race = conn.race_change();
+    if (!race.open) return;
+    bool open = true;
+    ImGui::SetNextWindowSize(ImVec2(460, 0), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Race Change###progress_race_change", &open)) {
+        bool has_choices = false;
+        for (std::size_t i = 0; i < race.choices.size(); ++i) {
+            if (!conn.race_change_option_available(i)) continue;
+            has_choices = true;
+            break;
+        }
+        if (race.pending) ImGui::TextUnformatted("Waiting for the server to confirm the change.");
+        else if (!race.received) ImGui::TextUnformatted("Waiting for available race changes.");
+        else if (!has_choices) ImGui::TextUnformatted("No race changes are available for this character.");
+
+        if (has_choices) {
+            auto label = [&](const net::CharCreateCombo& choice) {
+                std::string city = game::zone_long_name(choice.zone);
+                if (city.empty()) city = "City " + std::to_string(choice.zone);
+                return conn.race_desc(choice.race) + " / " + deity_desc(conn, choice.deity) + " / " + city;
+            };
+            const bool selected_available = race.selected && conn.race_change_option_available(*race.selected);
+            const std::string selected = selected_available ? label(race.choices[*race.selected]) : "Choose an option";
+            ImGui::BeginDisabled(race.pending);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##race_choice", selected.c_str())) {
+                for (std::size_t i = 0; i < race.choices.size(); ++i) {
+                    if (!conn.race_change_option_available(i)) continue;
+                    ImGui::PushID(static_cast<int>(i));
+                    const auto text = label(race.choices[i]);
+                    if (ImGui::Selectable(text.c_str(), race.selected == i)) conn.select_race_change_option(i);
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::BeginDisabled(!selected_available);
+            if (ImGui::Button("Change Race")) conn.request_race_change_confirmation();
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Close")) open = false;
+        if (!race.reminder_disabled && !race.pending) {
+            ImGui::SameLine();
+            if (ImGui::Button("Disable Reminder")) conn.ask_disable_race_reminder();
+        }
+    }
+    ImGui::End();
+    if (!open) conn.close_race_change();
+}
+
+} // namespace
+
 ProgressUi::ProgressUi() {
     if (const char* t = hailstone::core::env("PROGRESS_TEST")) test_ = t;
     if (const char* w = hailstone::core::env("PROGRESS_WINDOWS")) panel_ = *w && *w != '0';
 }
 
 void ProgressUi::draw(net::GameConnection& conn) {
-    if (conn.state() != net::ConnectionState::InZone) return;
-    if (!test_.empty()) drive_test(conn);
+    if (!conn.in_zone_before_exit()) return;
+    if (!test_.empty() && conn.state() == net::ConnectionState::InZone) drive_test(conn);
+    draw_race_change(conn);
 
     if (const auto& t = conn.training(); t && !ui::lua::replaces("TrainWindow")) { // off while the Lua window runs
         bool open = true;

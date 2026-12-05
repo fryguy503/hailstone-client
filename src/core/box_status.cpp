@@ -5,9 +5,11 @@
 
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "core/server_profile.h"
 #include "platform/paths.h"
+#include "platform/process.h"
 
 namespace hailstone {
 
@@ -61,10 +63,6 @@ std::int64_t box_now_seconds() {
         .count();
 }
 
-bool box_status_fresh(const BoxStatus& status, std::int64_t now) {
-    return status.beat > 0 && now - status.beat <= kBoxStatusStale.count();
-}
-
 std::filesystem::path box_status_dir(std::string_view server_id, const std::filesystem::path& root) {
     return root / "box" / sanitize_file_name(server_id);
 }
@@ -115,8 +113,37 @@ void remove_box_status(const std::filesystem::path& dir, std::string_view userna
     std::filesystem::remove(file_for(dir, username, ".status"), ec);
 }
 
+std::filesystem::path box_lock_file(const std::filesystem::path& dir, std::string_view username) {
+    return file_for(dir, username, ".lock");
+}
+
+bool box_window_running(const std::filesystem::path& dir, std::string_view username) {
+    return platform::lock_file_held(box_lock_file(dir, username));
+}
+
+std::optional<BoxStatus> read_running_box_status(const std::filesystem::path& dir, std::string_view username) {
+    if (!box_window_running(dir, username)) return std::nullopt;
+    return read_box_status(dir, username);
+}
+
 bool write_box_command(const std::filesystem::path& dir, std::string_view username, std::string_view command) {
     return write_file_atomic(file_for(dir, username, ".cmd"), one_line(command) + "\n");
+}
+
+void save_box_status_later(const std::filesystem::path& dir, std::string_view username, const BoxStatus& status) {
+    core::file_writer().replace(file_for(dir, username, ".status"), box_status_text(status));
+}
+
+void remove_box_status_later(const std::filesystem::path& dir, std::string_view username) {
+    const auto status_file = file_for(dir, username, ".status");
+    core::file_writer().post(status_file, [path = status_file] {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    });
+}
+
+void send_box_command_later(const std::filesystem::path& dir, std::string_view username, std::string_view command) {
+    core::file_writer().replace(file_for(dir, username, ".cmd"), one_line(command) + "\n");
 }
 
 std::optional<std::string> take_box_command(const std::filesystem::path& dir, std::string_view username) {
@@ -128,6 +155,31 @@ std::optional<std::string> take_box_command(const std::filesystem::path& dir, st
     if (!text) return std::nullopt;
     while (!text->empty() && (text->back() == '\n' || text->back() == '\r' || text->back() == ' ')) text->pop_back();
     return text;
+}
+
+bool BoxStatusWatch::update(const std::filesystem::path& dir, std::vector<std::string> usernames, Clock::time_point now,
+                            Clock::duration interval) {
+    bool came = false;
+    if (reading_.valid() && reading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        last_ = reading_.get();
+        came = true;
+    }
+    if (!reading_.valid() && now >= next_ && !dir.empty() && !usernames.empty()) {
+        next_ = now + interval;
+        reading_ = core::file_writer().run([dir, usernames = std::move(usernames)] {
+            std::vector<Entry> out;
+            out.reserve(usernames.size());
+            for (const std::string& u : usernames) out.push_back({dir, u, read_running_box_status(dir, u)});
+            return out;
+        });
+    }
+    return came;
+}
+
+std::optional<BoxStatus> BoxStatusWatch::live(const std::filesystem::path& dir, std::string_view username) const {
+    for (const Entry& e : last_)
+        if (e.dir == dir && iequals(e.username, username)) return e.status;
+    return std::nullopt;
 }
 
 } // namespace hailstone

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <stdexcept>
 
+#include "assets/mesh_tangents.h"
 #include "assets/model.h"
 #include "assets/zone_fires.h"
 #include "assets/texture.h"
@@ -27,6 +28,7 @@ struct GpuVertex {
     glm::vec3 normal;
     glm::vec2 uv;
     std::uint32_t color;
+    std::uint32_t tangent = 0; // assets/mesh_tangents.h, packed (R8G8B8A8_SNORM); 0: none, the per-pixel frame
 };
 
 // Matches the push_constant block in object.vert / object.frag.
@@ -251,7 +253,23 @@ int ObjectRenderer::add_model(const assets::Mesh& mesh, const FileReader& read) 
     UploadBatch upload(vk_);
     std::vector<GpuVertex> vertices;
     vertices.reserve(mesh.vertices.size());
-    for (const auto& v : mesh.vertices) vertices.push_back({v.position, v.normal, v.uv, v.color});
+    {
+        std::vector<glm::vec3> positions, normals;
+        std::vector<glm::vec2> uvs;
+        positions.reserve(mesh.vertices.size());
+        normals.reserve(mesh.vertices.size());
+        uvs.reserve(mesh.vertices.size());
+        for (const auto& v : mesh.vertices) {
+            positions.push_back(v.position);
+            normals.push_back(v.normal);
+            uvs.push_back(v.uv);
+        }
+        const auto tangents = assets::mesh_tangents(positions, normals, uvs, mesh.indices);
+        for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+            const auto& v = mesh.vertices[i];
+            vertices.push_back({v.position, v.normal, v.uv, v.color, assets::pack_tangent(tangents[i])});
+        }
+    }
     for (const auto& p : mesh.parts) {
         if (p.material >= mesh.materials.size()) continue;
         const auto& m = mesh.materials[p.material];
@@ -499,11 +517,12 @@ void ObjectRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(GpuVertex, normal)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(GpuVertex, uv)},
         {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(GpuVertex, color)},
+        {4, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(GpuVertex, tangent)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &vb;
-    vi.vertexAttributeDescriptionCount = 4;
+    vi.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(std::size(attrs));
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;

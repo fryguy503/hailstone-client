@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,21 @@ struct MemorizeSpell {
 inline constexpr std::uint32_t kMemScribe = 0, kMemMemorize = 1, kMemForget = 2, kMemSpellBar = 3;
 AppPacket encode(const MemorizeSpell& v);
 std::optional<MemorizeSpell> decode_memorize_spell(const AppPacket& p);
+
+inline constexpr std::uint16_t kOpSpellbookReplacement = 0x4101, kOpSpellDefinitions = 0x4fe6;
+inline constexpr std::size_t kSpellbookReplacementSlots = 720;
+struct SpellbookReplacement {
+    std::uint32_t forgotten_spell = 0, forget_mode = 0; // 3: forget matching gems only
+    std::array<std::uint32_t, kSpellbookReplacementSlots> book{};
+};
+std::optional<SpellbookReplacement> decode_spellbook_replacement(const AppPacket& p);
+
+// Each record carries its own spell ID before the fixed definition. The bytes borrow from the packet.
+struct SpellDefinitionBatch {
+    std::uint32_t revision = 0;
+    std::span<const std::byte> records;
+};
+std::optional<SpellDefinitionBatch> decode_spell_definitions(const AppPacket& p);
 
 // OP_BeginCast, zone → client (10 bytes): u32 spell, u16 caster, u32 cast time ms.
 struct BeginCast {

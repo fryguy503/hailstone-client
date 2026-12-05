@@ -33,6 +33,22 @@ AppPacket command(Op op, std::string_view name) {
 
 } // namespace
 
+AppPacket encode_kick_players(std::string_view character, KickPlayersScope scope) {
+    ByteWriter w;
+    name_field(w, character, kName);
+    w.le<std::uint32_t>(0);
+    w.le<std::uint8_t>(scope == KickPlayersScope::Expedition ? 1 : 0);
+    w.le<std::uint8_t>(scope == KickPlayersScope::SharedTask ? 1 : 0);
+    w.zeros(2);
+    return make_packet(Op::KickPlayers, std::move(w));
+}
+
+AppPacket encode_expedition_find_entrance(std::uint32_t switch_id) {
+    ByteWriter w;
+    w.le(switch_id);
+    return AppPacket(kOpExpeditionFindEntrance, w.take());
+}
+
 std::optional<DzInfo> decode_dz_info(const AppPacket& p) {
     if (p.data.size() < 16 + kDzName + kName) return std::nullopt;
     return decode_with(p, [](ByteReader& r) {
@@ -255,7 +271,7 @@ std::optional<std::vector<DzCompassPoint>> decode_dz_compass(const AppPacket& p)
             DzCompassPoint c;
             r.skip(4);
             c.type = r.le<std::uint32_t>();
-            r.skip(4);
+            c.switch_id = r.le<std::uint32_t>();
             // y, x, z on the server: zone-file x, y, z (game/coords.h).
             c.at.x = std::bit_cast<float>(r.le<std::uint32_t>());
             c.at.y = std::bit_cast<float>(r.le<std::uint32_t>());
@@ -273,7 +289,7 @@ AppPacket encode(const std::vector<DzCompassPoint>& v) {
     for (const auto& c : v) {
         w.le<std::uint32_t>(0);
         w.le(c.type);
-        w.le<std::uint32_t>(0);
+        w.le(c.switch_id);
         w.le(std::bit_cast<std::uint32_t>(c.at.x));
         w.le(std::bit_cast<std::uint32_t>(c.at.y));
         w.le(std::bit_cast<std::uint32_t>(c.at.z));

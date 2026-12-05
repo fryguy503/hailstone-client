@@ -32,10 +32,9 @@ local function split(text, fn)
 end
 
 -- (asked for per slot drawn: the character's name is read once a frame)
-local function prefs()
-  local frame = ui.GetFrameCount()
-  if S.prefs and S.prefsFrame == frame then return S.prefs end
-  S.prefsFrame = frame
+local shared = dofile("lib/frame_shared.lua")
+local PREFS = {} -- (this import's key; its windows share the value)
+local function readPrefs()
   local who = (API.character.Label(1)) or ""
   if S.prefs and S.prefs.who == who then return S.prefs end
   local key = "items." .. who .. "."
@@ -50,6 +49,7 @@ local function prefs()
   S.prefs = p
   return p
 end
+local function prefs() return shared(PREFS, readPrefs) end
 
 local function save(name)
   local p = prefs()
@@ -82,16 +82,19 @@ function M.Junk(item) return item ~= nil and prefs().junk[item.id] == true end
 
 -- The Keep marks, read again only when the client says they changed (hs.ItemsRevision's second count), at most once
 -- a frame: asked for per slot drawn.
-local kept = { frame = -1, rev = -1, ids = {} }
-local function keptIds()
-  local frame = ui.GetFrameCount()
-  if kept.frame == frame then return kept.ids end
-  kept.frame = frame
+local kept = { rev = -1, ids = {} }
+local function readKeptIds()
   local _, rev = API.inventory.ItemsRevision()
   if rev ~= kept.rev then
     kept.rev, kept.ids = rev, {}
   end
   return kept.ids
+end
+local function keptIds() return shared(kept, readKeptIds) end
+-- A mark set: what is cached is asked again (emptied in place: the table this frame's windows were given).
+local function forgetKept()
+  for id in pairs(kept.ids) do kept.ids[id] = nil end
+  kept.rev = -1
 end
 function M.Kept(item)
   if not item then return false end
@@ -111,7 +114,7 @@ function M.SetKeep(item, on)
     save("junk")
   end
   API.inventory.SetItemKept(item.id, item.name or "", on)
-  kept.frame = -1
+  forgetKept()
 end
 function M.SetKeepMany(items, on)
   local changedSell = false
@@ -120,7 +123,7 @@ function M.SetKeepMany(items, on)
   end
   if changedSell then save("junk") end
   API.inventory.SetItemsKept(items, on)
-  kept.frame = -1
+  forgetKept()
 end
 function M.SetSell(item, on)
   if not item then return end

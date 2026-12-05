@@ -36,11 +36,38 @@ bool build_ui_font_atlas(ImFontAtlas& atlas);
 inline constexpr char kRobotoFontName[] = "RobotoRegular";
 inline constexpr char kRobotoLargeFontName[] = "RobotoRegular (Large)";
 void add_bundled_fonts(ImFontAtlas& atlas, const std::filesystem::path& dir, float scale);
+// MacroQuest's icon fonts merged into the font the atlas added last, a `font_px` one, at MacroQuest's sizes for them
+// (ConfigureDefaultFont): FontAwesome 4.7's (dir/fontawesome-webfont.ttf, 14 px to 16) and Google's Material Icons
+// (dir/MaterialIcons-Regular.ttf, Apache-2.0, shipped as a file of its own: THIRD_PARTY.md), the icons.MD_* scripts
+// draw. Only code points the font lacks: none of its own glyph is replaced. Each is merged when its file is there;
+// false when FontAwesome's is missing or does not load.
+bool merge_icons(ImFontAtlas& atlas, const std::filesystem::path& dir, float font_px);
 
-// The current context's queued input events want a fresh cached HUD (ImGuiLayer::needs_refresh): any event but a
-// mouse move, and a mouse move over a window or while the UI holds the mouse. Mouse moves under mouse look are the
-// camera's.
-bool queued_input_needs_refresh(bool mouse_look);
+// How much of a cached HUD an input may change (ImGuiLayer::input_refresh). Quiet: only the windows under the mouse,
+// holding the active item or the text cursor, or losing focus, which a cached HUD draws again anyway
+// (ui/lua/window_replay.h can_replay): a mouse move, a held button, typing in a text field. Keys: also the windows
+// that read the keys (paint::kKeys), for a key no text field takes (a movement key; a key that runs a command bumps
+// the Ui revision as it does, ClientApp::update_player), or that read a mouse button (paint::kMouseLeft /
+// kMouseRight), for its press or release over the world with no popup open and no item held (the right button that
+// turns the camera). Full: anything (a click on a window, another button, the wheel, a modifier, Enter, Escape or Tab
+// in a field, the pad, a focus or window change). In that order: the larger wins.
+enum class InputRefresh : std::uint8_t { None, Quiet, Keys, Full };
+// What a Keys refresh reached: a key, the left or the right button.
+struct InputReads {
+    bool keys = false, left = false, right = false;
+};
+
+// The current context's queued input events: a mouse move over a window or while the UI holds the mouse, and text
+// and keys (not modifiers) while a text field has the keyboard, are Quiet; another key (not a modifier) Keys; any
+// other event Full. Mouse moves under mouse look are the camera's.
+InputRefresh queued_input_refresh(bool mouse_look, InputReads* reads = nullptr);
+bool queued_input_needs_refresh(bool mouse_look); // queued_input_refresh is not None
+// With no input queued: a held item (a drag, a slider) repaints every frame, Quiet (only its window changes). A text
+// field with the keyboard and nothing typed does not: only its caret blinks, which a routine refresh shows
+// (ImGuiLayer::text_field_active keeps those painting), so an idle chat input does not repaint the HUD every frame.
+constexpr InputRefresh idle_input_refresh(bool item_held, bool text_field_active) {
+    return item_held && !text_field_active ? InputRefresh::Quiet : InputRefresh::None;
+}
 
 // The current context's settings file from `ini_path` (io.IniFilename points into it) to `to` (UTF-8; empty: none),
 // outside a frame. Once ImGui has loaded its settings, those of the file left are saved to it first; then a `to` that
@@ -96,8 +123,13 @@ public:
     // Starts a UI frame after Window::poll_events,
     // then issue ImGui calls, then render() inside the frame's rendering.
     void new_frame();
-    // A queued event or an interaction in progress wants a fresh screen UI.
-    bool needs_refresh(bool mouse_look) const;
+    // A queued event or an interaction in progress wants a fresh screen UI (needs_refresh), and how much of it may
+    // change (detail::InputRefresh).
+    detail::InputRefresh input_refresh(bool mouse_look, detail::InputReads* reads = nullptr) const;
+    bool needs_refresh(bool mouse_look) const { return input_refresh(mouse_look) != detail::InputRefresh::None; }
+    // A text field has the keyboard (its caret blinks): a cached HUD paints every routine refresh meanwhile, though
+    // nothing else changed (detail::idle_input_refresh).
+    bool text_field_active() const;
     // Scene-relative draws use independent lists when the screen UI is cached.
     void start_live_overlays(bool cached);
     ImDrawList* world_draw_list();

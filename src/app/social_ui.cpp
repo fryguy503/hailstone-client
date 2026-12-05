@@ -56,7 +56,7 @@ void SocialUi::draw(net::GameConnection& conn) {
         v.level = static_cast<int>(m.level);
         v.klass = conn.guild_member_class(m.class_); // NMS: 1000 + mask as "War/Clr"
         v.rank = game::guild_rank_name(m.rank);
-        if (m.online()) v.zone = game::zone_long_name(m.zone_id);
+        v.zone = game::guild_member_zone(m, conn.strings());
         v.note = m.public_note;
         guild_.members.push_back(std::move(v));
     }

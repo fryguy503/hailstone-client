@@ -172,17 +172,33 @@ TEST_CASE("dz: the leader's commands and the small notices") {
     CHECK(name->name == "Gamma");
 }
 
+TEST_CASE("kickplayers: requester name, zeros and one exclusive removal flag") {
+    for (auto scope : {KickPlayersScope::Expedition, KickPlayersScope::SharedTask}) {
+        const auto p = encode_kick_players("Gennro", scope);
+        CHECK(p.opcode == 0x6770);
+        REQUIRE(p.data.size() == 72);
+        ByteReader r(p.data);
+        CHECK(r.fixed_string(64) == "Gennro");
+        CHECK(r.le<std::uint32_t>() == 0);
+        CHECK(r.le<std::uint8_t>() == (scope == KickPlayersScope::Expedition ? 1 : 0));
+        CHECK(r.le<std::uint8_t>() == (scope == KickPlayersScope::SharedTask ? 1 : 0));
+        CHECK(r.le<std::uint16_t>() == 0);
+    }
+}
+
 TEST_CASE("dz: compass points are 24-byte entries in zone-file order") {
-    std::vector<DzCompassPoint> v{{1, {10.0f, -20.0f, 3.0f}}};
+    std::vector<DzCompassPoint> v{{1, {10.0f, -20.0f, 3.0f}, 17050}};
     AppPacket p = encode(v);
     REQUIRE(p.data.size() == 8 + 24);
     float y = 0;
     std::memcpy(&y, p.data.data() + 8 + 12, 4); // the server's y first: the zone file's x
     CHECK(y == doctest::Approx(10.0f));
+    CHECK(u32(p, 8 + 8) == 17050);
     auto d = decode_dz_compass(p);
     REQUIRE(d);
     REQUIRE(d->size() == 1);
     CHECK((*d)[0].type == 1);
+    CHECK((*d)[0].switch_id == 17050);
     CHECK((*d)[0].at.y == doctest::Approx(-20.0f));
     p.data[4] = std::byte{9};
     CHECK_FALSE(decode_dz_compass(p));

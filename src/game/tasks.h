@@ -69,6 +69,7 @@ struct Task {
     std::uint32_t points = 0;
     std::uint32_t reward_type = 0;   // CTaskEntry +0x2c3c PointType
     bool open_window = false;
+    bool monster_templates_locked = false;
     bool reward_set = false;         // the trailer's byte (+0x3bf9 bHasRewardSet): Preview Reward is enabled
     std::map<std::uint32_t, TaskElement> elements; // by activity id
 };
@@ -105,7 +106,13 @@ struct TaskHistory {
     std::vector<TaskElement> elements;
 };
 
+struct TaskPointChanges {
+    std::int64_t balance = 0, earned = 0;
+};
+
 struct TaskState {
+    std::optional<TaskPointChanges> point_changes;
+    std::uint32_t shared_assignment_revision = 0;
     std::vector<Task> tasks;              // active, in arrival order
     std::vector<CompletedTask> completed; // OP_CompletedTasks (the 50 most recent)
     std::optional<TaskOffers> offers;     // an open task select window

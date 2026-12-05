@@ -267,6 +267,8 @@ TEST_CASE("environment emitters: a revamped zone loaded as S3D takes none of the
     CHECK(add_environment_emitters(game, ordinary) == 1);
     REQUIRE(ordinary.particle_fixtures.size() == 1);
     CHECK(ordinary.particle_fixtures[0].transform[3].z == doctest::Approx(30.0f));
+    CHECK(ordinary.particle_fixtures[0].name == "fire1");
+    CHECK(ordinary.particle_fixtures[0].lifetime_ms == 4000000);
 }
 
 TEST_CASE("freeportwest's torches burn from its environment emitters" * doctest::skip(!hailstone::test::game_dir())) {

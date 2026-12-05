@@ -11,7 +11,6 @@
 // every bank item and coin move.
 
 #include <algorithm>
-#include <bit>
 #include <ctime>
 #include <fstream>
 #include <iterator>
@@ -19,6 +18,7 @@
 #include <glm/geometric.hpp>
 
 #include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "game/distance.h"
 #include "game/world_state.h"
@@ -31,15 +31,9 @@ namespace {
 
 constexpr std::uint8_t kClassBanker = 40;
 constexpr float kInteractRange = 20.0f;
+constexpr std::int64_t kBankerChangeReplyMs = 5000;
 
 ItemSlot cursor_slot() { return ItemSlot::possessions(kSlotCursor); }
-
-std::uint32_t exact_coin_packet_amount(std::uint32_t amount) {
-    // The server may use float arithmetic even when the denomination stays the same.
-    // Round the first packet down to an exact amount, leaving the low bits for a second packet.
-    const int shift = std::max(0, static_cast<int>(std::bit_width(amount)) - std::numeric_limits<float>::digits);
-    return (amount >> shift) << shift;
-}
 
 } // namespace
 
@@ -117,7 +111,7 @@ void GameConnection::capture_bank() {
     if (!options_.bank_snapshot_file) return;
     std::filesystem::path path = own_files().bank_snapshot();
     if (path.empty()) return;
-    if (!write_file_atomic(path, game::encode_bank_snapshot(bank_seen_))) log::warn("cannot write {}", path.string());
+    core::file_writer().replace(path, game::encode_bank_snapshot(bank_seen_)); // (file thread; unchanged: not written)
 }
 
 void GameConnection::load_bank_snapshot() {
@@ -127,6 +121,7 @@ void GameConnection::load_bank_snapshot() {
     if (!options_.bank_snapshot_file) return;
     std::filesystem::path path = own_files().bank_snapshot();
     if (path.empty()) return;
+    core::file_writer().settle(path); // not the snapshot from before a save still on its way
     std::ifstream in(path, std::ios::binary);
     if (!in) return;
     const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -157,6 +152,28 @@ void GameConnection::update_bank() {
 
 // ---------------------------------------------------------------- coin
 
+bool GameConnection::can_exchange_bank_coins() const {
+    if (!bank_ || !in_zone_before_exit() || zone_change_pending_ || player_down() ||
+        banker_change_deadline_ms_ > session_now_ms()) return false;
+    const auto* me = world_.player();
+    const auto it = world_.spawns.find(bank_->banker_id);
+    if (!me || it == world_.spawns.end() || it->second.class_id != kClassBanker || it->second.is_corpse)
+        return false;
+    const glm::vec3 at = motion_known_ ? position_ : me->position;
+    return game::player_distance(&at, &it->second.position) <= kInteractRange;
+}
+
+bool GameConnection::exchange_bank_coins() {
+    if (!can_exchange_bank_coins()) return false;
+    const auto serial = bank_->serial;
+    const auto current = [this, serial] {
+        return bank_ && bank_->serial == serial && can_exchange_bank_coins();
+    };
+    if (!send_zone(encode_banker_change(), true, current)) return false;
+    banker_change_deadline_ms_ = session_now_ms() + kBankerChangeReplyMs;
+    return true;
+}
+
 std::optional<std::pair<int, std::uint32_t>> GameConnection::held_coin() const {
     for (int type = kCoinPlatinum; type >= kCoinCopper; --type) {
         if (auto amount = cursor_coins_[static_cast<std::size_t>(type)]) return std::pair{type, amount};
@@ -180,8 +197,9 @@ bool GameConnection::move_coin(int from, int to, int from_type, int to_type, std
     // CEverQuest::MoveMoney @0x51ad70 (game::move_money; types here are the wire's, 0 copper
     // .. 3 platinum, the original's coins 3 - type). The packet carries the amount asked, not the converted one
     // (the server converts again, as EQEmu's OPMoveCoin does).
-    if (state_ != ConnectionState::InZone || from_type < 0 || from_type > 3 || to_type < 0 || to_type > 3 ||
+    if (!in_zone_before_exit() || from_type < 0 || from_type > 3 || to_type < 0 || to_type > 3 ||
         amount > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) return false;
+    if (banker_change_deadline_ms_ > session_now_ms()) return false;
     if (to == kCoinTrade && (from != kCoinCursor || from_type != to_type || !trade_ || !trade_->open)) return false;
     if (from == kCoinTrade) return false;
     // EQEmu keeps only platinum in the shared bank; its other coins have no counter here.
@@ -207,7 +225,7 @@ bool GameConnection::move_coin(int from, int to, int from_type, int to_type, std
     const auto destination = static_cast<std::uint32_t>(st.coins[static_cast<std::size_t>(to)][static_cast<std::size_t>(3 - to_type)]);
     const auto partner = to == kCoinTrade ? trade_->partner_id : 0;
     const auto still_current = [this, partner] {
-        return state_ == ConnectionState::InZone && (!partner || (trade_ && trade_->open && trade_->partner_id == partner));
+        return in_zone_before_exit() && (!partner || (trade_ && trade_->open && trade_->partner_id == partner));
     };
     for (auto remaining = amount; remaining > 0;) {
         const auto count = from_type == to_type ? exact_coin_packet_amount(remaining) : remaining;
@@ -308,7 +326,7 @@ int GameConnection::merge_stacks(const ItemSlot& from, const ItemSlot& to) {
 }
 
 void GameConnection::auto_bank() {
-    if (!bank_ || state_ != ConnectionState::InZone) return;
+    if (!bank_ || !in_zone_before_exit()) return;
     auto_bank_cursor(true);
 }
 

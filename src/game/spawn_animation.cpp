@@ -199,7 +199,7 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
 
     // A new-style code on its track (new_style_track); the same sequence and column asked again keeps its
     // variant (0x58ac90's mode 3: nothing changes).
-    NewStyleTrackInput track_in{in.player_state, st.anim, -1, in.mounted};
+    NewStyleTrackInput track_in{in.player_state, st.anim, in.weapon_animation_column, in.mounted};
     auto start_new = [&](std::uint8_t code, bool reverse, float rate, bool loop) -> std::optional<SpawnAnimChoice> {
         NewStyleTrack t = new_style_track(code, track_in, has_clip, rand);
         if (t.clip.empty()) return std::nullopt;
@@ -285,8 +285,7 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
             idle.attacking = in.attacking;
             idle.local_first_person = in.local_player && in.first_person;
             idle.random_percent = roll;
-            // +0x1229 (a nonzero value stops the fidget) and the spell book's slot 0x94 stay at their defaults:
-            // their origin is not confirmed (docs/unknowns.md "Animation fields not traced").
+            idle.byte_1229 = in.suppress_fidgets ? 1 : 0;
             mech::IdleAnimResult ir = mech::choose_idle_animation(idle);
             if (ir.set_still_since) st.still_since = in.now_ms;
             r = ir.start;
@@ -345,7 +344,8 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
     o.flag = in.turning;
     o.speed_heading = in.speed_heading;
     o.attacking = in.attacking;
-    // +0x1229, the spell book's slot 0x94, the mount fields beyond GetMount's motion, +0x1198 and the jump / fall
+    o.byte_1229 = in.suppress_fidgets ? 1 : 0;
+    // The spell book's slot 0x94, the mount fields beyond GetMount's motion, +0x1198 and the jump / fall
     // fields (+0x10, +0x163, +0x180) stay at their defaults: their origin is not confirmed (docs/unknowns.md
     // "Animation fields not traced").
     mech::OldStyleAnimResult r = mech::select_old_style_anim(o, fpu);

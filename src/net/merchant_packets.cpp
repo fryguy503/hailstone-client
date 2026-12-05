@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "net/commerce_compat_packets.h"
 #include "net/packet_io.h"
 
 namespace hailstone::net {
@@ -132,6 +133,14 @@ std::optional<ParcelRetrieve> decode_parcel_retrieve(const AppPacket& p) {
     });
 }
 
+std::optional<ParcelStatus> decode_parcel_status(const AppPacket& p) {
+    if (p.data.size() != sizeof(std::uint32_t)) return std::nullopt;
+    ByteReader r(p.data);
+    const auto status = r.le<std::uint32_t>();
+    if (status > static_cast<std::uint32_t>(ParcelStatus::OverLimit)) return std::nullopt;
+    return static_cast<ParcelStatus>(status);
+}
+
 AppPacket encode(const MerchantDelItem& v) {
     ByteWriter w;
     w.le(v.npc_id);
@@ -164,7 +173,7 @@ std::optional<AltCurrencyPacket> decode_alt_currency(const AppPacket& p) {
                 AltCurrencyEntry e;
                 e.id = r.le<std::uint32_t>();
                 e.sub_id = r.le<std::uint32_t>();
-                r.le<std::uint32_t>();
+                e.name_id = r.le<std::uint32_t>();
                 e.item_id = r.le<std::uint32_t>();
                 e.icon = r.le<std::uint32_t>();
                 e.stack_size = r.le<std::uint32_t>();
@@ -192,7 +201,7 @@ AppPacket encode_alt_currency_populate(const std::vector<AltCurrencyEntry>& v) {
     for (const auto& e : v) {
         w.le(e.id);
         w.le(e.sub_id);
-        w.le(e.id);
+        w.le(e.name_id ? e.name_id : e.id);
         w.le(e.item_id);
         w.le(e.icon);
         w.le(e.stack_size);
@@ -252,7 +261,7 @@ std::optional<PointMerchantList> decode_point_merchant_list(const AppPacket& p) 
     auto head = fields(text.substr(0, caret), 4);
     if (head.size() < 4) return std::nullopt;
     PointMerchantList v;
-    v.currency = num(head[0]);
+    v.currency = num(head[p.opcode == kOpPointMerchantListAlt ? 2 : 0]);
     while (caret != std::string_view::npos && v.items.size() < kMaxPointMerchantItems) {
         std::size_t start = caret + 1;
         caret = text.find('^', start);

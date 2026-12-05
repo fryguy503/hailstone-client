@@ -118,10 +118,17 @@ ui.window("Tradeskill", function()
     else
       -- the selected recipe and its components
       local texts = sel and sel >= 0 and API.windows.ListRow(TW, "RecipeList", sel) or nil
+      local inspectW = T.px(190)
       T.font(26)
       local _, th = ui.CalcTextSize("Ag")
-      T.draw(rx0, y0, T.fit(texts and texts[1] or "No recipe selected", x1 - rx0), texts and C.text or C.faint)
+      T.draw(rx0, y0, T.fit(texts and texts[1] or "No recipe selected", x1 - rx0 - inspectW - T.px(12)),
+        texts and C.text or C.faint)
       T.unfont()
+      ui.SetCursorPos(x1 - inspectW - wx, y0 - wy)
+      if T.button("##inspectrecipe", "Inspect Result", inspectW, th + T.px(8),
+          { disabled = not texts or API.windows.ChildState(TW, "InspectRecipeButton") == false }, pad) then
+        API.windows.ClickChild(TW, "InspectRecipeButton", "left")
+      end
       local cy = y0 + th + T.px(18)
       T.font(18)
       T.draw(rx0, cy, "COMPONENTS", C.dim)

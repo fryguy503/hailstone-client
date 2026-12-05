@@ -5,7 +5,7 @@ if modernActionWindows then return modernActionWindows end
 local API = hs.UI
 local Settings = {}
 local EMPTY = {}
-local revision = API.hotbars and API.hotbars.SettingsRevision or ui.GetFrameCount
+local revision = API.hotbars and API.hotbars.SettingsRevision or ui.MemoFrame
 local THEME = dofile("lib/palettes.lua")
 local themes = { [""] = true }
 for _, palette in ipairs(THEME.list) do themes[palette.id] = true end

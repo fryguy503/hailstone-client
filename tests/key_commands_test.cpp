@@ -156,7 +156,10 @@ TEST_CASE("AUTORUN toggles forward autorun; refused commands change nothing") {
     CHECK(s.jump_key == 1);
 }
 
+#include "app/world_geometry_queries.h"
 #include "game/collision.h"
+#include "game/iso_camera.h"
+#include "game/iso_occlusion.h"
 #include "game/targeting.h"
 #include "game/world_state.h"
 #include "render/camera.h"
@@ -377,6 +380,66 @@ TEST_CASE("Hailstone: NPC target keys filter camera view and walls independently
     camera.yaw = std::numbers::pi_v<float>;
     view_projection = camera.projection(1920, 1080, 100.0f) * camera.view();
     CHECK(cycle(false, false) == std::vector<std::uint32_t>{11});
+}
+
+TEST_CASE("Hailstone: NPC target keys see through the isometric roof cut") {
+    using namespace hailstone::game;
+    const glm::vec3 eye{0, 0, 6};
+    IsoCamera iso;
+    iso.yaw = std::numbers::pi_v<float> / 2.0f;
+    const IsoCameraSettings settings;
+    const auto pose = update_iso_camera(iso, {0, 0, 4}, 0.0f, settings);
+    hailstone::render::FlyCamera camera;
+    camera.position = pose.position;
+    camera.yaw = pose.yaw;
+    camera.pitch = pose.pitch;
+    camera.fov_units = iso_fov_units(settings.fov_degrees);
+    const auto view_projection = camera.projection(1920, 1080, 1000.0f) * camera.view();
+
+    constexpr float roof_z = 20.0f;
+    const auto reveal = iso_reveal({
+        .camera = camera.position,
+        .focus = iso.focus,
+        .strength = 0.0f,
+        .roof_height = iso_roof_height(roof_z, eye.z),
+        .roof_radius = pose.focus_distance * kIsoRoofViewShare,
+        .roof_strength = 1.0f,
+    });
+    std::vector<CollisionTriangle> triangles{
+        CollisionTriangle::make({-25, -30, roof_z}, {25, 30, roof_z}, {25, -30, roof_z}, 0),
+        CollisionTriangle::make({-25, -30, roof_z}, {-25, 30, roof_z}, {25, 30, roof_z}, 0),
+    };
+    const auto roof = CollisionMesh::from_triangles(triangles);
+    // The wall is below the roof cut and blocks the ray to the second NPC.
+    triangles.push_back(CollisionTriangle::make({5, -3, -4}, {10, -3, -4}, {10, -3, 16}, 0));
+    triangles.push_back(CollisionTriangle::make({5, -3, -4}, {10, -3, 16}, {5, -3, 16}, 0));
+    const auto roof_and_wall = CollisionMesh::from_triangles(std::move(triangles));
+
+    auto world = world_with({{10, 3.0f, true, false}, {11, 8.0f, true, false}});
+    world.spawns[10].position = {3, 2, 4};
+    world.spawns[11].position = {8, 5, 4};
+    for (const auto id : {10u, 11u}) {
+        world.spawns[id].heights.avatar_height = 3.0f;
+        world.spawns[id].heights.view_height = 6.0f;
+    }
+    const auto check_targets = [&](const CollisionMesh* mesh, const IsoReveal* cut,
+                                   std::uint32_t nearest, std::uint32_t next) {
+        TargetManager targets;
+        const auto clear = [&](const glm::vec3& point) {
+            return hailstone::app::world_geometry_line_of_sight(
+                mesh, nullptr, [](const auto&, const auto&, const auto&) { return true; }, camera.position, point, cut);
+        };
+        targets.in_sight = [&](const Spawn& spawn) { return npc_in_target_view(spawn, &view_projection, clear); };
+        world.target_id = 0;
+        const auto target = target_key_command(targets, 32, world, eye);
+        CHECK(target.value_or(0) == nearest);
+        world.target_id = target.value_or(0);
+        CHECK(target_key_command(targets, 33, world, eye).value_or(0) == next);
+    };
+    check_targets(nullptr, &reveal, 10, 11);
+    check_targets(&roof, nullptr, 0, 0);
+    check_targets(&roof, &reveal, 10, 11);
+    check_targets(&roof_and_wall, &reveal, 10, 0);
 }
 
 TEST_CASE("Hailstone: a partly visible NPC needs a clear point inside the camera view") {

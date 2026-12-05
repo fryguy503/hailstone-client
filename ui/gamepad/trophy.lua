@@ -2,7 +2,7 @@
 -- app/lua_ui_fellowship.cpp; the game refuses it without the House of Thule expansion). The Personal and Guild views
 -- (LB / RB, the stock window's two view buttons): the trophy benefits available and active (focusing one selects it:
 -- its description shows), Upgrade (X), Downgrade (Y) and Modify, the favour, cost and time left, and in the guild view
--- the guild's opt in / out. EQEmu sends no trophy tribute, so the lists stay empty.
+-- the guild participation status.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -75,7 +75,7 @@ ui.window("Tribute Trophies", function()
     local ay1 = top + (y1 - top) * 0.38
     M.list(TW, "TTW_ActiveTrophyBenefitList", active, midX, ly, x1, ay1, { focusSelects = true, empty = "None." })
     local bh = T.px(70)
-    local rows = guild and 2 or 1
+    local rows = 2
     local by = y1 - rows * bh - (rows - 1) * T.px(10)
     P.draw("##ttdesc", desc, M.text(TW, "TTW_Description"), midX, ay1 + T.px(14), x1, by - T.px(14),
       { empty = "Focus a benefit to read about it." })
@@ -83,9 +83,9 @@ ui.window("Tribute Trophies", function()
     M.buttons(TW, { { "TTW_UpgradeButton", "Upgrade", { glyph = "x" } }, { "TTW_DowngradeButton", "Downgrade", { glyph = "y" } } },
       midX, x1, bh)
     if guild then
-      local _, opted = M.state(TW, "TTW_StatusButton")
-      M.buttons(TW, { { "TTW_LockButton", nil, { primary = true } },
-        { "TTW_StatusButton", opted and "Opt Out" or "Opt In" } }, midX, x1, bh)
+      M.buttons(TW, { { "TTW_ToggleButton" }, { "TTW_LockButton", nil, { primary = true } } }, midX, x1, bh)
+    else
+      M.buttons(TW, { { "TTW_ToggleButton" } }, midX, x1, bh)
     end
   end
   if W.finish() then API.windows.Show(TW, false) end

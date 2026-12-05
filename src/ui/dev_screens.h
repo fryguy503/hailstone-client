@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/chat_presentation.h"
+
 // Developer screens drawn with Dear ImGui until the stock UI engine (M5).
 // Each screen draws from a view model and returns what the user asked for;
 // none of them does networking. The view models also hold the UI-side state
@@ -178,7 +180,7 @@ struct AddonsView {
 struct BoxSetsView {
     BoxSets sets;
     int selected = -1; // index into sets.sets (-1: none)
-    // The accounts (lower case) whose box window runs now (a fresh status file, core/box_status.h), refreshed every
+    // The accounts (lower case) whose box window runs now (its lock held, core/box_status.h), refreshed every
     // few seconds on the login screen: the settings copy leaves their characters alone.
     std::vector<std::string> online;
     std::string copy_backup; // the last settings copy, described ("" none): Undo can go
@@ -213,6 +215,7 @@ struct BoxLaunchRow {
     bool self = false;    // this window
     bool running = false; // its process runs (this window's: always)
     int launches = 0;
+    bool operator==(const BoxLaunchRow&) const = default;
 };
 
 struct BoxLaunchView {
@@ -223,6 +226,7 @@ struct BoxLaunchView {
     int in_world = 0;
     int failed = 0;   // crashed or back at the login screen
     bool queued = false; // something still waits to start (Stop can go)
+    bool operator==(const BoxLaunchView&) const = default;
 };
 
 // What the launch's buttons ask (hs.BoxLaunchDo); the row is UiHost::box_launch_index.
@@ -237,7 +241,7 @@ struct BoxPickRow {
     std::string world;
     std::string tag;
     bool on = false;     // ticked: Start starts it
-    bool online = false; // its window runs now (a fresh status file, core/box_status.h): never ticked
+    bool online = false; // its window runs now (its lock held, core/box_status.h): never ticked
     bool self = false;   // this window plays it: never ticked
 };
 
@@ -496,6 +500,7 @@ struct CharacterSelectView {
     // The character select scene is drawn behind (the model in the middle of the screen): the dialog stands at the
     // left.
     bool scene = false;
+    bool can_create = true;
 };
 
 enum class CharacterSelectAction { None, EnterWorld, Back, Logout, Create, Delete, ReturnHome };
@@ -617,6 +622,7 @@ struct ChatLine {
     bool group_expanded = false;
     bool from_code = false; // Hailstone: a plugin's or script's own line (net::ChatEvent::from_code)
     int route = -1;         // Hailstone: the chat channel it goes to instead of its colour's (game::chat_channel_of_message)
+    ChatPresentation presentation;
 
     std::string group_label() const;
 };
@@ -634,7 +640,7 @@ struct ChatView {
     std::uint64_t group_revision = 0; // changes when an existing group is opened or closed
 
     void add(ChatChannel channel, std::string text, std::uint32_t rgb = 0, std::uint32_t color = 0, std::string peer = {},
-             bool from_code = false, int route = -1);
+             bool from_code = false, int route = -1, ChatPresentation presentation = {});
     void add_chat_group(std::string title, std::vector<std::string> messages, bool from_code = false);
     void add_client_messages(std::vector<std::string> messages);
     void toggle_chat_group(ChatLine& line);

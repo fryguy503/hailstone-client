@@ -119,14 +119,16 @@ end
 
 -- Combat, pet ownership and target presence come from the game's current session, independently of what other
 -- HUD windows the player has open. The manager can pass isolated manual preview values to L.shown.
-local contextFrame, context = nil, {}
-function L.context()
-  local frame = ui.GetFrameCount()
-  if frame ~= contextFrame then
-    contextFrame = frame
-    if API.hotbars.Context then context = API.hotbars.Context(context) end
-  end
+-- Read once a frame for every bar, with what it read for each (lib/frame_shared.lua).
+local shared -- (loaded when first asked: the geometry alone needs no ui)
+local CONTEXT, context = {}, {}
+local function readContext()
+  if API.hotbars.Context then context = API.hotbars.Context(context) end
   return context
+end
+function L.context()
+  shared = shared or dofile("lib/frame_shared.lua")
+  return shared(CONTEXT, readContext)
 end
 
 -- Read the current page even when another window changed it in this frame. Keep one record per bar for draw calls.

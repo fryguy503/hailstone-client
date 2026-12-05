@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "game/coords.h"
 #include "game/mechanics/tables.h"
@@ -62,6 +63,7 @@ struct GameConnectionTestAccess {
     static game::GroupState& group(GameConnection& c) { return touch(c, c.group_); }
     static game::GuildState& guild(GameConnection& c) { return c.guild_; }
     static game::RaidState& raid(GameConnection& c) { return touch(c, c.raid_); }
+    static GameConnection::Expedition& expedition(GameConnection& c) { return c.expedition_; }
     static GameConnection::Leadership& leadership(GameConnection& c) { return touch(c, c.leadership_); }
     static std::vector<std::pair<std::uint32_t, game::BuffSlot>>& pet_buffs(GameConnection& c) { return c.pet_buffs_; }
     static std::vector<game::BandolierSet>& bandolier(GameConnection& c) { return c.bandolier_; }
@@ -112,6 +114,7 @@ struct GameConnectionTestAccess {
     static std::vector<game::Door>& doors(GameConnection& c) { return c.doors_; }
     static std::vector<game::GroundObject>& ground_objects(GameConnection& c) { return c.ground_objects_; }
     static void handle_zone(GameConnection& c, const AppPacket& p) { c.handle_zone(p); }
+    static void update_spells_at(GameConnection& c, std::int64_t now) { c.update_spells_at(now); }
     static void finish_zone_in(GameConnection& c) { c.finish_zone_in(); }
     static game::AltAdvState& alt_adv(GameConnection& c) { return touch(c, c.alt_adv_); }
     static void update_usable_gems(GameConnection& c) { c.update_usable_gems(); }
@@ -124,13 +127,15 @@ struct GameConnectionTestAccess {
     static game::ClientOptions& client_options(GameConnection& c) { return c.client_options_; }
     static void open_chat_log(GameConnection& c, const std::string& name) { c.open_chat_log(name); }
     static void log_command(GameConnection& c, const std::string& args) { c.log_command(args); }
-    // The chat log's writer thread: its open file, putting that in error, and waiting for its lines to be out.
-    static std::FILE* chat_log_stream(GameConnection& c) { return c.chat_log_ ? c.chat_log_->stream_for_test() : nullptr; }
-    static void fail_chat_log(GameConnection& c) {
-        if (c.chat_log_) c.chat_log_->fail_for_test();
+    // The chat log on the file thread: its open file, putting that in error, and waiting for its lines to be out.
+    static std::FILE* chat_log_stream(GameConnection& c) {
+        return c.chat_log_written_.empty() ? nullptr : core::file_writer().stream_for_test(c.chat_log_written_);
     }
-    static void flush_chat_log(GameConnection& c) {
-        if (c.chat_log_) c.chat_log_->flush();
+    static void fail_chat_log(GameConnection& c) {
+        if (!c.chat_log_written_.empty()) core::file_writer().fail_for_test(c.chat_log_written_);
+    }
+    static void flush_chat_log(GameConnection&) {
+        core::file_writer().flush();
     }
     static void chat(GameConnection& c, std::string text) { c.chat(ChatEvent::Kind::System, std::move(text)); }
     static std::string& safelock(GameConnection& c) { return c.safelock_; }

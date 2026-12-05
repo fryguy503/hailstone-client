@@ -667,6 +667,14 @@ TEST_CASE("TLO: Group, items, Zone and the rest") {
     f.ctx.config_path = "/data/scripts/config";
     CHECK(f.p("${MacroQuest.Path[config]} ${MacroQuest.Path[CONFIG]}") == "/data/scripts/config /data/scripts/config");
     CHECK(f.p("${MacroQuest.Path[macros]} ${MacroQuest.Path}") == "NULL NULL");
+    // resources (MQ's shared data folder, where scripts keep their databases) is the scripts' settings folder too.
+    CHECK(f.p("${MacroQuest.Path[resources]} ${MacroQuest.Path[Resources]}") == "/data/scripts/config /data/scripts/config");
+    // Plugin[mq2mono] answers for HSMono, which runs MQ2Mono's programs; other names only for themselves.
+    CHECK(f.p("${Plugin[mq2mono]} ${Plugin[HSMono].IsLoaded}") == "NULL FALSE");
+    f.ctx.plugin_loaded = [](std::string_view p) { return p == "HSMono"; };
+    CHECK(f.p("${Plugin[mq2mono]} ${Plugin[MQ2Mono].IsLoaded} ${Plugin[mq2mono].Name}") == "mq2mono TRUE mq2mono");
+    CHECK(f.p("${Plugin[mq2nav].IsLoaded} ${Plugin[HSMono]}") == "FALSE HSMono");
+    f.ctx.plugin_loaded = nullptr;
     // Hailstone.Path is the same member under the client's name (TLO names take any case).
     CHECK(f.p("${Hailstone.Path[config]} ${HailStone.Path[Config]}") == "/data/scripts/config /data/scripts/config");
     CHECK(f.p("${Hailstone.Path[macros]} ${Hailstone.Path}") == "NULL NULL");

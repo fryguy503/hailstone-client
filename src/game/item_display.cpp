@@ -342,21 +342,8 @@ std::string spell_effect_text(const net::Item& item, const ItemDisplayContext& c
 // @0x515660 (the first member property found, in this order); an unknown set is eqstr 2455.
 // Hailstone: without the table or the string the line names the raw ID instead.
 std::string bane_body_name(const ItemDisplayContext& ctx, std::uint32_t set_id) {
-    if (ctx.character_property_sets && !ctx.character_property_sets->empty() && ctx.strings) {
-        const auto members = ctx.character_property_sets->find(set_id);
-        constexpr std::pair<std::uint32_t, std::uint32_t> labels[] = {
-            {21, 2437}, {5, 2438}, {26, 2439}, {24, 2440}, {6, 2441}, {4, 2442}, {1, 2443}, {22, 2444},
-            {2, 2445}, {7, 2446}, {23, 2447}, {25, 2448}, {3, 2449}, {13, 2450}, {14, 2451}, {15, 2452},
-            {12, 2453}, {28, 2454}, {19, 5754}, {20, 5786}, {34, 5841}, {18, 664},
-        };
-        std::uint32_t label = 2455;
-        for (const auto& [property, string_id] : labels) {
-            if (std::ranges::find(members, property) == members.end()) continue;
-            label = string_id;
-            break;
-        }
-        if (ctx.strings->has(label)) return str(ctx, label);
-    }
+    if (ctx.character_property_sets && ctx.strings)
+        return ctx.character_property_sets->body_description(set_id, *ctx.strings);
     return std::format("body type {}", set_id);
 }
 
@@ -851,14 +838,12 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
         any2 = true;
     }
     if (item.power > 0) { // MaxPower: "<power * 100 / max>%", the tooltip "<power>/<max>"
-        // The power field this client keeps is the item's maximum; its current power is not sent separately.
-        // Deliberate difference: the original divides an int32 product (instance +0x110 * 100 / GetMaxPower, the
-        // product wrapping, the division signed), which wraps past 21.4 million. With the current power unknown and the
-        // maximum standing in for it, the wrap would only turn the 100% this can show into a meaningless number, so it
-        // multiplies in 64 bits.
-        std::uint32_t cur = item.power, max = item.power;
+        const auto max = item.power;
+        const auto cur = std::min(item.current_power.value_or(max), max);
         g.put(2, str(ctx, 0x340b), std::to_string(static_cast<std::uint64_t>(cur) * 100 / max) + "%", 0, true);
         g.cell(g.row - 1, 2).tooltip = std::to_string(cur) + "/" + std::to_string(max);
+        if (ctx.power_source_drain)
+            g.cell(g.row - 1, 2).tooltip += "\nPower drain per second: " + std::to_string(*ctx.power_source_drain);
         any2 = true;
     }
     int end2 = g.row; // +0x2f4

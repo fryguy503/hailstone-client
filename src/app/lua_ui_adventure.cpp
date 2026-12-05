@@ -7,6 +7,8 @@
 #include <string>
 
 #include "app/lua_ui_windows.h"
+#include "game/eq_names.h"
+#include "game/zone_names.h"
 #include "net/game_connection.h"
 
 namespace hailstone::app {
@@ -54,11 +56,14 @@ public:
         else if (id == "DZ_NumPlayersValue") out.text = in ? std::to_string(e.members.size()) : std::string();
         else if (id == "DZ_MaxPlayersValue") out.text = in ? std::to_string(e.info.max_players) : std::string();
         else if (id == "DZ_Quit") out.enabled = in;
+        else if (id == "DZ_FindSwitch") out.shown = out.enabled = host.conn->dz_entrance_switch().has_value();
         else if (id == "DZLeaderSection") out.shown = host.conn->dz_is_leader();
         else if (id == "DZ_Leader_TargetValue") out.text = target(host);
         else if (id == "DZ_Leader_Add") out.enabled = !target(host).empty() && e.members.size() < e.info.max_players;
         else if (id == "DZ_Leader_Remove" || id == "DZ_Leader_MakeLeader") out.enabled = !subject(host).empty();
         else if (id == "DZ_Leader_InviteRaid") out.enabled = host.conn->raid().active;
+        else if (id == "DZ_Leader_RemoveEveryone")
+            out.shown = out.enabled = host.conn->kick_players_available(net::KickPlayersScope::Expedition);
         else if (id == "DZ_Leader_InviteTask") out.enabled = !host.conn->tasks().shared_members.empty();
     }
 
@@ -80,13 +85,15 @@ public:
             return &members_;
         }
         if (id == "DZ_TimerList") {
+            // The columns in EQUI_DynamicZoneWnd.xml's order (Lockout Time, Expedition Name, Event Name): MQ scripts
+            // read them by number (Window[DynamicZoneWnd/DZ_TimerList].List[name,2], then .List[row,1]).
             timers_ = {};
             timers_.columns = 3;
-            timers_.labels = {"Expedition", "Event", "Time Left"};
-            timers_.widths = {200, 150, 100};
+            timers_.labels = {"Lockout Time", "Expedition Name", "Event Name"};
+            timers_.widths = {100, 200, 150};
             std::int64_t gone = (net::GameConnection::now_ms() - e.lockouts_at) / 1000;
             for (const auto& l : e.lockouts)
-                timers_.rows.push_back(ListRow{{l.expedition, l.event, dz_time_left(static_cast<std::int64_t>(l.seconds) - gone)}});
+                timers_.rows.push_back(ListRow{{dz_time_left(static_cast<std::int64_t>(l.seconds) - gone), l.expedition, l.event}});
             return &timers_;
         }
         return nullptr;
@@ -102,6 +109,8 @@ public:
         if (!host.conn || button != "left") return false;
         auto& c = *host.conn;
         if (id == "DZ_Quit") c.dz_quit();
+        else if (id == "DZ_FindSwitch") c.dz_find_entrance();
+        else if (id == "DZ_Leader_RemoveEveryone") c.request_kick_players(net::KickPlayersScope::Expedition);
         else if (id == "DZ_Leader_Add") c.dz_add_player(target(host));
         else if (id == "DZ_Leader_Remove") c.dz_remove_player(subject(host));
         else if (id == "DZ_Leader_MakeLeader") c.dz_make_leader(subject(host));
@@ -184,6 +193,69 @@ private:
 };
 
 
+class ZoneInstanceWindow : public StockWindow {
+public:
+    ZoneInstanceWindow() : StockWindow("MIZoneSelectWnd", false) {}
+
+    bool shown(UiHost& host) override { return host.conn && host.conn->zone_instance_picker().list.has_value(); }
+    void set_shown(UiHost& host, bool show) override {
+        if (!show && host.conn) host.conn->close_zone_instance_picker();
+    }
+    void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id == "SelectButton") out.enabled = host.conn && selection_is_current(*host.conn);
+    }
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (!host.conn || id != "ZoneList") return nullptr;
+        const auto& picker = host.conn->zone_instance_picker();
+        list_ = {};
+        list_.columns = 3;
+        list_.labels = {"Choice", "Zone", "Players"};
+        list_.widths = {55, 185, 65};
+        if (picker.list) {
+            std::size_t number = 0;
+            for (const auto& row : picker.list->rows) {
+                auto zone = game::zone_long_name(row.zone_id);
+                if (zone.empty()) zone = std::format("Zone {}", row.zone_id);
+                list_.rows.push_back(ListRow{{std::to_string(++number), std::move(zone), std::to_string(row.players)}});
+            }
+        }
+        list_.selected = selection_is_current(*host.conn) ? selected_row_ : -1;
+        return &list_;
+    }
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
+        if (right || id != "ZoneList" || !host.conn || row < 0) return false;
+        const auto& picker = host.conn->zone_instance_picker();
+        if (!picker.list || static_cast<std::size_t>(row) >= picker.list->rows.size()) return false;
+        selected_row_ = row;
+        selected_revision_ = picker.revision;
+        return true;
+    }
+    bool list_double_click(UiHost& host, std::string_view id, int row, int) override {
+        return list_click(host, id, row, false, 0) && select(*host.conn);
+    }
+    bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
+        if (!host.conn || button != "left") return false;
+        if (id == "SelectButton") return select(*host.conn);
+        if (id != "CancelButton") return false;
+        host.conn->close_zone_instance_picker();
+        return true;
+    }
+
+private:
+    bool selection_is_current(const net::GameConnection& conn) const {
+        const auto& picker = conn.zone_instance_picker();
+        return picker.list && selected_revision_ == picker.revision && selected_row_ >= 0 &&
+               static_cast<std::size_t>(selected_row_) < picker.list->rows.size();
+    }
+    bool select(net::GameConnection& conn) const {
+        return selection_is_current(conn) &&
+               conn.choose_zone_instance(static_cast<std::size_t>(selected_row_), selected_revision_);
+    }
+    ListData list_;
+    std::uint64_t selected_revision_ = 0;
+    int selected_row_ = -1;
+};
+
 constexpr const char* kAdventureThemes[net::kAdventureThemes] = {"All Themes", "Deepest Guk", "Miragul's Menagerie",
                                                                  "Mistmoore Catacombs", "Rujarkian Hills", "Takish-Hiz"};
 
@@ -243,7 +315,8 @@ public:
         const bool assigned = a.data.assigned;
         const auto elapsed = conn.adventure_elapsed_seconds();
         if (id == "AdvRqst_NPCText") {
-            const std::string& t = !a.offer.empty() ? a.offer : assigned && !a.data.text.empty() ? a.data.text : a.npc_text;
+            const std::string& t = !a.notice.empty() ? a.notice : !a.offer.empty() ? a.offer :
+                                   assigned && !a.data.text.empty() ? a.data.text : a.npc_text;
             out.text = stml_escape(t.empty() ? "You are not currently assigned to an adventure." : t);
         } else if (id == "AdvRqst_NPCLabel") {
             const auto& spawns = conn.world().spawns;
@@ -251,6 +324,7 @@ public:
             out.text = npc != spawns.end() ? game::display_name(npc->second.name) : std::string();
         } else if (id == "AdvRqst_StatusLabel") {
             if (conn.adventure_leave_pending()) out.text = "Leave requested. Waiting for the server.";
+            else if (!a.notice.empty()) out.text.reset();
             else if (!assigned && a.offer.empty() && !conn.adventure_recruiter_available())
                 out.text = "Interact with a nearby adventure recruiter to request an adventure.";
             else if (!assigned && a.offer.empty() && !conn.adventure_request_ready())
@@ -269,11 +343,11 @@ public:
             if (conn.adventure_leave_ready())
                 out.text = std::format("{}:{}", conn.interaction_context(), conn.adventure_assignment_revision());
         } else if (id == "AdvRqst_EnterTimeLeftLabel") {
-            out.text = assigned && a.data.time_to_enter ? adventure_time_left(static_cast<std::int64_t>(a.data.time_to_enter) - elapsed) : std::string();
+            out.text = assigned && a.entry_phase() ? adventure_time_left(static_cast<std::int64_t>(a.data.time_to_enter) - elapsed) : std::string();
         } else if (id == "AdvRqst_CompleteTimeLeftLabel") {
-            out.text = assigned && !a.data.time_to_enter ? adventure_time_left(static_cast<std::int64_t>(a.data.time_left) - elapsed) : std::string();
+            out.text = assigned && !a.entry_phase() ? adventure_time_left(static_cast<std::int64_t>(a.data.time_left) - elapsed) : std::string();
         } else if (id == "AdvRqst_ProgressTextLabel") {
-            out.text = assigned && !a.data.time_to_enter && a.count.total ? std::format("{} / {}", a.count.current, a.count.total) : std::string();
+            out.text = assigned && !a.entry_phase() && a.count.total ? std::format("{} / {}", a.count.current, a.count.total) : std::string();
         } else if (id == "AdvRqst_TypeCombobox" || id == "AdvRqst_RiskCombobox") {
             out.enabled = conn.adventure_request_options_ready();
         }
@@ -576,7 +650,10 @@ public:
         }
         return &list_;
     }
-    bool list_click(UiHost&, std::string_view id, int, bool, int) override { return id == "PvpLeaderboard_LeaderList"; }
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
+        if (!host.conn || id != "PvpLeaderboard_LeaderList" || row < 0) return false;
+        return !right || host.conn->pvp_leaderboard_detail_request(static_cast<std::size_t>(row));
+    }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.conn || button != "left") return false;
         if (id == "PvpLeaderboard_RefreshButton") host.conn->pvp_leaderboard_request(static_cast<std::uint32_t>(std::max(sort_.selected, 0)));
@@ -590,16 +667,70 @@ private:
     ListData list_;
 };
 
+class PvPLeaderboardDetailsWindow : public StockWindow {
+public:
+    PvPLeaderboardDetailsWindow() : StockWindow("PvpLeaderboardDetailsWnd", false) {}
+
+    bool shown(UiHost& host) override {
+        return host.conn && host.conn->pvp().leaderboard_open && !host.conn->pvp().detail_name.empty();
+    }
+    void set_shown(UiHost& host, bool show) override {
+        if (!show && host.conn) host.conn->close_pvp_leaderboard_detail();
+    }
+    void child(UiHost& host, std::string_view id, Child& out) override {
+        if (!host.conn) return;
+        const auto& pvp = host.conn->pvp();
+        if (id == "DetailName") out.text = pvp.detail_name;
+        else if (id == "Status" && !pvp.detail)
+            out.text = pvp.detail_pending ? "Requesting details…" : "Details are unavailable for this player.";
+    }
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (!host.conn || id != "Details") return nullptr;
+        list_ = {};
+        list_.columns = 2;
+        list_.labels = {"Field", "Value"};
+        list_.widths = {100, 210};
+        const auto& view = host.conn->pvp().detail;
+        if (!view) return &list_;
+        auto add = [&](std::string field, std::string value) {
+            list_.rows.push_back(ListRow{{std::move(field), std::move(value)}});
+        };
+        if (view->level != 0) add("Level", std::to_string(view->level));
+        if (view->race != 0) add("Race", game::race_name(view->race));
+        if (view->class_ != 0) add("Class", game::class_name(view->class_));
+        if (view->guild_id != 0 && view->guild_id != 0xffffffffu) {
+            const auto& names = host.conn->guild().names;
+            auto it = names.find(view->guild_id);
+            if (it != names.end()) add("Guild", it->second);
+        }
+        add("AA points", std::to_string(view->total_aa));
+        add("Kills", std::to_string(view->player.kills));
+        add("Deaths", std::to_string(view->player.deaths));
+        add("Infamy", std::to_string(view->player.infamy));
+        add("Points", std::to_string(view->player.points));
+        return &list_;
+    }
+    bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
+        if (!host.conn || id != "CloseButton" || button != "left") return false;
+        host.conn->close_pvp_leaderboard_detail();
+        return true;
+    }
+private:
+    ListData list_;
+};
+
 } // namespace
 
 void add_adventure_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
     out.push_back(std::make_unique<DynamicZoneWindow>());
     out.push_back(std::make_unique<DzSwitchListWindow>());
+    out.push_back(std::make_unique<ZoneInstanceWindow>());
     out.push_back(std::make_unique<AdventureRequestWindow>());
     out.push_back(std::make_unique<AdventureStatsWindow>());
     out.push_back(std::make_unique<AdventureLeaderboardWindow>());
     out.push_back(std::make_unique<PvPStatsWindow>());
     out.push_back(std::make_unique<PvPLeaderboardWindow>());
+    out.push_back(std::make_unique<PvPLeaderboardDetailsWindow>());
 }
 
 } // namespace hailstone::app

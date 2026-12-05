@@ -117,6 +117,12 @@ struct AbilityState {
 
 // What a stock window's child shows, for Window[w].Child[c] (the client's UiApi::window_child: the window's own
 // state, the same answers it draws with, with no drawing needed).
+// A picture a script shows (mq.CreateTexture, mq/lua_mq.cpp): the ImTextureID the ui functions draw, and its size.
+struct ScriptTexture {
+    void* id = nullptr;
+    int width = 0, height = 0;
+};
+
 struct WindowChild {
     std::optional<std::string> text;
     std::optional<bool> enabled; // nullopt: the window leaves it as its XML has it
@@ -151,8 +157,11 @@ struct Context {
     std::string server_name;
     std::string ui_skin = "default";
     // MacroQuest.Path[config] and Hailstone.Path[config]: the folder the scripts' settings go in (<data folder>/scripts/config, as UTF-8, with no
-    // trailing separator, as MQ gives its paths); empty answers nil.
+    // trailing separator, as MQ gives its paths); empty answers nil. A script asking gets caller_config_path's.
     std::string config_path;
+    // The running script's own folder (its mq.configDir, config/<name>/), which MacroQuest.Path[config] answers in
+    // its place while a script asks; nullopt (or null) while the player, a macro or a plugin asks.
+    std::function<std::optional<std::string>()> caller_config_path;
 };
 
 // Who registered a TLO: the client itself, or an add-on (a compiled plugin's AddTopLevelObject). The Server

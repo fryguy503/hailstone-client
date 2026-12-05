@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==18)
+assert(API.version.major==1 and API.version.minor==19)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -158,7 +158,7 @@ TEST_CASE("Gamepad UI: the pad helper uses versioned members and explicit option
     REQUIRE(hailstone::test::register_mock_ui_api(L) == LUA_OK);
     REQUIRE(luaL_dostring(L, R"lua(
 frame=1
-ui={GetFrameCount=function() return frame end,GetSetting=function() end,SetSetting=function() end}
+ui={GetFrameCount=function() return frame end,MemoFrame=function() return frame end,GetSetting=function() end,SetSetting=function() end}
 hs={gamepad={connected=function() return true end,type=function() return 'xbox' end,
  mode=function() return 'menu' end,pressed=function(name) return name=='a' end,
  set_mode=function(mode) changedMode=mode;return mode end}}
@@ -684,15 +684,37 @@ local function numbers() -- ui.Col and the like: a distinct number for each name
   return setmetatable({}, { __index = function(t, k) n = n + 1 rawset(t, k, n) return n end })
 end
 settings, frame, gets, colorDepth, varDepth = {}, 1, 0, 0, 0
+-- ui.WindowUp and ui.StateRevision as the client gives them: a window is up for the frames after its Begin, the
+-- revision moves with each setting written and each ui.Invalidate (and with each frame here: the checks also write
+-- `settings` directly).
+local begun, current, revision = {}, nil, 0
+local sharedValues = {}
 io_ = { width = 1600, height = 900, uiScale = 1, fps = 60, mouseDX = 0, mouseDY = 0 }
 ui = setmetatable({
   GetSetting = function(k, d) gets = gets + 1 local v = settings[k] if v == nil then return d end return v end,
-  SetSetting = function(k, v) settings[k] = type(v) == "boolean" and (v and "1" or "0") or tostring(v) end,
+  SetSetting = function(k, v)
+    local s = type(v) == "boolean" and (v and "1" or "0") or tostring(v)
+    if settings[k] ~= s then revision = revision + 1 end
+    settings[k] = s
+  end,
+  StateRevision = function() return revision * 1000000 + frame end,
+  Invalidate = function() revision = revision + 1 end,
+  WindowUp = function(name, frames) local at = begun[name] return at ~= nil and frame - at <= (frames or 1) end,
+  GetWindowId = function() return current end,
   GetFrameCount = function() return frame end,
+  MemoFrame = function() return frame end,
+  -- ui.FrameShared as the client's, without the paint recording: one value per key a frame, for every import.
+  FrameShared = function(key, build)
+    local hit = sharedValues[key]
+    if hit and hit.frame == frame then return hit.value end
+    local value = build()
+    sharedValues[key] = { frame = frame, value = value }
+    return value
+  end,
   GetTime = function() return frame / 60 end,
   GetIO = function() return io_ end,
   GetMousePos = function() return 0, 0 end,
-  Begin = function() return false end,
+  Begin = function(name) begun[name], current = frame, name return false end,
   CalcTextSize = function(t) return 7 * (utf8.len(t) or #t), 13 end,
   PushStyleColors = function(l) local n = #l // 5 colorDepth = colorDepth + n pushedColors = l return n end,
   PushStyleVars = function(l) local n = #l // 3 varDepth = varDepth + n return n end,
@@ -1088,6 +1110,30 @@ return fails
 // hud.Layout keeps its solve from frame to frame, and works it out again when a frame shows, changes size or goes
 // unseen for more than 2 frames (a hidden frame gives its room back then, not before), or the screen or the HUD's
 // scale changes. What it gives is what a solve of the frames drawn now gives.
+TEST_CASE("UI modern HUD: shared state an older copy of the HUD lib left in the Lua state raises nothing") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "hud.lua")) return;
+    // As before ui.WindowUp: frames stamped with the frame they were drawn in, no names; Esc's table without its
+    // order, with front times; managed rects stamped too.
+    const char* check = R"lua(
+modern = { windows = {}, resetAll = false,
+  frames = { PlayerWindow = { w = 300, h = 116, frame = 1, fit = false, rolled = false } },
+  esc = { seen = { InventoryWindow = 1 }, front = { InventoryWindow = 0.5 }, frame = -1 },
+  managedRects = { Player = { x = 0, y = 0, w = 10, h = 10, frame = 1 } },
+  fadeGlobals = { frame = -1 } }
+local hud = dofile("lib/hud.lua")
+shownWindows.PlayerWindow, shownWindows.InventoryWindow = true, true
+local opts = { size = function() return 300, 116 end }
+local dialog = { size = function() return 400, 300 end }
+for _ = 1, 3 do
+  frame = frame + 1
+  hud.Window("PlayerWindow", "Player", opts, function() end)
+  hud.Layout()
+end
+return {}
+)lua";
+    for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
+}
+
 TEST_CASE("UI modern HUD: the default layout is kept until what it was worked out from changes") {
     if (!fs::exists(ui_dir() / "modern" / "lib" / "hud.lua")) return;
     const char* check = R"lua(
@@ -1573,6 +1619,7 @@ dofile = function(name)
   if name == "lib/vitals.lua" then return load_vitals() end
   if name == "lib/unit_frames.lua" then return load_unit_frames() end
   if name == "lib/player_cast.lua" then return load_player_cast() end
+  if name == "lib/frame_shared.lua" then return function(_, build) return build() end end
   return any
 end
 function frame()

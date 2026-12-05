@@ -56,6 +56,7 @@ public:
     // A new zone: what OP_NewZone sent (Handle_OP_NewZone's fixes are applied
     // here). Keeps the light level, as the original's global does.
     void set_zone(const ZoneFogInput& zone, bool zone_sky);
+    void set_zone_sky(bool enabled) { zone_sky_ = enabled; }
     SceneFogFrame frame(const SceneFogInput& in);
     const ZoneFogInput& zone() const { return zone_; } // after the fixes
 

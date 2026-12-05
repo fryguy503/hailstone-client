@@ -16,13 +16,14 @@ local function card(view, s, bh)
   local title = view.world ~= "" and view.world or "Characters"
   P.Title(title, view.server ~= "" and view.server or nil, s)
   local picked = view.characters[view.selected]
+  local canCreate = view.canCreate ~= false
   ui.BeginDisabled(view.busy)
   if #view.characters == 0 then
     ui.Dummy(0, 10 * s)
     P.Muted("No characters on this account yet.")
-    P.Faint("Create one to start playing on " .. title .. ".")
+    if canCreate then P.Faint("Create one to start playing on " .. title .. ".") end
     ui.Dummy(0, 10 * s)
-    if P.Primary("Create Character", -1, bh * 1.2, not view.busy) then API.pregame.CharacterSelectDo("create") end
+    if P.Primary("Create Character", -1, bh * 1.2, not view.busy and canCreate) then API.pregame.CharacterSelectDo("create") end
   else
     local _, lh = ui.CalcTextSize("Ag")
     local rowH = lh * 2 + 12 * s
@@ -55,7 +56,9 @@ local function card(view, s, bh)
       API.pregame.CharacterSelectDo("enter")
     end
     local half = (ui.GetContentRegionAvail() - 8 * s) / 2
+    ui.BeginDisabled(not canCreate)
     if ui.Button("Create Character", half, 0) then API.pregame.CharacterSelectDo("create") end
+    ui.EndDisabled()
     ui.SameLine()
     if P.Danger("Delete", half, 0, picked ~= nil) then ui.OpenPopup("##deletecharacter") end
     -- Return Home: only when the server lets this character go home (asked first)
@@ -67,7 +70,9 @@ local function card(view, s, bh)
   ui.EndDisabled()
 
   ui.Separator()
-  P.Status(view.status, view.busy, s)
+  local status = view.status
+  if not canCreate and status.text == "" then status = { text = "Character slots full." } end
+  P.Status(status, view.busy, s)
   if ui.Button("Back") then API.pregame.CharacterSelectDo("back") end
   P.Tip("Log out, back to the login screen")
 

@@ -643,6 +643,13 @@ SocialText build_social(const EqStrings& strings, const SocialEmote& e, const st
 
 // ---------------------------------------------------------------- guilds
 
+std::string guild_member_zone(const GuildMemberInfo& member, const EqStrings& strings) {
+    if (!member.online()) return {};
+    if (member.zone_id == 0xffff) return strings.format(3122, {});
+    if (member.offline_mode) return strings.format(13338, {});
+    return zone_long_name(member.zone_id);
+}
+
 std::string GuildState::name_of(std::uint32_t id) const {
     auto it = names.find(id);
     return it == names.end() ? std::string() : it->second;

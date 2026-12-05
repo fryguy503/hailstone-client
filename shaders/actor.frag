@@ -53,6 +53,7 @@ layout(location = 4) in vec3 v_normal;
 layout(location = 5) in vec4 v_now;
 layout(location = 6) in vec4 v_then;
 layout(location = 7) in vec2 v_uv2;
+layout(location = 8) in vec4 v_tangent; // actor.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_motion;   // the opaque and blended passes' (render/vk_context.h SceneOutput); blue
@@ -66,6 +67,9 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 vec3 armor_normal_vector(vec3 n, vec3 m) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
     vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
+    // The mesh's own frame where its triangle has one (assets::add_character_tangents); else the screen derivatives'.
+    vec3 vt, vb;
+    if (tangent_frame(n, v_tangent, vt, vb)) return vt * m.x + vb * m.y + n * m.z;
     vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
     vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
@@ -73,7 +77,7 @@ vec3 armor_normal_vector(vec3 n, vec3 m) {
     // No tangent frame (collapsed UVs, a helper pixel): the surface's own normal. Not n * m.z, which a map's
     // negative z (lava's dark blue, an RGB map's low blue) would turn to face away.
     if (!(scale > 1e-20)) return n;
-    float inv = inversesqrt(scale);
+    float inv = inversesqrt(scale) * frame_side(dp1, dp2, n); // lighting.glsl: +u, +v under Vulkan's window y
     vec3 mapped = t * inv * m.x + b * inv * m.y + n * m.z;
     return mapped;
 }
@@ -200,7 +204,7 @@ void main() {
         vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
         // Native armor maps take precedence over the pack; the surface's normal still places the shadows.
         vec3 sn = surface.slots.x != 0u ? armor_normal(n, native_surface, packed_channels)
-            : (normal_slot != 0u ? PACK_NORMAL(n, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n);
+            : (normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n);
         if (lava && surface.slots.x != 0u) {
             vec3 moving_normal = armor_normal_vector(n, lava_normal);
             float moving_length = length(moving_normal);

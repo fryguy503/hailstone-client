@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include "assets/zone.h"
+#include "core/ascii_case.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 
@@ -45,31 +46,38 @@ assets::ZoneFire measure_flame_cloud(game::ParticleSystem& sim, std::uint32_t de
 
 ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                              const assets::Zone& zone)
-    : particles_(zone.particle_definitions) {
+    : particles_(zone.particle_definitions), zone_(zone) {
     std::size_t made = 0;
     std::vector<assets::FlameHue> hues;
     hues.reserve(zone.particle_definitions.size());
-    for (const auto& d : zone.particle_definitions) hues.push_back(assets::flame_emitter_hue(d));
+    for (const auto& d : zone.particle_definitions) {
+        hues.push_back(assets::flame_emitter_hue(d));
+        flame_definitions_.push_back(hues.back() != assets::FlameHue::None);
+    }
     game::ParticleSystem sim(zone.particle_definitions);
     // The measured flames by definition and node rotation (rounded): most fixtures share a few.
     std::map<std::tuple<std::uint32_t, std::array<int, 9>>, assets::ZoneFire> measured;
-    for (const auto& f : zone.particle_fixtures) {
+    for (std::size_t i = 0; i < zone.particle_fixtures.size(); ++i) {
+        const auto& f = zone.particle_fixtures[i];
         const bool flame = f.definition < hues.size() && hues[f.definition] != assets::FlameHue::None;
-        if (!particles_.add_fixture(f.definition, f.transform)) continue;
+        const auto key = f.name.empty() ? 0u : static_cast<std::uint32_t>(i + 1);
+        if (!particles_.add_fixture(f.definition, f.transform, key)) continue;
         ++made;
         flame_.push_back(flame);
         if (!flame) continue;
         std::array<int, 9> rot{};
         for (int c = 0; c < 3; ++c)
             for (int r = 0; r < 3; ++r) rot[c * 3 + r] = static_cast<int>(std::lround(f.transform[c][r] * 20.0f));
-        auto key = std::make_tuple(f.definition, rot);
-        auto it = measured.find(key);
-        if (it == measured.end()) it = measured.emplace(key, measure_flame_cloud(sim, f.definition, f.transform)).first;
+        const auto measure_key = std::make_tuple(f.definition, rot);
+        auto it = measured.find(measure_key);
+        if (it == measured.end())
+            it = measured.emplace(measure_key, measure_flame_cloud(sim, f.definition, f.transform)).first;
         assets::ZoneFire fire = it->second;
         if (!(fire.height > 0.05f)) continue;
         fire.base += glm::vec3(f.transform[3]);
         fire.hue = hues[f.definition];
         fires_.push_back(fire);
+        fire_fixture_keys_.push_back(key);
     }
     if (made == 0) return;
     renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
@@ -80,10 +88,36 @@ ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const s
               zone.particle_definitions.empty() ? 0 : zone.particle_definitions.size() - 1);
 }
 
+bool ZoneParticles::update_named_emitter(std::string_view name, const glm::vec3& position,
+                                         std::int32_t lifetime_ms) {
+    const auto& fixtures = zone_.particle_fixtures;
+    const auto fixture = std::find_if(fixtures.begin(), fixtures.end(),
+                                      [&](const auto& item) { return iequals(item.name, name); });
+    if (fixture == fixtures.end()) return false;
+    const auto key = static_cast<std::uint32_t>(fixture - fixtures.begin() + 1);
+    particles_.stop(key);
+    if (lifetime_ms >= 0) {
+        auto transform = fixture->transform;
+        for (int axis = 0; axis < 3; ++axis)
+            if (position[axis] != 0.0f) transform[3][axis] = position[axis];
+        const auto lifetime = lifetime_ms > 0 ? lifetime_ms : fixture->lifetime_ms;
+        particles_.add_fixture(fixture->definition, transform, key, lifetime, density_);
+    }
+    replaced_.insert(key);
+    const auto fire = std::find(fire_fixture_keys_.begin(), fire_fixture_keys_.end(), key);
+    if (fire == fire_fixture_keys_.end()) return false;
+    fires_.erase(fires_.begin() + (fire - fire_fixture_keys_.begin()));
+    fire_fixture_keys_.erase(fire);
+    return true;
+}
+
 void ZoneParticles::update(float dt, const glm::vec3& viewer) {
     if (!renderer_) return;
     particles_.set_viewer(viewer);
     particles_.update(dt, {});
+    flame_.clear();
+    for (const auto& emitter : particles_.emitters())
+        flame_.push_back(flame_definitions_[emitter.definition] && !replaced_.contains(emitter.key.local().value_or(0)));
     renderer_->prepare(particles_);
 }
 

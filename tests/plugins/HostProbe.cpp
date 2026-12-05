@@ -7,6 +7,7 @@
 //                     from another thread
 //   /probeuifont      asks ui_font for EQ fonts 4 and 11, another kind, and from another thread
 //   /probesection     frame_section: "alpha" twice, bad names and times, from another thread, and 33 more names
+//   /proberefresh n   request_ui_refresh(n), and the same from another thread
 //   /probethrow    lets an exception out (not a std::exception); so do ${Probe.Throw} and OnUpdateImGui
 //   /probestate n  web_state(tab 1) with a struct whose size says n bytes, as a plugin built with a shorter one
 //   /probemessage n  web_message(tab 1) into a buffer of n bytes (0: no buffer)
@@ -107,8 +108,10 @@ static_assert(offsetof(PluginHostApi, addon_version) ==
               offsetof(PluginHostApi, ui_font) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, frame_section) ==
               offsetof(PluginHostApi, addon_version) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+static_assert(offsetof(PluginHostApi, request_ui_refresh) ==
               offsetof(PluginHostApi, frame_section) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+              offsetof(PluginHostApi, request_ui_refresh) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
               offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);
@@ -217,6 +220,15 @@ void probe_section(void*, const char*) {
     int more = 0;
     for (int i = 0; i < 33; ++i) more += host->frame_section(host->host, ("part" + std::to_string(i)).c_str(), 0.25f);
     WriteChatf("[Probe] section: first %d, again %d, bad %d, thread %d, more %d", first, again, bad, off_thread, more);
+}
+
+void probe_refresh(void*, const char* line) {
+    if (!HAILSTONE_HOST_HAS(host, request_ui_refresh)) return;
+    const auto delay = static_cast<std::uint32_t>(std::strtoul(line ? line : "0", nullptr, 10));
+    const int here = host->request_ui_refresh(host->host, delay);
+    int off_thread = -1;
+    std::thread([&] { off_thread = host->request_ui_refresh(host->host, delay); }).join();
+    WriteChatf("[Probe] refresh: %d, thread %d", here, off_thread);
 }
 
 void probe_chat_group(void*, const char*) {
@@ -1437,6 +1449,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probeuiicon", probe_ui_icon, nullptr);
     AddCommand("/probeuifont", probe_ui_font, nullptr);
     AddCommand("/probesection", probe_section, nullptr);
+    AddCommand("/proberefresh", probe_refresh, nullptr);
     AddCommand("/probestate", probe_state, nullptr);
     AddCommand("/probemessage", probe_message, nullptr);
     AddCommand("/probetcp", probe_tcp, nullptr);

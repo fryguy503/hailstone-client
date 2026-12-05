@@ -60,6 +60,8 @@ struct SpawnAnimInput {
     bool attacking = false;         // the global auto attack switch (0xe635aa)
     std::uint32_t owner_id = 0;     // +0x38c (a pet's master)
     bool first_person = false;      // the local player with camera type 0
+    bool suppress_fidgets = false;
+    std::int32_t weapon_animation_column = -1;
     std::int32_t colliding_type = 0; // +0x24 CollidingType: 6 on a ladder (climbing)
     // Classic models only.
     std::uint8_t follow_up = 0x20;  // +0x10c4: the follow-up the stand request plays (0x20 none; 0x47 P08, or an

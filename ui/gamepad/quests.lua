@@ -14,6 +14,7 @@ local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
+local M = dofile("lib/model.lua")
 local P = dofile("lib/textpanel.lua")
 local C = T.C
 
@@ -145,6 +146,8 @@ ui.window("Quest Journal", function()
   if page == 3 then hints[#hints + 1] = { "a", "Show objectives" } end
   hints[#hints + 1] = { "b", "Close" }
   local sub = count == 1 and "1 active task" or (count .. " active tasks")
+  local pointChanges = API.windows.Text(TW, "TASK_PointChanges") or ""
+  if pointChanges ~= "" then sub = sub .. "  /  " .. pointChanges end
   if W.begin("Quest Journal", { w = 1640, h = 960, title = "Quest Journal", subtitle = sub, hints = hints }) then
     if pressed("Quest Journal", "lb") then page = (page + 1) % 3 + 1 end
     if pressed("Quest Journal", "rb") then page = page % 3 + 1 end
@@ -221,7 +224,11 @@ ui.window("Quest Journal", function()
       local n = API.windows.ListInfo(TW, "STASK_MemberList") or 0
       ui.SetCursorPos(x0 - wx, top - wy)
       T.heading("Shared task members")
-      W.list("members", memberList, n, fits(y1 - top - T.px(40), 60), 60, (x1 - x0) * 0.5, function(i, rx0_, ry0, rx1, ry1)
+      if API.windows.ChildShown(TW, "STASK_RemoveEveryoneButton") == true then
+        M.button(TW, "STASK_RemoveEveryoneButton", "End Shared Task...", T.px(360), T.px(64))
+      end
+      local memberTop = select(2, ui.GetCursorScreenPos())
+      W.list("members", memberList, n, fits(y1 - memberTop, 60), 60, (x1 - x0) * 0.5, function(i, rx0_, ry0, rx1, ry1)
         local texts = API.windows.ListRow(TW, "STASK_MemberList", i - 1)
         if not texts then return end
         T.textIn(rx0_ + T.px(16), ry0, rx1 - T.px(16), ry1, texts[1] or "", C.text, 0)
@@ -230,7 +237,7 @@ ui.window("Quest Journal", function()
         if monster ~= "" then role = role ~= "" and (role .. "  /  " .. monster) or monster end
         if role ~= "" then T.textIn(rx0_, ry0, rx1 - T.px(16), ry1, role, C.dim, 1) end
       end)
-      if n == 0 then T.draw(x0, top + T.px(40), "You are not in a shared task.", C.faint) end
+      if n == 0 then T.draw(x0, memberTop, "You are not in a shared task.", C.faint) end
     else
       local n = API.windows.ListInfo(TW, "QUEST_TaskList") or 0
       local _, _, hsel = API.windows.ListInfo(TW, "QUEST_TaskList")

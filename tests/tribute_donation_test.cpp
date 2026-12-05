@@ -5,7 +5,9 @@
 #include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
+#include "net/social_packets.h"
 #include "net/tribute_packets.h"
+#include "net/zone_packets.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -566,4 +568,50 @@ TEST_CASE("a guild platinum reply of -1 clears the pending donation without a de
     CHECK(c.coins().platinum == 20);
     CHECK(c.guild_tribute().last_donation == 0);
     CHECK(c.guild_tribute_donate_platinum(3));
+}
+
+
+TEST_CASE("an open tribute master still accepts donations and benefit changes during camp") {
+    for (bool guild : {false, true}) {
+        CAPTURE(guild);
+        ScratchDir files("tribute_master_camp");
+        Rig rig(tribute_config(), tribute_options(files));
+        REQUIRE(rig.to_zone());
+        auto& conn = rig.conn;
+        auto& server = rig.server;
+        put_coin_away(conn);
+        const auto me = static_cast<std::uint16_t>(server.config.own_spawn_id);
+        server.zone.send_reliable(net::encode(net::SpawnAppearance{me, 22, 3}));
+        server.zone.send_reliable(net::encode(net::SpawnAppearance{me, 23, 5}));
+        server.zone.send_reliable(net::encode_guild_rank_permission(5, 23, true));
+        REQUIRE(rig.until([&] { return conn.can_change_guild_tribute(); }));
+        open_master(rig, guild);
+        take_rations(conn);
+        net::GameConnectionTestAccess::coins(conn) = {10, 0, 0, 0};
+
+        conn.camp();
+        REQUIRE(conn.state() == net::ConnectionState::Camping);
+        const auto count = [&](net::Op op) { return MockEqServer::count(server.zone_log, op); };
+        const auto platinum_op = guild ? net::Op::GuildTributeDonatePlat : net::Op::TributeMoney;
+        CHECK_FALSE(conn.open_tribute_master(77)); // A new NPC window is blocked during camp
+        if (guild) {
+            conn.guild_tribute_change({});
+            REQUIRE(conn.guild_tribute_donate_platinum(1));
+        } else {
+            conn.tribute_change({});
+            REQUIRE(conn.tribute_donate_platinum(1));
+        }
+        REQUIRE(donate(conn, guild));
+        REQUIRE(rig.until([&] {
+            return count(platinum_op) == 1 && count(item_opcode(guild)) == 1 &&
+                   (guild ? count(net::Op::GuildSaveActiveTributes) == 1 && count(net::Op::GuildModifyBenefits) == 1
+                          : count(net::Op::TributeUpdate) == 1);
+        }));
+        CHECK(conn.state() == net::ConnectionState::Camping);
+        CHECK(count(guild ? net::Op::OpenGuildTributeMaster : net::Op::OpenTributeMaster) == 0);
+        REQUIRE(conn.inventory().cursor()); // the mock server has not accepted the donation yet
+        server.zone.send_reliable(reply(guild));
+        REQUIRE(rig.until([&] { return answers(conn, guild) == 1; }));
+        CHECK_FALSE(conn.inventory().cursor());
+    }
 }

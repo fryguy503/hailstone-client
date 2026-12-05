@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <charconv>
 #include <optional>
+#include <utility>
+
+#include "game/eq_strings.h"
 
 namespace hailstone::game {
 namespace {
@@ -44,6 +47,25 @@ CharacterPropertySets CharacterPropertySets::parse(std::string_view text) {
 std::span<const std::uint32_t> CharacterPropertySets::find(std::uint32_t set_id) const {
     auto it = sets_.find(set_id);
     return it == sets_.end() ? std::span<const std::uint32_t>{} : std::span<const std::uint32_t>(it->second);
+}
+
+std::string CharacterPropertySets::body_description(std::uint32_t set_id, const EqStrings& strings) const {
+    if (!empty()) {
+        constexpr std::pair<std::uint32_t, std::uint32_t> labels[] = {
+            {21, 2437}, {5, 2438}, {26, 2439}, {24, 2440}, {6, 2441}, {4, 2442}, {1, 2443}, {22, 2444},
+            {2, 2445}, {7, 2446}, {23, 2447}, {25, 2448}, {3, 2449}, {13, 2450}, {14, 2451}, {15, 2452},
+            {12, 2453}, {28, 2454}, {19, 5754}, {20, 5786}, {34, 5841}, {18, 664},
+        };
+        const auto members = find(set_id);
+        std::uint32_t label = 2455;
+        for (const auto& [property, string_id] : labels) {
+            if (std::ranges::find(members, property) == members.end()) continue;
+            label = string_id;
+            break;
+        }
+        if (strings.has(label)) return strings.format(label, {});
+    }
+    return "body type " + std::to_string(set_id);
 }
 
 } // namespace hailstone::game

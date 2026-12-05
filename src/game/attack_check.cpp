@@ -35,7 +35,13 @@ public:
         levels_[id] = id == in_.world->player_id && in_.my_level ? in_.my_level : sp.level;
         races_[id] = {sp.race, sp.gender};
         gms_[id] = sp.gm;
-        return &cache_.emplace(id, a).first->second;
+        auto& cached = cache_.emplace(id, a).first->second;
+        if (id == in_.world->player_id && sp.npc_combat_level_cap) {
+            cached.level_cap = *sp.npc_combat_level_cap;
+            local_npc_combat_ = {true, &cached};
+            cached.character = &local_npc_combat_;
+        }
+        return &cached;
     }
 
     const mech::AttackSpawn* attacker_of(const mech::AttackSpawn& self) override { return &self; }
@@ -87,6 +93,7 @@ private:
     std::unordered_map<std::uint32_t, std::uint8_t> levels_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint8_t>> races_; // race, gender
     std::unordered_map<std::uint32_t, bool> gms_;
+    mech::AttackCharacter local_npc_combat_;
     mech::AttackSpell spell_;
     const SpellData* spell_data_ = nullptr;
 };

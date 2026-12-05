@@ -1308,6 +1308,18 @@ typedef struct PluginHostApi {
      * "Plugin <this plugin>/(more)". Returns 1 counted, 0 for a bad name or time (negative, not finite), or off the
      * client's thread. Needs no capability. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, frame_section) first. */
     int (*frame_section)(void* host, const char* name, float ms);
+    /* The HUD should repaint within delay_ms (0: on its next refresh), for a plugin that keeps its Dear ImGui windows
+     * as last drawn instead of drawing them every refresh (ImGui::SetNextWindowRefreshPolicy with
+     * ImGuiWindowRefreshFlags_TryToAvoidRefresh, then Begin and End). With the UI refresh rate capped, the client
+     * skips a routine refresh when nothing it shows has changed, and a window kept that way does not count as a
+     * change; OnUpdateImGui then runs only when something else repaints, at least once a second. Call this for
+     * when the plugin's kept drawing is next due to change (its data refreshes, a timer it shows), and at once when
+     * something it shows changed. The earliest request wins, and the repaint that meets it meets every request: ask
+     * again after each draw for the next (a request made inside the draw that meets one counts for the next). The
+     * client's thread only, as every host function: from another it does nothing and returns 0.
+     * Returns 1, or 0 without the 'ui' capability. Needs 'ui'. Added later in ABI 4: test
+     * HAILSTONE_HOST_HAS(host, request_ui_refresh) first. */
+    int (*request_ui_refresh)(void* host, uint32_t delay_ms);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and

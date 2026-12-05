@@ -743,7 +743,7 @@ public:
         zone_ = 0;                                  // sent again with the next zone-in
     }
     void frame(UiHost& host) override {
-        if (!host.conn || host.conn->state() != net::ConnectionState::InZone) return;
+        if (!host.conn || !host.conn->in_zone_before_exit()) return;
         net::GameConnection& c = *host.conn;
         const game::XTargetState& list = c.xtargets();
         // ReadCharacterIniSettings: the role sets, once per character file.

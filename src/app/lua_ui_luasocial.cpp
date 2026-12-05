@@ -37,6 +37,7 @@
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
 #include "core/sha256.h"
+#include "ui/lua/paint_tracking.h"
 #include "game/hotbuttons.h"
 #include "game/lua_social.h"
 #include "mq/lua_mq.h"
@@ -464,6 +465,7 @@ int LuaSocialEditRequest(lua_State* L) {
     if (h.lua_social_edit < 0 || !ui::lua::LuaUi::caller_tag().empty()) return 0;
     lua_pushinteger(L, h.lua_social_edit);
     h.lua_social_edit = -1;
+    ui::lua::paint::note(ui::lua::paint::kEffect, "LuaSocialEditRequest taken"); // (taken: the editor opens)
     return 1;
 }
 

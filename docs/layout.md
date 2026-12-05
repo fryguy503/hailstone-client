@@ -17,8 +17,10 @@ hailstone/
                              neither the server nor ui/loadingbackgrounds/ (below) has any
   fonts/                     shipped: fonts for plugins and scripts that name MacroQuest's (docs/plugins.md "Fonts"):
                              Roboto-Regular.ttf and Roboto-Bold.ttf (Roboto 3.016) and fontawesome-webfont.ttf
-                             (FontAwesome 4.7), each with its SIL Open Font License text; Roboto is also in the UI,
-                             name plate and chat tab font lists; replaced by an update
+                             (FontAwesome 4.7), each with its SIL Open Font License text, and
+                             MaterialIcons-Regular.ttf (Google's Material Icons) with its Apache-2.0 text
+                             (MaterialIcons-Apache-2.0.txt); Roboto is also in the UI, name plate and chat tab font
+                             lists; replaced by an update
   flora/                     shipped: Hailstone's flora rules for zones without flora of their own (docs/graphics.md
                              "Zone flora"): default.txt for every outdoor classic zone, <zone>.txt for one, the
                              shared parts and climate families they include; replaced
@@ -43,7 +45,10 @@ hailstone/
                              screens); a character in the world has its own (below)
   plugins/                   compiled plugins: plugins/<name>.so, or plugins/<name>/ with the binary and its settings;
                              plugins/<name>/ui/<pack>/ holds its Lua windows for each UI pack (docs/plugins.md)
-  scripts/                   MacroQuest Lua scripts; scripts/config/ is mq.configDir (mq.pickle; config/<script>/ for a script without every capability)
+  scripts/                   MacroQuest Lua scripts (docs/plugins.md): lua/ the scripts (lua/<name>.lua, or
+                             lua/<name>/init.lua), the only place they run from; lua_modules/ the modules they share
+                             (require finds them, /lua run does not); config/<script>/ each script's mq.configDir,
+                             made as it starts
   cfg/                       MacroQuest's .cfg command files for every server (AutoExec.cfg, InGame.cfg, zoned.cfg ...;
                              an autoexec/ subfolder first; docs/autoexec.md)
   textures/<pack>/           texture packs; display.texture_folder names one (empty: textures/default/). A pack built
@@ -79,7 +84,8 @@ hailstone/
                              log), AddressBook.txt, IgnoreList.txt, GuildNotes.txt, chat.ini, options.ini,
                              scripts.ini (the Lua scripts started for this character: the Scripts window's Autorun);
                              chat_history.txt (the chat windows' last lines, each its last 1000, put back at the
-                             next entry into the world);
+                             next entry into the world; the new lines are appended every 10 seconds in the world,
+                             and the file is written whole, its last 32000 lines, at a camp or the end);
                              hailstone.ini, the client's settings for this character ("A character's settings" below);
                              cfg/, the character's .cfg command files, over the server's and the global ones
                              (docs/autoexec.md);
@@ -116,7 +122,7 @@ hailstone/
                              its source, version, accepted capabilities, key and files) and its copy
                              installed.bak.txt, its downloads, an
                              install's journal and the add-on index (index.txt); the add-ons themselves go in
-                             scripts/<name>/ and plugins/<name>/
+                             scripts/lua/<name>/ and plugins/<name>/
   update/                    the updater's downloads, the installed components' file lists, the files the last
                              update replaced (until the new version has started) and its journal (docs/updater.md);
                              feed-seen.txt, the newest release each update feed showed (docs/updater.md "A feed
@@ -195,6 +201,17 @@ set screen's New account, not yet seen at character select, is `0` with no class
 account's next character select replaces that world's characters with the server's list, so a real one gets its level
 and classes and a mistyped one goes.
 
+### Writing files
+
+The client writes its files on one thread of their own (`core/file_writer.h`), never on the frame: the settings
+(`hailstone.ini`, the UI's ini files, the Lua UI's settings, `hotbuttons.ini`), the character's lists (the bank
+snapshot, kept items, notes, address books, map layers and zone links), the box status files and the logs (`/log`,
+the barter log, the chat history). A file is saved whole through a new file renamed over the old one, and not at
+all when it already holds that text; a save that fails is tried again a few times. Appended lines go out in a batch
+at most once a second. The listings of the Lua UI's folders, the Scripts window's and the dev plugin list's run there
+too, every second; the frame loads only the files that changed. `/debug_hudstats` shows the thread's counts and any
+save still made on the frame's thread.
+
 ### Shared archive memory
 
 Clients started from the same data folder can share the bytes of some immutable assets in RAM. It is off by default.
@@ -257,7 +274,8 @@ Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
   jump when a character enters). A box set's other windows (`--box-child`) are the exception: they keep these per
   character (below);
 - the computer's graphics tier: `display.gpu_tier`;
-- the HUD refresh rate: `ui.refresh_fps`, applied immediately in Options (docs/dev-ui.md "UI refresh rate");
+- the HUD refresh rate: `ui.refresh_fps`, applied immediately in Options (docs/dev-ui.md "UI refresh rate"), and
+  `ui.skip_unchanged_refreshes`;
 - the player's accessibility options: `accessibility.*` (colour vision, con labels, minimum text size, screen effects;
   docs/dev-ui.md "Accessibility");
 - what is taken only at start: `display.msaa`, `display.upscaler`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
@@ -689,10 +707,15 @@ as one set called "Box set".
 While a set plays, the window that started it and each window it started talk through files in
 `cache/box/<server>/`:
 
-- `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes and
-  every 5 seconds (`core/box_status.h`). The starting window writes its own too while it plays a character of the
-  set, so another window's Box Set counts that character as online. A status older than 20 seconds counts as gone.
+- `<account>.lock`: held by the window that plays the account for as long as it runs (an exclusive lock, which the
+  system lets go when the process ends, a crash included, as the actor mesh's presence does). A status whose lock no
+  process holds counts as gone; a hung window still holds it and counts as running.
+- `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes, and
+  only then (`core/box_status.h`). The starting window writes its own too while it plays a character of the set, so
+  another window's Box Set counts that character as online.
 - `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
+
+The windows write and read these files on the file thread (`core/file_writer.h`), not on the frame.
 
 A copy of a character's settings (the Box set's Copy settings) backs up every file it replaces or adds first, under
 `servers/<profile>/copy-backups/<date>-<time>/`, with a `manifest.txt` naming the characters written and their files.
@@ -831,7 +854,7 @@ macOS workflow's artifact (docs/updater.md "Making a release"), without the serv
 ## The first start
 
 Every start makes the data folder and these folders when missing (`platform::create_data_dirs()`): `ui/settings/`,
-`plugins/`, `scripts/config/`, `textures/default/`, `maps/`, `servers/`, `logs/`, `screenshots/`, `bug-reports/` and
+`plugins/`, `scripts/config/`, `scripts/lua/`, `scripts/lua_modules/`, `textures/default/`, `maps/`, `servers/`, `logs/`, `screenshots/`, `bug-reports/` and
 `cache/`, so the player can see where plugins, scripts, texture packs and maps go.
 
 Existing ones are left alone; one that cannot be made is logged and the start goes on. Each writer also makes its own

@@ -86,7 +86,8 @@ std::optional<SkillRow> skill_row(const UiHost& host, std::uint32_t id) {
             }
         }
     }
-    r.rank = rank_name(c, r.base, id >= 100);
+    if (r.base > 0) r.rank = c.skill_rank_text(id, static_cast<std::uint32_t>(r.base));
+    if (r.rank.empty()) r.rank = rank_name(c, r.base, id >= 100);
     return r;
 }
 
@@ -382,7 +383,8 @@ public:
             bool reusable = owned && owned->refresh > 0;
             if (id == "HotButton") out.enabled = reusable && !host.cursor_button;
             else if (!reusable) out.text = std::string();
-            else if (std::int32_t left = c.aa_readiness(owned->id).remaining; left < 1) out.text = c.strings().format(0xc27, {});
+            else if (std::int32_t left = c.aa_readiness(owned->id, host.character).remaining; left < 1)
+                out.text = c.strings().format(0xc27, {});
             else out.text = std::format("{:02d}:{:02d}:{:02d}", left / 3600, left / 60 % 60, left % 60);
         }
         else if (id == "CanPurchaseFilter") out.checked = filter_.trainable_only;
@@ -430,7 +432,7 @@ public:
             out.text = s;
         } else if (id == "ModernReuse") {
             if (a->spell > 0) {
-                auto r = c.aa_readiness(a->id);
+                auto r = c.aa_readiness(a->id, host.character);
                 out.text = std::format("{}\t{}", r.total > 0 ? r.total : a->refresh, r.remaining);
             }
         }
@@ -1046,7 +1048,10 @@ public:
         if (!host.conn) return;
         const auto& c = *host.conn;
         const auto& ts = c.tasks();
-        if (id == "TASK_Description") {
+        if (id == "TASK_PointChanges") {
+            if (const auto& points = ts.point_changes)
+                out.text = std::format("Task points this session: {:+} ({} earned)", points->balance, points->earned);
+        } else if (id == "TASK_Description") {
             // CTaskWnd_BuildTaskDetailsSTML @0x770200.
             const game::Task* t = selected_task(c);
             out.text = t ? game::task_details_stml(*t, c.strings(),
@@ -1060,6 +1065,8 @@ public:
         } else if (id == "TASK_PreviewRewardButton") {
             const game::Task* t = selected_task(c);
             out.enabled = preview_enabled_ && t && t->reward_set;
+        } else if (id == "STASK_RemoveEveryoneButton") {
+            out.shown = out.enabled = c.kick_players_available(net::KickPlayersScope::SharedTask);
         } else if (id.starts_with("STASK_") && id.ends_with("Button")) {
             // CTaskWnd_FillMemberList: the five buttons are enabled for the task's leader.
             out.enabled = host.conn->shared_task_is_leader();
@@ -1080,7 +1087,6 @@ public:
                 out.text = s;
             }
         }
-        (void)ts;
     }
 
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
@@ -1107,6 +1113,7 @@ public:
             member = ts.shared_members[static_cast<std::size_t>(member_selected_)];
         if (id == "STASK_AddPlayerButton") c.shared_task_add_target();
         else if (id == "STASK_RemovePlayerButton") c.shared_task_remove_selected(member);
+        else if (id == "STASK_RemoveEveryoneButton") c.request_kick_players(net::KickPlayersScope::SharedTask);
         else if (id == "STASK_MakeLeaderButton") c.shared_task_leader_selected(member);
         else if (id == "STASK_InviteRaidButton") c.shared_task_invite_raid();
         else if (id == "STASK_InviteExpedButton") c.shared_task_invite_expedition();
@@ -1451,7 +1458,7 @@ public:
                                                        set.tributes[static_cast<std::size_t>(active_sel_)] != net::kTributeNone;
         // UpdateDonateButton @0x785f40: greyed while a donation waits for its reply (+0x2d8; the guild platinum one).
         else if (id == "TMW_DonateButton")
-            out.enabled = !(g && host.conn->guild_platinum_pending()) &&
+            out.enabled = host.conn->in_zone_before_exit() && !(g && host.conn->guild_platinum_pending()) &&
                           (host.conn->inventory().cursor() != nullptr || platinum_ > 0);
         else if (id == "TMW_SelectedItem") {
             const net::Item* held = host.conn->inventory().cursor();
@@ -1579,7 +1586,7 @@ public:
 private:
     static bool guild(UiHost& host) { return host.conn && host.conn->guild_tribute().master_id != 0; }
     static bool can_edit(UiHost& host) {
-        return host.conn && (!guild(host) || host.conn->can_change_guild_tribute());
+        return host.conn && host.conn->in_zone_before_exit() && (!guild(host) || host.conn->can_change_guild_tribute());
     }
     static int slots(UiHost& host) { return guild(host) ? net::kGuildTributeSlots : net::kTributeSlots; }
     static const std::map<std::uint32_t, net::TributeAbility>& abilities(UiHost& host) {
@@ -1659,14 +1666,16 @@ public:
         if (!host.conn) return;
         const auto& t = host.conn->tribute();
         const auto& g = host.conn->guild_tribute();
-        bool in_guild = host.conn->guild().in_guild();
-        if (id == "ActivateButton") out.text = t.settings.active ? "Deactivate" : "Activate";
-        else if (id == "Description") out.text = stml_escape(tribute_description(t.descriptions, described_));
+        const bool can_act = host.conn->in_zone_before_exit();
+        if (id == "ActivateButton") {
+            out.text = t.settings.active ? "Deactivate" : "Activate";
+            out.enabled = can_act;
+        } else if (id == "Description") out.text = stml_escape(tribute_description(t.descriptions, described_));
         else if (id == "GuildDescription") out.text = stml_escape(tribute_description(g.descriptions, guild_described_));
         else if (id == "GuildStatusLabel") out.text = g.opted_in.value_or(false) ? "Yes" : "No";
         else if (id == "OptOutButton") {
             out.text = g.opted_in.value_or(false) ? "Opt Out" : "Opt In";
-            out.enabled = in_guild;
+            out.enabled = can_act && host.conn->guild().in_guild();
         } else if (id == "GuildActivateButton") {
             out.text = g.active.enabled ? "Deactivate" : "Activate";
             out.enabled = host.conn->can_change_guild_tribute();

@@ -182,8 +182,39 @@ void SkillTimers::set_can_use(std::uint32_t skill, bool can) {
     else if (skill - 1 < 99) can_use_[skill] = can;
 }
 
+std::size_t SkillTimers::reuse_slot(std::uint32_t skill) const {
+    return uses_combat_timer(skill) ? 100 + static_cast<std::size_t>(combat_timer_index(skill)) : skill;
+}
+
+void SkillTimers::apply_reuse_update(std::uint32_t skill, std::uint32_t ms, std::uint32_t now) {
+    if ((skill == 0 || (skill > 99 && skill != skill::kSlam)) || ms > 0x7fffffffu) return;
+    auto& deadline = server_ready_at_[reuse_slot(skill)];
+    if (ms != 0) deadline = now + ms;
+    else deadline.reset();
+    set_can_use(skill, ms == 0);
+    if (uses_combat_timer(skill)) {
+        const auto i = static_cast<std::size_t>(combat_timer_index(skill));
+        combat_used[i] = now;
+        combat_ticks[i] = 0;
+    }
+}
+
+bool SkillTimers::server_reuse_pending(std::uint32_t skill, std::uint32_t now) const {
+    const auto i = reuse_slot(skill);
+    return i < server_ready_at_.size() && server_ready_at_[i] &&
+        static_cast<std::int32_t>(*server_ready_at_[i] - now) > 0;
+}
+
 void SkillTimers::update(const Character& ch, std::uint32_t now, bool sneaking, bool hidden) {
+    for (std::uint32_t i = 1; i < 100; ++i) {
+        auto& end = server_ready_at_[i];
+        if (!end || static_cast<std::int32_t>(now - *end) < 0) continue;
+        end.reset();
+        if ((i == skill::kSneak && sneaking) || (i == skill::kHide && hidden)) continue;
+        set_can_use(i, true);
+    }
     for (std::uint32_t i = 0; i < 0x4a; ++i) {
+        if (server_ready_at_[reuse_slot(i)]) continue;
         std::uint32_t last = last_used(i);
         std::uint32_t elapsed = (last == 0xffffffffu || last < now) ? now - last : 0;
         if (timer_duration(ch, i) < elapsed && !is_available(i)) {
@@ -192,11 +223,20 @@ void SkillTimers::update(const Character& ch, std::uint32_t now, bool sneaking, 
             set_can_use(i, true);
         }
     }
-    for (std::size_t i = 0; i < 2; ++i)
+    for (std::size_t i = 0; i < combat_ready_.size(); ++i) {
+        auto& end = server_ready_at_[100 + i];
+        if (end) {
+            if (static_cast<std::int32_t>(now - *end) < 0) continue;
+            end.reset();
+            combat_duration_[i] = 0;
+        }
         if (modify_attack_speed(ch, combat_duration_[i]) <= now - combat_last_[i]) combat_ready_[i] = true;
+    }
 }
 
 std::uint32_t SkillTimers::remaining(const Character& ch, std::uint32_t skill, std::uint32_t now) const {
+    if (const auto i = reuse_slot(skill); i < server_ready_at_.size() && server_ready_at_[i])
+        return static_cast<std::uint32_t>(std::max<std::int32_t>(0, static_cast<std::int32_t>(*server_ready_at_[i] - now)));
     if (is_available(skill)) return 0;
     std::uint32_t d = timer_duration(ch, skill), elapsed = now - last_used(skill);
     return elapsed >= d ? 0 : d - elapsed;
@@ -542,7 +582,7 @@ bool can_use_combat_skill(const SkillContext& ctx, std::uint32_t skill, bool sla
 
 bool do_attack(const SkillContext& ctx, SkillState& state, std::uint8_t slot, std::uint32_t skill, SkillResult& out,
                bool slam) {
-    if (!ctx.ch) return false;
+    if (!ctx.ch || (slot == 100 && state.timers.server_reuse_pending(skill, ctx.now))) return false;
     ContextAttack q(ctx, state, out);
     melee::Spawn me = melee_spawn(ctx.me, ctx.stand_state);
     q.set_me(&me);

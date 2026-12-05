@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -14,6 +15,7 @@
 #include <map>
 #include <sstream>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include <imgui.h>
@@ -23,8 +25,10 @@
 #include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/saturate.h"
 #include "core/sha256.h"
+#include "core/web_url.h"
 #include "core/windows_names.h"
 #include "game/eq_names.h"
 #include "game/item_links.h"
@@ -35,6 +39,7 @@
 #include "plugin/ui_bridge.h"
 #include "net/game_connection.h"
 #include "ui/lua/lua_host.h"
+#include "web/page_rules.h"
 
 namespace hailstone::mq {
 
@@ -208,49 +213,92 @@ void need(lua_State* L, std::uint32_t cap, const char* what) { need_caps(L, cap,
 
 // ---------------------------------------------------------------- mq.TLO values
 
-struct TloRef {
-    enum class Kind : std::uint8_t { Tlo, Member, Value } kind = Kind::Tlo;
-    std::string name;
-    Value base;
-    // Keep the policy identity of a resolved member or indexed result across server rule changes.
-    std::string lookup_root;
+// A TLO value as a script holds it (mq.TLO.Me, its .Name, a (...) call, a spawn of mq.getAllSpawns): a lookup still to
+// make, or a value made. Plain data only, so the userdata needs no finalizer: one with a __gc waits a whole collection
+// cycle after it dies before its memory goes, which a script that reads TLOs every few frames turns into a heap a few
+// times what it keeps, and an emergency collection (at the memory limit) frees none. Its texts are the userdata's user
+// values instead, Lua strings the script's heap holds and counts (nil when empty): kUvName the TLO's or member's name,
+// kUvBase the base value's text (Value::s), kUvRoot the root TLO whose policy a resolved member or an indexed result
+// keeps (the server's TLO rules, checked again at each read).
+enum class TloKind : std::uint8_t { Tlo, Member, Value };
+struct TloData {
+    TloKind kind = TloKind::Tlo;
+    Value::Kind base_kind = Value::Kind::Nil; // the base value, but for its text
+    bool b = false;
+    std::int64_t i = 0;
+    double f = 0;
+    const Type* type = nullptr;
 };
-
-std::string_view root_name(const TloRef& r) { return r.kind == TloRef::Kind::Tlo ? r.name : r.lookup_root; }
+static_assert(std::is_trivially_destructible_v<TloData> && std::is_trivially_copyable_v<TloData>);
+constexpr int kUvName = 1, kUvBase = 2, kUvRoot = 3, kTloUserValues = 3;
 
 constexpr const char* kTloMeta = "hailstone.mq.tlo";
 
-// A TLO value is pushed in two steps, as Lua is built as C and an error (a failed allocation too) longjmps past the
-// C++ objects of the frames it leaves: ref_slot pushes the metatable and the value's memory, which may raise while no
-// TloRef or Value exists yet; ref_fill builds the TloRef there and sets the metatable, which cannot raise.
-void* ref_slot(lua_State* L) {
-    luaL_getmetatable(L, kTloMeta);
-    return lua_newuserdatauv(L, sizeof(TloRef), 0);
-}
+TloData data_of(const Value& v, TloKind kind) { return {kind, v.kind, v.b, v.i, v.f, v.type}; }
 
-void ref_fill(lua_State* L, void* mem, TloRef&& ref) {
-    new (mem) TloRef(std::move(ref));
-    lua_rotate(L, -2, 1); // the value, then its metatable
-    lua_setmetatable(L, -2);
-}
-
-void push_ref(lua_State* L, TloRef::Kind kind, const char* name) {
-    void* mem = ref_slot(L);
-    ref_fill(L, mem, TloRef{kind, name ? name : "", {}, {}});
-}
-
-TloRef& check_ref(lua_State* L, int i) { return *static_cast<TloRef*>(luaL_checkudata(L, i, kTloMeta)); }
-
-Value resolve(lua_State* L, const TloRef& r, std::string_view index) {
-    need(L, plugin::kCapRead, "mq.TLO");
-    const Context& ctx = ctx_of(L);
-    if (!r.lookup_root.empty() && !reg_of(L).allow_tlo(ctx, r.lookup_root)) return Value::nil();
-    switch (r.kind) {
-    case TloRef::Kind::Tlo: return reg_of(L).tlo(ctx, r.name, index);
-    case TloRef::Kind::Member: return reg_of(L).member(ctx, r.base, r.name, index);
-    case TloRef::Kind::Value: return r.base;
+// Pushes a new TLO value of `d`. `text`, its base value's text, is pushed first, before anything else may run (a
+// collection step), so it may be the Script's scratch string; `name` is the stack index (absolute) of its name, a Lua
+// string, and `from` that of the TLO value whose root it keeps (0: none). May raise (a failed allocation): no C++
+// object with memory of its own may be alive across it.
+void push_tlo(lua_State* L, const TloData& d, std::string_view text, int name, int from) {
+    const bool has_text = !text.empty();
+    if (has_text) lua_pushlstring(L, text.data(), text.size());
+    *static_cast<TloData*>(lua_newuserdatauv(L, sizeof(TloData), kTloUserValues)) = d;
+    luaL_setmetatable(L, kTloMeta);
+    if (has_text) {
+        lua_rotate(L, -2, 1);
+        lua_setiuservalue(L, -2, kUvBase);
     }
-    return Value::nil();
+    if (name) {
+        lua_pushvalue(L, name);
+        lua_setiuservalue(L, -2, kUvName);
+    }
+    if (from) {
+        const auto& src = *static_cast<const TloData*>(lua_touserdata(L, from));
+        lua_getiuservalue(L, from, src.kind == TloKind::Tlo ? kUvName : kUvRoot);
+        lua_setiuservalue(L, -2, kUvRoot);
+    }
+}
+
+const TloData& check_tlo(lua_State* L, int i) {
+    return *static_cast<const TloData*>(luaL_checkudata(L, i, kTloMeta));
+}
+
+// The value of the TLO value at stack index `i` (absolute), looked up now when it is a lookup. need() raises before any
+// C++ object exists; nothing after it raises. The texts are read in place: the TLO value holds them.
+Value resolve(lua_State* L, int i, std::string_view index) {
+    need(L, plugin::kCapRead, "mq.TLO");
+    const TloData& d = *static_cast<const TloData*>(lua_touserdata(L, i));
+    lua_getiuservalue(L, i, kUvName);
+    lua_getiuservalue(L, i, kUvBase);
+    lua_getiuservalue(L, i, kUvRoot);
+    auto text = [L](int at) {
+        std::size_t n = 0;
+        const char* p = lua_tolstring(L, at, &n); // (a string or nil: nothing converted, nothing allocated)
+        return p ? std::string_view(p, n) : std::string_view();
+    };
+    const std::string_view name = text(-3), base_text = text(-2), root = text(-1);
+    auto base = [&] {
+        Value v;
+        v.kind = d.base_kind;
+        v.b = d.b;
+        v.i = d.i;
+        v.f = d.f;
+        v.s = std::string(base_text);
+        v.type = d.type;
+        return v;
+    };
+    const Context& ctx = ctx_of(L);
+    Value out;
+    if (root.empty() || reg_of(L).allow_tlo(ctx, root)) {
+        switch (d.kind) {
+        case TloKind::Tlo: out = reg_of(L).tlo(ctx, name, index); break;
+        case TloKind::Member: out = reg_of(L).member(ctx, base(), name, index); break;
+        case TloKind::Value: out = base(); break;
+        }
+    }
+    lua_pop(L, 3);
+    return out;
 }
 
 // A value's plain form (Registry::plain) for push_plain, its text in the Script's scratch string: made before
@@ -284,58 +332,71 @@ void push_plain(lua_State* L, const Plain& p) {
 
 // Arguments from `first` on, as MQ's index text ("a,b").
 // (Lua errors are longjmps here: the text is built in a Lua buffer, so no C++ object is left half alive.)
+// A float as MQ's LuaJIT writes it (%.14g): 13.0 as "13", where Lua 5.5 writes "13.0", which no TLO reads as the
+// number (lazbis's InvSlot(slot) with a slot an actor message brought: slot 0, the charm).
 void push_index_text(lua_State* L, int first, int last) {
     luaL_Buffer b;
     luaL_buffinit(L, &b);
     for (int i = first; i <= last; ++i) {
         if (i > first) luaL_addchar(&b, ',');
+        if (lua_type(L, i) == LUA_TNUMBER && !lua_isinteger(L, i)) {
+            char num[64];
+            const int n = std::snprintf(num, sizeof num, "%.14g", static_cast<double>(lua_tonumber(L, i)));
+            luaL_addlstring(&b, num, n > 0 ? static_cast<std::size_t>(n) : 0);
+            continue;
+        }
         luaL_tolstring(L, i, nullptr);
         luaL_addvalue(&b);
     }
     luaL_pushresult(&b);
 }
 
-int tlo_gc(lua_State* L) {
-    check_ref(L, 1).~TloRef();
-    return 0;
-}
-
-// (Each pushes once its C++ objects are gone or moved into what was pushed: ref_slot, plain_of, the scratch string.
-// resolve raises only before it makes a Value.)
+// (Each pushes once its C++ objects are gone: the base value's text is moved into the Script's scratch string, which
+// push_tlo reads first.)
 int tlo_index(lua_State* L) {
-    TloRef& r = check_ref(L, 1);
+    check_tlo(L, 1);
     if (lua_type(L, 2) != LUA_TSTRING) {
         lua_pushnil(L);
         return 1;
     }
-    void* mem = ref_slot(L);
-    Value base = resolve(L, r, {});
-    ref_fill(L, mem, TloRef{TloRef::Kind::Member, lua_tostring(L, 2), std::move(base), std::string(root_name(r))});
+    Script& s = Script::of(L);
+    TloData d;
+    {
+        Value base = resolve(L, 1, {});
+        d = data_of(base, TloKind::Member);
+        s.scratch = std::move(base.s);
+    }
+    push_tlo(L, d, s.scratch, 2, 1);
     return 1;
 }
 
 int tlo_call(lua_State* L) {
-    const TloRef& r = check_ref(L, 1);
+    check_tlo(L, 1);
     need(L, plugin::kCapRead, "mq.TLO");
     int top = lua_gettop(L);
     if (top < 2) {
-        const Plain p = plain_of(L, resolve(L, r, {}));
+        const Plain p = plain_of(L, resolve(L, 1, {}));
         push_plain(L, p);
         return 1;
     }
     push_index_text(L, 2, top);
     std::size_t n = 0;
     const char* index = lua_tolstring(L, -1, &n);
-    void* mem = ref_slot(L);
-    Value v = resolve(L, r, std::string_view(index, n));
-    ref_fill(L, mem, TloRef{TloRef::Kind::Value, {}, std::move(v), std::string(root_name(r))});
+    Script& s = Script::of(L);
+    TloData d;
+    {
+        Value v = resolve(L, 1, std::string_view(index, n));
+        d = data_of(v, TloKind::Value);
+        s.scratch = std::move(v.s);
+    }
+    push_tlo(L, d, s.scratch, 0, 1);
     return 1;
 }
 
 int tlo_tostring(lua_State* L) {
-    TloRef& r = check_ref(L, 1);
+    check_tlo(L, 1);
     Script& s = Script::of(L);
-    s.scratch = reg_of(L).text(ctx_of(L), resolve(L, r, {}));
+    s.scratch = reg_of(L).text(ctx_of(L), resolve(L, 1, {}));
     lua_pushlstring(L, s.scratch.data(), s.scratch.size());
     return 1;
 }
@@ -343,7 +404,7 @@ int tlo_tostring(lua_State* L) {
 // An operand's plain value: a TLO value's, or the Lua value itself.
 void push_operand(lua_State* L, int i) {
     if (luaL_testudata(L, i, kTloMeta)) {
-        const Plain p = plain_of(L, resolve(L, *static_cast<TloRef*>(lua_touserdata(L, i)), {}));
+        const Plain p = plain_of(L, resolve(L, i, {}));
         push_plain(L, p);
     } else {
         lua_pushvalue(L, i);
@@ -354,7 +415,7 @@ int tlo_concat(lua_State* L) {
     Script& s = Script::of(L);
     for (int i = 1; i <= 2; ++i) {
         if (luaL_testudata(L, i, kTloMeta)) {
-            s.scratch = reg_of(L).text(ctx_of(L), resolve(L, *static_cast<TloRef*>(lua_touserdata(L, i)), {}));
+            s.scratch = reg_of(L).text(ctx_of(L), resolve(L, i, {}));
             lua_pushlstring(L, s.scratch.data(), s.scratch.size());
         } else {
             luaL_tolstring(L, i, nullptr);
@@ -383,7 +444,7 @@ int tlo_root_index(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    push_ref(L, TloRef::Kind::Tlo, lua_tostring(L, 2));
+    push_tlo(L, TloData{}, {}, 2, 0);
     return 1;
 }
 
@@ -914,29 +975,27 @@ int l_get_all_spawns(lua_State* L) {
     std::sort(ids.begin(), ids.end());
     lua_Integer n = 0;
     for (auto id : ids) {
-        void* mem = ref_slot(L);
-        ref_fill(L, mem, TloRef{TloRef::Kind::Value, {}, Value::object(spawn, id), {}});
+        push_tlo(L, data_of(Value::object(spawn, id), TloKind::Value), {}, 0, 0);
         lua_rawseti(L, -2, ++n);
     }
     return 1;
 }
 
-// Whether `file` is in the config directory under the script folder `dir` (mq.configDir is <scripts>/config):
-// mq.pickle's data, which a script writes as it likes, is never run as a script or module. Both paths are taken
-// canonical (links followed) and compared as Windows and a case-insensitive macOS volume would see them
-// (core/windows_names.h: any case, a part's trailing dots and spaces dropped), so "Config", "config." or a link
-// into it are the config directory too.
-bool in_config_dir(const fs::path& dir, const fs::path& file) {
+// Whether `file` is in the scripts' settings folder `config` (env.config_dir, scripts/config/): mq.pickle's data and
+// what scripts write there is never run as a script or module, even through a link in a script folder that leads in.
+// Both paths are taken canonical (links followed) and compared as Windows and a case-insensitive macOS volume would
+// see them (core/windows_names.h: any case, a part's trailing dots and spaces dropped).
+bool in_config_dir(const fs::path& config, const fs::path& file) {
+    if (config.empty()) return false;
     std::error_code ec;
-    fs::path d = fs::weakly_canonical(dir, ec);
-    if (ec) d = dir.lexically_normal();
+    fs::path d = fs::weakly_canonical(config, ec);
+    if (ec) d = config.lexically_normal();
     fs::path f = fs::weakly_canonical(file, ec);
     if (ec) f = file.lexically_normal();
-    std::string dk = windows_file_key(d.generic_string()), fk = windows_file_key(f.generic_string());
+    std::string dk = windows_file_key(d.generic_string());
+    const std::string fk = windows_file_key(f.generic_string());
     while (!dk.empty() && dk.back() == '/') dk.pop_back();
-    if (fk.size() <= dk.size() + 1 || fk.compare(0, dk.size(), dk) != 0 || fk[dk.size()] != '/') return false;
-    const std::string_view rest = std::string_view(fk).substr(dk.size() + 1);
-    return rest.starts_with("config/");
+    return fk.size() > dk.size() && fk.compare(0, dk.size(), dk) == 0 && fk[dk.size()] == '/';
 }
 
 } // namespace
@@ -968,59 +1027,13 @@ std::string script_folder_name(std::string_view name) {
     return out;
 }
 
-namespace {
 
-// config/'s folder for a script before script_folder_name: every byte but letters, digits, '-', '_' and '.' as '_'
-// (so "a b" and "a_b" shared one). What open_state moves to the new name (migrate_config_dir).
-std::string old_config_folder(std::string_view name) {
-    std::string folder(name);
-    for (char& c : folder)
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') c = '_';
-    if (folder.empty() || folder.find_first_not_of('.') == std::string::npos) folder = "_";
-    return folder;
-}
-
-} // namespace
-
-// The script's config directory (mq.configDir): the shared one for a script that may do everything; a folder of its
-// own under it (config/<name>/, script_folder_name) for any other, so an add-on cannot rewrite or read the settings
-// another script (a server's, the player's) keeps there. mq.configDir .. '/MyScript.lua', MQ's usual path, works
-// either way.
+// The script's config directory (mq.configDir): a folder of its own in the scripts' settings folder,
+// config/<name>/ (script_folder_name), made as the script starts (open_state). MQ's usual mq.configDir ..
+// '/MyScript.lua' lands in it; no script reads or writes another's.
 fs::path script_config_dir(const Script& s) {
     const fs::path& base = s.host->env.config_dir;
-    if (base.empty() || s.caps == plugin::kCapAll) return base;
-    return base / script_folder_name(s.name);
-}
-
-// A script whose folder in config/ was another name before script_folder_name (old_config_folder: a name with a
-// space or another such byte) gets that folder moved to its own name, once, when nothing else could have used it: its
-// own folder is not there yet, and no other script in the script folders had the old name. Otherwise it starts with
-// an empty folder, and the old one stays where it was.
-void ScriptHost::Impl::migrate_config_dir(const Script& s) const {
-    const fs::path to = script_config_dir(s);
-    const fs::path& base = env.config_dir;
-    if (to == base || to.empty()) return;
-    const std::string old_name = old_config_folder(s.name);
-    if (old_name == script_folder_name(s.name)) return;
-    std::error_code ec;
-    const fs::path from = base / old_name;
-    if (fs::exists(to, ec) || !fs::is_directory(from, ec)) return;
-    for (const auto& d : dirs())
-        for (fs::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) {
-            const fs::path& p = it->path();
-            std::error_code fec;
-            std::string other;
-            if (it->is_directory(fec) && fs::is_regular_file(p / "init.lua", fec)) other = lower(p.filename().string());
-            else if (it->is_regular_file(fec) && lower(p.extension().string()) == ".lua") other = lower(p.stem().string());
-            else continue;
-            if (other != s.name && (old_config_folder(other) == old_name || script_folder_name(other) == old_name)) {
-                log::info("lua: {}: {} may be {}'s too: left where it is", s.name, from.string(), other);
-                return;
-            }
-        }
-    fs::rename(from, to, ec);
-    if (ec) log::warn("lua: {}: cannot move {} to {}: {}", s.name, from.string(), to.string(), ec.message());
-    else log::info("lua: {}: its settings moved from {} to {}", s.name, from.string(), to.string());
+    return base.empty() ? base : base / script_folder_name(s.name);
 }
 
 namespace {
@@ -1058,6 +1071,220 @@ ScriptHost::Impl::ConfigUsage count_config(const fs::path& dir) {
 bool path_within(const fs::path& dir, const fs::path& file) {
     const fs::path rel = file.lexically_relative(dir);
     return !rel.empty() && *rel.begin() != ".." && *rel.begin() != ".";
+}
+
+} // namespace
+
+namespace {
+
+// Whether `file` is `dir` or inside it, both canonical, compared as written.
+bool same_or_inside(const fs::path& dir, const fs::path& file) {
+    const fs::path rel = file.lexically_relative(dir);
+    return !rel.empty() && *rel.begin() != "..";
+}
+
+// The same, as Windows or a case-insensitive macOS volume would see it (core/windows_names.h): what a check that
+// refuses uses, so another spelling of the folder ("Config", "config.") is refused too.
+bool same_or_inside_key(const fs::path& dir, const fs::path& file) {
+    std::string dk = windows_file_key(generic_path_utf8(dir));
+    const std::string fk = windows_file_key(generic_path_utf8(file));
+    while (!dk.empty() && dk.back() == '/') dk.pop_back();
+    return fk == dk || (fk.size() > dk.size() && fk.compare(0, dk.size(), dk) == 0 && fk[dk.size()] == '/');
+}
+
+fs::path utf8_path(std::string_view text) {
+    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
+} // namespace
+
+// A relative name is taken from mq.configDir, as MQ scripts write mq.configDir .. '/x.db' or just 'x.db'. Links are
+// followed before the checks (weakly_canonical), so one leading out of a folder is outside it.
+std::optional<fs::path> script_file(const Script& s, std::string_view given, FileAccess access) {
+    if (given.empty() || given.find('\0') != std::string_view::npos) return std::nullopt;
+    std::error_code ec;
+    const fs::path own = script_config_dir(s);
+    const fs::path own_root = own.empty() ? fs::path() : fs::weakly_canonical(own, ec);
+    if (ec) return std::nullopt;
+    // MQ scripts are written for Windows: '\\' separates folders on every system (a name with a '\\' in it is not
+    // reached on Linux or macOS).
+    std::string name(given);
+    std::replace(name.begin(), name.end(), '\\', '/');
+    fs::path p = utf8_path(name);
+    if (p.is_relative()) {
+        if (own_root.empty()) return std::nullopt;
+        p = own_root / p; // (a Windows "D:x.db" keeps its own drive)
+    }
+    std::vector<fs::path> readable = s.host->dirs();
+    readable.insert(readable.end(), s.host->env.module_dirs.begin(), s.host->env.module_dirs.end());
+    // Nothing on a drive or network share that none of the script's folders is on is looked at: weakly_canonical
+    // would reach a //host/share path's server (on Windows, offering it the player's login) before the checks below
+    // refuse it. Linux and macOS paths have no root name, so this refuses nothing there.
+    const std::string root = windows_file_key(generic_path_utf8(p.root_name()));
+    const auto same_root = [&root](const fs::path& d) {
+        return !d.empty() && windows_file_key(generic_path_utf8(d.root_name())) == root;
+    };
+    if (!same_root(own) && !same_root(own_root) && std::none_of(readable.begin(), readable.end(), same_root))
+        return std::nullopt;
+    p = fs::weakly_canonical(p, ec);
+    if (ec) return std::nullopt;
+    if (!own_root.empty() && same_or_inside(own_root, p)) return p;
+    if (access == FileAccess::Write) return std::nullopt;
+    // The script and module folders, read only. Not the settings folder (another script's mq.configDir), under any
+    // spelling, where a link in a script folder leads there.
+    const fs::path& base = s.host->env.config_dir;
+    std::error_code bec;
+    const fs::path shared = base.empty() ? fs::path() : fs::weakly_canonical(base, bec);
+    for (const auto& d : readable) {
+        std::error_code dec;
+        const fs::path dir = fs::weakly_canonical(d, dec);
+        if (dec || !same_or_inside(dir, p)) continue;
+        if (!shared.empty() && same_or_inside_key(shared, p)) return std::nullopt;
+        return p;
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+// The address an "open this page" command names, as MQ scripts write them for Windows (start [""] "<url>",
+// explorer <url>) or for Linux and macOS (xdg-open <url>, open <url>); empty for any other command.
+std::string link_in_command(std::string_view cmd) {
+    std::vector<std::pair<std::string, bool>> words; // the word, and whether it was in quotes
+    for (std::size_t i = 0; i < cmd.size();) {
+        if (cmd[i] == ' ' || cmd[i] == '\t') {
+            ++i;
+            continue;
+        }
+        if (cmd[i] == '"') {
+            const std::size_t close = cmd.find('"', i + 1);
+            if (close == std::string_view::npos) return {};
+            words.emplace_back(std::string(cmd.substr(i + 1, close - i - 1)), true);
+            i = close + 1;
+            continue;
+        }
+        std::size_t end = cmd.find_first_of(" \t", i);
+        if (end == std::string_view::npos) end = cmd.size();
+        words.emplace_back(std::string(cmd.substr(i, end - i)), false);
+        i = end;
+    }
+    if (words.size() < 2 || words.front().second) return {};
+    const std::string verb = lower(words.front().first);
+    std::size_t at = 1;
+    if (verb == "start") {
+        if (words.size() == 3 && words[1].second) at = 2; // start "title" "<url>": the window title, "" mostly
+    } else if (verb != "explorer" && verb != "xdg-open" && verb != "open") {
+        return {};
+    }
+    return at + 1 == words.size() ? words[at].first : std::string();
+}
+
+// os.execute(command): Hailstone runs no command. Its one use in MQ's scripts, opening a link the player clicked
+// (lazbis: os.execute('start "" "<url>"') on a click in its window), opens the page as the player's (ScriptEnv::
+// open_link), and only then: an http(s) address not on this computer or its network, a script with the server's
+// 'web' permission, called from its mq.imgui window in a frame where the player clicked in that window, once a frame.
+// Otherwise nil and why. os.execute() is false: there is no shell.
+int l_os_execute(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    const char* given = luaL_checkstring(L, 1);
+    Script& s = Script::of(L);
+    const char* why = nullptr;
+    bool opened = false;
+    plugin::cxx_guard(L, [&] {
+        const std::string url = link_in_command(given);
+        if (url.empty()) why = "os.execute: Hailstone runs no commands; only a link to open";
+        else if (!web::url_allowed(url, {}) || !web::script_url_allowed(url, {}))
+            why = "os.execute: only an http(s) page off this computer and its network opens";
+        else if (!(s.caps & plugin::kCapWeb)) why = "os.execute: opening a link needs the server's 'web' permission";
+        else if (!s.host->env.open_link) why = "os.execute: this client opens no links";
+        else if (!s.drawing_window || !ImGui::GetCurrentContext() || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                 !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows))
+            why = "os.execute: a link opens only on the player's click in the script's window";
+        else if (s.link_frame == ImGui::GetFrameCount()) why = "os.execute: one link a click";
+        else {
+            s.link_frame = ImGui::GetFrameCount();
+            log::info("lua: {} opens {}", s.name, url);
+            s.host->env.open_link(url);
+            opened = true;
+        }
+    });
+    if (opened) {
+        lua_pushboolean(L, true);
+        lua_pushliteral(L, "exit");
+        lua_pushinteger(L, 0);
+        return 3;
+    }
+    lua_pushnil(L);
+    lua_pushstring(L, why);
+    return 2;
+}
+
+// tex:GetTextureID() of an mq.CreateTexture texture (upvalues: the file, and whether it is a game folder path):
+// asked again each time, as the client's picture cache may have let it go and loaded it again under another ID.
+int l_texture_id(lua_State* L) {
+    const Script& s = Script::of(L);
+    const char* file = lua_tostring(L, lua_upvalueindex(1));
+    const bool game = lua_toboolean(L, lua_upvalueindex(2));
+    std::optional<ScriptTexture> t;
+    plugin::cxx_guard(L, [&] {
+        if (!s.host->env.texture || !file) return;
+        t = game ? s.host->env.texture(fs::path(), file) : s.host->env.texture(utf8_path(file), {});
+    });
+    if (!t) lua_pushnil(L);
+    else lua_pushlightuserdata(L, t->id);
+    return 1;
+}
+
+// mq.CreateTexture(file): MQ's MQTexture for a picture file (PNG, JPEG, BMP, TGA, DDS): {fileName, size = {x, y},
+// GetTextureID()}, for ImGui.Image and ImageButton; nil when it cannot be read. The file is one the script may read
+// (its folders, docs/plugins.md "Databases and files"), else, for a relative name, an image of the game folder
+// (MQ's "uiresources\\..." paths are its own folder's, which the client has not).
+int l_create_texture(lua_State* L) {
+    const char* given = luaL_checkstring(L, 1);
+    Script& s = Script::of(L);
+    bool game = false;
+    std::optional<ScriptTexture> t;
+    plugin::cxx_guard(L, [&] {
+        s.scratch.clear();
+        if (!s.host->env.texture) return;
+        if (const auto p = script_file(s, given, FileAccess::Read)) {
+            std::error_code ec;
+            if (fs::is_regular_file(*p, ec)) {
+                t = s.host->env.texture(*p, {});
+                s.scratch = path_utf8(*p);
+            }
+        }
+        if (!t && !utf8_path(given).is_absolute()) {
+            std::string relative(given);
+            std::replace(relative.begin(), relative.end(), '\\', '/');
+            t = s.host->env.texture(fs::path(), relative);
+            if (t) {
+                s.scratch = relative;
+                game = true;
+            }
+        }
+    });
+    if (!t) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 3);
+    lua_pushstring(L, given);
+    lua_setfield(L, -2, "fileName");
+    lua_createtable(L, 0, 2);
+    lua_pushinteger(L, t->width);
+    lua_setfield(L, -2, "x");
+    lua_pushinteger(L, t->height);
+    lua_setfield(L, -2, "y");
+    lua_setfield(L, -2, "size");
+    lua_pushlstring(L, s.scratch.data(), s.scratch.size());
+    lua_pushboolean(L, game);
+    lua_pushcclosure(L, l_texture_id, 2);
+    lua_setfield(L, -2, "GetTextureID");
+    return 1;
 }
 
 // mq._write_config(path, text): mq.pickle's file write, within kMaxConfigFileBytes for the file and kMaxConfigFiles
@@ -1201,13 +1428,14 @@ void search_module(Script& s, std::string_view given, ModuleFile& out) {
     // Inside the folders only: no "..", nothing absolute or rooted (operator/ would take it in place of the folder).
     if (const fs::path rel_path(rel); rel.find("..") == std::string::npos && !rel.empty() && rel.front() != '/' &&
                                    rel.front() != '\\' && !rel_path.has_root_name() && !rel_path.is_absolute()) {
+        // The script's own folder, the script folders (MQ resolves require from its lua folder), then the shared
+        // modules (scripts/lua_modules/).
         std::vector<fs::path> roots{s.root};
         for (const auto& d : s.host->dirs()) roots.push_back(d);
+        roots.insert(roots.end(), s.host->env.module_dirs.begin(), s.host->env.module_dirs.end());
         for (const auto& r : roots) {
             for (const fs::path& cand : {r / (rel + ".lua"), r / rel / "init.lua"}) {
-                const auto& dirs = s.host->dirs();
-                if (std::any_of(dirs.begin(), dirs.end(), [&](const fs::path& d) { return in_config_dir(d, cand); }))
-                    continue;
+                if (in_config_dir(s.host->env.config_dir, cand)) continue;
                 auto text = read_file(cand);
                 if (!text) continue;
                 for (const auto& addon : s.host->managed) {
@@ -1259,6 +1487,18 @@ void search_module(Script& s, std::string_view given, ModuleFile& out) {
                 return;
             }
         }
+        // A native library where Lua's own require would have found one (a LuaRocks C module in lua_modules/): never
+        // loaded, as it would run outside the sandbox (docs/plugins.md "MacroQuest Lua scripts"). Said, so the
+        // player is not left looking for a missing file.
+        for (const auto& r : roots)
+            for (const char* ext : {".dll", ".so", ".dylib"}) {
+                const fs::path cand = r / (rel + ext);
+                std::error_code ec;
+                if (!fs::is_regular_file(cand, ec)) continue;
+                out.msg = std::format("module '{}' not found: {} is a native library; scripts load only Lua", name,
+                                      path_utf8(cand));
+                return;
+            }
     }
     out.msg = "module '" + name + "' not found";
 }
@@ -1284,6 +1524,25 @@ int find_module(lua_State* L, const char* given) {
     for (const char* global : {"ImGui", "hailstone"})
         if (std::strcmp(given, global) == 0) {
             lua_getglobal(L, global);
+            return 2;
+        }
+    // Built in (docs/plugins.md "Databases and files"), ahead of any file of the same name. lsqlite3complete is the
+    // LuaRocks package that has SQLite in it; it loads the same module.
+    if (std::strcmp(given, "lsqlite3") == 0 || std::strcmp(given, "lsqlite3complete") == 0) {
+        push_lsqlite3_module(L);
+        return 2;
+    }
+    if (std::strcmp(given, "lfs") == 0) {
+        push_lfs_module(L);
+        return 2;
+    }
+    if (std::strcmp(given, "mq/PackageMan") == 0 || std::strcmp(given, "mq.PackageMan") == 0) {
+        push_packageman_module(L);
+        return 2;
+    }
+    for (const char* icons : {"mq/icons", "mq/Icons", "mq.icons", "mq.Icons"})
+        if (std::strcmp(given, icons) == 0) {
+            push_icons_module(L);
             return 2;
         }
     Script& s = Script::of(L);
@@ -1315,6 +1574,224 @@ int l_require(lua_State* L) {
     lua_pop(L, 1);
     return 1;
 }
+
+// The `debug` table MQ scripts read (the library itself is not loaded: it reaches every function, local and upvalue).
+// Only what tells where code is: getinfo's S, l, n, u, t and r fields, never 'f' or 'L', and traceback. A source name
+// is given with '\\' between its parts on every system, as MQ's scripts, written for Windows, split it (a script's
+// folder from debug.getinfo(1, 'S').short_src).
+void push_windows_separators(lua_State* L, const char* text) {
+    luaL_Buffer b;
+    luaL_buffinit(L, &b);
+    for (const char* c = text; *c; ++c) luaL_addchar(&b, *c == '/' ? '\\' : *c);
+    luaL_pushresult(&b);
+}
+
+// debug.getinfo([thread,] level | function [, what])
+int l_debug_getinfo(lua_State* L) {
+    lua_State* L1 = L;
+    int arg = 0;
+    if (lua_isthread(L, 1)) {
+        L1 = lua_tothread(L, 1);
+        arg = 1;
+    }
+    const char* asked = luaL_optstring(L, arg + 2, "Slnrtu");
+    char what[16] = {'>'}; // what[0] is for a function's '>'
+    std::size_t n = 1;
+    for (const char* c = asked; *c && n + 1 < sizeof what; ++c)
+        if (std::strchr("Slnrtu", *c) && !std::memchr(what + 1, *c, n - 1)) what[n++] = *c;
+    what[n] = '\0';
+    lua_Debug ar{};
+    if (lua_isfunction(L, arg + 1)) {
+        lua_pushvalue(L, arg + 1);
+        lua_getinfo(L, what, &ar); // (pops the function)
+    } else {
+        const lua_Integer level = luaL_checkinteger(L, arg + 1);
+        if (level < 0 || level > 1000000 || !lua_getstack(L1, static_cast<int>(level), &ar)) {
+            lua_pushnil(L);
+            return 1;
+        }
+        lua_getinfo(L1, what + 1, &ar);
+    }
+    lua_createtable(L, 0, 12);
+    if (std::strchr(what, 'S')) {
+        push_windows_separators(L, ar.source ? ar.source : "");
+        lua_setfield(L, -2, "source");
+        push_windows_separators(L, ar.short_src);
+        lua_setfield(L, -2, "short_src");
+        lua_pushinteger(L, ar.linedefined);
+        lua_setfield(L, -2, "linedefined");
+        lua_pushinteger(L, ar.lastlinedefined);
+        lua_setfield(L, -2, "lastlinedefined");
+        lua_pushstring(L, ar.what);
+        lua_setfield(L, -2, "what");
+    }
+    if (std::strchr(what, 'l')) {
+        lua_pushinteger(L, ar.currentline);
+        lua_setfield(L, -2, "currentline");
+    }
+    if (std::strchr(what, 'u')) {
+        lua_pushinteger(L, ar.nups);
+        lua_setfield(L, -2, "nups");
+        lua_pushinteger(L, ar.nparams);
+        lua_setfield(L, -2, "nparams");
+        lua_pushboolean(L, ar.isvararg);
+        lua_setfield(L, -2, "isvararg");
+    }
+    if (std::strchr(what, 'n')) {
+        lua_pushstring(L, ar.name);
+        lua_setfield(L, -2, "name");
+        lua_pushstring(L, ar.namewhat);
+        lua_setfield(L, -2, "namewhat");
+    }
+    if (std::strchr(what, 't')) {
+        lua_pushboolean(L, ar.istailcall);
+        lua_setfield(L, -2, "istailcall");
+    }
+    if (std::strchr(what, 'r')) {
+        lua_pushinteger(L, ar.ftransfer);
+        lua_setfield(L, -2, "ftransfer");
+        lua_pushinteger(L, ar.ntransfer);
+        lua_setfield(L, -2, "ntransfer");
+    }
+    return 1;
+}
+
+// debug.traceback([thread,] [message [, level]]), as Lua's: a message that is not a string is given back as it is.
+int l_debug_traceback(lua_State* L) {
+    lua_State* L1 = L;
+    int arg = 0;
+    if (lua_isthread(L, 1)) {
+        L1 = lua_tothread(L, 1);
+        arg = 1;
+    }
+    const char* msg = lua_tostring(L, arg + 1);
+    if (!msg && !lua_isnoneornil(L, arg + 1)) {
+        lua_pushvalue(L, arg + 1);
+        return 1;
+    }
+    const lua_Integer level = luaL_optinteger(L, arg + 2, L == L1 ? 1 : 0);
+    luaL_traceback(L, L1, msg, static_cast<int>(level < 0 ? 0 : level > 1000000 ? 1000000 : level));
+    return 1;
+}
+
+// MacroQuest's mq/PackageMan (its PackageMan.lua, version 1.2: Install, InstallAndLoad and Require, with their
+// result codes) over the modules built in: nothing is installed. A package built in "installs" at once (0, the
+// LuaRocks names lsqlite3, lsqlite3complete and luafilesystem); any other answers 1, as MQ does without LuaRocks.
+// Require loads `require_name` as MQ does (so a module file of that name in the script folders works too) and, failing
+// that, prints why and ends the script. Extension: with no require_name, a package built in loads its own module
+// (luafilesystem: lfs), where MQ would require the package's name.
+constexpr const char* kPackageMan = R"lua(
+local mq, require, print = ...
+local PackageMan = { _version = '1.2', repoUrl = '', repoName = 'Hailstone', debug = false }
+local builtin = { lsqlite3 = 'lsqlite3', lsqlite3complete = 'lsqlite3', luafilesystem = 'lfs', lfs = 'lfs' }
+
+local function include(name)
+    local ok, module = pcall(require, name)
+    if ok then return module end
+    return nil
+end
+
+function PackageMan.Install(package_name)
+    if not package_name then return 4, 'no package' end
+    if builtin[package_name] then return 0, 'success' end
+    return 1, "luarocks not installed: Hailstone installs no packages, and '" .. tostring(package_name) ..
+        "' is not built in"
+end
+
+function PackageMan.InstallAndLoad(package_name, require_name)
+    local message = 'no package name specified'
+    local result = nil
+    if package_name then
+        require_name = require_name or builtin[package_name] or package_name
+        result, message = PackageMan.Install(package_name)
+        if result == 0 then return include(require_name), message end
+    end
+    return result, message
+end
+
+function PackageMan.Require(package_name, require_name, fail_message)
+    if not package_name then
+        print('\arPackageMan.Require: Package Name cannot be nil')
+        mq.exit()
+    end
+    require_name = require_name or builtin[package_name] or package_name
+    if not fail_message then
+        fail_message = '\arFailed to load package ' .. package_name
+        if require_name ~= package_name then fail_message = fail_message .. ' with require ' .. require_name end
+    end
+    local my_package = include(require_name)
+    if my_package then return my_package end
+    local _, result_message = PackageMan.Install(package_name)
+    print(fail_message .. ' :: ' .. result_message)
+    mq.exit()
+end
+
+return PackageMan
+)lua";
+
+} // namespace
+
+namespace {
+
+// MacroQuest's mq/Icons.lua: each icon's name and code point (tools/gen_mq_icons.py).
+struct Icon {
+    const char* name;
+    std::uint32_t code_point;
+};
+constexpr Icon kIcons[] = {
+#define HAILSTONE_MQ_ICON(name, code_point) {name, code_point},
+#include "mq/mq_icons.inc"
+#undef HAILSTONE_MQ_ICON
+};
+
+} // namespace
+
+// require('mq/icons'): MQ's icon table, each name the icon's character as UTF-8 text (ICON_FA_LOCK's glyph for
+// FA_LOCK). Both sets are in the client's fonts, merged into the UI's own face (the default font a script's window
+// draws in) and into "RobotoRegular": Font Awesome 4.7 for FA_, Google's Material Icons for MD_ (ui/imgui_layer.cpp).
+void push_icons_module(lua_State* L) {
+    if (lua_getfield(L, LUA_REGISTRYINDEX, "hailstone.icons") == LUA_TTABLE) return;
+    lua_pop(L, 1);
+    lua_createtable(L, 0, static_cast<int>(std::size(kIcons)));
+    for (const Icon& icon : kIcons) {
+        char utf8[4];
+        std::size_t n = 0;
+        const std::uint32_t c = icon.code_point;
+        if (c < 0x80) {
+            utf8[n++] = static_cast<char>(c);
+        } else if (c < 0x800) {
+            utf8[n++] = static_cast<char>(0xC0 | (c >> 6));
+            utf8[n++] = static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            utf8[n++] = static_cast<char>(0xE0 | (c >> 12));
+            utf8[n++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            utf8[n++] = static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            utf8[n++] = static_cast<char>(0xF0 | (c >> 18));
+            utf8[n++] = static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            utf8[n++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            utf8[n++] = static_cast<char>(0x80 | (c & 0x3F));
+        }
+        lua_pushlstring(L, utf8, n);
+        lua_setfield(L, -2, icon.name);
+    }
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.icons");
+}
+
+void push_packageman_module(lua_State* L) {
+    if (lua_getfield(L, LUA_REGISTRYINDEX, "hailstone.packageman") == LUA_TTABLE) return;
+    lua_pop(L, 1);
+    if (luaL_loadbufferx(L, kPackageMan, std::strlen(kPackageMan), "=mq/PackageMan", "t") != LUA_OK) lua_error(L);
+    lua_getfield(L, LUA_REGISTRYINDEX, "hailstone.mq");
+    lua_pushcfunction(L, l_require);
+    lua_pushcfunction(L, l_print);
+    lua_call(L, 3, 1);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.packageman");
+}
+
+namespace {
 
 // The Lua half of the mq module and MQ's ImGui table over the client's `ui` (ui/lua/lua_imgui.cpp).
 constexpr const char* kPrelude = R"lua(
@@ -1476,6 +1953,137 @@ ImGuiComboFlags = ui.ComboFlags
 ImGuiSelectableFlags = ui.SelectableFlags
 ImGuiMouseButton = ui.Mouse
 ImGuiHoveredFlags = ui.HoveredFlags
+ImGuiTreeNodeFlags = ui.TreeNodeFlags
+ImGuiSortDirection = ui.SortDirection
+
+-- MQ's ImGui calls whose arguments or results differ from the client's ui functions (MacroQuest's lua_ImGuiCore.cpp
+-- and lua_ImGuiWidgets.cpp, the emulator build): vectors as {x, y} / {x, y, z, w} tables or numbers, results as MQ
+-- gives them.
+local function vec2(v, x, y)
+    if type(v) == 'table' then return v.x or v[1] or x, v.y or v[2] or y end
+    return x, y
+end
+local function vec4(v)
+    if type(v) == 'table' then return v.x or v[1], v.y or v[2], v.z or v[3], v.w or v[4] end
+end
+function ImGui.PushStyleColor(idx, a, b, c, d)
+    if type(a) == 'table' then return ui.PushStyleColor(idx, vec4(a)) end
+    if b == nil and math.type(a) == 'integer' then -- an ImU32: IM_COL32's a << 24 | b << 16 | g << 8 | r
+        return ui.PushStyleColor(idx, (a & 0xFF) / 255, ((a >> 8) & 0xFF) / 255, ((a >> 16) & 0xFF) / 255,
+            ((a >> 24) & 0xFF) / 255)
+    end
+    return ui.PushStyleColor(idx, a, b, c, d)
+end
+function ImGui.Image(tex, size, uv0, uv1)
+    local w, h = vec2(size, 0, 0)
+    local u0, v0 = vec2(uv0, 0, 0)
+    local u1, v1 = vec2(uv1, 1, 1)
+    return ui.Image(tex, w, h, u0, v0, u1, v1)
+end
+function ImGui.ImageButton(id, tex, size, uv0, uv1)
+    if type(id) ~= 'string' then -- MQ's obsolete form: no id
+        return ImGui.ImageButton('##NOID', id, tex, size, uv0)
+    end
+    local w, h = vec2(size, 0, 0)
+    local u0, v0 = vec2(uv0, 0, 0)
+    local u1, v1 = vec2(uv1, 1, 1)
+    return ui.ImageButton(id, tex, w, h, u0, v0, u1, v1)
+end
+-- MQ's TreeNode(label) and TreeNode(str_id, fmt, ...), TreeNodeEx(label [, flags]) and TreeNodeEx(str_id, flags, fmt,
+-- ...) (lua_ImGuiWidgets.cpp): with a format, the node's id is str_id's alone (after '###') and the text it shows is
+-- the format's. An id that is not a string (MQ's pointer form) is the value's tostring.
+-- MQ's Selectable(label [, selected [, flags [, size]]]) and (label, selected, flags, w, h): the selection after the
+-- press (ImGui flips it), and whether it was pressed.
+function ImGui.Selectable(label, selected, flags, w, h)
+    selected = selected and true or false
+    local sw, sh
+    if type(w) == 'number' then sw, sh = w, h or 0 else sw, sh = vec2(w, 0, 0) end
+    local pressed = ui.Selectable(label, selected, flags or 0, sw, sh)
+    if pressed then selected = not selected end
+    return selected, pressed
+end
+-- MQ's InputText(label, text [, flags]) and InputTextWithHint(label, hint, text [, flags]): flags where ui's take the
+-- buffer's size, which grows with the text (MQ's is a std::string). MQ's callback is not taken. (text, changed).
+local function text_room(text) return math.max(256, #(text or '') * 2 + 64) end
+function ImGui.InputText(label, text, flags)
+    text = text or ''
+    return ui.InputText(label, text, text_room(text), flags or 0)
+end
+function ImGui.InputTextWithHint(label, hint, text, flags)
+    text = text or ''
+    return ui.InputTextWithHint(label, hint, text, text_room(text), flags or 0)
+end
+-- MQ's SetTooltip(fmt, ...).
+function ImGui.SetTooltip(fmt, ...) ui.SetTooltip(fmt_text(fmt, ...)) end
+local function tree_label(id, fmt, ...) return fmt_text(fmt, ...) .. '###' .. tostring(id) end
+function ImGui.TreeNode(id, fmt, ...)
+    if fmt == nil then return ui.TreeNode(tostring(id), 0) end
+    return ui.TreeNode(tree_label(id, fmt, ...), 0)
+end
+function ImGui.TreeNodeEx(id, flags, fmt, ...)
+    if fmt == nil then return ui.TreeNode(tostring(id), flags or 0) end
+    return ui.TreeNode(tree_label(id, fmt, ...), flags or 0)
+end
+function ImGui.BeginPopupModal(name, open, flags)
+    if open == nil then return ui.BeginPopupModal(name, nil, flags), true end
+    return ui.BeginPopupModal(name, open, flags)
+end
+function ImGui.GetCursorPosX() return (ui.GetCursorPos()) end
+function ImGui.GetCursorPosY() return select(2, ui.GetCursorPos()) end
+function ImGui.SetCursorPosX(x) ui.SetCursorPos(x, select(2, ui.GetCursorPos())) end
+function ImGui.SetCursorPosY(y) ui.SetCursorPos((ui.GetCursorPos()), y) end
+function ImGui.GetItemRectMin() local x0, y0 = ui.GetItemRect() return x0, y0 end
+function ImGui.GetItemRectMax() local _, _, x1, y1 = ui.GetItemRect() return x1, y1 end
+function ImGui.GetItemRectSize() local x0, y0, x1, y1 = ui.GetItemRect() return x1 - x0, y1 - y0 end
+-- MQ's ImGuiTableSortSpecs: SpecsCount, Specs(n) (1-based) and a SpecsDirty the script sets false once it sorted.
+local sort_specs_meta = {
+    __index = function(t, k)
+        if k == 'SpecsDirty' then return rawget(t, '_dirty') end
+        if k == 'Specs' then return function(self, n) return rawget(self, '_specs')[n] end end
+    end,
+    __newindex = function(t, k, v)
+        if k == 'SpecsDirty' then rawset(t, '_dirty', v and true or false) ui.TableSetSortSpecsDirty(v) else rawset(t, k, v) end
+    end,
+}
+function ImGui.TableGetSortSpecs()
+    local dirty, specs = ui.TableSortSpecs()
+    if dirty == nil then return nil end
+    return setmetatable({SpecsCount = #specs, _specs = specs, _dirty = dirty}, sort_specs_meta)
+end
+
+-- MQ's bit32 (its lua_Bit32.cpp): unsigned 32-bit results; bor, band and bxor take any number of values.
+bit32 = {}
+local function u32(v) return math.tointeger(v) & 0xFFFFFFFF end
+function bit32.bnot(a) return ~u32(a) & 0xFFFFFFFF end
+function bit32.band(a, ...)
+    local r = u32(a)
+    for i = 1, select('#', ...) do r = r & u32((select(i, ...))) end
+    return r
+end
+function bit32.bor(a, ...)
+    local r = u32(a)
+    for i = 1, select('#', ...) do r = r | u32((select(i, ...))) end
+    return r
+end
+function bit32.bxor(a, ...)
+    local r = u32(a)
+    for i = 1, select('#', ...) do r = r ~ u32((select(i, ...))) end
+    return r
+end
+function bit32.lshift(a, b) return (u32(a) << u32(b)) & 0xFFFFFFFF end
+function bit32.rshift(a, b) return u32(a) >> u32(b) end
+function bit32.rol(a, b)
+    a, b = u32(a), u32(b) & 31
+    return ((a << b) | (a >> ((32 - b) & 31))) & 0xFFFFFFFF
+end
+function bit32.ror(a, b)
+    a, b = u32(a), u32(b) & 31
+    return ((a >> b) | (a << ((32 - b) & 31))) & 0xFFFFFFFF
+end
+function bit32.setflag(a, b, enable)
+    if enable then return bit32.bor(a, b) end
+    return bit32.band(a, bit32.bnot(b))
+end
 )lua";
 
 } // namespace
@@ -1506,7 +2114,7 @@ std::optional<fs::path> ScriptHost::Impl::resolve(const std::string& name) const
             const auto spelled = script_spelled_path(d, relative.lexically_normal());
             if (!spelled) continue;
             const fs::path& cand = *spelled;
-            if (in_config_dir(d, cand) || !fs::is_regular_file(cand, ec)) continue;
+            if (in_config_dir(env.config_dir, cand) || !fs::is_regular_file(cand, ec)) continue;
             // It must stay in the folder once links are followed.
             const fs::path rel = fs::weakly_canonical(cand, ec).lexically_relative(root);
             if (ec || rel.empty() || *rel.begin() == "..") continue;
@@ -1563,6 +2171,12 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
     }
     lua_State* L = sc.L;
     *static_cast<Script**>(lua_getextraspace(L)) = &sc;
+    // Lua's generational collector, as the UI packs' (ui/lua/lua_host.cpp): a script that polls makes garbage that dies
+    // young (TLO values, spawn lists, the strings TLO reads give) over a heap that stays, which the minor collections
+    // free as it allocates. Lua's own thresholds for its major collections (minormajor), not the packs': those leave the
+    // majors to their host, timed between windows, and nothing times a script's; a script's heap is its own and small,
+    // and a major runs in the script's slice. collectgarbage('incremental') still turns it back for that script.
+    lua_gc(L, LUA_GCGEN);
     // Only a note: the host reads script tables raw and lifts the memory limit outside ScriptRun, so nothing should
     // raise outside a protected call; when something does, Lua still aborts once this returns.
     lua_atpanic(L, [](lua_State* S) -> int {
@@ -1612,6 +2226,8 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
         lua_getfield(L, -2, keep);
         lua_setfield(L, -2, keep);
     }
+    lua_pushcfunction(L, l_os_execute); // a link the player clicked, nothing else
+    lua_setfield(L, -2, "execute");
     lua_setglobal(L, "os");
     lua_pop(L, 1);
     for (auto [n, fn] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
@@ -1635,13 +2251,13 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
 
     luaL_newmetatable(L, kTloMeta);
     for (auto [n, fn] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
-             {"__gc", tlo_gc}, {"__index", tlo_index}, {"__call", tlo_call}, {"__tostring", tlo_tostring},
+             {"__index", tlo_index}, {"__call", tlo_call}, {"__tostring", tlo_tostring},
              {"__concat", tlo_concat}, {"__eq", tlo_eq}, {"__lt", tlo_lt}, {"__le", tlo_le}}) {
         lua_pushcfunction(L, fn);
         lua_setfield(L, -2, n);
     }
-    // Locked: every TLO value is marked for finalization when it is made, and Lua looks __gc up only when it
-    // collects one, so a script that could reach this table could swap in a finalizer of its own.
+    // Locked: no __gc (TloData), and a script that could reach this table could give every TLO value made after a
+    // finalizer of its own, or another __index.
     lua_pushliteral(L, "mq.TLO");
     lua_setfield(L, -2, "__metatable");
     lua_pop(L, 1);
@@ -1652,7 +2268,7 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
              {"exit", l_exit}, {"event", l_event}, {"unevent", l_unevent}, {"flushevents", l_flushevents},
              {"_next_event", l_next_event}, {"bind", l_bind}, {"unbind", l_unbind},
              {"getAllSpawns", l_get_all_spawns}, {"_write_config", l_write_config}, {"_dry", l_dry},
-             {"addon", l_addon}, {"_in_actor", l_in_actor}}) {
+             {"addon", l_addon}, {"_in_actor", l_in_actor}, {"CreateTexture", l_create_texture}}) {
         lua_pushcfunction(L, fn);
         lua_setfield(L, -2, n);
     }
@@ -1671,6 +2287,7 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
     lua_setfield(L, -2, "imgui");
     push_web_module(L); // mq.web (mq/lua_mq_web.cpp)
     lua_setfield(L, -2, "web");
+    add_link_functions(L); // mq.ExtractLinks, ... (mq/lua_mq_links.cpp)
     // The folder the script was found in (the server's or the player's).
     std::string lua_dir = env.dirs.empty() ? std::string() : env.dirs.front().string();
     for (const auto& d : dirs()) {
@@ -1682,13 +2299,24 @@ bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
     }
     lua_pushstring(L, lua_dir.c_str());
     lua_setfield(L, -2, "luaDir");
-    migrate_config_dir(sc);
-    lua_pushstring(L, script_config_dir(sc).string().c_str());
+    // mq.configDir is there before the script's first line, for io, lsqlite3 or a plugin to write in; not in a dry run.
+    if (const fs::path config = script_config_dir(sc); !config.empty() && !sc.dry) {
+        std::error_code ec;
+        fs::create_directories(config, ec);
+        if (ec) log::warn("lua: {}: cannot make {}: {}", sc.name, path_utf8(config), ec.message());
+    }
+    lua_pushstring(L, path_utf8(script_config_dir(sc)).c_str());
     lua_setfield(L, -2, "configDir");
     lua_pushvalue(L, -1);
     lua_setfield(L, LUA_REGISTRYINDEX, "hailstone.mq");
     lua_pushvalue(L, -1);
     lua_setglobal(L, "mq");
+    lua_createtable(L, 0, 2); // debug: getinfo and traceback only
+    lua_pushcfunction(L, l_debug_getinfo);
+    lua_setfield(L, -2, "getinfo");
+    lua_pushcfunction(L, l_debug_traceback);
+    lua_setfield(L, -2, "traceback");
+    lua_setglobal(L, "debug");
     register_hailstone(L);
     if (luaL_loadbufferx(L, kPrelude, std::strlen(kPrelude), "=mq", "t") != LUA_OK) {
         std::string err = lua_tostring(L, -1);
@@ -1732,6 +2360,14 @@ bool ScriptHost::run_file(const std::string& name, const std::vector<std::string
     // would close later, and its close takes the name's UI registrations away: the new one's too.
     if (Script* old = m.find(key); old && !old->closing) return refuse(key + " is still stopping: run it again");
     auto entry = m.resolve(key);
+    if (!entry) {
+        // One left in scripts/ itself from before scripts/lua/ moves there first (its folder: a "name/x" too).
+        const std::string top = key.substr(0, key.find_first_of("/\\"));
+        bool moved = false;
+        if (!top.empty() && top.find("..") == std::string::npos)
+            for (const auto& d : m.env.old_script_dirs) moved |= !move_old_scripts(d, top).empty();
+        if (moved) entry = m.resolve(key);
+    }
     if (!entry) return refuse("no script named " + name);
     auto text = read_file(*entry);
     if (!text) return refuse("cannot read " + entry->string());
@@ -2062,6 +2698,13 @@ void ScriptHost::imgui() {
     m.reap();
 }
 
+bool ScriptHost::draws_every_refresh() const {
+    const Impl& m = *impl_;
+    auto draws = [](const auto& s) { return !s->stop_requested && !s->windows.empty() && (s->caps & plugin::kCapUi) != 0; };
+    return std::any_of(m.scripts.begin(), m.scripts.end(), draws) ||
+           std::any_of(m.buttons.begin(), m.buttons.end(), [&](const auto& b) { return draws(b.second); });
+}
+
 void ScriptHost::Impl::draw_windows(Script& s) {
     if (s.stop_requested || s.windows.empty() || (s.caps & plugin::kCapUi) == 0) return;
     if (!s.imgui_section)
@@ -2084,7 +2727,9 @@ void ScriptHost::Impl::draw_windows(Script& s) {
         int st = 0;
         {
             ScriptRun run(s);
+            s.drawing_window = true;
             st = lua_pcall(s.L, 0, 0, 0);
+            s.drawing_window = false;
         }
         // What the script left open is closed, error or not: the next windows (the consent prompt among them) do
         // not nest in it or take its next-window settings.
@@ -2319,53 +2964,119 @@ std::optional<Sha256Digest> ScriptHost::Impl::file_hash(const fs::path& file) co
     return e.hash;
 }
 
-std::vector<ScriptHost::Found> ScriptHost::found() const {
+std::vector<ScriptHost::Found> ScriptHost::found() const { return found_from(found_job()()); }
+
+std::function<std::vector<ScriptHost::Listed>()> ScriptHost::found_job() const {
+    const Impl& m = *impl_;
+    return [dirs = m.dirs(), has_server = !m.server_dir.empty(), known = m.hashes] {
+        std::vector<Listed> out;
+        for (std::size_t d = 0; d < dirs.size(); ++d) {
+            std::error_code ec;
+            std::vector<std::pair<std::string, fs::path>> here;
+            for (fs::directory_iterator it(dirs[d], ec), end; !ec && it != end; it.increment(ec)) {
+                const fs::path& p = it->path();
+                std::error_code fec;
+                if (it->is_directory(fec)) {
+                    if (fs::is_regular_file(p / "init.lua", fec))
+                        here.emplace_back(lower(p.filename().string()), p / "init.lua");
+                } else if (it->is_regular_file(fec) && lower(p.extension().string()) == ".lua") {
+                    here.emplace_back(lower(p.stem().string()), p);
+                }
+            }
+            // <name>.lua before <name>/init.lua, as resolve() looks
+            std::sort(here.begin(), here.end(), [](const auto& a, const auto& b) {
+                return a.first != b.first ? a.first < b.first : a.second.filename() != "init.lua";
+            });
+            for (const auto& candidate : here) { // (no structured binding: Apple Clang's lambdas cannot capture one)
+                const std::string& name = candidate.first;
+                if (name.empty() || name.find("..") != std::string::npos) continue;
+                if (std::any_of(out.begin(), out.end(), [&name](const Listed& f) { return f.name == name; })) continue;
+                Listed l;
+                l.name = name;
+                l.entry = candidate.second;
+                l.server = has_server && d == 0;
+                std::error_code sec;
+                l.size = fs::file_size(l.entry, sec);
+                if (!sec) l.time = fs::last_write_time(l.entry, sec);
+                if (!sec) {
+                    if (auto it = known.find(l.entry); it != known.end() && it->second.size == l.size &&
+                                                       it->second.time == l.time)
+                        l.hash = it->second.hash;
+                    else if (auto text = read_file(l.entry))
+                        l.hash = sha256(*text);
+                }
+                out.push_back(std::move(l));
+            }
+        }
+        return out;
+    };
+}
+
+std::vector<ScriptHost::Found> ScriptHost::found_from(const std::vector<Listed>& listed) const {
     const Impl& m = *impl_;
     std::vector<Found> out;
-    const auto dirs = m.dirs();
-    for (std::size_t d = 0; d < dirs.size(); ++d) {
-        std::error_code ec;
-        std::vector<std::pair<std::string, fs::path>> here;
-        for (fs::directory_iterator it(dirs[d], ec), end; !ec && it != end; it.increment(ec)) {
-            const fs::path& p = it->path();
-            std::error_code fec;
-            if (it->is_directory(fec)) {
-                // mq.configDir's settings, not a script
-                if (windows_file_key(p.filename().generic_string()) == "config") continue;
-                if (fs::is_regular_file(p / "init.lua", fec)) here.emplace_back(lower(p.filename().string()), p / "init.lua");
-            } else if (it->is_regular_file(fec) && lower(p.extension().string()) == ".lua") {
-                here.emplace_back(lower(p.stem().string()), p);
-            }
+    for (const Listed& l : listed) {
+        if (l.hash) m.hashes[l.entry] = {l.size, l.time, *l.hash}; // (the next list skips reading it)
+        Found f;
+        f.name = l.name;
+        f.entry = l.entry;
+        f.server = l.server;
+        if (!m.env.policy) {
+            f.why = "scripts are off";
+        } else if (l.hash) {
+            f.caps = m.env.policy->caps(plugin::FileKind::Script, *l.hash, l.name);
+            if (f.caps == 0) f.why = m.env.policy->refusal(plugin::FileKind::Script);
+        } else {
+            f.why = "cannot read " + l.entry.string();
         }
-        // <name>.lua before <name>/init.lua, as resolve() looks
-        std::sort(here.begin(), here.end(), [](const auto& a, const auto& b) {
-            return a.first != b.first ? a.first < b.first : a.second.filename() != "init.lua";
-        });
-        for (const auto& candidate : here) { // (no structured binding: Apple Clang's lambdas cannot capture one)
-            const std::string& name = candidate.first;
-            const fs::path& entry = candidate.second;
-            if (name.empty() || name.find("..") != std::string::npos) continue;
-            if (std::any_of(out.begin(), out.end(), [&name](const Found& f) { return f.name == name; })) continue;
-            Found f;
-            f.name = name;
-            f.entry = entry;
-            f.server = !m.server_dir.empty() && d == 0;
-            if (!m.env.policy) {
-                f.why = "scripts are off";
-            } else if (auto hash = m.file_hash(entry)) {
-                f.caps = m.env.policy->caps(plugin::FileKind::Script, *hash, name);
-                if (f.caps == 0) f.why = m.env.policy->refusal(plugin::FileKind::Script);
-            } else {
-                f.why = "cannot read " + entry.string();
-            }
-            out.push_back(std::move(f));
-        }
+        out.push_back(std::move(f));
     }
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.name < b.name; });
     return out;
 }
 
 std::vector<fs::path> ScriptHost::folders() const { return impl_->dirs(); }
+
+std::vector<std::string> move_old_scripts(const fs::path& scripts_dir, std::string_view only) {
+    std::vector<std::string> moved;
+    std::error_code ec;
+    if (scripts_dir.empty() || !fs::is_directory(scripts_dir, ec)) return moved;
+    const std::string want = lower(only);
+    std::vector<fs::path> entries;
+    for (fs::directory_iterator it(scripts_dir, ec), end; !ec && it != end; it.increment(ec)) entries.push_back(it->path());
+    const fs::path to = scripts_dir / "lua";
+    for (const fs::path& from : entries) {
+        const std::string name = path_utf8(from.filename());
+        const std::string key = windows_file_key(name);
+        if (name.empty() || name.front() == '.' || key == "lua" || key == "lua_modules" || key == "config") continue;
+        if (!want.empty() && lower(name) != want && lower(name) != want + ".lua") continue;
+        std::error_code mec;
+        fs::create_directories(to, mec);
+        if (!fs::is_directory(to, mec)) {
+            log::warn("lua: {} is not a folder: the scripts in {} stay there", path_utf8(to), path_utf8(scripts_dir));
+            return moved;
+        }
+        const fs::path target = to / from.filename();
+        if (fs::exists(fs::symlink_status(target, mec))) {
+            log::warn("lua: {} stays where it is: {} is there already", path_utf8(from), path_utf8(target));
+            continue;
+        }
+        fs::rename(from, target, mec);
+        if (mec) {
+            log::warn("lua: cannot move {} to {}: {}", path_utf8(from), path_utf8(target), mec.message());
+            continue;
+        }
+        log::info("lua: moved {} to {}", path_utf8(from), path_utf8(target));
+        moved.push_back(name);
+    }
+    return moved;
+}
+
+std::optional<std::string> ScriptHost::config_dir_of(std::string_view script) const {
+    const Script* s = impl_->find(script);
+    if (!s) return std::nullopt;
+    return path_utf8(script_config_dir(*s));
+}
 
 void ScriptHost::set_autorun_file(const fs::path& file, bool zone_policy) {
     Impl& m = *impl_;

@@ -582,13 +582,20 @@ hot button does it) (docs/todo.md).
 
 ## Zone atlas
 
+When a server sends Zone Guide data, open **Zone Guide** and select a destination to show the route from your current
+zone. Zone Path refreshes as you zone along the route. The guide uses the directed connections from its own feed and
+checks the expansion flags when available. The atlas continues using its own links.
+
+The Find window offers a **Locations** view when the server provides destination entries. Select a row and choose
+**Show Path** to request a guide path. Both Find initialization requests are sent once per zone when Find is used.
+The NPC list and atlas remain available on servers that provide neither feed.
+
 Code: `game/zone_routes.h` (the links and routes), `game/atlas.h` (`index_atlas`), `net/zone_link_packets.h`, the
 `hs.Atlas*` / `hs.Zone*` functions in `app/lua_ui_map.cpp`, and the modern pack's `ui/modern/lib/atlas.lua` (drawn
 by `map.lua`). Tests: `tests/zone_routes_test.cpp`, the index cases in `tests/atlas_test.cpp`.
 
-The map window's **World** view, a Hailstone addition. RoF2 had an atlas page in the map window (the game folder's
-`Atlas\<skin>\*.xml`, kept as the stock window's MVW_AtlasRenderArea, `hs.DrawAtlas`) and a zone guide fed by the
-server, which EQEmu does not send (`docs/unknowns.md`). The World view draws the same atlas pages, with:
+The map window's **World** view draws the game folder's atlas pages (`Atlas\<skin>\*.xml`, available through
+`hs.DrawAtlas` and MVW_AtlasRenderArea) and adds:
 
 - **The atlas.** Every page reachable from `Default.xml`, zoomed with the wheel (up to 5x) and panned by dragging,
   with a breadcrumb back to the world.

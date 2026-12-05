@@ -4,8 +4,10 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <map>
 
+#include "core/byte_io.h"
 #include "game/eq_strings.h"
 #include "game/inventory.h"
 #include "game/output_file.h"
@@ -53,6 +55,55 @@ TEST_CASE("OP_Feedback, OP_Report and /uptime's answer as the original lays them
     CHECK(u->zone_seconds == 61);
     CHECK(encode_veteran_reward_claim().data.size() == 0x48);
     CHECK(encode_achievement_compare(7, 9).data.size() == 8);
+}
+
+TEST_CASE("mock server: client reports and information requests work until camp sends Logout") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+
+    const auto requests = [&](std::uint16_t opcode) {
+        return std::count_if(server.zone_log.begin(), server.zone_log.end(),
+                             [opcode](const AppPacket& packet) { return packet.opcode == opcode; });
+    };
+    const auto tgb_queries = [&] {
+        return std::count_if(server.zone_log.begin(), server.zone_log.end(), [](const AppPacket& packet) {
+            // The zone-in can also send the saved setting (0 or 1). Only the command sends a status query (2).
+            return packet.opcode == to_wire(Op::TGB) && packet.data.size() == sizeof(std::uint32_t) &&
+                   ByteReader(packet.data).le<std::uint32_t>() == 2;
+        });
+    };
+    conn.send_command("/report Someone");
+    conn.send_command("/uptime");
+    conn.send_command("/servertransfer");
+    conn.send_command("/targetgroupbuff");
+    conn.send_command("/feedback");
+    REQUIRE(conn.feedback_open());
+    conn.send_feedback("Feedback while camping");
+    REQUIRE(rig.until([&] { return requests(to_wire(Op::Feedback)) == 1; }));
+    CHECK(requests(to_wire(Op::Report)) == 1);
+    CHECK(requests(kOpUptime) == 1);
+    CHECK(requests(kOpServerTransfer) == 1);
+    CHECK(tgb_queries() == 1);
+
+    server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    conn.send_command("/say Too late");
+    conn.send_command("/guidehelp Too late");
+    conn.send_command("/uptime");
+    conn.send_command("/targetgroupbuff");
+    conn.send_feedback("Feedback after logout");
+    conn.send_zone_packet(AppPacket(0x7f01));
+    REQUIRE(rig.until([&] { return requests(0x7f01) == 1; }));
+    CHECK(requests(kOpUptime) == 1);
+    CHECK(tgb_queries() == 1);
+    CHECK(requests(to_wire(Op::Feedback)) == 1);
+    CHECK(requests(to_wire(Op::ChannelMessage)) == 0);
+    CHECK(requests(to_wire(Op::Petition)) == 0);
 }
 
 TEST_CASE("/outputfile: the writers' words and files") {

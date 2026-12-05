@@ -990,7 +990,7 @@ end
 -- never take it (the character's name, read once a frame).
 local draftOwner, ownerAt, ownerName
 local function character()
-  local frame = ui.GetFrameCount()
+  local frame = ui.MemoFrame()
   if ownerAt ~= frame then
     ownerAt = frame
     local session, character = API and API.session, API and API.character

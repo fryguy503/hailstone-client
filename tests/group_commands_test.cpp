@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
 #include <fstream>
+#include <memory>
 
 #include "app/lua_ui.h"
 #include "core/ini_file.h"
@@ -82,6 +84,32 @@ void group_up(MockEqServer& server, const std::string& leader, std::vector<std::
         u.members.push_back(m);
     }
     server.zone.send_reliable(encode(u));
+}
+
+AppPacket group_index_packet(const std::string& name, std::int32_t index) {
+    ByteWriter w;
+    w.fixed_string(name, 64);
+    w.le(index);
+    return AppPacket(0x063a, w.take());
+}
+
+AppPacket leadership_table_packet(std::uint16_t opcode, std::uint32_t group_rank, std::uint32_t raid_rank) {
+    ByteWriter w;
+    w.fixed_string("DifferentName", 64);
+    for (int i = 0; i < 64; ++i) w.le<std::uint32_t>(i == 7 ? group_rank : i == 22 ? raid_rank : 0);
+    return AppPacket(opcode, w.take());
+}
+
+std::vector<ChatEvent> wait_for_social_packets(Rig& rig) {
+    constexpr std::uint32_t kFence = 987123;
+    rig.server.zone.send_reliable(encode(SimpleMessage{kFence, 0, 0}));
+    std::vector<ChatEvent> lines;
+    REQUIRE(rig.until([&] {
+        for (auto& line : rig.chat()) lines.push_back(std::move(line));
+        return has_line(lines, "[987123]");
+    }));
+    std::erase_if(lines, [](const ChatEvent& line) { return line.text == "[987123]"; });
+    return lines;
 }
 
 } // namespace
@@ -249,6 +277,36 @@ TEST_CASE("mock server: /dz, /task commands, the task window's shared task page 
     REQUIRE(rig.until([&] { return sent(server, Op::GroupRoles).size() == before + 9; }));
     conn.send_command("/grouproles roleset delete Raiders");
     REQUIRE(rig.until([&] { return conn.group_role_sets().find("Raiders") == -1; }));
+}
+
+TEST_CASE("mock server: expedition commands and invitation answers work until camp sends Logout") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    conn.send_command("/dzlisttimers");
+    conn.dz_add_player("Friend");
+    DzInvite invite;
+    invite.inviter = "Leader";
+    invite.expedition = "Test Expedition";
+    server.zone.send_reliable(encode(invite));
+    REQUIRE(rig.until([&] { return conn.confirmation() && conn.confirmation()->id == kConfirmDzInvite; }));
+    conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return !sent(server, Op::DzExpeditionInviteResponse).empty(); }));
+    CHECK(sent(server, Op::DzListTimers).size() == 1);
+    CHECK(field(sent(server, Op::DzAddPlayer).at(0), 8) == "Friend");
+
+    server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    conn.send_command("/dzlisttimers");
+    conn.dz_add_player("Too Late");
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return !sent(server, Op::RandomReq).empty(); }));
+    CHECK(sent(server, Op::DzListTimers).size() == 1);
+    CHECK(sent(server, Op::DzAddPlayer).size() == 1);
 }
 
 TEST_CASE("mock server: the group Disband button works until camp sends Logout") {
@@ -881,6 +939,8 @@ TEST_CASE("mock server: raid leadership (ranks, raid marks, delegation, the lead
     REQUIRE(rig.until([&] { return raid_commands().size() == before + 7; }));
     CHECK(raid_commands().back().action == 0x1e);
     CHECK(raid_commands().back().leader_name == "Member3");
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
     conn.raid_delegate_ability(4, "");
     conn.raid_delegate_ability(4, conn.raid().target);
     REQUIRE(rig.until([&] { return sent(server, Op::RaidDelegateAbility).size() == 2; }));
@@ -1068,6 +1128,205 @@ TEST_CASE("raid leadership: full same-id spawn replacements retire marks and del
     CHECK(conn.leadership().assist_targets[1] == 0);
     CHECK(conn.leadership().raid_assist_names[0] == "Assist");
     CHECK(conn.leadership().raid_marker_names[0] == "Assist");
+}
+
+TEST_CASE("mock server: member indices and group assist keep the roster and attack state") {
+    auto config = MockConfig::standard();
+    config.zones.at(2).spawns.push_back(make_spawn("Helper", 209, 0, 1, -285, -148, 3.5f));
+    Rig rig(config);
+    auto& conn = rig.conn;
+    auto& zone = rig.server.zone;
+    REQUIRE(rig.to_zone());
+    group_up(rig.server, "Gennro", {"Helper"});
+    GroupRole role;
+    role.member = "Helper";
+    role.leader = "Gennro";
+    role.role = 2;
+    role.on = 1;
+    zone.send_reliable(encode_group_role(role));
+    zone.send_reliable(group_index_packet("hELPer", 5));
+    zone.send_reliable(group_index_packet("Departed", 1));
+    zone.send_reliable(group_index_packet("", 2));
+    zone.send_reliable(AppPacket(0x063a, std::vector<std::byte>(67)));
+    wait_for_social_packets(rig);
+    CHECK(conn.group().leader == "Gennro");
+    REQUIRE(conn.group().slot_of("Helper") == 1);
+    CHECK(conn.group().slots[1].main_assist);
+    CHECK(conn.group().slots[1].group_index == 5);
+    CHECK(conn.group().slots[2].group_index == -1);
+    CHECK(conn.group().count() == 2);
+
+    conn.send_command("/assist on");
+    REQUIRE(conn.social().attack_on_assist);
+    REQUIRE_FALSE(conn.auto_attack());
+    REQUIRE(conn.world().spawns.contains(209));
+    const auto before = sent(rig.server, Op::TargetMouse).size();
+    auto target = encode_assist(209);
+    target.opcode = 0x27f8;
+    zone.send_reliable(target);
+    wait_for_social_packets(rig);
+    CHECK(conn.world().target_id == 209);
+    CHECK(conn.group_member_targeted() == 1);
+    CHECK_FALSE(conn.auto_attack());
+
+    target = encode_assist(999999);
+    target.opcode = 0x27f8;
+    zone.send_reliable(target);
+    zone.send_reliable(AppPacket(0x27f8, std::vector<std::byte>(3)));
+    zone.send_reliable(encode_group_generic(Op::GroupDisbandYou, {"Gennro", "Gennro"}));
+    zone.send_reliable(group_index_packet("Gennro", 2));
+    wait_for_social_packets(rig);
+    CHECK(conn.world().target_id == 209);
+    CHECK(sent(rig.server, Op::TargetMouse).size() == before);
+    CHECK_FALSE(conn.group().active);
+    CHECK(conn.group().slots[0].group_index == -1);
+}
+
+TEST_CASE("mock server: scope-specific leadership ranks and raid assist targets preserve roles") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& zone = rig.server.zone;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.has_gates_of_discord());
+    group_up(rig.server, "Gennro", {"Helper", "Friend"});
+    RaidUpdate create;
+    create.general.action = kRaidCreate;
+    create.general.leader_name = "Gennro";
+    zone.send_reliable(encode_raid_update(create));
+    RaidUpdate add;
+    add.general.action = kRaidAddMember;
+    add.general.leader_name = "Gennro";
+    for (const auto* name : {"Gennro", "Helper"}) {
+        add.general.player_name = name;
+        zone.send_reliable(encode_raid_update(add));
+    }
+    zone.send_reliable(raid_delegate(3, 1, false, 77, "Helper"));
+    zone.send_reliable(leadership_target(0x2814, 102, 0));
+    ByteWriter purchased;
+    purchased.le<std::uint32_t>(7);
+    purchased.le<std::uint32_t>(1);
+    purchased.le<std::uint32_t>(5);
+    zone.send_reliable(AppPacket(to_wire(Op::UpdateLeadershipAA), purchased.take()));
+    zone.send_reliable(leadership_target(0x4c9d, 101, 0));
+    zone.send_reliable(leadership_target(0x4c9d, 103, 2));
+    zone.send_reliable(leadership_target(0x4c9d, 999, 3));
+    zone.send_reliable(leadership_table_packet(0x6261, 3, 88));
+    zone.send_reliable(leadership_table_packet(0x4015, 99, 2));
+    auto short_table = leadership_table_packet(0x6261, 0, 0);
+    short_table.data.pop_back();
+    zone.send_reliable(short_table);
+    wait_for_social_packets(rig);
+    CHECK(conn.group().leader == "Gennro");
+    CHECK(conn.raid().leader == "Gennro");
+    REQUIRE(conn.raid().find("Helper") != nullptr);
+    CHECK(conn.raid().find("Helper")->main_assist);
+    CHECK(conn.leadership().raid_assists[0] == 77);
+    CHECK(conn.leadership().assist_targets == std::array<std::uint32_t, 4>{102, 101, 0, 103});
+    CHECK(conn.leadership().active_ranks[7] == 3);
+    CHECK(conn.leadership().active_ranks[22] == 2);
+    CHECK(conn.leadership().ranks[7] == 1);
+    CHECK(conn.leadership().group_points == 5);
+
+    zone.send_reliable(leadership_target(0x4c9d, 0, 0));
+    wait_for_social_packets(rig);
+    CHECK(conn.leadership().assist_targets == std::array<std::uint32_t, 4>{102, 0, 0, 103});
+    CHECK(conn.leadership().raid_assists[0] == 77);
+
+    RaidUpdate disband;
+    disband.general.action = kRaidDisband;
+    zone.send_reliable(encode_raid_update(disband));
+    zone.send_reliable(leadership_table_packet(0x4015, 3, 2));
+    zone.send_reliable(leadership_target(0x4c9d, 101, 0));
+    wait_for_social_packets(rig);
+    CHECK_FALSE(conn.raid().active);
+    CHECK(conn.leadership().assist_targets == std::array<std::uint32_t, 4>{102, 0, 0, 0});
+    CHECK(conn.leadership().active_ranks[7] == 3);
+    CHECK(conn.leadership().active_ranks[22] == 0);
+}
+
+TEST_CASE("mock server: leadership denials and NPC reports honor visibility and packet lengths") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& zone = rig.server.zone;
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app)
+        << 0x2258 << " Delegation denied\n"
+        << 0x2256 << " NPC level %1, class %2\n"
+        << 0x223e << " NPC body %1\n"
+        << 0x2237 << " Enchantments: %1\n"
+        << 0x2236 << " No enchantments\n"
+        << 0x2257 << " Strong resistance to %1\n"
+        << 0x21e2 << " Cold\n"
+        << 0x2251 << " Special: %1\n"
+        << 0x2238 << " Charm\n"
+        << 2443 << " Humanoid\n";
+    std::filesystem::create_directories(rig.dir.path() / "Resources");
+    std::ofstream(rig.dir.path() / "Resources" / "CharacterPropertySets.txt") << "15^1\n";
+    rig.game.rescan();
+    conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.has_gates_of_discord());
+    rig.chat();
+    group_up(rig.server, "Gennro", {"Helper", "Friend"});
+    auto spells = std::make_shared<game::SpellTable>();
+    std::string spell_record = "10^NPC Ward";
+    for (int i = 2; i < 237; ++i) spell_record += "^0";
+    REQUIRE(spells->parse(spell_record + '\n') == 1);
+    conn.set_spell_table_for_test(spells);
+
+    auto report = [](std::int32_t spell_id, std::int32_t grade) {
+        ByteWriter w;
+        w.le<std::int32_t>(42);
+        w.le<std::int32_t>(1);
+        w.le<std::int32_t>(15);
+        for (int i = 0; i < 97; ++i) w.le<std::int32_t>(i == 96 ? spell_id : 0);
+        w.le(grade);
+        w.le<std::uint32_t>(1);
+        w.le<std::uint32_t>(1);
+        return AppPacket(0x4786, w.take());
+    };
+    auto denial = [](std::uint32_t reason) {
+        ByteWriter w;
+        w.le<std::uint32_t>(999);
+        w.le(reason);
+        return AppPacket(0x0eb4, w.take());
+    };
+    zone.send_reliable(denial(6));
+    zone.send_reliable(report(10, 2));
+    const auto notices = wait_for_social_packets(rig);
+    REQUIRE(notices.size() == 5);
+    CHECK(notices[0].text == "Delegation denied");
+    CHECK(notices[0].color == 0xd);
+    CHECK(notices[1].text == "NPC level 42, class Warrior");
+    CHECK(notices[2].text == "NPC body Humanoid");
+    CHECK(notices[3].text == "Strong resistance to Cold");
+    CHECK(notices[4].text == "Special: Charm");
+    CHECK(notices[4].color == 0x14a);
+
+    zone.send_reliable(leadership_table_packet(0x6261, 3, 0));
+    zone.send_reliable(report(10, 0));
+    zone.send_reliable(report(0, 0));
+    const auto with_ranks = wait_for_social_packets(rig);
+    CHECK(has_line(with_ranks, "Enchantments: NPC Ward"));
+    CHECK(has_line(with_ranks, "No enchantments"));
+    CHECK(has_line(with_ranks, "Special: Charm"));
+    CHECK_FALSE(has_line(with_ranks, "Strong resistance to Cold"));
+
+    auto short_report = report(10, 2);
+    short_report.data.pop_back();
+    zone.send_reliable(short_report);
+    zone.send_reliable(denial(7));
+    zone.send_reliable(AppPacket(0x0eb4, std::vector<std::byte>(7)));
+    CHECK(wait_for_social_packets(rig).empty());
+
+    REQUIRE(conn.profile());
+    auto limited = *conn.profile();
+    limited.expansions &= ~0x40u;
+    conn.set_profile_for_test(limited);
+    zone.send_reliable(report(10, 2));
+    zone.send_reliable(denial(6));
+    zone.send_reliable(leadership_table_packet(0x6261, 1, 0));
+    CHECK(wait_for_social_packets(rig).empty());
+    CHECK(conn.leadership().active_ranks[7] == 3);
 }
 
 TEST_CASE("name sprites: the leadership marks around a non-player's name") {

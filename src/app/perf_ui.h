@@ -15,9 +15,12 @@
 
 #include <glm/glm.hpp>
 
+#include "app/hud_refresh.h"
+
 namespace hailstone::net { class GameConnection; struct SessionStats; }
 namespace hailstone::render { struct ZoneRenderStats; struct ActorRenderStats; class VkContext; }
 namespace hailstone { class SharedFileCache; }
+namespace hailstone::ui::lua { class LuaUi; }
 
 namespace hailstone::app {
 
@@ -133,6 +136,11 @@ struct PerfInputs {
     std::size_t spawns = 0;
     glm::vec3 camera{0.0f};
     glm::vec2 display{0.0f};
+    // The HUD's refreshes and kept windows ("HUD refresh"): the last seconds' counts, and the Lua UI's windows.
+    const HudRefreshMeter* hud = nullptr;
+    const ui::lua::LuaUi* lua_ui = nullptr;
+    int ui_refresh_fps = 0; // ui.refresh_fps (0: Uncapped)
+    bool hud_cached = false; // the HUD kept as an image between repaints this frame (hud_cache_used)
 };
 
 class PerfUi {
@@ -204,6 +212,16 @@ private:
     std::size_t head_ = 0;  // next slot to write
     std::size_t count_ = 0; // filled slots
     NetRate world_rate_, zone_rate_;
+    // "HUD refresh": its lists worked out again with the sections (kSectionsRefresh).
+    void hud_section(const PerfInputs& in);
+    std::vector<std::pair<std::string, std::string>> volatile_windows_; // Lua window -> the call drawing it every time
+    std::vector<std::pair<std::string, bool>> other_windows_;           // other ImGui window -> kept
+    Clock::time_point hud_lists_at_{};
+    // The window keeps its own drawing (ImGui's skip-refresh) between its updates, so that an open performance window
+    // does not keep the HUD from skipping refreshes; "Update every refresh" draws it every time instead.
+    bool update_every_refresh_ = false;
+    Clock::time_point drawn_at_{};
+    bool keep_drawing(Clock::time_point now) const;
 };
 
 } // namespace hailstone::app

@@ -135,6 +135,8 @@ Each fix left behaviour unchanged; they explain rules in AGENTS.md.
 | MSVC under Wine | "http_get: cancelled ends a transfer stalled waiting for the answer" takes about 21 s (note 2) | not a client fault (note 2) |
 | MSVC under Wine | The build stops for good at `hailstone_engine.lib` (note 3) | `CMAKE_NINJA_FORCE_RESPONSE_FILE` when building for Windows on another host: the objects go in a response file |
 | MSVC under Wine (the release containers) | Now and then a large build stops with an internal compiler error (C1001, in `p0io.c`) and LNK1104 on an object, at a different file each time; the same build carried on passes | not a client fault; it came with 20 jobs, not with build.sh's default 8. `tools/nightly.sh` builds Windows with 8 and tries a failed package build once more |
+| MSVC under Wine | Now and then a compile stops with C1083, "Cannot open include file", on a header that is there (`game/swept_sphere.h`, `nav/nav_control.h`), a different one each time; the same build carried on passes | Wine bug [55200](https://bugs.winehq.org/show_bug.cgi?id=55200): cl.exe can miss a header in a folder named `-I/path` but not `-Iz:/path`. msvc-wine's wrapper writes `z:` into the command line only; `tools/docker/msvc_launcher.sh`, the compiler launcher `msvc_build.sh` sets, writes it into the response files too |
+| MSVC under Wine (the release containers) | Once, compiles hung for good: the 2026-12-02 nightly waited 40 hours on three cl.exe, and the next night's never started | not a client fault. `msvc_build.sh` stops a build still going after `BUILD_TIMEOUT` (default 2h; a clean build takes 10 to 25 minutes); its container goes with it, and the nightly tries once more |
 | MSVC under Wine | 33 shared-cache, mapped-archive and animation tests: the cache never mapped (note 4) | `platform/shared_file.cpp` accepts a LocalSystem entry beside the user's (note 4) |
 | Linux, Windows | CI set-up only (SDL3 dev packages; the glslang asset name and executable name) | see the workflow |
 
@@ -190,6 +192,11 @@ picks the binary (default `build/playprobe`) and `LIVE_SMOKE_LOGS` the log folde
   the item. The melee step passes only when the server reports our hits (OP_Damage from us to it, or the killing
   blow in OP_Death) and it dies. An NPC flees at low HP faster than the runner's `#goto` can follow, so one that
   runs after our hits landed is finished with `#damage` beside it.
+- `commerce.quest`: put on a summoned shirt and dye it twice with colours that share the blue byte, so EQEmu sends
+  no OP_WearChange and only its OP_Dye reply confirms the dye; send 7 copper by parcel to ourselves at a parcel
+  merchant (the purse drops at once and still reads the same after the server's answer), then claim it back; turn
+  `#gm` off, `/camp`, dye once more during the countdown and `/camp` again to stay. EQEmu camps a GM at once, which
+  is why `#gm` goes off for that part.
 - `spells.quest`: clear the buffs (`#nukebuffs`), memorize Courage, cast it on ourselves, see the buff arrive and
   click it off (OP_BuffRemoveRequest, answered by the server); memorize Yaulp, cast it and wait for the server's fade
   (OP_Buff, about 24 s on); memorize Strike and cast it on a spawned NPC. A cast passes when the server lands the
@@ -202,8 +209,8 @@ skipped, with a `SKIP` line, not a failure. Each memorize forgets the spell firs
 the memorize always runs; gem 8 is used and keeps the last spell. Scripts are marked for the caster with a
 `# live-smoke: caster` line.
 
-`items.quest`, `npc.quest` and `combat.quest` end with `#nukeitem` on the item they summon or loot, and check that
-the client saw it go, so nightly runs do not fill the character's bags.
+`items.quest`, `npc.quest`, `combat.quest` and `commerce.quest` end with `#nukeitem` on the items they summon or loot, and check that
+the client saw them go, so nightly runs do not fill the character's bags.
 
 The runner waits 20 seconds between scripts (`LIVE_SMOKE_PAUSE`), so the last script's zone has shut down, and
 gives each playprobe 480 seconds (`--seconds`); a run still going then camps out all the same. A script that ran no step never reached the world (the server refused the login, or answered "That zone is not available"

@@ -1,8 +1,10 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -14,6 +16,7 @@
 #include "assets/pfs.h"
 #include "assets/zone.h"
 #include "game_files.h"
+#include "game/bazaar.h"
 #include "game/collision.h"
 #include "game/doors.h"
 #include "game/targeting.h"
@@ -137,6 +140,99 @@ TEST_CASE("OP_ClickDoor is the 16 bytes UseSwitch sends") {
     CHECK(back->door_id == 42);
     CHECK(back->item_id == 0xffffffffu);
     CHECK(back->player_id == 0x1234);
+}
+
+TEST_CASE("single door records, lock spell and explanation validate independently") {
+    auto bytes = door_bytes("PORTC1", 9, 8, 7, 128, 0, 100, 12, 0, 0, 0, 0);
+    auto record = packet(Op::SpawnDoor, bytes);
+    record.opcode = kOpAddDoor;
+    REQUIRE(decode_door_definition(record));
+    CHECK(decode_door_definition(record)->door_id == 12);
+    record.data.pop_back();
+    CHECK_FALSE(decode_door_definition(record));
+
+    putf(bytes, 32, std::numeric_limits<float>::quiet_NaN());
+    record = packet(Op::SpawnDoor, bytes);
+    record.opcode = kOpDoorDefinition;
+    CHECK_FALSE(decode_door_definition(record));
+    record.data[83] = std::byte{0};
+    REQUIRE(decode_door_definition(record));
+    CHECK(decode_door_definition(record)->visible == 0);
+
+    auto update = packet(Op::SpawnDoor, {12, 0, 0, 0, 0xff, 0xff, 0xff, 0xff});
+    REQUIRE(decode_door_spell(update));
+    CHECK(decode_door_spell(update)->spell == -1);
+    update.data[1] = std::byte{1};
+    CHECK_FALSE(decode_door_spell(update));
+    auto message = packet(Op::SpawnDoor, {'A', 'B', 0});
+    REQUIRE(decode_door_text(message));
+    CHECK(*decode_door_text(message) == "AB");
+    message.data.pop_back();
+    CHECK_FALSE(decode_door_text(message));
+}
+
+TEST_CASE("loose coin piles and named scene objects have distinct fixed layouts") {
+    std::vector<std::uint8_t> pile(112);
+    put32(pile, 8, 3);
+    put32(pile, 20, 4);
+    put32(pile, 24, 500);
+    putf(pile, 56, 10);
+    putf(pile, 60, 20);
+    putf(pile, 64, 30);
+    putf(pile, 68, 128);
+    std::memcpy(pile.data() + 80, "IT63_ACTORDEF", 13);
+    auto coin = decode_loose_coin(packet(Op::GroundSpawn, pile));
+    REQUIRE(coin);
+    CHECK(coin->denominations == std::array<std::uint32_t, 4>{3, 0, 0, 4});
+    CHECK(coin->pile_id == 500);
+    CHECK(coin->x == 20);
+    CHECK(coin->heading == 128);
+    CHECK(coin->actor == "IT63_ACTORDEF");
+    pile.resize(111);
+    CHECK_FALSE(decode_loose_coin(packet(Op::GroundSpawn, pile)));
+
+    std::vector<std::uint8_t> scene(88);
+    std::memcpy(scene.data() + 16, "tower_stairs", 12);
+    std::memcpy(scene.data() + 36, "LADDER1", 7);
+    putf(scene, 64, 1.5f);
+    putf(scene, 68, 110);
+    putf(scene, 72, 220);
+    putf(scene, 76, 330);
+    putf(scene, 80, 256);
+    putf(scene, 84, 24);
+    auto named = decode_named_scene_object(packet(Op::GroundSpawn, scene));
+    REQUIRE(named);
+    CHECK(named->name == "tower_stairs");
+    CHECK(named->actor == "LADDER1");
+    CHECK(named->scale == 1.5f);
+    CHECK(named->x == 220);
+    CHECK(named->pitch == 24);
+    putf(scene, 64, -1);
+    REQUIRE(decode_named_scene_object(packet(Op::GroundSpawn, scene)));
+    CHECK(decode_named_scene_object(packet(Op::GroundSpawn, scene))->scale == 1.0f);
+    std::fill(scene.begin() + 36, scene.begin() + 64, 'X');
+    CHECK_FALSE(decode_named_scene_object(packet(Op::GroundSpawn, scene)));
+}
+
+TEST_CASE("spline controls validate the fields read by each action") {
+    constexpr std::array<std::size_t, 6> sizes{28, 12, 56, 56, 29, 28};
+    for (std::uint32_t mode = 0; mode < sizes.size(); ++mode) {
+        std::vector<std::uint8_t> body(sizes[mode]);
+        put32(body, 0, mode);
+        put32(body, 4, 501);
+        put32(body, 8, 123);
+        auto control = decode_spline_control(packet(Op::GroundSpawn, body));
+        REQUIRE(control);
+        CHECK(static_cast<std::uint32_t>(control->action) == mode);
+        CHECK(control->target == 501);
+        CHECK(control->spline_id == 123);
+        body.pop_back();
+        CHECK_FALSE(decode_spline_control(packet(Op::GroundSpawn, body)));
+    }
+    std::vector<std::uint8_t> rate(28);
+    put32(rate, 0, 5);
+    putf(rate, 24, std::numeric_limits<float>::infinity());
+    CHECK_FALSE(decode_spline_control(packet(Op::GroundSpawn, rate)));
 }
 
 TEST_CASE("OP_MoveDoor and OP_ClickObject") {
@@ -407,6 +503,31 @@ TEST_CASE("heading helpers follow __FixHeading and __HeadingDiff") {
     CHECK(game::heading_diff(10.0f, 500.0f) == 22.0f);
     CHECK(game::heading_diff(0.0f, 128.0f) == 128.0f);
     CHECK(game::heading_diff(300.0f, 0.0f) == 212.0f);
+}
+
+TEST_CASE("Bazaar Trader stalls use the transformed rug footprint at the player's foot level") {
+    const std::array<glm::vec3, 6> triangles{
+        glm::vec3{-2, -3, 0}, glm::vec3{-2, 3, 0}, glm::vec3{2, 3, 0},
+        glm::vec3{-2, -3, 0}, glm::vec3{2, 3, 0}, glm::vec3{2, -3, 0},
+    };
+    const auto shape = game::ObjectShape::from_hull(triangles);
+    game::Door rug;
+    rug.x = -20.25f;
+    rug.y = -70.75f;
+    rug.z = 0.77f;
+    rug.heading = 128.0f;
+    rug.scale_factor = 900;
+    const auto pose = game::door_transform(rug);
+    const auto inverse = glm::inverse(pose);
+    const glm::vec3 inside = pose * glm::vec4(1.5f, 2.5f, 0.0f, 1.0f);
+    const glm::vec3 outside = pose * glm::vec4(2.02f, 0.0f, 0.0f, 1.0f);
+    CHECK(game::trader_stall_at_feet(153, shape, inverse, inside));
+    CHECK(game::trader_stall_at_feet(155, shape, inverse, inside + glm::vec3(0, 0, 0.098467f)));
+    CHECK_FALSE(game::trader_stall_at_feet(154, shape, inverse, inside));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, outside));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, inside + glm::vec3(0, 0, 0.126f)));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, inside - glm::vec3(0, 0, 0.002f)));
+    CHECK_FALSE(game::trader_stall_at_feet(155, shape, inverse, {inside.x, inside.y, std::numeric_limits<float>::quiet_NaN()}));
 }
 
 TEST_CASE("a spawned door starts as EQSwitch::ResetSwitchState puts it") {

@@ -38,6 +38,7 @@
 #include "net/game_connection.h"
 #include "game/server_ext.h"
 #include "plugin/lua_keep.h"
+#include "ui/lua/paint_tracking.h"
 
 namespace hailstone::app {
 
@@ -304,12 +305,16 @@ int FindCurrentTargetPath(lua_State* L) {
     return 1;
 }
 
+// open = hs.FindOpen([open])   -- whether Find is open; with an argument, opens or closes it first. A read a cached
+// HUD keeps (lua_ui.cpp hs_read_classes); a change it makes is an action (paint::kEffect: the windows draw again).
 int FindOpen(lua_State* L) {
     UiHost& h = host_up(L);
+    const bool was = h.find_open;
     plugin::cxx_guard(L, [&] {
         if (h.conn && !h.conn->npc_find_enabled()) h.find_open = false;
         else if (lua_gettop(L) >= 1 && !lua_isnil(L, 1)) h.find_open = lua_toboolean(L, 1) != 0;
     });
+    if (h.find_open != was) ui::lua::paint::note(ui::lua::paint::kEffect, "FindOpen");
     lua_pushboolean(L, h.find_open);
     return 1;
 }

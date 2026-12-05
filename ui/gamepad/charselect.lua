@@ -101,6 +101,7 @@ end
 local HINTS_CONFIRM = { { "a", "Select" }, { "b", "Cancel" } }
 local HINTS_NONE = { { "a", "Select" }, { "x", "Create" }, { "b", "Back" } }
 local HINTS = { { "a", "Enter World" }, { "x", "Create" }, { "y", "Delete" }, { "b", "Back" } }
+local HINTS_FULL = { { "a", "Enter World" }, { "y", "Delete" }, { "b", "Back" } }
 local OPTS = { close = false, alwaysFocus = true, title = "Characters" }
 local where = {}
 local held = nil -- the view drawn last frame: hs.CharacterSelect gives true while it still holds (its revision)
@@ -128,7 +129,8 @@ ui.window(NAME, function()
   local opts = OPTS
   opts.w, opts.h, opts.x = ww, wh, v.scene and 70 or nil
   opts.subtitle = table.concat(where, "  ·  ")
-  opts.hints = st.confirm and HINTS_CONFIRM or n == 0 and HINTS_NONE or HINTS
+  local canCreate = v.canCreate ~= false
+  opts.hints = st.confirm and HINTS_CONFIRM or not canCreate and HINTS_FULL or n == 0 and HINTS_NONE or HINTS
   if W.begin(NAME, opts) then
     local x0, y0, x1, y1, w = W.area()
     local busy = v.busy
@@ -139,7 +141,7 @@ ui.window(NAME, function()
     if appearing then
       st.confirm = nil
       st.sel = v.selected
-      if n > 0 then focusRow(v.selected > 0 and v.selected or 1, n, shown) else F:want("##create") end
+      if n > 0 then focusRow(v.selected > 0 and v.selected or 1, n, shown) else F:want(canCreate and "##create" or "##back") end
     elseif v.selected ~= st.sel then
       -- the selection moved without the pad (the arrow keys): the focus follows it
       st.sel = v.selected
@@ -147,7 +149,7 @@ ui.window(NAME, function()
     end
     if not st.confirm and not busy then
       if P.press("start") and v.selected > 0 then API.pregame.CharacterSelectDo("enter") end
-      if P.press("x") then API.pregame.CharacterSelectDo("create") end
+      if canCreate and P.press("x") then API.pregame.CharacterSelectDo("create") end
       if P.press("y") and v.selected > 0 then askDelete(v) end
     end
     if not st.confirm and P.press("b") then API.pregame.CharacterSelectDo("back") end
@@ -161,7 +163,6 @@ ui.window(NAME, function()
       local y = y0
       P.at(x0, y)
       if n == 0 then
-        -- nobody yet: a word, and Create has the focus
         local h = shown > 0 and shown or 3
         local by1 = y + h * (rh + gap) - gap
         T.rect(x0, y, x1, by1, C.sunken, 1, px(14))
@@ -169,9 +170,11 @@ ui.window(NAME, function()
         local _, th = ui.CalcTextSize("Ag")
         T.textIn(x0, (y + by1) / 2 - th, x1, (y + by1) / 2, "No characters yet", C.text, 0.5)
         T.unfont()
-        T.font(20)
-        T.textIn(x0, (y + by1) / 2 + px(6), x1, (y + by1) / 2 + px(40), "Create one to begin your adventure.", C.dim, 0.5)
-        T.unfont()
+        if canCreate then
+          T.font(20)
+          T.textIn(x0, (y + by1) / 2 + px(6), x1, (y + by1) / 2 + px(40), "Create one to begin your adventure.", C.dim, 0.5)
+          T.unfont()
+        end
         ui.Dummy(w, by1 - y)
       else
         local row = W.list("chars", st.list, n, shown, ROW_H, w, function(i, rx0, ry0, rx1, ry1, focused)
@@ -218,14 +221,16 @@ ui.window(NAME, function()
       -- Create, Delete and Back on one row
       local cw = (w - 2 * gap) / 3
       P.at(x0, by + bh + gap)
-      if P.button(F, "##create", "Create Character", cw, bh, { glyph = "x", disabled = busy }) then
+      if P.button(F, "##create", "Create Character", cw, bh, { glyph = "x", disabled = busy or not canCreate }) then
         API.pregame.CharacterSelectDo("create")
       end
       ui.SameLine(0, gap)
       if P.button(F, "##delete", "Delete", cw, bh, { glyph = "y", disabled = not canEnter }) then askDelete(v) end
       ui.SameLine(0, gap)
       if P.button(F, "##back", "Back", cw, bh, { glyph = "b" }) then API.pregame.CharacterSelectDo("back") end
-      P.status(v.status, busy, x0, by - px(12), x1, { bottom = true, lines = 2 })
+      local status = v.status
+      if not canCreate and status.text == "" then status = { text = "Character slots full." } end
+      P.status(status, busy, x0, by - px(12), x1, { bottom = true, lines = 2 })
     end
     F:tick()
   end

@@ -75,6 +75,7 @@ x-msvc: &msvc
     # "Журнал 日記" (conversation_journal_test) cannot be made at all.
     LANG: C.UTF-8
     JOBS: "${JOBS:-8}"
+    BUILD_TIMEOUT: "${BUILD_TIMEOUT:-2h}" # msvc_build.sh: a build still going after this stops (a hung compile)
 
 services:
   linux-x64:

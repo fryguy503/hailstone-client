@@ -52,6 +52,10 @@ struct GuildBannerModificationToken {
     std::string item_name;
 };
 
+struct GuildBannerNotice {
+    std::uint32_t guild_id = 0, zone_id = 0;
+};
+
 struct GuildBannerState : GuildBannerKitList {
     std::optional<GuildBannerStatus> status;
     GuildBannerModificationToken modification_token;
@@ -73,5 +77,6 @@ AppPacket encode_guild_banner_remove(std::uint32_t guild_id);
 std::optional<GuildBannerKitList> decode_guild_banner_kits(const AppPacket& p);
 std::optional<GuildBannerStatus> decode_guild_banner_status(const AppPacket& p);
 std::optional<GuildBannerModificationToken> decode_guild_banner_token(const AppPacket& p);
+std::optional<GuildBannerNotice> decode_guild_banner_notice(const AppPacket& p);
 
 } // namespace hailstone::net

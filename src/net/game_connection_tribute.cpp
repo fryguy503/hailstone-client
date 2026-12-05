@@ -40,6 +40,12 @@ void retire_tribute_items(game::Inventory& inventory, std::int16_t type, bool en
 
 std::uint32_t donation_count(const Item& item) { return item.stackable() ? item.stack_count : 1u; }
 
+void retire_trophy_items(game::Inventory& inventory, bool guild) {
+    const auto type = guild ? kInvGuildTrophyTribute : kInvTrophyTribute;
+    const auto slots = static_cast<std::int16_t>(guild ? kGuildTrophySlots : kPersonalTrophySlots);
+    for (std::int16_t slot = 0; slot < slots; ++slot) inventory.take({type, slot, -1, -1});
+}
+
 // A bag must not take newly added contents with it when its delayed donation reply arrives.
 bool same_donated_item(const Item& a, const Item& b) {
     if (a.id != b.id || a.serial != b.serial || a.instance_id != b.instance_id || a.stackable() != b.stackable() ||
@@ -146,6 +152,7 @@ std::int64_t GameConnection::Tribute::time_left(std::int64_t now) const {
 }
 
 bool GameConnection::open_tribute_master(std::uint32_t npc_id) {
+    // RightClickedOnPlayer's admission check @0x51c970 refuses to open a new NPC window while camping.
     if (state_ != ConnectionState::InZone || pstatus_.dead) return false;
     auto it = world_.spawns.find(npc_id);
     const game::Spawn* me = world_.player();
@@ -167,19 +174,20 @@ bool GameConnection::open_tribute_master(std::uint32_t npc_id) {
 }
 
 void GameConnection::tribute_describe(std::uint32_t tribute_id) {
-    if (state_ != ConnectionState::InZone || tribute_id == kTributeNone || tribute_.descriptions.contains(tribute_id)) return;
+    if (!in_zone_before_exit() || tribute_id == kTributeNone || tribute_.descriptions.contains(tribute_id)) return;
     send_zone(encode_select_tribute(world_.player_id, tribute_id));
 }
 
 void GameConnection::tribute_change(const TributeSettings& settings) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     TributeSettings s = settings;
     s.master_id = tribute_.master_id;
     send_zone(encode(s));
 }
 
 void GameConnection::tribute_toggle(bool on) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_tribute_toggle(on));
+    // CTributeBenefitWnd @0x784bc2 (personal) and @0x784d55 (guild) send while the camp timer runs.
+    if (in_zone_before_exit()) send_zone(encode_tribute_toggle(on));
 }
 
 std::optional<std::uint64_t> GameConnection::tribute_cursor_value(bool guild) const {
@@ -194,7 +202,7 @@ std::optional<std::uint64_t> GameConnection::tribute_cursor_value(bool guild) co
 
 bool GameConnection::tribute_donate_cursor() {
     const Item* held = inventory_.cursor();
-    if (state_ != ConnectionState::InZone || !tribute_.master_id || !held) return false;
+    if (!in_zone_before_exit() || !tribute_.master_id || !held) return false;
     if (refuse_kept(held, "donate")) return false;
     if (!begin_tribute_donation(false, *held, tribute_.master_id)) return false;
     TributeItem t;
@@ -206,7 +214,7 @@ bool GameConnection::tribute_donate_cursor() {
 }
 
 bool GameConnection::tribute_donate_platinum(std::uint32_t platinum) {
-    if (state_ != ConnectionState::InZone || !tribute_.master_id || platinum == 0) return false;
+    if (!in_zone_before_exit() || !tribute_.master_id || platinum == 0) return false;
     TributeMoney t;
     t.platinum = platinum;
     t.master_id = tribute_.master_id;
@@ -230,12 +238,12 @@ std::int64_t GameConnection::GuildTribute::time_left(std::int64_t now) const {
 }
 
 void GameConnection::guild_tribute_describe(std::uint32_t tribute_id, std::uint32_t tier) {
-    if (state_ != ConnectionState::InZone || tribute_id == kTributeNone || guild_tribute_.descriptions.contains(tribute_id)) return;
+    if (!in_zone_before_exit() || tribute_id == kTributeNone || guild_tribute_.descriptions.contains(tribute_id)) return;
     send_zone(encode_guild_select_tribute(tribute_id, tier));
 }
 
 bool GameConnection::can_change_guild_tribute() const {
-    return state_ == ConnectionState::InZone && guild_.in_guild() &&
+    return in_zone_before_exit() && guild_.in_guild() &&
            (!guild_tribute_.active_known || !guild_tribute_.active.guild_id ||
             guild_tribute_.active.guild_id == guild_.guild_id) &&
            has_guild_permission(game::kGuildPermTributeBenefits);
@@ -253,26 +261,81 @@ void GameConnection::guild_tribute_toggle(bool on) {
     if (can_change_guild_tribute()) send_zone(encode_guild_tribute_toggle(on));
 }
 
+bool GameConnection::toggle_trophy_tribute(bool guild) {
+    const auto& t = trophy_tribute_;
+    if (!in_zone_before_exit() || (guild ? !can_edit_trophy_tribute() || t.guild_editing : !t.personal_known)) return false;
+    send_zone(encode_trophy_toggle(guild, guild ? !t.guild.active : !t.personal.active));
+    return true;
+}
+
+bool GameConnection::set_trophy_benefit(std::uint32_t index, const TrophyBenefit& benefit) {
+    const auto& t = trophy_tribute_;
+    if (!in_zone_before_exit() || !t.personal_known || t.personal.active || index >= t.personal.benefits.size() ||
+        (benefit.present() && benefit.tier >= kTributeTiers) || t.personal.benefits[index] == benefit) return false;
+    send_zone(encode_trophy_slot({index, benefit}));
+    return true;
+}
+
+void GameConnection::close_guild_tribute_master() {
+    const auto master_id = guild_tribute_.master_id;
+    guild_tribute_.master_id = 0;
+    if (trophy_tribute_.guild_master_exchange && master_id && in_zone_before_exit())
+        send_zone(encode_end_guild_tribute_master(world_.player_id, master_id));
+    trophy_tribute_.guild_master_exchange = false;
+}
+
+bool GameConnection::can_edit_trophy_tribute() const {
+    return in_zone_before_exit() && guild_.in_guild() && trophy_tribute_.guild_known &&
+           trophy_tribute_.guild.guild_id == guild_.guild_id && has_guild_permission(game::kGuildPermTrophyBenefits);
+}
+
+bool GameConnection::edit_guild_trophy_tribute(bool editing) {
+    auto& t = trophy_tribute_;
+    if (!can_edit_trophy_tribute() || (editing && t.guild.active)) return false;
+    const auto now = session_now_ms();
+    if (t.guild_edit_request == editing && now - t.guild_edit_sent_at < 3'000) return false;
+    if (!t.guild_edit_request && t.guild_editing == editing) return false;
+    send_zone(encode_guild_trophy_edit(editing));
+    t.guild_edit_request = editing;
+    t.guild_edit_sent_at = now;
+    return true;
+}
+
+bool GameConnection::save_guild_trophy_tribute(const std::array<TrophyBenefit, kGuildTrophySlots>& benefits) {
+    const auto& t = trophy_tribute_;
+    if (!can_edit_trophy_tribute() || !t.guild_editing || t.guild.active ||
+        (t.guild_edit_request == false && session_now_ms() - t.guild_edit_sent_at < 3'000)) return false;
+    for (const auto& benefit : benefits) {
+        if (!benefit.present()) continue;
+        if (benefit.tier >= kTributeTiers ||
+            (std::find(t.guild.benefits.begin(), t.guild.benefits.end(), benefit) == t.guild.benefits.end() &&
+             std::find(t.guild_catalog.ids.begin(), t.guild_catalog.ids.end(), benefit.id) == t.guild_catalog.ids.end()))
+            return false;
+    }
+    send_zone(encode_guild_trophy_save(benefits));
+    return edit_guild_trophy_tribute(false);
+}
+
 void GameConnection::guild_tribute_opt(bool in) {
-    if (state_ == ConnectionState::InZone && guild_.in_guild()) send_zone(encode_guild_tribute_opt(guild_.guild_id, in, character_));
+    if (in_zone_before_exit() && guild_.in_guild()) send_zone(encode_guild_tribute_opt(guild_.guild_id, in, character_));
 }
 
 void GameConnection::guild_tribute_opt_out(const std::string& member) {
     // WndNotification on TributeOptOutButton: Send_OP_GuildOptInOut(the selected member's name, 0).
-    if (state_ == ConnectionState::InZone && guild_.in_guild() && !member.empty() &&
+    if (in_zone_before_exit() && guild_.in_guild() && !member.empty() &&
         (iequals(member, character_) || has_guild_permission(game::kGuildPermTributeOthers)))
         send_zone(encode_guild_tribute_opt(guild_.guild_id, false, member));
 }
 
 void GameConnection::guild_trophy_opt_out(const std::string& member) {
     // TrophyTributeOptOutButton: Send_OP_GuildTrophyOptInOut(name, 0); EQEmu does not know the opcode.
-    if (state_ == ConnectionState::InZone && guild_.in_guild() && !member.empty())
+    if (in_zone_before_exit() && guild_.in_guild() && !member.empty())
         send_zone(encode_guild_trophy_opt(guild_.guild_id, false, member));
 }
 
 bool GameConnection::guild_tribute_donate_cursor() {
     const Item* held = inventory_.cursor();
-    if (state_ != ConnectionState::InZone || !guild_tribute_.master_id || !held) return false;
+    if (!in_zone_before_exit() || !guild_tribute_.master_id || !held) return false;
     if (refuse_kept(held, "donate")) return false;
     if (!begin_tribute_donation(true, *held, guild_tribute_.master_id)) return false;
     send_zone(encode_guild_donate_item(ItemSlot::possessions(kSlotCursor), donation_count(*held),
@@ -281,7 +344,7 @@ bool GameConnection::guild_tribute_donate_cursor() {
 }
 
 bool GameConnection::guild_tribute_donate_platinum(std::uint32_t platinum) {
-    if (state_ != ConnectionState::InZone || !guild_tribute_.master_id || platinum == 0) return false;
+    if (!in_zone_before_exit() || !guild_tribute_.master_id || platinum == 0) return false;
     // Send_OP_GuildTributeDonatePlat @0x483e80 sends only while carried platinum (PcProfile+0x33b8) covers the
     // amount, then sets CTributeMasterWnd+0x2d8, which greys Donate (UpdateDonateButton @0x785f40) until the reply
     // (@0x483cd0) clears it; guild_platinum_pending() is that flag, and the window greys its button by it.
@@ -293,6 +356,19 @@ bool GameConnection::guild_tribute_donate_platinum(std::uint32_t platinum) {
 
 void GameConnection::reset_guild_tribute_bonuses(std::uint32_t next_guild_id) {
     auto& g = guild_tribute_;
+    auto& trophy = trophy_tribute_;
+    retire_trophy_items(inventory_, true);
+    if (trophy.guild.guild_id != next_guild_id || next_guild_id == kTributeNone || next_guild_id == 0) {
+        trophy.guild = {};
+        trophy.guild_catalog = {};
+        trophy.guild_known = false;
+        trophy.guild_timer_at = 0;
+    }
+    trophy.guild_editing = false;
+    trophy.guild_edit_request.reset();
+    trophy.guild_master_exchange = false;
+    trophy.guild_opted_in.reset();
+    ++trophy.revision;
     retire_tribute_items(inventory_, kInvGuildTribute, false, false,
                           g.active.tributes, g.active.tiers, g.active.tributes, g.active.tiers);
     // Source can send the new guild's ranks and active benefits before our GuildID appearance. Preserve that
@@ -310,6 +386,12 @@ void GameConnection::reset_guild_tribute_bonuses(std::uint32_t next_guild_id) {
 
 void GameConnection::reset_tribute_bonuses() {
     auto& t = tribute_;
+    auto& trophy = trophy_tribute_;
+    retire_trophy_items(inventory_, false);
+    trophy.personal = {};
+    trophy.personal_known = false;
+    trophy.personal_timer_ms = 0;
+    trophy.personal_timer_at = 0;
     retire_tribute_items(inventory_, kInvTribute, false, false,
                           t.settings.tributes, t.settings.tiers, t.settings.tributes, t.settings.tiers);
     t.settings.active = false;
@@ -320,9 +402,87 @@ void GameConnection::reset_tribute_bonuses() {
 
 void GameConnection::handle_tribute(Op op, const AppPacket& p) {
     auto& g = guild_tribute_;
+    auto& trophy = trophy_tribute_;
+    switch (p.opcode) {
+    case kOpTrophyTributeReset:
+        if (p.data.empty()) {
+            retire_trophy_items(inventory_, false);
+            trophy.personal = {};
+            trophy.personal_known = true;
+            trophy.personal_timer_ms = 0;
+            trophy.personal_timer_at = 0;
+            ++trophy.revision;
+        }
+        return;
+    case kOpTrophyTributeUpdate:
+        if (auto v = decode_personal_trophies(p)) {
+            // The snapshot clears every prior effect item. Subsequent item packets install the new effects.
+            retire_trophy_items(inventory_, false);
+            if (trophy.personal_known && v->active != trophy.personal.active) {
+                trophy.personal_timer_ms = static_cast<std::uint32_t>(trophy.time_left(false, now_ms()));
+                trophy.personal_timer_at = now_ms();
+            }
+            trophy.personal = *v;
+            trophy.personal_known = true;
+            ++trophy.revision;
+        }
+        return;
+    case kOpTrophyTributeSlot:
+        if (auto v = decode_trophy_slot(p)) {
+            if (!v->benefit.present())
+                inventory_.take({kInvTrophyTribute, static_cast<std::int16_t>(v->slot), -1, -1});
+            trophy.personal.benefits[v->slot] = v->benefit;
+            ++trophy.revision;
+        }
+        return;
+    case kOpTrophyTributeTimer:
+        if (auto timer = decode_trophy_timer(p)) {
+            trophy.personal_timer_ms = *timer;
+            trophy.personal_timer_at = now_ms();
+        }
+        return;
+    case kOpGuildTrophyCatalog: {
+        const auto guild_id = received_guild_permission_context();
+        if (!guild_id || guild_id == kTributeNone) return;
+        if (auto catalog = decode_guild_trophy_catalog(p)) {
+            if (!trophy.guild_known) trophy.guild.guild_id = guild_id;
+            if (trophy.guild.guild_id == guild_id) {
+                trophy.guild_catalog = std::move(*catalog);
+                ++trophy.revision;
+            }
+        }
+        return;
+    }
+    case kOpGuildTrophyActive: {
+        const auto guild_id = received_guild_permission_context();
+        if (!guild_id || guild_id == kTributeNone) return;
+        if (auto v = decode_guild_trophies(p); v && (v->guild_id == 0 || v->guild_id == guild_id)) {
+            v->guild_id = guild_id;
+            if (trophy.guild.guild_id != guild_id) trophy.guild_catalog = {};
+            retire_trophy_items(inventory_, true);
+            trophy.guild = *v;
+            trophy.guild_known = true;
+            trophy.guild_timer_at = now_ms();
+            ++trophy.revision;
+        }
+        return;
+    }
+    case kOpGuildTrophyEdit:
+        if (auto v = decode_guild_trophy_edit(p); v && can_edit_trophy_tribute()) {
+            trophy.guild_editing = *v;
+            trophy.guild_edit_request.reset();
+            ++trophy.revision;
+        }
+        return;
+    default:
+        break;
+    }
     switch (op) {
     case Op::SendGuildTributes:
-        if (auto a = decode_guild_tribute_info(p)) core::assign_capped(g.abilities, a->id, std::move(*a), kTributesKept);
+        if (auto a = decode_guild_tribute_info(p)) {
+            core::assign_capped(g.abilities, a->id, std::move(*a), kTributesKept);
+            ++trophy.revision;
+        }
         break;
     case Op::GuildSelectTribute:
         if (auto d = decode_guild_tribute_description(p))
@@ -344,6 +504,12 @@ void GameConnection::handle_tribute(Op op, const AppPacket& p) {
             g.active.favor = v->favor;
             g.active.timer_ms = v->timer_ms;
             g.timer_at = now_ms();
+            if (p.data.size() >= 16 && trophy.guild_known && trophy.guild.guild_id == guild_.guild_id &&
+                (!v->guild_id || v->guild_id == trophy.guild.guild_id)) {
+                trophy.guild.favor = v->favor;
+                trophy.guild.timer_ms = v->trophy_timer_ms;
+                trophy.guild_timer_at = g.timer_at;
+            }
         }
         break;
     case Op::GuildOptInOut:
@@ -353,9 +519,11 @@ void GameConnection::handle_tribute(Op op, const AppPacket& p) {
         if (auto v = decode_guild_tribute_opt(p)) {
             if (iequals(v->member, character_)) {
                 g.opted_in = v->on;
+                trophy.guild_opted_in = v->trophy_on;
                 if (!v->on)
                     retire_tribute_items(inventory_, kInvGuildTribute, false, false,
                                           g.active.tributes, g.active.tiers, g.active.tributes, g.active.tiers);
+                if (!v->trophy_on) retire_trophy_items(inventory_, true);
             }
             for (auto& m : guild_.members) {
                 if (!iequals(m.name, v->member)) continue;
@@ -403,6 +571,15 @@ void GameConnection::handle_tribute(Op op, const AppPacket& p) {
     case Op::OpenGuildTributeMaster:
         if (auto st = decode_start_tribute(p)) {
             g.master_id = st->response && distance_to(st->master_id) <= kTributeRange ? st->master_id : 0;
+            // This response opens the window. The optional companion message ends the interaction.
+            const auto master = world_.spawns.find(st->master_id);
+            const bool can_end = in_zone_before_exit() && guild_.in_guild() && trophy.guild_known &&
+                                 trophy.guild.guild_id == guild_.guild_id && st->client_id == world_.player_id &&
+                                 master != world_.spawns.end() && master->second.is_npc && !master->second.is_corpse &&
+                                 master->second.class_id == kClassGuildTributeMaster;
+            trophy.guild_master_exchange = can_end && g.master_id != 0;
+            if (can_end && st->response && !g.master_id)
+                send_zone(encode_end_guild_tribute_master(st->client_id, st->master_id));
             g.master_serial = ++npc_session_serial_;
             // EQEmu answered any guild donation sent before this open (Handle_OP_GuildTributeDonateItem replies in
             // the handler or never, as without a guild), so no answer to it is still coming.
@@ -413,7 +590,10 @@ void GameConnection::handle_tribute(Op op, const AppPacket& p) {
     case Op::GuildModifyBenefits:
         break; // the echo of the save; the benefits come with OP_GuildSendActiveTributes
     case Op::TributeInfo:
-        if (auto a = decode_tribute_info(p)) core::assign_capped(tribute_.abilities, a->id, std::move(*a), kTributesKept);
+        if (auto a = decode_tribute_info(p)) {
+            core::assign_capped(tribute_.abilities, a->id, std::move(*a), kTributesKept);
+            ++trophy.revision;
+        }
         break;
     case Op::TributeUpdate:
         if (auto s = decode_tribute_settings(p)) {

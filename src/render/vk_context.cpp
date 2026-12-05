@@ -80,6 +80,7 @@ struct PostPush {
     glm::vec4 sun_color{0.0f}; // their light, linear
     glm::vec4 offset{0.0f};    // the scene's place on the image (xy, pixels): gl_FragCoord - offset is its texel
     glm::vec4 mood{1.0f};      // the colour grade (set_color_grade): rgb the tint before the tonemap, w saturation
+    glm::uvec4 zone_effects{0}; // packed strengths and tint of the zone effects
 };
 static_assert(sizeof(PostPush) <= 128);
 
@@ -2230,6 +2231,12 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
     return true;
 }
 
+void VkContext::set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint_rgb) {
+    auto byte = [&](std::size_t i) { return static_cast<std::uint32_t>(std::lround(levels[i] * 255)); };
+    zone_post_effects_ = {byte(1) | (byte(2) << 8) | (byte(3) << 16) | (byte(4) << 24),
+                          byte(5), tint_rgb, byte(0)};
+}
+
 void VkContext::begin_overlay(const FrameInfo& frame) {
     if (!scene_open_) return;
     scene_open_ = false;
@@ -2243,6 +2250,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     const bool zone_fog = taken && zone_fog_view_ && zone_fog_set_ && zone_fog_pipeline_;
     const std::optional<glm::vec4> mood = mood_;
     mood_.reset();
+    const auto zone_effects = std::exchange(zone_post_effects_, glm::uvec4(0));
     // The temporal upscaler runs in frames that gave their camera (set_temporal_view); any other drops the history.
     const std::optional<TemporalView> view = temporal_view_;
     temporal_view_.reset();
@@ -2337,7 +2345,9 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     // The bloom, with the AO's frames; otherwise its first level is only made readable (the post set holds it).
-    const bool bloom = taken && scene_options_.bloom > 0.0f && bloom_down_pipeline_;
+    const float weather_bloom = static_cast<float>(zone_effects.w) / 255.0f;
+    const float scene_bloom = taken ? scene_options_.bloom : 0.0f;
+    const bool bloom = (weather_bloom > 0.0f || scene_bloom > 0.0f) && bloom_down_pipeline_;
     if (bloom) {
         draw_bloom(cmd);
         gpu_mark(frame, "bloom");
@@ -2359,7 +2369,8 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     push.depth = glm::vec4(depth_x, depth_y, scene_options_.ao_strength, taken ? taken->far_plane : 0.0f);
     // The bloom is mixed in at up to 8 %.
     push.grade = glm::vec4(scene_options_.brightness, scene_options_.contrast, std::max(scene_options_.gamma, 0.1f),
-                           bloom ? std::min(scene_options_.bloom, 1.0f) * 0.08f : 0.0f);
+                           bloom ? std::max(std::min(scene_bloom, 1.0f) * 0.08f, weather_bloom * 0.25f) : 0.0f);
+    push.zone_effects = zone_effects;
     push.offset = glm::vec4(static_cast<float>(area.offset.x), static_cast<float>(area.offset.y), 0.0f, 0.0f);
     if (taken && mood && scene_options_.color_grade) push.mood = *mood;
     if (taken && shafts && shafts->strength > 0.0f) {

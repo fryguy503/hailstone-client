@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -30,11 +31,14 @@
 #include "app/lua_ui_record.h"
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
+#include "core/file_writer.h"
 #include "core/character_files.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "core/log.h"
+#include "ui/lua/paint_tracking.h"
 #include "core/path_utf8.h"
+#include "core/ui_revision.h"
 #include "game/chat_windows.h"
 #include "game/combat.h"
 #include "game/eq_names.h"
@@ -142,6 +146,9 @@ struct ChatState {
     int focus_window = -1;                 // the window take_focus goes to instead of the active one (a name link's
                                            // tell window)
     std::filesystem::path history_file;    // Hailstone: the character's chat_history.txt (save_chat_history)
+    // save_chat_history's appends: the file they go to (whole and with the current header), and the last line in it.
+    std::filesystem::path history_appendable;
+    std::uint64_t history_saved_seq = 0;
     bool history_restored = false;         // its lines are in the chat (until the session's end saves them)
     std::optional<std::vector<std::string>> link_all; // the loot window's Link All, for the active window's input
     int page = 0;                          // the PAGEUP (-1) / PAGEDOWN (1) key not yet taken (hs.ChatPage)
@@ -269,19 +276,57 @@ std::string link_name(const ui::ChatLine& l) {
     return l.peer;
 }
 
-// The text with the first whole-word `name` in it as a name link (once: `name` is cleared then).
-std::string escape_linking(std::string_view text, std::string& name) {
-    if (name.empty()) return escape(text);
+std::size_t name_position(std::string_view text, std::string_view name) {
+    if (name.empty()) return std::string_view::npos;
     auto letter = [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)) != 0; };
     for (std::size_t at = text.find(name); at != std::string_view::npos; at = text.find(name, at + 1)) {
         std::size_t end = at + name.size();
         if ((at > 0 && letter(text[at - 1])) || (end < text.size() && letter(text[end]))) continue;
-        std::string out = escape(text.substr(0, at)) + std::format("<a WndNotify=\"{},{}\">{}</a>", kNameLink, name, name) +
-                          escape(text.substr(end));
-        name.clear();
-        return out;
+        return at;
     }
-    return escape(text);
+    return std::string_view::npos;
+}
+
+struct SpeakerStyle {
+    std::string_view name;
+    std::string label;
+    std::uint32_t rgb = 0;
+};
+
+std::string styled_name(std::string_view name, bool link, std::uint32_t rgb) {
+    if (link && rgb) return std::format("<a WndNotify=\"{},{}\" Color=\"#{:06x}\">{}</a>", kNameLink, name, rgb, escape(name));
+    if (link) return std::format("<a WndNotify=\"{},{}\">{}</a>", kNameLink, name, escape(name));
+    if (rgb) return std::format("<c \"#{:06x}\">{}</c>", rgb, escape(name));
+    return escape(name);
+}
+
+// The first whole-word occurrence of the shown speaker and the existing tell link can share a name.
+std::string escape_linking(std::string_view text, std::string& name, SpeakerStyle& speaker, std::string_view mention) {
+    if (name.empty() && speaker.name.empty() && mention.empty()) return escape(text);
+    std::string out;
+    while (!name.empty() || !speaker.name.empty() || !mention.empty()) {
+        const auto link_at = name_position(text, name);
+        const auto speaker_at = name_position(text, speaker.name);
+        const auto mention_at = chat_mention_position(text, mention);
+        const auto at = std::min({link_at, speaker_at, mention_at});
+        if (at == std::string_view::npos) break;
+        const bool formatted = speaker_at == at;
+        const bool link = link_at == at && (!formatted || speaker.name == name);
+        out += escape(text.substr(0, at));
+        if (formatted || link) {
+            const auto entry = formatted ? speaker.name : std::string_view(name);
+            if (formatted) out += speaker.label;
+            out += styled_name(entry, link, formatted ? speaker.rgb : 0);
+            text.remove_prefix(at + entry.size());
+        } else {
+            out += "<c \"#ffcf70\" Bg=\"#614721\">" + escape(text.substr(at, mention.size())) + "</c>";
+            text.remove_prefix(at + mention.size());
+        }
+        if (link_at == at) name.clear();
+        if (formatted) speaker.name = {};
+    }
+    out += escape(text);
+    return out;
 }
 
 enum class TimestampFormat { Off, Hours12Seconds, Hours24Minutes, Hours24Seconds };
@@ -316,7 +361,17 @@ std::string_view timestamp_value(TimestampFormat format) {
 // again (glibc stats /etc/localtime every call): the stamps were most of a chat window's frame in a fight. Time zones
 // differ from UTC, and change, by whole minutes, so a minute's hour and minute are worked out once (the last 64 kept;
 // a time zone changed while the client runs shows in the minutes after).
-std::string timestamp_stml(std::int64_t time, TimestampFormat format) {
+std::string formatted_stamp(TimestampFormat format, std::uint32_t rgb, int hour, int minute, int second) {
+    if (format == TimestampFormat::Off) return {};
+    if (format == TimestampFormat::Hours12Seconds)
+        return std::format("<c \"#{:06x}\">[{:02d}:{:02d}:{:02d} {}] </c>", rgb,
+                           hour % 12 == 0 ? 12 : hour % 12, minute, second, hour < 12 ? "AM" : "PM");
+    if (format == TimestampFormat::Hours24Minutes)
+        return std::format("<c \"#{:06x}\">[{:02d}:{:02d}] </c>", rgb, hour, minute);
+    return std::format("<c \"#{:06x}\">[{:02d}:{:02d}:{:02d}] </c>", rgb, hour, minute, second);
+}
+
+std::string timestamp_stml(std::int64_t time, TimestampFormat format, std::uint32_t rgb = 0x8a8a8a) {
     if (format == TimestampFormat::Off || time <= 0) return {};
     struct Minute {
         std::int64_t minute = -1;
@@ -330,49 +385,98 @@ std::string timestamp_stml(std::int64_t time, TimestampFormat format) {
         if (!tm) return {};
         m = {minute, tm->tm_hour, tm->tm_min};
     }
-    if (format == TimestampFormat::Hours12Seconds) {
-        const int hour = m.hour % 12 == 0 ? 12 : m.hour % 12;
-        return std::format("<c \"#8a8a8a\">[{:02d}:{:02d}:{:02d} {}] </c>",
-                           hour, m.min, time % 60, m.hour < 12 ? "AM" : "PM");
-    }
-    if (format == TimestampFormat::Hours24Minutes)
-        return std::format("<c \"#8a8a8a\">[{:02d}:{:02d}] </c>", m.hour, m.min);
-    return std::format("<c \"#8a8a8a\">[{:02d}:{:02d}:{:02d}] </c>", m.hour, m.min, time % 60);
+    return formatted_stamp(format, rgb, m.hour, m.min, static_cast<int>(time % 60));
 }
 
 // The text between a line's links: its MacroQuest colour codes (a plugin's or script's line: game/mq_colors.h) as
 // <c "#rrggbb"> and </c>, as MacroQuest's MQToSTML gives them, the rest escaped (with the name link).
-void add_colored(std::string& out, std::string_view text, std::string& name, game::MqColorState& colors) {
+void add_colored(std::string& out, std::string_view text, std::string& name, SpeakerStyle& speaker,
+                 std::string_view mention, game::MqColorState& colors) {
     if (text.find(game::kMqColorCode) == std::string_view::npos) {
-        out += escape_linking(text, name);
+        out += escape_linking(text, name, speaker, mention);
         return;
     }
     for (const game::MqColorPiece& p : game::parse_mq_colors(text, colors)) {
         switch (p.kind) {
-        case game::MqColorPiece::Kind::Text: out += escape_linking(p.text, name); break;
+        case game::MqColorPiece::Kind::Text: out += escape_linking(p.text, name, speaker, mention); break;
         case game::MqColorPiece::Kind::Open: out += std::format("<c \"#{:06x}\">", p.rgb); break;
         case game::MqColorPiece::Kind::Close: out += "</c>"; break;
         }
     }
 }
 
+std::string channel_tag(const ChatPresentation& presentation, chat_tabs::ChannelTags mode) {
+    if (mode == chat_tabs::ChannelTags::Standard) return {};
+    const bool short_tag = mode == chat_tabs::ChannelTags::Short;
+    switch (presentation.channel) {
+    case 0: case 17: return short_tag ? "G" : "Guild";
+    case 2: return short_tag ? "P" : "Group";
+    case 3: return short_tag ? "Sh" : "Shout";
+    case 4: return short_tag ? "A" : "Auction";
+    case 5: return "OOC";
+    case 7: case 14: return short_tag ? "T" : "Tell";
+    case 8: return short_tag ? "S" : "Say";
+    case 15: return short_tag ? "R" : "Raid";
+    case 20:
+        if (presentation.channel_number > 0 && (short_tag || presentation.channel_name.empty()))
+            return std::to_string(presentation.channel_number);
+        return presentation.channel_name;
+    case 21: return short_tag ? "F" : "Fellowship";
+    case 22: return short_tag ? "E" : "Emote";
+    default: return {};
+    }
+}
+
+SpeakerStyle speaker_style(const ChatPresentation& speaker, const chat_tabs::Formatting& style) {
+    const auto class_color = game::chat_class_color(speaker.class_id);
+    SpeakerStyle result;
+    if (style.show_level && speaker.level) result.label = std::to_string(speaker.level);
+    if (class_color && style.class_label != chat_tabs::ClassLabel::Off) {
+        if (!result.label.empty()) result.label += ' ';
+        result.label += style.class_label == chat_tabs::ClassLabel::Abbreviation
+            ? game::class_short_name(speaker.class_id) : game::class_name(speaker.class_id);
+    }
+    if (!result.label.empty()) result.label = "[" + escape(result.label) + "] ";
+    if (style.class_color) result.rgb = class_color;
+    if (result.rgb || !result.label.empty()) result.name = speaker.speaker;
+    return result;
+}
+
 // One line as STML: its colour, item links as <a WndNotify="27,data"> (the tag between the two \x12, encoded by
 // game::stml_link_data), and with `names`, a link on its player's name. A colour code's colour lasts across the
 // links, which keep their own link colour; any still open close at the end of the line.
-std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, TimestampFormat stamps) {
+std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, TimestampFormat stamps,
+                      const chat_tabs::Formatting& style = {}, int sample_seconds = -1) {
     std::uint32_t rgb = l.rgb ? l.rgb : l.color ? chat_index_rgb(static_cast<int>(l.color)) : channel_rgb(l.channel);
-    std::string out = timestamp_stml(l.time, stamps) + std::format("<c \"#{:06x}\">", rgb & 0xffffff);
+    const std::uint32_t stamp_rgb = style.stamp_color.value_or(0x8a8a8a);
+    std::string out = sample_seconds >= 0
+        ? formatted_stamp(stamps, stamp_rgb, sample_seconds / 3600, sample_seconds / 60 % 60, sample_seconds % 60)
+        : timestamp_stml(l.time, stamps, stamp_rgb);
+    out += std::format("<c \"#{:06x}\">", rgb & 0xffffff);
     std::string name = names ? link_name(l) : std::string();
+    auto speaker = speaker_style(l.presentation, style);
+    const std::string_view mention = style.mentions ? std::string_view(l.presentation.mention) : std::string_view();
+    const auto channel = channel_tag(l.presentation, style.tags);
+    if (!channel.empty()) out += "[" + escape(channel) + "] ";
+    if (!channel.empty() && !l.presentation.body.empty() && !l.presentation.speaker.empty()) {
+        const bool link = name == l.presentation.speaker;
+        out += speaker.label + styled_name(l.presentation.speaker, link, speaker.rgb) + ": ";
+        speaker.name = {};
+        if (link) name.clear();
+        text = l.presentation.body;
+    } else if (l.presentation.speaker.empty()) {
+        out += speaker.label;
+    }
     game::MqColorState colors(rgb & 0xffffff);
     std::size_t at = 0;
     while (at < text.size()) {
         std::size_t a = text.find('\x12', at);
         std::size_t b = a == std::string::npos ? std::string::npos : text.find('\x12', a + 1);
         if (b == std::string::npos) {
-            add_colored(out, text.substr(at), name, colors);
+            add_colored(out, text.substr(at), name, speaker, mention, colors);
             break;
         }
-        add_colored(out, text.substr(at, a - at), name, colors);
+        add_colored(out, text.substr(at, a - at), name, speaker, mention, colors);
         std::string tag(text.substr(a + 1, b - a - 1));
         if (!tag.empty() && tag.front() == '3') {
             const auto achievement = game::parse_achievement_chat_link(tag);
@@ -400,8 +504,8 @@ std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, 
     return out + "</c>";
 }
 
-std::string group_stml(const ui::ChatLine& l, TimestampFormat stamps) {
-    std::string out = timestamp_stml(l.time, stamps) +
+std::string group_stml(const ui::ChatLine& l, TimestampFormat stamps, const chat_tabs::Formatting& style) {
+    std::string out = timestamp_stml(l.time, stamps, style.stamp_color.value_or(0x8a8a8a)) +
         std::format("<c \"#{:06x}\"><a WndNotify=\"{},{}\">{}</a></c>",
                     ui::kChatGroupRgb, kChatGroupLink, l.seq, escape(l.group_label()));
     if (l.group_expanded)
@@ -507,6 +611,7 @@ struct ChatWnd {
     // Hailstone: the tab's timestamp format (a kTimestampOptions value, _Timestamps). Empty: none of its own yet, so
     // the UI pack's old shared setting (chat.timestamps), which kept one format for every tab.
     std::string timestamps;
+    chat_tabs::Formatting formatting;
     // Hailstone: the tab's own font face, a family of the UI font list (_FontFace). Empty: the UI's face.
     std::string face;
     int language = 0;           // +0x274
@@ -545,6 +650,7 @@ struct ChatManager {
     bool tell_windows = false;
     std::uint64_t synced = 0;   // ChatView::revision the tell windows were made up to
     std::uint64_t serial = 1;   // bumped by every change (every window's hs.ChatText version changes)
+    std::uint64_t settings_revision = 1; // ManagerState reads the layout without caching or walking chat lines
     std::uint32_t next_serial = 1;
     const ui::ChatView* scanned = nullptr; // what scan_windows last looked at
     std::uint64_t scanned_revision = 0, scanned_serial = 0, scanned_colors = 0, scanned_achievement_catalog = 0;
@@ -571,6 +677,7 @@ struct ChatManager {
         tell_windows = false;
         synced = 0;
         ++serial;
+        ++settings_revision;
     }
 };
 
@@ -638,6 +745,18 @@ void save_window(ui::UiIni& ini, int w) {
     else ini.erase("ChatManager", k + "HighlightColor");
     if (!c.timestamps.empty()) put("Timestamps", c.timestamps);
     else ini.erase("ChatManager", k + "Timestamps");
+    const auto& style = c.formatting;
+    const auto format_option = [&](const std::string& name, int value) {
+        if (value) put(name, std::to_string(value));
+        else ini.erase("ChatManager", k + name);
+    };
+    format_option("ShowLevel", style.show_level);
+    format_option("ClassLabel", static_cast<int>(style.class_label));
+    format_option("ClassColor", style.class_color);
+    format_option("HighlightMentions", style.mentions);
+    format_option("ChannelTags", static_cast<int>(style.tags));
+    if (style.stamp_color) put("StampColor", std::to_string(*style.stamp_color));
+    else ini.erase("ChatManager", k + "StampColor");
     if (!c.face.empty()) put("FontFace", c.face);
     else ini.erase("ChatManager", k + "FontFace");
 }
@@ -665,6 +784,8 @@ void save_manager(ui::UiIni& ini) {
         ini.erase("ChatManager", std::format("ChatWindow{}_Highlight", w));
         ini.erase("ChatManager", std::format("ChatWindow{}_HighlightColor", w));
         ini.erase("ChatManager", std::format("ChatWindow{}_Timestamps", w));
+        for (const auto* option : {"ShowLevel", "ClassLabel", "ClassColor", "HighlightMentions", "ChannelTags", "StampColor"})
+            ini.erase("ChatManager", std::format("ChatWindow{}_{}", w, option));
         ini.erase("ChatManager", std::format("ChatWindow{}_FontFace", w));
     }
     for (int g = 1; g <= kMaxChatWindows; ++g) {
@@ -693,6 +814,7 @@ void save_manager(ui::UiIni& ini) {
 
 void save_manager() {
     if (auto* ini = manager().ini) save_manager(*ini);
+    chat_tabs::settings_changed();
 }
 
 // The faces the tabs use, each once, to the client when they differ from the last told (UiHost::chat_font_faces).
@@ -728,6 +850,7 @@ std::string font_face_name(std::string_view face) {
 void set_tab_timestamps(int w, TimestampFormat format) {
     wnd(w).timestamps = std::string(timestamp_value(format));
     changed();
+    core::ui_revision::bump(core::ui_revision::Source::Chat);
 }
 
 // The categories ReportHit_* reads (the first six native modes) and the separate spell modes go to the connection.
@@ -1013,6 +1136,7 @@ int tell_window(const std::string& peer) {
     if (host > kMaxChatWindows) host = vacant_group(w + 1);
     insert_tab(host, w + 1);
     ++manager().serial; // tell tabs live only for the session
+    chat_tabs::settings_changed();
     return w;
 }
 
@@ -1435,6 +1559,7 @@ Row tell_names_row(std::uint32_t text, std::string_view fallback, std::vector<st
                 if (!word.empty() && word[0] == '/') word.erase(0, 1);
                 ChatState& s = state();
                 s.take_focus = game::tell_menu_text(n, word);
+                core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
                 s.replace_focus = true;
                 s.focus_window = -1;
                 set_active(active_window());
@@ -1460,6 +1585,7 @@ void open_tell(const std::string& name) {
                 save_manager();
             }
             s.take_focus = std::string();
+            core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
             s.focus_window = w;
             return;
         }
@@ -1467,9 +1593,16 @@ void open_tell(const std::string& name) {
     std::string word = eqstr(13974); // /tell
     if (!word.empty() && word[0] == '/') word.erase(0, 1);
     s.take_focus = game::tell_menu_text(name, word);
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
 }
 
-std::vector<Row> chat_menu(int w) {
+constexpr std::string_view kChatManagerScreen = "ChatWindowManagerWindow";
+
+bool chat_manager_presented(const UiHost* host) {
+    return host && host->show_window && host->window_presented && host->window_presented(kChatManagerScreen);
+}
+
+std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
     std::vector<Row> rows;
     UiHost* h = chat_host();
     const int host = host_of(w);
@@ -1477,10 +1610,13 @@ std::vector<Row> chat_menu(int w) {
     const auto group = chat_tabs::group(host);
     const auto position = std::find(group.tabs.begin(), group.tabs.end(), tab);
     if (position == group.tabs.end()) return rows;
+    const bool shortcuts = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
     const bool multiple_tabs = group.tabs.size() > 1;
     bool other_windows = false;
-    for (int slot = 1; slot <= kMaxChatWindows; ++slot)
-        other_windows = other_windows || (slot != host && group_used(slot));
+    if (!shortcuts) {
+        for (int slot = 1; slot <= kMaxChatWindows; ++slot)
+            other_windows = other_windows || (slot != host && group_used(slot));
+    }
     auto logical = [&](std::string text, std::function<void(int)> fn, bool enabled = true, bool check = false) {
         rows.push_back(action(std::move(text), on_window(w, std::move(fn)), enabled, check));
     };
@@ -1506,15 +1642,26 @@ std::vector<Row> chat_menu(int w) {
         return out;
     };
 
+    if (shortcuts) {
+        rows.push_back(action("Chat Window Manager", [] {
+            if (UiHost* hh = chat_host(); chat_manager_presented(hh)) {
+                hh->show_window(kChatManagerScreen);
+                core::ui_revision::bump(core::ui_revision::Source::Ui);
+            }
+        }));
+        rows.push_back(separator());
+    }
     frame(filter_label(game::kStrWindow, "Window"), [](int slot) {
         if (UiHost* hh = chat_host()) hh->window_menu = std::format("Chat{}", slot);
     });
-    logical(filter_label(game::kStrScrollbar, "Scroll bar"), [](int win) {
-        chat_tabs::set_scrollbar(win + 1, !wnd(win).scrollbar);
-    }, true, wnd(w).scrollbar);
-    rows.push_back(separator());
-    rows.push_back(action(filter_label(game::kStrNewChatWindow, "New Chat Window"), [] { chat_tabs::new_window(); }));
-    frame(filter_label(game::kStrRenameWindow, "Rename Window"), [](int slot) { chat_tabs::prompt_rename_group(slot); });
+    if (!shortcuts) {
+        logical(filter_label(game::kStrScrollbar, "Scroll bar"), [](int win) {
+            chat_tabs::set_scrollbar(win + 1, !wnd(win).scrollbar);
+        }, true, wnd(w).scrollbar);
+        rows.push_back(separator());
+        rows.push_back(action(filter_label(game::kStrNewChatWindow, "New Chat Window"), [] { chat_tabs::new_window(); }));
+        frame(filter_label(game::kStrRenameWindow, "Rename Window"), [](int slot) { chat_tabs::prompt_rename_group(slot); });
+    }
     logical(filter_label(game::kStrAlwaysChatHere, "Always Chat Here"), [](int win) {
         set_locked(win, manager().locked != win);
     }, true, manager().locked == w);
@@ -1530,34 +1677,35 @@ std::vector<Row> chat_menu(int w) {
     }
     rows.push_back(tell_names_row(game::kStrTellRaidMember, "Tell a raidmember...", std::move(raid)));
     rows.push_back(separator());
-    sub(filter_label(game::kStrFilters, "Filters"), [](int win) { return filter_menu(win, game::ChatFilterMenu::Filters); });
+    if (!shortcuts)
+        sub(filter_label(game::kStrFilters, "Filters"), [](int win) { return filter_menu(win, game::ChatFilterMenu::Filters); });
     sub(filter_label(game::kStrChannel, "Channel"), channel_menu, !wnd(w).tell);
     sub(filter_label(game::kStrLanguage, "Language"), language_menu);
-    sub(filter_label(game::kStrHitModes, "Hit Modes"), hit_modes_menu);
+    if (!shortcuts) sub(filter_label(game::kStrHitModes, "Hit Modes"), hit_modes_menu);
 
-    // Hailstone's rows from here on. RoF2 has no tabs, so the rows above stay InitContextMenu @0x6513c0's, in its
-    // order (Window, Scrollbar | New Chat Window, Rename Window, Always Chat Here | the tell menus | Filters, Channel,
-    // Language, Hit Modes).
-    rows.push_back(separator());
-    frame("New Tab", [](int slot) { chat_tabs::new_tab(slot); });
-    logical("Close Tab", [](int win) { chat_tabs::close(win + 1); }, tab != 1);
-    logical("Rename Tab", [](int win) { chat_tabs::prompt_rename_tab(win + 1); });
-    logical("Move Tab Left", [](int win) { chat_tabs::reorder(win + 1, -1); }, position != group.tabs.begin());
-    logical("Move Tab Right", [](int win) { chat_tabs::reorder(win + 1, 1); }, position + 1 != group.tabs.end());
-    sub("Move Tab to Window", [window_label](int win) {
-        std::vector<Row> out;
-        for (int slot = 1; slot <= kMaxChatWindows; ++slot) {
-            const auto target = chat_tabs::group(slot);
-            if (!target.slot || target.slot == host_of(win)) continue;
-            auto move = on_window(win, [slot, serial = group_at(slot).serial](int page) {
-                if (group_used(slot) && group_at(slot).serial == serial) chat_tabs::move(page + 1, slot);
-            });
-            out.push_back(action(window_label(target), std::move(move)));
-        }
-        return out;
-    }, other_windows);
-    logical("Detach Tab", [](int win) { chat_tabs::detach(win + 1); }, multiple_tabs);
-    logical("Clear Tab Text", [](int win) { chat_tabs::clear(win + 1); });
+    // The full menu keeps InitContextMenu @0x6513c0's rows before Hailstone's tab actions.
+    if (!shortcuts) {
+        rows.push_back(separator());
+        frame("New Tab", [](int slot) { chat_tabs::new_tab(slot); });
+        logical("Close Tab", [](int win) { chat_tabs::close(win + 1); }, tab != 1);
+        logical("Rename Tab", [](int win) { chat_tabs::prompt_rename_tab(win + 1); });
+        logical("Move Tab Left", [](int win) { chat_tabs::reorder(win + 1, -1); }, position != group.tabs.begin());
+        logical("Move Tab Right", [](int win) { chat_tabs::reorder(win + 1, 1); }, position + 1 != group.tabs.end());
+        sub("Move Tab to Window", [window_label](int win) {
+            std::vector<Row> out;
+            for (int slot = 1; slot <= kMaxChatWindows; ++slot) {
+                const auto target = chat_tabs::group(slot);
+                if (!target.slot || target.slot == host_of(win)) continue;
+                auto move = on_window(win, [slot, serial = group_at(slot).serial](int page) {
+                    if (group_used(slot) && group_at(slot).serial == serial) chat_tabs::move(page + 1, slot);
+                });
+                out.push_back(action(window_label(target), std::move(move)));
+            }
+            return out;
+        }, other_windows);
+        logical("Detach Tab", [](int win) { chat_tabs::detach(win + 1); }, multiple_tabs);
+        logical("Clear Tab Text", [](int win) { chat_tabs::clear(win + 1); });
+    }
     rows.push_back(separator());
     logical("Highlight New Messages", [](int win) {
         chat_tabs::set_highlight(win + 1, !wnd(win).flash);
@@ -1572,6 +1720,15 @@ std::vector<Row> chat_menu(int w) {
     });
     logical("Reset Tab Highlight Color", [](int win) { chat_tabs::set_color(win + 1, std::nullopt); },
             wnd(w).flash_color.has_value());
+
+    if (shortcuts) {
+        rows.push_back(action("Use Tell Windows", [] { set_tell_windows(!tell_windows_on()); }, true, tell_windows_on()));
+        rows.push_back(separator());
+        logical("Clear Tab Text", [](int win) { chat_tabs::clear(win + 1); });
+        logical("Close Tab", [](int win) { chat_tabs::close(win + 1); }, tab != 1);
+        frame("Close Window", [](int slot) { chat_tabs::close_group(slot); }, !group.main);
+        return rows;
+    }
 
     rows.push_back(separator());
     sub("Switch Tab", [tab_rows](int win) {
@@ -1672,6 +1829,677 @@ std::vector<Row> chat_menu(int w) {
 
 // ---------------------------------------------------------------- the hs functions
 
+template <class F> void push_text(lua_State* L, F&& make);
+
+// The manager's independent selection must not take focus, mark tells read, or consume a tab strip's selection.
+// This view keys on settings, not incoming chat. Lists are filled only when the caller's revision is out of date.
+struct ChatManagerView {
+    UiHost* host = nullptr;
+    net::GameConnection* conn = nullptr;
+    const mq::ChatTextFilters* text_filters = nullptr;
+    std::uint64_t settings = 0, text = 0, revision = 0;
+    std::uint32_t languages = 0;
+    bool tells = false;
+    bool in_game = false;
+    std::vector<std::string> joined;
+};
+
+std::span<const std::string> manager_channels(const UiHost& host) {
+    if (!host.conn) return {};
+    const auto channels = host.conn->chat_channel_names();
+    return channels.first(std::min<std::size_t>(channels.size(), 10));
+}
+
+std::uint32_t manager_languages(const UiHost& host) {
+    if (!host.conn || !host.conn->profile()) return 1; // Common Tongue
+    const auto& skills = host.conn->profile()->languages;
+    std::uint32_t known = 0;
+    for (std::size_t i = 0; i < std::min<std::size_t>(skills.size(), 32); ++i)
+        if (skills[i] != 0) known |= std::uint32_t{1} << i;
+    return known;
+}
+
+const ChatManagerView& manager_view(UiHost& host) {
+    static ChatManagerView view;
+    const bool live = host.in_game && host.chat;
+    const auto joined = live ? manager_channels(host) : std::span<const std::string>{};
+    const std::uint32_t languages = live ? manager_languages(host) : 0;
+    const bool tells = live && tell_windows_on();
+    const auto text = host.chat_text_filters ? host.chat_text_filters->revision() : 0;
+    const bool new_channels = !std::equal(view.joined.begin(), view.joined.end(), joined.begin(), joined.end());
+    if (new_channels || view.host != &host || view.conn != host.conn || view.in_game != live ||
+        view.settings != manager().settings_revision || view.text_filters != host.chat_text_filters ||
+        view.text != text || view.languages != languages || view.tells != tells) {
+        view.host = &host;
+        view.conn = host.conn;
+        view.text_filters = host.chat_text_filters;
+        view.settings = manager().settings_revision;
+        view.text = text;
+        view.languages = languages;
+        view.tells = tells;
+        view.in_game = live;
+        if (new_channels) view.joined.assign(joined.begin(), joined.end());
+        ++view.revision;
+    }
+    return view;
+}
+
+const ChatManagerView& manager_lua_view(lua_State* L, UiHost& host) {
+    const ChatManagerView* result = nullptr;
+    plugin::cxx_guard(L, [&] { result = &manager_view(host); });
+    return *result;
+}
+
+bool manager_group_matches(lua_Integer slot, lua_Integer serial) {
+    return slot >= 1 && slot <= chat_tabs::kMaxSlots && group_used(static_cast<int>(slot)) &&
+        serial == static_cast<lua_Integer>(group_at(static_cast<int>(slot)).serial);
+}
+
+bool manager_tab_matches(lua_Integer slot, lua_Integer serial) {
+    return slot >= 1 && slot <= chat_tabs::kMaxSlots && used(static_cast<int>(slot) - 1) &&
+        serial == static_cast<lua_Integer>(wnd(static_cast<int>(slot) - 1).serial);
+}
+
+void manager_integer(lua_State* L, const char* field, lua_Integer number) {
+    lua_pushinteger(L, number);
+    lua_setfield(L, -2, field);
+}
+
+void manager_boolean(lua_State* L, const char* field, bool on) {
+    lua_pushboolean(L, on);
+    lua_setfield(L, -2, field);
+}
+
+void manager_color(lua_State* L, const char* field, std::optional<std::uint32_t> color) {
+    if (color) manager_integer(L, field, *color);
+    else record::clear(L, field);
+}
+
+constexpr std::array<std::string_view, 3> kManagerClassLabels{"Off", "Abbreviation", "Full name"};
+constexpr std::array<std::string_view, 3> kManagerChannelTags{"Standard", "Full tags", "Short tags"};
+
+void manager_tab(lua_State* L, int slot) {
+    const auto& tab = wnd(slot - 1);
+    const auto formatting = chat_tabs::formatting(slot);
+    manager_integer(L, "slot", slot);
+    manager_integer(L, "serial", tab.serial);
+    record::text(L, "name", tab.name);
+    manager_integer(L, "window", tab.group);
+    manager_boolean(L, "main", slot == 1);
+    manager_boolean(L, "tell", tab.tell);
+    manager_boolean(L, "always", manager().locked == slot - 1);
+    manager_integer(L, "channel", tab.channel);
+    manager_integer(L, "channelIndex", tab.chat_index);
+    manager_integer(L, "language", tab.language);
+    manager_integer(L, "font", tab.font);
+    record::text(L, "face", tab.face);
+    manager_boolean(L, "scrollbar", tab.scrollbar);
+    manager_boolean(L, "highlight", tab.flash);
+    manager_color(L, "color", tab.flash_color);
+    manager_boolean(L, "showLevel", formatting.show_level);
+    record::text(L, "classLabel", kManagerClassLabels[static_cast<std::size_t>(formatting.class_label)]);
+    manager_boolean(L, "classColor", formatting.class_color);
+    manager_boolean(L, "mentions", formatting.mentions);
+    record::text(L, "tags", kManagerChannelTags[static_cast<std::size_t>(formatting.tags)]);
+    record::text(L, "time", chat_tabs::timestamps(slot));
+    manager_color(L, "stampColor", formatting.stamp_color);
+}
+
+void manager_windows(lua_State* L, UiHost& host, bool live) {
+    record::subrecord(L, "windows", 0);
+    int row = 0;
+    if (live) for (int slot = 1; slot <= chat_tabs::kMaxSlots; ++slot) {
+        const auto group = chat_tabs::group(slot);
+        if (!group.slot) continue;
+        record::element(L, ++row, 8);
+        manager_integer(L, "slot", slot);
+        manager_integer(L, "serial", group_at(slot).serial);
+        record::text(L, "name", group.title);
+        manager_integer(L, "selected", group.selected);
+        manager_boolean(L, "main", group.main);
+        manager_integer(L, "size", chat_tab_font(host, slot));
+        push_text(L, [slot] { return std::format("hud.lock.Chat{}", slot); });
+        lua_setfield(L, -2, "lockKey");
+        record::subrecord(L, "tabs", 0);
+        lua_Integer i = 0;
+        for (int tab : group.tabs) {
+            lua_pushinteger(L, tab);
+            lua_rawseti(L, -2, ++i);
+        }
+        record::trim(L, i + 1);
+        lua_pop(L, 1);
+        lua_rawseti(L, -2, row);
+    }
+    record::trim(L, row + 1);
+    lua_pop(L, 1);
+    record::subrecord(L, "tabs", 0);
+    for (int slot = 1; slot <= chat_tabs::kMaxSlots; ++slot) {
+        if (live && used(slot - 1)) {
+            record::element(L, slot, 24);
+            manager_tab(L, slot);
+        } else {
+            lua_pushnil(L);
+        }
+        lua_rawseti(L, -2, slot);
+    }
+    lua_pop(L, 1);
+}
+
+// The top-level context menu also includes miscellaneous server output; give it its own category here.
+constexpr int kManagerOther = static_cast<int>(game::ChatFilterMenu::Other) + 1;
+
+void manager_option(lua_State* L, lua_Integer row, int id, std::string_view name, int index = 0) {
+    record::element(L, row, 3);
+    manager_integer(L, "id", id);
+    manager_integer(L, "index", index);
+    record::text(L, "name", name);
+    lua_rawseti(L, -2, row);
+}
+
+template <class F> void manager_option_text(lua_State* L, lua_Integer row, int id, F&& label) {
+    push_text(L, std::forward<F>(label));
+    std::size_t size = 0;
+    const char* text = lua_tolstring(L, -1, &size);
+    lua_insert(L, -2); // Keep the name below the list until the new record has taken it.
+    manager_option(L, row, id, std::string_view(text, size));
+    lua_remove(L, -2);
+}
+
+void manager_options(lua_State* L, const ChatManagerView& view) {
+    using Menu = game::ChatFilterMenu;
+    record::subrecord(L, "categories", 0);
+    manager_option(L, 1, 0, "Player chat");
+    lua_Integer row = 1;
+    for (const auto& group : game::chat_filter_groups()) {
+        const int id = static_cast<int>(group.menu);
+        if (group.menu == Menu::ChatChannel) manager_option(L, ++row, id, "Joined channels");
+        else manager_option_text(L, ++row, id, [&] { return filter_group_text(group.menu); });
+    }
+    manager_option(L, ++row, kManagerOther, "Other");
+    record::trim(L, row + 1);
+    lua_pop(L, 1);
+
+    record::subrecord(L, "channels", 0);
+    row = 0;
+    for (const auto& item : game::chat_default_items())
+        if (item.enabled) manager_option_text(L, ++row, item.channel, [&] { return eqstr(item.eqstr); });
+    for (std::size_t k = 0; k < view.joined.size(); ++k)
+        manager_option(L, ++row, 20, view.joined[k], static_cast<int>(k));
+    record::trim(L, row + 1);
+    lua_pop(L, 1);
+
+    record::subrecord(L, "languages", 0);
+    row = 0;
+    for (int i = 0; i < 32; ++i)
+        if (view.languages & (std::uint32_t{1} << i))
+            manager_option_text(L, ++row, i, [i] {
+                return filter_label(game::language_eqstr(static_cast<std::uint32_t>(i)), i == 0 ? "Common Tongue" : "");
+            });
+    record::trim(L, row + 1);
+    lua_pop(L, 1);
+
+    record::subrecord(L, "fontSizes", 0);
+    for (int i = 0; i < static_cast<int>(ui::kChatFonts); ++i) {
+        record::element(L, i + 1, 2);
+        manager_integer(L, "id", i);
+        lua_pushnumber(L, ui::chat_font_size(i));
+        lua_setfield(L, -2, "size");
+        lua_rawseti(L, -2, i + 1);
+    }
+    record::trim(L, static_cast<lua_Integer>(ui::kChatFonts) + 1);
+    lua_pop(L, 1);
+}
+
+template <typename T>
+int manager_common_mode(const T& modes) {
+    const int first = modes.front();
+    return std::all_of(modes.begin(), modes.end(), [first](int mode) { return mode == first; }) ? first : -1;
+}
+
+// revision[, state] = hs.ChatManagerState(revision[, into]); flat and window-facing records use logical tab slots.
+// The optional record (including its lists) is owned by its caller and is overwritten on the next fill.
+int ChatManagerState(lua_State* L) {
+    UiHost& h = host(L);
+    const auto& view = manager_lua_view(L, h);
+    const auto previous = lua_tointeger(L, 1);
+    lua_pushinteger(L, static_cast<lua_Integer>(view.revision));
+    if (previous == static_cast<lua_Integer>(view.revision)) return 1;
+    record::push(L, 2, 13);
+    manager_windows(L, h, view.in_game);
+    manager_options(L, view);
+    manager_boolean(L, "tells", view.tells);
+    manager_integer(L, "melee", manager_common_mode(manager().hit_modes));
+    manager_integer(L, "spells", manager_common_mode(manager().spell_hit_modes));
+    manager_boolean(L, "textEnabled", view.text_filters && view.text_filters->enabled());
+    manager_boolean(L, "textAvailable", view.text_filters != nullptr);
+    record::subrecord(L, "textFilters", 0);
+    lua_Integer row = 0;
+    if (view.text_filters) for (const auto& filter : view.text_filters->names()) {
+        lua_pushlstring(L, filter.data(), filter.size());
+        lua_rawseti(L, -2, ++row);
+    }
+    record::trim(L, row + 1);
+    lua_pop(L, 1);
+    {
+        core::LuaScratch<std::vector<std::string>> scratch(L);
+        if (!scratch.kept()) lua_insert(L, -2);
+        plugin::cxx_guard(L, [&] {
+            if (view.in_game && h.option_choices) *scratch = h.option_choices("font_face");
+        });
+        record::subrecord(L, "faces", 0);
+        row = 0;
+        for (const auto& face : *scratch) {
+            lua_pushlstring(L, face.data(), face.size());
+            lua_rawseti(L, -2, ++row);
+        }
+        record::trim(L, row + 1);
+        lua_pop(L, 1);
+        if (!scratch.kept()) lua_remove(L, -2);
+        scratch.release();
+    }
+    return 2;
+}
+
+bool manager_filter_category(const game::ChatFilterItem& item, int category) {
+    using Menu = game::ChatFilterMenu;
+    if (item.menu == Menu::Filters) {
+        const bool social = item.channel <= 8 || item.channel == 54; // fellowship
+        return category == (social ? 0 : kManagerOther);
+    }
+    if (category == static_cast<int>(Menu::Extended) && filter_group_parent(item.menu) == Menu::Extended) return true;
+    return category == static_cast<int>(item.menu);
+}
+
+bool manager_filter_joined(const game::ChatFilterItem& item, const ChatManagerView& view) {
+    return item.menu != game::ChatFilterMenu::ChatChannel ||
+           static_cast<std::size_t>(item.channel - game::kChatChannelFirstServer) < view.joined.size();
+}
+
+bool manager_filter_search(std::string_view text, std::string_view query) {
+    return query.empty() || std::search(text.begin(), text.end(), query.begin(), query.end(), [](char a, char b) {
+        return ascii_lower(a) == ascii_lower(b);
+    }) != text.end();
+}
+
+// received, available = hs.ChatManagerFilters(tab, serial, category, query[, receivedInto[, availableInto]]).
+// A query searches the complete catalog; a tab's presence here does not change which tab is up in a chat frame.
+int ChatManagerFilters(lua_State* L) {
+    UiHost& h = host(L);
+    const auto slot = luaL_checkinteger(L, 1);
+    const auto serial = luaL_checkinteger(L, 2);
+    const auto category = luaL_checkinteger(L, 3);
+    std::size_t length = 0;
+    const char* value = luaL_optlstring(L, 4, "", &length);
+    std::string_view query(value, length);
+    while (!query.empty() && std::isspace(static_cast<unsigned char>(query.front()))) query.remove_prefix(1);
+    while (!query.empty() && std::isspace(static_cast<unsigned char>(query.back()))) query.remove_suffix(1);
+    const auto& view = manager_lua_view(L, h);
+    const bool same_lists = lua_type(L, 5) == LUA_TTABLE && lua_rawequal(L, 5, 6);
+    record::push(L, 5, 0);
+    const int received = lua_gettop(L);
+    if (same_lists) lua_newtable(L);
+    else record::push(L, 6, 0);
+    const int available = lua_gettop(L);
+    std::array<lua_Integer, 2> rows{};
+    if (view.in_game && manager_tab_matches(slot, serial) && category >= 0 && category <= kManagerOther) {
+        for (const auto& item : game::chat_filter_items()) {
+            if ((!query.empty() || manager_filter_category(item, static_cast<int>(category))) &&
+                manager_filter_joined(item, view)) {
+                push_text(L, [&] { return filter_text(item, view.joined); });
+                std::size_t size = 0;
+                const char* name = lua_tolstring(L, -1, &size);
+                if (manager_filter_search(std::string_view(name, size), query)) {
+                    const int owner = manager().channel_map[item.channel];
+                    const bool here = owner == slot - 1;
+                    const auto row = ++rows[here ? 0 : 1];
+                    lua_pushvalue(L, here ? received : available);
+                    record::element(L, row, 5);
+                    manager_integer(L, "id", item.channel);
+                    record::text(L, "name", std::string_view(name, size));
+                    manager_integer(L, "window", wnd(owner).group);
+                    manager_integer(L, "tab", owner + 1);
+                    record::text(L, "destination", wnd(owner).name);
+                    lua_rawseti(L, -2, row);
+                    lua_pop(L, 1);
+                }
+                lua_pop(L, 1);
+            }
+        }
+    }
+    record::trim(L, rows[1] + 1);
+    lua_pushvalue(L, received);
+    record::trim(L, rows[0] + 1);
+    lua_pop(L, 1);
+    return 2;
+}
+
+std::string_view manager_string(lua_State* L, int arg) {
+    if (lua_type(L, arg) != LUA_TSTRING) return {};
+    std::size_t length = 0;
+    const char* s = lua_tolstring(L, arg, &length);
+    return {s, length};
+}
+
+std::optional<int> manager_int(lua_State* L, int arg, int min, int max) {
+    int numeric = 0;
+    const auto value = lua_tointegerx(L, arg, &numeric);
+    if (!numeric || value < min || value > max) return std::nullopt;
+    return static_cast<int>(value);
+}
+
+bool manager_set_format(lua_State* L, int slot, std::string_view action) {
+    auto format = chat_tabs::formatting(slot);
+    if (action == "format-standard") {
+        return chat_tabs::set_formatting(slot, {}) && chat_tabs::set_timestamps(slot, "off");
+    }
+    if (action == "format-compact") {
+        format.show_level = true;
+        format.class_label = chat_tabs::ClassLabel::Abbreviation;
+        format.class_color = true;
+        format.mentions = true;
+        format.tags = chat_tabs::ChannelTags::Short;
+        format.stamp_color = 0xa7b9d1;
+        return chat_tabs::set_formatting(slot, format) && chat_tabs::set_timestamps(slot, "24h-seconds");
+    }
+    if (action == "time") {
+        const auto time = manager_string(L, 4);
+        return std::any_of(std::begin(kTimestampOptions), std::end(kTimestampOptions),
+                           [time](const auto& candidate) { return candidate.value == time; }) &&
+            chat_tabs::set_timestamps(slot, time);
+    }
+    const bool on = lua_toboolean(L, 4) != 0;
+    if (action == "showLevel") format.show_level = on;
+    else if (action == "classColor") format.class_color = on;
+    else if (action == "mentions") format.mentions = on;
+    else if (action == "classLabel") {
+        const auto found = std::find(kManagerClassLabels.begin(), kManagerClassLabels.end(), manager_string(L, 4));
+        if (found == kManagerClassLabels.end()) return false;
+        format.class_label = static_cast<chat_tabs::ClassLabel>(found - kManagerClassLabels.begin());
+    } else if (action == "tags") {
+        const auto found = std::find(kManagerChannelTags.begin(), kManagerChannelTags.end(), manager_string(L, 4));
+        if (found == kManagerChannelTags.end()) return false;
+        format.tags = static_cast<chat_tabs::ChannelTags>(found - kManagerChannelTags.begin());
+    } else if (action == "stampColor") {
+        const auto rgb = manager_int(L, 4, 0, 0xffffff);
+        if (rgb) format.stamp_color = static_cast<std::uint32_t>(*rgb);
+        else if (lua_isnoneornil(L, 4)) format.stamp_color.reset();
+        else return false;
+    } else return false;
+    return chat_tabs::set_formatting(slot, format);
+}
+
+bool manager_set_channel(lua_State* L, int w, const ChatManagerView& view) {
+    const auto channel = manager_int(L, 4, 0, 20);
+    if (!channel) return false;
+    if (*channel == 20) {
+        const auto index = manager_int(L, 5, 0, static_cast<int>(view.joined.size()) - 1);
+        if (!index) return false;
+        set_default(w, *channel, *index, view.joined[static_cast<std::size_t>(*index)]);
+        return true;
+    }
+    for (const auto& item : game::chat_default_items()) {
+        if (!item.enabled || item.channel != *channel) continue;
+        set_default(w, *channel, 0, eqstr(item.eqstr));
+        return true;
+    }
+    return false;
+}
+
+bool manager_route_filter(lua_State* L, int w, const ChatManagerView& view) {
+    const auto id = manager_int(L, 4, 0, game::kChatChannelCount - 1);
+    if (!id) return false;
+    const bool on = lua_toboolean(L, 5) != 0;
+    for (const auto& item : game::chat_filter_items()) {
+        if (item.channel != *id || !manager_filter_joined(item, view)) continue;
+        const bool here = manager().channel_map[item.channel] == w;
+        if (here == on) return true;
+        if (w == 0 && !on) return false; // the main tab is the fallback, so a route there cannot be removed
+        toggle_channel(w, *id, filter_text(item, view.joined));
+        return true;
+    }
+    return false;
+}
+
+bool manager_tab_action(lua_State* L, std::string_view action, int slot, const ChatManagerView& view, int& result) {
+    const int w = slot - 1;
+    const bool on = lua_toboolean(L, 4) != 0;
+    if (action == "rename-tab") return chat_tabs::rename_tab(slot, manager_string(L, 4));
+    if (action == "close-tab") return chat_tabs::close(slot);
+    if (action == "move-tab") {
+        const auto destination = lua_tointeger(L, 4);
+        if (!manager_group_matches(destination, lua_tointeger(L, 5))) return false;
+        return chat_tabs::move(slot, static_cast<int>(destination));
+    }
+    if (action == "detach") {
+        if (!chat_tabs::detach(slot)) return false;
+        result = slot;
+        return true;
+    }
+    if (action == "reorder") {
+        const auto delta = manager_int(L, 4, -1, 1);
+        return delta && *delta != 0 && chat_tabs::reorder(slot, *delta);
+    }
+    if (action == "clear") {
+        if (!chat_tabs::clear(slot)) return false;
+        chat_tabs::settings_changed();
+        return true;
+    }
+    if (action == "always") {
+        set_locked(w, on);
+        return true;
+    }
+    if (action == "language") {
+        const auto language = manager_int(L, 4, 0, 31);
+        if (!language || !(view.languages & (std::uint32_t{1} << *language))) return false;
+        set_language(w, *language);
+        return true;
+    }
+    if (action == "channel") return manager_set_channel(L, w, view);
+    if (action == "font") {
+        const auto font = manager_int(L, 4, 0, static_cast<int>(ui::kChatFonts) - 1);
+        if (!font) return false;
+        if (wnd(w).font != *font) {
+            wnd(w).font = *font;
+            changed();
+        }
+        return true;
+    }
+    if (action == "face") {
+        const auto face = manager_string(L, 4);
+        auto name = font_face_name(face);
+        if (name.empty() && !face.empty()) return false;
+        if (wnd(w).face != name) {
+            wnd(w).face = std::move(name);
+            changed();
+        }
+        return true;
+    }
+    if (action == "scrollbar") return chat_tabs::set_scrollbar(slot, on);
+    if (action == "highlight") return chat_tabs::set_highlight(slot, on);
+    if (action == "color") {
+        if (lua_isnoneornil(L, 4)) return chat_tabs::set_color(slot, std::nullopt);
+        const auto rgb = manager_int(L, 4, 0, 0xffffff);
+        return rgb && chat_tabs::set_color(slot, static_cast<std::uint32_t>(*rgb));
+    }
+    if (action == "filter") return manager_route_filter(L, w, view);
+    return manager_set_format(L, slot, action);
+}
+
+bool manager_window_action(lua_State* L, UiHost& host, std::string_view action, int slot, int& result) {
+    if (action == "new-tab") {
+        result = chat_tabs::new_tab(slot, manager_string(L, 4));
+        return result != 0;
+    }
+    if (action == "rename-window") return chat_tabs::rename_group(slot, manager_string(L, 4));
+    if (action == "close-window") return chat_tabs::close_group(slot);
+    if (action == "combine-window") {
+        const auto destination = lua_tointeger(L, 4);
+        if (!manager_group_matches(destination, lua_tointeger(L, 5))) return false;
+        return chat_tabs::combine_into(slot, static_cast<int>(destination));
+    }
+    if (action == "size") {
+        const auto size = manager_int(L, 4, kChatTabFontMin, kChatTabFontMax);
+        if (!size || !host.set_layout_setting) return false;
+        set_chat_tab_font(host, slot, *size);
+        return true;
+    }
+    return false;
+}
+
+bool manager_global_action(lua_State* L, UiHost& host, std::string_view action, int& result) {
+    const bool on = lua_toboolean(L, 4) != 0;
+    if (action == "new-window") {
+        const int window = chat_tabs::new_window(manager_string(L, 4));
+        if (!window) return false;
+        result = chat_tabs::group(window).selected;
+        return true;
+    }
+    if (action == "tells") {
+        if (tell_windows_on() != on) set_tell_windows(on);
+        return true;
+    }
+    if (action == "melee" || action == "spells") {
+        const auto mode = manager_int(L, 4, 0, 2);
+        if (!mode) return false;
+        if (action == "melee") manager().hit_modes.fill(*mode);
+        else manager().spell_hit_modes.fill(*mode);
+        push_hit_modes();
+        changed();
+        return true;
+    }
+    auto* filters = host.chat_text_filters;
+    if (!filters) return false;
+    if (action == "text-enabled") {
+        filters->set_enabled(on);
+        return true;
+    }
+    if (action == "text-add") return filters->add(manager_string(L, 4));
+    if (action == "text-remove") return filters->remove(manager_string(L, 4));
+    return false;
+}
+
+// ok[, tab, serial] = hs.ChatManagerAction(action, slot, serial[, value[, extra]]).
+// The slot and serial identify a live group or logical tab, or zero on both for chat-wide actions.
+int ChatManagerAction(lua_State* L) {
+    UiHost& h = host(L);
+    const auto action = manager_string(L, 1);
+    const auto slot = luaL_checkinteger(L, 2);
+    const auto serial = luaL_checkinteger(L, 3);
+    const ChatManagerView* view = nullptr;
+    int result = 0;
+    bool ok = false;
+    plugin::cxx_guard(L, [&] {
+        view = &manager_view(h);
+        if (!view->in_game) return;
+        if (slot == 0 && serial == 0) ok = manager_global_action(L, h, action, result);
+        else if (action == "new-tab" || action == "rename-window" || action == "close-window" ||
+                 action == "combine-window" || action == "size") {
+            if (manager_group_matches(slot, serial))
+                ok = manager_window_action(L, h, action, static_cast<int>(slot), result);
+        } else if (manager_tab_matches(slot, serial)) {
+            ok = manager_tab_action(L, action, static_cast<int>(slot), *view, result);
+        }
+    });
+    lua_pushboolean(L, ok);
+    if (!ok || !result) return 1;
+    lua_pushinteger(L, result);
+    lua_pushinteger(L, wnd(result - 1).serial);
+    return 3;
+}
+
+struct ManagerPreviewRun {
+    std::string text;
+    std::uint32_t color = 0xebf0f7;
+    std::optional<std::uint32_t> background;
+};
+
+// Only the four trusted examples use this path. Their color tags come from the same formatter as the chat window.
+std::vector<ManagerPreviewRun> manager_preview_runs(std::string_view line) {
+    struct Style {
+        std::uint32_t foreground = 0xebf0f7;
+        std::optional<std::uint32_t> background;
+    };
+    std::vector<Style> styles(1);
+    std::vector<ManagerPreviewRun> runs;
+    auto append = [&](std::string_view text) {
+        if (text.empty()) return;
+        if (runs.empty() || runs.back().color != styles.back().foreground ||
+            runs.back().background != styles.back().background) {
+            runs.push_back({{}, styles.back().foreground, styles.back().background});
+        }
+        auto& plain = runs.back().text;
+        while (!text.empty()) {
+            if (text.starts_with("&lt;")) { plain += '<'; text.remove_prefix(4); }
+            else if (text.starts_with("&gt;")) { plain += '>'; text.remove_prefix(4); }
+            else if (text.starts_with("&amp;")) { plain += '&'; text.remove_prefix(5); }
+            else { plain += text.front(); text.remove_prefix(1); }
+        }
+    };
+    auto color = [](std::string_view tag, std::size_t at) -> std::optional<std::uint32_t> {
+        if (at == std::string_view::npos || at + 7 > tag.size()) return std::nullopt;
+        const char* digits = tag.data() + at + 1;
+        std::uint32_t rgb = 0;
+        const auto [end, error] = std::from_chars(digits, digits + 6, rgb, 16);
+        if (end != digits + 6 || error != std::errc()) return std::nullopt;
+        return rgb;
+    };
+    while (!line.empty()) {
+        const auto lt = line.find('<');
+        append(line.substr(0, lt));
+        if (lt == std::string_view::npos) break;
+        line.remove_prefix(lt);
+        const auto gt = line.find('>');
+        if (gt == std::string_view::npos) {
+            append(line);
+            break;
+        }
+        const auto tag = line.substr(1, gt - 1);
+        if (tag.starts_with("c ")) {
+            const auto foreground = tag.find('#');
+            Style style = styles.back();
+            style.foreground = color(tag, foreground).value_or(style.foreground);
+            if (foreground != std::string_view::npos)
+                if (const auto bg = color(tag, tag.find('#', foreground + 1))) style.background = bg;
+            styles.push_back(style);
+        } else if (tag == "/c" && styles.size() > 1) {
+            styles.pop_back();
+        }
+        line.remove_prefix(gt + 1);
+    }
+    return runs;
+}
+
+// rows = hs.ChatManagerPreview(tab, serial[, into]); each row is a list of {text, color, background} runs.
+int ChatManagerPreview(lua_State* L) {
+    UiHost& h = host(L);
+    const auto slot = luaL_checkinteger(L, 1);
+    const auto serial = luaL_checkinteger(L, 2);
+    core::LuaScratch<std::vector<std::vector<ManagerPreviewRun>>> scratch(L);
+    plugin::cxx_guard(L, [&] {
+        if (h.in_game && h.chat && manager_tab_matches(slot, serial))
+            for (const auto& line : chat_tabs::formatting_preview(static_cast<int>(slot)))
+                scratch->push_back(manager_preview_runs(line));
+    });
+    record::push(L, 3, 0);
+    lua_Integer row = 0;
+    for (const auto& line : *scratch) {
+        record::element(L, ++row, 0);
+        lua_Integer i = 0;
+        for (const auto& run : line) {
+            record::element(L, ++i, 3);
+            record::text(L, "text", run.text);
+            manager_integer(L, "color", run.color);
+            manager_color(L, "background", run.background);
+            lua_rawseti(L, -2, i);
+        }
+        record::trim(L, i + 1);
+        lua_rawseti(L, -2, row);
+    }
+    record::trim(L, row + 1);
+    scratch.release();
+    return 1;
+}
+
 // windows = hs.ChatWindows([into])   -- visible windows in slot order with slot, title (selected tab), windowTitle,
 // main, tells, tab (selected position, 1-based), select (a selection request), tellsIn (received tell count), and
 // ordered tabs with slot, title, unread, tell, scrollbar, flash, flashColor (RGB or nil), and highlighted (current phase).
@@ -1720,6 +2548,10 @@ int ChatWindows(lua_State* L) {
             lua_setfield(L, -2, "tell");
             lua_pushboolean(L, tab.scrollbar);
             lua_setfield(L, -2, "scrollbar");
+            // (it blinks with the clock: drawn again at its next toggle, until it stays lit)
+            if (const auto next = chat_tabs::highlight_next_change(tab.slot, now))
+                ui::lua::paint::note_redraw_in(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(*next)));
             lua_pushboolean(L, tab.highlight);
             lua_setfield(L, -2, "flash");
             if (tab.highlight_color) lua_pushinteger(L, *tab.highlight_color);
@@ -1749,6 +2581,7 @@ int ChatWindows(lua_State* L) {
 // false, add `lines` at the end and drop lines from the front until `count` are left. Else reset true and `lines`
 // are all of them, as without the last argument. The sixth argument opts in to a single STML entry per group.
 // That entry contains the disclosure link and, when open, all of the group's lines.
+// The seventh argument opts in to the tab's managed formatting. When stamps is nil, use the tab's timestamp format.
 int ChatText(lua_State* L) {
     UiHost& h = host(L);
     int w = up_window(L, 1);
@@ -1770,12 +2603,16 @@ int ChatText(lua_State* L) {
     }
     bool since = lua_toboolean(L, 5) != 0;
     bool groups = lua_toboolean(L, 6) != 0;
-    // bits 0..39 the last line's seq, 40..58 generation, 59 groups, 60 names, 61..62 timestamp format.
+    const bool managed = lua_toboolean(L, 7) != 0;
+    if (managed && lua_isnoneornil(L, 4)) stamps = tab_timestamps(w);
+    const auto style = managed ? c.formatting : chat_tabs::Formatting{};
+    // Bits 0..39 the last line's seq, 40..58 generation, 59 groups, 60 names, 61..62 timestamp format, 63 managed.
     // Keeping the format in the version invalidates the cached lines when the player changes it.
     constexpr std::uint64_t kSeqMask = (std::uint64_t{1} << 40) - 1, kGenMask = (std::uint64_t{1} << 19) - 1;
     auto version = static_cast<lua_Integer>((c.last & kSeqMask) | ((c.gen & kGenMask) << 40) |
                                             (std::uint64_t{groups} << 59) |
-                                            (std::uint64_t{names} << 60) | (static_cast<std::uint64_t>(stamps) << 61));
+                                            (std::uint64_t{names} << 60) | (static_cast<std::uint64_t>(stamps) << 61) |
+                                            (std::uint64_t{managed} << 63));
     int given = 0;
     lua_Integer held = lua_tointegerx(L, 2, &given);
     bool have = given && held == version; // before the result goes on the stack
@@ -1783,7 +2620,7 @@ int ChatText(lua_State* L) {
     if (have) return 1;
     // the lines after the script's (its version: the same generation and flags, a last line not past this one's)
     std::uint64_t after = 0;
-    bool append = since && given && held >= 0 &&
+    bool append = since && given &&
                   (static_cast<std::uint64_t>(held) >> 40) == (static_cast<std::uint64_t>(version) >> 40) &&
                   (static_cast<std::uint64_t>(held) & kSeqMask) <= (c.last & kSeqMask);
     if (append) after = (static_cast<std::uint64_t>(held) & kSeqMask) | (c.last & ~kSeqMask);
@@ -1801,10 +2638,10 @@ int ChatText(lua_State* L) {
             plugin::push_made(L, std::move(text)); // (out of this frame before the push: plugin/lua_keep.h)
             lua_rawseti(L, -2, ++i);
         };
-        if (l.group_messages.empty()) push(line_stml(l, l.text, names, stamps));
-        else if (groups) push(group_stml(l, stamps));
+        if (l.group_messages.empty()) push(line_stml(l, l.text, names, stamps, style));
+        else if (groups) push(group_stml(l, stamps, style));
         else
-            for (const auto& message : l.group_messages) push(line_stml(l, message, false, stamps));
+            for (const auto& message : l.group_messages) push(line_stml(l, message, false, stamps, style));
     }
     if (!since) return 2;
     lua_pushboolean(L, !append);
@@ -2449,11 +3286,16 @@ int ChatLink(lua_State* L) {
 
 } // namespace
 
-std::vector<UiHost::MenuRow> chat_context_rows(int tab) {
-    return valid_slot(tab) && used(tab - 1) ? chat_menu(tab - 1) : std::vector<UiHost::MenuRow>{};
+std::vector<UiHost::MenuRow> chat_context_rows(int tab, ChatMenuStyle style) {
+    return valid_slot(tab) && used(tab - 1) ? chat_menu(tab - 1, style) : std::vector<UiHost::MenuRow>{};
 }
 
 namespace chat_tabs {
+
+void settings_changed() {
+    ++manager().settings_revision;
+    core::ui_revision::bump(core::ui_revision::Source::Ui);
+}
 
 Group group(int host) {
     if (!group_used(host)) return {};
@@ -2609,6 +3451,14 @@ int combine(int host) {
     return moved;
 }
 
+bool combine_into(int source, int destination) {
+    if (source == destination || !group_used(source) || !group_used(destination)) return false;
+    sync_current_chat();
+    while (group_used(source)) move_tab(group_at(source).tabs.front(), source, destination);
+    save_manager();
+    return true;
+}
+
 bool rename_group(int host, std::string_view title) {
     if (!group_used(host) || !valid_title(title)) return false;
     group_at(host).name = title.substr(0, 64);
@@ -2658,6 +3508,7 @@ bool set_highlight(int tab, bool on) {
     c.flash = on;
     if (!on) c.unread_at.reset();
     if (!c.tell && manager().ini) save_window(*manager().ini, tab - 1);
+    settings_changed();
     return true;
 }
 
@@ -2667,6 +3518,7 @@ bool set_color(int tab, std::optional<std::uint32_t> rgb) {
     if (c.flash_color == rgb) return true;
     c.flash_color = rgb;
     if (!c.tell && manager().ini) save_window(*manager().ini, tab - 1);
+    settings_changed();
     return true;
 }
 
@@ -2676,7 +3528,69 @@ bool set_scrollbar(int tab, bool on) {
     if (c.scrollbar == on) return true;
     c.scrollbar = on;
     if (!c.tell && manager().ini) save_window(*manager().ini, tab - 1);
+    settings_changed();
     return true;
+}
+
+Formatting formatting(int tab) { return group_of(tab) ? wnd(tab - 1).formatting : Formatting{}; }
+
+bool set_formatting(int tab, const Formatting& style) {
+    if (!group_of(tab) || style.class_label < ClassLabel::Off || style.class_label > ClassLabel::FullName ||
+        style.tags < ChannelTags::Standard || style.tags > ChannelTags::Short ||
+        style.stamp_color.value_or(0) > 0xffffff) return false;
+    auto& window = wnd(tab - 1);
+    if (window.formatting == style) return true;
+    window.formatting = style;
+    window.gen = manager().next_gen++;
+    if (auto* ini = manager().ini) save_window(*ini, tab - 1);
+    settings_changed();
+    core::ui_revision::bump(core::ui_revision::Source::Chat);
+    return true;
+}
+
+std::string_view timestamps(int tab) {
+    return group_of(tab) ? timestamp_value(tab_timestamps(tab - 1)) : std::string_view("off");
+}
+
+bool set_timestamps(int tab, std::string_view value) {
+    if (!group_of(tab)) return false;
+    const auto format = timestamp_format(value);
+    if (value != timestamp_value(format) && value != "1") return false;
+    set_tab_timestamps(tab - 1, format);
+    return true;
+}
+
+std::vector<std::string> formatting_preview(int tab) {
+    if (!group_of(tab)) return {};
+    const int channel = wnd(tab - 1).channel;
+    const auto style = formatting(tab);
+    const auto stamps = tab_timestamps(tab - 1);
+    const auto row = [&](std::string_view name, std::string_view text, std::uint8_t level,
+                         std::uint8_t class_id, bool mention, int second, int minute) {
+        ui::ChatLine line;
+        if (name.empty()) {
+            line.text = text;
+            line.rgb = 0xa7b6c7;
+        } else {
+            line.rgb = 0xa9d7ac;
+            line.presentation.channel = channel == 7 || channel == 14 ? 7 : channel == 8 ? 8 : 0;
+            line.presentation.speaker = name;
+            line.presentation.body = text;
+            line.presentation.class_id = class_id;
+            line.presentation.level = level;
+            if (mention) line.presentation.mention = "Alden";
+            const char* verb = "tells the guild";
+            if (line.presentation.channel == 7) verb = "tells you";
+            else if (line.presentation.channel == 8) verb = "says";
+            line.text = std::format("{} {}, ‘{}’", name, verb, text);
+        }
+        return line_stml(line, line.text, false, stamps, style, 20 * 3600 + minute * 60 + second);
+    };
+    return {
+        row("Mira", "Alden, port to West Commons in five.", 65, 2, true, 5, 41),
+        row("Thalen", "Ready when you are.", 62, 8, false, 32, 41),
+        row("Fenwick", "I’ll meet you at the gate.", 0, 0, false, 8, 42),
+        row({}, "You have entered the Commonlands.", 0, 0, false, 18, 42)};
 }
 
 bool highlight_visible(int tab, double now) {
@@ -2685,6 +3599,15 @@ bool highlight_visible(int tab, double now) {
     if (!start) return false;
     const double elapsed = std::max(now - *start, 0.0);
     return elapsed >= 5.0 || static_cast<int>(elapsed * 2.0) % 2 == 0;
+}
+
+std::optional<double> highlight_next_change(int tab, double now) {
+    if (!group_of(tab)) return std::nullopt;
+    const auto start = wnd(tab - 1).unread_at;
+    if (!start) return std::nullopt;
+    const double elapsed = std::max(now - *start, 0.0);
+    if (elapsed >= 5.0) return std::nullopt; // lit for good
+    return (std::floor(elapsed * 2.0) + 1.0) / 2.0 - elapsed;
 }
 
 } // namespace chat_tabs
@@ -2731,16 +3654,22 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
     }
     if (s.history_restored || !host.chat || file.empty()) return;
     s.history_restored = true;
+    // Until the file is known to be whole and current, the next save writes it whole (save_chat_history).
+    s.history_appendable.clear();
+    s.history_saved_seq = 0;
+    core::file_writer().settle(file); // the lines appended at the last camp are in
     std::ifstream in(file);
     std::string line;
     if (!in || !std::getline(in, line) || (line != kHistoryHeader && line != kHistoryHeaderV1)) return;
     const bool timed = line == kHistoryHeader;
+    std::size_t records = 0; // the file's lines, to have it written whole again once the appends made it long
     const bool group_markers = timed;
     const int fields = timed ? 5 : 4;
     std::deque<ui::ChatLine> old;
     std::size_t group_begin = 0, group_count = 0;
     std::string group_title;
     while (std::getline(in, line)) {
+        ++records;
         if (group_markers && line.starts_with(kHistoryGroup)) {
             while (old.size() > kHistoryLines) old.pop_front();
             group_count = 0;
@@ -2801,7 +3730,13 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
             while (old.size() > kHistoryLines) old.pop_front();
     }
     while (old.size() > kHistoryLines) old.pop_front();
-    if (old.empty()) return;
+    // The appends go on in a current file that is not much longer than what it keeps; one an older client wrote, or
+    // one that grew past twice that (sessions that ended without a camp), is written whole at the next save.
+    const bool appendable = timed && records <= 2 * kHistoryLines;
+    if (old.empty()) {
+        if (appendable) s.history_appendable = file; // (the session's lines all to come)
+        return;
+    }
     ui::ChatLine mark;
     mark.text = std::string(kHistoryMark);
     mark.rgb = 0x8a8a8a; // grey
@@ -2817,6 +3752,10 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
     host.chat->revision += n + 1;
     auto& lines = host.chat->lines;
     for (std::size_t i = 0; i < lines.size(); ++i) lines[i].seq = host.chat->revision - lines.size() + i + 1;
+    if (appendable) {
+        s.history_appendable = file;
+        s.history_saved_seq = lines[n].seq; // the mark: the lines after it are this session's, not in the file
+    }
     trim_windows(*host.chat);
     while (lines.size() > host.chat->max_lines) lines.pop_front();
     log::info("chat history: {} lines from {}", n, file.string());
@@ -2831,46 +3770,85 @@ void UiApi::reload_chat_colors() {
     ++state().colors;
 }
 
+namespace {
+// A chat line's records in chat_history.txt (a group's marker and its messages).
+void format_history_line(std::string& out, const ui::ChatLine& l) {
+    if (l.restored && l.text == kHistoryMark && l.group_messages.empty()) return;
+    const auto write = [&](std::string_view text) {
+        out += std::to_string(static_cast<int>(l.channel));
+        out += '\t';
+        out += std::format("{:x}", l.rgb);
+        out += '\t';
+        out += std::to_string(l.color);
+        if (l.route >= 0) out += ':' + std::to_string(l.route);
+        out += '\t';
+        out += std::to_string(l.time);
+        out += '\t';
+        out += history_escape(l.peer);
+        out += '\t';
+        out += history_escape(text);
+        out += '\n';
+    };
+    if (l.group_messages.empty()) {
+        write(l.text);
+    } else {
+        out += kHistoryGroup;
+        out += std::to_string(l.group_messages.size());
+        out += '\t';
+        out += history_escape(l.text);
+        out += '\n';
+        for (const auto& message : l.group_messages) write(message);
+    }
+}
+} // namespace
+
 void save_chat_history(bool ending) {
+    // On the file thread (core/file_writer.h). While in the world only the lines that came since the last save are
+    // appended (none came: nothing is written); a camp or the end writes the file whole, its last kHistoryLines
+    // lines, which keeps it from growing.
     ChatState& s = state();
     UiHost* h = s.host;
     if (!h || !h->chat || s.history_file.empty() || h->chat->lines.empty()) return;
     const auto& lines = h->chat->lines;
-    std::size_t first = lines.size() > kHistoryLines ? lines.size() - kHistoryLines : 0;
-    std::filesystem::path tmp = s.history_file;
-    tmp += ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!out) return;
-        out << kHistoryHeader << '\n';
-        for (std::size_t i = first; i < lines.size(); ++i) {
-            const ui::ChatLine& l = lines[i];
-            if (l.restored && l.text == kHistoryMark && l.group_messages.empty()) continue;
-            const auto write = [&](std::string_view text) {
-                out << static_cast<int>(l.channel) << '\t' << std::format("{:x}", l.rgb) << '\t' << l.color;
-                if (l.route >= 0) out << ':' << l.route;
-                out << '\t' << l.time << '\t' << history_escape(l.peer) << '\t' << history_escape(text) << '\n';
-            };
-            if (l.group_messages.empty()) {
-                write(l.text);
-            } else {
-                out << kHistoryGroup << l.group_messages.size() << '\t' << history_escape(l.text) << '\n';
-                for (const auto& message : l.group_messages) write(message);
-            }
+    std::string out;
+    if (ending || s.history_appendable != s.history_file) {
+        const std::size_t first = lines.size() > kHistoryLines ? lines.size() - kHistoryLines : 0;
+        out += kHistoryHeader;
+        out += '\n';
+        for (std::size_t i = first; i < lines.size(); ++i) format_history_line(out, lines[i]);
+        core::file_writer().replace(s.history_file, std::move(out));
+        s.history_appendable = s.history_file;
+    } else {
+        // The lines after the last one saved (seq rises through the buffer; lines leave from anywhere in it).
+        auto from = lines.end();
+        while (from != lines.begin() && std::prev(from)->seq > s.history_saved_seq) --from;
+        for (auto it = from; it != lines.end(); ++it)
+            if (!it->restored) format_history_line(out, *it);
+        if (!out.empty()) {
+            core::file_writer().append(s.history_file, std::move(out));
+            core::file_writer().close(s.history_file); // (every 10 s at most: not held open between)
         }
     }
-    std::error_code ec;
-    std::filesystem::rename(tmp, s.history_file, ec);
-    if (ec) log::warn("chat history: {}", ec.message());
+    s.history_saved_seq = lines.back().seq;
     if (ending) s.history_restored = false;
 }
 
 // The chat state keeps the host it was last given: forget one that goes away (a test's, a closed session's), so the
 // user colours do not read through it later (a label's colour without an UiApi).
+void forget_chat_requests() {
+    ChatState& s = state();
+    s.take_focus.reset();
+    s.replace_focus = false;
+    s.focus_window = -1;
+    s.page = 0;
+    s.page_window = -1;
+}
+
 void chat_host_gone(const UiHost& host, const ui::UiIni& ini) {
     if (state().host == &host) {
         state().host = nullptr;
         state().colors_loaded = false;
+        forget_chat_requests(); // a key's request no window took goes with the chat it was for
     }
     if (manager().ini == &ini) manager().ini = nullptr; // the layout it pointed into goes with the API
 }
@@ -2976,6 +3954,22 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
         c.flash = num(key + "Highlight", 1) != 0;
         if (auto stamps = ini.get("ChatManager", key + "Timestamps"); stamps && !stamps->empty())
             c.timestamps = std::string(timestamp_value(timestamp_format(*stamps)));
+        auto& style = c.formatting;
+        style.show_level = num(key + "ShowLevel", 0) == 1;
+        style.class_color = num(key + "ClassColor", 0) == 1;
+        style.mentions = num(key + "HighlightMentions", 0) == 1;
+        const int class_label = num(key + "ClassLabel", 0);
+        if (class_label >= 0 && class_label <= static_cast<int>(chat_tabs::ClassLabel::FullName))
+            style.class_label = static_cast<chat_tabs::ClassLabel>(class_label);
+        const int tags = num(key + "ChannelTags", 0);
+        if (tags >= 0 && tags <= static_cast<int>(chat_tabs::ChannelTags::Short))
+            style.tags = static_cast<chat_tabs::ChannelTags>(tags);
+        if (const auto stamp_rgb = ini.get("ChatManager", key + "StampColor")) {
+            std::uint32_t value = 0;
+            const char* end = stamp_rgb->data() + stamp_rgb->size();
+            const auto [ptr, ec] = std::from_chars(stamp_rgb->data(), end, value);
+            if (ec == std::errc{} && ptr == end && value <= 0xffffff) c.formatting.stamp_color = value;
+        }
         if (auto face = ini.get("ChatManager", key + "FontFace")) c.face = font_face_name(*face);
         if (auto rgb = ini.get("ChatManager", key + "HighlightColor")) {
             std::uint32_t value = 0;
@@ -3038,17 +4032,20 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
 void request_chat_link_all(std::vector<std::string> tags) {
     if (tags.empty()) return;
     state().link_all = std::move(tags);
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
 }
 
 void request_chat_focus(const std::string& text) {
     ChatState& s = state();
     s.take_focus = s.take_focus.value_or(std::string()) + text;
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
     s.focus_window = -1;
 }
 
 void put_chat_input(const std::string& text) {
     ChatState& s = state();
     s.take_focus = text;
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
     s.replace_focus = true;
     s.focus_window = -1;
 }
@@ -3099,6 +4096,7 @@ void chat_history_key(bool older) {
     auto line = step_history(older);
     ChatState& s = state();
     s.take_focus = line.value_or(std::string());
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // (a request hs.ChatTakeFocus takes)
     s.replace_focus = line.has_value();
     s.focus_window = -1;
 }
@@ -3108,6 +4106,7 @@ void chat_page_key(int dir) {
     ChatState& s = state();
     s.page = dir < 0 ? -1 : 1;
     s.page_window = active_window();
+    core::ui_revision::bump(core::ui_revision::Source::Chat); // (the chat windows take it: hs.ChatPage)
 }
 
 bool set_active_chat_default(int channel, const std::string& name, int index) {
@@ -3213,6 +4212,8 @@ void register_chat_api(lua_State* L, UiHost& h) {
                                    {"ChatSetTabFlashColor", ChatSetTabFlashColor}, {"ChatSetTabScrollbar", ChatSetTabScrollbar},
                                    {"ChatTellWindows", ChatTellWindows}, {"ChatSetTellWindows", ChatSetTellWindows},
                                    {"ChatHitModes", ChatHitModes}, {"ChatSetHitMode", ChatSetHitMode},
+                                   {"ChatManagerState", ChatManagerState}, {"ChatManagerFilters", ChatManagerFilters},
+                                   {"ChatManagerAction", ChatManagerAction}, {"ChatManagerPreview", ChatManagerPreview},
                                    {"ChatMenu", ChatMenu},
                                    {nullptr, nullptr}};
     lua_pushlightuserdata(L, &h);

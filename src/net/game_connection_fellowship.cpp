@@ -58,7 +58,7 @@ bool GameConnection::handle_fellowship(const AppPacket& p) {
         return true;
     }
     if (p.opcode == kOpFellowshipInvite) {
-        if (auto invite = decode_fellowship_invite(p); invite && !fellowship_.active() && state_ == ConnectionState::InZone) {
+        if (auto invite = decode_fellowship_invite(p); invite && !fellowship_.active() && in_zone_before_exit()) {
             const auto it = world_.spawns.find(invite->inviter_id);
             // Handle_Opcode_0x62ab @0x667db0 shows no dialog when GetSpawnByID
             // fails, and leaves any earlier one alone. Extension beyond RoF2:
@@ -126,10 +126,10 @@ void GameConnection::fellowship_end() {
 }
 
 void GameConnection::fellowship_refresh_kits(bool available_only, std::uint32_t category_mask) {
-    if (state_ != ConnectionState::InZone || !fellowship_.active()) return;
+    if (!in_zone_before_exit() || !fellowship_.active()) return;
     const auto revision = fellowship_revision_;
     send_zone(encode_fellowship_kit_request(available_only, category_mask), true, [this, revision] {
-        return state_ == ConnectionState::InZone && fellowship_.active() && fellowship_revision_ == revision;
+        return in_zone_before_exit() && fellowship_.active() && fellowship_revision_ == revision;
     });
 }
 
@@ -142,7 +142,7 @@ void GameConnection::fellowship_destroy_camp() {
 }
 
 bool GameConnection::fellowship_request_allowed(FellowshipAction action, std::uint32_t target) const {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     if (action == FellowshipAction::Create) return !fellowship_.active();
     if (!fellowship_.active()) return false;
     const bool leader = fellowship_.is_leader(character_);
@@ -185,15 +185,15 @@ void GameConnection::answer_fellowship_invite(bool accept) {
     fellowship_invite_expires_ = 0;
     ++fellowship_revision_;
     const auto revision = fellowship_revision_;
-    if (accept && valid && state_ == ConnectionState::InZone && !fellowship_.active()) {
+    if (accept && valid && in_zone_before_exit() && !fellowship_.active()) {
         send_zone(encode_fellowship_request(FellowshipAction::Accept), true, [this, revision, expires] {
-            return state_ == ConnectionState::InZone && !fellowship_.active() && !fellowship_.invite &&
+            return in_zone_before_exit() && !fellowship_.active() && !fellowship_.invite &&
                 fellowship_revision_ == revision && session_now_ms() < expires;
         });
-    } else if (!accept && valid && state_ == ConnectionState::InZone) {
+    } else if (!accept && valid && in_zone_before_exit()) {
         // Send_Opcode_0x7121 @0x668710: the invitation dialog's no sends action 4.
         send_zone(encode_fellowship_request(FellowshipAction::Decline), true, [this, revision, expires] {
-            return state_ == ConnectionState::InZone && !fellowship_.invite &&
+            return in_zone_before_exit() && !fellowship_.invite &&
                 fellowship_revision_ == revision && session_now_ms() < expires;
         });
     }

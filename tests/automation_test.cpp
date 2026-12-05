@@ -53,7 +53,7 @@ struct AutomationHost {
     }
     ~AutomationHost() { automation->shutdown(); }
     void write(const std::string& name, const std::string& text) {
-        const fs::path file = world.dir / "data" / "scripts" / name;
+        const fs::path file = world.dir / "data" / "scripts" / "lua" / name;
         fs::create_directories(file.parent_path());
         std::ofstream(file, std::ios::binary) << text;
     }
@@ -306,6 +306,37 @@ TEST_CASE("Automation: a script holds autoskill off while it runs; stopping it l
     }
     CHECK(released);
     CHECK(h.automation->scripts().running("brief"));
+}
+
+TEST_CASE("Automation: scripts run from scripts/lua/, share scripts/lua_modules/, and have their own config folder") {
+    AutomationHost h;
+    const fs::path scripts = h.world.dir / "data" / "scripts";
+    fs::create_directories(scripts / "lua_modules");
+    std::ofstream(scripts / "lua_modules" / "sharedmod.lua", std::ios::binary) << "return {v = 5}\n";
+    std::ofstream(scripts / "plain.lua", std::ios::binary) << "print('[T] plain ran')\n"; // left in scripts/ itself
+    h.write("pathy/init.lua", R"(
+local mq = require('mq')
+local own = mq.configDir
+print('[T] config', mq.TLO.MacroQuest.Path('config')() == own, mq.TLO.MacroQuest.Path('resources')() == own)
+print('[T] parsed', mq.parse('${MacroQuest.Path[config]}') == own)
+print('[T] shared', require('sharedmod').v)
+)");
+    h.automation->frame();
+    CHECK_FALSE(h.automation->scripts().run("sharedmod", {}));
+    REQUIRE(h.automation->scripts().run("plain", {})); // moved into scripts/lua/ first
+    CHECK(fs::exists(scripts / "lua" / "plain.lua"));
+    CHECK_FALSE(fs::exists(scripts / "plain.lua"));
+    REQUIRE(h.automation->scripts().run("pathy", {}));
+    CHECK(fs::is_directory(scripts / "config" / "pathy")); // made as it started
+    h.automation->frame();
+    const auto chat = h.chat();
+    auto said = [&](const std::string& text) {
+        return std::any_of(chat.begin(), chat.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
+    };
+    CHECK(said("[T] config true true"));
+    CHECK(said("[T] parsed true"));
+    CHECK(said("[T] shared 5"));
+    CHECK(said("[T] plain ran"));
 }
 
 TEST_CASE("Automation: Lua publishes its own titled chat group") {

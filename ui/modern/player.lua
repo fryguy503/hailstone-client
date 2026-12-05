@@ -17,6 +17,7 @@ local C = T.color
 local WINDOW = "PlayerWindow"
 local ROLE_COLORS = { C.mana, C.accent, C.endurance }
 local CAST_H = 24 -- the cast bar's row (design pixels)
+local PARCEL_H = 17
 local CUSTOM_PLAYER_CAST_COLOR = UF.Color("#6652ab")
 local MANA_READOUT = "player.manaReadout"
 local ENDURANCE_READOUT = "player.enduranceReadout"
@@ -291,15 +292,16 @@ local OPTS = {
   size = function()
     prepareBody()
     local cfg = frame.custom
+    local parcelRow = frame.parcelLabel and PARCEL_H or 0
     if cfg then
       local xp = cfg.showXp ~= false or cfg.showAA ~= false
-      local h = frame.contentHeight + (xp and 25 or 0) + (frame.showCastBar and frame.castRow or 0)
+      local h = frame.contentHeight + (xp and 25 or 0) + (frame.showCastBar and frame.castRow or 0) + parcelRow
       local dock = frame.effectDock
       if dock then h = dock.side and math.max(h, dock.height) or h + dock.height + dock.spacing end
       return cfg.width, 2 * cfg.padding + h
     end
     local manaRow = frame.caster and frame.manaHeight + 3 or 0
-    return 300, 104 - ENDURANCE_H + frame.enduranceHeight + manaRow + (frame.showCastBar and frame.castRow or 0)
+    return 300, 104 - ENDURANCE_H + frame.enduranceHeight + manaRow + (frame.showCastBar and frame.castRow or 0) + parcelRow
   end,
   panelOpts = PANEL_OPTS,
   menu = function()
@@ -522,16 +524,32 @@ local function body(x, y, w, h, s)
       ui.EndTooltip()
     end
   end
+  local bottom = y + h - pad
+  if frame.parcelLabel then
+    bottom = bottom - PARCEL_H * s
+    local animation = frame.parcelWarning and "A_ParcelsOverLimitIcon" or "A_ParcelsIcon"
+    local tex, u0, v0, u1, v1, aw, ah = API.assets.Animation(animation)
+    if type(tex) == "userdata" then
+      local scale = s * math.min(28 / aw, 15 / ah)
+      local x0, x1, y1 = x + pad, x + pad + aw * scale, bottom + ah * scale
+      ui.DrawImage(tex, x0, bottom, x1, y1, u0, v0, u1, v1, 1, 1, 1, 1)
+      if (not cfg or cfg.tooltip ~= false) and ui.IsWindowHovered() and ui.IsMouseHoveringRect(x0, bottom, x1, y1) then
+        ui.SetTooltip(frame.parcelLabel)
+      end
+    else
+      T.Text(x + pad, bottom, frame.parcelLabel, frame.parcelWarning and C.danger or C.accent, T.font.small)
+    end
+  end
   if frame.castLayout then
     local castCfg, layout = frame.castCfg, frame.castLayout
     local inset = castCfg.padding * s
     local height = (layout.height + 2 * castCfg.padding) * s
-    local cx, cy = x + pad, y + h - pad - height
+    local cx, cy = x + pad, bottom - height
     UF.Panel(castCfg, cx, cy, layout.width * s + 2 * inset, height, s)
     Cast.Draw(castCfg, layout, cx + inset, cy + inset, s, "cast.player")
   elseif frame.showCastBar then
     local x0, x1 = x + pad, x + w - pad
-    local cy = y + h - pad - (frame.castRow - 2) * s
+    local cy = bottom - (frame.castRow - 2) * s
     local _, th = T.TextSize("Ag", T.font.tiny)
     local cast = frame.cast
     local pulse = frame.castCfg.showPulsingSongs and cast.pulsing
@@ -560,6 +578,10 @@ prepareBody = function()
   local cfg = frame.custom
   local manaFrac, _, manaRaw = API.character.Gauge(2)
   frame.caster, frame.manaFrac = manaRaw ~= -1, manaFrac
+  frame.parcelWarning = API.windows.ChildShown(WINDOW, "PW_ParcelsOverLimitIcon") == true
+  local parcelIcon = frame.parcelWarning and "PW_ParcelsOverLimitIcon" or "PW_ParcelsIcon"
+  local showParcel = frame.parcelWarning or API.windows.ChildShown(WINDOW, parcelIcon) == true
+  frame.parcelLabel = showParcel and API.windows.ChildTooltip(WINDOW, parcelIcon) or nil
   frame.manaReadout, frame.enduranceReadout = readoutMode(MANA_READOUT), readoutMode(ENDURANCE_READOUT)
   frame.manaHeight = READOUT_HEIGHT[frame.manaReadout] or MANA_H
   frame.enduranceHeight = READOUT_HEIGHT[frame.enduranceReadout] or ENDURANCE_H

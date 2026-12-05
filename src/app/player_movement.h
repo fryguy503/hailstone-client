@@ -15,6 +15,7 @@
 
 #include <glm/glm.hpp>
 
+#include "game/directed_motion.h"
 #include "game/mechanics/collision_movement.h"
 #include "game/mechanics/ladder.h"
 #include "game/mechanics/movement.h"
@@ -218,9 +219,20 @@ public:
     // A spell's push (HitBySpell: SpeedY/X/Z += table(heading) * push_back, push_up).
     void push(const glm::vec3& dv) { ctl_.body.velocity += dv; }
     void place(const glm::vec3& feet) {
+        fling_.reset();
         ctl_.body.feet = feet;
         ctl_.body.velocity = glm::vec3(0.0f);
         moved_by_hand();
+    }
+    // Discard motion and contact state tied to the old position while retaining the character's controls and air.
+    void correct_position(const glm::vec3& feet) {
+        place(feet);
+        ctl_.body.speed_run = ctl_.body.speed_heading = 0.0f;
+        ctl_.body.floor_height = feet.z;
+        ctl_.body.fall_start_z = game::mechanics::LandingSpawn::kNoFloor;
+        standing_on_ = carried_by_ = 0;
+        touching_switch_ = -1;
+        player_ceiling_.reset();
     }
     // A click on a ladder (Ladder_MountClickedLadder, app/player_ladder.cpp):
     // places the body on it. Returns false when nothing happened; `too_far`
@@ -273,6 +285,7 @@ public:
 
 private:
     game::mechanics::MovementController ctl_;
+    std::optional<game::FlingMotion> fling_;
     bool instant_mount_acceleration_ = false;
     game::mechanics::RegionSpawn feet_regions_; // CheckRegionChange's fields (+0x9c held flags, +0x2e1)
     game::mechanics::FeetWetness feet_wetness_; // the feet's region type (+0xa1) and its sound

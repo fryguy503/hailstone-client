@@ -100,9 +100,13 @@ ui.window("Bank", function()
     X.purse(ctx, rx0, cw)
     -- Auto-Bank (the cursor's item into the bank) and the shared bank's platinum
     ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(4) - wy)
-    local bw = (cw - T.px(10)) / 2
+    local bw = (cw - T.px(20)) / 3
     if T.button("##auto", "Auto-Bank", bw, T.px(60), { disabled = API.windows.ChildState(BW, "AutoButton") == false }, pad) then
       API.windows.ClickChild(BW, "AutoButton", "left")
+    end
+    ui.SameLine(0, T.px(10))
+    if T.button("##change", "Change", bw, T.px(60), { disabled = API.windows.ChildState(BW, "ChangeButton") == false }, pad) then
+      API.windows.ClickChild(BW, "ChangeButton", "left")
     end
     ui.SameLine(0, T.px(10))
     local shared = API.windows.Text(BW, P .. "SharedMoney0") or "0"

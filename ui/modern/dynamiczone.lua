@@ -28,6 +28,7 @@ local function leaderTools(s, btnH)
     { "DZ_Leader_InviteTask", "Invite Task",
       { tooltip = "Invite everyone in your shared task who is not in the expedition" } },
   }, btnH)
+  W.Button(WINDOW, "DZ_Leader_RemoveEveryone", "Remove Everyone...", { danger = true, height = btnH })
 end
 
 local function quitButton(s, btnH)
@@ -73,6 +74,10 @@ local function drawWindow(x, y, w, h, s)
     local membersH = math.min(math.max(rows, 2) * (lh + 4 * s) + lh + 12 * s, 170 * s)
     W.List(WINDOW, "DZ_MemberList", 0, membersH, { sortable = true })
     quitButton(s, btnH)
+    if API.windows.ChildShown(WINDOW, "DZ_FindSwitch") == true then
+      ui.SameLine()
+      W.Button(WINDOW, "DZ_FindSwitch", "Find Entrance", { height = btnH })
+    end
     if API.windows.ChildShown(WINDOW, "DZLeaderSection") == true then
       leaderTools(s, btnH)
     end
@@ -89,7 +94,8 @@ local function drawWindow(x, y, w, h, s)
     W.List(WINDOW, "DZ_TimerList", 0, 0, {
       sortable = true,
       filter = needle ~= "" and function(_, texts)
-        return ((texts[1] or "") .. " " .. (texts[2] or "")):lower():find(needle, 1, true) ~= nil
+        -- the expedition's and the event's names (the first column is the time left)
+        return ((texts[2] or "") .. " " .. (texts[3] or "")):lower():find(needle, 1, true) ~= nil
       end or nil,
       filterKey = needle,
     })

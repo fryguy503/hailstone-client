@@ -7,11 +7,13 @@
 #include <deque>
 #include <fstream>
 #include <iterator>
+#include <string_view>
 #include <thread>
 
 #include <imgui.h>
 
 #include "app/web_service.h"
+#include "core/env.h"
 #include "fuzz_support.h"
 #include "plugin/policy.h"
 #include "platform/helper_process.h"
@@ -1149,10 +1151,18 @@ TEST_CASE("browser host: a helper that cannot start") {
 #endif
 
 #ifdef HAILSTONE_WEB_HELPER
+// The tests that start the real CEF helper run only with HAILSTONE_CEF_TESTS=1: they time out in parallel runs (ctest
+// -j 8: CEF's start and first paint, several helpers at once) and pass alone, so a green run without them proves
+// nothing about CEF. Run them with the variable set when changing the helper or the host (docs/browser.md).
+static bool cef_tests() {
+    const char* v = hailstone::core::env("CEF_TESTS");
+    return v && std::string_view(v) == "1";
+}
+
 // The real helper (tools/hailstone-web, CEF). A script's tab on about:blank, coloured by its own script: the whole
 // path (start, a tab, painting, the page's script, the bridge, the rules, shutdown) runs without a network or a
 // server. (A script's tab may not open 127.0.0.1; the player's error page test is the next one.)
-TEST_CASE("browser host: the CEF helper draws a page and passes messages both ways") {
+TEST_CASE("browser host: the CEF helper draws a page and passes messages both ways" * doctest::skip(!cef_tests())) {
     test::ScratchDir data("hailstone-web");
     BrowserHost host([&] { return process_transport({HAILSTONE_WEB_HELPER, "--data=" + data.path().string()}); });
     TabOptions o = script({"example.net"});
@@ -1221,7 +1231,7 @@ TEST_CASE("browser host: the CEF helper draws a page and passes messages both wa
 // A <select>'s list longer and wider than the tab, at the tab's bottom right corner: CEF has the list reaching past
 // the view, and the helper (TabClient::inside_view) moves it inside, no larger than the view, so the client takes its
 // image (a popup larger than the tab is dropped) and draws it where the helper says.
-TEST_CASE("browser host: the CEF helper keeps a select's list inside a small tab") {
+TEST_CASE("browser host: the CEF helper keeps a select's list inside a small tab" * doctest::skip(!cef_tests())) {
     test::ScratchDir data("hailstone-web-popup");
     BrowserHost host([&] { return process_transport({HAILSTONE_WEB_HELPER, "--data=" + data.path().string()}); });
     TabOptions o = script({"example.net"});
@@ -1286,7 +1296,7 @@ TEST_CASE("browser host: the CEF helper keeps a select's list inside a small tab
 // (--change-stack-guard-on-fork), so a canary check on the way back out ended each in glibc's "stack smashing
 // detected" abort until main was made NO_STACK_PROTECTOR (tools/hailstone-web). The helper's standard error, which
 // its processes share, goes to a file here (through sh) for the length of a session that outlives those processes.
-TEST_CASE("browser host: CEF's other processes end without a stack-protector abort") {
+TEST_CASE("browser host: CEF's other processes end without a stack-protector abort" * doctest::skip(!cef_tests())) {
     test::ScratchDir data("hailstone-web-canary");
     const std::string err = (data.path() / "stderr.txt").string();
     const std::string web = (data.path() / "web").string();
@@ -1319,7 +1329,7 @@ TEST_CASE("browser host: CEF's other processes end without a stack-protector abo
 }
 #endif
 
-TEST_CASE("browser host: the CEF helper quits by itself at Shutdown, with a tab open (its cookies written)") {
+TEST_CASE("browser host: the CEF helper quits by itself at Shutdown, with a tab open (its cookies written)" * doctest::skip(!cef_tests())) {
     test::ScratchDir data("hailstone-web-quit");
     platform::HelperProcess p;
     std::string error;

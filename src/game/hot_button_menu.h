@@ -36,6 +36,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "game/hotbuttons.h"
 #include "game/inventory.h"
@@ -92,6 +94,27 @@ std::optional<HotButton> inventory_hot_button(const net::ItemSlot& slot, const n
 // button's GUID (the item's serial), else (no such serial: EQEmu gives an item a new serial in each zone) the first
 // with its item id, top-level slots in order, each bag's contents after the bag; never the cursor. Nullopt: none.
 std::optional<net::ItemSlot> hot_button_item_slot(const Inventory& inv, const HotButton& b);
+
+// Hailstone: hot_button_item_slot for buttons asked about every frame (the hot bars' cool-downs). A link's search
+// walks every item and bag, which with a few bars of clickies took a frame-time spike; a button's answer is kept while
+// the inventory's revision stays the same (its puts, takes, swaps, loads and clears: where an item is changes only
+// with them). The same answers as hot_button_item_slot. Stack counts are not kept: they change through
+// Inventory::at() without a revision.
+class HotButtonItemSlots {
+public:
+    std::optional<net::ItemSlot> find(const Inventory& inv, const HotButton& b);
+
+private:
+    struct Entry {
+        HotButtonType type = HotButtonType::None;
+        std::int32_t slot = 0, item_id = 0;
+        std::string guid;
+        std::optional<net::ItemSlot> at;
+    };
+    const Inventory* inv_ = nullptr;
+    std::uint64_t revision_ = 0;
+    std::vector<Entry> entries_;
+};
 
 // For the item resolved above, a link shows all carried stacks and a slot button shows its own stack.
 // Zero means there is no quantity to display.

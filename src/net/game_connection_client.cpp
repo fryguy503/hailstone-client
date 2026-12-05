@@ -39,19 +39,19 @@ bool GameConnection::client_info_command(std::string_view h, const std::string& 
     }
     if (h == "Cmd_leaverealestate") {
         // Cmd_leaverealestate @0x4df640: opcode 0x1da9 with 4 bytes the original leaves uninitialised (zero here).
-        if (state_ == ConnectionState::InZone) send_zone(AppPacket(kOpReLeave, std::vector<std::byte>(4)));
+        if (in_zone_before_exit()) send_zone(AppPacket(kOpReLeave, std::vector<std::byte>(4)));
         return true;
     }
     if (h == "Cmd_uptime") {
         // Cmd_uptime @0x4785b0: opcode 0x344f alone; the answer (decode_uptime) says how long the world and the zone
         // have been running. EQEmu has no such opcode and does not answer.
-        if (state_ == ConnectionState::InZone) send_zone(AppPacket(kOpUptime));
+        if (in_zone_before_exit()) send_zone(AppPacket(kOpUptime));
         return true;
     }
     if (h == "Cmd_servertransfer") {
         // Cmd_servertransfer @0x4e82d0: opcode 0x2b8e alone (the server list request of the server transfer; the
         // answer, 0x5824, is the server list window's). EQEmu has no such opcode and does not answer.
-        if (state_ == ConnectionState::InZone) send_zone(AppPacket(kOpServerTransfer));
+        if (in_zone_before_exit()) send_zone(AppPacket(kOpServerTransfer));
         return true;
     }
     if (h == "Cmd_report") {
@@ -153,10 +153,11 @@ void GameConnection::report_command(const std::string& args) {
     // Cmd_report @0x4eff50: no player: 12943; once per zone-in (0xddf640: 1, then 2; else 12945). The report is
     // "<player>|<our name>|<GetAllVisibleText>" cut at 0x2004 characters, as OP_Report; then 12944. Colour 0xf.
     if (args.empty()) return system(12943, {}, 0xf);
+    if (!in_zone_before_exit()) return;
     if (report_state_ != 1) return system(12945, {}, 0xf);
     report_state_ = 2;
     std::string text = args + "|" + character_ + "|" + (visible_chat_text_ ? visible_chat_text_() : std::string());
-    if (state_ == ConnectionState::InZone) send_zone(encode_report(std::move(text)));
+    send_zone(encode_report(std::move(text)), true, [this] { return in_zone_before_exit(); });
     system(12944, {args}, 0xf);
 }
 
@@ -164,7 +165,7 @@ void GameConnection::send_feedback(const std::string& text) {
     // CFeedbackWnd::WndNotification @0x667830, the Send button: with text, OP_Feedback (the name, the position and
     // heading, the text) and the text cleared; the window closes either way (Deactivate).
     const game::Spawn* me = world_.player();
-    if (!text.empty() && me && state_ == ConnectionState::InZone) {
+    if (!text.empty() && me && in_zone_before_exit()) {
         Feedback f;
         f.name = character_;
         glm::vec3 at = game::world_to_server(motion_known_ ? position_ : me->position);

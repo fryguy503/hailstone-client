@@ -46,7 +46,7 @@ local function labelPosition(x, y, w, h, labelW, labelH, s, inPlacement)
   local px, py = clamp(x, 0, maxX), clamp(preferredY, 0, maxY)
   if not inPlacement then return px, py end
 
-  local frame = ui.GetFrameCount()
+  local frame = ui.MemoFrame()
   if frame ~= labelFrame then labelFrame, labelCount = frame, 0 end
   local toolbar = state.placementRect
   local resultX, resultY = px, py

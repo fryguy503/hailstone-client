@@ -71,6 +71,19 @@ void ClientApp::update_market_hidden(bool in_game) {
         if (conn_->spawn_invisible(s, see_invisible)) market_hidden_.insert(id);
 }
 
+glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 base) const {
+    // Rider poses must be read after the actor draw. The eye height also covers a meshless skeleton.
+    std::optional<float> body_top;
+    std::optional<glm::vec3> seat;
+    if (actor_renderer_) {
+        if (auto model = actor_renderer_->model_for(spawn); model && model->bounds_max.z > model->bounds_min.z)
+            body_top = model->bounds_max.z * spawn.heights.model_scale +
+                       render::ActorRenderer::model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
+        if (glm::vec3 seated; actor_renderer_->drawn_rider_top(spawn.id, seated)) seat = seated;
+    }
+    return nameplate_head(base, body_top, spawn.heights.view_height - spawn.heights.avatar_height, seat);
+}
+
 void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
                                 VkExtent2D extent, float far_plane, float dt, double seconds) {
     plate_hits_.clear();
@@ -141,18 +154,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         // The head is straight above the spawn, so one farther across the ground than the names' range is out of it
         // whatever its height: passed over before its model is looked up (most of a busy zone, every frame).
         if (glm::distance(glm::vec2(base), glm::vec2(camera_.position)) > kNameplateRange) continue;
-        // Just above the model's head: its rest-pose top at the actor's scale above the model origin (the
-        // spawn's z, lowered for EQG models). Without a model: the eye (ViewHeight above the feet).
-        std::optional<float> body_top;
-        if (actor_renderer_)
-            // A meshless skeleton (bare IVM) has empty body bounds: no top, so the eye stands in.
-            if (auto model = actor_renderer_->model_for(s); model && model->bounds_max.z > model->bounds_min.z)
-                body_top = model->bounds_max.z * s.heights.model_scale +
-                           render::ActorRenderer::model_z_offset(*model, s.heights.model_scale, world.height_tables.get());
-        // A rider sits on its mount's seat bone, well above its spawn's place: its head from there.
-        std::optional<glm::vec3> seat;
-        if (glm::vec3 seated; actor_renderer_ && actor_renderer_->drawn_rider_top(id, seated)) seat = seated;
-        const glm::vec3 head = nameplate_head(base, body_top, s.heights.view_height - s.heights.avatar_height, seat);
+        const glm::vec3 head = actor_nameplate_head(s, base);
         const float head_distance = glm::distance(head, camera_.position);
         if (!std::isfinite(head_distance) || head_distance > kNameplateRange) continue;
         glm::vec4 clip = view_proj * glm::vec4(head, 1.0f);
@@ -226,7 +228,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             }
         }
         plate.lines.resize(line_count);
-        plate.color = s.is_corpse ? IM_COL32(170, 170, 170, 255) : s.is_npc ? IM_COL32(255, 220, 120, 255) : IM_COL32(140, 190, 255, 255);
+        const bool npc_colour = s.is_npc || s.npc_name;
+        plate.color = s.is_corpse ? IM_COL32(170, 170, 170, 255)
+                    : npc_colour ? IM_COL32(255, 220, 120, 255) : IM_COL32(140, 190, 255, 255);
         // Hailstone (option con_name_colour, a deliberate difference; docs/graphics.md "Name plates"): an NPC's name takes
         // its consider colour, as the target plate below does. Off: this client's yellow (neither is the original's tint).
         if (auto rgb = game::npc_name_colour(s, conn_->player_status().level, conn_->pvp_rules(), con_name_colour_))
@@ -235,7 +239,10 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         if (auto rgb = game::mercenary_name_colour(s))
             plate.color = IM_COL32((*rgb >> 16) & 0xff, (*rgb >> 8) & 0xff, *rgb & 0xff, 255);
         if (plate.target) {
-            const std::uint32_t rgb = game::con_rgb(game::con_level(s, conn_->player_status().level, conn_->pvp_rules()));
+            const int player_level = conn_->player_status().level;
+            const auto con = s.npc_name && !s.is_corpse ? game::standard_con(s.level, player_level)
+                                                              : game::con_level(s, player_level, conn_->pvp_rules());
+            const std::uint32_t rgb = game::con_rgb(con);
             plate.color = IM_COL32((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff, 255);
         }
         // PlayerClient::SetNameSpriteTint @0x58bf00: a GM's name is green (game::gm_name_colour). The original fades
@@ -375,22 +382,48 @@ void ClientApp::register_ui_api(lua_State* L) { ui_api_->register_functions(L); 
 void ClientApp::sync_item_preview() {
     sync_item_preview(previews_[0], conn_ ? &conn_->item_preview() : nullptr);
     sync_item_preview(previews_[1], conn_ ? &conn_->marketplace().preview : nullptr);
+    auto& dye = previews_[UiHost::kArmorDyePreviewView];
+    if (dye.view && dye.view->has_subject() && !ui_host_.armor_dye_draft) dye.view->clear_subject();
+}
+
+bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
+    if (slot.view) return true;
+    if (!actor_library_) return false;
+    try {
+        slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
+        return true;
+    } catch (const std::exception& e) {
+        log::warn("3D preview unavailable: {}", e.what());
+        return false;
+    }
 }
 
 void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::ItemPreview* ip) {
-    if (!ip || !ip->open || !ip->show || !ip->item) {
+    if (!ip || !ip->open || !ip->show || (!ip->item && !ip->actor)) {
         if (slot.view) slot.view->clear_subject();
         slot.serial = 0xffffffffu;
         return;
     }
-    if (!slot.view) {
-        if (!actor_library_) return;
-        try {
-            slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
-        } catch (const std::exception& e) {
-            log::warn("item preview unavailable: {}", e.what());
+    if (!ensure_preview_view(slot)) return;
+    if (ip->actor) {
+        if (ip->serial == slot.serial) return;
+        slot.serial = ip->serial;
+        if (!actor_renderer_) {
+            slot.view->clear_subject();
             return;
         }
+        const auto& actor = *ip->actor;
+        auto choice = actor_renderer_->choose_model(actor);
+        if (!choice.model) {
+            slot.view->clear_subject();
+            return;
+        }
+        auto look = game::drawn_appearance(actor.appearance, actor.race);
+        game::resolve_new_armor_filter(look, hero_forge_filter());
+        auto mesh = slot.view->library().dress(*choice.model, look);
+        slot.view->set_subject(choice.model, std::move(mesh), actor.heights.model_scale, 0.0f);
+        slot.view->play_spell_effect(ip->effect, actor.heights.avatar_height);
+        return;
     }
     const game::Spawn* me = conn_->world().player();
     // 0x577700: on a copy of the player (0x5769a0) or the item's own model (0x577440); built again for a
@@ -414,6 +447,31 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
     }
 }
 
+bool ClientApp::sync_armor_dye_preview(PreviewSlot& slot) {
+    const auto draft = ui_host_.armor_dye_preview();
+    const auto* me = conn_ ? conn_->world().player() : nullptr;
+    if (!draft || !me || !actor_renderer_) {
+        if (slot.view && slot.view->has_subject()) slot.view->clear_subject();
+        return false;
+    }
+
+    auto look = game::drawn_appearance(*draft, me->race);
+    game::resolve_new_armor_filter(look, hero_forge_filter());
+    const float scale = me->heights.model_scale;
+    auto choice = actor_renderer_->choose_model(*me);
+    if (!choice.model || !ensure_preview_view(slot)) {
+        if (slot.view && slot.view->has_subject()) slot.view->clear_subject();
+        return false;
+    }
+    if (slot.view->has_subject(*choice.model) && look == slot.look && scale == slot.scale) return true;
+
+    slot.look = look;
+    slot.scale = scale;
+    auto mesh = slot.view->library().dress(*choice.model, look);
+    slot.view->set_subject(choice.model, std::move(mesh), scale, 0.0f, false, ItemPreviewView::SubjectUpdate::ArmorDye);
+    return true;
+}
+
 void ClientApp::update_ui_host() {
     UiHost& h = ui_host_;
     h.conn = conn_.get();
@@ -421,11 +479,12 @@ void ClientApp::update_ui_host() {
     h.real_frame_ms = perf_ui_.real_frame_ms();
     if (!h.item_preview_image) {
         h.item_preview_image = [this](int w, int ht, int view) -> void* {
-            auto& slot = previews_[view == 1 ? 1 : 0];
+            auto& slot = previews_[static_cast<std::size_t>(view)];
+            if (view == UiHost::kArmorDyePreviewView && !sync_armor_dye_preview(slot)) return nullptr;
             return slot.view ? slot.view->image(w, ht) : nullptr;
         };
         h.item_preview_control = [this](std::string_view what, float x, float y, int view) {
-            auto& slot = previews_[view == 1 ? 1 : 0];
+            auto& slot = previews_[static_cast<std::size_t>(view)];
             if (slot.view) slot.view->control(what, x, y);
         };
         // Send_OP_ItemPreviewRequest @0x6ffc20 by item id (the guild bank's Alt right click, sub_0067cb80).

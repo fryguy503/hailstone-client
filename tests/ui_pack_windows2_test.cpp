@@ -1786,11 +1786,22 @@ TEST_CASE("UI packs (modern): the spell book's Memorize replaces the spell of a 
     }
 }
 
-TEST_CASE("UI packs: the inventory appearance control opens Set Appearance") {
-    for (const std::string_view pack : {"modern", "gamepad"}) {
+TEST_CASE("UI packs: inventory buttons open appearance and armor dye") {
+    struct Control {
+        const char* modern_id;
+        const char* gamepad_id;
+        const char* screen;
+        const char* modern_window;
+        const char* gamepad_window;
+    };
+    constexpr Control appearance{"##IW_FacePick", "##facepick", "PlayerCustomizationWnd",
+                                 "###modern.PlayerCustomizationWnd", "Set Appearance"};
+    constexpr Control dye{"##IW_Tinting", "##IW_Tinting", "BodyTintWnd", "###modern.BodyTintWnd", "Armor Dye"};
+    auto check_control = [](std::string_view pack, const Control& control) {
         INFO(pack);
+        INFO(control.screen);
         const bool gamepad = pack == "gamepad";
-        hailstone::test::ScratchDir scratch("ui_pack_inventory_appearance");
+        hailstone::test::ScratchDir scratch("ui_pack_inventory_customization");
         const auto dir = scratch.path();
         const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui";
         fs::create_directories(dir / "game");
@@ -1807,14 +1818,24 @@ TEST_CASE("UI packs: the inventory appearance control opens Set Appearance") {
             REQUIRE(rig.to_zone());
             Session s(dir, std::string(pack));
             s.host.conn = &rig.conn;
+            int preview_requests = 0;
+            s.host.item_preview_image = [&](int width, int height, int view) -> void* {
+                CHECK(view == app::UiHost::kArmorDyePreviewView);
+                CHECK(width > 0);
+                CHECK(height > 0);
+                ++preview_requests;
+                return nullptr; // the headless UI has no GPU texture
+            };
             auto* L = s.lua.state();
+            lua_pushstring(L, gamepad ? control.gamepad_id : control.modern_id);
+            lua_setglobal(L, "inventoryControlId");
             REQUIRE(luaL_dostring(L, R"lua(
 local invisible = ui.InvisibleButton
 ui.InvisibleButton = function(id, ...)
   local clicked = invisible(id, ...)
-  if id == "##IW_FacePick" or id == "##facepick" then
+  if id == inventoryControlId then
     local x0, y0, x1, y1 = ui.GetItemRect()
-    appearanceButton = {ui.GetItemID(), (x0 + x1) / 2, (y0 + y1) / 2}
+    inventoryControl = {ui.GetItemID(), (x0 + x1) / 2, (y0 + y1) / 2}
   end
   return clicked
 end
@@ -1822,8 +1843,9 @@ end
             s.api.show("TipWindow", false);
             s.api.show("InventoryWindow", true);
             s.frames(30); // past the gamepad's settling time after inventory takes focus
-            CHECK_FALSE(s.api.shown("PlayerCustomizationWnd"));
-            REQUIRE(luaL_dostring(L, "return table.unpack(assert(appearanceButton))") == LUA_OK);
+            CHECK_FALSE(s.api.shown(control.screen));
+            CHECK(preview_requests == 0);
+            REQUIRE(luaL_dostring(L, "return table.unpack(assert(inventoryControl))") == LUA_OK);
             const auto button_id = static_cast<ImGuiID>(lua_tointeger(L, -3));
             const auto x = static_cast<float>(lua_tonumber(L, -2));
             const auto y = static_cast<float>(lua_tonumber(L, -1));
@@ -1849,12 +1871,29 @@ end
             }
             s.frames(2);
             CHECK(s.api.shown("InventoryWindow"));
-            CHECK(s.api.shown("PlayerCustomizationWnd"));
-            auto* appearance = ImGui::FindWindowByName(gamepad ? "Set Appearance" : "###modern.PlayerCustomizationWnd");
-            CHECK((appearance && appearance->Active));
+            CHECK(s.api.shown(control.screen));
+            auto* dialog = ImGui::FindWindowByName(gamepad ? control.gamepad_window : control.modern_window);
+            CHECK((dialog && dialog->Active));
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            if (std::string_view(control.screen) == "BodyTintWnd") {
+                CHECK(preview_requests > 0);
+                CHECK(s.api.click_child("InventoryWindow", "IW_Tinting"));
+                CHECK(s.api.shown(control.screen));
+                s.api.show("InventoryWindow", false);
+                CHECK(s.api.shown(control.screen));
+                s.api.show(control.screen, false);
+                const int previous_requests = preview_requests;
+                s.frames(2);
+                CHECK(preview_requests == previous_requests);
+            } else {
+                CHECK(preview_requests == 0);
+            }
         }
         ImGui::DestroyContext(ctx);
+    };
+    for (const std::string_view pack : {"modern", "gamepad"}) {
+        check_control(pack, appearance);
+        check_control(pack, dye);
     }
 }
 

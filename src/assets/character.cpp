@@ -26,6 +26,7 @@
 
 #include "assets/eqg_character.h"
 #include "assets/item_model_hooks.h"
+#include "assets/mesh_tangents.h"
 #include "assets/wld_particles.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -373,6 +374,47 @@ bool dressed_bounds(const CharacterModel& model, const CharacterMesh& mesh, glm:
         add(glm::vec3((on_bone ? frames[static_cast<std::size_t>(e.bone)] * e.local : e.local)[3]));
     }
     return true;
+}
+
+void add_character_tangents(const CharacterModel& model, CharacterMesh& mesh) {
+    if (mesh.vertices.empty() || mesh.indices.empty() || !mesh_tangents_enabled()) return;
+    std::vector<glm::mat4> palette;
+    if (const AnimationClip* rest = model.clip(""))
+        model.sample(*rest, 0.0f, false, palette);
+    else
+        palette.assign(model.parents.size(), glm::mat4(1.0f));
+    model.skin(palette);
+    if (!mesh.append_skin_bones(palette)) palette.resize(model.parents.size());
+    const std::size_t n = mesh.vertices.size();
+    std::vector<glm::mat3> skins(n);
+    std::vector<glm::vec3> positions(n), normals(n);
+    std::vector<glm::vec2> uvs(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const SkinnedVertex& v = mesh.vertices[i];
+        glm::mat4 skin(0.0f);
+        bool any = false;
+        for_each_influence(v, palette.size(), [&](std::size_t b, float w) {
+            skin += palette[b] * w;
+            any = true;
+        });
+        if (!any) skin = glm::mat4(1.0f);
+        skins[i] = glm::mat3(skin);
+        positions[i] = glm::vec3(skin * glm::vec4(v.position, 1.0f));
+        normals[i] = skins[i] * v.normal; // as actor.vert turns the normal
+        uvs[i] = v.uv;
+    }
+    const auto tangents = mesh_tangents(positions, normals, uvs, mesh.indices);
+    for (std::size_t i = 0; i < n; ++i) {
+        glm::vec4 out(0.0f);
+        const float det = glm::determinant(skins[i]);
+        if (tangents[i].w != 0.0f && std::isfinite(det) && std::abs(det) > 1e-12f) {
+            const glm::vec3 local = glm::inverse(skins[i]) * glm::vec3(tangents[i]);
+            const float len = glm::length(local);
+            // actor.vert turns the handedness again by its own skin's determinant.
+            if (len > 0.0f && std::isfinite(len)) out = glm::vec4(local / len, det < 0.0f ? -tangents[i].w : tangents[i].w);
+        }
+        mesh.vertices[i].tangent = out;
+    }
 }
 
 float dressed_reach(const CharacterModel& model, const CharacterMesh& mesh) {

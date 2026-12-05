@@ -10,19 +10,45 @@ local K = dofile("lib/dialogs_kit.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "BodyTintWnd"
+local PREVIEW = "armor_dye"
 
 -- { the slot's name in the ScreenIDs, the name shown }
 local SLOTS = { { "Head", "Head" }, { "Chest", "Chest" }, { "Arms", "Arms" }, { "ForeArm", "Wrists" },
   { "Hands", "Hands" }, { "Legs", "Legs" }, { "Feet", "Feet" } }
 
 local WINDOW_OPTS = {
-  size = function() return 300, 380 end,
-  resizable = { 240, 320 },
+  size = function() return 510, 382 end,
+  resizable = { 425, 340 },
 }
+local function drawPreview(x, y, w, h, s)
+  K.Caption("Preview")
+  local _, top = ui.GetCursorScreenPos()
+  local height = math.max(y + h - top, 16)
+  ui.DrawRectFilled(x, top, x + w, top + height, 0, 0, 0, 0.25, 6 * s)
+  local tex = API.preview.Image(w, height, PREVIEW)
+  -- The caption's new line went back to the window's left edge: the items below belong over the preview.
+  ui.SetCursorScreenPos(x, top)
+  if not tex then
+    K.Caption("Model unavailable")
+    return
+  end
+  ui.DrawImage(tex, x, top, x + w, top + height, 0, 0, 1, 1)
+  ui.InvisibleButton("##armorPreview", w, height)
+  if ui.IsItemActive() then
+    local io = ui.GetIO()
+    API.preview.Control("rotate", io.mouseDX * 0.01, -io.mouseDY * 0.01, PREVIEW)
+  elseif ui.IsItemHovered() then
+    ui.SetTooltip("Drag to turn")
+  end
+end
+
 local function drawWindow(x, y, w, h, s)
+  local previewW = w * 0.4
+  local tableW = w - previewW - 12 * s
   local bh = K.ButtonH(s)
   local _, lh = ui.CalcTextSize("Ag")
   -- the brush
+  local contentX, contentY = ui.GetCursorScreenPos()
   local br, bg, bb = K.Tint(WINDOW, "TINT_CurBrushBtn")
   if K.Swatch("##brush", br, bg, bb, 30 * s, s, { width = 54 * s, tooltip = "Choose the brush's color" }) then
     API.windows.ClickChild(WINDOW, "TINT_CurBrushBtn", "left")
@@ -37,7 +63,7 @@ local function drawWindow(x, y, w, h, s)
   local rowH = math.max(lh + 8 * s, 22 * s)
   local listH = -(K.FooterH(s) + lh + 8 * s)
   local flags = ui.TableFlags.RowBg | ui.TableFlags.ScrollY | ui.TableFlags.SizingStretchProp
-  if ui.BeginTable("##tints", 4, flags, 0, listH) then
+  if ui.BeginTable("##tints", 4, flags, tableW, listH) then
     ui.TableSetupScrollFreeze(0, 1)
     ui.TableSetupColumn("Slot", ui.TableColumnFlags.WidthStretch, 1.0)
     ui.TableSetupColumn("Now", ui.TableColumnFlags.WidthStretch, 1.0)
@@ -59,7 +85,9 @@ local function drawWindow(x, y, w, h, s)
       end
       ui.TableNextColumn()
       local dr, dg, db = K.Tint(WINDOW, dye)
-      if K.Swatch("##" .. dye, dr, dg, db, rowH - 4 * s, s,
+      if API.windows.ChildState(WINDOW, dye) == false then
+        K.Caption("Empty")
+      elseif K.Swatch("##" .. dye, dr, dg, db, rowH - 4 * s, s,
           { width = ui.GetContentRegionAvail(), tooltip = "Its new dye (" .. K.Hex(dr, dg, db) .. "); click to paint it with the brush" }) then
         API.windows.ClickChild(WINDOW, dye, "left")
       end
@@ -73,6 +101,7 @@ local function drawWindow(x, y, w, h, s)
     end
     ui.EndTable()
   end
+  local _, footerY = ui.GetCursorScreenPos()
   -- reagents
   local need = W.Text(WINDOW, "TINT_ReagentsNeeded")
   K.Caption(need ~= "" and need or "Reagents Needed: 0")
@@ -85,6 +114,9 @@ local function drawWindow(x, y, w, h, s)
     { "TINT_ResetBodytTint", "Reset", { tooltip = "Forget the changes" } },
     { "TINT_SaveTint", "Save Dye", { primary = true, tooltip = "Dye the marked slots (a Vial of Prismatic Dye each)" } },
   }, bh)
+  local previewX = contentX + tableW + 12 * s
+  ui.SetCursorScreenPos(previewX, contentY)
+  drawPreview(previewX, contentY, previewW, footerY - contentY - 4 * s, s)
 end
 
 ui.window("Body Tint", function()

@@ -73,7 +73,7 @@ const Spawn* find(const WorldState& w, std::uint32_t id) {
 bool is_banner_race(std::uint32_t race) { return race == 586 || (race >= 553 && race <= 557); }
 
 bool is_targetable(const Spawn& s) {
-    return s.targetable && !s.has_property(11) &&
+    return !s.removal_pending && s.targetable && !s.has_property(11) &&
            !(s.has_property(100) && (s.has_property(101) || s.has_property(103)));
 }
 
@@ -209,7 +209,8 @@ std::optional<std::uint32_t> target_key_command(TargetManager& tm, int command, 
     if (command == 343) { // TOGGLETWOTARGETS: the target and the one before it swap
         const std::uint32_t before = tm.previous;
         if (current != 0) tm.previous = current;
-        if (before == 0 || !find(world, before) || before == current) return std::nullopt;
+        const Spawn* previous = before != 0 ? find(world, before) : nullptr;
+        if (!previous || previous->removal_pending || before == current) return std::nullopt;
         return before;
     }
     std::int32_t mode;

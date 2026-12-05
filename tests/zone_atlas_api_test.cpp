@@ -3,6 +3,7 @@
 // exits and the walk through one, another zone's map.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -10,11 +11,17 @@
 
 #include <imgui.h>
 #include <lua.hpp>
+#include <zlib.h>
 
 #include "app/lua_ui.h"
+#include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "game/zone_names.h"
+#include "mock_server/harness.h"
 #include "mq_test_world.h"
+#include "net/movement_packets.h"
+#include "net/packet_io.h"
+#include "net/zone_guide_packets.h"
 #include "net/zone_link_packets.h"
 #include "scratch_dir.h"
 
@@ -47,6 +54,68 @@ std::string links_file_text(const fs::path& p) {
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
+}
+
+net::AppPacket find_catalog() {
+    ByteWriter w;
+    w.le<std::uint32_t>(1);
+    w.le<std::uint32_t>(541);
+    net::detail::write_cstring(w, "Ferry Landing");
+    net::detail::write_cstring(w, "Outbound ferry");
+    return {net::kOpFindLocationCatalog, w.take()};
+}
+
+net::AppPacket find_connections() {
+    ByteWriter w;
+    w.le<std::uint32_t>(1);
+    w.le<std::uint32_t>(7);
+    w.le<std::uint32_t>(0);
+    w.le<std::uint32_t>(0x10203040);
+    w.le<std::uint32_t>(2);
+    w.le<std::uint32_t>(1);
+    w.f32(12);
+    w.f32(54);
+    w.f32(3);
+    return {net::kOpFindZoneConnections, w.take()};
+}
+
+net::AppPacket fixture_guide() {
+    ByteWriter body;
+    const auto string = [&](std::string_view text) {
+        body.le(static_cast<std::uint32_t>(text.size()));
+        body.fixed_string(text, text.size());
+    };
+    body.zeros(8); // the first two label tables
+    body.le<std::uint32_t>(1);
+    body.le<std::int32_t>(3);
+    string("Boat");
+    body.le<std::uint32_t>(3);
+    const auto write = [&](std::uint32_t id, std::string_view name, std::initializer_list<net::ZoneGuideExit> exits) {
+        body.le(id);
+        string(name);
+        body.zeros(12);
+        body.le<std::uint32_t>(16);
+        body.le<std::uint32_t>(1);
+        body.le<std::uint16_t>(0);
+        body.le(static_cast<std::uint32_t>(exits.size()));
+        for (const auto& exit : exits) {
+            body.le(exit.destination);
+            body.le(exit.transfer);
+            body.le(exit.expansions);
+        }
+    };
+    write(3, "Port", {});
+    write(1, "Town", {{2, 3, 0}, {3, 3, 8}});
+    write(2, "Island", {{3, -1, 0}});
+    auto compressed_size = compressBound(static_cast<uLong>(body.size()));
+    std::vector<std::byte> compressed(compressed_size);
+    REQUIRE(compress(reinterpret_cast<Bytef*>(compressed.data()), &compressed_size,
+                     reinterpret_cast<const Bytef*>(body.data().data()), static_cast<uLong>(body.size())) == Z_OK);
+    compressed.resize(compressed_size);
+    ByteWriter packet;
+    packet.le(static_cast<std::uint32_t>(body.size()));
+    packet.bytes(compressed);
+    return {net::kOpZoneGuideData, packet.take()};
 }
 
 } // namespace
@@ -205,6 +274,149 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
             frame();
             CHECK(run(L, "local l, s, own = hs.MapZoneShown() return s .. ' ' .. tostring(own)") == "qeynos2 true");
         }
+        lua_close(L);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Find location and Zone Guide decoders preserve records and reject malformed replacements") {
+    auto catalog = find_catalog();
+    auto loc = net::decode_find_location_catalog(catalog);
+    REQUIRE(loc);
+    REQUIRE(loc->size() == 1);
+    CHECK(loc->front().id == 541);
+    CHECK(loc->front().description == "Outbound ferry");
+    catalog.data.pop_back();
+    CHECK_FALSE(net::decode_find_location_catalog(catalog));
+
+    auto connections = find_connections();
+    auto exits = net::decode_find_zone_connections(connections);
+    REQUIRE(exits);
+    REQUIRE(exits->size() == 1);
+    CHECK(exits->front().destination == 2);
+    CHECK(exits->front().point.y == doctest::Approx(54));
+    connections.data.front() = std::byte{2};
+    CHECK_FALSE(net::decode_find_zone_connections(connections));
+
+    auto guide = fixture_guide();
+    auto decoded = net::decode_zone_guide_data(guide);
+    REQUIRE(decoded);
+    REQUIRE(decoded->find(1));
+    CHECK(decoded->find(1)->name == "Town");
+    REQUIRE(decoded->find(1)->exits.size() == 2);
+    CHECK(decoded->find(1)->exits[1].expansions == 8);
+    REQUIRE(decoded->transfers.size() == 1);
+    CHECK(decoded->transfers.front().name == "Boat");
+    auto trailing = guide;
+    trailing.data.push_back(std::byte{0});
+    CHECK_FALSE(net::decode_zone_guide_data(trailing));
+    auto wrong_size = guide;
+    wrong_size.data[0] ^= std::byte{1};
+    CHECK_FALSE(net::decode_zone_guide_data(wrong_size));
+    guide.data.pop_back();
+    CHECK_FALSE(net::decode_zone_guide_data(guide));
+    ByteWriter oversized;
+    oversized.le<std::uint32_t>(0x7fffffffu);
+    oversized.le<std::uint8_t>(0);
+    CHECK_FALSE(net::decode_zone_guide_data({net::kOpZoneGuideData, oversized.take()}));
+}
+
+TEST_CASE("Find locations: initialize once per zone and find through the ordinary path reply") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    const auto requests = [&](std::uint16_t opcode) {
+        return std::count_if(rig.server.zone_log.begin(), rig.server.zone_log.end(),
+                             [&](const auto& p) { return p.opcode == opcode && p.data.empty(); });
+    };
+    c.request_find_locations();
+    c.request_find_locations();
+    REQUIRE(rig.until([&] { return requests(net::kOpFindConnectionsInit) == 1; }));
+    CHECK(requests(net::kOpFindLocationInit) == 1);
+    rig.server.zone.send_reliable(find_catalog());
+    rig.server.zone.send_reliable(find_connections());
+    REQUIRE(rig.until([&] { return c.find_locations().size() == 1 && c.find_zone_connections().size() == 1; }));
+    const auto revision = c.find_locations_revision();
+    auto broken = find_catalog();
+    broken.data.pop_back();
+    c.receive_zone_packet_for_test(broken);
+    CHECK(c.find_locations_revision() == revision);
+    CHECK_FALSE(c.find_server_location(true, 1, revision));
+    REQUIRE(c.find_server_location(true, 0, revision));
+    REQUIRE(c.find_server_location(true, 0, revision));
+    const auto is_find = [](const auto& p) { return net::is_op(p, net::Op::FindPersonRequest); };
+    REQUIRE(rig.until([&] { return std::any_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), is_find); }));
+    CHECK(std::count_if(rig.server.zone_log.begin(), rig.server.zone_log.end(), is_find) == 1);
+    const auto packet = std::find_if(rig.server.zone_log.begin(), rig.server.zone_log.end(), is_find);
+    ByteReader r(packet->data);
+    CHECK(r.le<std::uint32_t>() == 7);
+    r.skip(24);
+    CHECK(r.f32() == doctest::Approx(12));
+    CHECK(r.f32() == doctest::Approx(54));
+    CHECK(r.f32() == doctest::Approx(3));
+    rig.server.zone.send_reliable(net::encode_find_person_reply({{0, 0, 0}, {100, 0, 0}}));
+    REQUIRE(rig.until([&] { return !c.find_path().empty(); }));
+    CHECK(c.find_path().front().x == doctest::Approx(100));
+
+    rig.server.zone.send_reliable(find_connections());
+    REQUIRE(rig.until([&] { return c.find_locations_revision() != revision; }));
+    CHECK_FALSE(c.find_server_location(true, 0, revision));
+    CHECK(c.find_path().empty());
+
+    rig.server.request_zone_change(2, 10, 20, 30);
+    REQUIRE(rig.until([&] { return c.state() == net::ConnectionState::Zoning; }));
+    const auto during_departure = c.find_locations_revision();
+    c.receive_zone_packet_for_test(find_catalog());
+    CHECK(c.find_locations_revision() == during_departure);
+    REQUIRE(rig.until_state(net::ConnectionState::InZone));
+    CHECK(c.find_locations().empty());
+    CHECK(c.find_zone_connections().empty());
+    const auto before_reopen = requests(net::kOpFindLocationInit);
+    c.request_find_locations();
+    c.request_find_locations();
+    REQUIRE(rig.until([&] { return requests(net::kOpFindLocationInit) == before_reopen + 1; }));
+}
+
+TEST_CASE("Zone Guide window: selected routes follow directed links and refresh with the current zone") {
+    mq_test::World world("zone_guide_ui");
+    auto& c = *world.conn;
+    using Access = net::GameConnectionTestAccess;
+    Access::new_zone(c).emplace().zone_id = 1;
+    Access::profile(c).emplace().expansions = 0;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &c;
+    host.game = world.game.get();
+    auto* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        app::UiApi api(host);
+        auto* L = luaL_newstate();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+        api.begin_frame();
+        CHECK(run(L, "hs.ShowWindow('ZoneGuideWnd',true); return (hs.ListInfo('ZoneGuideWnd','ZGW_Zones_ListBox'))") == "0");
+        c.receive_zone_packet_for_test(fixture_guide());
+        api.begin_frame();
+        CHECK(run(L, "return (hs.ListInfo('ZoneGuideWnd','ZGW_Zones_ListBox'))") == "2");
+        CHECK(run(L, "hs.ListClick('ZoneGuideWnd','ZGW_Zones_ListBox',1,'left');"
+                     "hs.ClickChild('ZoneGuideWnd','ZGW_FindPath_Btn','left');"
+                     "return (hs.ListInfo('ZonePathWnd','ZPW_ZoneList'))") == "3");
+        CHECK(run(L, "return hs.ListRow('ZonePathWnd','ZPW_ZoneList',1)[1]") == "Island");
+        Access::new_zone(c)->zone_id = 2;
+        api.begin_frame();
+        CHECK(run(L, "return (hs.ListInfo('ZonePathWnd','ZPW_ZoneList'))") == "2");
+        Access::new_zone(c)->zone_id = 3;
+        api.begin_frame();
+        CHECK(run(L, "return hs.WindowShown('ZonePathWnd')") == "false");
+        CHECK(run(L, "return (hs.WindowText('ZoneGuideWnd','ZGW_RouteStatus'))") == "You have arrived.");
+        CHECK(run(L, "hs.ListInfo('ZoneGuideWnd','ZGW_Zones_ListBox');"
+                     "hs.ListClick('ZoneGuideWnd','ZGW_Zones_ListBox',0,'left');"
+                     "hs.ClickChild('ZoneGuideWnd','ZGW_FindPath_Btn','left');"
+                     "return (hs.WindowText('ZoneGuideWnd','ZGW_RouteStatus'))") == "No route from your current zone.");
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

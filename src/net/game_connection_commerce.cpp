@@ -192,7 +192,7 @@ void GameConnection::update_npc_interactions() {
 
 void GameConnection::merchant_buy(std::uint32_t merchant_slot, std::uint32_t quantity) {
     // CMerchantWnd::PurchasePageHandler::RequestGetItem @0x6f5be0.
-    if (!merchant_ || !merchant_->open || quantity < 1) return;
+    if (!in_zone_before_exit() || !merchant_ || !merchant_->open || quantity < 1) return;
     if (merchant_->pending > 0) return; // PendingRequestLog report 0x4b
     auto it = merchant_->items.find(merchant_slot);
     if (it == merchant_->items.end()) return;
@@ -262,7 +262,8 @@ void GameConnection::set_parcel_money(int coin, std::uint32_t amount) {
 
 void GameConnection::merchant_sell(const ItemSlot& slot, std::uint32_t quantity) {
     // CMerchantWnd::PurchasePageHandler::RequestPutItem @0x6f6650.
-    if (!merchant_ || !merchant_->open || merchant_->trader || quantity < 1 || slot.type != kInvPossessions) return;
+    if (!in_zone_before_exit() || !merchant_ || !merchant_->open || merchant_->trader || quantity < 1 ||
+        slot.type != kInvPossessions) return;
     const Item* item = inventory_.at(slot);
     if (!item) return;
     if (refuse_kept(item, "sell")) return; // Hailstone: game/kept_items.h
@@ -285,7 +286,7 @@ void GameConnection::merchant_sell(const ItemSlot& slot, std::uint32_t quantity)
 }
 
 void GameConnection::retrieve_parcel(std::uint32_t slot) {
-    if (state_ != ConnectionState::InZone || !merchant_ || !merchant_->open || merchant_->parcel_pending) return;
+    if (!in_zone_before_exit() || !merchant_ || !merchant_->open || merchant_->parcel_pending) return;
     auto it = merchant_->parcels.find(slot);
     if (it == merchant_->parcels.end()) return;
     ParcelRetrieve r;
@@ -324,8 +325,8 @@ std::string GameConnection::send_parcel(const ItemSlot& slot, std::uint32_t quan
 
 std::string GameConnection::send_parcel_money(const std::array<std::uint32_t, 4>& coins, const std::string& to,
                                               const std::string& note) {
-    // The money page: the coin goes to the trade location (EQEmu keeps it as the parcel's, m_parcel_*), then the
-    // parcel with money_flag 1 and its copper value. A refused parcel gives the coin back (DoParcelCancel).
+    // The trade location holds the coin for the parcel. Update the purse as each move goes out: EQEmu refreshes
+    // the purse when it returns refused coin (DoParcelCancel), but a successful send need not send MoneyUpdate.
     if (auto why = parcel_send_blocked(to); !why.empty()) return why;
     const std::array<std::uint32_t, 4> have{coins_.platinum, coins_.gold, coins_.silver, coins_.copper};
     std::uint64_t copper = 0;
@@ -335,26 +336,47 @@ std::string GameConnection::send_parcel_money(const std::array<std::uint32_t, 4>
     }
     if (copper == 0) return "Put in some money to send.";
     if (copper > 0x7fffffffu) return "That is too much to send at once.";
-    for (std::size_t i = 0; i < 4; ++i) {
-        if (!coins[i]) continue;
-        const int type = 3 - static_cast<int>(i); // wire: 0 copper .. 3 platinum
-        send_zone(encode(MoveCoin{kCoinInventory, kCoinTrade, type, type, static_cast<std::int32_t>(coins[i])}));
-    }
     ParcelSend s;
     s.npc_id = merchant_->npc_id;
     s.quantity = static_cast<std::uint32_t>(copper);
     s.money_flag = 1;
     s.to = to;
     s.note = note;
-    send_zone(encode(s));
+    const auto serial = merchant_->serial;
+    const auto same_merchant = [this, serial] {
+        return state_ == ConnectionState::InZone && merchant_ && merchant_->open && merchant_->serial == serial;
+    };
     merchant_->parcel_sending = true;
     merchant_->parcel_send_ms = now_ms();
-    merchant_->parcel_coin = -1; // the money has gone: no coin button stays outlined for it
+
+    bool staged = false;
+    const auto send_failed = [&] {
+        if (same_merchant()) {
+            if (staged) close_merchant(); // ShopEnd returns any coin already moved to the parcel.
+            else merchant_->parcel_sending = false;
+        }
+        return "Could not send the money parcel.";
+    };
+    for (std::size_t i = 0; i < coins.size(); ++i) {
+        const int type = 3 - static_cast<int>(i); // wire: 0 copper .. 3 platinum
+        auto& pile = *coin_pile(kCoinInventory, type);
+        for (auto remaining = coins[i]; remaining > 0;) {
+            const auto count = exact_coin_packet_amount(remaining);
+            const auto can_move = [&] { return same_merchant() && pile >= count; };
+            if (!send_zone(encode(MoveCoin{kCoinInventory, kCoinTrade, type, type, static_cast<std::int32_t>(count)}),
+                           true, can_move)) return send_failed();
+            remaining -= count;
+            pile -= count;
+            staged = true;
+        }
+    }
+    if (!send_zone(encode(s), true, same_merchant)) return send_failed();
+    merchant_->parcel_coin = -1;
     return {};
 }
 
 std::string GameConnection::parcel_send_blocked(const std::string& to) const {
-    if (state_ != ConnectionState::InZone || !merchant_ || !merchant_->open || !(merchant_->tabs & 4))
+    if (!in_zone_before_exit() || !merchant_ || !merchant_->open || !(merchant_->tabs & 4))
         return "Open a parcel merchant first.";
     if (to.empty()) return "Who is it for? Type the recipient's name.";
     if (merchant_->parcel_sending || merchant_->parcel_pending || merchant_->pending) return "Wait for the merchant.";
@@ -387,7 +409,7 @@ void GameConnection::close_merchant() {
     // CMerchantWnd::AboutToHide: OP_ShopEnd {merchant, me}; the window goes now.
     if (!merchant_) return;
     // At a player trader the window sends OP_TraderShop {4} instead.
-    if (state_ == ConnectionState::InZone)
+    if (in_zone_before_exit())
         send_zone(merchant_->trader ? encode_trader_shop_end() : encode_shop_end(merchant_->npc_id, world_.player_id));
     merchant_.reset();
 }
@@ -397,7 +419,7 @@ void GameConnection::close_merchant() {
 void GameConnection::hail() {
     // Hail @0x4f3010: eqstr 13084 "Hail", or 13085 "Hail, %1" with the
     // target's trimmed name, said in /say (CEverQuest::send_chat).
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     std::string text;
     auto it = world_.spawns.find(world_.target_id);
     if (world_.target_id && it != world_.spawns.end())
@@ -411,7 +433,7 @@ void GameConnection::hail() {
 
 void GameConnection::give_to(std::uint32_t spawn_id) {
     // CEverQuest::DropItemOrMoneyOnPlayer @0x5331f0.
-    if (state_ != ConnectionState::InZone || pstatus_.dead) return;
+    if (!in_zone_before_exit() || pstatus_.dead) return;
     auto it = world_.spawns.find(spawn_id);
     const game::Spawn* me = world_.player();
     if (it == world_.spawns.end() || !me || it->second.is_corpse) return;
@@ -423,7 +445,8 @@ void GameConnection::give_to(std::uint32_t spawn_id) {
         }
         return;
     }
-    if (spawn_id == world_.player_id || trade_) return;
+    // The existing trade gets the item above. A new trade passes IsOkToTransact's camp check (@0x53332e).
+    if (spawn_id == world_.player_id || trade_ || state_ == ConnectionState::Camping) return;
     if (game::refuses_direct_items(sp)) {
         chat(ChatEvent::Kind::System, strings_.format(8505, std::vector<std::string>{}));
         return;
@@ -450,7 +473,7 @@ void GameConnection::give_to(std::uint32_t spawn_id) {
 }
 
 void GameConnection::trade_drop_cursor(std::optional<std::int16_t> clicked_slot) {
-    if (!trade_ || !trade_->open) return;
+    if (!in_zone_before_exit() || !trade_ || !trade_->open) return;
     const auto cursor = ItemSlot::possessions(kSlotCursor);
     Item* held = inventory_.at(cursor);
     if (!held) return;
@@ -506,7 +529,7 @@ void GameConnection::trade_coin(int type, std::uint32_t amount) {
 void GameConnection::trade_accept() {
     // Send_OP_TradeAcceptClick @0x77f490 (the Trade button; CGiveWnd's Give
     // button sends the same after warning about augmented items).
-    if (!trade_ || !trade_->open) return;
+    if (!in_zone_before_exit() || !trade_ || !trade_->open) return;
     trade_->my_ready = true;
     send_zone(encode(TradeAccept{trade_->partner_id, 1, 0, 0, 0}));
 }
@@ -514,7 +537,7 @@ void GameConnection::trade_accept() {
 void GameConnection::trade_cancel() {
     // CTradeWnd_CancelAndClose → Send_OP_CancelTrade_00780550: {partner, me}.
     if (!trade_) return;
-    if (state_ == ConnectionState::InZone) send_zone(encode(CancelTrade{trade_->partner_id, world_.player_id}));
+    if (in_zone_before_exit()) send_zone(encode(CancelTrade{trade_->partner_id, world_.player_id}));
     close_trade(false);
 }
 
@@ -527,10 +550,26 @@ void GameConnection::close_trade(bool completed) {
     trade_.reset();
 }
 
+void GameConnection::reset_commerce_compat() {
+    if (!item_commerce_text_.empty()) {
+        item_commerce_text_.clear();
+        ++item_commerce_revision_;
+    }
+    charity_points_.reset();
+    item_preview_.requested = 0;
+    item_preview_.actor.reset();
+    item_preview_.effect = 0;
+    marketplace_.preview.requested = 0;
+    marketplace_.preview.actor.reset();
+    marketplace_.preview.effect = 0;
+}
+
 void GameConnection::reset_commerce_for_zone() {
     merchant_.reset();
+    reset_commerce_compat();
     bank_.reset();
     quantity_.reset();
+    parcel_status_ = ParcelStatus::None;
     point_merchant_ = {};
     adventure_merchant_ = {};
     if (trade_) close_trade(false);
@@ -672,13 +711,16 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
     case Op::ShopDelItem:
         if (auto d = decode_merchant_del_item(p); d && merchant_) merchant_->items.erase(d->item_slot);
         break;
+    case Op::ShopParcelIcon:
+        if (const auto status = decode_parcel_status(p)) parcel_status_ = *status;
+        break;
     case Op::ShopDeleteParcel:
         // a parcel taken (or gone): off the list
         if (auto d = decode_parcel_retrieve(p); d && merchant_) merchant_->parcels.erase(d->parcel_slot);
         break;
     case Op::ShopSendParcel:
-        // CMerchantWnd::HandleSendParcelReply @0x6f34f0: the answer (slot -1; an empty one comes first for a parcel
-        // sent) ends the request. The item left by the server's own delete; the coin by its money update.
+        // CMerchantWnd::HandleSendParcelReply @0x6f34f0: the nonempty answer (slot -1) ends the request. The same
+        // answer comes on success and refusal. A coin refund arrives separately in MoneyUpdate.
         if (merchant_ && p.data.size() >= 8) merchant_->parcel_sending = false;
         break;
     case Op::ShopRetrieveParcel:
@@ -835,12 +877,12 @@ bool GameConnection::commerce_command(const std::string& command, const std::str
     return false;
 }
 
-// CEverQuest::IsOkToTransact @0x51c970: the client has no vehicles, no 0xddf8a0 and no item request counter
-// (EverQuestinfo__IsItemPending: 0); __CurrentlyInteracting counts the interaction windows the client keeps
-// (trade, merchant, bank, loot, trainer), as their Activate sets it.
+// CEverQuest::IsOkToTransact @0x51c970 checks the camp timer, item requests and interaction windows.
+// __CurrentlyInteracting counts open trade, merchant, bank, loot and trainer windows.
 game::TransactState GameConnection::transact_state() const {
     game::TransactState s;
     s.respawn_timer = respawn_ ? 1u : 0u;
+    s.busy_ddf8a0 = state_ == ConnectionState::Camping ? 1u : 0u;
     // A trade counts once its window is open (CTradeWnd::Activate); a request still waiting for its answer does not.
     const bool trading = trade_ && trade_->open;
     s.currently_interacting = (trading ? 1 : 0) + (merchant_ ? 1 : 0) + (bank_ ? 1 : 0) + (loot_ ? 1 : 0) +
@@ -868,7 +910,7 @@ bool GameConnection::ok_to_transact() const { return game::is_ok_to_transact(tra
 // ---------------------------------------------------------------- alternate currencies and point merchants
 
 void GameConnection::alt_currency_reclaim(std::uint32_t currency, std::uint32_t count, bool put_in) {
-    if (state_ != ConnectionState::InZone || (!put_in && count == 0)) return;
+    if (!in_zone_before_exit() || (!put_in && count == 0)) return;
     // The original sends a listed entry's own words (FUN_007f7f50 on the point table), so one not listed sends nothing.
     auto a = alt_currencies_.find(currency);
     if (a == alt_currencies_.end()) return;
@@ -894,7 +936,7 @@ void GameConnection::close_point_merchant() {
 }
 
 void GameConnection::point_merchant_buy(std::uint32_t item_id) {
-    if (state_ != ConnectionState::InZone || !point_merchant_.npc) return;
+    if (!in_zone_before_exit() || !point_merchant_.npc) return;
     send_zone(encode_alt_currency_purchase(point_merchant_.npc, item_id));
 }
 
@@ -902,7 +944,7 @@ void GameConnection::point_merchant_purchase(std::uint32_t item_id) {
     // CNewPointMerchantWnd_ConfirmPurchase(1) @0x6fce90: at once with pointMerchantNoConfirm (0xde0d08), else
     // ConfirmationDialog(100, 8064: the cost, the currency's name (singular for a cost of 1, else plural) and the
     // item's, no time limit). The currencies' names are not known here (app/lua_ui_items.cpp: "Currency <n>").
-    if (state_ != ConnectionState::InZone || !point_merchant_.npc) return;
+    if (!in_zone_before_exit() || !point_merchant_.npc) return;
     if (client_option(game::ClientOption::PointMerchantNoConfirm)) {
         point_merchant_buy(item_id);
         return;
@@ -920,16 +962,23 @@ void GameConnection::point_merchant_purchase(std::uint32_t item_id) {
 }
 
 void GameConnection::point_merchant_quote(const ItemSlot& slot) {
-    if (state_ != ConnectionState::InZone || !point_merchant_.npc || slot.type != kInvPossessions) return;
+    if (!in_zone_before_exit() || !point_merchant_.npc || slot.type != kInvPossessions) return;
     point_merchant_.quote.reset();
+    point_merchant_.quoted_item_id = 0;
+    point_merchant_.quoted_serial.clear();
+    const Item* item = inventory_.at(slot);
+    if (!item) return;
     point_merchant_.quoted = slot;
+    point_merchant_.quoted_item_id = item->id;
+    point_merchant_.quoted_serial = item->serial;
     send_zone(encode_alt_currency_select(point_merchant_.npc, slot.slot, slot.sub));
 }
 
 void GameConnection::point_merchant_sell() {
     auto& m = point_merchant_;
-    if (state_ != ConnectionState::InZone || !m.npc || !m.quote || m.quote->cost == 0) return;
+    if (!in_zone_before_exit() || !m.npc || !m.quote || m.quote->cost == 0) return;
     const Item* item = inventory_.at(m.quoted);
+    if (m.quoted_item_id && (!item || item->id != m.quoted_item_id || item->serial != m.quoted_serial)) return;
     if (!item || refuse_kept(item, "sell")) return; // Hailstone: game/kept_items.h
     send_zone(encode_alt_currency_sell(m.npc, m.quoted.slot, m.quoted.sub, item->stackable() ? item->stack_count : 1,
                                        m.quote->cost));
@@ -953,6 +1002,7 @@ std::uint32_t GameConnection::adventure_merchant_type(std::uint8_t class_id) {
     switch (class_id) {
     case 61: return 1; // LDoN
     case 59: return 2; // Discord
+    case 65: return 3; // Charity
     case 67: return 4; // Norrath's Keepers
     case 68: return 5; // Dark Reign
     default: return 0;
@@ -981,7 +1031,7 @@ void GameConnection::close_adventure_merchant() {
 
 void GameConnection::adventure_merchant_buy(std::uint32_t item_id) {
     const auto& m = adventure_merchant_;
-    if (state_ == ConnectionState::InZone && m.npc) send_zone(encode_adventure_merchant_purchase(m.type, m.npc, item_id));
+    if (in_zone_before_exit() && m.npc) send_zone(encode_adventure_merchant_purchase(m.type, m.npc, item_id));
 }
 
 void GameConnection::adventure_merchant_purchase(std::uint32_t item_id) {
@@ -989,7 +1039,7 @@ void GameConnection::adventure_merchant_purchase(std::uint32_t item_id) {
     // pointMerchantNoConfirm (0xde0d08), else ConfirmationDialog(100, the point system's question: the cost "%d" and
     // the item's name, no time limit).
     const auto& m = adventure_merchant_;
-    if (state_ != ConnectionState::InZone || !m.npc) return;
+    if (!in_zone_before_exit() || !m.npc) return;
     if (client_option(game::ClientOption::PointMerchantNoConfirm)) {
         adventure_merchant_buy(item_id);
         return;
@@ -1014,7 +1064,7 @@ bool GameConnection::adventure_merchant_sell(const ItemSlot& slot) {
     const auto& m = adventure_merchant_;
     const Item* item = inventory_.at(slot);
     // EQEmu takes no sales from Discord merchants (nor does the client).
-    if (state_ != ConnectionState::InZone || !m.npc || !item || m.type == 2) return false;
+    if (!in_zone_before_exit() || !m.npc || !item || m.type == 2 || m.type == 3) return false;
     if (refuse_kept(item, "sell")) return false; // Hailstone: game/kept_items.h
     if (!adventure_sell_price(item->ldon_price, item->ldon_sellback_rate, item->ldon_sold)) return false;
     send_zone(encode_adventure_merchant_sell(m.npc, slot.slot, slot.sub, item->stackable() ? item->stack_count : 1));

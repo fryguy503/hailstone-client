@@ -75,8 +75,14 @@ local nameRow = { shown = false }
 ui.window("HUD Player", function()
   if not W.shown("PlayerWindow") then return end
   local mana, _, mraw = API.character.Gauge(2)
+  local parcelWarning = API.windows.ChildShown("PlayerWindow", "PW_ParcelsOverLimitIcon") == true
+  local parcelIcon = parcelWarning and "PW_ParcelsOverLimitIcon" or "PW_ParcelsIcon"
+  local showParcel = parcelWarning or API.windows.ChildShown("PlayerWindow", parcelIcon) == true
+  local parcelLabel = showParcel and API.windows.ChildTooltip("PlayerWindow", parcelIcon) or nil
+  local parcelX0, parcelY0, parcelX1, parcelY1
   nameRow.shown = false
-  hud("HUD Player", 32, 28, 470, mraw ~= -1 and 176 or 148, false, function(x0, y0, x1, y1)
+  local height = (mraw ~= -1 and 176 or 148) + (parcelLabel and 24 or 0)
+  hud("HUD Player", 32, 28, 470, height, false, function(x0, y0, x1, y1)
     T.panel(x0, y0, x1, y1, 0.9)
     -- auto attack (PlayerWindow's A_AttackIndicatorAnim*): a pulsing red wash and a thick red ring
     if API.windows.ChildShown("PlayerWindow", "A_AttackIndicatorAnimTop") == true then
@@ -135,6 +141,18 @@ ui.window("HUD Player", function()
     end
     local en = API.character.Gauge(3)
     T.bar(x0 + p, y, x1 - p, y + small, en, C.endurance, num(126) .. " / " .. num(127), num(21) .. "%")
+    if parcelLabel then
+      local animation = parcelWarning and "A_ParcelsOverLimitIcon" or "A_ParcelsIcon"
+      local tex, u0, v0, u1, v1, aw, ah = API.assets.Animation(animation)
+      if type(tex) == "userdata" then
+        local scale = math.min(T.px(34) / aw, T.px(21) / ah)
+        parcelX0, parcelY0 = x0 + p, y1 - T.px(30)
+        parcelX1, parcelY1 = parcelX0 + aw * scale, parcelY0 + ah * scale
+        T.icon(tex, u0, v0, u1, v1, parcelX0, parcelY0, parcelX1, parcelY1)
+      else
+        T.draw(x0 + p, y1 - T.px(30), parcelLabel, parcelWarning and C.bad or C.accent)
+      end
+    end
     T.unfont()
     -- experience: a thin line along the bottom edge
     local xp = API.character.Gauge(4) or 0
@@ -142,6 +160,11 @@ ui.window("HUD Player", function()
     T.rect(x0 + p, ey, x1 - p, ey + T.px(4), C.sunken, 1, T.px(2))
     if xp > 0 then T.rect(x0 + p, ey, x0 + p + (x1 - x0 - 2 * p) * math.min(1, xp), ey + T.px(4), C.exp, 1, T.px(2)) end
   end)
+  if parcelX0 then
+    hitArea("HUD Parcel Status", parcelX0, parcelY0, parcelX1, parcelY1, function()
+      if ui.IsWindowHovered() then ui.SetTooltip(parcelLabel) end
+    end)
+  end
   if not nameRow.shown then return end
   local r = nameRow
   hitArea("HUD Player Name", r.x0, r.y0, r.x1, r.y1, function(x0, y0, x1, y1)

@@ -148,6 +148,13 @@ std::string class_name(std::uint32_t class_id) {
     return stock_class_name(class_id);
 }
 
+std::uint32_t chat_class_color(std::uint32_t class_id) {
+    constexpr std::array<std::uint32_t, 16> palette{
+        0xdba774, 0xe9d1a8, 0xbfa6fa, 0xc788b1, 0x9dca8b, 0xebba89, 0xe3d677, 0xc4a4f1,
+        0xf3ac72, 0x85c8c2, 0xbf9bdb, 0xa1b4f5, 0xf3a49c, 0xe0a5ee, 0x87d8ad, 0xeb975b};
+    return class_id > 0 && class_id <= palette.size() ? palette[class_id - 1] : 0;
+}
+
 std::string class_short_name(std::uint32_t class_id) {
     if (class_id >= 1 && class_id <= std::size(kClasses)) {
         if (auto o = override_of(class_id); o && !o->second.empty()) return std::move(o->second);

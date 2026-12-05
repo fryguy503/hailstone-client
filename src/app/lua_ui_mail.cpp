@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "app/lua_ui_windows.h"
+#include "core/file_writer.h"
 #include "core/atomic_file.h"
 #include "core/character_files.h"
 #include "core/game_dir.h"
@@ -92,9 +93,8 @@ void save_book(UiHost& host, Book b) {
     const auto& a = book_ui(b);
     if (!host.conn || a.file.empty()) return;
     // AddressBook_Save @0x469dc0 after every change (AddressBook_AddOrUpdateEntry, AddressBook_RemoveEntry).
-    std::error_code ec;
-    std::filesystem::create_directories(a.file.parent_path(), ec);
-    if (!write_file_atomic(a.file, book_of(host, b).save_text())) log::warn("cannot write {}", a.file.string());
+    // Hailstone: on the file thread (core/file_writer.h), which logs a failure.
+    core::file_writer().replace(a.file, book_of(host, b).save_text());
 }
 
 // ---------------------------------------------------------------- MailWindow (CMailWnd)

@@ -967,7 +967,7 @@ TEST_CASE("Classic models: attacking suppresses the idle (0x4afe60)") {
 TEST_CASE("New-style models: auto attack suppresses the fidget (0x58a352)") {
     constexpr int kIdleRoll = 75;
     Model m{{"STND_BA_1", "IDLE_BA_1"}};
-    auto roll = [&](bool attacking) {
+    auto roll = [&](bool attacking, bool suppress_fidgets = false) {
         hailstone::test::ManualClock clock;
         clock.hold();
         const auto start = clock.source()();
@@ -977,6 +977,7 @@ TEST_CASE("New-style models: auto attack suppresses the fidget (0x58a352)") {
         in.race = Race::Drakkin;
         in.now_ms = clock_ms(clock, start);
         in.attacking = attacking;
+        in.suppress_fidgets = suppress_fidgets;
         frame(st, in, m); // STND, so +0x10c0 is a stand the idle may start from
         clock.advance(std::chrono::milliseconds(kIdleWaitMs));
         in.now_ms = clock_ms(clock, start);
@@ -984,6 +985,7 @@ TEST_CASE("New-style models: auto attack suppresses the fidget (0x58a352)") {
     };
     CHECK(roll(true) == "STND_BA_1");
     CHECK(roll(false) == "IDLE_BA_1");
+    CHECK(roll(false, true) == "STND_BA_1");
 }
 
 TEST_CASE("OP_Animation actions: a new-style STND normalizes to P01 for the sit conversion") {

@@ -31,6 +31,11 @@ vec3 motion_point(vec3 p, int motion, int then) {
     const int at = motion * 6 + then * 3;
     return instance_point(p, motion_rows[at], motion_rows[at + 1], motion_rows[at + 2]);
 }
+vec4 motion_tangent(vec4 t, int motion) {
+    if (motion <= 0) return t;
+    const int at = motion * 6;
+    return instance_tangent(t, motion_rows[at], motion_rows[at + 1], motion_rows[at + 2]);
+}
 vec3 motion_normal(vec3 n, int motion) {
     if (motion <= 0) return n;
     const int at = motion * 6;
@@ -63,6 +68,7 @@ layout(location = 11) in vec4 in_normal_row0; // w: the sway's scale
 layout(location = 12) in vec4 in_normal_row1;
 layout(location = 13) in vec4 in_normal_row2;
 layout(location = 14) in vec4 in_tint; // times the vertex colour: the placement's baked light
+layout(location = 15) in vec4 in_tangent; // assets/mesh_tangents.h: xyz the texture's u, w the handedness; 0: none
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec4 v_light;
@@ -77,6 +83,7 @@ layout(location = 9) out vec3 v_rest;  // the position without the wind: the lig
 layout(location = 10) flat out float v_lod_distance; // an instanced model's placement's from the camera (its fades)
 layout(location = 11) out vec4 v_now;  // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 12) out vec4 v_then; // and the last frame's (the wind a frame ago; the zone stands still)
+layout(location = 13) out vec4 v_tangent; // in the world (lighting.glsl tangent_frame)
 
 #define MOTION_SET 2
 #include "motion.glsl"
@@ -110,6 +117,7 @@ void main() {
     v_color = color;
     v_color2 = in_color2;
     v_normal = n;
+    v_tangent = instance_tangent(motion_tangent(in_tangent, motion), in_row0, in_row1, in_row2);
     // The classic region light per vertex (lighting.glsl classic_region_light), as the original's vs_1_1 effects.
     float a = pc.tex2.y == kModeWldDetail ? 1.0 : color.a;
     vec3 rgb = classic_region_light(color.rgb, a, n, scene.ambient.rgb, scene.special_ambient.rgb, scene.bounce.rgb,

@@ -24,17 +24,18 @@ local NO_OPTS = {}
 T.NO_OPTS = NO_OPTS
 
 -- ---------------------------------------------------------------- settings
--- T.Setting(key): ui.GetSetting(key), read once a frame for every script (each window asks for the same few keys
--- every frame, and each read is a call into the host and a lookup there). ui.SetSetting is wrapped, once, so that a
--- write drops the key it writes: a value set mid-frame is read back at once, as it was without the cache. (A script
--- that kept its own reference to ui.SetSetting from before the wrap is seen from the next frame.)
--- The tables are kept from frame to frame, each key stamped with the frame it was read in: a table made anew each
+-- T.Setting(key): ui.GetSetting(key), read once for every script until anything may have changed it (ui.StateRevision
+-- moves with every changed setting: each window asks for the same few keys every frame, and each read is a call into
+-- the host and a lookup there). ui.SetSetting is wrapped, once, so that a write drops the key it writes: a value set
+-- mid-frame is read back at once, as it was without the cache. (A script that kept its own reference to
+-- ui.SetSetting from before the wrap is seen at its next read: the write moved the revision.)
+-- The tables are kept from frame to frame, each key stamped with the revision it was read at: a table made anew each
 -- frame grew again as the windows asked for their keys, about 6 KB of garbage a frame. Past MAX_SETTING_KEYS keys
 -- (a script asking for ever new ones) they start afresh.
 local MAX_SETTING_KEYS = 1024
 modern_settings = modern_settings or { values = {} }
 local settings = modern_settings
-settings.seen = settings.seen or {} -- key -> the frame its value was read in
+settings.seen = settings.seen or {} -- key -> the ui.StateRevision its value was read at
 settings.count = settings.count or 0
 if ui.SetSetting ~= settings.set then
   local SetSetting = ui.SetSetting
@@ -46,11 +47,13 @@ if ui.SetSetting ~= settings.set then
   ui.SetSetting = settings.set
 end
 
+-- (Kept until a setting, an option or another script action may have changed it: ui.StateRevision, which unlike the
+-- frame count does not make every window drawn on each refresh of a cached HUD.)
 function T.Setting(key)
-  local frame = ui.GetFrameCount()
+  local revision = ui.StateRevision()
   local seen = settings.seen
   local at = seen[key]
-  if at ~= frame then
+  if at ~= revision then
     if at == nil then
       if settings.count >= MAX_SETTING_KEYS then
         seen = {}
@@ -59,7 +62,7 @@ function T.Setting(key)
       settings.count = settings.count + 1
     end
     settings.values[key] = ui.GetSetting(key) or false -- (false: no value; nil is not kept in a table)
-    seen[key] = frame
+    seen[key] = revision
   end
   return settings.values[key] or nil
 end
@@ -286,8 +289,10 @@ end
 local shown, trail, trailHold = {}, {}, {}
 
 local function eased(key, target)
+  local v, t0 = shown[key], trail[key]
+  -- Settled: no clock read, so a cached HUD can keep the window while its bars stand still (docs/dev-ui.md).
+  if v == target and t0 == target then return v, target end
   local now = ui.GetTime()
-  local v = shown[key]
   if v == nil or math.abs(v - target) > 0.5 then v = target end
   local fps = ui.GetIO().fps
   local dt = math.min(fps > 0 and 1 / fps or 0.016, 0.1)

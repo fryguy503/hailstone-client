@@ -6,8 +6,10 @@
 
 namespace hailstone::app {
 
-// Chat context actions shared by the Modern stock chat and hs.ChatMenu. The logical tab slot is one-based.
-std::vector<UiHost::MenuRow> chat_context_rows(int tab);
+// The logical tab slot is one-based. Modern asks for shortcuts when the active pack draws the manager.
+// The full menu remains available to hs.ChatMenu and to packs with no manager.
+enum class ChatMenuStyle { Full, Shortcuts };
+std::vector<UiHost::MenuRow> chat_context_rows(int tab, ChatMenuStyle style = ChatMenuStyle::Full);
 
 // Hailstone: the size, in pixels at UI scale 1, a chat window's tab strip draws its tab and window names at (the UI
 // font's face). The window's own (chat.tabFont.<slot> in the Lua UI's layout settings, kept with the pack's layout),

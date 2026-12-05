@@ -106,50 +106,78 @@ end
 -- not drawn). It may also return where the stock window sits (hud.Dialog asks hs.ReplaceWindow when it does not).
 local function gameShown(screen) return API.windows.Shown(screen) end
 
--- The default layout (lib/layout.lua) over the frames drawn in the last frames: window -> { w, h, frame, fit, rolled }
+-- The default layout (lib/layout.lua) over the frames up in the last frames: window -> { w, h, name, fit, rolled }
 -- in shared.frames, the solve kept in shared.solved for as long as nothing it was worked out from changes: a frame
--- shows or changes size (noteFrame), one it placed goes unseen for more than 2 frames (its room is given back), the
+-- shows or changes size (noteFrame), one it placed is not up for more than 2 frames (its room is given back), the
 -- screen's size or the HUD's scale changes.
+-- Whether a frame is up is ImGui's (ui.WindowUp), not a stamp the frame sets as it draws: a cached HUD keeps a frame
+-- whose inputs did not change without running it (docs/dev-ui.md "Kept windows"), and the frame is still up then.
+-- A solve that moves the frames tells every window (ui.Invalidate), so kept frames draw at their new places.
 local defaults = dofile("lib/layout.lua")
 shared.frames = shared.frames or {}
+-- (An entry noted before its window's name was, by an older copy of this file in the same Lua state: not up.)
+local function up(name, frames) return type(name) == "string" and ui.WindowUp(name, frames) end
 
-local function noteFrame(key, w, h, fit, rolled)
-  local f, frame = shared.frames[key], ui.GetFrameCount()
+local function noteFrame(key, w, h, fit, rolled, name)
+  local f = shared.frames[key]
+  local seen = f ~= nil and up(f.name, 2)
   if not f then
     f = {}
     shared.frames[key] = f
     shared.solved = nil
-  elseif frame - f.frame > 2 or f.w ~= w or f.h ~= h or f.fit ~= fit or f.rolled ~= rolled then
+  elseif not seen or f.w ~= w or f.h ~= h or f.fit ~= fit or f.rolled ~= rolled then
     shared.solved = nil
   end
-  f.w, f.h, f.frame, f.fit, f.rolled = w, h, frame, fit, rolled
+  if not seen then f.showing = true end -- (up from now: its Begin comes after this, frameUp)
+  f.w, f.h, f.name, f.fit, f.rolled = w, h, name, fit, rolled
+end
+
+-- A frame is up from when it is noted (before its first Begin) for as long as ImGui has it up.
+local function frameUp(f)
+  if f.showing then
+    if up(f.name, 2) then f.showing = nil end
+    return true
+  end
+  return up(f.name, 2)
+end
+
+local function sameRects(a, b)
+  if not a or not b then return false end
+  for k, r in pairs(a) do
+    local o = b[k]
+    if type(r) == "table" then
+      if type(o) ~= "table" or o.x ~= r.x or o.y ~= r.y or o.w ~= r.w or o.h ~= r.h then return false end
+    elseif o ~= r then
+      return false
+    end
+  end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
 end
 
 -- The default layout's rectangles on this screen (layout.Solve), and its trayRoom.
 function hud.Layout()
-  local io, frame = ui.GetIO(), ui.GetFrameCount()
+  local io = ui.GetIO()
   local s = (io.uiScale or 1) * hud.Scale()
   local c = shared.solved
   if c and c.W == io.width and c.H == io.height and c.s == s then
-    if c.checked == frame then return c.rects end
     local live = true
     for _, f in pairs(c.frames) do -- (the frames' own tables, kept up to date by noteFrame)
-      if frame - f.frame > 2 then
+      if not frameUp(f) then
         live = false
         break
       end
     end
-    if live then
-      c.checked = frame
-      return c.rects
-    end
+    if live then return c.rects end
   end
   local frames = {}
   for k, f in pairs(shared.frames) do
-    if frame - f.frame <= 2 then frames[k] = f end
+    if frameUp(f) then frames[k] = f end
   end
   local rects = defaults.Solve(io.width, io.height, s, frames)
-  shared.solved = { checked = frame, W = io.width, H = io.height, s = s, frames = frames, rects = rects }
+  if shared.solvedRects and not sameRects(rects, shared.solvedRects) then ui.Invalidate() end
+  shared.solved = { W = io.width, H = io.height, s = s, frames = frames, rects = rects }
+  shared.solvedRects = rects
   return rects
 end
 
@@ -188,20 +216,22 @@ local function managedPlace(id, x, y, w, h, s, W, H)
   local manager = shared.unitFrames
   local pose = id and manager and manager.Position(id)
   if not pose then return x, y end
+  -- The frame it is attached to while that frame is up (drawn or kept: ui.WindowUp), else an add-on's published one.
   local r = shared.managedRects[pose.attach]
-  local frame = ui.GetFrameCount()
-  if (not r or frame - r.frame > 1) and ui.managed_frame_rect then
+  local attached = r ~= nil and up(r.name, 1)
+  if not attached and ui.managed_frame_rect then
     local rx, ry, rw, rh = ui.managed_frame_rect(pose.attach)
     if rx then
       r = managedReference
-      r.x, r.y, r.w, r.h, r.frame, r.screen = rx, ry, rw, rh, frame, false
+      r.x, r.y, r.w, r.h, r.screen = rx, ry, rw, rh, false
+      attached = true
     end
   end
   if pose.attach == "Screen" then
     local default = pose.anchor == "Default layout"
     r = managedReference
     r.x, r.y, r.w, r.h, r.screen = default and x or 0, default and y or 0, W, H, true
-  elseif not r or frame - r.frame > 1 then
+  elseif not attached then
     r = managedReference
     r.x, r.y, r.w, r.h, r.screen = x, y, W, H, true
     managedFallback.x, managedFallback.y = pose.x, pose.y
@@ -212,11 +242,16 @@ local function managedPlace(id, x, y, w, h, s, W, H)
   return px, py, pose
 end
 
-local function noteManagedRect(id, x, y, w, h)
+-- A managed frame's rectangle for the frames attached to it; when it moves, they draw again (ui.Invalidate), kept or not.
+local function noteManagedRect(id, x, y, w, h, name)
   if not id then return end
-  local r = shared.managedRects[id] or {}
-  r.x, r.y, r.w, r.h, r.frame = x, y, w, h, ui.GetFrameCount()
-  shared.managedRects[id] = r
+  local r = shared.managedRects[id]
+  if not r then
+    r = {}
+    shared.managedRects[id] = r
+  end
+  if r.x ~= x or r.y ~= y or r.w ~= w or r.h ~= h then ui.Invalidate() end
+  r.x, r.y, r.w, r.h, r.name = x, y, w, h, name
   if ui.managed_frame_publish_rect then ui.managed_frame_publish_rect(id, x, y, w, h) end
 end
 
@@ -261,7 +296,9 @@ end
 -- After a piece's hit box (T.Hit) on a frame whose pieces cover it (group cards, the menu button): dragging the
 -- piece moves the frame. True while this press has moved it (the piece's click is then not a click).
 function hud.DragItem()
-  if not ui.IsMouseDown(ui.Mouse.Left) and not ui.IsMouseReleased(ui.Mouse.Left) then pressMoved = false end
+  -- (the button read only while a press moved: a cached HUD draws the windows that read a button again when it goes
+  -- down or up over the world, and keeps the others)
+  if pressMoved and not ui.IsMouseDown(ui.Mouse.Left) and not ui.IsMouseReleased(ui.Mouse.Left) then pressMoved = false end
   if not current or current.locked then return pressMoved end
   if ui.IsItemActive() and ui.IsMouseDragging(ui.Mouse.Left) then
     local io = ui.GetIO()
@@ -272,14 +309,15 @@ function hud.DragItem()
 end
 
 -- The Options window's window sliders (the UI ini's [Main] GlobalAlpha, GlobalFadeToAlpha, GlobalFadeDelay,
--- GlobalFadeDuration: CXWndManager::SetGlobal*), read once a frame for every script: alphas 0..1, times in seconds.
-shared.fadeGlobals = shared.fadeGlobals or { frame = -1 }
+-- GlobalFadeDuration: CXWndManager::SetGlobal*), read again for every script once something may have changed them
+-- (ui.StateRevision: a UI ini write is a script action): alphas 0..1, times in seconds.
+shared.fadeGlobals = shared.fadeGlobals or { revision = -1 }
 local globals = shared.fadeGlobals
 local function ini(key, default) return tonumber(API.settings.UiIni("Main", key) or "") or default end
 local function fadeSettings()
-  local frame = ui.GetFrameCount()
-  if globals.frame ~= frame then
-    globals.frame = frame
+  local revision = ui.StateRevision()
+  if globals.revision ~= revision then
+    globals.revision = revision
     globals.alpha = math.max(0, math.min(255, ini("GlobalAlpha", 255))) / 255
     globals.to = math.max(0, math.min(255, ini("GlobalFadeToAlpha", 128))) / 255
     globals.delay = math.max(0, ini("GlobalFadeDelay", 2000)) / 1000
@@ -294,34 +332,44 @@ local fades = {}
 -- A window's opacity this frame: its own Opacity setting times the Options window's Window Transparency, or with
 -- the window's Fades box ticked (hud.fades.<window>) the Fade-to Transparency once the mouse has been away for the
 -- Fade Delay, eased over the Fade Duration either way, as CXWnd::OnProcessFrame fades a window with Fades on.
+-- The clock (and the mouse) is read only while the window fades or eases: a settled window without Fades reads
+-- neither, so a cached HUD can keep it without running it (docs/dev-ui.md "Kept windows").
 local function windowAlpha(key, k, layout, appearance, ownOpacity)
   if appearance and appearance.editing then return 1 end
-  local g, now = fadeSettings(), ui.GetTime()
+  local g = fadeSettings()
   local f = fades[key]
   if not f then
-    f = { from = g.alpha, to = g.alpha, since = now, over = now }
+    f = { from = g.alpha, to = g.alpha } -- (since nil: settled; over nil: the mouse's time over it starts afresh)
     fades[key] = f
   end
   local target = g.alpha
   local opacity = ownOpacity or (appearance and appearance.opacity) or num(k.alpha, 1.0)
   local fade = appearance and appearance.fade
   if fade == nil then fade = Setting(k.fades) == "1" end
+  local now
   if fade and not layout then
+    now = ui.GetTime()
     local r = f.rect
     local mx, my = ui.GetMousePos()
     local delay = appearance and appearance.fadeDelay or g.delay
-    if not r or (mx >= r[1] and mx < r[3] and my >= r[2] and my < r[4]) then
+    if not r or not f.over or (mx >= r[1] and mx < r[3] and my >= r[2] and my < r[4]) then
       f.over = now
     elseif now - f.over > delay then
       target = appearance and appearance.fadeOpacity and opacity > 0
         and g.alpha * math.min(1, appearance.fadeOpacity / opacity) or g.to
     end
   else
-    f.over = now -- the delay starts afresh when Fades is ticked
+    f.over = nil -- the delay starts afresh when Fades is ticked
   end
-  local t = g.duration > 0 and math.min(1, (now - f.since) / g.duration) or 1
+  if target == f.to and not f.since then return opacity * f.to end
+  now = now or ui.GetTime()
+  local t = (f.since and g.duration > 0) and math.min(1, (now - f.since) / g.duration) or 1
   local current = f.from + (f.to - f.from) * t
-  if target ~= f.to then f.from, f.to, f.since, current = current, target, now, current end
+  if target ~= f.to then
+    f.from, f.to, f.since, current = current, target, now, current
+  elseif t >= 1 then
+    f.since = nil -- eased all the way: settled
+  end
   return opacity * current
 end
 
@@ -593,7 +641,7 @@ function hud.Window(screen, title, opts, body)
   local w, h = math.floor(dw * s + 0.5), math.floor(dh * s + 0.5)
   local W, H = io.width, io.height
   shared.windows[key] = true
-  if not opts.excludeFromLayout then noteFrame(key, w, h, fit, rolled) end
+  if not opts.excludeFromLayout then noteFrame(key, w, h, fit, rolled, windowName(k, title)) end
 
   -- the place: saved, else the default; kept on screen when the resolution shrinks
   local saved = not (opts.useDefaultPosition and opts.useDefaultPosition()) and Setting(k.pos)
@@ -649,7 +697,7 @@ function hud.Window(screen, title, opts, body)
 
   local alpha = windowAlpha(key, k, layout, opts.appearance)
   noteRect(key, x, y, w, h)
-  noteManagedRect(opts.managed, x, y, w, h)
+  noteManagedRect(opts.managed, x, y, w, h, windowName(k, title))
   style.Push() -- menus and tooltips
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
   ui.PushStyleVar(ui.StyleVar.WindowBorderSize, 0)
@@ -664,7 +712,7 @@ function hud.Window(screen, title, opts, body)
     ui.SetWindowFontScale(hudScale * ownScale)
     T.ResetRightClick()
     ui.PushStyleVar(ui.StyleVar.Alpha, alpha)
-    if not ui.IsMouseDown(ui.Mouse.Left) then drags[key] = nil end
+    if drags[key] ~= nil and not ui.IsMouseDown(ui.Mouse.Left) then drags[key] = nil end
     -- this frame, for moveBy and hud.DragItem
     if not st then
       st = { key = key, keys = k }
@@ -676,7 +724,7 @@ function hud.Window(screen, title, opts, body)
     st.scale = s
     st.moveOpts = opts
     st.moving, st.locked = false, locked and not layout
-    if not ui.IsMouseDown(ui.Mouse.Left) then st.resize = nil end
+    if st.resize and not ui.IsMouseDown(ui.Mouse.Left) then st.resize = nil end
     local resizeEdge = opts.resizable and opts.onResize and not rolled and not io.alt and opts.resizeEdge or nil
     local edgeSize = resizeEdge and math.max(2, math.floor(5 * s)) or 0
     -- the frame's own drag handle, under its pieces: the empty spots move it
@@ -769,8 +817,9 @@ function hud.Window(screen, title, opts, body)
 
     -- right click: the game window's own menu (hs.WindowContextMenu) unless a piece took the click or Alt is held;
     -- else this UI's frame menu
-    if not opts.editorHandle and ((io.alt and not T.AltRightClickTaken()) or not T.RightClickTaken()) and ui.IsMouseClicked(ui.Mouse.Right)
-        and ui.IsWindowHovered(ui.HoveredFlags.ChildWindows) then
+    -- (hovered first: only the hovered frame reads the button)
+    if not opts.editorHandle and ui.IsWindowHovered(ui.HoveredFlags.ChildWindows)
+        and ((io.alt and not T.AltRightClickTaken()) or not T.RightClickTaken()) and ui.IsMouseClicked(ui.Mouse.Right) then
       if opts.frameMenu or io.alt or layout or not (screen and API.menus.WindowContext(screen)) then hud.OpenFrameMenu() end
     end
     if not opts.editorHandle and screen and API.menus.TakeWindow(screen) then hud.OpenFrameMenu() end

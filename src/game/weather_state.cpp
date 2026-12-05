@@ -87,23 +87,6 @@ void weather_start_effect(const mechanics::Fpu& fpu, WeatherState& w, WeatherDis
     sink.set_intensity(bits(target), env.now, 0);
 }
 
-RainSnowRequest rain_snow_request(std::int32_t kind, std::int32_t on, std::uint8_t world_hour) {
-    RainSnowRequest r;
-    bool snow = kind == 1;
-    r.rain = snow ? 0 : 1;
-    r.snow = snow ? 1 : 0;
-    r.on = on;
-    r.kind = kind;
-    if (on == 0) {
-        r.message = snow ? 13195 : 13186; // 0x338b / 0x3382
-        r.hours = 0;
-    } else {
-        r.message = snow ? 13196 : 13187; // 0x338c / 0x3383
-        r.hours = 0x17u - static_cast<std::uint32_t>(world_hour);
-    }
-    return r;
-}
-
 // ---------------------------------------------------------------------------
 
 void Precipitation::reset() {

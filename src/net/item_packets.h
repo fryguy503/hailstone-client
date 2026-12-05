@@ -62,6 +62,7 @@ inline constexpr std::int16_t kInvPossessions = 0, kInvBank = 1, kInvSharedBank 
                               kInvLimbo = 5, kInvTribute = 6, kInvGuildTribute = 8,
                               kInvMerchant = 9, kInvCorpse = 11, kInvRealEstate = 14,
                               kInvAltStorage = 19, kInvArchived = 20, kInvMail = 21;
+inline constexpr std::int16_t kInvTrophyTribute = 7, kInvGuildTrophyTribute = 22;
 
 // Possessions slot numbers (rof2_limits.h invslot): 0..22 equipment,
 // 23..32 general inventory, 33 cursor.
@@ -283,6 +284,15 @@ struct Item {
     // Read by the original's unserializer but not part of EQEmu's RoF2 serialization, so always empty from the
     // server; not written by write_item.
     std::vector<std::int32_t> socket_subclasses;
+
+    std::optional<std::uint32_t> current_power;
+    std::optional<std::uint32_t> power_drain_rate;
+    std::uint32_t instance_script_index = 0;
+    bool same_instance(const Item& other) const {
+        return id == other.id && instance_id == other.instance_id && parcel_item_id == other.parcel_item_id &&
+               (is_evolving != 0) == (other.is_evolving != 0) && serial == other.serial &&
+               (instance_id != 0 || parcel_item_id != 0 || !serial.empty());
+    }
 
     bool stackable() const { return max_stack > 1; }
     bool is_bag() const { return item_class == 1; }

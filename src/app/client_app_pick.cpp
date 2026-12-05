@@ -18,7 +18,7 @@ SpawnPickSource ClientApp::spawn_pick_source(std::uint32_t id, const game::Spawn
 
 bool ClientApp::plate_input_blocked(bool ignore_right_button) const {
     return !ui_.visible() || !window_.focused() || !conn_ || screen_ != Screen::InGame || !player_ready_ || zone_settling() ||
-           conn_->state() != net::ConnectionState::InZone || conn_->interface_locked() || conn_->player_down() ||
+           !conn_->in_zone_before_exit() || conn_->interface_locked() || conn_->player_down() ||
            conn_->player_status().stand_state == net::kStandFreeze || conn_->placement().active() ||
            conn_->inventory().cursor() || conn_->held_coin() || ui_host_.cursor_button || ui_host_.cursor_spell ||
            ui_.wants_mouse() || mouse_look_.active || (!ignore_right_button && window_.input().right_button) ||
@@ -26,7 +26,7 @@ bool ClientApp::plate_input_blocked(bool ignore_right_button) const {
 }
 
 bool ClientApp::nameplate_spawn_clickable(const game::Spawn& spawn) const {
-    if (!conn_ || spawn.id == 0) return false;
+    if (!conn_ || spawn.id == 0 || spawn.removal_pending) return false;
     game::MaskSpawn mask;
     mask.type = spawn.is_corpse ? 2 : spawn.is_npc ? 1 : 0;
     mask.click_through = spawn.click_through;
@@ -136,6 +136,13 @@ bool ClientApp::click_world(const PickTarget& hit) {
         climb_ladder(zone_ladders_[hit.id].ladder);
         return true;
     }
+    if (hit.kind == PickTarget::Kind::SceneLadder) {
+        if (auto ladder = world_objects_->scene_ladder(hit.id)) {
+            climb_ladder(*ladder);
+            return true;
+        }
+        return false;
+    }
     if (hit.kind != PickTarget::Kind::Object) return false;
     if (auto ladder = world_objects_->ladder(*conn_, hit.id)) {
         climb_ladder(*ladder);
@@ -216,6 +223,7 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
     const auto see_invisible = viewer_see_invisible_rank();
     for (std::uint32_t id : ids) {
         const game::Spawn& s = world.spawns.at(id);
+        if (s.removal_pending) continue;
         game::MaskSpawn ms;
         ms.type = s.is_corpse ? 2 : (s.is_npc ? 1 : 0);
         ms.click_through = s.click_through;
@@ -256,6 +264,7 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
         world_objects_->pick_actors(actors, wrefs, true);
         for (const auto& r : wrefs) {
             if (r.is_placed) refs.push_back({PickTarget::Kind::Placed, 0, {}, r.re, r.item});
+            else if (r.is_scene_ladder) refs.push_back({PickTarget::Kind::SceneLadder, r.id, {}});
             else refs.push_back({r.is_door ? PickTarget::Kind::Door : PickTarget::Kind::Object, r.id, {}});
         }
     }
@@ -294,7 +303,7 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
         out.point = hit.point;
     }
     if (!why) return out; // quiet (the isometric camera's hover, each frame)
-    static constexpr const char* kKinds[] = {"nothing", "spawn", "door", "object", "placed object", "ladder"};
+    static constexpr const char* kKinds[] = {"nothing", "spawn", "door", "object", "placed object", "ladder", "scene ladder"};
     std::string name;
     if (out.kind == PickTarget::Kind::Spawn)
         if (auto it = world.spawns.find(out.id); it != world.spawns.end()) name = " " + it->second.name;

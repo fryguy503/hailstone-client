@@ -190,6 +190,38 @@ TEST_CASE("server path leases: stops, orphans and an unanswered request; later r
     CHECK(rig.conn.find_replies() == replies + 1); CHECK(rig.conn.player_path().active());
 }
 
+TEST_CASE("server path leases: visible Find routes stay available while camping until logout") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto count = [&] { return test::MockEqServer::count(rig.server.zone_log, net::Op::FindPersonRequest); };
+    const auto replies = c.find_replies();
+
+    c.find_map_location({300, 0, 0});
+    REQUIRE(rig.until([&] { return count() == 1; }));
+    c.camp();
+    REQUIRE(c.state() == net::ConnectionState::Camping);
+    CHECK(c.has_find_path());
+    c.receive_zone_packet_for_test(route(300));
+    CHECK(c.find_replies() == replies + 1);
+    CHECK(c.player_path().active());
+    CHECK_FALSE(c.request_quiet_path(101, {41, 1}));
+
+    c.find_map_location({400, 0, 0});
+    REQUIRE(rig.until([&] { return count() == 2; }));
+    c.receive_zone_packet_for_test(route(400));
+    CHECK(c.find_replies() == replies + 2);
+    CHECK(c.state() == net::ConnectionState::Camping);
+    CHECK(rig.server.logouts == 0);
+
+    rig.server.drop_on_logout = false;
+    net::GameConnectionTestAccess::expire_camp(c);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    c.find_map_location({500, 0, 0});
+    CHECK_FALSE(c.has_find_path());
+    CHECK(count() == 2);
+}
+
 TEST_CASE("server path leases: context actor replacement and source epochs retire outstanding results") {
     auto policy = std::make_shared<FindPolicy>();
     auto options = test::quick_options(); options.plugins = policy;

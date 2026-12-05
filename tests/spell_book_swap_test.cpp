@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -17,7 +18,9 @@
 #include "app/lua_ui.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
+#include "net/social_packets.h"
 #include "net/spell_packets.h"
+#include "net/zone_packets.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -425,4 +428,165 @@ TEST_CASE("spell book: dismounting cancels a queued spell set") {
     REQUIRE(conn.open_spell_book());
     GameConnectionTestAccess::start_scheduled_memorization(conn);
     CHECK_FALSE(conn.spell_state().memorizing);
+}
+
+TEST_CASE("spell book: spell changes remain available through the camp countdown until logout") {
+    MockConfig config = MockConfig::standard();
+    config.characters[0].class_ = 2;
+    Rig rig(config);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    conn.set_spell_table_for_test(two_spells());
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemMemorize, 0}));
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    REQUIRE(conn.sitting());
+    REQUIRE_FALSE(conn.spell_book_open());
+
+    const auto memorize_requests = [&] { return MockEqServer::count(rig.server.zone_log, Op::MemorizeSpell); };
+    const auto check_request = [&](std::uint32_t slot, std::uint32_t spell, std::uint32_t action) {
+        const auto& log = rig.server.zone_log;
+        const auto sent = std::find_if(log.rbegin(), log.rend(), [](const AppPacket& packet) {
+            return from_wire(packet.opcode) == Op::MemorizeSpell;
+        });
+        REQUIRE(sent != log.rend());
+        const auto request = decode_memorize_spell(*sent);
+        REQUIRE(request);
+        CHECK(request->slot == slot);
+        CHECK(request->spell_id == spell);
+        CHECK(request->scribing == action);
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{slot, spell, action, 0}));
+    };
+    const auto advance_game_time = [&] {
+        const auto now = GameConnection::now_ms();
+        std::vector<std::int64_t> steps;
+        for (int n = 1; n <= 32; ++n) steps.push_back(now + n * 1000);
+        conn.set_game_steps(std::move(steps));
+    };
+
+    SUBCASE("the spell gem and book UI can forget and memorize a spell") {
+        const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> imgui(ImGui::CreateContext(),
+                                                                                  ImGui::DestroyContext);
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.conn = &conn;
+        app::UiApi api(host);
+        const std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+        auto* L = lua.get();
+        luaL_openlibs(L);
+        lua_newtable(L);
+        api.register_functions(L);
+        lua_setglobal(L, "hs");
+
+        REQUIRE(luaL_dostring(L, "hs.SpellGemClick('CSPW_Spell0', 'right')") == LUA_OK);
+        REQUIRE(rig.until([&] { return memorize_requests() == 1; }));
+        check_request(0, 200, kMemForget);
+        CHECK(conn.spell_state().gems[0].spell == game::kNoSpell);
+
+        REQUIRE(conn.open_spell_book());
+        REQUIRE(luaL_dostring(L, "assert(hs.SpellBookClick(0)); hs.SpellBookMemorize(0, 0)") == LUA_OK);
+        REQUIRE(conn.spell_state().memorizing);
+        advance_game_time();
+        REQUIRE(rig.until([&] { return memorize_requests() == 2; }));
+        conn.set_game_steps(std::nullopt);
+        check_request(0, 200, kMemMemorize);
+        CHECK(conn.spell_state().gems[0].spell == 200);
+
+        conn.close_spell_book();
+        CHECK_FALSE(conn.spell_book_open());
+    }
+
+    SUBCASE("a scroll scribes and the written spell can be moved within the book") {
+        Item scroll;
+        scroll.item_type = kItemTypeScroll;
+        scroll.effects[kEffectScroll].effect = 201;
+        REQUIRE(GameConnectionTestAccess::inventory(conn).put(ItemSlot::possessions(kSlotCursor), scroll));
+        REQUIRE(conn.open_spell_book());
+        conn.scribe_cursor(1);
+        REQUIRE(conn.spell_state().scribing);
+        advance_game_time();
+        REQUIRE(rig.until([&] { return memorize_requests() == 1; }));
+        conn.set_game_steps(std::nullopt);
+        check_request(1, 201, kMemScribe);
+        CHECK(conn.spell_state().book[1] == 201);
+        conn.spell_book_swap_click(1);
+        conn.spell_book_swap_click(9);
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::SwapSpell) == 1; }));
+        const auto request = decode_swap_spell(last_swap(rig.server.zone_log));
+        REQUIRE(request);
+        CHECK(request->from_slot == 1);
+        CHECK(request->to_slot == 9);
+    }
+
+    SUBCASE("a spell set queues and completes a gem") {
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
+        game::SpellLoadout loadout;
+        loadout.spells[0] = 200;
+        loadout.spells[1] = 201;
+        REQUIRE(conn.memorize_set(loadout.spells));
+        REQUIRE(conn.memorizing_set());
+        GameConnectionTestAccess::start_scheduled_memorization(conn);
+        REQUIRE(conn.spell_state().memorizing);
+        advance_game_time();
+        REQUIRE(rig.until([&] { return memorize_requests() == 1; }));
+        conn.set_game_steps(std::nullopt);
+        check_request(1, 201, kMemMemorize);
+        CHECK(MockEqServer::count(rig.server.zone_log, Op::LoadSpellSet) == 1);
+        CHECK(conn.spell_state().gems[1].spell == 201);
+        CHECK_FALSE(conn.spell_book_open());
+    }
+
+    SUBCASE("a pending memorize from the empty-gem menu stops at logout") {
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
+        conn.memorize_from_cursor(201, 1);
+        REQUIRE(conn.spell_book_open());
+        GameConnectionTestAccess::start_scheduled_memorization(conn);
+        REQUIRE(conn.spell_state().memorizing);
+        advance_game_time();
+    }
+
+    CHECK(conn.state() == ConnectionState::Camping);
+    CHECK(conn.sitting());
+    CHECK(rig.server.logouts == 0);
+    const auto before = memorize_requests();
+    rig.server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    CHECK_FALSE(conn.open_spell_book());
+    conn.forget_gem(0);
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) == 1; }));
+    conn.set_game_steps(std::nullopt);
+    CHECK(memorize_requests() == before);
+}
+
+TEST_CASE("spell actions: stopping a cast and dropping invisibility leave the camp countdown running") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+
+    auto& spells = GameConnectionTestAccess::spells(conn);
+    spells.casting.spell = 200;
+    spells.casting.eta_ms = GameConnection::now_ms() + 3000;
+    conn.send_command("/stopcast");
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ManaChange) == 1; }));
+
+    const auto player = static_cast<std::uint16_t>(conn.world().player_id);
+    conn.receive_zone_packet_for_test(encode(SpawnAppearance{player, 3, 1}));
+    REQUIRE(conn.invisible());
+    conn.make_me_visible(false);
+    CHECK_FALSE(conn.invisible());
+    REQUIRE(rig.until([&] {
+        return std::any_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), [&](const AppPacket& packet) {
+            const auto appearance = decode_spawn_appearance(packet);
+            return from_wire(packet.opcode) == Op::SpawnAppearance && appearance &&
+                   appearance->spawn_id == player && appearance->type == 3 && appearance->parameter == 0;
+        });
+    }));
+    CHECK(conn.state() == ConnectionState::Camping);
+    CHECK(rig.server.logouts == 0);
 }

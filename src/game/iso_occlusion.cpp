@@ -63,12 +63,14 @@ float roof_cut(const IsoReveal& r, const glm::vec3& p) {
 
 float iso_reveal_cut(const IsoReveal& r, const glm::vec3& p) { return std::max(cone_cut(r, p), roof_cut(r, p)); }
 
+bool iso_reveal_hides(const IsoReveal& r, const glm::vec3& p) { return iso_reveal_cut(r, p) >= 0.5f; }
+
 bool iso_pick_skips(const IsoReveal& r, const PickSegment& s, const PickTriangle& t) {
     if (r.origin.w <= 0.0f && r.roof.w <= 0.0f) return false;
     // The pick's own hit test (game/picking.h): the segment's closest point on the triangle, touching it.
     const SegmentTriangleDistance d = segment_triangle_distance(s, t.v0, t.v1, t.v2);
     if (d.distance_squared > kPickHitDistanceSquared) return false;
-    return iso_reveal_cut(r, s.start + s.dir * d.t) >= 0.5f;
+    return iso_reveal_hides(r, s.start + s.dir * d.t);
 }
 
 } // namespace hailstone::game

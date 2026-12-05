@@ -63,6 +63,131 @@ constexpr const char* kScreens[] = {
 
 } // namespace
 
+TEST_CASE("UI packs: the armor dye wheel edits the existing color picker") {
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        test::ScratchDir scratch("ui_dye_wheel");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        fs::copy(source, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, void(*)(ImGuiContext*)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        test::Rig rig;
+        REQUIRE(rig.to_zone());
+        Session s(dir, pack);
+        s.host.conn = &rig.conn;
+        s.lua.set_entry_scripts({pack == "modern" ? "colorpicker.lua" : "colors.lua"});
+        auto* L = s.lua.state();
+        REQUIRE(luaL_dostring(L, R"lua(
+            local picker = ui.ColorPicker3
+            ui.ColorPicker3 = function(id, r, g, b, flags)
+                assert(id == '##dye-wheel')
+                assert(flags & ui.ColorEditFlags.PickerHueWheel ~= 0)
+                local nr, ng, nb, changed = picker(id, r, g, b, flags)
+                wheelRect = {ui.GetItemRect()}
+                return nr, ng, nb, changed
+            end
+            function colorHex(window, child)
+                local r, g, b = hs.UI.windows.ChildColor(window, child, 'decal')
+                return string.format('%02X%02X%02X', math.floor(r*255+0.5), math.floor(g*255+0.5), math.floor(b*255+0.5))
+            end
+        )lua") == LUA_OK);
+
+        constexpr auto cp = "ColorPickerWnd";
+        constexpr auto dye = "BodyTintWnd";
+        auto run = [&](const char* code) { return s.lua.run_for_test("", code); };
+        s.host.pick_color(0x112233, {});
+        s.frames(3);
+        CHECK(run("return wheelRect == nil") == "true");
+        s.api.show(cp, false);
+        s.frames(2);
+
+        s.api.show(dye, true);
+        s.frames(3);
+        REQUIRE(s.api.click_child(dye, "TINT_CurBrushBtn"));
+        s.frames(3);
+        REQUIRE(luaL_dostring(L, "return table.unpack(assert(wheelRect))") == LUA_OK);
+        const auto center_x = static_cast<float>((lua_tonumber(L, -4) + lua_tonumber(L, -2)) * 0.5);
+        const auto top = static_cast<float>(lua_tonumber(L, -3));
+        const auto height = static_cast<float>(lua_tonumber(L, -1)) - top;
+        lua_settop(L, 0);
+        auto click = [&](float x, float y) {
+            io.AddMousePosEvent(x, y);
+            s.frames(1);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            s.frames(1);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            s.frames(2);
+        };
+        constexpr auto picker_hex = "return colorHex('ColorPickerWnd','CPW_TC15Button')";
+        REQUIRE(run(picker_hex) == "FFFFFF");
+        click(center_x, top + height * 0.5f); // give the white brush some saturation in the triangle
+        const auto triangle_color = run(picker_hex);
+        REQUIRE(triangle_color != "FFFFFF");
+        click(center_x, top + height * 0.04f); // select a different hue on the ring
+        const auto selected = run(picker_hex);
+        REQUIRE(selected.size() == 6);
+        CHECK(selected != triangle_color);
+        CHECK(run("return colorHex('BodyTintWnd','TINT_CurBrushBtn')") == "FFFFFF");
+        REQUIRE(s.api.click_child(cp, "CPW_Accept_Button"));
+        CHECK(run("return colorHex('BodyTintWnd','TINT_CurBrushBtn')") == selected);
+
+        REQUIRE(s.api.click_child(dye, "TINT_CurBrushBtn"));
+        s.frames(2);
+        REQUIRE(s.api.click_child(cp, "CPW_TC14Button"));
+        s.api.show(cp, false);
+        CHECK(run("return colorHex('BodyTintWnd','TINT_CurBrushBtn')") == selected);
+        CHECK(s.lua.load_status().error_count == 0);
+    }
+}
+
+TEST_CASE("UI packs: the armor dye preview's drag area lies over the preview image") {
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        test::ScratchDir scratch("ui_dye_preview");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        fs::copy(source, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, void(*)(ImGuiContext*)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        test::Rig rig;
+        REQUIRE(rig.to_zone());
+        Session s(dir, pack);
+        s.host.conn = &rig.conn;
+        // A stand-in texture: ui.DrawImage is replaced below, so it is never drawn.
+        static int texture = 0;
+        s.host.item_preview_image = [](int, int, int view) -> void* {
+            return view == app::UiHost::kArmorDyePreviewView ? &texture : nullptr;
+        };
+        if (pack == "modern") s.lua.set_entry_scripts({"bodytint.lua", "colorpicker.lua"});
+        else s.lua.set_entry_scripts({"colors.lua"});
+        auto* L = s.lua.state();
+        REQUIRE(luaL_dostring(L, R"lua(
+            ui.DrawImage = function(tex, x0, y0, x1, y1) imageRect = {x0, y0, x1, y1} end
+            local invisible = ui.InvisibleButton
+            ui.InvisibleButton = function(id, ...)
+                local clicked = invisible(id, ...)
+                if id == '##armorPreview' then buttonRect = {ui.GetItemRect()} end
+                return clicked
+            end
+        )lua") == LUA_OK);
+        s.api.show("BodyTintWnd", true);
+        s.frames(3);
+        REQUIRE(luaL_dostring(L, "local i, b = assert(imageRect), assert(buttonRect) "
+                                 "return i[1], i[2], b[1], b[2]") == LUA_OK);
+        CHECK(lua_tonumber(L, -2) == doctest::Approx(lua_tonumber(L, -4)));
+        CHECK(lua_tonumber(L, -1) == doctest::Approx(lua_tonumber(L, -3)));
+        lua_settop(L, 0);
+        CHECK(s.lua.load_status().error_count == 0);
+    }
+}
+
 TEST_CASE("UI packs (gamepad): real window chrome fits resized viewports and explicit positions") {
     struct ScaleGuard {
         float previous = ui::ui_scale();

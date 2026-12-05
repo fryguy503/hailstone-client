@@ -6,7 +6,6 @@
 #include <fstream>
 #include <iterator>
 #include <string>
-#include <thread>
 
 #include "core/ini_file.h"
 #include "core/path_utf8.h"
@@ -19,7 +18,6 @@
 #include "platform/binary_stdio.h"
 #include "platform/local_time.h"
 #include "mq_test_world.h"
-#include "net/chat_log.h"
 #include "plugin/policy.h"
 #include "scratch_dir.h"
 
@@ -489,29 +487,4 @@ TEST_CASE("option commands: the chat log is eqlog_<character>_<server>.txt, writ
     A::chat(c, "fourth line");
     A::flush_chat_log(c);
     CHECK(read(raid).ends_with("] fourth line\n"));
-}
-
-TEST_CASE("chat log writer: a line after a quiet spell goes out at once, the lines after it together, the rest at "
-          "the end") {
-    test::ScratchDir dir("hailstone_chat_log_writer");
-    const std::filesystem::path path = dir.path() / "log.txt";
-    auto read = [&] {
-        std::ifstream in(path, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    };
-    {
-        // An interval no test waits out: whatever is in the file before it ends was written at once.
-        net::ChatLogWriter writer(std::chrono::hours(1));
-        writer.write(path, "one\n");
-        for (int i = 0; i < 500 && read() != "one\n"; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        CHECK(read() == "one\n");
-        writer.write(path, "two\n");
-        writer.write(path, "three\n");
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        CHECK(read() == "one\n"); // waiting out the interval
-        writer.flush();
-        CHECK(read() == "one\ntwo\nthree\n");
-        writer.write(path, "four\n");
-    } // the writer's end writes out what is left
-    CHECK(read() == "one\ntwo\nthree\nfour\n");
 }

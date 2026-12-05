@@ -148,13 +148,14 @@ std::optional<float> first_hit(const ObjectShape& shape, const glm::mat4& invers
 }
 
 bool blocks(const ObjectShape& shape, const glm::mat4& transform, const glm::mat4& inverse, float scale,
-            const glm::vec3& a, const glm::vec3& b) {
+            const glm::vec3& a, const glm::vec3& b, const std::function<bool(const glm::vec3&)>& ignore_hit) {
     if (shape.empty()) return false;
     if (segment_point_distance(a, b, glm::vec3(transform[3])) > shape.radius * scale + 0.5f) return false;
     glm::vec3 la = glm::vec3(inverse * glm::vec4(a, 1.0f));
     glm::vec3 d = glm::vec3(inverse * glm::vec4(b, 1.0f)) - la;
     for (std::size_t i = 0; i + 2 < shape.tris.size(); i += 3)
-        if (auto t = segment_hit(la, d, shape.tris[i], shape.tris[i + 1], shape.tris[i + 2]); t && *t > 0.001f && *t < 0.999f)
+        if (auto t = segment_hit(la, d, shape.tris[i], shape.tris[i + 1], shape.tris[i + 2]);
+            t && *t > 0.001f && *t < 0.999f && (!ignore_hit || !ignore_hit(a + (b - a) * *t)))
             return true;
     return false;
 }

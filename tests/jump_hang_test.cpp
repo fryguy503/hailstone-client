@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "app/player_movement.h"
@@ -11,6 +12,9 @@
 #include "game/collision.h"
 #include "game/mechanics/collision_movement.h"
 #include "net/game_connection.h"
+#include "mock_server/harness.h"
+#include "net/movement_packets.h"
+#include "net/packet_io.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -106,4 +110,46 @@ TEST_CASE("Player movement: a standing jump comes down at any frame rate") {
             CHECK(down - up < 600u);
         }
     }
+}
+
+TEST_CASE("Player movement: a directed fling sweeps the floor and reports the landing once") {
+    bool timed = false;
+    SUBCASE("collision during travel") {}
+    SUBCASE("collision restored before landing") { timed = true; }
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    const game::CollisionMesh mesh = flat_scene();
+    const FlatWorld world(mesh);
+    constexpr float avatar_height = 3.75f;
+    app::PlayerMovement movement;
+    movement.set_race(1);
+    movement.set_collision_radius(1.5f);
+    movement.reset(glm::vec3(0.0f), 0.0f);
+    auto& conn = rig.conn;
+    conn.set_player_motion({0.0f, 0.0f, avatar_height}, 0.0f, glm::vec3(0.0f), false);
+    ByteWriter w;
+    w.le<std::uint32_t>(timed ? 0 : 1);
+    w.le<std::int32_t>(timed ? 500 : -1);
+    w.le<std::uint8_t>(1);
+    w.le<std::uint8_t>(1);
+    w.zeros(2);
+    w.f32(4.0f);
+    w.f32(20.0f);
+    w.f32(0.0f);
+    w.f32(avatar_height);
+    conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::Fling), w.take()));
+
+    app::PlayerMovement::Frame result;
+    float peak = 0;
+    for (std::uint32_t i = 1; i <= 100; ++i) {
+        result = movement.update({}, 0.0f, 0.0f, 16.0f, 10000 + 16 * i, conn, nullptr, avatar_height, &world);
+        peak = std::max(peak, result.feet.z);
+    }
+    CHECK(peak > 15.0f);
+    CHECK(result.feet.x == doctest::Approx(timed ? 10.0f : 20.0f).epsilon(0.05));
+    CHECK(std::abs(result.feet.z) <= 0.05f);
+    REQUIRE(rig.until([&] {
+        return std::ranges::count(rig.server.zone_log, net::kOpFlingLanding, &net::AppPacket::opcode) == 1;
+    }));
+    CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::EnvDamage) == 0);
 }

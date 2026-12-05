@@ -8,6 +8,7 @@
 #include "game/mechanics/sheet_builder.h"
 #include "game/mechanics/tables.h"
 #include "game/eye_control.h"
+#include "core/ui_revision.h"
 #include "game/passage_of_time.h"
 #include "net/game_connection.h"
 
@@ -96,6 +97,7 @@ game::LeadershipBonuses GameConnection::leadership_bonuses() const {
 game::mechanics::LiveState GameConnection::live_state() const {
     game::mechanics::LiveState live;
     live.leadership = leadership_bonuses();
+    live.trophy_effects = game::mechanics::active_trophy_effect_slots(trophy_tribute_, guild_.guild_id);
     live.level = pstatus_.level;
     live.pvp_rules = pvp_rules_;
     live.class_mask = server_class_mask(); // the server extension's mask (NMS); 0 = the profile class only
@@ -120,6 +122,8 @@ game::mechanics::LiveState GameConnection::live_state() const {
     // mount's SpeedRun is published separately; PhysicsObject::vf8 leaves its rider's SpeedRun at zero.
     const game::Spawn* player = world_.player();
     live.running = running_ && speed_run_ != 0.0f && player && player->mount_id == 0 && world_.eye_id == 0;
+    live.berserk = pstatus_.berserk;
+    live.regen_divisors = regen_divisors_;
     live.drunkenness = drunkenness_;
     live.owner_status = pstatus_.owner_status;
     live.player_id = world_.player_id;
@@ -142,6 +146,7 @@ void GameConnection::passage_of_time(std::int64_t now) {
         std::int32_t mez = 0;
         with_character([&](game::mechanics::Character& ch) { mez = ch.total_effect(31, true, 0, true, true); });
         if (mez == 0) end_stun();
+        core::ui_revision::bump_game(); // what the HUD shows (core/ui_revision.h): no packet brought it
     }
 
     if (!profile_ || !spell_table_ || !world_.player()) return;
@@ -175,8 +180,10 @@ void GameConnection::passage_of_time(std::int64_t now) {
 
     FunctionPassageHost host;
     host.on_chat = [this](std::uint32_t eqstr, std::uint32_t colour) { system(eqstr, {}, colour); };
-    host.on_remove_buff = [this](int slot, bool notify) {
+    bool buffs_changed = false;
+    host.on_remove_buff = [this, &buffs_changed](int slot, bool notify) {
         if (slot < 0 || slot >= game::kBuffSlots) return;
+        buffs_changed = true;
         if (notify) remove_own_effect(slot); // OP_Buff to the server, the slot cleared
         else spells_.buffs[static_cast<std::size_t>(slot)] = {};
         reconcile_eye_control();
@@ -229,10 +236,17 @@ void GameConnection::passage_of_time(std::int64_t now) {
         s.endurance = pools.endurance;
         game::six_second_tick(spells_, s, tables(), lookup, now, pools, host);
     }
+    const bool pools_changed = pstatus_.hp != pools.hp ||
+                               pstatus_.mana != static_cast<std::uint32_t>(std::max(pools.mana, 0)) ||
+                               pstatus_.endurance != static_cast<std::uint32_t>(std::max(pools.endurance, 0));
     pstatus_.hp = pools.hp;
     pstatus_.mana = static_cast<std::uint32_t>(std::max(pools.mana, 0));
     pstatus_.endurance = static_cast<std::uint32_t>(std::max(pools.endurance, 0));
     if (buff_tick_due) update_player_consciousness();
+    // What the HUD shows (core/ui_revision.h): the ticks change it with no packet. The buff tick (a buff worn off, a
+    // counter, drunkenness, a mount) may change any game area; the 1 s upkeep only the pools, unless it dropped a buff.
+    if (buff_tick_due || buffs_changed) core::ui_revision::bump_game();
+    else if (pools_changed) core::ui_revision::bump(core::ui_revision::Source::Vitals);
 }
 
 } // namespace hailstone::net

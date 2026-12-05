@@ -221,12 +221,13 @@ TEST_CASE("Actors: an address matches the clients whose given fields agree, any 
     CHECK_FALSE(actors::ci_ends_with("a", "lua:a"));
 }
 
-TEST_CASE("Actors: payloads carry MQ's values, numbers as floats, and an empty table as {}") {
+TEST_CASE("Actors: payloads carry MQ's values, whole numbers as integers, and an empty table as {}") {
     CHECK(run_lua(R"lua(
 local v = round({text='hi', n=3, f=1.5, yes=true, no=false, empty={}, list={10, 20, [0]='zero'},
                  nested={deep={deeper={x=1}}}, [7]='seven', [-1]='negative', [2.5]='fractional',
                  [true]='boolean key', fn=print})
-assert(v.text == 'hi' and v.n == 3 and math.type(v.n) == 'float' and v.f == 1.5)
+assert(v.text == 'hi' and v.n == 3 and math.type(v.n) == 'integer' and tostring(v.n) == '3', 'as LuaJIT reads it')
+assert(v.f == 1.5 and math.type(v.f) == 'float' and math.type(round(2^60)) == 'float' and round(-4) == -4)
 assert(v.yes == true and v.no == false)
 assert(type(v.empty) == 'table' and next(v.empty) == nil, 'an empty table arrives as {}')
 assert(v.list[1] == 10 and v.list[2] == 20 and v.list[0] == 'zero')
@@ -398,8 +399,8 @@ while true do mq.delay(10) end
     box.run("send");
     box.pulses(6);
     INFO(box.all());
-    CHECK(box.said("recv hi float table"));
-    CHECK(box.said("reply 0 42.0"));
+    CHECK(box.said("recv hi integer table"));
+    CHECK(box.said("reply 0 42"));
     CHECK(box.said("nobody -3"));
     CHECK(box.said("anonymous -3"));
     CHECK(box.said("send got back"));
@@ -450,10 +451,10 @@ mq.delay(1000)
     box.run("send");
     box.pulses(20);
     INFO(box.all());
-    CHECK(box.said("recv 1.0"));
-    CHECK_FALSE(box.said("recv 2.0"));
-    CHECK(box.said("named 3.0"));
-    CHECK(box.said("named 9.0"));
+    CHECK(box.said("recv 1"));
+    CHECK_FALSE(box.said("recv 2"));
+    CHECK(box.said("named 3"));
+    CHECK(box.said("named 9"));
     CHECK_FALSE(box.scripts->running("recv"));
 }
 

@@ -3,10 +3,11 @@
 // The payload of an actor message (net/actor_bus.h): a Lua value as bytes, what MacroQuest's Lua actors carry
 // (src/plugins/lua/Actor.proto's Variant, written here in Hailstone's own format).
 //
-// As MQ's: numbers go as doubles (an integer arrives as a float: 3 as 3.0), booleans and strings as they are, and a
+// As MQ's: numbers go as doubles, booleans and strings as they are, and a
 // table as its string keys and its whole-number keys 0..4294967295; other keys (negative or fractional numbers,
-// booleans, tables) and values that are not data (functions, userdata, threads) are left out. A Hailstone change
-// (docs/plugins.md "Actors"): a table with nothing left in it arrives as {}, where MQ's arrives as nil.
+// booleans, tables) and values that are not data (functions, userdata, threads) are left out. Hailstone changes
+// (docs/plugins.md "Actors"): a table with nothing left in it arrives as {}, where MQ's arrives as nil; a whole number
+// (within 2^53) arrives as a Lua integer, as it is in MQ's LuaJIT, where 3.0 and 3 are one value (Lua 5.5 prints 3.0).
 
 #include <cstddef>
 #include <string>

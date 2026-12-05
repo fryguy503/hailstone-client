@@ -13,6 +13,7 @@
 //
 // Positions are server coordinates as on the wire (game/coords.h converts).
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -59,6 +60,17 @@ inline constexpr std::size_t kDoorRecordSize = 100;
 std::optional<std::vector<DoorRecord>> decode_spawn_doors(const AppPacket& p);
 AppPacket encode_spawn_doors(const std::vector<DoorRecord>& doors); // tests and tools
 
+inline constexpr std::uint16_t kOpAddDoor = 0x7b22, kOpDoorDefinition = 0x51df,
+                               kOpDoorSpell = 0x6d20, kOpDoorText = 0x6d9d;
+std::optional<DoorRecord> decode_door_definition(const AppPacket& p);
+
+struct DoorSpell {
+    std::uint8_t door_id = 0;
+    std::int32_t spell = 0;
+};
+std::optional<DoorSpell> decode_door_spell(const AppPacket& p);
+std::optional<std::string> decode_door_text(const AppPacket& p);
+
 // OP_ClickDoor, client → zone (16 bytes, ClickDoor_Struct). UseSwitch sends
 // the switch id (one byte; the next three are stack garbage in the
 // original, zero here), the lock pick skill (clamped to 254), the key item
@@ -101,6 +113,65 @@ struct GroundObject {
 };
 AppPacket encode(const GroundObject& v); // tests and tools
 std::optional<GroundObject> decode_ground_object(const AppPacket& p);
+
+inline constexpr std::uint16_t kOpLooseCoin = 0x0c2f, kOpLooseCoinRemoved = 0x3db3,
+                               kOpNamedSceneObject = 0x35ea, kOpSplineControl = 0x1c46, kOpSplinePaths = 0x62f7;
+struct LooseCoin {
+    std::array<std::uint32_t, 4> denominations{};
+    std::uint32_t pile_id = 0;
+    float y = 0, x = 0, z = 0, heading = 0;
+    std::string actor;
+};
+std::optional<LooseCoin> decode_loose_coin(const AppPacket& p);
+
+struct LooseCoinRemoved {
+    std::uint32_t pile_id = 0;
+    std::uint32_t recipient_id = 0;
+};
+std::optional<LooseCoinRemoved> decode_loose_coin_removed(const AppPacket& p);
+
+struct NamedSceneObject {
+    std::string name, actor;
+    float scale = 1, y = 0, x = 0, z = 0, heading = 0, pitch = 0;
+};
+std::optional<NamedSceneObject> decode_named_scene_object(const AppPacket& p);
+
+enum class SplineAction : std::uint32_t { Bind, Unbind, ShowSamples, ShowControlPoints, SetPaused, SetDistance };
+struct SplineControl {
+    SplineAction action = SplineAction::Bind;
+    std::uint32_t target = 0, spline_id = 0;
+    std::uint8_t option = 0;
+    bool use_path_origin = false;
+    std::uint32_t binding_flags = 0, sample = 0;
+    float distance = 0;
+    bool paused = false;
+    std::array<float, 3> origin{}, rotation{};
+};
+std::optional<SplineControl> decode_spline_control(const AppPacket& p);
+
+struct SplinePoint {
+    std::array<float, 3> position{}; // y, x, z
+    float speed = 0;
+    float heading = 0;
+    float distance = 0;
+};
+
+struct SplineAttachment {
+    std::uint32_t spawn_id = 0;
+    bool use_path_origin = false, face_travel = false, paused = false;
+    float distance = 0;
+    std::array<float, 3> origin{}, rotation{};
+};
+
+struct SplinePath {
+    std::uint32_t id = 0;
+    std::array<float, 3> origin{};
+    float closing_distance = 0;
+    bool loop = false;
+    std::vector<SplinePoint> points;
+    std::vector<SplineAttachment> attachments;
+};
+std::optional<std::vector<SplinePath>> decode_spline_paths(const AppPacket& p);
 
 // OP_ClickObject, both ways (8 bytes, ClickObject_Struct). Client → zone:
 // pick up / open object drop_id (LMouseUp: the ground item's serial number
@@ -188,6 +259,7 @@ AppPacket encode(const RecipeReply& v); // server direction, for tests
 // client reads ten entries (an unused one anywhere) and nothing after them; EQEmu since #5100 (2026-06) appends a
 // big-endian u32 trivial, which is skipped.
 AppPacket encode_recipe_details_request(std::uint32_t recipe_id);
+AppPacket encode_recipe_inspect_request(std::uint32_t recipe_id);
 struct RecipeComponent {
     std::uint32_t item_id = 0, icon = 0;
     std::string name;

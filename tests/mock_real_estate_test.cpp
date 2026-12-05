@@ -8,6 +8,8 @@
 #include "core/byte_io.h"
 #include "mock_server/harness.h"
 #include "net/real_estate_packets.h"
+#include "net/packet_io.h"
+#include "net/notice_packets.h"
 #include "net/social_packets.h"
 
 using namespace hailstone;
@@ -42,6 +44,210 @@ const AppPacket* last_sent(const std::vector<AppPacket>& log, std::uint16_t op) 
 }
 
 } // namespace
+
+TEST_CASE("mock server: housing placement updates the pending item and anchor transport requires acceptance") {
+    using namespace std::chrono_literals;
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    RePlaceReply placement;
+    placement.item.key = "0123456789ABCDEF";
+    placement.item.tag = "chair";
+    placement.item.re = 7;
+    placement.item.item_id = 11;
+    placement.index.slot = 33;
+    server.zone.send_reliable(encode(placement));
+    REQUIRE(rig.until([&] { return conn.placement().active(); }));
+
+    auto update = [&](std::string_view key) {
+        ByteWriter w;
+        w.fixed_string(key, 20);
+        w.le<std::int32_t>(2);
+        w.le<std::int16_t>(4);
+        w.le<std::int16_t>(6);
+        w.le<std::int16_t>(-1);
+        w.zeros(2);
+        w.le<std::uint32_t>(8);
+        w.le<std::uint32_t>(12);
+        return AppPacket(kOpRePlacementUpdate, w.take());
+    };
+    server.zone.send_reliable(update("FEDCBA9876543210"));
+    rig.run_for(40ms);
+    CHECK(conn.placement().ghost().re == 7);
+    CHECK(conn.placement().index().slot == 33);
+    server.zone.send_reliable(update(placement.item.key));
+    REQUIRE(rig.until([&] { return conn.placement().ghost().re == 8; }));
+    CHECK(conn.placement().ghost().item_id == 12);
+    CHECK(conn.placement().index().slot == 4);
+    CHECK(conn.placement().index().sub == 6);
+
+    ByteWriter w;
+    detail::write_cstring(w, "Caster");
+    for (std::uint32_t value : {14u, 5u, 0u, 1234u, 0xffffffffu}) w.le(value);
+    detail::write_cstring(w, "Sunrise Hills");
+    AppPacket offer(kOpReAnchorOffer, w.take());
+    AppPacket truncated = offer;
+    truncated.data.pop_back();
+    server.zone.send_reliable(std::move(truncated));
+    rig.run_for(40ms);
+    CHECK_FALSE(conn.confirmation());
+    server.zone.send_reliable(offer);
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    CHECK(conn.confirmation()->id == kConfirmReAnchor);
+    CHECK(conn.confirmation()->timeout_ms == 30000);
+    CHECK(conn.confirmation()->text.find("personal housing anchor") != std::string::npos);
+    CHECK(conn.confirmation()->text.find("Sunrise Hills") != std::string::npos);
+    conn.answer_confirmation(false);
+    rig.run_for(40ms);
+    CHECK_FALSE(last_sent(server.zone_log, kOpReAnchorOffer));
+    server.zone.send_reliable(offer);
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReAnchorOffer); }));
+    const auto* reply = last_sent(server.zone_log, kOpReAnchorOffer);
+    REQUIRE(reply->data.size() == 84);
+    ByteReader r(reply->data);
+    CHECK(r.fixed_string(64) == "Caster");
+    for (std::uint32_t value : {14u, 5u, 0u, 1234u, 0xffffffffu}) CHECK(r.le<std::uint32_t>() == value);
+}
+
+TEST_CASE("mock server: first-use alerts, window visibility and PvP confirmation use their own packet paths") {
+    using namespace std::chrono_literals;
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    ByteWriter alert_id;
+    alert_id.le<std::uint32_t>(77);
+    AppPacket show_alert(kOpFirstUseDisplay, alert_id.take());
+    server.zone.send_reliable(show_alert);
+    rig.run_for(40ms);
+    CHECK_FALSE(conn.confirmation());
+
+    ByteWriter alerts;
+    alerts.le<std::uint32_t>(1);
+    alerts.le<std::uint32_t>(77);
+    detail::write_cstring(alerts, "tutorial");
+    alerts.zeros(22);
+    detail::write_cstring(alerts, "Open your map.");
+    alerts.zeros(13);
+    alerts.le<std::int32_t>(-1);
+    alerts.le<std::uint32_t>(0);
+    server.zone.send_reliable(AppPacket(kOpFirstUseCatalog, alerts.take()));
+    server.zone.send_reliable(AppPacket(kOpFirstUseCatalog, {std::byte{7}}));
+    server.zone.send_reliable(show_alert);
+    server.zone.send_reliable(show_alert);
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    CHECK(conn.confirmation()->text == "Open your map.");
+    CHECK(conn.confirmation()->ok_only);
+    rig.run_for(40ms);
+    conn.answer_confirmation(false);
+    CHECK_FALSE(conn.confirmation());
+
+    auto visibility = [&](std::string_view window) {
+        ByteWriter w;
+        w.zeros(8);
+        w.le<std::uint32_t>(2);
+        detail::write_cstring(w, window);
+        return AppPacket(kOpWindowVisibility, w.take());
+    };
+    server.zone.send_reliable(visibility("ConfirmationDialogBox"));
+    server.zone.send_reliable(visibility("mapviewwnd"));
+    std::vector<ServerWindowRequest> windows;
+    REQUIRE(rig.until([&] {
+        windows = conn.take_server_window_requests();
+        return !windows.empty();
+    }));
+    REQUIRE(windows.size() == 1);
+    CHECK(windows.front().window == "MapViewWnd");
+    CHECK(windows.front().visibility == WindowVisibility::Toggle);
+
+    ByteWriter window;
+    window.le<std::uint32_t>(11);
+    window.zeros(132);
+    server.zone.send_reliable(AppPacket(kOpServerWindow, window.take()));
+    REQUIRE(rig.until([&] {
+        windows = conn.take_server_window_requests();
+        return !windows.empty();
+    }));
+    CHECK(windows.front().window == "InventoryWindow");
+    CHECK(windows.front().visibility == WindowVisibility::Show);
+
+    server.zone.send_reliable(AppPacket(kOpPvpPrompt));
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    CHECK(conn.confirmation()->id == kConfirmPvp);
+    CHECK(conn.confirmation()->timeout_ms == 20000);
+    conn.answer_confirmation(false);
+    rig.run_for(40ms);
+    CHECK_FALSE(last_sent(server.zone_log, kOpPvpPrompt));
+    server.zone.send_reliable(AppPacket(kOpPvpPrompt));
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpPvpPrompt); }));
+    CHECK(last_sent(server.zone_log, kOpPvpPrompt)->data.empty());
+
+    rig.chat();
+    server.zone.send_reliable(AppPacket(kOpTestCopySimulation));
+    REQUIRE(rig.until([&] {
+        const auto chat = rig.chat();
+        return std::ranges::any_of(chat, [](const ChatEvent& line) {
+            return line.text.find("simulation") != std::string::npos;
+        });
+    }));
+}
+
+TEST_CASE("mock server: poll list shows only open, eligible polls") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    auto request = [&server](std::uint32_t id, std::string_view heading) {
+        ByteWriter w;
+        w.le(id);
+        detail::write_cstring(w, heading);
+        server.zone.send_reliable(AppPacket(kOpPollList, w.take()));
+    };
+    auto poll = [](ByteWriter& w, std::uint32_t id, std::string_view title, std::uint32_t state) {
+        w.le(id);
+        w.zeros(8);
+        detail::write_cstring(w, title);
+        w.zeros(8);
+        w.le(state);
+        w.zeros(12);
+        detail::write_cstring(w, "");
+        w.le<std::uint8_t>(0);
+        w.le<std::uint8_t>(1);
+    };
+
+    rig.chat();
+    request(17, {});
+    REQUIRE(rig.until([&] { return has_line(rig.chat(), "There are no active polls to vote on."); }));
+    CHECK_FALSE(conn.confirmation());
+    ByteWriter catalog;
+    catalog.le<std::uint16_t>(3);
+    poll(catalog, 17, "Town services", 2);
+    poll(catalog, 18, "Upcoming events", 2);
+    poll(catalog, 19, "Closed poll", 3);
+    server.zone.send_reliable(AppPacket(kOpPollCatalog, catalog.take()));
+    ByteWriter eligibility;
+    eligibility.le<std::uint32_t>(3);
+    eligibility.le<std::uint32_t>(17);
+    eligibility.le<std::uint8_t>(1);
+    eligibility.le<std::uint32_t>(18);
+    eligibility.le<std::uint8_t>(0);
+    eligibility.le<std::uint32_t>(19);
+    eligibility.le<std::uint8_t>(1);
+    server.zone.send_reliable(AppPacket(kOpPollEligibility, eligibility.take()));
+    request(0, {});
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    CHECK(conn.confirmation()->text == "(17) Town services");
+    CHECK(conn.confirmation()->ok_only);
+    conn.answer_confirmation(false);
+    request(17, "Choose a town project");
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    CHECK(conn.confirmation()->text == "(17) Choose a town project");
+}
 
 TEST_CASE("mock server: real estate arrives, occupancy follows the plot's area, a purchase and an offer go out") {
     Rig rig;

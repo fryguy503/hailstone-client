@@ -1263,6 +1263,14 @@ void register_group() {
 }
 
 
+// Whether Plugin[name] answers: a plugin of that name is loaded. MQ2Mono answers for HSMono, the client's .NET host
+// that runs MQ2Mono's programs (E3Next): scripts check Plugin[mq2mono] to know E3's commands (/e3bca ...) are there.
+bool plugin_answers(const Context& c, std::string_view name) {
+    if (!c.plugin_loaded) return false;
+    if (c.plugin_loaded(name)) return true;
+    return iequals(name, "mq2mono") && c.plugin_loaded("HSMono");
+}
+
 // A Window value's name: the window's, then, for a child, kChildMark and the child's (Window.Child below).
 constexpr char kChildMark = '\x1f';
 std::string_view window_part(std::string_view s) { return s.substr(0, s.find(kChildMark)); }
@@ -1373,12 +1381,16 @@ void register_misc_types() {
     add(g.everquest, "Server", [](const Context& c, const Value&, std::string_view) { return V::string(c.server_name); });
     add(g.everquest, "UIScale", [](const Context&, const Value&, std::string_view) { return V::number(1.0); });
 
-    // MacroQuest.Path[name]: MQ's folders by name. Only "config" has a counterpart here (the scripts' settings
-    // folder); MQ's other names (root, macros, logs, plugins, ...) and no name answer nil until one is settled.
+    // MacroQuest.Path[name]: MQ's folders by name. "config" is the scripts' settings folder; so is "resources",
+    // MQ's shared data folder, where scripts keep their databases (lazbis' lazbis.db). A script asking gets its own
+    // folder in it (its mq.configDir), the only one its sandbox writes in (docs/plugins.md "Databases and files").
+    // MQ's other names (root, macros, logs, plugins, ...) and no name answer nil until one is settled.
     // Hailstone.Path[name] is the same member under the client's own name.
     auto path = [](const Context& c, const Value&, std::string_view index) -> V {
-        if (iequals(index, "config") && !c.config_path.empty()) return V::string(c.config_path);
-        return V::nil();
+        if (!iequals(index, "config") && !iequals(index, "resources")) return V::nil();
+        if (c.caller_config_path)
+            if (auto own = c.caller_config_path()) return V::string(std::move(*own));
+        return c.config_path.empty() ? V::nil() : V::string(c.config_path);
     };
     add(g.macroquest, "Path", path);
     add(g.hailstone, "Path", path);
@@ -1503,13 +1515,13 @@ void register_misc_types() {
 
     Type& plug = const_cast<Type&>(*g.plugin);
     plug.to_value = [](const Context& c, const Value& v) {
-        return c.plugin_loaded && c.plugin_loaded(v.s) ? V::string(v.s) : V::nil();
+        return plugin_answers(c, v.s) ? V::string(v.s) : V::nil();
     };
     add(g.plugin, "IsLoaded", [](const Context& c, const Value& v, std::string_view) {
-        return V::boolean(c.plugin_loaded && c.plugin_loaded(v.s));
+        return V::boolean(plugin_answers(c, v.s));
     });
     add(g.plugin, "Name", [](const Context& c, const Value& v, std::string_view) {
-        return c.plugin_loaded && c.plugin_loaded(v.s) ? V::string(v.s) : V::nil();
+        return plugin_answers(c, v.s) ? V::string(v.s) : V::nil();
     });
 
     // Time: the computer's local time (MQ's Time TLO); i = Unix seconds.
@@ -3460,9 +3472,21 @@ void register_game_tlos(Registry& r) {
         const game::AltAbility* a = any_aa(c, index);
         return a ? V::object(g.altability, a->id) : V::nil();
     }, "Look up an alternate advancement ability.");
+    // Window[name], or Window[window/child] (MQ's FindMQ2WindowPath: a path of names down from a window; a stock
+    // window's children are found by name anywhere in it, so the last name is the child), as Window[window].Child[child].
     r.add_tlo("Window", [](const Context&, std::string_view index) {
-        return index.empty() ? V::nil() : V::object(g.window, 0, 0, std::string(index));
-    }, "Look up a game window by name.");
+        if (index.empty()) return V::nil();
+        if (const auto slash = index.find('/'); slash != std::string_view::npos) {
+            const std::string_view window = index.substr(0, slash);
+            std::string_view child = index.substr(slash + 1);
+            while (!child.empty() && child.back() == '/') child.remove_suffix(1);
+            if (const auto last = child.rfind('/'); last != std::string_view::npos) child = child.substr(last + 1);
+            if (window.empty()) return V::nil();
+            if (child.empty()) return V::object(g.window, 0, 0, std::string(window));
+            return V::object(g.window, 1, 0, std::string(window) + kChildMark + std::string(child));
+        }
+        return V::object(g.window, 0, 0, std::string(index));
+    }, "Look up a game window by name, or a child by window/child.");
     r.add_tlo("Plugin", [](const Context&, std::string_view index) {
         return index.empty() ? V::nil() : V::object(g.plugin, 0, 0, std::string(index));
     }, "Check whether a named plugin is loaded.");

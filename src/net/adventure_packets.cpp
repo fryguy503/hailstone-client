@@ -1,5 +1,7 @@
 #include "net/adventure_packets.h"
 
+#include <stdexcept>
+
 #include "core/byte_io.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
@@ -72,6 +74,20 @@ AppPacket encode(const AdventureData& v) {
     w.le<std::uint32_t>(v.compass ? 1 : 0);
     w.le<std::uint32_t>(v.assigned ? 0x0a : 0);
     return make_packet(Op::AdventureData, std::move(w));
+}
+
+std::optional<AdventureTimer> decode_adventure_timer(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        r.skip(4);
+        const auto phase = static_cast<AdventureTimer::Phase>(r.le<std::uint32_t>());
+        if (phase != AdventureTimer::Phase::Entry && phase != AdventureTimer::Phase::Completion)
+            throw std::out_of_range("adventure timer phase");
+        return AdventureTimer{phase, r.le<std::uint32_t>()};
+    });
+}
+
+std::optional<std::uint32_t> decode_adventure_notice(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) { return r.le<std::uint32_t>(); });
 }
 
 std::optional<AdventureCount> decode_adventure_count(const AppPacket& p) {

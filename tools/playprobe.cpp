@@ -354,7 +354,9 @@ int main(int argc, char** argv) {
             conn.enter_world(playing);
             entered = true;
         }
-        if (conn.state() == net::ConnectionState::InZone) {
+        // A --quest script's own camp keeps its steps running through the countdown (its camp and uncamp steps).
+        if (conn.state() == net::ConnectionState::InZone ||
+            (conn.state() == net::ConnectionState::Camping && quest.busy() && quest.camping())) {
             if (!zone_seen.empty() && conn.world().zone_short_name != zone_seen && (!zl_done || quest.active())) {
                 // Arrived in the next zone through the zone line (or a --quest step's #zone).
                 zl_done = true;

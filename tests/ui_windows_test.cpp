@@ -46,6 +46,7 @@
 #include "net/notice_packets.h"
 #include "net/opcodes.h"
 #include "net/pet_packets.h"
+#include "net/player_packets.h"
 #include "net/settings_packets.h"
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
@@ -554,6 +555,106 @@ TEST_CASE("Raid member menus: clicked identities, grouped and ungrouped rows, an
         CHECK(delegates().size() == 3);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Parcel HUD: both packs show the current parcel status and ignore invalid updates") {
+    for (const std::string pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("ui_windows_parcel_status");
+        GameDir game(scratch.path());
+        Harness t(game);
+        net::PlayerProfile profile;
+        profile.name = "Gennro";
+        t.conn.set_profile_for_test(profile);
+        t.api->show("PlayerWindow", true);
+
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1600, 900);
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        ui::lua::LuaUi lua(source, scratch.path() / "pack.txt");
+        lua.set_entry_scripts({pack == "modern" ? "player.lua" : "hud.lua"});
+        lua.add_ui_api([&](lua_State* state) {
+            t.api->register_functions(state);
+            lua_pushcfunction(state, [](lua_State* L) { lua_pushboolean(L, true); return 1; });
+            lua_setfield(state, -2, "InGame");
+            lua_pushcfunction(state, [](lua_State* L) {
+                const std::string_view name = luaL_checkstring(L, 1);
+                lua_getglobal(L, "parcelWithArt");
+                const bool with_art = lua_toboolean(L, -1) != 0;
+                lua_pop(L, 1);
+                if (!with_art || (name != "A_ParcelsIcon" && name != "A_ParcelsOverLimitIcon")) {
+                    lua_pushnil(L);
+                    return 1;
+                }
+                lua_pushvalue(L, 1);
+                lua_setglobal(L, "parcelAnimation");
+                static int fixture_texture;
+                lua_pushlightuserdata(L, &fixture_texture);
+                lua_pushvalue(L, -1);
+                lua_setglobal(L, "parcelTexture");
+                for (int uv : {0, 0, 1, 1}) lua_pushinteger(L, uv);
+                lua_pushinteger(L, 25);
+                lua_pushinteger(L, 15);
+                return 7;
+            });
+            lua_setfield(state, -2, "UiAnimation");
+            hailstone::test::sync_ui_api_aliases(state);
+        });
+        REQUIRE(lua.run_for_test("", R"lua(
+          local draw, image = ui.DrawText, ui.DrawImage
+          ui.DrawText = function(x, y, r, g, b, a, value, ...)
+            if value == 'Parcels waiting' or value == 'Parcel limit exceeded' then parcelText = value end
+            return draw(x, y, r, g, b, a, value, ...)
+          end
+          ui.DrawImage = function(texture, x0, y0, x1, y1, ...)
+            if texture == parcelTexture then
+              parcelSprite = parcelAnimation
+              parcelAspect = (x1 - x0) / (y1 - y0)
+              return
+            end
+            return image(texture, x0, y0, x1, y1, ...)
+          end
+          return true
+        )lua") == "true");
+
+        const auto show = [&](std::string_view text, bool waiting, bool over_limit, std::string_view sprite = {}) {
+            CHECK(t.api->child_shown("PlayerWindow", "PW_ParcelsIcon") == waiting);
+            CHECK(t.api->child_shown("PlayerWindow", "PW_ParcelsOverLimitIcon") == over_limit);
+            REQUIRE(lua.run_for_test("", "parcelText, parcelSprite, parcelAspect = '', '', 0; return true") == "true");
+            io.DeltaTime = 1.0f / 60.0f;
+            t.api->begin_frame();
+            ImGui::NewFrame();
+            lua.frame();
+            ImGui::Render();
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            CHECK(lua.run_for_test("", "return parcelText") == text);
+            CHECK(lua.run_for_test("", "return parcelSprite") == sprite);
+            if (!sprite.empty())
+                CHECK(lua.run_for_test("", "return math.abs(parcelAspect - 25/15) < 0.01") == "true");
+        };
+        const auto wire = net::to_wire(net::Op::ShopParcelIcon);
+        const auto update = [&](std::uint32_t status) {
+            ByteWriter w;
+            w.le(status);
+            t.conn.receive_zone_packet_for_test(net::AppPacket(wire, w.take()));
+        };
+        show("", false, false);
+        update(1);
+        show("Parcels waiting", true, false);
+        t.conn.receive_zone_packet_for_test(net::AppPacket(wire, {std::byte{0}}));
+        update(7);
+        show("Parcels waiting", true, false);
+        REQUIRE(lua.run_for_test("", "parcelWithArt = true; return true") == "true");
+        show("", true, false, "A_ParcelsIcon");
+        update(2);
+        show("", false, true, "A_ParcelsOverLimitIcon");
+        REQUIRE(lua.run_for_test("", "parcelWithArt = false; return true") == "true");
+        show("Parcel limit exceeded", false, true);
+        update(0);
+        show("", false, false);
+    }
 }
 
 TEST_CASE("Group role icons: player and member flags follow confirmed assignments and disband") {
@@ -3640,6 +3741,176 @@ TEST_CASE("Colour picker: a swatch, then Accept answers the caller") {
     CHECK(t.api->click_child("ColorPickerWnd", "CPW_Accept_Button"));
     CHECK(got == 0xfff07f00u);
     CHECK_FALSE(t.api->shown("ColorPickerWnd"));
+}
+
+
+TEST_CASE("Armor dye previews local edits and saves them with the character's other saved tints") {
+    using namespace std::chrono_literals;
+    test::ScratchDir profile_dir("armor_dye_profile");
+    test::ManualClock clock;
+    auto options = test::quick_options();
+    options.servers_dir = profile_dir.path();
+    options.session.clock = clock.source();
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+
+    auto& conn = rig.conn;
+    REQUIRE(conn.profile());
+    auto profile = *conn.profile();
+    profile.equipment_tint.assign(9, 0);
+    profile.equipment_tint[game::kSlotChest] = 0xff202030u;
+    profile.equipment_tint[game::kSlotArms] = 0xff08090au;
+    conn.set_profile_for_test(profile);
+
+    auto& inventory = net::GameConnectionTestAccess::inventory(conn);
+    for (const auto slot : {net::kSlotHead, net::kSlotChest, net::kSlotLegs}) {
+        REQUIRE(inventory.put(net::ItemSlot::possessions(slot), test::make_item(1000u + static_cast<std::uint32_t>(slot), "Armor", slot)));
+    }
+    auto bag_slot = net::ItemSlot::possessions(net::kSlotGeneral1);
+    auto dye_slot = net::ItemSlot::possessions(net::kSlotGeneral1, 0);
+    auto bag = test::make_item(1003, "Bag", bag_slot.slot);
+    bag.item_class = 1;
+    bag.bag_slots = 4;
+    REQUIRE(inventory.put(bag_slot, bag));
+    auto dye = test::make_item(net::kPrismaticDye, "Prismatic Dye", dye_slot.slot);
+    REQUIRE(inventory.put(dye_slot, dye));
+    REQUIRE(inventory.put(net::ItemSlot::possessions(net::kSlotCursor),
+                          test::make_item(net::kPrismaticDye, "Cursor Dye", net::kSlotCursor, 4)));
+
+    const auto own_id = conn.world().player_id;
+    auto wear = [&](std::uint8_t slot, std::uint32_t tint) {
+        net::WearChange result;
+        result.spawn_id = static_cast<std::uint16_t>(own_id);
+        result.slot = slot;
+        result.tint = tint;
+        conn.receive_zone_packet_for_test(net::encode(result));
+    };
+    wear(game::kSlotHead, 0x00502010u); // The worn item's intrinsic color.
+    wear(game::kSlotChest, profile.equipment_tint[game::kSlotChest]);
+
+    Harness t(rig.game, options);
+    t.host.conn = &conn;
+    constexpr auto window = "BodyTintWnd";
+    REQUIRE(conn.world().player());
+    const auto confirmed = conn.world().player()->appearance;
+    CHECK_FALSE(t.host.armor_dye_preview());
+    t.host.customization_shown = true;
+    REQUIRE(t.api->click_child("InventoryWindow", "IW_Tinting"));
+    CHECK_FALSE(t.api->shown(window));
+    t.host.customization_shown = false;
+    REQUIRE(t.api->click_child("InventoryWindow", "IW_Tinting"));
+    REQUIRE(t.api->shown(window));
+
+    auto brush = [&](const char* swatch) {
+        REQUIRE(t.api->click_child(window, "TINT_CurBrushBtn"));
+        REQUIRE(t.api->click_child("ColorPickerWnd", swatch));
+        REQUIRE(t.api->click_child("ColorPickerWnd", "CPW_Accept_Button"));
+    };
+    CHECK(t.host.armor_dye_preview() == confirmed);
+    brush("CPW_TC14Button");
+    REQUIRE(t.api->click_child(window, "TINT_ChestBtn"));
+    auto preview = t.host.armor_dye_preview();
+    REQUIRE(preview);
+    CHECK(preview->tint[game::kSlotChest] == 0xff000000u);
+    CHECK(conn.world().player()->appearance == confirmed);
+    CHECK(conn.profile()->equipment_tint == profile.equipment_tint);
+    REQUIRE(t.api->click_child(window, "TINT_ResetBodytTint"));
+    CHECK(t.host.armor_dye_preview() == confirmed);
+
+    brush("CPW_TC0Button");
+    REQUIRE(t.api->click_child(window, "TINT_ChestBtn"));
+    t.api->show(window, false);
+    CHECK_FALSE(t.host.armor_dye_preview());
+    t.api->show(window, true);
+    CHECK(t.host.armor_dye_preview() == confirmed);
+
+    REQUIRE(t.api->click_child(window, "TINT_ChestBtn"));
+    ++t.host.zone_entry; // A draft cannot follow the player into the next zone.
+    CHECK_FALSE(t.host.armor_dye_preview());
+    CHECK_FALSE(t.api->shown(window));
+    t.api->show(window, true);
+
+    REQUIRE(t.api->click_child(window, "TINT_ChestBtn"));
+    const auto chest_slot = net::ItemSlot::possessions(net::kSlotChest);
+    REQUIRE(inventory.at(chest_slot));
+    const auto worn_chest = *inventory.at(chest_slot);
+    auto other_chest = worn_chest;
+    other_chest.serial = "different";
+    REQUIRE(inventory.put(chest_slot, other_chest));
+    CHECK(t.host.armor_dye_preview() == confirmed);
+    REQUIRE(inventory.put(chest_slot, worn_chest));
+    CHECK(t.api->child_text(window, "TINT_ReagentsNeeded") == "Reagents Needed: 0");
+
+    REQUIRE(t.api->click_child(window, "TINT_ChestBtn"));
+    REQUIRE(t.api->click_child(window, "TINT_LegsBtn"));
+    REQUIRE(t.api->click_child(window, "TINT_HandsBtn")); // No gloves equipped.
+    CHECK(t.api->child_text(window, "TINT_ReagentsNeeded") == "Reagents Needed: 2");
+    CHECK(t.api->child_text(window, "TINT_ReagentsLabel") == "Reagents Available: 1");
+    REQUIRE(t.api->click_child(window, "TINT_SaveTint"));
+    CHECK_FALSE(conn.armor_dye_pending()); // Direct clicks still require enough vials.
+    CHECK(t.api->child_text(window, "TINT_ReagentsNeeded") == "Reagents Needed: 2");
+    preview = t.host.armor_dye_preview();
+    REQUIRE(preview);
+    CHECK(preview->tint[game::kSlotChest] == 0xfff00000u);
+    CHECK(preview->tint[game::kSlotLegs] == 0xfff00000u);
+    CHECK(preview->tint[game::kSlotHands] == confirmed.tint[game::kSlotHands]);
+    CHECK(conn.world().player()->appearance == confirmed);
+
+    dye.max_stack = 20;
+    dye.stack_count = 2;
+    REQUIRE(inventory.put(dye_slot, dye));
+    REQUIRE(t.api->click_child(window, "TINT_SaveTint"));
+    CHECK(t.host.armor_dye_preview() == confirmed);
+    auto expect_packet = [&](int count, const std::vector<std::uint32_t>& colors) {
+        const auto& packets = rig.server.zone_log;
+        REQUIRE(rig.until([&] {
+            clock.advance(2ms);
+            return test::MockEqServer::count(packets, net::Op::Dye) == count;
+        }));
+        const auto sent = std::find_if(packets.rbegin(), packets.rend(),
+                                      [](const net::AppPacket& p) { return p.opcode == net::to_wire(net::Op::Dye); });
+        REQUIRE(sent != packets.rend());
+        ByteReader data(sent->data);
+        for (const auto tint : colors) CHECK(data.le<std::uint32_t>() == tint);
+        CHECK(data.remaining() == 0);
+    };
+    auto expected = profile.equipment_tint;
+    expected[game::kSlotChest] = 0xfff00000u;
+    expected[game::kSlotLegs] = 0xfff00000u;
+    expect_packet(1, expected);
+
+    // One slot succeeded and the server refused the rest. The wear update confirms only that slot.
+    wear(game::kSlotChest, expected[game::kSlotChest]);
+    CHECK(conn.profile()->equipment_tint[game::kSlotChest] == expected[game::kSlotChest]);
+    CHECK(conn.profile()->equipment_tint[game::kSlotLegs] == 0);
+    CHECK(conn.armor_dye_pending());
+    CHECK(t.host.armor_dye_preview() == conn.world().player()->appearance);
+    brush("CPW_TC2Button");
+    REQUIRE(t.api->click_child(window, "TINT_LegsBtn"));
+    REQUIRE(t.api->click_child(window, "TINT_SaveTint"));
+    CHECK(t.api->child_text(window, "TINT_ReagentsNeeded") == "Reagents Needed: 1");
+
+    clock.hold();
+    clock.advance(6s);
+    REQUIRE_FALSE(conn.armor_dye_pending());
+    REQUIRE(t.api->click_child(window, "TINT_SaveTint"));
+    expected[game::kSlotLegs] = 0xff0000f0u;
+    expect_packet(2, expected);
+    wear(game::kSlotLegs, expected[game::kSlotLegs]);
+    CHECK_FALSE(conn.armor_dye_pending());
+    CHECK(conn.profile()->equipment_tint == expected);
+
+    // EQEmu drops a wear change whose colour folds to the last one's ((rgb * 17) & 0xff: the same blue byte), so a
+    // dye can get no wear change at all. Its empty OP_Dye reply, sent only after every slot was dyed, confirms it.
+    brush("CPW_TC14Button");
+    REQUIRE(t.api->click_child(window, "TINT_ChestBtn"));
+    REQUIRE(t.api->click_child(window, "TINT_SaveTint"));
+    expected[game::kSlotChest] = 0xff000000u;
+    expect_packet(3, expected);
+    REQUIRE(conn.armor_dye_pending());
+    conn.receive_zone_packet_for_test(net::AppPacket{net::to_wire(net::Op::Dye), {}});
+    CHECK_FALSE(conn.armor_dye_pending());
+    CHECK(conn.profile()->equipment_tint == expected);
 }
 
 TEST_CASE("Options window: the Colors page saves a user colour to the character's chat.ini, not eqclient.ini") {

@@ -289,6 +289,9 @@ std::vector<EnvironmentEmitter> parse_environment_emitters(std::string_view text
             !number(fields[4], e.position.z))
             continue; // the header, or a broken line
         e.definition = saturate_cast<std::int32_t>(def);
+        float lifespan = 0.0f;
+        if (fields.size() > 5 && number(fields.back(), lifespan) && std::isfinite(lifespan))
+            e.lifetime_ms = saturate_cast<std::int32_t>(lifespan);
         out.push_back(std::move(e));
     }
     return out;
@@ -321,7 +324,9 @@ std::size_t add_environment_emitters(const GameDir& game, Zone& zone) {
         ParticleFixture f;
         f.definition = offset + static_cast<std::uint32_t>(e.definition);
         f.transform[3] = glm::vec4(e.position, 1.0f);
-        zone.particle_fixtures.push_back(f);
+        f.name = e.name;
+        f.lifetime_ms = e.lifetime_ms;
+        zone.particle_fixtures.push_back(std::move(f));
         ++added;
     }
     if (missing) log::warn("{}: {} environment emitters name EDD records past its end", zone.name, missing);

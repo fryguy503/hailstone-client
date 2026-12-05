@@ -41,14 +41,15 @@ Without a port, the server gets the login screen's default for a new server (`Se
 | 0x0003 | OP_Logout (unused here) | → |
 | 0x0004 | OP_ServerListRequest | → |
 | 0x000d | OP_PlayRequest | → |
-| 0x0016 | kick request (remove the logged in character; not in EQEmu) | → |
+| 0x0016 | remove the logged-in character or cancel offline trading | → |
 | 0x0017 | OP_ChatMessage | ← |
 | 0x0018 | OP_LoginAccepted | ← |
 | 0x0019 | OP_ServerListResponse | ← |
 | 0x0022 | OP_PlayResponse | ← |
 | 0x002f | order-expansion reply (DES-encrypted; ignored) | ← |
-| 0x0025–0x002d, 0x0030, 0x0031 | server pushes (chat, GM list, banner, poll, game features, OP_LoginExpansionPacketData; ignored) | ← |
-| 0x0032 | the kick request's reply (base reply; not in EQEmu) | ← |
+| 0x0025–0x002d, 0x0031 | server pushes (chat, GM list, banner, poll, game features, OP_LoginExpansionPacketData; ignored) | ← |
+| 0x0030 | offline trading cancellation acknowledgement | ← |
+| 0x0032 | the kick request's reply (base reply) | ← |
 
 All messages go on the reliable channel.
 
@@ -129,16 +130,15 @@ The reply is **OP_PlayResponse**: base reply + server id u32, looked up in the c
 | 339 | full |
 | **302 / 114** | a character is still logged in and the server offers to remove it (`PlayResult::offer_kick()`), below |
 
-#### 7. The kick
+#### 7. Removing an existing session
 
 1. After 302 or 114 the login stays up and the player is asked the reply's text (Yes / No; `LoginState::KickOffered`).
 2. No: back to the list.
-3. Yes: the kick request **0x16**, header only, pending **60 s** with the server's id. "Please wait while the currently logged in player is removed from the world." (**6075**) shows meanwhile (`LoginState::Kicking`).
-4. Its reply **0x32** is a base reply. Success re-sends the play request for the same server (10 s); failure shows the reply's error. A timeout is success 0, **103**.
+3. Yes sends **0x0016** and shows **6075** while the request is pending. The request has only the header for error **302**, or the header plus two zero bytes for offline Trader or Buyer error **114**.
+4. A **0x0032** reply reports the result of removing the session. On success the client sends a new play request for the same server.
+5. The offline trading flow can instead send a **0x0030** acknowledgement followed by **0x0022**. Both carry the original play sequence and the selected server ID. **0x0022** supplies the result and completes the original play attempt.
 
-EQEmu's login server sends neither 302 nor 114 and has no handler for 0x16, so this path is never taken there (its "already online" is 111, a plain refusal, only with `World:EnforceCharacterLimitAtLogin`).
-
-Checked: eqmain ServerSelectWnd::OnJoinServer @0x10037350, request @0x100388dc (class 0x100209b0), reply handler @0x10037740 (LoginClient callback +0x78).
+A refusal shows the server's error. A cancellation with no final reply times out after **60 s** with error **103**.
 
 ## Sequence numbers and pending requests
 
@@ -152,8 +152,9 @@ Every request is pending with a timeout:
 | Login | 20 s | **103** "A timeout occurred" |
 | List | 120 s | **103** |
 | Play | 10 s | **324** |
+| Remove session | 60 s | **103** |
 
-A reply with sequence below 0xffffff must match a pending request (which it removes) or it is dropped, except a push opcode (0x25–0x2d, 0x30, 0x31). The opcode is not compared. EQEmu echoes the request's sequence. A connection the server drops after the login: **112**.
+A reply with sequence below 0xffffff normally matches and removes a pending request. Push opcodes (0x25–0x2d and 0x31) can arrive without a request. During offline trading cancellation, the acknowledgement leaves the cancellation pending until the final play result. A connection the server drops after login reports **112**.
 
 Error texts come from eqlsstr_us.txt (`load_login_strings`). Without the file, Hailstone has its own English wording for the ids it uses; an id with no text reads "Login message <id> (no text for it)."
 

@@ -73,8 +73,9 @@ public:
     bool visual_surfaces(const glm::vec2& low,const glm::vec2& high,
                          const std::function<bool(const CollisionTriangle&)>& visit,std::uint32_t& work) const;
 
-    // True when no solid triangle blocks the segment from a to b.
-    bool line_of_sight(const glm::vec3& a, const glm::vec3& b) const;
+    // True when no solid triangle blocks the segment from a to b. An optional filter skips individual hits in world space.
+    bool line_of_sight(const glm::vec3& a, const glm::vec3& b,
+                       const std::function<bool(const glm::vec3&)>& ignore_hit = {}) const;
 
     // Every triangle whose grid cells the segment a -> b crosses, once each
     // (with the huge ones), for the mouse pick's world pass (game/picking.h).

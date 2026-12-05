@@ -16,6 +16,11 @@
 
 namespace hailstone::net {
 
+enum class KickPlayersScope { Expedition, SharedTask };
+AppPacket encode_kick_players(std::string_view character, KickPlayersScope scope);
+inline constexpr std::uint16_t kOpExpeditionFindEntrance = 0x4fd0;
+AppPacket encode_expedition_find_entrance(std::uint32_t switch_id);
+
 // OP_DzExpeditionInfo (208 bytes): u32 assigned (0 clears the window), u32 max players, char[128] expedition name,
 // char[64] leader.
 struct DzInfo {
@@ -98,6 +103,7 @@ AppPacket encode_dz_choose_zone_reply(const DzChoice& c);
 struct DzCompassPoint {
     std::uint32_t type = 0;
     glm::vec3 at{0.0f};
+    std::uint32_t switch_id = 0;
 };
 std::optional<std::vector<DzCompassPoint>> decode_dz_compass(const AppPacket& p);
 AppPacket encode(const std::vector<DzCompassPoint>& v); // server direction, for tests

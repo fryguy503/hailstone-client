@@ -90,6 +90,7 @@ public:
     // SetCurrentZone: the zone's emitters and music; "" unloads.
     void set_zone(const std::string& short_name);
     const ZoneEmitters& zone() const { return zone_; }
+    void play_zone_mp3(std::string file);
 
     // The listener: the local player's position and the camera's angle in radians (audio/listener.h's
     // eq_listener_location); and the time of day: stored hour 1..24 (night outside 5..18).
@@ -219,6 +220,8 @@ private:
     std::unordered_map<std::uint32_t, game::SpawnSounds> spawn_sounds_;
 
     std::string zone_name_;
+    std::string pending_zone_mp3_;
+    std::uint32_t zone_mp3_voice_ = 0;
     WaveTable waves_;
     ZoneEmitters zone_;
     ZoneEmitters weather_; // the rain (0) and wind (1) emitters

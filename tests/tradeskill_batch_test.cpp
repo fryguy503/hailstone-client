@@ -5,8 +5,14 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <memory>
 #include <string>
 
+#include <imgui.h>
+#include <lua.hpp>
+
+#include "app/lua_ui.h"
 #include "game/inventory.h"
 #include "game/tradeskill.h"
 #include "mock_server/harness.h"
@@ -120,6 +126,67 @@ TEST_CASE("tradeskill batch: room for a result, and where one is put away") {
     inv.at(ItemSlot::possessions(31))->bag_size = 1;
     sword.size = 3; // too big for the bag (bag_fit): nowhere
     CHECK_FALSE(game::put_away_slot(inv, sword, kAllSlots).has_value());
+}
+
+TEST_CASE("mock server: inspecting a listed recipe opens its output in the item display") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    constexpr auto recipe_id = 0x12345678u;
+    CHECK_FALSE(conn.tradeskill_inspect(recipe_id));
+
+    const auto slot = ItemSlot::possessions(23);
+    server.item_packet(kItemPacketCharInventory, bag(9000, 10, 2, 23));
+    REQUIRE(rig.until([&] {
+        const auto* item = conn.inventory().at(slot);
+        return item && item->id == 9000;
+    }));
+    conn.open_tradeskill_bag(slot);
+    REQUIRE(conn.tradeskill().open);
+    CHECK_FALSE(conn.tradeskill_inspect(recipe_id));
+    server.zone.send_reliable(encode(RecipeReply{10, 9000, 1, recipe_id, 40, "Fruit Pie"}));
+    REQUIRE(rig.until([&] { return conn.tradeskill().recipes.size() == 1; }));
+
+    CHECK_FALSE(conn.tradeskill_inspect(0));
+    CHECK_FALSE(conn.tradeskill_inspect(recipe_id + 1));
+    const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context{ImGui::CreateContext(),
+                                                                                 ImGui::DestroyContext};
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    const std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    REQUIRE(lua);
+    luaL_openlibs(lua.get());
+    lua_newtable(lua.get());
+    api.register_functions(lua.get());
+    lua_setglobal(lua.get(), "hs");
+    REQUIRE(luaL_dostring(lua.get(), "return hs.ClickChild('TradeskillWnd', 'InspectRecipeButton', 'left')") == LUA_OK);
+    CHECK_FALSE(lua_toboolean(lua.get(), -1));
+    REQUIRE(luaL_dostring(lua.get(), "hs.ListInfo('TradeskillWnd', 'RecipeList') "
+                                     "hs.ListClick('TradeskillWnd', 'RecipeList', 0, 'left') "
+                                     "return hs.ClickChild('TradeskillWnd', 'InspectRecipeButton', 'left')") == LUA_OK);
+    CHECK(lua_toboolean(lua.get(), -1));
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::TradeSkillRecipeInspect) == 1; }));
+    const auto request = std::find_if(server.zone_log.begin(), server.zone_log.end(),
+                                      [](const AppPacket& packet) { return packet.opcode == 0x4f7e; });
+    REQUIRE(request != server.zone_log.end());
+    std::vector<std::byte> payload(72);
+    payload[0] = std::byte{0x78};
+    payload[1] = std::byte{0x56};
+    payload[2] = std::byte{0x34};
+    payload[3] = std::byte{0x12};
+    CHECK(request->data == payload);
+    CHECK(conn.tradeskill().selected == recipe_id);
+    CHECK_FALSE(conn.take_item_display().has_value());
+
+    server.zone.send_reliable(encode_item_packet(true, {kItemPacketViewLink, make_item(13100, "Fruit Pie", 23)}));
+    std::optional<Item> output;
+    REQUIRE(rig.until([&] { output = conn.take_item_display(); return output.has_value(); }));
+    CHECK(output->name == "Fruit Pie");
+    conn.close_tradeskill();
+    CHECK_FALSE(conn.tradeskill_inspect(recipe_id));
 }
 
 TEST_CASE("mock server: Combine All puts each result away and stops when the components run out") {

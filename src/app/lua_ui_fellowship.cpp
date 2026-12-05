@@ -4,6 +4,8 @@
 #include <ctime>
 #include <format>
 #include <functional>
+#include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -50,7 +52,7 @@ public:
         const auto& f = c.fellowship();
         const auto* m = selected_member(host);
         const auto* kit = selected_kit(host);
-        const bool ready = c.state() == net::ConnectionState::InZone;
+        const bool ready = c.in_zone_before_exit();
         const bool active = f.active();
         const bool leader = f.is_leader(c.character_name());
         const auto* own = f.member(c.character_name());
@@ -307,15 +309,6 @@ private:
     ListData list_;
 };
 
-// CTributeTrophyWnd @0x7881d0: AboutToShow @0x788fe0 refuses without the
-// House of Thule expansion (the profile's expansion bit 0x10000; 5422 in colour 0xd), else asks for the trophy
-// tribute (opcode 0x51a9, empty; not in EQEmu's RoF2 table) and shows the personal or guild view as its radio
-// buttons say. CTributeWnd_UpdateGuildControls @0x5cb130: the personal view shows the cost, time, favour and career
-// favour labels, the guild view the guild's cost, time and favour with the status text and box and the Modify
-// button (5424 "Modify", 5423 "Save" while editing; enabled with the guild's trophy permission). The lists
-// (TTW_AvailableTrophyBenefitList, TTW_ActiveTrophyBenefitList) are the trophy benefits the server sends, which EQEmu
-// does not: they stay empty, and Upgrade / Downgrade with them. The favour labels are EQTypes 117 / 118 / 122 (the
-// tribute's, app/lua_ui_values.cpp); the trophy cost and time (EQTypes 297..300) are not known without the data.
 class TributeTrophyWindow : public StockWindow {
 public:
     TributeTrophyWindow() : StockWindow("TributeTrophyWnd", false) {
@@ -335,12 +328,24 @@ public:
                 host.conn->show_eqstr(5422, {}, 0xd);
                 return;
             }
-            host.conn->send_zone_packet(net::AppPacket(kOpTrophyTributeRequest));
+            host.conn->send_zone_packet(net::AppPacket(net::kOpTrophyTributeRequest));
         }
+        if (!show && open_ && host.conn) host.conn->edit_guild_trophy_tribute(false);
         open_ = show;
     }
+
+    void frame(UiHost& host) override {
+        if (!open_ || !host.conn) return;
+        refresh_rows(*host.conn);
+    }
+
     void child(UiHost& host, std::string_view id, Child& out) override {
         if (!host.conn) return;
+        const auto& conn = *host.conn;
+        const auto& t = conn.trophy_tribute();
+        const bool active = guild_ ? t.guild.active : t.personal.active;
+        const bool known = guild_ ? t.guild_known : t.personal_known;
+        const bool can_change = guild_ ? conn.can_edit_trophy_tribute() && t.guild_editing : t.personal_known;
         static constexpr std::string_view kPersonal[] = {"TTW_CostLabel", "TTW_TimeLabel", "TTW_CurrentPointsLabel",
                                                          "TTW_TotalPointsText", "TTW_TotalPointsLabel"};
         static constexpr std::string_view kGuild[] = {"TTW_GuildCostLabel", "TTW_GuildTimeLabel",
@@ -352,35 +357,189 @@ public:
             if (id == g) out.shown = guild_;
         if (id == "TTW_ViewPersonal_Btn") out.checked = !guild_;
         else if (id == "TTW_ViewGuild_Btn") out.checked = guild_;
-        else if (id == "TTW_CurrentPointsLabel") out.text = std::to_string(host.conn->tribute().points);
-        else if (id == "TTW_TotalPointsLabel") out.text = std::to_string(host.conn->tribute().career);
-        else if (id == "TTW_GuildCurrentPointsLabel") out.text = std::to_string(host.conn->guild_tribute().active.favor);
-        else if (id == "TTW_LockButton") {
-            out.text = host.conn->strings().format(5424, {});
-            out.enabled = false; // the guild's trophy permission (LocalPC_HasGuildPermission(0x19)) is not kept
-        } else if (id == "TTW_UpgradeButton" || id == "TTW_DowngradeButton") {
+        else if (id == "TTW_CurrentPointsLabel") out.text = std::to_string(conn.tribute().points);
+        else if (id == "TTW_TotalPointsLabel") out.text = std::to_string(conn.tribute().career);
+        else if (id == "TTW_GuildCurrentPointsLabel") out.text = std::to_string(t.guild_known ? t.guild.favor : conn.guild_tribute().active.favor);
+        else if (id == "TTW_TimeLabel" || id == "TTW_GuildTimeLabel") {
+            const auto seconds = t.time_left(guild_, net::GameConnection::now_ms()) / 1'000;
+            if (known) out.text = std::format("{}:{:02}", seconds / 60, seconds % 60);
+        } else if (id == "TTW_CostLabel" || id == "TTW_GuildCostLabel") {
+            if (const auto cost = total_cost(conn)) out.text = std::to_string(*cost);
+        } else if (id == "TTW_StatusButton") {
+            out.checked = t.guild_opted_in.value_or(false);
             out.enabled = false;
+        } else if (id == "TTW_StatusText") {
+            if (t.guild_opted_in) out.text = *t.guild_opted_in ? "Opted in" : "Opted out";
+        } else if (id == "TTW_ToggleButton") {
+            out.text = active ? "Deactivate" : "Activate";
+            out.enabled = known && (!guild_ || (conn.can_edit_trophy_tribute() && !t.guild_editing));
+        } else if (id == "TTW_LockButton") {
+            out.text = conn.strings().format(t.guild_editing ? 5423 : 5424, {});
+            out.enabled = conn.can_edit_trophy_tribute() && !active;
+        } else if (id == "TTW_UpgradeButton") {
+            out.enabled = can_change && !active && upgrade(conn).has_value();
+        } else if (id == "TTW_DowngradeButton") {
+            out.enabled = can_change && !active && active_.selected >= 0;
         } else if (id == "TTW_Description") {
-            out.text = "";
+            if (const auto selection = selected_benefit()) {
+                const auto& descriptions = guild_ ? conn.guild_tribute().descriptions : conn.tribute().descriptions;
+                if (const auto it = descriptions.find(selection->id); it != descriptions.end()) out.text = it->second;
+            }
         }
     }
-    const ListData* list(UiHost&, std::string_view id) override {
+    const ListData* list(UiHost& host, std::string_view id) override {
+        if (host.conn) refresh_rows(*host.conn);
         if (id == "TTW_AvailableTrophyBenefitList") return &available_;
         if (id == "TTW_ActiveTrophyBenefitList") return &active_;
         return nullptr;
     }
-    bool click(UiHost&, std::string_view id, std::string_view button, bool) override {
-        if (button != "left") return false;
-        if (id == "TTW_ViewPersonal_Btn") guild_ = false;
-        else if (id == "TTW_ViewGuild_Btn") guild_ = true;
-        else return false;
+    bool list_select(UiHost& host, std::string_view id, int row, int) override {
+        const auto* visible = list(host, id);
+        if (!visible || row < 0 || static_cast<std::size_t>(row) >= visible->rows.size()) return false;
+        available_.selected = visible == &available_ ? row : -1;
+        active_.selected = visible == &active_ ? row : -1;
         return true;
     }
 
+    bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
+        if (button != "left" || !host.conn) return false;
+        auto& conn = *host.conn;
+        if (id == "TTW_ViewPersonal_Btn" || id == "TTW_ViewGuild_Btn") {
+            const bool guild = id == "TTW_ViewGuild_Btn";
+            if (guild_ && !guild) conn.edit_guild_trophy_tribute(false);
+            if (guild != guild_) available_.selected = active_.selected = -1;
+            guild_ = guild;
+            refresh_rows(conn, true);
+            return true;
+        }
+        if (id == "TTW_ToggleButton") return conn.toggle_trophy_tribute(guild_);
+        if (id == "TTW_LockButton" && guild_) {
+            refresh_rows(conn);
+            return conn.trophy_tribute().guild_editing ? conn.save_guild_trophy_tribute(draft_)
+                                                        : conn.edit_guild_trophy_tribute(true);
+        }
+        if (id != "TTW_UpgradeButton" && id != "TTW_DowngradeButton") return false;
+        refresh_rows(conn);
+        const auto& t = conn.trophy_tribute();
+        if (guild_ ? !conn.can_edit_trophy_tribute() || !t.guild_editing || t.guild.active
+                   : !t.personal_known || t.personal.active) return false;
+        if (id == "TTW_UpgradeButton") {
+            if (const auto change = upgrade(conn)) return change_slot(conn, *change);
+        } else if (active_.selected >= 0) {
+            auto lower = active_benefits_[active_.selected];
+            if (lower.tier) --lower.tier;
+            else lower = {};
+            return change_slot(conn, {active_slots_[active_.selected], lower});
+        }
+        return false;
+    }
+
 private:
-    static constexpr std::uint16_t kOpTrophyTributeRequest = 0x51a9;
+    const net::TributeAbility* ability(const net::GameConnection& conn, std::uint32_t id) const {
+        const auto& abilities = guild_ ? conn.guild_tribute().abilities : conn.tribute().abilities;
+        const auto it = abilities.find(id);
+        return it == abilities.end() ? nullptr : &it->second;
+    }
+
+    std::optional<net::TrophyBenefit> selected_benefit() const {
+        if (available_.selected >= 0) return available_benefits_[available_.selected];
+        if (active_.selected >= 0) return active_benefits_[active_.selected];
+        return std::nullopt;
+    }
+
+    std::span<const net::TrophyBenefit> current_benefits(const net::TrophyTributeState& t) const {
+        if (guild_) return t.guild_editing ? draft_ : t.guild.benefits;
+        return t.personal.benefits;
+    }
+
+    std::optional<std::uint64_t> total_cost(const net::GameConnection& conn) const {
+        const auto& t = conn.trophy_tribute();
+        if (guild_ ? !t.guild_known : !t.personal_known) return std::nullopt;
+        std::uint64_t total = 0;
+        for (auto b : current_benefits(t)) {
+            if (!b.present()) continue;
+            const auto* a = ability(conn, b.id);
+            if (!a || b.tier >= a->tiers_used()) return std::nullopt;
+            total += a->tiers[b.tier].cost;
+        }
+        return total;
+    }
+
+    std::optional<net::TrophySlotUpdate> upgrade(const net::GameConnection& conn) const {
+        if (available_.selected < 0) return std::nullopt;
+        const auto chosen = available_benefits_[available_.selected];
+        const auto current = current_benefits(conn.trophy_tribute());
+        const auto installed = std::find_if(current.begin(), current.end(), [&](auto b) { return b.id == chosen.id; });
+        if (installed != current.end()) {
+            if (installed->tier == chosen.tier) return std::nullopt;
+            return net::TrophySlotUpdate{static_cast<std::uint32_t>(installed - current.begin()), chosen};
+        }
+        const auto slot = std::find_if(current.begin(), current.end(), [](auto b) { return !b.present(); });
+        if (slot == current.end()) return std::nullopt;
+        return net::TrophySlotUpdate{static_cast<std::uint32_t>(slot - current.begin()), chosen};
+    }
+
+    bool change_slot(net::GameConnection& conn, const net::TrophySlotUpdate& change) {
+        if (!guild_) return conn.set_trophy_benefit(change.slot, change.benefit);
+        draft_[change.slot] = change.benefit;
+        refresh_rows(conn, true);
+        return true;
+    }
+
+    void refresh_rows(const net::GameConnection& conn, bool force = false) {
+        const auto& t = conn.trophy_tribute();
+        if (!force && last_revision_ == t.revision) return;
+        last_revision_ = t.revision;
+        if (!t.guild_editing || !was_editing_ || t.guild.benefits != draft_base_) {
+            draft_ = draft_base_ = t.guild.benefits;
+        }
+        was_editing_ = t.guild_editing;
+        const auto current = current_benefits(t);
+        const auto previous = selected_benefit();
+        const bool selected_active = active_.selected >= 0;
+        available_.rows.clear();
+        available_benefits_.clear();
+        active_.rows.clear();
+        active_benefits_.clear();
+        active_slots_.clear();
+        available_.selected = active_.selected = -1;
+        auto add = [&](ListData& list, std::vector<net::TrophyBenefit>& values, net::TrophyBenefit b, bool active) {
+            const auto* a = ability(conn, b.id);
+            const auto* stats = a && b.tier < a->tiers_used() ? &a->tiers[b.tier] : nullptr;
+            ListRow row;
+            row.texts = {a && !a->name.empty() ? a->name : std::format("Benefit {}", b.id), std::to_string(std::uint64_t{b.tier} + 1)};
+            if (!active) row.texts.push_back(stats ? std::to_string(stats->level) : "");
+            row.texts.push_back(stats ? std::to_string(stats->cost) : "");
+            if (previous && *previous == b && selected_active == active) list.selected = static_cast<int>(values.size());
+            list.rows.push_back(std::move(row));
+            values.push_back(b);
+        };
+        std::set<std::uint32_t> ids;
+        if (guild_) ids.insert(t.guild_catalog.ids.begin(), t.guild_catalog.ids.end());
+        for (std::uint32_t slot = 0; slot < current.size(); ++slot) {
+            const auto b = current[slot];
+            if (!b.present()) continue;
+            ids.insert(b.id);
+            add(active_, active_benefits_, b, true);
+            active_slots_.push_back(slot);
+        }
+        ids.erase(net::kTributeNone);
+        for (auto id : ids) {
+            if (const auto* a = ability(conn, id); a && a->tiers_used() > 0) {
+                for (std::uint32_t tier = 0; tier < a->tiers_used(); ++tier) add(available_, available_benefits_, {id, tier}, false);
+            } else {
+                const auto installed = std::find_if(current.begin(), current.end(), [=](auto b) { return b.id == id; });
+                add(available_, available_benefits_, installed == current.end() ? net::TrophyBenefit{id, 0} : *installed, false);
+            }
+        }
+    }
+
     ListData available_, active_;
-    bool guild_ = false;
+    std::vector<net::TrophyBenefit> available_benefits_, active_benefits_;
+    std::vector<std::uint32_t> active_slots_;
+    std::array<net::TrophyBenefit, net::kGuildTrophySlots> draft_{}, draft_base_{};
+    std::optional<std::uint64_t> last_revision_;
+    bool guild_ = false, was_editing_ = false;
 };
 
 } // namespace

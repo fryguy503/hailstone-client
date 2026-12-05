@@ -12,6 +12,7 @@
 #include "mock_server/profile_builder.h"
 #include "net/door_packets.h"
 #include "net/market_packets.h"
+#include "net/movement_packets.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
 #include "net/player_packets.h"
@@ -569,6 +570,91 @@ TEST_CASE("PlayerPositionUpdateServer bitfields: 19-bit coords, 12-bit heading")
     CHECK(u->motion.delta_heading == -16.0f);
     CHECK(u->motion.animation == 33);
     CHECK(encode(*u).data == p.data);
+}
+
+TEST_CASE("movement records validate fixed sizes, batch counts and control targets") {
+    SpawnPositionUpdate first;
+    first.spawn_id = 53;
+    first.vehicle_id = 9;
+    first.motion.x = 11.5f;
+    first.motion.y = -23.25f;
+    first.motion.delta_z = -1.0f;
+    auto second = first;
+    second.spawn_id = 84;
+    second.motion.heading = 63.5f;
+    ByteWriter batch;
+    batch.le<std::uint32_t>(2);
+    batch.bytes(encode(first).data);
+    batch.bytes(encode(second).data);
+    AppPacket p(kOpSpawnPositionBatch, batch.take());
+    auto updates = decode_spawn_position_batch(p);
+    REQUIRE(updates);
+    REQUIRE(updates->size() == 2);
+    CHECK((*updates)[0].spawn_id == 53);
+    CHECK((*updates)[0].vehicle_id == 9);
+    CHECK((*updates)[0].motion.x == 11.5f);
+    CHECK((*updates)[0].motion.y == -23.25f);
+    CHECK((*updates)[0].motion.delta_z == -1.0f);
+    CHECK((*updates)[1].spawn_id == 84);
+    CHECK((*updates)[1].motion.heading == 63.5f);
+    p.data[0] = std::byte{3};
+    CHECK_FALSE(decode_spawn_position_batch(p));
+    p.data[0] = std::byte{2};
+    p.data.pop_back();
+    CHECK_FALSE(decode_spawn_position_batch(p));
+
+    ByteWriter reset;
+    reset.le<std::uint32_t>(0x10203);
+    reset.f32(-14.25f);
+    reset.f32(82.0f);
+    reset.f32(6.125f);
+    AppPacket reset_packet(kOpSpawnPositionReset, reset.take());
+    auto pose = decode_spawn_position_reset(reset_packet);
+    REQUIRE(pose);
+    CHECK(pose->spawn_id == 0x10203);
+    CHECK((pose->position == glm::vec3(-14.25f, 82.0f, 6.125f)));
+    reset_packet.data.push_back(std::byte{});
+    CHECK_FALSE(decode_spawn_position_reset(reset_packet));
+
+    ByteWriter correction;
+    correction.le<std::uint32_t>(0x44556677);
+    correction.f32(78.5f);
+    correction.f32(-54.25f);
+    correction.f32(12.0f);
+    correction.f32(128.75f);
+    correction.le<std::uint64_t>(0x0102030405060708);
+    correction.le<std::uint32_t>(987);
+    AppPacket correction_packet(kOpRubberbandPlayer, correction.take());
+    auto corrected = decode_rubberband_player(correction_packet);
+    REQUIRE(corrected);
+    CHECK((corrected->position == glm::vec3(78.5f, -54.25f, 12.0f)));
+    CHECK(corrected->heading == 128.75f);
+    CHECK(corrected->vehicle_id == 987);
+    correction_packet.data[18] = std::byte{0x80};
+    correction_packet.data[19] = std::byte{0x7f};
+    CHECK_FALSE(decode_rubberband_player(correction_packet));
+
+    ByteWriter target;
+    target.fixed_string("Gennro", 64);
+    AppPacket named(kOpFreezePlayer, target.take());
+    CHECK(decode_player_control_name(named) == "Gennro");
+    named.data.back() = std::byte{1};
+    CHECK_FALSE(decode_player_control_name(named));
+    named.data.resize(6);
+    CHECK_FALSE(decode_player_control_name(named));
+    named.data.push_back(std::byte{});
+    CHECK(decode_player_control_name(named) == "Gennro");
+}
+
+TEST_CASE("underworld reports use the integrated player position in wire axis order") {
+    const auto report = encode_underworld(0x12345678, {12.5f, -102.25f, -200.0f});
+    CHECK(report.opcode == 0x2eb3);
+    REQUIRE(report.data.size() == 16);
+    ByteReader reader(report.data);
+    CHECK(reader.le<std::uint32_t>() == 0x12345678);
+    CHECK(reader.f32() == 12.5f);
+    CHECK(reader.f32() == -102.25f);
+    CHECK(reader.f32() == -200.0f);
 }
 
 // ---------------------------------------------------------------- zone: spawns

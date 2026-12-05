@@ -25,6 +25,7 @@ layout(location = 2) in vec2 in_uv;
 layout(location = 3) in uvec4 in_bones;
 layout(location = 4) in vec4 in_weights;
 layout(location = 5) in vec2 in_uv2;
+layout(location = 6) in vec4 in_tangent; // assets/mesh_tangents.h, in the skin space: xyz u, w handedness; 0: none
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_world;
@@ -34,6 +35,7 @@ layout(location = 4) out vec3 v_normal; // world space (the modern lighting, act
 layout(location = 5) out vec4 v_now;    // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 6) out vec4 v_then;   // and the last frame's
 layout(location = 7) out vec2 v_uv2;
+layout(location = 8) out vec4 v_tangent; // world space (lighting.glsl tangent_frame)
 
 #define MOTION_SET 1
 #include "motion.glsl"
@@ -76,6 +78,12 @@ void main() {
     // still reads as round (0.7 .. 1).
     v_light = 0.85 + 0.15 * dot(n, normalize(vec3(0.4, 0.3, 0.85)));
     v_normal = n;
+    // The tangent skinned as the normal is; its handedness turned where the skin mirrors (assets::add_character_tangents
+    // stored it against the vertex's own skin).
+    vec3 t = mat3(bone) * in_tangent.xyz;
+    v_tangent = abs(in_tangent.w) > 0.5 && dot(t, t) > 0.0
+        ? vec4(normalize(t), determinant(mat3(bone)) < 0.0 ? -in_tangent.w : in_tangent.w)
+        : vec4(0.0);
     v_uv = in_uv;
     v_uv2 = in_uv2;
     v_world = world.xyz;

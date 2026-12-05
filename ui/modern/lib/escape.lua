@@ -15,8 +15,9 @@
 local API = hs.UI
 modern = modern or { windows = {}, resetAll = false }
 local shared = modern
-shared.esc = shared.esc or { seen = {}, front = {}, frame = -1 }
+shared.esc = shared.esc or { seen = {}, front = {}, order = 0 }
 local S = shared.esc
+S.order = S.order or 0 -- (a table an older copy of this file made: front times, no order yet)
 
 local E = {}
 
@@ -57,28 +58,32 @@ end
 
 -- The window `key` this frame, called after its Begin: notes it shown (and in front when it has just opened or was
 -- clicked) and returns true when the key closes it now.
+-- Which windows are up is ImGui's (ui.WindowUp), not a frame stamp each sets as it draws: a cached HUD keeps a window
+-- whose inputs did not change without running it (docs/dev-ui.md "Kept windows"), and it is still up then. The
+-- front order is a counter, not the clock, so a shown window reads neither.
+local function toFront(key)
+  S.order = S.order + 1
+  S.front[key] = S.order
+end
+
 function E.Frame(key)
-  local frame, now = ui.GetFrameCount(), ui.GetTime()
-  local last = S.seen[key]
-  if last == nil or frame - last > 1 then S.front[key] = now end -- (opened again: in front)
-  S.seen[key] = frame
+  if S.target and not ui.WindowUp(S.seen[S.target] or 0, 1) then S.target = nil end -- (gone before it could close)
+  if S.seen[key] == nil or ui.IsWindowAppearing() then toFront(key) end -- (opened again: in front)
+  S.seen[key] = ui.GetWindowId()
   if ui.IsWindowHovered(ui.HoveredFlags.ChildWindows)
       and (ui.IsMouseClicked(ui.Mouse.Left) or ui.IsMouseClicked(ui.Mouse.Right)) then
-    S.front[key] = now
+    toFront(key)
   end
-  -- The first window drawn each frame asks for the key; the choice is among the windows shown this frame and the
-  -- last (a window drawn later this frame was last seen in the last one).
-  if S.frame ~= frame then
-    S.frame = frame
-    if API.menus.TakeCloseTopWindow and API.menus.TakeCloseTopWindow() then
-      local best, bestAt
-      for k, f in pairs(S.seen) do
-        if frame - f <= 1 and E.On(k) and (bestAt == nil or S.front[k] > bestAt) then best, bestAt = k, S.front[k] end
-      end
-      S.target, S.at = best, frame
+  -- The first window drawn after the press takes it (a press waits only on a repaint that draws every window); the
+  -- choice is among the windows up now.
+  if API.menus.TakeCloseTopWindow and API.menus.TakeCloseTopWindow() then
+    local best, bestAt
+    for k, id in pairs(S.seen) do
+      if ui.WindowUp(id, 1) and E.On(k) and (bestAt == nil or S.front[k] > bestAt) then best, bestAt = k, S.front[k] end
     end
+    S.target = best
   end
-  if S.target == key and frame - S.at <= 1 then
+  if S.target == key then
     S.target = nil
     return true
   end

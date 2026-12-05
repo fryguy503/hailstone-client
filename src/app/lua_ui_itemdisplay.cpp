@@ -349,7 +349,7 @@ public:
         if (id == "Hailstone_EvolvingFinalResult") {
             const auto* it = item(host);
             out.shown = it && game::evolving_final_result(*it).has_value();
-            out.enabled = host.conn && host.conn->state() == net::ConnectionState::InZone && *out.shown;
+            out.enabled = host.conn && host.conn->in_zone_before_exit() && *out.shown;
             out.text = host.conn->strings().format(6194, {});
             return;
         }
@@ -586,19 +586,22 @@ private:
         auto now = net::GameConnection::now_ms();
         const net::GameConnection& c = *host.conn;
         const auto presentation_revision = c.server_ext().item_presentation_revision(c);
+        const auto commerce_revision = c.item_commerce_revision();
         // Spell Slot Details (the QoL tab), as the server's [qol] allows it (app/qol_policy.h), and its colours.
         const bool extended = host.get_option ? host.get_option("show_extended_spell_data") > 0
                                               : c.client_option(game::ClientOption::ShowExtendedSpellData);
         const auto colors = spell_slot_colors(host.slot_colors, host.get_option);
         // The key, compared field by field each frame (no string built): a new key builds again at once.
         const bool same = cached_ && key_.matches(*it, extended, colors);
-        if (cached_presentation_revision_ != presentation_revision || (cached_ && !same)) {
+        const bool presentation_changed =
+            cached_presentation_revision_ != presentation_revision || cached_commerce_revision_ != commerce_revision;
+        if (presentation_changed || (cached_ && !same)) {
             layout_.reset();
             build_flags_ = 1;
         }
         // Otherwise once a second: the display also reads the character (usable, compared), the level, the heading
         // (a compass) and the server plugin's lines, which have no change signal to key on.
-        if (same && cached_presentation_revision_ == presentation_revision && now - built_ms_ < 1000) return &*cached_;
+        if (same && !presentation_changed && now - built_ms_ < 1000) return &*cached_;
         // BuildItemInfo's 0x7b28a0 on the shown item (the stats-disabled bytes: game/augments.h), with
         // GetGameFeature(UseItem) and GetGameFeature(Ornament); the item's header slot is its ItemGlobalIndex.
         net::Item& shown = (*host.item_displays)[static_cast<std::size_t>(n_)];
@@ -613,6 +616,7 @@ private:
         ctx.player_classes = c.player_class_mask();
         ctx.modified = modified_;
         ctx.heading = host.in_game ? host.heading : -1.0f; // a compass item's direction
+        ctx.power_source_drain = host.in_game ? c.power_source_drain(shown) : std::nullopt;
         ctx.show_extended_spell_data = extended;
         ctx.slot_colors = colors;
         const game::mechanics::Character* ch = host.character;
@@ -623,7 +627,15 @@ private:
         ctx.can_use_all = all;
         ctx.level_needed_line = c.server_ext().level_needed_line(c);
         ctx.item_flags = [&c](const net::Item& item, std::string_view flags) { return c.server_ext().item_flags(c, item, flags); };
-        ctx.item_description_append = [&c](const net::Item& item) { return c.server_ext().item_description_append(c, item); };
+        ctx.item_description_append = [&c](const net::Item& item) {
+            auto text = c.server_ext().item_description_append(c, item);
+            auto commerce = c.item_commerce_description(item.id);
+            if (commerce.empty()) return text;
+            if (!text || text->empty()) return std::optional<std::string>(std::move(commerce));
+            *text += '\n';
+            *text += commerce;
+            return text;
+        };
         ctx.can_equip = [ch, classes, all](const net::Item& i) {
             if (!all && !game::can_use_class(i, classes)) return false;
             if (!all && ch && !ch->can_use_item(i, false)) return false;
@@ -637,6 +649,7 @@ private:
         cached_ = game::build_item_display(*it, ctx);
         key_.store(*it, extended, colors);
         cached_presentation_revision_ = presentation_revision;
+        cached_commerce_revision_ = commerce_revision;
         built_ms_ = now;
         return &*cached_;
     }
@@ -740,6 +753,7 @@ private:
         }
     } key_;
     std::uint64_t cached_presentation_revision_ = 0;
+    std::uint64_t cached_commerce_revision_ = 0;
     std::int64_t built_ms_ = 0;
 };
 

@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "core/sha256.h"
 #include "core/process_serial.h"
@@ -206,7 +207,9 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
                 }
             };
             retain_tributes(kInvTribute, kTributeSlots);
+            retain_tributes(kInvTrophyTribute, static_cast<int>(kPersonalTrophySlots));
             retain_tributes(kInvGuildTribute, kGuildTributeSlots);
+            retain_tributes(kInvGuildTrophyTribute, static_cast<int>(kGuildTrophySlots));
             inventory_.load(std::move(*items));
             settle_kept_item_recast_timers();
             mark_cursor_origin(CursorOrigin::Unknown); // zone-in contents are not new arrivals
@@ -268,6 +271,11 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
             log::debug("item packet {:#x}: {} at {}/{}/{}", ip->type, item.name, item.slot.type, item.slot.slot, item.slot.sub);
             ItemSlot at = item.slot;
             at.aug = -1;
+            if (const auto* previous = inventory_.at(at); previous && previous->same_instance(item)) {
+                item.current_power = previous->current_power;
+                item.power_drain_rate = previous->power_drain_rate;
+                item.instance_script_index = previous->instance_script_index;
+            }
             // Type 0x67 (Trade): 0x6ae710(item, 0) re-runs SetItem on every display showing this serial (the
             // server keeps the host's serial when it rebuilds it after an augment change, so it refreshes in place).
             if (ip->type == kItemPacketTrade) {
@@ -593,7 +601,7 @@ SoundCue::Context GameConnection::worn_context(const ItemSlot& from, const ItemS
 }
 
 void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
-    if (state_ != ConnectionState::InZone || pstatus_.dead) return;
+    if (!in_zone_before_exit() || pstatus_.dead) return;
     // With option cast_put_down off (set_cast_put_down), RoF2's test: CInvSlot::HandleLButtonUp @0x695670 does
     // nothing, silently, while CastingData holds a valid spell CharacterZoneClient::BardCastBard @0x432960 does not
     // let through (on the player's class), for every slot it handles: a pickup, a put-down or swap, a trade or a
@@ -756,13 +764,13 @@ void GameConnection::finish_quantity(std::uint32_t quantity) {
     if (q.op == QuantityOp::Loot || q.op == QuantityOp::ExtensionLoot) {
         // CLootWnd::WndNotification @0x6be180 message 0x24: the kept request with the quantity, sent as it is (0
         // included).
-        if (state_ == ConnectionState::InZone) {
+        if (in_zone_before_exit()) {
             if (q.op == QuantityOp::ExtensionLoot) confirm_extension_loot_quantity(q.slot.slot, q.auto_loot, quantity);
             else send_loot_item(q.slot.slot, q.auto_loot, quantity);
         }
         return;
     }
-    if (state_ != ConnectionState::InZone || quantity == 0) return;
+    if (!in_zone_before_exit() || quantity == 0) return;
     Item* item = inventory_.at(q.slot);
     if (!item) return;
     const ItemSlot cursor = cursor_slot();
@@ -787,7 +795,7 @@ void GameConnection::finish_quantity(std::uint32_t quantity) {
 }
 
 void GameConnection::destroy_cursor() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (!inventory_.cursor()) {
         // DestroyHeldItemOrMoney's coin part: OP_MoveCoin {cursor, -1, the highest coin held twice, its amount}, then
         // the cursor's coin is gone.
@@ -809,7 +817,7 @@ void GameConnection::destroy_cursor() {
 
 void GameConnection::destroy_held() {
     // CInventoryWnd::DestroyHeld @0x692340 (game/item_options.h).
-    if (state_ != ConnectionState::InZone || !profile_) return;
+    if (!in_zone_before_exit() || !profile_) return;
     const Item* held = inventory_.cursor();
     if (refuse_kept(held, "destroy")) return; // Hailstone: before the confirmation, not after it
     game::DestroyInput in;
@@ -853,7 +861,7 @@ bool GameConnection::auto_inventory(bool* equipped) {
     // the first empty worn slot taking it with the same class check; else the first free general slot, else the
     // first bag with room (PcZoneClient_AutoInventoryOrDropItem).
     if (equipped) *equipped = false;
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     const Item* held = inventory_.cursor();
     if (!held) return false;
     const ItemSlot cursor = cursor_slot();
@@ -955,7 +963,7 @@ bool GameConnection::stow_cursor_in_packs() {
 }
 
 void GameConnection::drop_on_doll() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (inventory_.cursor()) {
         // CInventoryWnd::HandleLButtonUp @0x692ec0: the item-moved wave when the cursor ends up empty.
         bool equipped = false;
@@ -1001,7 +1009,7 @@ void GameConnection::equip_attuned(const ItemSlot& slot) {
     // which sets NoDropFlag 1 for an attuneable item landing in a worn slot and sends the usual OP_MoveItem
     // {from 33, to slot, count 0}; then the item-moved wave 0x92, whether or not the move went through. A no leaves
     // the item on the cursor.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     Item* held = inventory_.at(cursor_slot());
     if (!held || !is_worn(slot)) return;
     held->attuned = 1;
@@ -1401,7 +1409,7 @@ void GameConnection::loot_item_after_warning(std::int16_t corpse_slot, bool auto
 }
 
 void GameConnection::send_loot_item(std::int16_t corpse_slot, bool auto_loot, std::uint32_t quantity) {
-    if (!loot_ || !loot_->open) return;
+    if (!in_zone_before_exit() || !loot_ || !loot_->open) return;
     LootItem l;
     l.lootee = loot_->corpse_id;
     l.looter = world_.player_id;
@@ -1504,7 +1512,7 @@ void GameConnection::loot_all_now() {
 }
 
 void GameConnection::end_loot() {
-    if (!loot_ || loot_->close_pending) return;
+    if (!in_zone_before_exit() || !loot_ || loot_->close_pending) return;
     extension_loot_all_ = false;
     if (quantity_ && quantity_->op == QuantityOp::ExtensionLoot) quantity_.reset();
     const auto generation = core::next_process_identity();
@@ -1525,7 +1533,7 @@ void GameConnection::end_loot() {
 // ---------------------------------------------------------------- links
 
 bool GameConnection::request_evolving_final_result(const Item& item, bool shift) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     auto request = game::evolving_final_result(item);
     if (request) request->display_flags = shift ? 0u : 1u;
     return request && send_zone(encode(*request));
@@ -1538,12 +1546,12 @@ void GameConnection::request_item(const game::ItemLink& link) {
 }
 
 void GameConnection::request_item_link(std::uint32_t item_id, const std::string& name, std::uint32_t flags, bool shift) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     send_zone(encode(ItemLinkRequest{item_id, shift ? flags | 2 : flags, name}));
 }
 
 void GameConnection::inspect_received_item(const Item& item) {
-    if (state_ == ConnectionState::InZone && item.id) {
+    if (in_zone_before_exit() && item.id) {
         item_displays_.push_back(item);
         if (item_displays_.size() > 16) item_displays_.pop_front();
     }
@@ -1768,7 +1776,7 @@ bool GameConnection::consume(const ItemSlot& slot, bool automatic) {
     // Only what the character carries (EQEmu would eat from the bank too).
     if (slot.type != kInvPossessions) return false;
     Item* item = inventory_.at(slot);
-    if (state_ != ConnectionState::InZone || !item || pstatus_.dead) return false;
+    if (!in_zone_before_exit() || !item || pstatus_.dead) return false;
     bool drink = item->item_type == kItemTypeDrink;
     if (item->item_type != kItemTypeFood && !drink) return false;
     // EQEmu answers a full character with OP_Stamina only and eats nothing (Handle_OP_Consume over 6000).
@@ -1782,7 +1790,7 @@ bool GameConnection::consume(const ItemSlot& slot, bool automatic) {
 }
 
 void GameConnection::auto_consume() {
-    if (consume_pending_ || state_ != ConnectionState::InZone) return;
+    if (consume_pending_ || !in_zone_before_exit()) return;
     bool hungry = spells_.hunger < kAutoEatLevel, thirsty = spells_.thirst < kAutoEatLevel;
     if (!hungry && !thirsty) return;
     auto wanted = [&](const Item& it) {
@@ -1810,6 +1818,7 @@ void GameConnection::load_kept_items() {
     ++kept_revision_;
     std::filesystem::path path = own_files().kept_items();
     if (path.empty()) return;
+    core::file_writer().settle(path); // not the list from before a save still on its way
     std::ifstream in(path, std::ios::binary);
     if (!in) return;
     std::ostringstream text;
@@ -1855,9 +1864,7 @@ void GameConnection::set_items_kept(const std::vector<std::pair<std::uint32_t, s
     }
     std::filesystem::path path = own_files().kept_items();
     if (path.empty()) return; // no character yet: kept for this session only
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    if (!write_file_atomic(path, kept_items_.format())) log::warn("cannot write {}", path.string());
+    core::file_writer().replace(path, kept_items_.format()); // (file thread; unchanged: not written)
 }
 
 bool GameConnection::refuse_kept_id(std::uint32_t id, std::string_view verb) {

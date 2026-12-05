@@ -6,6 +6,7 @@
 #include <ctime>
 #include <cstdio>
 
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 #include "core/server_profile.h"
@@ -242,15 +243,18 @@ void GameConnection::write_chat_log(const std::string& text) {
         clean += link ? link->text : tag;
         at = b + 1;
     }
-    // Hailstone: the line goes to the writer's buffer, and its thread writes the file: a line after a quiet second
+    // Hailstone: the line goes to the file thread's buffer (core/file_writer.h), which writes the file: a line after a quiet second
     // at once, the lines after it together a second later (the original writes and flushes each line on the
     // frame). A log parser reading the file is at most a second behind; the frame never waits for the disk.
-    if (!chat_log_) chat_log_ = std::make_unique<ChatLogWriter>();
-    chat_log_->write(chat_log_path_, game::log_line(std::time(nullptr), clean));
+    if (chat_log_written_ != chat_log_path_) close_chat_log();
+    chat_log_written_ = chat_log_path_;
+    core::file_writer().append(chat_log_path_, game::log_line(std::time(nullptr), clean));
 }
 
 void GameConnection::close_chat_log() {
-    if (chat_log_) chat_log_->close();
+    if (chat_log_written_.empty()) return;
+    core::file_writer().close(chat_log_written_);
+    chat_log_written_.clear();
 }
 
 // ---------------------------------------------------------------- /netstats
@@ -259,7 +263,7 @@ void GameConnection::netstats_command() {
     // Cmd_netstats @0x4e6a70: the game connection's statistics (UdpConnection::GetStats): the stat request round
     // trips (net/session.h; the master ping is the last one here, docs/unknowns.md), the reliable channel's round
     // trip, and the delivered shares from the counts of the server's last stat reply (1 before one came).
-    auto stats = state_ == ConnectionState::InZone ? zone_session_stats() : world_session_stats();
+    auto stats = in_zone() ? zone_session_stats() : world_session_stats();
     game::NetStats n;
     if (stats) {
         n.master = stats->ping_last;

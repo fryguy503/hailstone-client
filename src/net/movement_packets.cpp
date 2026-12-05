@@ -51,6 +51,61 @@ AppPacket encode_set_run_mode(bool running) {
     return make_packet(Op::SetRunMode, std::move(w));
 }
 
+namespace {
+
+glm::vec3 read_world_position(ByteReader& r) {
+    const glm::vec3 position{r.f32(), r.f32(), r.f32()};
+    for (const float axis : {position.x, position.y, position.z}) {
+        if (!std::isfinite(axis) || std::abs(axis) > 1.0e7f) throw std::out_of_range("invalid position");
+    }
+    return position;
+}
+
+} // namespace
+
+std::optional<SpawnPositionReset> decode_spawn_position_reset(const AppPacket& p) {
+    if (p.data.size() != 16) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        const auto spawn_id = r.le<std::uint32_t>();
+        return SpawnPositionReset{spawn_id, read_world_position(r)};
+    });
+}
+
+std::optional<RubberbandPlayer> decode_rubberband_player(const AppPacket& p) {
+    if (p.data.size() != 32) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        r.skip(4);
+        RubberbandPlayer value;
+        value.position = read_world_position(r);
+        value.heading = r.f32();
+        if (!std::isfinite(value.heading)) throw std::out_of_range("invalid heading");
+        r.skip(8);
+        value.vehicle_id = r.le<std::uint32_t>();
+        return value;
+    });
+}
+
+std::optional<std::string> decode_player_control_name(const AppPacket& p) {
+    if (p.data.size() < 2 || p.data.size() > 64) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        auto name = r.cstring();
+        if (name.empty()) throw std::out_of_range("empty control target");
+        while (!r.empty()) {
+            if (r.le<std::uint8_t>() != 0) throw std::out_of_range("invalid control target padding");
+        }
+        return name;
+    });
+}
+
+AppPacket encode_underworld(std::uint32_t spawn_id, const glm::vec3& position) {
+    ByteWriter w;
+    w.le(spawn_id);
+    w.f32(position.x);
+    w.f32(position.y);
+    w.f32(position.z);
+    return make_packet(Op::UnderWorld, std::move(w));
+}
+
 AppPacket encode(const FindPersonRequest& r) {
     ByteWriter w;
     w.le(r.kind);

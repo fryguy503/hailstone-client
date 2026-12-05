@@ -139,6 +139,53 @@ TEST_CASE("inventory hot button: a link finds its item by serial, else by id") {
     CHECK_FALSE(game::hot_button_item_slot(inv, social));
 }
 
+TEST_CASE("inventory hot button: the bars' kept item slots answer as the search does, until the inventory changes") {
+    game::Inventory inv;
+    std::vector<net::Item> all{item(13005, "Potion", 30, "0000000000000030"),
+                               item(13006, "Elixir", 31, "0000000000000031")};
+    inv.load(all);
+    game::HotButton potion;
+    potion.type = game::HotButtonType::ItemLink;
+    potion.slot = -1;
+    potion.item_id = 13005;
+    potion.guid = "0000000000000030";
+    game::HotButton elixir = potion;
+    elixir.item_id = 13006;
+    elixir.guid = "0000000000000031";
+    game::HotButton slot_button;
+    slot_button.type = game::HotButtonType::InventorySlot;
+    slot_button.slot = 24;
+
+    game::HotButtonItemSlots slots;
+    for (int frame = 0; frame < 3; ++frame) { // (asked every frame: the same answers)
+        auto at = slots.find(inv, potion);
+        REQUIRE(at);
+        CHECK(at->same(net::ItemSlot::possessions(30)));
+        at = slots.find(inv, elixir);
+        REQUIRE(at);
+        CHECK(at->same(net::ItemSlot::possessions(31)));
+        at = slots.find(inv, slot_button);
+        REQUIRE(at);
+        CHECK(at->same(net::ItemSlot::possessions(24)));
+    }
+    // The potion moves: the inventory's revision changes, and the link finds it where it is now.
+    REQUIRE(inv.swap(net::ItemSlot::possessions(30), net::ItemSlot::possessions(25)));
+    auto at = slots.find(inv, potion);
+    REQUIRE(at);
+    CHECK(at->same(net::ItemSlot::possessions(25)));
+    CHECK(at->same(*game::hot_button_item_slot(inv, potion)));
+    // Gone: none, as the search says.
+    REQUIRE(inv.take(net::ItemSlot::possessions(25)));
+    CHECK_FALSE(slots.find(inv, potion));
+    CHECK_FALSE(game::hot_button_item_slot(inv, potion));
+    // Another inventory (a new connection) is searched anew.
+    game::Inventory other;
+    other.load({item(13005, "Potion", 27, "0000000000000030")});
+    at = slots.find(other, potion);
+    REQUIRE(at);
+    CHECK(at->same(net::ItemSlot::possessions(27)));
+}
+
 TEST_CASE("inventory hot button: held on a slot, dropped on a bar") {
     ImGuiContext* ctx = ImGui::CreateContext(); // the hs API reads the keyboard's modifiers
     MockConfig config = MockConfig::standard();

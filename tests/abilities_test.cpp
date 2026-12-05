@@ -157,6 +157,28 @@ TEST_CASE("reuse timers: GetSkillReuseTime and ModifyAttackSpeed at 24-bit preci
     CHECK(modify_attack_speed(f.ch, 0) == 0);
 }
 
+TEST_CASE("server skill reuse keeps its deadline across clock wrap and shares combat slots") {
+    Fixture f;
+    f.sheet.skills[skill::kKick] = 100;
+    f.effects[{11, -1}] = 225;
+    SkillState state;
+    constexpr std::uint32_t start = 0xffffff00;
+    state.timers.apply_reuse_update(skill::kHide, 2000, start);
+    state.timers.apply_reuse_update(skill::kSlam, 3000, start);
+    state.timers.update(f.ch, start + 1000, false, false);
+    CHECK_FALSE(state.timers.is_available(skill::kHide));
+    CHECK(state.timers.remaining(f.ch, skill::kHide, start + 1000) == 1000);
+    CHECK(state.timers.remaining(f.ch, skill::kKick, start + 1000) == 2000);
+    SkillResult result;
+    CHECK_FALSE(do_attack_skill(f.context(start + 1000), state, skill::kKick, result));
+    CHECK(result.sends.empty());
+    state.timers.update(f.ch, start + 2000, false, false);
+    CHECK(state.timers.is_available(skill::kHide));
+    CHECK_FALSE(state.timers.is_available(skill::kBash));
+    state.timers.apply_reuse_update(skill::kBash, 0, start + 2500);
+    CHECK(state.timers.is_available(skill::kSlam));
+}
+
 TEST_CASE("UseSkill: kick goes through DoAttack with a hasted combat timer") {
     Fixture f;
     f.sheet.skills[skill::kKick] = 10;
@@ -662,10 +684,8 @@ TEST_CASE("key map: the original's defaults, names and ini round trip") {
         CHECK_FALSE(km.binding(i, 1).bound());
         CHECK(std::find(listed_commands().begin(), listed_commands().end(), i) == listed_commands().end());
     }
-    // Daybreak's services are left out too: the claim, polls and social share keys lose their default keys
-    // (Shift+C, Shift+V, Ctrl+Shift+S), and so do real estate's leave key and the customer service key (P);
-    // the welcome screen's key has none.
-    for (KeyCommand c : {KeyCommand::CMD_TOGGLE_CLAIM_WIN, KeyCommand::CMD_VOTE_RESULTS,
+    // Claim, social share, real estate leave and customer service keep their unsupported defaults unbound.
+    for (KeyCommand c : {KeyCommand::CMD_TOGGLE_CLAIM_WIN,
                          KeyCommand::CMD_SOCIAL_SHARE, KeyCommand::CMD_MARKETPLACE_GOLD,
                          KeyCommand::CMD_REAL_ESTATE_LEAVE,
                          KeyCommand::CMD_TOGGLE_TICKET_WND, KeyCommand::CMD_WELCOMESCREEN}) {
@@ -674,6 +694,10 @@ TEST_CASE("key map: the original's defaults, names and ini round trip") {
         CHECK_FALSE(km.binding(i, 0).bound());
         CHECK(std::find(listed_commands().begin(), listed_commands().end(), i) == listed_commands().end());
     }
+    const int polls = static_cast<int>(KeyCommand::CMD_VOTE_RESULTS);
+    CHECK_FALSE(key_command_dropped(polls));
+    CHECK(km.binding(polls, 0).to_int() == 0x4000002f); // Shift+V
+    CHECK(std::find(listed_commands().begin(), listed_commands().end(), polls) != listed_commands().end());
     // The alerts key stays, with the original's Shift+H: it shows and hides the alert history window.
     {
         const int alerts = static_cast<int>(KeyCommand::CMD_HISTORIC_ALERTS);

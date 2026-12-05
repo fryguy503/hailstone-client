@@ -28,20 +28,12 @@ bool in_group_fn(const void* ctx, std::int32_t id) {
 
 } // namespace
 
-std::uint64_t GameConnection::tracking_context() const {
-    // The countdown and standing to cancel it preserve the tracking list and its actors in the same zone. As in RoF2:
-    // Send_OP_Camp @0x5317a0 sits, saves, sends OP_Camp and starts the camp timer without touching any window;
-    // CharacterZoneClient::UseSkill @0x45b2d0 (case 0x35) refuses Tracking only while feigned (StandState 'f'); the
-    // window goes at CDisplay::DeactivateMainUI (@0x4891b0) after OP_Logout.
-    return context_for(tracking_interaction_, in_zone_before_exit() ? ConnectionState::InZone : state_);
-}
-
 std::optional<GameConnection::TrackingAdmission> GameConnection::tracking_admission() const try {
     if (tracking_admission_running_ || !in_zone_before_exit() || pstatus_.dead || !world_.player() || !profile_)
         return std::nullopt;
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{tracking_admission_running_};
     tracking_admission_running_ = true;
-    const auto context = tracking_context();
+    const auto context = zone_action_context();
     const auto lifecycle = server_ext().lifecycle_revision(*this);
     bool allowed = false;
     with_character([&](game::mechanics::Character& character) {
@@ -50,7 +42,7 @@ std::optional<GameConnection::TrackingAdmission> GameConnection::tracking_admiss
         allowed = server_ext().tracking_allowed(*this, character.sheet().class_id, player_class_mask(),
             static_cast<std::uint32_t>(std::max(0, tracker.adjusted_skill(game::mechanics::skill::kTracking))));
     });
-    if (!allowed || tracking_context() != context || server_ext().lifecycle_revision(*this) != lifecycle)
+    if (!allowed || zone_action_context() != context || server_ext().lifecycle_revision(*this) != lifecycle)
         return std::nullopt;
     return TrackingAdmission{context, lifecycle};
 } catch (...) { return std::nullopt; }
@@ -81,13 +73,13 @@ void GameConnection::maintain_tracking() {
 }
 
 void GameConnection::open_tracking(bool skill_admitted) try {
-    const auto context = tracking_context();
+    const auto context = zone_action_context();
     if (!skill_admitted) {
         const auto allowed = server_ext().before_use_skill(*this, game::mechanics::skill::kTracking);
         if (allowed && !*allowed) { retire_tracking(); return; }
     }
     maintain_tracking();
-    if (context != tracking_context() || !tracking_admitted()) { retire_tracking(); return; }
+    if (context != zone_action_context() || !tracking_admitted()) { retire_tracking(); return; }
     // CTrackingWnd::Activate: the times cleared and every entry reset (the level kept), then AboutToShow's OP_Track.
     tracking_.next_controls = tracking_.next_track = 0;
     for (auto& e : tracking_.list) {
@@ -159,7 +151,7 @@ void GameConnection::track_spawn(std::int32_t spawn_id, std::uint32_t expected_r
     const auto owned = [this, admission, revision, generation, actor_ref] {
         return tracking_action_generation_ == generation && tracking_data_ && tracking_.revision == revision &&
             tracking_data_->context == admission.context && tracking_data_->lifecycle == admission.lifecycle &&
-            tracking_context() == admission.context && (!actor_ref || matches_actor_ref(*actor_ref, admission.context));
+            zone_action_context() == admission.context && (!actor_ref || matches_actor_ref(*actor_ref, admission.context));
     };
     ByteWriter w;
     w.le<std::uint32_t>(static_cast<std::uint32_t>(spawn_id));

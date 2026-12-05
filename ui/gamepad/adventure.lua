@@ -127,6 +127,7 @@ local function board(name, o, pick, state)
   T.frame()
   local hints = pick.open and { { "a", "Choose" }, { "b", "Back" } }
     or { { "a", "Select" }, { "x", "Refresh" }, { "b", "Close" } }
+  if o.details and not pick.open then table.insert(hints, 3, { "y", "Details" }) end
   if W.begin(name, { w = 1400, h = 940, title = name, hints = hints }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
@@ -154,6 +155,9 @@ local function board(name, o, pick, state)
       local status = o.status and M.text(o.win, o.status) or ""
       M.list(o.win, o.list, state, x0, by, x1, y1, {
         empty = status ~= "" and status or o.empty,
+        activate = o.details and function(i)
+          API.windows.ListClick(o.win, o.list, i - 1, "right")
+        end or nil,
         -- your own row in the endurance colour, as the stock board's yellow line
         rowText = function(_, texts)
           if me ~= "" and texts[o.nameCol] == me then
@@ -187,9 +191,28 @@ local PLB = { win = "PvpLeaderboardWnd", list = "PvpLeaderboard_LeaderList", nam
     { "Kills", "PvpLeaderboard_YourKillsLabel" }, { "Deaths", "PvpLeaderboard_YourDeathsLabel" },
     { "Points", "PvpLeaderboard_YourPointsLabel" }, { "Infamy", "PvpLeaderboard_YourInfamyLabel", C.danger } },
   refresh = "PvpLeaderboard_RefreshButton", done = "PvpLeaderboard_DoneButton",
+  details = true,
   empty = "No one on this board yet." }
 local plbPick, plbList = {}, {}
 ui.window("PvP Leaderboard", function() board("PvP Leaderboard", PLB, plbPick, plbList) end)
+
+local DETAILS = "PvpLeaderboardDetailsWnd"
+local detailRows = {}
+ui.window("PvP Player Details", function()
+  if not W.shown(DETAILS) then return end
+  T.frame()
+  if W.begin("PvP Player Details", { w = 980, h = 700, title = "PvP Player Details",
+        subtitle = M.text(DETAILS, "DetailName"), hints = { { "b", "Close" } } }) then
+    local x0, y0, x1, y1 = W.area()
+    local wx, wy = ui.GetWindowPos()
+    local bh = T.px(72)
+    M.list(DETAILS, "Details", detailRows, x0, y0, x1, y1 - bh - T.px(14),
+      { empty = M.text(DETAILS, "Status") })
+    ui.SetCursorPos(x0 - wx, y1 - bh - wy)
+    M.button(DETAILS, "CloseButton", "Close", x1 - x0, bh, { primary = true })
+  end
+  if W.finish() then API.windows.Show(DETAILS, false) end
+end)
 
 -- ---------------------------------------------------------------- adventure stats (AdventureStatsWnd)
 local AS = "AdventureStatsWnd"

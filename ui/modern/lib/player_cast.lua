@@ -7,12 +7,11 @@ local T = dofile("lib/theme.lua")
 local UF = dofile("lib/unit_frames.lua")
 local M = { window = "CastingWindow" }
 local HAS_PULSING = API.Supports and API.Supports("character", "PulsingSong")
-local at
+local shared = dofile("lib/frame_shared.lua")
 local state = {}
 
-function M.State()
-  local frame = ui.GetFrameCount()
-  if at == frame then return state end
+-- Read once a frame for the Player row and the Cast frame, with what it read for both (lib/frame_shared.lua).
+local function readState()
   local casting = API.windows.Shown(M.window)
   state.casting, state.fraction, state.name, state.remaining, state.pulsing = casting, 0, nil, nil, nil
   if casting then
@@ -25,9 +24,9 @@ function M.State()
     local _, name = API.character.PulsingSong()
     if name and name ~= "" then state.pulsing = name end
   end
-  at = frame
   return state
 end
+function M.State() return shared(state, readState) end
 
 -- Stock and Casting show the bar while a spell is cast, as RoF2's CastingWindow. Always (the empty bar kept between
 -- casts) and a pulsing song after its first cast are Hailstone extensions: RoF2's window shows only during the cast

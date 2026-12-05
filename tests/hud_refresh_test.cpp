@@ -3,6 +3,7 @@
 // parts per pass (ActorRenderer::pass_offsets_of, pass_part_range).
 #include <doctest/doctest.h>
 
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -10,6 +11,7 @@
 #include <imgui_internal.h>
 
 #include "app/hud_refresh.h"
+#include "app/ui_refresh_option.h"
 #include "render/actor_renderer.h"
 #include "render/culling.h"
 #include "render/zone_renderer.h"
@@ -58,6 +60,9 @@ TEST_CASE("HUD repaint reasons: anything but the deadline repaints at once, in a
     CHECK(with([](auto& c) { c.dragging = true; }) == HudPaintReason::Cursor);
     CHECK(with([](auto& c) { c.close_top_window = true; }) == HudPaintReason::GameRequest);
     CHECK(with([](auto& c) { c.input = true; }) == HudPaintReason::Input);
+    CHECK(with([](auto& c) { c.input = c.quiet_input = true; }) == HudPaintReason::QuietInput);
+    CHECK(with([](auto& c) { c.input = c.key_input = true; }) == HudPaintReason::KeyInput);
+    CHECK(with([](auto& c) { c.replay_stale = true; }) == HudPaintReason::Cache); // a kept window's glyphs moved
     // The first reason wins: a lost cache over a resize over a drag over input.
     CHECK(with([](auto& c) {
               c.cache_valid = false;
@@ -74,6 +79,128 @@ TEST_CASE("HUD repaint reasons: anything but the deadline repaints at once, in a
               c.close_top_window = true;
               c.input = true;
           }) == HudPaintReason::Cursor);
+}
+
+TEST_CASE("HUD routine refreshes: skipped while nothing changed, never for more than a second") {
+    using namespace std::chrono_literals;
+    CHECK(app::hud_deadline_paints(true, 0ms));
+    CHECK_FALSE(app::hud_deadline_paints(false, 0ms));
+    CHECK_FALSE(app::hud_deadline_paints(false, 999ms));
+    CHECK(app::hud_deadline_paints(false, app::kMaxHudIdle));
+}
+
+TEST_CASE("HUD refresh meter: the last whole seconds' rates, per second and per paint") {
+    using namespace std::chrono_literals;
+    using Clock = app::HudRefreshMeter::Clock;
+    app::HudRefreshMeter meter;
+    const auto t0 = Clock::time_point{} + 100s;
+    CHECK(meter.rates(t0).seconds == 0.0f);
+    CHECK(app::hud_rates_text(meter.rates(t0)).front() == "no HUD frames counted yet");
+    // Two whole seconds of 10 frames: 4 painted (2 routine with 3 Lua windows drawn and 7 kept, 1 input, 1 routine
+    // for other windows), 6 routine refreshes skipped with the cached HUD shown.
+    for (int s = 0; s < 2; ++s)
+        for (int f = 0; f < 10; ++f) {
+            app::HudFrameSample x;
+            x.painted = f < 4;
+            x.reused = !x.painted;
+            x.reason = f == 2 ? HudPaintReason::Input : HudPaintReason::Deadline;
+            x.routine = f != 2;
+            x.cause = f < 2 ? app::HudRoutineCause::LuaWindows
+                    : f == 3 ? app::HudRoutineCause::OtherWindows : app::HudRoutineCause::Skipped;
+            if (x.painted) x.lua_drawn = 3, x.lua_kept = 7, x.other_drawn = 1;
+            meter.add(x, t0 + std::chrono::seconds(s) + std::chrono::milliseconds(f * 90));
+        }
+    const auto r = meter.rates(t0 + 2s + 10ms); // (the running second does not count)
+    CHECK(r.seconds == 2.0f);
+    CHECK(r.frames == doctest::Approx(10.0f));
+    CHECK(r.paints == doctest::Approx(4.0f));
+    CHECK(r.reused == doctest::Approx(6.0f));
+    CHECK(r.routine == doctest::Approx(9.0f));
+    CHECK(r.by_cause[static_cast<std::size_t>(app::HudRoutineCause::Skipped)] == doctest::Approx(6.0f));
+    CHECK(r.by_cause[static_cast<std::size_t>(app::HudRoutineCause::LuaWindows)] == doctest::Approx(2.0f));
+    CHECK(r.by_reason[static_cast<std::size_t>(HudPaintReason::Input)] == doctest::Approx(1.0f));
+    CHECK(r.lua_drawn == doctest::Approx(3.0f));
+    CHECK(r.lua_kept == doctest::Approx(7.0f));
+    CHECK(r.other_drawn == doctest::Approx(1.0f));
+    const auto text = app::hud_rates_text(r);
+    REQUIRE(text.size() == 4);
+    CHECK(text[1] == "routine refreshes 9.0/s, 6.0 skipped (67%); painted for a Lua window's inputs 2.0/s, "
+                     "other windows 1.0/s");
+    CHECK(text[2] == "other paints: input 1.0/s");
+    CHECK(text[3] == "per paint: Lua windows 3.0 drawn, 7.0 kept (70% kept); other windows 1.0 drawn, 0.0 kept");
+    // Seconds older than kSeconds drop out.
+    CHECK(meter.rates(t0 + 10s).seconds == 0.0f);
+}
+
+TEST_CASE("HUD window tally: each other window's paints by name, including one missing from the last paint") {
+    using namespace std::chrono_literals;
+    using Clock = app::HudWindowTally::Clock;
+    app::HudWindowTally tally;
+    const auto t0 = Clock::time_point{} + 100s;
+    CHECK(app::hud_window_tally_text(tally.totals(t0)).empty());
+    // 10 paints: a plugin's window drawn on every one, a stock window on 3, a kept one on 6.
+    for (int f = 0; f < 10; ++f) {
+        const auto at = t0 + std::chrono::milliseconds(f * 90);
+        tally.paint(at);
+        tally.add("E3 PlayerInfo Hud", false, at);
+        if (f % 3 == 0 && f < 9) tally.add("Player", false, at);
+        if (f < 6) tally.add("E3 Party Hud", true, at);
+    }
+    const auto totals = tally.totals(t0 + 1s + 10ms);
+    CHECK(totals.paints == 10);
+    CHECK(totals.windows.at("Player").drawn == 3);
+    CHECK(app::hud_window_tally_text(totals) ==
+          "other windows over 10 paints: E3 Party Hud drawn 0, kept 6, E3 PlayerInfo Hud drawn 10, Player drawn 3");
+    CHECK(tally.totals(t0 + 10s).paints == 0);
+}
+
+// A repaint that kept nothing (a click, a request) owes a follow-up: the next routine refresh paints, every window live,
+// even with nothing changed, and stays owed until a repaint is made.
+// ui.skip_unchanged_refreshes gates only whether a routine refresh may not paint at all: off (the default), every one
+// paints, and it still keeps the windows whose inputs did not change.
+TEST_CASE("HUD refresh: with skipping off every routine refresh paints, keeping windows") {
+    using namespace std::chrono_literals;
+    CHECK_FALSE(app::kDefaultSkipUnchangedRefreshes);
+    CHECK(app::hud_routine_paints(false, false, 0ms));
+    CHECK(app::hud_routine_paints(false, true, 0ms));
+    CHECK_FALSE(app::hud_routine_paints(true, false, 0ms)); // on: nothing changed, skipped
+    CHECK(app::hud_routine_paints(true, true, 0ms));
+    CHECK(app::hud_routine_paints(true, false, app::kMaxHudIdle));
+    CHECK(app::hud_replay_allowed(HudPaintReason::Deadline, HudPaintReason::Deadline)); // (either way)
+    CHECK(std::string_view(app::kHudRoutineCauseNames[static_cast<std::size_t>(app::HudRoutineCause::NotSkipping)]) ==
+          "skipping off");
+}
+
+TEST_CASE("HUD refresh: the follow-up to a repaint that kept nothing is owed until it paints") {
+    for (auto keeps : {HudPaintReason::Deadline, HudPaintReason::QuietInput, HudPaintReason::KeyInput})
+        CHECK_FALSE(app::hud_follow_up_due(keeps));
+    CHECK_FALSE(app::hud_follow_up_due(HudPaintReason::FreeRunning)); // (not cached: every paint draws all anyway)
+    for (auto other : {HudPaintReason::Cache, HudPaintReason::Window, HudPaintReason::Cursor, HudPaintReason::Input,
+                       HudPaintReason::GameRequest}) {
+        CHECK(app::hud_follow_up_due(other));
+        CHECK_FALSE(app::hud_replay_allowed(HudPaintReason::Deadline, other)); // (and it draws every window)
+        // Then it is no longer owed: the follow-up was a routine repaint.
+        CHECK_FALSE(app::hud_follow_up_due(HudPaintReason::Deadline));
+    }
+    CHECK(std::string_view(app::kHudRoutineCauseNames[static_cast<std::size_t>(app::HudRoutineCause::FollowUp)]) ==
+          "the follow-up to an input");
+}
+
+TEST_CASE("HUD kept windows: only on a routine or quiet input's refresh after one of those") {
+    CHECK(app::hud_replay_allowed(HudPaintReason::Deadline, HudPaintReason::Deadline));
+    // A mouse move or typing changes only the windows drawn again anyway (can_replay).
+    CHECK(app::hud_replay_allowed(HudPaintReason::QuietInput, HudPaintReason::Deadline));
+    CHECK(app::hud_replay_allowed(HudPaintReason::Deadline, HudPaintReason::QuietInput));
+    CHECK(app::hud_replay_allowed(HudPaintReason::QuietInput, HudPaintReason::QuietInput));
+    CHECK_FALSE(app::hud_replay_allowed(HudPaintReason::QuietInput, HudPaintReason::Input));
+    // A key the game takes: the windows reading keys draw on it (LuaUi::set_paint_cache), the others are kept.
+    CHECK(app::hud_replay_allowed(HudPaintReason::KeyInput, HudPaintReason::QuietInput));
+    CHECK(app::hud_replay_allowed(HudPaintReason::Deadline, HudPaintReason::KeyInput));
+    for (auto other : {HudPaintReason::FreeRunning, HudPaintReason::Cache, HudPaintReason::Window,
+                       HudPaintReason::Cursor, HudPaintReason::Input, HudPaintReason::GameRequest}) {
+        CHECK_FALSE(app::hud_replay_allowed(other, HudPaintReason::Deadline));
+        CHECK_FALSE(app::hud_replay_allowed(HudPaintReason::Deadline, other)); // the repaint after an input's
+    }
 }
 
 namespace {
@@ -158,6 +285,83 @@ TEST_CASE("HUD repaint input: queued events between repaints") {
     io.AddMouseWheelEvent(0.0f, 1.0f);
     CHECK(ui::detail::queued_input_needs_refresh(false));
     hud.paint();
+}
+
+// With nothing queued, a held item repaints every frame (its window), and an idle text field does not: its caret
+// blinks on the routine refreshes, which keep painting meanwhile (HudRoutineCause::TextField).
+TEST_CASE("HUD repaint input: an idle text field waits for the routine refresh; a held item does not") {
+    using ui::detail::InputRefresh;
+    CHECK(ui::detail::idle_input_refresh(false, false) == InputRefresh::None);
+    CHECK(ui::detail::idle_input_refresh(true, false) == InputRefresh::Quiet); // a drag, a slider
+    CHECK(ui::detail::idle_input_refresh(true, true) == InputRefresh::None);   // a text field (it holds the item)
+    CHECK(ui::detail::idle_input_refresh(false, true) == InputRefresh::None);
+    CHECK(std::string_view(app::kHudRoutineCauseNames[static_cast<std::size_t>(app::HudRoutineCause::TextField)]) ==
+          "a text field's caret");
+}
+
+TEST_CASE("HUD repaint input: a quiet input changes only the windows drawn again anyway") {
+    using ui::detail::InputRefresh;
+    HudContext hud;
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(700, 500);
+    hud.paint();
+    hud.paint();
+    CHECK(ui::detail::queued_input_refresh(false) == InputRefresh::None);
+    io.AddMousePosEvent(200, 200); // over the window: its hover
+    CHECK(ui::detail::queued_input_refresh(false) == InputRefresh::Quiet);
+    io.AddMouseButtonEvent(0, true); // a click: anything
+    CHECK(ui::detail::queued_input_refresh(false) == InputRefresh::Full);
+    hud.paint();
+    io.AddMouseButtonEvent(0, false);
+    hud.paint();
+    io.AddKeyEvent(ImGuiKey_A, true); // a key the game takes (no field has the keyboard): the windows reading keys
+    CHECK(ui::detail::queued_input_refresh(false) == InputRefresh::Keys);
+    io.AddMouseWheelEvent(0.0f, 1.0f); // with the wheel: anything
+    CHECK(ui::detail::queued_input_refresh(false) == InputRefresh::Full);
+    hud.paint();
+    io.AddKeyEvent(ImGuiKey_A, false);
+    hud.paint();
+    // The right button over the world (turning the camera): the windows that read that button.
+    io.AddMousePosEvent(700, 500);
+    hud.paint();
+    hud.paint();
+    ui::detail::InputReads reads;
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    CHECK(ui::detail::queued_input_refresh(true, &reads) == InputRefresh::Keys);
+    CHECK(reads.right);
+    CHECK_FALSE(reads.left);
+    CHECK_FALSE(reads.keys);
+    hud.paint();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    CHECK(ui::detail::queued_input_refresh(true) == InputRefresh::Keys);
+    hud.paint();
+    // On a window, a click is anything.
+    io.AddMousePosEvent(200, 200);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    CHECK(ui::detail::queued_input_refresh(false) == InputRefresh::Full);
+    hud.paint();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    hud.paint();
+    io.AddKeyEvent(ImGuiKey_A, true);
+    hud.paint();
+    io.AddKeyEvent(ImGuiKey_A, false);
+    hud.paint();
+    // Typing in a field: its window holds the active item. A modifier, Enter, Escape and Tab reach other windows.
+    auto typing = [&](auto queue) {
+        hud.paint();
+        io.WantTextInput = true; // (as a text field with the keyboard left it on the last frame)
+        queue();
+        const InputRefresh r = ui::detail::queued_input_refresh(false);
+        hud.paint();
+        return r;
+    };
+    CHECK(typing([&] { io.AddInputCharacter('a'); }) == InputRefresh::Quiet);
+    CHECK(typing([&] { io.AddKeyEvent(ImGuiKey_Backspace, true); }) == InputRefresh::Quiet);
+    CHECK(typing([&] { io.AddKeyEvent(ImGuiKey_Backspace, false); }) == InputRefresh::Quiet);
+    CHECK(typing([&] { io.AddKeyEvent(ImGuiMod_Shift, true); }) == InputRefresh::Full);
+    CHECK(typing([&] { io.AddKeyEvent(ImGuiMod_Shift, false); }) == InputRefresh::Full);
+    CHECK(typing([&] { io.AddKeyEvent(ImGuiKey_Enter, true); }) == InputRefresh::Full);
+    CHECK(typing([&] { io.AddKeyEvent(ImGuiKey_Enter, false); }) == InputRefresh::Full);
 }
 
 namespace {

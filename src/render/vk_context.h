@@ -281,6 +281,7 @@ public:
     // This frame's colour grade (render/atmosphere.h ColorGrade: rgb a tint of the linear scene before the tonemap,
     // w the saturation after it); none, or with SceneOptions::color_grade off, leaves the picture as it is.
     void set_color_grade(const glm::vec4& mood) { mood_ = mood; }
+    void set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint_rgb);
     // The temporal upscaler (SceneOptions::upscaler Taa): the NDC offset to put on this frame's scene projection
     // (render/temporal.h jittered), zero without it. Valid from begin_frame_commands. Picking, the name plates and the
     // sun's place on the screen take the projection without it.
@@ -633,6 +634,7 @@ private:
     std::optional<SunShafts> shafts_;
     std::optional<ZoneFogView> zone_fog_view_;
     std::optional<glm::vec4> mood_;
+    glm::uvec4 zone_post_effects_{0};
     // With a render scale below 1 (upscaling()): the post pass's picture at the scene's size, and FSR 1's upscale of it
     // at the view's, which fsr_rcas.frag sharpens into the swapchain.
     Image upscale_source_;

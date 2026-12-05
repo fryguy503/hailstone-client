@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -82,6 +83,33 @@ std::string spell_line(std::uint32_t id, unsigned target_type = 0, unsigned ae_d
 }
 
 } // namespace
+
+TEST_CASE("Direct spawn spell visuals accept one record or a complete batch for an existing actor") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto spells = std::make_shared<game::SpellTable>();
+    REQUIRE(spells->parse(spell_line(600)) == 1);
+    rig.conn.set_spell_table_for_test(spells);
+    const auto& local = *rig.conn.world().player();
+    auto send = [&](std::uint16_t opcode, std::initializer_list<std::uint32_t> words) {
+        ByteWriter writer;
+        for (auto word : words) writer.le(word);
+        rig.conn.receive_zone_packet_for_test(net::AppPacket(opcode, writer.take()));
+    };
+    rig.conn.take_spell_effect_cues();
+    rig.conn.take_sound_cues();
+    send(net::kOpSpawnSpellVisual, {local.id, 600u});
+    send(net::kOpSpawnSpellVisualBatch, {local.id, 600u, local.id});
+    send(net::kOpSpawnSpellVisualBatch, {local.id, 600u, 0xffffffffu, 600u, local.id, 601u});
+    const auto cues = rig.conn.take_spell_effect_cues();
+    REQUIRE(cues.size() == 2);
+    for (const auto& cue : cues) {
+        CHECK(cue.spell == 600u);
+        CHECK(cue.target == local.id);
+        CHECK(cue.spawn_visual_incarnation == local.incarnation);
+    }
+    CHECK(rig.conn.take_sound_cues().empty());
+}
 
 namespace extension_effect {
 

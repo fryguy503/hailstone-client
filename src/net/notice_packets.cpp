@@ -1,5 +1,9 @@
 #include "net/notice_packets.h"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
+
 #include "core/byte_io.h"
 #include "net/packet_io.h"
 
@@ -238,12 +242,10 @@ std::optional<GuildRosterChange> decode_guild_roster_change(const AppPacket& p) 
             v.name = field(r, 64);
             v.note = r.fixed_string(std::min<std::size_t>(256, r.remaining()));
             break;
-        case Op::GuildMemberDetails:
-            v.kind = GuildRosterChange::Details;
+        case Op::GuildMemberRename:
+            v.kind = GuildRosterChange::Rename;
             v.name = field(r, 64);
-            v.zone_id = r.le<std::uint32_t>();
-            v.last_on = r.le<std::uint32_t>();
-            v.offline = r.le<std::uint32_t>() != 0;
+            v.new_name = field(r, 64);
             break;
         default: { // SetGuildRank / GuildMemberRankAltBanker (one wire value)
             v.kind = GuildRosterChange::Rank;
@@ -275,6 +277,155 @@ std::optional<std::uint16_t> decode_bind_wound(const AppPacket& p) {
     return decode_with(p, [](ByteReader& r) {
         r.skip(4);
         return r.le<std::uint16_t>();
+    });
+}
+
+std::optional<std::vector<FirstUseAlert>> decode_first_use_catalog(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        auto count = [&](std::size_t minimum) {
+            const auto n = r.le<std::uint32_t>();
+            if (n > r.remaining() / minimum || n > 2048) throw std::length_error("first-use alert count");
+            return n;
+        };
+        const auto n = count(45);
+        std::vector<FirstUseAlert> alerts;
+        alerts.reserve(n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            FirstUseAlert alert;
+            alert.id = r.le<std::uint32_t>();
+            const std::string key = r.cstring();
+            r.skip(22);
+            alert.text = r.cstring();
+            r.skip(13);
+            alert.string_id = r.le<std::int32_t>();
+            if (key.size() > 199 || alert.text.size() > 201) throw std::length_error("first-use alert text");
+            alerts.push_back(std::move(alert));
+        }
+        // Optional index of alert relationships. Direct display requests use the table above.
+        if (!r.empty()) {
+            const auto groups = count(8);
+            for (std::uint32_t group = 0; group < groups; ++group) {
+                r.skip(4);
+                const auto entries = count(8);
+                for (std::uint32_t entry = 0; entry < entries; ++entry) {
+                    r.skip(4);
+                    r.skip(4 * count(4));
+                }
+            }
+        }
+        if (!r.empty()) throw std::length_error("first-use alert trailing data");
+        return alerts;
+    });
+}
+
+std::optional<std::uint32_t> decode_first_use_alert_id(const AppPacket& p) {
+    if (p.data.size() != 4) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) { return r.le<std::uint32_t>(); });
+}
+
+std::optional<ServerWindowRequest> decode_server_window_request(const AppPacket& p) {
+    // Preserve the stock numeric order. Empty entries are windows without a safe local mapping.
+    static constexpr std::array<std::string_view, 20> windows{
+        "", "", "HotButtonWnd", "CastSpellWnd", "SpellBookWnd", "BuffWindow", "ShortDurationBuffWindow",
+        "PlayerWindow", "TargetWindow", "GroupWindow", "", "InventoryWindow", "", "CombatAbilityWnd",
+        "ActionsWindow", "CompassWindow", "TaskTemplateSelectWnd", "HotButtonWnd2", "HotButtonWnd3", "HotButtonWnd4",
+    };
+    static constexpr std::array<std::string_view, 5> named_windows{
+        "MapViewWnd", "FindLocationWnd", "ZoneGuideWnd", "ZonePathWnd", "TaskWnd",
+    };
+    std::uint32_t type;
+    auto read_name = [](std::span<const std::byte> field) -> std::string_view {
+        const auto end = std::ranges::find(field, std::byte{0});
+        if (end == field.end()) return {};
+        return {reinterpret_cast<const char*>(field.data()), static_cast<std::size_t>(end - field.begin())};
+    };
+    std::string_view name;
+    std::uint32_t action = 0;
+    ByteReader r(p.data);
+    if (p.opcode == kOpServerWindow && p.data.size() == 136) {
+        type = r.le<std::uint32_t>();
+        if (type == 0xffffffffu) {
+            name = read_name(r.bytes(128));
+        }
+    } else if (p.opcode == kOpWindowVisibility && p.data.size() >= 12 && p.data.size() <= 140) {
+        r.skip(4);
+        type = r.le<std::uint32_t>();
+        action = r.le<std::uint32_t>();
+        if (type == 0) {
+            name = read_name(r.bytes(r.remaining()));
+        }
+    } else return std::nullopt;
+    if (action > static_cast<std::uint32_t>(WindowVisibility::Toggle)) return std::nullopt;
+    const auto visibility = static_cast<WindowVisibility>(action);
+    if (name.empty()) {
+        if (p.opcode == kOpServerWindow && type == 16) return std::nullopt;
+        if (type >= windows.size() || windows[type].empty()) return std::nullopt;
+        return ServerWindowRequest{windows[type], visibility};
+    }
+    auto matches = [&name](std::string_view window) {
+        return !window.empty() && std::ranges::equal(name, window, [](unsigned char a, unsigned char b) {
+            return std::tolower(a) == std::tolower(b);
+        });
+    };
+    const auto numeric = std::ranges::find_if(windows, matches);
+    if (numeric != windows.end()) return ServerWindowRequest{*numeric, visibility};
+    const auto named = std::ranges::find_if(named_windows, matches);
+    if (named != named_windows.end()) return ServerWindowRequest{*named, visibility};
+    return std::nullopt;
+}
+
+std::optional<PollList> decode_poll_list(const AppPacket& p) {
+    if (p.data.size() > 4101) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        PollList poll;
+        poll.selected_id = r.le<std::uint32_t>();
+        poll.heading = r.cstring();
+        if (!r.empty()) throw std::length_error("poll list trailing data");
+        return poll;
+    });
+}
+
+std::optional<std::vector<PollSummary>> decode_poll_catalog(const AppPacket& p) {
+    return decode_with(p, [&](ByteReader& r) {
+        const auto count = r.le<std::uint16_t>();
+        if (count > 1024 || count > r.remaining() / 40 || (p.opcode == kOpPollUpdate && count > 1))
+            throw std::length_error("poll catalog count");
+        std::vector<PollSummary> polls;
+        polls.reserve(count);
+        for (std::uint16_t i = 0; i < count; ++i) {
+            PollSummary poll;
+            poll.id = r.le<std::uint32_t>();
+            r.skip(8);
+            poll.title = r.cstring();
+            r.skip(8);
+            poll.open = r.le<std::uint32_t>() == 2;
+            r.skip(4);
+            const auto choices = r.le<std::uint32_t>();
+            if (choices > 1024 || choices > r.remaining() / 8 || poll.title.size() > 512)
+                throw std::length_error("poll catalog entry");
+            r.skip(8 * choices);
+            r.skip(4);
+            (void)r.cstring(); // supplementary text
+            r.skip(1);
+            poll.listed = r.le<std::uint8_t>() != 0;
+            polls.push_back(std::move(poll));
+        }
+        if (!r.empty()) throw std::length_error("poll catalog trailing data");
+        return polls;
+    });
+}
+
+std::optional<std::vector<std::uint32_t>> decode_poll_eligibility(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        const auto count = r.le<std::uint32_t>();
+        if (count > 4096 || r.remaining() != 5 * count) throw std::length_error("poll eligibility count");
+        std::vector<std::uint32_t> ids;
+        ids.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto id = r.le<std::uint32_t>();
+            if (r.le<std::uint8_t>() != 0) ids.push_back(id);
+        }
+        return ids;
     });
 }
 

@@ -25,7 +25,7 @@ function A.revert()
 end
 
 function A.tick()
-  local now = ui.GetFrameCount()
+  local now = ui.MemoFrame()
   if now == frame then return end
   frame = now
   if activeDrag and not ui.IsMouseDown(ui.Mouse.Left) and not ui.IsMouseReleased(ui.Mouse.Left) then

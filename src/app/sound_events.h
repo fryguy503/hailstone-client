@@ -68,6 +68,7 @@ public:
 private:
     struct SpawnState {
         std::uint32_t action_seq = 0;
+        std::uint32_t last_timed_gasp_ms = 0;
         bool seq_seen = false;
         game::AnimationSoundState anim;
         std::int32_t loop = 0;

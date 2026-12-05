@@ -95,6 +95,8 @@ struct MoveCoin {
 inline constexpr std::size_t kMoveCoinSize = 20;
 AppPacket encode(const MoveCoin& v);
 std::optional<MoveCoin> decode_move_coin(const AppPacket& p);
+// Largest exactly representable first part for a same-denomination move on servers that use float arithmetic.
+std::uint32_t exact_coin_packet_amount(std::uint32_t amount);
 
 // OP_TradeBusy (12 bytes, TradeBusy_Struct): {the requester, me, u8 reason,
 // 3 bytes}. The original sends reason 0x62 when trades are off, 0x63 for

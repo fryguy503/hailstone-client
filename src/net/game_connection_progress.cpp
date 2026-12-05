@@ -27,6 +27,32 @@
 
 namespace hailstone::net {
 
+bool GameConnection::handle_task_status(const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpSharedTaskTemplateLock:
+        if (auto flag = decode_shared_task_template_lock(p)) {
+            auto* task = tasks_.find(game::kTaskTypeShared, 0);
+            if (task && task->task_id == flag->task_id) {
+                task->monster_templates_locked = flag->locked;
+                if (monster_mission_catalog_ && monster_mission_catalog_->task_id == flag->task_id)
+                    monster_mission_catalog_->selection_locked = flag->locked;
+                refresh_monster_mission_availability();
+            }
+        }
+        return true;
+    case kOpTaskPointsDelta:
+        if (auto delta = decode_task_points_delta(p)) {
+            if (!tasks_.point_changes) tasks_.point_changes.emplace();
+            tasks_.point_changes->balance += *delta;
+            if (*delta > 0) tasks_.point_changes->earned += *delta;
+            ++tasks_.revision;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 namespace {
 
 constexpr float kInteractRange = 20.0f; // PlayerClient_IsWithinInteractRange(npc, 1, 20.0)
@@ -298,6 +324,7 @@ void GameConnection::reset_progress_for_zone() {
     training_requested_ = 0;
     combine_pending_ = false;
     tasks_.offers.reset();
+    ++tasks_.shared_assignment_revision;
     reset_shroud_selection();
     close_shroud_bank();
     shroud_restoring_ = false;
@@ -315,6 +342,134 @@ void GameConnection::request_aa_data() {
 }
 
 // ---------------------------------------------------------------- skills and levels
+
+bool GameConnection::handle_profile_progression(Op op, const AppPacket& p) {
+    switch (p.opcode) {
+    case kOpZoneExpansionFlags:
+        if (auto flags = decode_zone_expansion_flags(p); flags && profile_) profile_->expansions = *flags;
+        return true;
+    case kOpOwnExpansionSettings:
+    case kOpOtherExpansionSettings:
+        if (auto settings = decode_expansion_settings(p); settings && profile_) {
+            const bool own = p.opcode == kOpOwnExpansionSettings;
+            if (own) profile_->expansions = settings->mask;
+            if (settings->staff_only && !player_is_gm()) return true;
+            // List the supported expansion names in bit order.
+            constexpr std::string_view names[]{
+                "Kunark", "Velious", "Luclin", "Planes of Power", "Legacy of Ykesha", "Lost Dungeons of Norrath",
+                "Gates of Discord", "Omens of War", "Dragons of Norrath", "Depths of Darkhollow",
+                "Prophecy of Ro", "The Serpent's Spine", "The Buried Sea", "Secrets of Faydwer",
+                "Seeds of Destruction", "Underfoot", "House of Thule", "Veil of Alaris", "Rain of Fear"
+            };
+            std::string owned;
+            for (std::size_t bit = 0; bit < std::size(names); ++bit) {
+                if (!(settings->mask & (1u << bit))) continue;
+                if (!owned.empty()) owned += ", ";
+                owned += names[bit];
+            }
+            if (owned.empty()) owned = "None";
+            chat(ChatEvent::Kind::System, own ? "Your expansion settings are: " + owned :
+                 std::format("The expansion settings for {} are: {}", settings->name, owned));
+        }
+        return true;
+    case kOpServerFeatureSettings:
+        if (auto settings = decode_server_feature_settings(p)) {
+            server_feature_rules_ = settings->enabled;
+            server_feature_mask_ = settings->mask;
+        }
+        return true;
+    case kOpProfileLevel:
+    case kOpLevelGain:
+        if (auto update = decode_profile_level_update(p); update && profile_ && world_.player() &&
+            update->spawn_id == world_.player_id && update->level != 0) {
+            if (update->level != pstatus_.level && !level_before_snapshot_)
+                level_before_snapshot_ = pstatus_.level;
+            apply_profile_level(update->level);
+            if (p.opcode == kOpLevelGain && last_level_gain_notice_ != update->level) {
+                last_level_gain_notice_ = update->level;
+                recalculate_profile_skills();
+                system(12932, {std::to_string(update->level)});
+            }
+        }
+        return true;
+    case kOpPlayerLevelNotice:
+        if (auto notice = decode_player_level_notice(p); notice && world_.player() &&
+            notice->spawn_id == world_.player_id && notice->factor >= 1.0f && notice->factor < 51.0f)
+            system(4001, {std::to_string(pstatus_.level)}, 15);
+        return true;
+    case kOpProfileLanguage:
+    case kOpProfileSkill:
+        if (auto update = decode_indexed_profile_value(p); update && profile_ && world_.player() &&
+            update->spawn_id == world_.player_id && update->value >= 0) {
+            if (p.opcode == kOpProfileLanguage) {
+                if (update->index >= 32 || update->value > 100) return true;
+                if (profile_->languages.size() <= update->index) profile_->languages.resize(update->index + 1);
+                profile_->languages[update->index] = static_cast<std::uint8_t>(update->value);
+            } else if (update->index < 78 && update->index < profile_->skills.size()) {
+                profile_->skills[update->index] = static_cast<std::uint32_t>(update->value);
+            }
+        }
+        return true;
+    case kOpRecalculateSkills:
+        if (profile_ && world_.player()) recalculate_profile_skills();
+        return true;
+    default:
+        break;
+    }
+    if (op != Op::IncreaseStats) return false;
+    if (auto update = decode_indexed_profile_value(p); update && profile_ && world_.player()) {
+        if (update->spawn_id != world_.player_id) {
+            system(update->value < 0 ? 12915 : 12916, {}, 15);
+        } else {
+            constexpr std::uint32_t PlayerProfile::*stats[]{
+                &PlayerProfile::str, &PlayerProfile::dex, &PlayerProfile::agi, &PlayerProfile::sta,
+                &PlayerProfile::int_, &PlayerProfile::wis, &PlayerProfile::cha
+            };
+            if (update->index < std::size(stats) && update->value > 0)
+                (*profile_).*stats[update->index] = static_cast<std::uint32_t>(update->value);
+        }
+    }
+    return true;
+}
+
+void GameConnection::apply_profile_level(std::uint8_t level) {
+    if (pstatus_.level != level) last_level_gain_notice_.reset();
+    pstatus_.level = level;
+    if (profile_) profile_->level = level;
+    if (auto it = world_.spawns.find(world_.player_id); it != world_.spawns.end()) it->second.level = level;
+}
+
+void GameConnection::recalculate_profile_skills() {
+    auto& profile = *profile_;
+    const auto level = profile.level;
+    profile.points = level * 5u + 5u;
+    const auto& caps = tables().skill_caps;
+    if (caps.empty()) return;
+    constexpr std::uint32_t preserve[]{55, 56, 57, 58, 59, 60, 61, 63, 64, 65, 68, 69};
+    auto skills = profile.skills;
+    skills.resize(std::max(skills.size(), static_cast<std::size_t>(game::mechanics::kSkillCount)));
+    with_character([&](game::mechanics::Character& live) {
+        game::mechanics::Character character(live.sheet(), tables(), live.spells());
+        for (std::uint32_t skill = 0; skill < game::mechanics::kSkillCount; ++skill) {
+            if (profile.shroud_type == 0 && std::ranges::find(preserve, skill) != std::end(preserve)) continue;
+            if (caps.cap(profile.class_, skill, 100) <= 0) continue;
+            skills[skill] = level < caps.min_level(skill, profile.class_) ? 0 :
+                static_cast<std::uint32_t>(std::max(0, character.skill_cap(level, profile.class_, skill)));
+        }
+        const auto cls = profile.class_;
+        const bool specialized = ((cls == 2 || cls == 6 || cls == 10) && level >= 30) ||
+                                 (cls >= 11 && cls <= 14 && level >= 20);
+        std::fill_n(skills.begin() + 43, 5, specialized ? 49u : 0u);
+        if (profile.race == 4 || profile.race == 6 || profile.race == 11 || profile.race == 12 ||
+            profile.race == 128 || profile.race == 130 || profile.race == 330) {
+            for (std::uint32_t skill : {27u, 29u, 39u, 42u, 50u, 57u})
+                if (int rank = character.racial_skill_bonus(skill); rank > 0)
+                    skills[skill] = static_cast<std::uint32_t>(rank);
+        }
+        skills[40] = 200;
+    });
+    profile.skills = std::move(skills);
+}
 
 void GameConnection::handle_skill_update(const AppPacket& p) {
     // Handle_OP_SkillUpdate @0x4be7c0: a skill (0..99) or a language (100..131), and eqstr 12091 with its
@@ -338,17 +493,16 @@ void GameConnection::handle_skill_update(const AppPacket& p) {
     if (u->announce) system(12091, {name, std::to_string(value)}, 270); // the Skills filter
 }
 
-void GameConnection::handle_level_update(std::uint32_t new_level) {
+void GameConnection::handle_level_update(std::uint32_t current, std::uint32_t new_level, bool award_practice) {
     // Handle_OP_LevelUpdate @0x4b9c10: losing levels prints 442 /
     // 443 (colour 13); gaining one adds 5 practice points.
-    std::uint32_t current = pstatus_.level;
     if (current == 0) return;
     if (new_level < current) {
         std::uint32_t lost = current - new_level;
         if (lost == 1) system(442, {std::to_string(new_level)}, 13);
         else system(443, {std::to_string(lost), std::to_string(new_level)}, 13);
     }
-    if (new_level > current && profile_) profile_->points += 5;
+    if (award_practice && new_level > current && profile_) profile_->points += 5;
 }
 
 std::int32_t GameConnection::skill_value(std::uint32_t skill) const {
@@ -417,6 +571,14 @@ game::AAReadiness GameConnection::aa_readiness(std::uint32_t rank_id) const {
     return aa_readiness_bulk(id).front();
 }
 
+game::AAReadiness GameConnection::aa_readiness(std::uint32_t rank_id, const game::mechanics::Character* player) const {
+    if (!player || !profile_) return aa_readiness(rank_id);
+    const game::AltAbility* a = alt_adv_.get(rank_id);
+    if (!a) return game::AAReadiness{};
+    const std::int32_t reduction = a->refresh != 0 ? player->total_effect(264, true, a->group, true, true) : 0;
+    return alt_adv_.readiness(*a, reduction, unix_now());
+}
+
 std::vector<game::AAReadiness> GameConnection::aa_readiness_bulk(std::span<const std::uint32_t> rank_ids) const {
     std::vector<game::AAReadiness> out;
     out.reserve(rank_ids.size());
@@ -432,6 +594,7 @@ std::vector<game::AAReadiness> GameConnection::aa_readiness_bulk(std::span<const
     if (reductions) {
         game::mechanics::LiveState live;
         live.leadership = leadership_bonuses();
+        live.trophy_effects = game::mechanics::active_trophy_effect_slots(trophy_tribute_, guild_.guild_id);
         live.drunkenness = drunkenness_;
         live.owner_status = pstatus_.owner_status;
         live.pvp_rules = pvp_rules_;
@@ -456,7 +619,7 @@ std::vector<game::AAReadiness> GameConnection::aa_readiness_bulk(std::span<const
 }
 
 bool GameConnection::aa_train(std::uint32_t rank_id, bool train_all) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     if (!aa_can_train(rank_id)) {
         system(13277);
         return false;
@@ -488,7 +651,7 @@ void GameConnection::aa_train_button(std::uint32_t rank_id, bool train_all) {
     // CAAWnd::WndNotification @0x60aa80, Train: Send_OP_AAAction_TrainSelected at once with AANoConfirm (0xde0d04),
     // else ConfirmationDialog(0x64, 4041 / 4042 by whether the rank costs 1: the cost "%d" and its name, 20 s), not
     // for an unknown rank.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (client_option(game::ClientOption::AANoConfirm)) {
         aa_train(rank_id, train_all);
         return;
@@ -505,7 +668,7 @@ void GameConnection::aa_train_button(std::uint32_t rank_id, bool train_all) {
 }
 
 bool GameConnection::aa_activate(std::uint32_t group) {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     const game::AltAbility* a = alt_adv_.owned_rank(static_cast<std::int32_t>(group));
     if (!a) {
         system(6198);
@@ -521,7 +684,7 @@ bool GameConnection::aa_activate(std::uint32_t group) {
 }
 
 void GameConnection::set_aa_percent(std::uint32_t percent) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     alt_adv_.percent = static_cast<std::uint8_t>(std::min<std::uint32_t>(percent, 100));
     if (alt_adv_.percent == 0) send_zone(encode(AAAction{kAAExpOff, 0, 0, 0}));
     else send_zone(encode(AAAction{kAASetPercent, 0, 0, alt_adv_.percent}));
@@ -566,6 +729,7 @@ game::TraineeView GameConnection::trainee() const {
         if (s >= 100) return false;
         game::mechanics::LiveState live;
         live.leadership = leadership_bonuses();
+        live.trophy_effects = game::mechanics::active_trophy_effect_slots(trophy_tribute_, guild_.guild_id);
         live.drunkenness = drunkenness_;
         live.owner_status = pstatus_.owner_status;
         live.pvp_rules = pvp_rules_;
@@ -620,7 +784,7 @@ bool GameConnection::open_trainer(std::uint32_t npc_id) {
 }
 
 bool GameConnection::train(std::size_t row) {
-    if (!training_ || row >= training_->rows.size() || state_ != ConnectionState::InZone) return false;
+    if (!training_ || row >= training_->rows.size() || !in_zone_before_exit()) return false;
     const game::TrainingRow& r = training_->rows[row];
     if (auto refusal = game::check_train(trainee(), r)) {
         if (refusal->id == 0) return false;
@@ -644,7 +808,7 @@ std::int32_t GameConnection::train_cost(std::size_t row) const {
 void GameConnection::close_trainer() {
     std::uint32_t npc = training_ ? training_->trainer_id : training_requested_;
     if (!npc) return;
-    if (state_ == ConnectionState::InZone) send_zone(encode_gm_end_training(npc, world_.player_id));
+    if (in_zone_before_exit()) send_zone(encode_gm_end_training(npc, world_.player_id));
     training_.reset();
     training_requested_ = 0;
 }
@@ -703,7 +867,7 @@ bool GameConnection::combine_checks(std::uint32_t type, const std::vector<const 
 }
 
 bool GameConnection::combine_container(std::int16_t bag_slot) {
-    if (state_ != ConnectionState::InZone || combine_pending_) return false;
+    if (!in_zone_before_exit() || combine_pending_) return false;
     const Item* bag = inventory_.at(ItemSlot::possessions(bag_slot));
     if (!bag || !bag->is_bag() || bag_slot > kSlotCursor) return false;
     std::vector<const Item*> contents;
@@ -793,7 +957,7 @@ void GameConnection::tradeskill_show_favorites() {
     // Send_OP_RecipesFavorite @0x77c6d0 (Show Favorites, and CTradeSkillWnd_SetContainer): the favourites read from the
     // UI ini the first time, the list emptied, {type, container id, the 500 places} sent even when all are 0, "Requesting
     // favorite recipes..." (0x10e), and the search and favourites buttons wait 5 s.
-    if (!tradeskill_.open || state_ != ConnectionState::InZone) return;
+    if (!tradeskill_.open || !in_zone_before_exit()) return;
     if (tradeskill_.batch) tradeskill_stop_batch("the recipe list changed");
     if (!recipe_favorites_loaded_) {
         auto v = ui_ini_get_ ? ui_ini_get_("TradeskillWnd", "Favorites") : std::nullopt;
@@ -815,7 +979,7 @@ void GameConnection::tradeskill_show_favorites() {
 void GameConnection::tradeskill_search(std::uint32_t min_trivial, std::uint32_t max_trivial, const std::string& text) {
     // Send_OP_RecipesSearch @0x77bb00: the list emptied, the request sent, "Requesting matching recipes..." (0x10e),
     // and the search and favourites buttons wait 5 s.
-    if (!tradeskill_.open || state_ != ConnectionState::InZone) return;
+    if (!tradeskill_.open || !in_zone_before_exit()) return;
     if (tradeskill_.batch) tradeskill_stop_batch("the recipe list changed");
     tradeskill_.recipes.clear();
     tradeskill_.selected = 0;
@@ -836,7 +1000,15 @@ void GameConnection::tradeskill_select(std::uint32_t recipe_id) {
     if (tradeskill_.batch) tradeskill_stop_batch("another recipe was picked");
     tradeskill_.selected = recipe_id;
     tradeskill_.details.reset();
-    if (recipe_id && state_ == ConnectionState::InZone) send_zone(encode_recipe_details_request(recipe_id));
+    if (recipe_id && in_zone_before_exit()) send_zone(encode_recipe_details_request(recipe_id));
+}
+
+bool GameConnection::tradeskill_inspect(std::uint32_t recipe_id) {
+    if (!tradeskill_.open || !recipe_id || !in_zone_before_exit()) return false;
+    if (!std::any_of(tradeskill_.recipes.begin(), tradeskill_.recipes.end(),
+                     [recipe_id](const RecipeReply& r) { return r.recipe_id == recipe_id; }))
+        return false;
+    return send_zone(encode_recipe_inspect_request(recipe_id));
 }
 
 void GameConnection::tradeskill_favorite(std::uint32_t recipe_id, bool add) {
@@ -858,7 +1030,7 @@ bool GameConnection::tradeskill_combine() {
     // nothing on the cursor, item or coin (12024); the container (the world container, else its possessions slot),
     // then the selected recipe: OP_RecipeAutoCombine, the request pending (reason 0x2d), and the combine button
     // waits 2.1 s.
-    if (!tradeskill_.open || !tradeskill_.selected || state_ != ConnectionState::InZone) return false;
+    if (!tradeskill_.open || !tradeskill_.selected || !in_zone_before_exit()) return false;
     if (!combine_gates(tradeskill_.object_type)) return false;
     bool cursor_coin = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
     if (inventory_.cursor() || cursor_coin) {
@@ -972,7 +1144,7 @@ void GameConnection::update_tradeskill_batch() {
 // ---------------------------------------------------------------- tasks
 
 void GameConnection::accept_task(std::uint32_t task_id) {
-    if (!tasks_.offers || state_ != ConnectionState::InZone) return;
+    if (!tasks_.offers || !in_zone_before_exit()) return;
     const game::TaskOffers& o = *tasks_.offers;
     if (o.shared) {
         float multiplier = 1.0f;
@@ -986,20 +1158,20 @@ void GameConnection::accept_task(std::uint32_t task_id) {
 }
 
 void GameConnection::decline_tasks() {
-    if (!tasks_.offers || state_ != ConnectionState::InZone) return;
+    if (!tasks_.offers || !in_zone_before_exit()) return;
     if (!tasks_.offers->shared) send_zone(encode_accept_task(tasks_.offers->type, 0, tasks_.offers->giver_id));
     tasks_.offers.reset();
 }
 
 void GameConnection::cancel_task(std::uint32_t type, std::uint32_t sequence) {
-    if (state_ != ConnectionState::InZone || !tasks_.find(type, sequence)) return;
+    if (!in_zone_before_exit() || !tasks_.find(type, sequence)) return;
     send_zone(encode_cancel_task(sequence, type));
 }
 
 void GameConnection::ask_abandon_task(std::uint32_t type, std::uint32_t sequence) {
     // CTaskWnd::WndNotification, TASK_AbandonButton: the selected row's entry (its title, "" without one) in the
     // type's question; ConfirmationDialog(CTaskWnd, 100, ..., 0xc, 10000, task id, 1).
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     const game::Task* t = tasks_.find(type, sequence);
     Confirmation c;
     c.id = kConfirmAbandonTask;
@@ -1044,7 +1216,7 @@ void GameConnection::update_task_compass() {
 }
 
 void GameConnection::request_task_history(std::uint32_t index) {
-    if (state_ != ConnectionState::InZone || index >= tasks_.completed.size()) return;
+    if (!in_zone_before_exit() || index >= tasks_.completed.size()) return;
     send_zone(encode_task_history_request(index));
 }
 
@@ -1136,15 +1308,15 @@ bool GameConnection::progress_command(std::string_view h, const std::string& arg
 }
 
 void GameConnection::shared_task_add_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_shared_task_add_player(name.substr(0, 63)));
+    if (in_zone_before_exit()) send_zone(encode_shared_task_add_player(name.substr(0, 63)));
 }
 
 void GameConnection::shared_task_remove_player(const std::string& name) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_shared_task_remove_player(name.substr(0, 63)));
+    if (in_zone_before_exit()) send_zone(encode_shared_task_remove_player(name.substr(0, 63)));
 }
 
 void GameConnection::shared_task_make_leader(const std::string& name) {
-    if (state_ == ConnectionState::InZone) send_zone(encode_shared_task_make_leader(name.substr(0, 63)));
+    if (in_zone_before_exit()) send_zone(encode_shared_task_make_leader(name.substr(0, 63)));
 }
 
 bool GameConnection::shared_task_is_leader() const {

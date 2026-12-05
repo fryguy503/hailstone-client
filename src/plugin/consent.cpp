@@ -6,6 +6,7 @@
 
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
+#include "core/file_writer.h"
 
 namespace hailstone::plugin {
 
@@ -62,7 +63,7 @@ bool write_plugin_approvals(const fs::path& profile_dir, const std::vector<Plugi
     text += "\n";
     for (const auto& p : approvals)
         text += std::string(p.allowed ? "allow " : "deny ") + to_hex(p.sha256) + " " + p.name + "\n";
-    const bool ok = write_file_atomic(approvals_file(profile_dir), text);
+    const bool ok = core::file_writer().replace_now(approvals_file(profile_dir), std::move(text));
     g_approvals_generation.fetch_add(1, std::memory_order_acq_rel); // even a failed write may have changed the file
     return ok;
 }

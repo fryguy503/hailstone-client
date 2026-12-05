@@ -76,6 +76,8 @@ public:
     void set_last_used(std::uint32_t skill, std::uint32_t when);                // CSkillMgr_SetSkillLastUsed @0x5bac50
     void set_timer_duration(std::uint32_t skill, std::uint32_t ms);             // @0x5bacf0
     void set_can_use(std::uint32_t skill, bool can);                            // CSkillMgr_SetSkillCanUse @0x5bada0
+    void apply_reuse_update(std::uint32_t skill, std::uint32_t ms, std::uint32_t now);
+    bool server_reuse_pending(std::uint32_t skill, std::uint32_t now) const;
 
     // DoPassageOfTime @0x45daf0's two loops (@0x45e650.., @0x45e9a0..): skills 0..73 whose time is up become
     // usable again (not sneak while sneaking, nor hide while hidden); then the combat timers.
@@ -88,10 +90,12 @@ public:
 
 private:
     bool uses_combat_timer(std::uint32_t skill) const;
+    std::size_t reuse_slot(std::uint32_t skill) const;
     std::array<std::uint32_t, 100> last_{}, duration_{};
     std::array<bool, 100> can_use_{};
     std::array<std::uint32_t, 2> combat_last_{}, combat_duration_{};
     std::array<bool, 2> combat_ready_{};
+    std::array<std::optional<std::uint32_t>, 102> server_ready_at_{};
 };
 
 // A spawn as the melee and skill checks read it (PlayerBase / PlayerZoneClient fields).

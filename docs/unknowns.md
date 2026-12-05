@@ -21,6 +21,15 @@ An entry that could be `player` or `trace` is `player`. The 1.0 known-issues pag
 
 Short entries stay on one line.
 
+## Directed movement
+
+- **Remote spell-driven movement.** `server` Local flight uses the movement sweep and reports floor contact. Remote actors use interpolation and floor contact. The exact secondary arc flag and physics-effect strength scaling still need a matching encounter capture.
+- **Vehicle-relative corrections.** `server` Corrections use the current deck transform. Pitch and heading across a server-directed vehicle transfer still need an in-game check.
+
+## Staff tools
+
+- **Server acceptance for staff commands and support windows.** `server` Loopback fixtures cover eligibility, addressed responses and moderation updates. In-game acceptance still needs a server with petition and Soulmark support, an enabled Test Buff event, and staff approval and native world announcement handlers where those packets are used.
+
 ## Spirit Shrouds and Monster Missions
 
 - **Live acceptance.** `server` Needs a server with Spirit Shrouds, Monster Mission roles and Shroud Bank storage enabled.
@@ -205,6 +214,17 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - The original checks `bCanGoHome` and `bUseable` (`CCharacterListWnd::EnableButtons` @0x42f4b0); that `bUseable`
     comes from the list's `enabled` byte is assumed. Stock EQEmu always sends `enabled = 1`.
   - Settle: tracing where OP_SendCharInfo's handler fills `CharSelectInfo` +0x15c.
+- **World service endpoint slots.** `trace`
+  - The world reply supplies 16 ordered strings, retained for the current world connection. Observed readers include commerce and activation-code services.
+  - Settle: map the remaining slots against an active account-service integration.
+- **Expedition Find Entrance (0x4fd0).** `server`
+  - Now: the button shows when the compass names an entrance switch (stock EQEmu fills `dz_switch_id`), and a click
+    replaces any shown path with the request. Stock EQEmu has no handler for 0x4fd0, so no path comes back there.
+  - Settle: a server that answers the request, or the original's reply handling traced.
+- **World entry refusal 0x69d4 with a nonzero value.** `trace`
+  - Now: zero cancels the entry with eqstr 5118 (the race needs an expansion), as `DoCharacterSelection` does; a
+    nonzero value keeps the entry waiting with a status line. The original's handling of a nonzero value was not read.
+  - Settle: `HandleWorldMessage`'s case 0x69d4 and what `DoCharacterSelection` does with its flag for a nonzero payload.
 - **Caps on server-keyed lists.** `trace` Lists the server fills by ids or names of its own choosing stop taking new
   entries at generous caps, against a flood of made-up keys.
   - Now: tributes and their descriptions, personal and guild, 4096 ids each (`net::kTributesKept`); bazaar traders and
@@ -251,13 +271,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     skipping temporary pets, mercenaries and corpses (`group_pet_of`, net/game_connection_group.cpp).
   - Settle: the writers of PetID in the spawn and charm handlers, or a live RoF2 session with a mercenary and a charm.
 - **Login: already online and kick.** `server`
-  - EQEmu's login server never answers 302/114. Its "already online" is 111, a plain refusal, and only with
-    `World:EnforceCharacterLimitAtLogin`. It has no kick request (0x16) or reply (0x32).
-  - The Yes / No question, the kick and the second play request follow eqmain, tested against the mock only.
+  - Mock tests cover both replies to a confirmed session removal. Live coverage is pending.
   - The login reply's two leading bytes (EQEmu sends 0, 0) are not copied by `LoginClient::OnPlayerLogin`; their use is unknown.
   - The handshake reply's extra string is read and unused, as in eqmain.
-  - Server pushes 0x25 to 0x31 are logged and ignored. EQEmu sends only 0x31 (OP_LoginExpansionPacketData,
-    with `display_expansions`), which eqmain passes to LoginClient's callback +0x70 (the expansion offers, not followed).
+  - Server pushes 0x25–0x2d and 0x31 are logged and ignored. Handling the expansion offers sent on 0x31 remains open.
 - **Server select: Play for every world.** `player`
   - Now: Play is offered for every world, whatever its status. eqmain's play handler
     (`ServerSelectWnd::WndNotification` @0x10038310) and its row builder (@0x10036750) check none; not every caller of the button was read.
@@ -454,7 +471,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     from other windows' tables.
 - **Position history** `trace` (OP_FloatListThing).
   - Taken: at the last good position after a move, before each OP_ClientUpdate, at zone lines, in DoTeleportB and from spells.
-  - Not taken: the GM and server teleport handlers' samples (OP_Translocate, the rez, opcode 0x4fd9,
+  - Not taken: the teleport handlers' samples (OP_Translocate, the rez,
     HandleWorldMessage's reasons 5 and 7), the camera's (`CRender::LocalViewSetup`), the vehicle-relative sample.
   - The send when the local player is created goes nowhere (the samples are only forgotten).
 - **Close request on a loading screen.** `player` Waits for the next screen (as the original's queued message would); a second one quits at once.
@@ -549,6 +566,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Stacked floors** `player` (docs/navigation.md "Floors over floors"). A corner or the end counts as reached within 8
   in height; a goal's floor is chosen with height weighing four times distance across (our numbers). Floors closer than
   8 apart could still be confused. Not yet tried live.
+- **Zone spline rider behavior.** `trace` Registry paths can move remote actors and draw the two diagnostics. The
+  local, controlled, and driven spawns stay with their movement controllers. Rider interactions and the per-point
+  pitch and roll channels still need in-game coverage.
+- **Loose coin pickup.** `trace` Piles appear and disappear on zone messages. The pickup request and cursor-coin
+  transfer await a complete send/receive capture. The removal message's recipient field is parsed for that follow-up.
 - **Doors on a walk.** `player` A walk clicks a closed door it stalls in front of. RoF2's door record has no teleport
   destination (the server decides on the click), so a door that zones the player would be clicked too;
   `/nav option doors off` stops it. Not tried live.
@@ -653,7 +675,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Floor flag: an entry with the floor flag (.prt +0x5c) is made on the floor below its point (a sweep down, + 0.05)
     with the actor's matrix and no point, so it does not follow the actor. What makes it again as the actor moves was
     not traced, so the client keeps it on its point.
-  - The emitter-scaling radius (spawn +0x1220) is -1 from stock EQEmu, so shapes and counts are not scaled.
+  - A negative emitter radius (spawn +0x1220) keeps authored shapes and counts. Exact particle-count parity for scaled spawn emitters remains unverified.
   - Not drawn: +0x178's orientation angle (a column of the attachment's matrix projected on the screen).
   - The DLL's random tables (filled at run time) are replaced by this client's generator.
   - Alpha test: whether particles pass it (ALPHAREF 1, compare function not set by the particle render state) is
@@ -748,6 +770,50 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Items, inventory and commerce
 
+- **Pending item completion variants (`0x1E3A`, `0x360F`, `0x69D0`).** `trace`
+  - These incoming messages advance a shared pending queue and record a completion marker. A trace pairing each completion with its initiating action is needed to associate it with the correct pending operation.
+
+- **Zone resource and timed reports (`0x3A02`, `0x40CF`).** `trace`
+  - The resource report carries a renderer-specific memory mode. The timed status field still needs a verified meaning and source.
+
+- **Client integrity reports and challenges (`0x0BFA`, `0x214A`, `0x259F`, `0x26C0`, `0x2AFF`, `0x475E`, `0x49E2`, `0x56FE`, `0x7D39`).** `server`
+  - A server-defined verification contract is needed for measurements from this client's own build and runtime.
+
+- **Instance picker and PvP leaderboard server data.** `server`
+  - End-to-end acceptance needs a server that supplies selectable instances and processes their selection, and returns populated leaderboard details.
+
+### Future commerce packet investigation
+
+- **Merchant recovery row removal (`0x1409`).** `server`
+  - The packet removes a Recover-tab row by its 64-bit key. A recover-list sender would establish how the client receives the key.
+- **Point-merchant data (`0x3926`).** `trace`
+  - A complete record is needed to establish the item list representation.
+- **Lost-item recovery (`0x6292`).** `server`
+  - Capture a successful request and response with the matching Recover-tab row to verify selection, cost and confirmation.
+- **Trainer and corpse interaction state (`0x01D7`).** `server`
+  - The packet carries an interaction-state record. The server's use of the record is unverified.
+- **Coordinate record (`0x4714`).** `trace`
+  - The packet carries two strings and position data. A gameplay trigger remains unverified.
+- **Parcel coin notification (`0x2DE2`).** `server`
+  - Confirming the parcel coin quantity with Send Money hidden sends an empty notification. The server action is unverified.
+- **Pending request completion (`0x51EB`).** `trace`
+  - Identify the action that adds a request and item operation to the queues this packet advances.
+- **Pending item update (`0x7331`).** `trace`
+  - Capture the starting item record and a matching reply to establish the identity fields and returned values.
+- **Pending wait dialog (`0x7786`).** `trace`
+  - Identify the workflow that opens the dialog and when client and server send the notification.
+- **Pending action report (`0x57C6`).** `trace`
+  - Establish the pending action IDs, reason codes and conditions that trigger the report.
+- **Item definition refresh (`0x2C4E`).** `trace`
+  - A complete record layout and sample would establish how to apply the counted stream of definitions while preserving instance state.
+
+### Related implementation limits
+
+- **Server-directed item removal (`0x084E`).** `server`
+  - Local inventory reconciliation is supported. The server's expectations for an inventory-mutation reply remain unverified.
+- **Ground coin pickup (`0x3DB3`).** `player`
+  - The pickup reconciles the coin cursor and consumes the known pile ID. Rendering and pickup controls require the corresponding scene support.
+
 - **A tradeskill window whose bag left its slot.** `player`
   - Now: a tradeskill window showing a bag closes once the slot no longer holds that bag (picked up or swapped), as
     the bag's own window does.
@@ -826,6 +892,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Bazaar.** `player`
   - A failed purchase is recognised by EQEmu's echo (trader id and already-sold 0xffffffff). Not tried live.
   - The trader stall check uses the movement's `pTouchingSwitch` (the floor switch under the player, `game/mechanics/touching_switch.h`).
+    When a static floor or decorative mat stops that sweep first, Begin Trader also checks the live stall model's
+    solid surface directly under the grounded player's feet. This fallback accepts only the two Trader switch types
+    and a surface within 0.125 units below the feet. Bastion's overlapping Bazaar mats measured up to 0.099 units
+    above the stall rug in the asset probe. Nearby platforms measured more than a unit higher.
   - The NMS server's `bazaar` porch stalls (open types 153 and 155) lie outside the zone's geometry; only its FRUGS302
     rugs (type 155) inside the hall work. Elsewhere Begin Trader refuses (6743), as the original would.
   - Hide Traders and Hide Buyers hide spawns from drawing, names, mouse picks and the PC / NPC target keys (0x5c58c0's
@@ -997,8 +1067,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     refused by permission.
   - After a deposit the selection follows EQEmu's failed flag, which sits where RoF2 reads the slot (deposit slot 0,
     or 1 after a refusal).
-- **`/guildwar` and `/guildpeace`.** `server` EQEmu's handlers only log them. What a server answers (a war list, the
-  lines both guilds see) is not known.
+- **`/guildwar` and `/guildpeace`.** `server` Offers, confirmation replies and refusal or failure messages have packet
+  tests. A server that implements diplomacy is needed to verify accepted offers and any subsequent war list or status updates.
 - **Guild banners.** `server`
   - Packet routes, profile fields and actor appearance were recovered from RoF2; reserved fields are documented in the
     protocol notes.
@@ -1159,7 +1229,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Animation fields not traced** `player` (`docs/mechanics.md` "Animations"). 0x4afe60 and 0x58af10 read more than
   Hailstone fills. Not passed to the classic choice:
   - the mount fields beyond GetMount's motion;
-  - +0x1229 (a nonzero value stops the fidget; Hailstone leaves it 0);
   - the spell book's slot 0x94 (the local player's open book; left 0);
   - +0x1198 (1: the ship / zone 84 branch; left 0);
   - the jump and fall fields (+0x10 the jump strength, left at 1.35; +0x163; +0x180).
@@ -1363,6 +1432,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## UI
 
+- **The Expedition window's lockout time text.** `player` (DynamicZoneWnd's DZ_TimerList, first column).
+  - Now: `1d 1h 0m`, `1h 0m`, `5m 10s` or `Expired` (app/lua_ui_adventure.cpp `dz_time_left`). Scripts read it as
+    text (lazbis: `${Window[DynamicZoneWnd/DZ_TimerList].List[row,1]}`).
+  - Settle: the original's format for that column (the DynamicZoneWnd's timer list fill).
 - **Character INI duplicates and trailing spaces in `/import`.** `trace` (docs/layout.md "Character settings
   import").
   - Now: a key written twice in a section takes its last value (as Hailstone's `IniFile` does), and a social command
@@ -1416,7 +1489,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     on their page number, kept as `hotbar.vertical.<window>`. With Show Spinner off there is no page number to click.
 - **Mem. This Page.** `trace` The spell book's buttons do nothing in RoF2: the window looks them up but never handles
   them, and its layout makes them 1 x 1. Neither pack shows them.
-- **No data on EQEmu.** `server` The trophy tribute, zone guide and zone path windows have no data on EQEmu servers.
+- **Zone Guide and Find locations.** `server` The alternate Find lists and Zone Guide feed have loopback fixtures.
+  Live path requests to a server providing those lists remain unverified.
+- **No data on EQEmu.** `server` The trophy tribute window has no data on EQEmu servers.
 - **The Find window's quest givers** `server` (server/README.md).
   - The NPCs whose own quest file has a say or hand-in handler, by the file's text.
   - Missed: a handler a Perl plugin or an encounter adds at run time. Counted wrongly: a file that has the handler but does nothing in it.
@@ -1545,8 +1620,8 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - The 0x21ea binding of an NPC item to a placement session (ItemPlacement +0x24 / +0x28) is not built.
 - **`/outputfile`.** `server` `/outputfile realestate` writes only the header: the rows (0x5b3600) are not in the
   analysis. `/outputfile guildhall`'s file is not traced either (5439 always).
-- **Not built:** `server` the neighborhood polls (0x15e2, 0x3311, 0x39bb, 0x52b5, 0x6860, 0x7497, 0x593a) and the vote
-  window (the manage window's vote button).
+- **Neighborhood polling.** `server` Poll listings use the catalog, status and eligibility updates. The voting and results flows still need the remaining poll messages (0x3311, 0x52b5, 0x6860, 0x593a).
+- **Housing item text.** `server` The text-entry callback sends 352 bytes on 0x3c8b with action 2, the estate and item IDs at 8 and 12, a u32 value of 2 at 28 and text at 32. A server implementation is needed to confirm the action before connecting it to the Items window.
 - **The windows.** `server`
   - Access edits are sent at once as the whole table on 0x3146; the original queues them (SendQueuedUpdates @0x747ed0, not traced).
   - "May manage" (0x4ff6c0 with 0xc) is read as "your own plot, or a GM". The opt-out and upkeep checks (0x5b09d0,
@@ -1594,6 +1669,12 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   (AltAdvManager::GetAAById with the player's level), which is not decoded. Now: the player's owned rank when they have
   one (the rank they cast), else the first rank the AA table holds. Settle: GetAAById's use of the level argument.
 
+- **`lfs.currentdir()` and lfs's file times** `player` (docs/plugins.md "Databases and files").
+  - Unknown: what MacroQuest's `lfs.currentdir()` answers in a script (the process's working folder, which is not
+    checked), and whether scripts rely on `access` and `change` differing from `modification`.
+  - Now: `currentdir` is `mq.luaDir` (nothing else could be read from it); `access` and `change` are the modification
+    time, as `std::filesystem` keeps only that.
+  - Settle: `print(lfs.currentdir())` in a MacroQuest script, and the scripts that read the times.
 - **The first zone-in's `.cfg` files against `InGame.cfg`.** `player` (docs/autoexec.md) At a world entry Hailstone
   runs `InGame`, `<server>_<character>` and `<Class>` before the first zone's `<zone>.cfg` and `zoned.cfg`. MacroQuest
   loads the first set when its game state turns to "in game" and the second at the end of a zone-in, only while in

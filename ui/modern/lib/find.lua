@@ -45,11 +45,12 @@ function FL.policy()
   if not find then clearState() end
   return stock, find, serverOnly, type(policy) == "table" and policy.actor_guides == true
 end
--- FL.policy once a frame (ui.GetTime is the frame's) for the rows and the marks, which both maps ask several times.
-local policyTime, policyStock, policyFind
+-- FL.policy once a frame for the rows and the marks, which a map asks several times. Keyed on ui.MemoFrame, not the
+-- clock: a cached HUD keeps the map while the policy stands (each window file loads its own copy of this library).
+local policyFrame, policyStock, policyFind
 local function framePolicy()
-  local now = ui.GetTime()
-  if now ~= policyTime then policyTime, policyStock, policyFind = now, FL.policy() end
+  local frame = ui.MemoFrame()
+  if frame ~= policyFrame then policyFrame, policyStock, policyFind = frame, FL.policy() end
   return policyStock, policyFind
 end
 

@@ -72,7 +72,10 @@ public:
     // DeleteUIINIKey: the key out of the character's file.
     void erase(std::string_view section, std::string_view key);
     bool dirty() const { return dirty_; }
+    // Hands the changes to the file thread (core/file_writer.h); false when there were none.
     bool save();
+    // save(), then waits for the file: true once it holds the changes (a flush that must report, an exit).
+    bool save_now();
     // Save a replacement character UI.ini before changing the live copy.
     bool replace_file(IniFile file);
     // StoreIniInfo's writes: the changes go to the file at most every 2 s (of time, not of frames: at hundreds of

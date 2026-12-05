@@ -49,6 +49,7 @@
 #include "app/lua_ui_windows.h"
 #include "app/map_pick.h"
 #include "app/ui_input.h"
+#include "core/file_writer.h"
 #include "core/ascii_case.h"
 #include "core/atomic_file.h"
 #include "core/frame_sections.h"
@@ -76,6 +77,7 @@
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
 #include "ui/ui_ini.h"
+#include "ui/lua/paint_tracking.h"
 
 namespace hailstone::app {
 
@@ -132,6 +134,7 @@ std::pair<int, int> measure_label(std::string_view text, int size) {
 }
 
 std::optional<std::string> read_text(const fs::path& p) {
+    core::file_writer().settle(p); // not a layer file from before a save still on its way
     std::ifstream in(p, std::ios::binary);
     if (!in) return std::nullopt;
     std::ostringstream s;
@@ -354,21 +357,12 @@ struct MapState {
     bool save(UiHost& h) {
         // A zone name that is not a plain file name (from a hostile server) is never written: map_layer_file_name.
         if (zone.empty() || user_maps().empty() || game::map_layer_file_name(zone, 0).empty()) return false;
-        std::error_code ec;
-        fs::create_directories(user_maps(), ec);
-        bool ok = true;
-        for (int layer = 0; layer < 4; ++layer) {
-            fs::path p = user_maps() / game::map_layer_file_name(zone, layer);
-            std::ofstream out(p, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                log::warn("Failed to open {} for writing in MapViewMap::SaveEx()", p.string());
-                ok = false;
-                continue;
-            }
-            out << view.layer_text(layer);
-        }
+        // Hailstone: saved on the file thread (core/file_writer.h), each file whole (a crash never leaves half a
+        // layer), a layer that did not change not written again; a failure is logged there.
+        for (int layer = 0; layer < 4; ++layer)
+            core::file_writer().replace(user_maps() / game::map_layer_file_name(zone, layer), view.layer_text(layer));
         (void)h;
-        return ok;
+        return true;
     }
 
     // CMapViewWnd_ScanMapFiles: "Default", then each directory under maps\, here in every source (game/map_files.h).
@@ -488,10 +482,8 @@ struct MapState {
     void save_routes() {
         routes_zones = routes.zones().size();
         if (routes_dir.empty()) return;
-        std::error_code ec;
-        fs::create_directories(routes_dir, ec);
-        if (!write_file_atomic(routes_dir / "zone_links.txt", routes.serialize()))
-            log::warn("map: could not write {}", (routes_dir / "zone_links.txt").string());
+        // On the file thread (core/file_writer.h), which logs a failure; unchanged links are not written.
+        core::file_writer().replace(routes_dir / "zone_links.txt", routes.serialize());
     }
     // Each frame: the server's folder read once, the zone points of each zone entered learned, the server's list
     // taken when it comes.
@@ -2483,6 +2475,10 @@ int GameTime(lua_State* L) {
     if (h.game_hour < 1.0f) return 0;
     float t = h.game_hour - 1.0f;
     int hour = static_cast<int>(t), minute = static_cast<int>((t - static_cast<float>(hour)) * 60.0f);
+    // The next game minute, three real seconds apart (game/sky_clock.h): a cached HUD draws the clock again then.
+    const float minutes = t * 60.0f;
+    const float left = 1.0f - (minutes - std::floor(minutes));
+    ui::lua::paint::note_redraw_in(std::chrono::milliseconds(static_cast<std::int64_t>(left * 3000.0f) + 1));
     lua_pushinteger(L, hour % 24);
     lua_pushinteger(L, std::min(minute, 59));
     return 2;

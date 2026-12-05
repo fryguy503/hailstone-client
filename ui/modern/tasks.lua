@@ -188,6 +188,9 @@ local function sharedMembers(tasks, s)
   W.Button(WINDOW, "STASK_InviteRaidButton", "Invite raid", { height = h })
   ui.SameLine(0, 6 * s)
   W.Button(WINDOW, "STASK_InviteExpedButton", "Invite expedition", { height = h })
+  if W.Button(WINDOW, "STASK_RemoveEveryoneButton", "End Shared Task...", { height = h, danger = true }) then
+    ui.CloseCurrentPopup()
+  end
   ui.SameLine(0, 12 * s)
   if ui.Button("Close##closeSharedMembers", 0, h) then ui.CloseCurrentPopup() end
   ui.PopFont()
@@ -420,6 +423,8 @@ local function drawWindow(_, _, _, _, s)
   sync(tasks)
   local history, historySelected = K.Rows(WINDOW, "QUEST_TaskList")
   categories(tasks, history, s)
+  local pointChanges = W.Text(WINDOW, "TASK_PointChanges")
+  if pointChanges ~= "" then K.Muted(pointChanges) end
   sharedMembers(tasks, s)
   local width, height = ui.GetContentRegionAvail()
   local listW = math.max(155 * s, math.min((tonumber(ui.GetSetting("tasks.listw")) or state.listW) * s, width * 0.38))

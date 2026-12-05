@@ -54,6 +54,7 @@ local bodyW, bodyH = W, BODY_H
 
 local page = "character" -- character, stats, bandolier, currency
 local FACE_PICK = { tooltip = "Change Appearance" }
+local DYE = { tooltip = "Dye equipped armor" }
 -- the game's tab box pages (it fills some only while shown); the Bandolier page is Hailstone's, the game's Character
 -- page stays up behind it
 local GAME_PAGE = { character = 0, stats = 1, bandolier = 0, currency = 4 }
@@ -154,6 +155,27 @@ end
 -- carried (worn, packs and bags, the cursor) back into the count (both OP_AltCurrencyReclaim).
 local CURRENCY_LIST = "AltCurr_PointList"
 local function currencyPage(x, y, s)
+  local h = bodyH
+  local _, crystals = API.windows.ChildState(WINDOW, "IW_CrystalBalances")
+  if crystals then
+    local radiant = API.windows.Text(WINDOW, "IW_GoodPoints")
+    local ebon = API.windows.Text(WINDOW, "IW_EvilPoints")
+    local actions = {
+      { "IW_CreateRadiant", "Radiant: " .. T.Thousands(tonumber(radiant) or 0), "Create Radiant Crystal items" },
+      { "IW_CreateEbon", "Ebon: " .. T.Thousands(tonumber(ebon) or 0), "Create Ebon Crystal items" },
+      { "IW_ReclaimCrystals", "Reclaim All", "Reclaim all carried Radiant and Ebon Crystals" },
+    }
+    local w = (bodyW * s - 12 * s) / #actions
+    for i, action in ipairs(actions) do
+      local left = x + (i - 1) * (w + 6 * s)
+      local enabled = API.windows.ChildState(WINDOW, action[1])
+      if T.Button("##" .. action[1], left, y, left + w, y + 26 * s, s, action[2],
+          { enabled = enabled == true, tooltip = action[3] }) then
+        API.windows.ClickChild(WINDOW, action[1], "left")
+      end
+    end
+    y, h = y + 34 * s, h - 34
+  end
   local _, gameMissing = API.windows.ChildState(WINDOW, "AltCurr_DisplayMissingButton")
   if (gameMissing == true) ~= showMissing then API.windows.ClickChild(WINDOW, "AltCurr_DisplayMissingButton", "left") end
   local list = API.character.AltCurrencies(showMissing) or {}
@@ -173,7 +195,7 @@ local function currencyPage(x, y, s)
   local _, _, sel = API.windows.ListInfo(WINDOW, CURRENCY_LIST)
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, y + 30 * s - wy)
-  ui.BeginChild("##currencies", bodyW * s, (bodyH - 30 - 54) * s, false)
+  ui.BeginChild("##currencies", bodyW * s, math.max(1, h - 30 - 54) * s, false)
   local cw = ui.GetContentRegionAvail()
   local cols = 2
   local cardW = (cw - (cols - 1) * 8 * s) / cols
@@ -200,7 +222,7 @@ local function currencyPage(x, y, s)
   end
   ui.EndChild()
   -- Claim and Reclaim, enabled as the game's buttons are; clear of the line over the search field (ty0 - 8)
-  local by = y + (bodyH - 46) * s
+  local by = y + (h - 46) * s
   local bw = 120 * s
   local actions = {
     { "AltCurr_CreateItemButton", "Claim", "Take the selected currency out onto the cursor as items" },
@@ -462,7 +484,8 @@ local function body(x, y, w, h, s)
   local bx = x + w - bw
   local faceSize = 28 * s
   local faceX, faceY = bx - faceSize - 12 * s, y + 8 * s
-  local nameW = faceX - x - 8 * s
+  local dyeX = faceX - 52 * s
+  local nameW = dyeX - x - 8 * s
   local name = label(1)
   local last = label(73)
   if last ~= "" then name = name .. " " .. last end
@@ -473,6 +496,9 @@ local function body(x, y, w, h, s)
   local shroud = API.windows.Text(WINDOW, "ShroudModeLabel") or ""
   if shroud ~= "" then sub = sub .. "  ·  " .. shroud end
   T.Text(x, y + th + 2 * s, T.Fit(sub, nameW, T.font.small), C.muted, T.font.small)
+  if T.Button("##IW_Tinting", dyeX, faceY, faceX - 6 * s, faceY + faceSize, s, "Dye", DYE) then
+    API.windows.ClickChild(WINDOW, "IW_Tinting", "left")
+  end
   if T.Button("##IW_FacePick", faceX, faceY, faceX + faceSize, faceY + faceSize, s, nil, FACE_PICK) then
     API.windows.ClickChild(WINDOW, "IW_FacePick", "left")
   end

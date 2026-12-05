@@ -36,7 +36,7 @@ class CharacterLibrary;
 struct CharacterMesh;
 }
 namespace hailstone::net { class GameConnection; }
-namespace hailstone::game { struct ViewDistance; }
+namespace hailstone::game { class CollisionMesh; struct ViewDistance; }
 
 namespace hailstone::app {
 
@@ -55,7 +55,7 @@ public:
     // Follows the connection's doors and ground objects: loads new models
     // and computes this frame's transforms. Call once per frame after the
     // connection's update.
-    void update(const net::GameConnection& conn);
+    void update(const net::GameConnection& conn, const game::CollisionMesh* terrain);
     // The missiles in flight (game/missiles.h), after update: their actors this frame. CDisplay::CreateActor's
     // model, or IT63, or RED_BLOB when it has none; at the actor's position, turned (heading, tilt, 0) as
     // CActorData::SetEulerRotation512 does, at CreateActor's scale.
@@ -94,7 +94,8 @@ public:
 
     // Collision with doors and objects (closed doors block, open ones block
     // where they swung to); the same queries as game::CollisionMesh.
-    bool line_of_sight(const glm::vec3& a, const glm::vec3& b) const;
+    bool line_of_sight(const glm::vec3& a, const glm::vec3& b,
+                       const std::function<bool(const glm::vec3&)>& ignore_hit = {}) const;
     std::optional<float> floor_below(const glm::vec3& p, float step_up) const;
     // Drawn doors and placed scenery, including passable parts, at their current transform. Never dropped items,
     // placement ghosts, missiles or creature actors. This does not affect movement collision.
@@ -128,6 +129,7 @@ public:
                       const std::vector<std::uint8_t>* pass = nullptr) const;
     // The floor test's sweep against the doors FloorActorFilter lets through: floor switches only.
     void sweep_floor_switches(game::SphereSweep& sweep, std::vector<DoorHit>* hits = nullptr) const;
+    bool trader_stall_at(const glm::vec3& feet) const;
     // 0x509a00's overlap: a still sphere against the switches that act on touch (invisible ones too) (0x510210).
     void touch_overlap(game::SphereSweep& sweep, std::vector<DoorHit>& hits) const;
 
@@ -142,6 +144,7 @@ public:
         std::uint32_t id = 0;
         bool is_placed = false;          // a placed real estate object (id unused: re, item)
         std::uint32_t re = 0, item = 0;
+        bool is_scene_ladder = false;
     };
     // Which actors may be picked by their passable triangles when their model has none solid: the doors and the
     // ground objects (dropped items, ground spawns), not the placed real estate objects (docs/unknowns.md
@@ -157,6 +160,7 @@ public:
     // with "LADDER", EQObject_Construct @0x503e20) as Ladder_MountClickedLadder
     // reads it (app/world_objects_ladder.cpp).
     std::optional<game::mechanics::LadderSwitch> ladder(const net::GameConnection& conn, std::uint32_t drop_id) const;
+    std::optional<game::mechanics::LadderSwitch> scene_ladder(std::uint32_t index) const;
 
     // The centre of a door's model bounds in the world, as it is now.
     std::optional<glm::vec3> door_center(std::uint8_t id) const;
@@ -254,6 +258,7 @@ private:
     std::unordered_map<std::string, std::unique_ptr<Model>> models_; // upper-case name -> model (null: none)
     std::unordered_map<std::uint8_t, PlacedDoor> doors_;
     std::unordered_map<std::uint32_t, PlacedObject> objects_;
+    std::unordered_map<std::uint32_t, PlacedObject> loose_coins_, named_scene_;
     // Placed real estate objects (EQPlacedItemManager), keyed by re << 32 | item, and the placement ghost.
     std::unordered_map<std::uint64_t, Placed> placed_;
     std::unordered_map<std::uint64_t, std::string> placed_tags_;

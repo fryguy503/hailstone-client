@@ -6,6 +6,7 @@
 #include <system_error>
 #include <utility>
 
+#include "core/file_writer.h"
 #include "core/wrap_math.h"
 #include "ui/settings_revision.h"
 
@@ -213,11 +214,17 @@ void UiIni::store_shown(const WindowIniInfo& info, bool shown) {
 
 bool UiIni::save() {
     if (!dirty_ || path_.empty()) return false;
-    std::error_code ec;
-    fs::create_directories(path_.parent_path(), ec);
-    if (!file_.save(path_)) return false;
+    // On the file thread (core/file_writer.h): the frame hands over the text and goes on; a failure is logged and
+    // tried again there, and text the file already holds is not written.
+    file_.save_later(path_);
     dirty_ = false;
     return true;
+}
+
+bool UiIni::save_now() {
+    if (path_.empty()) return !dirty_;
+    save();
+    return core::file_writer().flush(path_);
 }
 
 bool UiIni::replace_file(IniFile file) {

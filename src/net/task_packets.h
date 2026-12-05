@@ -104,4 +104,13 @@ AppPacket encode_shared_task_quit();
 // OP_TaskRequestTimer (Z→C, 4 bytes): milliseconds.
 std::optional<std::uint32_t> decode_task_request_timer(const AppPacket& p);
 
+inline constexpr std::uint16_t kOpTaskPointsDelta = 0x11b4, kOpSharedTaskTemplateLock = 0x28bc;
+
+struct SharedTaskTemplateLock {
+    std::uint32_t task_id = 0;
+    bool locked = false;
+};
+std::optional<SharedTaskTemplateLock> decode_shared_task_template_lock(const AppPacket& p);
+std::optional<std::int32_t> decode_task_points_delta(const AppPacket& p);
+
 } // namespace hailstone::net

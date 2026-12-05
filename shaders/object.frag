@@ -35,6 +35,7 @@ layout(location = 3) in vec3 v_normal;
 
 layout(location = 4) in vec4 v_now;
 layout(location = 5) in vec4 v_then;
+layout(location = 6) in vec4 v_tangent; // object.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec2 o_motion;   // the opaque pass's (render/vk_context.h SceneOutput)
@@ -66,7 +67,7 @@ void main() {
         vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
         // A texture pack's normal map shades; the surface's normal still places the shadows.
         uint normal_slot = pc.maps & 0xffffu, rough_slot = pc.maps >> 16;
-        vec3 sn = normal_slot != 0u ? PACK_NORMAL(n, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n;
+        vec3 sn = normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n;
         float ndl = dot(sn, lighting.to_light.xyz);
         ndl = pc.fog.z > 0.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
         float sun = shadow_visibility(shadow_map, lighting.shadow_view_proj, lighting.shadow_splits, lighting.shadow_texel,

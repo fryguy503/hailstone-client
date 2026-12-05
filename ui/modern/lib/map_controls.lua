@@ -34,7 +34,7 @@ function M.Sync(view)
   table.sort(ids)
   local now,registered=lifecycle(context),table.concat(ids,"|")
   if opened and (not present or life~=now or owners~=registered)then M.Reset()end
-  synced.frame,synced.view=ui.GetFrameCount(),view
+  synced.frame,synced.view=ui.MemoFrame(),view
   return present
 end
 function M.Toggle(view)
@@ -52,7 +52,7 @@ function M.Toggle(view)
   return true
 end
 function M.Draw(view,back)
-  if synced.frame~=ui.GetFrameCount() or synced.view~=view then M.Sync(view)end
+  if synced.frame~=ui.MemoFrame() or synced.view~=view then M.Sync(view)end
   if ui.BeginPopup(POPUP)then
     if not opened then ui.CloseCurrentPopup()
     elseif back then

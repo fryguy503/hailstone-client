@@ -5,8 +5,10 @@
 // against EQEmu's structs (common/eq_packet_structs.h, patches/rof2.cpp) and its handlers (zone/client_packet.cpp).
 // docs/protocol/rof2-packets.md "Skills and abilities".
 
+#include <array>
 #include <cstdint>
 #include <optional>
+#include <string>
 
 #include "game/mechanics/abilities.h"
 #include "net/packet.h"
@@ -43,6 +45,87 @@ struct SkillUpdate {
 };
 std::optional<SkillUpdate> decode_skill_update(const AppPacket& p);
 AppPacket encode_skill_update(const SkillUpdate& v); // server direction, for tests
+
+inline constexpr std::uint16_t kOpZoneExpansionFlags = 0x0767, kOpOwnExpansionSettings = 0x0e48,
+                               kOpOtherExpansionSettings = 0x2b10, kOpServerFeatureSettings = 0x7c23,
+                               kOpProfileLevel = 0x0ed4, kOpLevelGain = 0x70f2, kOpPlayerLevelNotice = 0x61f8,
+                               kOpProfileLanguage = 0x2009, kOpProfileSkill = 0x173e, kOpRecalculateSkills = 0x4958;
+
+struct ProfileLevelUpdate {
+    std::uint32_t spawn_id = 0;
+    std::uint8_t level = 0;
+};
+std::optional<ProfileLevelUpdate> decode_profile_level_update(const AppPacket& p);
+
+struct PlayerLevelNotice {
+    std::uint32_t spawn_id = 0;
+    float factor = 0;
+};
+std::optional<PlayerLevelNotice> decode_player_level_notice(const AppPacket& p);
+
+struct IndexedProfileValue {
+    std::uint32_t spawn_id = 0;
+    std::uint32_t index = 0;
+    std::int32_t value = 0;
+};
+std::optional<IndexedProfileValue> decode_indexed_profile_value(const AppPacket& p);
+
+struct ExpansionSettings {
+    std::string name;
+    std::uint32_t mask = 0;
+    bool staff_only = false;
+};
+std::optional<ExpansionSettings> decode_expansion_settings(const AppPacket& p);
+std::optional<std::uint32_t> decode_zone_expansion_flags(const AppPacket& p);
+
+struct ServerFeatureSettings {
+    bool enabled = false;
+    std::int32_t mask = 0;
+};
+std::optional<ServerFeatureSettings> decode_server_feature_settings(const AppPacket& p);
+
+inline constexpr std::uint16_t kOpSpawnCurrentHp = 0x0f83, kOpHpTotals = 0x14b8, kOpHpPercent = 0x7314,
+                               kOpManaTotals = 0x0698, kOpManaPercent = 0x5f5e, kOpPlayerManaValue = 0x31af,
+                               kOpEnduranceTotals = 0x7eb5, kOpEndurancePercent = 0x4a78,
+                               kOpPlayerEnduranceValue = 0x133e, kOpRegenDivisors = 0x465b,
+                               kOpSetBerserk = 0x551d, kOpClearBerserk = 0x6dbc,
+                               kOpAbilityReuseTimer = 0x728a, kOpSenseTrapDirection = 0x04d6,
+                               kOpTrapSkillSuccess = 0x02c6, kOpFeignResult = 0x52fa, kOpSacrificeOffer = 0x1821;
+
+enum class ResourcePool { Hp, Mana, Endurance };
+enum class VitalsForm { Percent, Totals, SpawnCurrent, PlayerCurrent };
+struct CombatVitals {
+    ResourcePool pool;
+    VitalsForm form;
+    std::uint32_t spawn_id = 0;
+    std::int64_t current = 0, maximum = 0;
+};
+std::optional<CombatVitals> decode_combat_vitals(const AppPacket& p);
+std::optional<std::array<std::int32_t, 3>> decode_regen_divisors(const AppPacket& p);
+
+struct SkillReuseUpdate {
+    std::uint32_t skill = 0;
+    std::uint32_t seconds = 0;
+};
+std::optional<SkillReuseUpdate> decode_skill_reuse_update(const AppPacket& p);
+
+struct TrapDirection {
+    float y = 0, x = 0;
+};
+std::optional<TrapDirection> decode_trap_direction(const AppPacket& p);
+std::optional<std::uint32_t> decode_trap_skill_success(const AppPacket& p);
+
+struct FeignResult {
+    std::uint32_t player = 0, opponent = 0;
+    bool slain = false;
+};
+std::optional<FeignResult> decode_feign_result(const AppPacket& p);
+
+struct SacrificeOffer {
+    std::uint32_t caster = 0, target = 0;
+};
+std::optional<SacrificeOffer> decode_sacrifice_offer(const AppPacket& p);
+AppPacket answer_sacrifice(std::uint32_t target, bool accept);
 
 // The packet for one of UseSkill's sends: the bytes the UseSkill port built (`raw`), else the kind's packet (empty
 // packets for hide, sneak, forage, mend, ...).

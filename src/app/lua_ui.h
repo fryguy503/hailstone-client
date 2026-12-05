@@ -10,6 +10,7 @@
 // Labels and gauges with an EQType read app/lua_ui_values.h, the original's __GetLabelFromEQ and
 // __GetGaugeValueFromEQ.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -24,8 +25,10 @@
 #include <vector>
 
 #include "app/bug_report.h"
+#include "app/chat_bubbles_settings.h"
 #include "app/server_management_view.h"
 #include "game/ability_book.h"
+#include "game/appearance.h"
 #include "game/char_select_camera.h"
 #include "game/hotbuttons.h"
 #include "game/pet_buttons.h"
@@ -163,6 +166,7 @@ struct UiHost {
     std::function<void()> toggle_spell_book;
     const GameDir* game = nullptr;          // eqclient.ini (the chat colours)
     ui::ChatView* chat = nullptr;           // the client's chat lines (one main chat window)
+    ChatBubbleSettings chat_bubble_settings;
     std::function<void(const std::string& line)> submit_chat;    // a typed line (CEverQuest::InterpretCmd)
     std::function<void(const game::ItemLink& link)> click_link;  // an item link clicked in chat
     float heading = 0.0f;                   // the player's heading, 0..512 (the compass and the map)
@@ -226,9 +230,9 @@ struct UiHost {
     int lua_social_edit = -1;
     std::function<std::string(std::uint32_t skill)> skill_name;
     std::function<bool()> spell_book_open;
-    // The item previews' views (app/item_preview_view.h): this frame's image at a size (an ImTextureID, null when
-    // there is nothing to show), and its camera ("rotate", "pan", "zoom", "reset"). View 0 is the object preview
-    // window's, 1 the marketplace's.
+    // The preview views (app/item_preview_view.h): this frame's image at a size and its orbit camera.
+    // View 0 is the object preview, 1 the marketplace, and 2 the armor dye window.
+    static constexpr int kArmorDyePreviewView = 2;
     std::function<void*(int width, int height, int view)> item_preview_image;
     std::function<void(std::string_view what, float x, float y, int view)> item_preview_control;
     // The Actions window's open state and page (ActionsUi keeps them for the keys).
@@ -265,7 +269,21 @@ struct UiHost {
     std::int32_t air = -1, max_air = 0; // the air supply (PlayerMovement; -1 not yet counted) and its maximum
     // A search for the Advanced Inventory (/finditem <text>), until its window takes it (hs.TakeItemSearch).
     std::optional<std::string> item_search;
-        bool body_tint_open = false; // BodyTintWnd (the inventory's Tint button opens it; app/lua_ui_tint.cpp)
+    // BodyTintWnd's local draft. Edits are bound to the character and the item worn when a slot was painted.
+    struct ArmorDyeDraft {
+        struct Edit {
+            std::uint32_t rgb, item_id;
+            std::string item_serial;
+        };
+        const net::GameConnection* connection;
+        std::uint32_t zone_entry, player_id;
+        std::uint64_t player_incarnation;
+        std::array<std::optional<Edit>, game::kSlotFeet + 1> edits{};
+    };
+    std::optional<ArmorDyeDraft> armor_dye_draft;
+    bool armor_dye_shown();
+    // The local player's appearance with valid draft colors, while Armor Dye is open.
+    std::optional<game::Appearance> armor_dye_preview();
     // The player customization window (PlayerCustomizationWnd, app/lua_ui_customization.cpp): the character library
     // and the model the player is drawn with (the window tries features on it), and the window's camera: -1 while
     // it is closed, else CharSelect_PositionCameraForModel's zoom (100 the face, 0 the whole body).
@@ -329,16 +347,19 @@ struct UiHost {
     // CColorPickerWnd::Open(caller, colour): the colour to start from (0xRRGGBB) and the caller's notification 0x25
     // with the accepted colour (0xffRRGGBB). `serial` tells a new request from the shown one; `caller` lets a
     // closing caller take its request back.
+    enum class ColorPickMode { Rgb, DyeWheel };
     struct ColorPick {
         std::uint32_t rgb = 0;
         std::function<void(std::uint32_t argb)> done;
         int serial = 0;
         const void* caller = nullptr;
+        ColorPickMode mode = ColorPickMode::Rgb;
     };
     std::optional<ColorPick> color_pick;
     int color_pick_serial = 0;
-    void pick_color(std::uint32_t rgb, std::function<void(std::uint32_t argb)> done, const void* caller = nullptr) {
-        color_pick = ColorPick{rgb & 0xffffffu, std::move(done), ++color_pick_serial, caller};
+    void pick_color(std::uint32_t rgb, std::function<void(std::uint32_t argb)> done, const void* caller = nullptr,
+                    ColorPickMode mode = ColorPickMode::Rgb) {
+        color_pick = ColorPick{rgb & 0xffffffu, std::move(done), ++color_pick_serial, caller, mode};
     }
     // The key map and its capture (the options window's Keys page).
     ActionsUi* actions = nullptr;
@@ -381,6 +402,7 @@ struct UiHost {
         text_entry.reset();
         confirm.reset();
         color_pick.reset();
+        armor_dye_draft.reset();
     }
     // A menu row that opens the window's own menu (the stock "Window" submenu: CContextMenuManager's default menu,
     // which this client's window menu stands for): sidl.lua opens it for `window_menu` (hs.TakeWindowMenu).
@@ -396,6 +418,8 @@ struct UiHost {
     std::function<void(int tip)> activate_tip;
     // A window's Activate on another stock window (the inventory's Face button: CPlayerCustomizationWnd).
     std::function<void(std::string_view screen)> show_window;
+    // Whether the active interface asked to present this screen in a recent UI frame.
+    std::function<bool(std::string_view screen)> window_presented;
     // The layout copy window (app/lua_ui_layout.cpp, UiApi's __CopyLayout): the layouts there are to copy
     // (a UI ini and the resolution its keys are stored for: "1280x1024", "Windowed"), and the copy, which answers
     // the eqstr of a refusal and its arguments (none: copied).
@@ -521,6 +545,10 @@ public:
     // Whether a Lua window stands in for the stock window `screen` (its script asked for it with hs.ReplaceWindow
     // during the last frames), so the matching temporary C++ window stays off.
     bool replaces(std::string_view screen) const;
+    // Lua window `window` is painted (ui::lua::LuaUi::set_paint_listener). Kept by a cached HUD instead of drawn: the
+    // screens its last draw replaced stay replaced. About to draw live: they are forgotten, and what this draw asks
+    // for (hs.ReplaceWindow) is its list, an empty one included.
+    void window_painted(std::string_view window, bool kept);
     // The stock window's open state, as the game's show / hide calls change it (keys, buttons).
     bool shown(std::string_view screen) const;
     void show(std::string_view screen, bool show);
@@ -630,6 +658,10 @@ bool run_window_act(UiHost& host, UiApi* api, std::string_view window, std::stri
 // The chat keys (game/chat_input.h; app/lua_ui_chat.cpp): the active chat window's input takes the keyboard with
 // `text` added (hs.ChatTakeFocus), and the chat buffer is cleared (slots 479 / 480).
 void request_chat_focus(const std::string& text);
+// A buff countdown's next redraw (hs.BuffSlot): the steady clock's next whole second, or its next quarter second under
+// a minute. On the clock's seconds, not each buff's own: every buff in a tray is drawn on the same refreshes. A buff's
+// own second shows up to that much later, a steady offset.
+std::chrono::milliseconds buff_redraw_in(std::int64_t ms_left, std::chrono::steady_clock::time_point now);
 // Hailstone: the chat's lines to the character's chat_history.txt (what the windows keep, each its last 1000; on
 // camping, quitting, going back to the login and every few minutes). `ending`: the session's lines go now, so the next entry into the world puts them
 // back (chat_layout_loaded) instead of keeping them.
@@ -649,6 +681,9 @@ void tell_key();
 void reply_target_key();
 void chat_history_key(bool older);
 void chat_page_key(int dir);
+// Drops the chat keys' requests no chat window has taken yet (a focus or text request, a page); chat_host_gone does
+// when its host goes, so they do not reach the next session's chat.
+void forget_chat_requests();
 void clear_chat_buffer();
 // /chatfontsize: the active chat window's font (0..10; false without one). /clearchat, /clearallchat: the active
 // window's lines, or every window's, are not shown again.

@@ -1,5 +1,9 @@
 #include "net/trade_packets.h"
 
+#include <algorithm>
+#include <bit>
+#include <limits>
+
 #include "net/packet_io.h"
 
 namespace hailstone::net {
@@ -91,6 +95,11 @@ std::optional<TradeCoins> decode_trade_coins(const AppPacket& p) {
         v.amount = r.le<std::uint32_t>();
         return v;
     });
+}
+
+std::uint32_t exact_coin_packet_amount(std::uint32_t amount) {
+    const int shift = std::max(0, static_cast<int>(std::bit_width(amount)) - std::numeric_limits<float>::digits);
+    return (amount >> shift) << shift;
 }
 
 AppPacket encode(const MoveCoin& v) {

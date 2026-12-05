@@ -116,18 +116,20 @@ TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available ed
         function managersRow()
           for row, item in ipairs(assert(menu.Cascades()[1]).items) do
             assert(item.text ~= 'Buff & Song Bar Manager' and item.text ~= 'Hotbar Manager'
-                and item.text ~= 'Unit Frame Manager')
+                and item.text ~= 'Unit Frame Manager' and item.text ~= 'Chat Window Manager')
             if item.text == 'UI Managers' then return row end
           end
         end
         assert(not managersRow())
     )lua");
     toggle_menu();
-    s.lua.set_entry_scripts({"menus.lua", "buffmanager.lua", "hotbar_manager.lua", "unit_frame_manager.lua"});
+    s.lua.set_entry_scripts({"menus.lua", "buffmanager.lua", "chat_window_manager.lua", "hotbar_manager.lua",
+                             "unit_frame_manager.lua"});
     s.lua.rescan_for_test();
     s.frames(2);
     constexpr std::array window_names{
-        "Buff & Song Bar Manager##hailstone", "Hotbar Manager##hotbar-manager", "Unit Frame Manager##hailstone"
+        "Buff & Song Bar Manager##hailstone", "Chat Window Manager###chat-window-manager",
+        "Hotbar Manager##hotbar-manager", "Unit Frame Manager##hailstone"
     };
     for (std::size_t i = 0; i < window_names.size(); ++i) {
         CAPTURE(window_names[i]);
@@ -140,8 +142,8 @@ TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available ed
             assert(menu.Cascades()[1].items[row].kind == 'submenu')
             menu.CascadeHover(1, row)
             local items = assert(menu.Cascades()[2]).items
-            assert(#items == 3 and items[1].text == 'Buff & Song Bar Manager'
-                and items[2].text == 'Hotbar Manager' and items[3].text == 'Unit Frame Manager')
+            assert(#items == 4 and items[1].text == 'Buff & Song Bar Manager' and items[2].text == 'Chat Window Manager'
+                and items[3].text == 'Hotbar Manager' and items[4].text == 'Unit Frame Manager')
             menu.CascadeClick(2, managerChoice)
             assert(#menu.Cascades() == 0)
         )lua");
@@ -158,7 +160,7 @@ TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available ed
         local menu = hs.UI.menus
         menu.CascadeHover(1, assert(managersRow()))
         local items = assert(menu.Cascades()[2]).items
-        assert(#items == 1 and items[1].text == 'Unit Frame Manager')
+        assert(#items == 2 and items[1].text == 'Chat Window Manager' and items[2].text == 'Unit Frame Manager')
     )lua");
 }
 
@@ -213,7 +215,8 @@ TEST_CASE("UI packs (modern): Buff and Song bars reuse the Lua records of stable
     auto run = [&](const char* code) {
         lua_State* lua = s.lua.state();
         const int rc = luaL_dostring(lua, code);
-        REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+        INFO(std::string(rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+        REQUIRE(rc == LUA_OK);
     };
     constexpr int kFrames = 60;
     auto measured = [&](const char* phase, std::size_t tray_limit, std::size_t manager_limit, bool edit_unrelated = false) {
@@ -328,6 +331,7 @@ TEST_CASE("UI packs (modern): Buff and Song bars reuse the Lua records of stable
             local window = 'BuffWindow'
             local art, slot = hs.UI.windows.ChildArt, hs.UI.buffs.Slot
             local artCalls, slotCalls = 0, 0
+            ui.Invalidate() -- (the decals are read once per spell, and again after this: each read below shares one)
             hs.UI.windows.ChildArt = function(w, child, part)
                 assert(w == window and part == 'decal')
                 artCalls = artCalls + 1

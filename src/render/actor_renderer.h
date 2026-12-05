@@ -207,6 +207,8 @@ public:
     // Draws explicit instances (the model viewer).
     void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
               const game::ViewDistance& view, std::span<const ActorDraw> actors);
+    // An offscreen preview can drop a mesh it has replaced while older frames still draw it.
+    void forget_preview_mesh(const assets::CharacterMesh& mesh);
     // Poses explicit instances into this frame's bone buffer, for draw_shadow and draw_prepared (draw in two halves).
     void prepare(const FrameInfo& frame, std::span<const ActorDraw> actors);
 

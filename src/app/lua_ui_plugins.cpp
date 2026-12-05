@@ -21,6 +21,7 @@
 #include "plugin/ui_bridge.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
 
 namespace hailstone::app {
 
@@ -84,6 +85,10 @@ CallBox& push_call_box(lua_State* L) {
 
 // The call itself, its arguments the stack's from `first` to `last`: the result on top (nil without one).
 int call_plugin(lua_State* L, const UiHost& h, const char* owner, std::string_view name, int first, int last) {
+    // A plugin's answer follows its own state, which changes through no core::ui_revision source: a window calling
+    // through an hs.Plugin object draws on every HUD refresh. (The object's closures are made on demand, so the
+    // tracking that wraps the hs table at registration never sees them.)
+    ui::lua::paint::note(ui::lua::paint::kVolatile, "hs.Plugin call");
     CallBox& box = push_call_box(L);
     bool found = false;
     // The arguments' copies and the call (the bridge's lookups, the plugin's own C++) may throw: inside cxx_guard,

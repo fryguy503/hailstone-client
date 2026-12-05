@@ -115,6 +115,7 @@ void ClientApp::recover_device() {
     vk_.set_vsync(saved_vsync);
     // The /viewport rectangle is given again by the frame loop (update_view_area) before the next frame.
     ui_.attach_device();
+    if (lua_ui_) lua_ui_->invalidate_paint(); // the kept Lua windows drew with the old device's textures
     spawn_renderer_ = std::make_unique<render::SpawnRenderer>(vk_, shader_dir_);
     world_objects_ = std::make_unique<WorldObjects>(vk_, game_, shader_dir_);
     spell_ui_ = std::make_unique<SpellUi>(vk_, game_);

@@ -136,7 +136,7 @@ void GameConnection::set_controlled_motion(const glm::vec3& position, float head
 }
 
 void GameConnection::report_mount_jump() {
-    if (state_ != ConnectionState::InZone || world_.controlled_id == 0) return;
+    if (!in_zone_before_exit() || world_.controlled_id == 0) return;
     // The controlled spawn's PlayerAnimation vf +0xc(0x14, 1, 0, 1.0, 1, 0xff, 0), then the packet.
     play_animation(world_.controlled_id, kMountJumpAction);
     send_zone(encode_animation(static_cast<std::uint16_t>(world_.controlled_id), kMountJumpAction, kMountJumpSpeed));
@@ -144,7 +144,7 @@ void GameConnection::report_mount_jump() {
 
 void GameConnection::dismount_command() {
     // Cmd_dismount @0x4eac50.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (pstatus_.stand_state == 102) { // 0x66
         system(6159); // How do you expect to dismount if you can't even control your own actions?
         return;

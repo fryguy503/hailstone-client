@@ -33,7 +33,7 @@ local DETAIL_COLS = {
 
 local searchActive = false
 local searched = false
-local lastDrawn = 0
+local wasShown = false
 
 local function search()
   API.windows.ClickChild(WINDOW, "SearchButton", "left")
@@ -46,7 +46,6 @@ local WINDOW_OPTS = {
   resizable = { 560, 340 },
 }
 local function drawWindow(x, y, w, h, s)
-  lastDrawn = ui.GetTime()
   local lh, btnH = M.Heights(s)
   local sideW = SIDE_W * s
 
@@ -115,6 +114,9 @@ end
 
 ui.window("Barter Search", function()
   if not API.session.InGame() then return end
-  if ui.GetTime() - lastDrawn > 1 then searched = false end
+  -- (re)opened: search again (the shown state is the game's, so a kept window misses no opening)
+  local shown = API.windows.Shown(WINDOW)
+  if shown and not wasShown then searched = false end
+  wasShown = shown
   hud.Dialog(WINDOW, "Barter Search", WINDOW_OPTS, drawWindow)
 end)

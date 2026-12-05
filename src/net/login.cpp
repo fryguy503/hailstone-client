@@ -139,10 +139,10 @@ AppPacket server_list_request(std::uint32_t sequence) {
     return {login_op::ServerListRequest, w.take()};
 }
 
-AppPacket kick_request(std::uint32_t sequence) {
-    // The request class at 0x100209b0 writes no body (its vf3 / vf4 are 0x100205a0).
+AppPacket kick_request(std::uint32_t sequence, bool offline_trader) {
     ByteWriter w;
     write_header(w, sequence, 0);
+    if (offline_trader) w.le<std::uint16_t>(0);
     return {login_op::KickPlayer, w.take()};
 }
 
@@ -159,7 +159,7 @@ std::uint32_t sequence_of(std::span<const std::byte> data) {
     return r.le<std::uint32_t>();
 }
 
-bool is_push(std::uint16_t opcode) { return (opcode >= 0x25 && opcode <= 0x2d) || opcode == 0x30 || opcode == 0x31; }
+bool is_push(std::uint16_t opcode) { return (opcode >= 0x25 && opcode <= 0x2d) || opcode == 0x31; }
 
 std::vector<std::byte> reply_body(std::uint16_t opcode, std::span<const std::byte> data) {
     need(data.size() >= kHeader, "login reply shorter than its header");
@@ -534,7 +534,10 @@ void LoginClient::handle(const AppPacket& packet) {
     // OnRoutePacket @0x100151c0: a sequence below 0xffffff must be a pending request's, unless the opcode is a
     // server push; the reply's opcode is not compared with the request's.
     std::uint32_t seq = login_codec::sequence_of(packet.data);
-    if (seq < login_codec::kSequenceLimit) {
+    const bool kick_reply = packet.opcode == login_op::CancelOfflineTraderResponse ||
+                            packet.opcode == login_op::KickPlayerReply ||
+                            (packet.opcode == login_op::PlayEverquestResponse && state_ == LoginState::Kicking);
+    if (!kick_reply && seq < login_codec::kSequenceLimit) {
         auto it = std::find_if(pending_.begin(), pending_.end(), [&](const Pending& p) { return p.sequence == seq; });
         if (it != pending_.end()) {
             pending_.erase(it);
@@ -544,6 +547,7 @@ void LoginClient::handle(const AppPacket& packet) {
         }
     }
     try {
+        if (kick_reply) return handle_kick_reply(packet, seq);
         switch (packet.opcode) {
         case login_op::ChatMessage: {
             if (state_ != LoginState::Handshake) break;
@@ -577,29 +581,13 @@ void LoginClient::handle(const AppPacket& packet) {
             break;
         case login_op::PlayEverquestResponse:
             if (state_ != LoginState::RequestingPlay) break;
-            play_ = login_codec::parse_play_reply(packet.data);
-            if (play_.offer_kick()) {
-                // ServerSelectWnd::OnJoinServer @0x10037350: the Yes / No question; the login stays.
+            if (auto result = login_codec::parse_play_reply(packet.data); result.offer_kick()) {
+                play_ = std::move(result);
                 state_ = LoginState::KickOffered;
-                break;
+            } else {
+                finish_play(std::move(result));
             }
-            if (!play_.allowed) {
-                std::int32_t id = play_.error_id;
-                fail(id);
-                return;
-            }
-            state_ = LoginState::PlayAccepted;
             break;
-        case login_op::KickPlayerReply: {
-            // ServerSelectWnd's handler @0x10037740 (LoginClient callback +0x78): success asks to play on the same
-            // server again (timeout 10 s); a failure shows the reply's error.
-            if (state_ != LoginState::Kicking) break;
-            auto reply = login_codec::parse_kick_reply(packet.data);
-            if (!reply.success) return fail(reply.error_id);
-            notice_.clear();
-            send_play_request(play_server_);
-            break;
-        }
         default:
             // OP_LoginExpansionPacketData and the other pushes: not needed here.
             log::debug("login: ignoring opcode 0x{:04x} ({} bytes)", packet.opcode, packet.data.size());
@@ -608,6 +596,42 @@ void LoginClient::handle(const AppPacket& packet) {
     } catch (const std::exception& e) {
         fail(0, std::format("malformed login packet 0x{:04x}: {}", packet.opcode, e.what()));
     }
+}
+
+void LoginClient::handle_kick_reply(const AppPacket& packet, std::uint32_t sequence) {
+    if (state_ != LoginState::Kicking) return;
+    auto kick = std::find_if(pending_.begin(), pending_.end(), [](const Pending& p) {
+        return p.opcode == login_op::KickPlayer;
+    });
+    if (kick == pending_.end()) return;
+
+    if (packet.opcode == login_op::KickPlayerReply) {
+        if (sequence != kick->sequence && sequence < login_codec::kSequenceLimit) return;
+        auto reply = login_codec::parse_kick_reply(packet.data);
+        pending_.erase(kick);
+        notice_.clear();
+        if (!reply.success) return fail(reply.error_id);
+        return send_play_request(play_server_);
+    }
+
+    // The acknowledgement and final play result reuse the original play sequence.
+    if (play_.error_id != login_error::OfflineTraderOnline || sequence != play_sequence_) return;
+    if (packet.opcode == login_op::PlayEverquestResponse && !offline_cancel_acknowledged_) return;
+    auto result = login_codec::parse_play_reply(packet.data);
+    if (result.server_id != play_server_) return;
+    if (packet.opcode == login_op::CancelOfflineTraderResponse) {
+        offline_cancel_acknowledged_ = true;
+        return;
+    }
+    pending_.erase(kick);
+    notice_.clear();
+    finish_play(std::move(result));
+}
+
+void LoginClient::finish_play(PlayResult result) {
+    play_ = std::move(result);
+    if (!play_.allowed) return fail(play_.error_id);
+    state_ = LoginState::PlayAccepted;
 }
 
 void LoginClient::request_server_list() {
@@ -637,6 +661,7 @@ void LoginClient::send_play_request(std::uint32_t server_id) {
     play_server_ = server_id;
     send_request(login_op::PlayEverquestRequest, options_.play_timeout,
                  [server_id](std::uint32_t seq) { return login_codec::play_request(seq, server_id); });
+    play_sequence_ = sequence_;
     state_ = LoginState::RequestingPlay;
 }
 
@@ -646,13 +671,13 @@ void LoginClient::answer_kick(bool yes) {
         state_ = LoginState::ServerList;
         return;
     }
-    // ServerSelectWnd @0x100388dc: the request (LoginServerAPI @0x10013fb0 forgets an earlier one's pending entry
-    // first), pending 60 s with the server's id, then 6075 while it waits.
     pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
                                   [](const Pending& p) { return p.opcode == login_op::KickPlayer; }),
                    pending_.end());
+    const bool offline_trader = play_.error_id == login_error::OfflineTraderOnline;
+    offline_cancel_acknowledged_ = false;
     send_request(login_op::KickPlayer, options_.kick_timeout,
-                 [](std::uint32_t seq) { return login_codec::kick_request(seq); });
+                 [offline_trader](std::uint32_t seq) { return login_codec::kick_request(seq, offline_trader); });
     notice_ = login_error_text(login_error::RemovingPlayer);
     state_ = LoginState::Kicking;
 }

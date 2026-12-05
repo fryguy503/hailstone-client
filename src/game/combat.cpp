@@ -128,8 +128,8 @@ Con con_from_server(std::uint32_t level) {
 }
 
 std::optional<std::uint32_t> npc_name_colour(const Spawn& s, int my_level, std::int32_t pvp_rules, bool enabled) {
-    if (!enabled || !s.is_npc || s.is_corpse) return std::nullopt;
-    return con_rgb(con_level(s, my_level, pvp_rules));
+    if (!enabled || (!s.is_npc && !s.npc_name) || s.is_corpse) return std::nullopt;
+    return con_rgb(s.npc_name ? standard_con(s.level, my_level) : con_level(s, my_level, pvp_rules));
 }
 
 std::optional<std::uint32_t> gm_name_colour(const Spawn& s) {
@@ -140,7 +140,7 @@ std::optional<std::uint32_t> gm_name_colour(const Spawn& s) {
     // A deliberate difference: Type 1 is a live NPC only, so the original keeps the green on a corpse that carries the
     // gm flag; here a corpse never takes it and shows the ordinary corpse colour. Stock EQEmu sends corpses with gm 0,
     // so this only shows on a server that does not.
-    if (!s.gm || s.race >= 0x8cd || s.is_npc || s.is_corpse || s.anon != 0) return std::nullopt;
+    if (!s.gm || s.race >= 0x8cd || s.is_npc || s.npc_name || s.is_corpse || s.anon != 0) return std::nullopt;
     return 0x1da64bu;
 }
 

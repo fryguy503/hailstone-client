@@ -3,6 +3,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,6 +37,7 @@ void share_own_hp_items(net::GameConnection& conn, const Character* ch) {
 }
 
 void StatsUi::forget() {
+    built_from_ = 0;
     character_.reset();
     sheet_.reset();
     class_sheet_.reset();
@@ -71,14 +74,43 @@ void StatsUi::update(net::GameConnection& conn) {
     LiveState live = conn.live_state();
     // ProcessAllStats' first loop: the worn items' stats-disabled bytes (0x7b28a0) before the sums read them.
     conn.refresh_worn_stats_disabled();
-    // Rebuilt every frame (movement, the hot buttons and the windows read this player), into the last frame's sheet:
-    // its items, buffs and abilities reuse their storage, so an unchanged inventory is copied without allocating.
+    // Hailstone: built again only when what its sheet is built from changed, and every second at least (an item
+    // changed in place through Inventory::at(), which nothing counts); it was rebuilt every frame, with
+    // ProcessAllStats, for the movement, the hot buttons and the windows that read it.
+    std::uint64_t abilities = 0xcbf29ce484222325ull;
+    auto mix = [&abilities](std::uint64_t v) { abilities = (abilities ^ v) * 0x100000001b3ull; };
+    for (const auto& o : conn.alt_adv().owned) {
+        mix(o.id);
+        mix(o.value);
+        mix(o.charges);
+    }
+    mix(conn.alt_adv().table.size());
+    const auto& zone = conn.zone_info();
+    std::uint64_t key = sheet_inputs_fingerprint(*profile, conn.inventory(), conn.spell_state(), live, abilities,
+                                                 zone ? &*zone : nullptr, &conn.world(), spell_lookup(conn.spell_table()));
+    // This window's own: the connection (its spell table and server extension, which the player reads), the
+    // membership features (the prestige limit; the worn items' stats-disabled bytes).
+    auto mix_key = [&key](std::uint64_t v) { key = (key ^ v) * 0x100000001b3ull; };
+    mix_key(reinterpret_cast<std::uintptr_t>(&conn));
+    mix_key(reinterpret_cast<std::uintptr_t>(&conn.spell_table()));
+    mix_key(static_cast<std::uint32_t>(conn.game_feature(0x13)));
+    mix_key(static_cast<std::uint32_t>(conn.game_feature(0x15)));
+    const auto now = std::chrono::steady_clock::now();
+    if (character_ && key == built_from_ && now < next_rebuild_) {
+        share_own_hp_items(conn, character_.get());
+        return;
+    }
+    built_from_ = key;
+    next_rebuild_ = now + std::chrono::seconds(1);
+    ++rebuilds_;
+    // Into the last build's sheet: its items, buffs and abilities reuse their storage, so an unchanged inventory is
+    // copied without allocating.
     character_.reset();
     if (!sheet_) sheet_ = std::make_unique<CharacterSheet>();
     // The owned AA ranks' effects (CacheAAEffects).
     build_sheet_into(*sheet_, *profile, conn.inventory(), conn.spell_state(), live,
                      [&conn](std::vector<SheetAbility>& out) { conn.aa_sheet_abilities_into(out); },
-                     conn.zone_info() ? &*conn.zone_info() : nullptr, &conn.world());
+                     zone ? &*zone : nullptr, &conn.world());
     sheet_->prestige_limit = conn.game_feature(0x13); // GetGameFeature(UseItem): the membership's (-1 none)
     character_ = std::make_unique<Character>(*sheet_, *tables_, spell_lookup(conn.spell_table()));
     character_->process_all_stats();

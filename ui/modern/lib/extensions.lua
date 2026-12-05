@@ -20,26 +20,29 @@ local function signature(context)
 end
 -- Whether any add-on has an action or section at this point: read once a frame, so a window with none (every
 -- window against a stock server) builds no context for it.
+-- (Both shared by every window that asks, with what was read: lib/frame_shared.lua.)
+local shared=dofile("lib/frame_shared.lua")
 local registered={}
 function E.Used(window,section)
   if not available() then return false end
-  local frame,key=ui.GetTime(),window.."|"..section
-  local seen=registered[key]
-  if seen and seen.frame==frame then return seen.used end
-  local actions=API.extensions.ListActions(window,section,{})
-  local used=#actions>0 or #(actions.sections or {})>0
-  registered[key]={frame=frame,used=used}
-  return used
+  local key=window.."|"..section
+  local entry=registered[key]
+  if not entry then
+    entry={}
+    entry.read=function()
+      local actions=API.extensions.ListActions(window,section,{})
+      return #actions>0 or #(actions.sections or {})>0
+    end
+    registered[key]=entry
+  end
+  return shared(entry,entry.read)
 end
 -- A context is built at most once a frame (both the presenter and its fresh() read it).
 local built={}
 local function once(key,build)
-  local frame=ui.GetTime() -- the frame's time: the same throughout one
-  local hit=built[key]
-  if hit and hit.frame==frame then return hit.context end
-  local context=build()
-  built[key]={frame=frame,context=context}
-  return context
+  local entry=built[key]
+  if not entry then entry={};built[key]=entry end
+  return shared(entry,build)
 end
 local function raidContext()
   local context,revision={},{}

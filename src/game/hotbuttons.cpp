@@ -5,8 +5,15 @@
 #include <charconv>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <system_error>
+#include <utility>
+#include <vector>
 
+#include "core/file_writer.h"
 #include "core/ini_file.h"
+#include "core/log.h"
+#include "core/path_utf8.h"
 
 namespace hailstone::game {
 
@@ -201,25 +208,22 @@ void HotButtonStore::load_lua(const std::filesystem::path& dir) {
 }
 
 bool HotButtonStore::save_lua(const std::filesystem::path& dir) const {
-    bool ok = true;
-    std::error_code ec;
+    // The frame only formats the texts; the reads, writes and removes are the file thread's.
+    std::vector<std::pair<std::filesystem::path, std::optional<std::string>>> files;
     for (int i = 0; i < kSocialPages * kSocialButtons; ++i) {
         const Social& s = social(i);
-        const auto path = dir / lua_social_file_name(i);
-        if (s.empty() || !s.is_lua()) {
-            std::filesystem::remove(path, ec);
-            continue;
-        }
-        std::string text = format_lua_social({s.name, s.color, s.lua, {}});
-        std::ifstream in(path, std::ios::binary);
-        if (in && std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) == text) continue;
-        in.close();
-        std::filesystem::create_directories(dir, ec);
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        f << text;
-        ok = ok && static_cast<bool>(f);
+        auto path = dir / lua_social_file_name(i);
+        if (s.empty() || !s.is_lua()) files.emplace_back(std::move(path), std::nullopt);
+        else files.emplace_back(std::move(path), format_lua_social({s.name, s.color, s.lua, {}}));
     }
-    return ok;
+    core::file_writer().post([files = std::move(files)] {
+        std::error_code ec;
+        for (const auto& [path, text] : files) {
+            if (!text) std::filesystem::remove(path, ec);
+            else if (!core::file_writer().replace_now(path, *text)) log::warn("cannot write {}", path_utf8(path));
+        }
+    });
+    return true;
 }
 
 int store_social(HotButtonStore& store, std::string_view name, std::string_view line, std::int32_t color,

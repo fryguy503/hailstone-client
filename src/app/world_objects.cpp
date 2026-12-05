@@ -23,7 +23,10 @@
 #include "assets/zone_flora.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "game/bazaar.h"
+#include "game/collision.h"
 #include "game/coords.h"
+#include "game/zone_ladders.h"
 #include "net/game_connection.h"
 
 namespace hailstone::app {
@@ -104,6 +107,8 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     zone_assets_loaded_ = false;
     doors_.clear();
     objects_.clear();
+    loose_coins_.clear();
+    named_scene_.clear();
     placed_.clear();
     placed_tags_.clear();
     ghost_.reset();
@@ -376,7 +381,7 @@ void WorldObjects::place(Placed& p, const glm::mat4& transform, float scale) {
     p.bound = p.model ? p.model->shape.radius * scale : 0.0f;
 }
 
-void WorldObjects::update(const net::GameConnection& conn) {
+void WorldObjects::update(const net::GameConnection& conn, const game::CollisionMesh* terrain) {
     // What a list no longer holds goes: each entry found this update is marked with its serial (no seen-sets to
     // build every frame).
     const std::uint32_t serial = ++update_serial_;
@@ -463,6 +468,52 @@ void WorldObjects::update(const net::GameConnection& conn) {
         return gone;
     });
 
+    const auto update_scene = [&](auto& actors, std::uint32_t id, const game::GroundObject& source, bool coin,
+                                  bool solid) {
+        auto [it, fresh] = actors.try_emplace(id);
+        auto& p = it->second;
+        p.seen = serial;
+        const auto change = game::ground_object_change(p.source, source);
+        if (!fresh && !change.model && !change.placement) return;
+        if (!fresh) note_flora(p);
+        if (fresh || change.model) {
+            const Model* model = coin ? placed_model(source.name) : model_for(upper(source.name) + "_ACTORDEF");
+            if (p.model != model) {
+                p.emitter_actor = 0;
+                ++visual_generation_;
+                if (solid) floor_changed_ = true;
+            }
+            p.model = model;
+        }
+        p.solid = solid;
+        p.source = source;
+        auto pose = source;
+        if (coin && terrain) {
+            if (auto floor = terrain->floor_below(pose.position, 1.0f)) pose.position.z = *floor + 0.5f;
+        }
+        place(p, game::ground_object_transform(pose), pose.size);
+        note_flora(p);
+    };
+    for (const auto& [id, actor] : conn.loose_coins()) update_scene(loose_coins_, id, actor, true, false);
+    const auto& scene = conn.named_scene_objects();
+    for (std::uint32_t i = 0; i < scene.size(); ++i) {
+        const auto& object = scene[i];
+        const bool solid = !object.name.starts_with("GRASS_") && !game::is_ladder_actor(object.actor.name);
+        update_scene(named_scene_, i, object.actor, false, solid);
+    }
+    const auto remove_missing = [&](auto& actors) {
+        std::erase_if(actors, [&](const auto& entry) {
+            const auto& p = entry.second;
+            if (p.seen == serial) return false;
+            note_flora(p);
+            if (p.model) ++visual_generation_;
+            if (p.model && p.solid) floor_changed_ = true;
+            return true;
+        });
+    };
+    remove_missing(loose_coins_);
+    remove_missing(named_scene_);
+
     // Placed real estate objects (0x1045 / 0x2a9e, game/placement.h): EQPlacedItem_CreateActor's model by
     // CreateActor's rules with its fallbacks, solid unless +0x98 (and never for NPC items, which are spawns: their
     // creature draws as one; the placed record only names it).
@@ -538,6 +589,15 @@ void WorldObjects::update(const net::GameConnection& conn) {
         instances_.push_back({ghost_->model->gpu, ghost_->transform, Objects::make_motion_key(4, 0)});
         add_object_emitters(*ghost_);
     }
+    const auto draw_scene = [&](auto& actors, std::uint8_t kind) {
+        for (auto& [id, p] : actors) {
+            if (!p.model) continue;
+            instances_.push_back({p.model->gpu, p.transform, Objects::make_motion_key(kind, id)});
+            add_object_emitters(p);
+        }
+    };
+    draw_scene(loose_coins_, 5);
+    draw_scene(named_scene_, 6);
     // By id for object_transform's search; a vector kept from frame to frame, so the refill allocates nothing.
     std::ranges::sort(object_transforms_, {}, &std::pair<std::uint32_t, glm::mat4>::first);
 }
@@ -574,6 +634,7 @@ std::function<bool(const glm::vec3&)> WorldObjects::flora_cover(glm::vec2 lo, gl
     gather(doors_);
     gather(objects_);
     gather(placed_);
+    gather(named_scene_);
     if (tris.empty()) return {};
     auto cover = std::make_shared<const assets::ObjectCoverTris>(tris, lo, hi);
     if (cover->empty()) return {};
@@ -672,12 +733,18 @@ void WorldObjects::set_brightness(float b) { renderer_->set_brightness(b); }
 void WorldObjects::set_time(double seconds) { renderer_->set_time(seconds); }
 void WorldObjects::set_lighting(const render::SceneLighting& lighting) { renderer_->set_lighting(lighting); }
 
-bool WorldObjects::line_of_sight(const glm::vec3& a, const glm::vec3& b) const {
+bool WorldObjects::line_of_sight(const glm::vec3& a, const glm::vec3& b,
+                                 const std::function<bool(const glm::vec3&)>& ignore_hit) const {
     for (const auto& [id, p] : doors_)
-        if (p.model && p.solid && p.visible && game::blocks(p.collision_shape(), p.transform, p.inverse, p.scale, a, b))
+        if (p.model && p.solid && p.visible &&
+            game::blocks(p.collision_shape(), p.transform, p.inverse, p.scale, a, b, ignore_hit))
             return false; // the line-segment filter (0x100080a0) skips invisible actors
     for (const auto& [id, p] : placed_)
-        if (p.model && p.solid && game::blocks(p.model->shape, p.transform, p.inverse, p.scale, a, b)) return false;
+        if (p.model && p.solid && game::blocks(p.model->shape, p.transform, p.inverse, p.scale, a, b, ignore_hit))
+            return false;
+    for (const auto& [id, p] : named_scene_)
+        if (p.model && p.solid && game::blocks(p.model->shape, p.transform, p.inverse, p.scale, a, b, ignore_hit))
+            return false;
     return true;
 }
 
@@ -689,11 +756,15 @@ std::optional<float> WorldObjects::floor_below(const glm::vec3& at, float step_u
         if (glm::length(glm::vec2(p.center) - glm::vec2(at)) > shape.radius * p.scale + 0.5f) continue;
         if (auto z = game::floor_under(shape, p.inverse, at, step_up); z && (!best || *z > *best)) best = z;
     }
-    for (const auto& [id, p] : placed_) {
-        if (!p.model || !p.solid) continue;
-        if (glm::length(glm::vec2(p.center) - glm::vec2(at)) > p.bound + 0.5f) continue;
-        if (auto z = game::floor_under(p.model->shape, p.inverse, at, step_up); z && (!best || *z > *best)) best = z;
-    }
+    const auto sample = [&](const auto& objects) {
+        for (const auto& [id, p] : objects) {
+            if (!p.model || !p.solid) continue;
+            if (glm::length(glm::vec2(p.center) - glm::vec2(at)) > p.bound + 0.5f) continue;
+            if (auto z = game::floor_under(p.model->shape, p.inverse, at, step_up); z && (!best || *z > *best)) best = z;
+        }
+    };
+    sample(placed_);
+    sample(named_scene_);
     return best;
 }
 
@@ -709,6 +780,7 @@ std::optional<float> WorldObjects::visual_surface_below(const glm::vec3& at) con
     };
     sample(doors_);
     sample(placed_);
+    sample(named_scene_);
     return best;
 }
 
@@ -732,7 +804,7 @@ bool WorldObjects::visual_surfaces(const glm::vec2& low,const glm::vec2& high,
         }
         return true;
     };
-    return sample(doors_)&&sample(placed_);
+    return sample(doors_)&&sample(placed_)&&sample(named_scene_);
 }
 
 bool WorldObjects::sweep_sphere(game::SphereSweep& sweep, std::vector<DoorHit>* hits,
@@ -748,6 +820,8 @@ bool WorldObjects::sweep_sphere(game::SphereSweep& sweep, std::vector<DoorHit>* 
     // Placed objects block like any solid actor; they are not switches, so no door hit is recorded.
     for (const auto& [id, p] : placed_)
         if (p.model && p.solid && game::sweep_sphere(p.model->shape, p.transform, p.inverse, p.scale, sweep)) hit = true;
+    for (const auto& [id, p] : named_scene_)
+        if (p.model && p.solid && game::sweep_sphere(p.model->shape, p.transform, p.inverse, p.scale, sweep)) hit = true;
     return hit;
 }
 
@@ -756,6 +830,13 @@ void WorldObjects::sweep_floor_switches(game::SphereSweep& sweep, std::vector<Do
         if (p.model && p.floor_switch &&
             game::sweep_sphere(p.collision_shape(), p.transform, p.inverse, p.scale, sweep) && hits)
             hits->push_back({id, p.type, sweep.t});
+}
+
+bool WorldObjects::trader_stall_at(const glm::vec3& feet) const {
+    for (const auto& [id, p] : doors_)
+        if (p.model && p.visible && p.floor_switch &&
+            game::trader_stall_at_feet(p.type, p.collision_shape(), p.inverse, feet)) return true;
+    return false;
 }
 
 void WorldObjects::touch_overlap(game::SphereSweep& sweep, std::vector<DoorHit>& hits) const {
@@ -800,6 +881,12 @@ void WorldObjects::pick_actors(std::vector<game::PickActor>& actors, std::vector
     };
     for (const auto& [id, p] : doors_) add(p, PickSource::Door, id);
     for (const auto& [id, p] : objects_) add(p, PickSource::GroundObject, id);
+    for (const auto& [id, p] : named_scene_) {
+        if (!game::is_ladder_actor(p.source.name)) continue;
+        const auto before = refs.size();
+        add(p, PickSource::GroundObject, id);
+        if (refs.size() > before) refs.back().is_scene_ladder = true;
+    }
     for (const auto& [key, p] : placed_) {
         std::size_t before = refs.size();
         add(p, PickSource::Placed, 0);

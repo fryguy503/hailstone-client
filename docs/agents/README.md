@@ -19,7 +19,7 @@ managed runner with the same starting context.
 | Start from an issue, resume a branch or review another contributor's work | [Shared workflow](workflow.md) | [Plan](../plan.md), [to-do list](../todo.md) and [known gaps](../unknowns.md) |
 | Trace a symptom to its owning layer | [Codebase map](codebase.md) | [Code overview](../code-overview.md) and the linked implementation |
 | Change a packet, command, timer or gameplay rule | [Compatibility contracts](contracts.md) | [Mechanics](../mechanics.md), [protocol](../protocol/session.md) and [worked recipes](recipes.md) |
-| Add, change or review a Lua window, its native draw code or its bridge | [Lua UI performance](../dev-ui.md#lua-ui-performance) | [UI API](../ui-api.md), [worked recipes](recipes.md) and [validation](validation.md) |
+| Add, change or review a Lua window, its native draw code or its bridge | [Lua UI performance](../dev-ui.md#lua-ui-performance) and [keeping windows](../dev-ui.md#writing-a-window-a-cached-hud-can-keep) | [UI API](../ui-api.md), [worked recipes](recipes.md) and [validation](validation.md) |
 | Update a window, key binding or persisted option | [Worked recipes](recipes.md) | [Developer UI](../dev-ui.md), [UI API](../ui-api.md) and [folder layout](../layout.md) |
 | Extend the host API, write an add-on or support a server | [Compatibility contracts](contracts.md) | [Plugins and scripts](../plugins.md), [add-ons](../addons.md) and [server support](../../server/README.md) |
 | Fix assets, rendering, audio or platform behavior | [Codebase map](codebase.md) | [Graphics](../graphics.md), [file formats](../formats/) and [validation](validation.md) |

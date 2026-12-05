@@ -69,6 +69,7 @@ public:
         // past the classic lighting's 500 units). Its emitters then emit nothing and are not placed (no pose is
         // asked for), its animation-started entries start none, and what it emitted already lives on.
         bool in_view = true;
+        float emitter_radius = -1.0f;
     };
     // A bone's world matrix on an actor as drawn (false: not drawn).
     using BoneWorld = std::function<bool(std::uint32_t id, int bone, glm::mat4& world)>;
@@ -108,6 +109,7 @@ public:
         std::uint32_t effect = 0;
         std::uint32_t slot = 0;
         bool flag = false;
+        float emitter_radius = -1.0f;
     };
     bool start_effect(const Effect& effect);
     // Drops the effects of spawns `alive` no longer knows, and the records of those that ended. At most
@@ -134,6 +136,7 @@ private:
         return std::uint64_t{actor} << 32 | static_cast<std::uint32_t>(point);
     }
     void finish() const; // waits for simulate_async's step
+    float shape_scale(std::int32_t emitter, float radius) const;
     // An effect's attached emitter uses point numbers from here up: kEffectPointBase + the spell point (an ordinary
     // actor emitter's point is its index in the mesh's emitter list).
     static constexpr std::int32_t kEffectPointBase = 0x1000;
@@ -153,6 +156,7 @@ private:
         std::unordered_map<const assets::ObjectAnimation*, CloudPose> cloud_poses;
         bool restart_edd = false; // ActorParticleDensity off or on: the separate WLD list keeps running
         float alpha = 1.0f;
+        float emitter_radius = -1.0f;
         bool held = false; // Actor::in_view false this frame
         std::vector<std::uint32_t> standing_keys; // the STND / IDLE entries', while it stands
         // The other animation-started entries, by entry: the time into their animation last frame (negative: not

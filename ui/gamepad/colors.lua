@@ -5,6 +5,7 @@
 --       swatch; LB / RB change it by 16. The bars and swatches are the window's sliders and buttons (hs.SetSlider,
 --       hs.ClickChild): it keeps the three values in step, and Accept (A) hands the colour to whoever opened it.
 --       B cancels (the close box). (No ImGui navigation in it: the D-pad is the values'.)
+--       The armor dye brush also exposes a mouse-operable hue wheel.
 --   Armor dye (BodyTintWnd: the inventory's tint button)
 --       the brush (A opens the colour picker on it), then a row per tintable slot: its colour now (A takes it as
 --       the brush) and its new dye (A paints the brush on it), marked when it will change; the reagents, Reset and
@@ -18,6 +19,8 @@ local C = T.C
 
 -- ---------------------------------------------------------------- colour picker
 local CP = "ColorPickerWnd"
+local WHEEL_FLAGS = ui.ColorEditFlags.PickerHueWheel | ui.ColorEditFlags.NoInputs
+    | ui.ColorEditFlags.NoSidePreview | ui.ColorEditFlags.NoLabel
 local CHANNELS = {
   { "Red", "CPW_RedSlider", { 0.95, 0.35, 0.35, 1 } },
   { "Green", "CPW_GreenSlider", { 0.35, 0.85, 0.45, 1 } },
@@ -66,9 +69,28 @@ ui.window("Color Picker", function()
     -- the colour now (the window's CPW_TC15Button shows it)
     local r, g, b = G.tint(CP, "CPW_TC15Button")
     local pv = T.px(220)
-    G.swatch(x0, y0, x0 + pv, y0 + pv, r, g, b, T.px(16))
+    local wheel = API.windows.ChildShown(CP, "CPW_DyeWheel")
+    if wheel then
+      ui.SetCursorPos(x0 - wx, y0 - wy)
+      ui.SetNextItemWidth(pv)
+      local nr, ng, nb, changed = ui.ColorPicker3("##dye-wheel", r, g, b, WHEEL_FLAGS)
+      if changed then
+        set(CHANNELS[1], math.floor(nr * 255 + 0.5))
+        set(CHANNELS[2], math.floor(ng * 255 + 0.5))
+        set(CHANNELS[3], math.floor(nb * 255 + 0.5))
+        r, g, b = G.tint(CP, "CPW_TC15Button")
+      end
+    end
     T.font(24)
-    T.textIn(x0, y0 + pv + T.px(8), x0 + pv, y0 + pv + T.px(44), G.hex(r, g, b), C.dim, 0.5)
+    if wheel then
+      local sy = y0 + pv + T.px(8)
+      local sw = T.px(36)
+      G.swatch(x0, sy, x0 + sw, sy + sw, r, g, b, T.px(6))
+      T.textIn(x0 + sw + T.px(10), sy, x0 + pv, sy + sw, G.hex(r, g, b), C.dim, 0)
+    else
+      G.swatch(x0, y0, x0 + pv, y0 + pv, r, g, b, T.px(16))
+      T.textIn(x0, y0 + pv + T.px(8), x0 + pv, y0 + pv + T.px(44), G.hex(r, g, b), C.dim, 0.5)
+    end
     T.unfont()
     -- the channels as bars: the mouse sets one by a click or a drag on it
     local cx0 = x0 + pv + T.px(40)
@@ -130,6 +152,7 @@ end)
 
 -- ---------------------------------------------------------------- armour dye
 local BT = "BodyTintWnd"
+local PREVIEW = "armor_dye"
 -- { the slot's name in the ScreenIDs, the name shown }
 local SLOTS = { { "Head", "Head" }, { "Chest", "Chest" }, { "Arms", "Arms" }, { "ForeArm", "Wrists" },
   { "Hands", "Hands" }, { "Legs", "Legs" }, { "Feet", "Feet" } }
@@ -137,8 +160,9 @@ local SLOTS = { { "Head", "Head" }, { "Chest", "Chest" }, { "Arms", "Arms" }, { 
 -- A swatch button w x h at the cursor for the child `id`: A or a click is its click.
 local function swatchButton(id, w, h, sub)
   local r, g, b = G.tint(BT, id)
-  local clicked, focused, x0, y0, x1, y1 = T.button("##" .. id, "", w, h, {}, pad)
-  G.swatch(x0 + T.px(8), y0 + T.px(8), x1 - T.px(8), y1 - T.px(8), r, g, b)
+  local enabled = G.enabled(BT, id)
+  local clicked, focused, x0, y0, x1, y1 = T.button("##" .. id, enabled and "" or "Empty", w, h, {}, pad, not enabled)
+  if enabled then G.swatch(x0 + T.px(8), y0 + T.px(8), x1 - T.px(8), y1 - T.px(8), r, g, b) end
   if sub then
     T.font(16)
     T.textIn(x0, y0, x1, y1, sub, (r + g + b) / 3 > 0.55 and { 0, 0, 0, 1 } or { 1, 1, 1, 1 }, 0.5, 0.8)
@@ -149,13 +173,40 @@ local function swatchButton(id, w, h, sub)
   return r, g, b
 end
 
+local function drawArmorPreview(x, y, w, h)
+  T.rect(x, y, x + w, y + h, C.sunken, 1, T.px(14))
+  local tex = API.preview.Image(w, h, PREVIEW)
+  if not tex then
+    T.font(20)
+    T.textIn(x, y, x + w, y + h, "Model unavailable", C.dim, 0.5)
+    T.unfont()
+    return
+  end
+  ui.DrawImage(tex, x, y, x + w, y + h, 0, 0, 1, 1)
+  ui.SetCursorScreenPos(x, y)
+  ui.InvisibleButton("##armorPreview", w, h)
+  local io = ui.GetIO()
+  if ui.IsItemActive() then
+    API.preview.Control("rotate", io.mouseDX * 0.01, -io.mouseDY * 0.01, PREVIEW)
+  end
+  if W.focused() and pad.mode() == "menu" then
+    local rx, ry = pad.axis("rx") or 0, pad.axis("ry") or 0
+    if math.abs(rx) > 0.15 or math.abs(ry) > 0.15 then
+      local step = 3 / math.max(20, io.fps or 60)
+      API.preview.Control("rotate", rx * step, -ry * step, PREVIEW)
+    end
+  end
+end
+
 ui.window("Armor Dye", function()
   if not W.shown(BT) then return end
   T.frame()
   if W.begin("Armor Dye", { w = 1100, h = 1000, title = "Armor Dye",
-        hints = { { "a", "Select" }, { "b", "Close" } } }) then
+        hints = { { "a", "Select" }, { "rs", "Turn preview" }, { "b", "Close" } } }) then
     local x0, y0, x1, y1, w = W.area()
     local wx, wy = ui.GetWindowPos()
+    local previewW = w * 0.35
+    local tableW = w - previewW - T.px(22)
     -- the brush
     ui.SetCursorPos(x0 - wx, y0 - wy)
     local br, bg, bb = swatchButton("TINT_CurBrushBtn", T.px(200), T.px(76), "Brush")
@@ -168,7 +219,7 @@ ui.window("Armor Dye", function()
     -- the slots: name, now, dye, changed
     local top = y0 + T.px(96)
     T.font(18)
-    local nameW, colW = T.px(200), (w - T.px(200) - T.px(60) - 2 * T.px(12)) / 2
+    local nameW, colW = T.px(156), (tableW - T.px(156) - T.px(48) - 2 * T.px(12)) / 2
     T.draw(x0 + nameW, top, "NOW", C.dim)
     T.draw(x0 + nameW + colW + T.px(12), top, "NEW DYE", C.dim)
     T.unfont()
@@ -184,7 +235,7 @@ ui.window("Armor Dye", function()
       local dr, dg, db = swatchButton("TINT_" .. slot[1] .. "Btn", colW, rh)
       if G.hex(nr, ng, nb) ~= G.hex(dr, dg, db) then
         local gc = C.gold or C.accent
-        ui.DrawCircleFilled(x1 - T.px(24), y + rh / 2, T.px(9), gc[1], gc[2], gc[3], 1)
+        ui.DrawCircleFilled(x0 + tableW - T.px(22), y + rh / 2, T.px(9), gc[1], gc[2], gc[3], 1)
       end
     end
     -- the reagents
@@ -199,6 +250,11 @@ ui.window("Armor Dye", function()
     G.button(BT, "TINT_ResetBodytTint", "Reset", hw, bh, { always = true })
     ui.SameLine(0, T.px(12))
     G.button(BT, "TINT_SaveTint", "Save Dye", hw, bh, { primary = true, always = true })
+    T.font(20)
+    T.draw(x1 - previewW, top, "Preview", C.dim)
+    T.unfont()
+    local previewY = top + T.px(30)
+    drawArmorPreview(x1 - previewW, previewY, previewW, y1 - bh - T.px(14) - previewY)
   end
   if W.finish() then API.windows.Show(BT, false) end
 end)

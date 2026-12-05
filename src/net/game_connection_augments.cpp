@@ -50,7 +50,7 @@ std::optional<game::FoundItem> GameConnection::find_possession(const std::functi
 
 game::AugmentContext GameConnection::augment_context() const {
     game::AugmentContext c;
-    c.has_pc = state_ == ConnectionState::InZone && profile_.has_value();
+    c.has_pc = in_zone_before_exit() && profile_.has_value();
     c.cursor = inventory_.cursor();
     c.worn_classes = server_ext().augment_classes(*this) ? player_class_mask() : 0;
     c.item_at = [this](const ItemSlot& s) -> const Item* {
@@ -127,7 +127,7 @@ void GameConnection::augment_menu_select(const Item& window_item, int socket, st
 
 void GameConnection::request_augment_info(std::uint32_t solvent_id, std::uint32_t window) {
     augment_info_.erase(window); // SetItem clears SolventText when the item changes
-    if (state_ != ConnectionState::InZone || solvent_id == 0) return;
+    if (!in_zone_before_exit() || solvent_id == 0) return;
     // The window waits for its answer with an empty text: the original's reply lands in an open window by its index,
     // and here only a window that asked takes one, so the server's window ids cannot add entries.
     augment_info_[window];

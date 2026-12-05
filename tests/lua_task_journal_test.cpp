@@ -59,6 +59,7 @@ ui = {
   Cond={Always=1},
   HoveredFlags={AllowWhenDisabled=1},
   GetFrameCount=function() return frame end,
+  MemoFrame=function() return frame end,
   GetSetting=function(key) return settings[key] end,
   SetSetting=function(key,value) settings[key]=value end,
   GetIO=function() return {uiScale=1} end,

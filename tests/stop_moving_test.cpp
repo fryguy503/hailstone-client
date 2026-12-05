@@ -20,6 +20,7 @@
 #include "game/spells.h"
 #include "mock_server/harness.h"
 #include "net/game_connection.h"
+#include "net/movement_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
 #include "scratch_dir.h"
@@ -283,6 +284,31 @@ TEST_CASE("Stop moving: the local player stops when stunned or lying down with f
         run_forward(m, conn, world, now, 500);
         CHECK(run_forward(m, conn, world, now, 1500) < 0.5f);
     }
+}
+
+TEST_CASE("Stop moving: server freeze stops held movement and restore resumes it") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    const game::CollisionMesh mesh = flat_scene();
+    const FlatWorld world(mesh);
+    app::PlayerMovement mover;
+    mover.set_collision_radius(game::mechanics::sweep_radius(game::mechanics::SweepRadiusSpawn{3.75f, 1}));
+    mover.set_race(1);
+    mover.reset(glm::vec3(0.0f), 0.0f);
+    std::uint32_t now = 10000;
+    CHECK(run_forward(mover, rig.conn, world, now, 1000) > 10.0f);
+
+    ByteWriter name;
+    name.fixed_string("Gennro", 7);
+    rig.server.zone.send_reliable(AppPacket(kOpFreezePlayer, name.take()));
+    REQUIRE(rig.until([&] { return rig.conn.server_frozen(); }));
+    CHECK_FALSE(app::can_turn_controlled_actor(rig.conn));
+    CHECK(run_forward(mover, rig.conn, world, now, 1000) < 0.05f);
+
+    rig.server.zone.send_reliable(AppPacket(kOpPlayerControlRestored));
+    REQUIRE(rig.until([&] { return !rig.conn.server_frozen(); }));
+    CHECK(app::can_turn_controlled_actor(rig.conn));
+    CHECK(run_forward(mover, rig.conn, world, now, 1000) > 10.0f);
 }
 
 TEST_CASE("Stun: a stun with the lean byte turns the player until it ends") {

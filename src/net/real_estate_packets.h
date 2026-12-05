@@ -422,6 +422,23 @@ struct RePlaceReply {
 };
 std::optional<RePlaceReply> decode_re_place_reply(const AppPacket& p);
 AppPacket encode(const RePlaceReply& v); // server direction, for tests
+
+inline constexpr std::uint16_t kOpRePlacementUpdate = 0x2523, kOpReAnchorOffer = 0x7bb1;
+struct RePlacementUpdate {
+    std::string key;
+    ReItemIndex index;
+    std::uint32_t re = 0, item = 0;
+};
+std::optional<RePlacementUpdate> decode_re_placement_update(const AppPacket& p);
+
+struct ReAnchorOffer {
+    std::string caster, destination;
+    std::array<std::uint32_t, 5> fields{};
+    bool guild_anchor() const { return fields.back() != 0xffffffffu; }
+};
+std::optional<ReAnchorOffer> decode_re_anchor_offer(const AppPacket& p);
+AppPacket accept_re_anchor_offer(const ReAnchorOffer& offer);
+
 // 0x711a (96 bytes; Send_Opcode_0x711a @0x5b1f90 → RealEstate::SerializeConfirm @0x5b3fb0): +0x00 the key (18
 // bytes), +0x14 the item index (12 bytes), +0x20 re, +0x24 item, +0x28 0, +0x2c heading, pitch, roll, scale, x,
 // y, z (f32), +0x48 / +0x54 the actor's bounding box (0x4907f0: the second vec3, then the first).

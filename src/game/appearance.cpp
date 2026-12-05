@@ -5,8 +5,46 @@
 
 #include "assets/item_model_hooks.h"
 #include "game/appearance_data.h"
+#include "net/commerce_compat_packets.h"
 
 namespace hailstone::game {
+Spawn WorldState::make_preview_actor(const Spawn& base, const net::CommercePreviewForm& form) const {
+    auto spawn = base;
+    auto& a = spawn.appearance;
+    if (form.race && form.race != 0xffff && form.race != 0xffffffffu) spawn.race = static_cast<std::uint16_t>(form.race);
+    if (form.gender != 0xff) spawn.gender = form.gender;
+    const bool pc_model = game::is_pc_model_race(spawn.race);
+    if (pc_model) a.texture = game::kNoTexture;
+    else if (form.texture != 0xff) a.texture = form.texture;
+    if (form.helm != 0xff) a.helm = form.helm;
+    if (form.face < 0xff) a.face = static_cast<std::uint8_t>(form.face);
+    if (form.eye_color1 != 0xff) a.eye_color1 = form.eye_color1;
+    if (form.eye_color2 != 0xff) a.eye_color2 = form.eye_color2;
+    if (form.hair_style != 0xff) a.hair_style = form.hair_style;
+    if (form.hair_color != 0xff) a.hair_color = form.hair_color;
+    if (form.beard != 0xff) a.beard = form.beard;
+    if (form.beard_color != 0xff) a.beard_color = form.beard_color;
+    if (form.npc_tint) a.npc_tint = form.npc_tint;
+    if (form.heritage != 0xffffffffu) a.drakkin_heritage = form.heritage;
+    if (form.tattoo != 0xffffffffu) a.drakkin_tattoo = form.tattoo;
+    if (form.details != 0xffffffffu) a.drakkin_details = form.details;
+    for (std::size_t i = 0; i < form.equipment.size(); ++i) {
+        const auto& equip = form.equipment[i];
+        a.material[i] = equip[0];
+        a.material_variation[i] = equip[1];
+        a.elite_material[i] = equip[2];
+        a.hero_forge[i] = equip[3];
+        a.new_armor_type[i] = equip[4];
+        a.tint[i] = form.tints[i];
+        if (i > 0 && i < 7 && form.texture != 0xff && pc_model) {
+            a.material[i] = form.texture;
+            a.material_variation[i] = a.elite_material[i] = a.hero_forge[i] = a.new_armor_type[i] = 0;
+        }
+    }
+    set_heights(spawn, 0.0f, 1.0f);
+    return spawn;
+}
+
     // PlayerZoneClient::IsInvisible @0x5a1850 (rof2decomp spawn_visibility.cpp). The spawn itself is invisible only
     // to a GM (virtual +0xdc, PlayerClient_IsGM @0x597f40) whose hide mode (+0x338) is 3001; corpses (type >= 2) and
     // spawns at 0 HP never are; PlayerBase::HasProperty(0x64) (body type 100, or 100 in the property list) always is.

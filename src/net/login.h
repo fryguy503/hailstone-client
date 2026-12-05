@@ -32,8 +32,6 @@ constexpr std::uint16_t ServerListRequest = 0x0004;
 constexpr std::uint16_t PlayEverquestRequest = 0x000d;
 constexpr std::uint16_t EnterChat = 0x000f;
 constexpr std::uint16_t PollResponse = 0x0011;
-// eqmain's kick-my-player request (class at 0x100209b0, header only), sent from ServerSelectWnd after a Yes to the
-// 302 / 114 question, and its reply (class at 0x10021c70, a base reply). EQEmu's login server has neither.
 constexpr std::uint16_t KickPlayer = 0x0016;
 constexpr std::uint16_t ChatMessage = 0x0017;
 constexpr std::uint16_t LoginAccepted = 0x0018;
@@ -41,6 +39,7 @@ constexpr std::uint16_t ServerListResponse = 0x0019;
 constexpr std::uint16_t PlayEverquestResponse = 0x0022;
 constexpr std::uint16_t Poll = 0x0029;
 constexpr std::uint16_t OrderExpansionReply = 0x002f; // DES-encrypted like LoginAccepted
+constexpr std::uint16_t CancelOfflineTraderResponse = 0x0030;
 constexpr std::uint16_t LoginExpansionPacketData = 0x0031;
 constexpr std::uint16_t KickPlayerReply = 0x0032;
 } // namespace login_op
@@ -196,9 +195,7 @@ public:
     // Refused locally (error 6028, nothing sent) when the server's country does not match the locale and the
     // login reply did not set show-player-count.
     void request_play(std::uint32_t server_id);
-    // The answer to the question a 302 / 114 play reply asks (KickOffered; the text is login_error_text of
-    // play_result().error_id): Yes sends the kick request for that server (Kicking), whose successful reply asks
-    // to play there again (ServerSelectWnd's handler @0x10037740); No goes back to the server list.
+    // Yes asks the server to remove the other session. No returns to the server list.
     void answer_kick(bool yes);
     // Closes the login session and clears credentials and the result; copy ticket() before calling this.
     void close();
@@ -235,6 +232,8 @@ private:
     Clock::time_point now() const;
     void fail(std::int32_t error_id, std::string text = {});
     void handle(const AppPacket& packet);
+    void handle_kick_reply(const AppPacket& packet, std::uint32_t sequence);
+    void finish_play(PlayResult result);
     // SendRequest: takes the next sequence, registers the request as pending, sends it.
     void send_request(std::uint16_t opcode, std::chrono::milliseconds timeout, const std::function<AppPacket(std::uint32_t)>& build);
     void on_timeout(const Pending& p);
@@ -260,6 +259,8 @@ private:
     std::uint32_t servers_serial_ = 0;
     PlayResult play_;
     std::uint32_t play_server_ = 0;
+    std::uint32_t play_sequence_ = 0;
+    bool offline_cancel_acknowledged_ = false;
 };
 
 // Packet builders and parsers, exposed for tests. A login message is an application packet: opcode u16, then
@@ -279,11 +280,11 @@ AppPacket login_request(std::uint32_t sequence, const std::string& user, const s
 AppPacket token_login_request(std::uint32_t sequence, const std::string& token);
 AppPacket server_list_request(std::uint32_t sequence);
 AppPacket play_request(std::uint32_t sequence, std::uint32_t server_id);
-AppPacket kick_request(std::uint32_t sequence);
+AppPacket kick_request(std::uint32_t sequence, bool offline_trader = false);
 
 // The header's sequence (0 when the packet is too short).
 std::uint32_t sequence_of(std::span<const std::byte> data);
-// Server pushes that need no pending request: 0x25-0x2d, 0x30, 0x31.
+// Server pushes that need no pending request.
 bool is_push(std::uint16_t opcode);
 // The reply's body after the header: inflated when byte 6 of the packet (the compressed flag) is 1, then DES-CBC
 // decrypted (rounded up to whole blocks) for the two replies whose class sets encrypt type 2 (0x18, 0x2f).

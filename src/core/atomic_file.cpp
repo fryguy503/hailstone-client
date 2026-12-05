@@ -7,6 +7,7 @@
 #include <system_error>
 #include <thread>
 
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 #include "platform/durable_file.h"
@@ -16,6 +17,7 @@ namespace {
 
 AtomicCreate save_file_atomic(const std::filesystem::path& path, std::string_view text, bool replace) {
     namespace fs = std::filesystem;
+    core::note_file_write(path); // (the guard: a save still made on the frame's thread)
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
     // A name no other writer (another thread, a second client) picks at the same time.
@@ -68,6 +70,7 @@ AtomicCreate create_file_atomic(const std::filesystem::path& path, std::string_v
 }
 
 std::optional<std::string> read_text_file(const std::filesystem::path& path) {
+    core::file_writer().settle(path); // not the text from before a save still on its way (core/file_writer.h)
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
     std::ostringstream s;

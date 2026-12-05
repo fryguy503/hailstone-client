@@ -993,6 +993,45 @@ AppPacket encode(const RePlaceReply& v) {
     return AppPacket(kOpRePlace, w.take());
 }
 
+std::optional<RePlacementUpdate> decode_re_placement_update(const AppPacket& p) {
+    if (p.data.size() != 40) return std::nullopt;
+    auto v = decode_with(p, [](ByteReader& r) {
+        RePlacementUpdate update;
+        update.key = r.fixed_string(16);
+        r.skip(4);
+        update.index.location = r.le<std::int32_t>();
+        update.index.slot = r.le<std::int16_t>();
+        update.index.sub = r.le<std::int16_t>();
+        update.index.aug = r.le<std::int16_t>();
+        r.skip(2);
+        update.re = r.le<std::uint32_t>();
+        update.item = r.le<std::uint32_t>();
+        return update;
+    });
+    if (!v || v->key.size() != 16) return std::nullopt;
+    return v;
+}
+
+std::optional<ReAnchorOffer> decode_re_anchor_offer(const AppPacket& p) {
+    if (p.data.size() > 64 + 20 + 256) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        ReAnchorOffer offer;
+        offer.caster = r.cstring();
+        for (auto& field : offer.fields) field = r.le<std::uint32_t>();
+        offer.destination = r.cstring();
+        if (offer.caster.empty() || offer.caster.size() > 63 || !r.empty())
+            throw std::length_error("invalid housing anchor offer");
+        return offer;
+    });
+}
+
+AppPacket accept_re_anchor_offer(const ReAnchorOffer& offer) {
+    ByteWriter w;
+    w.fixed_string(std::string_view(offer.caster).substr(0, 63), 64);
+    for (auto field : offer.fields) w.le(field);
+    return AppPacket(kOpReAnchorOffer, w.take());
+}
+
 AppPacket encode_re_place_confirm(const RePlacedItem& v, const ReItemIndex& index, const glm::vec3& box_a,
                                   const glm::vec3& box_b) {
     auto b = body(0x60);

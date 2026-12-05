@@ -74,6 +74,7 @@ struct EnvironmentEmitter {
     std::string name;
     std::int32_t definition = 0; // index into environmentemittersnew.edd
     glm::vec3 position{0.0f};
+    std::int32_t lifetime_ms = 0;
 };
 // The file's emitters; the header line and malformed lines are skipped.
 std::vector<EnvironmentEmitter> parse_environment_emitters(std::string_view text);

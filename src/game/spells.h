@@ -25,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "game/eq_strings.h"
@@ -182,6 +183,9 @@ public:
     std::size_t parse(std::string_view text);
     // One line (without the line end); nullopt when it is not a spell record.
     static std::optional<SpellData> parse_line(std::string_view line);
+    // Apply a complete batch of wire records, each prefixed by its spell ID.
+    bool apply_definitions(std::span<const std::byte> records);
+    void copy_definitions_from(const SpellTable& source);
 
     const SpellData* get(std::uint32_t id) const;
     // The spell named `name` (case-insensitive; the lowest id when several share it), or null.
@@ -213,6 +217,7 @@ private:
     std::optional<std::uint32_t> wire_file_max_id_;
     std::unordered_map<std::uint32_t, SpellData> spells_;
     std::unordered_map<std::uint32_t, std::uint32_t> crcs_;
+    std::unordered_set<std::uint32_t> server_definition_ids_;
     // Built by parse from spells_, so find_by_name and by_group_and_rank do not scan the table (the merchant window
     // asks per rank per scroll every frame). Ids, not pointers, so a copied table stays valid.
     struct RankedId {

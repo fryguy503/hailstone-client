@@ -128,3 +128,57 @@ TEST_CASE("Native chat menu: the original's rows first, in InitContextMenu's ord
     CHECK(host.text_entry->prompt == "Enter the new name:");
     CHECK(host.text_entry->max_chars == 15);
 }
+
+TEST_CASE("Chat menu shortcuts require the manager and keep quick chat and close actions") {
+    const test::ScratchDir scratch("chat_menu_shortcuts");
+    const auto dir = scratch.path();
+    std::filesystem::create_directories(dir / "game");
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+
+    using app::ChatMenuStyle;
+    const auto fallback = app::chat_context_rows(1, ChatMenuStyle::Shortcuts);
+    CHECK(row_named(fallback, "Filters").submenu);
+    CHECK(row_named(fallback, "Hit Modes").submenu);
+    CHECK(row_named(fallback, "New Tab").enabled);
+
+    bool manager_presented = true;
+    host.window_presented = [&](std::string_view screen) {
+        return manager_presented && screen == "ChatWindowManagerWindow";
+    };
+    const auto rows = app::chat_context_rows(1, ChatMenuStyle::Shortcuts);
+    const std::vector<std::string> expected{
+        "Chat Window Manager", "", "Window", "Always Chat Here", "", "Reply to...", "Tell a friend...",
+        "Tell a raidmember...", "", "Channel", "Language", "", "Highlight New Messages", "Tab Highlight Color",
+        "Reset Tab Highlight Color", "Use Tell Windows", "", "Clear Tab Text", "Close Tab", "Close Window"};
+    REQUIRE(rows.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CAPTURE(i);
+        if (expected[i].empty()) CHECK(rows[i].separator);
+        else CHECK(rows[i].text == expected[i]);
+    }
+    CHECK_FALSE(row_named(rows, "Close Tab").enabled);
+    CHECK_FALSE(row_named(rows, "Close Window").enabled);
+    const int window = app::chat_tabs::new_window("Other Chat");
+    const auto other = app::chat_context_rows(app::chat_tabs::group(window).selected, ChatMenuStyle::Shortcuts);
+    CHECK(row_named(other, "Close Tab").enabled);
+    CHECK(row_named(other, "Close Window").enabled);
+    CHECK(row_named(app::chat_context_rows(1), "Filters").submenu); // hs.ChatMenu's full menu remains available
+
+    const auto& open = row_named(rows, "Chat Window Manager");
+    REQUIRE(open.act);
+    manager_presented = false;
+    open.act(); // The interface may have changed since a popup was opened.
+    CHECK_FALSE(api.shown("ChatWindowManagerWindow"));
+    manager_presented = true;
+    open.act();
+    CHECK(api.shown("ChatWindowManagerWindow"));
+}

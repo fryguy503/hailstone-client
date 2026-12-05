@@ -116,6 +116,8 @@ public:
     void update();
     bool connected() const;
     bool failed() const;
+    bool needs_connection_info() const { return !active_; }
+    bool matches(const ChatServerInfo& info) const { return info_ == info; }
     std::string_view server_short_name() const { return info_.server_short_name; }
     bool send_command(const std::string& text);
     // A mail command ("[getheaders" ...), see encode_mail_bracket_command.

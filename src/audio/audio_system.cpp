@@ -278,6 +278,7 @@ std::shared_ptr<SoundFont> AudioSystem::font() {
 }
 
 void AudioSystem::set_zone(const std::string& short_name) {
+    play_zone_mp3({});
     zone_.clear(*this);
     zone_ = ZoneEmitters();
     // Rain and wind use global assets, but their playback belongs to the departing zone. CEverQuest_ClearZoneWorldState
@@ -457,10 +458,23 @@ std::uint32_t AudioSystem::play_music(const MusicEntry& entry, float volume) {
     return v;
 }
 
+void AudioSystem::play_zone_mp3(std::string file) {
+    if (zone_mp3_voice_) mixer_->stop(std::exchange(zone_mp3_voice_, 0));
+    pending_zone_mp3_ = std::move(file);
+}
+
 void AudioSystem::update(std::uint32_t now_ms) {
     if (!global_music_set_ && library_->index_ready()) set_up_global_music();
     // The music level gates FadeIn (MusicManager +0x08 > 0); the mixer's buses do the rest.
     float music = settings_.mute ? 0.0f : level(settings_.music);
+    if (!pending_zone_mp3_.empty()) {
+        bool pending = false;
+        if (auto bytes = library_->file_now(pending_zone_mp3_, pending); bytes && music > 0.0f) {
+            if (auto source = make_mp3_source(std::move(bytes), 1))
+                zone_mp3_voice_ = mixer_->play_source(std::move(source), 1.0f, 0, Bus::Music);
+        }
+        if (!pending) pending_zone_mp3_.clear();
+    }
     music_.set_volume(music);
     music_.reap(*this);
     zone_.update(listener_, now_ms == 0 ? 1 : now_ms, 1.0f, music, *this);

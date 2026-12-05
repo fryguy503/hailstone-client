@@ -38,9 +38,10 @@ public:
     void toggle() { open_ = !open_; }
     void set_open(bool open) { open_ = open; }
     bool is_open() const { return open_; }
-    // The player as the original computes it, rebuilt by update() each game frame
-    // (null before the first in-zone frame). Movement reads it for STR, STA,
-    // skills and TotalEffect.
+    // The player as the original computes it (null before the first in-zone frame). Movement reads it for STR, STA,
+    // skills and TotalEffect; the hot bars and windows too. update() builds it again when what its sheet is built
+    // from changed (game::mechanics::sheet_inputs_fingerprint), and every second at least (an item changed in place).
+    // A rebuild replaces it: hold it for the frame only.
     const game::mechanics::Character* character() const { return character_.get(); }
     // Drops that player. It reads its connection's spell table (spell_lookup) and server extension
     // (CharacterSheet::skill_rules), which go with the connection: the app calls this before it drops or replaces
@@ -53,6 +54,15 @@ private:
     std::unique_ptr<game::mechanics::CharacterSheet> sheet_;
     std::unique_ptr<game::mechanics::Character> character_;
     std::unique_ptr<game::mechanics::CharacterSheet> class_sheet_; // the per-class comparison's copy, reused
+    // What the player was last built from (sheet_inputs_fingerprint and this window's own inputs), and the next
+    // rebuild due without a change.
+    std::uint64_t built_from_ = 0;
+    std::chrono::steady_clock::time_point next_rebuild_{};
+    std::uint64_t rebuilds_ = 0;
+public:
+    // Tests: how many times update() built the player.
+    std::uint64_t rebuilds_for_test() const { return rebuilds_; }
+private:
     bool open_ = false;
     std::int64_t warned_hp_[2] = {-1, -1};   // computed, server: the last mismatch logged
     std::int64_t warned_mana_[2] = {-1, -1};

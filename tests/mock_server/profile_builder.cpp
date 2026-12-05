@@ -107,7 +107,9 @@ AppPacket build_player_profile(const ProfileSpec& spec) {
     u32(10); for (int r = 0; r < 10; ++r) { u32(0xffffffffu); u32(0); }
     zeros32(6);
     w.zeros(125);
-    zeros32(2); zeros32(4); zeros32(3);
+    zeros32(2);
+    for (auto count : spec.crystals) u32(count);
+    zeros32(3);
     u32(64); w.zeros(64);
     w.zeros(3); zeros32(2); w.zeros(3); u32(0); w.zeros(3); u32(0); u8(0); u32(0);
     u32(64); w.zeros(64);

@@ -389,7 +389,8 @@ bool CollisionMesh::visual_surfaces(const glm::vec2& low,const glm::vec2& high,
     return true;
 }
 
-bool CollisionMesh::line_of_sight(const glm::vec3& a, const glm::vec3& b) const {
+bool CollisionMesh::line_of_sight(const glm::vec3& a, const glm::vec3& b,
+                                  const std::function<bool(const glm::vec3&)>& ignore_hit) const {
     glm::vec3 d = b - a;
     float length = glm::length(d);
     if (length < 1e-3f) return true;
@@ -438,7 +439,7 @@ bool CollisionMesh::line_of_sight(const glm::vec3& a, const glm::vec3& b) const 
         float v = glm::dot(d, qv) * inv;
         if (v < 0.0f || u + v > 1.0f) return false;
         float hit = glm::dot(e2, qv) * inv;
-        return hit > 0.001f && hit < 0.999f;
+        return hit > 0.001f && hit < 0.999f && (!ignore_hit || !ignore_hit(a + d * hit));
     };
     SeenTriangles seen(triangles_.size());
     for (auto x = x0; x <= x1; ++x) {

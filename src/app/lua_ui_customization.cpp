@@ -58,7 +58,7 @@ public:
             if (!usable(host, create)) return;
             std::uint32_t refusal = 0;
             bool ok = with_actor(host, create, [&](SpawnActor& a) {
-                return model_.about_to_show(a, host.body_tint_open, create, refusal);
+                return model_.about_to_show(a, host.armor_dye_shown(), create, refusal);
             });
             if (!ok) {
                 if (refusal && host.conn) host.conn->system_message(refusal);

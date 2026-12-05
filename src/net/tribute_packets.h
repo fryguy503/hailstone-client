@@ -136,6 +136,8 @@ AppPacket encode(const GuildTributeActive& v, Op op = Op::GuildSendActiveTribute
 // OP_GuildTributeFavorAndTimer (Z→C, 16 bytes): u32 guild, u32 favour, u32 timer (ms), u32 trophy timer.
 struct GuildTributeFavor {
     std::uint32_t favor = 0, timer_ms = 0;
+    std::uint32_t trophy_timer_ms = 0;
+    std::uint32_t guild_id = 0;
 };
 std::optional<GuildTributeFavor> decode_guild_tribute_favor(const AppPacket& p);
 
@@ -182,5 +184,71 @@ struct GuildTributePlatinum {
     std::uint32_t platinum = 0, favor = 0;
 };
 std::optional<GuildTributePlatinum> decode_guild_donate_platinum(const AppPacket& p);
+
+inline constexpr std::uint16_t kOpTrophyTributeRequest = 0x51a9;
+inline constexpr std::uint16_t kOpTrophyTributeReset = 0x08bf;
+inline constexpr std::uint16_t kOpTrophyTributeUpdate = 0x7697;
+inline constexpr std::uint16_t kOpTrophyTributeSlot = 0x4b65;
+inline constexpr std::uint16_t kOpTrophyTributeTimer = 0x51ae;
+inline constexpr std::uint16_t kOpTrophyTributeToggle = 0x756a;
+inline constexpr std::uint16_t kOpGuildTrophyCatalog = 0x7db5;
+inline constexpr std::uint16_t kOpGuildTrophyActive = 0x7dd2;
+inline constexpr std::uint16_t kOpGuildTrophyEdit = 0x7a41;
+inline constexpr std::uint16_t kOpGuildTrophySave = 0x7c1d;
+inline constexpr std::uint16_t kOpGuildTrophyToggle = 0x039d;
+inline constexpr std::uint16_t kOpEndGuildTributeMaster = 0x378d;
+inline constexpr std::size_t kPersonalTrophySlots = 10, kGuildTrophySlots = 4;
+
+struct TrophyBenefit {
+    std::uint32_t id = kTributeNone, tier = 0;
+    bool present() const { return id != kTributeNone; }
+    bool operator==(const TrophyBenefit&) const = default;
+};
+
+struct TrophySlotUpdate {
+    std::uint32_t slot = 0;
+    TrophyBenefit benefit;
+};
+
+struct GuildTrophySnapshot {
+    std::uint32_t guild_id = 0, favor = 0, timer_ms = 0;
+    bool active = false;
+    std::array<TrophyBenefit, kGuildTrophySlots> benefits{};
+};
+
+struct GuildTrophyCatalog {
+    std::vector<std::uint32_t> ids;
+};
+
+struct PersonalTrophySnapshot {
+    bool active = false;
+    std::array<TrophyBenefit, kPersonalTrophySlots> benefits{};
+};
+
+struct TrophyTributeState {
+    PersonalTrophySnapshot personal;
+    GuildTrophySnapshot guild;
+    GuildTrophyCatalog guild_catalog;
+    bool personal_known = false, guild_known = false, guild_editing = false, guild_master_exchange = false;
+    std::optional<bool> guild_opted_in;
+    std::optional<bool> guild_edit_request;
+    std::int64_t guild_edit_sent_at = 0;
+    std::uint32_t personal_timer_ms = 0;
+    std::int64_t personal_timer_at = 0, guild_timer_at = 0;
+    std::uint64_t revision = 0;
+    std::int64_t time_left(bool use_guild, std::int64_t now) const;
+};
+
+std::optional<PersonalTrophySnapshot> decode_personal_trophies(const AppPacket& p);
+std::optional<TrophySlotUpdate> decode_trophy_slot(const AppPacket& p);
+std::optional<std::uint32_t> decode_trophy_timer(const AppPacket& p);
+std::optional<GuildTrophyCatalog> decode_guild_trophy_catalog(const AppPacket& p);
+std::optional<GuildTrophySnapshot> decode_guild_trophies(const AppPacket& p);
+std::optional<bool> decode_guild_trophy_edit(const AppPacket& p);
+AppPacket encode_trophy_slot(const TrophySlotUpdate& v);
+AppPacket encode_trophy_toggle(bool guild, bool active);
+AppPacket encode_guild_trophy_edit(bool editing);
+AppPacket encode_guild_trophy_save(const std::array<TrophyBenefit, kGuildTrophySlots>& benefits);
+AppPacket encode_end_guild_tribute_master(std::uint32_t client_id, std::uint32_t master_id);
 
 } // namespace hailstone::net

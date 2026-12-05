@@ -198,7 +198,7 @@ bool ActionsUi::apply_hotbar_bindings(std::string& error) {
         merged.bind(command, bank, edit.draft.binding(command, bank));
         merged.save_binding(saved, command, bank);
     }
-    if (!saved.save(path)) return save_error();
+    if (!saved.save_now(path)) return save_error(); // (waits for the file thread: a failure keeps the draft open)
     for (auto [command, bank] : changes) merged.save_binding(config_, command, bank);
     keymap_ = std::move(merged);
     keymap_.release_all(pending_key_releases_);

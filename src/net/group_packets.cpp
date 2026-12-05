@@ -18,6 +18,53 @@ void name64(ByteWriter& w, const std::string& s) { w.fixed_string(s.substr(0, 63
 
 } // namespace
 
+std::optional<GroupMemberIndex> decode_group_member_index(const AppPacket& p) {
+    if (p.data.size() < 68) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        return GroupMemberIndex{r.fixed_string(64), r.le<std::int32_t>()};
+    });
+}
+
+std::optional<RaidAssistTarget> decode_raid_assist_target(const AppPacket& p) {
+    if (p.data.size() < 8) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        return RaidAssistTarget{r.le<std::uint32_t>(), r.le<std::uint32_t>()};
+    });
+}
+
+std::optional<std::uint32_t> decode_leadership_denial(const AppPacket& p) {
+    if (p.data.size() < 8) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        r.skip(4);
+        return r.le<std::uint32_t>();
+    });
+}
+
+std::optional<std::array<std::uint32_t, 64>> decode_leadership_table(const AppPacket& p) {
+    if (p.data.size() < 320) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        r.skip(64);
+        std::array<std::uint32_t, 64> ranks{};
+        for (auto& rank : ranks) rank = r.le<std::uint32_t>();
+        return ranks;
+    });
+}
+
+std::optional<LeadershipInspectNpc> decode_leadership_inspect_npc(const AppPacket& p) {
+    if (p.data.size() < 412) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        LeadershipInspectNpc v;
+        v.level = r.le<std::int32_t>();
+        v.class_id = r.le<std::int32_t>();
+        v.property_set = r.le<std::int32_t>();
+        for (auto& spell : v.spells) spell = r.le<std::int32_t>();
+        v.resistance_grade = r.le<std::int32_t>();
+        v.resistances = r.le<std::uint32_t>();
+        v.special_resistances = r.le<std::uint32_t>();
+        return v;
+    });
+}
+
 // ---------------------------------------------------------------- invite
 
 AppPacket encode(const GroupInvite& v, bool second_opcode) {

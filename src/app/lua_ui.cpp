@@ -36,6 +36,7 @@
 #include "app/lua_ui_values.h"
 #include "app/lua_ui_windows.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
 #include "app/lua_ui_caps.h"
 #include "app/lua_ui_api.h"
 #include "app/lua_ui_hooks.h"
@@ -46,6 +47,7 @@
 #include "plugin/lua_keep.h"
 #include "plugin/ui_bridge.h"
 #include "core/character_files.h"
+#include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "core/saturate.h"
@@ -110,18 +112,47 @@ struct UiApi::Impl {
     // ones): the names kept per window are bounded. Only the last few frames' replacements count (replaces()), so
     // past kMaxNamed names the older ones are dropped; a name past it while all are recent is not kept.
     static constexpr std::size_t kMaxNamed = 1024;
+    // Lua window (LuaUi::drawing_window) -> the screens its last draw replaced: while that window is kept by a cached
+    // HUD instead of drawn, they stay replaced (window_painted). Every window that asked counts, not only the last: the
+    // EQ menu asks for the windows it toggles, and a window kept must not lose its own screen to the menu's ask.
+    struct Replacer {
+        std::uint64_t frame = 0; // the UI frame of its last draw's first ask
+        std::vector<std::string> screens;
+    };
+    std::map<std::string, Replacer, std::less<>> replacers;
+    void note_replacer(std::string_view name) {
+        const std::string_view owner = ui::lua::LuaUi::drawing_window();
+        if (owner.empty()) return;
+        auto it = replacers.find(owner);
+        if (it == replacers.end()) {
+            if (replacers.size() >= kMaxNamed) return;
+            it = replacers.emplace(std::string(owner), Replacer{}).first;
+        }
+        Replacer& r = it->second;
+        if (r.frame != ui_frame) { // a new draw: what it asks replaces what the last one asked
+            r.frame = ui_frame;
+            r.screens.clear();
+        }
+        if (std::ranges::find(r.screens, name) == r.screens.end() && r.screens.size() < kMaxNamed)
+            r.screens.emplace_back(name);
+    }
     bool note_replaced(std::string_view name) {
         if (auto it = replaced_at.find(name); it != replaced_at.end()) {
             it->second = ui_frame;
+            note_replacer(name);
             return true;
         }
         if (replaced_at.size() >= kMaxNamed)
             std::erase_if(replaced_at, [this](const auto& e) { return ui_frame - e.second > 2; });
         if (replaced_at.size() >= kMaxNamed) return false;
         replaced_at.emplace(name, ui_frame);
+        note_replacer(name);
         return true;
     }
-    ScreenReplacements screens{&replaced_at, &ui_frame}; // hs.LoginScreen .. (app/lua_ui_pregame.cpp)
+    // hs.LoginScreen .. (app/lua_ui_pregame.cpp): as hs.ReplaceWindow, so a kept window keeps its screen (window_painted).
+    ScreenReplacements screens{&replaced_at, &ui_frame,
+                               [](void* impl, std::string_view name) { static_cast<Impl*>(impl)->note_replaced(name); },
+                               this};
     // The cursor's hotbutton: a left press made while it was held, and the frame such a press came up (a click
     // that put it nowhere: it is dropped the next frame, as a click on the world drops CCursorAttachment's button).
     bool pressed_holding = false;
@@ -173,6 +204,7 @@ struct UiApi::Impl {
         const auto now = q.now();
         game::update_item_cool_down(cd, item_recast_of(*host.conn, item), now, q.fast_now());
         if (auto f = cd.overlay_fraction(now)) {
+            ui::lua::paint::note(ui::lua::paint::kVolatile, "item recast"); // the shading moves with the clock until it ends
             lua_pushnumber(L, *f);
             lua_setfield(L, -2, "cooldown");
             if (host.conn->inventory().at(item->slot) == item) {
@@ -403,15 +435,16 @@ struct UiApi::Impl {
         return true;
     }
 
+    bool presents_window(std::string_view name) const {
+        auto it = replaced_at.find(name);
+        return it != replaced_at.end() && ui_frame - it->second <= 2;
+    }
+
     void load_cascade() {
         if (!host.game) return;
         std::uint32_t expansions = host.character ? host.character->sheet().expansions : 0xffffffffu;
-        // The rows this client runs with this UI pack (menu_command_offered): a window toggle needs the pack to draw
-        // the window (its script calls hs.ReplaceWindow every frame, so by the EQ button's click it has).
-        auto replaces = [this](std::string_view name) {
-            auto it = replaced_at.find(name);
-            return it != replaced_at.end() && ui_frame - it->second <= 2;
-        };
+        // A window toggle needs the pack to draw the window (the script asks again when its draw is kept).
+        auto replaces = [this](std::string_view name) { return presents_window(name); };
         std::function<bool(int)> offered;
         if (!host.keep_cpp_windows) offered = [&](int command) { return menu_command_offered(command, replaces); };
         const CascadeWindowAvailability menu_windows{
@@ -419,6 +452,7 @@ struct UiApi::Impl {
             .hotbar_manager = host.trusted_ui && replaces("HotbarManagerWindow"),
             .buff_manager = host.trusted_ui && replaces("BuffSongBarManagerWindow"),
             .unit_frame_manager = replaces("UnitFrameManagerWindow"),
+            .chat_window_manager = replaces("ChatWindowManagerWindow"),
         };
         cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, menu_windows);
     }
@@ -503,6 +537,7 @@ struct UiApi::Impl {
         add_layout_windows(windows);
         add_video_windows(windows);
         add_zone_guide_windows(windows);
+        add_neighborhood_poll_window(windows);
         add_fellowship_windows(windows);
         add_story_windows(windows);
         add_journal_windows(windows);
@@ -524,6 +559,7 @@ struct UiApi::Impl {
         host.show_window = [this](std::string_view name) {
             if (StockWindow* w = window(name)) w->set_shown(this->host, true);
         };
+        host.window_presented = [this](std::string_view name) { return presents_window(name); };
     }
 
     StockWindow* window(std::string_view name) {
@@ -766,7 +802,10 @@ int Item(lua_State* L) {
 // ok = hs.CanReuseItemRecord(reader) -- whether reader is the stock Item function accepting a private output
 // record. A Lua or hook dispatcher keeps receiving its historical arguments and may return its own table.
 int CanReuseItemRecord(lua_State* L) {
-    lua_pushboolean(L, lua_tocfunction(L, 1) == Item);
+    ui::lua::paint::push_unwrapped(L, 1); // (hs.Item as the windows' recording wraps it)
+    const bool stock = lua_tocfunction(L, -1) == Item;
+    lua_pop(L, 1);
+    lua_pushboolean(L, stock);
     return 1;
 }
 
@@ -813,7 +852,14 @@ int Label(lua_State* L) {
 // (gauge_fill), nil for a normal one.
 int Gauge(lua_State* L) {
     const bool mark_invisibility = lua_isboolean(L, 2) && lua_toboolean(L, 2);
-    GaugeValue g = ui_gauge(Impl::of(L).host, held_int(luaL_checkinteger(L, 1)), mark_invisibility);
+    const int type = held_int(luaL_checkinteger(L, 1));
+    GaugeValue g = ui_gauge(Impl::of(L).host, type, mark_invisibility);
+    switch (type) { // the gauges stock_gauge works out from the clock (the cast bar, the air, memorizing, scribing, a
+    case 7: case 8: case 9: case 10: case 26: case 28: case 29: // discipline, the respawn and combat timers), while
+        if (g.value != -1) ui::lua::paint::note(ui::lua::paint::kVolatile, "Gauge timer"); // they show one: one starts with a packet
+        break;                                                              // or an action
+    default: break;
+    }
     GaugeFill f = gauge_fill(g.value);
     if (f.fill < 0) lua_pushnil(L);
     else lua_pushnumber(L, std::min(f.fill, 1000) / 1000.0);
@@ -845,6 +891,7 @@ int GaugeValues(lua_State* L) {
 int PulsingSong(lua_State* L) {
     const auto& host = Impl::of(L).host;
     const auto* song = host.conn && host.in_game ? host.conn->pulsing_song(net::GameConnection::now_ms()) : nullptr;
+    if (song) ui::lua::paint::note(ui::lua::paint::kVolatile, "PulsingSong pulse"); // it stops pulsing with the clock
     if (!song) {
         lua_pushnil(L);
         return 1;
@@ -1054,7 +1101,7 @@ bool may_replace(std::string_view name, const UiHost& host) {
     static constexpr std::string_view kPackOnly[] = {
         "PluginConsent", "AddonPolicy", "ServerManagement", "ConfirmationDialogBox", "TradeWnd", "GiveWnd", "QuantityWnd",
         "BazaarConfirmationWnd", "GroupInvite", "RespawnWnd", "LargeDialogWindow", "TaskSelectWnd", "LayoutProfilesWindow",
-        "HotbarManagerWindow", "BuffSongBarManagerWindow", "UnitFrameManagerWindow"};
+        "HotbarManagerWindow", "BuffSongBarManagerWindow", "UnitFrameManagerWindow", "ChatWindowManagerWindow"};
     if (!host.trusted_ui && (name == "PluginConsent" || name == "AddonPolicy" || name == "ServerManagement")) return false;
     if (ui::lua::LuaUi::caller_tag().empty()) return true;
     return std::find(std::begin(kPackOnly), std::end(kPackOnly), name) == std::end(kPackOnly);
@@ -1370,6 +1417,7 @@ int push_art(Impl& m, lua_State* L, const ChildArt& a) {
     case ChildArt::None: lua_pushboolean(L, false); return 1;
     case ChildArt::Image: push_cell(L, a.cell); return 5;
     case ChildArt::Anim:
+        ui::lua::paint::note(ui::lua::paint::kVolatile, "ChildArt animation"); // (its frames move with the clock)
         if (auto cell = m.host.textures ? m.host.textures->animation(a.anim) : std::nullopt) {
             push_cell(L, *cell);
             return 5;
@@ -1470,6 +1518,7 @@ int GemInfo(lua_State* L) {
     plugin::set_string_field(L, "tooltip", c.tooltip ? c.tooltip->c_str() : ""); // (no new string while unchanged)
     lua_pushinteger(L, c.gem_overlay ? static_cast<lua_Integer>(c.cool_down_left) : 0);
     lua_setfield(L, -2, "left");
+    if (c.gem_overlay) ui::lua::paint::note(ui::lua::paint::kVolatile, "GemInfo recast"); // a recast's shading moves with the clock
     set_art_fields(L, push_art(m, L, c.spellicon));
     const std::array<float, 4> t = c.gem_tint.value_or(std::array<float, 4>{1, 1, 1, 1});
     set_number(L, "tintR", t[0]);
@@ -1550,11 +1599,12 @@ int ItemPreview(lua_State* L) {
 }
 
 // texture = hs.ItemPreviewImage(w, h [, view])   -- the preview's 3D view for this frame at w x h pixels (draw it
-// with ui.DrawImage / ui.Image, u and v 0..1), nil while there is nothing to show; view "marketplace" is the
-// marketplace window's preview, anything else the object preview window's
+// with ui.DrawImage / ui.Image, u and v 0..1), nil while there is nothing to show. Use "marketplace" for the
+// marketplace preview, "armor_dye" for the draft on the local character, or omit the view for the object preview.
 int preview_view(lua_State* L, int arg) {
-    const char* v = luaL_optstring(L, arg, "");
-    return std::string_view(v) == "marketplace" ? 1 : 0;
+    const std::string_view view = luaL_optstring(L, arg, "");
+    if (view == "armor_dye") return UiHost::kArmorDyePreviewView;
+    return view == "marketplace" ? 1 : 0;
 }
 
 int ItemPreviewImage(lua_State* L) {
@@ -1628,6 +1678,15 @@ int BuffSlot(lua_State* L) {
     if (!b) {
         lua_pushnil(L);
         return 1;
+    }
+    // The fade under 19 s moves every frame; a countdown changes its seconds once a second, and under a minute its
+    // bar every frame: drawn again on the clock's next whole second, and under a minute its next quarter second, a step
+    // a bar shows as smooth (paint::note_redraw_in, buff_redraw_in). On the clock's seconds, not each buff's own: every
+    // buff in a tray is drawn on the same refreshes, so the tray wakes the HUD once a second, not once per buff.
+    if (b->fade < 1.0f) {
+        ui::lua::paint::note(ui::lua::paint::kVolatile, "BuffSlot fade");
+    } else if (b->ms_left >= 0) {
+        ui::lua::paint::note_redraw_in(buff_redraw_in(b->ms_left, std::chrono::steady_clock::now()));
     }
     lua_pushinteger(L, b->spell);
     lua_pushinteger(L, b->ms_left);
@@ -1896,7 +1955,7 @@ int HotBarFlushLayout(lua_State* L) {
         return 1;
     }
     model.store_visibility();
-    lua_pushboolean(L, !model.layout.dirty() || model.layout.save());
+    lua_pushboolean(L, model.layout.save_now());
     return 1;
 }
 
@@ -2841,7 +2900,7 @@ int SetSlider(lua_State* L) {
 // DrawQuantity writes a stack's count in a dark box at its bottom right.
 int CursorAttachment(lua_State* L) {
     auto& m = Impl::of(L);
-    map_entry(m.replaced_at, std::string_view("CursorAttachment")) = m.ui_frame;
+    m.note_replaced("CursorAttachment");
     const net::Item* held = m.host.conn && m.host.in_game ? m.host.conn->inventory().cursor() : nullptr;
     auto icon = held && m.host.textures ? m.host.textures->item_icon(held->icon) : std::nullopt;
     const game::HotButton* button = !held && m.host.in_game && m.host.cursor_button ? &*m.host.cursor_button : nullptr;
@@ -2996,6 +3055,8 @@ int CascadeClick(lua_State* L) {
             if (StockWindow* w = m.window("BuffSongBarManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd == kMenuUnitFrameManager) {
         if (StockWindow* w = m.window("UnitFrameManagerWindow")) w->set_shown(m.host, true);
+    } else if (cmd && *cmd == kMenuChatWindowManager) {
+        if (StockWindow* w = m.window("ChatWindowManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd >= kMenuPluginFirst) { // a plugin's entry: its command line, as the plugin
         run_plugin_menu(m.host, static_cast<std::size_t>(*cmd - kMenuPluginFirst));
     } else if (cmd && m.host.run_command) m.host.run_command(*cmd);
@@ -3011,6 +3072,13 @@ int CascadeHover(lua_State* L) {
 int CascadeClose(lua_State* L) {
     Impl::of(L).cascade.close();
     return 0;
+}
+
+// open = hs.CascadeOpen()   -- whether the EQ menu is open (the EQ button pressed): hs.CascadeMenus' answer is empty
+// otherwise, without building the menus
+int CascadeOpen(lua_State* L) {
+    lua_pushboolean(L, Impl::of(L).cascade.open());
+    return 1;
 }
 
 // menus = hs.GameMenus([scale [, width [, row_height [, separator_height]]]])   -- { x, y, w, h, rows }
@@ -3166,13 +3234,19 @@ int ContextMenus(lua_State* L) {
 int TakeWindowMenu(lua_State* L) {
     auto& h = Impl::of(L).host;
     bool yes = !h.window_menu.empty() && h.window_menu == luaL_checkstring(L, 1);
-    if (yes) h.window_menu.clear();
+    if (yes) {
+        h.window_menu.clear();
+        ui::lua::paint::note(ui::lua::paint::kEffect, "TakeWindowMenu taken"); // (a right click's request: taken on an input's repaint)
+    }
     lua_pushboolean(L, yes);
     return 1;
 }
 // yes = hs.TakeCloseTopWindow()   -- the close-top-window key (Escape) went down this frame and is the caller's (once)
 int TakeCloseTopWindow(lua_State* L) {
-    lua_pushboolean(L, std::exchange(Impl::of(L).host.close_top_window, false));
+    const bool took = std::exchange(Impl::of(L).host.close_top_window, false);
+    // A press is waiting only on a repaint that draws every window (HudPaintReason::GameRequest); taking it closes one.
+    if (took) ui::lua::paint::note(ui::lua::paint::kEffect, "TakeCloseTopWindow taken");
+    lua_pushboolean(L, took);
     return 1;
 }
 int ReturnFalse(lua_State* L) {
@@ -3374,6 +3448,7 @@ UiApi::UiApi(UiHost& host) : impl_(std::make_unique<Impl>(host)) {
 UiApi::~UiApi() {
     UiHost& h = impl_->host;
     chat_host_gone(h, impl_->layout);
+    h.chat_bubble_settings.detach();
     // The handlers the windows installed on the host reach into this object: the host outlives it (a /loadskin).
     h.open_social_editor = nullptr;
     h.open_help = nullptr;
@@ -3382,6 +3457,7 @@ UiApi::~UiApi() {
     h.show_tip_of_day = nullptr;
     h.activate_tip = nullptr;
     h.show_window = nullptr;
+    h.window_presented = nullptr;
 }
 
 void UiApi::begin_frame(bool has_ui_frame) {
@@ -3389,12 +3465,23 @@ void UiApi::begin_frame(bool has_ui_frame) {
     ++m.frame;
     if (has_ui_frame) ++m.ui_frame;
     m.host.hot_range_check = false;
+    // Its parts timed on their own (the performance window's Frame sections), within "hs api begin_frame".
+    core::frame_sections::Lap lap;
     if (m.reload_layout) { // a copied layout (__CopyLayout's unk_ApplyWindowPositions)
         m.reload_layout = false;
         load_layout(m.layout_defaults, m.layout_file, m.layout_seed);
         if (std::exchange(m.layout_profile_reloading, false)) ++m.layout_profile_generation;
     }
-    for (auto& w : m.windows) w->frame(m.host);
+    lap.mark("hs api: layout reload");
+    for (auto& w : m.windows) {
+        // Each window's own time, named, when it took more than 0.1 ms (the slow ones, without a row for every
+        // window every frame).
+        const auto start = std::chrono::steady_clock::now();
+        w->frame(m.host);
+        const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (ms > 0.1f) core::frame_sections::add(core::frame_sections::intern("hs window frame: " + w->screen()), ms);
+    }
+    lap.mark("hs api: windows' frame");
     if (m.host.in_game) m.context_tips_on_show();
     if (!m.host.in_game) m.host.cursor_button.reset();
     if (has_ui_frame && m.host.cursor_button) {
@@ -3423,6 +3510,7 @@ void UiApi::begin_frame(bool has_ui_frame) {
     } else {
         m.cursor_spell_memorizing = false;
     }
+    lap.mark("hs api: tips and cursor");
     if (!m.layout.loaded()) return;
     // StoreIniInfo / StoreIniVis: what changed since the last frame goes to the file, written at most every 2 s.
     // Not against a screen that is not there (minimized: 0 x 0), which would put every place off the screen.
@@ -3438,7 +3526,9 @@ void UiApi::begin_frame(bool has_ui_frame) {
         m.layout.store(m.ini_info(name), place.first, static_cast<int>(ds.x), static_cast<int>(ds.y), place.second);
     m.last_place.clear();
     m.store_visibility();
+    lap.mark("hs api: layout store");
     m.layout.save_if_due(std::chrono::steady_clock::now());
+    lap.mark("hs api: layout save");
 }
 
 void UiApi::load_layout(const std::filesystem::path& defaults, const std::filesystem::path& file,
@@ -3447,6 +3537,8 @@ void UiApi::load_layout(const std::filesystem::path& defaults, const std::filesy
     m.lists_changed();
     m.layout.save();
     m.layout.load(defaults, file, seed);
+    if (!file.empty()) m.host.chat_bubble_settings.load(m.layout);
+    else m.host.chat_bubble_settings.detach();
     m.layout_defaults = defaults, m.layout_file = file, m.layout_seed = seed;
     m.last_place.clear();
     m.last_shown.clear();
@@ -3465,7 +3557,7 @@ void UiApi::load_layout(const std::filesystem::path& defaults, const std::filesy
 
 bool UiApi::save_layout() {
     impl_->store_visibility();
-    return !impl_->layout.dirty() || impl_->layout.save();
+    return impl_->layout.save_now();
 }
 
 std::string UiApi::character_layout_settings() const {
@@ -3487,6 +3579,7 @@ void UiApi::clear_layout_profile_undo() {
     show("HotbarManagerWindow", false);
     show("BuffSongBarManagerWindow", false);
     show("UnitFrameManagerWindow", false);
+    show("ChatWindowManagerWindow", false);
 }
 
 const std::filesystem::path& UiApi::layout_file() const { return impl_->layout_file; }
@@ -3691,10 +3784,20 @@ bool UiApi::activate_tip_of_day(bool force) {
     return w && w->activate(impl_->host, force ? -1 + kTipForce : -1);
 }
 
+void UiApi::window_painted(std::string_view window, bool kept) {
+    auto r = impl_->replacers.find(window);
+    if (r == impl_->replacers.end()) return;
+    r->second.frame = impl_->ui_frame; // (this frame's draw: an ask it makes adds to the list, not starts it again)
+    if (!kept) {
+        r->second.screens.clear(); // (a live draw that asks for nothing replaces nothing)
+        return;
+    }
+    for (const std::string& screen : r->second.screens)
+        if (auto it = impl_->replaced_at.find(screen); it != impl_->replaced_at.end()) it->second = impl_->ui_frame;
+}
+
 bool UiApi::replaces(std::string_view screen) const {
-    if (impl_->host.keep_cpp_windows) return false;
-    auto it = impl_->replaced_at.find(screen);
-    return it != impl_->replaced_at.end() && impl_->ui_frame - it->second <= 2;
+    return !impl_->host.keep_cpp_windows && impl_->presents_window(screen);
 }
 
 bool UiApi::shown(std::string_view screen) const {
@@ -3788,6 +3891,135 @@ int NameplateUnregister(lua_State* L) { return call_nameplate_method(L); }
 // Size is 4..256; font 0 is the nameplate font and 1..6 selects a host UI font.
 int NameplateMeasureText(lua_State* L) { return call_nameplate_method(L); }
 
+namespace {
+
+// An hs.UI facade path ("UI.inventory.Item") as its flat binding ("Item"); any other path as it is.
+std::string_view hs_binding(std::string_view path) {
+    if (!path.starts_with("UI.")) return path;
+    const std::string_view rest = path.substr(3);
+    const auto dot = rest.find('.');
+    if (dot == std::string_view::npos) return path;
+    for (const UiApiEntry& entry : ui_api_entries())
+        if (entry.module == rest.substr(0, dot) && entry.member == rest.substr(dot + 1)) return entry.binding;
+    return path;
+}
+
+// The hs calls a window may be kept with (ui/lua/window_replay.h): side-effect free reads of state that changes only
+// through a game packet, a packet sent, a chat line, a script's action or a movement (kMotion: the player's or its
+// target's; kSpawnMotion: any spawn's). An answer that moves with the clock says when (paint::note_redraw_in); the
+// windows' redraw every 3 to 5 s (kMaxReplayAge) covers what none of this catches.
+// hs.Item and the slot readers mark themselves Volatile while a recast shades the slot (set_item_cool_down).
+// Everything not listed is Volatile, the old every-refresh drawing.
+std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding) {
+    using namespace ui::lua::paint;
+    // The reads of the chat alone (core/ui_revision.h Source::Chat): a chat line draws these windows again, and only
+    // these.
+    // ChatInfo (a window's font, the active window, its default channel, scrollbar, Always Chat Here) and the chat
+    // settings change only by chat actions and commands, which bump Ui themselves. ChatPage takes the Page Up / Page
+    // Down key's request, and ChatTakeFocus the keyboard's (a chat key, a tell menu, a name link, Link All): each
+    // bumps Chat as it is made. (ChatHistory steps through the lines sent: an action.)
+    static constexpr std::string_view kChatReads[] = {"ChatText",        "ChatWindows",    "ChatTimestamps",
+                                                      "ChatInfo",        "ChatFontFace",   "ChatFilters",
+                                                      "ChatFilterGroups", "ChatTextFilters", "ChatDefaultChannels",
+                                                      "ChatTellWindows", "ChatHitModes",    "ChatPage",
+                                                      "ChatTakeFocus"};
+    for (std::string_view name : kChatReads)
+        if (binding == name) return static_cast<Classes>(kGame | kAreaChat);
+    if (binding == "ChatManagerState" || binding == "ChatManagerFilters")
+        return static_cast<Classes>(kGame | kAreaChat | kAreaOther);
+    if (binding == "ChatManagerPreview") return static_cast<Classes>(kGame | kAreaChat);
+    if (binding == "ChatBubbleSettings") return static_cast<Classes>(kGame | kAreaOther);
+    // Game reads of neither the player's points nor another spawn's hit points (nor the chat): a fight's hit point
+    // and mana updates leave the windows reading only these kept. The level, the money, the inventory, the options
+    // and the windows' state come with packets that bump every area (GameConnection's bump_for_packet).
+    // MapPolicy and ServerManagementView ask a server plugin for its state (a map policy, a management snapshot),
+    // which it changes on the server's packets; a change it made on its own shows within kMaxReplayAge. ZoneName and
+    // MapZoneShown change with zoning or hs.ShowZoneMap (an action); FindOpen notes an Effect when it opens or closes
+    // Find. Map, Minimap and Server Management read these before checking that they are shown.
+    static constexpr std::string_view kOtherReads[] = {
+        "MapPolicy", "ServerManagementView", "ZoneName", "MapZoneShown", "FindOpen", "CascadeOpen",
+        // The vanilla maps' switch (/mapfilter, the server's [map]); the game clock in its minutes, 3 s apart, which asks
+        // for the next one's redraw itself (GameTime).
+        "MapVanilla", "GameTime",
+        "InGame", "UiReady", "GameState", "SlotName", "ClassName", "ClassNamesRevision", "Money", "AltCurrencies",
+        "HasSlot", "CanReuseItemRecord", "Item", "SlotItem", "BagSlotItem", "BagInfo", "InventorySpace",
+        "ItemsRevision", "ItemIcon", "UiTexture", "UiImage", "UiInterfaceImage", "UiInterfaceImageByHash",
+        "SpellIcon", "Option", "OptionChoices", "UiIni", "TasksRevision", "HotBarSettingsRevision",
+        "LayoutProfilesGeneration", "Achievement", "Achievements", "ItemExpTransfer", "PluginConsent", "AddonPolicy",
+        "TakeCloseTopWindow", "TakeWindowMenu", "CursorCoin", "Parcels", "ItemPreview", "RewardSelection",
+        "CascadeMenus", "GameMenus", "HotBarPaging", "BoxLaunch", "LuaSocialEditRequest",
+        // Whether the game has a window up, and its title and page: opened and closed by input, a command, an hs
+        // call that acts or a packet; never by hit points. hs.ReplaceWindow, hs.CursorAttachment and the pre-game
+        // screens stamp the UI frame, which a kept window's stamps follow (UiApi::window_painted,
+        // ScreenReplacements::note).
+        "WindowShown", "WindowTitle", "TabPage", "ReplaceWindow", "CursorAttachment", "LoginScreen",
+        "CharacterSelect", "ServerSelect", "CharacterCreate",
+        // The hot bars' own: a hot button on the cursor (picked up and dropped by a click, which repaints, or an hs
+        // call that acts; while one is held the HUD repaints every frame), the frame's range check (a flag for the
+        // window's own PageInfo calls), the bars' settings and key bindings (changed by an action or a command).
+        "HoldingButton", "HotBarCheckRange", "HotBarSetting", "HotbarBindings"};
+    for (std::string_view name : kOtherReads)
+        if (binding == name) return static_cast<Classes>(kGame | kAreaOther);
+    static constexpr std::string_view kGameReads[] = {
+        "InGame", "UiReady", "GameState", "Name", "SlotName", "ClassName", "ClassNamesRevision", "Money",
+        "AltCurrencies", "HasSlot", "CanReuseItemRecord", "Item", "SlotItem", "BagSlotItem", "BagInfo",
+        "InventorySpace", "ItemsRevision", "ItemIcon", "UiTexture", "UiImage", "UiInterfaceImage",
+        "UiInterfaceImageByHash", "SpellIcon", "Option", "OptionChoices", "UiIni", "WindowShown", "ChildShown",
+        "WindowTitle", "TabPage", "TasksRevision", "HotBarSettingsRevision", "LayoutProfilesGeneration",
+        "Achievement", "ItemExpTransfer",
+        // hs.Gauge marks the gauges worked out from the clock Volatile itself (Gauge).
+        "Gauge",
+        // Up only with the HUD cache off (HudCacheInputs::modal), or a failed add-on check's notice.
+        "PluginConsent", "AddonPolicy",
+        // Mark themselves an Effect when they take the press or the right click (TakeCloseTopWindow, TakeWindowMenu).
+        "TakeCloseTopWindow", "TakeWindowMenu",
+        // Volatile while a song pulses or a gem's recast shades it (PulsingSong, GemInfo); the coins on the cursor.
+        "PulsingSong", "GemInfo", "CursorCoin",
+        // A merchant's parcels: from its packets.
+        "Parcels",
+        // The connection's models (packets), and the UI's own state changed by input, a command (Hooks::command bumps
+        // the Ui revision) or an hs call that acts: the achievements, the item preview and reward windows, the EQ
+        // menu and the game menus, the group's and pets' gauges, the hot bars' paging and its context (modifiers are
+        // input; combat, the pet and the target come with packets), the chat windows' tabs and their stamp formats,
+        // and the box set being launched (ClientApp::update_box_launch bumps the Game revision when its view changes).
+        "Achievements", "ItemPreview", "RewardSelection", "CascadeMenus", "GameMenus", "GaugeValues", "HotBarPaging",
+        "HotBarContext", "ChatTimestamps", "BoxLaunch",
+        // Volatile while a buff fades or is under a minute (its countdown), a chat tab flashes (BuffSlot, ChatWindows).
+        "BuffSlot", "ChatWindows",
+        // Takes the request: an Effect when there is one (LuaSocialEditRequest).
+        "LuaSocialEditRequest"};
+    // The stock windows' contents and the labels: some show a distance or a location, the player's or to its target
+    // (the target's distance, a spell's range on a hot button): Source::Motion, which other spawns' steps leave.
+    static constexpr std::string_view kMotionReads[] = {
+        "Label", "WindowText", "ChildState", "ChildColor", "ChildTooltip", "ComboInfo", "ChildRect", "WindowClient",
+        // Volatile when it is an animation the UI draws (push_art).
+        "ChildArt",
+        // A hot button: a spell's range to the target moves with either; Volatile while its cool-down runs or for a
+        // Lua social, whose face and run state are its script's (hot_button_info, the hot bar window's hot_button).
+        "HotButton", "HotButtonFace", "HotButtonState", "HotButtonChecked", "HotButtonInfo", "HotButtonPageInfo"};
+    // Every spawn's place too (Source::SpawnMotion): the stock windows' lists (the Tracking list's distances), and the
+    // minimap: the zone's lines, the player and the spawns where they stand, the group, the target, the filter marks
+    // and the path, which move with the spawns or change with packets and commands. The minimap is Volatile while an
+    // add-on's map overlay draws on it (dispatch_map_overlays).
+    static constexpr std::string_view kSpawnMotionReads[] = {"ListInfo", "ListRow", "WindowList", "DrawMinimap"};
+    for (std::string_view name : kGameReads)
+        if (binding == name) return ui::lua::paint::kGame;
+    for (std::string_view name : kMotionReads)
+        if (binding == name) return static_cast<ui::lua::paint::Classes>(ui::lua::paint::kGame | ui::lua::paint::kMotion);
+    for (std::string_view name : kSpawnMotionReads)
+        if (binding == name)
+            return static_cast<ui::lua::paint::Classes>(ui::lua::paint::kGame | ui::lua::paint::kMotion |
+                                                        ui::lua::paint::kSpawnMotion);
+    // Not reads, though they are not in register_functions' kReads: each runs every frame as a window lays out or
+    // takes the frame's request, and changes nothing another window reads.
+    static constexpr std::string_view kPerFrame[] = {"SizeWindow", "HotBarFlushLayout", "WindowPlaced"};
+    for (std::string_view name : kPerFrame)
+        if (binding == name) return ui::lua::paint::kVolatile;
+    return std::nullopt;
+}
+
+} // namespace
+
 void UiApi::register_functions(lua_State* L) {
     // Re-registering on the same state replaces the reserved facade before gating the fresh bindings. Any Lua
     // reference to the old facade keeps its original guarded closures; it must not acquire another set of gates.
@@ -3832,6 +4064,7 @@ void UiApi::register_functions(lua_State* L) {
     lua_pop(L,1);
     lua_pushinteger(L,1);lua_setfield(L,-2,"NameplateCanvasVersion");
     register_chat_api(L, impl_->host);
+    register_chat_bubble_api(L, impl_->host);
     register_modern_chat_tabs(L, impl_->host);
     register_gamepad_api(L, impl_->host);
     register_spellbook_api(L, impl_->host);
@@ -3905,7 +4138,7 @@ void UiApi::register_functions(lua_State* L) {
         {"InventorySpace", InventorySpace}, {"PlaceClick", PlaceClick}, {"BagSlotItem", BagSlotItem}, {"BagSlotClick", BagSlotClick},
         // The EQ button's menu (CascadeMenu.txt) and the windows' context menus (UiHost::menus).
         {"CascadeMenus", CascadeMenus}, {"CascadeClick", CascadeClick}, {"CascadeHover", CascadeHover},
-        {"CascadeClose", CascadeClose}, {"GameMenus", GameMenus}, {"GameMenuClick", GameMenuClick},
+        {"CascadeClose", CascadeClose}, {"CascadeOpen", CascadeOpen}, {"GameMenus", GameMenus}, {"GameMenuClick", GameMenuClick},
         {"GameMenuHover", GameMenuHover}, {"GameMenuClose", GameMenuClose},
         {"WindowContextMenu", WindowContextMenu}, {"TakeWindowMenu", TakeWindowMenu},
         {"TakeCloseTopWindow", TakeCloseTopWindow}, {"ContextMenus", ContextMenus},
@@ -3929,7 +4162,7 @@ void UiApi::register_functions(lua_State* L) {
         "ChildColor", "TabPage", "ItemPreview",
         "ChildTooltip", "DebugScreens", "ChildUnder", "VoiceChat", "ChildRect", "WindowClient", "CursorAttachment",
         "DebugTree", "ComboInfo", "Option", "UiIni", "OptionChoices", "PlaySoundTest", "BagInfo", "Parcels", "FindItems",
-        "InventorySpace", "BagSlotItem", "CascadeMenus", "GameMenus", "ContextMenus", "ItemJob", "InterfaceList", "InterfaceLoadBase", "InterfaceLoadData", "InterfaceStatus",
+        "InventorySpace", "BagSlotItem", "CascadeMenus", "CascadeOpen", "GameMenus", "ContextMenus", "ItemJob", "InterfaceList", "InterfaceLoadBase", "InterfaceLoadData", "InterfaceStatus",
         "LayoutProfilesCanUndo", "LayoutProfilesGeneration", "LayoutProfilesList", "LayoutProfilesPreview"};
     auto changes_lists = [](lua_State* L2) -> int {
         Impl::of(L2).lists_changed();
@@ -3956,6 +4189,27 @@ void UiApi::register_functions(lua_State* L) {
     gate_ui_calls(L);
     for(const char* name:{"NameplateRegister","NameplateUnregister","NameplateMeasureText","UiHookRegister","UiHookRemove","UiHookList","ExtensionRegisterAction","ExtensionRegisterSection","MapOverlayRegister"}){lua_getfield(L,-1,name);ui::lua::LuaUi::source_generation_function(L,-1);lua_pop(L,1);}
     register_ui_api(L);
+    // Last, over the gates and the hs.UI facade: what each window's draw reads, for the cached HUD
+    // (ui/lua/paint_tracking.h). The functions above that are not reads act: a window calling one draws every time,
+    // and the others draw again after it.
+    ui::lua::paint::track_table(L, -1, [](std::string_view path) {
+        const std::string_view binding = hs_binding(path);
+        if (const auto classes = hs_read_classes(binding)) return *classes;
+        for (std::size_t i = 0; fns[i].name; ++i)
+            if (binding == fns[i].name)
+                return std::ranges::find(kReads, binding) != std::end(kReads) ? ui::lua::paint::kVolatile
+                                                                               : ui::lua::paint::kEffect;
+        return ui::lua::paint::kVolatile;
+    });
+    // The registrations a plugin's view binds to its owner know them by value (LuaUi::source_generation_function):
+    // their wrappers too.
+    for(const char* name:{"NameplateRegister","NameplateUnregister","NameplateMeasureText","UiHookRegister","UiHookRemove","UiHookList","ExtensionRegisterAction","ExtensionRegisterSection","MapOverlayRegister"}){lua_getfield(L,-1,name);ui::lua::LuaUi::source_generation_function(L,-1);lua_pop(L,1);}
+}
+
+std::chrono::milliseconds buff_redraw_in(std::int64_t ms_left, std::chrono::steady_clock::time_point now) {
+    const std::int64_t step = ms_left < 60000 ? 250 : 1000;
+    const std::int64_t at = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    return std::chrono::milliseconds(step - at % step);
 }
 
 } // namespace hailstone::app

@@ -13,6 +13,7 @@
 // membership packets, tributes, OP_XTargetResponse, doors and objects, the NMS character sets, character creation,
 // and the chat server's own protocol (the UCS socket only records what arrives).
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -47,6 +48,7 @@ struct MockCharacter {
     std::uint16_t zone_id = 2;
     std::uint32_t hp = 4321, max_hp = 5000, mana = 1234, endurance = 777;
     std::vector<net::Item> inventory; // sent as OP_CharInventory
+    std::array<std::uint32_t, 4> crystals{}; // current and career counts for radiant, then ebon
 };
 
 struct MockZone {
@@ -109,6 +111,8 @@ public:
     bool login_token_mode = false;
     int handshake_requests = 0;
     int login_requests = 0;
+    int play_requests = 0;
+    std::size_t kick_request_size = 0;
     std::vector<net::AppPacket> world_log;  // every application packet the world server received, in order
     std::vector<net::AppPacket> zone_log;
     std::vector<net::AppPacket> ucs_log;

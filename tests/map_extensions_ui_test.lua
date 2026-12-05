@@ -54,6 +54,8 @@ local function rig(pack)
  end
  local windows={Shown=function(screen)check(screen=="MapViewWnd","Only map visibility is queried");return s.shown end,
   Show=function(screen,value)if screen=="MapViewWnd"then s.shown=value end;return mapAction("ShowWindow",screen,value)end,
+  ListInfo=function(screen,id)equal(screen,"FindLocationWnd");equal(id,"FLW_FindLocationList");return 0 end,
+  ChildState=function(screen,id)equal(screen,"ZoneGuideWnd");equal(id,"ZGW_DataAvailable");return false end,
   ComboInfo=function(screen,id)checkPackCombo(screen,id);return s.mapPacks,s.mapPack end,
   ComboSelect=function(screen,id,index)
    checkPackCombo(screen,id);check(s.mapPacks[index+1],"Map pack index is zero-based")
@@ -121,7 +123,7 @@ local function rig(pack)
  ui={Mouse={Left=0,Right=1},ButtonFlags={EnableNav=1},StyleVar={FramePadding=1,ItemSpacing=2},WindowFlags={AlwaysAutoResize=1,NoSavedSettings=2},
   Cond={Always=1,Appearing=2},InputTextFlags={EnterReturnsTrue=1,AutoSelectAll=2}}
  ui.window=function(name,body)s.windows[name]=body end
- ui.GetFrameCount=function()return s.frame end;ui.GetTime=function()return s.time end
+ ui.GetFrameCount=function()return s.frame end;ui.MemoFrame=ui.GetFrameCount;ui.GetTime=function()return s.time end
  ui.GetSetting=function(key,fallback)return s.settings[key]or fallback or""end
  ui.SetSetting=function(key,value)s.settings[key]=tostring(value);s.writes[#s.writes+1]={key,value};return true end
  ui.GetCursorScreenPos=function()return s.x,s.y end;ui.SetCursorScreenPos=function(x,y)s.x,s.y=x,y end
@@ -214,11 +216,12 @@ local function rig(pack)
   current=function()return nil end,selected=function()return nil end}
  local E,MC
  GPSTATE={drawn={},closeAsked={},padSettleUntil=0}
+ local frameShared=originalDofile(CLIENT_ROOT.."/ui/modern/lib/frame_shared.lua")
  dofile=function(path)
   if path=="lib/extensions.lua"then E=E or originalDofile(CLIENT_ROOT.."/ui/"..pack.."/"..path);return E end
   if path=="lib/map_controls.lua"then MC=MC or originalDofile(CLIENT_ROOT.."/ui/"..pack.."/"..path);return MC end
   local helpers={["lib/theme.lua"]=theme,["lib/hud.lua"]=hud,["lib/window.lua"]=window,["lib/pad.lua"]=pad,
-    ["lib/atlas.lua"]=atlas,["lib/find.lua"]=FL}
+    ["lib/atlas.lua"]=atlas,["lib/find.lua"]=FL,["lib/frame_shared.lua"]=frameShared,["lib/widgets.lua"]={}}
   return assert(helpers[path],"Unexpected helper "..path)
  end
  s.api=api;s.extensions=dofile("lib/extensions.lua");s.controls=dofile("lib/map_controls.lua")

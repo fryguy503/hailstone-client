@@ -3,6 +3,7 @@
 #include "core/ascii_case.h"
 #include "core/byte_io.h"
 #include "net/packet_io.h"
+#include "net/zone_packets.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -23,6 +24,40 @@ std::size_t pad_to(ByteWriter& w, std::size_t size) {
 }
 
 } // namespace
+
+std::optional<std::string> decode_chat_notice_text(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) { return r.cstring(); });
+}
+
+std::optional<std::int32_t> decode_party_experience_notice(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        r.skip(4);
+        return r.le<std::int32_t>();
+    });
+}
+
+std::optional<ActorChatText> decode_actor_chat_text(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        ActorChatText v;
+        v.actor_id = r.le<std::uint32_t>();
+        v.text = r.cstring();
+        return v;
+    });
+}
+
+std::optional<MultilineChat> decode_multiline_chat(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        MultilineChat v;
+        r.skip(4);
+        v.string_id = r.le<std::uint32_t>();
+        while (!r.empty() && v.args.size() < 9) {
+            auto arg = r.cstring();
+            if (arg.empty() && r.empty()) break;
+            v.args.push_back(std::move(arg));
+        }
+        return v;
+    });
+}
 
 // ---------------------------------------------------------------- /who
 
@@ -521,7 +556,7 @@ AppPacket encode(const GuildMemberList& v) {
         w.be<std::uint16_t>(m.zone_instance);
         w.be<std::uint16_t>(m.zone_id);
         w.be<std::uint32_t>(1);
-        w.be<std::uint32_t>(0);
+        w.be<std::uint32_t>(m.offline_mode ? 1 : 0);
     }
     return make_packet(Op::GuildMemberList, std::move(w));
 }
@@ -549,7 +584,8 @@ std::optional<GuildMemberList> decode_guild_member_list(const AppPacket& p) {
             m.public_note = r.cstring();
             m.zone_instance = r.be<std::uint16_t>();
             m.zone_id = r.be<std::uint16_t>();
-            r.skip(8);
+            r.skip(4);
+            m.offline_mode = r.be<std::uint32_t>() == 1;
             v.members.push_back(std::move(m));
         }
         return v;
@@ -565,6 +601,46 @@ std::optional<GuildMemberUpdate> decode_guild_member_update(const AppPacket& p) 
         v.zone_id = r.le<std::uint16_t>();
         v.instance_id = r.le<std::uint16_t>();
         v.last_seen = r.le<std::uint32_t>();
+        if (r.remaining() >= 4) v.offline_mode = r.le<std::uint32_t>() == 1;
+        return v;
+    });
+}
+
+std::optional<GuildDirectoryChange> decode_guild_directory_change(const AppPacket& p) {
+    const Op op = from_wire(p.opcode);
+    if (op != Op::GuildDeleteGuild && op != Op::GuildIdReassignment &&
+        op != Op::GuildRenameGuild && op != Op::GuildDirectoryNameUpdate)
+        return std::nullopt;
+    return decode_with(p, [op](ByteReader& r) {
+        GuildDirectoryChange v;
+        v.guild_id = r.le<std::uint32_t>();
+        if (op == Op::GuildIdReassignment) v.new_id = r.le<std::uint32_t>();
+        if (op == Op::GuildRenameGuild || op == Op::GuildDirectoryNameUpdate) {
+            ByteReader name(r.bytes(std::min<std::size_t>(64, r.remaining())));
+            v.name = name.cstring();
+        }
+        return v;
+    });
+}
+
+std::optional<GuildCreationResult> decode_guild_creation_result(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        GuildCreationResult v;
+        r.skip(68);
+        v.leader = r.fixed_string(64);
+        r.skip(64);
+        v.created = r.le<std::int32_t>() != 0;
+        return v;
+    });
+}
+
+std::optional<GuildNeighborhoodCreated> decode_guild_neighborhood_created(const AppPacket& p) {
+    return decode_with(p, [](ByteReader& r) {
+        GuildNeighborhoodCreated v;
+        v.guild_id = r.le<std::uint32_t>();
+        v.creator = r.fixed_string(64);
+        ByteReader neighborhood(r.bytes(std::min<std::size_t>(64, r.remaining())));
+        v.neighborhood = neighborhood.cstring();
         return v;
     });
 }
@@ -694,8 +770,22 @@ std::optional<GuildWarPeace> decode_guild_war_peace(const AppPacket& p) {
         v.name = r.fixed_string(64);
         v.guild_id = r.le<std::uint32_t>();
         v.days = r.le<std::int32_t>();
+        v.result = r.le<std::int32_t>();
         return v;
     });
+}
+
+std::optional<AppPacket> answer_guild_war_peace(const AppPacket& offer, const std::string& member, bool accepted) {
+    const Op op = from_wire(offer.opcode);
+    if ((op != Op::GuildWar && op != Op::GuildPeace) || offer.data.size() < kGuildWarSize) return std::nullopt;
+    ByteReader r(offer.data);
+    ByteWriter w;
+    w.bytes(r.bytes(64));
+    name64(w, member);
+    r.skip(64);
+    w.bytes(r.bytes(8));
+    w.le<std::int32_t>(accepted ? 0 : -2);
+    return make_packet(op == Op::GuildWar ? Op::GuildWarResult : Op::GuildPeaceResult, std::move(w));
 }
 
 // ---------------------------------------------------------------- raids
@@ -934,6 +1024,39 @@ AppPacket encode(const std::vector<LFGuildPlayerMatch>& v) {
         detail::write_cstring(w, e.comment);
     }
     return make_packet(Op::LFGuild, std::move(w));
+}
+
+std::optional<ChatCopyControl> decode_chat_copy_control(const AppPacket& p) {
+    const bool request = p.opcode == kOpChatCopyRequest;
+    if ((!request && p.opcode != kOpChatCopyCancel) ||
+        p.data.size() < (request ? 66u : 2u) || p.data.size() > (request ? 128u : 64u)) return std::nullopt;
+    return detail::decode_with(p, [&](ByteReader& r) {
+        auto read_name = [&r](std::size_t width) {
+            auto name = r.fixed_string(width);
+            if (name.empty() || name.size() == width) throw std::out_of_range("Invalid chat copy name");
+            return name;
+        };
+        ChatCopyControl control;
+        control.character = read_name(request ? 64 : r.remaining());
+        if (request) {
+            control.recipient = read_name(r.remaining());
+            constexpr std::string_view name_chars =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._'-";
+            if (control.recipient.find_first_not_of(name_chars) != std::string::npos)
+                throw std::out_of_range("Invalid chat copy recipient");
+        }
+        return control;
+    });
+}
+
+AppPacket encode_chat_copy_line(std::string_view recipient, std::string_view target, std::string_view sender,
+                                std::uint32_t channel, std::string_view text) {
+    ByteWriter w;
+    for (auto name : {recipient, target, sender}) w.fixed_string(name.substr(0, 63), 64);
+    w.le(channel);
+    detail::write_cstring(w, text.substr(0, kChannelMessageMaxText));
+    w.zeros(4);
+    return AppPacket(kOpChatCopyLine, w.take());
 }
 
 AppPacket encode(const std::vector<LFGuildGuildMatch>& v) {

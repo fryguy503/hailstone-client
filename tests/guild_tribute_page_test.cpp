@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <imgui.h>
 #include <lua.hpp>
@@ -627,4 +628,94 @@ TEST_CASE("tribute masters preview the held item's favor separately from the don
         CHECK(preview() == (guild ? "0" : "11"));
         CHECK(receipt() == (guild ? "149" : "59"));
     }
+}
+
+
+TEST_CASE("personal and guild tribute controls work during the camp countdown until logout") {
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    const auto me = static_cast<std::uint16_t>(server.config.own_spawn_id);
+    net::TributeSettings personal;
+    personal.tributes[0] = 71;
+    net::GuildTributeActive guild;
+    guild.guild_id = 3;
+    guild.tributes[0] = 72;
+    server.zone.send_reliable(net::encode(net::SpawnAppearance{me, 22, 3}));
+    server.zone.send_reliable(net::encode(net::SpawnAppearance{me, 23, 5}));
+    server.zone.send_reliable(net::encode(personal));
+    server.zone.send_reliable(net::encode(guild));
+    REQUIRE(rig.until([&] {
+        return conn.guild().rank == 5 && conn.tribute().settings.tributes[0] == 71 &&
+               conn.guild_tribute().active.tributes[0] == 72;
+    }));
+
+    conn.camp();
+    REQUIRE(conn.state() == net::ConnectionState::Camping);
+    REQUIRE(rig.until([&] { return server.camp_requests == 1; }));
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    constexpr auto window = "TributeBenefitWnd";
+    const auto count = [&](net::Op op) { return MockEqServer::count(server.zone_log, op); };
+    REQUIRE(api.show_window(window, true));
+    REQUIRE(api.window_shown(window));
+    CHECK(api.child_state(window, "ActivateButton") == true);
+    CHECK(api.child_state(window, "GuildActivateButton") == false);
+    REQUIRE(api.click_child(window, "GuildActivateButton")); // rank 5 has not received the permission yet
+    REQUIRE(api.click_child(window, "ActivateButton"));
+    REQUIRE(rig.until([&] { return count(net::Op::TributeToggle) == 1; }));
+    CHECK(count(net::Op::GuildTributeToggleReq) == 0);
+    CHECK_FALSE(conn.tribute().settings.active); // requests do not activate the benefits locally
+
+    personal.active = true;
+    server.zone.send_reliable(net::encode(personal));
+    server.zone.send_reliable(net::encode_guild_rank_permission(5, 23, true));
+    REQUIRE(rig.until([&] { return conn.tribute().settings.active && conn.can_change_guild_tribute(); }));
+    CHECK(api.child_state(window, "GuildActivateButton") == true);
+    REQUIRE(app::run_notify_command(host, &api, "TBW_PersonalPage TBWP_ActivateButton leftmouseup"));
+    REQUIRE(api.click_child(window, "GuildActivateButton"));
+    REQUIRE(rig.until([&] { return count(net::Op::TributeToggle) == 2 && count(net::Op::GuildTributeToggleReq) == 1; }));
+    CHECK_FALSE(conn.guild_tribute().active.enabled);
+    guild.enabled = true;
+    server.zone.send_reliable(net::encode(guild, net::Op::GuildTributeToggleReply));
+    REQUIRE(rig.until([&] { return conn.guild_tribute().active.enabled; }));
+    REQUIRE(api.click_child(window, "GuildActivateButton"));
+    REQUIRE(api.click_child(window, "OptOutButton"));
+    REQUIRE(api.list_rows(window, "ActiveBenefitList").size() == 1);
+    REQUIRE(api.list_rows(window, "GuildBenefitList").size() == 1);
+    REQUIRE(api.click_list(window, "ActiveBenefitList", 0, 0));
+    REQUIRE(api.click_list(window, "GuildBenefitList", 0, 0));
+    REQUIRE(rig.until([&] {
+        return count(net::Op::GuildTributeToggleReq) == 2 && count(net::Op::GuildOptInOut) == 1 &&
+               count(net::Op::SelectTribute) == 1 && count(net::Op::GuildSelectTribute) == 1;
+    }));
+    CHECK(conn.state() == net::ConnectionState::Camping);
+    CHECK(server.logouts == 0);
+    for (const auto op : {net::Op::TributeToggle, net::Op::GuildTributeToggleReq}) {
+        std::vector<std::uint32_t> requested;
+        for (const auto& packet : server.zone_log) if (net::is_op(packet, op)) {
+            ByteReader reader(packet.data);
+            requested.push_back(reader.le<std::uint32_t>());
+        }
+        CHECK(requested == std::vector<std::uint32_t>{1, 0});
+    }
+
+    server.drop_on_logout = false;
+    conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    CHECK(api.child_state(window, "ActivateButton") == false);
+    CHECK(api.child_state(window, "GuildActivateButton") == false);
+    CHECK(api.child_state(window, "OptOutButton") == false);
+    REQUIRE(api.click_child(window, "ActivateButton"));
+    REQUIRE(api.click_child(window, "GuildActivateButton"));
+    REQUIRE(api.click_child(window, "OptOutButton"));
+    conn.send_zone_packet(net::encode_random_request(1, 1)); // fence the disabled clicks while the link is still open
+    REQUIRE(rig.until([&] { return count(net::Op::RandomReq) == 1; }));
+    CHECK(count(net::Op::TributeToggle) == 2);
+    CHECK(count(net::Op::GuildTributeToggleReq) == 2);
+    CHECK(count(net::Op::GuildOptInOut) == 1);
 }

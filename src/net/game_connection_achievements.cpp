@@ -46,13 +46,13 @@ void GameConnection::show_achievements(bool show) {
 }
 void GameConnection::close_achievement_detail() { achievements_.close_detail(); }
 void GameConnection::reopen_achievement_detail() {
-    if (state_ != ConnectionState::InZone || zone_change_pending_ || !achievements_.selection()) return;
+    if (!in_zone_before_exit() || zone_change_pending_ || !achievements_.selection()) return;
     if (achievements_.selection()->source == game::AchievementDetailSource::Link && achievements_.detail_link())
         achievements_.open_link(*achievements_.detail_link());
     else achievements_.open_selection(achievements_.catalog_token(), achievements_.selection()->definition_index);
 }
 bool GameConnection::open_achievement(std::uint64_t token, std::uint32_t index) {
-    return state_ == ConnectionState::InZone && !zone_change_pending_ && own_definition(achievements_, token, index) &&
+    return in_zone_before_exit() && !zone_change_pending_ && own_definition(achievements_, token, index) &&
         achievements_.open_selection(token, index);
 }
 bool GameConnection::request_achievements() {
@@ -103,8 +103,7 @@ void GameConnection::clear_achievement_comparison() {
     achievements_.retire_compare(); achievement_compare_target_.reset();
 }
 bool GameConnection::achievement_link_ready() const {
-    return in_zone() && !zone_change_pending_ && zone_exit_ == ZoneExit::None && zone_session_ &&
-        zone_session_->state() == SessionState::Connected;
+    return reward_request_ready();
 }
 bool GameConnection::inspect_achievement_link(std::string_view metadata) {
     if (!achievement_link_ready() || !achievements_.catalog()) return false;
@@ -198,9 +197,7 @@ void GameConnection::update_achievements() {
 bool GameConnection::handle_achievements(const AppPacket& p) {
     const auto* catalog = achievements_.catalog() ? &*achievements_.catalog() : nullptr;
     bool recognized = true, valid = false;
-    const bool active = state_ == ConnectionState::ZoneEntering ||
-        (state_ == ConnectionState::InZone && !zone_change_pending_) ||
-        (state_ == ConnectionState::Camping && p.opcode == kOpAchievementInspect && achievement_link_ready());
+    const bool active = state_ == ConnectionState::ZoneEntering || (in_zone_before_exit() && !zone_change_pending_);
     if (p.opcode == to_wire(Op::GuildUpdate)) {
         if (active) if (auto decoded = decode_achievement_guild(p, catalog)) {
             const auto* definition = catalog->find(decoded->achievement_id);

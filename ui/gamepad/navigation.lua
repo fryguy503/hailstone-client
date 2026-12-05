@@ -14,6 +14,8 @@ local C = T.C
 
 -- ---------------------------------------------------------------- find (Hailstone's Find window, hs.FindNpcs)
 local findList = { offset = 0 }
+local locations, locationList, showLocations = "FindLocationWnd", "FLW_FindLocationList", false
+local locationRows = {}
 local findKind = 0 -- 0 all, else the index into hs.FindCategories()
 local CATS = API.find.Categories and API.find.Categories() or {}
 local findPolicy, findServerOnly, findPolicyName, findPolicyCustom, findPolicyStock
@@ -73,48 +75,70 @@ ui.window("Find", function()
     local wx, wy = ui.GetWindowPos()
     local bh = T.px(76)
     ui.SetCursorPos(x0 - wx, y0 - wy)
-    local kind = CATS[findKind]
-    if T.button("##findkind", "Showing: " .. (kind and kind[2] or "Everything"), x1 - x0, bh, T.NO_OPTS, pad) then
-      findKind = (findKind + 1) % (#CATS + 1)
-      findList.offset = 0
-    end
-    local rows = shownRows(kind)
-    local top = y0 + bh + T.px(18)
-    if actorGuides and API.find.CurrentTargetPath then
-      ui.SetCursorPos(x0 - wx, top - wy)
-      if T.button("##findtargetpath", "Show path to target", x1 - x0, bh, T.NO_OPTS, pad,
-          not API.find.CurrentTargetPath(false)) and API.find.CurrentTargetPath() then
-        API.find.Open(false)
+    local n = API.windows.ListInfo(locations, locationList) or 0
+    if n == 0 then showLocations = false end
+    local top = y0
+    if n > 0 then
+      if T.button("##findview", showLocations and "Showing: Locations" or "Showing: NPCs",
+                  x1 - x0, bh, T.NO_OPTS, pad) then
+        showLocations = not showLocations
       end
       top = top + bh + T.px(18)
+      ui.SetCursorPos(x0 - wx, top - wy)
     end
-    ui.SetCursorPos(x0 - wx, top - wy)
-    if #rows == 0 then
-      T.font(24)
-      T.draw(x0, top + T.px(10), "Nothing to find here.", C.dim)
-      T.unfont()
-      ui.Dummy(1, 1)
+    if showLocations then
+      M.list(locations, locationList, locationRows, x0, top, x1, y1 - bh - T.px(10), {
+        activate = function(i)
+          API.windows.ListClick(locations, locationList, i - 1, "left")
+          API.windows.ClickChild(locations, "FLW_FindPathButton", "left")
+        end,
+      })
+      ui.SetCursorPos(x0 - wx, y1 - bh - wy)
+      M.button(locations, "FLW_FindPathButton", "Show Path", x1 - x0, bh)
     else
-      local rowH = 70
-      local visible = math.max(1, math.floor((y1 - top + T.px(10)) / T.px(rowH + 10)))
-      local _, th = ui.CalcTextSize("Ag") -- (once for the rows: they draw in the window's font)
-      local focused = W.list("find", findList, #rows, visible, rowH, x1 - x0, function(i, rx0, ry0, rx1, ry1)
-        local r = rows[i]
-        local mid = (ry0 + ry1) / 2
-        T.textIn(rx0 + T.px(20), mid - th, rx1 - T.px(160), mid, r.name, C.text, 0)
-        T.textIn(rx0 + T.px(20), mid, rx1 - T.px(160), mid + th, r.subtitle ~= "" and r.subtitle or r.label, C.dim, 0)
-        T.textIn(rx1 - T.px(150), ry0, rx1 - T.px(20), ry1, string.format("%d away", math.floor(r.distance)), C.dim, 1)
-      end, function(i)
-        -- as the original's find window: the path to the row, and the window goes
-        local row = rows[i]
-        if API.find.NpcTarget(row.id, row.token) ~= false and API.find.NpcPath(row.id, row.token) ~= false then
+      local kind = CATS[findKind]
+      if T.button("##findkind", "Showing: " .. (kind and kind[2] or "Everything"), x1 - x0, bh, T.NO_OPTS, pad) then
+        findKind = (findKind + 1) % (#CATS + 1)
+        findList.offset = 0
+      end
+      local rows = shownRows(kind)
+      top = top + bh + T.px(18)
+      if actorGuides and API.find.CurrentTargetPath then
+        ui.SetCursorPos(x0 - wx, top - wy)
+        if T.button("##findtargetpath", "Show path to target", x1 - x0, bh, T.NO_OPTS, pad,
+            not API.find.CurrentTargetPath(false)) and API.find.CurrentTargetPath() then
           API.find.Open(false)
         end
-      end)
-      -- X: walk there (the navigator; any movement stops it), the window closing
-      if not serverOnly and focused and W.pressed("x") then
-        local row = rows[focused]
-        if API.find.NpcTarget(row.id, row.token) ~= false and API.find.NpcWalk(row.id, row.token) then API.find.Open(false) end
+        top = top + bh + T.px(18)
+      end
+      ui.SetCursorPos(x0 - wx, top - wy)
+      if #rows == 0 then
+        T.font(24)
+        T.draw(x0, top + T.px(10), "Nothing to find here.", C.dim)
+        T.unfont()
+        ui.Dummy(1, 1)
+      else
+        local rowH = 70
+        local visible = math.max(1, math.floor((y1 - top + T.px(10)) / T.px(rowH + 10)))
+        local _, th = ui.CalcTextSize("Ag") -- (once for the rows: they draw in the window's font)
+        local focused = W.list("find", findList, #rows, visible, rowH, x1 - x0, function(i, rx0, ry0, rx1, ry1)
+          local r = rows[i]
+          local mid = (ry0 + ry1) / 2
+          T.textIn(rx0 + T.px(20), mid - th, rx1 - T.px(160), mid, r.name, C.text, 0)
+          T.textIn(rx0 + T.px(20), mid, rx1 - T.px(160), mid + th, r.subtitle ~= "" and r.subtitle or r.label, C.dim, 0)
+          T.textIn(rx1 - T.px(150), ry0, rx1 - T.px(20), ry1, string.format("%d away", math.floor(r.distance)), C.dim, 1)
+        end, function(i)
+          -- as the original's find window: the path to the row, and the window goes
+          local row = rows[i]
+          if API.find.NpcTarget(row.id, row.token) ~= false and API.find.NpcPath(row.id, row.token) ~= false then
+            API.find.Open(false)
+          end
+        end)
+        -- X: walk there (the navigator; any movement stops it), the window closing
+        if not serverOnly and focused and W.pressed("x") then
+          local row = rows[focused]
+          if API.find.NpcTarget(row.id, row.token) ~= false and API.find.NpcWalk(row.id, row.token) then API.find.Open(false) end
+        end
       end
     end
   end
@@ -124,6 +148,31 @@ end)
 -- ---------------------------------------------------------------- the zone path (ZonePathWnd)
 local ZW = "ZonePathWnd"
 local steps = {}
+
+local guide, guideList = "ZoneGuideWnd", "ZGW_Zones_ListBox"
+local destinations = {}
+ui.window("Zone Guide", function()
+  if not W.shown(guide) then return end
+  T.frame()
+  if W.begin("Zone Guide", { w = 1000, h = 850, title = "Zone Guide",
+        hints = { { "a", "Select" }, { "y", "Show route" }, { "b", "Close" } } }) then
+    local x0, y0, x1, y1 = W.area()
+    local wx, wy = ui.GetWindowPos()
+    local bh = T.px(72)
+    local status = M.text(guide, "ZGW_RouteStatus")
+    M.list(guide, guideList, destinations, x0, y0, x1, y1 - bh - T.px(54), {
+      empty = "No zone guide data from this server.",
+      activate = function(i)
+        API.windows.ListClick(guide, guideList, i - 1, "left")
+        API.windows.ClickChild(guide, "ZGW_FindPath_Btn", "left")
+      end,
+    })
+    if status ~= "" then T.draw(x0, y1 - bh - T.px(40), status, C.dim) end
+    ui.SetCursorPos(x0 - wx, y1 - bh - wy)
+    M.buttons(guide, { { "ZGW_FindPath_Btn", "Show Route" }, { "ZGW_ClearPath_Btn", "Clear Route" } }, x0, x1, bh)
+  end
+  if W.finish() then API.windows.Show(guide, false) end
+end)
 
 ui.window("Zone Path", function()
   if not W.shown(ZW) then return end

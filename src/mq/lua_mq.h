@@ -66,8 +66,15 @@ struct ScriptEnv {
     // the notice stops it. A stop no start follows before the notices are shown is not routine (GameConnection).
     std::function<void(const std::string& text, const std::string& subject, bool stop)> zone_notice;
     std::function<void(const std::string& line)> run;   // a command line through the client (with the hooks)
-    std::vector<std::filesystem::path> dirs;            // where scripts are looked for, in order
-    std::filesystem::path config_dir;                   // mq.configDir: mq.pickle and data loadfile
+    std::vector<std::filesystem::path> dirs;            // where scripts are looked for, in order (scripts/lua/)
+    // Shared modules (scripts/lua_modules/): require looks there after the script folders; nothing there runs as a
+    // script.
+    std::vector<std::filesystem::path> module_dirs;
+    // scripts/ itself, where scripts were before scripts/lua/: a script not found is looked for there and moved into
+    // lua/ (move_old_scripts) before it starts.
+    std::vector<std::filesystem::path> old_script_dirs;
+    std::filesystem::path config_dir;                   // the scripts' settings (scripts/config/): config/<name>/ is
+                                                        // each script's mq.configDir
     std::function<std::int64_t()> now_ms;               // the clock mq.delay and mq.gettime read (null: steady)
     // Scripts as plugins (the hailstone module, mq/lua_hailstone.cpp; docs/plugins.md "Lua plugins"): the chain a
     // script's server extension joins, where its windows, functions, options and menu entries go, and packets to the
@@ -82,6 +89,14 @@ struct ScriptEnv {
     std::function<void(float)> set_max_camera_distance;
     // The in-game browser (mq.web; plugin/web_access.h): the script's own tabs, as "script:<name>". Null: none.
     plugin::WebAccess* web = nullptr;
+    // A picture for mq.CreateTexture: a file the script may read (`file`, already checked), else, with `file` empty,
+    // an image of the game folder by its relative path; nullopt when it cannot be read or decoded. Asked each time
+    // the script wants the texture (the cache may have let it go). Empty: none.
+    std::function<std::optional<ScriptTexture>(const std::filesystem::path& file, std::string_view game_relative)>
+        texture;
+    // os.execute's one use, a link (MQ scripts' os.execute('start "" "<url>"')): opened as the player's page (the
+    // in-game browser, else the system's), and only on the player's click in the script's window; null: none.
+    std::function<void(const std::string& url)> open_link;
     // Whether a compiled plugin (installed, loaded or the add-on manager's) has this name, any case: such a script's
     // hailstone.server_dir and character_dir are not the plugin's plugin-config/<name>/ (lua_hailstone.cpp). Asked
     // once a script; null: none has.
@@ -173,8 +188,24 @@ public:
         std::string why;        // when caps is 0
     };
     std::vector<Found> found() const;
+    // found() in two steps, so the Scripts window lists on the file thread (core/file_writer.h): the job lists the
+    // folders and hashes the files (a file whose size and time are those last hashed is not read again), touching
+    // nothing of the host while it runs; found_from() applies the rules to its list, on the frame.
+    struct Listed {
+        std::string name;
+        std::filesystem::path entry;
+        bool server = false;
+        std::uintmax_t size = 0;
+        std::filesystem::file_time_type time{};
+        std::optional<Sha256Digest> hash;
+    };
+    std::function<std::vector<Listed>()> found_job() const;
+    std::vector<Found> found_from(const std::vector<Listed>& listed) const;
     // The folders scripts are looked for in, in order (the server's first when there is one).
     std::vector<std::filesystem::path> folders() const;
+    // A running script's mq.configDir (config/<name>/) as UTF-8: MacroQuest.Path[config] while it runs; nullopt for
+    // a name no script running has.
+    std::optional<std::string> config_dir_of(std::string_view script) const;
 
     // The character's autorun list (Hailstone's own; docs/plugins.md "The Scripts window"): the character's
     // scripts.ini ([Autorun] name = 1); an empty path for none. Its scripts start with hailstone.ini's
@@ -193,6 +224,9 @@ public:
     void pulse();
     // Once a frame inside the ImGui frame: the scripts' mq.imgui windows.
     void imgui();
+    // A running script has an mq.imgui window registered: its draw function may open a window from one call to the
+    // next, so a cached HUD paints every routine refresh while it runs (Automation::draws_every_refresh).
+    bool draws_every_refresh() const;
     // After the server's rules changed: stops the scripts they no longer allow, updates the others' capabilities,
     // and starts the server's scripts its hailstone.cfg names ([scripts] run) and the allowed ones `autoload` names
     // (hailstone.ini scripts.autoload) or the character's autorun list does.
@@ -238,5 +272,11 @@ std::optional<std::filesystem::path> script_spelled_path(const std::filesystem::
 // A script's name as one folder name (its mq.configDir under config/, its hailstone.server_dir and character_dir under
 // plugin-config/), the same for no two names: bytes no system keeps as written are %XX (lua_mq.cpp).
 std::string script_folder_name(std::string_view name);
+// Scripts from before scripts/lua/ (docs/plugins.md "Where plugins and scripts keep their files"): what is in
+// `scripts_dir` itself (add-ons installed into scripts/<name>/, the player's own files) moved into scripts_dir/lua/.
+// Never the folders of the layout, lua/, lua_modules/ and config/ (any case, trailing dots or spaces), nor a hidden
+// name ('.'). `only`: just <only>.lua and <only>/ (a script's name, any case), else everything. A name lua/ holds
+// already stays where it is. The names moved.
+std::vector<std::string> move_old_scripts(const std::filesystem::path& scripts_dir, std::string_view only = {});
 
 } // namespace hailstone::mq

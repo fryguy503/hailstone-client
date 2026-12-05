@@ -8,6 +8,7 @@
 #include "app/qol_policy.h"
 #include "app/frame_pace.h"
 #include "app/ui_refresh_option.h"
+#include "assets/mesh_tangents.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
 #include "core/extensions.h"
@@ -74,6 +75,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     if (name == "max_fps") return opts_.max_fps;
     if (name == "background_fps") return background_fps_;
     if (name == "ui_refresh_fps") return ui_refresh_fps_;
+    if (name == "ui_skip_unchanged_refreshes") return hud_skip_unchanged_ ? 1 : 0;
     if (name == "fov") return static_cast<int>(std::lround(camera_.fov_units * kDegreesPerFovUnit));
     if (name == "ui_scale") return std::clamp(config_.get_int("ui.scale", 0), 0, 300);
     if (name == "ui_scale_now") return static_cast<int>(std::lround(ui::ui_scale() * 100.0f));
@@ -149,6 +151,9 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     } else if (name == "ui_refresh_fps") {
         ui_refresh_fps_ = normalize_ui_refresh_fps(value);
         config_.set_int("ui.refresh_fps", ui_refresh_fps_);
+    } else if (name == "ui_skip_unchanged_refreshes") {
+        hud_skip_unchanged_ = value != 0;
+        config_.set_int("ui.skip_unchanged_refreshes", hud_skip_unchanged_ ? 1 : 0);
     } else if (name == "fov") {
         // Degrees across (below an aspect of 2); below 0 the original's 90 units (63.3 degrees).
         float units = value < 0 ? game::kStockFovUnits : std::clamp(static_cast<float>(value), 45.0f, 120.0f) / kDegreesPerFovUnit;
@@ -175,6 +180,7 @@ void ClientApp::apply_frame_options() {
     opts_.max_fps = max_fps == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, max_fps); // as read before auto came
     background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
     ui_refresh_fps_ = normalize_ui_refresh_fps(config_.get_int("ui.refresh_fps", kDefaultUiRefreshFps));
+    hud_skip_unchanged_ = config_.get_int("ui.skip_unchanged_refreshes", kDefaultSkipUnchangedRefreshes ? 1 : 0) != 0;
     float fov = config_float("display.fov", 0.0f);
     (iso() ? iso_saved_fov_ : camera_.fov_units) = fov > 0.0f ? fov : game::kStockFovUnits;
 }
@@ -334,12 +340,14 @@ void ClientApp::apply_classic_folder() {
 const std::vector<ui::FontFace>& ClientApp::font_faces() const {
     if (!font_faces_) {
         // Hailstone's own fonts/ first (Roboto), so its copy of a face the system also has is the one used; its
-        // FontAwesome is an icon font with no letters, so not a face to pick.
+        // FontAwesome and Material Icons are icon fonts with no letters, so not faces to pick.
         auto dirs = ui::system_font_dirs();
         dirs.insert(dirs.begin(), platform::fonts_dir());
         font_faces_ = ui::scan_font_faces(dirs);
-        const std::filesystem::path icons = platform::fonts_dir() / "fontawesome-webfont.ttf";
-        std::erase_if(*font_faces_, [&icons](const ui::FontFace& f) { return f.file == icons; });
+        const std::filesystem::path awesome = platform::fonts_dir() / "fontawesome-webfont.ttf";
+        const std::filesystem::path material = platform::fonts_dir() / "MaterialIcons-Regular.ttf";
+        std::erase_if(*font_faces_,
+                      [&](const ui::FontFace& f) { return f.file == awesome || f.file == material; });
         log::info("fonts: {} faces in {} folders", font_faces_->size(), dirs.size());
     }
     return *font_faces_;
@@ -976,6 +984,9 @@ void ClientApp::apply_settings() {
         assets::texture_folder_setting(config_.get_string("display.texture_folder", ""), platform::textures_dir());
     if (textures != assets::texture_overrides().folder() || !settings_applied_) assets::texture_overrides().set_folder(textures);
     assets::texture_overrides().set_material_maps(config_.get_bool("display.material_maps", true));
+    // display.mesh_tangents: the normal maps on the meshes' own tangents (assets/mesh_tangents.h), or off the per-pixel
+    // frame as before; zones loaded after the change.
+    assets::set_mesh_tangents_enabled(config_.get_bool("display.mesh_tangents", true));
     // The built-in extensions' settings (core/extensions.h, docs/extensions.md); before any zone loads with them.
     extensions::configure(config_);
     pc_names_ = config_.get_bool("display.pc_names", true);

@@ -244,6 +244,9 @@ struct SkinnedVertex {
     std::array<std::uint16_t, 4> bones{};
     glm::vec4 weights{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec2 uv2{0.0f}; // EQG v3's second texture coordinates
+    // The texture's u direction in the vertex's own skin space, w its handedness there (assets/mesh_tangents.h;
+    // add_character_tangents); all 0: none, the shaders' per-pixel frame.
+    glm::vec4 tangent{0.0f};
 };
 
 // Geometry of a model in one appearance (armour textures, head and robe
@@ -437,6 +440,11 @@ bool bodiless_skeleton(const CharacterModel& model);
 // `clip`: the pose to take instead of the rest pose, at its first frame.
 bool dressed_bounds(const CharacterModel& model, const CharacterMesh& mesh, glm::vec3& lo, glm::vec3& hi,
                     const AnimationClip* clip = nullptr);
+// The mesh's tangents (assets/mesh_tangents.h, docs/graphics.md "Mesh tangents"), into each vertex's `tangent`: worked
+// out in the model's rest pose, the vertices skinned as the renderer skins them (so a triangle across two WLD bones
+// is measured whole), then turned back into each vertex's skin space, the handedness with it, so actor.vert skins
+// them as it skins the normals. Does nothing with display.mesh_tangents off.
+void add_character_tangents(const CharacterModel& model, CharacterMesh& mesh);
 // How far from the model origin a dressed mesh's vertices and emitters can be in any pose the model's clips sample,
 // blended or layered: each bone's origin reaches its parent's plus its longest key translation stretched by the
 // parent's largest scale. A conservative radius for a moving actor, found without posing it.

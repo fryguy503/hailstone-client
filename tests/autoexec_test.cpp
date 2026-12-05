@@ -304,7 +304,7 @@ TEST_CASE("cfg files: a script's /loadcfg takes a name, not a path; the player's
 TEST_CASE("cfg files: a script's start runs its <name>-AutoExec.cfg") {
     test::ScratchDir scratch("cfg_script_autoexec");
     CfgHost h(scratch.path());
-    write(h.root / "data" / "scripts" / "hello.lua", "local mq = require('mq')\nmq.delay(100000)\n");
+    write(h.root / "data" / "scripts" / "lua" / "hello.lua", "local mq = require('mq')\nmq.delay(100000)\n");
     write(h.global() / "hello-AutoExec.cfg", "/echo hello's cfg\n");
     h.frame();
     REQUIRE(h.automation->scripts().run("hello", {}));

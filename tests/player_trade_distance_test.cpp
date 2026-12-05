@@ -720,6 +720,31 @@ TEST_CASE("trade windows: hiding the window not showing the trade leaves it open
     CHECK_FALSE(c.trade()); // its own window hidden: cancelled (OP_CancelTrade, the server returns the items)
 }
 
+TEST_CASE("player trade during camp: an open trade is usable and new trades are refused") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    open_trade(c);
+    auto count = [&](net::Op op) { return test::MockEqServer::count(rig.server.zone_log, op); };
+
+    c.camp();
+    REQUIRE(c.state() == net::ConnectionState::Camping);
+    REQUIRE(c.trade());
+    c.trade_accept();
+    REQUIRE(rig.until([&] { return count(net::Op::TradeAcceptClick) == 1; }));
+    c.trade_cancel();
+    REQUIRE(rig.until([&] { return count(net::Op::CancelTrade) == 1; }));
+
+    c.give_to(kPartner);
+    CHECK_FALSE(c.trade());
+    c.receive_zone_packet_for_test(net::encode_trade_request({c.world().player_id, kPartner}));
+    REQUIRE(rig.until([&] { return count(net::Op::TradeBusy) == 1; }));
+    CHECK(count(net::Op::TradeRequest) == 1); // The trade opened before camping.
+    CHECK(count(net::Op::TradeRequestAck) == 0);
+    CHECK(c.state() == net::ConnectionState::Camping);
+    CHECK(rig.server.logouts == 0);
+}
+
 TEST_CASE("player trade: another player's request is refused as busy while our own waits for its answer") {
     // A deliberate difference from IsOkToTransact (see Op::TradeRequest in game_connection_commerce.cpp).
     test::Rig rig;

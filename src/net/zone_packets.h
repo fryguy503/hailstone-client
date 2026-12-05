@@ -23,6 +23,8 @@
 #include <utility>
 #include <vector>
 
+#include <glm/vec3.hpp>
+
 #include "core/banner_appearance.h"
 #include "net/opcodes.h"
 #include "net/packet.h"
@@ -154,7 +156,7 @@ struct Spawn {
     std::uint32_t pet_owner_id = 0;
     std::uint8_t find_bits = 0;
     std::uint32_t player_state = 0, npc_tint_id = 0, primary_tint = 0, secondary_tint = 0;
-    std::uint32_t weapon_tint1 = 0xffffffff, weapon_tint2 = 0xffffffff;
+    std::array<std::int32_t, 2> weapon_animation_columns{-1, -1};
     // Long form (PCs and PC-model races): 9 tints and 9 textures. Short form
     // (other NPC races): textures for slot 0 (zero), primary and secondary only.
     bool long_equipment = true;
@@ -201,6 +203,9 @@ struct SpawnPositionUpdate {
 inline constexpr std::size_t kSpawnPositionUpdateSize = 24;
 AppPacket encode(const SpawnPositionUpdate& v); // server direction, for tests
 std::optional<SpawnPositionUpdate> decode_spawn_position_update(const AppPacket& p);
+// Zone movement batch: u32 count followed by that many complete position updates.
+inline constexpr std::uint16_t kOpSpawnPositionBatch = 0x2b41;
+std::optional<std::vector<SpawnPositionUpdate>> decode_spawn_position_batch(const AppPacket& p);
 // OP_NPCMoveUpdate, zone → client: the same update as a bit stream
 // (Handle_OP_NPCMoveUpdate, game/mechanics/remote_spawns.h); any length.
 std::optional<SpawnPositionUpdate> decode_npc_move_update(const AppPacket& p);
@@ -298,6 +303,7 @@ struct PlayerProfile {
     std::uint32_t endurance = 0;
     std::string name;
     std::string last_name;
+    std::string character_title;
     std::uint32_t birthday = 0, last_login = 0, time_played_min = 0, expansions = 0;
     // The slots the character may use (PcBase_SetInventorySlotBitmask, CharacterBase +0x341c): bit n for slot n.
     std::uint32_t inventory_slot_mask = 0xffffffffu;
@@ -309,6 +315,7 @@ struct PlayerProfile {
     std::uint8_t guild_rank = 0;
     std::uint64_t exp = 0;
     std::uint32_t platinum_bank = 0, gold_bank = 0, silver_bank = 0, copper_bank = 0, platinum_shared = 0;
+    std::uint32_t radiant_crystals = 0, radiant_crystal_career = 0, ebon_crystals = 0, ebon_crystal_career = 0;
     std::uint32_t character_id = 0;
     std::uint32_t aa_exp = 0;
     std::uint32_t last_fellowship_join = 0;
@@ -382,6 +389,52 @@ struct Weather {
 };
 AppPacket encode(const Weather& v);
 std::optional<Weather> decode_weather(const AppPacket& p);
+
+inline constexpr std::uint16_t kZoneEnvironmentOverrides = 0x2549;
+inline constexpr std::uint16_t kNamedEnvironmentEmitter = 0x3719;
+inline constexpr std::uint16_t kZonePostEffect = 0x3e24;
+inline constexpr std::uint16_t kPositionalWave = 0x11d4;
+inline constexpr std::uint16_t kWelcomeScreenUrl = 0x17fc;
+inline constexpr std::size_t kZonePostEffectCount = 6;
+
+struct ZoneEnvironmentOverrides {
+    std::uint8_t sky = 0;
+    std::string environment, secondary_environment;
+    std::string environment_override, secondary_environment_override;
+    std::uint32_t default_hour = 0, override_hour = 0;
+    std::int32_t secondary_parameter = 0;
+    bool operator==(const ZoneEnvironmentOverrides&) const = default;
+    std::optional<std::uint32_t> lighting_hour() const {
+        const auto hour = override_hour <= 24 ? override_hour : default_hour;
+        if (hour < 1 || hour > 24) return std::nullopt;
+        return hour;
+    }
+};
+std::optional<ZoneEnvironmentOverrides> decode_zone_environment_overrides(const AppPacket& p);
+
+struct NamedEnvironmentEmitter {
+    std::string name;
+    glm::vec3 position{0.0f};
+    std::int32_t lifetime_ms = 0;
+};
+std::optional<NamedEnvironmentEmitter> decode_named_environment_emitter(const AppPacket& p);
+
+struct ZonePostEffect {
+    std::uint32_t state = 0, effect = 0;
+    float intensity = 0.0f;
+    std::uint32_t fade_ms = 0;
+    std::uint32_t rgb = 0;
+    float amount(double elapsed_ms) const;
+};
+std::optional<ZonePostEffect> decode_zone_post_effect(const AppPacket& p);
+
+struct PositionalWave {
+    std::uint32_t spawn_id = 0;
+    std::int32_t wave = 0;
+};
+std::optional<PositionalWave> decode_positional_wave(const AppPacket& p);
+std::optional<std::string> decode_zone_mp3(const AppPacket& p);
+std::optional<std::string> decode_welcome_screen_url(const AppPacket& p);
 
 // OP_DeleteSpawn: the server's (5 bytes: u32 id, u8 1) and the client's own (4 bytes: its spawn id; MoveToZone
 // @0x541f0a and DoMainLoop's camp exit send PlayerClient +0x148), which EQEmu answers by dropping the link.
@@ -657,6 +710,52 @@ struct Animation {
 };
 AppPacket encode(const Animation& v);
 std::optional<Animation> decode_animation(const AppPacket& p);
+
+inline constexpr std::uint16_t kOpSpawnSpellVisual = 0x63eb, kOpSpawnSpellVisualBatch = 0x4765,
+                               kOpSpawnParticleRadius = 0x19aa, kOpSpawnClickThrough = 0x4477,
+                               kOpSpawnTargetCycle = 0x44cb, kOpSpawnNameVisible = 0x7b84,
+                               kOpSpawnLookingForGroup = 0x4759, kOpSpawnRemovalPending = 0x67fc,
+                               kOpSpawnRemoveByName = 0x70eb, kOpSpawnWeaponModel = 0x74ec,
+                               kOpSpawnWeaponAnimationColumn = 0x34a7,
+                               kOpSpawnBodyHead = 0xb52f, kOpSpawnAnimationTimer = 0x60ef,
+                               kOpSpawnFidgetControl = 0x66dd, kOpLocalAnimation = 0x2ad4,
+                               kOpLocalAnimationDuration = 0x317b;
+
+struct SpawnSpellVisual {
+    std::uint32_t spawn_id = 0, spell_id = 0;
+};
+std::optional<std::vector<SpawnSpellVisual>> decode_spawn_spell_visuals(const AppPacket& p);
+
+struct SpawnFlagUpdate {
+    std::uint32_t spawn_id = 0;
+    bool enabled = false;
+};
+std::optional<SpawnFlagUpdate> decode_spawn_flag_update(const AppPacket& p);
+
+struct SpawnValueUpdate {
+    std::uint32_t spawn_id = 0, value = 0;
+};
+std::optional<SpawnValueUpdate> decode_spawn_value_update(const AppPacket& p);
+std::optional<std::uint32_t> decode_pending_spawn_removal(const AppPacket& p);
+std::optional<std::string> decode_remove_spawn_name(const AppPacket& p);
+
+struct SpawnRadiusUpdate {
+    std::uint32_t spawn_id = 0;
+    float radius = -1.0f;
+};
+std::optional<SpawnRadiusUpdate> decode_spawn_radius_update(const AppPacket& p);
+
+struct SpawnAppearanceValues {
+    std::uint32_t spawn_id = 0, first = 0, second = 0;
+};
+std::optional<SpawnAppearanceValues> decode_spawn_appearance_values(const AppPacket& p);
+
+struct LocalAnimationCommand {
+    std::uint32_t spell_id = 0xffffffffu;
+    std::uint8_t skill = 0, item_type = 0, range = 0;
+};
+std::optional<LocalAnimationCommand> decode_local_animation_command(const AppPacket& p);
+AppPacket encode_local_animation_duration(std::uint32_t duration_ms);
 
 // OP_ZonePlayerToBind (zone → client, ENCODE(OP_ZonePlayerToBind)): u16 bind
 // zone (0 when the bind is in this zone: the server then expects an

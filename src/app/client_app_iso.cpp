@@ -318,6 +318,7 @@ bool ClientApp::iso_click(const glm::vec2& at, const PickTarget& hit, bool right
         in.in_reach = glm::length(glm::vec2(hit.point - feet_)) <= kIsoObjectReach;
         break;
     case PickTarget::Kind::Ladder:
+    case PickTarget::Kind::SceneLadder:
         in.target = game::IsoClickTarget::Ladder;
         in.in_reach = glm::length(glm::vec2(hit.point - feet_)) <= kIsoObjectReach;
         break;

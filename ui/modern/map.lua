@@ -23,6 +23,7 @@
 -- The map's own editing (lines, labels, layers) is the classic map toolbar's: "Edit" opens it.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
+local W = dofile("lib/widgets.lua")
 local atlas = dofile("lib/atlas.lua")
 local T = hud.T
 local C = T.color
@@ -292,6 +293,25 @@ local function findPage(x, y, w, h, s, rows, own)
     end
     return
   end
+  local locations = "FindLocationWnd"
+  local locationList = "FLW_FindLocationList"
+  local locationCount = API.windows.ListInfo(locations, locationList) or 0
+  if locationCount > 0 then
+    local bw = (w - 4 * s) / 2
+    if toolButton("##findnpcs", x, y, bw, s, "NPCs", not F.locations) then F.locations = false end
+    if toolButton("##findlocations", x + bw + 4 * s, y, bw, s, "Locations", F.locations) then F.locations = true end
+    y, h = y + 33 * s, h - 33 * s
+    if F.locations then
+      F.hover, F.hoverToken = nil, nil
+      local wx, wy = ui.GetWindowPos()
+      ui.SetCursorPos(x - wx, y - wy)
+      W.List(locations, locationList, w, math.max(1, h - 34 * s), {})
+      W.Button(locations, "FLW_FindPathButton", "Show Path", { height = 28 * s })
+      return
+    end
+  else
+    F.locations = false
+  end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x - wx, y - wy)
   ui.SetNextItemWidth(w)
@@ -460,7 +480,15 @@ local function worldBody(x, y, w, h, s)
     atlas.zoom = math.max(1, atlas.zoom / 1.25)
     if atlas.zoom <= 1.0001 then atlas.cx, atlas.cy = nil, nil end
   end
-  atlas.DrawCrumbs(tx, y, s, right - 76 * s - tx)
+  local guide = "ZoneGuideWnd"
+  local crumbsRight = right - 76 * s
+  if API.windows.ChildState(guide, "ZGW_DataAvailable") == true then
+    if toolButton("##worldguide", crumbsRight - 90 * s, y, 86 * s, s, "Zone Guide", API.windows.Shown(guide) == true) then
+      API.windows.Show(guide, true)
+    end
+    crumbsRight = crumbsRight - 94 * s
+  end
+  atlas.DrawCrumbs(tx, y, s, crumbsRight - tx)
   if toolButton("##side", x + w - 30 * s, y, 30 * s, s, side and ">" or "<", false, side and "Hide the zone finder" or "Show the zone finder") then
     ui.SetSetting("map.sidebar", side and "0" or "1")
   end

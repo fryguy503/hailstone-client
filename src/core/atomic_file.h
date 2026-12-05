@@ -19,7 +19,8 @@ bool write_file_atomic(const std::filesystem::path& path, std::string_view text)
 enum class AtomicCreate { Created, Exists, Failed };
 AtomicCreate create_file_atomic(const std::filesystem::path& path, std::string_view text);
 
-// The whole file as text, or nullopt when it cannot be read.
+// The whole file as text, or nullopt when it cannot be read. Waits first for a save of it still on the file thread
+// (core/file_writer.h).
 std::optional<std::string> read_text_file(const std::filesystem::path& path);
 
 } // namespace hailstone

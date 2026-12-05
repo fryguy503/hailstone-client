@@ -19,7 +19,10 @@ public:
 
     // False (and empty) when the file cannot be read.
     bool load(const std::filesystem::path& path, ValueWhitespace whitespace = ValueWhitespace::TrimEnd);
+    // Saved on the file thread (core/file_writer.h), waiting for it: true once the file holds the text.
     bool save(const std::filesystem::path& path) const;
+    // The same save without waiting: for the routine saves made from the frame (a failure is logged and retried).
+    void save_later(const std::filesystem::path& path) const;
     void parse(std::string_view text, ValueWhitespace whitespace = ValueWhitespace::TrimEnd);
     std::string to_string() const;
 

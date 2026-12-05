@@ -59,7 +59,8 @@ public:
     bool visual_surfaces(const glm::vec2& low,const glm::vec2& high,
                          const std::function<bool(const CollisionTriangle&)>& visit,std::uint32_t& work) const;
     // True when a moving part blocks the segment a -> b.
-    bool blocks(const glm::vec3& a, const glm::vec3& b) const;
+    bool blocks(const glm::vec3& a, const glm::vec3& b,
+                const std::function<bool(const glm::vec3&)>& ignore_hit = {}) const;
 
     // For tests and tools: a part's current object-to-world transform.
     glm::mat4 part_transform(std::size_t i) const;

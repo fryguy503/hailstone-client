@@ -11,7 +11,9 @@
 #include "net/item_packets.h"
 #include "net/merchant_packets.h"
 #include "net/packet_io.h"
+#include "net/trade_packets.h"
 #include "net/tribute_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::test;
@@ -45,6 +47,17 @@ void open_parcel_merchant(net::GameConnection& conn) {
     REQUIRE(conn.cursor_coins() == std::array<std::uint32_t, 4>{});
     conn.receive_zone_packet_for_test(net::encode_money_update(net::Coins{7, 3, 0, 0}));
     REQUIRE(conn.coins().platinum == 7);
+}
+
+std::array<std::uint32_t, 4> purse(const net::GameConnection& conn) {
+    const auto& coins = conn.coins();
+    return {coins.platinum, coins.gold, coins.silver, coins.copper};
+}
+
+net::AppPacket parcel_send_ack() {
+    net::ParcelSend reply;
+    reply.quantity = 0xffffffff;
+    return net::encode(reply);
 }
 
 struct Lua {
@@ -146,6 +159,123 @@ TEST_CASE("Parcels page: an inventory coin button picks money to send, lets the 
     CHECK(conn.coins().platinum == 4);
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::MoveCoin) > moves_before; }));
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Money parcels debit the purse before the reply and use the server's refund") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    open_parcel_merchant(conn);
+    const net::Coins original{7, 3, 5, 9};
+    conn.receive_zone_packet_for_test(net::encode_money_update(original));
+    const auto before = purse(conn);
+
+    CHECK_FALSE(conn.send_parcel_money({8, 0, 0, 0}, "Friend", "").empty());
+    CHECK_FALSE(conn.send_parcel_money({}, "Friend", "").empty());
+    CHECK(purse(conn) == before);
+    CHECK_FALSE(conn.merchant()->parcel_sending);
+
+    const std::array<std::uint32_t, 4> amount{4, 2, 3, 7};
+    const std::array<std::uint32_t, 4> remaining{3, 1, 2, 2};
+    REQUIRE(conn.send_parcel_money(amount, "Friend", "Test").empty());
+    CHECK(conn.merchant()->parcel_sending);
+    CHECK(purse(conn) == remaining);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ShopSendParcel) == 1; }));
+
+    std::array<std::uint32_t, 4> moved{};
+    for (const auto& packet : rig.server.zone_log) {
+        if (net::is_op(packet, net::Op::ShopSendParcel)) {
+            ByteReader read(packet.data);
+            read.skip(12);
+            CHECK(read.le<std::uint32_t>() == 4'237);
+            CHECK(read.le<std::uint32_t>() == 1);
+            break;
+        }
+        if (!net::is_op(packet, net::Op::MoveCoin)) continue;
+        const auto move = net::decode_move_coin(packet);
+        REQUIRE(move);
+        if (move->to != net::kCoinTrade) continue;
+        CHECK(move->from == net::kCoinInventory);
+        CHECK(move->type_from == move->type_to);
+        REQUIRE(move->type_from >= net::kCoinCopper);
+        REQUIRE(move->type_from <= net::kCoinPlatinum);
+        REQUIRE(move->amount > 0);
+        moved[static_cast<std::size_t>(net::kCoinPlatinum - move->type_from)] += static_cast<std::uint32_t>(move->amount);
+    }
+    CHECK(moved == amount);
+
+    SUBCASE("Success sends no MoneyUpdate") {
+        rig.server.zone.send_reliable(net::make_empty(net::Op::FinishTrade));
+        rig.server.zone.send_reliable(parcel_send_ack());
+        REQUIRE(rig.until([&] { return !conn.merchant()->parcel_sending; }));
+        CHECK(purse(conn) == remaining);
+        CHECK_FALSE(conn.send_parcel_money(amount, "Friend", "").empty());
+    }
+    SUBCASE("The server may refund before the acknowledgement") {
+        rig.server.zone.send_reliable(net::encode_money_update(original));
+        rig.server.zone.send_reliable(parcel_send_ack());
+        REQUIRE(rig.until([&] { return !conn.merchant()->parcel_sending; }));
+        CHECK(purse(conn) == before);
+    }
+    SUBCASE("The server may refund after the acknowledgement") {
+        rig.server.zone.send_reliable(parcel_send_ack());
+        REQUIRE(rig.until([&] { return !conn.merchant()->parcel_sending; }));
+        CHECK(purse(conn) == remaining);
+        rig.server.zone.send_reliable(net::encode_money_update(original));
+        REQUIRE(rig.until([&] { return purse(conn) == before; }));
+    }
+}
+
+TEST_CASE("Money parcels stage the exact coin count when the server uses float arithmetic") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    open_parcel_merchant(conn);
+    constexpr std::uint32_t amount = 16'777'217;
+    conn.receive_zone_packet_for_test(net::encode_money_update(net::Coins{7, amount + 5, 0, 0}));
+    REQUIRE(conn.send_parcel_money({0, amount, 0, 0}, "Friend", "").empty());
+    CHECK(conn.coins().gold == 5);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ShopSendParcel) == 1; }));
+
+    std::uint32_t moved = 0;
+    for (const auto& packet : rig.server.zone_log) {
+        if (!net::is_op(packet, net::Op::MoveCoin)) continue;
+        const auto move = net::decode_move_coin(packet);
+        REQUIRE(move);
+        if (move->to != net::kCoinTrade) continue;
+        CHECK(move->type_from == net::kCoinGold);
+        CHECK(move->type_to == net::kCoinGold);
+        CHECK(static_cast<std::int32_t>(static_cast<float>(move->amount)) == move->amount);
+        moved += static_cast<std::uint32_t>(move->amount);
+    }
+    CHECK(moved == amount);
+}
+
+TEST_CASE("Money parcels close the merchant for a refund when only some coin could be staged") {
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    open_parcel_merchant(conn);
+
+    const auto owner = hooks.new_owner("parcel test");
+    hooks.on_packet(owner, plugin::Stream::Zone, plugin::Direction::Out, net::to_wire(net::Op::MoveCoin),
+                    [](net::AppPacket& packet) {
+        const auto move = net::decode_move_coin(packet);
+        return move && move->to == net::kCoinTrade && move->type_from == net::kCoinGold
+            ? plugin::Flow::Drop : plugin::Flow::Continue;
+    });
+    CHECK_FALSE(conn.send_parcel_money({4, 2, 0, 0}, "Friend", "").empty());
+    CHECK_FALSE(conn.merchant());
+    CHECK(purse(conn) == std::array<std::uint32_t, 4>{3, 3, 0, 0});
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::ShopEnd) == 1; }));
+    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::ShopSendParcel) == 0);
+
+    rig.server.zone.send_reliable(net::encode_money_update(net::Coins{7, 3, 0, 0}));
+    REQUIRE(rig.until([&] { return conn.coins().platinum == 7; }));
+    CHECK(purse(conn) == std::array<std::uint32_t, 4>{7, 3, 0, 0});
 }
 
 TEST_CASE("merchant quantity questions end with their session, including a reopened merchant") {

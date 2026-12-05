@@ -182,6 +182,11 @@ struct GroundObject {
     std::int32_t type = 0;    // EQEmu object type: 1 = temporary (an item to pick up)
 };
 glm::mat4 ground_object_transform(const GroundObject& o);
+struct NamedSceneObject {
+    std::string name;
+    GroundObject actor;
+};
+
 // What an OP_GroundSpawn that replaces the record under the same drop id changes: the model (another name) and the
 // placement (position, heading, tilt or size). Floats compare by their bits, so a NaN field is not a change each time.
 struct GroundObjectChange {

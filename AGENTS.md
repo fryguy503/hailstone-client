@@ -103,6 +103,7 @@ build/hailstone/hailstone          # the client; the dev tree is build/hailstone
 - Write small counts, sizes, slots and limits in decimal (`32`, not `0x20`). Keep hex for bit masks and flags, opcodes, addresses and offsets in the original, and values the original or a packet format documents in hex.
 - Lua UI packs are in `ui/<pack>/` (`modern`, `gamepad`). A window works in every pack that has it; change the shared `hs.*` API (`src/app/lua_ui*.cpp`) with care, since both packs and user scripts call it.
 - A new built-in Lua window is backed by C++ data (a view through `hs.UI`); Lua does layout, styling and input. Reviewers check allocation and frame-time numbers before approving a new window or a changed per-frame path. The rules are in [docs/dev-ui.md, Lua UI performance](docs/dev-ui.md#lua-ui-performance).
+- The cached HUD keeps a Lua window while what it read is unchanged. A new window, `hs` read, view or frequent packet handler follows [docs/dev-ui.md, Writing a window a cached HUD can keep](docs/dev-ui.md#writing-a-window-a-cached-hud-can-keep): how a read is classified, the clocks a window may read, and how to check it.
 - Keep a change focused. Do not reformat unrelated code, rename things in passing or add speculative features.
 
 ## Plugins, scripts and add-ons

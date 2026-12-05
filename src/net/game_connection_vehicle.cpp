@@ -6,6 +6,7 @@
 #include "game/boats.h"
 #include "game/coords.h"
 #include "game/race_models.h"
+#include "net/directed_motion_packets.h"
 #include "net/zone_packets.h"
 
 namespace hailstone::net {
@@ -32,6 +33,53 @@ void GameConnection::set_standing_on(std::uint32_t vehicle_id) {
     standing_on_ = vehicle_id;
     // ProcessControls: CP has vf58 but is not the local player's +0x150.
     if (controlled_boat_ && controlled_boat_ != standing_on_) release_boat();
+    if (!in_zone_before_exit() || zone_change_pending_ || announced_boat_ == vehicle_id) return;
+    if (announced_boat_) {
+        if (!send_zone(AppPacket(to_wire(Op::LeaveBoat)))) return;
+        announced_boat_ = 0;
+    }
+    const auto boat = world_.spawns.find(vehicle_id);
+    if (boat == world_.spawns.end() || !boat->second.is_npc || boat->second.is_corpse ||
+        !game::is_small_boat_race(boat->second.race, boat->second.gender)) return;
+    if (auto packet = encode_board_boat(boat->second.name); packet && send_zone(*packet))
+        announced_boat_ = vehicle_id;
+}
+
+void GameConnection::reset_vehicle_session() {
+    announced_boat_ = 0;
+    vehicle_transfer_pending_ = false;
+}
+
+bool GameConnection::handle_vehicle_transfer(const AppPacket& p) {
+    if (p.opcode != kOpVehicleTransfer && p.opcode != kOpVehicleTransferError) return false;
+    if (!in_zone_before_exit()) return true;
+    if (p.opcode == kOpVehicleTransferError) {
+        if (vehicle_transfer_pending_ && zone_change_pending_) {
+            vehicle_transfer_pending_ = false;
+            zone_change_pending_ = false;
+            zone_change_request_ = {};
+            zone_change_retry_at_ = {};
+            ui_message("The vehicle could not transfer you to the next zone.");
+        }
+        return true;
+    }
+    const auto transfer = decode_vehicle_transfer_request(p);
+    if (!transfer || zone_change_pending_ || !zone_session_ ||
+        (transfer->keep_position && transfer->name != vehicle_transfer_name_)) return true;
+    if (transfer->zone == zone_id() && transfer->instance == zone_instance()) return true;
+    ZoneChange request;
+    request.char_name = character_;
+    request.zone_id = transfer->zone;
+    request.instance_id = transfer->instance;
+    const glm::vec3 dest = game::world_to_server(transfer->keep_position ? position_ : transfer->destination);
+    request.x = dest.x;
+    request.y = dest.y;
+    request.z = dest.z;
+    request.zone_reason = 2;
+    vehicle_transfer_name_ = transfer->name;
+    start_zone_change(request);
+    vehicle_transfer_pending_ = true;
+    return true;
 }
 
 bool GameConnection::right_click_boat(std::uint32_t id) {

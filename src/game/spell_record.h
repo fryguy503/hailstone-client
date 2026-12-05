@@ -18,6 +18,7 @@
 namespace hailstone::game {
 
 inline constexpr std::size_t kSpellRecordSize = 0x4ed;
+inline constexpr std::uint32_t kSpellDefinitionMaxId = 45000;
 inline constexpr std::size_t kSpellCrcBytes = 0x4e8; // EQ_Spell_CalcCRC checksums +0..+0x4e7
 using SpellRecord = std::array<std::uint8_t, kSpellRecordSize>;
 

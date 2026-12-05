@@ -22,10 +22,17 @@ The folders are in the Hailstone folder (`docs/layout.md`).
 
 - A compiled plugin's binary sits in `plugins/` or its own `plugins/<name>/`. `host->config_dir` points at that
   folder, so the plugin keeps its settings beside its binary.
-- A script that may do everything keeps its `mq.pickle` files in `scripts/config/` (`mq.configDir`).
-- One that may not (an add-on with a ceiling, the player's scripts under a server's `player_caps`) gets
-  `scripts/config/<script>/` and reads and writes only there, so it cannot touch a more trusted script's settings.
-- `mq.configDir .. '/MyScript.lua'`, the usual MQ path, works either way.
+- Scripts run from `scripts/lua/` only (a `<name>.lua` file or a `<name>/init.lua` folder). Modules the scripts
+  share go in `scripts/lua_modules/`: `require` finds them, `/lua run` does not.
+- Every script keeps its settings in a folder of its own, `scripts/config/<script>/` (`mq.configDir`), made as the
+  script starts. It reads and writes only there, so no script touches another's settings. `mq.configDir ..
+  '/MyScript.lua'`, the usual MQ path, lands in it.
+- This layout replaced one with the scripts in `scripts/` itself and a shared `scripts/config/`. Each start moves
+  what is left in `scripts/` itself (add-ons installed into `scripts/<name>/`, the player's scripts and module
+  folders) into `scripts/lua/`, but never `lua/`, `lua_modules/` or `config/` (in any case) or a hidden name. A name
+  `scripts/lua/` already has stays where it is (the log says so). A script run with `/lua run` that is not in
+  `scripts/lua/` but is in `scripts/` moves first. Settings are not moved: a script's old files in the shared
+  `scripts/config/` are moved into its `scripts/config/<script>/` by hand.
 
 The folder is the script's name, with `%XX` for `%`, control characters, non-ASCII bytes, `/ \ : * ? " < > |`, a
 last `.` or space, and the first letter of a device name (`con`, `nul`, ...). A folder named the 0.6 way (other bytes as `_`) is
@@ -208,7 +215,11 @@ capabilities (`src/mq/commands.cpp`).
 
 Only Lua scripts are supported, not MQ's `.mac` macro language.
 
-A script is `scripts/<name>.lua` or `scripts/<name>/init.lua`, as in MacroQuest's `lua/` folder. Each gets its own
+A script is `scripts/lua/<name>.lua` or `scripts/lua/<name>/init.lua`, as in MacroQuest's `lua/` folder (a server's
+own scripts are in `servers/<profile>/scripts/`). `require` looks next to the script, then in the script folders,
+then in `scripts/lua_modules/`. Only Lua source loads: a native library (a LuaRocks C module's `.dll`, `.so`
+or `.dylib`) would run outside the sandbox, so `require` names it and refuses it. SQLite and LuaFileSystem are built
+in ("Databases and files"); other native code is a compiled plugin's. Each gets its own
 Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to the next frame.
 
 #### Time and memory limits
@@ -227,7 +238,10 @@ Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to
   refused with a chat line, so code that cannot read files cannot run the data folder's other files as chat. A file
   already running is not run inside itself, and one `/loadcfg` runs at most 1000 lines in all, its nested files'
   included.
-- **Memory.** 256 MB a script; past it, "not enough memory".
+- **Memory.** 256 MB a script; past it, "not enough memory". A script's state runs Lua's generational collector, as the
+  UI packs' does, with Lua's own thresholds, and TLO values (`mq.TLO`'s, `mq.getAllSpawns`' spawns) have no finalizer,
+  so the garbage of a script that polls goes as it is made. Before, a script reading 750 spawns' names each second
+  under the incremental collector, with a finalizer on each TLO value, grew its heap until it hit the limit.
 - **No finalizers.** `setmetatable` refuses `__gc` (finalizers cannot be stopped); an `mq.TLO` value's metatable is
   locked (`getmetatable` gives `"mq.TLO"`).
 
@@ -246,9 +260,14 @@ Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to
 | `mq.getAllSpawns()`, `mq.getFilteredSpawns(fn)` | spawn values |
 | `mq.pickle(path, table)`, `dofile(path)` / `loadfile(path)` | settings files under `mq.configDir`; see "Settings files" below |
 | `mq.luaDir`, `mq.configDir` | |
+| `mq.ExtractLinks(text)`, `mq.ParseItemLink(link)`, `mq.StripTextLinks(text)`, `mq.LinkTypes` | the chat links in a line (an event's with `keepLinks`); see "Chat links" below |
+| `mq.CreateTexture(file)` | a picture for `ImGui.Image` / `ImageButton`: `{fileName, size = {x, y}, GetTextureID()}`, nil when it cannot be read. A file in the script's folders ("Databases and files"), else a relative name in the game folder |
+| `require('mq/icons')` | MacroQuest's icon names (`icons.FA_LOCK`): the icon's character as text. The `FA_` ones draw in any window: Font Awesome 4.7 is merged into the UI's own face, the default font, as MacroQuest merges it into its own; the `MD_` ones too (Google's Material Icons, shipped in `fonts/` under Apache-2.0) |
+| `debug.getinfo([thread,] level \| fn [, what])`, `debug.traceback(...)` | only where code is: the `S`, `l`, `n`, `u`, `t` and `r` fields, never `f` or `L`. Source names have `\` between folders on every system, as MQ's scripts split them |
 | `mq.addon(name)` | the version of the add-on of that name (a script or a plugin) that runs now, `""` for one put in by hand, or nil (docs/addons.md "Dependencies") |
 | `print(...)`, `printf(fmt, ...)` | the chat window |
 | `require('mq')`, `require('ImGui')`, `require('mymodule')` | modules next to the script or in the script folders; see "Modules" below |
+| `require('lsqlite3')`, `require('lfs')`, `require('mq/PackageMan')` | SQLite databases and LuaFileSystem, built in and held to the script's folders; MQ's package installer over them; see "Databases and files" below |
 | `ImGui.*`, `ImGuiWindowFlags`, `ImGuiCond`, `ImGuiCol`, ..., `ImVec2`, `ImVec4` | MQ's ImGui names and argument orders over the client's `ui` functions |
 | `ImGui.GetClipboardText()`, `ImGui.SetClipboardText(text)` (also `ui.*`) | the player's clipboard; see "The clipboard" below |
 
@@ -287,10 +306,23 @@ A script whose `events` permission the server takes away gets no more lines: tho
   player) together, at its start and after each `mq.delay`.
 - At most 256 binds a script; binding a command again replaces it (an error past them).
 
+#### Chat links
+
+As MacroQuest's emulator build reads RoF2's links (eqlib's `ExtractLink` and `ParseItemLink`):
+
+- `mq.ExtractLinks(text)`: the links in order, at most 11, each `{type, link, text}`. `link` is the whole link with
+  its `\x12` markers, as a script puts it in a chat command; `text` is what it shows. An unclosed link ends the list.
+- `mq.LinkTypes`: `Item` 0, `Player` 1, `Spam` 2, `Achievement` 3, `Dialog` 4, `Command` 5, `Spell` 6,
+  `Faction` 7, `Invalid` -1.
+- `mq.ParseItemLink(link)`: a whole item link, or its body alone, as `{itemID, sockets (6 augment ids),
+  isEvolving, evolutionGroup, evolutionLevel, ornamentationIconID, itemHash, itemName (a whole link's only),
+  IsSocketed()}`. RoF2 links have no luck: `socketLuck` and `luck` are 0. nil for anything else.
+- `mq.StripTextLinks(text)`: the line as the player reads it.
+- Not here yet: `ParseSpellLink`, `ParseDialogLink`, `FormatItemLink` and the other `Format*Link`, `ExecuteTextLink`.
+
 #### Settings files
 
-`mq.pickle` and `dofile` / `loadfile` work on files under `mq.configDir` (`scripts/config/`, or
-`scripts/config/<script>/` for a script without every capability, above).
+`mq.pickle` and `dofile` / `loadfile` work on files under `mq.configDir` (`scripts/config/<script>/`, above).
 
 - They are read back as data: the file runs with an empty environment.
 - `loadfile` hands back only what it returned, and refuses a file whose values are or hold a function (`nil` and why;
@@ -298,6 +330,92 @@ A script whose `events` permission the server takes away gets no more lines: tho
 - A file is at most 8 MiB. A write that would leave `mq.configDir` holding more than 1000 files or 64 MiB is refused
   (an error). The folder is counted at a script's first write and kept up to date by the writes after it; files
   added or removed there by other means count from the next script's start.
+
+#### Databases and files
+
+`lsqlite3` (SQLite through lsqlite3 0.9.6) and `lfs` (LuaFileSystem 1.8's API) are built into the client, so
+`require('lsqlite3')` and `require('lfs')` work with nothing installed. A file of either name in the script folders
+is not used in their place. `require('lsqlite3complete')` gives the same module as `lsqlite3`.
+
+`require('mq/PackageMan')` is MacroQuest's package installer, with its `Install`, `InstallAndLoad` and `Require` and
+their result codes, but it installs nothing:
+
+- `Install` answers `0, "success"` for a package built in (`lsqlite3`, `lsqlite3complete`, `luafilesystem`) and
+  `1, "luarocks not installed: ..."` for any other.
+- `Require(package [, require_name [, fail_message]])` loads `require_name` (the package's name when there is none)
+  and, as in MQ, prints why and ends the script when that fails.
+- An extension: with no `require_name`, a package built in loads its own module, so
+  `PackageMan.Require('luafilesystem')` gives `lfs`.
+
+```lua
+local PackageMan = require('mq/PackageMan')
+local sql = PackageMan.Require('lsqlite3')
+local db = sql.open(mq.configDir .. '/MyScript.db') -- or sql.open('MyScript.db')
+```
+
+Where they reach:
+
+| | Read | Write |
+|---|---|---|
+| `mq.configDir` and what it holds | yes | yes |
+| the script folders (`mq.luaDir`) and `scripts/lua_modules/` | yes | no |
+| anywhere else (the game folder, the rest of the disk) | no | no |
+
+- A relative name is taken from `mq.configDir`. Links are followed before the check, so one that leads out of a
+  folder is outside it.
+- Every script has its own `mq.configDir` (above), so none reaches another script's settings or databases.
+- Nothing is written in a dry run or while the script stops.
+
+**lsqlite3.** The usual API works:
+
+- `sqlite3.open`, `open_memory`, `backup_init`, `version`, `complete` and the constants (`sqlite3.OK`, `ROW`,
+  `DONE`, ...);
+- on a database: `exec` (with or without a callback), `prepare`, `rows`, `nrows`, `urows`, `close`,
+  `last_insert_rowid`, `changes`, `errmsg`, `busy_timeout`, `interrupt`, `close_vm`, ...;
+- on a statement: `step`, `reset`, `finalize`, `bind`, `bind_values`, `bind_names`, the `get_*` readers, `rows`,
+  `nrows`, `urows`.
+
+The sandbox:
+
+- `sqlite3.open(name [, flags])` opens in the script's folders only, otherwise it answers `nil, sqlite3.PERM` and
+  why. It opens to read with `sqlite3.OPEN_READONLY` (the script folders too) and otherwise to write
+  (`mq.configDir` only). Other flags, URI names and a link as the database file are not accepted. `':memory:'` and
+  `''` are a private database in memory.
+  A path on a drive or network share (`//host/share/x.db`) that none of the script folders is on is refused before
+  anything looks at it.
+- `ATTACH` of a file and `VACUUM INTO` are refused (23, SQLite's `SQLITE_AUTH`, which lsqlite3 has no name for). `ATTACH ':memory:'` and a plain `VACUUM` work.
+- A database is at most 256 MiB, and a script has at most 32 open at once (`nil, sqlite3.FULL` past them; `close`
+  one, or let the collector take it). `PRAGMA max_page_count` and `PRAGMA page_size` cannot be set.
+- SQLite's memory for every script together is held to 500 MiB, apart from each script's Lua heap.
+- Temporary tables and indexes stay in memory whatever `PRAGMA temp_store` says (SQLite is built with
+  `SQLITE_TEMP_STORE=3`), so they count against that memory and never reach the system's temporary folder.
+- A query is held to the script's runaway limit as its Lua is. Past it, SQLite stops the query
+  (`sqlite3.INTERRUPT`), and the script is stopped as soon as its Lua runs again.
+- A database opened to write is switched to WAL with `PRAGMA synchronous = NORMAL`, so a commit does not wait
+  for the disk with the client's frame stopped, and readers and a writer do not block each other. A power cut can
+  lose the last commits, not the file. The switch stays in the file. Memory and read-only opens are left as they are,
+  and a script can set either pragma again (`PRAGMA journal_mode = DELETE`, `PRAGMA synchronous = FULL`).
+- A locked database is waited for 20 ms by default. `db:busy_timeout(ms)` sets up to 500 ms; the client's frame
+  waits too.
+- An error inside `exec`'s callback, or a raise from the runaway limit there, ends that `exec` with `sqlite3.ABORT`.
+  It never passes through SQLite.
+- Left out, as they call Lua from inside SQLite or reach past the sandbox: `create_function`, `create_aggregate`,
+  `create_collation`, `load_extension`, `trace`, `progress_handler`, `busy_handler`, `update_hook`,
+  `commit_hook`, `rollback_hook`, `get_ptr`, `open_ptr`, `temp_directory`. Each is an error that says so.
+- The database objects' metatables are locked.
+
+**lfs.**
+
+| Function | What it does |
+|---|---|
+| `attributes(path [, name \| table])`, `symlinkattributes(...)` | `mode`, `size`, `modification`, `permissions`, `nlink`, and `target` for a link. `access` and `change` are the modification time (std::filesystem keeps one). `dev`, `ino`, `uid`, `gid`, `rdev`, `blocks` and `blksize` are 0 |
+| `dir(path)` | the names, `.` and `..` first, as LuaFileSystem lists them, read when `dir` is called; also `dir_obj:next()` and `:close()`, and closed when a generic `for` leaves. At most 100000 names. A folder outside raises an error, as LuaFileSystem does for one it cannot open |
+| `mkdir(path)`, `rmdir(path)` | one folder; `rmdir` only an empty one; `mq.configDir` only |
+| `touch(path [, atime [, mtime]])` | the modification time (`mtime`, else `atime`, else now) of something that exists; `mq.configDir` only |
+| `currentdir()` | `mq.luaDir` |
+| `chdir`, `lock`, `unlock`, `lock_dir`, `link`, `setmode` | `nil` and a message |
+
+A failure answers `nil`, a message and an error number, as LuaFileSystem does.
 
 #### Modules
 
@@ -314,7 +432,13 @@ clipboard may hold a password, and what a script puts there is pasted where the 
 #### Left out on purpose
 
 - `load` and `string.dump`: no running code from strings.
-- `io` and `os.execute`, and every other `os` function except the clock: no file or process access.
+- `io` and every `os` function but the clock: no process access, and files only through `mq.pickle`, `lsqlite3` and
+  `lfs`, in the script's folders ("Databases and files"). `os.execute` runs no command: it only opens a link, on the
+  player's click in the script's own window, for a script with `web` (docs/scripting-reference.md). That page is the
+  player's, as a link clicked in chat, so the server's `[web]` hosts do not bound it; one on this computer or its
+  network never opens.
+- The `debug` library, but for `debug.getinfo`'s fields that say where code is and `debug.traceback`: the rest
+  reaches every function, local and upvalue.
 - Lua's own `package` searchers: `require` only finds files the server's rules allow.
 
 ### TLOs
@@ -322,10 +446,12 @@ clipboard may hold a password, and what a script puts there is pasted where the 
 `Me`, `Target`, `Spawn[...]`, `SpawnCount[...]`, `NearestSpawn[n, ...]`, `Group`, `Zone`, `Spell[id|name]`, `Cursor`,
 `FindItem[name|=exact]`, `FindItemCount[...]`, `FindItemBank[...]`, `FindItemBankCount[...]`, `AltAbility[name|id]`,
 `Pet`, `Window[name]` (`.Open`, `.DoOpen`, `.DoClose`, and `.Child[child]` with `.Text`, `.Enabled`, `.Value`,
-`.List[...]`, `.Open`, `.Name` and the methods `.LeftMouseUp`, `.RightMouseUp`; docs/scripting-reference.md),
-`Plugin[name]` (`.IsLoaded`), `Time`,
-`GameTime`, `EverQuest` (`.GameState`, `.Server`), `MacroQuest` (`.Path[config]`: `scripts/config/` in Hailstone's
-folder, without a trailing separator; MQ's other folder names are NULL. `.Build`: MQ's build target, 4 for Emu.
+`.List[...]`, `.Open`, `.Name` and the methods `.LeftMouseUp`, `.RightMouseUp`; docs/scripting-reference.md;
+`Window[window/child]` is `Window[window].Child[child]`, as MQ's path), `Plugin[name]` (`.IsLoaded`; `mq2mono`
+answers while HSMono, which runs MQ2Mono's programs such as E3Next, is loaded), `Time`,
+`GameTime`, `EverQuest` (`.GameState`, `.Server`), `MacroQuest` (`.Path[config]` and `.Path[resources]`:
+`scripts/config/` in Hailstone's folder, without a trailing separator, and a script's own `scripts/config/<script>/`
+(its `mq.configDir`) while a script asks; MQ's other folder names are NULL. `.Build`: MQ's build target, 4 for Emu.
 `.BuildDate`: the day the client was built, as an int, yyyymmdd. `.Version`: Hailstone's release version. Other
 members are `EverQuest`'s, as in MQ, so `.Server` is the server's name), `Hailstone` (the same members as
 `MacroQuest`),
@@ -522,7 +648,8 @@ whose name ends with it, and must match exactly one client.
 
 **Values.** Values go as MQ's do:
 
-- numbers as doubles, so 3 arrives as 3.0;
+- numbers as doubles. A whole one (within 2^53) arrives as a Lua integer, so 3 arrives as 3, as it reads in MQ's
+  LuaJIT, where 3.0 and 3 are one value (a Hailstone change: Lua 5.5 would print a float 3.0 as "3.0");
 - booleans and strings unchanged;
 - tables by their string keys and their whole-number keys 0..4294967295.
 
@@ -680,7 +807,7 @@ gave goes with it. Its hooks run on its own Lua state with its capabilities and 
 script itself is running (a hook reached from its own command) they give the stock answer. An error in a hook ends the
 script.
 
-A script folder (`scripts/<name>/init.lua`) with a `ui/<pack>/` beside it has windows for each UI pack.
+A script folder (`scripts/lua/<name>/init.lua`) with a `ui/<pack>/` beside it has windows for each UI pack.
 
 #### Starting a script
 
@@ -699,8 +826,8 @@ entries it registers. A script that stops and reruns itself from its own code is
 
 #### What is never a script
 
-- Nothing under `scripts/config/` (`mq.configDir`, where `mq.pickle` writes) runs or loads as a module, in any case,
-  with trailing dots or spaces (`Config/`, `config./`), or through links.
+- Nothing under `scripts/config/` (the scripts' `mq.configDir`s) runs or loads as a module, even through a link in a
+  script folder that leads there. Nothing in `scripts/lua_modules/` runs as a script.
 - A script or module name is a path inside the script folders. An absolute one (`/lua run /home/x/evil`,
   `require('/x')`), or a link leading out of the folder, is not found.
 - A `:` in a name is refused.
@@ -857,7 +984,7 @@ Host functions:
 - `host->lend_thread(host->host, 1 / 0)`: lends the client's thread to the plugin's own threads while its callback
   waits for them (see **Threads** below). Added later in ABI 4: test `HAILSTONE_HOST_HAS(host, lend_thread)` first;
 - `host->get_scripts_config_dir(host->host, out, size)`: the scripts' settings folder, `scripts/config/` in
-  Hailstone's folder (`${MacroQuest.Path[config]}`, Lua's `mq.configDir`), shared by every plugin and script. Made
+  Hailstone's folder (`${MacroQuest.Path[config]}`; each Lua script's `mq.configDir` is its `<script>/` in it). Made
   on demand and written as `config_dir` writes its folder; 0 when the client has none. Needs no capability. Added
   later in ABI 4: test `HAILSTONE_HOST_HAS(host, get_scripts_config_dir)` first;
 - `host->addon_version(host->host, name, out, size)`: whether another add-on (a script or a plugin, by name) runs now,
@@ -1028,17 +1155,36 @@ repaints at once. What follows from that:
 - ImGui's input state (`ImGui::IsKeyPressed`, `IsMouseClicked` and the like) changes only at a repaint. Read it
   inside the draw callback; read from `OnPulse` it holds the last repaint's state on each frame between, so one
   press can be seen on several of them.
+- With `ui.skip_unchanged_refreshes` on (off by default), a routine refresh with nothing new to show is skipped
+  (docs/dev-ui.md "Kept windows"); off, every refresh paints and calls `OnUpdateImGui`. Any window a plugin
+  draws counts as new, so a plugin with a window up keeps every refresh painting. While a loaded plugin has an
+  `OnUpdateImGui` and has not called `request_ui_refresh`, no routine refresh is skipped, so it is called on every
+  one as before (it may open a window from one call to the next); calling it opts the plugin in to the skips. A plugin whose windows show the
+  same thing for a while (data it reads every 250 ms) can keep them as last drawn instead: begin each with
+  `ImGui::SetNextWindowRefreshPolicy(ImGuiWindowRefreshFlags_TryToAvoidRefresh)` and end it at once, without
+  drawing it again (Dear ImGui keeps its draw lists, children and layout, and it still takes the mouse). Draw it
+  anyway when it is hovered or held, a popup of it is open, it was not up on the last frame, or the font atlas
+  changed. A window kept that way does not count as new, so `OnUpdateImGui` may then run only when something else
+  repaints: call `request_ui_refresh(host, delay_ms)` (added later in ABI 4, needs `ui`; test
+  `HAILSTONE_HOST_HAS(host, request_ui_refresh)`) for when the kept drawing is next due, after each draw, and with 0
+  when something it shows changed. Call it on the client's thread, as every host function (from a callback; from
+  another thread it does nothing). A request made in the draw callback is for the next draw: the paint meets the due
+  one before the callbacks run. HSMono does this for a script's windows that ask for it
+  (`MonoCore.E3ImGUI.imgui_RecordBegin`, `imgui_RecordEnd`, `imgui_KeepWindows`; E3's `RegisterWindow` keep time).
 
 #### Fonts
 
-Besides `ImGui::GetFont()`, the UI's own face, a plugin drawing with the client's Dear ImGui can push:
+Besides `ImGui::GetFont()`, the UI's own face (with FontAwesome 4.7's and Material Icons' icons merged in too, as in
+MacroQuest's default font), a plugin drawing with the client's Dear ImGui can push:
 
 - **"RobotoRegular"** (16 px) and **"RobotoRegular (Large)"** (22 px): the names MacroQuest gives its default and
   large fonts, found by name in `ImGui::GetIO().Fonts->Fonts` (`GetDebugName()`). Both are Roboto 3.016 with
   FontAwesome 4.7's icons (U+F000 to U+F2E0) merged in, as MacroQuest merges them, so a MacroQuest plugin's or
   script's icon labels draw. Hailstone ships both fonts in `fonts/`, under the SIL Open Font License (THIRD_PARTY.md);
-  MacroQuest's Roboto is the older 2.0, so the letters differ slightly. MacroQuest's Material Design icons are not
-  shipped (Apache-2.0).
+  MacroQuest's Roboto is the older 2.0, so the letters differ slightly. Google's Material Icons (U+E000 to U+EB4C,
+  MacroQuest's `MD_` icons) are merged into the same fonts, as MacroQuest merges them; the font is shipped unchanged
+  as `fonts/MaterialIcons-Regular.ttf`, separately licensed data under Apache-2.0 with its licence beside it, read at
+  run time and not compiled in (THIRD_PARTY.md).
 - **EverQuest's font table** with `ui_font` (added later in ABI 4): `HAILSTONE_UI_FONT_EQ` and 0 to 10, MacroQuest's
   `GetEQImFont`, the chat window's `/chatfontsize` fonts: the UI face at 10, 12, 14, 15, 16, 20, 24, 20, 24, 14 and
   40 px, 5, 6 and 10 bold.
@@ -1145,7 +1291,7 @@ ABI 3, so test `HAILSTONE_HOST_HAS(host, set_class_name)` first. Lua:
   - `character_config_dir` is the character's `characters/<world>/<character>/plugin-config/<name>/` (0 before there
     is one);
   - `config_dir` stays the folder for every server;
-  - `get_scripts_config_dir` is `scripts/config/`, the folder the scripts' settings share;
+  - `get_scripts_config_dir` is `scripts/config/`, the folder that holds each script's settings folder;
   - `write_chat_color` writes a line in one of the game's chat colours, and `zone_name` gives a zone's short name.
 - **read and write packets** with the SDK's `hailstone_byte_io.h` (C++20, header only): the client's own
   `ByteReader` and `ByteWriter`.
@@ -1251,7 +1397,7 @@ Several plugins may extend the client at once: they are asked in load order and 
 - The structs a plugin passes to be filled (`HailstonePlayer`, `HailstoneSpawn`, ..., `HailstoneWebState`) carry
   their size too. `HailstoneWebState`'s `size` is a `size_t` (as ABI 3 shipped it), the others' a `uint32_t`.
 
-The current SDK appends `get_large_dialog` and `answer_large_dialog` after `write_chat_group`. Windows x64
+The current SDK appends `get_large_dialog` and `answer_large_dialog` after `request_ui_refresh`. Windows x64
 builds can provide frozen host tables to exact preview binaries by setting their SHA-256 digests. Use
 `HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256` for the layout before nameplate services,
 `HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256` for the layout after UI contributions,

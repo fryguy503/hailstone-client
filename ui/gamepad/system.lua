@@ -130,6 +130,7 @@ local MORE = {
   { "Rewards", "Pending rewards and task previews", "RewardSelectionWnd" },
   { "PvP Stats", "Kills, deaths, the leaderboard", "PvPStatsWnd" },
   { "Find", "Merchants, bankers, trainers and more", nil, function() API.find.Open(true) end },
+  { "Zone Guide", "Find a route between zones", "ZoneGuideWnd" },
   { "Zone Path", "The zones on the way", "ZonePathWnd" },
   { "Alert History", "Alerts you closed", "AlertHistoryWnd" },
   { "Tribute Trophies", "Trophy tribute benefits", "TributeTrophyWnd" },

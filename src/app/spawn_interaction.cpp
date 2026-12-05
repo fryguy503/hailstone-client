@@ -10,6 +10,8 @@ bool right_click_spawn(net::GameConnection& conn, std::uint32_t id, bool conside
     const auto& world = conn.world();
     auto found = world.spawns.find(id);
     if (found == world.spawns.end()) return false;
+    // RightClickedOnPlayer checks IsOkToTransact before opening a service or falling back to Consider.
+    if (conn.state() == net::ConnectionState::Camping) return true;
     const game::Spawn& sp = found->second;
     // CEverQuest::RightClickedOnPlayer: corpses loot, merchants (class 41) and bankers (40) open their window.
     if (sp.is_npc && !sp.is_corpse && sp.class_id == 41) {

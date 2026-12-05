@@ -14,6 +14,8 @@ constexpr SlashCommand kCommands[] = {
 #define HAILSTONE_SLASH(name, eqstr, handler, restriction, category, flags) {name, eqstr, handler, restriction, category, flags},
 #include "game/slash_commands.inc"
 #undef HAILSTONE_SLASH
+    {"/rain", -1, "Cmd_rain", 10, 0, 0},
+    {"/snow", -1, "Cmd_snow", 10, 0, 0},
 };
 
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }

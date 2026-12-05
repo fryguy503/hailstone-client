@@ -13,6 +13,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,11 +28,15 @@ public:
     bool load(const std::filesystem::path& path);
     // Reads key=value lines from text (what load() does with the file's contents).
     void parse(std::string_view text);
-    // Writes all keys, creating the parent directory, through a temporary file renamed over the old one (a crash
-    // never leaves half a file). When `path` is the file last read or written and it changed since, the file's
-    // keys are read first and only the ones set or erased since go over them; this config then holds the merged
-    // keys. Returns false on failure.
+    // Hands all keys to the file thread (core/file_writer.h), which writes them through a temporary file renamed
+    // over the old one (a crash never leaves half a file; the same text is not written again). When `path` is the
+    // file last read or written and another program changed it since, the file thread reads its keys first and only
+    // the ones set or erased here since go over them. This config takes those merged keys once the file thread has
+    // saved them: at its next save (or at once, when the file thread is stopped), its own changes since over them.
+    // False only when a character layer's save could not be handed over.
     bool save(const std::filesystem::path& path);
+    // save(), then waits for the file thread: true once the files hold the keys.
+    bool save_now(const std::filesystem::path& path);
     // Reads the file last read or written again when another program wrote it since: its keys, with the ones set or
     // erased here since over them, as save() merges, without writing. False when it did not change (or cannot be read).
     bool refresh();
@@ -87,7 +92,13 @@ private:
     std::vector<std::pair<std::string, std::string>> entries_;
     std::vector<std::string> changed_;   // keys set (to a new value) or erased since the last load or save
     std::filesystem::path disk_path_;    // the file last read or written
-    std::optional<std::string> disk_text_; // what it held then
+    std::optional<std::string> disk_text_; // what it held then (or was handed over to hold)
+    // What the file thread last read from or wrote to the file, which a save there compares the file with; and
+    // whether that save worked. Shared with the save jobs, under its mutex.
+    struct DiskState;
+    std::shared_ptr<DiskState> disk_state_;
+    DiskState& disk_state();
+    void adopt_merged();
     std::unique_ptr<Config> layer_;        // the character's settings (attach_character), none when no character
     std::filesystem::path layer_path_;
     std::vector<std::pair<std::string, std::string>> run_overrides_; // set_run_override's, never saved

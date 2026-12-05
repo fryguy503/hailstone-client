@@ -163,3 +163,21 @@ TEST_CASE("Window: a gauge's Value, the click methods, and what a child the wind
     CHECK(r.p("${Window[TradeWnd].Child[TRDW_HisName].Text}") == "NULL");
     CHECK(r.p("${Window[InventoryWindow].DoOpen}") == "NULL");
 }
+
+TEST_CASE("Window: the expedition window's lockouts, by MQ's window/child path, in the original's columns") {
+    Rig r;
+    auto& e = A::expedition(*r.world.conn);
+    e.lockouts = {{"Anguish, the Fallen Palace", 3600, 0, "Overlord Mata Muram"}, {"Dreadspire_HC", 90000, 0, "Dreadspire_HC"}};
+    e.lockouts_at = net::GameConnection::now_ms();
+    // EQUI_DynamicZoneWnd.xml's columns: Lockout Time, Expedition Name, Event Name. lazbis finds a lockout by its
+    // expedition (column 2) or event (column 3), then reads the row's time (column 1).
+    CHECK(r.p("${Window[DynamicZoneWnd/DZ_TimerList].List[=Dreadspire_HC,2]}") == "2");
+    CHECK(r.p("${Window[DynamicZoneWnd/DZ_TimerList].List[=Overlord Mata Muram,3]}") == "1");
+    CHECK(r.p("${Window[DynamicZoneWnd/DZ_TimerList].List[1,1]} / ${Window[DynamicZoneWnd/DZ_TimerList].List[2,1]}") ==
+          "1h 0m / 1d 1h 0m");
+    CHECK(r.p("${Window[DynamicZoneWnd].Child[DZ_TimerList].List[Anguish,2]}") == "1");
+    CHECK(r.p("${Window[DynamicZoneWnd/DZ_TimerList].List[=Nowhere,2]}") == "NULL");
+    // A deeper path names its last child; a path with no child is the window.
+    CHECK(r.p("${Window[DynamicZoneWnd/DZ_TimerParent/DZ_TimerList].List[=Dreadspire_HC,2]}") == "2");
+    CHECK(r.p("${Window[DynamicZoneWnd/].Name}") == r.p("${Window[DynamicZoneWnd].Name}"));
+}

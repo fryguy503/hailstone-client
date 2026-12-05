@@ -23,6 +23,35 @@
 
 namespace hailstone::net {
 
+inline constexpr std::uint16_t kOpGroupMemberIndex = 0x063a;
+inline constexpr std::uint16_t kOpLeadershipDelegationDenied = 0x0eb4;
+inline constexpr std::uint16_t kOpRaidLeadershipTable = 0x4015;
+inline constexpr std::uint16_t kOpLeadershipInspectNpc = 0x4786;
+inline constexpr std::uint16_t kOpRaidAssistTarget = 0x4c9d;
+inline constexpr std::uint16_t kOpGroupLeadershipTable = 0x6261;
+
+struct GroupMemberIndex {
+    std::string name;
+    std::int32_t index = -1;
+};
+std::optional<GroupMemberIndex> decode_group_member_index(const AppPacket& p);
+
+struct RaidAssistTarget {
+    std::uint32_t spawn_id = 0;
+    std::uint32_t slot = 0;
+};
+std::optional<RaidAssistTarget> decode_raid_assist_target(const AppPacket& p);
+std::optional<std::uint32_t> decode_leadership_denial(const AppPacket& p);
+std::optional<std::array<std::uint32_t, 64>> decode_leadership_table(const AppPacket& p);
+
+struct LeadershipInspectNpc {
+    std::int32_t level = 0, class_id = 0, property_set = 0;
+    std::array<std::int32_t, 97> spells{};
+    std::int32_t resistance_grade = 0;
+    std::uint32_t resistances = 0, special_resistances = 0;
+};
+std::optional<LeadershipInspectNpc> decode_leadership_inspect_npc(const AppPacket& p);
+
 // OP_GroupInvite (0x6110) / OP_GroupInvite2 (0x32c2), both directions, 148
 // bytes (rof2_structs.h GroupInvite_Struct): char[64] invitee, char[64]
 // inviter, 5 × u32. The original sends OP_GroupInvite when it has no group yet

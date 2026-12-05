@@ -102,6 +102,27 @@ TEST_CASE("reward connection: stock requests, both lanes and serialized inspecti
     CHECK(requests(rig, 0x6471, 3) == 0);
 }
 
+TEST_CASE("reward connection: pending rewards can be requested and claimed until camp sends Logout") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    rig.conn.camp();
+    REQUIRE(rig.conn.state() == ConnectionState::Camping);
+    REQUIRE(rig.conn.request_pending_rewards());
+    REQUIRE(rig.until([&] { return requests(rig, 0x6411, 6) == 1; }));
+    collection(rig);
+    REQUIRE(claim(rig));
+    REQUIRE(rig.until([&] { return requests(rig, 0x6411, 3) == 1; }));
+    rig.server.zone.send_reliable(fixture::claim(true));
+    REQUIRE(rig.until([&] { return rig.conn.rewards().lane(RewardLane::Pending).tabs.empty(); }));
+
+    rig.server.drop_on_logout = false;
+    rig.conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    CHECK_FALSE(rig.conn.request_pending_rewards());
+    rig.conn.receive_zone_packet_for_test(fixture::collection());
+    CHECK(rig.conn.rewards().lane(RewardLane::Pending).tabs.empty());
+}
+
 TEST_CASE("reward connection: malformed replacement, stale confirmation and uncertain claim cannot replay") {
     ManualClock clock;
     auto options = quick_options(); options.session.clock = clock.source();

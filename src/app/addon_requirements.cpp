@@ -100,7 +100,7 @@ std::vector<AddonRequirementProblem> addon_requirement_problems(
                 problem = "Required add-on " + required + " needs" + version_needed + "; installed version is " +
                           installed_version->to_string() + ". Open Add-ons to update it.";
             } else if (a.kind == AddonKind::Script && !a.startable) {
-                problem = "Required add-on " + required + " cannot be started here: another folder beside scripts/" +
+                problem = "Required add-on " + required + " cannot be started here: another folder beside scripts/lua/" +
                           a.name + " has the same name in other letter case.";
             } else if ((a.kind == AddonKind::Script || a.kind == AddonKind::Plugin) &&
                        (a.caps == 0 || (a.caps & ~allowed_caps))) {

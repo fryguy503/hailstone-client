@@ -84,8 +84,12 @@ local function drawWindow(x, y, w, h, s)
   ui.DrawCircle(cx, cy, r, r0, g0, b0, a0, 1)
   T.Hit("##minimap", cx - r, cy - r, cx + r, cy + r)
   local dragged = hud.DragItem() -- a drag moves the frame
-  local mx, my = ui.GetMousePos()
-  local hovered = ui.IsItemHovered() and (mx - cx) ^ 2 + (my - cy) ^ 2 <= r * r
+  -- The mouse only over the ring (a cached HUD keeps the minimap otherwise: ui.GetMousePos draws it on every
+  -- refresh, and a hovered window draws on every move anyway).
+  local overRing = ui.IsItemHovered()
+  local mx, my
+  if overRing then mx, my = ui.GetMousePos() end
+  local hovered = overRing and (mx - cx) ^ 2 + (my - cy) ^ 2 <= r * r
   local nx, ny, pmx, pmy, k = API.map.DrawMinimap(cx, cy, r, RANGES[zoom()], rotating())
   local F, all = FL.state, FL.marks()
   -- Retire retained actor state promptly, without asking the host for NPCs when this minimap uses none.

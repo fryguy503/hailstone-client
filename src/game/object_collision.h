@@ -5,6 +5,7 @@
 // Unlike the static zone mesh (game/collision.h) nothing is rebuilt when a
 // door moves; the query is transformed into the object's space instead.
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -57,9 +58,9 @@ std::optional<float> first_hit(const ObjectShape& shape, const glm::mat4& invers
                                const glm::vec3& b);
 
 // True when the segment a -> b passes through the placed shape (hits
-// strictly inside the segment, as CollisionMesh::line_of_sight).
+// strictly inside the segment, as CollisionMesh::line_of_sight). The filter sees each hit in world space.
 bool blocks(const ObjectShape& shape, const glm::mat4& transform, const glm::mat4& inverse, float scale,
-            const glm::vec3& a, const glm::vec3& b);
+            const glm::vec3& a, const glm::vec3& b, const std::function<bool(const glm::vec3&)>& ignore_hit = {});
 
 // The highest surface of the placed shape under (x, y) no higher than
 // z + step_up, as CollisionMesh::floor_below.

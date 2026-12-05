@@ -16,6 +16,8 @@
 
 #include <filesystem>
 #include <memory>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -53,14 +55,24 @@ public:
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               bool flames = true, const render::SceneLighting* modern = nullptr);
     // EnvironmentParticleDensity: what the clouds emit from now on scales with it (0 nothing).
-    void set_density(float density) { particles_.set_persistent_density(density); }
+    void set_density(float density) {
+        density_ = density;
+        particles_.set_persistent_density(density);
+    }
+    // Returns true if a procedural fire was removed from the static fire list.
+    bool update_named_emitter(std::string_view name, const glm::vec3& position, std::int32_t lifetime_ms);
     // The flame clouds as flames: where each stands and how big it burns.
     const std::vector<assets::ZoneFire>& fires() const { return fires_; }
 
 private:
     game::ParticleSystem particles_;
+    const assets::Zone& zone_;
+    float density_ = 1.0f;
+    std::vector<std::uint8_t> flame_definitions_;
     std::vector<std::uint8_t> flame_; // per emitter: 1 a flame cloud
     std::vector<assets::ZoneFire> fires_;
+    std::vector<std::uint32_t> fire_fixture_keys_;
+    std::unordered_set<std::uint32_t> replaced_;
     std::unique_ptr<render::ParticleRenderer> renderer_;
 };
 

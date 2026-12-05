@@ -33,7 +33,7 @@ local destroyQ = {} -- the question before LB destroys the held item with Fast I
 local openBag = nil -- the bag slot (23..32) whose contents are shown
 local CURRENCY_LIST = "AltCurr_PointList"
 local currencies = {} -- W.list state
-local currencyFocused, appearanceFocused = false, false -- last frame's focus (for the hints)
+local currencyFocused, customizationFocused = false, false -- last frame's focus (for the hints)
 local APPEARANCE = "Change Appearance"
 local APPEARANCE_BUTTON = { align = 0 }
 
@@ -152,6 +152,14 @@ local function currencyList(x0, y, x1, y1, holding)
   local _, missing = API.windows.ChildState(INV, "AltCurr_DisplayMissingButton")
   if (missing == true) ~= holding then API.windows.ClickChild(INV, "AltCurr_DisplayMissingButton", "left") end
   local list = API.character.AltCurrencies(holding) or {}
+  local _, crystals = API.windows.ChildState(INV, "IW_CrystalBalances")
+  if crystals then
+    local radiant = API.windows.Text(INV, "IW_GoodPoints")
+    local ebon = API.windows.Text(INV, "IW_EvilPoints")
+    list[#list + 1] = { name = "Radiant Crystals", count = tonumber(radiant), crystal = "IW_CreateRadiant" }
+    list[#list + 1] = { name = "Ebon Crystals", count = tonumber(ebon), crystal = "IW_CreateEbon" }
+    list[#list + 1] = { name = "Reclaim All Crystals", action = "IW_ReclaimCrystals" }
+  end
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x0 - wx, y - wy)
   T.heading("Currencies")
@@ -164,8 +172,25 @@ local function currencyList(x0, y, x1, y1, holding)
   local rowH = 56
   local _, ly = ui.GetCursorScreenPos()
   local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(rowH) + T.px(10))))
+  local function act(i, reclaim)
+    local entry = list[i]
+    if entry.action then
+      API.windows.ClickChild(INV, entry.action, "left")
+    elseif entry.crystal then
+      if not reclaim then API.windows.ClickChild(INV, entry.crystal, "left") end
+    else
+      API.windows.ListClick(INV, CURRENCY_LIST, i - 1, "left")
+      API.windows.ClickChild(INV, reclaim and "AltCurr_ReclaimButton" or "AltCurr_CreateItemButton", "left")
+    end
+  end
   local focused = W.list("##currency", currencies, #list, visible, rowH, x1 - x0, function(i, rx0, ry0, rx1, ry1)
     local c = list[i]
+    if c.action then
+      T.font(19)
+      T.textIn(rx0 + T.px(14), ry0, rx1 - T.px(14), ry1, c.name, C.text, 0)
+      T.unfont()
+      return
+    end
     local none = (c.count or 0) == 0
     local s = ry1 - ry0 - T.px(12)
     T.itemIcon(c.icon or 0, rx0 + T.px(8), ry0 + T.px(6), rx0 + T.px(8) + s, ry0 + T.px(6) + s, none and 0.4 or 1)
@@ -177,13 +202,11 @@ local function currencyList(x0, y, x1, y1, holding)
     T.textIn(rx1 - cw - T.px(14), ry0, rx1 - T.px(14), ry1, count, none and C.faint or C.gold, 1)
     T.unfont()
   end, function(i)
-    API.windows.ListClick(INV, CURRENCY_LIST, i - 1, "left")
-    API.windows.ClickChild(INV, holding and "AltCurr_ReclaimButton" or "AltCurr_CreateItemButton", "left")
+    act(i, holding)
   end)
   -- X: Reclaim with nothing held, every item of the focused currency carried (the window refuses one with no item)
-  if focused and not holding and W.pressed("x") then
-    API.windows.ListClick(INV, CURRENCY_LIST, focused - 1, "left")
-    API.windows.ClickChild(INV, "AltCurr_ReclaimButton", "left")
+  if focused and not holding and not list[focused].action and W.pressed("x") then
+    act(focused, true)
   end
   return focused ~= nil
 end
@@ -194,11 +217,11 @@ ui.window("Inventory", function()
   local held = API.inventory.Item(API.inventory.CursorSlot or 33)
   local holding = held ~= nil
   if not holding then destroyQ.confirm = nil end -- (the question is about the held item)
-  local appearanceAction = appearanceFocused and "Select"
   local hints = destroyQ.confirm and { { "a", "Select" }, { "b", "Cancel" } }
-      or holding and { { "a", appearanceAction or (currencyFocused and "Reclaim" or "Place") }, { "x", "Put away" }, { "lb", "Destroy" }, { "rb", "Drop" }, { "y", "Details" }, { "b", "Close" } }
+      or customizationFocused and { { "a", "Select" }, { "b", "Close" } }
+      or holding and { { "a", currencyFocused and "Reclaim" or "Place" }, { "x", "Put away" }, { "lb", "Destroy" }, { "rb", "Drop" }, { "y", "Details" }, { "b", "Close" } }
       or currencyFocused and { { "a", "Claim" }, { "x", "Reclaim all" }, { "b", "Close" } }
-      or { { "a", appearanceAction or "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "b", "Close" } }
+      or { { "a", "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "b", "Close" } }
   if W.begin("Inventory", { w = 1700, h = 980, title = "Inventory", hints = hints }) then
     if not W.confirm(destroyQ) then
       local x0, y0, x1, y1 = W.area()
@@ -211,11 +234,17 @@ ui.window("Inventory", function()
         T.draw(x0, sheetY + T.px(8), shroud, C.accent)
         sheetY = sheetY + T.px(33)
       end
-      ui.SetCursorPos(x0 - wx, sheetY + T.px(8) - wy)
-      local clicked, focused, _, ay0, ax1, ay1 = T.button("##facepick", APPEARANCE, leftW, T.px(51), APPEARANCE_BUTTON, pad)
-      appearanceFocused = focused
+      local actionY = sheetY + T.px(8) - wy
+      local dyeW, actionGap = T.px(90), T.px(8)
+      local appearanceW = leftW - dyeW - actionGap
+      ui.SetCursorPos(x0 - wx, actionY)
+      local faceClicked, faceFocused, _, ay0, ax1, ay1 = T.button("##facepick", APPEARANCE, appearanceW, T.px(51), APPEARANCE_BUTTON, pad)
       icons.Draw(APPEARANCE, ax1 - T.px(28), (ay0 + ay1) / 2, T.px(24), C.text)
-      if clicked then API.windows.ClickChild(INV, "IW_FacePick", "left") end
+      if faceClicked then API.windows.ClickChild(INV, "IW_FacePick", "left") end
+      ui.SameLine(0, actionGap)
+      local dyeClicked, dyeFocused = T.button("##IW_Tinting", "Dye", dyeW, T.px(51), nil, pad)
+      if dyeClicked then API.windows.ClickChild(INV, "IW_Tinting", "left") end
+      customizationFocused = faceFocused or dyeFocused
       sheetY = sheetY + T.px(58)
       if API.windows.ChildShown(INV, "ShroudProgressButton") == true then
         ui.SetCursorPos(x0 - wx, sheetY + T.px(8) - wy)

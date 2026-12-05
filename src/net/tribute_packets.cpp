@@ -1,5 +1,7 @@
 #include "net/tribute_packets.h"
 
+#include <algorithm>
+
 #include "core/byte_io.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
@@ -242,9 +244,10 @@ AppPacket encode(const GuildTributeActive& v, Op op) {
 std::optional<GuildTributeFavor> decode_guild_tribute_favor(const AppPacket& p) {
     return decode_with(p, [](ByteReader& r) {
         GuildTributeFavor v;
-        r.skip(4);
+        v.guild_id = r.le<std::uint32_t>();
         v.favor = r.le<std::uint32_t>();
         v.timer_ms = r.le<std::uint32_t>();
+        if (r.remaining() >= 4) v.trophy_timer_ms = r.le<std::uint32_t>();
         return v;
     });
 }
@@ -392,6 +395,118 @@ std::optional<GuildTributePlatinum> decode_guild_donate_platinum(const AppPacket
         v.favor = r.le<std::uint32_t>();
         return v;
     });
+}
+
+std::int64_t TrophyTributeState::time_left(bool use_guild, std::int64_t now) const {
+    const auto timer = use_guild ? guild.timer_ms : personal_timer_ms;
+    const auto received = use_guild ? guild_timer_at : personal_timer_at;
+    const bool active = use_guild ? guild.active : personal.active;
+    const auto elapsed = active ? std::max<std::int64_t>(0, now - received) : 0;
+    return std::max<std::int64_t>(0, timer - elapsed);
+}
+
+std::optional<PersonalTrophySnapshot> decode_personal_trophies(const AppPacket& p) {
+    if (p.opcode != kOpTrophyTributeUpdate || p.data.size() != 84) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        PersonalTrophySnapshot v;
+        v.active = r.le<std::uint32_t>() != 0;
+        for (auto& benefit : v.benefits) benefit.id = r.le<std::uint32_t>();
+        for (auto& benefit : v.benefits) benefit.tier = r.le<std::uint32_t>();
+        return v;
+    });
+}
+
+std::optional<TrophySlotUpdate> decode_trophy_slot(const AppPacket& p) {
+    if (p.opcode != kOpTrophyTributeSlot || p.data.size() != 12) return std::nullopt;
+    auto update = decode_with(p, [](ByteReader& r) {
+        TrophySlotUpdate v;
+        v.slot = r.le<std::uint32_t>();
+        v.benefit.id = r.le<std::uint32_t>();
+        v.benefit.tier = r.le<std::uint32_t>();
+        return v;
+    });
+    if (update && update->slot < kPersonalTrophySlots) return update;
+    return std::nullopt;
+}
+
+std::optional<std::uint32_t> decode_trophy_timer(const AppPacket& p) {
+    if (p.opcode != kOpTrophyTributeTimer || p.data.size() != 4) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) { return r.le<std::uint32_t>(); });
+}
+
+std::optional<GuildTrophyCatalog> decode_guild_trophy_catalog(const AppPacket& p) {
+    if (p.opcode != kOpGuildTrophyCatalog || p.data.size() < 8) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        GuildTrophyCatalog v;
+        r.skip(4);
+        const auto count = r.le<std::uint32_t>();
+        if (count > kTributesKept || r.remaining() != sizeof(std::uint32_t) * count)
+            throw std::out_of_range("guild trophy catalog count");
+        v.ids.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) v.ids.push_back(r.le<std::uint32_t>());
+        return v;
+    });
+}
+
+std::optional<GuildTrophySnapshot> decode_guild_trophies(const AppPacket& p) {
+    if (p.opcode != kOpGuildTrophyActive || p.data.size() != 52) return std::nullopt;
+    return decode_with(p, [](ByteReader& r) {
+        GuildTrophySnapshot v;
+        v.guild_id = r.le<std::uint32_t>();
+        v.favor = r.le<std::uint32_t>();
+        v.timer_ms = r.le<std::uint32_t>();
+        v.active = r.le<std::uint8_t>() != 0;
+        r.skip(7);
+        for (auto& benefit : v.benefits) benefit.id = r.le<std::uint32_t>();
+        for (auto& benefit : v.benefits) benefit.tier = r.le<std::uint32_t>();
+        return v;
+    });
+}
+
+std::optional<bool> decode_guild_trophy_edit(const AppPacket& p) {
+    if (p.opcode != kOpGuildTrophyEdit || p.data.empty() || p.data.size() > 80) return std::nullopt;
+    const auto flag = std::to_integer<std::uint8_t>(p.data.front());
+    if (flag > 1) return std::nullopt;
+    return flag != 0;
+}
+
+AppPacket encode_trophy_slot(const TrophySlotUpdate& v) {
+    ByteWriter w;
+    w.le(v.slot);
+    w.le(v.benefit.id);
+    w.le(v.benefit.tier);
+    return AppPacket(kOpTrophyTributeSlot, w.take());
+}
+
+AppPacket encode_trophy_toggle(bool guild, bool active) {
+    ByteWriter w;
+    w.le<std::uint32_t>(active ? 1 : 0);
+    if (guild) w.zeros(8);
+    return AppPacket(guild ? kOpGuildTrophyToggle : kOpTrophyTributeToggle, w.take());
+}
+
+AppPacket encode_guild_trophy_edit(bool editing) {
+    ByteWriter w;
+    w.le<std::uint8_t>(editing ? 1 : 0);
+    w.zeros(79);
+    return AppPacket(kOpGuildTrophyEdit, w.take());
+}
+
+AppPacket encode_guild_trophy_save(const std::array<TrophyBenefit, kGuildTrophySlots>& benefits) {
+    ByteWriter w;
+    w.zeros(20);
+    for (const auto& benefit : benefits) w.le(benefit.id);
+    for (const auto& benefit : benefits) w.le(benefit.tier);
+    w.zeros(16);
+    return AppPacket(kOpGuildTrophySave, w.take());
+}
+
+AppPacket encode_end_guild_tribute_master(std::uint32_t client_id, std::uint32_t master_id) {
+    ByteWriter w;
+    w.le(client_id);
+    w.le(master_id);
+    w.le<std::uint32_t>(0);
+    return AppPacket(kOpEndGuildTributeMaster, w.take());
 }
 
 } // namespace hailstone::net

@@ -173,8 +173,11 @@ struct GuildMemberInfo {
     // (a 32-bit time, 0 none), and the flag that shows the tribute cells white (yellow when clear).
     bool tribute_on = false, trophy_on = false, tribute_flag = true;
     std::uint32_t donations = 0, last_donation = 0;
+    bool offline_mode = false;
     bool online() const { return zone_id != 0; }
 };
+
+std::string guild_member_zone(const GuildMemberInfo& member, const EqStrings& strings);
 
 struct GuildState {
     std::unordered_map<std::uint32_t, std::string> names; // OP_GuildsList

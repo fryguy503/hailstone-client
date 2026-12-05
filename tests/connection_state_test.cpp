@@ -20,6 +20,7 @@
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "plugin/hooks.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -219,6 +220,80 @@ TEST_CASE("trader: a zone change forgets the selected slot with the slots") {
     conn.trader_remove();
     conn.trader_set_price();
     CHECK(conn.trader_state().slots.empty());
+}
+
+TEST_CASE("Bazaar Trader can begin on a floor-overlapped stall without changing the movement contact") {
+    auto config = MockConfig::standard();
+    MockZone bazaar;
+    bazaar.id = static_cast<std::uint16_t>(game::kBazaarZoneId);
+    bazaar.short_name = "bazaar";
+    bazaar.long_name = "The Bazaar";
+    config.zones[bazaar.id] = bazaar;
+    config.characters.front().zone_id = bazaar.id;
+    auto satchel = make_item(17000, "Trader's Satchel", 24);
+    satchel.item_class = 1;
+    satchel.bag_type = game::kBagTraderSatchel;
+    satchel.bag_slots = 8;
+    auto sword = make_item(5023, "Fine Steel Sword", 24);
+    sword.slot = ItemSlot::possessions(24, 0);
+    satchel.contents.push_back({0, sword});
+    config.characters.front().inventory.push_back(satchel);
+    ScratchDir profile("bazaar_stall_profile");
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.servers_dir = profile.path();
+    options.hooks = &hooks;
+    Rig rig(std::move(config), options);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.refresh_trader_wares());
+    REQUIRE_FALSE(conn.trader_state().window_open);
+    REQUIRE(conn.trader_state().slots.size() == 1);
+    const auto check_start_notice = [&](std::string_view notice) {
+        REQUIRE(!conn.trader_state().log.empty());
+        CHECK(conn.trader_state().log.back().text == notice);
+        const auto chat = rig.chat();
+        CHECK(std::any_of(chat.begin(), chat.end(), [&](const ChatEvent& line) {
+            return line.kind == ChatEvent::Kind::System && line.text == notice;
+        }));
+    };
+    CHECK(conn.trader_start() == -1);
+    check_start_notice(conn.strings().format(6743, {}));
+    conn.set_trader_stall_probe([] { return true; });
+    CHECK(conn.trader_start() == -2);
+    check_start_notice(conn.strings().format(6754, {}));
+    conn.trader_select(0);
+    conn.trader_enter_price(1000);
+    conn.trader_set_price();
+    REQUIRE(conn.trader_state().slots.front().price == 1000);
+    conn.set_trader_stall_probe([] { return false; });
+    CHECK(conn.trader_start() == -1);
+    check_start_notice(conn.strings().format(6743, {}));
+    conn.set_trader_stall_probe([] { return true; });
+    const auto drop = hooks.new_owner("blocked Trader start test");
+    hooks.on_packet(drop, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::Trader),
+                    [](AppPacket&) { return plugin::Flow::Drop; });
+    CHECK(conn.trader_start() == 0);
+    CHECK_FALSE(conn.trader_state().start_pending);
+    CHECK_FALSE(conn.trader_state().slots.front().active);
+    CHECK(conn.trader_state().slots.front().price == 1000);
+    check_start_notice("Could not send Begin Trader to the server.");
+    hooks.remove(drop);
+    REQUIRE(conn.trader_start() == 1);
+    CHECK(conn.trader_state().start_pending);
+    std::optional<TraderBegin> begin;
+    REQUIRE(rig.until([&] {
+        for (const auto& packet : rig.server.zone_log)
+            if (packet.opcode == to_wire(Op::Trader) && packet.data.size() == kTraderBeginSize)
+                begin = decode_trader_begin(packet);
+        return begin.has_value();
+    }));
+    CHECK(begin->serials.front() == sword.serial);
+    CHECK(begin->prices.front() == 1000);
+    CHECK_FALSE(conn.touching_switch());
+    conn.receive_zone_packet_for_test(encode_trader_status(kTraderAck2, 0));
+    CHECK(conn.trader_state().trader);
+    CHECK_FALSE(conn.trader_state().start_pending);
 }
 
 TEST_CASE("Tab can retarget a higher-level NPC during auto attack") {

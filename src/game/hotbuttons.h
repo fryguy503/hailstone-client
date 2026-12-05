@@ -111,8 +111,8 @@ public:
     void load(const IniFile& ini);
     void save(IniFile& ini) const;
     // The Lua socials' files in `dir` (socials/ beside hotbuttons.ini, game/lua_social.h), after load(): a file's
-    // name and colour fill a social hotbuttons.ini does not name. save_lua writes a file for each Lua social and
-    // removes the files of the others.
+    // name and colour fill a social hotbuttons.ini does not name. save_lua hands the file thread (core/file_writer.h) a file for each Lua
+    // social, which it writes when the file does not hold that text already, and the files of the others to remove.
     void load_lua(const std::filesystem::path& dir);
     bool save_lua(const std::filesystem::path& dir) const;
 

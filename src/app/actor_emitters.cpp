@@ -109,6 +109,17 @@ std::optional<game::EmitterAttachment> ActorEmitters::attach(std::uint32_t id, s
     return at;
 }
 
+float ActorEmitters::shape_scale(std::int32_t emitter, float radius) const {
+    const auto& definitions = particles_.definitions();
+    if (radius < 0.0f || emitter <= 0 || static_cast<std::size_t>(emitter) >= definitions.size()) return 1.0f;
+    const float authored_radius = definitions[emitter].shape_size.x;
+    // Bound particle growth from a server radius so an actor stays within the effect budget.
+    constexpr float max_shape_scale = 16.0f;
+    return std::isfinite(radius) && std::isfinite(authored_radius) && authored_radius > 0.0f
+               ? std::min(radius / authored_radius, max_shape_scale)
+               : 1.0f;
+}
+
 bool ActorEmitters::start_effect(const Effect& effect) {
     finish();
     if (effect.slot >= assets::kSpellPointNames.size() || !point_world_) return false;
@@ -116,6 +127,7 @@ bool ActorEmitters::start_effect(const Effect& effect) {
     if (!point_world_(effect.actor, static_cast<int>(effect.slot), point)) return false;
     game::SpellEmitterRequest r;
     r.emitter = static_cast<std::int32_t>(effect.effect);
+    r.shape_scale = shape_scale(r.emitter, effect.emitter_radius);
     const auto key = next_key_++;
     r.key = key;
     // vf126 gives an actor's emitter 5,000,000 ms like the always-on ones; this one is not persistent, so it ends
@@ -204,6 +216,8 @@ void ActorEmitters::update(float dt, std::span<const Actor> actors, const BoneWo
             clouds_.create(r);
             return key;
         }
+        r.shape_scale = shape_scale(r.emitter, a.emitter_radius);
+        if (r.shape_scale == 0.0f) return std::nullopt;
         particles_.create(r);
         return key;
     };
@@ -232,7 +246,7 @@ void ActorEmitters::update(float dt, std::span<const Actor> actors, const BoneWo
         } else if (std::isfinite(dt) && dt > 0.0f) {
             live.elapsed += dt;
         }
-        if (changed || live.restart_edd) {
+        if (changed || live.restart_edd || live.emitter_radius != a.emitter_radius) {
             // A new mesh (dressed again, another weapon): its emitters replace the old ones. Every EDD emitter of
             // the actor is its own (always-on, standing and animation-started); its WLD clouds go only with the mesh.
             stop_actors_.push_back(a.id);
@@ -242,6 +256,7 @@ void ActorEmitters::update(float dt, std::span<const Actor> actors, const BoneWo
             live.standing_keys.clear();
             live.triggered.clear();
             live.mesh_serial = a.mesh->serial.value();
+            live.emitter_radius = a.emitter_radius;
             live.restart_edd = false;
             restarts_.push_back({ai, changed});
         }

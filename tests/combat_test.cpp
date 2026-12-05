@@ -5,6 +5,7 @@
 #include <limits>
 
 #include <cstring>
+#include <fstream>
 
 #include <glm/gtc/constants.hpp>
 #include <string>
@@ -14,6 +15,8 @@
 #include "game/combat.h"
 #include "game/eq_strings.h"
 #include "game/world_state.h"
+#include "mock_server/harness.h"
+#include "net/ability_packets.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
 #include "net/zone_packets.h"
@@ -185,6 +188,143 @@ TEST_CASE("OP_ManaChange, OP_ManaUpdate, OP_EnduranceUpdate, OP_ExpUpdate, OP_Le
     CHECK(ld->level == 2);
     CHECK(ld->old_level == 1);
     CHECK(ld->exp == 1000);
+}
+
+TEST_CASE("mock server: profile progression validates its target and preserves normal level events") {
+    auto config = test::MockConfig::standard();
+    config.characters.front().level = 10;
+    test::Rig rig(std::move(config));
+    std::filesystem::create_directories(rig.dir.path() / "Resources");
+    std::ofstream(rig.dir.path() / "Resources/SkillCaps.txt") <<
+        "1^0^1^5^0\n1^0^12^60^0\n1^0^100^250^0\n1^55^1^1^0\n1^55^12^21^0\n1^55^100^150^0\n";
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app) <<
+        "4001 LEVEL %1\n12932 LEVEL GAIN %1\n12915 STAT CHANGE FAILED\n";
+    rig.game.rescan();
+    rig.conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.conn.profile());
+    const auto id = rig.conn.world().player_id;
+    const auto xp_before = rig.conn.player_status().exp;
+    const auto points_before = rig.conn.profile()->points;
+
+    auto level = [&](std::uint16_t wire, std::uint32_t target, std::uint8_t rank) {
+        ByteWriter w;
+        w.le(target);
+        w.le(rank);
+        rig.server.zone.send_reliable(AppPacket(wire, w.take()));
+    };
+    auto indexed = [&](std::uint16_t wire, std::uint32_t target, std::uint32_t index, std::int32_t value) {
+        ByteWriter w;
+        w.le(target);
+        w.le(index);
+        w.le(value);
+        rig.server.zone.send_reliable(AppPacket(wire, w.take()));
+    };
+    const auto original_level = rig.conn.player_status().level;
+    REQUIRE(original_level < 12);
+    level(kOpProfileLevel, id + 11, 74);
+    level(kOpProfileLevel, id, 11);
+    REQUIRE(rig.until([&] { return rig.conn.player_status().level == 11; }));
+    CHECK(rig.conn.profile()->level == 11);
+    CHECK(rig.conn.world().player()->level == 11);
+    CHECK(rig.conn.player_status().exp == xp_before);
+    CHECK(rig.conn.profile()->points == points_before);
+    rig.server.zone.send_reliable(encode(LevelUpdate{11, original_level, 160}));
+    REQUIRE(rig.until([&] { return rig.conn.player_status().exp == 160; }));
+    CHECK(rig.conn.profile()->points == points_before + 5);
+    rig.conn.take_sound_cues();
+
+    indexed(kOpProfileSkill, id, 55, 19);
+    indexed(kOpProfileSkill, id, 0, 42);
+    indexed(kOpProfileSkill, id + 11, 0, 98);
+    indexed(kOpProfileLanguage, id, 1, 88);
+    indexed(kOpProfileLanguage, id, 1, 101);
+    indexed(kOpProfileLanguage, id + 11, 1, 77);
+    indexed(to_wire(Op::IncreaseStats), id, 3, 123);
+    indexed(to_wire(Op::IncreaseStats), id, 3, -2);
+    rig.server.zone.send_reliable(AppPacket(to_wire(Op::IncreaseStats), std::vector<std::byte>(152)));
+    level(kOpLevelGain, id, 12);
+    REQUIRE(rig.until([&] { return rig.conn.player_status().level == 12; }));
+    CHECK(rig.conn.skill_value(0) == 60);
+    CHECK(rig.conn.skill_value(55) == 19);
+    CHECK(rig.conn.skill_value(101) == 88);
+    CHECK(rig.conn.profile()->sta == 123);
+    CHECK(rig.conn.profile()->points == 65);
+    CHECK(test::has_line(rig.chat(), "LEVEL GAIN 12"));
+    rig.server.zone.send_reliable(encode(LevelUpdate{12, 11, 15}));
+    REQUIRE(rig.until([&] { return rig.conn.player_status().exp == 15; }));
+    const auto cues = rig.conn.take_sound_cues();
+    CHECK(std::count_if(cues.begin(), cues.end(), [](const SoundCue& cue) {
+        return cue.kind == SoundCue::Kind::LevelUp;
+    }) == 1);
+    CHECK(rig.conn.profile()->points == 65);
+    rig.server.zone.send_reliable(encode(ExpUpdate{19, 0}));
+    rig.server.zone.send_reliable(encode(LevelUpdate{12, 11, 15}));
+    indexed(kOpProfileLanguage, id, 1, 89);
+    REQUIRE(rig.until([&] { return rig.conn.skill_value(101) == 89; }));
+    CHECK(rig.conn.player_status().exp == 19);
+    CHECK(rig.conn.take_sound_cues().empty());
+
+    indexed(kOpProfileSkill, id, 0, 37);
+    level(kOpLevelGain, id, 12);
+    ByteWriter notice;
+    notice.le(id);
+    notice.f32(2.0f);
+    rig.server.zone.send_reliable(AppPacket(kOpPlayerLevelNotice, notice.take()));
+    REQUIRE(rig.until([&] { return test::has_line(rig.chat(), "LEVEL 12"); }));
+    CHECK(rig.conn.skill_value(0) == 37);
+    rig.server.zone.send_reliable(AppPacket(kOpRecalculateSkills, {}));
+    REQUIRE(rig.until([&] { return rig.conn.skill_value(0) == 60; }));
+    CHECK(rig.conn.profile()->points == 65);
+}
+
+TEST_CASE("mock server: expansion notices and enabled server rules use their own scopes") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.conn.profile());
+    const auto world_mask = rig.conn.world_expansions();
+    auto settings = [&](std::uint16_t wire, std::string_view name, std::uint32_t mask, bool staff_only) {
+        ByteWriter w;
+        w.zeros(4);
+        w.fixed_string(name, 64);
+        w.le(mask);
+        w.le<std::uint8_t>(staff_only);
+        rig.server.zone.send_reliable(AppPacket(wire, w.take()));
+    };
+    settings(kOpOwnExpansionSettings, "", 0x40, false);
+    REQUIRE(rig.until([&] { return test::has_line(rig.chat(), "Your expansion settings are: Gates of Discord"); }));
+    CHECK(rig.conn.has_gates_of_discord());
+    settings(kOpOtherExpansionSettings, "Another", 0, false);
+    REQUIRE(rig.until([&] {
+        return test::has_line(rig.chat(), "The expansion settings for Another are: None");
+    }));
+    CHECK(rig.conn.profile()->expansions == 0x40);
+    CHECK(rig.conn.world_expansions() == world_mask);
+
+    ByteWriter flags;
+    flags.zeros(8);
+    flags.le<std::uint32_t>(0);
+    rig.server.zone.send_reliable(AppPacket(kOpZoneExpansionFlags, flags.take()));
+    REQUIRE(rig.until([&] { return !rig.conn.has_gates_of_discord(); }));
+    CHECK(rig.conn.profile()->expansions == 0);
+
+    auto features = [&](bool enabled, std::int32_t mask) {
+        ByteWriter w;
+        w.le<std::uint8_t>(enabled);
+        w.zeros(3);
+        w.le(mask);
+        rig.server.zone.send_reliable(AppPacket(kOpServerFeatureSettings, w.take()));
+    };
+    REQUIRE(rig.conn.resting_for_fast_regen());
+    features(true, 0x400);
+    REQUIRE(rig.until([&] { return !rig.conn.resting_for_fast_regen(); }));
+    features(true, 0x800);
+    REQUIRE(rig.until([&] { return rig.conn.resting_for_fast_regen(); }));
+    features(true, -1);
+    REQUIRE(rig.until([&] { return !rig.conn.resting_for_fast_regen(); }));
+    features(false, 0);
+    REQUIRE(rig.until([&] { return rig.conn.resting_for_fast_regen(); }));
+    CHECK(rig.conn.profile()->expansions == 0);
 }
 
 TEST_CASE("OP_Animation is rof2_structs Animation_Struct: id, action, speed") {

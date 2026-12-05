@@ -130,6 +130,8 @@ cut: what is cut still casts its shadow.
 
 Clicks go through the cut: a world triangle the pick ray meets where the cut takes at least half is skipped
 (`ClientApp::pick_world`, `game::iso_pick_skips`, the shader's test on the CPU).
+Nearest-NPC and NPC-cycle keys use the same threshold for each sight hit. A roof or wall cut away by the camera
+lets the ray through to check for scenery that still blocks the NPC farther along.
 
 **The silhouette.** Where the player is still hidden (the cut's edge, a character, an uncut object) a pale blue
 outline shows through, stronger toward the edge (`camera.iso_silhouette`; `ActorRenderer::draw_silhouette`,

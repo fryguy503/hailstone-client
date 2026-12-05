@@ -23,6 +23,7 @@
 #include "plugin/policy.h"
 #include "ui/lua/lua_draw_scope.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
 
 namespace hailstone::app {
 namespace {
@@ -288,6 +289,9 @@ void dispatch_map_overlays(lua_State* L, const MapOverlayView& view) {
         }
         std::erase_if(r.entries, [](const auto& e) { return !e->active; });
         if (dispatch.count == 0) { lua_settop(L, top); return; }
+        // An add-on's overlay draws at its own pace: the window drawing the map is drawn on every refresh while one
+        // does (a cached HUD would keep it otherwise: lua_ui.cpp hs_read_classes, DrawMinimap).
+        ui::lua::paint::note(ui::lua::paint::kVolatile, "map overlay");
         std::sort(dispatch.entries.begin(), dispatch.entries.begin() + static_cast<std::ptrdiff_t>(dispatch.count),
                   [](const auto& a, const auto& b) {
                       if (a->priority != b->priority) return a->priority < b->priority;

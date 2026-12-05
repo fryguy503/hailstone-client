@@ -37,7 +37,7 @@
 
 namespace hailstone { class GameDir; }
 namespace hailstone::assets { struct CharacterModel; }
-namespace hailstone::render { class ActorRenderer; }
+namespace hailstone::render { class ActorRenderer; struct ActorDraw; }
 namespace hailstone::game { class CollisionMesh; struct Missile; class SpellProjectiles; }
 namespace hailstone::net { class GameConnection; struct SpellEffectCue; struct EffectPacketCue; }
 
@@ -48,7 +48,7 @@ public:
     // Resolve the current zone on each probe: construction precedes zone load, and zoning replaces the mesh.
     using CollisionSource = std::function<const game::CollisionMesh*()>;
     SpellParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
-                   CollisionSource collision);
+                   CollisionSource collision, bool scene = true);
     // The same gameplay-to-emitter runtime without a GPU; useful to offline tools and protocol integration tests.
     SpellParticles(std::vector<assets::EmitterDefinition> definitions, std::vector<assets::SpellEffect> effects,
                    CollisionSource collision = {});
@@ -89,6 +89,9 @@ public:
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
     void clear();
+    // An indexed impact effect attached to the single actor in an offscreen preview.
+    void play_preview(std::uint32_t effect, const render::ActorDraw& draw, float height);
+    void step_preview(const render::ActorDraw& draw, float dt);
     // SpellParticleDensity (the Options window's combo): the emitters made from now on. eqclient_density() is the
     // ini's, read at the start.
     void set_density(float density) { settings_.density = std::clamp(density, 0.0f, 1.0f); }
@@ -130,6 +133,7 @@ private:
     void update_path(net::GameConnection& conn);
     // The point's world matrix on a spawn as last drawn.
     std::optional<glm::mat4> point_world(const render::ActorRenderer& actors, std::uint32_t id, int point);
+    std::optional<glm::mat4> preview_point(const render::ActorDraw& draw, int point);
     std::optional<glm::mat4> blood_point_world(const render::ActorRenderer* actors, std::uint32_t id) const;
     void update_blood(net::GameConnection& conn, const render::ActorRenderer* actors);
     // Stops the emitters (all but a missile's) on spawns gone since the last frame, or whose id came back as another

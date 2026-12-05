@@ -305,7 +305,7 @@ std::optional<AddonsLock> lock_addons(const fs::path& data_dir) {
 
 namespace {
 std::string_view kind_folder(AddonKind kind) {
-    return kind == AddonKind::Script     ? "scripts"
+    return kind == AddonKind::Script     ? "scripts/lua"
            : kind == AddonKind::Plugin   ? "plugins"
            : kind == AddonKind::Tool     ? "tools"
            : kind == AddonKind::Upscaler ? "upscalers"
@@ -752,8 +752,6 @@ std::string taken_on_disk(const fs::path& data_dir, AddonKind kind, std::string_
 std::string addon_name_taken(const fs::path& data_dir, const std::vector<InstalledAddon>& addons, AddonKind kind,
                              std::string_view name) {
     if (!addon_name_ok(name)) return "\"" + std::string(name) + "\" is not a name an add-on can have";
-    if (kind == AddonKind::Script && iequal(name, "config"))
-        return "\"config\" is the scripts' settings folder (scripts/config/)";
     if (const InstalledAddon* a = find_addon(addons, name))
         return "the add-on \"" + a->name + "\" is installed already";
     if (std::string why = taken_on_disk(data_dir, kind, name); !why.empty()) return why;

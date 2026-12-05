@@ -63,7 +63,8 @@ std::optional<HostButtonQueries::AltAbility> HostButtonQueries::alt_ability(std:
     AltAbility a;
     a.owned = h_.conn->alt_adv().has(rank->id);
     if (a.owned) {
-        game::AAReadiness r = h_.conn->aa_readiness(rank->id);
+        // (the frame's player for the reuse reduction: no sheet built for each button, every 100 ms)
+        game::AAReadiness r = h_.conn->aa_readiness(rank->id, h_.character);
         a.left = r.remaining;
         a.total = r.total;
     }
@@ -103,9 +104,14 @@ std::optional<HostButtonQueries::ItemRecast> HostButtonQueries::item_recast(cons
     // game::hot_button_item_slot, as the press finds it) in the possessions; the Krono slot (13) is the inventory
     // window's InvSlotKrono, whose item comes from KronoManager, which EQEmu never feeds: none.
     const auto& inv = h_.conn->inventory();
-    const auto slot = game::hot_button_item_slot(inv, b);
+    const auto slot = hot_button_item_slots().find(inv, b);
     if (!slot) return std::nullopt;
     return item_recast_of(*h_.conn, inv.at(*slot));
+}
+
+game::HotButtonItemSlots& hot_button_item_slots() {
+    static game::HotButtonItemSlots slots;
+    return slots;
 }
 
 bool hotbutton_extras(UiHost& host) {

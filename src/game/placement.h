@@ -56,6 +56,7 @@ public:
     // BeginPlacement from the 0x626e reply: the ghost (a copy of the object), its index, the flags, the codes; the
     // first allowed mode from cursor (the original's choice of the start mode is not traced: docs/unknowns.md).
     void begin(const net::RePlaceReply& reply);
+    void update_pending_item(const net::RePlacementUpdate& update);
     // ItemPlacement_Stop: the session over (a commit on 0x1228 {0}, 0x6213, a zone change).
     void stop() { *this = Placement(); }
 

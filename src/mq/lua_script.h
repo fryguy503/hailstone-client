@@ -85,8 +85,25 @@ void register_hailstone(lua_State* L);
 void release_plugin(Script& s);
 // A live capability/activation or whole-hook-source change invalidates source-owned interactions.
 void invalidate_plugin_lifecycle(Script& s);
-// The script's mq.configDir: env.config_dir for a script with every capability, config/<name>/ for another.
+// The script's mq.configDir: its own config/<name>/ in env.config_dir.
 fs::path script_config_dir(const Script& s);
+// What a script's lsqlite3 and lfs may reach (docs/plugins.md "Databases and files"): `given` (UTF-8; relative to
+// mq.configDir) as an absolute, canonical path, or none. Write: inside the script's mq.configDir. Read: mq.configDir
+// itself and what it holds, and the script folders (mq.luaDir) but for the config folder of other scripts. Calls no
+// Lua.
+enum class FileAccess { Read, Write };
+std::optional<fs::path> script_file(const Script& s, std::string_view given, FileAccess access);
+// require('lsqlite3') and require('lfs') (mq/lua_mq_sqlite.cpp, mq/lua_mq_lfs.cpp): the module's table pushed, made
+// once per state.
+void push_lsqlite3_module(lua_State* L);
+void push_lfs_module(lua_State* L);
+// require('mq/PackageMan') (lua_mq.cpp): MacroQuest's package installer, over the modules built in.
+void push_packageman_module(lua_State* L);
+// require('mq/icons') (lua_mq.cpp): MacroQuest's icon names (mq/mq_icons.inc).
+void push_icons_module(lua_State* L);
+// MacroQuest's chat link functions (mq/lua_mq_links.cpp): ExtractLinks, ParseItemLink, StripTextLinks and LinkTypes,
+// set in the mq table on top of the stack.
+void add_link_functions(lua_State* L);
 
 struct ScriptHost::Impl {
     ScriptHost* self = nullptr;
@@ -169,8 +186,6 @@ struct ScriptHost::Impl {
     };
     // A new script's Lua state with the libraries, the mq module and ImGui; false with the reason.
     bool open_state(Script& sc, std::string& why);
-    // Moves a script's config/ folder from the name it had before script_folder_name, when that is unambiguous.
-    void migrate_config_dir(const Script& s) const;
     // The character's autorun list (set_autorun_file): the file and its names, lower case, in file order.
     fs::path autorun_file;
     std::vector<std::string> autorun;
@@ -228,6 +243,8 @@ struct Script {
     std::string error;
     bool stop_requested = false;
     int busy = 0; // entered (resuming, a bind, a window): closing waits
+    bool drawing_window = false; // an mq.imgui window's function runs (draw_windows): os.execute's link may open
+    int link_frame = -1;         // the ImGui frame os.execute last opened a link in (one a click)
     bool closing = false; // close() runs: the state's last code may give the client nothing more
     std::size_t memory = 0;
     int limited = 0;              // >0: the script's own code runs (ScriptRun), so kMemoryLimit holds
@@ -252,6 +269,8 @@ struct Script {
     // actor handler or reply callback runs (mq.delay says why it cannot wait).
     std::shared_ptr<ScriptActors> actors;
     int actor_handler = 0;
+    // Its lsqlite3 connections open now (mq/lua_mq_sqlite.cpp), held to a limit.
+    int databases = 0;
 
     struct Event {
         std::string name;

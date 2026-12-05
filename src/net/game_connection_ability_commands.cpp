@@ -40,7 +40,7 @@ const game::SpellData* GameConnection::pulsing_song(std::int64_t now) const {
 
 void GameConnection::stop_discipline() {
     // Cmd_stopdisc @0x478cb0: IsDisciplineActive, then RemoveMyAffect(GetFirstEffectSlot(0, 1)).
-    if (state_ != ConnectionState::InZone || !discipline_active()) return;
+    if (!in_zone_before_exit() || !discipline_active()) return;
     remove_my_affect(game::kBuffSlots - 1);
 }
 
@@ -48,7 +48,7 @@ bool GameConnection::remove_my_affect(int slot) {
     // PcZoneClient::RemoveMyAffect @0x57fa50: GetEffect(slot) for a slot below GetMaxEffects; with the spawn and an
     // effect, a valid spell without SPA 101 that IsClickOffAllowed lets go is removed (RemovePCAffectex, then
     // NotifyPCAffectChange(slot, 1) tells the server). Anything else (also an empty slot) prints token 137.
-    if (state_ != ConnectionState::InZone || slot < 0 || slot >= game::kBuffSlots) return false;
+    if (!in_zone_before_exit() || slot < 0 || slot >= game::kBuffSlots) return false;
     const auto& b = spells_.buffs[static_cast<std::size_t>(slot)];
     if (const game::SpellData* s = b.empty() ? nullptr : spell_table_->get(b.spell)) {
         // EQ_Spell::IsClickOffAllowed @0x41d890 answers 1 (kept) for a detrimental spell or one with NoRemove.
@@ -127,7 +127,7 @@ void GameConnection::restart_bard_twist(std::uint8_t reason) {
 
 void GameConnection::melody_command(const std::string& args) {
     // Cmd_melody @0x4f5bf0.
-    if (state_ != ConnectionState::InZone || !profile_ || profile_->class_ != kBard) return;
+    if (!in_zone_before_exit() || !profile_ || profile_->class_ != kBard) return;
     clear_bard_twist();
     // While a valid spell is cast: a bard song (BardCastBard with the character's class) stops, nothing else.
     if (const game::SpellData* s = spells_.casting.casting() ? spell_table_->get(spells_.casting.spell) : nullptr) {

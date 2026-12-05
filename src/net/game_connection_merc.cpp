@@ -12,8 +12,34 @@
 #include "core/log.h"
 #include "game/eq_names.h"
 #include "net/game_connection.h"
+#include "net/mercenary_support_packets.h"
 
 namespace hailstone::net {
+
+namespace {
+
+constexpr std::uint32_t kConfirmMercOwnership = 0x10020, kConfirmMercUpgrade = 0x10021, kConfirmMercUpgradeDismiss = 0x10022;
+
+bool is_merc_offer(const Confirmation& c) {
+    return c.id == kConfirmMercOwnership || c.id == kConfirmMercUpgrade || c.id == kConfirmMercUpgradeDismiss;
+}
+
+std::string offer_cost(std::int32_t gold, std::int32_t alternate, const std::string& currency) {
+    if (gold <= 0 && alternate <= 0) return {};
+    std::string result = gold > 0 ? std::format("{} gold", gold) : std::string{};
+    if (alternate > 0) {
+        if (gold > 0) result += " or ";
+        result += std::format("{} {}", alternate, currency.empty() ? "alternate currency" : currency);
+    }
+    return " The cost is " + result + ".";
+}
+
+void set_merc_confirmation_deadline(Confirmation& c, std::uint64_t deadline) {
+    c.data = static_cast<std::uint32_t>(deadline);
+    c.data2 = static_cast<std::uint32_t>(deadline >> 32);
+}
+
+} // namespace
 
 // MercHooks on the connection: chat lines, packets on the zone connection, the windows' open flags.
 struct GameConnection::MercLink : game::MercHooks {
@@ -53,10 +79,13 @@ struct GameConnection::MercLink : game::MercHooks {
         c.merc_windows_[s == "MMTW_MerchantWnd" ? 0 : s == "MMGW_ManageWnd" ? 1 : 2] = false;
     }
     void store_window_visibility(const char*) override {} // the Lua layout stores shown states itself
-    std::string currency(bool plural) const {
-        // CDBStr kind 0x11 (one) or 0x12 (more) of the alternate currency (0x7f7e70's lookup is taken as the id).
-        if (c.merc_.active.alt_currency == 0) return {};
-        return c.strings_.db_string(c.merc_.active.alt_currency, plural ? 0x12 : 0x11);
+    std::string currency(bool plural, std::uint32_t id = 0) const {
+        if (!id) id = c.merc_.active.alt_currency;
+        if (!id) return {};
+        const auto entry = c.alt_currencies_.find(id);
+        const auto name_id = entry != c.alt_currencies_.end() && entry->second.entry.sub_id == 1 && entry->second.entry.name_id
+                                 ? entry->second.entry.name_id : id;
+        return c.strings_.db_string(name_id, plural ? 0x12 : 0x11);
     }
     void report_upkeep_charged(std::uint8_t alt) override {
         chat(game::merc_upkeep_charged_text(c.merc_, alt != 0, currency(c.merc_.active.alt_upkeep_cost >= 2)), -1);
@@ -76,12 +105,14 @@ struct GameConnection::MercLink : game::MercHooks {
 };
 
 void GameConnection::with_merc(const std::function<void(game::MercManager&, game::MercHooks&)>& fn) {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     MercLink link(*this);
     fn(merc_, link);
 }
 
 void GameConnection::merc_zone_in() {
+    merc_offer_deadline_ = 0;
+    discard_questions(is_merc_offer);
     MercLink link(*this);
     game::merc_request_timer_and_data(merc_, link);
 }
@@ -94,6 +125,66 @@ void GameConnection::update_merc() {
 bool GameConnection::handle_merc(const AppPacket& p) {
     using namespace game;
     MercLink link(*this);
+    switch (p.opcode) {
+    case kOpMercNotice:
+        if (in_zone_before_exit()) {
+            if (auto notice = decode_merc_notice(p); notice && !notice->text.empty()) {
+                const auto suffix = link.currency(notice->plural, notice->currency_id);
+                if (!suffix.empty()) notice->text += suffix;
+                if (!notice->text.ends_with('.')) notice->text += '.';
+                link.chat(notice->text, 15);
+            }
+        }
+        return true;
+    case kOpMercOffer:
+    case kOpMercUpgradePrompt: {
+        if (!in_zone_before_exit() || pstatus_.dead || !world_.player()) return true;
+        const auto now = static_cast<std::uint64_t>(session_now_ms());
+        if (merc_offer_deadline_ > now) return true;
+        Confirmation c;
+        c.plain_text = true;
+        if (p.opcode == kOpMercOffer) {
+            const auto v = decode_merc_offer(p);
+            if (!v || !v->sender || v->sender == v->recipient || v->recipient != world_.player_id) return true;
+            const auto source = world_.spawns.find(v->sender);
+            if (source == world_.spawns.end() || source->second.is_npc || source->second.is_corpse) return true;
+            c.id = kConfirmMercOwnership;
+            c.text = std::format("Accept a mercenary from {}?{}", game::display_name(source->second.name),
+                                 offer_cost(v->gold, v->alternate, link.currency(v->alternate != 1)));
+            c.value = std::to_string(source->second.incarnation);
+            c.timeout_ms = 10'000;
+        } else {
+            const auto v = decode_merc_upgrade(p);
+            if (!v) return true;
+            c.id = kConfirmMercUpgrade;
+            c.text = std::format("Upgrade your mercenary from level {} to level {}?{}", v->current_level, v->new_level,
+                                 offer_cost(v->gold, v->alternate, link.currency(v->alternate != 1)));
+            c.timeout_ms = 40'000;
+        }
+        discard_questions(is_merc_offer);
+        merc_offer_deadline_ = now + static_cast<std::uint64_t>(c.timeout_ms);
+        set_merc_confirmation_deadline(c, merc_offer_deadline_);
+        c.offer = p;
+        ask(std::move(c));
+        return true;
+    }
+    case kOpMercOfferReply:
+        if (in_zone_before_exit()) {
+            const auto v = decode_merc_offer(p);
+            if (!v || !world_.player_id || (v->sender != world_.player_id && v->recipient != world_.player_id)) return true;
+            static constexpr std::array<std::string_view, 9> results{
+                "Mercenary ownership transferred.", "The mercenary transfer was declined.",
+                "The mercenary cannot be transferred until it has recovered.",
+                "Mercenary transfers require both players to be in the same group.",
+                "The recipient already has a mercenary offer pending.", "The recipient has no open mercenary slots.",
+                "The recipient does not meet the requirements for this mercenary.",
+                "The recipient's membership does not allow this mercenary.", "The mercenary transfer failed."};
+            if (v->result < results.size()) link.chat(std::string(results[v->result]), 15);
+        }
+        return true;
+    default:
+        break;
+    }
     std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(p.data.data()), p.data.size());
     if (p.opcode == kOpMercDataResponse) {
         merc_handle_data_response(merc_, bytes, link);
@@ -129,6 +220,38 @@ bool GameConnection::handle_merc(const AppPacket& p) {
     // copy_n, not memcpy: an empty packet's data() may be null, which memcpy may not be given even for 0 bytes.
     std::copy_n(bytes.begin(), std::min(bytes.size(), buf.size()), buf.begin());
     fn(merc_, buf.data(), link);
+    return true;
+}
+
+bool GameConnection::answer_merc_offer(const Confirmation& c, bool yes) {
+    if (!is_merc_offer(c)) return false;
+    const auto deadline = (static_cast<std::uint64_t>(c.data2) << 32) | c.data;
+    if (!deadline || deadline != merc_offer_deadline_) return true;
+    merc_offer_deadline_ = 0;
+    const auto now = static_cast<std::uint64_t>(session_now_ms());
+    if (now >= deadline || !in_zone_before_exit() || pstatus_.dead || !world_.player()) return true;
+
+    if (c.id == kConfirmMercOwnership) {
+        const auto v = decode_merc_offer(c.offer);
+        if (!v || v->recipient != world_.player_id) return true;
+        const auto source = world_.spawns.find(v->sender);
+        if (source == world_.spawns.end() || c.value != std::to_string(source->second.incarnation)) return true;
+        if (auto reply = encode_merc_offer_reply(c.offer, yes)) send_zone(std::move(*reply));
+        return true;
+    }
+
+    if (c.id == kConfirmMercUpgrade && !yes) {
+        auto dismiss = c;
+        dismiss.id = kConfirmMercUpgradeDismiss;
+        dismiss.text = "Dismiss your current mercenary and finish removing your shroud?";
+        dismiss.timeout_ms = static_cast<int>(deadline - now);
+        merc_offer_deadline_ = deadline;
+        ask(std::move(dismiss));
+        return true;
+    }
+    if (yes) {
+        if (auto reply = encode_merc_upgrade_reply(c.offer, c.id == kConfirmMercUpgradeDismiss)) send_zone(std::move(*reply));
+    }
     return true;
 }
 

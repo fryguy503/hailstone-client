@@ -91,7 +91,7 @@ TEST_CASE("Layout: the first start makes the data folder's layout") {
     const fs::path root = tmp.path() / "hailstone"; // a data folder that does not exist yet
     platform::set_data_dir_for_tests(root);
     CHECK(platform::create_data_dirs().empty());
-    for (const char* dir : {"ui/settings", "plugins", "scripts", "scripts/config", "textures", "textures/default",
+    for (const char* dir : {"ui/settings", "plugins", "scripts", "scripts/config", "scripts/lua", "scripts/lua_modules", "textures", "textures/default",
                             "maps", "servers", "logs", "screenshots", "bug-reports", "cache"})
         CHECK_MESSAGE(fs::is_directory(root / dir), dir);
     CHECK_FALSE(fs::exists(root / "hailstone.ini")); // folders only

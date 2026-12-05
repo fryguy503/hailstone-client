@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <format>
 
 #include "game/spawn_name_lookup.h"
@@ -17,11 +18,22 @@
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "net/game_connection.h"
+#include "ui/lua/paint_tracking.h"
 
 // Each case names the original's switch case (the label function's byte-table index, or the gauge type) and what
 // it reads (__GetLabelFromEQ, __GetGaugeValueFromEQ).
 
 namespace hailstone::app {
+
+namespace {
+// A label counting down with the clock asks a cached HUD to draw it again on the clock's next second
+// (ui/lua/paint_tracking.h): no revision changes as the time passes.
+void redraw_next_second() {
+    const auto at = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    ui::lua::paint::note_redraw_in(std::chrono::milliseconds(1000 - at % 1000));
+}
+} // namespace
 
 namespace mechanics = game::mechanics;
 
@@ -378,6 +390,7 @@ LabelValue stock_label(const UiHost& host, int type) {
     // decoded): 116 the time left, 117 favour, 118 career favour, 119 the active cost.
     case 116: {
         std::int64_t left = c.tribute().time_left(net::GameConnection::now_ms());
+        if (left > 0) redraw_next_second();
         return {std::format("{}:{:02}", left / 60000, left / 1000 % 60), std::nullopt};
     }
     case 117: return {std::to_string(c.tribute().points), std::nullopt};
@@ -387,6 +400,7 @@ LabelValue stock_label(const UiHost& host, int type) {
     // guild's favour, 123 the active cost.
     case 121: {
         std::int64_t left = c.guild_tribute().time_left(net::GameConnection::now_ms());
+        if (left > 0) redraw_next_second();
         return {std::format("{}:{:02}", left / 60000, left / 1000 % 60), std::nullopt};
     }
     case 122: return {std::to_string(c.guild_tribute().active.favor), std::nullopt};
@@ -547,12 +561,14 @@ LabelValue stock_label(const UiHost& host, int type) {
                 // as "%02d:%02d", empty when none is left
         std::uint32_t left = c.rest_downtime_left();
         if (left == 0) return {};
+        redraw_next_second();
         return {std::format("{:02}:{:02}", left / 60, left % 60), std::nullopt};
     }
     case 132: { // case 0x3f: the task request timer (PcBase::TaskRequestTimer, OP_TaskRequestTimer) as "%02d:%02d",
                 // the seconds rounded up; the list's colour
         std::int64_t left = c.tasks().request_timer_until_ms - net::GameConnection::now_ms();
         int s = left > 0 ? static_cast<int>((left + 999) / 1000) : 0;
+        if (s > 0) redraw_next_second();
         return {std::format("{:02}:{:02}", s / 60, s % 60), std::nullopt};
     }
     default:

@@ -4,12 +4,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <limits>
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "app/actor_emitters.h"
 #include "assets/character.h"
 #include "assets/model_points.h"
+#include "core/byte_io.h"
+#include "game/targeting.h"
 #include "mock_server/harness.h"
 #include "net/rename_packets.h"
 
@@ -68,6 +71,128 @@ TEST_CASE("GMLastName sets the last name of a spawn and of the player") {
     CHECK(rig.conn.world().player()->last_name == "Own_last");
     REQUIRE(rig.conn.profile());
     CHECK(rig.conn.profile()->last_name == "Own_last");
+}
+
+TEST_CASE("Spawn presentation packets update only the addressed actor") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto entry = make_spawn("Orc_pawn", kSpawn, 1, 54, 0, 0, 3);
+    entry.emitter_scaling_radius = 3.0f;
+    entry.targetable_with_hotkey = true;
+    entry.weapon_animation_columns[0] = 3;
+    rig.conn.receive_zone_packet_for_test(net::encode(entry));
+    const auto& actor = rig.conn.world().spawns.at(kSpawn);
+    CHECK(actor.particle_radius == 3.0f);
+    CHECK(actor.weapon_animation_columns[0] == 3);
+    auto receive = [&](std::uint16_t opcode, ByteWriter& body) {
+        rig.conn.receive_zone_packet_for_test(AppPacket(opcode, body.take()));
+    };
+    auto flag = [&](std::uint16_t opcode, bool value) {
+        ByteWriter body;
+        body.le(kSpawn);
+        body.le<std::uint8_t>(value);
+        receive(opcode, body);
+    };
+    auto appearance = [&](std::uint16_t opcode, std::uint32_t first, std::uint32_t second) {
+        ByteWriter body;
+        body.le(kSpawn);
+        body.le(first);
+        body.le(second);
+        receive(opcode, body);
+    };
+    flag(kOpSpawnClickThrough, true);
+    flag(kOpSpawnTargetCycle, false);
+    flag(kOpSpawnNameVisible, false);
+    flag(kOpSpawnLookingForGroup, true);
+    flag(kOpSpawnFidgetControl, true);
+    CHECK(actor.click_through);
+    CHECK_FALSE(actor.cyclable);
+    CHECK_FALSE(actor.show_name);
+    CHECK(actor.lfg);
+    CHECK(actor.suppress_fidgets);
+    flag(kOpSpawnClickThrough, false);
+    flag(kOpSpawnTargetCycle, true);
+    flag(kOpSpawnNameVisible, true);
+    flag(kOpSpawnLookingForGroup, false);
+    flag(kOpSpawnFidgetControl, false);
+    CHECK_FALSE(actor.click_through);
+    CHECK(actor.cyclable);
+    CHECK(actor.show_name);
+    CHECK_FALSE(actor.lfg);
+    CHECK_FALSE(actor.suppress_fidgets);
+
+    appearance(kOpSpawnBodyHead, 2, 3);
+    CHECK(actor.appearance.texture == 2);
+    CHECK(actor.appearance.helm == 3);
+    appearance(kOpSpawnWeaponModel, 1, 112);
+    appearance(kOpSpawnWeaponModel, 0, 113);
+    appearance(kOpSpawnWeaponAnimationColumn, 0, 2);
+    CHECK(actor.appearance.material[game::kSlotPrimary] == 112);
+    CHECK(actor.appearance.material[game::kSlotSecondary] == 113);
+    CHECK(actor.weapon_animation_columns[0] == 2);
+    appearance(kOpSpawnWeaponModel, 0, 0xffffffffu);
+    CHECK(actor.weapon_animation_columns[0] == 2);
+    CHECK(actor.appearance.material[game::kSlotSecondary] == 0);
+
+    ByteWriter body;
+    body.le(kSpawn);
+    body.f32(4.5f);
+    receive(kOpSpawnParticleRadius, body);
+    body.le(kSpawn);
+    body.f32(std::numeric_limits<float>::infinity());
+    receive(kOpSpawnParticleRadius, body);
+    CHECK(actor.particle_radius == 4.5f);
+    body.le(kSpawn);
+    body.le<std::uint32_t>(2500);
+    receive(kOpSpawnAnimationTimer, body);
+    CHECK(actor.animation_sound_until_ms > net::GameConnection::now_ms());
+    body.le(kSpawn);
+    body.le<std::uint32_t>(0);
+    receive(kOpSpawnAnimationTimer, body);
+    CHECK(actor.animation_sound_until_ms == 0);
+
+    body.le(kSpawn);
+    receive(kOpSpawnRemovalPending, body);
+    CHECK(actor.removal_pending);
+    CHECK_FALSE(game::is_targetable(actor));
+    body.fixed_string("orc_pawn", 9);
+    receive(kOpSpawnRemoveByName, body);
+    CHECK_FALSE(rig.conn.world().spawns.contains(kSpawn));
+    rig.conn.receive_zone_packet_for_test(net::encode(entry));
+    CHECK_FALSE(rig.conn.world().spawns.at(kSpawn).removal_pending);
+    CHECK(rig.conn.world().spawns.at(kSpawn).weapon_animation_columns[0] == 3);
+}
+
+TEST_CASE("Local animation offers carry their actor identity and reply with the clip duration") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    ByteWriter body;
+    body.le<std::uint32_t>(0xffffffffu);
+    body.le<std::uint8_t>(7);
+    body.le<std::uint8_t>(27);
+    body.le<std::uint8_t>(80);
+    AppPacket packet(kOpLocalAnimation, body.take());
+    rig.conn.receive_zone_packet_for_test(truncated(packet));
+    CHECK(rig.conn.take_local_animation_offers().empty());
+    rig.conn.receive_zone_packet_for_test(packet);
+    const auto offers = rig.conn.take_local_animation_offers();
+    REQUIRE(offers.size() == 1);
+    const auto& offer = offers.front();
+    CHECK(offer.incarnation == rig.conn.world().player()->incarnation);
+    CHECK(offer.command.skill == 7);
+    CHECK(offer.command.item_type == 27);
+    CHECK(offer.command.range == 80);
+    auto stale = offer;
+    ++stale.incarnation;
+    rig.conn.answer_local_animation(stale, 123);
+    rig.conn.answer_local_animation(offer, 699);
+    auto reply = [&] {
+        return std::ranges::find_if(rig.server.zone_log, [](const AppPacket& p) { return p.opcode == kOpLocalAnimationDuration; });
+    };
+    REQUIRE(rig.until([&] { return reply() != rig.server.zone_log.end(); }));
+    REQUIRE(reply()->data.size() == 4);
+    ByteReader reader(reply()->data);
+    CHECK(reader.le<std::uint32_t>() == 699);
 }
 
 TEST_CASE("LevelAppearance: wire layout and decode") {

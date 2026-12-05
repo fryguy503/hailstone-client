@@ -221,7 +221,7 @@ bool draw_tab_strip(UiHost& host, const tabs::Group& group, ImVec2 pos, float wi
         const auto target = tabs::tab(storage->GetInt(popup_tab));
         if (host.context_menus() && target.slot && tabs::group_of(target.slot) == group.slot &&
             static_cast<int>(target.serial) == storage->GetInt(popup_serial))
-            draw_menu_rows(chat_context_rows(target.slot));
+            draw_menu_rows(chat_context_rows(target.slot, ChatMenuStyle::Shortcuts));
         else
             ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -251,7 +251,7 @@ int ChatTabMenu(lua_State* L) {
     auto* host = modern_chat_host(L, slot);
     if (!host || !host->context_menus()) return 0;
     const auto group = tabs::group(slot);
-    if (group.selected) draw_menu_rows(chat_context_rows(group.selected));
+    if (group.selected) draw_menu_rows(chat_context_rows(group.selected, ChatMenuStyle::Shortcuts));
     return 0;
 }
 
@@ -312,6 +312,7 @@ void set_chat_tab_font(UiHost& host, int slot, int px) {
     // (the default is kept as no setting, so a later default is the window's too)
     host.set_layout_setting(tab_font_key(slot), px == kChatTabFontDefault || px < kChatTabFontMin || px > kChatTabFontMax
                                                     ? "" : std::to_string(px));
+    chat_tabs::settings_changed();
 }
 
 void register_modern_chat_tabs(lua_State* L, UiHost& host) {

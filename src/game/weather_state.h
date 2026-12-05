@@ -26,6 +26,7 @@
 
 #include "game/mechanics/fpu.h"
 #include "game/precipitation.h"
+#include "net/precipitation_request.h"
 
 namespace hailstone::game {
 
@@ -86,16 +87,10 @@ void weather_start_effect(const mechanics::Fpu& fpu, WeatherState& w, WeatherDis
                           const StartEffectEnv& env, std::int32_t kind, std::int32_t intensity);
 
 // The 0x7eb9 request (/rain and /snow; Weather_RequestRainSnowToggle).
-struct RainSnowRequest {
-    std::uint32_t rain = 0, snow = 0;
-    std::int32_t on = 0;
-    std::uint32_t hours = 0; // on ? 23 - the world's hour byte : 0
-    std::int32_t kind = 0;
-    std::uint32_t message = 0; // eqstr: 13186/13187 rain off/on, 13195/13196 snow off/on
-};
-inline constexpr std::uint16_t kRainSnowOpcode = 0x7eb9;
-inline constexpr std::size_t kRainSnowSize = 22; // the original sends 22 bytes (20 used)
-RainSnowRequest rain_snow_request(std::int32_t kind, std::int32_t on, std::uint8_t world_hour);
+using net::RainSnowRequest;
+using net::kRainSnowOpcode;
+using net::kRainSnowSize;
+using net::rain_snow_request;
 
 // ---------------------------------------------------------------------------
 // The DLL's precipitation manager: the intensity p moves toward p* at 0.25 per

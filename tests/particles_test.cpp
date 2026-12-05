@@ -151,6 +151,29 @@ TEST_CASE("CreateSpellEmitter: duration, density and capacity rules") {
     CHECK(ps.emitters().empty()); // duration and particles over
 }
 
+TEST_CASE("An actor emitter radius scales the shape and survives changes to density") {
+    std::vector<assets::EmitterDefinition> defs(2);
+    auto& d = defs[1];
+    d.duration = 1.0f;
+    d.lifetime = 1.0f;
+    d.initial_count = 32;
+    d.shape = 9;
+    d.shape_size.x = 2.0f;
+    game::ParticleSystem ps(defs);
+    game::SpellEmitterRequest request;
+    request.emitter = 1;
+    request.persistent = true;
+    request.shape_scale = 3.0f;
+    ps.create(request);
+    REQUIRE(ps.emitters().size() == 1);
+    CHECK(ps.emitters().front().counts.initial == 96);
+    ps.set_persistent_density(0.5f);
+    CHECK(ps.emitters().front().counts.initial == 48);
+    ps.update(0.01f, {});
+    REQUIRE_FALSE(ps.emitters().front().particles.empty());
+    CHECK(ps.emitters().front().particles.front().radius == doctest::Approx(6.0f));
+}
+
 TEST_CASE("CreateEmitter's counts for Burst of Flame's cast flame (spellsnew.edd 1468)") {
     assets::EmitterDefinition d; // flame: initial 10, 10 per tick at 25/s, lifetime 1.25 s
     d.initial_count = 10;
@@ -657,6 +680,25 @@ TEST_CASE("an environment emitter's fixture holds a lifetime of particles") {
     CHECK(ps.emitters()[0].counts.capacity == 6 * 51); // (trunc(5 x 10) + 1) x 6
     for (int i = 0; i < 100; ++i) ps.update(0.05f, {});
     CHECK(ps.emitters()[0].particles.size() > 250u);
+}
+
+TEST_CASE("a restarted environment emitter uses its requested lifetime and local key") {
+    using namespace hailstone;
+    game::ParticleSystem ps({assets::EmitterDefinition{}, rising_flame(5.0f, 2.0f)});
+    REQUIRE(ps.add_fixture(1, glm::mat4(1.0f), 1));
+    REQUIRE(ps.add_fixture(1, glm::mat4(1.0f), 2));
+    ps.stop(1);
+    const auto moved = glm::translate(glm::mat4(1.0f), glm::vec3(20.0f, 30.0f, 40.0f));
+    REQUIRE(ps.add_fixture(1, moved, 1, 500, 0.5f));
+    REQUIRE(ps.emitters().size() == 2U);
+    const auto& emitter = ps.emitters().back();
+    CHECK(emitter.origin == glm::vec3(20.0f, 30.0f, 40.0f));
+    CHECK(emitter.duration == doctest::Approx(0.5f));
+    CHECK(emitter.density == doctest::Approx(0.5f));
+    CHECK_FALSE(emitter.persistent);
+    for (int i = 0; i < 70; ++i) ps.update(0.1f, {});
+    CHECK_FALSE(ps.has(1));
+    CHECK(ps.has(2));
 }
 
 TEST_CASE("a long frame fills an emitter to its capacity at once, its leftover ticks skipped") {

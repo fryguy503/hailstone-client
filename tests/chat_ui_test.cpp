@@ -319,9 +319,17 @@ return true
         REQUIRE(social > 1);
         CHECK(tabs::tab(social).title == "Social");
         ImGuiIO& io = ImGui::GetIO();
+        auto right_click_chat = [&](float y) {
+            io.AddMousePosEvent(main->Pos.x + 18, main->Pos.y + y);
+            step();
+            step();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+            step();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+        };
         auto click_menu_item = [&](int tab, const char* label) {
             CAPTURE(label);
-            const auto rows = app::chat_context_rows(tab);
+            const auto rows = app::chat_context_rows(tab, app::ChatMenuStyle::Shortcuts);
             const auto row = std::find_if(rows.begin(), rows.end(), [&](const auto& item) { return item.text == label; });
             REQUIRE(row != rows.end());
             const auto index = static_cast<int>(row - rows.begin());
@@ -344,30 +352,31 @@ return true
             io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
             step();
         };
-        io.AddMousePosEvent(main->Pos.x + 18, main->Pos.y + 13);
-        step();
-        step();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
-        step();
+        REQUIRE(api.replaces("ChatWindowManagerWindow"));
+        right_click_chat(13);
         const auto strip_id = ImHashStr("chat-tabs", 0, main->ID);
         const auto menu_id = ImHashStr("tab-context", 0, strip_id);
         REQUIRE(ctx->OpenPopupStack.Size > 0);
         CHECK(ctx->OpenPopupStack[0].PopupId == menu_id);
         CHECK(tabs::group(1).selected == social);
         const bool highlight = tabs::tab(1).highlight;
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
         click_menu_item(1, "Highlight New Messages");
         CHECK(tabs::tab(1).highlight != highlight);
         CHECK(tabs::group(1).selected == social);
 
-        // The selected tab's full menu is also available from the chat body.
-        io.AddMousePosEvent(main->Pos.x + 18, main->Pos.y + 60);
+        right_click_chat(13);
+        click_menu_item(1, "Chat Window Manager");
+        REQUIRE(api.shown("ChatWindowManagerWindow"));
+        CHECK(tabs::group(1).selected == social);
+        api.show("ChatWindowManagerWindow", false);
         step();
-        step();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
-        step();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
-        click_menu_item(social, "Detach Tab");
+        right_click_chat(60);
+        click_menu_item(social, "Chat Window Manager");
+        REQUIRE(api.shown("ChatWindowManagerWindow"));
+        api.show("ChatWindowManagerWindow", false);
+
+        // Detaching still places the new frame, through the same native operation the manager uses.
+        REQUIRE(tabs::detach(social));
         const int detached = tabs::group_of(social);
         REQUIRE(detached > 1);
         CHECK(tabs::group(detached).selected == social);

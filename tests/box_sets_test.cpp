@@ -1,11 +1,14 @@
 // The box sets (core/box_sets.h) and how their windows talk to the one that started them (core/box_status.h).
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <string>
 
 #include "core/atomic_file.h"
 #include "core/box_sets.h"
 #include "core/box_status.h"
+#include "core/file_writer.h"
+#include "platform/process.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -154,8 +157,50 @@ TEST_CASE("Box status: a window's status and the launcher's commands go through 
     CHECK(back->character == "Bigtank");
     CHECK(back->note == "two lines");
     CHECK(back->beat == 1'000);
-    CHECK(box_status_fresh(*back, 1'000 + kBoxStatusStale.count()));
-    CHECK_FALSE(box_status_fresh(*back, 1'001 + kBoxStatusStale.count()));
+    // No window holds the account's lock: the status is a gone window's.
+    CHECK_FALSE(box_window_running(folder, "tank1"));
+    CHECK_FALSE(read_running_box_status(folder, "tank1"));
+    {
+        platform::HeldLock lock;
+        std::string error;
+        REQUIRE(lock.take(box_lock_file(folder, "Tank1"), error));
+        CHECK(box_window_running(folder, "TANK1"));
+        auto running = read_running_box_status(folder, "tank1");
+        REQUIRE(running);
+        CHECK(running->character == "Bigtank");
+
+        // The frame's view: read on the file thread, answered from the last read.
+        BoxStatusWatch watch;
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK_FALSE(watch.live(folder, "tank1"));
+        watch.update(folder, {"Tank1", "Healer1"}, t0, std::chrono::seconds(3));
+        core::file_writer().flush();
+        CHECK(watch.update(folder, {"Tank1", "Healer1"}, t0, std::chrono::seconds(3)));
+        REQUIRE(watch.live(folder, "TANK1"));
+        CHECK(watch.live(folder, "tank1")->state == BoxWindowState::InWorld);
+        CHECK_FALSE(watch.live(folder, "healer1")); // no window
+        CHECK_FALSE(watch.live(dir.path(), "tank1")); // another folder
+        lock.release();
+        watch.update(folder, {"Tank1"}, t0 + std::chrono::seconds(3), std::chrono::seconds(3));
+        core::file_writer().flush();
+        CHECK(watch.update(folder, {"Tank1"}, t0 + std::chrono::seconds(3), std::chrono::seconds(3)));
+        CHECK_FALSE(watch.live(folder, "tank1")); // its window went
+    }
+    CHECK_FALSE(box_window_running(folder, "tank1"));
+
+    // The frame's writes, on the file thread.
+    BoxStatus later = s;
+    later.state = BoxWindowState::AtLogin;
+    save_box_status_later(folder, "Tank1", later);
+    send_box_command_later(folder, "tank1", "quit");
+    core::file_writer().flush();
+    REQUIRE(read_box_status(folder, "tank1"));
+    CHECK(read_box_status(folder, "tank1")->state == BoxWindowState::AtLogin);
+    CHECK(take_box_command(folder, "tank1") == "quit");
+    remove_box_status_later(folder, "tank1");
+    core::file_writer().flush();
+    CHECK_FALSE(read_box_status(folder, "tank1"));
+    REQUIRE(write_box_status(folder, "Tank1", s));
     remove_box_status(folder, "TANK1");
     CHECK_FALSE(read_box_status(folder, "tank1"));
     CHECK_FALSE(parse_box_status("[Box]\nstate=dancing\n"));

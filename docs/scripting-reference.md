@@ -55,9 +55,9 @@ this page says so.
 - **`${...}` is expanded once, innermost first.** Text that comes out of a value is never parsed again, so a spawn
   named `${Me.Name}` stays that text. This is a deliberate difference from MQ (docs/plugins.md "MQ commands").
 - **Lua version.** Scripts, plugin windows and the UI packs run on Lua 5.5. Code written for 5.4 or older mostly runs
-  unchanged, but a `for` loop's variable is read-only (`for line in ... do line = line:sub(2) end` no longer
-  loads: copy it into a `local` first). `global` is a keyword for 5.5's global declarations, but it may still be
-  used as a name.
+  unchanged. A `for` loop's variable may be assigned, as in 5.4 and LuaJIT (`for line in ... do line = line:sub(2)
+  end`), though stock 5.5 made it read-only: Hailstone's Lua keeps it a copy, and assigning it never changes the loop
+  (THIRD_PARTY.md). `global` is a keyword for 5.5's global declarations, but it may still be used as a name.
 
 ## Capabilities
 
@@ -688,7 +688,7 @@ The global `mq` (also `require('mq')`) in every script, Lua social and Lua plugi
 | `mq.pickle(path, table)` | | writes the table as Lua to `path` under `mq.configDir`, read back with `dofile` / `loadfile`. Data only: a table holding a function is refused. At most 8 MiB a file; `mq.configDir` at most 1000 files or 64 MiB |
 | `mq.web.*` | `web` | the script's own browser tabs (below) |
 | `mq.luaDir` | | the script folder the script was found in |
-| `mq.configDir` | | the folder `mq.pickle` writes to: `scripts/config/`, or `scripts/config/<script>/` for a script without every capability |
+| `mq.configDir` | | the folder `mq.pickle` writes to: the script's own `scripts/config/<script>/`, made as it starts |
 | `print(...)`, `printf(fmt, ...)` | | a line in the chat window; MacroQuest's colour codes (`\ag`, `\ax` ...) colour it (docs/plugins.md "Colour codes") |
 | `require(name)` | | `mq`, `ImGui`, `hailstone`, or a module file next to the script or in the script folders |
 
@@ -720,7 +720,14 @@ whoever ran the command, both together.
 `available()` says whether the browser helper is installed. docs/plugins.md "Web pages" has the rules and limits.
 
 **Not available:** `load`, `loadstring`, `string.dump`, `io`, and every `os` function except `os.clock`, `os.time`,
-`os.date` and `os.difftime`. Tables cannot have a `__gc` finalizer.
+`os.date`, `os.difftime` and a narrow `os.execute`. Tables cannot have a `__gc` finalizer.
+
+**`os.execute(command)`** runs no command. Its one use in MQ's scripts, opening a link the player clicked
+(`os.execute('start "" "<url>"')`, also `explorer <url>`, `xdg-open <url>`, `open <url>`), opens the page as the
+player's: in the in-game browser window, else the system's browser. Only when the script has `web`, the address is
+http(s) and not on this computer or its network, and the call comes from the script's `mq.imgui` window in a frame where
+the player clicked in that window, once a click; it then returns `true, "exit", 0`. Anything else returns `nil` and
+why. `os.execute()` returns `false` (no shell).
 
 **Limits:** each script has its own Lua 5.5 state. It is paused after 3 ms without yielding and stopped if it cannot
 pause for 5 s; a long string match (a pattern that backtracks) cannot pause, and is stopped at that limit too. Once
@@ -852,10 +859,26 @@ to take MQ's argument and return order:
 - `ImGui.Button(label, w, h | ImVec2)`, `ImGui.SetNextWindowSize(w, h, cond | ImVec2, cond)`,
   `ImGui.SetNextWindowPos(x, y, cond | ImVec2, cond)` and
   `ImGui.SetNextWindowSizeConstraints(min_w, min_h, max_w, max_h | ImVec2 min, ImVec2 max)`.
+- `ImGui.PushStyleColor(idx, r, g, b, a | ImVec4 | {r, g, b, a} | ImU32)`, `ImGui.Image(tex, ImVec2 [, uv0, uv1])`
+  and `ImGui.ImageButton(id, tex, ImVec2 [, uv0, uv1])`, with MQ's vectors.
+- `ImGui.TreeNode(label)` and `TreeNode(str_id, fmt, ...)`, `TreeNodeEx(label [, flags])` and
+  `TreeNodeEx(str_id, flags, fmt, ...)`: with a format, the node's id is `str_id` and the text it shows is the
+  formatted one, as MQ's.
+- `ImGui.Selectable(label [, selected [, flags [, ImVec2 | w, h]]])` returns `selected, pressed` (the selection after
+  the press). `ImGui.InputText(label, text [, flags])` and `InputTextWithHint(label, hint, text [, flags])` take MQ's
+  flags and return `text, changed` (no callback). `ImGui.SetTooltip(fmt, ...)` formats.
+- MQ's names over `ui`'s: `BeginPopupModal(name [, open [, flags]])`
+  (always `visible, open`), `GetCursorPosX` / `GetCursorPosY` / `SetCursorPosX` / `SetCursorPosY`,
+  `GetItemRectMin` / `GetItemRectMax` / `GetItemRectSize` (`x, y` each).
+- `ImGui.TableGetSortSpecs()` returns MQ's object, not `ui`'s pair: `SpecsCount`, `specs:Specs(n)` (1-based:
+  `ColumnUserID`, `ColumnIndex`, `SortOrder`, `SortDirection`) and `SpecsDirty`, which the script sets `false`
+  once it sorted. nil outside a table.
 - Globals: `ImVec2(x, y)` and `ImVec4(x, y, z, w)` (plain tables), plus `ImGuiWindowFlags`, `ImGuiCond`, `ImGuiCol`,
   `ImGuiStyleVar`, `ImGuiTableFlags`, `ImGuiTableColumnFlags`, `ImGuiInputTextFlags`, `ImGuiComboFlags`,
-  `ImGuiSelectableFlags`, `ImGuiMouseButton` (= ui.Mouse) and `ImGuiHoveredFlags`. There are no aliases for
-  ButtonFlags, Key, TabItemFlags or TabBarFlags.
+  `ImGuiSelectableFlags`, `ImGuiMouseButton` (= ui.Mouse), `ImGuiHoveredFlags`, `ImGuiTreeNodeFlags` and
+  `ImGuiSortDirection`. There are no aliases for ButtonFlags, Key, TabItemFlags or TabBarFlags.
+- `bit32` as MacroQuest's: `band`, `bor`, `bxor` (any number of values), `bnot`, `lshift`, `rshift`, `rol`,
+  `ror`, `setflag(a, b, enable)`, with unsigned 32-bit results.
 - Any MQ ImGui function that is not in `ui` is nil, so check before porting a script that uses a rarer one.
 
 ### `ui`
@@ -899,6 +922,8 @@ rectangle (`u0, v0, u1, v1`).
 | IsWindowFocused | ([flags]) → bool | |
 | IsWindowHovered | ([flags]) → bool | |
 | IsWindowAppearing | () → bool | false outside a window |
+| GetWindowId | () → id | the current window's ImGui id; 0 outside a window |
+| WindowUp | (name or id [, frames=1]) → bool | the window was up within the last `frames` frames, drawn or kept by a cached HUD: a liveness check between windows that holds while one is kept (docs/dev-ui.md "Kept windows") |
 | SetWindowFocus | ([name]) → — | nil takes focus from every window |
 
 #### Text
@@ -944,7 +969,7 @@ rectangle (`u0, v0, u1, v1`).
 | ColorButton | (label, r, g, b [, a [, flags [, w, h]]]) → bool | A colour swatch; flags from ui.ColorEditFlags |
 | ColorPicker3 / ColorEdit3 | (label, r, g, b [, flags]) → r, g, b, changed | Two functions. No alpha; components 0..1 |
 | CollapsingHeader | (label [, flags]) → bool | |
-| TreeNode | (label) → bool | |
+| TreeNode | (label [, flags]) → bool | flags: `ui.TreeNodeFlags` |
 | TreePop | () → — | |
 | Image | (tex, w, h [, u0, v0, u1, v1 [, r, g, b, a]]) → — | r, g, b, a tint it (white by default). Draws a Dummy if tex is invalid |
 
@@ -960,6 +985,7 @@ rectangle (`u0, v0, u1, v1`).
 | PushID | (string\|number) → — | |
 | PopID | () → — | |
 | SetNextItemWidth | (w) → — | |
+| PushItemWidth, PopItemWidth | (w) → —, () → — | The items between; an extra pop is ignored |
 | GetContentRegionAvail | () → w, h | |
 | GetCursorPos | () → x, y | Window-relative |
 | SetCursorPos | (x, y) → — | |
@@ -982,12 +1008,14 @@ rectangle (`u0, v0, u1, v1`).
 | EndTable | () → — | |
 | TableNextRow | () → — | |
 | TableNextColumn | () → bool | |
-| TableSetupColumn | (label [, flags [, width]]) → — | |
+| TableSetupColumn | (label [, flags [, width [, user_id]]]) → — | `user_id` comes back in `TableSortSpecs` |
 | TableSetupScrollFreeze | (cols, rows) → — | |
 | TableHeadersRow | () → — | |
 | TableHeadersRowClicked | () → column\|-1 | Draws the header row. Gives the column clicked this frame |
 | TableGetHoveredColumn | () → column\|-1 | |
 | TableGetSortSpecs | () → column, ascending \| nothing | Only when the sort changed this frame |
+| TableSortSpecs | () → dirty, specs \| nothing | Each sorted column `{ColumnIndex, ColumnUserID, SortOrder, SortDirection}`; leaves the change flag as it is |
+| TableSetSortSpecsDirty | (dirty) → — | Marks the sort handled (false) |
 
 #### Tabs, tooltips, popups, menus
 
@@ -1002,6 +1030,7 @@ rectangle (`u0, v0, u1, v1`).
 | SetTooltip | (text) → — | |
 | OpenPopup | (id) → — | |
 | BeginPopup | (id) → bool | |
+| BeginPopupModal | (name [, open [, flags]]) → visible [, open] | A modal popup, opened with `OpenPopup`; ends with `EndPopup` |
 | BeginPopupContextItem | ([id]) → bool | |
 | BeginPopupContextWindow | ([id]) → bool | Right click on the window off any item |
 | EndPopup | () → — | |
@@ -1029,8 +1058,14 @@ rectangle (`u0, v0, u1, v1`).
 | IsKeyPressed | (key) → bool | Went down this frame (no repeat) |
 | CaptureKeyboard | () → — | Keyboard goes to the UI next frame |
 | GetIO | () → {width, height, fps, ctrl, shift, alt, wheel, mouseDX, mouseDY, uiScale, nav_active, nav_visible, typing} | One shared table, its values the frame's. Read-only: a write raises an error |
-| GetTime | () → seconds | |
+| GetTime | () → seconds | On a cached HUD a window that reads it, `GetFrameCount` or `GetIO().fps` is drawn on every refresh (docs/dev-ui.md "Kept windows") |
+| Clock | () → seconds | `GetTime`, but a cached HUD still keeps the window: say when what you drew from it changes with `RedrawIn` |
+| RedrawIn | (seconds) → — | The window drawing is kept until then at most (`0`: drawn again on the next refresh). The earliest asked wins |
+| Seconds | () → int | `GetTime` in whole seconds. A cached HUD still keeps a window that reads it, and draws it again at the next whole second: for a refresh or a timeout counted in seconds |
 | GetFrameCount | () → int | the frame number: ImGui's count widened to 64 bits, so it only grows and never wraps |
+| FrameShared | (key, build) → value | `build()` once a frame for every window asking for `key` (any value but nil; a local table keeps it the module's own), its value shared. A cached HUD keeps a window given the value only while what `build` read is unchanged, as if it had read it itself |
+| StateRevision | () → int | changes whenever a setting, an option or another script action may have changed what windows read: a cache key that does not make the window drawn every refresh |
+| Invalidate | () → — | Lua state other windows read has changed: every window draws on the next refresh instead of being kept |
 
 #### Drag and drop (string payloads)
 
@@ -1054,6 +1089,7 @@ rectangle (`u0, v0, u1, v1`).
 | PopStyleVar | ([n=1]) → — | Pops no more than the window's code pushed |
 | PushStyleVars | ({idx,x,y\|false, …}) → n | |
 | GetStyleAlpha | () → number | The style's opacity now, a disabled scope's included |
+| GetStyleColor | (col) → r, g, b, a | A style colour (`ui.Col`) as it is now, pushes included |
 | PushFont | ([fontIndex=3 [, px]]) → — | EQ UI font 1..6; px (Hailstone): its face at px pixels at UI scale 1, 4 to 64 |
 | PushChatFont | ([index=2]) → — | Chat font 0..10. Pop with PopFont |
 | PopFont | () → — | Pops no more than the window's code pushed |
@@ -1081,7 +1117,7 @@ rectangle (`u0, v0, u1, v1`).
 
 `WindowFlags`, `Cond`, `TableFlags`, `Col`, `StyleVar`, `TableColumnFlags`, `InputTextFlags`, `ComboFlags`,
 `ColorEditFlags`, `SelectableFlags`, `Mouse` (Left/Right/Middle), `ButtonFlags`, `Key` (Escape, Enter, arrows, Space, A..Z, "0".."9"),
-`TabItemFlags`, `TabBarFlags`, `HoveredFlags`. Each holds a subset of ImGui's enum: see `register_ui_api` in `src/ui/lua/lua_imgui.cpp`.
+`TabItemFlags`, `TabBarFlags`, `HoveredFlags`, `TreeNodeFlags`, `SortDirection`. Each holds a subset of ImGui's enum: see `register_ui_api` in `src/ui/lua/lua_imgui.cpp`.
 
 ### `hs`
 
@@ -1246,7 +1282,7 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | ItemJob | () → done, total, mode, where \| nil | The running item job | — |
 | StopItemJob | () → — | Stop it | actions |
 | ItemPreview | () → {open, show, name, onPlayer, serial} \| nil | Object preview window state | — |
-| ItemPreviewImage | (w, h [, "marketplace"]) → tex\|nil | The preview's 3D view for this frame | — |
+| ItemPreviewImage | (w, h [, view]) → tex\|nil | The preview's 3D view for this frame. Use `"marketplace"` or `"armor_dye"` for those windows. | — |
 | ItemPreviewControl | (what [, x [, y [, view]]]) → — | "rotate", "pan", "zoom" or "reset" the preview camera | — |
 
 #### Parcels (lua_ui.cpp)

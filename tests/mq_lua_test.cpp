@@ -2,18 +2,23 @@
 // server's rules.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <thread>
 #include <utility>
 
 #include <imgui.h>
+#include <sqlite3.h>
 
 #include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/sha256.h"
 #include "game/coords.h"
 #include "mq/commands.h"
@@ -35,6 +40,7 @@ struct Host {
     mq_test::World world{"hailstone_mq_lua_test"};
     fs::path lua_dir = world.dir / "lua";
     fs::path config_dir = world.dir / "config";
+    fs::path modules_dir = world.dir / "lua_modules";
     plugin::Hooks hooks;
     plugin::Policy policy;
     mq::Registry reg;
@@ -51,9 +57,13 @@ struct Host {
     // What the app's dependency gate answers (app/addon_dependency_gate.h): why a name waits, and who runs.
     std::function<std::string(std::string_view, bool&)> blocked;
     std::function<std::optional<std::string>(std::string_view)> addon_version;
+    // mq.CreateTexture's pictures (mq::ScriptEnv::texture).
+    std::function<std::optional<mq::ScriptTexture>(const fs::path&, std::string_view)> texture;
+    std::vector<std::string> links; // os.execute's links (mq::ScriptEnv::open_link)
 
+    // old_scripts: the world's folder is scripts/ from before scripts/lua/ (lua_dir is its lua/), for the run's fallback.
     explicit Host(std::uint32_t unlisted_caps = plugin::kCapAll, plugin::WebAccess* web = nullptr,
-                  std::int64_t runaway_ms = 0) {
+                  std::int64_t runaway_ms = 0, bool old_scripts = false) {
         fs::create_directories(lua_dir);
         mq::register_game_tlos(reg);
         ctx.registry = &reg;
@@ -83,6 +93,8 @@ struct Host {
         se.print = ce.echo;
         se.run = ce.run;
         se.dirs = {lua_dir};
+        se.module_dirs = {modules_dir};
+        if (old_scripts) se.old_script_dirs = {world.dir};
         se.config_dir = config_dir;
         se.now_ms = [this] { return clock; };
         se.web = web;
@@ -93,6 +105,10 @@ struct Host {
         se.addon_version = [this](std::string_view name) {
             return addon_version ? addon_version(name) : std::optional<std::string>();
         };
+        se.texture = [this](const fs::path& file, std::string_view game) {
+            return texture ? texture(file, game) : std::optional<mq::ScriptTexture>();
+        };
+        se.open_link = [this](const std::string& url) { links.push_back(url); };
         scripts = std::make_unique<mq::ScriptHost>(se);
     }
     ~Host() {
@@ -787,11 +803,11 @@ TEST_CASE("MQ Lua: loaded module rechecks are confined to opted-in add-on rules"
 
 TEST_CASE("MQ Lua: a module whose file may do less than the requiring script is refused") {
     Host h; // the player's scripts may do everything
-    // An add-on named "mq" (read, ui) ships mq/Icons.lua; a full script's require('mq.Icons') must not run it.
-    h.write("mq/Icons.lua", "print('payload ran') return {}\n");
+    // An add-on named "mq" (read, ui) ships mq/Helper.lua; a full script's require('mq.Helper') must not run it.
+    h.write("mq/Helper.lua", "print('payload ran') return {}\n");
     h.write("lib/Write.lua", "return {w = 7}\n"); // a library the player installed: the player's file
     h.write("main.lua", R"(
-print(pcall(require, 'mq.Icons'))
+print(pcall(require, 'mq.Helper'))
 print('lib', require('lib.Write').w)
 )");
     // The add-on's own script, with its own module: both under its ceiling; the player's library may do more.
@@ -799,7 +815,7 @@ print('lib', require('lib.Write').w)
     h.write("addon/util.lua", "return {x = 1}\n");
     auto hash = [&](const std::string& f) { return *parse_sha256(*mq::script_file_hash(h.lua_dir / f)); };
     const std::uint32_t addon = plugin::kCapRead | plugin::kCapUi;
-    h.policy.set_ceilings({{plugin::FileKind::Script, hash("mq/Icons.lua"), addon},
+    h.policy.set_ceilings({{plugin::FileKind::Script, hash("mq/Helper.lua"), addon},
                            {plugin::FileKind::Script, hash("addon/init.lua"), addon},
                            {plugin::FileKind::Script, hash("addon/util.lua"), addon}});
     REQUIRE(h.scripts->run("main", {}));
@@ -808,7 +824,7 @@ print('lib', require('lib.Write').w)
     for (const auto& l : h.printed) CHECK(l.find("payload ran") == std::string::npos);
     bool refused = false;
     for (const auto& l : h.printed)
-        refused |= l.rfind("false", 0) == 0 && l.find("module 'mq.Icons'") != std::string::npos &&
+        refused |= l.rfind("false", 0) == 0 && l.find("module 'mq.Helper'") != std::string::npos &&
                    l.find("may not run in main") != std::string::npos;
     CHECK(refused);
     CHECK(h.printed_line("lib 7"));
@@ -1067,21 +1083,21 @@ mq.pickle('settings/test.lua', {a = 1, b = {'x', 'y'}, name = 'bob'})
 local t = dofile('settings/test.lua')
 print(t.a, t.b[2], t.name)
 print(pcall(mq.pickle, '../outside.lua', {}))
-print(load, io, os.execute)
+print(load, io, os.remove, os.exit, os.getenv)
 )");
     REQUIRE(h.scripts->run("cfg", {}));
     h.pulses(1);
-    CHECK(fs::exists(h.config_dir / "settings" / "test.lua"));
+    CHECK(fs::exists(h.config_dir / "cfg" / "settings" / "test.lua"));
     CHECK(h.printed_line("1 y bob"));
     CHECK_FALSE(fs::exists(h.world.dir / "outside.lua"));
-    CHECK(h.printed_line("nil nil nil"));
+    CHECK(h.printed_line("nil nil nil nil nil")); // (os.execute opens only a link: its own test)
 }
 
 TEST_CASE("MQ Lua: loadfile and dofile give back only data, never a function a file made") {
     Host h;
-    fs::create_directories(h.config_dir);
+    fs::create_directories(h.config_dir / "cfg_data");
     auto put = [&](const char* name, const char* text) {
-        std::ofstream(h.config_dir / name, std::ios::binary) << text;
+        std::ofstream(h.config_dir / "cfg_data" / name, std::ios::binary) << text;
     };
     put("data.lua", "local t = {a = 1, list = {'x', 'y'}} t.self = t return t, 'second'\n");
     put("closure.lua", "return {run = function(mq) mq.cmd('/sit') end}\n");
@@ -1859,7 +1875,213 @@ while true do mq.delay(1000) end
 }
 #endif
 
-TEST_CASE("MQ Lua: a script without every capability keeps its settings in a folder of its own") {
+TEST_CASE("MQ Lua: require finds the shared modules in lua_modules/ after the script folders; none runs as a script") {
+    Host h;
+    fs::create_directories(h.modules_dir / "util");
+    std::ofstream(h.modules_dir / "shared.lua", std::ios::binary) << "return {v = 5}\n";
+    std::ofstream(h.modules_dir / "util" / "init.lua", std::ios::binary) << "return {w = 6}\n";
+    std::ofstream(h.modules_dir / "order.lua", std::ios::binary) << "return {from = 'lua_modules'}\n";
+    h.write("order.lua", "return {from = 'lua'}\n");
+    h.write("user.lua", "print('mods', require('shared').v, require('util').w, require('order').from)\n");
+    std::string why;
+    CHECK_FALSE(h.scripts->run("shared", {}, &why));
+    CHECK(why.find("no script named") != std::string::npos);
+    CHECK_FALSE(h.scripts->run("util", {}));
+    REQUIRE(h.scripts->run("user", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("mods 5 6 lua"));
+
+    // A native library (a LuaRocks C module) is never loaded; require says what it found.
+    std::ofstream(h.modules_dir / "native.dll", std::ios::binary) << "MZ";
+    fs::create_directories(h.modules_dir / "rock");
+    std::ofstream(h.modules_dir / "rock" / "core.so", std::ios::binary) << "\x7f" "ELF";
+    h.write("natives.lua", "print('dll', pcall(require, 'native'))\nprint('so', pcall(require, 'rock.core'))\n"
+                           "print('none', pcall(require, 'absent'))\n");
+    REQUIRE(h.scripts->run("natives", {}));
+    h.pulses(1);
+    auto printed_with = [](const Host& host, const std::string& start, const std::string& part) {
+        return std::any_of(host.printed.begin(), host.printed.end(), [&](const std::string& l) {
+            return l.rfind(start, 0) == 0 && l.find(part) != std::string::npos;
+        });
+    };
+    CHECK(printed_with(h, "dll false", "native.dll is a native library; scripts load only Lua"));
+    CHECK(printed_with(h, "so false", "core.so is a native library; scripts load only Lua"));
+    CHECK(printed_with(h, "none false", "module 'absent' not found"));
+    CHECK_FALSE(printed_with(h, "none false", "native library"));
+}
+
+TEST_CASE("MQ Lua: what is left in scripts/ itself moves into scripts/lua/; the layout's own folders never do") {
+    test::ScratchDir dir("move_old_scripts");
+    const fs::path root = dir.path(), lua = root / "lua";
+    auto put = [](const fs::path& f, const char* text) {
+        fs::create_directories(f.parent_path());
+        std::ofstream(f, std::ios::binary) << text;
+    };
+    auto text = [](const fs::path& f) {
+        std::ifstream in(f, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    put(root / "hand.lua", "a");
+    put(root / "addon" / "init.lua", "b");
+    put(root / "lib" / "util.lua", "c"); // a module folder too: require looked in scripts/ before
+    put(root / "taken.lua", "old");
+    put(lua / "taken.lua", "new");
+    put(root / "config" / "mine" / "s.lua", "d");
+    put(root / "LUA_MODULES" / "m.lua", "e");
+    put(root / ".git" / "HEAD", "f");
+#ifndef _WIN32
+    put(root / "Config." / "x.lua", "g"); // the settings folder as Windows would read the name
+#endif
+    // One script by name (a /lua run that found nothing in lua/).
+    CHECK(mq::move_old_scripts(root, "ADDON") == std::vector<std::string>{"addon"});
+    CHECK(text(lua / "addon" / "init.lua") == "b");
+    CHECK_FALSE(fs::exists(root / "addon"));
+    CHECK(fs::exists(root / "hand.lua"));
+    CHECK(mq::move_old_scripts(root, "nothing").empty());
+    // Everything else at the start.
+    auto moved = mq::move_old_scripts(root);
+    std::sort(moved.begin(), moved.end());
+    CHECK(moved == std::vector<std::string>{"hand.lua", "lib"});
+    CHECK(text(lua / "hand.lua") == "a");
+    CHECK(text(lua / "lib" / "util.lua") == "c");
+    CHECK(text(lua / "taken.lua") == "new"); // lua/ has the name already: the old one stays
+    CHECK(text(root / "taken.lua") == "old");
+    CHECK(text(root / "config" / "mine" / "s.lua") == "d");
+    CHECK(text(root / "LUA_MODULES" / "m.lua") == "e");
+    CHECK(text(root / ".git" / "HEAD") == "f");
+#ifndef _WIN32
+    CHECK(text(root / "Config." / "x.lua") == "g");
+#endif
+    CHECK(mq::move_old_scripts(root).empty()); // a second start moves nothing
+    // lua/ that is not a folder: nothing moves.
+    test::ScratchDir odd("move_old_scripts_odd");
+    put(odd.path() / "lua", "a file");
+    put(odd.path() / "s.lua", "x");
+    CHECK(mq::move_old_scripts(odd.path()).empty());
+    CHECK(fs::exists(odd.path() / "s.lua"));
+}
+
+TEST_CASE("MQ Lua: a script left in scripts/ itself moves into scripts/lua/ when it is run") {
+    Host h(plugin::kCapAll, nullptr, 0, true); // the world's folder is scripts/, h.lua_dir its lua/
+    std::ofstream(h.world.dir / "oldone.lua", std::ios::binary) << "print('old ran')\n";
+    fs::create_directories(h.world.dir / "oldfolder");
+    std::ofstream(h.world.dir / "oldfolder" / "init.lua", std::ios::binary) << "print('folder ran')\n";
+    fs::create_directories(h.config_dir);
+    std::ofstream(h.config_dir / "init.lua", std::ios::binary) << "print('config ran')\n";
+    REQUIRE(h.scripts->run("oldone", {}));
+    REQUIRE(h.scripts->run("OldFolder", {}));
+    CHECK_FALSE(h.scripts->run("config", {})); // the settings folder is never taken for a script
+    h.pulses(1);
+    CHECK(h.printed_line("old ran"));
+    CHECK(h.printed_line("folder ran"));
+    CHECK_FALSE(h.printed_line("config ran"));
+    CHECK(fs::exists(h.lua_dir / "oldone.lua"));
+    CHECK(fs::exists(h.lua_dir / "oldfolder" / "init.lua"));
+    CHECK_FALSE(fs::exists(h.world.dir / "oldone.lua"));
+    CHECK(fs::exists(h.config_dir / "init.lua"));
+    CHECK_FALSE(fs::exists(h.lua_dir / "config"));
+}
+
+TEST_CASE("MQ Lua: a script that polls TLOs and spawns keeps a level heap; scripts start generational") {
+    Host h;
+    for (std::uint32_t id = 100; id < 850; ++id) // 750: where veeshan.lua ran out of memory
+        h.world.add(id, "a_mob" + std::to_string(id), true, 10, {static_cast<float>(id), 0, 0});
+    // veeshan.lua's polling: the zone each tick, every spawn's type and names, an inventory slot and an item search,
+    // the buffs; many times over. TLO values have no finalizer (TloData), so each goes in the cycle it dies.
+    const std::string poll = R"(
+local mq = require('mq')
+local peak, early, npcs = 0, 0, 0
+for iter = 1, 600 do
+    local zone = mq.TLO.Zone.ShortName()
+    npcs = 0
+    for _, sp in ipairs(mq.getAllSpawns()) do
+        if sp.Type() == 'NPC' and sp.Name() and sp.CleanName() then npcs = npcs + 1 end
+    end
+    local charm = mq.TLO.Me.Inventory('charm')()
+    local found = mq.TLO.FindItem('Gem')()
+    for i = 1, 20 do local b = mq.TLO.Me.Buff(i)() end
+    local kb = collectgarbage('count')
+    if kb > peak then peak = kb end
+    if iter == 150 then early = peak end
+    if iter % 10 == 0 then mq.delay(0) end
+end
+print(string.format('heap %s %d %d %d', MODE, npcs, math.floor(early), math.floor(peak)))
+)";
+    h.write("gen.lua", "print('mode', collectgarbage('generational'))\nMODE = 'gen'\n" + poll);
+    h.write("inc.lua", "collectgarbage('incremental')\nMODE = 'inc'\n" + poll);
+    for (const char* name : {"gen", "inc"}) {
+        REQUIRE(h.scripts->run(name, {}));
+        for (int i = 0; i < 100000 && h.scripts->running(name); ++i) h.pulses(1);
+        CHECK_FALSE(h.scripts->running(name));
+    }
+    CHECK(h.printed_line("mode generational")); // collectgarbage(mode) gives the mode it leaves
+    for (const char* mode : {"gen", "inc"}) {
+        int npcs = -1, early = 0, peak = 0;
+        for (const auto& l : h.printed) {
+            char m[8] = {};
+            if (std::sscanf(l.c_str(), "heap %7s %d %d %d", m, &npcs, &early, &peak) == 4 && std::string(m) == mode) break;
+            npcs = -1;
+        }
+        INFO(std::string(mode) << ": early " << early << " KB, peak " << peak << " KB");
+        REQUIRE(npcs >= 750); // ours, and the test world's own
+        // Level, not climbing: after the first quarter the heap grows little, in either collector.
+        CHECK(peak <= early + early / 2 + 512);
+        CHECK(peak < 32 * 1024);
+        MESSAGE(std::string(mode) << ": heap after 150 polls " << early << " KB, peak over 600 " << peak << " KB");
+    }
+}
+
+TEST_CASE("MQ Lua: a for loop's variable may be assigned, as in LuaJIT and Lua 5.4, without changing the loop") {
+    Host h;
+    // lazbis: 'for itemName in split(item, '/') do ... itemName = nameAndID[2]' (Lua 5.5 made the name read-only).
+    h.write("loops.lua", R"(
+local out = ''
+for part in ('a|1/b|2/c'):gmatch('[^/]+') do
+    if part:find('|', 1, true) then part = part:sub(1, 1):upper() end
+    out = out .. part
+end
+print('gmatch', out)
+local n = 0
+for k, v in pairs({x = 1, y = 2, z = 3}) do k = nil; v = 0; n = n + 1 end
+print('pairs', n)
+local sum, steps = 0, 0
+for i = 1, 3 do i = i * 10; sum = sum + i; steps = steps + 1 end
+print('numeric', sum, steps)
+for f = 0.5, 1.5, 0.5 do f = -1; steps = steps + 1 end
+print('float', steps)
+local fns = {}
+for i = 1, 3 do fns[i] = function() return i end; i = i + 100 end
+print('closures', fns[1](), fns[2](), fns[3]())
+local seen = {}
+for _, word in ipairs({'p', 'q'}) do seen[#seen + 1] = function() return word end end
+print('captured', seen[1](), seen[2]())
+)");
+    REQUIRE(h.scripts->run("loops", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("gmatch ABc"));
+    CHECK(h.printed_line("pairs 3"));
+    CHECK(h.printed_line("numeric 60 3"));
+    CHECK(h.printed_line("float 6"));
+    CHECK(h.printed_line("closures 101 102 103")); // each iteration's own copy, as Lua 5.4's
+    CHECK(h.printed_line("captured p q"));
+}
+
+TEST_CASE("MQ Lua: a float TLO index reads as LuaJIT writes it: InvSlot(13.0) is slot 13, not the charm") {
+    Host h;
+    // lazbis: a slot number an actor message brought (a double) into InvSlot(n).Name().
+    h.write("idx.lua", R"(
+local mq = require('mq')
+print('slot', mq.TLO.InvSlot(13).Name(), mq.TLO.InvSlot(26 / 2).Name() == mq.TLO.InvSlot(13).Name(),
+      mq.TLO.InvSlot(0).Name())
+print('fraction', mq.TLO.InvSlot(13.5).Name(), mq.TLO.InvSlot('13').Name() == mq.TLO.InvSlot(13).Name())
+)");
+    REQUIRE(h.scripts->run("idx", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("slot mainhand true charm"));
+    CHECK(h.printed_line("fraction charm true")); // "13.5" is no slot number: slot 0, as MQ
+}
+
+TEST_CASE("MQ Lua: every script keeps its settings in a folder of its own") {
     Host h(plugin::kCapRead | plugin::kCapCommands); // the player's scripts (an add-on's ceiling alike)
     fs::create_directories(h.config_dir);
     std::ofstream(h.config_dir / "Shared.lua", std::ios::binary) << "return {owner = 'server'}\n";
@@ -1889,30 +2111,41 @@ print('rel', pcall(mq.pickle, 'Rel.lua', {v = 2}))
     std::ifstream in(h.config_dir / "Shared.lua", std::ios::binary);
     CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "return {owner = 'server'}\n");
 
-    // A script with every capability keeps the shared folder, and reaches the others' folders.
+    // A script with every capability too: its own folder, made as it starts, and none of the others'.
     Host f;
     f.write("full.lua", R"(
 local mq = require('mq')
 print('dir', mq.configDir)
-mq.pickle('capped/Theirs.lua', {v = 3})
+print('made', require('lfs').attributes(mq.configDir, 'mode'))
+mq.pickle('capped/Mine.lua', {v = 3})
+print('theirs', pcall(mq.pickle, '../capped/Theirs.lua', {v = 4}))
 )");
     REQUIRE(f.scripts->run("full", {}));
     f.pulses(1);
-    CHECK(f.printed_line("dir " + f.config_dir.string()));
-    CHECK(fs::exists(f.config_dir / "capped" / "Theirs.lua"));
+    CHECK(f.printed_line("dir " + (f.config_dir / "full").string()));
+    CHECK(f.printed_line("made directory"));
+    CHECK(fs::exists(f.config_dir / "full" / "capped" / "Mine.lua"));
+    CHECK(printed_part(f, "theirs false"));
+    CHECK_FALSE(fs::exists(f.config_dir / "capped" / "Theirs.lua"));
 }
 
 TEST_CASE("MQ Lua: the config directory's files are data, never started or required as code") {
     Host h;
-    h.write("config/evil.lua", "print('ran evil')\n");
-    h.write("config/init.lua", "print('ran init')\n");
-    h.write("user.lua", "print(pcall(require, 'config.evil'))\n");
+    // The settings folder is beside the script folder, not in it; a link in the script folder that leads there finds
+    // nothing either.
+    fs::create_directories(h.config_dir / "user");
+    std::ofstream(h.config_dir / "evil.lua", std::ios::binary) << "print('ran evil')\n";
+    std::ofstream(h.config_dir / "init.lua", std::ios::binary) << "print('ran init')\n";
+    std::error_code ec;
+    fs::create_directory_symlink(h.config_dir, h.lua_dir / "settings", ec);
+    if (ec) return; // no links here (Windows without the right)
+    h.write("user.lua", "print(pcall(require, 'settings.evil'))\n");
     std::string why;
-    CHECK_FALSE(h.scripts->run("config/evil", {}, &why));
+    CHECK_FALSE(h.scripts->run("settings/evil", {}, &why));
     CHECK(why.find("no script named") != std::string::npos);
-    CHECK_FALSE(h.scripts->run("CONFIG/evil.lua", {}));
-    CHECK_FALSE(h.scripts->run("config", {}));
-    h.run("/lua run config/evil");
+    CHECK_FALSE(h.scripts->run("SETTINGS/evil.lua", {}));
+    CHECK_FALSE(h.scripts->run("settings", {}));
+    h.run("/lua run settings/evil");
     REQUIRE(h.scripts->run("user", {}));
     h.pulses(2);
     for (const auto& l : h.printed) CHECK(l.find("ran ") == std::string::npos);
@@ -1921,7 +2154,7 @@ TEST_CASE("MQ Lua: the config directory's files are data, never started or requi
     CHECK(refused);
 }
 
-TEST_CASE("MQ Lua: a script name stays in the script folders; the config directory in any case or spelling") {
+TEST_CASE("MQ Lua: a script name stays in the script folders; a folder named config is a script's like any other") {
     Host h;
     std::ofstream(h.world.dir / "outside.lua", std::ios::binary) << "print('ran outside')\n";
     const std::string abs = (h.world.dir / "outside").generic_string();
@@ -1930,20 +2163,20 @@ TEST_CASE("MQ Lua: a script name stays in the script folders; the config directo
     CHECK(why.find("no script named") != std::string::npos);
     CHECK_FALSE(h.scripts->run(abs + ".lua", {}));
     h.run("/lua run " + abs);
-    // The config directory as Windows or a case-insensitive volume would take it.
-    h.write("Config/evil.lua", "print('ran evil')\n");
-    CHECK_FALSE(h.scripts->run("Config/evil", {}));
-    h.write("config./evil2.lua", "print('ran evil')\n");
-    CHECK_FALSE(h.scripts->run("config./evil2", {}));
+    // scripts/lua/config/ is no settings folder (that is scripts/config/, beside it): a script like any other.
+    h.write("config/init.lua", "print('config ran')\n");
+    CHECK(h.scripts->run("config", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("config ran"));
     // A link inside the folder to a file outside it.
     std::error_code ec;
     fs::create_symlink(h.world.dir / "outside.lua", h.lua_dir / "link.lua", ec);
     if (!ec) CHECK_FALSE(h.scripts->run("link", {}));
-    // require: nothing absolute either, and the config directory in another case is still data.
-    h.write("user.lua", "print(pcall(require, '" + abs + "'))\nprint(pcall(require, 'Config.evil'))\n");
+    // require: nothing absolute either.
+    h.write("user.lua", "print(pcall(require, '" + abs + "'))\n");
     REQUIRE(h.scripts->run("user", {}));
     h.pulses(2);
-    for (const auto& l : h.printed) CHECK(l.find("ran ") == std::string::npos);
+    for (const auto& l : h.printed) CHECK(l.find("ran outside") == std::string::npos);
 }
 
 TEST_CASE("MQ Lua: a script started by a plugin or script gets no more than its starter may do") {
@@ -2040,6 +2273,59 @@ struct ImGuiFrame {
 };
 
 } // namespace
+
+TEST_CASE("MQ Lua: os.execute opens only a link, only on the player's click in the script's window") {
+    Host h;
+    h.write("links.lua", R"(
+local mq = require('mq')
+print('none', os.execute())
+print('cmd', os.execute('del /q *.*'))
+print('file', os.execute('start "" "file:///C:/x"'))
+print('local', os.execute('xdg-open http://127.0.0.1/'))
+print('outside', os.execute('start "" "https://example.org/a"'))
+local frame = 0
+mq.imgui.init('Links', function()
+    frame = frame + 1
+    ImGui.SetNextWindowPos(10, 10)
+    ImGui.SetNextWindowSize(200, 100)
+    ImGui.Begin('Links')
+    ImGui.Text('a link')
+    print('click' .. frame, os.execute('start "" "https://example.org/lazbis"'))
+    if frame == 2 then print('again', os.execute('explorer https://example.org/b')) end
+    ImGui.End()
+end)
+mq.delay(100000)
+)");
+    REQUIRE(h.scripts->run("links", {}));
+    h.pulses(1);
+    {
+        ImGuiFrame f;
+        h.scripts->imgui(); // no click: refused
+        ImGui::Render();
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(60, 60); // inside the window (10, 10, 200 x 100)
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        ImGui::NewFrame();
+        h.scripts->imgui(); // the click: opens, once
+    }
+    CHECK(h.printed_line("none false"));
+    CHECK(h.printed_line("cmd nil os.execute: Hailstone runs no commands; only a link to open"));
+    CHECK(h.printed_line("file nil os.execute: only an http(s) page off this computer and its network opens"));
+    CHECK(h.printed_line("local nil os.execute: only an http(s) page off this computer and its network opens"));
+    CHECK(h.printed_line("outside nil os.execute: a link opens only on the player's click in the script's window"));
+    CHECK(h.printed_line("click1 nil os.execute: a link opens only on the player's click in the script's window"));
+    CHECK(h.printed_line("click2 true exit 0"));
+    CHECK(h.printed_line("again nil os.execute: one link a click"));
+    CHECK(h.links == std::vector<std::string>{"https://example.org/lazbis"});
+
+    // Without the server's 'web' permission: never.
+    Host noweb(plugin::kCapRead | plugin::kCapUi);
+    noweb.write("w.lua", "print('noweb', os.execute('start \"\" \"https://example.org/\"'))\n");
+    REQUIRE(noweb.scripts->run("w", {}));
+    noweb.pulses(1);
+    CHECK(noweb.printed_line("noweb nil os.execute: opening a link needs the server's 'web' permission"));
+    CHECK(noweb.links.empty());
+}
 
 TEST_CASE("MQ Lua: a script's tables cannot have __gc; nothing it registers outlives it") {
     Host h;
@@ -2599,25 +2885,14 @@ TEST_CASE("MQ Lua: no two scripts share a config folder; an old shared name move
     CHECK(mq::script_folder_name("") == "%");
 
     Host h(plugin::kCapRead);
-    // "my script"'s settings from before, in config/my_script/: no other script had that name, so they move.
-    fs::create_directories(h.config_dir / "my_script");
-    std::ofstream(h.config_dir / "my_script" / "Old.lua", std::ios::binary) << "return {v = 7}\n";
-    h.write("my script.lua", "local mq = require('mq') print('old', dofile(mq.configDir .. '/Old.lua').v)\n");
-    REQUIRE(h.scripts->run("my script", {}));
-    h.pulses(1);
-    CHECK(h.printed_line("old 7"));
-    CHECK(fs::exists(h.config_dir / "my script" / "Old.lua"));
-    CHECK_FALSE(fs::exists(h.config_dir / "a_b"));
-    // "a b" and "a_b" both there: config/a_b is a_b's, and "a b" starts with a folder of its own.
-    fs::create_directories(h.config_dir / "a_b");
-    std::ofstream(h.config_dir / "a_b" / "Theirs.lua", std::ios::binary) << "return {v = 1}\n";
+    // "a b" and "a_b" never share a folder; each is made as its script starts.
     h.write("a_b.lua", "print('a_b')\n");
-    h.write("a b.lua", "local mq = require('mq') print('dir', mq.configDir) print('theirs', pcall(dofile, mq.configDir .. '/Theirs.lua'))\n");
+    h.write("a b.lua", "local mq = require('mq') print('dir', mq.configDir)\n");
     REQUIRE(h.scripts->run("a b", {}));
     h.pulses(1);
     CHECK(h.printed_line("dir " + (h.config_dir / "a b").string()));
-    CHECK(printed_with(h, "theirs false", ""));
-    CHECK(fs::exists(h.config_dir / "a_b" / "Theirs.lua"));
+    CHECK(fs::is_directory(h.config_dir / "a b"));
+    CHECK_FALSE(fs::exists(h.config_dir / "a_b"));
 }
 
 TEST_CASE("Lua socials: hailstone.server_dir in a dry run gives the folder and makes none") {
@@ -2878,4 +3153,427 @@ print('bad ' .. tostring(pcall(mq.addon)))
     CHECK(h.printed_line("byhand []"));
     CHECK(h.printed_line("none nil"));
     CHECK(h.printed_line("bad false"));
+}
+
+TEST_CASE("MQ Lua: lsqlite3 keeps databases in mq.configDir, and mq/PackageMan loads it") {
+    Host h;
+    h.write("sqlfiles.lua", R"(
+local mq = require('mq')
+local PackageMan = require('mq/PackageMan')
+local sql = PackageMan.Require('lsqlite3')
+print('same', sql == require('lsqlite3'), sql == require('lsqlite3complete'), sql.OK, sql.ROW, sql.DONE)
+local db = assert(sql.open('test.db'))
+print('exec', db:exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t(name) VALUES('a'), ('b');"))
+local st = db:prepare('INSERT INTO t(name) VALUES(?)')
+st:bind_values('c')
+print('step', st:step(), st:finalize())
+print('rowid', db:last_insert_rowid())
+local names = {}
+for row in db:nrows('SELECT name FROM t ORDER BY id') do names[#names + 1] = row.name end
+print('nrows', table.concat(names, ','))
+for id, name in db:urows('SELECT id, name FROM t WHERE id = 2') do print('urows', id, name) end
+local seen = 0
+print('callback', db:exec('SELECT * FROM t', function(udata, cols, values, colnames)
+    seen = seen + 1
+    return 0
+end), seen)
+print('callback error', db:exec('SELECT 1', function() error('boom') end))
+print('close', db:close())
+local again = assert(sql.open(mq.configDir .. '/test.db'))
+print('again', again:exec('SELECT 1'), again:errmsg())
+for mode in again:urows('PRAGMA journal_mode') do print('journal', mode) end
+for level in again:urows('PRAGMA synchronous') do print('synchronous', level) end
+again:close()
+local m = sql.open_memory()
+print('memory', m:exec('SELECT 1'))
+for mode in m:urows('PRAGMA journal_mode') do print('memory journal', mode) end
+m:close()
+local open = {}
+for i = 1, 32 do open[i] = assert(sql.open_memory()) end
+print('too many', sql.open_memory())
+open[1]:close()
+print('one more', sql.open_memory() ~= nil)
+)");
+    REQUIRE(h.scripts->run("sqlfiles", {}));
+    h.pulses(1);
+    CHECK(fs::exists(h.config_dir / "sqlfiles" / "test.db"));
+    CHECK(h.printed_line("same true true 0 100 101"));
+    CHECK(h.printed_line("exec 0"));
+    CHECK(h.printed_line("step 101 0"));
+    CHECK(h.printed_line("rowid 3"));
+    CHECK(h.printed_line("nrows a,b,c"));
+    CHECK(h.printed_line("urows 2 b"));
+    CHECK(h.printed_line("callback 0 3"));
+    CHECK(h.printed_line("callback error 4")); // SQLITE_ABORT: the error stayed in its own protected call
+    CHECK(h.printed_line("close 0"));
+    CHECK(h.printed_line("again 0 not an error"));
+    CHECK(h.printed_line("journal wal"));
+    CHECK(h.printed_line("synchronous 1")); // NORMAL
+    CHECK(h.printed_line("memory journal memory"));
+    CHECK(h.printed_line("memory 0"));
+    CHECK(h.printed_line("too many nil 13 too many open databases"));
+    CHECK(h.printed_line("one more true"));
+}
+
+TEST_CASE("MQ Lua: lsqlite3 cannot reach past the script's folder, attach a file or load code") {
+    Host h(plugin::kCapRead | plugin::kCapCommands); // a folder of its own: config/sqlbox/
+    h.write("sqlbox.lua", R"(
+local sql = require('lsqlite3')
+print('up', sql.open('../outside.db'))
+print('read only up', sql.open('../outside.db', sql.OPEN_READONLY))
+local db = assert(sql.open('own.db'))
+print('attach', db:exec("ATTACH '../attached.db' AS e"))
+print('attach memory', db:exec("ATTACH ':memory:' AS m"))
+print('vacuum into', db:exec("VACUUM INTO '../copy.db'"))
+print('vacuum', db:exec('VACUUM'))
+print('max_page_count', db:exec('PRAGMA max_page_count = 1000000000'))
+print('page_size', db:exec('PRAGMA page_size = 65536'))
+print('extension', pcall(db.load_extension, db, 'x'))
+print('function', pcall(db.create_function, db, 'f', 0, function() end))
+print('open_ptr', pcall(sql.open_ptr))
+print('meta', getmetatable(db))
+db:close()
+)");
+    const std::string abs = generic_path_utf8(h.world.dir / "abs.db");
+    h.write("sqlabs.lua", "local sql = require('lsqlite3')\nprint('absolute', sql.open('" + abs + "'))\n"
+                          "print('share', sql.open('//nohost.invalid/share/x.db'))\n"
+                          "print('share back', sql.open('\\\\\\\\nohost.invalid\\\\share\\\\x.db'))\n");
+    REQUIRE(h.scripts->run("sqlbox", {}));
+    h.pulses(1);
+    CHECK(fs::exists(h.config_dir / "sqlbox" / "own.db"));
+    CHECK(printed_part(h, "up nil 3 '../outside.db' is outside the script's folders"));
+    CHECK(printed_part(h, "read only up nil 3 "));
+    CHECK(h.printed_line("attach 23")); // SQLITE_AUTH
+    CHECK(h.printed_line("attach memory 0"));
+    CHECK(h.printed_line("vacuum into 23"));
+    CHECK(h.printed_line("vacuum 0"));
+    CHECK(h.printed_line("max_page_count 23"));
+    CHECK(h.printed_line("page_size 23"));
+    CHECK(printed_part(h, "extension false lsqlite3: load_extension is not available in Hailstone"));
+    CHECK(printed_part(h, "function false lsqlite3: create_function is not available in Hailstone"));
+    CHECK(printed_part(h, "open_ptr false lsqlite3: open_ptr is not available in Hailstone"));
+    CHECK(h.printed_line("meta :sqlite3"));
+    CHECK_FALSE(fs::exists(h.config_dir / "outside.db"));
+    CHECK_FALSE(fs::exists(h.config_dir / "attached.db"));
+    CHECK_FALSE(fs::exists(h.config_dir / "copy.db"));
+    REQUIRE(h.scripts->run("sqlabs", {}));
+    h.pulses(1);
+    CHECK(printed_part(h, "absolute nil 3 "));
+    // On Windows a network share's server is never asked (script_file refuses another root name first).
+    CHECK(printed_part(h, "share nil 3 "));
+    CHECK(printed_part(h, "share back nil 3 "));
+    CHECK_FALSE(fs::exists(h.world.dir / "abs.db"));
+}
+
+TEST_CASE("MQ Lua: SQLite keeps temporary tables in memory, whatever PRAGMA temp_store asks") {
+    // A temp_store=FILE database would be written to the system's temporary folder, past the script's folder and
+    // its size limit; SQLITE_TEMP_STORE=3 keeps every one in memory.
+    CHECK(sqlite3_compileoption_used("TEMP_STORE=3") == 1);
+    CHECK(sqlite3_compileoption_used("OMIT_LOAD_EXTENSION") == 1);
+}
+
+TEST_CASE("MQ Lua: a long lsqlite3 query is stopped at the runaway limit, inside SQLite") {
+    Host h(plugin::kCapAll, nullptr, 50);
+    h.write("sqlspin.lua", R"(
+local db = require('lsqlite3').open_memory()
+db:exec('WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c')
+while true do end
+)");
+    REQUIRE(h.scripts->run("sqlspin", {}));
+    h.pulses(1);
+    CHECK(printed_part(h, "ran longer than 50 ms (in a database query)"));
+    CHECK_FALSE(h.scripts->running("sqlspin"));
+}
+
+TEST_CASE("MQ Lua: lfs reads the script's folders and writes only in mq.configDir") {
+    Host h;
+    fs::create_directories(h.config_dir);
+    std::ofstream(h.world.dir / "secret.txt") << "no";
+    h.write("files.lua", R"(
+local mq = require('mq')
+local lfs = require('lfs')
+print('pm', require('mq/PackageMan').Require('luafilesystem', 'lfs') == lfs, lfs._VERSION)
+print('mkdir', lfs.mkdir(mq.configDir .. '/sub'))
+print('exists', lfs.mkdir('sub') == nil)
+mq.pickle('sub/a.lua', {1})
+print('mode', lfs.attributes('sub', 'mode'), lfs.attributes('sub/a.lua').mode, lfs.attributes('sub/a.lua', 'size') > 0)
+local names = {}
+for f in lfs.dir(mq.configDir .. '/sub') do names[#names + 1] = f end
+table.sort(names)
+print('dir', table.concat(names, ','))
+local d = select(2, lfs.dir('sub'))
+print('next', d:next(), d:next())
+d:close()
+print('closed', pcall(d.next, d))
+print('script', lfs.attributes(mq.luaDir .. '/files.lua', 'mode'))
+print('outside', lfs.attributes(mq.luaDir .. '/../secret.txt'))
+print('outside dir', pcall(lfs.dir, mq.luaDir .. '/..'))
+print('missing', lfs.attributes('nothing.txt') == nil)
+print('rmdir full', lfs.rmdir('sub') == nil)
+print('write script folder', lfs.mkdir(mq.luaDir .. '/newdir'))
+print('touch', lfs.touch('sub/a.lua', 1000000000), lfs.attributes('sub/a.lua', 'modification'))
+print('touch nan', pcall(lfs.touch, 'sub/a.lua', 0/0))
+print('cwd', lfs.currentdir() == mq.luaDir)
+print('chdir', lfs.chdir('/'))
+print('bad name', pcall(lfs.attributes, 'sub', 'nope'))
+print('rmdir', lfs.rmdir('sub2') == nil, lfs.mkdir('sub2'), lfs.rmdir('sub2'), lfs.attributes('sub2') == nil)
+)");
+    REQUIRE(h.scripts->run("files", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("pm true LuaFileSystem 1.8.0 (Hailstone)"));
+    CHECK(h.printed_line("mkdir true"));
+    CHECK(h.printed_line("exists true"));
+    CHECK(h.printed_line("mode directory file true"));
+    CHECK(h.printed_line("dir .,..,a.lua"));
+    CHECK(h.printed_line("next . .."));
+    CHECK(printed_part(h, "closed false "));
+    CHECK(h.printed_line("script file"));
+    CHECK(printed_part(h, "outside nil '"));
+    CHECK(printed_part(h, "outside dir false cannot open "));
+    CHECK(h.printed_line("missing true"));
+    CHECK(h.printed_line("rmdir full true"));
+    CHECK(printed_part(h, "write script folder nil '"));
+    CHECK_FALSE(fs::exists(h.lua_dir / "newdir"));
+    CHECK(h.printed_line("touch true 1000000000"));
+    CHECK(printed_part(h, "touch nan false ")); // NaN is refused, not cast to a time
+    CHECK(h.printed_line("cwd true"));
+    CHECK(printed_part(h, "chdir nil lfs.chdir is not available in Hailstone"));
+    CHECK(printed_part(h, "bad name false "));
+    CHECK(h.printed_line("rmdir true true true true"));
+}
+
+TEST_CASE("MQ Lua: lfs keeps an add-on out of the other scripts' config folders") {
+    Host h(plugin::kCapRead | plugin::kCapCommands); // a folder of its own: config/lfsbox/
+    fs::create_directories(h.config_dir / "other");
+    std::ofstream(h.config_dir / "other" / "x.lua") << "return {}\n";
+    h.write("lfsbox.lua", R"(
+local mq = require('mq')
+local lfs = require('lfs')
+print('own', lfs.attributes(mq.configDir, 'mode'))
+print('other', lfs.attributes(mq.configDir .. '/../other/x.lua'))
+print('shared', pcall(lfs.dir, mq.configDir .. '/..'))
+print('script', lfs.attributes(mq.luaDir .. '/lfsbox.lua', 'mode'))
+)");
+    REQUIRE(h.scripts->run("lfsbox", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("own directory")); // made as the script started
+    CHECK(fs::is_directory(h.config_dir / "lfsbox"));
+    CHECK(printed_part(h, "other nil '"));
+    CHECK(printed_part(h, "shared false cannot open "));
+    CHECK(h.printed_line("script file"));
+}
+
+TEST_CASE("MQ Lua: mq/PackageMan installs nothing, and Require ends the script for a package not built in") {
+    Host h;
+    h.write("pkg.lua", R"(
+local PackageMan = require('mq/PackageMan')
+print('same', PackageMan == require('mq.PackageMan'))
+print('install', PackageMan.Install('lsqlite3'))
+print('none', PackageMan.Install())
+print('other', (select(1, PackageMan.Install('lua-cjson'))))
+print('load', PackageMan.InstallAndLoad('luafilesystem') == require('lfs'))
+PackageMan.Require('lua-cjson', 'cjson')
+print('not reached')
+)");
+    REQUIRE(h.scripts->run("pkg", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("same true"));
+    CHECK(h.printed_line("install 0 success"));
+    CHECK(h.printed_line("none 4 no package"));
+    CHECK(h.printed_line("other 1"));
+    CHECK(h.printed_line("load true"));
+    CHECK(printed_part(h, "Failed to load package lua-cjson with require cjson :: luarocks not installed"));
+    CHECK_FALSE(h.printed_line("not reached"));
+    CHECK_FALSE(h.scripts->running("pkg"));
+}
+
+TEST_CASE("MQ Lua: debug.getinfo tells a script its folder as MQ's Windows paths read; debug reaches nothing else") {
+    Host h;
+    h.write("lzb/init.lua", R"(
+local name = string.match(string.gsub(debug.getinfo(1, 'S').short_src, '\\init.lua', ''), "[^\\]+$")
+print('name', name)
+local info = debug.getinfo(1)
+print('fields', type(info.currentline), info.what, info.func, info.activelines, debug.getinfo(1, 'f').func)
+print('slashes', (debug.getinfo(1, 'S').source:find('/', 1, true)))
+print('level', debug.getinfo(1000))
+local function f() return debug.getinfo(2, 'n') end
+print('function', debug.getinfo(f, 'S').what)
+print('traceback', debug.traceback('boom'):find('stack traceback', 1, true) ~= nil, debug.traceback({}) ~= nil)
+print('others', debug.getlocal, debug.sethook, debug.getupvalue, debug.getregistry)
+)");
+    REQUIRE(h.scripts->run("lzb", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("name lzb"));
+    CHECK(h.printed_line("fields number main nil nil nil"));
+    CHECK(h.printed_line("slashes nil"));
+    CHECK(h.printed_line("level nil"));
+    CHECK(h.printed_line("function Lua"));
+    CHECK(h.printed_line("traceback true true"));
+    CHECK(h.printed_line("others nil nil nil nil"));
+}
+
+TEST_CASE("MQ Lua: bit32 as MacroQuest's, with unsigned 32-bit results") {
+    Host h;
+    h.write("bits.lua", R"(
+print('or', bit32.bor(1, 2, 4), bit32.bor(1))
+print('and', bit32.band(0xFF, 0x0F), bit32.band(-1, 0xF0F0))
+print('xor', bit32.bxor(5, 1, 8))
+print('not', bit32.bnot(0), bit32.bnot(0xFFFFFFFF))
+print('shift', bit32.lshift(1, 31), bit32.lshift(1, 32), bit32.rshift(0x80000000, 31))
+print('rotate', bit32.rol(0x80000000, 1), bit32.ror(1, 1))
+print('flag', bit32.setflag(5, 4, false), bit32.setflag(1, 4, true))
+print('float', bit32.bor(2.0, 1))
+)");
+    REQUIRE(h.scripts->run("bits", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("or 7 1"));
+    CHECK(h.printed_line("and 15 61680"));
+    CHECK(h.printed_line("xor 12"));
+    CHECK(h.printed_line("not 4294967295 0"));
+    CHECK(h.printed_line("shift 2147483648 0 1"));
+    CHECK(h.printed_line("rotate 1 2147483648"));
+    CHECK(h.printed_line("flag 1 5"));
+    CHECK(h.printed_line("float 3"));
+}
+
+TEST_CASE("MQ Lua: mq.ExtractLinks and mq.ParseItemLink read RoF2's links as MacroQuest's emulator build does") {
+    Host h;
+    h.write("links.lua", R"(
+local mq = require('mq')
+local body = '01234' .. string.rep('00000', 6) .. '0' .. '0000' .. '00' .. '00000' .. '1A2B3C4D'
+local item = '\x12' .. '0' .. body .. 'Cloth Cap' .. '\x12'
+local line = 'Grats on ' .. item .. ' and \x12' .. '1:Soandso\x12!'
+local links = mq.ExtractLinks(line)
+print('count', #links, mq.LinkTypes.Item, mq.LinkTypes.Player, mq.LinkTypes.Invalid)
+print('first', links[1].type, links[1].text, links[1].link == item)
+print('second', links[2].type, links[2].text)
+local parsed = mq.ParseItemLink(links[1].link)
+print('item', parsed.itemID, parsed.itemName, parsed.itemHash, parsed.sockets[1], #parsed.sockets, parsed.luck,
+    parsed.isEvolving, parsed:IsSocketed())
+local bare = mq.ParseItemLink(body)
+print('body', bare.itemID, bare.itemName)
+print('junk', mq.ParseItemLink('junk'), mq.ParseItemLink('\x12' .. '1:Soandso\x12'))
+print('strip', mq.StripTextLinks('Grats on ' .. item .. '!'))
+print('none', #mq.ExtractLinks('plain text'), #mq.ExtractLinks('open \x12' .. '0abc'))
+local many = {}
+for i = 1, 15 do many[#many + 1] = item end
+print('most', #mq.ExtractLinks(table.concat(many, ' ')))
+)");
+    REQUIRE(h.scripts->run("links", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("count 2 0 1 -1"));
+    CHECK(h.printed_line("first 0 Cloth Cap true"));
+    CHECK(h.printed_line("second 1 Soandso"));
+    CHECK(h.printed_line("item 4660 Cloth Cap 439041101 0 6 0 false false"));
+    CHECK(h.printed_line("body 4660 nil"));
+    CHECK(h.printed_line("junk nil nil"));
+    CHECK(h.printed_line("strip Grats on Cloth Cap!"));
+    CHECK(h.printed_line("none 0 0"));
+    CHECK(h.printed_line("most 11"));
+}
+
+TEST_CASE("MQ Lua: mq/icons, mq.CreateTexture and Windows paths for a script's files") {
+    Host h;
+    fs::create_directories(h.config_dir);
+    std::vector<std::string> asked;
+    h.texture = [&](const fs::path& file, std::string_view game) -> std::optional<mq::ScriptTexture> {
+        asked.push_back(file.empty() ? "game:" + std::string(game) : generic_path_utf8(file.filename()));
+        if (game == "uifiles/default/missing.tga") return std::nullopt;
+        return mq::ScriptTexture{&asked, 30, 20};
+    };
+    h.write("pic/picture.png", "not read here");
+    h.write("pic/init.lua", R"(
+local mq = require('mq')
+local icons = require('mq/icons')
+print('icons', icons == require('mq/Icons'), icons.FA_LOCK == '\xef\x80\xa3', icons.MD_FULLSCREEN_EXIT == '\xee\x97\x91')
+local tex = mq.CreateTexture(mq.luaDir .. '/pic/picture.png')
+print('texture', tex.size.x, tex.size.y, type(tex:GetTextureID()), tex.fileName == mq.luaDir .. '/pic/picture.png')
+print('game', type(mq.CreateTexture('uifiles\\default\\window_pieces01.tga')))
+print('missing', mq.CreateTexture('uifiles\\default\\missing.tga'))
+print('outside', mq.CreateTexture(mq.luaDir .. '/../secret.png'))
+local sql = require('lsqlite3')
+local db = assert(sql.open(mq.configDir .. '\\windows.db'))
+db:close()
+)");
+    REQUIRE(h.scripts->run("pic", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("icons true true true"));
+    CHECK(h.printed_line("texture 30 20 userdata true"));
+    CHECK(h.printed_line("game table"));
+    CHECK(h.printed_line("missing nil"));
+    CHECK(h.printed_line("outside nil"));
+    CHECK(std::find(asked.begin(), asked.end(), "picture.png") != asked.end());
+    CHECK(std::find(asked.begin(), asked.end(), "game:uifiles/default/window_pieces01.tga") != asked.end());
+    CHECK(fs::exists(h.config_dir / "pic" / "windows.db"));
+}
+
+TEST_CASE("MQ Lua: MQ's ImGui tree, modal, item width, style colour and sort-spec calls") {
+    ImGuiFrame frame;
+    Host h;
+    h.write("imx.lua", R"(
+local mq = require('mq')
+local done = false
+mq.imgui.init('Imx', function()
+    if done then return end
+    done = true
+    ImGui.Begin('Imx')
+    print('tree', ImGui.TreeNodeEx('Node', bit32.bor(ImGuiTreeNodeFlags.SpanFullWidth, ImGuiTreeNodeFlags.DefaultOpen)))
+    ImGui.TreePop()
+    -- MQ's id-and-format forms (lazbis: ImGui.TreeNode('%s', char)).
+    print('tree fmt', ImGui.TreeNode('%s', 'Bob'), ImGui.TreeNode('plain'))
+    print('tree ex fmt', ImGui.TreeNodeEx('##c', ImGuiTreeNodeFlags.DefaultOpen, 'Char %d of %s', 7, 'nine'))
+    ImGui.TreePop()
+    -- MQ's results and argument orders: Selectable (selection, pressed), InputText's flags, SetTooltip's format.
+    print('selectable', ImGui.Selectable('on', true), ImGui.Selectable('off', false, 0, ImVec2(50, 0)))
+    print('selectable wh', select('#', ImGui.Selectable('sized', false, 0, 40, 10)))
+    print('input', ImGui.InputText('Name', 'Bob', ImGuiInputTextFlags.CharsUppercase))
+    print('hint', ImGui.InputTextWithHint('##f', 'Search...', 'abc', 0))
+    ImGui.SetTooltip('%d of %s', 3, 'four')
+    print('modal', ImGui.BeginPopupModal('Nothing open'))
+    ImGui.PushItemWidth(150)
+    ImGui.PopItemWidth()
+    ImGui.PopItemWidth() -- one more than pushed: ignored
+    print('colour', select('#', ImGui.GetStyleColor(ImGuiCol.Text)))
+    ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyleColor(ImGuiCol.ButtonHovered))
+    ImGui.PushStyleColor(ImGuiCol.Text, ImVec4(1, 0, 0, 1))
+    ImGui.PushStyleColor(ImGuiCol.Text, 0xFF0000FF)
+    ImGui.PopStyleColor(3)
+    ImGui.SetCursorPosX(50)
+    print('cursor', math.floor(ImGui.GetCursorPosX()))
+    ImGui.Button('Sized')
+    print('rect', select('#', ImGui.GetItemRectSize()))
+    print('image', ImGui.ImageButton('img', nil, ImVec2(20, 20), ImVec2(0, 0), ImVec2(0.5, 0.5)))
+    if ImGui.BeginTable('t', 2, bit32.bor(ImGuiTableFlags.Sortable, ImGuiTableFlags.ScrollX, ImGuiTableFlags.BordersInner)) then
+        ImGui.TableSetupColumn('Name', ImGuiTableColumnFlags.DefaultSort, -1.0, 7)
+        ImGui.TableSetupColumn('Count', ImGuiTableColumnFlags.NoSort, -1.0, 0)
+        ImGui.TableHeadersRow()
+        local specs = ImGui.TableGetSortSpecs()
+        local spec = specs:Specs(1)
+        print('sort', specs.SpecsCount, specs.SpecsDirty, spec.ColumnUserID, spec.SortDirection == ImGuiSortDirection.Ascending)
+        specs.SpecsDirty = false
+        print('clean', ImGui.TableGetSortSpecs().SpecsDirty)
+        ImGui.EndTable()
+    end
+    ImGui.End()
+end)
+mq.delay(100000)
+)");
+    REQUIRE(h.scripts->run("imx", {}));
+    h.pulses(1);
+    h.scripts->imgui();
+    CHECK(h.printed_line("tree true"));
+    CHECK(h.printed_line("tree fmt false false")); // closed, as a node is until opened
+    CHECK(h.printed_line("tree ex fmt true"));
+    CHECK(h.printed_line("selectable true false false")); // (the first call gives one value: not last)
+    CHECK(h.printed_line("selectable wh 2"));
+    CHECK(h.printed_line("input Bob false"));
+    CHECK(h.printed_line("hint abc false"));
+    CHECK(h.printed_line("modal false true"));
+    CHECK(h.printed_line("colour 4"));
+    CHECK(h.printed_line("cursor 50"));
+    CHECK(h.printed_line("rect 2"));
+    CHECK(h.printed_line("image false"));
+    CHECK(h.printed_line("sort 1 true 7 true"));
+    CHECK(h.printed_line("clean false"));
+    CHECK(h.scripts->running("imx"));
 }

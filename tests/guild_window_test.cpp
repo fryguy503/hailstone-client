@@ -53,7 +53,205 @@ net::AppPacket roster(std::initializer_list<const char*> names) {
     return net::encode(l);
 }
 
+net::AppPacket guild_directory() {
+    ByteWriter w;
+    w.zeros(64);
+    w.le<std::uint32_t>(2);
+    w.le<std::uint32_t>(3);
+    w.fixed_string("Home Guild", 11);
+    w.le<std::uint32_t>(7);
+    w.fixed_string("Other Guild", 12);
+    return {0x507a, w.take()};
+}
+
 } // namespace
+
+TEST_CASE("mock server: guild directory and roster changes reconcile current guild state") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.receive_zone_packet_for_test(guild_directory());
+    conn.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{0, 22, 3}));
+    conn.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{0, 23, 1}));
+    conn.receive_zone_packet_for_test(roster({"Gennro", "Alice"}));
+    REQUIRE(conn.guild().members.size() == 2);
+
+    ByteWriter details;
+    details.le<std::uint32_t>(3);
+    details.fixed_string("Alice", 64);
+    details.le<std::uint32_t>(20);
+    details.le<std::uint32_t>(120);
+    details.le<std::uint32_t>(1);
+    conn.receive_zone_packet_for_test({0x69b9, details.take()});
+    CHECK(conn.guild().members[1].zone_id == 20);
+    CHECK(conn.guild().members[1].last_on == 120);
+    CHECK(conn.guild().members[1].offline_mode);
+    CHECK(game::guild_member_zone(conn.guild().members[1], conn.strings()) == conn.strings().format(13338, {}));
+
+    ByteWriter presence;
+    presence.le<std::uint32_t>(3);
+    presence.fixed_string("Alice", 64);
+    presence.le<std::uint16_t>(22);
+    presence.le<std::uint16_t>(513);
+    presence.le<std::uint32_t>(121);
+    presence.le<std::uint32_t>(0);
+    net::AppPacket presence_packet(0x69b9, presence.take());
+    const auto decoded = net::decode_guild_member_update(presence_packet);
+    REQUIRE(decoded);
+    CHECK(decoded->instance_id == 513);
+    conn.receive_zone_packet_for_test(presence_packet);
+    CHECK(conn.guild().members[1].zone_id == 22);
+    CHECK(conn.guild().members[1].last_on == 121);
+    CHECK_FALSE(conn.guild().members[1].offline_mode);
+
+    const auto rename_member = [&](std::uint32_t guild) {
+        ByteWriter w;
+        w.le(guild);
+        w.fixed_string("alice", 64);
+        w.fixed_string("Althea", 64);
+        conn.receive_zone_packet_for_test({0x3b26, w.take()});
+    };
+    rename_member(7);
+    CHECK(conn.guild().members[1].name == "Alice");
+    rename_member(3);
+    CHECK(conn.guild().members[1].name == "Althea");
+    CHECK(conn.guild().members[1].zone_id == 22);
+    CHECK(conn.guild().members[1].level == 50);
+
+    ByteWriter directory_update;
+    directory_update.le<std::uint32_t>(3);
+    directory_update.fixed_string("Renamed Guild", 14);
+    conn.receive_zone_packet_for_test({0x2dcb, directory_update.take()});
+    CHECK(conn.guild().name_of(3) == "Renamed Guild");
+    ByteWriter rename_guild;
+    rename_guild.le<std::uint32_t>(7);
+    rename_guild.fixed_string("Different Guild", 64);
+    conn.receive_zone_packet_for_test({0x61db, rename_guild.take()});
+    CHECK(conn.guild().name_of(7) == "Different Guild");
+    conn.receive_zone_packet_for_test({0x2dcb, {std::byte{7}, std::byte{}, std::byte{}, std::byte{}, std::byte{'x'}}});
+    CHECK(conn.guild().name_of(7) == "Different Guild");
+
+    ByteWriter move;
+    move.le<std::uint32_t>(3);
+    move.le<std::uint32_t>(11);
+    conn.receive_zone_packet_for_test({0x5e04, move.take()});
+    CHECK(conn.guild().guild_id == 11);
+    CHECK(conn.guild().name_of(3).empty());
+    CHECK(conn.guild().name_of(11) == "Renamed Guild");
+    REQUIRE(conn.world().player());
+    CHECK(conn.world().player()->guild_id == 11);
+    CHECK(conn.guild().members.size() == 2);
+
+    conn.receive_zone_packet_for_test({0x6dab, {std::byte{11}, std::byte{}, std::byte{}, std::byte{}}});
+    CHECK_FALSE(conn.guild().in_guild());
+    CHECK(conn.guild().members.empty());
+    CHECK(conn.guild().name_of(11).empty());
+    CHECK(conn.guild().name_of(7) == "Different Guild");
+    CHECK(conn.world().player()->guild_id == 0xffffffff);
+}
+
+TEST_CASE("mock server: guild notices and diplomacy replies use the received guild data") {
+    test::MockEqServer server;
+    test::EmptyGameDir dir;
+    std::ofstream(dir.path() / "eqstr_us.txt", std::ios::app)
+        << "637 Banner planted by %1 in %2.\n638 Banner removed for %1.\n"
+        << "1396 Guild created.\n1397 Guild creation failed.\n5320 %1 created %2 for %3.\n"
+        << "6702 %1 refused war.\n6703 War failed.\n6704 %1 refused peace.\n6705 Peace failed.\n"
+        << "9048 %1 from %2 offers %3 days of war.\n9049 %1 from %2 offers peace.\n";
+    GameDir game(dir.path());
+    net::GameConnection conn(game, test::quick_options());
+    const auto until = [&](const std::function<bool()>& done) {
+        return test::pump([&] { conn.update(); server.poll(); }, done);
+    };
+    conn.start(server.ticket());
+    REQUIRE(until([&] { return conn.state() == net::ConnectionState::CharacterSelect; }));
+    conn.enter_world("Gennro");
+    REQUIRE(until([&] { return conn.state() == net::ConnectionState::InZone && conn.player_status().max_hp; }));
+    conn.receive_zone_packet_for_test(guild_directory());
+    conn.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{0, 22, 3}));
+    conn.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{0, 23, 1}));
+    const auto notice = [&](const std::string& expected) {
+        while (auto line = conn.poll_chat()) {
+            if (line->text == expected) return true;
+        }
+        return false;
+    };
+
+    ByteWriter planted;
+    planted.le<std::uint32_t>(0);
+    planted.le<std::uint32_t>(0x8002);
+    planted.le<std::uint32_t>(7);
+    conn.receive_zone_packet_for_test({0x72d3, planted.take()});
+    CHECK(notice("Banner planted by Other Guild in North Qeynos."));
+    conn.receive_zone_packet_for_test({0x3651, {std::byte{}, std::byte{}, std::byte{}, std::byte{},
+                                               std::byte{7}, std::byte{}, std::byte{}, std::byte{}}});
+    CHECK(notice("Banner removed for Other Guild."));
+    CHECK_FALSE(conn.guild_banner().status);
+
+    const auto create = [&](const std::string& name, int result) {
+        ByteWriter w;
+        w.zeros(68);
+        w.fixed_string(name, 64);
+        w.zeros(64);
+        w.le<std::int32_t>(result);
+        conn.receive_zone_packet_for_test({0x6f22, w.take()});
+    };
+    create("Gennro", 1);
+    CHECK_FALSE(notice("Guild created."));
+    create("Alice", 1);
+    CHECK(notice("Guild created."));
+    create("Gennro", 0);
+    CHECK(notice("Guild creation failed."));
+
+    ByteWriter neighborhood;
+    neighborhood.le<std::uint32_t>(3);
+    neighborhood.fixed_string("Alice", 64);
+    neighborhood.fixed_string("Willow Lane", 12);
+    conn.receive_zone_packet_for_test({0x1d3c, neighborhood.take()});
+    CHECK(notice("Alice created Willow Lane for Home Guild."));
+
+    const auto diplomacy = [&](std::uint16_t wire, int days, int status) {
+        ByteWriter w;
+        w.fixed_string("Gennro", 64);
+        w.fixed_string("Alice", 64);
+        w.le<std::uint32_t>(7);
+        w.le<std::int32_t>(days);
+        w.le<std::int32_t>(status);
+        conn.receive_zone_packet_for_test({wire, w.take()});
+    };
+    diplomacy(0x1ffb, 3, 1);
+    REQUIRE(conn.confirmation());
+    CHECK(conn.confirmation()->text == "Alice from Other Guild offers 3 days of war.");
+    CHECK(conn.confirmation()->timeout_ms == 10000);
+    conn.answer_confirmation(true);
+    REQUIRE(until([&] { return test::MockEqServer::count(server.zone_log, net::Op::GuildWarResult) == 1; }));
+    diplomacy(0x67e3, 0, 1);
+    REQUIRE(conn.confirmation());
+    CHECK(conn.confirmation()->text == "Alice from Other Guild offers peace.");
+    conn.answer_confirmation(false);
+    REQUIRE(until([&] { return test::MockEqServer::count(server.zone_log, net::Op::GuildPeaceResult) == 1; }));
+    for (const auto wire : {0x6718, 0x2f3e}) {
+        const auto reply = std::find_if(server.zone_log.begin(), server.zone_log.end(),
+                                         [wire](const net::AppPacket& p) { return p.opcode == wire; });
+        REQUIRE(reply != server.zone_log.end());
+        REQUIRE(reply->data.size() == 140);
+        ByteReader r(reply->data);
+        CHECK(r.fixed_string(64) == "Gennro");
+        CHECK(r.fixed_string(64) == "Gennro");
+        CHECK(r.le<std::uint32_t>() == 7);
+        CHECK(r.le<std::int32_t>() == (wire == 0x6718 ? 3 : 0));
+        CHECK(r.le<std::int32_t>() == (wire == 0x6718 ? 0 : -2));
+    }
+
+    diplomacy(0x6718, 3, -2);
+    CHECK(notice("Alice refused war."));
+    diplomacy(0x6718, 3, -5);
+    CHECK(notice("War failed."));
+    diplomacy(0x2f3e, 0, -2);
+    CHECK(notice("Alice refused peace."));
+    diplomacy(0x2f3e, 0, -5);
+    CHECK(notice("Peace failed."));
+}
 
 TEST_CASE("guild window: the roster list is built once a frame, and again after a click") {
     ImGuiContext* ctx = ImGui::CreateContext();
@@ -178,6 +376,12 @@ TEST_CASE("mock server: guild banner page selects kits, edits a draft, and saves
     rig.conn.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{0, 23, rank}));
     for (std::uint32_t permission : {1u, 2u, 3u})
         rig.conn.receive_zone_packet_for_test(net::encode_guild_rank_permission(rank, permission, true, guild_id));
+
+    SUBCASE("while the camp countdown runs") {
+        rig.conn.camp();
+        REQUIRE(rig.conn.state() == net::ConnectionState::Camping);
+    }
+    SUBCASE("while standing") {}
 
     ScratchDir scratch("guild_banner_categories");
     std::filesystem::create_directories(scratch.path() / "Resources");

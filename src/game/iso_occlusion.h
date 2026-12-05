@@ -92,6 +92,9 @@ IsoReveal iso_reveal(const IsoRevealInput& in);
 // threshold). The shader's reveal_cut, line for line (its constants are these).
 float iso_reveal_cut(const IsoReveal& r, const glm::vec3& p);
 
+// CPU visibility: treat a point as hidden once the cut discards at least half its pixels.
+bool iso_reveal_hides(const IsoReveal& r, const glm::vec3& p);
+
 // A pick's world triangle the cut takes away where the segment meets it (at least half cut there, as the dither
 // drops at least half of such pixels): a click goes on through it. False where the segment misses the triangle.
 bool iso_pick_skips(const IsoReveal& r, const PickSegment& s, const PickTriangle& t);

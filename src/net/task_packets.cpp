@@ -439,4 +439,15 @@ AppPacket encode_shared_task_quit() {
     return make_packet(Op::SharedTaskQuit, std::move(w));
 }
 
+std::optional<SharedTaskTemplateLock> decode_shared_task_template_lock(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) {
+        r.skip(8);
+        return SharedTaskTemplateLock{r.le<std::uint32_t>(), r.le<std::uint8_t>() != 0};
+    });
+}
+
+std::optional<std::int32_t> decode_task_points_delta(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) { return r.le<std::int32_t>(); });
+}
+
 } // namespace hailstone::net

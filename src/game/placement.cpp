@@ -159,6 +159,13 @@ void Placement::move_to(const glm::vec3& world) {
     if (active_) ghost_.server_pos = world;
 }
 
+void Placement::update_pending_item(const net::RePlacementUpdate& update) {
+    if (!active_ || update.key != ghost_.key) return;
+    index_ = update.index;
+    ghost_.re = update.re;
+    ghost_.item_id = update.item;
+}
+
 void Placement::validate(const std::vector<net::ReArea>& areas, std::uint32_t root, const glm::vec3& lo,
                          const glm::vec3& hi) {
     if (!active_) return;

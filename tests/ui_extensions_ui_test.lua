@@ -47,7 +47,7 @@ local function rig(pack)
   hs={UI=strict(api,"API")}
   ui={Mouse={Left=0,Right=1},ButtonFlags={EnableNav=1},StyleVar={FramePadding=1,ItemSpacing=2}}
   ui.window=function(name,draw)S.windows[name]=draw end
-  ui.GetTime=function()return S.time end;ui.GetFrameCount=function()return S.frame end
+  ui.GetTime=function()return S.time end;ui.GetFrameCount=function()return S.frame end;ui.MemoFrame=ui.GetFrameCount
   ui.GetSetting=function()return ""end;ui.GetIO=function()return {alt=false}end
   ui.GetCursorScreenPos=function()return S.x,S.y end;ui.GetWindowPos=function()return 0,0 end
   ui.SetCursorScreenPos=function(x,y)S.x,S.y=x,y end;ui.SetCursorPos=ui.SetCursorScreenPos
@@ -113,6 +113,7 @@ local function rig(pack)
       return E
     end
     if path=="lib/theme.lua"then return T end
+    if path=="lib/frame_shared.lua"then return realDofile(CLIENT_ROOT.."/ui/modern/lib/frame_shared.lua")end
     if path=="lib/pad.lua"then return pad end
     if path=="lib/window.lua"or path=="lib/widgets.lua"then return W end
     if path=="lib/keyboard.lua"then return K end

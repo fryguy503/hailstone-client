@@ -43,6 +43,7 @@ local descriptors = {
   {"WhoResults", "character", "WhoResults", "function", 0, false},
   {"ChatActivate", "chat", "Activate", "function", 2, false},
   {"ChatAddTextFilter", "chat", "AddTextFilter", "function", 2, false},
+  {"ChatBubbleSettings", "chat", "BubbleSettings", "function", 0, false},
   {"ChatClear", "chat", "Clear", "function", 2, false},
   {"ChatCloseTab", "chat", "CloseTab", "function", 2, false},
   {"ChatCloseWindow", "chat", "CloseWindow", "function", 2, false},
@@ -57,6 +58,10 @@ local descriptors = {
   {"ChatInfo", "chat", "Info", "function", 0, false},
   {"ChatJoinTab", "chat", "JoinTab", "function", 2, false},
   {"ChatLink", "chat", "Link", "function", 2, false},
+  {"ChatManagerAction", "chat", "ManagerAction", "function", 2, false},
+  {"ChatManagerFilters", "chat", "ManagerFilters", "function", 0, false},
+  {"ChatManagerPreview", "chat", "ManagerPreview", "function", 0, false},
+  {"ChatManagerState", "chat", "ManagerState", "function", 0, false},
   {"ChatMenu", "chat", "Menu", "function", 0, false},
   {"ChatNewTab", "chat", "NewTab", "function", 2, false},
   {"ChatNewWindow", "chat", "NewWindow", "function", 2, false},
@@ -65,6 +70,7 @@ local descriptors = {
   {"ChatReorderTab", "chat", "ReorderTab", "function", 2, false},
   {"ChatSelectTab", "chat", "SelectTab", "function", 2, false},
   {"ChatSetAlwaysHere", "chat", "SetAlwaysHere", "function", 2, false},
+  {"ChatSetBubbleSetting", "chat", "SetBubbleSetting", "function", 2, false},
   {"ChatSetDefault", "chat", "SetDefault", "function", 2, false},
   {"ChatSetFilter", "chat", "SetFilter", "function", 2, false},
   {"ChatSetFont", "chat", "SetFont", "function", 2, false},
@@ -266,6 +272,7 @@ local descriptors = {
   {"GameMenuClick", "menus", "GameMenuClick", "function", 8, false},
   {"GameMenuClose", "menus", "GameMenuClose", "function", 0, false},
   {"GameMenuHover", "menus", "GameMenuHover", "function", 0, false},
+  {"CascadeOpen", "menus", "Open", "function", 0, false},
   {"TakeCloseTopWindow", "menus", "TakeCloseTopWindow", "function", 0, false},
   {"TakeWindowMenu", "menus", "TakeWindow", "function", 0, false},
   {"WindowContextMenu", "menus", "WindowContext", "function", 0, false},
@@ -416,7 +423,7 @@ return function(root)
     end
     return value
   end
-  local API, modules = {version={major=1,minor=18}}, {}
+  local API, modules = {version={major=1,minor=19}}, {}
   for _, row in ipairs(descriptors) do
     local module = modules[row[2]]
     if not module then module={};modules[row[2]]=module end
@@ -457,7 +464,7 @@ return function(root)
       if member~=nil then local row=modules[module][member];return row and describeMember(row) or nil end
       return describeModule(module)
     end
-    local names,result={}, {version={major=1,minor=18},modules={}}
+    local names,result={}, {version={major=1,minor=19},modules={}}
     for name in pairs(modules) do names[#names+1]=name end
     table.sort(names)
     for _, name in ipairs(names) do result.modules[#result.modules+1]=describeModule(name) end

@@ -8,7 +8,7 @@
 #include <sstream>
 
 #include "app/lua_ui_windows.h"
-#include "core/log.h"
+#include "core/file_writer.h"
 #include "game/option_commands.h"
 #include "platform/paths.h"
 
@@ -60,6 +60,7 @@ private:
         if (!loaded_) {
             // The constructor: notes.txt read whole into the edit box (cut at the limit).
             loaded_ = true;
+            core::file_writer().settle(platform::data_dir() / "notes.txt");
             std::ifstream in(platform::data_dir() / "notes.txt", std::ios::binary);
             std::ostringstream s;
             s << in.rdbuf();
@@ -69,13 +70,10 @@ private:
     }
     bool save() {
         text();
-        std::ofstream out(platform::data_dir() / "notes.txt", std::ios::binary | std::ios::trunc);
-        if (!out) {
-            log::warn("cannot write notes.txt");
-            return false;
-        }
-        out << text_;
-        return static_cast<bool>(out);
+        // Hailstone: on the file thread (core/file_writer.h), saved whole, not again when unchanged; a failure is
+        // logged there.
+        core::file_writer().replace(platform::data_dir() / "notes.txt", text_);
+        return true;
     }
 
     std::string text_;

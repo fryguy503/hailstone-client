@@ -8,7 +8,7 @@
 namespace hailstone::net {
 
 bool GameConnection::open_spell_book() {
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     if (spell_book_open_) return true;
     game::SpellBookState s;
     s.spellcaster = is_spellcaster(); // EQ_Character::IsSpellcaster (server_ext() may answer)
@@ -66,7 +66,7 @@ void GameConnection::close_spell_book() { spell_book_closed_by_game(true); }
 void GameConnection::spell_book_swap_click(int book_slot) {
     // Send_OP_SwapSpell @0x75ceb0 (the slot already has LeftPageNbr * 8 added): only sitting (StandState 'n') or
     // with the controlled spawn's SpeedRun at 0. WndNotification ignores every click while a scribe runs.
-    if (spells_.scribing) return;
+    if (!in_zone_before_exit() || spells_.scribing) return;
     if (!sitting() && speed_run_ != 0.0f) return;
     if (book_slot < 0 || book_slot >= game::kSpellBookSize) return;
     if (book_slot == book_swap_slot_) { // the picked slot again: put it back
@@ -81,8 +81,7 @@ void GameConnection::spell_book_swap_click(int book_slot) {
         if (s && s->deletable) system(4027, {}, 15); // ... can be permanently removed ... by pressing the delete key
         return;
     }
-    // The pick stays until the server's echo; "Attempt to send message %d on a void connection." without a zone.
-    if (state_ != ConnectionState::InZone) return;
+    // The pick stays until the server's echo.
     send_zone(encode(SwapSpell{static_cast<std::uint32_t>(book_swap_slot_), static_cast<std::uint32_t>(book_slot)}));
 }
 

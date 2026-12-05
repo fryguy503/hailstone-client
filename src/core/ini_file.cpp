@@ -8,7 +8,7 @@
 #include <system_error>
 #include <utility>
 
-#include "core/atomic_file.h"
+#include "core/file_writer.h"
 
 namespace hailstone {
 
@@ -46,6 +46,7 @@ std::string IniFile::clean_key(std::string_view key) { return clean_name(key, fa
 
 bool IniFile::load(const std::filesystem::path& path, ValueWhitespace whitespace) {
     sections_.clear();
+    core::file_writer().settle(path); // not the text from before a save still on its way
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     std::stringstream ss;
@@ -90,8 +91,12 @@ std::string IniFile::to_string() const {
 }
 
 bool IniFile::save(const std::filesystem::path& path) const {
-    return write_file_atomic(path, to_string()); // a crash mid-write keeps the old file
+    // (A crash mid-write keeps the old file: the writer saves through core/atomic_file.h.)
+    core::file_writer().replace(path, to_string());
+    return core::file_writer().flush(path);
 }
+
+void IniFile::save_later(const std::filesystem::path& path) const { core::file_writer().replace(path, to_string()); }
 
 IniFile::Section* IniFile::find(std::string_view name) {
     return const_cast<Section*>(std::as_const(*this).find(name));

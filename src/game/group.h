@@ -25,6 +25,7 @@ struct GroupMember {
     std::string owner_name;
     bool main_tank = false, main_assist = false, puller = false;
     bool offline = false;
+    std::int32_t group_index = -1; // Member metadata. Roster position comes from the group list.
 };
 
 struct GroupState {

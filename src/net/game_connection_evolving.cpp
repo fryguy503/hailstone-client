@@ -58,7 +58,7 @@ std::vector<Item> GameConnection::collect_evolving_items() const {
 
 const std::vector<Item>& GameConnection::evolving_transfer_items() const {
     static const std::vector<Item> none;
-    if (state_ != ConnectionState::InZone) return none;
+    if (!in_zone_before_exit()) return none;
     auto& cache = evolving_cache_;
     if (!cache.items_valid || cache.items_revision != inventory_.revision()) {
         cache.items = collect_evolving_items();
@@ -77,7 +77,7 @@ bool GameConnection::evolving_originals_match(bool fresh) const {
         return snapshot(by_id(items, view.source_id)) == evolving_source_snapshot_ &&
                snapshot(by_id(items, view.destination_id)) == evolving_destination_snapshot_;
     };
-    if (fresh) return compare(state_ == ConnectionState::InZone ? collect_evolving_items() : std::vector<Item>{});
+    if (fresh) return compare(in_zone_before_exit() ? collect_evolving_items() : std::vector<Item>{});
     auto& cache = evolving_cache_;
     if (!cache.match_valid || cache.match_revision != inventory_.revision()) {
         cache.match = compare(evolving_transfer_items());
@@ -98,14 +98,14 @@ void GameConnection::close_evolving_transfer() {
 }
 
 void GameConnection::open_evolving_transfer() {
-    if (state_ != ConnectionState::InZone || evolving_transfer_.shown) return;
+    if (!in_zone_before_exit() || evolving_transfer_.shown) return;
     close_evolving_transfer();
     evolving_transfer_.shown = true;
     evolving_transfer_.status = "Select source and destination evolving items.";
 }
 
 bool GameConnection::select_evolving_transfer(bool source, std::uint64_t id) {
-    if (state_ != ConnectionState::InZone || !evolving_transfer_.shown) return false;
+    if (!in_zone_before_exit() || !evolving_transfer_.shown) return false;
     const auto& items = evolving_transfer_items();
     if (id && !by_id(items, id)) return false;
     if (id && id == (source ? evolving_transfer_.destination_id : evolving_transfer_.source_id)) return false;
@@ -130,7 +130,7 @@ void GameConnection::request_evolving_details() {
     evolving_destination_snapshot_ = snapshot(destination);
     evolving_cache_.match = true; // taken from these items just now
     evolving_cache_.match_revision = inventory_.revision();
-    evolving_cache_.match_valid = state_ == ConnectionState::InZone;
+    evolving_cache_.match_valid = in_zone_before_exit();
     if (!source || !destination) {
         view.status = "Select source and destination evolving items.";
         return;
@@ -149,7 +149,7 @@ void GameConnection::request_evolving_details() {
 
 bool GameConnection::can_transfer_evolving() const {
     const auto& view = evolving_transfer_;
-    if (state_ != ConnectionState::InZone || !view.shown || view.pending || view.submitted || !view.details ||
+    if (!in_zone_before_exit() || !view.shown || view.pending || view.submitted || !view.details ||
         !view.details->compatibility || !view.details->source || !view.details->destination ||
         !view.source_id || !view.destination_id || view.source_id == view.destination_id) return false;
     const auto& items = evolving_transfer_items();
@@ -169,7 +169,7 @@ bool GameConnection::request_evolving_transfer(std::uint64_t expected_revision) 
                   "Select an item to start again.";
     if (!send_zone(encode(EvolvingRequest{EvolvingAction::Transfer, source, destination}), true,
                    [this, source, destination, revision] {
-                       return state_ == ConnectionState::InZone && evolving_transfer_.shown &&
+                       return in_zone_before_exit() && evolving_transfer_.shown &&
                               evolving_transfer_.submitted && evolving_transfer_.source_id == source &&
                               evolving_transfer_.destination_id == destination && evolving_transfer_.revision == revision && evolving_originals_match(true);
                    })) {
@@ -183,7 +183,7 @@ bool GameConnection::request_evolving_transfer(std::uint64_t expected_revision) 
 }
 
 void GameConnection::update_evolving_transfer() {
-    if (state_ != ConnectionState::InZone) {
+    if (!in_zone_before_exit()) {
         if (evolving_transfer_.shown) close_evolving_transfer();
         return;
     }
@@ -217,7 +217,7 @@ void GameConnection::handle_evolving_item(const AppPacket& p) {
     // CItemExpTransferWnd_HandleEvolveItem @0x6af8e0 matches both original IDs. RoF2 has no request nonce, so an older
     // answer for the same pair cannot be distinguished. Revalidate live originals here and again on commit;
     // the server recalculates the transfer rather than accepting the projected items as a request.
-    if (!view.shown || !view.pending || state_ != ConnectionState::InZone ||
+    if (!view.shown || !view.pending || !in_zone_before_exit() ||
         view.source_id != details->source_id || view.destination_id != details->destination_id) return;
     if (!evolving_originals_match()) {
         update_evolving_transfer();

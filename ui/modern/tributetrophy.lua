@@ -3,8 +3,7 @@
 -- career favour; the guild's with whether you are opted in), the available and active benefits side by side, or
 -- stacked when narrow, the selected one's description, and Upgrade / Downgrade / Modify. Which numbers and buttons
 -- show is the window's (the personal or guild ones); the numbers are its labels, else their EQTypes (297..300, 117,
--- 118, 122), and every list and button the original's (app/lua_ui_fellowship.cpp). EQEmu sends no trophy tribute,
--- so the lists stay empty there.
+-- 118, 122), supplied by the shared window model (app/lua_ui_fellowship.cpp).
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
@@ -104,7 +103,8 @@ local function body(x, y, w, h, s)
   W.ButtonRow(WINDOW, {
     { "TTW_UpgradeButton", "Upgrade", { primary = true, tooltip = "Activate or upgrade the selected benefit" } },
     { "TTW_DowngradeButton", "Downgrade", { tooltip = "Deactivate or downgrade the selected benefit" } },
-    { "TTW_LockButton", nil, { tooltip = "Begin changing the active benefits (needs the guild's trophy permission)" } },
+    { "TTW_ToggleButton" },
+    { "TTW_LockButton", nil, { tooltip = "Change the guild's selected benefits" } },
   }, bh)
 end
 

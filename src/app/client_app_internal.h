@@ -10,6 +10,7 @@
 #include "app/frame_pace.h"
 #include "app/config_save_debounce.h"
 #include "app/device_loss.h"
+#include "app/hud_refresh.h"
 #include "platform/process.h"
 #include "core/step_clock.h"
 #include "core/worker_pool.h"
@@ -25,6 +26,8 @@
 #include "app/progress_ui.h"
 #include "app/market_ui.h"
 #include "app/client_app.h"
+#include "app/chat_bubble_feed.h"
+#include "app/chat_bubble_renderer.h"
 #include "app/close_camp.h"
 #include "app/login_token_session.h"
 #include "app/input_script.h"
@@ -57,8 +60,10 @@
 
 #include <SDL3/SDL_filesystem.h>
 #include <imgui.h>
+#include <imgui_internal.h> // /debug_hudstats: the windows' names
 
 #include "app/character_import_ui.h"
+#include "core/file_writer.h"
 #include "core/character_import_source.h"
 #include "game/character_import.h"
 
@@ -153,6 +158,8 @@
 #include "app/world_objects.h"
 #include "app/zone_move_world.h"
 #include "app/group_ui.h"
+#include "app/soulmark_ui.h"
+#include "app/staff_petition_window.h"
 #include "app/social_ui.h"
 #include "app/sound_events.h"
 #include "app/actor_emitters.h"
@@ -178,6 +185,7 @@
 #include <bit>
 #include <lua.hpp>
 #include "ui/imgui_layer.h"
+#include "ui/lua/window_replay.h"
 #include "core/web_url.h"
 #include "ui/web_textures.h"
 #include "web/browser_host.h"
@@ -288,6 +296,9 @@ public:
         retire_world_geometry();
         if (automation_) automation_->shutdown();
         lua_ui_.reset();
+        // The saves handed to the file thread so far are out (it keeps running for the members' own last saves and
+        // ends, draining, at exit: core/file_writer.h).
+        core::file_writer().flush();
     }
     ClientApp(const ClientApp&) = delete;
     ClientApp& operator=(const ClientApp&) = delete;
@@ -431,6 +442,11 @@ public:
         lua_ui_->set_show_control(game_view_.dev_windows);
         ui_api_ = std::make_unique<UiApi>(ui_host_);
         ui::lua::set_replaced_check([this](std::string_view screen) { return ui_api_ && ui_api_->replaces(screen); });
+        // As use_ui_pack sets it on a pack loaded at the login: without it a kept window's screens lapse, and their
+        // C++ windows are drawn into the cached HUD between its live draws.
+        lua_ui_->set_paint_listener([this](std::string_view window, bool kept) {
+            if (ui_api_) ui_api_->window_painted(window, kept);
+        });
         lua_ui_->set_caller_scope(lua_caller_scope());
         lua_ui_->set_clipboard_check(lua_clipboard_check());
         // Plugins and MacroQuest Lua scripts (app/automation.h): under the server's hailstone.cfg, from the zone-in.
@@ -554,6 +570,19 @@ public:
             if (!cell || !ui::texture_id_live(cell->id)) return std::nullopt;
             return plugin::UiIconImage{reinterpret_cast<std::uintptr_t>(cell->id), cell->u0, cell->v0, cell->u1,
                                        cell->v1};
+        };
+        // os.execute's link, which the script host lets through only on the player's click in that script's window:
+        // opened as the player's page, as a link the player clicks in chat (open_web_page).
+        aenv.open_link = [this](const std::string& url) { open_web_page(url); };
+        // mq.CreateTexture: a script's own picture file (checked by the script host), or a game folder image.
+        aenv.script_texture = [this](const std::filesystem::path& file,
+                                     std::string_view game_relative) -> std::optional<mq::ScriptTexture> {
+            if (!ui_textures_) return std::nullopt;
+            const ui::UiTextures::Texture* t = nullptr;
+            if (!file.empty()) t = ui_textures_->interface_file(file);
+            else if (const auto path = ui::ui_image_path(game_relative)) t = ui_textures_->game_file(*path);
+            if (!t || !ui::texture_id_live(t->id)) return std::nullopt;
+            return mq::ScriptTexture{t->id, t->width, t->height};
         };
         aenv.set_max_camera_distance = [this](float d) {
             max_camera_distance_ = d;
@@ -721,6 +750,113 @@ public:
             if (conn_) conn_->ui_message("[debug_gpulost] The GPU device is taken as lost; the renderer is made again.");
             vk_.simulate_device_lost();
         });
+        // /debug_hudstats: the HUD's last seconds (docs/dev-ui.md "Kept windows"), in chat and the log: how often it was
+        // drawn and why, the routine refreshes skipped, the windows drawn and kept per paint, the Lua windows drawn
+        // every refresh with the call that makes them, and the other windows (the client's, plugins', scripts') drawn
+        // and kept on the last paint. It draws nothing itself, unlike the performance window.
+        // `/debug_hudstats skip on|off` switches ui.skip_unchanged_refreshes first (saved), to compare the two.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_hudstats", [this](std::string_view args) {
+            std::vector<std::string> lines;
+            // The words, lower case, single spaces ("Skip  ON " is "skip on").
+            std::string words;
+            for (char c : args) {
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                    if (!words.empty() && words.back() != ' ') words += ' ';
+                } else {
+                    words += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+            }
+            if (!words.empty() && words.back() == ' ') words.pop_back();
+            if (words == "skip on" || words == "skip off") {
+                set_video_option("ui_skip_unchanged_refreshes", words == "skip on" ? 1 : 0);
+                lines.push_back(std::format("Skipping unchanged refreshes is now {} (saved). The numbers below cover the "
+                                            "last 5 s, before the switch: run /debug_hudstats again in a few seconds.",
+                                            hud_skip_unchanged_ ? "ON" : "OFF"));
+            } else if (!words.empty()) {
+                lines.emplace_back("Usage: /debug_hudstats [skip on|off]");
+            }
+            if (ui_refresh_fps_ <= 0) lines.emplace_back("UI Refresh Rate: Uncapped (the HUD is drawn every frame)");
+            else lines.push_back(std::format("UI Refresh Rate: {} FPS; unchanged refreshes {}", ui_refresh_fps_,
+                                             hud_skip_unchanged_ ? "skipped (ui.skip_unchanged_refreshes = 1)"
+                                                                 : "painted (ui.skip_unchanged_refreshes = 0)"));
+            for (auto& line : hud_rates_text(hud_meter_.rates(std::chrono::steady_clock::now())))
+                lines.push_back(std::move(line));
+            if (lua_ui_) {
+                auto every = lua_ui_->volatile_windows();
+                std::sort(every.begin(), every.end());
+                std::string text;
+                for (const auto& [window, call] : every)
+                    text += std::format("{}{} ({})", text.empty() ? "" : ", ", window, call);
+                lines.push_back(std::format("Lua windows drawn every refresh ({}): {}", every.size(),
+                                            text.empty() ? "none" : text));
+                auto stamped = lua_ui_->volatile_windows(true);
+                std::sort(stamped.begin(), stamped.end());
+                text.clear();
+                for (const auto& [window, call] : stamped)
+                    text += std::format("{}{} ({})", text.empty() ? "" : ", ", window, call);
+                if (!stamped.empty())
+                    lines.push_back(std::format("Lua windows never kept but no bar to a skip, frame stamps ({}): {}",
+                                                stamped.size(), text));
+                std::string drawn, kept;
+                std::size_t drawn_count = 0, kept_count = 0;
+                for (const auto& w : lua_ui_->other_windows()) {
+                    const ImGuiWindow* window = ImGui::GetCurrentContext() ? ImGui::FindWindowByID(w.id) : nullptr;
+                    if (!window) continue;
+                    std::string_view name(window->Name);
+                    if (const auto id = name.find("##"); id != 0 && id != std::string_view::npos) name = name.substr(0, id);
+                    std::string& list = w.kept ? kept : drawn;
+                    list += std::format("{}{}", list.empty() ? "" : ", ", name);
+                    ++(w.kept ? kept_count : drawn_count);
+                }
+                lines.push_back(std::format("other windows drawn ({}): {}", drawn_count, drawn.empty() ? "none" : drawn));
+                lines.push_back(std::format("other windows kept ({}): {}", kept_count, kept.empty() ? "none" : kept));
+                if (auto tally = hud_window_tally_text(hud_windows_.totals(std::chrono::steady_clock::now()));
+                    !tally.empty())
+                    lines.push_back(std::move(tally));
+                // What woke the routine refreshes that painted for a Lua window: the first window found, and why.
+                const auto wakes = hud_wakes_.totals(std::chrono::steady_clock::now());
+                if (wakes.paints > 0) {
+                    std::vector<std::pair<std::uint32_t, std::string_view>> by;
+                    for (const auto& [what, c] : wakes.windows) by.emplace_back(c.drawn, what);
+                    std::sort(by.begin(), by.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                    std::string woken;
+                    for (std::size_t i = 0; i < by.size() && i < 8; ++i)
+                        woken += std::format("{}{} x{}", woken.empty() ? "" : ", ", by[i].second, by[i].first);
+                    lines.push_back(std::format("routine refreshes woken by a Lua window ({}), first found: {}",
+                                                wakes.paints, woken));
+                }
+                // The zone packets that bumped every game area (GameConnection's catch-all): each wakes every window
+                // reading the game, closed ones too (their shown checks). A frequent one can be narrowed to its areas.
+                if (conn_) {
+                    std::vector<std::pair<std::uint32_t, std::uint16_t>> packets;
+                    for (const auto& [wire, n] : conn_->catch_all_packets(std::chrono::steady_clock::now()))
+                        packets.emplace_back(n, wire);
+                    std::sort(packets.begin(), packets.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                    std::string named;
+                    for (std::size_t i = 0; i < packets.size() && i < 10; ++i) {
+                        const net::Op op = net::from_wire(packets[i].second);
+                        named += op == net::Op::Unknown
+                            ? std::format("{}0x{:04x} x{}", named.empty() ? "" : ", ", packets[i].second, packets[i].first)
+                            : std::format("{}OP_{} x{}", named.empty() ? "" : ", ", net::op_name(op), packets[i].first);
+                    }
+                    lines.push_back(std::format("packets that bump every game area: {}", named.empty() ? "none" : named));
+                }
+            }
+            {
+                // The file thread (core/file_writer.h), since the start: and saves still made on the frame's thread.
+                const auto files = core::file_writer().stats();
+                const auto frame = core::frame_thread_writes();
+                lines.push_back(std::format("file thread: {} saved, {} unchanged (not written), {} superseded, {} failed, "
+                                            "{} KB appended, {} jobs; saves on the frame's thread: {}{}",
+                                            files.replaced, files.unchanged, files.coalesced, files.failed,
+                                            files.appended / 1024, files.jobs, frame.count,
+                                            frame.last.empty() ? "" : " (last " + frame.last + ")"));
+            }
+            for (const auto& line : lines) {
+                log::info("/debug_hudstats: {}", line);
+                if (conn_) conn_->ui_message("[debug_hudstats] " + line);
+            }
+        });
         // /web [address]: the in-game browser (docs/browser.md; a client extension), on the address in a new tab.
         // The player's own: a script or plugin opens pages with /url, under its 'web' permission.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/web", [this](std::string_view args) {
@@ -862,6 +998,7 @@ private:
     // The status file of a window that started a launch and plays in it (BoxLauncher's self row), as a box window
     // writes its own, so other windows count its character as online. Removed once it no longer plays in one.
     void update_box_self_status(Clock::time_point now);
+    void take_box_lock(platform::HeldLock& lock, const std::filesystem::path& dir, std::string_view account);
     // Once a frame in a box window: its status file and the launcher's commands; its login tried again.
     void update_box_child();
     void end_box_child(); // a box window leaving: its status file goes, so no one counts it as playing
@@ -1015,6 +1152,10 @@ private:
     void load_precipitation();
     // One frame of the falling drops and flakes (game/precipitation.h): after weather_.update.
     void update_precipitation(float dt, float sky_hour);
+    void update_zone_environment();
+    void update_zone_environment_emitters();
+    void set_zone_sky_model(std::uint8_t sky);
+    void update_zone_post_effects(double now);
     // The scene behind character select and creation (app/client_app_pregame.cpp): CEverQuest::StartNetworkGame's
     // zone 190 (clz) with the model player (the local player of GameState 1 / 2) at 0, 0 on the floor, noon, and the
     // EQCamera_User of game/char_select_camera.h. update_pre_game loads it, keeps the model on the character selected
@@ -1034,6 +1175,7 @@ private:
     // The missiles in flight (game/missiles.h): the server's new ones launched (their source's attack animation,
     // its length the delay), stepped, and handed to the world objects to draw. Once a frame in game.
     void update_missiles();
+    void update_local_animation();
     void apply_missile_particle_cues();
     // The spell bolts' clock (app/spell_bolts.h), in seconds.
     static double bolt_clock() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
@@ -1085,6 +1227,10 @@ private:
     std::optional<float> grounding_floor(const glm::vec3& p) const;
     void draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
                          VkExtent2D extent, float far_plane, float dt, double seconds);
+    glm::vec3 actor_nameplate_head(const game::Spawn& spawn, glm::vec3 base) const;
+    void receive_chat_bubble(const net::ChatEvent& event);
+    void draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now);
+    void clear_chat_bubbles();
     // The 3D target indicator (app/target_ring.cpp, game/target_indicator.h): the ring at the target's feet, drawn
     // over the scene's depth (render/target_ring_renderer.h), so in the scene after begin_translucent (the classic
     // lighting, which has no other use for the copy, takes it when target_ring_shown).
@@ -1128,7 +1274,8 @@ private:
     void player_customization_key();
     AbilityView ability_view() const;
     std::optional<bool> can_see_spawn(std::uint32_t id) const;
-    bool world_line_of_sight(const glm::vec3& from, const glm::vec3& to) const;
+    bool world_line_of_sight(const glm::vec3& from, const glm::vec3& to,
+                             const game::IsoReveal* reveal = nullptr) const;
     void prepare_target_cycle();
     std::optional<float> melee_range_to(std::uint32_t id) const;
     void abilities_test(MovementKeys& mk);
@@ -1373,7 +1520,7 @@ private:
     // Mouse picking as the original does it (game/picking.h, game/clicks.h):
     // the actor under a window point, from last frame's camera.
     struct PickTarget {
-        enum class Kind : std::uint8_t { None, Spawn, Door, Object, Placed, Ladder };
+        enum class Kind : std::uint8_t { None, Spawn, Door, Object, Placed, Ladder, SceneLadder };
         Kind kind = Kind::None;
         std::uint32_t id = 0; // Ladder: the index in zone_ladders_
         glm::vec3 point{0.0f};
@@ -1446,6 +1593,16 @@ private:
     // Declared after vk_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
+    ChatBubbleFeed chat_bubbles_;
+    ChatBubbleRenderer chat_bubble_renderer_;
+    struct ChatBubbleSight {
+        std::uint64_t incarnation = 0, checked_ms = 0;
+        std::uint32_t revision = 0;
+        glm::vec3 camera{0.0f}, head{0.0f};
+        bool visible = false;
+    };
+    std::array<ChatBubbleSight, ChatBubbleFeed::capacity> chat_bubble_sight_{};
+    bool chat_bubble_press_ = false;
     // The scene's draws recorded on the worker threads (render/scene_recorder.h; display.parallel_record), made in
     // run(); after vk_, so it goes before the device.
     std::unique_ptr<render::SceneRecorder> scene_recorder_;
@@ -1525,24 +1682,30 @@ private:
     std::string box_server_id_;
     std::filesystem::path box_dir_;
     Clock::time_point box_poll_at_{};
-    Clock::time_point box_online_at_{};
+    // The other windows' status files, read on the file thread: the launch's, the login screen's running accounts,
+    // and the in-game box set window's.
+    BoxStatusWatch box_launch_watch_, box_online_watch_, box_pick_watch_;
     ui::BoxLaunchView box_launch_view_;
     ui::BoxPickView box_pick_view_;
     std::string box_pick_set_; // the set the in-game window shows ("" not picked yet)
     // The in-game window's ticks that differ from the set's own, by "<set>\n<account>" (lower case); this run only.
     std::map<std::string, bool> box_picks_;
     Clock::time_point box_pick_at_{};
-    // update_box_self_status: the status file written (its folder and account; empty: none) and when next.
+    // update_box_self_status: the status file written (its folder and account; empty: none), what it said, and the
+    // account's lock, held while this window plays it.
     std::filesystem::path box_self_dir_;
     std::string box_self_written_;
-    Clock::time_point box_self_beat_at_{};
     BoxStatus box_self_last_;
-    // A box window's own side (--box-child --account): its status file, what it wrote last and when, when it last
-    // looked for a command, and its login's retries when the login server does not answer.
+    platform::HeldLock box_self_lock_;
+    // A box window's own side (--box-child --account): its status file and what it wrote last, its account's lock,
+    // when it last looked for a command (and the look under way on the file thread), and its login's retries when the
+    // login server does not answer.
     std::filesystem::path box_child_dir_;
     BoxStatus box_child_written_;
-    Clock::time_point box_child_beat_at_{};
+    platform::HeldLock box_child_lock_;
+    bool box_child_lock_tried_ = false;
     Clock::time_point box_child_cmd_at_{};
+    std::future<std::optional<std::string>> box_child_cmd_;
     std::optional<Clock::time_point> box_retry_at_;
     int box_retries_ = 0;
     bool box_entering_ = false; // its character was entered: loading until the zone is in
@@ -1627,6 +1790,10 @@ private:
     std::string plugin_ui_pack_;          // filesystem fallback is rescanned with the UI, not on every frame
     std::vector<std::pair<std::string, std::filesystem::path>> plugin_ui_sources_;
     std::chrono::steady_clock::time_point plugin_ui_rescan_{};
+    // The plugins' UI folders being worked out on the file thread (sync_plugin_windows), for that pack and sources.
+    std::future<std::vector<ui::lua::LuaUi::Folder>> plugin_ui_resolving_;
+    std::string plugin_ui_resolving_pack_;
+    std::vector<std::pair<std::string, std::filesystem::path>> plugin_ui_resolving_sources_;
     std::string ui_name_;                    // the one running
     std::string ui_selected_;                // the one picked (ui_name_ unless ui_pack_for_screen stands in)
     AssetFolderSource asset_source_ = AssetFolderSource::Picker; // where game_'s base folder came from
@@ -1670,9 +1837,12 @@ private:
         std::unique_ptr<ItemPreviewView> view;
         std::uint32_t serial = 0xffffffffu; // the reply the view shows
         game::Appearance look;              // the player's look it was built from
+        float scale = 0.0f;                  // the scale last used to frame the armor dye preview
     };
     void sync_item_preview();
     void sync_item_preview(PreviewSlot& slot, const net::GameConnection::ItemPreview* ip);
+    bool ensure_preview_view(PreviewSlot& slot);
+    bool sync_armor_dye_preview(PreviewSlot& slot);
     ProgressUi progress_ui_;            // AA, training and task debug windows (app/progress_ui.h)
     MarketUi market_ui_;                // duel, inspect, bazaar and mail debug windows (app/market_ui.h)
     std::unique_ptr<ActionsUi> actions_ui_; // key map, hot bar, Actions window, skills (app/actions_ui.h)
@@ -1715,6 +1885,9 @@ private:
     int melee_test_phase_ = 0;                   // --melee-test
     Clock::time_point melee_test_at_{}, melee_test_fight_{};
     GroupUi group_ui_;                  // group window, invitation, pet window (app/group_ui.h)
+    StaffPetitionWindow staff_petition_window_;
+    SoulmarkUi soulmark_ui_;
+    bool staff_petition_open_ = false;
     SocialUi social_ui_;                // guild, raid and friends windows (app/social_ui.h)
     Clock::time_point items_since_{};   // --show-items timer
     glm::vec2 right_down_pos_{0.0f};    // where the right button went down (the right click's place)
@@ -1730,7 +1903,7 @@ private:
     bool right_click_ = false;
     float chase_heading_ = 0.0f;
     Clock::time_point in_zone_since_{};
-    Clock::time_point chat_saved_{}; // the chat history's last save (save_chat_history, every few minutes)
+    Clock::time_point chat_saved_{}; // the chat history's last save (save_chat_history, every 10 s)
     bool auto_cast_done_ = false, auto_shot_ = false;
     int scribe_step_ = 0; // --auto-scribe: 0 sit, 1 scroll on the cursor, 2 scribing, 3 memorizing, 4 done
     Clock::time_point scribe_at_{};
@@ -1751,6 +1924,7 @@ private:
     // The plugins' world frame (their hooks, on this thread); true when they left batches to record.
     bool record_world_geometry(const glm::mat4& view_projection);
     void record_world_geometry_batches(const render::FrameInfo& frame, const glm::mat4& view_projection); // a lane's job
+    void record_spline_lines(const render::FrameInfo& frame, const glm::mat4& view_projection);
     void report_world_geometry(); // after rec.flush
     std::uint64_t world_record_frame_ = 0;
     std::vector<std::pair<std::size_t, std::uint32_t>> world_recorded_; // batch index, vertices recorded
@@ -1762,7 +1936,7 @@ private:
     std::shared_ptr<const assets::CharacterLibrary> actor_library_; // the zone's, for the item preview
     // The library actor_emitters_'s texture reader holds (it is set again when actor_library_ changes).
     std::shared_ptr<const assets::CharacterLibrary> emitter_reader_library_;
-    std::array<PreviewSlot, 2> previews_; // 0 the object preview window, 1 the marketplace's (UiHost's view index)
+    std::array<PreviewSlot, 3> previews_; // indexed by UiHost's preview view
     bool browser_tried_ = false;
     bool web_text_input_ = false;                    // a page has the keyboard this frame
     std::unique_ptr<WorldObjects> world_objects_;           // doors and ground objects (app/world_objects.h)
@@ -1858,6 +2032,12 @@ private:
     bool particle_offscreen_hold_ = true;
     std::optional<glm::mat4> emitter_view_proj_;
     game::Weather weather_;                                 // OP_Weather played out (game/weather.h)
+    std::optional<net::ZoneEnvironmentOverrides> environment_overrides_applied_;
+    struct ActiveZonePostEffect {
+        net::ZonePostEffect update;
+        double received = 0.0;
+    };
+    std::array<ActiveZonePostEffect, net::kZonePostEffectCount> zone_post_effects_;
     bool weather_flash_ = false; // a lightning strike in this frame's weather steps (the scene fog's flash)
     render::WeatherLook weather_look_;                      // its wet ground, snow and storm light
     render::HazeBlend haze_blend_;                          // the modern haze, eased between places (zone-in resets)
@@ -1946,6 +2126,10 @@ private:
     int mouse_sensitivity_ = 10;
     int background_fps_ = kBackgroundFpsDefault; // display.background_fps: the frame cap while unfocused (0 as max_fps)
     int ui_refresh_fps_ = kDefaultUiRefreshFps; // ui.refresh_fps: passive in-game UI draws per second
+    bool hud_skip_unchanged_ = kDefaultSkipUnchangedRefreshes; // ui.skip_unchanged_refreshes (hud_routine_paints)
+    HudWindowTally hud_windows_; // the other windows each paint drew or kept, by name (/debug_hudstats)
+    HudWindowTally hud_wakes_;   // a routine refresh's first Lua window that needed drawing, and why (/debug_hudstats)
+    HudRefreshMeter hud_meter_; // the HUD's last seconds: the performance window's "HUD refresh", /debug_hudstats
     // MousePointerSpeedMod (/mousespeed, mouse.pointer_speed): the cursor's speed (platform::Window::set_pointer_speed);
     // test runs (--input-script, --auto-user) never take the desktop's cursor.
     void set_pointer_speed(int speed) {
@@ -2206,6 +2390,7 @@ private:
     bool pick_camera_valid_ = false;
     std::uint32_t pick_camera_epoch_ = 0;
     std::optional<glm::mat4> target_view_projection_; // the same camera with the rendered scene's projection
+    game::IsoReveal target_iso_reveal_; // the cut from the same frame as target_view_projection_
 };
 
 } // namespace client_internal

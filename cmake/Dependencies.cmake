@@ -82,6 +82,28 @@ if(NOT ZLIB_FOUND)
   add_library(ZLIB::ZLIB ALIAS zlib)
 endif()
 
+# SQLite (public domain): the MQ-style scripts' databases, through the vendored lsqlite3 (third_party/lsqlite3,
+# src/mq/lua_mq_sqlite.cpp, docs/plugins.md "Databases and files"). Always this pinned amalgamation, never the
+# system's: the scripts' sandbox depends on how it is built (no extension loading, no deprecated pragmas that set a
+# folder, no URI file names, temporary tables in memory). The download page publishes SHA3-256 hashes.
+FetchContent_Declare(sqlite
+  URL https://sqlite.org/2026/sqlite-amalgamation-3540100.zip # 3.54.1
+  URL_HASH SHA3_256=92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30
+  DOWNLOAD_EXTRACT_TIMESTAMP ON
+  SOURCE_SUBDIR hailstone-sources-only
+  SYSTEM)
+FetchContent_MakeAvailable(sqlite)
+add_library(hailstone_sqlite STATIC ${sqlite_SOURCE_DIR}/sqlite3.c)
+target_include_directories(hailstone_sqlite SYSTEM PUBLIC ${sqlite_SOURCE_DIR})
+# Double-quoted string literals stay accepted (SQLite's default, not SQLITE_DQS=0): MQ scripts write SQL in single-quoted
+# Lua strings, with their text values in double quotes.
+target_compile_definitions(hailstone_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_OMIT_DEPRECATED SQLITE_USE_URI=0
+                           SQLITE_TEMP_STORE=3) # 3: always in memory, whatever PRAGMA temp_store says
+set_target_properties(hailstone_sqlite PROPERTIES LINKER_LANGUAGE C POSITION_INDEPENDENT_CODE ON)
+target_compile_options(hailstone_sqlite PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
+find_package(Threads REQUIRED)
+target_link_libraries(hailstone_sqlite PUBLIC Threads::Threads $<$<PLATFORM_ID:Linux>:m>)
+
 # Dear ImGui: the temporary developer UI until the SIDL UI engine (M5).
 # Built with the SDL3 platform backend and the Vulkan backend on our volk loader.
 FetchContent_Declare(imgui

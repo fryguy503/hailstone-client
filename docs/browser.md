@@ -273,7 +273,9 @@ Tabs and frames:
    `hailstone_tests`.
 3. **Done for Linux x64 and Windows x64:** `tools/hailstone-web` on CEF's pinned minimal builds, in `browser/` of the
    build and the install. The Windows helper is built with MSVC under Wine (docs/ci.md); its browser tests do not
-   run under Wine and are run on Windows by hand. Open: macOS (CEF needs an app bundle with its helper apps and
+   run under Wine and are run on Windows by hand. The tests that start the real helper (`browser host: the CEF
+   helper ...`, `CEF's other processes ...`) are skipped unless `HAILSTONE_CEF_TESTS=1`: they time out in parallel
+   runs and pass alone. Run them, alone, with the variable set when changing the helper or `BrowserHost`. Open: macOS (CEF needs an app bundle with its helper apps and
    framework: `HAILSTONE_BROWSER` is off there).
 4. **Done (unit and window tests; not tried in a live session):** BrowserWnd in both packs, `hs.Web*` for the packs
    (docs/dev-ui.md), OP_Weblink and `/web` in it.

@@ -166,6 +166,7 @@ number is a name.
 | `/stoptracking`, `/trackplayers`, `/trackpets`, `/trackmercs`, `/tracksort`, `/trackfilter` | Tracking options. |
 | `/surname <name>` | Set your surname. |
 | `/changename`, `/changepetname`, `/changemercname` | Rename, where the server allows it. |
+| `/racechange` | Choose and confirm a race change when the server offers choices for your character. |
 | `/claim`, `/veteranReward` | The claim window; claim a veteran reward. |
 
 ## Group, raid, guild and tasks
@@ -182,6 +183,7 @@ number is a name.
 | `/lfguild` | The looking-for-guild window. |
 | `/taskaddplayer`, `/taskremoveplayer`, `/taskplayerlist`, `/taskmakeleader`, `/tasktimers`, `/taskquit`, `/taskhelp` | Shared tasks. |
 | `/dzaddplayer`, `/dzremoveplayer`, `/dzswapplayer`, `/dzmakeleader`, `/dzplayerlist`, `/dzlisttimers`, `/dzquit`, `/dzhelp` | Expeditions (dynamic zones). |
+| `/kickplayers exp`, `/kickplayers task` | An expedition leader can remove everyone from their expedition, and a shared-task leader can end their task for everyone. Both actions require confirmation and include the leader. |
 | `/comparetaskraid`, `/compareexpedraid` | Who is in the task or expedition but not the raid, and the other way round. |
 | `/mercwindows`, `/stance <name>`, `/mercassist [on\|off]`, `/mercswitch <n>`, `/merclog` | Mercenaries. |
 
@@ -255,6 +257,8 @@ These are not in the original client.
 | `/servermanagement` | Open the policy editor in the built-in Modern interface when the server enables it and your account meets the GM status threshold. |
 | `/debug_animinfo` | For finding animation faults: your target's (or your own) model and where its clips come from, what its upper and lower body play (time, cross-fade, `(lent)` for a clip borrowed from another model, `?` for one the model does not hold), and the bones the pose leaves at their rest frame (points left out). |
 | `/debug_gpulost` | For testing recovery from a graphics driver reset: the GPU device is treated as lost at the next frame, and the client rebuilds its graphics and loads the zone again as it would after a real reset (docs/research/device-loss.md). Not for scripts or plugins. |
+| `/debug_hudstats [skip on\|off]` | For checking the HUD's redraw savings (docs/dev-ui.md "Kept windows"). `skip on` or `skip off` first switches `ui.skip_unchanged_refreshes` (saved), whether unchanged routine refreshes are skipped, to compare the two. Then, over the last 5 seconds, how often the HUD was drawn, how many routine refreshes were skipped and what painted the rest, the Lua windows and the other windows (the client's, plugins' such as HSMono's, scripts') drawn and kept per paint, then the Lua windows drawn every refresh with the call that makes them (these keep a refresh from being skipped), those never kept only because they keep a frame-stamped protocol (no bar to a skip), the other windows drawn or kept on the last paint, and every other window by name with the paints it was drawn and kept on over the same seconds (a window that comes and goes between paints shows there). Last, what woke the routine refreshes that painted for a Lua window (the first window found and the input that changed: a game area, motion, a timed redraw), and the zone packets that bumped every game area (the receive loop's catch-all), by opcode: the frequent ones are the ones to narrow to the areas their handlers change. In chat and the log; draws nothing itself. |
+| `/chatmanager` | Open Modern's Chat Window Manager to edit windows, tabs, routing, formatting, and shared text filters. |
 | `/chattabs [help]` | List Hailstone's chat tab commands. |
 | `/chattabs status` | List chat windows by ID and bracket the selected tab in each window. |
 | `/chattabs next`, `/chattabs prev` | Cycle through tabs in the current chat window. |
@@ -321,7 +325,7 @@ These are in the original client's table but answer "not supported by this clien
 own services or test commands with nothing behind them on an EQEmu server.
 
 `/adriver` `/sdriver` `/aggressive` `/beta` `/betabuff` `/dopropertinting` `/eqplayersguildupdate`
-`/eqplayersupdate` `/facebook` `/fb` `/gems` `/kickplayers` `/mcicontrol` `/racechange` `/resetCreationServer`
+`/eqplayersupdate` `/facebook` `/fb` `/gems` `/kickplayers` `/mcicontrol` `/resetCreationServer`
 `/share` `/system` `/testbuffme` `/testcopy` `/tweet` `/twitter` `/voicechat` `/webupdate` `/welcomescreen`
 
 Left out on purpose, so they answer as unknown commands: the voice macros (`/vplay`, `/vtell`, `/vgroup`,

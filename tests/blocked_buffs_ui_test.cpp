@@ -23,7 +23,7 @@
 using namespace hailstone;
 using namespace hailstone::test;
 
-TEST_CASE("Blocked buffs: a buff's spell id in the window's edit box, then Add, asks the server to block it") {
+TEST_CASE("Blocked buffs: the window asks the server to block and unblock a spell") {
     ImGuiContext* ctx = ImGui::CreateContext();
     {
         // Holy Armor (11), a beneficial spell, in the game folder's spell table (read when the connection is made).
@@ -42,11 +42,17 @@ TEST_CASE("Blocked buffs: a buff's spell id in the window's edit box, then Add, 
         conn.enter_world("Gennro");
         REQUIRE(until([&] { return conn.state() == net::ConnectionState::InZone && conn.player_status().max_hp != 0; }));
         REQUIRE(conn.spell_table().get(11));
+        SUBCASE("while standing in the zone") {}
+        SUBCASE("during the camp countdown") {
+            conn.camp();
+            REQUIRE(conn.state() == net::ConnectionState::Camping);
+        }
         app::UiHost host;
         host.in_game = host.ui_ready = true;
         host.conn = &conn;
         app::UiApi api(host);
-        lua_State* L = luaL_newstate();
+        const std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+        auto* L = lua.get();
         luaL_openlibs(L);
         lua_newtable(L);
         api.register_functions(L);
@@ -54,7 +60,6 @@ TEST_CASE("Blocked buffs: a buff's spell id in the window's edit box, then Add, 
         REQUIRE(luaL_dostring(L, "hs.SetWindowText('BlockedBuffWnd', 'BW_EditSpellToBlock', '11') "
                                  "return hs.ClickChild('BlockedBuffWnd', 'BW_AddSpellToBlock', 'left')") == LUA_OK);
         CHECK(lua_toboolean(L, -1));
-        lua_close(L);
         auto sent = [&] {
             return std::find_if(server.zone_log.begin(), server.zone_log.end(),
                                 [](const net::AppPacket& p) { return net::is_op(p, net::Op::BlockedBuffs); });
@@ -65,6 +70,21 @@ TEST_CASE("Blocked buffs: a buff's spell id in the window's edit box, then Add, 
         CHECK_FALSE(b->pet);
         REQUIRE_FALSE(b->spells.empty());
         CHECK(b->spells[0] == 11);
+
+        b->initialise = true;
+        conn.receive_zone_packet_for_test(net::encode(*b));
+        REQUIRE(luaL_dostring(L, "return hs.ClickChild('BlockedBuffWnd', 'BBuff0', 'right')") == LUA_OK);
+        CHECK(lua_toboolean(L, -1));
+        const auto unblocked = [&] {
+            return std::find_if(server.zone_log.begin(), server.zone_log.end(),
+                                [](const net::AppPacket& p) { return net::is_op(p, net::Op::RemoveBlockedBuffs); });
+        };
+        REQUIRE(until([&] { return unblocked() != server.zone_log.end(); }));
+        auto removed = net::decode_blocked_buffs(*unblocked());
+        REQUIRE(removed);
+        CHECK_FALSE(removed->pet);
+        CHECK(removed->spells == std::vector<std::int32_t>{11});
+        CHECK(server.logouts == 0);
     }
     ImGui::DestroyContext(ctx);
 }
@@ -117,6 +137,12 @@ TEST_CASE("Pet window: Remove sends the focused pet's beneficial buff slot and w
     };
     send_icons(icons);
     REQUIRE(rig.until([&] { return conn.pet_buffs().size() == 4; }));
+
+    SUBCASE("in the zone") {}
+    SUBCASE("during the camp countdown") {
+        conn.camp();
+        REQUIRE(conn.state() == net::ConnectionState::Camping);
+    }
 
     app::UiHost host;
     host.in_game = host.ui_ready = true;
@@ -186,6 +212,7 @@ return pet == 104 and slot == 19 and protectedPet == nil
     remove(1);
     barrier();
     CHECK(removals() == 1);
+    CHECK(server.logouts == 0);
 
     send_icons(icons);
     REQUIRE(rig.until([&] { return conn.pet_buffs().size() == 4; }));
@@ -283,6 +310,11 @@ TEST_CASE("Blocked buffs: kept in the character ini, sent at the zone-in; a new 
     before.initialise = true;
     server.zone.send_reliable(net::encode(before));
     REQUIRE(until([&] { return conn.blocked_buffs(false) == before.spells; }));
+    SUBCASE("in the zone") {}
+    SUBCASE("during the camp countdown") {
+        conn.camp();
+        REQUIRE(conn.state() == net::ConnectionState::Camping);
+    }
     server.zone.send_reliable(net::encode(answer));
     REQUIRE(until([&] { return removals() == 1; }));
     auto removed = std::find_if(server.zone_log.begin(), server.zone_log.end(),
@@ -316,4 +348,5 @@ TEST_CASE("Blocked buffs: kept in the character ini, sent at the zone-in; a new 
     CHECK(ini.get_int("BlockedSpells", "BlockedSpellID1", 0) == -1);
     CHECK(ini.get_int("BlockedPetSpells", "BlockedPetSpellID0", 0) == -1);
     CHECK(removals() == 2);
+    CHECK(server.logouts == 0);
 }

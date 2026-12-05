@@ -45,6 +45,22 @@
 //   fade SPELLID SECONDS   waits up to SECONDS for our buff SPELLID to wear off: checks that the server's OP_Buff
 //                       fade for it came and the buff is gone
 //   click-off SPELLID   clicks off our buff SPELLID (OP_BuffRemoveRequest): checks that it went
+//   equip ITEMID SLOT   picks ITEMID up from the inventory and puts it in worn slot SLOT (17 the chest): checks that
+//                       the slot holds it
+//   dye SLOT RRGGBB     dyes worn armor slot SLOT (0 head .. 6 feet, the material slots) to RRGGBB with a Vial of
+//                       Prismatic Dye from the inventory (OP_Dye): checks that the client counts it as saved, and says
+//                       what confirmed it (the slot's OP_WearChange or only the empty OP_Dye reply)
+//   merchant NAME       near NAME, then opens it as a merchant: checks that the server opened it (and says whether it
+//                       has the parcels page)
+//   close-merchant      closes the open merchant (OP_ShopEnd)
+//   claim-parcels       takes every parcel waiting at the open parcel merchant: checks that none is left
+//   parcel-money TO COPPER   sends COPPER copper by parcel to TO ("me": ourselves) from the open parcel merchant: checks that the purse
+//                       drops by it at once, that the server answered the parcel, and that the purse still reads the
+//                       same a few seconds later (no stale balance put back)
+//   camp                /camp: checks that the countdown started; the steps after it run during the countdown (a GM
+//                       character camps at once on EQEmu: say #gm off first)
+//   uncamp              /camp again, which ends the countdown: checks that we stay in the zone
+//   expect-state STATE  the connection's state is STATE (InZone, Camping)
 
 #include <algorithm>
 #include <cctype>
@@ -96,6 +112,7 @@ public:
     }
 
     bool active() const { return active_; }
+    bool camping() const { return camping_; } // a camp step's countdown is running
     bool busy() const { return active_ && !done_; }
 
     void chat(const std::string& text) {
@@ -148,6 +165,9 @@ public:
             std::printf("  QUEST: OP_BuffCreate all %u:", b->all_buffs);
             for (const auto& e : b->entries) std::printf(" [slot %u spell %d tics %d]", e.slot, static_cast<int>(e.spell_id), e.tics);
             std::printf("\n");
+        } else if (op == net::Op::WearChange && dye_slot_ >= 0) {
+            const auto w = net::decode_wear_change(p);
+            if (w && (w->spawn_id & 0xffffu) == player_ && w->slot == dye_slot_) dye_wear_ = true;
         } else if (op == net::Op::Action) {
             const auto a = net::decode_action(p);
             if (a && a->type == 231 && a->source == player_ && cast_spell_ != game::kNoSpell && a->spell_id == cast_spell_)
@@ -543,6 +563,94 @@ private:
         } else if (cmd == "cancel") {
             if (const game::Task* t = find_task(conn, rest)) conn.cancel_task(t->type, t->sequence);
             pause(now, 2000);
+        } else if (cmd == "equip") {
+            std::istringstream in(rest);
+            std::uint32_t id = 0;
+            int slot = 0;
+            in >> id >> slot;
+            const auto worn = net::ItemSlot::possessions(static_cast<std::int16_t>(slot));
+            if (phase_ == 0) {
+                if (conn.inventory().cursor()) conn.auto_inventory();
+                phase_ = 1;
+                wait_until_ = now + std::chrono::milliseconds(800);
+            } else if (phase_ == 1) {
+                if (!pick_up(conn, id)) {
+                    check(false, "no item " + std::to_string(id) + " to equip");
+                    next();
+                    return;
+                }
+                phase_ = 2;
+                wait_until_ = now + std::chrono::milliseconds(800);
+            } else if (phase_ == 2) {
+                conn.click_slot(worn);
+                phase_ = 3;
+                wait_until_ = now + std::chrono::milliseconds(1200);
+            } else {
+                const net::Item* it = conn.inventory().at(worn);
+                check(it && it->id == id, "slot " + std::to_string(slot) + " holds " + (it ? std::to_string(it->id) : "nothing"));
+                if (conn.inventory().cursor()) conn.auto_inventory();
+                pause(now, 800);
+            }
+        } else if (cmd == "dye") {
+            dye(conn, rest, now);
+        } else if (cmd == "merchant") {
+            if (phase_ == 0) {
+                if (!go_near(conn, rest)) {
+                    check(false, "nobody named \"" + rest + "\" here");
+                    next();
+                    return;
+                }
+                phase_ = 1;
+            } else if (phase_ == 1) {
+                if (!moved_) return;
+                conn.set_target(target_);
+                conn.open_merchant(target_);
+                phase_ = 2;
+            } else if (const auto& m = conn.merchant(); m && m->open && m->npc_id == target_) {
+                check(true, "merchant open (tabs " + std::to_string(m->tabs) + ((m->tabs & 4) ? ", parcels" : "") + ")");
+                pause(now, 1000);
+            }
+        } else if (cmd == "claim-parcels") {
+            const auto& m = conn.merchant();
+            if (phase_ == 0) {
+                std::printf("  QUEST: %zu parcels waiting\n", m ? m->parcels.size() : 0);
+                conn.claim_all_parcels();
+                phase_ = 1;
+                wait_until_ = now + std::chrono::milliseconds(1000);
+            } else if (m && m->parcels.empty() && !m->parcel_pending) {
+                check(true, "no parcels left");
+                pause(now, 1000);
+            }
+        } else if (cmd == "close-merchant") {
+            conn.close_merchant();
+            pause(now, 1500);
+        } else if (cmd == "parcel-money") {
+            parcel_money(conn, rest, now);
+        } else if (cmd == "camp") {
+            if (phase_ == 0) {
+                camping_ = true;
+                conn.camp();
+                phase_ = 1;
+            } else if (conn.state() == net::ConnectionState::Camping) {
+                check(true, "camping");
+                pause(now, 1000);
+            }
+        } else if (cmd == "uncamp") {
+            if (phase_ == 0) {
+                conn.camp(); // a second /camp ends the countdown
+                phase_ = 1;
+                wait_until_ = now + std::chrono::milliseconds(1500);
+            } else {
+                check(conn.state() == net::ConnectionState::InZone, std::string("after uncamp: ") + net::to_string(conn.state()));
+                camping_ = false;
+                pause(now, 1000);
+            }
+        } else if (cmd == "expect-state") {
+            std::string state = lower(net::to_string(conn.state())), want = lower(rest);
+            std::erase(state, ' ');
+            std::erase(want, ' ');
+            check(state == want, std::string("state ") + net::to_string(conn.state()));
+            next();
         } else {
             check(false, "unknown step \"" + cmd + "\"");
             next();
@@ -833,6 +941,83 @@ private:
         }
     }
 
+    // dye SLOT RRGGBB: GameConnection::dye_armor, then waits for it to count as saved (armor_dye_pending ends with the
+    // slot's tint set).
+    void dye(net::GameConnection& conn, const std::string& rest, Clock::time_point now) {
+        std::istringstream in(rest);
+        std::size_t slot = 0;
+        std::string hex;
+        in >> slot >> hex;
+        const auto rgb = static_cast<std::uint32_t>(std::strtoul(hex.c_str(), nullptr, 16)) & 0xffffffu;
+        if (phase_ == 0 && conn.inventory().cursor()) {
+            // A summoned vial waits on the cursor, and only the bags' vials count (EQEmu's invWherePersonal).
+            std::printf("  QUEST: cursor holds %s; auto inventory\n", conn.inventory().cursor()->name.c_str());
+            conn.auto_inventory();
+            wait_until_ = now + std::chrono::milliseconds(1200);
+        } else if (phase_ == 0) {
+            net::GameConnection::ArmorDye colors;
+            if (slot >= colors.size() || !conn.armor_dye_slot(slot)) {
+                check(false, "nothing worn in material slot " + std::to_string(slot));
+                next();
+                return;
+            }
+            std::printf("  QUEST: slot %zu saved %06x, dyeing %06x (%u vials)\n", slot, conn.armor_dye_slot(slot)->saved_rgb,
+                        rgb, conn.prismatic_dye_count());
+            colors[slot] = rgb;
+            dye_slot_ = static_cast<int>(slot);
+            dye_wear_ = false;
+            if (!conn.dye_armor(colors)) {
+                check(false, "dye_armor refused (no vial, same colour, or a dye still pending)");
+                dye_slot_ = -1;
+                next();
+                return;
+            }
+            phase_ = 1;
+        } else if (!conn.armor_dye_pending()) {
+            const auto worn = conn.armor_dye_slot(slot);
+            const bool saved = worn && worn->saved_rgb == rgb;
+            check(saved, "slot " + std::to_string(slot) + (saved ? " saved as " : " not saved as ") + hex +
+                             (dye_wear_ ? " (its OP_WearChange came)" : " (no OP_WearChange; the OP_Dye reply)"));
+            dye_slot_ = -1;
+            pause(now, 1000);
+        }
+    }
+
+    // parcel-money TO COPPER: the purse drops at once, the server answers, and it still reads the same after.
+    void parcel_money(net::GameConnection& conn, const std::string& rest, Clock::time_point now) {
+        std::istringstream in(rest);
+        std::string to;
+        std::uint32_t copper = 0;
+        in >> to >> copper;
+        if (to == "me" && conn.world().player()) to = conn.world().player()->name;
+        const auto purse = [&conn] {
+            const auto& c = conn.coins();
+            return static_cast<std::uint64_t>(c.platinum) * 1000 + c.gold * 100ull + c.silver * 10ull + c.copper;
+        };
+        if (phase_ == 0) {
+            purse_before_ = purse();
+            const std::string why = conn.send_parcel_money({0, 0, 0, copper}, to, "");
+            if (!why.empty()) {
+                check(false, "send_parcel_money: " + why);
+                next();
+                return;
+            }
+            const auto after = purse();
+            check(after + copper == purse_before_, "purse " + std::to_string(purse_before_) + " -> " + std::to_string(after) +
+                                                       " copper as the money went out");
+            phase_ = 1;
+        } else if (phase_ == 1) {
+            const auto& m = conn.merchant();
+            if (m && (m->parcel_sending || m->pending)) return;
+            phase_ = 2;
+            wait_until_ = now + std::chrono::seconds(3); // room for a late MoneyUpdate
+        } else {
+            const auto after = purse();
+            check(after + copper == purse_before_, "purse " + std::to_string(after) + " copper after the server's answer");
+            pause(now, 500);
+        }
+    }
+
     static int buff_slot(const net::GameConnection& conn, std::uint32_t id) {
         const auto& st = conn.spell_state();
         for (int i = 0; i < game::kBuffSlots; ++i)
@@ -860,6 +1045,7 @@ private:
         if (cmd == "melee") return 120;
         if (cmd == "cast") return 60;  // room for a fizzle's recasts
         if (cmd == "fade") return count_arg(rest) + 5;
+        if (cmd == "camp") return 10;
         return 20;
     }
 
@@ -1037,6 +1223,10 @@ private:
     static constexpr int kGiveTries = 2;           // give: trades again after the client cancels one
     int give_tries_ = 0;
     Clock::time_point mem_started_{};
+    bool camping_ = false;                         // camp: our countdown, which the steps run through
+    int dye_slot_ = -1;                            // dye: the material slot whose OP_WearChange we watch for
+    bool dye_wear_ = false;
+    std::uint64_t purse_before_ = 0;               // parcel-money: the purse in copper before the send
     glm::vec3 pos_{0.0f};
     Clock::time_point wait_until_{}, started_{}, since_{};
 };

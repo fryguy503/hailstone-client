@@ -127,7 +127,8 @@ void WorldState::smooth_vehicles(float dt, double now) {
     const float one = dt * 1000.0f;
     const std::span<const float> steps = physics_steps ? std::span<const float>(*physics_steps) : std::span<const float>(&one, 1);
     for (auto& [id, s] : spawns) {
-        if (id == player_id || id == controlled_id || id == driven_id || !is_vehicle_race(s.race, s.gender)) continue;
+        if (s.spline_motion || id == player_id || id == controlled_id || id == driven_id ||
+            !is_vehicle_race(s.race, s.gender)) continue;
         const bool fresh = now - s.update_time <= mechanics::kSpawnStaleMs / 1000.0;
         step_vehicle(s, dt, fresh, steps);
         if (fresh && !steps.empty() && physics_step_time_ms) s.physics_step_ms = physics_step_time_ms;
@@ -137,7 +138,7 @@ void WorldState::smooth_vehicles(float dt, double now) {
 
 void WorldState::smooth(float dt, double now, const FloorFn& floor, const RegionFn& region,
                         const VehicleFn& vehicle_under, const FloorFn& ground_floor, const RemoteCollisionFn& collision,
-                        bool ground_floor_includes_zone) {
+                        bool ground_floor_includes_zone, const PhysicsOffsetFn& physics_offset) {
     const FloorFn& grounding = ground_floor ? ground_floor : floor;
     if (!vehicles_smoothed) smooth_vehicles(dt, now);
     vehicles_smoothed = false;
@@ -154,10 +155,12 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
     // so the result is the same whichever thread steps it. The callbacks are told so (world_state.h).
     smooth_scratch.clear();
     for (auto& [id, s] : spawns) {
+        if (physics_offset && !s.physics_effects.empty()) s.physics_effect_offset = physics_offset(id);
         s.display_correction_velocity = glm::vec2(0.0f);
+        if (s.spline_motion) continue;
         if (id != player_id && id != controlled_id && is_vehicle_race(s.race, s.gender)) continue;
         // A spawn an update put on a vehicle's deck rides it (game/boats.h) until an update puts it elsewhere.
-        if (id != player_id && id != controlled_id && !s.mount_id) {
+        if (id != player_id && id != controlled_id && !s.mount_id && !s.fling) {
             if (vehicle_under && s.vehicle_checked != s.update_time) {
                 s.vehicle_checked = s.update_time;
                 std::uint32_t v = vehicle_under(s.position);
@@ -185,7 +188,9 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
         // NaN if none. The ground_npcs short-cut below uses it only when the grounding callback is known to include
         // that floor; NaN fails its isfinite check.
         float landed_floor = std::numeric_limits<float>::quiet_NaN();
-        if (id != player_id && id != controlled_id && now - s.update_time <= mechanics::kSpawnStaleMs / 1000.0) {
+        const bool fresh = now - s.update_time <= mechanics::kSpawnStaleMs / 1000.0;
+        const bool drawn_force = s.physics_effect_offset != glm::vec3(0.0f);
+        if (id != player_id && id != controlled_id && (fresh || s.fling || drawn_force)) {
             // Each step of the frame (core/step_clock.h) steps the body and lands it, as the original's frames do.
             mechanics::RemoteBody b{s.position, s.velocity, s.heading, s.speed_heading, s.speed_run};
             const glm::vec3 feet_probe_offset(0.0f, 0.0f, s.heights.avatar_height - 0.25f);
@@ -195,11 +200,19 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
                 // PlayerPhysics_SetFlyMode @0x8d0910 sets its +4 for mode 0 alone) and levitating (2, 5). In 1, 3 and
                 // 4 it takes the air's, 0.8 and 0.625: the ground's numbers here.
                 const bool liquid_mode = s.fly_mode == 0 || s.fly_mode == 2 || s.fly_mode == 5;
-                mechanics::step_remote_spawn(b, ms, s.is_npc, liquid_mode ? s.body_wet : std::uint8_t{0});
+                const bool airborne = s.fling.has_value();
+                const bool collide = !airborne || s.fling->collision;
+                if (airborne) {
+                    b.position += step_fling(*s.fling, ms);
+                    b.velocity = s.fling->velocity;
+                } else if (fresh) {
+                    mechanics::step_remote_spawn(b, ms, s.is_npc, liquid_mode ? s.body_wet : std::uint8_t{0});
+                }
+                b.position += s.physics_effect_offset * (std::clamp(ms, 0.0f, 250.0f) * 0.02f);
                 // DoCollisionMovement resets +0x24 when moving, and actor hits set it again. A still spawn keeps
                 // its last contact. Riders and NoCollide bodies do not run this sweep. The current remote
                 // predictor leaves vertical integration to server updates, but a vertical move still probes.
-                if (collision && !s.mount_id && !s.is_corpse &&
+                if (collide && collision && !s.mount_id && !s.is_corpse &&
                     (b.position != before || b.velocity.z != 0.0f)) {
                     const bool no_collide = s.has_property(0x64);
                     // Hailstone: past remote_probe_range (not drawn) the sweep is not run and the moving spawn has
@@ -207,6 +220,12 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
                     const bool near = !probe_from || remote_probe_range <= 0.0f ||
                                       glm::distance(b.position, *probe_from) <= remote_probe_range;
                     s.colliding_type = no_collide || !near ? 0 : collision(s, before, b.position);
+                    if (airborne && s.colliding_type != 0) {
+                        b.position.x = before.x;
+                        b.position.y = before.y;
+                        s.fling->velocity.x = b.velocity.x = 0.0f;
+                        s.fling->velocity.y = b.velocity.y = 0.0f;
+                    }
                 }
                 // CollisionPass's landing check (LandingAndFallCheck) runs with every step, so a spawn stands at
                 // floor + AvatarHeight (feet = z - AvatarHeight) at rest too: the server places NPCs with its own
@@ -219,13 +238,13 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
                 // another spawn is not traced (docs/unknowns.md "Floating spawns"). A
                 // grounded spawn at rest settles only onto a floor within kRestSettleReach; farther (an EQEmu map that
                 // puts it in the air) it stays at the server's z, unless ground_npcs draws it lower.
-                if (floor) {
+                if (collide && floor) {
                     const bool moved = b.position != before;
                     landed_floor = std::numeric_limits<float>::quiet_NaN(); // only the last step's landing counts
                     if (auto f = floor(b.position)) {
                         const float z = *f + s.heights.avatar_height;
                         const bool grounded = s.fly_mode == 0 || s.fly_mode == 3;
-                        const bool settle = (moved && grounded) ||
+                        const bool settle = airborne ? (b.velocity.z <= 0 && z >= b.position.z) : (moved && grounded) ||
                                             (s.fly_mode == 0 ? std::fabs(z - b.position.z) <= kRestSettleReach
                                                              : z > b.position.z);
                         // At the surface a player can have their body above water with their feet still in it.
@@ -238,8 +257,16 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
                         if (settle && !lower_swimmer) {
                             b.position.z = z;
                             landed_floor = *f;
+                            if (airborne) {
+                                s.fling.reset();
+                                b.velocity = glm::vec3(0.0f);
+                            }
                         }
                     }
+                }
+                if (s.fling && s.fling->remaining_ms <= 0.0f) {
+                    s.fling.reset();
+                    b.velocity = glm::vec3(0.0f);
                 }
             }
             s.velocity = b.velocity;
@@ -258,7 +285,7 @@ void WorldState::smooth(float dt, double now, const FloorFn& floor, const Region
         glm::vec3 target = s.position;
         // Hailstone (ground_npcs): measured again when the position changes, after the option is turned on and after
         // a zone's floor is loaded (reground). With no floor under it yet, it is measured again next frame.
-        if (id != player_id && id != controlled_id && ground_npcs && grounding) {
+        if (id != player_id && id != controlled_id && ground_npcs && grounding && !s.fling) {
             if (s.ground_probe_at != s.position) {
                 // Hailstone: a landing on a zone floor f settles the spawn at f + AvatarHeight. If the grounding
                 // callback is known to include that same zone floor, it returns at least f here (a higher door or

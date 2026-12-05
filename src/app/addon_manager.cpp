@@ -1185,13 +1185,13 @@ std::vector<ManualAddon> manual_addons(const std::vector<fs::path>& dirs, const 
     std::error_code ec;
     for (const auto& d : dirs) {
         std::vector<fs::directory_entry> entries;
-        for (const auto& e : fs::directory_iterator(d / "scripts", ec)) entries.push_back(e);
+        for (const auto& e : fs::directory_iterator(d / "scripts" / "lua", ec)) entries.push_back(e);
         std::sort(entries.begin(), entries.end());
         for (const auto& e : entries) {
             const std::string file = e.path().filename().string();
             if (e.is_regular_file(ec) && lower(e.path().extension().string()) == ".lua")
                 add(e.path().stem().string(), AddonKind::Script, e.path());
-            else if (e.is_directory(ec) && !iequal(file, "config") && fs::is_regular_file(e.path() / "init.lua", ec))
+            else if (e.is_directory(ec) && fs::is_regular_file(e.path() / "init.lua", ec))
                 add(file, AddonKind::Script, e.path());
         }
         entries.clear();

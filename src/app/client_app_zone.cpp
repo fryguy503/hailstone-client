@@ -6,6 +6,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <format>
 #include <numbers>
 
@@ -248,23 +249,65 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         // the time type is never read for it.
         outdoor_light_ = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
         time_type_ = z->time_type;
-        sky_renderer_.reset();
-        if (z->sky > 0 && zone_renderer_) {
-            try {
-                if (auto sky = assets::load_sky(game_, z->sky))
-                    sky_renderer_ = std::make_unique<render::SkyRenderer>(vk_, *sky, shader_dir_, &game_, zone_ ? zone_->name : std::string());
-                else
-                    log::warn("{}: sky {} not found in sky.s3d", short_name, z->sky);
-            } catch (const std::exception& e) {
-                log::warn("{}: sky {} unavailable: {}", short_name, z->sky, e.what());
-            }
-        }
+        set_zone_sky_model(z->sky);
     }
     if (loading_since_)
         zone_loaded_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *loading_since_).count();
     // A retained scene or another instance must not answer for the current world.
     if (conn_ && zone_ && collision_ && short_name == conn_->world().zone_short_name)
         world_scene_ = {conn_.get(), world_epoch_, conn_->zone_id(), conn_->zone_instance(), short_name};
+}
+
+void ClientApp::set_zone_sky_model(std::uint8_t id) {
+    if (sky_renderer_) vk_.wait_idle();
+    sky_renderer_.reset();
+    if (id == 0 || !zone_renderer_) return;
+    try {
+        if (auto sky = assets::load_sky(game_, id))
+            sky_renderer_ = std::make_unique<render::SkyRenderer>(vk_, *sky, shader_dir_, &game_,
+                                                                  zone_ ? zone_->name : std::string());
+        else
+            log::warn("{}: sky {} not found in sky.s3d", loaded_zone_name_, id);
+    } catch (const std::exception& e) {
+        log::warn("{}: sky {} unavailable: {}", loaded_zone_name_, id, e.what());
+    }
+}
+
+void ClientApp::update_zone_environment() {
+    if (!conn_ || !conn_->zone_info() || !zone_renderer_) return;
+    const auto& update = conn_->environment_overrides();
+    if (!update || update == environment_overrides_applied_) return;
+    const auto previous_sky = environment_overrides_applied_ ? environment_overrides_applied_->sky : conn_->zone_info()->sky;
+    if (update->sky != previous_sky) set_zone_sky_model(update->sky);
+    scene_fog_.set_zone_sky(update->sky != 0);
+    sky_state_.set_sky(update->environment_override.empty() ? update->environment : update->environment_override);
+    const auto& weather = update->secondary_environment_override.empty()
+                              ? update->secondary_environment : update->secondary_environment_override;
+    sky_state_.set_weather(weather, static_cast<float>(update->secondary_parameter));
+    environment_overrides_applied_ = update;
+}
+
+void ClientApp::update_zone_post_effects(double now) {
+    const auto updates = conn_->take_zone_post_effects();
+    std::array<float, net::kZonePostEffectCount> strengths{};
+    for (std::size_t slot = 0; slot < updates.size(); ++slot) {
+        auto& active = zone_post_effects_[slot];
+        if (updates[slot]) active = {*updates[slot], now};
+        strengths[slot] = active.update.amount((now - active.received) * 1000.0);
+    }
+    vk_.set_zone_post_effects(strengths, zone_post_effects_[2].update.rgb);
+}
+
+void ClientApp::update_zone_environment_emitters() {
+    if (!zone_ || !zone_particles_) return;
+    bool fires_changed = false;
+    for (const auto& emitter : conn_->take_environment_emitters())
+        fires_changed |= zone_particles_->update_named_emitter(emitter.name, emitter.position, emitter.lifetime_ms);
+    if (!fires_changed) return;
+    zone_fires_.clear();
+    const auto meshes = assets::placement_fires(*zone_);
+    for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
+        render::add_fire_sources(fire, zone_fires_);
 }
 
 namespace {
@@ -347,6 +390,11 @@ void ClientApp::update_zone_settle() {
 }
 
 void ClientApp::unload_zone(bool gpu_reload) {
+    if (!gpu_reload) {
+        staff_petition_open_ = false;
+        staff_petition_window_ = {};
+        soulmark_ui_ = {};
+    }
     close_character_import();
     retire_world_geometry();
     zone_settle_.cancel();
@@ -358,9 +406,12 @@ void ClientApp::unload_zone(bool gpu_reload) {
         camera_.fov_units = pre_game_saved_fov_;
     }
     pre_game_world_.reset();
+    environment_overrides_applied_.reset();
     missile_particle_cues_.clear(); // for the spell effects, made again after a lost device too
     if (!gpu_reload) {
         missiles_.clear(); // CEverQuest_ClearZoneWorldState -> EQMissile_UpdateAll
+        zone_post_effects_ = {};
+        vk_.set_zone_post_effects({}, 0);
         weather_.reset();
         weather_look_ = {};
         haze_blend_.reset();
@@ -594,6 +645,13 @@ void ClientApp::enter_zone() {
     cancel_iso_clicks();
     const game::Spawn* me = conn_->world().player();
     if (!me) return;
+    const double zone_clip = view_.far_plane;
+    if (conn_->zone_info() && zone_clip >= 1.0 && zone_clip <= std::numeric_limits<std::uint32_t>::max()) {
+        const auto actor_setting = std::min(actor_clip_plane_, (std::numeric_limits<int>::max() - 50) / 10);
+        const auto actor_clip = game::actor_clip_distance(actor_setting, view_.far_plane);
+        conn_->report_zone_view_distances({static_cast<std::uint32_t>(actor_clip),
+                                           static_cast<std::uint32_t>(zone_clip)});
+    }
     // AvatarHeight (+0x138): EQPlayer::SetHeights' moddat.ini ROffset (3.125 for the player races, which have
     // none) times the classic model scale (size x 0.2); the spawn's z is the feet plus this. (Measuring it from
     // the server's z over the floor kept any offset a saved position carried, and the collision sphere sits on it.)
@@ -1188,6 +1246,34 @@ void ClientApp::lighting_command(std::string_view args) {
                           : lighting_mode_ == render::LightingMode::SmoothClassic
                               ? "Lighting: smooth classic (the original's light, worked out per pixel)."
                               : "Lighting: classic (the original's look).");
+}
+
+void ClientApp::update_local_animation() {
+    for (const auto& offer : conn_->take_local_animation_offers()) {
+        const auto* spawn = conn_->world().player();
+        if (!spawn || offer.incarnation != spawn->incarnation) continue;
+        const auto& cmd = offer.command;
+        const auto* race = game::find_race_model(spawn->race, spawn->gender);
+        const bool new_style = race && (race->flags & game::kNewStyleModel);
+        const auto* spell = conn_->spell_table().get(cmd.spell_id);
+        const std::uint8_t anim = spell ? spell->casting_anim
+                                      : game::missile_launch_animation(cmd.skill, cmd.item_type, cmd.range,
+                                                                       spawn->race, spawn->class_id,
+                                                                       motion_body_wet_, new_style);
+        std::uint32_t clip_ms = 0;
+        if (anim != 0xfe && anim != 0x4f) {
+            conn_->play_animation(spawn->id, anim);
+            if (cmd.range && actor_renderer_) {
+                if (const auto model = actor_renderer_->model_for(*spawn)) {
+                    const auto code = game::action_clip(
+                        anim, [&](std::string_view c) { return model->clip(c) != nullptr; }, new_style && model->eqg,
+                        {spawn->player_state, 0, spawn->weapon_animation_columns[0], spawn->mount_id != 0});
+                    if (const auto* clip = model->clip(code)) clip_ms = assets::clip_length_ms(*clip);
+                }
+            }
+        }
+        conn_->answer_local_animation(offer, game::missile_launch_delay(clip_ms, cmd.range));
+    }
 }
 
 void ClientApp::update_missiles() {

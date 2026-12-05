@@ -190,6 +190,25 @@ namespace {
 
 // ---------------------------------------------------------------- InventoryWindow (CInventoryWnd)
 
+bool open_crystal_quantity(UiHost& host, net::CrystalKind kind) {
+    if (!host.conn) return false;
+    const auto limit = host.conn->crystal_create_limit(kind);
+    if (!limit) return false;
+    game::QuantityOpen request;
+    request.max = request.start = static_cast<std::int32_t>(limit);
+    if (const auto& r = host.click_rect; r[0] >= 0) {
+        request.x = static_cast<std::int32_t>((r[0] + r[2]) * 0.5f);
+        request.y = static_cast<std::int32_t>((r[1] + r[3]) * 0.5f);
+    }
+    const auto* connection = host.conn;
+    const auto context = connection->interaction_context();
+    open_quantity(host, request, [&host, kind, connection, context](std::int32_t count) {
+        if (count > 0 && host.conn == connection && host.conn->interaction_context() == context)
+            host.conn->create_crystals(kind, static_cast<std::uint32_t>(count));
+    });
+    return true;
+}
+
 class InventoryWindow : public StockWindow {
 public:
     explicit InventoryWindow(ParcelPage* merchant) : StockWindow("InventoryWindow", false), merchant_(merchant) {}
@@ -211,7 +230,14 @@ public:
             // the outline 0x698290 puts on the button picked for the Parcels page (CButtonWnd +0x259)
             if (const auto& ms = c.merchant(); ms && ms->open) out.checked = ms->parcel_coin == m;
         } else if (id == "IW_GoodPoints" || id == "IW_EvilPoints") {
-            out.text = "0"; // CInventoryWnd_UpdateCrystalCounts: radiant / ebon crystals (not kept by this client)
+            const auto& crystals = c.crystals();
+            out.text = std::to_string(crystals ? (id == "IW_GoodPoints" ? crystals->radiant : crystals->ebon) : 0u);
+        } else if (id == "IW_CrystalBalances") {
+            out.checked = c.crystals().has_value();
+        } else if (id == "IW_CreateRadiant" || id == "IW_CreateEbon") {
+            out.enabled = c.crystal_create_limit(id == "IW_CreateRadiant" ? net::CrystalKind::Radiant : net::CrystalKind::Ebon) > 0;
+        } else if (id == "IW_ReclaimCrystals") {
+            out.enabled = c.can_reclaim_crystals();
         } else if (id == "AltCurr_MaxStackLabel") {
             const auto* a = c.selected_alt_currency();
             out.text = a ? std::format("Max stack: {}", a->entry.stack_size) : std::string();
@@ -267,7 +293,9 @@ public:
         if (!host.conn || button != "left") return false;
         auto& c = *host.conn;
         if (id == "IW_Destroy") c.destroy_held(); // CInventoryWnd::DestroyHeld (Fast Item Destroy)
-        else if (id == "IW_Tinting") host.body_tint_open = !host.body_tint_open;
+        else if (id == "IW_Tinting") {
+            if (!c.shrouded() && host.show_window) host.show_window("BodyTintWnd");
+        }
         else if (id == "IW_FacePick") { // CInventoryWnd::WndNotification: CPlayerCustomizationWnd's Activate
             if (host.show_window) host.show_window("PlayerCustomizationWnd");
         }
@@ -284,6 +312,9 @@ public:
         else if (id == "AltCurr_DisplayMissingButton") c.set_alt_currency_show_missing(!c.alt_currency_show_missing());
         else if (id == "AltCurr_ReclaimButton") return alt_currency_reclaim_button(host); // false: refused, not sent
         else if (id == "AltCurr_CreateItemButton") alt_currency_create_button(host);
+        else if (id == "IW_CreateRadiant") return open_crystal_quantity(host, net::CrystalKind::Radiant);
+        else if (id == "IW_CreateEbon") return open_crystal_quantity(host, net::CrystalKind::Ebon);
+        else if (id == "IW_ReclaimCrystals") return c.reclaim_crystals();
         else if (int m = index_after(id, "IW_Money"); m >= 0 && m < 4)
             inventory_money_click(host, m, merchant_);
         else if (id == "IW_CharacterView") c.drop_on_doll(); // CInventoryWnd::HandleLButtonUp
@@ -457,10 +488,14 @@ void toggle_container(UiHost& host, const net::ItemSlot& s) {
         // bag that opens in the tradeskill window sounds too.
         host.conn->container_sound(bag->bag_type, true, in_bank_slot(s));
         host.conn->open_tradeskill_bag(s);
+        host.conn->notify_container_opened(s);
         return;
     }
     if (!cs.add(s, bag)) return; // a slot with no bag window
-    if (bag && host.conn) host.conn->container_sound(bag->bag_type, true, in_bank_slot(s));
+    if (bag && host.conn) {
+        host.conn->container_sound(bag->bag_type, true, in_bank_slot(s));
+        host.conn->notify_container_opened(s);
+    }
 }
 
 bool container_open(const net::ItemSlot& s) { return containers().find(s) != nullptr; }
@@ -475,8 +510,10 @@ void open_all_bags(UiHost& host) {
         for (std::int16_t g = net::kSlotGeneral1; g <= net::kSlotGeneral10; ++g) {
             net::ItemSlot s = net::ItemSlot::possessions(g);
             const net::Item* bag = host.conn->inventory().at(s);
-            if (bag && bag->is_bag() && bag->placeable_flags() == 0 && !container_open(s) && cs.add(s, bag))
+            if (bag && bag->is_bag() && bag->placeable_flags() == 0 && !container_open(s) && cs.add(s, bag)) {
                 host.conn->container_sound(bag->bag_type, true);
+                host.conn->notify_container_opened(s);
+            }
         }
     }
     cs.all_closed = false;
@@ -1076,7 +1113,7 @@ public:
         else if (int m = index_after(id, p_ + "Money"); m >= 0 && m < 4) out.text = std::to_string(*bc.of(coin_type(m), false));
         else if (id == p_ + "SharedMoney0") out.text = std::to_string(bc.shared_platinum);
         else if (id == "AltStorageButton") out.shown = out.enabled = c.can_open_shroud_bank();
-        else if (id == "ChangeButton") out.enabled = false; // not built
+        else if (id == "ChangeButton") out.enabled = c.can_exchange_bank_coins();
         else if (id == kAutoInventoryChild) out.enabled = c.inventory().cursor() != nullptr;
     }
     const net::Item* slot_item(UiHost& host, std::string_view id) override {
@@ -1103,6 +1140,7 @@ public:
         if (int m = index_after(id, p_ + "Money"); m >= 0 && m < 4) money_click(c, net::kCoinBank, coin_type(m), *bc.of(coin_type(m), false));
         else if (id == p_ + "SharedMoney0") money_click(c, net::kCoinSharedBank, 3, bc.shared_platinum, true);
         else if (id == "AutoButton") c.auto_bank();
+        else if (id == "ChangeButton") return c.exchange_bank_coins();
         else if (id == "AltStorageButton") c.open_shroud_bank();
         else if (id == kAutoInventoryChild) c.say("/autoinventory");
         else if (id == "DoneButton") c.close_bank();
@@ -1372,6 +1410,7 @@ public:
             bool room = std::find(f.begin(), f.end(), 0u) != f.end();
             out.enabled = id == "AddFavoriteButton" ? r && room && !fav : fav;
         } else if (id == "SearchButton") out.enabled = search_ready(host);
+        else if (id == "InspectRecipeButton") out.enabled = r != nullptr;
         else if (id == "CombineButton") out.enabled = combine_ready(host) && !t.batch;
         else if (id == "CombineOneButton" || id == "CombineCountButton" || id == "CombineAllButton")
             out.enabled = !t.batch && host.conn->batch_refusal().empty();
@@ -1436,6 +1475,7 @@ public:
                                     static_cast<std::uint32_t>(std::atoi(max_.c_str())), text_);
         }
         else if (id == "ShowFavoritesButton") c.tradeskill_show_favorites();
+        else if (id == "InspectRecipeButton") return c.tradeskill_inspect(t.selected);
         else if (id == "AddFavoriteButton") c.tradeskill_favorite(t.selected, true);
         else if (id == "RemoveFavoriteButton") c.tradeskill_favorite(t.selected, false);
         else if (id == "CombineButton") {

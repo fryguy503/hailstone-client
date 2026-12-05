@@ -27,6 +27,7 @@ std::string class_name(std::uint32_t class_id);
 // Three-letter abbreviation ("SHD"), or the full name for non-player classes; the server's short name where one is
 // set.
 std::string class_short_name(std::uint32_t class_id);
+std::uint32_t chat_class_color(std::uint32_t class_id);
 // Joins several classes for multiclass display: "Warrior / Cleric / Wizard".
 // Zero ids are skipped. With abbreviate, uses the short names: "WAR/CLR/WIZ".
 std::string class_list_name(std::span<const std::uint32_t> class_ids, bool abbreviate = false);

@@ -32,6 +32,29 @@ InventorySlot read_slot(ByteReader& r) {
 
 } // namespace
 
+std::optional<SpellbookReplacement> decode_spellbook_replacement(const AppPacket& p) {
+    if (p.data.size() != (3 + kSpellbookReplacementSlots) * sizeof(std::uint32_t)) return std::nullopt;
+    return detail::decode_with(p, [](ByteReader& r) {
+        r.skip(4);
+        SpellbookReplacement v;
+        v.forgotten_spell = r.le<std::uint32_t>();
+        v.forget_mode = r.le<std::uint32_t>();
+        for (auto& spell : v.book) spell = r.le<std::uint32_t>();
+        return v;
+    });
+}
+
+std::optional<SpellDefinitionBatch> decode_spell_definitions(const AppPacket& p) {
+    return detail::decode_with(p, [](ByteReader& r) {
+        const auto revision = r.le<std::uint32_t>();
+        const auto count = r.le<std::uint32_t>();
+        constexpr std::size_t entry_size = sizeof(std::uint32_t) + 0x4ed;
+        if (r.remaining() / entry_size != count || r.remaining() % entry_size != 0)
+            throw std::out_of_range("spell definition count does not match payload");
+        return SpellDefinitionBatch{revision, r.bytes(r.remaining())};
+    });
+}
+
 // ---------------------------------------------------------------- casting
 
 AppPacket encode(const CastSpell& v) {

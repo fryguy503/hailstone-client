@@ -46,6 +46,17 @@ struct AdventureData {
 std::optional<AdventureData> decode_adventure_data(const AppPacket& p);
 AppPacket encode(const AdventureData& v); // server direction, for tests
 
+inline constexpr std::uint16_t kOpAdventureStateClear = 0x0dcb, kOpAdventureTimer = 0x35e8,
+    kOpAdventureNotice = 0x39e5, kOpAdventureDiverted = 0x6b0b;
+
+struct AdventureTimer {
+    enum class Phase : std::uint32_t { Entry = 1, Completion = 2 };
+    Phase phase;
+    std::uint32_t seconds = 0;
+};
+std::optional<AdventureTimer> decode_adventure_timer(const AppPacket& p);
+std::optional<std::uint32_t> decode_adventure_notice(const AppPacket& p);
+
 // OP_AdventureUpdate (Z→C, 8 bytes): u32 current, u32 total (the objective's count).
 struct AdventureCount {
     std::uint32_t current = 0, total = 0;

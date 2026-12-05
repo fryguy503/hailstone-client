@@ -1,21 +1,27 @@
 #pragma once
 
 // How a box set's windows and the window that started them talk (Hailstone's own): through small files in
-// cache/box/<server id>/, one pair per account, so it works the same on every system and survives the launcher
+// cache/box/<server id>/, one set per account, so it works the same on every system and survives the launcher
 // being closed and opened again.
-//   <account>.status   written by the box window when its state changes, and every few seconds as a heartbeat:
-//                      state, the character it plays, a note (the login's error, the retry's wait), the time
+//   <account>.lock     held (platform::HeldLock) by the window that plays the account, for as long as it runs: the
+//                      system lets it go when the process ends, a crash included (the actors' presence does the
+//                      same, net/actor_mesh.h)
+//   <account>.status   written by that window when its state changes, and only then: state, the character it plays,
+//                      a note (the login's error, the retry's wait), the time
 //   <account>.cmd      written by the launcher, taken (read and deleted) by the box window: "focus" (raise the
 //                      window), "quit" (close it: in the world it camps to the desktop)
-// A status whose heartbeat is older than kBoxStatusStale is a window that is gone (or hung): the settings copy then
-// takes the character as logged out.
+// A status whose lock no process holds is a window that is gone: the settings copy then takes the character as
+// logged out. (A hung window still holds it, and counts as running.) The windows write and read these files on the
+// file thread (core/file_writer.h), never on the frame.
 
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hailstone {
 
@@ -45,11 +51,7 @@ struct BoxStatus {
     std::int64_t beat = 0; // seconds since 1970 (UTC) when it was written
 };
 
-inline constexpr std::chrono::seconds kBoxStatusBeat{5};   // a window writes its status at least this often
-inline constexpr std::chrono::seconds kBoxStatusStale{20}; // older than this: the window is gone
-
 std::int64_t box_now_seconds(); // the time a status is written with
-bool box_status_fresh(const BoxStatus& status, std::int64_t now = box_now_seconds());
 
 std::filesystem::path box_status_dir(std::string_view server_id, const std::filesystem::path& root);
 std::filesystem::path box_status_dir(std::string_view server_id); // under platform::cache_dir()
@@ -61,8 +63,46 @@ bool write_box_status(const std::filesystem::path& dir, std::string_view usernam
 std::optional<BoxStatus> read_box_status(const std::filesystem::path& dir, std::string_view username);
 void remove_box_status(const std::filesystem::path& dir, std::string_view username);
 
+// The account's lock file, and whether a running window holds it.
+std::filesystem::path box_lock_file(const std::filesystem::path& dir, std::string_view username);
+bool box_window_running(const std::filesystem::path& dir, std::string_view username);
+// The status of the account's running window: nullopt when no window holds its lock (or it wrote none).
+std::optional<BoxStatus> read_running_box_status(const std::filesystem::path& dir, std::string_view username);
+
 bool write_box_command(const std::filesystem::path& dir, std::string_view username, std::string_view command);
+
+// The same writes handed to the file thread (core/file_writer.h), for the frame.
+void save_box_status_later(const std::filesystem::path& dir, std::string_view username, const BoxStatus& status);
+void remove_box_status_later(const std::filesystem::path& dir, std::string_view username);
+void send_box_command_later(const std::filesystem::path& dir, std::string_view username, std::string_view command);
 // The command waiting for this account, deleted once read; nullopt when there is none.
 std::optional<std::string> take_box_command(const std::filesystem::path& dir, std::string_view username);
+
+// The frame's view of other windows' statuses: update() starts a read of the accounts on the file thread (one at a
+// time, `interval` apart at most), and live() answers from the last read that came back.
+class BoxStatusWatch {
+public:
+    using Clock = std::chrono::steady_clock;
+    // True when a read came back since the last call.
+    bool update(const std::filesystem::path& dir, std::vector<std::string> usernames, Clock::time_point now,
+                Clock::duration interval);
+    // The account's running window's status in `dir` as last read; nullopt when none runs (or not read yet).
+    std::optional<BoxStatus> live(const std::filesystem::path& dir, std::string_view username) const;
+    // Forgets what was read (a window started again: its old status is not the new one's); the next update() reads.
+    void clear() {
+        last_.clear();
+        next_ = {};
+    }
+
+private:
+    struct Entry {
+        std::filesystem::path dir;
+        std::string username;
+        std::optional<BoxStatus> status;
+    };
+    std::vector<Entry> last_;
+    std::future<std::vector<Entry>> reading_;
+    Clock::time_point next_{};
+};
 
 } // namespace hailstone

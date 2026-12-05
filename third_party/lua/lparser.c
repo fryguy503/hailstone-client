@@ -1659,7 +1659,8 @@ static void fixforjump (FuncState *fs, int pc, int dest, int back) {
 /*
 ** Generate code for a 'for' loop.
 */
-static void forbody (LexState *ls, int base, int line, int nvars, int isgen) {
+static void forbody (LexState *ls, int base, int line, int nvars, int isgen,
+                     TString *ctlname, int ctlreg) {
   /* forbody -> DO block */
   static const OpCode forprep[2] = {OP_FORPREP, OP_TFORPREP};
   static const OpCode forloop[2] = {OP_FORLOOP, OP_TFORLOOP};
@@ -1672,6 +1673,16 @@ static void forbody (LexState *ls, int base, int line, int nvars, int isgen) {
   enterblock(fs, &bl, 0);  /* scope for declared variables */
   adjustlocalvars(ls, nvars);
   luaK_reserveregs(fs, nvars);
+  /* Hailstone (a change to Lua 5.5.1, listed in THIRD_PARTY.md): the name the
+     loop declares is a local of its own, a copy of the control variable made
+     at the start of each iteration, as in Lua 5.4 and LuaJIT; MacroQuest's
+     scripts assign to it ('for name in ...: name = ...'). The control variable
+     itself, which OP_FORLOOP and OP_TFORCALL read back, stays hidden, so an
+     assignment never changes the iteration. */
+  new_localvar(ls, ctlname);
+  luaK_codeABC(fs, OP_MOVE, fs->freereg, base + ctlreg, 0);
+  luaK_reserveregs(fs, 1);
+  adjustlocalvars(ls, 1);
   block(ls);
   leaveblock(fs);  /* end of scope for declared variables */
   fixforjump(fs, prep, luaK_getlabel(fs), 0);
@@ -1691,7 +1702,7 @@ static void fornum (LexState *ls, TString *varname, int line) {
   int base = fs->freereg;
   new_localvarliteral(ls, "(for state)");
   new_localvarliteral(ls, "(for state)");
-  new_varkind(ls, varname, RDKCONST);  /* control variable */
+  new_localvarliteral(ls, "(for state)");  /* control variable (Hailstone: hidden, see forbody) */
   checknext(ls, '=');
   exp1(ls);  /* initial value */
   checknext(ls, ',');
@@ -1703,7 +1714,7 @@ static void fornum (LexState *ls, TString *varname, int line) {
     luaK_reserveregs(fs, 1);
   }
   adjustlocalvars(ls, 2);  /* start scope for internal variables */
-  forbody(ls, base, line, 1, 0);
+  forbody(ls, base, line, 1, 0, varname, 2);
 }
 
 
@@ -1718,7 +1729,7 @@ static void forlist (LexState *ls, TString *indexname) {
   new_localvarliteral(ls, "(for state)");  /* iterator function */
   new_localvarliteral(ls, "(for state)");  /* state */
   new_localvarliteral(ls, "(for state)");  /* closing var. (after swap) */
-  new_varkind(ls, indexname, RDKCONST);  /* control variable */
+  new_localvarliteral(ls, "(for state)");  /* control variable (Hailstone: hidden, see forbody) */
   /* other declared variables */
   while (testnext(ls, ',')) {
     new_localvar(ls, str_checkname(ls));
@@ -1730,7 +1741,7 @@ static void forlist (LexState *ls, TString *indexname) {
   adjustlocalvars(ls, 3);  /* start scope for internal variables */
   marktobeclosed(fs);  /* last internal var. must be closed */
   luaK_checkstack(fs, 2);  /* extra space to call iterator */
-  forbody(ls, base, line, nvars - 3, 1);
+  forbody(ls, base, line, nvars - 3, 1, indexname, 3);
 }
 
 

@@ -321,6 +321,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
         break;
     }
     case login_op::PlayEverquestRequest: {
+        ++play_requests;
         std::uint32_t id = 0;
         if (p.data.size() >= 14) {
             ByteReader r(p.data);
@@ -337,6 +338,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
     }
     case login_op::KickPlayer: {
         ++kick_requests;
+        kick_request_size = p.data.size();
         if (!config.kick_reply) break;
         bool ok = *config.kick_reply == login_error::NoError;
         if (ok) config.play_error = 0;
@@ -506,6 +508,7 @@ void MockEqServer::send_zone_in(const MockCharacter& c, const MockZone& z) {
     spec.y = z.start_y;
     spec.z = z.start_z;
     spec.heading = z.start_heading;
+    spec.crystals = c.crystals;
     zone.send_reliable(build_player_profile(spec));
 
     Spawn own = make_spawn(c.name, config.own_spawn_id, 0, c.race, z.start_x, z.start_y, z.start_z, z.start_heading);

@@ -1652,8 +1652,8 @@ uncompressed A8R8G8B8 `_n.dds` files) and, by their shader, a specular or reflec
 the normal map only with bump mapping on, for its multi-pass lights. Modern lighting always uses them
 (`shaders/zone.frag` `mapped_normal`, `surface_shine`):
 
-- **Normal map:** uploaded as data (not colour). With no tangents in the meshes, the frame comes from screen
-  derivatives. Green runs along +v, as in Direct3D's maps.
+- **Normal map:** uploaded as data (not colour). The frame is the mesh's own tangents ("Mesh tangents"), or the
+  screen derivatives' where a triangle has none. Green runs along +v, as in Direct3D's maps.
 - **Specular** (shader names holding `CBS`, `SB`, `GB` or `Full`, and the packed `CBGG1` class when its map loads): a
   Blinn-Phong sun highlight at `e_fShininess0` (40 when unset), as strong as `e_fGloss0` (0.2), in the vertex's share
   of the open sky.
@@ -2245,6 +2245,47 @@ flora.
 - An edge's samples are counted and evaluated from its lower welded corner, so both triangles on it make the same
   points bit for bit and no crack opens.
 
+## Mesh tangents
+
+A normal map says which way each texel tilts relative to the texture's u and v; to light it, the renderer needs the
+way u and v run across the surface, the tangent frame. The game's meshes store none. The renderers worked the frame out
+per pixel from the screen derivatives (Schüler, "Normal Mapping Without Precomputed Tangents"; `lighting.glsl`
+`pack_normal`), which is flat over each triangle (the triangles show through the bumps), shimmers at grazing angles,
+and only knows the triangle it is on.
+
+Hailstone computes the tangents itself (`assets/mesh_tangents.h`). It is Hailstone's own; the original's bump mapping
+is not followed.
+
+- **When:** as the mesh is built, in the work that already loads it: the zone's geometry in `ZoneRenderer::prepare`
+  (the zone's own triangles in the world, welded across its meshes; the instanced models in their own space), a placed
+  object's (doors, ground items) in `ObjectRenderer::add_model`, a character's as it is dressed
+  (`CharacterLibrary::dress`, off the render thread; a model's undressed mesh in `ActorRenderer::default_mesh`). No
+  mesh is drawn without them, so nothing changes as they arrive. M2 and glTF models come in as zone models or held
+  items and take them there; a glTF file's own `TANGENT` attribute is not read.
+- **Characters:** a WLD character's vertices are stored in their bones' spaces, so a triangle across two bones cannot be
+  measured as stored. `assets::add_character_tangents` skins the mesh into the model's rest pose (as `dressed_bounds`
+  does), works the tangents out there, and turns each back into its vertex's skin space with its handedness;
+  `actor.vert` skins it as it skins the normal and turns the handedness by the skin's determinant. An animated pose
+  bends the tangent with the bones, as it does the normal.
+- **How:** each triangle's tangent and bitangent from its positions and texture coordinates (Lengyel), counted at each
+  corner by the corner's angle. Corners at the same place with the same texture coordinates are welded, within a mesh
+  and across the zone's meshes, so a surface drawn as several meshes shades as one. Each vertex's tangent is made
+  square to its own normal; its w (+1 or -1) is the handedness, the bitangent `cross(n, t) * w`.
+- **None:** a vertex whose triangles' texture coordinates collapse, or whose triangles disagree on the handedness (the
+  seam of a mirrored texture), has no tangent (all 0). No vertex is split, so the meshes' indices and every table built
+  over them stay as they are. A triangle touching such a vertex interpolates an |w| under 1, and the shaders
+  (`tangent_frame`) take the per-pixel frame there, as before.
+- **GPU:** four signed bytes a vertex (`R8G8B8A8_SNORM`). `zone.vert` turns an instanced model's tangent by the
+  placement's own rows (not the normal's matrix) and an animated object's by its motion, and turns the handedness where
+  a placement mirrors; `object.vert` the same by the object's matrix.
+- **Used by:** the EQG zone materials' normal maps (`zone.frag` `mapped_normal`) and a texture pack's normal maps on
+  zones, placed objects and characters (`PACK_NORMAL_T`), and characters' native armour and held-item maps
+  (`actor.frag` `armor_normal_vector`). Plain EQG creature bodies draw no normal map at all (their materials keep the
+  plain path), so they gain nothing. Not changed: the relief's parallax (it needs the texture coordinates' gradients, which the screen derivatives give),
+  and the water's ripples (on a flat surface, already smooth).
+- `display.mesh_tangents` (on by default) and the viewer's `--no-mesh-tangents`: off, every vertex has none and the
+  maps take the per-pixel frame everywhere. Taken by meshes built after the change (the next zone).
+
 ## Texture overrides
 
 Replacement textures, such as upscaled packs, go in a pack folder under `textures/` of the Hailstone folder
@@ -2349,11 +2390,14 @@ At run time:
   hash, so it keeps its own look.
 - A masked material takes `.m`.
 - The maps (`decode_texture_map`) shade zones, placed objects and characters in the modern lighting: the normal map
-  on a cotangent frame from screen derivatives (the meshes have no tangents; shadows keep the surface's own normal),
+  on the mesh's tangents ("Mesh tangents"; triangles without them on a cotangent frame from screen derivatives;
+  shadows keep the surface's own normal),
   and the sun's and moon's GGX highlight from the roughness map, its 0..1 mapped onto a roughness of 0.5..1 (the
   game's surfaces are never polished).
 - A height map draws the zone's opaque classic surfaces in relief ("Relief").
 - `display.material_maps` (on by default) and the viewer's `--no-material-maps` turn the maps off.
+- `display.mesh_tangents` (on by default) and the viewer's `--no-mesh-tangents` put the maps back on the per-pixel
+  frame, to compare ("Mesh tangents").
 - Every viewer, the model viewer too, takes `--textures`.
 
 ### Photo materials
@@ -2780,6 +2824,7 @@ labels.
 | `display.gpu_tier` | low, medium, high | (detected) | tier the first start found (Detected settings); while present, detection does not run; kept in `hailstone.ini` with a character's settings |
 | `ui.scale` | percent, 0 | 0 | UI scale (0: the display's); start-up; `--ui-scale` takes precedence |
 | `ui.refresh_fps` | 0, 15 .. 120 | 30 | routine HUD refresh cap, independent of the game frame rate; 0 Uncapped; docs/dev-ui.md "UI refresh rate" |
+| `ui.skip_unchanged_refreshes` | 0, 1 | 0 | 1: a routine HUD refresh that would show nothing new is not painted (kept windows work either way); docs/dev-ui.md "Kept windows" |
 
 #### Settings: notes
 

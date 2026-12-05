@@ -1,0 +1,37 @@
+# Live smoke test (tools/live_smoke.sh, docs/ci.md "Live smoke tests"): armor dye, a money parcel, and camp.
+# Stock PEQ items and NPCs; any GM character. Leaves nothing behind: the shirt and the vials are nuked, the parcel
+# (sent to ourselves) is claimed back, and #gm is on again.
+zone qeynos
+# Armor dye (PR #305): two dyes of one slot whose colours share the blue byte. EQEmu sends no OP_WearChange for the
+# second (Mob::SendWearChange's dedup key folds the colour to (rgb * 17) & 0xff), so only its OP_Dye reply confirms it.
+say #summonitem 54220
+wait 2
+equip 54220 17
+say #summonitem 32557 3
+wait 2
+dye 1 FF0000
+dye 1 00FF00
+# A money parcel (PR #304) to ourselves at Ren Pinemyer, the South Qeynos parcel merchant: the purse drops at once and stays.
+say #givemoney 0 0 0 50
+wait 2
+merchant Ren_Pinemyer
+parcel-money me 7
+close-merchant
+merchant Ren_Pinemyer
+claim-parcels
+close-merchant
+# During the /camp countdown (PR #308) the zone stays usable: a dye still goes through. EQEmu camps a GM at once.
+say #gm off
+wait 2
+camp
+expect-state Camping
+dye 1 0000FF
+uncamp
+expect-state InZone
+say #gm on
+wait 2
+say #nukeitem 54220
+say #nukeitem 32557
+wait 2
+expect-no-item 54220
+expect-no-item 32557

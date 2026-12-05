@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 
+#include "core/file_writer.h"
 #include "core/capped_map.h"
 #include "core/character_files.h"
 #include "core/ini_file.h"
@@ -67,9 +68,9 @@ void GameConnection::bazaar_text(std::uint32_t color, std::string text) {
 
 bool GameConnection::open_trader_window() {
     // Cmd_trader @0x4eab40 → CBazaarWnd::AboutToShow @0x63c2a0: GetGameFeature(0xe) == 0 prints
-    // GameFeatureRestrictions_FormatMessage(0xe) in colour 0x14f and refuses; else only in the bazaar (and while no
-    // trade is pending).
-    if (state_ != ConnectionState::InZone) return false;
+    // GameFeatureRestrictions_FormatMessage(0xe) in colour 0x14f and refuses. Opening also checks
+    // IsOkToTransact (@0x63c379), which refuses during camp.
+    if (!in_zone_before_exit() || (!trader_.window_open && state_ == ConnectionState::Camping)) return false;
     if (!trader_.window_open && feature_refused(game::kFeatureBazaarSell)) return false;
     if (!game::is_bazaar_zone(zone_id())) return false;
     if (trader_.window_open) return true;
@@ -363,10 +364,11 @@ void GameConnection::trader_clear_price() {
 }
 
 bool GameConnection::stall_under_player() const {
-    if (!touching_switch_) return false;
-    for (const auto& d : doors_)
-        if (d.id == *touching_switch_) return game::is_trader_stall(d.type);
-    return false;
+    if (touching_switch_)
+        for (const auto& d : doors_)
+            if (d.id == *touching_switch_ && game::is_trader_stall(d.type)) return true;
+    // Hailstone: an overlapping static surface can hide a stall rug from the movement floor sweep.
+    return trader_stall_probe_ && trader_stall_probe_();
 }
 
 int GameConnection::trader_start() {
@@ -374,10 +376,13 @@ int GameConnection::trader_start() {
     // not in a trader spot (eqstr 6743), -2 when nothing has a price (6754).
     // The spot is 0x4431a0: a bazaar zone, and the switch under the player (pTouchingSwitch, +0x2d4, set by the
     // floor test's CollsnCallbackForFloor) has type 0x99 or 0x9b (0x5101b0: EQSwitch +0x26), the stalls.
-    if (trader_.end_pending || !game::is_bazaar_zone(zone_id()) || !stall_under_player()) {
-        bazaar_text(15, eq(strings_, 6743));
-        return -1;
-    }
+    const auto blocked = [this](int result, std::string reason) {
+        bazaar_text(15, reason);
+        show_chat(std::move(reason), 13);
+        return result;
+    };
+    if (trader_.end_pending) return blocked(-1, "Wait for Trader mode to end before starting it again.");
+    if (!game::is_bazaar_zone(zone_id()) || !stall_under_player()) return blocked(-1, eq(strings_, 6743));
     TraderBegin b;
     int n = 0;
     for (std::size_t i = 0; i < trader_.slots.size(); ++i) {
@@ -394,12 +399,13 @@ int GameConnection::trader_start() {
         s.active = true;
         ++n;
     }
-    if (n == 0) {
-        bazaar_text(15, eq(strings_, 6754));
-        return -2;
+    if (n == 0) return blocked(-2, eq(strings_, 6754));
+    if (!send_zone(encode(b))) {
+        for (auto& s : trader_.slots) s.active = false;
+        return blocked(0, "Could not send Begin Trader to the server.");
     }
-    send_zone(encode(b));
     trader_.start_pending = true;
+    log::info("Queued Bazaar Trader start with {} priced wares", n);
     return 1;
 }
 
@@ -661,7 +667,7 @@ void GameConnection::handle_trader_purchase(const TraderBuy& in) {
 bool GameConnection::open_bazaar_search() {
     // Cmd_bazaar @0x4eab10 → CBazaarSearchWnd::AboutToShow @0x636670: the
     // first opening after zoning asks for the trader list (action 26).
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     bazaar_search_open_ = true;
     if (!bazaar_.first_open_sent) {
         bazaar_.first_open_sent = true;
@@ -825,16 +831,14 @@ std::uint32_t fast_time() { return static_cast<std::uint32_t>(std::time(nullptr)
 void GameConnection::barter_log(const std::string& text) {
     // Barter_WriteLog @0x421630: "[ctime] text" appended to Logs\btrlog_<server>_<character>.txt (here btrlog.txt in
     // the character's folder).
+    // Hailstone: appended on the file thread (core/file_writer.h), not on the frame.
     auto path = own_files().barter_log();
     if (path.empty()) return;
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::app | std::ios::binary);
-    if (!out) return;
     std::time_t t = std::time(nullptr);
     char stamp[32] = {};
     std::strftime(stamp, sizeof stamp, "%a %b %d %H:%M:%S %Y", std::localtime(&t)); // __ctime32 without its newline
-    out << '[' << stamp << "] " << text << '\n';
+    core::file_writer().append(path, '[' + std::string(stamp) + "] " + text + '\n');
+    core::file_writer().close(path); // (a line now and then: not held open)
 }
 
 void GameConnection::barter_status(std::uint32_t color, const std::string& text, bool log) {
@@ -887,7 +891,7 @@ void GameConnection::barter_send_line(const BuyLine& line) {
     if (line.toggle)
         for (const auto& item : line.trade_items)
             if (refuse_kept_id(item.item_id, "offer as compensation")) return;
-    if (state_ == ConnectionState::InZone) send_zone(encode_modify_buy_line(line));
+    if (in_zone_before_exit()) send_zone(encode_modify_buy_line(line));
 }
 
 void GameConnection::barter_reset_editor() {
@@ -905,7 +909,7 @@ bool GameConnection::open_barter_window() {
     // CBarterWnd::AboutToShow @0x6320f0 refuses unless 0x420e50 (the expansion bit 0x100, or a server named
     // "test") and the zone is a barter zone; CBarterWnd_InitOnShow @0x6318f0 then loads the lines and the welcome,
     // builds the inventory, clears the item search and the status text.
-    if (state_ != ConnectionState::InZone) return false;
+    if (!in_zone_before_exit()) return false;
     bool allowed = (profile_ && (profile_->expansions & kExpansionBarter) != 0) || iequals(ticket_.server_name, "test");
     if (!allowed || !game::is_barter_zone(zone_id())) return false;
     auto& w = barter_window_;
@@ -927,7 +931,7 @@ void GameConnection::close_barter_window() {
     auto& w = barter_window_;
     if (!w.open) return;
     w.open = false;
-    if (w.buyer_mode && state_ == ConnectionState::InZone) send_zone(encode_buyer_mode(false));
+    if (w.buyer_mode && in_zone_before_exit()) send_zone(encode_buyer_mode(false));
     w.buyer_mode = false;
     barter_save_ini(-1);
 }
@@ -939,7 +943,7 @@ game::BarterWindowButtons GameConnection::barter_window_buttons() const {
 void GameConnection::barter_item_search(const std::string& text) {
     // Send_OP_Barter_00631750: the selections and the editor cleared, the result list emptied (0x6313d0),
     // OP_Barter {0, text}, eqstr 6057 to the status text and the log, the search time stamped.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     auto& w = barter_window_;
     w.item_sel = w.inventory_sel = -1;
     barter_reset_editor();
@@ -980,7 +984,7 @@ void GameConnection::barter_item_click(int row, bool shift, bool ctrl, bool alt)
 void GameConnection::barter_item_inspect(int row, bool shift) {
     // A right click on ItemSearchList: OP_Barter {0x15, item id, 2 with Shift}.
     const auto& r = barter_window_.item_results;
-    if (row < 0 || row >= static_cast<int>(r.size()) || state_ != ConnectionState::InZone) return;
+    if (row < 0 || row >= static_cast<int>(r.size()) || !in_zone_before_exit()) return;
     send_zone(encode_barter_search_item_inspect(r[static_cast<std::size_t>(row)].item_id, shift));
 }
 
@@ -1122,7 +1126,7 @@ void GameConnection::barter_toggle_line() {
     if (flipped.toggle)
         for (const auto& item : flipped.trade_items)
             if (refuse_kept_id(item.item_id, "offer as compensation")) return;
-    if (state_ == ConnectionState::InZone) send_zone(encode_modify_buy_line(flipped));
+    if (in_zone_before_exit()) send_zone(encode_modify_buy_line(flipped));
     barter_reset_editor();
 }
 
@@ -1132,7 +1136,7 @@ void GameConnection::barter_remove_line() {
     if (w.line_sel < 0 || w.line_sel >= game::kBuyLineCount) return;
     auto slot = static_cast<std::uint32_t>(w.line_sel);
     if (!w.buyer_mode) w.lines[slot] = BuyLine{};
-    else if (state_ == ConnectionState::InZone) send_zone(encode_remove_buy_line(slot));
+    else if (in_zone_before_exit()) send_zone(encode_remove_buy_line(slot));
     barter_reset_editor();
 }
 
@@ -1148,7 +1152,7 @@ void GameConnection::barter_list_lines() {
 void GameConnection::barter_start_stop() {
     // StartStopButton: Send_OP_Barter_00420ff0(!buyer mode): {2} or {3}; asking for off clears the flag at once.
     auto& w = barter_window_;
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     if (!w.buyer_mode)
         for (const auto& line : w.lines)
             if (line.enabled && line.toggle)
@@ -1164,7 +1168,7 @@ void GameConnection::barter_update_welcome(const std::string& text) {
     auto& w = barter_window_;
     w.welcome_changed = false;
     w.welcome = text.substr(0, 255);
-    if (w.buyer_mode && state_ == ConnectionState::InZone) send_zone(encode_buyer_welcome(w.welcome));
+    if (w.buyer_mode && in_zone_before_exit()) send_zone(encode_buyer_welcome(w.welcome));
     barter_status(0, eq(strings_, 6069, {w.welcome}));
     auto path = own_files().barter_lines();
     if (path.empty()) return;
@@ -1212,7 +1216,7 @@ void GameConnection::close_buyer() {
     auto& m = barter_merchant_;
     if (m.buyer_id == 0) return;
     auto it = world_.spawns.find(m.buyer_id);
-    if (it != world_.spawns.end() && it->second.buyer && state_ == ConnectionState::InZone)
+    if (it != world_.spawns.end() && it->second.buyer && in_zone_before_exit())
         send_zone(encode_barter_inspect(kBuyerInspectEnd, m.buyer_id));
     m = game::BarterMerchantState{};
 }
@@ -1241,7 +1245,7 @@ void GameConnection::barter_merchant_sell(std::uint32_t quantity) {
     // The dialog's answer (WndNotification 0x24): a pending sale, OP_BuyerItems 9 with method 0, the buyer's spawn id
     // and the line as the buyer sent it, the quantity at +0x170; Sell is disabled until the next refresh.
     auto& m = barter_merchant_;
-    if (m.buyer_id == 0 || state_ != ConnectionState::InZone) return;
+    if (m.buyer_id == 0 || !in_zone_before_exit()) return;
     for (const auto& l : m.lines) {
         if (l.slot != m.selected_slot) continue;
         if (refuse_kept_id(l.item_id, "sell")) return;
@@ -1260,7 +1264,7 @@ void GameConnection::barter_merchant_sell(std::uint32_t quantity) {
 void GameConnection::barter_merchant_inspect(int compensation, bool shift) {
     // A right click on DetailList: OP_Barter 0x0f for the selected line's compensation item.
     auto& m = barter_merchant_;
-    if (m.buyer_id == 0 || state_ != ConnectionState::InZone) return;
+    if (m.buyer_id == 0 || !in_zone_before_exit()) return;
     for (const auto& l : m.lines) {
         if (l.slot != m.selected_slot) continue;
         if (compensation < 0 || compensation >= static_cast<int>(l.trade_items.size())) return;
@@ -1317,7 +1321,7 @@ void GameConnection::set_barter_search_open(bool open) {
     s.selected = s.detail_sel = s.sale_line = -1;
     s.lines.clear();
     s.inventory = game::barter_search_inventory(inventory_, 0);
-    if (!s.first_open_sent && state_ == ConnectionState::InZone) {
+    if (!s.first_open_sent && in_zone_before_exit()) {
         s.first_open_sent = true;
         send_zone(encode_barter_action(kBarterOpenWindow));
     }
@@ -1327,7 +1331,7 @@ void GameConnection::barter_search(const std::string& text) {
     // Send_OP_Barter_0062bc90: the window shown, the edit set to the text, OP_Barter 1 with the time as the
     // transaction id and the combo's choice (a buyer's character id, or the scope 1 for "Local Barterers"), the
     // selection and the matches cleared.
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     auto& s = barter_search_;
     if (!s.open) set_barter_search_open(true);
     s.text = text.substr(0, 63);
@@ -1397,7 +1401,7 @@ void GameConnection::barter_search_sell(std::uint32_t quantity) {
     // sub_0062cf70: at most 20, the quantity on hand (else the failure text), a pending sale, OP_BuyerItems 9 with
     // method 1 (the buyer's zone is this one) or 2, the line's buyer spawn and character ids and the whole line.
     auto& s = barter_search_;
-    if (s.sale_line < 0 || s.sale_line >= static_cast<int>(s.lines.size()) || state_ != ConnectionState::InZone) return;
+    if (s.sale_line < 0 || s.sale_line >= static_cast<int>(s.lines.size()) || !in_zone_before_exit()) return;
     quantity = std::min<std::uint32_t>(quantity, game::kMaxSaleQuantity);
     const auto& l = s.lines[static_cast<std::size_t>(s.sale_line)];
     if (refuse_kept_id(l.item_id, "sell")) return;
@@ -1425,7 +1429,7 @@ void GameConnection::barter_search_inspect(int compensation, bool shift) {
     // Send_OP_Barter_0062b200: OP_Barter 0x0f for the selected line's item (-1) or a compensation item; the buyer by
     // spawn id when the line's zone is this one, else by character id.
     auto& s = barter_search_;
-    if (s.selected < 0 || s.selected >= static_cast<int>(s.lines.size()) || state_ != ConnectionState::InZone) return;
+    if (s.selected < 0 || s.selected >= static_cast<int>(s.lines.size()) || !in_zone_before_exit()) return;
     const auto& l = s.lines[static_cast<std::size_t>(s.selected)];
     BarterItemInspect v;
     v.buyer = l.zone == zone_id() ? l.buyer_spawn_id : l.buyer_id;
@@ -1442,13 +1446,13 @@ void GameConnection::barter_search_inspect(int compensation, bool shift) {
 void GameConnection::barter_search_greeting() {
     // GreetingButton: OP_Barter {0x14, the line's buyer character id}.
     auto& s = barter_search_;
-    if (s.selected < 0 || s.selected >= static_cast<int>(s.lines.size()) || state_ != ConnectionState::InZone) return;
+    if (s.selected < 0 || s.selected >= static_cast<int>(s.lines.size()) || !in_zone_before_exit()) return;
     send_zone(encode_buyer_greeting(s.lines[static_cast<std::size_t>(s.selected)].buyer_id));
 }
 
 void GameConnection::barter_search_welcome() {
     // WelcomeButton: OP_Barter {0x11}.
-    if (state_ == ConnectionState::InZone) send_zone(encode_barter_action(kBarterWelcomeMessage));
+    if (in_zone_before_exit()) send_zone(encode_barter_action(kBarterWelcomeMessage));
 }
 
 void GameConnection::barter_search_find() {

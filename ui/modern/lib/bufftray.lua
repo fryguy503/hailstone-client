@@ -136,8 +136,13 @@ local function textAt(x, y, text, color, px, alpha, align, fixed, shadow)
 end
 
 local live, liveWithPresentation = {}, {}
+-- The tray is hidden: its next read starts its records' durations afresh (tray.LiveItems' consecutive).
+local function forgetLive(window)
+  if live[window] then live[window].frame = nil end
+  if liveWithPresentation[window] then liveWithPresentation[window].frame = nil end
+end
 function tray.LiveItems(window, modernCounters)
-  local frame = ui.GetFrameCount()
+  local frame = ui.MemoFrame()
   local sources = modernCounters and liveWithPresentation or live
   local otherSources = modernCounters and live or liveWithPresentation
   local source = sources[window]
@@ -146,8 +151,11 @@ function tray.LiveItems(window, modernCounters)
     source = { records = {}, items = {} }
     sources[window] = source
   end
-  -- After a period without reads, the same spell may be a new application in the same slot.
-  local consecutive = source.frame == frame - 1
+  -- After a period without reads, the same spell may be a new application in the same slot. A cached HUD keeps the
+  -- tray between its timed redraws, so the last read may be frames back: still consecutive unless the tray was hidden
+  -- since (forgetLive, from its showOverride, which runs on every live draw).
+  local consecutive = source.frame ~= nil
+  local stateRev = ui.StateRevision and ui.StateRevision() or 0 -- (the decals read again after it moves)
   local other = otherSources[window]
   local sameFrame = other and other.frame == frame and other.records
   local items, count = source.items, 0
@@ -164,11 +172,17 @@ function tray.LiveItems(window, modernCounters)
         source.records[slot] = b
       end
       -- Both presentations use the same decal. Each still reads its own counters and duration.
-      if prior and prior.spell == spell then
+      -- Read once per spell in the slot (and again after ui.Invalidate, a setting or an action: ui.StateRevision):
+      -- the decal changes only with the spell, and hs.ChildArt counts as moving with the player (another window's art
+      -- turns with it), which would draw the tray on every step.
+      if b.artSpell == spell and b.artRev == stateRev then -- (as read)
+      elseif prior and prior.spell == spell and prior.artRev == stateRev then
         b.tex, b.u0, b.v0, b.u1, b.v1 = prior.tex, prior.u0, prior.v0, prior.u1, prior.v1
+        b.artSpell, b.artRev = spell, stateRev
       else
         local tex, u0, v0, u1, v1 = API.windows.ChildArt(window, id, "decal")
         b.tex, b.u0, b.v0, b.u1, b.v1 = type(tex) == "userdata" and tex or nil, u0, v0, u1, v1
+        b.artSpell, b.artRev = spell, stateRev
       end
       -- Server corrections and differing duration bonuses can outlast a locally calculated spell duration.
       b.totalMs = math.max(consecutive and b.spell == spell and b.totalMs or 0, ms or 0, totalMs or 0)
@@ -879,7 +893,7 @@ function tray.Register(name, window)
   local demoConfig
   local movedX, movedY -- a fixed-anchor tray's offsets while it is dragged, saved once the mouse is let go
   local function collect()
-    local now = ui.GetFrameCount()
+    local now = ui.MemoFrame()
     if now == frame then return end
     frame = now
     local scale = hud.WindowScale(window)
@@ -928,12 +942,14 @@ function tray.Register(name, window)
       movedX, movedY = nil, nil
       if c then save({offsetX = x, offsetY = y}) end
     end
-    if not shown then return false end
+    if not shown then forgetLive(window); return false end
     c, custom = Config.Live(window)
     resizing()
     if arranging then return true end
     local ctx = c.combatOnly and API.hotbars.Context(context)
-    return c.show and not (ctx and not ctx.combat)
+    local show = c.show and not (ctx and not ctx.combat)
+    if not show then forgetLive(window) end
+    return show
   end
   function win.hideWhen()
     if not c.hideEmpty then return false end

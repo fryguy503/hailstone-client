@@ -220,7 +220,11 @@ void push(lua_State* L, Cursor& c) {
     case kNumber: {
         double d = 0;
         c.f64(d);
-        lua_pushnumber(L, static_cast<lua_Number>(d));
+        // A whole number (within 2^53, where a double holds every one) as a Lua integer: MQ's LuaJIT has no integer
+        // subtype, so 3.0 and 3 are one value there and print as 3; in Lua 5.5 a float 3.0 prints as "3.0", which
+        // breaks what MQ's scripts make of it (lazbis's InvSlot(slot) took "13.0" for no slot, the charm).
+        if (std::trunc(d) == d && std::fabs(d) <= 9007199254740992.0) lua_pushinteger(L, static_cast<lua_Integer>(d));
+        else lua_pushnumber(L, static_cast<lua_Number>(d));
         return;
     }
     case kBoolean: {

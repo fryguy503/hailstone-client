@@ -141,17 +141,55 @@ vec3 probe_light(vec4 probe, float baked, out float sky_share) {
 // ---- A texture pack's maps (tools/texpack) ----
 
 // The normal of a normal map texel `xy` (BC5, -1..1, green toward +v) on the surface of normal `n` at `world`,
-// texture coordinates `uv`: on a frame built from their screen derivatives, as the meshes have no tangents (Schüler,
+// texture coordinates `uv`: on a frame built from their screen derivatives, for a mesh without tangents (Schüler,
 // "Normal Mapping Without Precomputed Tangents"). PACK_NORMAL takes the derivatives (fragment shaders only; this file
 // is in the vertex shaders too); use it where the whole quad takes the same branch.
+//
+// Schüler's frame is the gradients of u and v times the signed area dot(dp1, cross(dp2, n)), which is positive where
+// the window's y runs up (OpenGL). Vulkan's runs down, so a surface facing the camera has a negative area and the
+// frame came out as -u, -v: every normal map turned half round, its bumps lit as dents. frame_side gives the sign
+// that puts it back on +u, +v, as the meshes' tangents (assets/mesh_tangents.h) have it.
+float frame_side(vec3 dp1, vec3 dp2, vec3 n) {
+    return dot(dp1, cross(dp2, n)) < 0.0 ? -1.0 : 1.0;
+}
 #define PACK_NORMAL(n, world, uv, xy) pack_normal(n, dFdx(world), dFdy(world), dFdx(uv), dFdy(uv), xy)
 vec3 pack_normal(vec3 n, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec2 xy) {
     vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
     vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-    float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
+    float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-20)) * frame_side(dp1, dp2, n);
     float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
     vec3 m = t * scale * xy.x + b * scale * xy.y + n * z;
+    float len = length(m);
+    return len > 1e-6 ? m / len : n;
+}
+
+// ---- Mesh tangents (assets/mesh_tangents.h) ----
+
+// The tangent frame a mesh's vertices carry, at a pixel of normal `n`: `tangent` interpolated (xyz the texture's u
+// direction, w its handedness, +1 or -1). False where the triangle has none: one of its vertices has none (w 0, so
+// the interpolated |w| falls under 1) or it lies along the normal. The bitangent runs along +v.
+bool tangent_frame(vec3 n, vec4 tangent, out vec3 t, out vec3 b) {
+    t = vec3(0.0);
+    b = vec3(0.0);
+    if (abs(tangent.w) < 0.99) return false;
+    vec3 along = tangent.xyz - n * dot(n, tangent.xyz);
+    float l2 = dot(along, along);
+    if (!(l2 > 1e-8)) return false;
+    t = along * inversesqrt(l2);
+    b = cross(n, t) * sign(tangent.w);
+    return true;
+}
+
+// A texture pack's normal map texel `xy` on the vertices' tangent frame where the triangle has one, else on the
+// screen derivatives' (pack_normal). The derivatives are taken either way, outside the branch.
+#define PACK_NORMAL_T(n, tangent, world, uv, xy) \
+    pack_normal_t(n, tangent, dFdx(world), dFdy(world), dFdx(uv), dFdy(uv), xy)
+vec3 pack_normal_t(vec3 n, vec4 tangent, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, vec2 xy) {
+    vec3 t, b;
+    if (!tangent_frame(n, tangent, t, b)) return pack_normal(n, dp1, dp2, duv1, duv2, xy);
+    float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    vec3 m = t * xy.x + b * xy.y + n * z;
     float len = length(m);
     return len > 1e-6 ? m / len : n;
 }
@@ -435,6 +473,16 @@ vec3 instance_point(vec3 p, vec4 row0, vec4 row1, vec4 row2) {
 vec3 instance_normal(vec3 n, vec4 row0, vec4 row1, vec4 row2) {
     vec3 m = vec3(dot(row0.xyz, n), dot(row1.xyz, n), dot(row2.xyz, n));
     return dot(m, m) > 0.0 ? normalize(m) : n;
+}
+// A tangent (assets/mesh_tangents.h) through an instance's placement: its direction by the placement's own rows (not
+// the normal's), its handedness turned where the placement mirrors. None stays none.
+vec4 instance_tangent(vec4 t, vec4 row0, vec4 row1, vec4 row2) {
+    if (abs(t.w) < 0.5) return vec4(0.0);
+    vec3 d = vec3(dot(row0.xyz, t.xyz), dot(row1.xyz, t.xyz), dot(row2.xyz, t.xyz));
+    float l2 = dot(d, d);
+    if (!(l2 > 0.0)) return vec4(0.0);
+    float det = dot(row0.xyz, cross(row1.xyz, row2.xyz));
+    return vec4(d * inversesqrt(l2), det < 0.0 ? -t.w : t.w);
 }
 vec4 instance_sway(vec4 sway, vec4 row0, vec4 row1, float scale) {
     return vec4(sway.xy + vec2(row0.w, row1.w), sway.zw * scale);

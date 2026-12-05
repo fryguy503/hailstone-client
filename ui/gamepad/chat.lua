@@ -15,9 +15,11 @@ local C = T.C
 S.LINK = C.chatLink -- (this copy of stml: chat links in the colour made for the chat's page)
 local CHAT_GROUP_LINK = 1003
 local CHAT_GROUP_TAG = '^<c "#%x+"><a WndNotify="' .. CHAT_GROUP_LINK .. ',(%d+)">'
+local CHAT_TIMESTAMP = '^<c "#%x+">%b[] </c>()'
 
 local function parsed(raw)
-  local group = raw:match(CHAT_GROUP_TAG)
+  local start = raw:byte(14) == 91 and raw:match(CHAT_TIMESTAMP) or 1 -- '[' after the first colour tag
+  local group = raw:match(CHAT_GROUP_TAG, start)
   if not group then return S.parse(raw, C.chatText) end
   local summary, notices = raw:match("^([^\n]*)\n?(.*)$")
   local line = S.parse(summary, C.chatText, true)
@@ -38,7 +40,7 @@ local function lines(slot)
     c = { version = -1, lines = {}, display = {} }
     cache[slot] = c
   end
-  local version, raw, reset, count = API.chat.Text(slot, c.version, false, false, true, true)
+  local version, raw, reset, count = API.chat.Text(slot, c.version, false, nil, true, true, true)
   if version and raw and version ~= c.version then
     c.version, c.changed = version, ui.GetTime()
     if reset then c.lines = {} end

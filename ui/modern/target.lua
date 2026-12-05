@@ -61,7 +61,7 @@ local custom, geometry
 -- switch between two of one name keeps the trail.)
 local lastName = ""
 local function readName()
-  local f = ui.GetFrameCount()
+  local f = ui.MemoFrame()
   if f == nameFrame then return end
   nameFrame = f
   name = API.character.Label(28) or ""
@@ -72,7 +72,7 @@ local function readName()
   end
 end
 local function read()
-  local f = ui.GetFrameCount()
+  local f = ui.MemoFrame()
   if f == frame then return end
   frame = f
   readName()

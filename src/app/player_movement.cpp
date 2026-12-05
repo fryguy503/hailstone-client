@@ -32,7 +32,7 @@ bool can_turn_controlled_actor(const net::GameConnection& conn) {
     // ProcessControls (0x52bbd0): the local PC's CharacterBase status (+0xfc, tested at 0x52bbe7) blocks, whoever
     // is in control.
     const auto& status = conn.player_status();
-    if (conn.stunned() || status.owner_status > 0) return false;
+    if (conn.server_frozen() || conn.stunned() || status.owner_status > 0) return false;
     std::uint32_t stand = status.stand_state;
     if (const auto eye_id = conn.eye_id()) {
         // It reads pinstControlledPlayer's StandState, so the Eye's posture counts and the owner's does not.
@@ -510,6 +510,7 @@ void PlayerMovement::floor_test(const MoveWorld* world, float floor_offset) {
 
 void PlayerMovement::reset(const glm::vec3& feet, float yaw) {
     ctl_.reset(feet, game::yaw_to_heading(yaw));
+    fling_.reset();
     fly_ = {};
     last_second_ = 0;
     last_step_ = 0;
@@ -600,6 +601,12 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     ctl_.body.mount_race = mount && game::is_mount_race(mount->race);
     const net::PlayerProfile* prof = conn.profile() ? &*conn.profile() : nullptr;
     const net::PlayerStatus& st = conn.player_status();
+    if (st.dead || conn.server_frozen() || eye) {
+        fling_.reset();
+    } else if (auto launch = conn.take_local_fling()) {
+        fling_ = launch;
+        body.velocity = launch->velocity;
+    }
     if (!eye && conn.drunkenness_motion_updates() != drunkenness_motion_updates_) {
         drunkenness_motion_updates_ = conn.drunkenness_motion_updates();
         mech::update_drunken_motion(body, drunken_motion_, conn.drunkenness(), !mount);
@@ -615,6 +622,7 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     if (conn.speed_stops() != speed_stops_) {
         body.speed_run = 0.0f;
         if (st.owner_status == 3) body.velocity = glm::vec3(0.0f);
+        if (conn.server_frozen()) body.velocity.x = body.velocity.y = 0.0f;
     }
     if (conn.turn_stops() != turn_stops_) body.speed_heading = 0.0f;
     // StunMe's lean: the turn rate 32, which turns the stunned player until it can move again.
@@ -738,11 +746,12 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     // Max_Endurance (virtual +0x28) as a server's client patch answers it (the NMS patch: the server's value)
     if (character && character->sheet().vitals.max_endurance) ch.max_endurance = character->max_endurance();
     ch.dead = st.dead;
-    ch.frozen = conn.sitting() || st.dead || conn.stunned();
+    ch.frozen = conn.server_frozen() || conn.sitting() || st.dead || conn.stunned();
     ch.interface_locked = conn.interface_locked();
     if (local_passive) ch.interface_locked = true; // the local body still falls, swims and takes environment damage
     if (eye) {
-        ch.frozen = conn.stunned() || st.owner_status > 0 || (cp && cp->stand_state == net::kStandFreeze);
+        ch.frozen = conn.server_frozen() || conn.stunned() || st.owner_status > 0 ||
+                    (cp && cp->stand_state == net::kStandFreeze);
         ch.weight_factor = 1.0f;
     }
     // PlayerZoneClient's Sneak flag: the server's SpawnAppearance 15 (Handle_OP_SpawnAppearance), kept by the
@@ -814,7 +823,7 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     last_ch_ = ch;
     last_facts_ = facts;
     mech::ControlEvents ev;
-    if (at_helm_) {
+    if (at_helm_ || fling_) {
         auto& cs = ctl_.controls_state();
         const mech::ControlKeys held = cs.keys;
         const std::uint8_t autorun = cs.autorun;
@@ -823,6 +832,11 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
         cs.autorun = 0;
         ci.forward = ci.back = ci.turn_left = ci.turn_right = ci.strafe_left = ci.strafe_right = false;
         ci.both_buttons = false;
+        if (fling_) {
+            cs.jump_key = 0;
+            ci.jump = false;
+            ci.follow_swim.reset();
+        }
         ev = ctl_.controls(ci, ch, now);
         cs.keys = held;
         cs.autorun = autorun;
@@ -877,8 +891,19 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     // Step measures whole milliseconds since its last run; on the game clock, its step (16 or 17 ms, whatever time a
     // dropped stretch after a hitch took).
     if (last_step_ == 0) last_step_ = now - static_cast<std::uint32_t>(elapsed_ms);
-    ctl_.step(env, static_cast<float>(step_ms ? step_ms : now - last_step_), ch, hover_floor, ci.follow_swim);
-    if (!eye && !mount) mech::apply_drunken_motion(body, drunken_motion_);
+    const float physics_ms = static_cast<float>(step_ms ? step_ms : now - last_step_);
+    const bool airborne = fling_.has_value();
+    const bool ghost_step = airborne && !fling_->collision;
+    if (airborne) {
+        body.feet += game::step_fling(*fling_, physics_ms);
+        body.velocity = fling_->velocity;
+        body.speed_run = 0.0f;
+    } else {
+        ctl_.step(env, physics_ms, ch, hover_floor, ci.follow_swim);
+        if (!eye && !mount && !conn.server_frozen()) mech::apply_drunken_motion(body, drunken_motion_);
+    }
+    if (cp && !cp->physics_effects.empty() && !st.dead && !conn.server_frozen())
+        body.feet += conn.physics_effect_offset(cp->id) * (std::clamp(physics_ms, 0.0f, 250.0f) * 0.02f);
     last_step_ = now;
 
     // The landing check (PlayerZoneClient_LandingAndFallCheck, PlayerClient
@@ -888,7 +913,7 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     std::optional<float> floor;
     if (!world || !world->collision_loaded()) floor = from.z; // no scenery: a flat plane
     else floor = floor_;
-    if (floor) {
+    if (floor && !ghost_step) {
         mech::FallDamageInput fall;
         fall.carried = carried;
         fall.safe_fall_adjusted = facts.safe_fall_adjusted; // GetAdjustedSkill(39)
@@ -896,6 +921,8 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
         fall.spa228 = facts.spa228;
         // The zone's no-fall-damage flag (0xddfc6e) comes from OP_NewZone.
         if (const auto& z = conn.zone_info()) fall.no_fall_damage_zone = z->fall_damage_off != 0;
+        const bool suppress_fall = fling_ && fling_->no_fall_damage;
+        if (suppress_fall) fall.no_fall_damage_zone = true;
         // dmg -= dmg * h / (h + 1000) with h = heroic AGI
         // (CharacterZoneClient_ApplyFallDamage @0x45ac60).
         fall.heroic_agi_bonus = facts.heroic_agi;
@@ -904,12 +931,17 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
         out.landed = land.landed;
         out.land_sound = land.land_sound;
         if (land.landed) out.landing_speed = vz;
+        if (fling_ && land.landed && vz <= 0.0f) {
+            conn.report_fling_landing();
+            fling_.reset();
+            body.velocity.x = body.velocity.y = 0.0f;
+        }
         // A ridden mount lands as the controlled spawn: IHaveFallen does nothing for a spawn without a PcClient.
-        if (land.fell && !mount && !eye) out.fall_damage = land.damage.damage;
-        if (land.damage.safe_fall_used && !mount && !eye) conn.report_safe_fall();
+        if (land.fell && !mount && !eye && !suppress_fall) out.fall_damage = land.damage.damage;
+        if (land.damage.safe_fall_used && !mount && !eye && !suppress_fall) conn.report_safe_fall();
         if (land.damage.damage > 0 && !mount && !eye)
             conn.report_env_damage(static_cast<std::uint32_t>(land.damage.damage), mech::kEnvDamageFalling);
-    } else {
+    } else if (!ghost_step) {
         // Nothing below (outside the zone's geometry): hold the height.
         body.feet.z = from.z;
         body.velocity.z = 0.0f;
@@ -964,7 +996,12 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     bool kept_move = false;
     pc.kept_move = &kept_move;
     const float speed_z = cs.physics[5];
-    mech::CollisionMove cm = mech::do_collision_movement(cs, target, pc);
+    mech::CollisionMove cm;
+    if (ghost_step && (!world || world->in_world(to_glm(target) + glm::vec3(0, 0, height)))) {
+        actor_ = to_glm(target);
+    } else {
+        cm = mech::do_collision_movement(cs, target, pc);
+    }
     // Hailstone (a deliberate difference; docs/mechanics.md "Held in the air"): a body in the air that the collision
     // pass holds where it was (a move under 0.01, as at a jump's top) keeps its SpeedZ instead of losing it. Above
     // about 126 frames a second gravity alone cannot make a move of 0.01 in one frame (0.4 x dt^2), so the
@@ -989,6 +1026,19 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
                                                                            cs.physics[2] + height}))));
     body.feet = glm::vec3(cs.physics[0], cs.physics[1], cs.physics[2] - floor_offset);
     body.velocity = glm::vec3(cs.physics[3], cs.physics[4], cs.physics[5]);
+    if (fling_) {
+        fling_->velocity = body.velocity;
+        if (ghost_step && fling_->remaining_ms <= 0.0f) {
+            // Restore the normal sweep so an airborne endpoint can still land and report once.
+            fling_->collision = true;
+            fling_->remaining_ms = game::FlingMotion::kCollisionTimeMs;
+            fling_->velocity.x = fling_->velocity.y = 0.0f;
+            body.velocity = fling_->velocity;
+        } else if (cm.early || fling_->remaining_ms <= 0.0f) {
+            fling_.reset();
+            body.velocity.x = body.velocity.y = 0.0f;
+        }
+    }
     body.colliding_type = cs.colliding_type;
     if (stood_up) {
         ctl_.crouching = false;
@@ -1001,7 +1051,8 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     // whose step would take it off the deck over a drop (no deck of that vehicle under it, the floor more than
     // kRailDrop below) stays where the deck carried it. A jump, swimming or levitating goes over; a still boat
     // (alongside a dock) has none, and a dock at the deck's height is stepped onto.
-    const bool walking = !ev.jumped && from.z <= hover_floor + 0.05f && body.fly_mode == mech::FlyMode::Ground &&
+    const bool walking = !airborne && !ev.jumped && from.z <= hover_floor + 0.05f &&
+                         body.fly_mode == mech::FlyMode::Ground &&
                          body.body_wet == 0;
     if (moving_deck && walking && standing_on_ != moving_deck && floor_ < from.z - game::kRailDrop) {
         body.feet = from;

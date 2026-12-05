@@ -174,7 +174,7 @@ end
 -- What the bars' settings are read from (the pack's settings, the character's UI.ini, the paging rules) moves the
 -- host's settings revision, so they are read again only after a change, not every frame. A host without it: each frame.
 local function settingsRevision()
-  return API.hotbars.SettingsRevision and API.hotbars.SettingsRevision() or ui.GetFrameCount()
+  return API.hotbars.SettingsRevision and API.hotbars.SettingsRevision() or ui.MemoFrame()
 end
 
 local function live(index)

@@ -667,12 +667,10 @@ function A.DrawRouteBanner(x0, y0, x1, s, onWorld)
 end
 
 -- The exit to a zone in your zone (hs.ZoneExits), or nil.
-local exitsCache = { frame = -1, list = {} }
-local function exits()
-  local f = ui.GetFrameCount()
-  if exitsCache.frame ~= f then exitsCache.frame, exitsCache.list = f, API.map.ZoneExits and API.map.ZoneExits() or {} end
-  return exitsCache.list
-end
+local shared = dofile("lib/frame_shared.lua")
+local EXITS = {}
+local function readExits() return API.map.ZoneExits and API.map.ZoneExits() or {} end
+local function exits() return shared(EXITS, readExits) end
 function A.ExitTo(short)
   for _, e in ipairs(exits()) do
     if e.zone:lower() == short:lower() then return e end

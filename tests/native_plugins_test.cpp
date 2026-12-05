@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "core/frame_sections.h"
+#include "core/ui_revision.h"
 #include "core/sha256.h"
 #include "core/binary_measurement.h"
 #include "net/item_packets.h"
@@ -239,8 +240,9 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, ui_font) == 1024 &&
                offsetof(PluginHostApi, addon_version) == 1032 &&
                offsetof(PluginHostApi, frame_section) == 1040 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1048 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1056));
+               offsetof(PluginHostApi, request_ui_refresh) == 1048 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1056 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1064));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -1760,6 +1762,60 @@ TEST_CASE("native plugins: frame_section charges a plugin's parts to rows of its
     CHECK(rows.count("Plugin HostProbe/part31") == 0);
     CHECK(rows["Plugin HostProbe/(more)"] == doctest::Approx(0.5f)); // part31 and part32
     CHECK(fsec::kind_of("Plugin HostProbe/alpha") == fsec::Kind::Plugin);
+}
+
+TEST_CASE("native plugins: request_ui_refresh asks the HUD to repaint by then, on the client's thread, with 'ui'") {
+    using Clock = std::chrono::steady_clock;
+    {
+        Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+        h.approve(plugin::kCapCommands); // no 'ui': refused
+        REQUIRE(h.plugins->load("HostProbe"));
+        core::ui_revision::refresh_done(Clock::now() + std::chrono::hours(1)); // (none pending)
+        h.run("/proberefresh 0");
+        CHECK(h.printed_line("[Probe] refresh: 0, thread 0"));
+        CHECK_FALSE(core::ui_revision::refresh_due(Clock::now()));
+    }
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands | plugin::kCapUi);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/proberefresh 5000");
+    CHECK(h.printed_line("[Probe] refresh: 1, thread 0")); // (another thread: nothing)
+    CHECK_FALSE(core::ui_revision::refresh_due(Clock::now()));
+    CHECK(core::ui_revision::refresh_due(Clock::now() + std::chrono::seconds(6)));
+    h.run("/proberefresh 0"); // the earliest wins
+    CHECK(core::ui_revision::refresh_due(Clock::now()));
+    core::ui_revision::refresh_done(Clock::now()); // painted: met
+    CHECK_FALSE(core::ui_revision::refresh_due(Clock::now() + std::chrono::seconds(6)));
+    // A plugin re-arming from its draw callback: the paint meets the due request before the callbacks run
+    // (ClientApp::run), so the next one is kept, on every paint, with nothing else asking.
+    for (int paint = 0; paint < 3; ++paint) {
+        h.run("/proberefresh 0");
+        const auto at = Clock::now();
+        REQUIRE(core::ui_revision::refresh_due(at));
+        core::ui_revision::refresh_done(at); // (the paint, then its callbacks)
+        h.run("/proberefresh 250");
+        CHECK_FALSE(core::ui_revision::refresh_due(at));
+        CHECK(core::ui_revision::refresh_due(Clock::now() + std::chrono::milliseconds(300)));
+        core::ui_revision::refresh_done(Clock::now() + std::chrono::hours(1)); // (the next paint met it)
+    }
+}
+
+// A plugin with OnUpdateImGui that has not asked for a timed repaint keeps every routine refresh painting (its callback
+// may open a window from one call to the next); one that asks has opted in to the skipped refreshes.
+TEST_CASE("native plugins: OnUpdateImGui draws every refresh until the plugin asks for timed repaints") {
+    {
+        Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+        h.approve(plugin::kCapCommands); // no 'ui': its OnUpdateImGui does not run
+        REQUIRE(h.plugins->load("HostProbe"));
+        CHECK_FALSE(h.plugins->draws_every_refresh());
+    }
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands | plugin::kCapUi);
+    REQUIRE(h.plugins->load("HostProbe"));
+    CHECK(h.plugins->draws_every_refresh());
+    h.run("/proberefresh 250");
+    CHECK_FALSE(h.plugins->draws_every_refresh());
+    core::ui_revision::refresh_done(std::chrono::steady_clock::now() + std::chrono::hours(1)); // (none left pending)
 }
 
 TEST_CASE("native plugins: write_chat_group writes bounded local chat without chat permission") {

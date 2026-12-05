@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <sstream>
 
 #include <imgui.h>
@@ -16,8 +17,10 @@
 #include "lua_ui_api_mock.h"
 
 #include "app/chat_context_menu.h"
+#include "app/chat_tabs.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
+#include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "game/chat_windows.h"
 #include "game/combat.h"
@@ -1130,6 +1133,26 @@ TEST_CASE("Chat windows: the chat keys fill the active window's input (TELL, CMD
         REQUIRE(submitted.size() >= 3);
         CHECK(std::vector<std::string>(submitted.end() - 3, submitted.end()) ==
               std::vector<std::string>{":waves", "'hi", "/gsay inc"});
+
+        // Left untaken as the session ends: a page and a focus request.
+        app::chat_page_key(1);
+        app::tell_key();
+    }
+    {
+        // The next session's chat does not get them.
+        net::GameConnection conn(game);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        CHECK(lua.run("local t, r = hs.ChatTakeFocus(1, 'typed'); return tostring(t) .. '|' .. tostring(r)") ==
+              "nil|nil");
+        CHECK(lua.run("return hs.ChatPage(1)") == "nil");
     }
     ImGui::DestroyContext(ctx);
 }
@@ -1393,6 +1416,100 @@ TEST_CASE("Chat windows: emote echoes from add-on commands are emotes, not the a
     CHECK_FALSE(observed.back().from_code);
 }
 
+TEST_CASE("Chat windows: managed player formatting preserves legacy text and follows the tab") {
+    test::ScratchDir scratch("chat_managed_formatting");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game_dir(dir / "game");
+    net::GameConnection conn(game_dir);
+    const auto ui_path = dir / "UI_Test_Server.ini";
+    app::chat_tabs::Formatting edited;
+    edited.tags = app::chat_tabs::ChannelTags::Short;
+    edited.class_label = app::chat_tabs::ClassLabel::Abbreviation;
+    edited.class_color = true;
+    edited.show_level = true;
+    edited.mentions = true;
+    edited.stamp_color = 0x1099c9;
+    int tab = 0;
+    int window = 0;
+    {
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game_dir;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", ui_path, {});
+        Lua lua(api);
+        tab = app::chat_tabs::new_tab(1, "Guild");
+        REQUIRE(tab > 1);
+        CHECK(app::chat_tabs::formatting(tab) == app::chat_tabs::Formatting{});
+        lua.run(std::format("hs.ChatSetFilter(1, {}, true)", game::chat_channel_of_color(259)));
+        ChatPresentation mira;
+        mira.channel = 0;
+        mira.speaker = "Mira";
+        mira.body = "Alden, bring a map <please>.";
+        mira.class_id = 2;
+        mira.level = 65;
+        mira.mention = "Alden";
+        const std::string original = "Mira tells the guild, 'Alden, bring a map <please>.'";
+        view.add(ui::ChatChannel::Guild, original, 0, 259, "Mira", false, -1, mira);
+        view.lines.back().time = 1740000000;
+        CHECK(lua.run("old = hs.ChatText(1,nil,true,nil,true,true,true); return old ~= nil") == "true");
+        REQUIRE(app::chat_tabs::set_formatting(tab, edited));
+        REQUIRE(app::chat_tabs::set_timestamps(tab, "24h-minutes"));
+        CHECK(app::chat_tabs::formatting(1) == app::chat_tabs::Formatting{});
+        CHECK(lua.run(R"lua(
+local v, rows, reset = hs.ChatText(1,old,true,nil,true,true,true)
+local line = rows[#rows]
+return reset and v ~= old and line:find('#1099c9',1,true) ~= nil
+   and line:find('[G] [65 CLR] <a WndNotify="1001,Mira" Color="#e9d1a8">Mira</a>',1,true) ~= nil
+   and line:find('<c "#ffcf70" Bg="#614721">Alden</c>, bring a map',1,true) ~= nil
+   and line:find('&lt;please&gt;',1,true) ~= nil
+)lua") == "true");
+        CHECK(lua.run(R"lua(
+local _, rows = hs.ChatText(1,nil,true,false)
+return (rows[#rows]:gsub('<[^>]*>',''))
+)lua") == "Mira tells the guild, 'Alden, bring a map &lt;please&gt;.'");
+        CHECK(view.lines.back().text == original);
+
+        auto fenwick = mira;
+        fenwick.speaker = "Fenwick";
+        fenwick.body = "I will meet you at the gate.";
+        fenwick.class_id = fenwick.level = 0;
+        fenwick.mention.clear();
+        lua.run("at = hs.ChatText(1,nil,false,nil,true,true,true)");
+        view.add(ui::ChatChannel::Guild, "Fenwick tells the guild", 0, 259, "Fenwick", false, -1, fenwick);
+        CHECK(lua.run(R"lua(
+local _, rows, reset = hs.ChatText(1,at,false,nil,true,true,true)
+return not reset and #rows == 1 and rows[1]:find('[G] Fenwick: I will meet you at the gate.',1,true) ~= nil
+)lua") == "true");
+        window = app::chat_tabs::detach(tab);
+        REQUIRE(window > 1);
+        CHECK(app::chat_tabs::formatting(tab) == edited);
+        CHECK(app::chat_tabs::timestamps(tab) == "24h-minutes");
+        api.save_layout();
+    }
+    {
+        app::UiHost host;
+        host.game = &game_dir;
+        host.conn = &conn;
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", ui_path, {});
+        CHECK(app::chat_tabs::group_of(tab) == window);
+        CHECK(app::chat_tabs::formatting(tab) == edited);
+        CHECK(app::chat_tabs::timestamps(tab) == "24h-minutes");
+        CHECK(app::chat_tabs::formatting(1) == app::chat_tabs::Formatting{});
+        const auto preview = app::chat_tabs::formatting_preview(tab);
+        REQUIRE(preview.size() == 4);
+        CHECK(preview[0].find("#1099c9") != std::string::npos);
+        CHECK(preview[2].find("Fenwick:") != std::string::npos);
+        CHECK(preview[3].find("[65") == std::string::npos);
+    }
+}
+
 TEST_CASE("Chat windows: each tab keeps its own timestamp format; one without follows the old shared setting") {
     ImGuiContext* ctx = ImGui::CreateContext();
     test::ScratchDir scratch("chat_tab_timestamps");
@@ -1649,6 +1766,104 @@ TEST_CASE("Chat windows: hs.ChatTextFilters and its setters edit /filter name's 
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat Window Manager edits logical tabs without taking a chat strip's selection") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    hailstone::test::ScratchDir scratch("chat_manager_view");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    mq::ChatTextFilters text_filters;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    host.chat_text_filters = &text_filters;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    CHECK(lua.run(R"lua(
+local c = hs.UI.chat
+local rev, state = c.ManagerState()
+assert(state.windows[1].main and state.tabs[1].main)
+assert(select("#", c.ManagerState(rev, state)) == 1)
+local main = state.windows[1]
+local ok, slot, serial = c.ManagerAction("new-tab", main.slot, main.serial, "Guild")
+assert(ok and slot == 2 and serial > 0)
+local nextRev, reused = c.ManagerState(rev, state)
+assert(nextRev ~= rev and rawequal(reused, state) and state.tabs[slot].name == "Guild")
+assert(state.windows[1].selected == slot and state.windows[1].tabs[2] == slot)
+local _, available = c.ManagerFilters(slot, serial, 0, "")
+local guildId = 4
+local function has(items, id)
+    for _, item in ipairs(items) do if item.id == id then return item end end
+end
+assert(has(available, guildId).tab == 1)
+assert(c.ManagerAction("filter", slot, serial, guildId, true))
+local receives, rest = c.ManagerFilters(slot, serial, 0, "")
+assert(has(receives, guildId).tab == slot and not has(rest, guildId))
+local mainReceives, mainRest = c.ManagerFilters(1, state.tabs[1].serial, 0, "")
+assert(not has(mainReceives, guildId) and has(mainRest, guildId).destination == "Guild")
+assert(c.ManagerAction("filter", slot, serial, guildId, false))
+local _, returned = c.ManagerFilters(slot, serial, 0, "")
+assert(has(returned, guildId).tab == 1)
+assert(not c.ManagerAction("filter", 1, state.tabs[1].serial, guildId, false))
+assert(not c.ManagerAction("rename-tab", slot, serial + 1, "Stale"))
+local empty, all = c.ManagerFilters(slot, serial, 0, "unlikely matches")
+assert(#empty == 0 and #all == 0)
+local a, b = c.ManagerFilters(slot, serial, 0, "", receives, rest)
+assert(rawequal(a, receives) and rawequal(b, rest) and #a == 0 and #b > 0)
+assert(c.ManagerAction("text-add", 0, 0, "*beams a smile at"))
+assert(c.ManagerAction("text-add", 0, 0, "You have become better at "))
+assert(c.ManagerAction("text-enabled", 0, 0, false))
+rev, state = c.ManagerState(nextRev, state)
+assert(not state.textEnabled and #state.textFilters == 2)
+assert(c.ManagerAction("text-remove", 0, 0, "You have become better at "))
+assert(c.ManagerAction("channel", slot, serial, 0))
+assert(c.ManagerAction("format-compact", slot, serial))
+local rows = c.ManagerPreview(slot, serial)
+assert(#rows == 4)
+local line = ""
+for _, run in ipairs(rows[1]) do
+    assert(type(run.color) == "number")
+    line = line .. run.text
+end
+assert(line:find("[20:41:05] [G] [65 CLR] Mira", 1, true))
+assert(c.ManagerAction("format-standard", slot, serial))
+storedRevision = select(1, c.ManagerState())
+return true
+)lua") == "true");
+    CHECK(app::chat_tabs::group(1).select);
+    CHECK(app::chat_tabs::group(1).selected == 2);
+    CHECK_FALSE(text_filters.enabled());
+    CHECK(text_filters.names() == std::vector<std::string>{"*beams a smile at"});
+    view.add(ui::ChatChannel::Say, "Ordinary chat doesn't change the manager view.");
+    CHECK(lua.run(R"lua(
+local c = hs.UI.chat
+assert(select("#", c.ManagerState(storedRevision)) == 1)
+local _, state = c.ManagerState()
+local main = state.windows[1]
+local ok, tab, serial = c.ManagerAction("new-window", 0, 0, "Combat Log")
+assert(ok and tab > 2)
+local _, state = c.ManagerState()
+local other = state.windows[2]
+assert(not other.main and state.tabs[tab].window == other.slot)
+assert(c.ManagerAction("combine-window", other.slot, other.serial, main.slot, main.serial))
+local _, state = c.ManagerState()
+assert(#state.windows == 1 and #state.windows[1].tabs == 3 and state.tabs[tab].window == main.slot)
+assert(not c.ManagerAction("close-window", main.slot, main.serial))
+assert(c.ManagerAction("close-tab", tab, serial))
+local okAgain, tabAgain, serialAgain = c.ManagerAction("new-tab", main.slot, main.serial)
+assert(okAgain and tabAgain == tab and serialAgain ~= serial)
+assert(not c.ManagerAction("close-tab", tabAgain, serial))
+return true
+)lua") == "true");
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Chat windows: a line with a route of its own goes by it, and the chat history keeps it") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir dir_scratch("chat_route_test");
@@ -1670,6 +1885,7 @@ TEST_CASE("Chat windows: a line with a route of its own goes by it, and the chat
         lua.run(kLines + std::string("_G.lines = lines"));
         check(lua, view);
         app::save_chat_history(true);
+        core::file_writer().flush(); // (the file thread writes it)
         api.save_layout(); // the second window and its channel, for the next session
     };
     session([&](Lua& lua, ui::ChatView& view) {
@@ -1737,6 +1953,69 @@ TEST_CASE("Chat windows: a routed line follows Other Messages while its own chan
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat windows: in the world the chat history appends the new lines; a camp writes it whole") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    hailstone::test::ScratchDir dir_scratch("chat_history_append_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    auto read_history = [&] {
+        core::file_writer().flush();
+        for (const auto& e : fs::recursive_directory_iterator(dir))
+            if (e.path().filename() == "chat_history.txt") {
+                std::ifstream in(e.path(), std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+        return std::string();
+    };
+    auto count = [](const std::string& text, std::string_view what) {
+        std::size_t n = 0;
+        for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;
+        return n;
+    };
+    auto session = [&](const std::function<void(ui::ChatView&)>& play) {
+        net::GameConnection conn(game);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        play(view);
+        app::save_chat_history(true);
+    };
+    session([&](ui::ChatView& view) {
+        view.add(ui::ChatChannel::Say, "first");
+        app::save_chat_history(false); // no file yet: written whole
+        view.add(ui::ChatChannel::Say, "second");
+        app::save_chat_history(false); // appended
+        app::save_chat_history(false); // nothing new: nothing written
+        const std::string text = read_history();
+        CHECK(text.starts_with("# Hailstone chat history 2\n"));
+        CHECK(count(text, "\tfirst\n") == 1);
+        CHECK(count(text, "\tsecond\n") == 1);
+    });
+    // The next session: the old lines are not appended again, only the new ones.
+    session([&](ui::ChatView& view) {
+        view.add(ui::ChatChannel::Say, "third");
+        app::save_chat_history(false);
+        const std::string text = read_history();
+        CHECK(count(text, "\tfirst\n") == 1);
+        CHECK(count(text, "\tthird\n") == 1);
+        CHECK(count(text, "chat from before") == 0);
+    });
+    const std::string text = read_history();
+    CHECK(count(text, "# Hailstone chat history 2") == 1);
+    CHECK(count(text, "\tfirst\n") == 1);
+    CHECK(count(text, "\tsecond\n") == 1);
+    CHECK(count(text, "\tthird\n") == 1);
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Chat windows: the chat history keeps times and client-message groups, and reads old formats") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir dir_scratch("chat_history_test");
@@ -1758,6 +2037,7 @@ TEST_CASE("Chat windows: the chat history keeps times and client-message groups,
         Lua lua(api);
         check(lua, view);
         app::save_chat_history(true);
+        core::file_writer().flush(); // (the file thread writes it)
     };
     const char* stamped = "local _, l = hs.ChatText(1, nil, false, true) local n = 0 "
                           "for _, s in ipairs(l) do if s:gsub('<[^>]*>', ''):match('^%[%d%d:%d%d:%d%d%] ') then n = n + 1 end end "

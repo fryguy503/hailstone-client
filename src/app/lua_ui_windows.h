@@ -20,6 +20,7 @@
 
 #include "app/lua_ui.h"
 #include "game/buff_overlays.h"
+#include "game/hot_button_menu.h"
 #include "game/hot_button_state.h"
 #include "ui/ui_textures.h"
 
@@ -177,6 +178,9 @@ private:
 };
 // An item's ItemRecast when it has a recast clicky (ItemBase_HasRecastClicky), none otherwise or without an item.
 std::optional<HostButtonQueries::ItemRecast> item_recast_of(const net::GameConnection& c, const net::Item* item);
+// The hot bars' item slots (game::HotButtonItemSlots), kept per inventory revision: the frame's cool-downs and the
+// buttons' Lua reads ask for them. Main thread only.
+game::HotButtonItemSlots& hot_button_item_slots();
 // The Hailstone extras of the button states (option hotbutton_extras, hailstone.ini ui.hotbutton_extras; on by
 // default).
 bool hotbutton_extras(UiHost& host);
@@ -431,6 +435,7 @@ void add_help_windows(std::vector<std::unique_ptr<StockWindow>>& out);         /
 void add_layout_windows(std::vector<std::unique_ptr<StockWindow>>& out);       // app/lua_ui_layout.cpp
 void add_video_windows(std::vector<std::unique_ptr<StockWindow>>& out);        // app/lua_ui_video.cpp
 void add_zone_guide_windows(std::vector<std::unique_ptr<StockWindow>>& out);   // app/lua_ui_zoneguide.cpp
+void add_neighborhood_poll_window(std::vector<std::unique_ptr<StockWindow>>& out); // app/lua_ui_polls.cpp
 void add_fellowship_windows(std::vector<std::unique_ptr<StockWindow>>& out);   // app/lua_ui_fellowship.cpp
 void add_story_windows(std::vector<std::unique_ptr<StockWindow>>& out);        // app/lua_ui_story.cpp
 void add_journal_windows(std::vector<std::unique_ptr<StockWindow>>& out);      // app/lua_ui_journal.cpp
@@ -442,6 +447,8 @@ void add_login_windows(std::vector<std::unique_ptr<StockWindow>>& out);        /
 struct ScreenReplacements {
     std::map<std::string, std::uint64_t, std::less<>>* at = nullptr;
     const std::uint64_t* frame = nullptr;
+    void (*note)(void* owner, std::string_view screen) = nullptr; // replaces `at`'s write when set (UiApi's)
+    void* owner = nullptr;
 };
 void register_pregame_api(lua_State* L, UiHost& host, ScreenReplacements& screens);
 // CHelpWnd::SetFile on the help window (help\\<file>).

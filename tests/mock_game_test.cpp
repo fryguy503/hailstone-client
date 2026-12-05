@@ -4,7 +4,10 @@
 // docs/unknowns.md has the row.
 
 #include <doctest/doctest.h>
+#include <algorithm>
+#include <chrono>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -15,11 +18,13 @@
 
 #include "app/actions_ui.h"
 #include "app/fast_camp_option.h"
+#include "app/spawn_interaction.h"
 #include "assets/character.h"
 #include "core/config.h"
 #include "core/ini_file.h"
 #include "game/coords.h"
 #include "game/item_links.h"
+#include "game/mechanics/sheet_builder.h"
 #include "game/mounts.h"
 #include "game/position_tracker.h"
 #include "game/spawn_animation.h"
@@ -27,15 +32,21 @@
 #include "game/zoning.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
+#include "net/ability_packets.h"
 #include "net/chat_server.h"
+#include "net/directed_motion_packets.h"
 #include "net/door_packets.h"
 #include "net/group_packets.h"
+#include "net/movement_packets.h"
 #include "net/packet_io.h"
 #include "net/player_packets.h"
+#include "net/social_packets.h"
+#include "net/precipitation_request.h"
 #include "net/spell_packets.h"
 #include "net/tribute_packets.h"
 #include "platform/udp_socket.h"
 #include "plugin/hooks.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -67,6 +78,440 @@ AppPacket game_popup(bool buttons = true, std::uint32_t duration = 30000) {
 } // namespace
 
 // ---------------------------------------------------------------- world and zone-in
+
+TEST_CASE("mock server: alternate player and target vitals coexist with standard totals") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto send = [&](std::uint16_t opcode, const auto&... values) {
+        ByteWriter w;
+        (w.le(values), ...);
+        conn.receive_zone_packet_for_test(AppPacket(opcode, w.take()));
+    };
+    const auto own = conn.world().player_id;
+    const auto me = static_cast<std::uint16_t>(own);
+    const auto mob = std::ranges::find_if(conn.world().spawns, [&](const auto& entry) { return entry.first != own; });
+    REQUIRE(mob != conn.world().spawns.end());
+    const auto other = static_cast<std::uint16_t>(mob->first);
+    send(0x14b8, me, 700, 1000);
+    send(0x0f83, own, 610);
+    send(0x7314, me, std::int8_t{55});
+    CHECK(conn.player_status().hp == 610);
+    CHECK(conn.player_status().max_hp == 1000);
+    send(0x0698, me, 37, 300);
+    send(0x31af, 0x12345678u, 38u);
+    send(0x5f5e, me, std::int8_t{66});
+    CHECK(conn.player_status().mana == 38);
+    CHECK(conn.player_status().max_mana == 300);
+    send(0x7eb5, me, 16, 999);
+    send(0x133e, 0xaac144d0u, 9u);
+    send(0x4a78, me, std::int8_t{77});
+    CHECK(conn.player_status().endurance == 9);
+    CHECK(conn.player_status().max_endurance == 999);
+
+    send(0x14b8, other, 99, 300);
+    CHECK(mob->second.hp_percent == 33);
+    send(0x0f83, mob->first, 177);
+    CHECK(mob->second.hp_percent == 59);
+    send(0x7314, other, std::int8_t{12});
+    CHECK(mob->second.hp_percent == 12);
+    send(0x0698, other, 45, 150);
+    CHECK(conn.group().mana_percent.at(other) == 30);
+    send(0x5f5e, other, std::int8_t{20});
+    CHECK(conn.group().mana_percent.at(other) == 20);
+    send(0x7eb5, other, 200, 400);
+    CHECK(conn.group().endurance_percent.at(other) == 50);
+    send(0x4a78, other, std::int8_t{0});
+    CHECK(conn.group().endurance_percent.at(other) == 0);
+    send(0x14b8, other, 99, 0);
+    CHECK_FALSE(mob->second.hp_known);
+    send(0x133e, 4u);
+    CHECK(conn.player_status().endurance == 9);
+
+    conn.receive_zone_packet_for_test(AppPacket(0x551d));
+    CHECK(conn.player_status().berserk);
+    CHECK(conn.live_state().berserk);
+    conn.receive_zone_packet_for_test(AppPacket(0x6dbc));
+    CHECK_FALSE(conn.player_status().berserk);
+    send(0x465b, 2, 7, 19);
+    send(0x465b, 2, -1, 19);
+    REQUIRE(conn.live_state().regen_divisors);
+    CHECK(*conn.live_state().regen_divisors == std::array<std::int32_t, 3>{2, 7, 19});
+    REQUIRE(conn.profile());
+    const auto sheet = game::mechanics::build_sheet(*conn.profile(), conn.inventory(), conn.spell_state(),
+                                                     conn.live_state());
+    CHECK(sheet.fast_regen_hp_divisor == 2);
+    CHECK(sheet.fast_regen_mana_divisor == 7);
+    CHECK(sheet.fast_regen_endurance_divisor == 19);
+}
+
+TEST_CASE("mock server: sacrifice confirmation targets the player and replies once per choice") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    const auto me = conn.world().player_id;
+    auto offer = [&](std::uint32_t target) {
+        ByteWriter w;
+        w.le(123u);
+        w.le(target);
+        w.le(0u);
+        return AppPacket(0x1821, w.take());
+    };
+    conn.receive_zone_packet_for_test(offer(me + 1));
+    CHECK_FALSE(conn.confirmation());
+    for (bool yes : {false, true}) {
+        const auto count = MockEqServer::count(rig.server.zone_log, Op::Sacrifice);
+        conn.receive_zone_packet_for_test(offer(me));
+        conn.receive_zone_packet_for_test(offer(me));
+        REQUIRE(conn.confirmation());
+        CHECK(conn.confirmation()->id == kConfirmSacrifice);
+        CHECK(conn.confirmation()->text.find("experience") != std::string::npos);
+        conn.answer_confirmation(yes);
+        CHECK_FALSE(conn.confirmation());
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::Sacrifice) == count + 1; }));
+        const auto reply = std::ranges::find_if(rig.server.zone_log.rbegin(), rig.server.zone_log.rend(),
+                                               [](const AppPacket& p) { return p.opcode == 0x1821; });
+        REQUIRE(reply != rig.server.zone_log.rend());
+        ByteReader body(reply->data);
+        CHECK(body.le<std::uint32_t>() == 0);
+        CHECK(body.le<std::uint32_t>() == me);
+        CHECK(body.le<std::uint32_t>() == static_cast<std::uint32_t>(yes));
+        CHECK(body.remaining() == 0);
+    }
+    conn.receive_zone_packet_for_test(offer(me));
+    REQUIRE(conn.confirmation());
+    conn.disconnect();
+    CHECK_FALSE(conn.confirmation());
+}
+
+TEST_CASE("mock server: trap direction, lock and trap notices, skill reuse and feign result route to game state") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    rig.chat();
+    auto& conn = rig.conn;
+    REQUIRE(conn.world().player());
+    const auto position = conn.world().player()->position;
+    ByteWriter direction;
+    direction.f32(position.x);
+    direction.f32(position.y + 50.f);
+    conn.receive_zone_packet_for_test(AppPacket(0x04d6, direction.take()));
+    const auto correction = conn.take_server_motion_correction();
+    REQUIRE(correction);
+    REQUIRE(correction->heading);
+    CHECK((near(*correction->heading, 128.0f) || near(*correction->heading, 384.0f)));
+    CHECK(conn.world().player()->position == position);
+    for (auto id : {17u, 35u}) {
+        ByteWriter notice;
+        notice.le(id);
+        conn.receive_zone_packet_for_test(AppPacket(0x02c6, notice.take()));
+    }
+    ByteWriter cooldown;
+    cooldown.le(30u);
+    cooldown.le(3u);
+    conn.receive_zone_packet_for_test(AppPacket(0x728a, cooldown.take()));
+    bool reuse_received = false;
+    while (const auto p = conn.poll_ability_packet()) {
+        if (p->opcode != 0x728a) continue;
+        const auto reuse = decode_skill_reuse_update(*p);
+        REQUIRE(reuse);
+        CHECK(reuse->skill == 30);
+        CHECK(reuse->seconds == 3);
+        reuse_received = true;
+    }
+    CHECK(reuse_received);
+
+    conn.set_auto_attack(true);
+    ByteWriter feign;
+    feign.le(conn.world().player_id);
+    feign.le(0u);
+    feign.zeros(4);
+    conn.receive_zone_packet_for_test(AppPacket(0x52fa, feign.take()));
+    CHECK_FALSE(conn.auto_attack());
+    CHECK_FALSE(conn.player_status().dead);
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::FeignDeath) == 0);
+    const auto messages = rig.chat();
+    CHECK(std::ranges::count_if(messages, [](const ChatEvent& line) { return line.color == 0x10e; }) == 4);
+}
+
+TEST_CASE("mock server: binary spell definitions and replacement books refresh the spell state") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto table = std::make_shared<game::SpellTable>();
+    const std::string empty_columns(235, '^');
+    REQUIRE(table->parse("123^Previous Name" + empty_columns + "\n124^Kept Gem" + empty_columns + "\n") == 2);
+    const auto old_crc = table->spell_crc(123);
+    conn.set_spell_table_for_test(table);
+
+    auto definitions = [](std::uint32_t embedded_id) {
+        ByteWriter w;
+        w.le(99u);
+        w.le(1u);
+        w.le(123u);
+        w.f32(175.0f);
+        w.zeros(0x28 - 4);
+        w.le(340);
+        w.zeros(0x174 - 0x2c);
+        w.le(embedded_id);
+        w.zeros(0x1d4 - 0x178);
+        w.le(47);
+        w.le(2);
+        w.le(5);
+        w.zeros(0x247 - 0x1e0);
+        w.le(std::uint8_t{7});
+        w.zeros(0x27a - 0x248);
+        w.fixed_string("Changed Spell", 64);
+        w.zeros(1261 - 0x2ba);
+        return AppPacket(0x4fe6, w.take());
+    };
+    conn.receive_zone_packet_for_test(definitions(124));
+    CHECK(conn.spell_table().find_by_name("Previous Name"));
+    conn.receive_zone_packet_for_test(definitions(123));
+    CHECK_FALSE(conn.spell_table().find_by_name("Previous Name"));
+    const auto* spell = conn.spell_table().find_by_name("changed spell");
+    REQUIRE(spell);
+    CHECK(spell->id == 123);
+    CHECK(spell->range == 175.0f);
+    CHECK(spell->mana == 340);
+    CHECK(spell->level_needed(1) == 7);
+    CHECK(conn.spell_table().by_group_and_rank(47, 2, 5, false) == spell);
+    CHECK(conn.spell_table().spell_crc(123) != old_crc);
+
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 123, kMemMemorize, 0}));
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{1, 124, kMemMemorize, 0}));
+    REQUIRE(conn.spell_state().gems[0].spell == 123);
+    REQUIRE(conn.spell_state().gems[1].spell == 124);
+    auto book = [](std::uint32_t mode) {
+        ByteWriter w;
+        w.le(0u);
+        w.le(123u);
+        w.le(mode);
+        for (int i = 0; i < 720; ++i) w.le(i == 719 ? 124u : game::kNoSpell);
+        return AppPacket(0x4101, w.take());
+    };
+    conn.receive_zone_packet_for_test(book(3));
+    CHECK(conn.spell_state().gems[0].spell == game::kNoSpell);
+    CHECK(conn.spell_state().gems[1].spell == 124);
+    CHECK(conn.spell_state().book[719] == 124);
+    REQUIRE(conn.profile());
+    CHECK(conn.profile()->spell_book[719] == 124);
+    conn.receive_zone_packet_for_test(book(0));
+    CHECK(conn.spell_state().gems[1].spell == game::kNoSpell);
+    conn.disconnect();
+    CHECK(conn.spell_table().find_by_name("Previous Name"));
+    CHECK_FALSE(conn.spell_table().find_by_name("Changed Spell"));
+}
+
+TEST_CASE("mock server: identity prompts, character preview and matching character replies") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_character_select());
+    ByteWriter creation;
+    creation.le<std::uint32_t>(4);
+    creation.fixed_string("Help", 4);
+    for (int i = 1; i < 16; ++i) creation.le<std::uint32_t>(0);
+    server.world.send_reliable(AppPacket(0x03d9, creation.take()));
+    REQUIRE(rig.until([&] { return conn.service_endpoint_text()[0] == "Help"; }));
+    CHECK(conn.service_endpoint_text()[15].empty());
+    server.world.send_reliable(AppPacket(0x03d9, std::vector<std::byte>(11)));
+
+    auto gender = [](std::uint32_t id, std::string_view name, std::uint8_t value) {
+        ByteWriter w;
+        w.le(id);
+        w.fixed_string(name, 64);
+        w.le(value);
+        return AppPacket(0x2807, w.take());
+    };
+    const auto roster_serial = conn.characters_serial();
+    server.world.send_reliable(gender(0, "Gennro", 1));
+    REQUIRE(rig.until([&] { return conn.characters_serial() != roster_serial; }));
+    CHECK(conn.characters()[0].gender == 1);
+    CHECK(conn.service_endpoint_text()[0] == "Help");
+    conn.enter_world("Gennro");
+    REQUIRE(rig.until_state(ConnectionState::InZone));
+    REQUIRE(conn.profile());
+    const auto own = conn.world().player_id;
+    server.zone.send_reliable(gender(own, "", 1));
+    REQUIRE(rig.until([&] { return conn.profile()->gender == 1; }));
+    REQUIRE(conn.world().player());
+    CHECK(conn.world().player()->gender == 1);
+
+    auto title = [](std::string_view name) {
+        ByteWriter w;
+        w.fixed_string(name, 64);
+        w.zeros(64);
+        w.fixed_string("Skilled", 68);
+        w.le<std::uint32_t>(1);
+        return AppPacket(0x207d, w.take());
+    };
+    server.zone.send_reliable(title("Different"));
+    server.zone.send_reliable(gender(own, "Different", 0));
+    server.zone.send_reliable(encode_character_time({"Different", "Asker", 0, 0}));
+    server.zone.send_reliable(encode_character_time({"Gennro", "Asker", 0, 0}));
+    auto replies = [&](std::uint16_t opcode) {
+        return std::ranges::count_if(server.zone_log, [=](const AppPacket& p) { return p.opcode == opcode; });
+    };
+    REQUIRE(rig.until([&] { return replies(0x0522) == 1; }));
+    CHECK(conn.profile()->character_title.empty());
+    CHECK(conn.profile()->gender == 1);
+    server.zone.send_reliable(title("Gennro"));
+    REQUIRE(rig.until([&] { return conn.profile()->character_title == "Skilled"; }));
+    const auto time_packet = std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return p.opcode == 0x0522; });
+    auto time = decode_character_time(*time_packet);
+    REQUIRE(time);
+    CHECK(time->target == "Asker");
+    CHECK(time->requester == "Gennro");
+    CHECK(time->birthday == conn.profile()->birthday);
+    CHECK(time->minutes == conn.profile()->time_played_min);
+
+    for (const auto [opcode, approve] :
+         {std::pair<std::uint16_t, bool>{0x69e6, true}, {0x4013, false}}) {
+        ByteWriter w;
+        w.fixed_string("Before", 64);
+        w.fixed_string("Handle", 32);
+        w.fixed_string("After", 64);
+        w.le<std::uint32_t>(1);
+        w.le<std::uint32_t>(1);
+        w.zeros(68);
+        auto data = w.take();
+        server.zone.send_reliable(AppPacket(opcode, data));
+        REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+        CHECK(conn.confirmation()->text.find("After") != std::string::npos);
+        conn.answer_confirmation(approve);
+        REQUIRE(rig.until([&] { return replies(opcode) == 1; }));
+        data[232] = approve ? std::byte{1} : std::byte{0};
+        const auto it = std::ranges::find_if(server.zone_log, [=](const AppPacket& p) { return p.opcode == opcode; });
+        CHECK(it->data == data);
+    }
+
+    ByteWriter ranks;
+    ranks.le<std::uint32_t>(2);
+    for (const auto [threshold, label] : {std::pair{10u, "Trained"}, {20u, "Advanced"}}) {
+        ranks.le<std::uint32_t>(5);
+        ranks.le(threshold);
+        const std::string_view text(label);
+        ranks.fixed_string(text, text.size() + 1);
+    }
+    server.zone.send_reliable(AppPacket(0x100e, ranks.take()));
+    server.zone.send_reliable(AppPacket(0x40b1));
+    REQUIRE(rig.until([&] { return conn.confirmation().has_value(); }));
+    CHECK(conn.confirmation()->id == kConfirmCharacterFallback);
+    CHECK(conn.confirmation()->timeout_ms == 6000);
+    CHECK(conn.confirmation()->ok_only);
+    CHECK(conn.skill_rank_text(5, 9).empty());
+    CHECK(conn.skill_rank_text(5, 19) == "Trained");
+    CHECK(conn.skill_rank_text(5, 20) == "Advanced");
+    conn.disconnect();
+    CHECK_FALSE(conn.confirmation());
+    CHECK(conn.skill_rank_text(5, 20).empty());
+}
+
+TEST_CASE("mock server: race change options, reminder and authoritative results") {
+    ScratchDir directory("race_change");
+    auto connection_options = quick_options();
+    connection_options.profile_id = "race-fixture";
+    connection_options.servers_dir = directory.path();
+    Rig rig(MockConfig::standard(), connection_options);
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    const auto preferences = character_files(connection_options.profile_id, server.ticket().server_name, "Gennro",
+                                             directory.path()).options_ini();
+    IniFile ini;
+    ini.set_int("Preferences", "DisableRaceChangeReminder", 1);
+    REQUIRE(ini.save(preferences));
+    REQUIRE(rig.to_zone());
+    auto sent = [&](std::uint16_t opcode) {
+        return std::ranges::count_if(server.zone_log, [=](const AppPacket& p) { return p.opcode == opcode; });
+    };
+    REQUIRE(rig.until([&] { return sent(0x754e) == 1; }));
+    CHECK(std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return p.opcode == 0x754e; })->data.empty());
+
+    REQUIRE(conn.profile());
+    const auto before = conn.profile()->race;
+    auto entitled = *conn.profile();
+    entitled.expansions = 0x40;
+    conn.set_profile_for_test(entitled);
+    REQUIRE(conn.race_change().reminder_disabled);
+    server.zone.send_reliable(AppPacket(0x19e9));
+    ByteWriter options;
+    options.le<std::uint8_t>(0);
+    options.le<std::uint32_t>(1);
+    options.zeros(60);
+    options.le<std::uint32_t>(3);
+    for (auto cls : {static_cast<std::uint32_t>(conn.profile()->class_), 99u}) {
+        for (auto word : {0x40u, 128u, cls, 396u, 0u, 24u}) options.le(word);
+    }
+    for (auto word : {0x80u, 130u, static_cast<std::uint32_t>(conn.profile()->class_), 396u, 0u, 24u}) options.le(word);
+    auto data = options.take();
+    server.zone.send_reliable(AppPacket(0x4f2b, data));
+    REQUIRE(rig.until([&] { return conn.race_change().received; }));
+    CHECK_FALSE(conn.race_change().open);
+    REQUIRE(conn.race_change().choices.size() == 3);
+    CHECK(conn.race_change_option_available(0));
+    CHECK_FALSE(conn.race_change_option_available(1));
+    CHECK_FALSE(conn.race_change_option_available(2));
+
+    server.zone.send_reliable(AppPacket(0x2105));
+    REQUIRE(rig.until([&] { return conn.race_change().open; }));
+    CHECK_FALSE(conn.race_change().reminder_disabled);
+    REQUIRE(ini.load(preferences));
+    CHECK(ini.get_int("Preferences", "DisableRaceChangeReminder", -1) == 0);
+    conn.ask_disable_race_reminder();
+    REQUIRE(conn.confirmation());
+    conn.answer_confirmation(true);
+    CHECK(conn.race_change().reminder_disabled);
+    CHECK_FALSE(conn.race_change().open);
+    conn.send_command("/racechange");
+    CHECK(conn.race_change().open);
+    CHECK_FALSE(conn.select_race_change_option(2));
+    CHECK_FALSE(conn.select_race_change_option(4));
+    REQUIRE(conn.select_race_change_option(0));
+    conn.request_race_change_confirmation();
+    REQUIRE(conn.confirmation());
+    conn.answer_confirmation(false);
+    CHECK_FALSE(conn.race_change().pending);
+    CHECK(sent(0x6995) == 0);
+    conn.request_race_change_confirmation();
+    REQUIRE(conn.confirmation());
+    auto unavailable = entitled;
+    unavailable.expansions = 0;
+    conn.set_profile_for_test(unavailable);
+    conn.answer_confirmation(true);
+    CHECK_FALSE(conn.race_change().pending);
+    conn.set_profile_for_test(entitled);
+    conn.request_race_change_confirmation();
+    conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return sent(0x6995) == 1; }));
+    CHECK(conn.race_change().pending);
+    CHECK(conn.profile()->race == before);
+    const auto request = std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return p.opcode == 0x6995; });
+    ByteReader r(request->data);
+    CHECK(r.le<std::uint32_t>() == 128);
+    CHECK(r.le<std::uint32_t>() == 396);
+    CHECK(r.le<std::uint32_t>() == 24);
+    CHECK(r.le<std::uint32_t>() == 0);
+
+    ByteWriter refusal;
+    refusal.le<std::uint32_t>(0xffffffffu);
+    server.zone.send_reliable(AppPacket(0x6995, refusal.take()));
+    REQUIRE(rig.until([&] { return !conn.race_change().pending; }));
+    CHECK(conn.race_change().open);
+    CHECK(conn.profile()->race == before);
+    conn.request_race_change_confirmation();
+    conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return sent(0x6995) == 2; }));
+    server.zone.send_reliable(AppPacket(0x6995, std::vector<std::byte>(3)));
+    ByteWriter applied;
+    for (auto word : {128u, 396u, 0u, 24u}) applied.le(word);
+    server.zone.send_reliable(AppPacket(0x6995, applied.take()));
+    REQUIRE(rig.until([&] { return conn.profile()->race == 128; }));
+    CHECK(conn.profile()->deity == 396);
+    REQUIRE(conn.world().player());
+    CHECK(conn.world().player()->race == 128);
+    CHECK(conn.characters()[0].race == 128);
+    CHECK_FALSE(conn.race_change().open);
+}
 
 namespace {
 
@@ -194,6 +639,37 @@ TEST_CASE("mock server: world auth, character select and zone-in, with the origi
     check_full_zone_in(rig);
 }
 
+TEST_CASE("mock server: the advertised character limit gates creation until the roster shrinks") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_character_select());
+    REQUIRE(conn.characters().size() == 1);
+    CHECK(conn.has_character_slot());
+
+    std::vector<std::byte> limit(12);
+    limit[0] = std::byte{1};
+    server.world.send_reliable(AppPacket(0x5475, std::move(limit)));
+    REQUIRE(rig.until([&] { return !conn.has_character_slot(); }));
+
+    conn.create_character("Newname", {});
+    CHECK(conn.state() == ConnectionState::CharacterSelect);
+    CHECK(conn.error() == "This account has reached its character limit.");
+
+    server.world.send_reliable(AppPacket(0x5475, {std::byte{2}, std::byte{0}, std::byte{0}}));
+    const auto serial = conn.characters_serial();
+    server.world.send_reliable(encode(conn.characters()));
+    REQUIRE(rig.until([&] { return conn.characters_serial() != serial; }));
+    CHECK_FALSE(conn.has_character_slot());
+
+    conn.delete_character("Gennro");
+    REQUIRE(rig.until([&] { return conn.characters().empty(); }));
+    REQUIRE(conn.has_character_slot());
+    CHECK(MockEqServer::count(server.world_log, Op::ApproveName) == 0);
+    conn.create_character("Newname", {});
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.world_log, Op::ApproveName) == 1; }));
+}
+
 TEST_CASE("mock server: extended spell capability is ready before ZoneEntry only for compatible data and an opt-in") {
     struct Extension final : game::ServerExtension {
         std::uint32_t limit = 90000;
@@ -305,6 +781,127 @@ TEST_CASE("mock server: a session key too long for OP_SendLoginInfo fails the wo
     CHECK(rig.server.login_infos.empty());
 }
 
+TEST_CASE("mock server: an alternate world authentication notice ends the attempted login") {
+    plugin::Hooks hooks;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::World, plugin::Direction::In, to_wire(Op::SendCharInfo),
+                    [](AppPacket&) { return plugin::Flow::Drop; });
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    std::uint16_t opcode = 0;
+    std::string error;
+    SUBCASE("character still in world") {
+        opcode = kOpCharacterStillInZone;
+        error = "still in the world";
+    }
+    SUBCASE("invalid world login") {
+        opcode = kOpWorldInvalidLogin;
+        error = "rejected your login";
+    }
+    rig.conn.start(rig.server.ticket());
+    REQUIRE(rig.until([&] { return !rig.server.login_infos.empty(); }));
+    REQUIRE(rig.conn.state() == ConnectionState::WorldAuth);
+    rig.server.world.send_reliable(AppPacket(opcode));
+    REQUIRE(rig.until_state(ConnectionState::Disconnected));
+    CHECK(rig.conn.error().find(error) != std::string::npos);
+    CHECK(rig.server.zone_entries == 0);
+}
+
+TEST_CASE("mock server: alternate zone admission notices leave character selection usable") {
+    plugin::Hooks hooks;
+    bool hold_address = true;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::World, plugin::Direction::In, to_wire(Op::ZoneServerInfo),
+                    [&](AppPacket&) { return hold_address ? plugin::Flow::Drop : plugin::Flow::Continue; });
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 1; }));
+    AppPacket notice;
+    std::string error;
+    SUBCASE("level too high") {
+        notice = AppPacket(kOpEntryLevelTooHigh);
+        error = "level";
+    }
+    SUBCASE("character inaccessible") {
+        notice = AppPacket(kOpEntryCharacterInaccessible);
+        error = "inaccessible";
+    }
+    SUBCASE("race unavailable after an interim notice") {
+        ByteWriter status;
+        status.le<std::uint32_t>(1);
+        rig.server.world.send_reliable(AppPacket(kOpEntryRaceUnavailable, status.take()));
+        REQUIRE(rig.until([&] { return rig.conn.status() == "Waiting for the selected zone"; }));
+        CHECK(rig.conn.state() == ConnectionState::EnteringWorld);
+        notice = AppPacket(kOpEntryRaceUnavailable, std::vector<std::byte>(4));
+        error = "expansion";
+    }
+    rig.server.world.send_reliable(notice);
+    REQUIRE(rig.until_state(ConnectionState::CharacterSelect));
+    CHECK(rig.conn.error().find(error) != std::string::npos);
+    CHECK(rig.server.zone_entries == 0);
+    hold_address = false;
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until_state(ConnectionState::InZone));
+}
+
+TEST_CASE("mock server: a pending world zone assignment replays EnterWorld after the matching response") {
+    plugin::Hooks hooks;
+    bool hold_address = true;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::World, plugin::Direction::In, to_wire(Op::ZoneServerInfo),
+                    [&](AppPacket&) { return hold_address ? plugin::Flow::Drop : plugin::Flow::Continue; });
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro", true);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 1; }));
+    ByteWriter assignment;
+    assignment.le<std::uint16_t>(2);
+    assignment.le<std::uint16_t>(7);
+    rig.server.world.send_reliable(AppPacket(kOpPendingZoneAssignment, assignment.take()));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.world_log, Op::ZoneChange) == 1; }));
+    const auto& sent = rig.server.world_log.back();
+    REQUIRE(is_op(sent, Op::ZoneChange));
+    auto change = decode_zone_change(sent);
+    REQUIRE(change);
+    CHECK(change->zone_id == 2);
+    CHECK(change->instance_id == 7);
+    CHECK(change->zone_reason == 0xffffffffu);
+    change->instance_id = 8;
+    change->success = 1;
+    rig.server.world.send_reliable(encode(*change));
+    rig.run_for(20ms);
+    CHECK(MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 1);
+    change->instance_id = 7;
+    hold_address = false;
+    rig.server.world.send_reliable(encode(*change));
+    REQUIRE(rig.until_state(ConnectionState::InZone));
+    CHECK(MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 2);
+    for (const auto& p : rig.server.world_log) {
+        if (!is_op(p, Op::EnterWorld)) continue;
+        auto entry = decode_enter_world(p);
+        REQUIRE(entry);
+        CHECK(entry->name == "Gennro");
+        CHECK(entry->return_home == 0x101);
+    }
+}
+
+TEST_CASE("mock server: quitting character selection notifies World before closing") {
+    Rig rig;
+    REQUIRE(rig.to_character_select());
+    std::jthread quit([&] { rig.conn.quit_character_select(); });
+    const bool received = test::pump([&] { rig.server.poll(); }, [&] {
+        return rig.server.world.client_disconnected() && std::ranges::any_of(rig.server.world_log, [](const AppPacket& p) {
+            return p.opcode == kOpQuitCharacterSelect && p.data.empty();
+        });
+    });
+    quit.join();
+    CHECK(received);
+    CHECK(rig.conn.state() == ConnectionState::Disconnected);
+}
+
 TEST_CASE("mock server: the same zone-in with the zone stream compressed and XORed") {
     // EQEmu may compress the zone stream (Network:CompressZoneStream); the profile alone is ~25 KB, so this also
     // reassembles dozens of compressed fragments.
@@ -312,6 +909,184 @@ TEST_CASE("mock server: the same zone-in with the zone stream compressed and XOR
     config.zone_params.passes = {soe::EncodePass::Compression, soe::EncodePass::Xor};
     Rig rig(std::move(config));
     check_full_zone_in(rig);
+}
+
+TEST_CASE("mock server: an alternate zone transfer uses the normal zone-change path") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    std::uint16_t zone = 0, instance = 0;
+    bool same_zone = false;
+    SUBCASE("refused move to another zone") {
+        zone = 1;
+        instance = 7;
+        rig.server.zone_change_answers = {-2};
+    }
+    SUBCASE("accepted move to the current zone") {
+        same_zone = true;
+        zone = rig.conn.zone_id();
+        instance = rig.conn.zone_instance();
+        rig.server.zone_def(zone).start_heading = 192.0f;
+        rig.server.zone.send_reliable(AppPacket(kOpAccountSessionKick));
+        REQUIRE(rig.until([&] { return rig.conn.confirmation() && rig.conn.confirmation()->id == kConfirmAccountSessionKick; }));
+    }
+    ByteWriter transfer;
+    transfer.le(zone);
+    transfer.le(instance);
+    transfer.zeros(4);
+    transfer.f32(11.0f);
+    transfer.f32(22.0f);
+    transfer.f32(33.0f);
+    transfer.f32(44.0f);
+    transfer.le<std::uint32_t>(9);
+    AppPacket request(kOpZoneTransfer, transfer.take());
+    auto truncated = request;
+    truncated.data.pop_back();
+    rig.server.zone.send_reliable(truncated);
+    rig.server.zone.send_reliable(request);
+    rig.server.zone.send_reliable(request);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ZoneChange) == 1; }));
+    const auto sent = std::ranges::find_if(rig.server.zone_log, [](const AppPacket& p) { return is_op(p, Op::ZoneChange); });
+    REQUIRE(sent != rig.server.zone_log.end());
+    auto change = decode_zone_change(*sent);
+    REQUIRE(change);
+    CHECK(change->char_name == "Gennro");
+    CHECK(change->zone_id == zone);
+    CHECK(change->instance_id == instance);
+    CHECK(change->unknown068 == 0xffffffffu);
+    CHECK(change->unknown072 == 0xffffffffu);
+    CHECK(change->y == 11.0f);
+    CHECK(change->x == 22.0f);
+    CHECK(change->z == 33.0f);
+    CHECK(change->zone_reason == 9);
+    if (same_zone) {
+        rig.conn.answer_confirmation(true);
+        REQUIRE(rig.until([&] {
+            return rig.server.zone_entries == 2 && rig.conn.state() == ConnectionState::InZone;
+        }));
+        CHECK(rig.server.own_delete_spawns == 1);
+        CHECK(rig.conn.zone_id() == zone);
+        CHECK(rig.conn.zone_instance() == instance);
+        CHECK(near(rig.conn.player_heading(), 192.0f));
+        CHECK_FALSE(rig.conn.confirmation());
+        CHECK_FALSE(std::ranges::any_of(rig.server.zone_log, [](const AppPacket& p) { return p.opcode == kOpAccountSessionKick; }));
+    } else {
+        REQUIRE(rig.until([&] { return !rig.conn.zone_change_pending(); }));
+    }
+    CHECK(rig.conn.state() == ConnectionState::InZone);
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::ZoneChange) == 1);
+}
+
+TEST_CASE("mock server: zone session notices preserve or end the current zone as appropriate") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    rig.server.zone.send_reliable(AppPacket(kOpZonePlayerRejected));
+    rig.server.zone.send_reliable(AppPacket(kOpZoneAddPlayerRejected));
+    rig.run_for(25ms);
+    CHECK(rig.conn.state() == ConnectionState::InZone);
+    std::uint16_t notice = 0;
+    SUBCASE("zone disconnect") { notice = kOpZoneDisconnect; }
+    SUBCASE("server logout") { notice = kOpLogoutPlayer; }
+    rig.server.zone.send_reliable(AppPacket(notice));
+    REQUIRE(rig.until_state(ConnectionState::Disconnected));
+    REQUIRE(rig.conn.camped_out());
+    CHECK(*rig.conn.camped_out() == 0);
+    CHECK_FALSE(rig.conn.link_death());
+    REQUIRE(rig.to_character_select());
+    REQUIRE(rig.conn.characters().size() == 1);
+    CHECK(rig.conn.characters().front().name == "Gennro");
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until_state(ConnectionState::InZone));
+}
+
+TEST_CASE("mock server: a same-account session kick requires consent on the current zone link") {
+    ManualClock clock;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    clock.hold();
+    rig.server.zone.send_reliable(AppPacket(kOpAccountSessionKick, {std::byte{0}}));
+    rig.run_for(25ms);
+    CHECK_FALSE(rig.conn.confirmation());
+    rig.server.zone.send_reliable(AppPacket(kOpAccountSessionKick));
+    rig.server.zone.send_reliable(AppPacket(kOpAccountSessionKick));
+    REQUIRE(rig.until([&] { return rig.conn.confirmation() && rig.conn.confirmation()->id == kConfirmAccountSessionKick; }));
+    bool allow = false;
+    SUBCASE("yes") { allow = true; rig.conn.answer_confirmation(true); }
+    SUBCASE("no") { rig.conn.answer_confirmation(false); }
+    SUBCASE("timeout refuses") { clock.advance(30s); }
+    REQUIRE(rig.until([&] {
+        return std::ranges::any_of(rig.server.zone_log, [](const AppPacket& p) { return p.opcode == kOpAccountSessionKick; });
+    }));
+    CHECK_FALSE(rig.conn.confirmation());
+    CHECK(rig.conn.state() == ConnectionState::InZone);
+    std::size_t replies = 0;
+    for (const auto& p : rig.server.zone_log) {
+        if (p.opcode != kOpAccountSessionKick) continue;
+        ++replies;
+        REQUIRE(p.data.size() == 72);
+        ByteReader reader(p.data);
+        CHECK(reader.le<std::uint32_t>() == (allow ? 0u : 1u));
+        CHECK(std::ranges::all_of(reader.bytes(68), [](std::byte b) { return b == std::byte{0}; }));
+    }
+    CHECK(replies == 1);
+}
+
+TEST_CASE("mock server: player idle status changes once at fifteen minutes and on renewed input") {
+    ManualClock clock;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    options.session.idle_timeout = 0ms;
+    options.session.reliable_timeout_ms = 1800000;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    clock.hold();
+    rig.conn.note_user_activity();
+    auto status = [&] {
+        std::vector<std::byte> flags;
+        for (const auto& p : rig.server.zone_log) {
+            if (p.opcode != kOpPlayerIdleStatus) continue;
+            REQUIRE(p.data.size() == 8);
+            CHECK(std::ranges::all_of(std::span(p.data).subspan(1), [](std::byte b) { return b == std::byte{0}; }));
+            flags.push_back(p.data[0]);
+        }
+        return flags;
+    };
+    clock.advance(15min);
+    rig.run_for(25ms);
+    CHECK(status().empty());
+    clock.advance(1ms);
+    REQUIRE(rig.until([&] { return status().size() == 1; }));
+    CHECK(status().front() == std::byte{'I'});
+    rig.conn.note_user_activity();
+    REQUIRE(rig.until([&] { return status().size() == 2; }));
+    CHECK(status().back() == std::byte{'A'});
+}
+
+TEST_CASE("world packet: staff petition records use fixed bounded fields") {
+    ByteWriter record;
+    record.le<std::uint32_t>(11);
+    record.le<std::uint32_t>(2);
+    record.le<std::int32_t>(-1);
+    record.le<std::uint32_t>(0x10203040);
+    record.fixed_string("account", 32);
+    record.fixed_string("Guide", 64);
+    record.le<std::uint32_t>(3);
+    record.fixed_string("Player", 64);
+    record.zeros(4);
+    AppPacket p(kOpPetitionQueueUpdate, record.take());
+    auto update = decode_petition_queue_update(p);
+    REQUIRE(update);
+    CHECK(update->number == 11);
+    CHECK(update->priority == 2);
+    CHECK(update->status == -1);
+    CHECK(update->sent_at == 0x10203040);
+    CHECK(update->account == "account");
+    CHECK(update->assigned_to == "Guide");
+    CHECK(update->queue_total == 3);
+    CHECK(update->character == "Player");
+    p.data.pop_back();
+    CHECK_FALSE(decode_petition_queue_update(p));
 }
 
 // ---------------------------------------------------------------- gameplay traffic
@@ -1022,6 +1797,150 @@ TEST_CASE("mock server: zoning discards queued weather from the departing zone")
     CHECK(weather.front().intensity == 0);
 }
 
+TEST_CASE("mock server: zone environment updates are bounded and discarded on zoning") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    auto send = [&](std::uint16_t wire, ByteWriter body) {
+        server.zone.send_reliable(AppPacket(wire, body.take()));
+    };
+    ByteWriter sky;
+    sky.le<std::uint32_t>(1);
+    sky.fixed_string("forest", 32);
+    sky.fixed_string("clouds", 32);
+    sky.fixed_string("cavern", 32);
+    sky.fixed_string("clear", 32);
+    sky.le<std::uint32_t>(22);
+    sky.le<std::uint32_t>(6);
+    sky.le<std::int32_t>(9);
+    send(kZoneEnvironmentOverrides, std::move(sky));
+    auto emitter = [&](const char* name, std::int32_t lifetime) {
+        ByteWriter body;
+        body.fixed_string(name, 64);
+        body.f32(0.0f);
+        body.f32(20.0f);
+        body.f32(0.0f);
+        body.le(lifetime);
+        send(kNamedEnvironmentEmitter, std::move(body));
+    };
+    emitter("Smoke", 7000);
+    emitter("smoke", -1);
+
+    auto effect = [&](std::uint32_t slot, std::uint32_t state) {
+        ByteWriter body;
+        body.le(state);
+        body.le(slot);
+        body.f32(75.0f);
+        body.le<std::uint32_t>(1000);
+        body.le<std::uint32_t>(0x007a4020);
+        send(kZonePostEffect, std::move(body));
+    };
+    effect(2, 1);
+    effect(4, 3);
+    effect(99, 1);
+    effect(2, 99);
+
+    auto wave = [&](std::uint32_t spawn) {
+        ByteWriter body;
+        body.le(spawn);
+        body.le<std::int32_t>(42);
+        send(kPositionalWave, std::move(body));
+    };
+    wave(conn.world().player_id);
+    wave(0xffff);
+
+    auto send_text = [&](std::uint16_t wire, std::string_view value) {
+        ByteWriter body;
+        detail::write_cstring(body, value);
+        send(wire, std::move(body));
+    };
+    send_text(to_wire(Op::PlayMP3), "rain.MP3");
+    send_text(to_wire(Op::PlayMP3), "../rain.mp3");
+    send_text(to_wire(Op::PlayMP3), "https://example.invalid/rain.mp3");
+    send_text(to_wire(Op::PlayMP3), "CON.mp3");
+    send_text(kWelcomeScreenUrl, "https://example.invalid/welcome");
+    REQUIRE(rig.until([&] { return !conn.welcome_screen_url().empty(); }));
+
+    REQUIRE(conn.environment_overrides());
+    CHECK(conn.environment_overrides()->environment_override == "cavern");
+    CHECK(conn.environment_overrides()->secondary_parameter == 9);
+    CHECK(conn.environment_overrides()->lighting_hour() == 6);
+    auto emitters = conn.take_environment_emitters();
+    REQUIRE(emitters.size() == 1);
+    CHECK(emitters.front().name == "smoke");
+    CHECK(emitters.front().lifetime_ms == -1);
+    CHECK(emitters.front().position.y == 20.0f);
+    auto effects = conn.take_zone_post_effects();
+    REQUIRE(effects[2]);
+    REQUIRE(effects[4]);
+    CHECK(effects[2]->rgb == 0x007a4020);
+    CHECK(effects[2]->amount(250.0) == doctest::Approx(0.1875f));
+    CHECK(effects[4]->amount(250.0) == doctest::Approx(0.5625f));
+    CHECK(effects[4]->amount(1100.0) == 0.0f);
+    auto cues = conn.take_sound_cues();
+    REQUIRE(std::count_if(cues.begin(), cues.end(), [](const auto& cue) {
+        return cue.kind == SoundCue::Kind::PositionalWave && cue.spell == 42;
+    }) == 1);
+    CHECK(conn.take_zone_mp3() == "rain.MP3");
+
+    send_text(to_wire(Op::PlayMP3), "");
+    std::optional<std::string> track;
+    REQUIRE(rig.until([&] { return (track = conn.take_zone_mp3()).has_value(); }));
+    CHECK(track->empty());
+    emitter("smoke", 0);
+    effect(0, 2);
+    wave(conn.world().player_id);
+    send_text(to_wire(Op::PlayMP3), "other.mp3");
+    REQUIRE(conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+    CHECK_FALSE(conn.environment_overrides());
+    CHECK(conn.take_environment_emitters().empty());
+    CHECK_FALSE(conn.take_zone_post_effects()[0]);
+    CHECK_FALSE(conn.take_zone_mp3());
+    CHECK(conn.welcome_screen_url().empty());
+    cues = conn.take_sound_cues();
+    CHECK(std::none_of(cues.begin(), cues.end(), [](const auto& cue) { return cue.kind == SoundCue::Kind::PositionalWave; }));
+}
+
+TEST_CASE("mock server: precipitation commands send the requested intensity for a GM") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    const auto sent = [&] {
+        return std::count_if(server.zone_log.begin(), server.zone_log.end(),
+                             [](const auto& p) { return p.opcode == kRainSnowOpcode; });
+    };
+    conn.send_command("/rain 55");
+    rig.run_for(std::chrono::milliseconds(30));
+    CHECK(sent() == 0);
+    server.zone.send_reliable(encode(SpawnAppearance{static_cast<std::uint16_t>(conn.world().player_id), 20, 1}));
+    REQUIRE(rig.until([&] { return conn.player_is_gm(); }));
+    conn.send_command("/rain 155 4");
+    REQUIRE(rig.until([&] { return sent() == 1; }));
+    conn.send_command("/snow off");
+    REQUIRE(rig.until([&] { return sent() == 2; }));
+    const auto first = std::find_if(server.zone_log.begin(), server.zone_log.end(),
+                                    [](const auto& p) { return p.opcode == kRainSnowOpcode; });
+    REQUIRE(first->data.size() == 20);
+    ByteReader rain(first->data);
+    CHECK(rain.le<std::uint32_t>() == 1);
+    CHECK(rain.le<std::uint32_t>() == 0);
+    CHECK(rain.le<std::uint32_t>() == 100);
+    CHECK(rain.le<std::uint32_t>() <= 23);
+    CHECK(rain.le<std::uint32_t>() == 4);
+    const auto last = std::find_if(server.zone_log.rbegin(), server.zone_log.rend(),
+                                   [](const auto& p) { return p.opcode == kRainSnowOpcode; });
+    REQUIRE(last->data.size() == 20);
+    ByteReader snow(last->data);
+    CHECK(snow.le<std::uint32_t>() == 0);
+    CHECK(snow.le<std::uint32_t>() == 1);
+    CHECK(snow.le<std::uint32_t>() == 0);
+    CHECK(snow.le<std::uint32_t>() == 0);
+    CHECK(snow.le<std::uint32_t>() == 1);
+}
+
 TEST_CASE("mock server: zone lines and server-requested zoning go through world again") {
     // docs/protocol/rof2-packets.md, "Zoning, camp": C->Z OP_ClientUpdate and OP_ZoneChange (success 0); the zone
     // answers success 1; the client leaves, reconnects to world with LoginInfo::zoning and enters the new zone.
@@ -1265,6 +2184,177 @@ TEST_CASE("mock server: a refused zone line reports the real position again; no 
 }
 
 // ---------------------------------------------------------------- doors and portals
+
+TEST_CASE("zone door definitions update and remove a clickable switch") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& zone = rig.server.zone;
+    const auto at = conn.world().player()->position;
+    DoorRecord gate;
+    gate.door_id = 38;
+    gate.name = "PORTC1";
+    gate.x = at.y;
+    gate.y = at.x;
+    gate.z = at.z;
+    auto single = encode_spawn_doors({gate});
+    single.opcode = kOpAddDoor;
+    zone.send_reliable(single);
+    REQUIRE(rig.until([&] { return conn.door(gate.door_id); }));
+    REQUIRE(conn.click_door(gate.door_id, 0.0f));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ClickDoor) == 1; }));
+
+    gate.name = "PORTC2";
+    single = encode_spawn_doors({gate});
+    single.opcode = kOpDoorDefinition;
+    zone.send_reliable(single);
+    ByteWriter spell;
+    spell.le<std::uint32_t>(gate.door_id);
+    spell.le<std::int32_t>(1234);
+    zone.send_reliable(AppPacket(kOpDoorSpell, spell.take()));
+    REQUIRE(rig.until([&] { return conn.door(gate.door_id)->param == 1234; }));
+    CHECK(conn.door(gate.door_id)->name == "PORTC2");
+    CHECK(conn.doors().size() == 1);
+
+    gate.visible = 0;
+    single = encode_spawn_doors({gate});
+    single.opcode = kOpDoorDefinition;
+    conn.set_door_target(gate.door_id);
+    zone.send_reliable(single);
+    REQUIRE(rig.until([&] { return !conn.door(gate.door_id); }));
+    CHECK_FALSE(conn.door_target());
+    CHECK_FALSE(conn.click_door(gate.door_id, 0.0f));
+
+    ByteWriter reason;
+    detail::write_cstring(reason, "Keep closed");
+    zone.send_reliable(AppPacket(kOpDoorText, reason.take()));
+    REQUIRE(rig.until([&] { return has_line(rig.chat(), "DOOR Keep closed"); }));
+}
+
+TEST_CASE("zone coin removal stays separate from ordinary ground items and named props") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    const auto& conn = rig.conn;
+    auto& zone = rig.server.zone;
+    constexpr std::uint32_t id = 500;
+    GroundObject item;
+    item.name = "IT63_ACTORDEF";
+    item.drop_id = id;
+    item.object_type = 1;
+    zone.send_reliable(encode(item));
+
+    ByteWriter pile;
+    pile.zeros(8);
+    pile.le<std::uint32_t>(5);
+    pile.zeros(12);
+    pile.le(id);
+    pile.zeros(28);
+    for (auto component : {10.0f, 20.0f, 30.0f, 64.0f}) pile.f32(component);
+    pile.zeros(8);
+    pile.fixed_string("IT63_ACTORDEF", 32);
+    zone.send_reliable(AppPacket(kOpLooseCoin, pile.take()));
+    REQUIRE(rig.until([&] { return conn.loose_coins().contains(id) && !conn.ground_objects().empty(); }));
+    CHECK(conn.loose_coins().at(id).position == game::server_to_world({20.0f, 10.0f, 30.0f}));
+
+    ByteWriter prop;
+    prop.zeros(16);
+    prop.fixed_string("TOWER", 20);
+    prop.fixed_string("TOWER01", 28);
+    for (auto component : {1.0f, 10.0f, 20.0f, 30.0f, 64.0f, 4.0f}) prop.f32(component);
+    const AppPacket named(kOpNamedSceneObject, prop.take());
+    zone.send_reliable(named);
+    zone.send_reliable(named);
+
+    ByteWriter removal;
+    removal.le(id);
+    removal.le<std::uint32_t>(conn.world().player_id);
+    zone.send_reliable(AppPacket(kOpLooseCoinRemoved, removal.take()));
+    REQUIRE(rig.until([&] { return !conn.loose_coins().contains(id); }));
+    REQUIRE(conn.named_scene_objects().size() == 1);
+    CHECK(conn.named_scene_objects().front().actor.tilt_y == 4.0f);
+    REQUIRE(conn.ground_objects().size() == 1);
+    CHECK(conn.ground_objects().front().drop_id == id);
+}
+
+TEST_CASE("zone spline definitions drive remote actors and both path overlays") {
+    ManualClock clock;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    clock.hold();
+    constexpr std::uint32_t target = 101, path_id = 24;
+    auto& conn = rig.conn;
+    auto& zone = rig.server.zone;
+    REQUIRE(conn.world().spawns.contains(target));
+    const auto& spawn = conn.world().spawns.at(target);
+    const auto player_at = conn.world().player()->position;
+
+    ByteWriter paths;
+    paths.le<std::uint32_t>(1);
+    detail::write_cstring(paths, "ferry");
+    paths.le(path_id);
+    for (const float value : {10.0f, 20.0f, 30.0f, 0.0f}) paths.f32(value);
+    paths.le<std::uint8_t>(0);
+    paths.le<std::uint32_t>(3);
+    for (const float distance : {0.0f, 50.0f, 100.0f}) {
+        for (const float value : {distance, 0.0f, 0.0f, 40.0f, 0.0f, 0.0f, 32.0f, distance, 0.0f}) paths.f32(value);
+    }
+    paths.le<std::uint32_t>(1);
+    paths.le(target);
+    paths.le<std::uint8_t>(1);
+    paths.zeros(6);
+    paths.f32(20.0f);
+    paths.zeros(24);
+    auto snapshot = AppPacket(kOpSplinePaths, paths.take());
+    REQUIRE(decode_spline_paths(snapshot));
+    zone.send_reliable(snapshot);
+    REQUIRE(rig.until([&] { return spawn.spline_motion; }));
+    CHECK(spawn.position == glm::vec3(30.0f, 20.0f, 30.0f));
+    CHECK(spawn.heading == doctest::Approx(32.0f));
+    clock.advance(100ms);
+    rig.step();
+    CHECK(spawn.position.x == doctest::Approx(34.0f));
+    CHECK(conn.world().player()->position == player_at);
+
+    auto control = [&](SplineAction action, std::uint32_t actor, std::uint8_t opt, float distance) {
+        ByteWriter body;
+        body.le(static_cast<std::uint32_t>(action));
+        body.le(actor);
+        body.le(path_id);
+        body.le(opt);
+        body.zeros(7);
+        body.le<std::uint32_t>(4);
+        body.f32(distance);
+        body.le(opt);
+        body.zeros(27);
+        zone.send_reliable(AppPacket(kOpSplineControl, body.take()));
+    };
+    control(SplineAction::ShowControlPoints, 0, 1, 0);
+    REQUIRE(rig.until([&] { return conn.spline_lines().size() == 2; }));
+    CHECK(conn.spline_lines().front().from == glm::vec3(10.0f, 20.0f, 30.0f));
+    CHECK(conn.spline_lines().front().to == glm::vec3(60.0f, 20.0f, 30.0f));
+    control(SplineAction::ShowSamples, 0, 1, 0);
+    REQUIRE(rig.until([&] { return conn.spline_lines().size() == 5; }));
+    CHECK(conn.spline_lines()[2].to == glm::vec3(35.0f, 20.0f, 30.0f));
+
+    control(SplineAction::SetPaused, target, 1, 40);
+    REQUIRE(rig.until([&] { return spawn.position.x == 50.0f; }));
+    clock.advance(100ms);
+    rig.step();
+    CHECK(spawn.position.x == 50.0f);
+    control(SplineAction::SetDistance, target, 0, 75);
+    REQUIRE(rig.until([&] { return spawn.position.x == 85.0f; }));
+    control(SplineAction::Unbind, target, 0, 0);
+    REQUIRE(rig.until([&] { return !spawn.spline_motion; }));
+
+    snapshot.data.pop_back();
+    CHECK_FALSE(decode_spline_paths(snapshot));
+    ByteWriter empty;
+    empty.le<std::uint32_t>(0);
+    zone.send_reliable(AppPacket(kOpSplinePaths, empty.take()));
+    REQUIRE(rig.until([&] { return conn.spline_lines().empty(); }));
+}
 
 TEST_CASE("mock server: a portcullis moves only on the zone's door packets") {
     ManualClock clock;
@@ -1747,6 +2837,54 @@ TEST_CASE("mock server: camping sits, sends OP_Camp and ends when the zone drops
     CHECK(conn.link_death()->camp_kind == 0);
 }
 
+TEST_CASE("mock server: inventory and utility actions work during the camp countdown until logout") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    auto count = [&](Op op) { return MockEqServer::count(server.zone_log, op); };
+
+    const auto slot = ItemSlot::possessions(29);
+    Item item;
+    item.id = 6021;
+    item.name = "Camp test item";
+    item.slot = slot;
+    GameConnectionTestAccess::inventory(conn).put(slot, item);
+    REQUIRE(conn.inventory().at(slot));
+    game::Spawn npc;
+    npc.id = 6022;
+    npc.name = "camp_test_npc00";
+    npc.is_npc = true;
+    conn.world_for_test().spawns[npc.id] = npc;
+
+    conn.camp();
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    CHECK(conn.sitting());
+    CHECK(app::right_click_spawn(conn, npc.id, true, true));
+    conn.consider(npc.id);
+    conn.set_titles_open(true);
+    CHECK(conn.use_item(slot));
+    REQUIRE(rig.until([&] {
+        return count(Op::Consider) == 1 && count(Op::RequestTitles) == 1 && count(Op::ItemVerifyRequest) == 1;
+    }));
+    CHECK(server.logouts == 0);
+    CHECK(conn.state() == ConnectionState::Camping);
+
+    server.drop_on_logout = false;
+    GameConnectionTestAccess::expire_camp(conn);
+    REQUIRE(rig.until([&] { return server.logouts == 1; }));
+    REQUIRE_FALSE(conn.in_zone_before_exit());
+    conn.consider(conn.world().player_id);
+    conn.set_titles_open(true);
+    CHECK_FALSE(conn.use_item(slot));
+    conn.send_command("/say already logging out");
+    rig.run_for(40ms);
+    CHECK(count(Op::ChannelMessage) == 0);
+    CHECK(count(Op::Consider) == 1);
+    CHECK(count(Op::RequestTitles) == 1);
+    CHECK(count(Op::ItemVerifyRequest) == 1);
+}
+
 TEST_CASE("mock server: chat item and say links work during the camp countdown") {
     Rig rig;
     auto& conn = rig.conn;
@@ -2051,6 +3189,12 @@ TEST_CASE("mock server: on a boat the position goes out in its frame; a right cl
     boat.position = glm::vec3(100.0f, 200.0f, -10.0f);
     boat.heading = 128.0f; // a quarter turn
     conn.set_standing_on(9001);
+    conn.set_standing_on(9001);
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::BoardBoat) == 1; }));
+    const auto board = std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return is_op(p, Op::BoardBoat); });
+    REQUIRE(board != server.zone_log.end());
+    REQUIRE(board->data.size() == 64);
+    CHECK(ByteReader(board->data).fixed_string(64) == "a_boat000");
     // Two units ahead of the boat along its heading (world +y at heading 128), on its deck.
     conn.set_player_motion(glm::vec3(100.0f, 202.0f, -5.0f), 128.0f, glm::vec3(0.0f), true);
     conn.send_position_now();
@@ -2072,6 +3216,126 @@ TEST_CASE("mock server: on a boat the position goes out in its frame; a right cl
     REQUIRE(take->data.size() == 8);
     CHECK(std::to_integer<int>(take->data[0]) == 0x29); // 9001 = 0x2329
     CHECK(std::to_integer<int>(take->data[4]) == 1);
+    conn.set_standing_on(0);
+    conn.set_standing_on(0);
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::LeaveBoat) == 1; }));
+    const auto leave = std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return is_op(p, Op::LeaveBoat); });
+    REQUIRE(leave != server.zone_log.end());
+    CHECK(leave->data.empty());
+    CHECK(MockEqServer::count(server.zone_log, Op::BoardBoat) == 1);
+}
+
+TEST_CASE("mock server: a vehicle transfer uses the normal zone request and its error only cancels that transfer") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    const std::uint16_t destination_zone = conn.zone_id() == 2 ? 3 : 2;
+    server.zone_change_answers = {-1, -1};
+    auto transfer = [&](std::string_view name, bool keep) {
+        ByteWriter w;
+        w.fixed_string(name, 64);
+        w.le(destination_zone);
+        w.le<std::uint16_t>(1);
+        for (float value : {21.0f, 31.0f, 11.0f, 0.0f}) w.f32(value);
+        w.le<std::uint8_t>(keep);
+        w.zeros(3);
+        return AppPacket(kOpVehicleTransfer, w.take());
+    };
+    conn.receive_zone_packet_for_test(transfer("Unrecognized ferry", true));
+    CHECK(MockEqServer::count(server.zone_log, Op::ZoneChange) == 0);
+    conn.receive_zone_packet_for_test(transfer("Channel ferry", false));
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::ZoneChange) == 1; }));
+    const auto sent = std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return is_op(p, Op::ZoneChange); });
+    REQUIRE(sent != server.zone_log.end());
+    const auto request = decode_zone_change(*sent);
+    REQUIRE(request);
+    CHECK(request->zone_id == destination_zone);
+    CHECK(request->instance_id == 1);
+    CHECK(request->y == 21.0f);
+    CHECK(request->x == 31.0f);
+    CHECK(request->z == 11.0f);
+
+    rig.chat();
+    conn.receive_zone_packet_for_test(AppPacket(kOpVehicleTransferError));
+    CHECK(has_line(rig.chat(), "The vehicle could not transfer you to the next zone."));
+    conn.receive_zone_packet_for_test(transfer("Channel ferry", true));
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::ZoneChange) == 2; }));
+    conn.receive_zone_packet_for_test(AppPacket(kOpVehicleTransferError));
+    CHECK(conn.request_zone_change(destination_zone, 1, glm::vec3(1, 2, 3)));
+    conn.receive_zone_packet_for_test(AppPacket(kOpVehicleTransferError));
+    CHECK_FALSE(conn.request_zone_change(destination_zone, 1, glm::vec3(1, 2, 3)));
+}
+
+TEST_CASE("mock server: directed spawn arcs and physics modifiers apply to the named spawn") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    constexpr std::uint32_t target = 1233, caster = 1234, spell = 4567;
+    auto& w = conn.world_for_test();
+    w.spawns[target].id = target;
+    w.spawns[target].position = {100, 200, 10};
+    w.spawns[caster].id = caster;
+    w.spawns[caster].position = {90, 200, 10};
+
+    std::vector<std::string> fields(237, "0");
+    fields[0] = std::to_string(spell);
+    fields[1] = "Fixture gravity";
+    std::fill(fields.begin() + 86, fields.begin() + 98, "254");
+    fields[86] = "424";
+    std::string line;
+    for (const auto& field : fields) line += field + '^';
+    auto spells = std::make_shared<game::SpellTable>();
+    REQUIRE(spells->parse(line) == 1);
+    conn.set_spell_table_for_test(spells);
+    auto effect = [&](std::uint16_t op, std::int32_t magnitude, std::uint32_t id) {
+        ByteWriter out;
+        out.le(spell);
+        out.le(caster);
+        out.le<std::uint32_t>(0);
+        out.le(magnitude);
+        out.le(id);
+        conn.receive_zone_packet_for_test(AppPacket(op, out.take()));
+    };
+    effect(kOpApplyPhysicsEffect, 100, 7777);
+    CHECK(w.spawns.find(7777) == w.spawns.end());
+    effect(kOpApplyPhysicsEffect, 100, target);
+    CHECK(conn.physics_effect_offset(target) == glm::vec3(1, 0, 0));
+    effect(kOpApplyPhysicsEffect, -50, target);
+    CHECK(w.spawns.at(target).physics_effects.size() == 1);
+    CHECK(conn.physics_effect_offset(target) == glm::vec3(-0.5f, 0, 0));
+    effect(kOpRemovePhysicsEffect, 0, target);
+    CHECK(w.spawns.at(target).physics_effects.empty());
+    CHECK(conn.physics_effect_offset(target) == glm::vec3(0));
+
+    auto arc = [&](float z) {
+        ByteWriter out;
+        out.le<std::uint32_t>(1);
+        out.le<std::int32_t>(-1);
+        out.le<std::uint8_t>(1);
+        out.le<std::uint8_t>(1);
+        out.zeros(2);
+        out.f32(4.0f);
+        out.f32(110.0f);
+        out.f32(200.0f);
+        out.f32(z);
+        out.le(target);
+        return AppPacket(kOpSpawnArc, out.take());
+    };
+    conn.receive_zone_packet_for_test(arc(1000));
+    CHECK_FALSE(w.spawns.at(target).fling);
+    conn.receive_zone_packet_for_test(arc(10));
+    REQUIRE(w.spawns.at(target).fling);
+    CHECK(w.spawns.at(target).fling->velocity.x == doctest::Approx(0.5f));
+    CHECK(w.spawns.at(target).fling->velocity.z == 4.0f);
+    w.smooth(0.25f, w.spawns.at(target).update_time);
+    CHECK(w.spawns.at(target).position.x == doctest::Approx(102.5f));
+    CHECK(w.spawns.at(target).position.z > 10.0f);
+
+    ByteWriter start;
+    start.le(caster);
+    conn.receive_zone_packet_for_test(AppPacket(kOpSpawnFlingStart, start.take()));
+    CHECK(w.spawns.at(caster).fling.has_value());
 }
 
 TEST_CASE("mock server: the boat being driven is forgotten on a zone change") {
@@ -2141,6 +3405,212 @@ TEST_CASE("mock server: /camp desk and /camp server send their kind; a camp ends
     REQUIRE(rig.until([&] { again.update(); return again.state() == ConnectionState::CharacterSelect; }));
     again.enter_world("Gennro");
     REQUIRE(rig.until([&] { again.update(); return again.state() == ConnectionState::InZone; }));
+}
+
+TEST_CASE("mock server: batches share ordinary movement and server position corrections snap") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    constexpr std::uint16_t walker = 450, vehicle = 451;
+    server.add_spawn(make_spawn("Walker", walker, 1, 1, 10.0f, 20.0f, 30.0f));
+    server.add_spawn(make_spawn("Ferry", vehicle, 1, 141, 100.0f, 200.0f, 50.0f, 128.0f));
+    REQUIRE(rig.until([&] { return conn.world().spawns.contains(walker) && conn.world().spawns.contains(vehicle); }));
+
+    SpawnPositionUpdate first;
+    first.spawn_id = walker;
+    first.motion.x = 13.75f;
+    first.motion.y = -23.25f;
+    first.motion.z = 42.0f;
+    first.motion.heading = 32.0f;
+    first.motion.delta_x = 1.0f;
+    first.motion.animation = 17;
+    SpawnPositionUpdate second;
+    second.spawn_id = vehicle;
+    second.motion.x = 100.0f;
+    second.motion.y = 200.0f;
+    second.motion.z = 50.0f;
+    second.motion.heading = 128.0f;
+    ByteWriter batch;
+    batch.le<std::uint32_t>(2);
+    batch.bytes(encode(first).data);
+    batch.bytes(encode(second).data);
+    server.zone.send_reliable(AppPacket(kOpSpawnPositionBatch, batch.take()));
+    REQUIRE(rig.until([&] { return conn.world().spawns.at(walker).position.y == 13.75f; }));
+    CHECK(conn.world().spawns.at(walker).position.x == -23.25f);
+    CHECK(conn.world().spawns.at(walker).heading == 32.0f);
+    CHECK(conn.world().spawns.at(walker).velocity.y == 1.0f);
+
+    first.motion.x = 15.0f;
+    server.zone.send_reliable(encode(first));
+    REQUIRE(rig.until([&] { return conn.world().spawns.at(walker).position.y == 15.0f; }));
+    first.motion.x = 99.0f;
+    ByteWriter incomplete;
+    incomplete.le<std::uint32_t>(2);
+    incomplete.bytes(encode(first).data);
+    server.zone.send_reliable(AppPacket(kOpSpawnPositionBatch, incomplete.take()));
+
+    ByteWriter reset;
+    reset.le<std::uint32_t>(walker);
+    reset.f32(-94.25f);
+    reset.f32(38.5f);
+    reset.f32(9.0f);
+    const auto correction = [](std::uint32_t on_vehicle) {
+        ByteWriter w;
+        w.zeros(4);
+        w.f32(8.0f);
+        w.f32(-4.0f);
+        w.f32(2.5f);
+        w.f32(16.75f);
+        w.zeros(8);
+        w.le(on_vehicle);
+        return AppPacket(kOpRubberbandPlayer, w.take());
+    };
+    server.zone.send_reliable(correction(990));
+    server.zone.send_reliable(AppPacket(kOpSpawnPositionReset, reset.take()));
+    REQUIRE(rig.until([&] { return conn.world().spawns.at(walker).display_position.x == -94.25f; }));
+    CHECK_FALSE(conn.take_server_motion_correction());
+    CHECK((conn.world().spawns.at(walker).display_position == glm::vec3(-94.25f, 38.5f, 9.0f)));
+    CHECK((conn.world().spawns.at(walker).velocity == glm::vec3(0.0f)));
+    CHECK(conn.world().spawns.at(walker).heading == 32.0f);
+
+    std::optional<GameConnection::ServerMotionCorrection> applied;
+    auto next_correction = [&] {
+        applied = conn.take_server_motion_correction();
+        return applied.has_value();
+    };
+    server.zone.send_reliable(correction(vehicle));
+    REQUIRE(rig.until(next_correction));
+    REQUIRE(applied->position);
+    CHECK(near(applied->position->x, 204.0f));
+    CHECK(near(applied->position->y, 108.0f));
+    CHECK(near(applied->position->z, 52.5f));
+    CHECK(applied->heading == 144.0f);
+    CHECK_FALSE(applied->settle_on_ground);
+    CHECK_FALSE(conn.take_server_motion_correction());
+
+    REQUIRE(conn.zone_info());
+    const auto zone = *conn.zone_info();
+    server.zone.send_reliable(AppPacket(kOpRestoreLocalPosition));
+    REQUIRE(rig.until(next_correction));
+    CHECK(applied->position == glm::vec3(zone.safe_y, zone.safe_x, zone.safe_z));
+    CHECK(applied->settle_on_ground);
+    CHECK_FALSE(applied->heading);
+    REQUIRE(conn.world().player());
+    CHECK(conn.world().player()->display_heading == 144.0f);
+}
+
+TEST_CASE("mock server: named freezes and control restores stay local to the addressed player") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    const auto own = static_cast<std::uint16_t>(conn.world().player_id);
+    auto control = [&](std::uint16_t opcode, std::string_view target) {
+        ByteWriter w;
+        w.fixed_string(target, target.size() + 1);
+        server.zone.send_reliable(AppPacket(opcode, w.take()));
+    };
+    auto marker = [&] {
+        server.hp_update(static_cast<std::int16_t>(own), 3210, 5000);
+        return rig.until([&] { return conn.player_status().hp == 3210; });
+    };
+    control(kOpFreezePlayer, "AnotherPlayer");
+    REQUIRE(marker());
+    CHECK_FALSE(conn.server_frozen());
+
+    auto freeze = [&](std::uint16_t op) {
+        control(op, "Gennro");
+        return rig.until([&] { return conn.server_frozen(); });
+    };
+    auto unfreeze = [&](std::uint16_t op) {
+        control(op, "Gennro");
+        return rig.until([&] { return !conn.server_frozen(); });
+    };
+    conn.record_position_sample(game::kPositionMove);
+    const int history = MockEqServer::count(server.zone_log, Op::FloatListThing);
+    REQUIRE(freeze(kOpFreezePlayer));
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::FloatListThing) > history; }));
+    CHECK(conn.player_status().stand_state == kStandFreeze);
+    CHECK_FALSE(conn.set_stand_state(kStandStanding));
+    control(kOpUnfreezePlayer, "AnotherPlayer");
+    server.zone.send_reliable(encode(SpawnAppearance{own, kAppearanceAnimation, kStandStanding}));
+    server.hp_update(static_cast<std::int16_t>(own), 3211, 5000);
+    REQUIRE(rig.until([&] { return conn.player_status().hp == 3211; }));
+    CHECK(conn.server_frozen());
+    CHECK(conn.player_status().stand_state == kStandFreeze);
+    REQUIRE(unfreeze(kOpUnfreezePlayer));
+    CHECK(conn.player_status().stand_state == kStandStanding);
+    REQUIRE(freeze(kOpHoldPlayerFrozen));
+    REQUIRE(unfreeze(kOpUnfreezePlayerAlternate));
+    REQUIRE(freeze(kOpHoldPlayerFrozen));
+
+    server.zone.send_reliable(AppPacket(kOpPlayerControlRestored));
+    REQUIRE(rig.until([&] { return !conn.server_frozen(); }));
+    const auto chat = rig.chat();
+    CHECK(std::ranges::any_of(chat, [](const ChatEvent& event) {
+        return event.text == "You have control of yourself again.";
+    }));
+    REQUIRE(freeze(kOpFreezePlayer));
+    conn.disconnect();
+    CHECK_FALSE(conn.server_frozen());
+}
+
+TEST_CASE("mock server: movement boundary and landing reports respect the active zone") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.zone_info());
+    auto zone = *conn.zone_info();
+    zone.underworld = -20.0f;
+    zone.underworld_teleport_index = 19;
+    server.zone.send_reliable(encode(zone));
+    REQUIRE(rig.until([&] { return conn.zone_info() && conn.zone_info()->underworld_teleport_index == 19; }));
+    auto run_at = [&](float z) {
+        conn.set_player_motion({125.5f, -91.25f, z}, 20.0f, {0.0f, 0.0f, -1.0f}, true);
+        return conn.report_underworld_crossing();
+    };
+    auto count = [&](std::uint16_t opcode) {
+        return std::ranges::count_if(server.zone_log, [=](const AppPacket& p) { return p.opcode == opcode; });
+    };
+    CHECK_FALSE(run_at(-19.0f));
+    CHECK_FALSE(run_at(-20.0f));
+    CHECK_FALSE(run_at(-21.25f));
+    CHECK_FALSE(run_at(-22.0f));
+    conn.report_fling_landing();
+    REQUIRE(rig.until([&] { return count(kOpFlingLanding) == 1; }));
+    REQUIRE(count(0x2eb3) == 1);
+    const auto report = std::ranges::find_if(server.zone_log, [](const AppPacket& p) { return p.opcode == 0x2eb3; });
+    ByteReader reader(report->data);
+    CHECK(reader.le<std::uint32_t>() == conn.world().player_id);
+    CHECK(reader.f32() == 125.5f);
+    CHECK(reader.f32() == -91.25f);
+    CHECK(reader.f32() == -21.25f);
+    const auto landing = std::ranges::find_if(server.zone_log, [](const AppPacket& p) {
+        return p.opcode == kOpFlingLanding;
+    });
+    CHECK(landing->data.empty());
+    zone.underworld_teleport_index = 1;
+    server.zone.send_reliable(encode(zone));
+    REQUIRE(rig.until([&] { return conn.zone_info() && conn.zone_info()->underworld_teleport_index == 1; }));
+    CHECK_FALSE(run_at(0.0f));
+    ByteWriter name;
+    name.fixed_string("Gennro", 7);
+    server.zone.send_reliable(AppPacket(kOpFreezePlayer, name.take()));
+    REQUIRE(rig.until([&] { return conn.server_frozen(); }));
+    CHECK_FALSE(run_at(-23.0f));
+    REQUIRE(rig.until([&] { return count(0x2eb3) == 2; }));
+    server.zone.send_reliable(AppPacket(kOpPlayerControlRestored));
+    REQUIRE(rig.until([&] { return !conn.server_frozen(); }));
+    auto recovery = run_at(-24.0f);
+    REQUIRE(recovery);
+    CHECK(recovery->zone == 1);
+    CHECK(recovery->x == 10.0f);
+    CHECK(recovery->y == 20.0f);
+    CHECK(recovery->z == 3.0f);
+    CHECK(recovery->reason == 22);
+    CHECK_FALSE(run_at(-25.0f));
 }
 
 // ---------------------------------------------------------------- world and zone failures, reconnecting
@@ -2291,6 +3761,135 @@ TEST_CASE("mock server: the chat server named by OP_SetChatServer2 is connected 
     for (std::byte b : rig.server.ucs_log.front().data) text.push_back(static_cast<char>(std::to_integer<unsigned char>(b)));
     CHECK(text.find("mock.Gennro") != std::string::npos);
     CHECK(text.find("12345678") != std::string::npos);
+}
+
+TEST_CASE("mock server: a rejected chat login requests fresh credentials once per outage") {
+    MockConfig config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return rig.server.ucs_log.size() == 1; }));
+    auto count_queries = [&] { return MockEqServer::count(rig.server.zone_log, Op::QueryUCSServerStatus); };
+    auto send_login_result = [&](bool accepted) {
+        ByteWriter w;
+        w.le<std::uint8_t>(accepted ? 1 : 0);
+        if (accepted) {
+            w.le<std::uint32_t>(1);
+            w.le<std::uint32_t>(0);
+            detail::write_cstring(w, "SOE.EQ.mock.Gennro");
+        }
+        rig.server.ucs.send_reliable(AppPacket(ucs::kMailLogin, w.take()));
+    };
+    auto send_endpoint = [&](std::string_view name, int port) {
+        ByteWriter w;
+        detail::write_cstring(w, "127.0.0.1," + std::to_string(port) +
+                                    ",mock." + std::string(name) + ",C87654321");
+        rig.server.zone.send_reliable(make_packet(Op::SetChatServer2, std::move(w)));
+    };
+    send_login_result(false);
+    REQUIRE(rig.until([&] { return count_queries() == 1; }));
+    for (const auto& p : rig.server.zone_log)
+        if (is_op(p, Op::QueryUCSServerStatus)) CHECK(p.data.empty());
+
+    rig.server.zone.send_reliable(make_empty(Op::SetChatServer2));
+    send_endpoint("SomeoneElse", rig.server.ucs.port());
+    rig.run_for(std::chrono::milliseconds(50));
+    CHECK(count_queries() == 1);
+    CHECK(rig.server.ucs.sessions() == 1);
+    send_endpoint("Gennro", rig.server.ucs.port());
+    send_endpoint("SomeoneElse", rig.server.ucs.port());
+    send_endpoint("Gennro", 0);
+    REQUIRE(rig.until([&] { return rig.server.ucs_log.size() == 2; }));
+    CHECK(rig.server.ucs.sessions() == 2);
+    const auto& key_bytes = rig.server.ucs_log.back().data;
+    const std::string_view login(reinterpret_cast<const char*>(key_bytes.data()), key_bytes.size());
+    CHECK(login.find("87654321") != std::string_view::npos);
+    send_login_result(true);
+    REQUIRE(rig.until([&] { return rig.conn.chat_server_connected(); }));
+    send_endpoint("Gennro", rig.server.ucs.port());
+    send_endpoint("Gennro", 0);
+    rig.run_for(std::chrono::milliseconds(50));
+    CHECK(rig.conn.chat_server_connected());
+    CHECK(rig.server.ucs.sessions() == 2);
+    CHECK(count_queries() == 1);
+}
+
+TEST_CASE("mock server: copies of zone chat require consent and stop on cancellation") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto request = [&](std::string_view character, std::string_view recipient) {
+        ByteWriter w;
+        w.fixed_string(character, 64);
+        detail::write_cstring(w, recipient);
+        rig.server.zone.send_reliable(AppPacket(kOpChatCopyRequest, w.take()));
+    };
+    auto count_copies = [&] {
+        return std::count_if(rig.server.zone_log.begin(), rig.server.zone_log.end(),
+                             [](const AppPacket& p) { return p.opcode == kOpChatCopyLine; });
+    };
+    rig.server.zone.send_reliable(AppPacket(kOpChatCopyRequest, std::vector<std::byte>(128, std::byte{0x61})));
+    request("OtherCharacter", "Listener");
+    rig.run_for(std::chrono::milliseconds(40));
+    CHECK_FALSE(rig.conn.confirmation());
+
+    request("Gennro", "Listener");
+    REQUIRE(rig.until([&] { return rig.conn.confirmation().has_value(); }));
+    REQUIRE(rig.conn.confirmation()->id == kConfirmChatCopy);
+    CHECK(rig.conn.confirmation()->text.find("private tells") != std::string::npos);
+    CHECK(rig.conn.confirmation()->text.find("Listener") != std::string::npos);
+    rig.conn.say("while pending");
+    rig.conn.answer_confirmation(false);
+    rig.conn.say("after declining");
+    request("Gennro", "Listener");
+    rig.run_for(std::chrono::milliseconds(40));
+    CHECK_FALSE(rig.conn.confirmation());
+    CHECK(count_copies() == 0);
+
+    request("gennro", "OtherListener");
+    REQUIRE(rig.until([&] { return rig.conn.confirmation().has_value(); }));
+    rig.conn.answer_confirmation(true);
+    rig.conn.say("outgoing line");
+    ChannelMessage incoming;
+    incoming.sender = "Friend";
+    incoming.target = "Gennro";
+    incoming.channel = 7;
+    incoming.language_skill = 100;
+    incoming.message = "incoming tell";
+    rig.server.zone.send_reliable(encode(incoming));
+    REQUIRE(rig.until([&] { return count_copies() == 2; }));
+    for (const auto& p : rig.server.zone_log) {
+        if (p.opcode != kOpChatCopyLine) continue;
+        ByteReader r(p.data);
+        CHECK(r.fixed_string(64) == "OtherListener");
+        auto target = r.fixed_string(64);
+        auto sender = r.fixed_string(64);
+        const auto channel = r.le<std::uint32_t>();
+        if (channel == 8) {
+            CHECK(target.empty());
+            CHECK(sender == "Gennro");
+            CHECK(r.cstring() == "outgoing line");
+        } else {
+            CHECK(channel == 7);
+            CHECK(target == "Gennro");
+            CHECK(sender == "Friend");
+            CHECK(r.cstring() == "incoming tell");
+        }
+        REQUIRE(r.remaining() == 4);
+        CHECK(r.le<std::uint32_t>() == 0);
+    }
+    rig.conn.say("/chatcopy off");
+    rig.conn.say("after turning it off");
+    request("Gennro", "ThirdListener");
+    REQUIRE(rig.until([&] { return rig.conn.confirmation().has_value(); }));
+    rig.conn.answer_confirmation(true);
+
+    ByteWriter cancel;
+    detail::write_cstring(cancel, "Gennro");
+    rig.server.zone.send_reliable(AppPacket(kOpChatCopyCancel, cancel.take()));
+    REQUIRE(rig.until([&] { return has_line(rig.chat(), "Zone chat copying has stopped."); }));
+    rig.conn.say("after cancellation");
+    rig.run_for(std::chrono::milliseconds(40));
+    CHECK(count_copies() == 2);
 }
 
 TEST_CASE("mock server: mail is addressed with OP_LogServer's short name, before and after the chat server") {

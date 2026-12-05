@@ -44,8 +44,14 @@ ui.window("Expedition", function()
       local fy = y1 - foot + T.px(14)
       ui.SetCursorPos(x0 - wx, fy - wy)
       local enabled = M.state(DZ, "DZ_Quit")
-      if T.button("##dzquit", "Quit Expedition", lx1 - x0, bh, { disabled = not enabled }, pad) then
+      local canFind = API.windows.ChildShown(DZ, "DZ_FindSwitch") == true
+      local quitWidth = canFind and (lx1 - x0 - T.px(10)) / 2 or lx1 - x0
+      if T.button("##dzquit", "Quit Expedition", quitWidth, bh, { disabled = not enabled }, pad) then
         state.confirm = { "Leave the expedition \"" .. name .. "\"?", function() API.windows.ClickChild(DZ, "DZ_Quit", "left") end }
+      end
+      if canFind then
+        ui.SameLine(0, T.px(10))
+        M.button(DZ, "DZ_FindSwitch", "Find Entrance", quitWidth, bh)
       end
       if leader then
         local target = M.text(DZ, "DZ_Leader_TargetValue")
@@ -57,7 +63,8 @@ ui.window("Expedition", function()
         ui.SetCursorPos(x0 - wx, ty + T.px(40) - wy)
         M.buttons(DZ, { { "DZ_Leader_Add", "Add", { primary = true } }, { "DZ_Leader_Remove", "Remove" },
           { "DZ_Leader_MakeLeader", "Make Leader" } }, x0, lx1, bh)
-        M.buttons(DZ, { { "DZ_Leader_InviteRaid", "Invite Raid" }, { "DZ_Leader_InviteTask", "Invite Task" } }, x0, lx1, bh)
+        M.buttons(DZ, { { "DZ_Leader_InviteRaid", "Invite Raid" }, { "DZ_Leader_InviteTask", "Invite Task" },
+          { "DZ_Leader_RemoveEveryone", "Remove Everyone..." } }, x0, lx1, bh)
       end
       -- the lockouts
       ui.SetCursorPos(midX - wx, y0 - wy)

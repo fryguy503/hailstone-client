@@ -27,6 +27,7 @@
 #include "app/lua_ui_hotbar.h"
 #include "app/ui_input.h"
 #include "ui/ui_ini.h"
+#include "ui/lua/paint_tracking.h"
 #include "game/hot_button_menu.h"
 #include "game/hot_button_sets.h"
 #include "net/market_packets.h"
@@ -262,10 +263,16 @@ public:
             bool on = m && (role == 1 ? m->main_tank : role == 2 ? m->main_assist : m->puller);
             out.shown = on;
             out.tooltip = on ? role_name(role) : "";
-        } else if (id == "PW_NewMailIcon" || id == "PW_ParcelsIcon" || id == "PW_ParcelsOverLimitIcon" ||
+        } else if (id == "PW_ParcelsIcon") {
+            out.shown = c.parcel_status() == net::ParcelStatus::Waiting;
+            out.tooltip = "Parcels waiting";
+        } else if (id == "PW_ParcelsOverLimitIcon") {
+            out.shown = c.parcel_status() == net::ParcelStatus::OverLimit;
+            out.tooltip = "Parcel limit exceeded";
+        } else if (id == "PW_NewMailIcon" ||
                    id == "PW_VoiceVolume" || id == "PW_AggroPctPlayerLabel" || id == "PW_AggroPctSecondaryLabel" ||
                    id == "PW_AggroNameSecondaryLabel") {
-            out.shown = false; // no mail, parcels, voice chat or aggro meter on this client (docs/unknowns.md)
+            out.shown = false; // no mail, voice chat or aggro meter on this client (docs/unknowns.md)
         } else if (id.starts_with("A_AttackIndicatorAnim")) {
             // CPlayerWnd::Draw: drawn while auto attack is on, tinted 0xFFFFvv vv with v pulsing 0..254 every 250 ms.
             out.shown = c.auto_attack();
@@ -1031,14 +1038,20 @@ public:
             if (auto look = g_cast_spell_window ? g_cast_spell_window->gem_look(host, b.slot) : std::nullopt) {
                 info.gem_tint = look->first;
                 info.cool_down = look->second;
-                if (info.cool_down) info.cool_down_left = g_cast_spell_window->gem_cool_down_left(b.slot);
+                if (info.cool_down) {
+                    info.cool_down_left = g_cast_spell_window->gem_cool_down_left(b.slot);
+                    ui::lua::paint::note(ui::lua::paint::kVolatile, "hot button cool-down");
+                }
             }
             return info;
         }
         game::HotButtonDisplay& d = displays_[static_cast<std::size_t>(n - 1)];
         info.checked = info.checked || d.checked; // the pet window's check (hot_button_info) or the button's own
         info.cool_down = d.cool_down.overlay_fraction(now);
-        if (info.cool_down) info.cool_down_left = d.cool_down.left(now);
+        if (info.cool_down) {
+            info.cool_down_left = d.cool_down.left(now);
+            ui::lua::paint::note(ui::lua::paint::kVolatile, "hot button cool-down"); // (it moves with the clock)
+        }
         return info;
     }
 
@@ -1160,6 +1173,7 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
         const game::Social& s = host.hot_buttons->social(b.slot);
         info.color = social_text_color(s.color);
         if (s.is_lua() && host.scripts) {
+            ui::lua::paint::note(ui::lua::paint::kVolatile, "Lua social face"); // (its script's, any time)
             info.lua = true;
             info.running = host.scripts->button_running(b.slot);
             const mq::ButtonFace* face = evaluate_face ? &host.scripts->button_face(b.slot, s.name, s.lua) : nullptr;
@@ -1179,7 +1193,7 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
     } else if ((b.type == game::HotButtonType::InventorySlot || b.type == game::HotButtonType::ItemLink) && host.conn) {
         info.kind = "item";
         const auto& inv = host.conn->inventory();
-        if (const auto at = game::hot_button_item_slot(inv, b)) {
+        if (const auto at = hot_button_item_slots().find(inv, b)) {
             if (const auto* it = inv.at(*at)) {
                 if (host.textures) info.icon = host.textures->item_icon(it->icon);
                 info.stack_count = game::hot_button_stack_count(inv, b.type, *it);

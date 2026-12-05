@@ -136,6 +136,35 @@ TEST_CASE("fellowship connection: invite accept, decline action 4, replacement a
     CHECK(requests(rig, 4) == 1);
 }
 
+TEST_CASE("fellowship connection: invitations and roster actions work until camp sends Logout") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    game::Spawn leader; leader.id = 333; leader.name = "Leader";
+    rig.conn.world_for_test().spawns[333] = leader;
+    rig.conn.camp();
+    REQUIRE(rig.conn.state() == ConnectionState::Camping);
+    rig.conn.receive_zone_packet_for_test(fellowship::invite());
+    REQUIRE(rig.conn.confirmation());
+    CHECK(rig.conn.confirmation()->id == kConfirmFellowshipInvite);
+    rig.conn.answer_confirmation(true);
+    REQUIRE(rig.until([&] { return requests(rig, 3) == 1; }));
+    rig.conn.receive_zone_packet_for_test(fellowship::roster());
+    rig.conn.fellowship_set_motd("Camp update");
+    rig.conn.fellowship_refresh_kits(true, 0);
+    REQUIRE(rig.until([&] { return requests(rig, 2) == 1; }));
+    barrier(rig);
+    const auto kit_requests = std::count_if(rig.server.zone_log.begin(), rig.server.zone_log.end(),
+        [](const AppPacket& p) { return p.opcode == kOpCampsiteKitRequest; });
+    CHECK(kit_requests == 1);
+
+    rig.server.drop_on_logout = false;
+    rig.conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    rig.conn.fellowship_set_motd("Too late");
+    barrier(rig);
+    CHECK(requests(rig, 2) == 1);
+}
+
 TEST_CASE("fellowship connection: a RoF2 invite from an unknown spawn shows nothing; the extended form asks") {
     Rig rig;
     REQUIRE(rig.to_zone());

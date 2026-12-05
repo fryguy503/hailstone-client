@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "core/env.h"
+#include "core/file_writer.h"
 #include "core/log.h"
 #include "test_shard.h"
 
@@ -63,5 +64,9 @@ int main(int argc, char** argv) {
         context.setOption("last", static_cast<int>(range->last));
     }
     context.applyCommandLine(argc, argv);
+    // The client's file thread (core/file_writer.h) stopped: the tests' saves and reads run on their own thread, so a
+    // test reads back at once what it saved. The thread's own behaviour is tested with writers of its own
+    // (file_writer_test.cpp).
+    hailstone::core::file_writer().stop();
     return context.run();
 }

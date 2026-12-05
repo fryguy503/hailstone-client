@@ -20,8 +20,8 @@ CommerceUi::CommerceUi() {
 }
 
 void CommerceUi::draw(net::GameConnection& conn, ui::ItemIconCache* icons) {
-    if (conn.state() != net::ConnectionState::InZone) return;
-    if (!test_.empty()) drive_test(conn);
+    if (!conn.in_zone_before_exit()) return;
+    if (!test_.empty() && conn.state() == net::ConnectionState::InZone) drive_test(conn);
     // The HAIL key is the key map's (app/client_app.cpp); /hail is GameConnection::hail().
     ui::CommerceWindowsInput in;
     in.inventory = &conn.inventory();

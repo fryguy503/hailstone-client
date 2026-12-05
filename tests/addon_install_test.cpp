@@ -181,7 +181,7 @@ TEST_CASE("addon_install: UI bundles install and update transactionally without 
     CHECK(fs::is_regular_file(folder / "ui/first/ui.ini"));
     CHECK(fs::is_regular_file(folder / "ui/first/lib/a.lua"));
     CHECK(fs::is_regular_file(folder / "ui/first/lib/b.lua"));
-    CHECK_FALSE(fs::exists(dir.path() / "scripts/interfaces"));
+    CHECK_FALSE(fs::exists(dir.path() / "scripts/lua/interfaces"));
     CHECK(addon_owns_folder(dir.path(), "ui-addons/interfaces"));
     const auto registry = read_addon_registry(dir.path());
     REQUIRE(registry.addons.size() == 1);
@@ -463,8 +463,8 @@ TEST_CASE("addon_install: an install cut off is undone at the next start") {
     put_file(folder / "init.lua", "-- v2\n");
     put_file(addons_dir(dir.path()) / "new" / "autoloot" / "extra.lua", "-- staged\n");
     put_file(addons_dir(dir.path()) / "journal.txt",
-             "move\tscripts/autoloot/init.lua\taddons/previous/autoloot/init.lua\n"
-             "move\taddons/new/autoloot/init.lua\tscripts/autoloot/init.lua\n");
+             "move\tscripts/lua/autoloot/init.lua\taddons/previous/autoloot/init.lua\n"
+             "move\taddons/new/autoloot/init.lua\tscripts/lua/autoloot/init.lua\n");
     addons_at_start(dir.path());
     CHECK(read_file(folder / "init.lua") == "-- v1\n");
     CHECK(read_file(addons_dir(dir.path()) / "installed.txt") == registry);
@@ -478,8 +478,8 @@ TEST_CASE("addon_install: an install cut off is undone at the next start") {
     put_file(addons_dir(dir.path()) / "installed.prev.txt", registry);
     put_file(addons_dir(dir.path()) / "installed.txt", "hailstone-addons 1\n\naddon autoloot script\nversion 2.0.0\n");
     put_file(addons_dir(dir.path()) / "journal.txt",
-             "move\tscripts/autoloot/init.lua\taddons/previous/autoloot/init.lua\n"
-             "move\taddons/new/autoloot/init.lua\tscripts/autoloot/init.lua\n"
+             "move\tscripts/lua/autoloot/init.lua\taddons/previous/autoloot/init.lua\n"
+             "move\taddons/new/autoloot/init.lua\tscripts/lua/autoloot/init.lua\n"
              "registry\tsaved\n");
     addons_at_start(dir.path());
     CHECK(read_file(folder / "init.lua") == "-- v1\n");
@@ -496,12 +496,12 @@ TEST_CASE("addon_install: an install cut off is undone at the next start") {
     put_file(folder / "init.lua", "-- v2\n");
     put_file(prev / "init.lua", "-- v1\n");
     put_file(addons_dir(dir.path()) / "journal.txt",
-             "move\tscripts/autoloot/init.lua\taddons/previous/autoloot/init.lua\ndone\n");
+             "move\tscripts/lua/autoloot/init.lua\taddons/previous/autoloot/init.lua\ndone\n");
     addons_at_start(dir.path());
     CHECK(read_file(folder / "init.lua") == "-- v2\n");
 
     // A damaged journal moves nothing outside the folder.
-    put_file(addons_dir(dir.path()) / "journal.txt", "move\t../outside\tscripts/autoloot/init.lua\n");
+    put_file(addons_dir(dir.path()) / "journal.txt", "move\t../outside\tscripts/lua/autoloot/init.lua\n");
     addons_at_start(dir.path());
     CHECK(fs::exists(folder / "init.lua"));
     CHECK_FALSE(fs::exists(dir.path().parent_path() / "outside"));
@@ -572,10 +572,10 @@ TEST_CASE("addon_install: an install cut off inside a batch of moves is undone")
     install_script(dir.path(), "autoloot", "1.0.0", {{"init.lua", "-- v1\n"}, {"lib.lua", "-- lib v1\n"}});
     const fs::path addons = addons_dir(dir.path());
     const std::string registry = read_file(addons / "installed.txt");
-    const std::string outs = "move\tscripts/autoloot/init.lua\taddons/previous/autoloot/init.lua\n"
-                             "move\tscripts/autoloot/lib.lua\taddons/previous/autoloot/lib.lua\n";
-    const std::string ins = "move\taddons/new/autoloot/init.lua\tscripts/autoloot/init.lua\n"
-                            "move\taddons/new/autoloot/lib.lua\tscripts/autoloot/lib.lua\n";
+    const std::string outs = "move\tscripts/lua/autoloot/init.lua\taddons/previous/autoloot/init.lua\n"
+                             "move\tscripts/lua/autoloot/lib.lua\taddons/previous/autoloot/lib.lua\n";
+    const std::string ins = "move\taddons/new/autoloot/init.lua\tscripts/lua/autoloot/init.lua\n"
+                            "move\taddons/new/autoloot/lib.lua\tscripts/lua/autoloot/lib.lua\n";
 
     // Cut inside the first batch: one old file moved out, the other not yet.
     fs::create_directories(addons / "previous" / "autoloot");
@@ -751,13 +751,13 @@ TEST_CASE("addon_install: names that are taken") {
     test::ScratchDir dir("addon_names");
     std::vector<InstalledAddon> none;
     CHECK(addon_name_taken(dir.path(), none, AddonKind::Script, "autoloot").empty());
-    CHECK_FALSE(addon_name_taken(dir.path(), none, AddonKind::Script, "config").empty());
+    CHECK(addon_name_taken(dir.path(), none, AddonKind::Script, "config").empty()); // scripts/config/ is beside scripts/lua/
     CHECK_FALSE(addon_name_taken(dir.path(), none, AddonKind::Script, "../x").empty());
-    put_file(dir.path() / "scripts" / "byhand" / "init.lua", "x");
+    put_file(dir.path() / "scripts" / "lua" / "byhand" / "init.lua", "x");
     CHECK(addon_name_taken(dir.path(), none, AddonKind::Script, "byhand").find("by hand") != std::string::npos);
-    put_file(dir.path() / "scripts" / "single.lua", "x");
+    put_file(dir.path() / "scripts" / "lua" / "single.lua", "x");
     CHECK_FALSE(addon_name_taken(dir.path(), none, AddonKind::Script, "Single").empty());
-    fs::create_directories(dir.path() / "scripts" / "empty");
+    fs::create_directories(dir.path() / "scripts" / "lua" / "empty");
     CHECK(addon_name_taken(dir.path(), none, AddonKind::Script, "empty").empty());
     put_file(dir.path() / "plugins" / "shipped" / ("shipped" + lib_ext()), "x");
     CHECK_FALSE(addon_name_taken(dir.path(), none, AddonKind::Plugin, "shipped").empty());
@@ -782,7 +782,7 @@ TEST_CASE("addon_install: names that are taken") {
         CHECK(fs::exists(folder / ("leftover" + lib_ext())));
         CHECK(read_file(folder / "leftover.ini") == "[x]\n");
     }
-    put_file(dir.path() / "scripts" / "notes" / "notes.txt", "x"); // a script's folder is taken by any file
+    put_file(dir.path() / "scripts" / "lua" / "notes" / "notes.txt", "x"); // a script's folder is taken by any file
     CHECK_FALSE(addon_name_taken(dir.path(), none, AddonKind::Script, "notes").empty());
     if (!lib_ext().empty()) {
         put_file(dir.path() / "plugins" / ("libLoose" + lib_ext()), "x");
@@ -794,7 +794,7 @@ TEST_CASE("addon_install: names that are taken") {
 
     // The core updater leaves an add-on's folder alone.
     REQUIRE(write_installed_addons(dir.path(), {a}));
-    CHECK(addon_owns_folder(dir.path(), "scripts/mine"));
+    CHECK(addon_owns_folder(dir.path(), "scripts/lua/mine"));
     CHECK_FALSE(addon_owns_folder(dir.path(), "plugins/mine"));
     CHECK(is_player_path("addons/installed.txt"));
 }
@@ -847,15 +847,15 @@ TEST_CASE("addon_install: every script module carries its source identity and ch
     REQUIRE(entries.size() == 1);
     CHECK(entries[0].first == "needed");
     CHECK(entries[0].second == sha256(std::string_view("require('helper')\n")));
-    put_file(dir.path() / "scripts/needed/init.lua", "print('changed')\n");
+    put_file(dir.path() / "scripts/lua/needed/init.lua", "print('changed')\n");
     CHECK(policy.caps(plugin::FileKind::Script, sha256(std::string_view("print('changed')\n")), "needed") == 0);
 }
 
 TEST_CASE("addon_install: source blocks retain changed and extra managed files without changing legacy caps") {
     test::ScratchDir dir("addon_changed_identity");
     install_script(dir.path(), "needed", "1.0.0", {{"init.lua", "print('original')\n"}});
-    put_file(dir.path() / "scripts/needed/init.lua", "print('changed')\n");
-    put_file(dir.path() / "scripts/needed/extra.lua", "return 'extra'\n");
+    put_file(dir.path() / "scripts/lua/needed/init.lua", "print('changed')\n");
+    put_file(dir.path() / "scripts/lua/needed/extra.lua", "return 'extra'\n");
     plugin::Policy policy;
     // Legacy startup/install reads only verified registry hashes, without attributing changed or extra code.
     const auto legacy = addon_ceilings(dir.path());
@@ -929,8 +929,8 @@ TEST_CASE("addon_install: an add-on whose record cannot be read gets no capabili
         std::string why;
         CHECK_FALSE(remove_addon(dir.path(), "autoloot", &why));
         CHECK(why.find("newer") != std::string::npos);
-        CHECK(fs::exists(dir.path() / "scripts" / "autoloot" / "init.lua"));
-        CHECK(addon_owns_folder(dir.path(), "scripts/autoloot"));
+        CHECK(fs::exists(dir.path() / "scripts" / "lua" / "autoloot" / "init.lua"));
+        CHECK(addon_owns_folder(dir.path(), "scripts/lua/autoloot"));
     }
     SUBCASE("garbage and no backup: the add-on it still names is refused") {
         put_file(reg, "\x01\x02garbage\naddon autoloot script\nfile zz\n");
@@ -975,19 +975,19 @@ TEST_CASE("addon_install: lua_compiles takes text only") {
 
 TEST_CASE("addon_manager: the server's own and the hand-installed, listed beside the add-ons") {
     test::ScratchDir dir("addon_lists");
-    put_file(dir.path() / "scripts" / "hand.lua", "x");
-    put_file(dir.path() / "scripts" / "folder" / "init.lua", "x");
-    put_file(dir.path() / "scripts" / "config" / "init.lua", "x");
-    put_file(dir.path() / "scripts" / "notascript" / "readme.txt", "x");
-    put_file(dir.path() / "scripts" / "mine" / "init.lua", "x");
+    put_file(dir.path() / "scripts" / "lua" / "hand.lua", "x");
+    put_file(dir.path() / "scripts" / "lua" / "folder" / "init.lua", "x");
+    put_file(dir.path() / "scripts" / "lua" / "config" / "init.lua", "x");
+    put_file(dir.path() / "scripts" / "lua" / "notascript" / "readme.txt", "x");
+    put_file(dir.path() / "scripts" / "lua" / "mine" / "init.lua", "x");
     put_file(dir.path() / "plugins" / "Dev" / ("Dev" + lib_ext()), "x");
     InstalledAddon mine;
     mine.name = "mine";
     const auto manual = manual_addons({dir.path()}, {mine});
     std::vector<std::string> names;
     for (const auto& m : manual) names.push_back(m.name + ":" + std::string(addon_kind_word(m.kind)));
-    std::vector<std::string> want = {"folder:script", "hand:script"};
-    if (!lib_ext().empty()) want.insert(want.begin(), "Dev:plugin");
+    std::vector<std::string> want = {"config:script", "folder:script", "hand:script"}; // a script folder like any other
+    if (!lib_ext().empty()) want.insert(want.begin() + 1, "Dev:plugin"); // names in any case, in order
     CHECK(names == want);
 
     // A server's files as its last login recorded them (net/server_files.h's record).

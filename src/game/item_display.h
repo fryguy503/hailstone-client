@@ -61,6 +61,7 @@ struct ItemDisplayContext {
     SpellSlotColors slot_colors; // their colours (game/spell_slot_colors.h; Options > QoL)
     // The player's heading (0..512, the compass's; pinstLocalPlayer +0x80): a compass item's direction. < 0 none.
     float heading = -1.0f;
+    std::optional<std::uint32_t> power_source_drain;
     // A trophy tribute benefit by id (personal, or the guild's with `guild`): its name and description, for the
     // trophy lines. Unset or nullopt: no lines (EQEmu sends no trophy tribute lists).
     std::function<std::optional<std::pair<std::string, std::string>>(std::int32_t id, bool guild)> trophy_benefit;

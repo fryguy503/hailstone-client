@@ -64,6 +64,7 @@ layout(location = 10) flat in float v_lod_distance; // zone.vert: a level of det
 
 layout(location = 11) in vec4 v_now;
 layout(location = 12) in vec4 v_then;
+layout(location = 13) in vec4 v_tangent; // zone.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec2 o_motion;   // the opaque pass's (render/vk_context.h SceneOutput)
@@ -460,7 +461,9 @@ vec3 falling_water(vec3 albedo, vec3 surface, vec3 wn, vec3 tint, uint flags) {
     vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
     vec3 t = cross(dp2, g) * duv1.x + cross(g, dp1) * duv2.x, b = cross(dp2, g) * duv1.y + cross(g, dp1) * duv2.y;
     float s = max(dot(t, t), dot(b, b));
-    vec3 n = s > 1e-20 ? normalize((t * wn.x + b * wn.y) * inversesqrt(s) * 0.6 + g * max(wn.z, 0.3)) : g;
+    vec3 n = s > 1e-20
+        ? normalize((t * wn.x + b * wn.y) * inversesqrt(s) * frame_side(dp1, dp2, g) * 0.6 + g * max(wn.z, 0.3))
+        : g;
     float nv = clamp(dot(n, view), 0.0, 1.0);
     float fresnel = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
     vec3 r = reflect(-view, n);
@@ -605,14 +608,20 @@ void relief(uint slot, vec3 n) {
 vec3 mapped_normal(vec3 n, vec4 surface, bool packed_channels) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
     vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
-    vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
-    vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
-    vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-    float scale = max(dot(t, t), dot(b, b));
-    if (!(scale > 1e-20)) return n;
-    float inv = inversesqrt(scale);
     vec3 m = zone_surface_normal(surface, packed_channels);
-    vec3 mapped = t * inv * m.x + b * inv * m.y + n * m.z;
+    // The mesh's own frame where its triangle has one (assets/mesh_tangents.h); else the screen derivatives'.
+    vec3 t, b;
+    if (!tangent_frame(n, v_tangent, t, b)) {
+        vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+        t = dp2perp * duv1.x + dp1perp * duv2.x;
+        b = dp2perp * duv1.y + dp1perp * duv2.y;
+        float scale = max(dot(t, t), dot(b, b));
+        if (!(scale > 1e-20)) return n;
+        float inv = inversesqrt(scale) * frame_side(dp1, dp2, n); // lighting.glsl frame_side
+        t *= inv;
+        b *= inv;
+    }
+    vec3 mapped = t * m.x + b * m.y + n * m.z;
     float l = length(mapped);
     return l > 1e-6 ? mapped / l : n;
 }
@@ -657,8 +666,9 @@ void main() {
     uint height_slot = uint(pc.params.w + 0.5);
     if (height_slot != 0u && g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u)
         relief(height_slot, n);
-    // The EQG materials' normal maps (modern): the tangent frame from the position's and the texture coordinates'
-    // screen derivatives (the meshes carry no tangents), the map's green along +v as Direct3D's maps have it.
+    // The EQG materials' normal maps (modern): on the mesh's tangent frame (assets/mesh_tangents.h), or where its
+    // triangle has none the position's and the texture coordinates' screen derivatives', the map's green along +v as
+    // Direct3D's maps have it.
     bool has_surface = mode == 0u && (flags & kNormalMap) != 0u && !unlit;
     bool packed_surface = (flags & kPackedNormal) != 0u;
     vec4 surface = has_surface && (g_modern || (flags & kGlow) != 0u) ? tex(pc.tex.y, v_uv) : vec4(0.5, 0.5, 1.0, 1.0);
@@ -666,7 +676,7 @@ void main() {
     // A texture pack's maps, on the classic effect in the modern lighting.
     uint normal_slot = pc.tex2.w & 0xffffu, rough_slot = pc.tex2.w >> 16;
     bool mapped = g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u;
-    vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL(n, v_world, v_uv_in, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
+    vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv_in, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
     if (unlit) g_light = vec3(1.0);
     else if (g_modern) g_light = modern_light(n, sn, pc.params.x > 0.0);
     else if (scene.ambient.w > 0.5) {

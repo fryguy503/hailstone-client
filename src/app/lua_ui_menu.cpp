@@ -78,6 +78,7 @@ const char* toggle_command_window(int command) {
         {C::CMD_MARKETPLACE, "MarketplaceWnd"}, // __ExecuteCmd case 132: Cmd_marketplace @0x4ed930, the toggle
         {C::CMD_REAL_ESTATE_ITEMS_WINDOW, "RealEstateItemsWnd"}, {C::CMD_REAL_ESTATE_MANAGE_WINDOW, "RealEstateManageWnd"},
         {C::CMD_REAL_ESTATE_PLOT_SEARCH_WINDOW, "RealEstatePlotSearchWnd"},
+        {C::CMD_VOTE_RESULTS, "VoteWnd"},
         // __ExecuteCmd cases 164 / 165 (no pack draws ZoneGuideWnd yet; ZonePathWnd refuses to show without a path)
         {C::TOGGLE_ZONE_GUIDE_WINDOW, "ZoneGuideWnd"}, {C::TOGGLE_ZONE_PATH_WINDOW, "ZonePathWnd"},
     };
@@ -308,6 +309,7 @@ void CascadeMenu::load_text(std::string_view file, std::uint32_t expansions, std
     }
     Menu managers;
     if (windows.buff_manager) managers.items.push_back({1, icon, "Buff & Song Bar Manager", kMenuBuffSongBarManager, -1});
+    if (windows.chat_window_manager) managers.items.push_back({1, icon, "Chat Window Manager", kMenuChatWindowManager, -1});
     if (windows.hotbar_manager) managers.items.push_back({1, icon, "Hotbar Manager", kMenuHotbarManager, -1});
     if (windows.unit_frame_manager) managers.items.push_back({1, icon, "Unit Frame Manager", kMenuUnitFrameManager, -1});
     if (!managers.items.empty()) {

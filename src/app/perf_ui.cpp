@@ -1,6 +1,7 @@
 #include "app/perf_ui.h"
 
 #include <imgui.h>
+#include <imgui_internal.h> // the window's skip-refresh (keep_drawing)
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,9 @@
 #include <vector>
 
 #include "core/frame_sections.h"
+#include "core/ui_revision.h"
+#include "ui/lua/lua_host.h"
+#include "ui/lua/window_replay.h"
 #include "core/log.h"
 #include "core/shared_file_cache.h"
 #include "net/game_connection.h"
@@ -289,6 +293,123 @@ void PerfUi::session_section(const char* name, const std::optional<net::SessionS
     row("  longest stall", "%lld ms", static_cast<long long>(s.longest_stall_ms));
 }
 
+// Whether the window can keep its last drawing this refresh (ImGui's skip-refresh): drawn less than kSectionsRefresh
+// ago, up on the last frame, and not hovered, held, moved or showing a popup. As the client keeps a Lua window
+// (ui/lua/window_replay.cpp can_replay).
+bool PerfUi::keep_drawing(Clock::time_point now) const {
+    if (drawn_at_ == Clock::time_point{} || now - drawn_at_ >= kSectionsRefresh) return false;
+    ImGuiContext& g = *GImGui;
+    const ImGuiWindow* w = ImGui::FindWindowByName("Performance");
+    if (!w || w->LastFrameActive != g.FrameCount - 1 || !w->WasActive || w->Hidden || w->HiddenFramesCannotSkipItems > 0 ||
+        w->BeginCountPreviousFrame != 1)
+        return false;
+    auto in_window = [w](const ImGuiWindow* x) { return x && x->RootWindow == w; };
+    if (in_window(g.HoveredWindow) || in_window(g.ActiveIdWindow) || in_window(g.MovingWindow) ||
+        (g.NavCursorVisible && in_window(g.NavWindow)) || !g.OpenPopupStack.empty())
+        return false;
+    return true;
+}
+
+namespace {
+
+// An ImGui window's name as its title shows it ("Inventory###modern.InventoryWindow": "Inventory").
+std::string window_title(const char* name) {
+    std::string_view n(name ? name : "");
+    if (const auto id = n.find("##"); id != 0 && id != std::string_view::npos) n = n.substr(0, id);
+    return std::string(n);
+}
+
+} // namespace
+
+// "HUD refresh": how often the HUD is drawn and why, how many routine refreshes are skipped, and per paint how many
+// windows run and how many are kept as drawn (docs/dev-ui.md "Kept windows").
+void PerfUi::hud_section(const PerfInputs& in) {
+    if (!in.hud || !ImGui::CollapsingHeader("HUD refresh (last 5 s)", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const auto now = Clock::now();
+    if (in.ui_refresh_fps <= 0)
+        ImGui::TextUnformatted("UI Refresh Rate: Uncapped (the HUD is drawn every frame)");
+    else if (in.hud_cached)
+        ImGui::Text("UI Refresh Rate: %d FPS, the HUD cached between repaints", in.ui_refresh_fps);
+    else
+        ImGui::Text("UI Refresh Rate: %d FPS, but the HUD is drawn every frame now (login, loading, a question)",
+                    in.ui_refresh_fps);
+    ImGui::Checkbox("Update every refresh", &update_every_refresh_);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off, this window updates twice a second and keeps its drawing between, so having it\n"
+                          "open does not keep the HUD from skipping refreshes. On, it is drawn on every refresh\n"
+                          "and counts as a window that changes.");
+    const HudRefreshMeter::Rates r = in.hud->rates(now);
+    if (r.seconds <= 0.0f) {
+        ImGui::TextDisabled("collecting...");
+        return;
+    }
+    auto share = [](float part, float whole) { return whole > 0.0f ? 100.0f * part / whole : 0.0f; };
+    if (ImGui::BeginTable("hudrefresh", 2, kTable)) {
+        row("Scene frames", "%.1f /s", static_cast<double>(r.frames));
+        row("HUD paints", "%.1f /s (%.0f%% of frames)", static_cast<double>(r.paints),
+            static_cast<double>(share(r.paints, r.frames)));
+        row("Cached HUD shown", "%.1f /s", static_cast<double>(r.reused));
+        const float skipped = r.by_cause[static_cast<std::size_t>(HudRoutineCause::Skipped)];
+        row("Routine refreshes", "%.1f /s, %.1f skipped (%.0f%%)", static_cast<double>(r.routine),
+            static_cast<double>(skipped), static_cast<double>(share(skipped, r.routine)));
+        for (std::size_t i = 1; i < r.by_cause.size(); ++i)
+            if (r.by_cause[i] > 0.0f) {
+                const std::string label = std::string("  painted for ") + kHudRoutineCauseNames[i];
+                row(label.c_str(), "%.1f /s", static_cast<double>(r.by_cause[i]));
+            }
+        for (std::size_t i = 0; i < r.by_reason.size(); ++i)
+            if (r.by_reason[i] > 0.0f && i != static_cast<std::size_t>(HudPaintReason::Deadline)) {
+                const std::string label = std::string("Painted for ") + kHudPaintReasonNames[i];
+                row(label.c_str(), "%.1f /s", static_cast<double>(r.by_reason[i]));
+            }
+        row("Lua windows per paint", "%.1f drawn, %.1f kept (%.0f%% kept)", static_cast<double>(r.lua_drawn),
+            static_cast<double>(r.lua_kept), static_cast<double>(share(r.lua_kept, r.lua_drawn + r.lua_kept)));
+        row("Other windows per paint", "%.1f drawn, %.1f kept", static_cast<double>(r.other_drawn),
+            static_cast<double>(r.other_kept));
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Other windows: the client's own, plugins' (HSMono's scripts) and scripts' ImGui windows.");
+    // The lists, worked out again with the sections' table (they read every window).
+    if (in.lua_ui && refresh_due(hud_lists_at_, now, kSectionsRefresh)) {
+        hud_lists_at_ = now;
+        volatile_windows_ = in.lua_ui->volatile_windows();
+        std::sort(volatile_windows_.begin(), volatile_windows_.end());
+        other_windows_.clear();
+        for (const auto& w : in.lua_ui->other_windows())
+            if (const ImGuiWindow* window = ImGui::FindWindowByID(w.id))
+                other_windows_.emplace_back(window_title(window->Name), w.kept);
+        std::sort(other_windows_.begin(), other_windows_.end());
+    }
+    if (ImGui::TreeNode("lua_every", "Lua windows drawn every refresh (%zu)", volatile_windows_.size())) {
+        ImGui::TextDisabled("Each window's first call that keeps it from being kept (docs/dev-ui.md \"Kept windows\").");
+        if (ImGui::BeginTable("hudvolatile", 2, kTable)) {
+            for (const auto& [window, call] : volatile_windows_) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(window.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(call.c_str());
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("hud_other", "Other windows on the last paint (%zu)", other_windows_.size())) {
+        if (ImGui::BeginTable("hudother", 2, kTable)) {
+            for (const auto& [window, kept] : other_windows_) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(window.c_str());
+                ImGui::TableNextColumn();
+                if (kept) ImGui::TextUnformatted("kept");
+                else ImGui::TextDisabled("drawn");
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TreePop();
+    }
+}
+
 void PerfUi::draw(const PerfInputs& in) {
     if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P))
         toggle();
@@ -303,6 +424,17 @@ void PerfUi::draw(const PerfInputs& in) {
         }
     }
 
+    // Between its updates the window keeps its drawing (keep_drawing), and asks the HUD to repaint for the next one.
+    const auto opened_at = Clock::now();
+    if (!update_every_refresh_ && keep_drawing(opened_at)) {
+        ImGui::SetNextWindowRefreshPolicy(ImGuiWindowRefreshFlags_TryToAvoidRefresh);
+        ImGui::Begin("Performance", &open_);
+        ImGui::End();
+        core::ui_revision::request_refresh_by(drawn_at_ + kSectionsRefresh);
+        return;
+    }
+    drawn_at_ = opened_at;
+    if (!update_every_refresh_) core::ui_revision::request_refresh_by(opened_at + kSectionsRefresh);
     ImGui::SetNextWindowSize(ImVec2(460, 640), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(480, 80), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Performance", &open_)) {
@@ -533,6 +665,8 @@ void PerfUi::draw(const PerfInputs& in) {
     }
 
     // The GPU's time in each pass (VkContext::gpu_mark), a frame or two behind: where a GPU-bound Wait goes.
+    hud_section(in);
+
     if (ImGui::CollapsingHeader("GPU passes (avg of the last 60 frames, and the slowest)")) {
         if (gpu_sections_.frames() == 0) {
             ImGui::TextDisabled(in.gpu && in.gpu->timestamp_capable() ? "No frames timed yet."

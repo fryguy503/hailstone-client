@@ -32,7 +32,7 @@ void GameConnection::reset_shroud_selection() {
 }
 
 bool GameConnection::shroud_form_offered(std::uint64_t revision, std::uint32_t id, bool require_unlocked) const {
-    if (state_ != ConnectionState::InZone || !shroud_selection_open_ || !shroud_selection_ ||
+    if (!in_zone_before_exit() || !shroud_selection_open_ || !shroud_selection_ ||
         revision != shroud_selection_revision_ ||
         shroud_selection_->status != 0 || shrouded() || zone_change_pending_ || player_down() || id == 0) return false;
     const std::uint32_t task_id = shroud_selection_->context_id;
@@ -68,7 +68,7 @@ bool GameConnection::select_shroud(std::uint64_t revision, std::uint32_t selecti
 }
 
 bool GameConnection::cancel_shroud_selection(std::uint64_t revision) {
-    if (state_ != ConnectionState::InZone || !shroud_selection_ || revision != shroud_selection_revision_) return false;
+    if (!in_zone_before_exit() || !shroud_selection_ || revision != shroud_selection_revision_) return false;
     if (shroud_selection_->context_id == 0) {
         send_zone(encode_shroud_cancel());
         reset_shroud_selection();
@@ -107,7 +107,7 @@ bool GameConnection::request_shroud_item(std::uint64_t revision, std::uint32_t s
 
 bool GameConnection::shared_task_monster_select_available(std::uint32_t task_id) const {
     const game::Task* task = tasks_.find(game::kTaskTypeShared, 0);
-    if (state_ != ConnectionState::InZone || shrouded() || zone_change_pending_ || player_down() ||
+    if (!in_zone_before_exit() || shrouded() || zone_change_pending_ || player_down() ||
         task_id == 0 || !task || task->task_id != task_id) return false;
     if (monster_mission_catalog_ && monster_mission_catalog_->task_id == task_id &&
         !monster_mission_catalog_->templates.empty()) return true;
@@ -152,7 +152,9 @@ const MonsterMissionTemplate* GameConnection::monster_mission_template(std::uint
 void GameConnection::refresh_monster_mission_availability() {
     if (!shroud_selection_ || !shroud_selection_->native_mission || !monster_mission_catalog_) return;
     // The existing assignment is locked once the server sets the task's flag (CTaskTemplateSelectWnd @0x76d7e0).
-    const bool can_change = !monster_mission_catalog_->selection_locked || shared_task_member_template(character_) == 0;
+    const auto* task = tasks_.find(game::kTaskTypeShared, 0);
+    const bool locked = task && task->task_id == monster_mission_catalog_->task_id && task->monster_templates_locked;
+    const bool can_change = !locked || shared_task_member_template(character_) == 0;
     for (auto& category : shroud_selection_->categories) {
         for (auto& branch : category.branches) {
             for (auto& form : branch.forms) {
@@ -169,8 +171,9 @@ void GameConnection::refresh_monster_mission_availability() {
 }
 
 void GameConnection::set_monster_mission_catalog(MonsterMissionCatalog catalog) {
-    const auto* task = tasks_.find(game::kTaskTypeShared, 0);
+    auto* task = tasks_.find(game::kTaskTypeShared, 0);
     if (!task || task->task_id != catalog.task_id) return;
+    task->monster_templates_locked = catalog.selection_locked;
     const bool was_open = shroud_selection_open_ && shroud_selection_ &&
                           shroud_selection_->context_id == catalog.task_id;
     const bool first_offer = !monster_mission_catalog_ || monster_mission_catalog_->task_id != catalog.task_id ||
@@ -300,6 +303,7 @@ void GameConnection::apply_shroud_transition(ShroudTransition transition) {
     }
     if (!transition.profile) return;
     apply_spawn(spawn);
+    pending_armor_dye_.reset();
     profile_ = std::move(transition.profile);
     if (std::exchange(shroud_restoring_, false)) {
         shroud_mode_ = ShroudMode::Normal;
@@ -362,6 +366,13 @@ void GameConnection::handle_shroud(Op op, const AppPacket& p) {
                 offer->context_id = 0;
             }
             const auto context_id = offer->context_id;
+            // The native NPC offer handler checks IsOkToTransact (@0x4d2573) before opening its window; refused, it
+            // answers the server with OP_ShroudSelectCancel (Send_Opcode_0x79da) so the offer does not stay open there.
+            if (!context_id && state_ == ConnectionState::Camping) {
+                system(6197, {}, 0xf);
+                send_zone(encode_shroud_cancel());
+                break;
+            }
             shroud_selection_ = std::move(*offer);
             if (context_id == 0 || shared_task_monster_select_available(context_id)) {
                 shroud_selection_open_ = true;
@@ -417,7 +428,7 @@ bool GameConnection::shroud_npc_in_range(std::uint32_t id) const {
 }
 
 bool GameConnection::can_open_shroud_bank() const {
-    return (shroud_bank_available_ || shroud_progress_available_) && state_ == ConnectionState::InZone &&
+    return (shroud_bank_available_ || shroud_progress_available_) && in_zone_before_exit() &&
            !shrouded() && !zone_change_pending_ && !player_down() && bank_ && shroud_npc_in_range(bank_->banker_id);
 }
 
@@ -441,7 +452,7 @@ void GameConnection::update_shroud_bank() {
 }
 
 bool GameConnection::shroud_bank_has_entry(std::uint64_t revision, std::uint64_t key) const {
-    if (state_ != ConnectionState::InZone || zone_change_pending_ || player_down() || shrouded() || !shroud_bank_ ||
+    if (!in_zone_before_exit() || zone_change_pending_ || player_down() || shrouded() || !shroud_bank_ ||
         !shroud_bank_->loaded || shroud_bank_->revision != revision ||
         !shroud_npc_in_range(shroud_bank_->entity_id)) return false;
     return std::any_of(shroud_bank_->entries.begin(), shroud_bank_->entries.end(),

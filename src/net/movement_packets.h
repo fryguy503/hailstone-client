@@ -36,6 +36,28 @@ AppPacket encode_jump();
 AppPacket encode_safe_fall_success();
 AppPacket encode_set_run_mode(bool running);
 
+inline constexpr std::uint16_t kOpSpawnPositionReset = 0x4420, kOpRestoreLocalPosition = 0x4fd9;
+inline constexpr std::uint16_t kOpRubberbandPlayer = 0x10f6, kOpFlingLanding = 0x65c7;
+inline constexpr std::uint16_t kOpFreezePlayer = 0x4322, kOpHoldPlayerFrozen = 0x7a4b;
+inline constexpr std::uint16_t kOpUnfreezePlayer = 0x3f84, kOpUnfreezePlayerAlternate = 0x6e5c;
+inline constexpr std::uint16_t kOpPlayerControlRestored = 0x2cdd;
+
+struct SpawnPositionReset {
+    std::uint32_t spawn_id = 0;
+    glm::vec3 position{0.0f}; // World axis order.
+};
+std::optional<SpawnPositionReset> decode_spawn_position_reset(const AppPacket& p);
+
+struct RubberbandPlayer {
+    glm::vec3 position{0.0f}; // World axes in the named vehicle's frame when supplied.
+    float heading = 0.0f;
+    std::uint32_t vehicle_id = 0;
+};
+std::optional<RubberbandPlayer> decode_rubberband_player(const AppPacket& p);
+std::optional<std::string> decode_player_control_name(const AppPacket& p);
+
+AppPacket encode_underworld(std::uint32_t spawn_id, const glm::vec3& position);
+
 // The find path (game/player_path.h; EQEmu Handle_OP_FindPersonRequest, Client::SendPath). OP_FindPersonRequest
 // (C→Z, 40 bytes, RoF2 FindPersonRequest_Struct, Send_OP_FindPersonRequest @0x59a420): u32 the find's kind, u16 the
 // spawn (the original copies only the low half of +0x1c; the high half is left as zero here), u32 / u32 the real

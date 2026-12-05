@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "core/byte_io.h"
 #include "game/leadership_bonuses.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/sheet_builder.h"
@@ -7,9 +8,48 @@
 #include "game/mechanics/tables.h"
 #include "mock_server/harness.h"
 #include "net/group_packets.h"
+#include "net/packet_io.h"
 #include "net/social_packets.h"
 
 using namespace hailstone;
+
+TEST_CASE("leadership reset clears personal ranks and accepts later rank updates") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto rank = [&](std::uint32_t ability, std::uint32_t value, std::uint32_t points) {
+        ByteWriter w;
+        w.le(ability);
+        w.le(value);
+        w.le(points);
+        c.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::UpdateLeadershipAA), w.take()));
+    };
+
+    c.receive_zone_packet_for_test(net::encode(net::LeadershipExp{40.0, 30.0, 8, 6}));
+    rank(9, 2, 8);
+    rank(24, 3, 6);
+    net::GroupLeadershipUpdate active;
+    active.ranks[9] = 4;
+    c.receive_zone_packet_for_test(net::encode(active));
+
+    c.receive_zone_packet_for_test(net::make_empty(net::Op::ClearAA));
+    REQUIRE(c.leadership().ranks[9] == 2);
+    REQUIRE(c.leadership().ranks[24] == 3);
+
+    c.receive_zone_packet_for_test(net::make_empty(net::Op::ClearLeadershipAbilities));
+    CHECK(c.leadership().ranks[9] == 0);
+    CHECK(c.leadership().ranks[24] == 0);
+    CHECK(c.leadership().active_ranks[9] == 4);
+    CHECK(c.leadership().group_points == 8);
+    CHECK(c.leadership().raid_points == 6);
+    CHECK(c.leadership().group_exp == 40.0);
+    CHECK(c.leadership().raid_exp == 30.0);
+
+    rank(9, 1, 7);
+    CHECK(c.leadership().ranks[9] == 1);
+    CHECK(c.leadership().ranks[24] == 0);
+    CHECK(c.leadership().group_points == 7);
+}
 
 TEST_CASE("leadership bonuses: active leader ranks reach character sheets and expire with membership") {
     test::Rig rig;

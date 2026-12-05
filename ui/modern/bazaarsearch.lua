@@ -29,7 +29,7 @@ local COMBOS = {
 }
 
 local searched = false -- a search was asked for since the window opened (for the empty state)
-local lastDrawn = 0
+local wasShown = false
 local lookupRevision
 local nameActive = false -- the name field had the keyboard last frame (Enter there searches)
 
@@ -123,7 +123,6 @@ local TABLE_OPTS = {
   doubleClick = function() API.windows.ClickChild(WINDOW, "BZR_BuyButton", "left") end,
 }
 local function drawWindow(x, y, w, h, s)
-  lastDrawn = ui.GetTime()
   local lookup = W.Text(WINDOW, "Hailstone_BazaarLookupRevision")
   if lookup ~= lookupRevision then
     lookupRevision = lookup
@@ -215,6 +214,9 @@ end
 
 ui.window("Bazaar Search", function()
   if not API.session.InGame() then return end
-  if ui.GetTime() - lastDrawn > 1 then searched = false end -- (re)opened
+  -- (re)opened: search again (the shown state is the game's, so a kept window misses no opening)
+  local shown = API.windows.Shown(WINDOW)
+  if shown and not wasShown then searched = false end
+  wasShown = shown
   hud.Dialog(WINDOW, "Bazaar Search", WINDOW_OPTS, drawWindow)
 end)

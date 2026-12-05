@@ -20,6 +20,7 @@ layout(push_constant) uniform Push {
     vec4 sun_color; // their light, linear
     vec4 offset;    // the scene's place on the image (xy, pixels; /viewport)
     vec4 mood;      // the colour grade (render/atmosphere.h ColorGrade): rgb a tint before the tonemap, w saturation
+    uvec4 zone_effects;
 } pc;
 
 layout(location = 0) out vec4 o_color;
@@ -106,6 +107,26 @@ vec3 sun_shafts(ivec2 p) {
     return pc.sun_color.rgb * (sum / float(kSteps)) * pc.sun.z;
 }
 
+vec3 zone_color_effects(vec3 color) {
+    const uint effects = pc.zone_effects.x;
+    const vec4 strength = vec4(effects & 255u, (effects >> 8) & 255u, (effects >> 16) & 255u, effects >> 24) / 255.0;
+    const vec3 mono = vec3(0.2125, 0.7154, 0.0721);
+    if (strength.x > 0.0)
+        color = mix(color, vec3(dot(color, mono)), strength.x);
+    if (strength.y > 0.0) {
+        const uint tint = pc.zone_effects.z;
+        vec3 tint_rgb = vec3((tint >> 16) & 255u, (tint >> 8) & 255u, tint & 255u) / 255.0;
+        color = mix(color, dot(color, mono) * tint_rgb, strength.y);
+    }
+    if (strength.z > 0.0) {
+        vec3 highlight = max(vec3(0.0), color * (1.5625 * color + 1.0) - 5.0);
+        color = mix(color, highlight / (highlight + 10.0), strength.z);
+    }
+    if (strength.w > 0.0)
+        color = mix(color, 1.0 - clamp(color, 0.0, 1.0), strength.w);
+    return color;
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy - pc.offset.xy);
     vec3 c = texelFetch(scene, p, 0).rgb;
@@ -134,6 +155,16 @@ void main() {
         c = mix(c, texture(bloom_map, uv).rgb / 6.0, pc.grade.w);
     }
     if (pc.sun.z > 0.0) c += sun_shafts(p);
+    if (pc.zone_effects.y != 0u) {
+        vec2 size = vec2(textureSize(scene, 0));
+        vec2 uv = (vec2(p) + 0.5) / size;
+        float strength = float(pc.zone_effects.y) / 255.0;
+        vec2 radius = 3.0 * strength / size;
+        vec3 around = texture(scene, uv + vec2(radius.x, 0.0)).rgb + texture(scene, uv - vec2(radius.x, 0.0)).rgb
+                    + texture(scene, uv + vec2(0.0, radius.y)).rgb + texture(scene, uv - vec2(0.0, radius.y)).rgb;
+        c = mix(c, (c + around) / 5.0, strength);
+    }
+    if (pc.zone_effects.x != 0u) c = zone_color_effects(c);
     c *= pc.exposure * pc.mood.rgb;
     if (pc.tonemap == 1u) c = agx(c);
     else if (pc.tonemap == 2u) c = aces(c);

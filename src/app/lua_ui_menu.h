@@ -69,6 +69,7 @@ inline constexpr int kMenuHotbarManager = 0x10004;
 inline constexpr int kMenuBoxSet = 0x10005;
 inline constexpr int kMenuBuffSongBarManager = 0x10006;
 inline constexpr int kMenuUnitFrameManager = 0x10007;
+inline constexpr int kMenuChatWindowManager = 0x10008;
 // Hailstone: the plugins' menu entries (plugin/ui_bridge.h) in a "Plugins" submenu; entry i's row returns
 // kMenuPluginFirst + i.
 inline constexpr int kMenuPluginFirst = 0x20000;
@@ -78,6 +79,7 @@ struct CascadeWindowAvailability {
     bool hotbar_manager = false;
     bool buff_manager = false;
     bool unit_frame_manager = false;
+    bool chat_window_manager = false;
 
     bool operator==(const CascadeWindowAvailability&) const = default;
 };

@@ -140,6 +140,7 @@ local COMBINE_COUNT = { tooltip = "Combine this many times (it stops early when 
 local COMBINE_STOP = { danger = true, tooltip = "Stop combining after the combine under way" }
 local AUTO_INV = { tooltip = "Put what is on your cursor into your inventory" }
 local EXPERIMENT = { tooltip = "Open the container itself, to try combinations you do not know" }
+local INSPECT_RESULT = { tooltip = "Inspect the item made by the selected recipe" }
 local function sized(opts, w, h)
   opts.width, opts.height = w, h
   return opts
@@ -241,7 +242,9 @@ local function container(x, y, w, h, s)
     W.Button(WINDOW, "AutoInvButton", "Auto-Inventory", sized(AUTO_INV, iw, btnH))
   end
   ui.SetCursorScreenPos(ix, by + 3 * (btnH + bgap))
-  W.Button(WINDOW, "ExperimentButton", "Experiment", sized(EXPERIMENT, iw, btnH))
+  W.Button(WINDOW, "ExperimentButton", "Experiment", sized(EXPERIMENT, half, btnH))
+  ui.SameLine(0, bgap)
+  W.Button(WINDOW, "InspectRecipeButton", "Inspect Result", sized(INSPECT_RESULT, half, btnH))
 end
 
 local TEST_SEARCH = WINDOW .. ".search"

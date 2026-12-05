@@ -33,12 +33,25 @@ While zoning (`LoginInfo::zoning = true`), world skips the guild list and charac
 3. The client waits for its own spawn and `OP_Weather` (`OP_Weather` is ignored until its own spawn arrived), then sends `OP_ReqClientSpawn` (empty).
    - First come `OP_SendAATable` / `OP_UpdateAA` (empty; the server answers with AA data).
    - On the **first zone-in of the session only**: `OP_SendTributes` then `OP_RequestGuildTributes` (4 bytes each, unused; the guild list is asked for in a guild or not). Later zone-ins keep the lists. EQEmu answers both only while the client is connecting (`ConnectingOpcodes`).
-   - RoF2 clients also send 0x2b8e, 0x3a02 (10 B), 0x4f05 (18 B) and 0x7273 around them; none is in EQEmu's RoF2 table, and this client sends none.
+   - The stock opcode table omits zone entry variants `0x2B8E`, `0x3A02` (8-byte payload), `0x4F05` and `0x7273`.
    - **`OP_ReqNewZone` is never sent by the RoF2 client.**
 4. Z→C (`Handle_Connect_OP_ReqClientSpawn`): doors, objects, zone points, `OP_SendAAStats`, `OP_SendExpZonein`, `OP_ClientReady`, `OP_WorldObjectsSent` (all empty). `OP_ZoneServerReady` has no RoF2 opcode and is dropped.
 5. C→Z echo `OP_SendExpZonein` (empty) on receiving it, and echo `OP_WorldObjectsSent` (empty) on receiving it. The second echo makes the server send the zone-in packets (`SendZoneInPackets`: appearance, HP, mana, etc.).
 6. C→Z `OP_ClientReady` (empty), once `OP_SendExpZonein` was seen; the server finishes the connect (`CompleteConnect`) and sends an HP update. The client then waits for the server's `OP_ClientReady` (sent in step 4). Neither wait has a timeout.
 7. In zone: `OP_ClientUpdate` (46 B) when moving.
+
+### Zone compatibility and optional windows
+
+| Wire | Direction | Client behavior |
+| --- | --- | --- |
+| `0x4F05` | C→Z | After zone readiness, the graphical client sends its environment and combat-music switches in two bytes, two reserved bytes, and three percentage values for audio realism, music volume and effects volume. |
+| `0x6CD0` | Z→C | Receives the expected association-file checksum and counted groups of requirement entries. A checksum mismatch is logged against the loaded file. |
+| `0x74F4` | C→Z | On graphical entry, reports the effective actor and zone draw distances and the avatar proximity override flag. |
+| `0x7B32` | Z⇄C | Compares the supplied spell record checksums in descending spell ID order from 45000 through zero. The reply contains a bit count, a 64-bit word count and the mismatching spell IDs as bits. |
+| `0x72D8`, `0xAABA` | Z→C, C→Z | Shows an offered instance list and sends the selected row with its session identifier. The server controls the resulting zone change. |
+| `0x3707`, `0x25B7` | C→Z, Z→C | Requests and displays details for a selected PvP leaderboard character. |
+| `0x7677` action 4 | Z→C | Updates matching item entries in saved Bandolier sets. |
+| `0x3311`, `0x52B5`, `0x593A`, `0x6860` | Z→C | Apply neighborhood poll results, vote receipts, availability and option text. The poll window allows voting when the server supplies a catalog, current state and eligibility. |
 
 ### Zoning, camp
 
@@ -118,11 +131,12 @@ It sends no `OP_SaveOnZoneReq` / `OP_DeleteSpawn`. Outside the game (character s
 |---|---|---|---|
 | SendLoginInfo | C→W | 0x7a09 | 464 B. +0 `char[64]` "account\0key\0"; +64 `char[124]` custom-files key (NUL-terminated, so at most 123 characters; empty normally); +188 u8 zoning; +192 u8 0xcc; rest 0 |
 | LogServer | W→C | 0x7ceb | 560 B. +4 u8 pvp, +8 u8 enable_FV, +36 `char[32]` world short name (`__ServerName`, the chat log's and mail's server name; OP_SetChatServer2's name is only the chat login's) |
+| Account service endpoint text | W→C | 0x03d9 | 16 strings. Each is a u32 byte length followed by that many bytes. Empty slots have length zero |
 | ApproveWorld | W→C | 0x7499 | 544-byte constant; not decoded |
 | EnterWorld | W→C | 0x578f | cstr name |
 | PostEnterWorld | W→C | 0x6259 | empty |
 | ExpansionInfo | W→C | 0x590d | 68 B, u32 mask at +64 |
-| SendMaxCharacters | W→C | 0x5475 | 12 B, u32 max at +0 |
+| SendMaxCharacters | W→C | 0x5475 | 12 B, u32 max at +0. Character creation is available while the roster is smaller than this limit. If the packet is absent, creation remains available. |
 | SendMembership | W→C | 0x7acc | 116 B: u32 level (0 free, 1 silver, 2 gold), u32 races, u32 classes, u32 count, count × i32 (EQEmu 25; the client keeps the first 22) |
 | SendMembershipDetails | W→C | 0x057b | u32 count, count × {u32 level 0..2, u32 feature, i32 value} (EQEmu 72, the last 6 zero); u32 count, × {u32 purchase id, u32 bits} for races, the same for classes; two strings (u32 length + text, EQEmu empty) |
 | GuildsList | W→C | 0x507a | 64 zero bytes, u32 count, {u32 id, cstr name}… (note 1) |
@@ -134,6 +148,25 @@ It sends no `OP_SaveOnZoneReq` / `OP_DeleteSpawn`. Outside the game (character s
 | SetChatServer(2) | W→C | 0x1bc5 / 0x7eec | cstr "host,port,short.Character,<type letter><8 hex key>" |
 | ZoneServerInfo | W→C | 0x4c44 | 130 B: `char[128]` ip, u16 port |
 | ZoneUnavail | W→C | 0x4cb4 | `char[16]` zone name, 4×i16 |
+
+#### Alternate admission and session control
+
+| Message | Direction | Wire | Body and client action |
+| --- | --- | --- | --- |
+| CharacterStillInZone | W→C | 0x4dd5 | Empty notice. Close the attempted world login and report the existing character session. |
+| WorldInvalidLogin | W→C | 0x7fd2 | Empty notice. Close the attempted world login and show an authentication error. |
+| EntryLevelTooHigh / EntryCharacterInaccessible | W→C | 0x0682 / 0x099e | Empty refusals of an entry in progress: the original's DoCharacterSelection shows eqstr 5122 (level too high, a trial account's cap) or 5981 (character inaccessible). Character selection stays available when the initial World link is still open. |
+| ZonePlayerRejected / ZoneAddPlayerRejected | Z→C | 0x30b4 / 0x6a0d | Admission diagnostics. The following session close owns the transition. |
+| EntryRaceUnavailable | W→C | 0x69d4 | u32 status. Zero cancels entry with eqstr 5118 (the race needs an expansion). Hailstone treats a nonzero value as an interim wait (docs/unknowns.md). |
+| ZoneDisconnect | Z→C | 0x16ce | Empty. Complete the current zone exit, or return an active character to selection. |
+| PetitionQueueUpdate | W/Z→C | 0x1901 | 184 B staff record. u32 number, u32 priority, i32 status, u32 time, `char[32]` account, `char[64]` assignee, u32 queue total, `char[64]` character, 4 trailing bytes. Active zone records feed the staff queue. World admission records are discarded. |
+| PendingZoneAssignment | W→C | 0x74fb | u16 zone and u16 instance. During a pending character entry, request the assignment using `OP_ZoneChange` on World. A matching reply completes the assignment, with a bounded retry for “not ready.” Replay the original `OP_EnterWorld` on completion or timeout. |
+| ZoneTransfer | Z→C | 0x5052 | 28 B. u16 zone, u16 instance, 4 reserved bytes, f32 y, x, z and heading, u32 reason. Start the usual `OP_ZoneChange` exchange with the transferred coordinates and reason, including for the current zone. After acceptance, the re-entry spawn supplies the player's authoritative heading. |
+| Zone heartbeat | C→Z | 0x2405 | The four-byte sender runs every 300 ms only after a separate marker-based exchange. Keep the regular session keepalive until the trigger and marker contract can be verified independently. |
+| QuitCharacterSelect | C→W | 0x2414 | Empty. Send when the player leaves character selection or closes the character creation window. |
+| AccountSessionKick | Z↔C | 0x40e5 | The incoming request opens a 30 s consent prompt. Reply on the same live Zone session with 72 B. u32 zero means allow, u32 one means decline, and the remaining bytes are zero. The client stays connected until the server closes the session. |
+| LogoutPlayer | Z↔C | 0x03a4 | Empty. The server's notice completes the zone exit. The client sends it during camp cleanup if the zone stayed connected after the standard logout and delete-spawn sequence. |
+| PlayerIdleStatus | C→Z | 0x5968 | 8 B. The first byte is ASCII `I` after 15 minutes of inactivity or `A` once input resumes. The client zero-fills the remaining bytes. |
 | WorldComplete | C→W | 0x4493 | empty |
 
 1. GuildsList: entries with id ≥ MAX_GUILD_ID are skipped without fixing the count, so the decoder stops at the end of the payload.
@@ -185,6 +218,22 @@ Example from `utils/sql/svn/2024_required_update.sql` (always use the table worl
 
 Allocation 58: base STR 85, DEX 75, AGI 80, STA 85, INT 75, WIS 75, CHA 75, default 25 points into STA.
 
+### Character identity and race change
+
+| Packet | Dir | Opcode | Layout |
+|---|---|---|---|
+| Zone-access diversion notice | Z→C | 0x40b1 | No fields. Shows string 5119 for up to six seconds. The server controls the destination |
+| Character name approval / name change approval | both | 0x69e6 / 0x4013 | 236 B: current name at +0, handle at +64, proposed name at +96, u32 race/class at +160/+164. An approval or denial echoes the packet with byte +232 set to 1 or 0 |
+| Character time query | both | 0x0522 | 136 B: target and requester names in 64-byte fields, u32 birthday and minutes played. A matching local request with zero time fields is answered with the name fields swapped and the local profile's time values |
+| Character title update | Z→C | 0x207d | 200 B: local character name at +0, title text at +128, nonzero apply flag at +196. Updates the matching local profile |
+| Character gender update | Z→C | 0x2807 | 69 B: u32 spawn ID, 64-byte name, u8 gender. Refreshes the matching spawn, local profile and roster where present |
+| Skill rank descriptions | Z→C | 0x100e | u32 count, then count × {u32 skill, u32 threshold, cstr label}. Supplies rank text in the Skills window |
+| Race change query | C→Z | 0x754e | Empty. Requests the choice table |
+| Race change options | Z→C | 0x4f2b | Same allocation and combination records as the character creation table. The window lists choices for the current class and owned expansions |
+| Open race change / remind | Z→C | 0x2105 / 0x19e9 | No fields. Immediate open re-enables reminders. A reminder honors the character's saved setting |
+| Confirm race change | C→Z | 0x6995 | 16 B: u32 race, deity, starting city, zero |
+| Race change result | Z→C | 0x6995 | u32 race (-1 means refusal), deity, 4 B, starting city. A successful reply updates the local race and deity |
+
 ## 4. Zone packets
 
 | Packet | Dir | Opcode | Layout |
@@ -222,6 +271,22 @@ With a nonzero apply flag, MobRename looks up the first old name case-insensitiv
 It replaces the name on the same spawn, preserving the spawn ID and target selection. For the player's own spawn it also
 renames the character (0x4d5a10): the connection's character name and the profile's take the new name, so the
 own-corpse and leadership checks and the next zone's entry use it.
+
+### Position correction and player control
+
+| Opcode | Direction | Layout and behavior |
+|---|---|---|
+| 0x2B41 | Z→C | u32 count followed by that many 24 B server `ClientUpdate` records. Process in packet order through ordinary spawn movement. |
+| 0x4420 | Z→C | u32 spawn ID and f32 server y, x, z. Place the known actor at that position, retaining its heading and clearing interpolation and movement. |
+| 0x10F6 | Z→C | 32 B with f32 server y, x, z and heading at +4 through +16, and u32 vehicle ID at +28. Apply to the local player, using the vehicle’s frame when supplied. |
+| 0x4FD9 | Z→C | Restore the local player at the zone’s safe position and settle on its floor when available. Record the resulting position in the local movement history. |
+| 0x2EB3 | C→Z | u32 local spawn ID and f32 server y, x, z. Report the actual position once per excursion below the configured underworld boundary, then use the zone point for the recovery index if available. |
+| 0x65C7 | C→Z | Empty acknowledgement when the local fling reaches the floor. |
+| 0x4322, 0x7A4B | Z→C | NUL-terminated local character name. Stop movement and freeze controls, sending any queued movement history. |
+| 0x3F84, 0x6E5C | Z→C | NUL-terminated local character name. Restore control and stand. |
+| 0x2CDD | Z→C | Restore local control and stand, with a system message. |
+
+Explicit placement clears stale local movement and waits. Zone exit or death clears pending corrections and control state.
 
 ### Combat (`net/zone_packets.h` "combat", `GameConnection::handle_combat`, rules in `game/combat.{h,cpp}`)
 
@@ -385,6 +450,7 @@ Only OP_ShopPlayerBuy/Sell (field copies) and OP_CancelTrade have a RoF2 transla
 | ShopPlayerSell | Z→C | 0x791b | same with the copper paid; slot -1 = refused (1364, colour 0x113). The sold count leaves the stack (no item packet); the copper is credited, wave 0x8a (the cash register) plays and 1361 "You receive%1 from %2 for the %3(s)." prints in the Merchants colour 0x114 (FinishSellingItem @0x6f4200), then OP_MoneyUpdate with the new coin |
 | ShopEnd | C→Z | 0x30a8 | 8 B: u32 merchant, u32 me; answered by an empty OP_ShopEndConfirm (0x3196) |
 | ShopDelItem | Z→C | 0x724f | 12 B: u32 merchant, u32 player, u32 merchant slot (sold out) |
+| ShopParcelIcon | Z→C | 0x46f0 | u32 parcel status. 0 hides the notification, 1 shows parcels waiting, 2 shows the limit warning. |
 | TradeRequest | both | 0x77b5 | 8 B: u32 the other side, u32 the sender. See note 3 |
 | TradeRequestAck | both | 0x14bf | 8 B: {the other side, the sender}. See note 4 |
 | TradeAcceptClick | both | 0x69e2 | 8 B: u32 partner, u8 ready (1), 3 unset bytes. The server forwards it to a player partner (byte +4 = their ready flag); for an NPC it finishes the trade |
@@ -424,6 +490,23 @@ EQEmu server, `playprobe --shop/--hail/--handin/--trade-with/--trade-accept`, So
 - **Player trade:** the partner gets OP_TradeRequest, acknowledges, receives the offer as item packet 0x65 and coin as OP_TradeCoins. Both OP_TradeAcceptClick, then OP_MoneyUpdate, the item as 0x67, OP_FinishTrade. A client that disconnects with an open give window gets its item back.
 - **Camp:** on every camp the server sends OP_CancelTrade {own id, action 7}; with no trade open it is ignored.
 
+### Item and commerce packet support
+
+| Workflow | Wire opcodes | Client behavior |
+| --- | --- | --- |
+| Crystal conversion and banker change | `7AEE`, `2439`, `791E` | Create sends currency kind and quantity. Reclaim sends an empty request. Banker change requests a denomination exchange and reads separate purse and bank totals. |
+| Item and merchant notices | `023B`, `4223`, `5F68`, `7485`, `11F5`, `3899`, `6D10` | Update item description text, display augmentation and temporary-item notices, show the parcel limit status, and report alternate-currency purchases. |
+| Item and character previews | `6B5C`, `02B4`, `3BD3` | Apply the fixed appearance record to the appropriate active preview. Play the effect in the item preview. |
+| Merchant catalogs and quotes | `62D6`, `0D68`, `1CE1`, `6858`, `1EBA` | Accept catalog and quote variants, refresh the matching listing, show charity totals, and display the purchase breakdown. |
+| Container interaction | `06C8` | Notify the zone with the carried container's slot when the client opens it. |
+| Inventory reconciliation | `084E`, `0D25`, `2710`, `1C53` | Apply targeted removal, quantity adjustment, item batch updates and named-character removal. |
+| Item instance updates | `4C89`, `1A9E`, `73AC`, `006A` | Update current item power, equipped power source drain, item-only recast timers and the instance script index. |
+| Coin updates and debit exchanges | `2651`, `2818`, `3DB3`, `190C`/`5067`, `3541`/`3CBA`, `50C2`/`4E25`, `172B`/`1888` | Apply purse changes and place the matching ground pickup on an empty local coin cursor. Answer named-character debit requests with the actual amount available. |
+| Named inventory reset | `3E57`, `2022` | Clear carried and equipped slots for the active character and acknowledge the reset. |
+| Mercenary notices and offers | `29EC`, `5DF8`, `4333`, `69CA` | Display notifications and current offers. Send the selected action and wait for the server to confirm its result. |
+| Personal trophies | `7697`, `08BF`, `4B65`, `51AE`, `756A` | Update personal trophy slots, active state and timer. Send slot and toggle actions when the server advertises support. |
+| Guild trophies | `7DB5`, `7DD2`, `7A41`, `039D`, `7C1D`, `378D` | Read the catalog and active benefits, coordinate the edit lock and save, send toggle requests, and report closure of the master window. |
+
 ### Evolving items (`net/evolving_packets.h`, `net/game_connection_evolving.cpp`)
 
 `OP_EvolveItem` is `0x7cfb`. Actions 0 (progress) and 4 (Final Result) are in the item table above. Checked: EQEmu's RoF2 serializer; native handlers `0x6af8e0` (details), `0x6b0230` (selection/confirmation), `0x6b00b0` (confirmed transfer).
@@ -443,7 +526,7 @@ There is no request nonce, so two replies for the same pair cannot be told apart
 
 ### Bank, coin moves and stack splits (`GameConnection` in `net/game_connection_bank.cpp` and `net/game_connection_items.cpp`, rules in `game/bank.{h,cpp}`)
 
-The bank window has no packets of its own.
+The bank window opens locally. Its denomination exchange uses the banker change request and reply.
 
 - A right click on a banker (class 40) within 20 units opens the bank window locally (1465 "%1 tells you, 'Welcome to my bank!'"); it closes with "Come back soon!" (12143) when a 500 ms check finds the banker gone or beyond 20 units.
 - Bank items arrive with the inventory (InventorySlot type 1, slots 0..23; shared bank type 2, slots 0..1).
@@ -497,6 +580,19 @@ The online client never finishes a cast itself: it gates the cast, starts its ca
 | SpellEffect | Z→C | 0x5936 | 28 B: u32 effect (a spellsnew.eff index, not a spell), u32 caster, u32 target, u32 stage 1 start ms, u32 stage 2 after it ms, u32 stage 2 length ms, u8 full (emitters at density and opacity 1), u8 add (0 removes), u16 unread. See note 5 |
 | AddNimbusEffect | Z→C | 0xc693 | 8 B: u32 spawn, i32 effect: the effect's impact stage on the spawn (`Mob::AddNimbusEffect`, quests only) |
 | RemoveNimbusEffect | Z→C | 0x7b1e | 8 B: u32 spawn, i32 effect: stops the effect's emitters on the spawn. EQEmu sends it when a buff with a nimbus fades |
+| SpellbookReplacement | Z→C | 0x4101 | u32 reserved, u32 spell ID to forget, u32 forget mode, then 720 × u32 spell ID. Replaces the book. Mode 3 forgets matching gems only. Other modes clear the gems. |
+| SpellDefinitions | Z→C | 0x4fe6 | u32 revision, u32 record count, then each u32 spell ID and 1261 B spell definition. Refreshes lookups and per-spell checksums for the current server connection. |
+| Sacrifice | both | 0x1821 | u32 caster, u32 target, u32 confirmation. The offer has confirmation 0. The target's reply sends caster 0 and confirmation 1 for accept or 0 for decline. |
+| Alternate pool totals | Z→C | 0x14b8 / 0x0698 / 0x7eb5 | u16 spawn, i32 current, i32 maximum for HP, mana and endurance respectively. |
+| Alternate pool percentages | Z→C | 0x7314 / 0x5f5e / 0x4a78 | u16 spawn, i8 percentage for HP, mana and endurance respectively. Updates remote gauges while preserving the player's absolute pools. |
+| Current HP | Z→C | 0x0f83 | u32 spawn, i32 current HP. Keeps the previously reported maximum. |
+| Current mana / endurance | Z→C | 0x31af / 0x133e | u32 unused, u32 current. Changes the player's pool without ending casting. |
+| Regeneration divisors | Z→C | 0x465b | Three i32 values for HP, mana and endurance. Override the current zone's fast-regeneration divisors. Zero disables the corresponding floor. |
+| Berserk state | Z→C | 0x551d / 0x6dbc | Sets or clears the player's berserk flag. |
+| Skill reuse remaining | Z→C | 0x728a | u32 skill, u32 remaining seconds. Zero clears the reuse timer. Shared combat skill slots stay linked. |
+| Sense Trap direction | Z→C | 0x04d6 | f32 y, f32 x. Turns the player toward the trap and reports the direction. |
+| Trap or lock success | Z→C | 0x02c6 | u32 skill ID. 17 reports trap disarm success and 35 reports lock picking success. |
+| Feign Death result | Z→C | 0x52fa | u32 actor, u32 opponent, u8 slain, optional padding. Reports the result and stops automatic attacks for the local actor. |
 
 1. Spell landing text. On itself: CastOnYou; with damage, "%1 You have been healed for %2 points." (4600/4601, negative damage) or "%1  You have taken %2 points of damage." (12203/12204). On others: "<name><CastOnAnother>".
 2. Buff. SpellBuff (88 B): u8 effect type, u8 level, u8, u8, f32 bard modifier, u32 spell, u32 duration tics, u32 caster, u32 num hits, f32 y, x, z, u32, i32 slot data[12]. Z→C fade 1 removes the slot (sent twice, the second with spell 0xffffffff); 2 refreshes it. RoF2 copies the whole `slot_data`; Hailstone keeps its local counters only on fade 2 + same spell + all `slot_data` zero (EQEmu always sends zeros), else overwrites.
@@ -537,6 +633,12 @@ Server side: zone `Handle_OP_Group*` (client_packet.cpp), `Group::*` (groups.cpp
 | GroupLeaderChange | Z→C | 0x21b4 | 148 B: 64 B, `char[64]` leader, 20 B |
 | GroupAcknowledge | Z→C | 0x7323 | 4 B: "You have joined the group." (12004). Sent to both sides when a group forms |
 | GroupLeadershipAAUpdate | Z→C | 0x02cf | leadership AAs; sent after every group update; the group leader's ability ranks and NPC marker are kept (`GameConnection::handle_leadership_ability`) |
+| Group member index | Z→C | 0x063a | 68 B: `char[64]` member, i32 index. Updates member metadata in the current roster |
+| AssistGroup | Z→C | 0x27f8 | 4 B: u32 spawn ID. Selects the spawn locally if present |
+| Raid assist target | Z→C | 0x4c9d | 8 B: u32 spawn ID (0 clears), u32 raid assist slot (0–2) |
+| Leadership delegation denied | Z→C | 0x0eb4 | 8 B: 4 B, u32 reason (0–6). Displays a local notice |
+| Raid / group leadership rank tables | Z→C | 0x4015 / 0x6261 | 320 B: 64 B, 64 × u32 ranks. The raid table updates ranks 16–31 and the group table updates ranks 0–15 for the current roster |
+| Leadership NPC report | Z→C | 0x4786 | 412 B: i32 level, i32 class, i32 body property set, 97 × i32 spell IDs, i32 resistance grade, u32 resistance mask, u32 special resistance mask |
 | GroupMakeLeader | C→Z | 0x4229 | 456 B: u32 8, `char[64]` current leader (me), `char[64]` new leader, 324 B 0. The client then sends GroupMentor {0, ""} |
 | GroupMentor | C→Z | 0x3342 | 68 B: i32 percent, `char[64]` name ("" clears) |
 | GroupRoles | both | 0x70e2 | 148 B: `char[64]` member, `char[64]` leader, 3 × u32, i32 role at +0x8c (1 Main Tank, 2 Main Assist, 3 Puller), u8 on at +0x90 (0 clear, 1 assign), 3 B padding (note 6) |
@@ -598,6 +700,13 @@ The client decides locally whether a skill may be used and sends one request; th
 | CancelSneakHide | Z→C | 0x0927 | empty: clear Hide and Sneak, then send Hide (cancel), own SpawnAppearance type 3 with parameter 0 unless regular invisibility remains (a known spell, or a level the server set for the player), and type 15 with parameter 0 (note 2) |
 | SpawnAppearance (sneak / hide) | both | 0x0971 | type 15 (sneak) parameter 0/1 from the server sets the player's sneak flag; the client sends {me, 15, 0} to stop sneaking and {me, 3, 0} to unhide before a disarm |
 | SkillUpdate | Z→C | 0x004c | 12 B: u32 skill, u32 value, 4 unknown bytes; the value goes into the profile's skills |
+| Profile level | Z→C | 0x0ed4 | u32 spawn, u8 level. Updates the local profile and spawn while preserving a following standard level event |
+| Level gain | Z→C | 0x70f2 | u32 spawn, u8 level. Updates the local level, announces it and rebuilds practice points and eligible skills |
+| Player level notice | Z→C | 0x61f8 | u32 spawn, f32 factor. For the local spawn and a factor in [1, 51), displays the current level with string 4001 |
+| Profile language | Z→C | 0x2009 | 12 B: u32 spawn, u32 language (0–31), u8 rank (0–100) and 3 pad B |
+| Profile skill | Z→C | 0x173e | 12 B: u32 spawn, u32 skill (0–77), i32 nonnegative rank |
+| Recalculate skills | Z→C | 0x4958 | No fields read. Rebuilds practice points and uses the installed skill caps for current class and level |
+| IncreaseStats | Z→C | 0x70a3 | 12 B: u32 spawn, u32 attribute (STR, DEX, AGI, STA, INT, WIS, CHA), i32 value. Positive local values replace the base attribute. Other IDs only report an outcome |
 | Track | both | 0x17e5 | C→Z empty (the tracking window asks for the list); Z→C the list (note 1) |
 
 1. Track Z→C: the list is decoded, sorted and filtered for the tracking window (`net/game_connection_tracking.cpp`). A first u32 of 0xff8b344f (`decode_track_reply_header`) is the tracking timer, not a list.
@@ -608,6 +717,15 @@ The client decides locally whether a skill may be used and sends one request; th
    is independent of the client's, and it clears its hidden flag and relays the reveal to nearby clients only on
    the client's type 3 with 0. The lines are printed only for a flag that was set.
 
+### Zone expansion settings
+
+| Opcode | Direction | Layout and use |
+|---|---|---|
+| 0x0767 | Z→C | 8 B prefix, u32 expansion mask for the local character |
+| 0x0e48 | Z→C | 4 B prefix, 64 B name field, u32 mask, u8 staff-only flag. Stores the local mask and prints the owned expansions when visible |
+| 0x2b10 | Z→C | Same layout. Prints the named character's expansions under the same visibility rule |
+| 0x7c23 | Z→C | u8 enable, 3 B padding, i32 feature mask. An enabled mask below 0x800 blocks fast regeneration |
+
 ### Doors and ground objects (`net/door_packets.h`, `GameConnection` in `net/game_connection_doors.cpp`, rules in `game/doors.{h,cpp}`, drawing and collision in `app/world_objects.{h,cpp}`)
 
 | Packet | Dir | Opcode | Layout |
@@ -616,7 +734,16 @@ The client decides locally whether a skill may be used and sends one request; th
 | ClickDoor | C→Z | 0x3a8f | 16 B: u8 door id, 3 B (unset on the wire; 0 here), i32 lock-pick skill (≤ 254), u32 key item id (the cursor item; -1 without one), u32 player spawn id |
 | MoveDoor | Z→C | 0x08e8 | 2 B: u8 door id, u8 action = the new door state (2 opening, 3 closing; EQEmu sends 3/2 for inverted doors) |
 | RemoveAllDoors | Z→C | 0x700c | empty |
+| Add door | Z→C | 0x7b22 | One 100 B door record. Creates a switch with the regular door state and interaction rules. |
+| Update door definition | Z→C | 0x51df | One 100 B door record, applied after WorldObjectsSent. Byte +83 zero removes the switch by ID. A visible record updates or adds it. Existing motion rates carry through a definition update. |
+| Door spell parameter | Z→C | 0x6d20 | 8 B, u32 door ID and i32 parameter. Updates only a known switch. |
+| Door explanation | Z→C | 0x6d9d | A bounded NUL-terminated argument to system string 1459, color 15. |
 | GroundSpawn | Z→C | 0x6fca | u32 drop id, cstr actor name (≤ 63 chars; note 1), u16 zone, u16 instance, u32 drop id again, u32 0, f32 heading, f32 tilt x, f32 tilt y, f32 size (scale), f32 y, x, z, i32 object type (1 = a temporary dropped item; tradeskill containers have their type) |
+| Loose coin pile | Z→C | 0x0c2f | 112 B, four u32 denomination counts from +8, u32 pile ID +24, f32 y/x/z/heading at +56/+60/+64/+68, `char[32]` actor +80. A repeat replaces the actor at that pile ID. |
+| Loose coin removed | Z→C | 0x3db3 | 8 B, u32 pile ID and u32 recipient spawn ID. Removes that pile's actor. |
+| Named scene object | Z→C | 0x35ea | 88 B of fields, optional 4 B trailer. `char[20]` name +16, `char[28]` actor tag +36, f32 scale/y/x/z/heading/pitch at +64/+68/+72/+76/+80/+84. Nonpositive scale defaults to one. The actor tag resolves as `<tag>_ACTORDEF`. Named props and ladder objects last for the current zone. |
+| Spline control | Z→C | 0x1c46 | u32 action +0, target +4 and path ID +8. Actions 0/1 attach or detach a spawn. Actions 2/3 toggle sampled path and control-point lines with byte +12 and optional origin and rotation triples at +32 and +44. Action 2 sets the display sample count at +20. Action 4 sets pause from byte +28 and can set distance. Action 5 corrects current distance when off by more than 25. Actions 0/4/5 read distance as f32 +24. |
+| Spline paths | Z→C | 0x62f7 | u32 path count. Each path contains a NUL-terminated name, u32 ID, f32 origin triple, f32 closing-segment length, u8 loop, u32 point count and nine f32 values per point. The actor sampler reads position, speed, heading and distance from each point. A u32 attachment count follows, with 39 B records holding the spawn ID, options, initial distance, and origin and rotation triples. A valid snapshot replaces the current zone's path registry. |
 | GroundSpawn | C→Z | 0x6fca | empty: drop the cursor item on the ground |
 | ClickObject | both | 0x4aa1 | 8 B: u32 drop id, u32 player spawn id. C→Z: pick up / open (LMouseUp, under 20 units). Z→C: the object is gone (picked up by someone, decayed); the item itself comes as an item packet of type 0x67 to the cursor |
 | ClickObjectAction | Z→C | 0x0c1e | 92 B: u32 drop id (0xffffffff: someone else is using it), i32 -1, i32 -1, u32 container type, u32 0x0a, u32 icon, u32, `char[64]` name: a tradeskill container opened; its contents follow as item packets of type 0x6b (slot type 4, World) |
@@ -626,6 +753,7 @@ The client decides locally whether a skill may be used and sends one request; th
 | RecipesFavorite / RecipesSearch | C→Z | 0x71b1 / 0x6290 | 2008 B {u32 container type, u32 bag item id (0 world), 500 × u32 recipe ids} / 80 B {type, id, u32 min trivial, u32 max trivial, `char[56]` partial name, u32 0x300, u32}; one RecipeReply each |
 | RecipeReply | Z→C | 0x1db6 | 84 B: type, id, u32 component count, u32 recipe id, u32 trivial, `char[64]` name |
 | RecipeDetails | both | 0x6e02 | C→Z {u32 recipe id}; Z→C big-endian recipe id, then ten entries, each a BE 0xffffffff (unused) or {BE item id, BE icon, name} (note 3) |
+| TradeSkillRecipeInspect | C→Z | 0x4f7e | 72 B, u32 recipe id followed by 68 zero bytes. The server returns the result through the ordinary item display packet. |
 | RecipeAutoCombine | both | 0x40d7 | 40 B: type, id, container slot (12 B, echoed), 12 B slot, u32 recipe id, u32 reply (0 made, 0xfffffff5 failed; the server says why) |
 
 1. GroundSpawn actor name: e.g. `IT63_ACTORDEF`. EQG models go through Resources/OnDemandResources.txt, e.g. `IT10804` in tradeskill_objects.eqg.
@@ -733,6 +861,8 @@ OP_TradeSkillCombine (above) goes out; the server's empty OP_TradeSkillCombine e
 | TaskHistoryReply | Z→C | 0x3d05 | u32 index (50 or more is ignored), i32 count (the first 20 are read, as in the original); per completed element: u32 type, target, counted items, u32 goal, counted "-1", counted "-1", zones, u32 0, description, u8 '1', zones |
 | TaskActivityComplete | Z→C | 0x5e19 | 24 B: index, type, task id, element, completed (0 failed), stage completed. The client shows 6005 "Task Stage Completed", or 6003 / 6004 with the title, as large on-screen text |
 | TaskRequestTimer | Z→C | 0x7a48 | 4 B: milliseconds before another shared task request |
+| Shared task template lock | Z→C | 0x28bc | Two reserved u32s, u32 task ID, u8 flag. A nonzero flag disables choosing a different Monster Mission template after the character has one assigned for that task. |
+| Task points delta | Z→C | 0x11b4 | i32 change in available task points. Positive changes also increase career task points. The journal displays session changes because the profile does not supply an absolute starting balance. |
 | TaskTimers | C→Z | 0x2b0f | empty (/tasktimers) |
 
 The element text is the server's description, else the type's template. Templates (with / without a target):
@@ -961,6 +1091,21 @@ Checked: Who_BuildAndSendRequest `0x524a8a` (send `0x524c1a`, lines `0x524c61`�
 
 Stock EQEmu returns online friends from the whole world in the normal who response (whichever scope), hiding anonymous/roleplaying friends' details; Hailstone shows the response as is. Tested with packet and mock-server tests; not compared live against RoF2.
 
+#### Chat: zone notices and actor messages
+
+| Opcode | Payload | Delivery |
+|---|---|---|
+| `0x042e` | Character name, NUL-terminated | Localized player-not-found message 6324, color 13 |
+| `0x2998` | Unused u32, then signed i32 experience | Localized party experience message 1395, color 15, when experience is positive |
+| `0x38c8` | Message of the day, NUL-terminated | Localized message 12359, color 15 |
+| `0x3d29` | Unused u32, string ID u32, up to nine NUL-terminated arguments | Formats the localized string and displays its lines in color `0x107` |
+| `0x4008`, `0x579e` | Text, NUL-terminated | System chat color `0x145` |
+| `0x5bfd` | Sender spawn ID u32, party text, NUL-terminated | Localized party line 1451 with the sender's name, group filter, color `0x102` |
+| `0x79c5` | Caster spawn ID u32, spell text, NUL-terminated | Spell chat color `0x108` with PC spell, NPC spell, or bard song filters |
+
+The two actor messages require a known spawn. The spell filters use the local player and group roster
+to distinguish own and group messages. These packets do not update experience, spell, or actor state.
+
 #### Chat: live test
 
 Tried live against EQEmu with two clients: `/who`, `/who all <class>`, `/random`, `/loc`, `/time`, `/played`, `/emote`, `/tell` with `/reply` and `/rtarget`, `/afk`, `/anon`, `/lfg`, socials (`/smile`, `/smile <name>`, `/cheer`), `/follow`.
@@ -979,11 +1124,18 @@ Tried live against EQEmu with two clients: `/who`, `/who all <class>`, `/random`
 | GuildPromote | C→Z | 0x6a98 | 136 B: `char[64]` target, `char[64]` me, u32 guild id, u32 new rank (the member's rank − 1, 8 for a name off the member list; EQEmu reads only the new rank, and refuses rank 1). Permission 8 (5410), 516 when the new rank is above yours |
 | GuildPublicNote | C→Z | 0x5053 | 388 B: u32, `char[64]` me, `char[64]` member, `char[256]` note (EQEmu passes it through; permission checked there) |
 | GuildManageBanker | C→Z | 0x3f35 | 136 B: u32, `char[64]` me, `char[64]` member, u32 flags (1 banker: leader only; 2 alt) |
-| GuildWar / GuildPeace | C→Z | 0x1ffb / 0x67e3 | 140 B: `char[64]` the other guild's member, `char[64]` me, u32 guild id, u32 days (1..14; 0 for peace), u32 1. EQEmu's handlers only log them |
+| GuildWar / GuildPeace | both | 0x1ffb / 0x67e3 | 140 B with two `char[64]` names, u32 source guild id, i32 days and i32 request flag. An incoming offer identifies the requester in the second name and opens a 10-second confirmation for the guild leader. |
+| GuildWarResult / GuildPeaceResult | both | 0x6718 / 0x2f3e | 140 B with the request layout. The response replaces the second name with the responder and sets the last field to 0 for acceptance or -2 for refusal. Incoming -2 and -5 report refusal and failure, respectively. |
 | SetGuildMOTD / GuildMOTD | C→Z / Z→C | 0x0b0b / 0x3e13 | GuildMOTD_Struct: u32, `char[64]` name, `char[64]` set by, u32, text (the client sends 648 B). Shown as 468 "GUILD MOTD: %1 - %2" |
 | GetGuildMOTD | C→Z | 0x36e0 | 0x288 B: u32 guild id, `char[64]` name |
 | GuildMemberList | Z→C | 0x12a6 | name, then **big-endian** u32 guild id, u32 count, count × {name, u32 level, banker, class, rank, last on, tribute on, trophy tribute on (EQEmu: 0), total tribute, last tribute, flag (EQEmu: 1; the guild window's tribute states show white when set, yellow when 0), public note, u16 instance, u16 zone, u32 1, u32 0} |
-| GuildMemberUpdate | Z→C | 0x69b9 | 80 B: u32 guild, `char[64]` member, u16 zone, u16 instance, u32 last seen, u32 |
+| GuildMemberUpdate / GuildMemberDetails | Z→C | 0x69b9 | 80 B with u32 guild, `char[64]` member, u16 zone, u16 instance, u32 last seen and u32 offline-mode flag. The details layout uses a single u32 zone in place of the zone and instance pair. Its zone fits in the same low word. The client retains the last offline-mode flag on 76-byte updates. |
+| GuildMemberRename | Z→C | 0x3b26 | u32 guild, `char[64]` old name and `char[64]` new name. |
+| GuildRenameGuild / GuildDirectoryNameUpdate | Z→C | 0x61db / 0x2dcb | u32 guild and a NUL-terminated name bounded by 64 bytes. Rename can add an entry. The directory update changes an existing entry. |
+| GuildDeleteGuild / GuildIdReassignment | Z→C | 0x6dab / 0x5e04 | u32 guild to remove or a pair of u32 old and new IDs. Removing the current guild clears the local guild state. |
+| GuildCreationResult | Z→C | 0x6f22 | `char[64]` leader name at byte 68 and i32 success at byte 196. A success is shown when the named leader is another character. |
+| GuildNeighborhoodCreated | Z→C | 0x1d3c | u32 guild, `char[64]` creator and a NUL-terminated neighborhood name bounded by 64 bytes. |
+| GuildBannerPlanted / GuildBannerPulledUp | Z→C | 0x72d3 / 0x3651 | The planted notice carries u32 reserved, u32 zone and u32 guild. The removal notice carries u32 reserved and u32 guild. Both display a message without changing the stored banner status. |
 | GuildStatus | C→Z | 0x7326 | 140 B (GuildStatus_Struct; EQEmu's DECODE wants exactly that): `char[64]` who (the target's name when none is given; 12260 without either), 76 bytes the original leaves unset (zeros here); the server answers in text |
 | GuildDemote | C→Z | 0x2d4e | 132 B, cleared first: `char[64]` your member name, `char[64]` the target's, u32 new rank (rank + 1). Permission 9 for another member (5410; 516 unless your rank is at least theirs), 0x1e for yourself (the leader cannot) |
 | GuildCreate | C→Z | 0x76d9 | 64 B: `char[64]` name (4..27 characters: 6369 / 6370; 6371 without a profile) |
@@ -1053,6 +1205,11 @@ World sends `OP_SetChatServer2` "host,port,short.Name,<type><key>" (`world_packe
 
 DNS runs off the frame thread; commands typed meanwhile wait for the login. Every payload the client sends starts with one byte EQEmu skips.
 
+After chat transport retries end or a login is rejected, the client sends one empty
+`OP_QueryUCSServerStatus` (0x398f) to the zone. The zone can answer with
+`OP_SetChatServer2` for the current character. A new key can reconnect at the same
+address. A repeated reply leaves a connection with matching credentials alone.
+
 | Packet | Dir | Opcode | Layout |
 |---|---|---|---|
 | MailLogin | C→UCS | 0x01 | 0, "<mail prefix>.<short>.<name>", "<type><8 hex key>" |
@@ -1064,6 +1221,60 @@ DNS runs off the frame thread; commands typed meanwhile wait for the login. Ever
 | Ignore | UCS→C | 0x15 | u8 0 added / 1 removed, "<mail prefix>.short.Name" |
 
 Tried live: `/join`, `/1 <text>` to the other client, `/friends <name>` and the list.
+
+### Zone chat copying
+
+| Opcode | Dir | Layout |
+|---|---|---|
+| 0x1ba8 | Z→C | NUL-terminated character name in 64 bytes, then NUL-terminated recipient in up to 64 bytes |
+| 0x5a94 | Z→C | NUL-terminated character name in up to 64 bytes |
+| 0x225b | C→Z | Recipient, original target, and original sender in 64-byte fields, u32 channel, NUL-terminated text, four zero bytes |
+
+The request must name the current character. The client asks before sharing with
+the named recipient. A zone change, a cancellation from the zone, or
+`/chatcopy off` ends sharing. Copies cover normal zone chat sent by or shown to
+the player, including tells. UCS chat and mail stay on their own connection.
+
+### Staff commands and support windows
+
+The zone server authorizes every action. The client uses the local spawn's current GM flag for GM commands.
+Guide windows use the current zone's authenticated petition queue as evidence of guide access. A guide can open
+`/petitionqueue` and request that queue even when their visible GM flag is off. Queue records and pending requests
+belong to the zone session.
+
+| Wire | Direction | Behavior |
+| --- | --- | --- |
+| 0x4a8f | Z↔C | `/gmfind` uses the supplied character or selected actor. The 152-byte record contains two 64-byte names, u32 result, u32 zone, three f32 coordinates and a trailing u32. A reply must match the active lookup and requester. |
+| 0x08c1 | C→Z | `/servers` sends the local spawn ID as u32. Status arrives in chat. |
+| 0x357c | Z↔C | `/searchcorpse` sends the name at 64 and a zero u32 at 128. An optional matching reply supplies the zone there. Server chat and popups follow their usual paths. |
+| 0x1cfd, 0x458e | C→Z | Zone and world announcements carry a 512-byte padded message. `/emotezone` uses the zone packet. `/emoteworld` uses the server broadcast command and `/emoteworldpacket` selects the native packet for servers that accept it. |
+| 0x2097 | C→Z | `/toggletell` uses 64 reserved bytes and u32 zero to block tells or one to receive them. |
+| 0x26a7 | Z↔C | `/kick` sends a 129-byte record with target and staff names at 0 and 64. On receipt the target character disconnects with the staff removal message. |
+| 0x2fab | C→Z | `/hideme on|off` sends an appearance record with a zero parameter for hiding and one for showing. |
+| 0x3ae1 | Z↔C | `/becomenpc <maximum level>` sends the selected player's u32 spawn ID and i32 level. An addressed server reply applies the local combat level cap and displays the NPC mode notice. Spawn appearance type 31 sets the NPC nameplate color while preserving player identity. |
+| 0x607e | C→Z | `/delcorpse` sends the selected corpse and staff names in the same 129-byte layout as kick. |
+| 0x486f, 0x7d8e | Z↔C | `/summon` and `/goto` use 152-byte actor and coordinate records with names at 0 and 64, zone at 132 and f32 y/x/z at 136. A summon moves the addressed client. An alternate goto reply must match the local staff member and requested target. Servers also use the regular zone change message for both actions. |
+| 0x62ac | Z↔C | `/zone` requests the destination's safe coordinates. Eighty-eight bytes contain the character name, u32 zone, f32 x/y/z/heading and u32 result. A matching success goes through the normal teleport or zone request. |
+| 0x7e1a | C→Z | `/zonesafe` sends a u32 zone ID for the server-driven safe-point path. |
+| 0x7cb8 | C→Z | `/testbuffme` sends an empty packet. Enabled servers can run their Test Buff event. |
+| 0x6db5 | C→Z | `/approval on|off` sends a 64-byte name and u32 state. An effect requires server support. |
+
+`/guidehelp` submits a player petition. `/petitionqueue` opens the guide queue and sends empty refresh
+`0x166c`. On `0x1901`, status −1 with a nonzero timestamp hides a checked-out row. Status −1 with zero
+timestamp removes the row, or clears the queue when its ID is zero. `0x376b` sends the petition ID for checkout
+and returns a 2220-byte detail record. A leading signed −1 signals checkout failure. `0x0dd4` displays a
+NUL-terminated reminder to the player. The window waits for a matching checkout before enabling review actions.
+
+Check-in `0x09d3` and logging `0x4b36`, `0x36d5`, `0x5f21` send the petition ID, priority at 4,
+unavailability count at 160 and a 1024-byte note at 1196. Uncheckout, resolve and delete use
+`0x012c`, `0x381c` and `0x4e42` with a u32 petition ID. The queue remains authoritative after each action.
+
+The Soulmark window opens from a checked-out petition or from `/inquire`, `/praise` or `/warn` with a
+character and account. `0x1256` sends 192 bytes with requester, 32 reserved bytes, target character and
+account fields. The reply has a 64-byte header and twelve 456-byte slots. `0x50f5` adds one 456-byte entry.
+`0x4d38` updates a snapshot of the twelve slots. A removed row retains its identity and text and sets its
+type to zero. Changes wait for a server list before showing the new history. The server resolves authorization
+and current record revisions. [Server petition and Soulmark protocol](https://github.com/EQEmu/EQEmu/pull/5151)
 
 ### Duels, inspect and player commands (`net/player_packets.h`, `GameConnection` in `net/game_connection_player.cpp`, rules in `game/interact.{h,cpp}`)
 
@@ -1101,10 +1312,20 @@ Tried live against EQEmu with two clients (playprobe `--duel`, `--duel-wait`, `-
 | AltCurrencyPurchase / SellSelection / Sell | C→Z | 0x3788 / 0x532a / 0x40b6 | 12 B {npc, item id, 1} / 80 B {npc, 8 B typeless slot, 17 × u32} (the answer is EQEmu's 88-byte reply, the name at +10, the cost at +76) / 20 B {npc, slot, charges, cost} |
 | LeadershipExpToggle / PurchaseLeadershipAA | C→Z | 0x74bd / 0x6c55 | 1 B on / off; u32 ability index (0..15 group, 16..31 raid) |
 | UpdateLeadershipAA / LeadershipExpUpdate | Z→C | 0x0026 / 0x2797 | 12 B {ability, new rank, points left} / 28 B {f64 group exp, u32 group points, u32, f64 raid exp, u32 raid points} |
+| ClearLeadershipAbilities | Z→C | 0x6da5 | Empty. Clears personal purchased ranks. Active group and raid abilities, experience and available points retain their separate updates. |
 | BlockedBuffs / RemoveBlockedBuffs | both | 0x3033 / 0x0de7 | 128 B: 30 × i32 spell (-1 none), u32 count, u8 pet, u8 initialise (1 replaces the list), u16 flags (note 6) |
 | AggroMeterTargetInfo / AggroMeterUpdate / AggroMeterLockTarget | Z→C / Z→C / C→Z | 0x16bc / 0x1781 / 0x1643 | 8 B {lock id, target id} / {u8 secondary changed, [u32 secondary id], u8 count, × {u8 type: 0 us, 1 secondary, 2..6 group, 7..26 extended targets; u16 percent}} / u32 spawn (0 unlocks) |
 | SendFindableNPCs | Z→C | 0x4613 | 112 B {u32 0 add / 1 remove, spawn id, `char[64]` name, `char[32]` surname, race, u8 class, 3 bytes unread} (note 7) |
 | FindPersonRequest / FindPersonReply | C→Z / Z→C | 0x5cea / 0x7e58 | 40 B {u32, spawn id, u32, u32, our f32 y, x, z, 3 × u32} / 12-byte points {y, x, z}: the destination, then the path (its last point repeated); empty for none |
+| Find initialization | C→Z | 0x2a92 / 0x6d6e | Both are empty. The client sends them in this order the first time Find's location list is used in a zone. |
+| Find location catalog | Z→C | 0x2956 | u32 count, then {u32 location ID, NUL name, NUL description}. A selected entry requests a FindPersonRequest of kind 2 with that ID. |
+| Find zone connections | Z→C | 0x6a68 | u32 count, then {u32 kind, u32 switch ID, u32, u32 destination zone ID, u32 display suffix, f32 y, x, z}. Kind 6 finds by switch ID and kind 7 by point. |
+| Zone Guide data | Z→C | 0x4ad2 | u32 inflated size followed by a zlib stream. The body starts with two counted {u32, u32, counted text} label tables, a counted {u32, counted text} transfer table, and a counted zone list. |
+
+Zone Guide zones have a u32 ID, counted name, three u32 metadata fields, u32 bit width, a count and u16 bit words,
+then a count and {destination zone ID, i32 transfer category, u32 expansion mask} records. Counted text starts with a
+u32 byte length. Inflation is limited to 4 MiB and must consume the exact input and output. Valid updates atomically
+replace each list. Find data clears with its zone session. The Zone Guide catalog lives for the world session.
 | PVPStats | Z→C | 0x4b15 | 4612 B: kills, deaths, points, career points, best / worst / current streak, infamy, vitality, then 88-byte entries {`char[64]`, level, race, class, zone, time, points}: last death, last kill, 50 recent kills (EQEmu fills only the counts) |
 | PVPLeaderBoardRequest / Reply | C→Z / Z→C | 0x04aa / 0x071f | 4 B sort (0 kills, 1 points, 2 infamy) / 8024 B {u32, our kills, points, rank, deaths, infamy, 100 × {`char[64]`, kills, deaths, points, infamy}}, zeroed by EQEmu |
 | CrystalCountUpdate | Z→C | 0x467f | 16 B, RoF2 order: radiant now, radiant career, ebon now, ebon career |
@@ -1141,6 +1362,10 @@ Tried live against EQEmu with two clients (playprobe `--duel`, `--duel-wait`, `-
 | AdventureInfoRequest / AdventureInfo / AdventureDetails | C→Z / Z→C / Z→C | 0x3cb0 / 0x4c54 / 0x5648 | u32 the recruiter (class 60) / its text or the server's refusal / the adventure offered (NUL-terminated strings) |
 | AdventureRequest / LDoNButton | C→Z | 0x2c6c / 0x5327 | 12 B {risk 1 normal / 2 high, recruiter, objective 0 any .. 4 rescue} / 1 B accept the offer |
 | AdventureData / AdventureUpdate / AdventureFinish | Z→C | 0x7171 / 0x1b01 / 0x400f | 2084 B {u32 reserved, `char[2048]` text, seconds to enter, seconds left, risk (EQEmu: 0 normal / 1 high), f32 x, y, z, show compass, u32 reserved} / 8 B {current, total} / 8 B {won, points} |
+| Adventure state clear | Z→C | 0x0dcb | The receiver reads no body. Clears the assignment, timer, objective count, compass and pending recruiter actions. |
+| Adventure timer | Z→C | 0x35e8 | u32 reserved, u32 mode (1 entry, 2 completion), u32 seconds. Updates the timer for that phase and keeps the assignment details. |
+| Adventure notice | Z→C | 0x39e5 | u32 local string ID. Opens the Adventure window in its notice state. |
+| Adventure eligibility diversion | Z→C | 0x6b0b | The receiver reads no body. Prints local string 4559 in system color 13. |
 | AdventurePointsUpdate | Z→C | 0x65c3 | 140 B {available; each theme's points at +56, +76, +96, +116, +136} |
 | AdventureStatsRequest / Reply | C→Z / Z→C | 0x5a62 / 0x2370 | 1 B zero (native sender reserves one byte; EQEmu ignores it) / 96 B: successes, failures, rank, percentage rank × {total, five themes} |
 | AdventureLeaderboardRequest / Reply | C→Z / Z→C | 0x7093 / 0x7f79 | 12 B {order 0 wins / 1 percentage, theme 0..5, risk 0 all / 1 normal / 2 high (EQEmu ignores risk)} / 7220 B {order, reserved, our successes, failures, rank, 100 × {`char[64]`, successes, failures}}; EQEmu zeroes both leading words |
@@ -1150,6 +1375,8 @@ Tried live against EQEmu with two clients (playprobe `--duel`, `--duel-wait`, `-
 | DzExpeditionInvite / InviteResponse | Z→C / C→Z | 0x7f4b / 0x1950 | 272 B {`char[64]` inviter, `char[128]` expedition, u8 swapping, `char[64]` swap name, 3, u16 zone, u16 instance} / 80 B {u32, u32, u16 zone, u16 instance, u8 accepted, u8 swapping, `char[64]` swap name, 2} |
 | DzChooseZone / DzChooseZoneReply | Z→C / C→Z | 0x0b7d / 0x4de1 | {count, × {u16 zone, u16 instance, u32 id, u32 type, u32 id, description, leader}} / 52 B {ff.., 0x69, ff.., id, zone, instance, type, id, 24 B} |
 | DzAddPlayer / DzRemovePlayer / DzMakeLeader / DzSwapPlayer / DzQuit / DzListTimers / DzPlayerList | C→Z | 0x4701 / 0x1abc / 0x543d / 0x405b / 0xb2e3 / 0x7b68 / 0x14c6 | 72 B {u32, u32, `char[64]` name}; swap 136 B {.., added, removed}; the last three no body (EQEmu reads none) |
+| KickPlayers | C→Z | 0x6770 | 72 B {`char[64]` requester, zero u32, u8 expedition, u8 shared task, two zero bytes}. The client sends one scope per request after the current leader confirms. Expedition info and task cancellation packets refresh the rosters. |
+| Expedition Find Entrance | C→Z | 0x4fd0 | u32 switch ID from the type-1 expedition compass record. The client sends only when the character is assigned to an expedition and the compass identifies a single switch. A supporting server's FindPersonReply shows the path while that assignment and switch remain current. |
 | SetTitle | C→Z | 0x6527 | 8 B {u32 suffix (0 prefix), u32 title id (0 clears)} |
 | SetTitleReply | Z→C | 0x4c21 | 40 B {u32 suffix, `char[32]` text, u32 spawn id}: to everyone near, ourselves too |
 | NewTitlesAvailable | Z→C | 0x0d32 | empty: a line when the window's notice box is on |
@@ -1573,6 +1800,20 @@ A 0x1228 {0} or 0x6213 ends it, and so does a zone change. Escape cancelling it 
 
 Not built: the ghost's fit to walls and surfaces (ItemPlacement_UpdatePosition), free mode's mouse moves, the binding of a placement session to the 0x21ea NPC item whose guid it is, the polls, `/outputfile realestate`'s rows.
 
+### Zone environment
+
+| Direction and opcode | Payload | Handling |
+| --- | --- | --- |
+| Z→C `0x2549` | 144 B. Sky model byte, three padding bytes, four 32-byte strings, default lighting hour, override lighting hour and signed transition seconds. | The string pairs select a sky preset and a weather pattern from local definitions. A nonempty override wins for each. Hours 1–24 fix the displayed lighting time, zero uses the running clock, and an override above 24 uses the default. The game clock continues to run. |
+| Z→C `0x3719` | 80 B. A 64-byte emitter name, three position floats and signed lifetime in milliseconds. | Looks up a named emitter in the current zone's definitions, ignoring ASCII case. A negative lifetime stops it. A zero lifetime or coordinate uses the corresponding value in the zone asset. |
+| Z→C `0x3e24` | 20 B. State, effect slot, float strength in percent, fade milliseconds and packed RGB. | The six slots are bloom, monochrome, tinted monochrome, color pass, inverse and blur. States 0–3 are off, fade in, steady and fade out. The client's scene pass applies the effects before compositing the UI. |
+| C→Z `0x7eb9` | 20 B. Rain flag, snow flag, intensity, hours and weather kind. | GM precipitation commands request a change. Ordinary received weather continues through `OP_Weather`. |
+| Z→C `0x11d4` | 8 B. Spawn ID and signed wave-table ID. | Plays the wave at an existing spawn with a 100-unit hearing distance. |
+| Z→C `0x17fc` | A NUL-terminated welcome-page URL. | Stores the reference URL that the welcome browser callbacks compare. Receiving it does not navigate. |
+| Z→C `OP_PlayMP3` (`0x5770`) | A NUL-terminated local MP3 basename, or an empty string. | Replaces or stops the zone's one-shot music voice. The sound library looks up the basename in its local search roots and archives. |
+
+The environment overrides, queued cues, and zone music are cleared at the zone boundary.
+
 ### Screen text and the camera effect (`net/notice_packets.h`, `game/text_overlay.h`, `game/camera_shake.h`)
 
 OP_Marquee (0x502e, zone → client; EQEmu's `ClientMarqueeMessage_Struct`): six u32 and the text, NUL-terminated, at
@@ -1606,19 +1847,36 @@ The record, in order:
 1. cstr name; u32 spawn id; u8 level; f32 melee radius (size − 0.7); u8 type (0 PC, 1 NPC, 2/3 corpse).
 2. u32 bitfield: gender:2, pet, afk, anon:2, gm, sneak, lfg, betabuffed, invis:12 at 10, linkdead 22, showhelm 23, unknown 24, trader 25, animation-on-pop 26, targetable 27, targetable-with-hotkey 28, showname 29, idle-off 30, click-through 31.
 3. u8 OtherData: bit0 buyer, bit1 offline mode (EQEmu never sets it), bit2 LDoN chest/interactive, bit4 title follows, bit5 suffix follows; destructibles 0xe1.
-4. f32 −1; u32 0.
+4. f32 emitter radius (negative uses the authored shape); u32 0.
 5. [interactive: 3 cstr, u32 appearance, u32 animation, 10×u32 sounds, u8 collidable, u32 type].
 6. u8 property count + count×u32 (EQEmu: 1, body type; 0 for destructibles).
 7. u8 HP %; 6×u8 hair colour, beard colour, eye 1, eye 2, hair style, beard; 3×u32 drakkin heritage, tattoo, details.
 8. u8 texture type (equip_chest2), u8 0, u8 0, u8 helm; f32 size; u8 face; f32 walk; f32 run; u32 race; u8 holding; u32 deity.
 9. u32 guild id, u32 guild rank (NPC: 0xffffffff, 0).
 10. u8 class, pvp, stand state, light, fly mode; cstr last name; u32 AA title; u8 guild show; u8 temp pet; u32 pet owner; u8 FindBits.
-11. u32 player state, npc tint, primary tint, secondary tint; 2×u32 0xffffffff.
+11. u32 player state, npc tint, primary tint, secondary tint; 2×i32 weapon animation columns (`-1` uses the default).
 12. Equipment: PC or PC-model race (≤12, 128, 130, 330, 522) → 9×u32 tints + 9×{5 u32 texture}, else 3×{5 u32} (slot 0 zero, primary, secondary).
 13. Position, 5 dwords: [0] y:19 at 12; [1] Δx:13 at 0, Δheading:10 at 13; [2] Δy:13 at 0, z:19 at 13; [3] x:19 at 0, animation:10 at 19; [4] heading:12 at 0, Δz:13 at 12.
 14. [title cstr]; [suffix cstr].
 15. 2×u32; u8 mercenary; cstr "0000000000000000"; 2×u32 0xffffffff.
 16. 29 zero bytes, which the client reads as u8 always-show-aura, u32 physics effect count (+16 B each), 6×u32 spawn status.
+
+### Spawn presentation updates
+
+| Opcode | Payload | Effect |
+|---|---|---|
+| `0x63EB`, `0x4765` | One or a sequence of `{u32 spawn, u32 spell}` records | Play a spell visual at the actor. The requested fourth stage uses the installed impact stage, since effect records provide three stages. |
+| `0x19AA` | `u32 spawn`, `f32 radius` | Replace the actor's emitter radius. A negative value restores the authored dimensions and count. |
+| `0x4477`, `0x44CB`, `0x7B84`, `0x4759`, `0x66DD` | `u32 spawn`, `u8 enabled`, optional padding through 8 bytes | Independently set click-through, cycle targeting, name visibility, looking for group, or fidget suppression. |
+| `0x67FC` | `u32 spawn` | Mark the actor as pending removal and remove it from Find and target selection. |
+| `0x70EB` | NUL-terminated spawn name, up to 64 bytes including the NUL | Remove the uniquely named non-local spawn using the ordinary removal path. |
+| `0x34A7` | `u32 spawn`, `u32 hand index`, `i32 column` | Set a hand's weapon animation column, with `-1` restoring the default. |
+| `0x74EC` | `u32 spawn`, `u32 primary flag` (low byte), `i32 model` | Update the held model for the selected hand. Nonpositive models clear its visual. |
+| `0xB52F` | `u32 spawn`, `u32 body`, `u32 head` | Set the actor's body and head appearance. |
+| `0x60EF` | `u32 spawn`, `u32 milliseconds` | Enable the actor's timed exertion sound for the given duration. Zero clears the timer. |
+| `0x2AD4` / `0x317B` | `u32 spell`, `u8 skill`, `u8 item type`, `u8 range`, optional padding / `u32 milliseconds` | Play the local animation and return the ranged release delay. Melee returns zero and a missing ranged clip returns 1500 ms. |
+
+The reserved body/head spawn ID `0xFFFFDC19` belongs to the zone heartbeat exchange.
 
 ### PlayerProfile (ENCODE(OP_PlayerProfile))
 
@@ -1746,6 +2004,29 @@ Vitality `0x2cc6` is 28 bytes: normal u64, normal cap u64, AA u32, unused u32, A
 - No XP or vitality arithmetic is done locally.
 
 Fellowship chat uses channel 21 and colour 342.
+
+### Directed motion and vehicle travel
+
+| Direction and wire value | Layout and handling |
+| --- | --- |
+| Z→C `0x2c01` | A u32 spawn ID marks the matching actor as flung. The current movement supplies its initial velocity. |
+| Z→C `0x7fff`, `0x6f80` | u32 collision flag, i32 travel milliseconds, two flag bytes, two padding bytes, f32 vertical speed and f32 y/x/z destination. `0x7fff` adds a u32 spawn ID at 28. The local form uses the player's actor. Unreachable destinations leave the actor where it was. The local collision and landing path reports actual contact. |
+| Z→C `0x7900`, `0x5688` | u32 spell, caster, effect, signed magnitude and u32 target spawn. The first three fields identify an effect on the target. Apply adds or replaces it and remove erases it. Gravity effects contribute a bounded displacement derived from the caster and target positions. |
+| C→Z `0x4211`, `0x7617` | The name of a controllable boat in a 64-byte field on deck contact, and an empty packet on leaving that boat. Helm control uses its existing grant and release exchange. |
+| Z→C `0x650e` | 88 bytes. The first 64 bytes hold the vehicle transfer name. At 64 are u16 zone and instance, followed by f32 y/x/z/heading and a keep-position byte. That mode requires the matching previous transfer name. A new destination uses the regular zone request and response. |
+| Z→C `0x7776` | Rejection clears the outstanding vehicle transfer and returns control to the current zone. |
+
+### Housing placement and anchor offers
+
+- `0x2523` is 40 bytes. The first 16 bytes are the item serial. A 12-byte item index starts at 20 and the estate and item IDs are at 32 and 36. The update applies only to an active placement with the matching serial. Its preview transform and the placed object remain intact.
+- `0x7bb1` offers anchor transport with a NUL-terminated caster name, five u32 fields and a NUL-terminated destination label. The last u32 is the guild ID or `0xffffffff` for a personal anchor. A yes within 30 seconds sends the same opcode with a zero-padded 64-byte caster name and the five u32 fields. Decline, timeout and leaving the zone send no reply.
+
+### Optional server UI
+
+- `0x42c4` replaces the first-use alert catalog. Each of its u32-counted entries has an ID, a NUL-terminated key, five u32 fields, two bytes, NUL-terminated text, a u32, a byte and three u32 fields. The last field can select string category 33 for localized text. An optional relationship index follows the rows. `0x05a8` displays the selected u32 ID. Repeated requests update the same notice.
+- `0x18d3` opens a supported window by u32 type or by a name in the 128-byte field at offset 4 when the type is `0xffffffff`. `0x5bd2` uses the u32 type at offset 4 and action at offset 8 (show 0, hide 1, toggle 2), followed by a NUL-terminated name for type 0. Both routes resolve to a fixed set of stock windows.
+- `0x7a4d` shows eligible polls for the selected u32 ID or all listed polls when it is zero. Its trailing NUL-terminated text can override the title. `0x15e2` supplies the u16-counted poll catalog, `0x39bb` updates a poll's state, and `0x7497` supplies u32-counted eligibility entries of {u32 ID, u8 eligible}. These views list polls and titles.
+- `0x3588` offers PvP activation for 20 seconds. Accepting sends an empty `0x3588` and leaves the status update to the server. `0x1ff4` shows the successful Test Copy simulation notice.
 
 ## 5. Notes
 

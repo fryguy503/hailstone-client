@@ -17,7 +17,9 @@ local function drawWindow(x, y, w, h, s)
       modern.menuAnchor = { x, y, x + w, y + h, s = s }
     end
   end
-  local _, open = API.windows.ChildState(WINDOW, "EQButton")
+  -- The menu's own read (hs.ChildState counts as moving with the spawns: other windows' buttons enable by distance).
+  local open
+  if API.menus.Open then open = API.menus.Open() else open = select(2, API.windows.ChildState(WINDOW, "EQButton")) end
   local clicked = T.Hit("##menu", x, y, x + w, y + h)
   if hud.DragItem() then clicked = false end -- a drag moves the frame
   local hovered = ui.IsItemHovered()

@@ -32,7 +32,7 @@ std::filesystem::path profile_path(const std::filesystem::path& directory, std::
 
 bool window_key(std::string_view section, std::string_view key) {
     const auto name = folded(section);
-    if (name == "layoutprofileswindow") return false;
+    if (name == "layoutprofileswindow" || name == "chatbubbles") return false;
     if (name == "chatmanager") return true;
     const auto setting = folded(key);
     constexpr std::string_view hotbar_paging[] = {

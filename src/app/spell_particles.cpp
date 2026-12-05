@@ -100,7 +100,7 @@ SpellParticles::SpellParticles(std::vector<assets::EmitterDefinition> definition
 }
 
 SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
-                               CollisionSource collision) {
+                               CollisionSource collision, bool scene) {
     bind_collision(std::move(collision));
     try {
         if (auto data = game.read("spellsnew.edd")) particles_ = game::ParticleSystem(assets::parse_edd(*data));
@@ -126,6 +126,10 @@ SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const
         if (auto text = sp_offsets_.get(section, key)) v = std::strtof(text->c_str(), nullptr);
         return v;
     });
+    if (!scene) {
+        if (!particles_.empty()) renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir, false);
+        return;
+    }
     // The original resolves I_BLOODSPRITE from the global equipment resources; without a supported sprite chain
     // there is no blood.
     std::optional<BloodSprite> blood = load_blood_sprite(game);
@@ -423,6 +427,49 @@ std::optional<glm::mat4> SpellParticles::point_world(const render::ActorRenderer
     return bone * sp.local[static_cast<std::size_t>(point)];
 }
 
+std::optional<glm::mat4> SpellParticles::preview_point(const render::ActorDraw& draw, int point) {
+    if (!draw.model || point < 0 || point >= 10) return std::nullopt;
+    const auto& points = spell_points_.of(*draw.model);
+    const auto n = static_cast<std::size_t>(point);
+    if (((points.mask >> n) & 1u) == 0) return std::nullopt;
+    glm::mat4 bone(1.0f);
+    if (!render::ActorRenderer::bone_world(draw, points.bone[n], bone)) return std::nullopt;
+    return bone * points.local[n];
+}
+
+void SpellParticles::play_preview(std::uint32_t effect, const render::ActorDraw& draw, float height) {
+    if (!draw.model || particles_.empty() || effect == 0 || effect >= effects_.size()) return;
+    game::StageActor actor;
+    actor.id = 1;
+    actor.position = draw.position;
+    actor.height = height;
+    actor.points = spell_points_.of(*draw.model).mask;
+    actor.particle_scale = particle_scale(*draw.model);
+    if (const auto chest = preview_point(draw, 1)) actor.chest = glm::vec3((*chest)[3]);
+    for (const auto& request : game::spawn_stage_emitters(effects_[effect], 2, effect, &actor, &actor,
+                                                          actor.position, 0, settings_))
+        particles_.create(request);
+}
+
+void SpellParticles::step_preview(const render::ActorDraw& draw, float dt) {
+    if (!draw.model) return;
+    particles_.update(dt, [&](std::uint32_t id, std::int32_t point) -> std::optional<game::EmitterAttachment> {
+        if (id != 1) return std::nullopt;
+        game::EmitterAttachment attachment;
+        attachment.actor_scale = draw.scale;
+        attachment.particle_scale = particle_scale(*draw.model);
+        if (const auto transform = preview_point(draw, point)) {
+            attachment.position = glm::vec3((*transform)[3]);
+            attachment.axes = glm::mat3(*transform);
+        } else {
+            attachment.position = draw.position;
+        }
+        return attachment;
+    });
+    request_textures();
+    prepare();
+}
+
 void SpellParticles::update(net::GameConnection& conn, std::span<const net::SpellEffectCue> cues,
                             std::span<const net::EffectPacketCue> effect_packets, const render::ActorRenderer* actors,
                             float dt) {
@@ -431,6 +478,10 @@ void SpellParticles::update(net::GameConnection& conn, std::span<const net::Spel
     stop_gone_actors(conn);
     update_blood(conn, actors);
     for (const auto& cue : cues) {
+        if (cue.spawn_visual_incarnation) {
+            const auto at = conn.world().spawns.find(cue.target);
+            if (at == conn.world().spawns.end() || at->second.incarnation != cue.spawn_visual_incarnation) continue;
+        }
         Held h{clock_ + cue.delay, cue.stage, cue.caster, cue.target, cue.spell, cue.source, cue.duration_ms};
         if (cue.delay > 0.0) held_.push_back(h);
         else play(conn, h, actors);

@@ -27,6 +27,8 @@ struct ParticleFixture {
     // node): its translation is the emitter origin and its axes the owner
     // basis the emitter sprays along.
     glm::mat4 transform{1.0f};
+    std::string name;
+    std::int32_t lifetime_ms = 0;
 };
 
 // Everything needed to draw a zone's static world.

@@ -344,6 +344,7 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
         if (a.banner && model.eqg && eqg_) dress_banner(*eqg_, model.code, *a.banner, mesh);
         attach_items(model, a, mesh);
         if (bodiless_skeleton(model)) mesh.held_reach = dressed_reach(model, mesh);
+        add_character_tangents(model, mesh);
         result = std::make_shared<const CharacterMesh>(std::move(mesh));
         log::debug("dressed {}: {} vertices, {} materials", key, result->vertices.size(), result->materials.size());
     } catch (const std::exception& e) {

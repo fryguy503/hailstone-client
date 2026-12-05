@@ -227,6 +227,40 @@ TEST_CASE("achievement connection: chat links show snapshots and receive updates
     CHECK_FALSE(rig.conn.inspect_achievement_link(fixture::metadata()));
 }
 
+TEST_CASE("achievement connection: the catalog, comparison and rewards work until camp sends Logout") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    peer(rig);
+    rig.conn.camp();
+    REQUIRE(rig.conn.state() == ConnectionState::Camping);
+
+    rig.conn.send_command("/achievements");
+    REQUIRE(rig.until([&] { return requests(rig, kOpAchievementWindowRequest) == 1; }));
+    received(rig);
+    rig.conn.receive_zone_packet_for_test(fixture::progress(2, 70000));
+    rig.conn.receive_zone_packet_for_test(fixture::progress(3, 70001));
+    const auto token = rig.conn.achievements().catalog_token();
+    REQUIRE(rig.conn.open_achievement(token, 1));
+    rig.conn.close_achievement_detail();
+    rig.conn.reopen_achievement_detail();
+    CHECK(rig.conn.achievements().detail_shown());
+    CHECK(rig.conn.achievement_chat_link(token, 1));
+    REQUIRE(rig.conn.compare_achievements());
+    REQUIRE(rig.conn.achievement_reward(token, 1));
+    REQUIRE(rig.until([&] { return requests(rig, 0x1665) == 1 && requests(rig, 0x6411) == 1; }));
+    rig.conn.receive_zone_packet_for_test(fixture::comparison());
+    CHECK(rig.conn.achievements().comparison_name() == "Peer");
+
+    rig.server.drop_on_logout = false;
+    rig.conn.set_fast_camp(true);
+    REQUIRE(rig.until([&] { return rig.server.logouts == 1; }));
+    CHECK_FALSE(rig.conn.open_achievement(token, 1));
+    CHECK_FALSE(rig.conn.compare_achievements());
+    CHECK_FALSE(rig.conn.achievement_reward(token, 1));
+    rig.conn.receive_zone_packet_for_test(fixture::catalog("Late catalog"));
+    CHECK(rig.conn.achievements().catalog_token() == token);
+}
+
 TEST_CASE("achievement connection: old-schema replies drain across catalog count and component changes without adoption") {
     for (const bool change_components : {false, true}) {
         CAPTURE(change_components);

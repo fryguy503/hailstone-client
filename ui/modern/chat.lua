@@ -82,14 +82,13 @@ end
 local function update(slot, c)
   -- (players' names as links: a click opens a tell; with the tab's Timestamps each line's time first; only the lines that
   -- came since the last look, unless the window's lines changed otherwise)
-  local version, lines, reset, count = API.chat.Text(slot, c.version, true, API.chat.Timestamps(slot), true, true)
+  local version, lines, reset, count = API.chat.Text(slot, c.version, true, nil, true, true, true)
   if version == c.version or not lines then return end
   c.version = version
   if reset then stml.UpdateLines(c, lines, C.chatText) else stml.AppendLines(c, lines, count, C.chatText) end
   -- (a selection goes with lines numbered afresh, or once every line of it has gone)
   local _, e = textselect.Range(c.sel)
   if reset or (e and e.line <= (c.dropped or 0)) then c.sel.anchor, c.sel.caret, c.sel.dragging = nil, nil, false end
-  c.lastLine = ui.GetTime()
 end
 
 local function copySelection(c)
@@ -105,7 +104,7 @@ local function chatContext(slot, c)
   end
   if ui.BeginPopup("chatmenu") then
     ui.ChatTabMenu(slot)
-    -- (after the original's rows and Hailstone's, docs/dev-ui.md "Modern chat tabs")
+    -- Copy depends on the output selection. The native menu also serves the tab strip.
     if textselect.Range(c.sel) then
       ui.Separator()
       if ui.MenuItem("Copy", false, true, "Ctrl+C") then copySelection(c) end
@@ -210,7 +209,10 @@ local function body(slot, c, w, x, y, width, height, s)
   local probe = pw * 4096 + ph
   if c.keyW ~= lw or c.keyFont ~= probe then c.keyW, c.keyFont, c.key = lw, probe, lw .. ":" .. probe end
   local sel = c.sel
-  sel.mx, sel.my = ui.GetMousePos()
+  -- The mouse only over the lines or while a drag selects: a cached HUD keeps the window otherwise (ui.GetMousePos
+  -- draws it on every refresh; a hovered window draws on every move anyway). Elsewhere it hits no line.
+  local overOutput = ui.IsWindowHovered()
+  if overOutput or sel.dragging then sel.mx, sel.my = ui.GetMousePos() else sel.mx, sel.my = -math.huge, -math.huge end
   sel.s, sel.e = textselect.Range(sel)
   local hc = C.accent
   sel.color[1], sel.color[2], sel.color[3], sel.color[4] = hc[1], hc[2], hc[3], 0.35
@@ -218,7 +220,7 @@ local function body(slot, c, w, x, y, width, height, s)
   local _, top = ui.GetWindowPos()
   local left = ui.GetCursorScreenPos()
   -- (the lines, not the scroll bar beside them)
-  local outHovered = ui.IsWindowHovered() and sel.mx <= left + lw
+  local outHovered = overOutput and sel.mx <= left + lw
   local _, rowH = ui.CalcTextSize("Ag")
   sel.active, sel.lineH = outHovered or sel.dragging or sel.s ~= nil, rowH
   stml.DrawLines(c, lw, viewH, c.key, c.onLink, sel)
@@ -315,23 +317,28 @@ end
 -- (a table per window and per tab) every frame, though only a few exist.
 -- The list and the table by slot are refilled each frame rather than made anew (hs.ChatWindows' `into`: its records
 -- are not kept past the next call).
-local listedFrame, bySlot, listed = -1, {}, {}
+-- Shared by the windows with what it read (lib/frame_shared.lua): a window given the list by another's read draws
+-- again when the chat windows change (a tell that opens a new group).
+local shared = dofile("lib/frame_shared.lua")
+local CHAT_WINDOWS = {} -- (this file's key for the shared list)
+local bySlot, listed = {}, {}
+local function listChatWindows()
+  for k in pairs(bySlot) do bySlot[k] = nil end
+  for _, w in ipairs(API.chat.Windows(listed)) do bySlot[w.slot] = w end
+  return bySlot
+end
 local function chatWindow(slot)
-  local frame = ui.GetFrameCount()
-  if frame ~= listedFrame then
-    listedFrame = frame
-    for k in pairs(bySlot) do bySlot[k] = nil end
-    for _, w in ipairs(API.chat.Windows(listed)) do bySlot[w.slot] = w end
-  end
-  return bySlot[slot]
+  return shared(CHAT_WINDOWS, listChatWindows)[slot]
 end
 
 -- What is kept by slot (a half-typed line, its links) belongs to the character: it is dropped when the character
 -- select (or creation) screen opens, or another character is seen in game. (Checked once a frame, before the
 -- windows' own check: zoning shows no character for a while, and keeps it all.)
+-- A cache of its own, not ui.FrameShared: it shows nothing, and its reads (the game state, the name) would make every
+-- slot draw again on each hit point update. A character change bumps every area anyway.
 local checkedFrame, lastName, lastAtSelect = -1, nil, false
 local function forgetOnCharacterChange()
-  local frame = ui.GetFrameCount()
+  local frame = ui.MemoFrame()
   if frame == checkedFrame then return end
   checkedFrame = frame
   local gs = API.session.GameState and API.session.GameState()
@@ -356,16 +363,22 @@ for slot = 1, 32 do
     if c.tab ~= tab then c.version, c.tab = -1, tab end
     update(slot, c)
     local title = win.windowTitle or (win.tells and "Tells" or ("Chat " .. slot))
-    -- quieter while nobody is using it
-    local busy = c.editing or ui.GetTime() - (c.hoverTime or -100) < 2
+    -- quieter while nobody is using it: 2 s after the mouse left (ui.Clock keeps a cached HUD's window; it asks to be
+    -- drawn again when the time it shows changes, ui.RedrawIn)
+    local clock = ui.Clock or ui.GetTime
+    local now = clock()
+    local since = now - (c.hoverTime or -100)
+    local busy = c.editing or since < 2
+    if since < 2 and ui.RedrawIn then ui.RedrawIn(2 - since) end
     -- a tell window flashes once, a ring in the accent colour fading out over a second, when a tell comes in
     local glow = nil
     if win.tells then
       -- (a window a tell has just opened flashes too: it is first seen with a tell in it)
-      if (win.tellsIn or 0) > (c.tellsIn or 0) then c.flash = ui.GetTime() end
+      if (win.tellsIn or 0) > (c.tellsIn or 0) then c.flash = now end
       c.tellsIn = win.tellsIn or 0
-      local k = c.flash and 1 - (ui.GetTime() - c.flash) / FLASH or 0
+      local k = c.flash and 1 - (now - c.flash) / FLASH or 0
       if k > 0 then
+        if ui.RedrawIn then ui.RedrawIn(0) end -- (fading: every refresh while it lasts)
         glow = c.glow or {}
         glow[1], glow[2], glow[3], glow[4] = C.accent[1], C.accent[2], C.accent[3], k
         c.glow = glow
@@ -378,7 +391,7 @@ for slot = 1, 32 do
     c.win = win
     c.winOpts.titleHeight = headerHeight(slot) -- (a rolled up frame is the strip's height)
     c.body = c.body or function(x, y, w, h, s)
-      if ui.IsMouseHoveringRect(x, y, x + w, y + h) then c.hoverTime = ui.GetTime() end
+      if ui.IsMouseHoveringRect(x, y, x + w, y + h) then c.hoverTime = (ui.Clock or ui.GetTime)() end
       c.editing = body(slot, c, c.win, x, y, w, h, s)
     end
     hud.Window(window, title, c.winOpts, c.body)

@@ -20,6 +20,39 @@
 
 namespace hailstone::net {
 
+inline constexpr std::uint16_t kOpChatCopyRequest = 0x1ba8, kOpChatCopyCancel = 0x5a94, kOpChatCopyLine = 0x225b;
+struct ChatCopyControl {
+    std::string character;
+    std::string recipient;
+};
+std::optional<ChatCopyControl> decode_chat_copy_control(const AppPacket& p);
+AppPacket encode_chat_copy_line(std::string_view recipient, std::string_view target, std::string_view sender,
+                                std::uint32_t channel, std::string_view text);
+
+inline constexpr std::uint16_t kOpPlayerNotFound = 0x042e;
+inline constexpr std::uint16_t kOpPartyExperienceNotice = 0x2998;
+inline constexpr std::uint16_t kOpZoneMotd = 0x38c8;
+inline constexpr std::uint16_t kOpMultilineChat = 0x3d29;
+inline constexpr std::uint16_t kOpChatText325 = 0x4008;
+inline constexpr std::uint16_t kOpTextNotification = 0x579e;
+inline constexpr std::uint16_t kOpPartyChatText = 0x5bfd;
+inline constexpr std::uint16_t kOpActorSpellText = 0x79c5;
+
+struct ActorChatText {
+    std::uint32_t actor_id = 0;
+    std::string text;
+};
+
+struct MultilineChat {
+    std::uint32_t string_id = 0;
+    std::vector<std::string> args;
+};
+
+std::optional<std::string> decode_chat_notice_text(const AppPacket& p);
+std::optional<std::int32_t> decode_party_experience_notice(const AppPacket& p);
+std::optional<ActorChatText> decode_actor_chat_text(const AppPacket& p);
+std::optional<MultilineChat> decode_multiline_chat(const AppPacket& p);
+
 // ---------------------------------------------------------------- /who
 
 // OP_WhoAllRequest (0x674b), client → zone, 156 bytes (rof2_structs.h
@@ -283,6 +316,7 @@ struct GuildMember {
     std::uint32_t tribute_enable = 0, trophy_enable = 0, total_tribute = 0, last_tribute = 0, tribute_flag = 1;
     std::string public_note;
     std::uint16_t zone_instance = 0, zone_id = 0;
+    bool offline_mode = false;
 };
 struct GuildMemberList {
     std::string player_name;
@@ -299,8 +333,27 @@ struct GuildMemberUpdate {
     std::string member;
     std::uint16_t zone_id = 0, instance_id = 0;
     std::uint32_t last_seen = 0;
+    std::optional<bool> offline_mode;
 };
 std::optional<GuildMemberUpdate> decode_guild_member_update(const AppPacket& p);
+
+struct GuildDirectoryChange {
+    std::uint32_t guild_id = 0, new_id = 0;
+    std::string name;
+};
+std::optional<GuildDirectoryChange> decode_guild_directory_change(const AppPacket& p);
+
+struct GuildCreationResult {
+    std::string leader;
+    bool created = false;
+};
+std::optional<GuildCreationResult> decode_guild_creation_result(const AppPacket& p);
+
+struct GuildNeighborhoodCreated {
+    std::uint32_t guild_id = 0;
+    std::string creator, neighborhood;
+};
+std::optional<GuildNeighborhoodCreated> decode_guild_neighborhood_created(const AppPacket& p);
 
 // OP_GuildLeader (0x7e09), client → zone, 128 bytes (GuildMakeLeader:
 // char[64] name, char[64] new leader; Send_OP_GuildLeader @0x524070).
@@ -355,11 +408,13 @@ struct GuildWarPeace {
     std::string name;
     std::uint32_t guild_id = 0;
     std::int32_t days = 0;
+    std::int32_t result = 0;
 };
 inline constexpr std::size_t kGuildWarSize = 140;
 AppPacket encode_guild_war(const GuildWarPeace& v);
 AppPacket encode_guild_peace(const GuildWarPeace& v);
 std::optional<GuildWarPeace> decode_guild_war_peace(const AppPacket& p);
+std::optional<AppPacket> answer_guild_war_peace(const AppPacket& offer, const std::string& member, bool accepted);
 
 // ---------------------------------------------------------------- raids
 

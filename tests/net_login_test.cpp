@@ -93,6 +93,12 @@ TEST_CASE("login requests, byte for byte (eqmain.dll's CSHandshake, CSPlayerLogi
     auto play = login_codec::play_request(5, 2);
     CHECK(play.opcode == login_op::PlayEverquestRequest);
     CHECK(play.data == hex("05000000" "00" "00" "00000000" "02000000")); // + opcode: 16 bytes
+    auto kick = login_codec::kick_request(6);
+    CHECK(kick.opcode == login_op::KickPlayer);
+    CHECK(kick.data == hex("06000000" "00" "00" "00000000"));
+    auto cancel = login_codec::kick_request(6, true);
+    CHECK(cancel.opcode == login_op::KickPlayer);
+    CHECK(cancel.data == hex("06000000" "00" "00" "00000000" "0000"));
 }
 
 TEST_CASE("token login rejects invalid tickets and preserves the whole bounded opaque ticket") {

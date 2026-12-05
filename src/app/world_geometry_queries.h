@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,14 +16,19 @@
 #include "game/coords.h"
 #include "game/animated_objects.h"
 #include "game/collision.h"
+#include "game/iso_occlusion.h"
 
 namespace hailstone::app {
 
 template<class ObjectSight>
 bool world_geometry_line_of_sight(const game::CollisionMesh* mesh, const game::AnimatedObjects* animated,
-                                  ObjectSight&& object_sight, const glm::vec3& from, const glm::vec3& to) {
-    return (!mesh || mesh->line_of_sight(from, to)) && object_sight(from, to) &&
-           (!animated || !animated->blocks(from, to));
+                                  ObjectSight&& object_sight, const glm::vec3& from, const glm::vec3& to,
+                                  const game::IsoReveal* reveal = nullptr) {
+    std::function<bool(const glm::vec3&)> ignore_hit;
+    if (reveal && (reveal->origin.w > 0.0f || reveal->roof.w > 0.0f))
+        ignore_hit = [reveal](const glm::vec3& hit) { return game::iso_reveal_hides(*reveal, hit); };
+    return (!mesh || mesh->line_of_sight(from, to, ignore_hit)) && object_sight(from, to, ignore_hit) &&
+           (!animated || !animated->blocks(from, to, ignore_hit));
 }
 
 // A visual surface query includes static props and the same current moving geometry as the scene.

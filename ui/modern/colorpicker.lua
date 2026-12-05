@@ -3,6 +3,7 @@
 -- as sliders with number boxes beside them, the window's fifteen preset swatches, Accept and Cancel. The sliders,
 -- boxes and swatches are the window's own (hs.SetSlider, hs.SetWindowText, hs.ClickChild): the window keeps the
 -- three values in step and Accept hands the colour to whoever opened it. Cancel is the close box.
+-- The armor dye brush also exposes the hue wheel.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
@@ -10,6 +11,8 @@ local K = dofile("lib/dialogs_kit.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "ColorPickerWnd"
+local WHEEL_FLAGS = ui.ColorEditFlags.PickerHueWheel | ui.ColorEditFlags.NoInputs
+    | ui.ColorEditFlags.NoSidePreview | ui.ColorEditFlags.NoLabel
 
 local CHANNELS = {
   { "Red", "CPW_RedSlider", "CPW_RedSliderInput", { 0.95, 0.35, 0.35 } },
@@ -22,16 +25,38 @@ local WINDOW_OPTS = {
   resizable = { 300, 220 },
   place = K.Centered,
 }
-local function drawWindow(x, y, w, h, s)
-  -- the colour now (the window's CPW_TC15Button shows it)
+local DYE_OPTS = {
+  key = "DyeColorPicker",
+  keepTitle = true,
+  size = function() return 460, 286 end,
+  resizable = { 350, 260 },
+  place = K.Centered,
+}
+local function drawWindow(x, y, w, h, s, wheel)
+  -- The wheel edits the same RGB values as the sliders. Accept still belongs to ColorPickerWnd.
   local r, g, b = K.Tint(WINDOW, "CPW_TC15Button")
-  local pv = 76 * s
   ui.BeginGroup()
+  if wheel then
+    local avail = ui.GetContentRegionAvail()
+    ui.SetNextItemWidth(math.min(140 * s, avail * 0.38))
+    local nr, ng, nb, changed = ui.ColorPicker3("##dye-wheel", r, g, b, WHEEL_FLAGS)
+    if changed then
+      API.windows.SetSlider(WINDOW, CHANNELS[1][2], math.floor(nr * 255 + 0.5))
+      API.windows.SetSlider(WINDOW, CHANNELS[2][2], math.floor(ng * 255 + 0.5))
+      API.windows.SetSlider(WINDOW, CHANNELS[3][2], math.floor(nb * 255 + 0.5))
+      r, g, b = K.Tint(WINDOW, "CPW_TC15Button")
+    end
+  end
+  local pv = (wheel and 20 or 76) * s
   K.Swatch("##preview", r, g, b, pv, s, { tooltip = "The chosen color" })
   local hex = K.Hex(r, g, b)
-  local tw = ui.CalcTextSize(hex)
-  local cx, cy = ui.GetCursorPos()
-  ui.SetCursorPos(cx + (pv - tw) / 2, cy)
+  if wheel then
+    ui.SameLine(0, 8 * s)
+  else
+    local tw = ui.CalcTextSize(hex)
+    local cx, cy = ui.GetCursorPos()
+    ui.SetCursorPos(cx + (pv - tw) / 2, cy)
+  end
   ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1, hex)
   ui.EndGroup()
   ui.SameLine(0, 12 * s)
@@ -90,7 +115,15 @@ local function drawWindow(x, y, w, h, s)
   if ui.Button("Cancel##cpw", -1, bh) then API.windows.Show(WINDOW, false) end
 end
 
+local function drawDyeWindow(x, y, w, h, s)
+  drawWindow(x, y, w, h, s, true)
+end
+
 ui.window("Color Picker", function()
-  if not API.session.InGame() then return end
-  hud.Dialog(WINDOW, "Color", WINDOW_OPTS, drawWindow)
+  if not API.session.InGame() or not API.windows.Shown(WINDOW) then return end
+  if API.windows.ChildShown(WINDOW, "CPW_DyeWheel") then
+    hud.Dialog(WINDOW, "Dye Color", DYE_OPTS, drawDyeWindow)
+  else
+    hud.Dialog(WINDOW, "Color", WINDOW_OPTS, drawWindow)
+  end
 end)

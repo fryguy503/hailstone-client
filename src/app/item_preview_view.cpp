@@ -8,6 +8,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "app/actor_emitters.h"
+#include "app/spell_particles.h"
 #include "core/log.h"
 #include "game/view_distance.h"
 #include "render/actor_renderer.h"
@@ -45,7 +46,7 @@ VkImage make_image(VmaAllocator allocator, VkFormat format, VkImageUsageFlags us
 ItemPreviewView::ItemPreviewView(render::VkContext& vk, const GameDir& game,
                                  std::shared_ptr<const assets::CharacterLibrary> library,
                                  const std::filesystem::path& shader_dir)
-    : vk_(vk), library_(std::move(library)) {
+    : vk_(vk), game_(game), shader_dir_(shader_dir), library_(std::move(library)) {
     // Its own targets, the colour alone (not the scene's motion and reactive mask).
     actors_ = std::make_unique<render::ActorRenderer>(vk_, library_, shader_dir, nullptr, false);
     emitters_ = std::make_unique<ActorEmitters>(vk_, game, shader_dir, false);
@@ -265,16 +266,28 @@ void ItemPreviewView::framed_bounds(const assets::CharacterModel& model, const a
 
 void ItemPreviewView::set_subject(std::shared_ptr<const assets::CharacterModel> model,
                                   std::shared_ptr<const assets::CharacterMesh> mesh, float scale, float z_offset,
-                                  bool stand_in) {
+                                  bool stand_in, SubjectUpdate update) {
+    const bool dye = update == SubjectUpdate::ArmorDye;
+    const bool reframe = !dye || model != model_ || scale != scale_ || z_offset != z_offset_ || stand_in != stand_in_;
+    if (model && !mesh) {
+        auto rest = std::make_shared<assets::CharacterMesh>(model->default_mesh());
+        assets::add_character_tangents(*model, *rest);
+        mesh = std::move(rest);
+    }
+    if (dye_subject_ && mesh_ && mesh_ != mesh) actors_->forget_preview_mesh(*mesh_);
     model_ = std::move(model);
     stand_in_ = stand_in;
+    dye_subject_ = dye;
     mesh_ = std::move(mesh);
-    if (model_ && !mesh_) mesh_ = std::make_shared<assets::CharacterMesh>(model_->default_mesh());
     scale_ = scale;
     z_offset_ = z_offset;
-    time_ = 0.0f;
     emitters_->clear();
-    reset_camera();
+    effect_pending_ = 0;
+    if (spell_effects_) spell_effects_->clear();
+    if (reframe) {
+        time_ = 0.0f;
+        reset_camera();
+    }
 }
 
 bool ItemPreviewView::set_item_subject(std::uint32_t number) {
@@ -294,6 +307,7 @@ bool ItemPreviewView::set_item_subject(std::uint32_t number) {
     rest.tracks = {{assets::BonePose{}}};
     model->clips[""] = rest;
     auto mesh = std::make_shared<assets::CharacterMesh>(std::move(held->mesh));
+    assets::add_character_tangents(*model, *mesh);
     for (const auto& e : held->emitters)
         if (const auto* point = assets::find_point(held->points, e.point))
             mesh->emitters.push_back({0, assets::point_matrix(*point), e, "IT" + std::to_string(number)});
@@ -322,9 +336,18 @@ bool ItemPreviewView::set_item_subject(std::uint32_t number) {
 }
 
 void ItemPreviewView::clear_subject() {
+    if (dye_subject_ && mesh_) actors_->forget_preview_mesh(*mesh_);
+    dye_subject_ = false;
     model_.reset();
     mesh_.reset();
     emitters_->clear();
+    effect_pending_ = 0;
+    if (spell_effects_) spell_effects_->clear();
+}
+
+void ItemPreviewView::play_spell_effect(std::uint32_t id, float height) {
+    effect_pending_ = id;
+    effect_height_ = height;
 }
 
 void* ItemPreviewView::image(int width, int height) {
@@ -369,6 +392,17 @@ void ItemPreviewView::prepare(float dt) {
     draw.scale = scale_;
     draw.clip = &model_->first_clip({"P01", "O01"});
     draw.time = time_;
+    if (effect_pending_ != 0) {
+        try {
+            if (!spell_effects_)
+                spell_effects_ = std::make_unique<SpellParticles>(vk_, game_, shader_dir_, nullptr, false);
+            spell_effects_->play_preview(effect_pending_, draw, effect_height_);
+        } catch (const std::exception& e) {
+            log::warn("preview effect unavailable: {}", e.what());
+        }
+        effect_pending_ = 0;
+    }
+    if (spell_effects_) spell_effects_->step_preview(draw, dt);
     ActorEmitters::Actor actor{1, mesh_.get(), render::ActorRenderer::standing(draw)};
     emitters_->update(dt, std::span(&actor, 1), [&](std::uint32_t id, int bone, glm::mat4& world) {
         return id == 1 && render::ActorRenderer::bone_world(draw, bone, world);
@@ -468,6 +502,7 @@ void ItemPreviewView::record(const render::FrameInfo& frame) {
     actors_->set_lighting(render::classic_full_bright());
     actors_->draw(frame, proj * view, eye, no_fog, std::span<const render::ActorDraw>(&a, 1));
     emitters_->draw(frame, proj * view, view);
+    if (spell_effects_) spell_effects_->draw(frame, proj * view, view);
     vkCmdEndRendering(cmd);
 
     image_barrier(cmd, t.resolve, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

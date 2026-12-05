@@ -588,19 +588,19 @@ std::optional<bool> ClientApp::can_see_spawn(std::uint32_t id) const {
     return collision_->line_of_sight(eye_position(), to);
 }
 
-bool ClientApp::world_line_of_sight(const glm::vec3& from, const glm::vec3& to) const {
+bool ClientApp::world_line_of_sight(const glm::vec3& from, const glm::vec3& to, const game::IsoReveal* reveal) const {
     return world_geometry_line_of_sight(
         collision_ ? &*collision_ : nullptr, animated_objects_ ? &*animated_objects_ : nullptr,
-        [this](const glm::vec3& a, const glm::vec3& b) {
-            return !world_objects_ || world_objects_->line_of_sight(a, b);
+        [this](const glm::vec3& a, const glm::vec3& b, const auto& ignore_hit) {
+            return !world_objects_ || world_objects_->line_of_sight(a, b, ignore_hit);
         },
-        from, to);
+        from, to, reveal);
 }
 
 // The target keys' filters, set before each press. Hailstone: the NPC cycle skips players' pets and mercenaries
 // unless tab_skip_pets is off. Like the original's scene query (CSceneGraph vtable +0x98 @0x100690f0, which drops a
 // spawn when eqgame's callback 0x5c5860 finds the world in the way), the NPC cycle takes only the NPCs in sight
-// unless tab_target_through_walls is on; here the zone, placed objects and doors as they stand all block.
+// unless tab_target_through_walls is on. The zone, placed objects and doors block where the isometric cut leaves them.
 // Deliberate change from the original: the sight line starts at the camera that drew the scene (third-person and
 // isometric too), not the eye point the original uses, so Tab offers what is visible on screen; it can pick an NPC
 // the character cannot see, and the server may then refuse spells. Hailstone also takes only the NPCs on screen
@@ -619,8 +619,9 @@ void ClientApp::prepare_target_cycle() {
     const float actor_clip = game::actor_clip_distance(actor_clip_plane_, view_.far_plane);
     std::function<bool(const glm::vec3&)> clear_line;
     if (!through_walls) {
-        clear_line = [this, from](const glm::vec3& to) {
-            return world_line_of_sight(from, to);
+        const game::IsoReveal* reveal = target_view_projection_ ? &target_iso_reveal_ : nullptr;
+        clear_line = [this, from, reveal](const glm::vec3& to) {
+            return world_line_of_sight(from, to, reveal);
         };
     }
     target_manager_.in_sight = [this, from, actor_clip, offscreen, clear_line = std::move(clear_line)](const game::Spawn& s) {

@@ -31,7 +31,7 @@ bool adventure_notice_is(std::string_view text, std::string_view notice) {
 bool GameConnection::adventure_recruiter_available() const {
     const auto it = world_.spawns.find(adventure_.recruiter);
     const game::Spawn* me = world_.player();
-    if (state_ != ConnectionState::InZone || it == world_.spawns.end() || !me || !it->second.is_npc ||
+    if (!in_zone_before_exit() || it == world_.spawns.end() || !me || !it->second.is_npc ||
         it->second.is_corpse || it->second.class_id != kClassAdventureRecruiter)
         return false;
     const glm::vec3 at = motion_known_ ? position_ : me->position;
@@ -54,6 +54,7 @@ bool GameConnection::open_adventure_recruiter(std::uint32_t npc) {
     adventure_.recruiter = npc;
     adventure_.window_open = true;
     adventure_.npc_text.clear();
+    adventure_.notice.clear();
     recruiter_state_ = 0; // Send_OP_AdventureInfoRequest @0x420030: AdventureMgr_SetState(0) first
     send_zone(encode_adventure_info_request(npc));
     return true;
@@ -62,6 +63,7 @@ bool GameConnection::open_adventure_recruiter(std::uint32_t npc) {
 void GameConnection::set_adventure_window_open(bool open) {
     adventure_.window_open = open;
     if (open) return;
+    adventure_.notice.clear();
     // CAdventureRequestWnd::AboutToHide @0x618420 runs Send_OP_LDoNButton_0041fe10: an offer up (state 2) is
     // declined, the recruiter's words (state 1) dismissed, and either resets the state, which forgets the recruiter.
     // In state 0 (a request awaiting its answer, an introduction not yet come, or an adventure) nothing changes, so a
@@ -79,7 +81,8 @@ void GameConnection::set_adventure_window_open(bool open) {
 void GameConnection::close_adventure_recruiter() { set_adventure_window_open(false); }
 
 bool GameConnection::adventure_request_options_ready() const {
-    return !adventure_.data.assigned && adventure_.offer.empty() && adventure_recruiter_available();
+    return !adventure_.data.assigned && adventure_.offer.empty() && adventure_.notice.empty() &&
+           adventure_recruiter_available();
 }
 
 bool GameConnection::adventure_request_ready() const {
@@ -106,7 +109,7 @@ void GameConnection::adventure_request(std::uint32_t risk, std::uint32_t type) {
 }
 
 void GameConnection::adventure_answer(bool accept) {
-    if (state_ != ConnectionState::InZone || adventure_.offer.empty()) return;
+    if (!in_zone_before_exit() || adventure_.offer.empty()) return;
     if (accept && (adventure_.data.assigned || !adventure_recruiter_available())) return;
     adventure_.offer.clear();
     recruiter_state_ = 0; // Send_OP_LDoNButton (0x41fed0 / 0x41ff80 / 0x41fe10): AdventureMgr_SetState(0)
@@ -115,12 +118,12 @@ void GameConnection::adventure_answer(bool accept) {
 }
 
 bool GameConnection::adventure_leave_pending() const {
-    return adventure_.data.assigned && state_ == ConnectionState::InZone &&
+    return adventure_.data.assigned && in_zone_before_exit() &&
            session_now_ms() < adventure_leave_until_ms_;
 }
 
 bool GameConnection::adventure_leave_ready() const {
-    return adventure_.data.assigned && state_ == ConnectionState::InZone && !adventure_leave_pending();
+    return adventure_.data.assigned && in_zone_before_exit() && !adventure_leave_pending();
 }
 
 void GameConnection::adventure_leave() {
@@ -144,6 +147,7 @@ void GameConnection::clear_adventure_assignment() {
         if (a.window_open && adventure_recruiter_available()) set_recruiter_state(1);
     }
     a.data = {};
+    a.timer_phase.reset();
     a.count = {};
     a.data_at = 0;
     adventure_leave_until_ms_ = 0;
@@ -164,11 +168,11 @@ void GameConnection::set_adventure_leaderboard_open(bool open) {
 }
 
 bool GameConnection::adventure_stats_ready() const {
-    return state_ == ConnectionState::InZone && session_now_ms() >= adventure_.stats_next_ms;
+    return in_zone_before_exit() && session_now_ms() >= adventure_.stats_next_ms;
 }
 
 bool GameConnection::adventure_leaderboard_ready() const {
-    return state_ == ConnectionState::InZone && !adventure_.leaderboard_inflight &&
+    return in_zone_before_exit() && !adventure_.leaderboard_inflight &&
            !adventure_.leaderboard_queued && session_now_ms() >= adventure_.leaderboard_next_ms;
 }
 
@@ -185,7 +189,7 @@ void GameConnection::adventure_stats_request() {
 }
 
 void GameConnection::adventure_leaderboard_request(std::uint32_t order, std::uint32_t theme, std::uint32_t risk) {
-    if (state_ != ConnectionState::InZone || order > 1 || theme >= kAdventureThemes || risk > 2) return;
+    if (!in_zone_before_exit() || order > 1 || theme >= kAdventureThemes || risk > 2) return;
     const AdventureLeaderboardSelection selection{order, theme, risk};
     if (selection != adventure_.leaderboard_selection) adventure_.leaderboard.reset();
     adventure_.leaderboard_selection = selection;
@@ -199,7 +203,7 @@ void GameConnection::adventure_leaderboard_request(std::uint32_t order, std::uin
 }
 
 void GameConnection::adventure_frame() {
-    if (state_ != ConnectionState::InZone) return;
+    if (!in_zone_before_exit()) return;
     auto& a = adventure_;
     // Hailstone recovery: a missing or malformed reply must not lock Refresh forever. The wire has no request
     // id, so a reply delayed beyond this deadline cannot be distinguished from a later request's reply.
@@ -230,6 +234,7 @@ void GameConnection::reset_adventure_for_zone() {
     a.recruiter = 0;
     a.npc_text.clear();
     a.offer.clear();
+    a.notice.clear();
     a.request_next_ms = a.stats_next_ms = a.leaderboard_next_ms = a.leaderboard_deadline_ms = 0;
     a.leaderboard_inflight.reset();
     a.leaderboard_failed = false;
@@ -238,11 +243,59 @@ void GameConnection::reset_adventure_for_zone() {
     if (a.leaderboard_open) a.leaderboard.reset();
 }
 
+bool GameConnection::handle_adventure_status(const AppPacket& p) {
+    auto& a = adventure_;
+    switch (p.opcode) {
+    case kOpAdventureStateClear:
+        clear_adventure_assignment();
+        a.recruiter = 0;
+        a.offer.clear();
+        a.npc_text.clear();
+        a.notice.clear();
+        adventure_requested_recruiter_ = 0;
+        adventure_offer_until_ms_ = adventure_accept_until_ms_ = 0;
+        recruiter_state_ = 0;
+        return true;
+    case kOpAdventureTimer:
+        if (auto timer = decode_adventure_timer(p)) {
+            if (!a.data.assigned) ++adventure_assignment_revision_;
+            a.data.assigned = true;
+            a.timer_phase = timer->phase;
+            const bool entering = a.entry_phase();
+            a.data.time_to_enter = entering ? timer->seconds : 0;
+            a.data.time_left = entering ? 0 : timer->seconds;
+            a.data_at = session_now_ms();
+            a.offer.clear();
+            a.notice.clear();
+            adventure_requested_recruiter_ = 0;
+            adventure_offer_until_ms_ = adventure_accept_until_ms_ = 0;
+            recruiter_state_ = 0;
+        }
+        return true;
+    case kOpAdventureNotice:
+        if (auto message = decode_adventure_notice(p)) {
+            a.notice = strings_.format(*message, {});
+            a.offer.clear();
+            a.window_open = true;
+            adventure_requested_recruiter_ = 0;
+            adventure_offer_until_ms_ = adventure_accept_until_ms_ = 0;
+            recruiter_state_ = 0;
+        }
+        return true;
+    case kOpAdventureDiverted:
+        system(4559, {}, 13);
+        return true;
+    default:
+        return false;
+    }
+}
+
 void GameConnection::handle_adventure(Op op, const AppPacket& p) {
     auto& a = adventure_;
     switch (op) {
     case Op::AdventureInfo:
         if (auto v = decode_adventure_text(p)) {
+            a.notice.clear();
             // EQEmu uses this notice for both a successful leave and an expired assignment (zone/client.cpp
             // Client::ClearCurrentAdventure, zone/worldserver.cpp ServerOP_AdventureDataClear). RoF2 matches no
             // text: AdventureMgr_HandleAdventureInfo @0x420130 enters state 1, the request state, on every
@@ -277,6 +330,7 @@ void GameConnection::handle_adventure(Op op, const AppPacket& p) {
                 // window shown, also when it was closed while the request was answered (closing it keeps the
                 // recruiter in state 0); the player accepts or declines, and closing it again declines.
                 a.offer = std::move(*v);
+                a.notice.clear();
                 a.window_open = true;
                 set_recruiter_state(2);
             } else {
@@ -305,8 +359,10 @@ void GameConnection::handle_adventure(Op op, const AppPacket& p) {
                 adventure_leave_until_ms_ = 0;
             }
             a.data = std::move(*v);
+            a.timer_phase.reset();
             a.data_at = session_now_ms();
             a.offer.clear();
+            a.notice.clear();
             adventure_requested_recruiter_ = 0;
             adventure_offer_until_ms_ = adventure_accept_until_ms_ = 0;
             recruiter_state_ = 0;
@@ -324,6 +380,7 @@ void GameConnection::handle_adventure(Op op, const AppPacket& p) {
             clear_adventure_assignment();
             a.offer.clear();
             a.npc_text.clear();
+            a.notice.clear();
             a.recruiter = 0;
             recruiter_state_ = 0;
             a.window_open = false;

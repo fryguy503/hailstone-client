@@ -23,6 +23,7 @@
 #include "core/ascii_case.h"
 #include "core/banner_appearance.h"
 #include "core/ini_file.h"
+#include "game/directed_motion.h"
 #include "game/spawn_heights.h"
 
 
@@ -30,6 +31,8 @@ template <typename T>
 inline bool IsNaN(T x) {
 	return std::isnan(x);
 }
+
+namespace hailstone::net { struct CommercePreviewForm; }
 
 namespace hailstone::game {
 
@@ -1147,6 +1150,9 @@ namespace hailstone::game {
 		// and heading and sets these; WorldState::smooth() steps them each frame
 		// (mechanics::step_remote_spawn) for 12 s after the update.
 		glm::vec3 velocity{ 0.0f };    // world units per physics tick (50 ms), from the update's deltas
+		std::optional<FlingMotion> fling;
+		std::vector<net::SpawnPhysicsEffect> physics_effects;
+		glm::vec3 physics_effect_offset{0.0f};
 		float speed_run = 0.0f;      // the update's animation field x 0.025
 		// Hailstone, a deliberate difference: the spawn has stayed within WorldState::kStallReach of one place for
 		// kStallSeconds (WorldState::smooth). Its velocity and speed_run are kept as the update left them, but the
@@ -1198,11 +1204,19 @@ namespace hailstone::game {
 		float walk_speed = 0.0f, run_speed = 0.0f; // the spawn record's walkspeed / runspeed (+0x330 / +0x350)
 		std::uint8_t hp_percent = 100;
         bool hp_known = false; // at least one received/full-spawn or local authoritative HP value
+        std::int64_t hp_maximum = 0;
 		std::uint8_t stand_state = 100; // SpawnAppearance animation: 100 stand, 110 sit, 111 crouch, 115 lying
 		bool targetable = true;         // spawn bitfield bit 27
 		bool cyclable = true;           // bit 28 (targetable_with_hotkey; PlayerZoneClient +0x161 bTargetCyclable)
 		bool show_name = true;          // bit 29 (PlayerClient +0x1228 bDisplayNameSprite)
+		bool npc_name = false;          // SpawnAppearance 31 uses the NPC name colour for a player
+		std::optional<std::uint8_t> npc_combat_level_cap; // Local staff combat mode from a server reply
 		bool click_through = false;     // bit 31: bClickThrough (+0x162), mask bit 8 (game/clicks.h)
+        bool removal_pending = false;
+        bool suppress_fidgets = false;
+        float particle_radius = -1.0f; // negative keeps an emitter's authored radius
+        std::array<std::int32_t, 2> weapon_animation_columns{-1, -1};
+        std::int64_t animation_sound_until_ms = 0;
 		bool mercenary = false;         // the spawn record's IsMercenary (+0x208)
 		std::uint32_t body_type = 0;
 		// Membership from the spawn record or the last property-set update.
@@ -1248,6 +1262,7 @@ namespace hailstone::game {
 		glm::vec3 display_position{ 0.0f };
 		float display_heading = 0.0f;
 		bool display_valid = false;
+		bool spline_motion = false;
 		bool animate_position_correction = false; // the packet's correction was close enough to animate as a step
 		glm::vec2 display_correction_velocity{ 0.0f }; // this frame's eased horizontal movement, per physics tick
 		struct AnimationMotion {
@@ -2814,6 +2829,7 @@ namespace hailstone::game {
 
 		// EQPlayer::SetHeights(view_offset, anim_scale) for a spawn, from s.heights.height.
 		void set_heights(Spawn& s, float view_offset = 0.0f, float anim_scale = 1.0f) const;
+		Spawn make_preview_actor(const Spawn& base, const net::CommercePreviewForm& form) const;
 		// PlayerZoneClient::ChangeHeight @0x5a4ec0 (OP_ChangeSize): the spawn, then each spawn of its mount chain (its
 		// mount, that one's mount ...) with the same size and SetHeights(0, 1.0).
 		void change_height(Spawn& s, float size, float view_offset, float anim_scale);
@@ -2857,6 +2873,7 @@ namespace hailstone::game {
 		// The moving remote spawn's sweep, for CollisionHit_SetCollidingType (+0x24). This observes actor hits;
 		// complete remote CollisionPass positioning remains separate from the interpolation below.
 		using RemoteCollisionFn = std::function<std::int32_t(const Spawn&, const glm::vec3&, const glm::vec3&)>;
+		using PhysicsOffsetFn = std::function<glm::vec3(std::uint32_t)>;
 		// The local player and the mount it rides (controlled_id) are not eased: they are drawn where set_local_drawn put
 		// them this frame, else at their position.
 		// `ground_floor` (optional): the floor ground_npcs measures against, which has the doors too (a portal stone's
@@ -2873,7 +2890,7 @@ namespace hailstone::game {
 		// second zone-mesh search is skipped.
 		void smooth(float dt, double now, const FloorFn& floor = {}, const RegionFn& region = {},
 			const VehicleFn& vehicle_under = {}, const FloorFn& ground_floor = {}, const RemoteCollisionFn& collision = {},
-			bool ground_floor_includes_zone = false);
+			bool ground_floor_includes_zone = false, const PhysicsOffsetFn& physics_offset = {});
 		// smooth's list of the spawns it steps on the worker threads, kept for its capacity (nothing to read).
 		std::vector<std::pair<std::uint32_t, Spawn*>> smooth_scratch;
 		// Where the local player is drawn this frame: where the camera is, between the game clock's last two steps

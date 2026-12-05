@@ -1,11 +1,13 @@
 #include "game/bazaar.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <format>
 #include <limits>
 
 #include "core/msvc_atoi.h"
+#include "game/object_collision.h"
 #include "game/spells.h"
 
 namespace hailstone::game {
@@ -36,6 +38,19 @@ bool has_trader_instance_serial(std::string_view serial) {
            serial.find_first_not_of(characters) == std::string_view::npos;
 }
 
+bool trader_stall_at_feet(std::uint8_t switch_type, const ObjectShape& shape, const glm::mat4& inverse,
+                         const glm::vec3& feet) {
+    if (!is_trader_stall(switch_type)) return false;
+    // The stationary floor sweep can stop first on an overlapping rug. Sample vertically at the feet's
+    // exact horizontal position, with only enough depth for the decorative overlays in the Bazaar.
+    // Stock Bazaar FRUGS302 placements under Bastion's mats were up to 0.099 units below the floor hit.
+    constexpr float kRugOverlayDepth = 0.125f;
+    constexpr float kContactRounding = 0.001f;
+    const auto hit = first_hit(shape, inverse, feet + glm::vec3(0, 0, kContactRounding),
+                               feet - glm::vec3(0, 0, kRugOverlayDepth));
+    return hit && std::isfinite(*hit);
+}
+
 std::string trader_price_key(const net::Item& item) {
     // CBazaarWnd_ReadTraderItemFromIni @0x63a6c0: IsValidSpellID(GetSpellID(item, 0)) and charges >= 1.
     const auto& click = item.effects[net::kEffectClick];
@@ -51,7 +66,11 @@ void TraderPrices::load(const std::filesystem::path& path) {
     ini_.load(path);
 }
 
-bool TraderPrices::save() const { return !path_.empty() && ini_.save(path_); }
+bool TraderPrices::save() const {
+    if (path_.empty()) return false;
+    ini_.save_later(path_); // (on the file thread, core/file_writer.h)
+    return true;
+}
 
 std::optional<std::uint32_t> TraderPrices::get(const net::Item& item) const {
     if (const auto instance = instance_price_key(item); !instance.empty())

@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include "app/login_token_session.h"
+#include "core/byte_io.h"
 #include "core/wipe.h"
 #include "mock_server/harness.h"
 #include "net/login.h"
@@ -45,6 +46,18 @@ struct LoginRig {
         client.start("127.0.0.1", server.login.port(), user, password);
     }
 };
+
+AppPacket play_reply(std::uint16_t opcode, std::uint32_t sequence, std::uint32_t world,
+                     bool allowed, std::int32_t error) {
+    ByteWriter w;
+    w.le(sequence);
+    w.zeros(6);
+    w.le<std::uint8_t>(allowed);
+    w.le(error);
+    w.le<std::uint8_t>(0);
+    w.le(world);
+    return {opcode, w.take()};
+}
 
 } // namespace
 
@@ -456,6 +469,8 @@ TEST_CASE("mock login: Yes sends the kick request (0x16); its successful reply (
     CHECK(rig.client.notice() == login_error_text(login_error::RemovingPlayer));
     REQUIRE(rig.until_state(LoginState::PlayAccepted));
     CHECK(rig.server.kick_requests == 1);
+    CHECK(rig.server.kick_request_size == 12);
+    CHECK(rig.server.play_requests == 2);
     CHECK(rig.client.sequence() == 7); // the play request again
     REQUIRE(rig.client.ticket());
     CHECK(rig.client.ticket()->server_id == 1);
@@ -470,7 +485,84 @@ TEST_CASE("mock login: a refused kick fails with the reply's error") {
     REQUIRE(rig.until_state(LoginState::KickOffered));
     rig.client.answer_kick(true);
     REQUIRE(rig.until([&] { return rig.client.state() == LoginState::Failed; }));
+    CHECK(rig.server.kick_request_size == 10);
     CHECK(rig.client.error_id() == 102);
+}
+
+TEST_CASE("mock login: offline cancellation resumes the original play request") {
+    auto config = MockConfig::standard();
+    config.play_error = login_error::OfflineTraderOnline;
+    LoginRig rig(std::move(config));
+    REQUIRE(rig.to_play());
+    REQUIRE(rig.until_state(LoginState::KickOffered));
+    const auto sequence = rig.client.sequence();
+    rig.client.answer_kick(true);
+    REQUIRE(rig.until([&] { return rig.server.kick_requests == 1; }));
+    CHECK(rig.server.kick_request_size == 12);
+
+    const auto ack = login_op::CancelOfflineTraderResponse;
+    const auto reply = login_op::PlayEverquestResponse;
+    rig.server.login.send_reliable_combined({
+        play_reply(ack, sequence + 1, 1, false, 0),
+        play_reply(reply, sequence, 1, false, 339),
+        play_reply(ack, sequence, 2, false, 0),
+        play_reply(reply, sequence, 1, false, 338),
+        play_reply(ack, sequence, 1, false, 0),
+        play_reply(reply, sequence, 2, false, 337),
+        play_reply(reply, sequence, 1, true, login_error::NoError),
+    });
+    REQUIRE(rig.until_state(LoginState::PlayAccepted));
+    CHECK(rig.server.play_requests == 1);
+    CHECK(rig.client.sequence() == sequence + 1);
+    CHECK(rig.client.notice().empty());
+    REQUIRE(rig.client.ticket());
+    CHECK(rig.client.ticket()->server_id == 1);
+}
+
+TEST_CASE("mock login: offline cancellation uses the final play error") {
+    std::int32_t error = 339;
+    SUBCASE("world full") {}
+    SUBCASE("offline session still present") { error = login_error::OfflineTraderOnline; }
+    auto config = MockConfig::standard();
+    config.play_error = login_error::OfflineTraderOnline;
+    LoginRig rig(std::move(config));
+    REQUIRE(rig.to_play());
+    REQUIRE(rig.until_state(LoginState::KickOffered));
+    const auto sequence = rig.client.sequence();
+    rig.client.answer_kick(true);
+    REQUIRE(rig.until([&] { return rig.server.kick_requests == 1; }));
+    rig.server.login.send_reliable_combined({
+        play_reply(login_op::CancelOfflineTraderResponse, sequence, 1, false, 0),
+        play_reply(login_op::PlayEverquestResponse, sequence, 1, false, error),
+    });
+    REQUIRE(rig.until_state(LoginState::Failed));
+    CHECK(rig.client.error_id() == error);
+    CHECK(rig.server.play_requests == 1);
+    CHECK_FALSE(rig.client.ticket());
+}
+
+TEST_CASE("mock login: offline cancellation acknowledgement alone still times out") {
+    auto config = MockConfig::standard();
+    config.play_error = login_error::OfflineTraderOnline;
+    ManualClock clock;
+    LoginClient::Options options;
+    options.session.clock = clock.source();
+    options.kick_timeout = 5s;
+    LoginRig rig(std::move(config), options);
+    REQUIRE(rig.to_play());
+    REQUIRE(rig.until_state(LoginState::KickOffered));
+    const auto sequence = rig.client.sequence();
+    rig.client.answer_kick(true);
+    REQUIRE(rig.until([&] { return rig.server.kick_requests == 1; }));
+    auto delivery = rig.server.login.send_reliable(play_reply(login_op::CancelOfflineTraderResponse, sequence, 1, false, 0));
+    REQUIRE(rig.until([&] { return rig.server.login.is_acked(delivery); }));
+    CHECK(rig.client.state() == LoginState::Kicking);
+    clock.hold();
+    clock.advance(options.kick_timeout + 1ms);
+    rig.step();
+    CHECK(rig.client.state() == LoginState::Failed);
+    CHECK(rig.client.error_id() == login_error::Timeout);
+    CHECK(rig.server.play_requests == 1);
 }
 
 TEST_CASE("mock login: an unanswered kick request (EQEmu's login server) times out with 103") {

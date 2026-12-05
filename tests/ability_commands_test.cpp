@@ -17,6 +17,7 @@
 #include "app/ability_bulk.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
+#include "app/stats_ui.h"
 #include "core/byte_io.h"
 #include "core/config.h"
 #include "core/ini_file.h"
@@ -1014,6 +1015,19 @@ TEST_CASE("aa_readiness_bulk answers like aa_readiness, for the profile and with
     CHECK(bulk[0].remaining <= 600);
     CHECK(bulk[2].ready); // an id the AA table does not hold
     CHECK(bulk[2].total == 0);
+
+    // With the frame's player (the stats window's character, as the hot bars pass it): the same answers, without a
+    // sheet built for the call.
+    app::StatsUi stats(game);
+    stats.update(c);
+    REQUIRE(stats.character());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const game::AAReadiness one = c.aa_readiness(ids[i]);
+        const game::AAReadiness with = c.aa_readiness(ids[i], stats.character());
+        CHECK(with.ready == one.ready);
+        CHECK(with.remaining == one.remaining);
+        CHECK(with.total == one.total);
+    }
 
     // No profile: nothing to reduce, but the same answers from the AA timers.
     A::profile(c).reset();

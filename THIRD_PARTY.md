@@ -1,8 +1,9 @@
 # Third-party code and references
 
 Hailstone itself is GPL-2.0-only (it includes MacroQuest code, below); its plugin SDK (`sdk/`) is MIT (NOTICE.md). Everything listed here keeps its own
-licence. All of it is compatible with GPL version 2 except MoltenVK (Apache-2.0). MoltenVK is not compiled in: it is a
-separate library shipped beside the macOS binary, with its licence.
+licence. All of it is compatible with GPL version 2 except MoltenVK and Material Icons (both Apache-2.0). Neither is
+compiled in: MoltenVK is a separate library shipped beside the macOS binary, and Material Icons a font file the client
+reads from `fonts/` at run time, each unchanged and with its licence.
 
 ## Libraries
 
@@ -20,10 +21,13 @@ separate library shipped beside the macOS binary, with its licence.
 | Dear ImGui (github.com/ocornut/imgui, v1.93.0, with its SDL3 and Vulkan backends) | MIT | the immediate-mode UI the Lua UI packs and the developer screens draw with |
 | dr_wav, dr_mp3 (github.com/mackron/dr_libs, tag wav-0.14.5) | public domain or MIT No Attribution | WAV and MP3 decoding (`src/audio/pcm.cpp`) |
 | Roboto 3.016 (github.com/googlefonts/roboto-3-classic, release v3.016, `unhinted/static/Roboto-Regular.ttf` and `Roboto-Bold.ttf`), copyright 2011 The Roboto Project Authors | SIL Open Font License 1.1 (`fonts/Roboto-OFL.txt`) | `fonts/Roboto-Regular.ttf` and `fonts/Roboto-Bold.ttf`, unchanged: MacroQuest's "RobotoRegular" fonts for plugins and scripts (`src/ui/imgui_layer.cpp`), and a face in the UI, name plate and chat tab font lists |
-| Font Awesome 4.7.0 (github.com/FortAwesome/Font-Awesome, tag v4.7.0, `fonts/fontawesome-webfont.ttf`), Font Awesome by Dave Gandy - http://fontawesome.io | SIL Open Font License 1.1 (`fonts/FontAwesome-OFL.txt`) | `fonts/fontawesome-webfont.ttf`, unchanged: icons merged into the "RobotoRegular" fonts |
+| Font Awesome 4.7.0 (github.com/FortAwesome/Font-Awesome, tag v4.7.0, `fonts/fontawesome-webfont.ttf`), Font Awesome by Dave Gandy - http://fontawesome.io | SIL Open Font License 1.1 (`fonts/FontAwesome-OFL.txt`) | `fonts/fontawesome-webfont.ttf`, unchanged: icons merged into the UI's own face and the "RobotoRegular" fonts |
+| Material Icons (Google's material-design-icons 3.0, `iconfont/MaterialIcons-Regular.ttf`, version 1.011, 128180 bytes, sha256 b7f4a3ab562048f28dd1fa691601bc43363a61d0f876d16d8316c52e4f32d696; the file MacroQuest embeds), copyright 2015 Google, Inc. | Apache-2.0 (`fonts/MaterialIcons-Apache-2.0.txt`) | `fonts/MaterialIcons-Regular.ttf`, unchanged and separately licensed data, not compiled in: read at run time and merged into the same fonts as Font Awesome, for MacroQuest scripts' `icons.MD_*` |
 | TinySoundFont (github.com/schellingb/TinySoundFont, commit 853a0a1) | MIT | SoundFont synthesis of the XMI music (`src/audio/xmi_player.cpp`) with a General MIDI SoundFont |
 | stb_image (github.com/nothings/stb, commit 2c980bb) | public domain / MIT | JPEG pictures on the pre-game and loading screens (`src/assets/jpeg_read.cpp`) |
-| Lua 5.5.1 (`third_party/lua`; one change, see note) | MIT | the Lua UI's scripting (`src/ui/lua`) and the MQ-style scripts (`src/mq`) |
+| Lua 5.5.1 (`third_party/lua`; two changes, see note) | MIT | the Lua UI's scripting (`src/ui/lua`) and the MQ-style scripts (`src/mq`) |
+| SQLite 3.54.1 (sqlite.org, the amalgamation `sqlite-amalgamation-3540100.zip`) | public domain | the MQ-style scripts' databases (`require('lsqlite3')`, `src/mq/lua_mq_sqlite.cpp`) |
+| lsqlite3 0.9.6 (`third_party/lsqlite3`, from lua.sqlite.org, check-in fc2c936; changed, see note), copyright 2002-2016 Tiago Dionizio, Doug Currie | MIT | the MQ-style scripts' `require('lsqlite3')` |
 | Recast Navigation (github.com/recastnavigation/recastnavigation, tag v1.6.0) | zlib | navigation meshes and path queries (`src/nav`) |
 | cgltf (github.com/jkuhlmann/cgltf, v1.15) | MIT | binary glTF reading for replacement models (`src/assets/gltf_mesh.cpp`) |
 | bzip2 (sourceware.org/bzip2, 1.0.8) | bzip2 licence (BSD-style) | bzip2-compressed MPQ sectors (`src/assets/mpq/mpq.cpp`), with the M2 models extension only (`cmake/extensions/m2.cmake`) |
@@ -38,8 +42,17 @@ separate library shipped beside the macOS binary, with its licence.
 
 Notes on the table:
 
-- **Lua**: the one change is marked "Hailstone" in `lstrlib.c`. A pattern match calls the function a state's registry
-  holds under `hailstone.match_check` every 65536 steps, so a match is held to the time limit of the code that runs it.
+- **Lua**: the two changes are marked "Hailstone".
+  - `lstrlib.c`: a pattern match calls the function a state's registry holds under `hailstone.match_check` every 65536
+    steps, so a match is held to the time limit of the code that runs it.
+  - `lparser.c` (`forbody`): the name a `for` loop declares is a local of its own, copied from the hidden control
+    variable at the start of each iteration, as in Lua 5.4 and LuaJIT. Lua 5.5 made it read-only; MacroQuest's scripts
+    assign to it. An assignment never changes the iteration.
+- **lsqlite3**: changed for the scripts' sandbox; the top of `lsqlite3.c` lists the changes, each marked "Hailstone:"
+  where it is made (`sqlite3.open` through the host, `exec`'s callback in a protected call of its own, the functions
+  that call Lua from inside SQLite removed). `lsqlite3_host.h` is Hailstone's.
+- **LuaFileSystem**: `require('lfs')` (`src/mq/lua_mq_lfs.cpp`) is written for Hailstone over `std::filesystem`,
+  following LuaFileSystem 1.8's documented API (MIT, keplerproject.github.io/luafilesystem); none of its code is used.
 - **FidelityFX SDK**: the copied files are the `gpu/` headers and the Vulkan backend's `*_pass.glsl`. Two storage
   formats were changed; see its README. `src/render/fsr3_upscaler.cpp` ports the SDK's `ffx_fsr3upscaler.cpp` host
   logic (MIT).
@@ -154,8 +167,17 @@ files in MacroQuest's repository.
   and `src/plugins/lua/LuaActor.cpp` (the Lua API, `ParseHeader`, `Sender`). `src/mq/actor_value.cpp` follows
   `SerializeProto` and `DeserializeProto` there for what a value carries. Hailstone has no launcher: the clients reach
   each other peer to peer (`src/net/actor_mesh.cpp`), and the wire formats are Hailstone's own, not MQ's protobuf.
+- `src/mq/mq_icons.inc`: MacroQuest's icon names and characters, generated by `tools/gen_mq_icons.py` from
+  `src/plugins/lua/lua/mq/Icons.lua` (the table `require('mq/icons')` gives).
 
 ### MacroQuest used as a specification
+
+- `src/mq/lua_mq_links.cpp`: `mq.ExtractLinks`, `mq.ParseItemLink`, `mq.LinkTypes` and `mq.StripTextLinks` follow
+  MacroQuest's `src/plugins/lua/bindings/lua_EQBindings.cpp` and eqlib's `ExtractLink`, `ExtractLinks` and
+  `ParseItemLink` (`src/game/ItemLinks.cpp`, the emulator build): where each tag code's text starts, the at most 11
+  links, the fields an item link gives. `bit32` and the MQ ImGui calls in `src/mq/lua_mq.cpp`'s prelude follow
+  `lua_Bit32.cpp`, `lua_ImGuiCore.cpp` and `lua_ImGuiWidgets.cpp` for their names, arguments and results. The code was
+  written for Hailstone; none is copied.
 
 - `src/mq/spawn_search.cpp`: the spawn search words and matching rules follow MacroQuest's `ParseSearchSpawn`,
   `ParseSearchSpawnArgs`, `SpawnMatchesSearch`, `IsNamed`, `IsInGroup`, `IsInRaid`, `IsPCNear`, `CleanupName` and

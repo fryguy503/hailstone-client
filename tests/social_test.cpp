@@ -100,7 +100,7 @@ game::EqStrings test_strings() {
 
 TEST_CASE("slash commands: the original's table and prefix matching") {
     auto table = game::slash_commands();
-    CHECK(table.size() == 384); // the original's 391 without four voice macro commands, two card-game names and /mp3
+    CHECK(table.size() == 386); // includes the two GM precipitation commands
     // The card game is left out. Achievements, the Marketplace and real estate stay (a
     // server that runs them answers their packets).
     CHECK(command_name("/marketplace") == "/marketplace");
@@ -137,6 +137,10 @@ TEST_CASE("slash commands: the original's table and prefix matching") {
     // GM-only commands never match for players (the loop stops at them).
     CHECK(command_name("/zone") == "-");
     CHECK(command_name("/zone", true) == "/zone");
+    CHECK(command_name("/rain") == "-");
+    CHECK(command_name("/snow") == "-");
+    CHECK(command_name("/rain", true) == "/rain");
+    CHECK(command_name("/snow", true) == "/snow");
     // Localised names come first: /lfg is /lfgroup's eqstr name.
     auto s = test_strings();
     CHECK(command_name("/lfg", false, &s) == "/lfgroup");

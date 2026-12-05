@@ -91,6 +91,20 @@ std::optional<net::ItemSlot> hot_button_item_slot(const Inventory& inv, const Ho
     return by_id;
 }
 
+std::optional<net::ItemSlot> HotButtonItemSlots::find(const Inventory& inv, const HotButton& b) {
+    if (b.type != HotButtonType::ItemLink) return hot_button_item_slot(inv, b); // (no search: nothing to keep)
+    if (inv_ != &inv || revision_ != inv.revision()) {
+        inv_ = &inv;
+        revision_ = inv.revision();
+        entries_.clear();
+    }
+    for (const Entry& e : entries_)
+        if (e.type == b.type && e.slot == b.slot && e.item_id == b.item_id && e.guid == b.guid) return e.at;
+    Entry e{b.type, b.slot, b.item_id, b.guid, hot_button_item_slot(inv, b)};
+    entries_.push_back(std::move(e));
+    return entries_.back().at;
+}
+
 std::uint64_t hot_button_stack_count(const Inventory& inv, HotButtonType type, const net::Item& item) {
     if (!item.stackable()) return 0;
     if (type == HotButtonType::InventorySlot) return item.stack_count;

@@ -259,7 +259,7 @@ TEST_CASE("addon_manager: signed UI bundles install without scripts and preserve
     h.install("owner/interfaces");
     const auto folder = h.dir.path() / "ui-addons/interfaces";
     CHECK(fs::is_regular_file(folder / "ui/example/ui.ini"));
-    CHECK_FALSE(fs::exists(h.dir.path() / "scripts/interfaces"));
+    CHECK_FALSE(fs::exists(h.dir.path() / "scripts/lua/interfaces"));
     const auto* installed = h.row("interfaces");
     REQUIRE(installed);
     CHECK(installed->addon.kind == AddonKind::Ui);

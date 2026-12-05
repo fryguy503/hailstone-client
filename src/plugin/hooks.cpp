@@ -8,6 +8,7 @@
 
 #include "core/frame_sections.h"
 #include "core/log.h"
+#include "core/ui_revision.h"
 #include "game/slash_commands.h"
 
 namespace hailstone::plugin {
@@ -292,6 +293,9 @@ bool Hooks::command(std::string& line, const std::function<bool(std::string_view
     }
     --impl_->depth;
     impl_->sweep();
+    // A command may change what the HUD shows without a packet (a window opened, an option set): a cached HUD's
+    // kept windows draw again (ui/lua/window_replay.h).
+    core::ui_revision::bump(core::ui_revision::Source::Ui);
     return true;
 }
 
@@ -367,6 +371,12 @@ void Hooks::spawn(std::uint32_t spawn_id, bool added) {
 
 bool Hooks::has_spawn_hooks() const {
     for (const auto& e : impl_->lists[kSpawn])
+        if (e->alive) return true;
+    return false;
+}
+
+bool Hooks::has_imgui_hooks() const {
+    for (const auto& e : impl_->lists[kImgui])
         if (e->alive) return true;
     return false;
 }

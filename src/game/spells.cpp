@@ -1,5 +1,6 @@
 #include "game/spells.h"
 
+#include "core/byte_io.h"
 #include "game/mechanics/spell_gems.h"
 
 #include <algorithm>
@@ -7,7 +8,10 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <span>
+#include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -306,7 +310,176 @@ std::optional<SpellData> SpellTable::parse_line(std::string_view line) {
     return s;
 }
 
+namespace {
+SpellData read_spell_definition(std::span<const std::byte> bytes) {
+    ByteReader reader(bytes);
+    auto i32 = [&](std::size_t offset) {
+        reader.seek(offset);
+        return reader.le<std::int32_t>();
+    };
+    auto u32 = [&](std::size_t offset) {
+        reader.seek(offset);
+        return reader.le<std::uint32_t>();
+    };
+    auto u8 = [&](std::size_t offset) {
+        reader.seek(offset);
+        return reader.le<std::uint8_t>();
+    };
+    auto f32 = [&](std::size_t offset) {
+        reader.seek(offset);
+        const float value = reader.f32();
+        if (!std::isfinite(value)) throw std::out_of_range("spell definition float");
+        return value;
+    };
+    auto text = [&](std::size_t offset, std::size_t length) {
+        reader.seek(offset);
+        return reader.fixed_string(length);
+    };
+    auto array_at = [&](std::size_t offset, auto& values) {
+        reader.seek(offset);
+        for (auto& value : values) value = reader.le<std::remove_reference_t<decltype(value)>>();
+    };
+
+    SpellData spell;
+    spell.id = u32(0x174);
+    spell.range = f32(0x0);
+    spell.ae_range = f32(0x4);
+    spell.push_back = f32(0x8);
+    spell.push_up = f32(0xc);
+    spell.distance_mod_start_x = f32(0x21c);
+    spell.distance_mod_start_mod = f32(0x220);
+    spell.distance_mod_end_x = f32(0x224);
+    spell.distance_mod_end_mod = f32(0x228);
+    spell.min_range = f32(0x22c);
+    spell.distance_mod_ratio = f32(0x4e9);
+    spell.cast_time = u32(0x10);
+    spell.recovery_time = u32(0x14);
+    spell.recast_time = u32(0x18);
+    spell.duration_formula = u32(0x1c);
+    spell.duration_cap = u32(0x20);
+    spell.ae_duration = u32(0x24);
+    spell.deity_mask = u32(0x15c);
+    spell.mana = i32(0x28);
+    spell.book_icon = i32(0x14c);
+    spell.gem_icon = i32(0x150);
+    spell.description_id = i32(0x154);
+    spell.resist_adj = i32(0x158);
+    spell.spa_index = i32(0x160);
+    spell.spell_anim = i32(0x164);
+    spell.spell_icon = i32(0x168);
+    spell.recourse_link = i32(0x178);
+    spell.category = i32(0x17c);
+    spell.subcategory = i32(0x180);
+    spell.subcategory2 = i32(0x184);
+    spell.endurance_cost = i32(0x194);
+    spell.reuse_timer_index = i32(0x198);
+    spell.endurance_upkeep = i32(0x19c);
+    spell.hit_count_type = i32(0x1a4);
+    spell.hit_count = i32(0x1a8);
+    spell.global_group = i32(0x1c8);
+    spell.pcnpc_only = i32(0x1cc);
+    spell.spell_group = i32(0x1d4);
+    spell.spell_subgroup = i32(0x1d8);
+    spell.spell_rank = i32(0x1dc);
+    spell.spell_class = i32(0x1e0);
+    spell.spell_subclass = i32(0x1e4);
+    spell.req_association = i32(0x1e8);
+    spell.max_targets = i32(0x20c);
+    spell.light_type = u8(0x26a);
+    spell.spell_type = u8(0x26b);
+    spell.activated = u8(0x26c);
+    spell.resist = u8(0x26d);
+    spell.target_type = u8(0x26e);
+    spell.cast_difficulty = u8(0x26f);
+    spell.skill = u8(0x270);
+    spell.zone_type = u8(0x271);
+    spell.environment = u8(0x272);
+    spell.time_of_day = u8(0x273);
+    spell.casting_anim = u8(0x274);
+    spell.target_anim = u8(0x276);
+    spell.travel_type = u8(0x277);
+    spell.npc_no_los = u8(0x230) != 0;
+    spell.duration_window = u8(0x237) != 0;
+    spell.uninterruptable = u8(0x238) != 0;
+    spell.not_stackable_dot = u8(0x239) != 0;
+    spell.deletable = u8(0x23a) != 0;
+    spell.bypass_regen_check = u8(0x23b) != 0;
+    spell.can_cast_in_combat = u8(0x23c) != 0;
+    spell.can_cast_out_of_combat = u8(0x23d) != 0;
+    spell.only_during_fast_regen = u8(0x23f) != 0;
+    spell.cast_not_standing = u8(0x240) != 0;
+    spell.no_dispell = u8(0x242) != 0;
+    spell.is_skill = u8(0x244) != 0;
+    spell.cancel_on_sit = u8(0x278) != 0;
+    spell.suspendable = u8(0x279) != 0;
+    spell.sneak = u8(0x4dc) != 0;
+    spell.not_focusable = u8(0x4dd) != 0;
+    spell.stacks_with_self = u8(0x4df) != 0;
+    spell.no_remove = u8(0x4e3) != 0;
+    array_at(0x2c, spell.base);
+    array_at(0x5c, spell.base2);
+    array_at(0x8c, spell.max);
+    array_at(0xbc, spell.reagent_id);
+    array_at(0xcc, spell.reagent_count);
+    array_at(0xdc, spell.no_expend_reagent);
+    array_at(0xec, spell.formula);
+    array_at(0x11c, spell.effect);
+    array_at(0x247, spell.class_level);
+    spell.name = text(0x27a, 0x40);
+    spell.player_1 = text(0x2ba, 0x20);
+    spell.teleport_zone = text(0x2da, 0x20);
+    spell.cast_by_me = text(0x2fa, 0x60);
+    spell.cast_by_other = text(0x35a, 0x60);
+    spell.cast_on_you = text(0x3ba, 0x60);
+    spell.cast_on_other = text(0x41a, 0x60);
+    spell.wear_off = text(0x47a, 0x60);
+    return spell;
+}
+} // namespace
+
 SpellTable::SpellTable() : default_crc_(spell_record_crc(unknown_spell_record())) {}
+
+bool SpellTable::apply_definitions(std::span<const std::byte> records) {
+    constexpr std::size_t stride = sizeof(std::uint32_t) + kSpellRecordSize;
+    if (records.size() % stride != 0 || records.size() / stride > kSpellDefinitionMaxId + 1) return false;
+    if (records.empty()) return true;
+
+    // Validate the complete batch before changing any definitions or their lookup indices.
+    std::vector<std::pair<SpellData, std::uint32_t>> staged;
+    staged.reserve(records.size() / stride);
+    ByteReader reader(records);
+    try {
+        while (reader.remaining() != 0) {
+            const auto id = reader.le<std::uint32_t>();
+            if (id > kSpellDefinitionMaxId) return false;
+            const auto raw = reader.bytes(kSpellRecordSize);
+            auto spell = read_spell_definition(raw);
+            if (spell.id != id) return false;
+            SpellRecord record;
+            std::memcpy(record.data(), raw.data(), record.size());
+            staged.emplace_back(std::move(spell), spell_record_crc(record));
+        }
+    } catch (const std::out_of_range&) {
+        return false;
+    }
+    for (auto& [spell, crc] : staged) {
+        server_definition_ids_.insert(spell.id);
+        crcs_.insert_or_assign(spell.id, crc);
+        spells_.insert_or_assign(spell.id, std::move(spell));
+    }
+    build_indices();
+    return true;
+}
+
+void SpellTable::copy_definitions_from(const SpellTable& source) {
+    if (source.server_definition_ids_.empty()) return;
+    for (const auto id : source.server_definition_ids_) {
+        spells_.insert_or_assign(id, source.spells_.at(id));
+        crcs_.insert_or_assign(id, source.crcs_.at(id));
+    }
+    server_definition_ids_ = source.server_definition_ids_;
+    build_indices();
+}
 
 std::size_t SpellTable::parse(std::string_view text) {
     return parse_rows(text, false);
@@ -330,6 +503,7 @@ std::size_t SpellTable::parse_rows(std::string_view text, bool validate_wire_fil
             continue;
         }
         const std::uint32_t id = s->id;
+        server_definition_ids_.erase(id);
         crcs_[id] = spell_record_crc(spell_record_from_line(line));
         const bool inserted = spells_.insert_or_assign(id, std::move(*s)).second;
         if (compatible) {

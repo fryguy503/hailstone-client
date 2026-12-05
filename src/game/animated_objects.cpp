@@ -199,7 +199,8 @@ std::optional<float> AnimatedObjects::floor_below(const glm::vec3& at, float ste
     return best;
 }
 
-bool AnimatedObjects::blocks(const glm::vec3& a, const glm::vec3& b) const {
+bool AnimatedObjects::blocks(const glm::vec3& a, const glm::vec3& b,
+                             const std::function<bool(const glm::vec3&)>& ignore_hit) const {
     if (parts_.empty()) return false;
     thread_local std::vector<std::uint32_t> candidates; // (kept from call to call: several a movement step)
     near(glm::min(a, b), glm::max(a, b), candidates);
@@ -207,7 +208,8 @@ bool AnimatedObjects::blocks(const glm::vec3& a, const glm::vec3& b) const {
     for (std::uint32_t i : candidates) {
         const Part& p = parts_[i];
         placed(p, transform, inverse);
-        if (game::blocks(definitions_[p.definition].shapes[p.shape], transform, inverse, p.scale, a, b)) return true;
+        if (game::blocks(definitions_[p.definition].shapes[p.shape], transform, inverse, p.scale, a, b, ignore_hit))
+            return true;
     }
     return false;
 }

@@ -19,6 +19,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/mesh_tangents.h"
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
 #include "assets/wld_detail.h"
@@ -91,6 +92,7 @@ struct GpuVertex {
     std::uint32_t color2;
     glm::vec3 point_light; // sum of the saturated point-light terms (MPL path)
     glm::vec4 sway;        // a plant's: its foot (xy), how far the vertex bends (z) and flutters (w); zone.vert
+    std::uint32_t tangent = 0; // assets/mesh_tangents.h, packed (R8G8B8A8_SNORM); 0: none, the per-pixel frame
 };
 
 // Where an instanced replacement model stands (zone.vert's per-instance inputs, lighting.glsl instance_point): its
@@ -120,6 +122,24 @@ GpuInstance make_instance(const glm::mat4& m, const glm::vec4& tint) {
 // A placed plant's sway (zone.vert, lighting.glsl wind_offset): the higher a vertex stands above the plant's foot, the
 // further it bends, as the square of its height (a stiff trunk, supple tips), up to plant_sway's bend at full wind;
 // the vertices of its leaves (the masked parts) also flutter.
+// Each vertex's tangent over the triangles of every list (assets/mesh_tangents.h).
+template <class Lists>
+void add_tangents(std::vector<GpuVertex>& vertices, const Lists& lists) {
+    if (vertices.empty()) return;
+    std::vector<glm::vec3> positions(vertices.size()), normals(vertices.size());
+    std::vector<glm::vec2> uvs(vertices.size());
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        positions[i] = vertices[i].position;
+        normals[i] = vertices[i].normal;
+        uvs[i] = vertices[i].uv;
+    }
+    std::vector<std::span<const std::uint32_t>> spans;
+    spans.reserve(lists.size());
+    for (const auto& [key, list] : lists) spans.emplace_back(list);
+    const auto tangents = assets::mesh_tangents(positions, normals, uvs, spans);
+    for (std::size_t i = 0; i < vertices.size(); ++i) vertices[i].tangent = assets::pack_tangent(tangents[i]);
+}
+
 void sway_plant(const assets::Mesh& mesh, const glm::mat4& transform, std::span<GpuVertex> out) {
     if (out.empty()) return;
     float low = out[0].position.z, high = low;
@@ -1484,6 +1504,11 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                                                     : ", no plain ground material");
     }
 
+    // The mesh tangents (assets/mesh_tangents.h): the zone's own geometry's in the world, welded across its meshes; the
+    // instanced models' in their own space (zone.vert turns them with the placement).
+    add_tangents(vertices, by_material);
+    add_tangents(model_vertices, model_by_material);
+
     // The instanced models join the geometry: their meshes' vertices and triangles at the end, their placements in the
     // instance buffer after the identity, each model's together and by 128-unit cell (so that the neighbouring ones in
     // view go in one call).
@@ -2037,6 +2062,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         {5, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(GpuVertex, color2)},
         {6, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(GpuVertex, point_light)},
         {7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuVertex, sway)},
+        {15, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(GpuVertex, tangent)},
         {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row)},
         {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + sizeof(glm::vec4)},
         {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + 2 * sizeof(glm::vec4)},

@@ -134,7 +134,7 @@ void GameConnection::guild_bank_tick() {
     std::int64_t now = now_ms();
     if (now - b.checked_ms <= kCheckMs) return;
     b.checked_ms = now;
-    bool keep = state_ == ConnectionState::InZone && guild_bank_allowed();
+    bool keep = in_zone_before_exit() && guild_bank_allowed();
     if (keep) {
         auto it = world_.spawns.find(b.banker);
         const game::Spawn* me = world_.player();
@@ -153,7 +153,7 @@ void GameConnection::guild_bank_select(std::int32_t key) {
 void GameConnection::guild_bank_deposit() {
     // WndNotification, DepositButton: {4, banker} (the button is enabled below 40 deposits with an item held, given
     // permission 13). The held item leaves at the server's acknowledgement.
-    if (state_ != ConnectionState::InZone || !guild_bank_.banker) return;
+    if (!in_zone_before_exit() || !guild_bank_.banker) return;
     send_zone(encode_guild_bank_deposit(guild_bank_.banker));
     ++guild_bank_.pending;
 }
@@ -164,7 +164,7 @@ void GameConnection::guild_bank_send(GuildBankAction action, std::uint32_t value
     auto& b = guild_bank_;
     const GuildBankItem* it = guild_bank_item(b.selected);
     log::debug("guild bank: action {} on {:#x} ({}), value {}", static_cast<int>(action), b.selected, it ? it->name : "-", value);
-    if (state_ != ConnectionState::InZone || !b.banker || !it) return;
+    if (!in_zone_before_exit() || !b.banker || !it) return;
     send_zone(encode_guild_bank_item(action, b.banker, b.selected, it->item_id, value));
     if (action != GuildBankAction::View) ++b.pending;
 }
@@ -174,7 +174,7 @@ void GameConnection::guild_bank_set_permission(GuildBankPermission permission, c
     // single member without a name; {5, banker, key, item id, permission, member} (88 bytes, zeroed first).
     auto& b = guild_bank_;
     const GuildBankItem* it = guild_bank_item(b.selected);
-    if (state_ != ConnectionState::InZone || !b.banker || !it) return;
+    if (!in_zone_before_exit() || !b.banker || !it) return;
     bool single = permission == GuildBankPermission::SingleMember;
     std::string name = single ? member.substr(0, 63) : std::string();
     if (it->permission == permission && it->who_for.substr(0, 64) == name) return;
