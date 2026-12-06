@@ -109,7 +109,8 @@ void ClientApp::draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point 
         const ImVec2 anchor{view_area_.x + (projected.x * 0.5f + 0.5f) * view_area_.w,
                             view_area_.y + (0.5f - projected.y * 0.5f) * view_area_.h - 17.0f * scale};
         candidates[count++] = {message.sequence, message.speaker, message.received_ms, message.text, message.name,
-                               message.badge, chat_bubble_channel_color(message.channel), message.class_color, anchor, distance, true};
+                               message.badge, chat_bubble_channel_color(message.channel),
+                               ui_host_.class_colors.color(message.class_id), anchor, distance, true};
     }
     chat_bubble_renderer_.draw(*ui_.world_draw_list(), options, std::span(candidates).first(count),
                               {view_area_.x, view_area_.y, view_area_.w, view_area_.h}, ImGui::GetIO().MousePos,

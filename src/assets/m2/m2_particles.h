@@ -71,9 +71,10 @@ public:
     M2EmitterRun(const M2Model& model, std::size_t index, std::uint32_t seed = 1);
 
     // Advances `dt` s: the emitter's tracks at `time` ms into sequence `sequence` (global sequences at
-    // `global_time`), `emitter_to_world` its matrix in the world now (m2_emitter_matrix times the model's place).
+    // `global_time`), blended from `from` when given (its visibility not: M2AnimateTrack<uint8_t> takes the new
+    // sequence's), `emitter_to_world` its matrix in the world now (m2_emitter_matrix times the model's place).
     void update(float dt, std::size_t sequence, std::uint32_t time, std::uint32_t global_time,
-                const glm::mat4& emitter_to_world);
+                const glm::mat4& emitter_to_world, const SequenceBlend* from = nullptr);
 
     // Off: it emits nothing more (its particles live on), as when the effect it belongs to ends. On by default.
     void set_emitting(bool on) { emitting_ = on; }
@@ -136,9 +137,10 @@ public:
     M2RibbonRun(const M2Model& model, std::size_t index);
 
     // Advances `dt` s: the ribbon's tracks at `time` ms into sequence `sequence` (global sequences at `global_time`),
-    // `ribbon_to_world` its point's matrix in the world now (m2_ribbon_matrix times the model's place).
+    // blended from `from` when given (its visibility and texture slot not), `ribbon_to_world` its point's matrix in
+    // the world now (m2_ribbon_matrix times the model's place).
     void update(float dt, std::size_t sequence, std::uint32_t time, std::uint32_t global_time,
-                const glm::mat4& ribbon_to_world);
+                const glm::mat4& ribbon_to_world, const SequenceBlend* from = nullptr);
 
     // Off: it leaves no more edges (those left age on), as when the effect it belongs to ends. On by default.
     void set_emitting(bool on);

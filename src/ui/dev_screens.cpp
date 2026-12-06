@@ -1,5 +1,6 @@
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
+#include "ui/text_color.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,7 @@
 #include "core/ascii_case.h"
 #include "core/character_copy.h"
 #include "core/config.h"
+#include "core/path_utf8.h"
 #include "core/ui_revision.h"
 #include "core/wipe.h"
 #include "game/chat_windows.h"
@@ -122,11 +124,6 @@ ImVec4 channel_color(ChatChannel c) {
     case ChatChannel::Count: break;
     }
     return {1.0f, 1.0f, 1.0f, 1.0f};
-}
-
-ImVec4 rgb_color(std::uint32_t rgb) {
-    return {static_cast<float>((rgb >> 16) & 0xff) / 255.0f, static_cast<float>((rgb >> 8) & 0xff) / 255.0f,
-            static_cast<float>(rgb & 0xff) / 255.0f, 1.0f};
 }
 
 bool contains_ci(std::string_view hay, std::string_view needle) {
@@ -469,7 +466,9 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open) {
         if (!o.description.empty()) ImGui::TextWrapped("%s", o.description.c_str());
         if (o.autoload) ImGui::TextWrapped("Starts automatically when enabled. Manage it from My add-ons.");
         if (!o.installed_version.empty()) ImGui::Text("Installed now: %s", o.installed_version.c_str());
-        if (!o.needed_by.empty())
+        if (!o.needed_by.empty() && o.needed_by_server)
+            ImGui::TextDisabled("%s requires it to play there.", o.needed_by.c_str());
+        else if (!o.needed_by.empty())
             ImGui::TextDisabled("%s names it: install it only if you want it too.", o.needed_by.c_str());
         if (o.kind != "tool" && o.kind != "upscaler" && o.kind != "ui") {
             ImGui::TextUnformatted("It asks to:");
@@ -731,6 +730,97 @@ LoginAction about_corner(const LoginView& view) {
 
 } // namespace
 
+namespace {
+
+// Find servers (docs/server-index.md): the server index's servers, each with Add (or that it is added), its links
+// and its add-ons.
+LoginAction server_index_window(ServerIndexView& si, bool busy, bool* open) {
+    LoginAction action = LoginAction::None;
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextWindowSize(ImVec2(em * 32.0f, em * 28.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Find servers##hailstone", open)) {
+        ImGui::End();
+        return action;
+    }
+    auto choose = [&](const std::string& id, const std::string& arg, LoginAction act) {
+        si.choice = id;
+        si.choice_arg = arg;
+        action = act;
+    };
+    if (si.servers.empty()) {
+        ImGui::TextWrapped("%s", !si.available     ? si.why_off.c_str()
+                                 : si.fetching      ? "Fetching the list of servers..."
+                                 : !si.error.empty() ? si.error.c_str()
+                                                     : "No servers are listed yet.");
+    } else if (!si.error.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f), "%s", si.error.c_str());
+    }
+    if (!si.servers.empty()) {
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##findsearch", "Search servers", &si.search);
+    }
+    for (const auto& it : si.servers) {
+        if (!server_index_matches(it, si.search)) continue;
+        ImGui::PushID(it.id.c_str());
+        const std::string header = (it.profile.empty() ? it.name : it.name + "  (in your servers)") + "###row";
+        if (!ImGui::CollapsingHeader(header.c_str())) {
+            ImGui::PopID();
+            continue;
+        }
+        ImGui::TextDisabled("%s:%d", it.host.c_str(), it.port);
+        ImGui::TextWrapped("%s", it.description.c_str());
+        for (const auto& a : it.addons) {
+            const char* state = a.state == "installed" ? "installed" : a.state == "missing" ? "not installed"
+                                                                                           : "not in the add-on index";
+            ImGui::BulletText("%s %s (%s)", a.required ? "Requires" : "Recommends", a.name.c_str(), state);
+            if (!a.description.empty()) ImGui::SetItemTooltip("%s", a.description.c_str());
+            if (a.state == "missing") {
+                ImGui::SameLine();
+                ImGui::PushID(a.name.c_str());
+                if (ImGui::SmallButton("Install")) choose(it.id, a.name, LoginAction::ServerIndexAddon);
+                ImGui::PopID();
+            }
+        }
+        int missing = 0;
+        for (const auto& a : it.addons) missing += a.state == "missing" ? 1 : 0;
+        if (missing > 1 && ImGui::SmallButton("Install all")) choose(it.id, {}, LoginAction::ServerIndexAddonAll);
+        ImGui::BeginDisabled(busy);
+        if (it.profile.empty()) {
+            const char* label = it.missing_required > 0 ? "Add and install add-ons" : "Add";
+            if (ImGui::Button(label)) choose(it.id, {}, LoginAction::ServerIndexAdd);
+        } else {
+            if (ImGui::Button("Pick")) choose(it.id, {}, LoginAction::ServerIndexAdd);
+            ImGui::SameLine();
+            ImGui::TextDisabled("In your servers");
+        }
+        ImGui::EndDisabled();
+        if (!it.discord.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Discord")) choose(it.id, "discord", LoginAction::ServerIndexOpen);
+        }
+        if (!it.website.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Website")) choose(it.id, "web", LoginAction::ServerIndexOpen);
+        }
+        if (it.moved) {
+            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f), "This server moved to %s:%d.", it.host.c_str(), it.port);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(busy);
+            if (ImGui::SmallButton("Use the new address")) choose(it.id, {}, LoginAction::ServerIndexMove);
+            ImGui::EndDisabled();
+        }
+        ImGui::PopID();
+    }
+    if (si.available && !si.fetching) {
+        ImGui::Spacing();
+        if (ImGui::SmallButton("Refresh the list")) action = LoginAction::ServerIndexRefresh;
+    }
+    ImGui::End();
+    return action;
+}
+
+} // namespace
+
 LoginAction login_screen(LoginView& view) {
     LoginAction action = LoginAction::None;
     center_next_window(33.0f);
@@ -794,7 +884,7 @@ LoginAction login_screen(LoginView& view) {
         // The saved servers: pick one, start a new one, or delete the picked one.
         label("Server");
         const ImGuiStyle& style = ImGui::GetStyle();
-        float buttons = buttons_width({"New", "Delete"}) + style.ItemSpacing.x;
+        float buttons = buttons_width({"New", "Delete", "Find..."}) + style.ItemSpacing.x * 2.0f;
         ImGui::SetNextItemWidth(field_w - buttons);
         std::string preview = picked ? view.profiles[static_cast<std::size_t>(view.selected)].name : "(new server)";
         if (ImGui::BeginCombo("##profile", preview.c_str())) {
@@ -813,6 +903,9 @@ LoginAction login_screen(LoginView& view) {
         ImGui::BeginDisabled(!picked);
         if (ImGui::Button("Delete")) ImGui::OpenPopup("Delete server?##hailstone");
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Find...")) view.server_index.open = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a server from Hailstone's list of servers");
         if (ImGui::BeginPopupModal("Delete server?##hailstone", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::Text("Delete \"%s\"?", preview.c_str());
             ImGui::TextColored(kDimColor, "Its folder (the server's asset files, maps and characters' files) is moved to");
@@ -1138,12 +1231,43 @@ LoginAction login_screen(LoginView& view) {
     keyboard_popup();
     ImGui::End();
 
+    // Find servers' Install and Add leave the list up; their install cards are in the add-ons window, beside it.
+    static bool card_up = false; // (opened as a card comes up, so the player can still close it)
+    const bool card = view.addons.offer.has_value() || view.addons.inspecting;
+    if (view.server_index.open && card && !card_up) view.addons.open = true;
+    card_up = card;
     if (view.addons.open)
         if (LoginAction a = addons_window(view.addons, view.busy, &view.addons.open); a != LoginAction::None) action = a;
+    if (view.server_index.open)
+        if (LoginAction a = server_index_window(view.server_index, view.busy, &view.server_index.open);
+            a != LoginAction::None)
+            action = a;
     if (LoginAction a = about_corner(view); a != LoginAction::None) action = a;
 
     if (submit && ready && !view.busy) action = LoginAction::Submit;
     return action;
+}
+
+bool server_index_matches(const ServerIndexItemView& item, std::string_view query) {
+    auto holds = [](std::string_view text, std::string_view word) {
+        if (word.size() > text.size()) return false;
+        for (std::size_t i = 0; i + word.size() <= text.size(); ++i)
+            if (iequals(text.substr(i, word.size()), word)) return true;
+        return false;
+    };
+    std::size_t at = 0;
+    while (at < query.size()) {
+        if (query[at] == ' ' || query[at] == '\t') {
+            ++at;
+            continue;
+        }
+        std::size_t end = query.find_first_of(" \t", at);
+        if (end == std::string_view::npos) end = query.size();
+        const std::string_view word = query.substr(at, end - at);
+        if (!holds(item.name, word) && !holds(item.description, word) && !holds(item.host, word)) return false;
+        at = end;
+    }
+    return true;
 }
 
 std::string game_folder_label(const GameFolder& folder) {
@@ -1591,6 +1715,39 @@ std::optional<ServerProfile> store_login_settings(LoginView& view, Config& confi
     return p;
 }
 
+std::string add_login_profile(LoginView& view, Config& config, const ServerProfile& profile) {
+    if (view.transient) return "A test login cannot add servers.";
+    if (profile.id.empty() || profile.host.empty()) return "That server has no address.";
+    if (!save_profile(profile, view.servers_dir))
+        return "Could not save " + path_utf8(profile_ini(profile.id, view.servers_dir));
+    view.profiles = list_profiles(view.servers_dir);
+    const ServerProfile* saved = find_profile(view.profiles, profile.id);
+    if (!saved) return "Could not read " + path_utf8(profile_ini(profile.id, view.servers_dir)) + " back";
+    select_profile(view, static_cast<int>(saved - view.profiles.data()));
+    config.set("login.profile", profile.id);
+    return {};
+}
+
+std::string move_login_profile(LoginView& view, std::string_view id, std::string_view host, int port) {
+    if (view.transient) return "A test login has no saved servers.";
+    auto p = load_profile(id, view.servers_dir);
+    if (!p) return "That server is not saved any more.";
+    p->host = std::string(host);
+    p->port = std::clamp(port, 1, 65535);
+    if (!save_profile(*p, view.servers_dir)) return "Could not save " + path_utf8(profile_ini(id, view.servers_dir));
+    // The picked server's other fields stay as the player has them (edits not saved yet included).
+    const std::string picked = selected_profile_id(view);
+    view.profiles = list_profiles(view.servers_dir);
+    view.selected = -1;
+    if (const ServerProfile* again = find_profile(view.profiles, picked))
+        view.selected = static_cast<int>(again - view.profiles.data());
+    if (picked == id) {
+        view.host = p->host;
+        view.port = p->port;
+    }
+    return {};
+}
+
 bool delete_login_profile(LoginView& view, Config& config) {
     std::string id = selected_profile_id(view);
     if (id.empty()) return false;
@@ -1729,7 +1886,7 @@ ServerSelectAction server_select_screen(ServerSelectView& view) {
 
 // ---- Character select -----------------------------------------------------
 
-CharacterSelectAction character_select_screen(CharacterSelectView& view) {
+CharacterSelectAction character_select_screen(CharacterSelectView& view, const ClassColorLookup& class_color) {
     CharacterSelectAction action = CharacterSelectAction::None;
     if (view.scene) left_next_window(34.0f, 28.0f);
     else center_next_window(46.0f, 28.0f);
@@ -1782,8 +1939,21 @@ CharacterSelectAction character_select_screen(CharacterSelectView& view) {
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(game::race_name(c.race).c_str());
                 ImGui::TableNextColumn();
-                std::string classes = game::class_list_name(c.classes, c.classes.size() > 1);
-                ImGui::TextUnformatted(classes.c_str());
+                ImGui::BeginGroup();
+                bool shown_class = false;
+                for (auto id : c.classes) {
+                    if (id == 0) continue;
+                    if (shown_class) {
+                        ImGui::SameLine(0, 0);
+                        ImGui::TextUnformatted("/");
+                        ImGui::SameLine(0, 0);
+                    }
+                    auto name = c.classes.size() > 1 ? game::class_short_name(id) : game::class_name(id);
+                    text_with_rgb(name.c_str(), class_color ? class_color(id) : std::nullopt);
+                    shown_class = true;
+                }
+                if (!shown_class) ImGui::TextUnformatted("None");
+                ImGui::EndGroup();
                 if (c.classes.size() > 1 && ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", game::class_list_name(c.classes).c_str());
                 ImGui::TableNextColumn();
@@ -1863,7 +2033,7 @@ CharacterSelectAction character_select_screen(CharacterSelectView& view) {
 
 // ---- Character creation -------------------------------------------------
 
-CharacterCreateAction character_create_screen(CharacterCreateView& view) {
+CharacterCreateAction character_create_screen(CharacterCreateView& view, const ClassColorLookup& class_color) {
     CharacterCreateAction action = CharacterCreateAction::None;
     if (view.scene) left_next_window(30.0f);
     else center_next_window(30.0f);
@@ -1884,9 +2054,17 @@ CharacterCreateAction character_create_screen(CharacterCreateView& view) {
         ImGui::EndCombo();
     }
     ImGui::SetNextItemWidth(field);
-    if (ImGui::BeginCombo("Class", game::class_name(view.class_id).c_str())) {
-        for (auto c : classes)
+    auto current_color = class_color ? class_color(view.class_id) : std::nullopt;
+    if (current_color) ImGui::PushStyleColor(ImGuiCol_Text, rgb_color(*current_color));
+    const bool showing_classes = ImGui::BeginCombo("Class", game::class_name(view.class_id).c_str());
+    if (current_color) ImGui::PopStyleColor();
+    if (showing_classes) {
+        for (auto c : classes) {
+            auto color = class_color ? class_color(c) : std::nullopt;
+            if (color) ImGui::PushStyleColor(ImGuiCol_Text, rgb_color(*color));
             if (ImGui::Selectable(game::class_name(c).c_str(), c == view.class_id)) view.class_id = c;
+            if (color) ImGui::PopStyleColor();
+        }
         ImGui::EndCombo();
     }
     int gender = static_cast<int>(view.gender);
@@ -2332,7 +2510,7 @@ void chat_line_with_links(const std::string& text, ChatView& view) {
 
 } // namespace
 
-std::optional<std::string> chat_window(ChatView& view, bool* open) {
+std::optional<std::string> chat_window(ChatView& view, bool* open, const ClassColorLookup& class_color) {
     std::optional<std::string> submitted;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     float em = ImGui::GetFontSize();
@@ -2380,7 +2558,26 @@ std::optional<std::string> chat_window(ChatView& view, bool* open) {
             continue;
         }
         ImGui::PushStyleColor(ImGuiCol_Text, l.rgb ? rgb_color(l.rgb) : channel_color(l.channel));
-        draw_line(l.text);
+        const auto& klass = l.presentation.who_class;
+        const auto tint = klass && class_color ? class_color(klass->class_id) : std::nullopt;
+        if (tint && klass->offset <= l.text.size() && klass->length <= l.text.size() - klass->offset) {
+            const char* start = l.text.data();
+            const char* label = start + klass->offset;
+            const char* after = label + klass->length;
+            if (label != start) {
+                ImGui::TextUnformatted(start, label);
+                ImGui::SameLine(0.0f, 0.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, rgb_color(*tint));
+            ImGui::TextUnformatted(label, after);
+            ImGui::PopStyleColor();
+            if (after != start + l.text.size()) {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::TextUnformatted(after, start + l.text.size());
+            }
+        } else {
+            draw_line(l.text);
+        }
         ImGui::PopStyleColor();
     }
     ImGui::PopTextWrapPos();
@@ -2550,14 +2747,14 @@ void respawn_window(const RespawnView& view, InGameActions& actions) {
     ImGui::End();
 }
 
-InGameActions in_game_overlay(InGameView& view) {
+InGameActions in_game_overlay(InGameView& view, const ClassColorLookup& class_color) {
     InGameActions actions;
     if (view.dev_windows) hud_panel(view.hud, view.show_chat, view.show_spawns, actions);
     // Each off while its Lua window (ui/<pack>) stands in for it.
     if (!lua::replaces("PlayerWindow")) player_window(view.player, actions);
     if (!lua::replaces("TargetWindow")) target_window(view.target, view.player.attacking, actions);
     if (!lua::replaces("RespawnWnd")) respawn_window(view.respawn, actions);
-    if (view.show_chat && !chat_replaced()) actions.chat_submit = chat_window(view.chat, &view.show_chat);
+    if (view.show_chat && !chat_replaced()) actions.chat_submit = chat_window(view.chat, &view.show_chat, class_color);
     if (view.dev_windows && view.show_spawns) actions.target_spawn = spawn_list_window(view.spawns, &view.show_spawns);
     return actions;
 }

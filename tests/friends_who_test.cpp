@@ -268,10 +268,12 @@ TEST_CASE("mock server: friends who replies retain online rows and server anonym
     WhoEntry anonymous;
     anonymous.format = 5024;
     anonymous.name = "Anonymous";
+    anonymous.class_ = 2;
     WhoEntry roleplayer;
     roleplayer.format = 5023;
     roleplayer.name = "Roleplayer";
     roleplayer.guild = "<Role Guild>";
+    roleplayer.class_ = 2;
     response.entries = {online, anonymous, roleplayer};
     rig.server.zone.send_reliable(encode(response));
     REQUIRE(rig.until([&] { return rig.conn.who_count() == 1; }));
@@ -288,11 +290,40 @@ TEST_CASE("mock server: friends who replies retain online rows and server anonym
     CHECK(lines[1].text == "ANON Anonymous");
     CHECK(lines[2].text == "ROLE Roleplayer <Role Guild>");
     CHECK(lines[3].text == "MATCHES 3");
+    REQUIRE(lines[0].presentation.who_class);
+    const auto span = *lines[0].presentation.who_class;
+    CHECK(span.class_id == 2);
+    CHECK(lines[0].text.substr(span.offset, span.length) == "Cleric");
+    CHECK_FALSE(lines[1].presentation.who_class);
+    CHECK_FALSE(lines[2].presentation.who_class);
+    CHECK_FALSE(lines[3].presentation.who_class);
     for (const auto& line : lines) {
         CHECK(line.kind == ChatEvent::Kind::System);
         CHECK(line.color == 281);
         CHECK(line.text.find("Offline") == std::string::npos);
     }
+
+    app::UiHost host;
+    host.conn = &rig.conn;
+    app::UiApi api(host);
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), &lua_close);
+    auto* L = lua.get();
+    REQUIRE(L);
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    const int result = luaL_dostring(L, R"lua(
+        local _, players = hs.WhoResults()
+        local online = players[1]
+        assert(online.displayClass == 'Cleric' and online.displayClassId == 2)
+        assert(online.line:sub(online.displayClassOffset, online.displayClassOffset + 5) == 'Cleric')
+        for i = 2, 3 do
+            assert(players[i].displayClass == nil and players[i].displayClassId == nil)
+            assert(players[i].displayClassOffset == nil)
+        end
+    )lua");
+    REQUIRE_MESSAGE(result == LUA_OK, (result == LUA_OK ? "" : lua_tostring(L, -1)));
 
     rig.conn.send_command("/who all friends");
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::FriendsWho) == 2; }));

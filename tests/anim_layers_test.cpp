@@ -1178,3 +1178,96 @@ TEST_CASE("other spawns' water: the body and feet regions are probed with each s
     w.smooth(0.016f, 2.0, {}, water);
     CHECK(w.spawns[1].body_wet == 5);
 }
+
+TEST_CASE("M2 creatures: a cross-fade between their clips is the reference client's") {
+    using hailstone::render::ActorDraw;
+    using hailstone::render::ActorRenderer;
+    using hailstone::render::GroupTrack;
+    // Clips of an M2 creature: each its sequence and blend time; the walk and run carry the model.
+    auto m2_clip = [](std::int32_t sequence, std::uint32_t ms, std::int32_t blend_ms, float move_speed) {
+        assets::AnimationClip c;
+        c.frame_ms = 33;
+        c.duration_ms = ms;
+        c.source_sequence = sequence;
+        c.blend_ms = blend_ms;
+        c.move_speed = move_speed;
+        return c;
+    };
+    const assets::AnimationClip stand = m2_clip(0, 2000, 150, 0.0f), walk = m2_clip(1, 1000, 300, 2.5f),
+                                run = m2_clip(2, 660, 300, 7.0f), attack = m2_clip(3, 1000, 0, 0.0f);
+
+    // The new clip's own blend time, whatever EQ's; its weight on M2's curve (3t^2 - 2t^3), not straight.
+    GroupTrack g;
+    g.start(&stand, 1, 1.0f, true, false, 0.1f);
+    g.advance(0.5f);
+    REQUIRE(g.start(&walk, 2, 1.0f, true, false, 0.1f));
+    CHECK(g.previous == &stand);
+    CHECK(g.blend_seconds == doctest::Approx(0.3f));
+    CHECK(g.weight() == doctest::Approx(0.0f));
+    g.advance(0.075f); // a quarter through
+    CHECK(g.weight() == doctest::Approx(0.15625f));
+    g.advance(0.075f);
+    CHECK(g.weight() == doctest::Approx(0.5f));
+
+    // Into the run with the stand still weighing a half or less: the walk fades out, the run starts where the walk's
+    // step was (a third of the way through it: a third of the way through the run).
+    g.time = 1.0f / 3.0f;
+    REQUIRE(g.start(&run, 3, 1.0f, true, false, 0.1f));
+    CHECK(g.previous == &walk);
+    CHECK(g.blend == 0.0f);
+    CHECK(g.time == doctest::Approx(0.22f));
+    // Quickly back to the walk, the run still weighing little: the walk that is fading out stays, and the fade goes
+    // on.
+    g.advance(0.03f);
+    const float blend = g.blend;
+    REQUIRE(g.start(&walk, 2, 1.0f, true, false, 0.1f));
+    CHECK(g.previous == &walk);
+    CHECK(g.blend == blend);
+    // A blend time of 0: no fade.
+    g.advance(1.0f);
+    REQUIRE(g.start(&attack, 4, 1.0f, false, false, 0.1f));
+    CHECK(g.previous == nullptr);
+    CHECK(g.weight() == 1.0f);
+
+    // From or to a clip of EQ's own (no M2 sequence): EQ's cross-fade, straight, and no step carried over.
+    assets::AnimationClip eq_clip;
+    eq_clip.frame_ms = 100;
+    eq_clip.frame_count = 10;
+    GroupTrack e;
+    e.start(&eq_clip, 1, 1.0f, true, false, 0.1f);
+    e.time = 0.5f;
+    REQUIRE(e.start(&walk, 2, 1.0f, true, false, 0.1f));
+    CHECK(e.blend_seconds == doctest::Approx(0.1f));
+    CHECK(e.time == 0.0f);
+    e.advance(0.025f);
+    CHECK(e.weight() == doctest::Approx(0.25f));
+
+    // The parts' looks: a spawn whose clip, or the clip it leaves, names a part takes it from them.
+    struct Still final : assets::MaterialAnimation {
+        void sample(std::uint64_t, glm::vec4&, glm::mat3&) const override {}
+    } still;
+    const assets::MaterialAnimation* part = &still;
+    assets::AnimationClip dying = m2_clip(5, 3000, 150, 0.0f);
+    dying.part_looks.push_back(assets::ClipPartLook{part});
+    ActorDraw a;
+    a.clip = &stand;
+    CHECK_FALSE(ActorRenderer::takes_clip_looks(a));
+    a.clip = &dying;
+    CHECK(ActorRenderer::takes_clip_looks(a));
+    CHECK(ActorRenderer::clip_names_part(a, part));
+    a.clip = &stand;
+    a.previous_clip = &dying;
+    a.blend = 0.4f;
+    CHECK(ActorRenderer::takes_clip_looks(a));
+    CHECK(ActorRenderer::clip_names_part(a, part));
+    a.blend = 1.0f;
+    CHECK_FALSE(ActorRenderer::takes_clip_looks(a));
+    // The sequence it leaves, at the time there and its weight.
+    const auto from = assets::clip_blend_from(&dying, 1.0f, false, 0.4f);
+    REQUIRE(from);
+    CHECK(from->sequence == 5);
+    CHECK(from->ms == 1000);
+    CHECK(from->weight == doctest::Approx(0.6f));
+    CHECK_FALSE(assets::clip_blend_from(&eq_clip, 1.0f, false, 0.4f));
+    CHECK_FALSE(assets::clip_blend_from(&dying, 1.0f, false, 1.0f));
+}

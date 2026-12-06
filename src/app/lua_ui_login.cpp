@@ -186,7 +186,7 @@ public:
 
     void child(UiHost& host, std::string_view id, Child& out) override {
         if (!host.conn) return;
-        if (id.starts_with("CC_Race_") || id.starts_with("CC_Class_")) return race_class_child(id, out);
+        if (id.starts_with("CC_Race_") || id.starts_with("CC_Class_")) return race_class_child(host, id, out);
         if (id == "CC_Male_Button") out.checked = gender_ == 0;
         else if (id == "CC_Female_Button") out.checked = gender_ == 1;
         else if (id == "CC_Name_Edit") out.text = name_;
@@ -311,7 +311,7 @@ private:
             if (id == "CC_Class_" + game::stock_class_name(c) + "_Button") return c; // the layout's names
         return std::nullopt;
     }
-    void race_class_child(std::string_view id, Child& out) const {
+    void race_class_child(const UiHost& host, std::string_view id, Child& out) const {
         if (id.find("_Overlay_Button") != std::string_view::npos) {
             out.shown = false;
             return;
@@ -323,6 +323,7 @@ private:
         } else if (auto c = class_of(id)) {
             out.enabled = has(race_, *c);
             out.checked = *c == class_;
+            out.color = class_rgb(host, *c);
         }
     }
     static int stat_index(std::string_view id, std::string_view suffix) {

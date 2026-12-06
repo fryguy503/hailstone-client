@@ -155,9 +155,9 @@ void ChatBubbleRenderer::paint(ImDrawList& draw_list, const ChatBubbleOptions& o
 
     auto body = options.text_color;
     if (options.color_mode == ChatBubbleOptions::ColorMode::Channel) body = message.channel_color;
-    if (options.color_mode == ChatBubbleOptions::ColorMode::Class && message.class_color) body = message.class_color;
-    const auto speaker = options.color_mode == ChatBubbleOptions::ColorMode::Class && message.class_color
-        ? message.class_color : message.channel_color;
+    auto speaker = message.channel_color;
+    if (options.color_mode == ChatBubbleOptions::ColorMode::Class && message.class_color)
+        body = speaker = *message.class_color;
     const auto draw_line = [&](const Line& line, std::string_view value, ImVec2 at, float size, ImU32 color_value) {
         if (line.begin < line.end) draw_list.AddText(metrics_.font, size, at, color_value, value.data() + line.begin, value.data() + line.end);
         if (line.ellipsis_width > 0.0f) {

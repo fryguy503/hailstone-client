@@ -235,10 +235,10 @@ std::optional<Emote> decode_emote(const AppPacket& p) {
 
 // ---------------------------------------------------------------- /assist, /lfg, consent
 
-AppPacket encode_assist(std::uint32_t spawn_id) {
+AppPacket encode_assist(std::uint32_t spawn_id, bool group) {
     ByteWriter w;
     w.le<std::uint32_t>(spawn_id);
-    return make_packet(Op::Assist, std::move(w));
+    return make_packet(group ? Op::AssistGroup : Op::Assist, std::move(w));
 }
 
 std::optional<std::uint32_t> decode_assist(const AppPacket& p) {

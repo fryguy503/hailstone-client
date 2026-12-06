@@ -102,7 +102,8 @@ local function groupInfo(s)
     for i, abbr in ipairs(role[2]) do
       ui.SetCursorScreenPos(x0 + (r - 1) * colW, y0 + 14 * s + (i - 1) * rowH)
       local label = W.Text(WINDOW, "GIP_" .. abbr .. "Label")
-      ui.PushStyleColor(ui.Col.Text, c[1], c[2], c[3], 1)
+      local class = T.ClassColor(CLASS_ID[abbr]) or c
+      ui.PushStyleColor(ui.Col.Text, class[1], class[2], class[3], 1)
       W.Check(WINDOW, "GIP_" .. abbr .. "Checkbox", ownShort(abbr) or (label ~= "" and label) or ABBR[abbr])
       ui.PopStyleColor(1)
     end
@@ -188,7 +189,11 @@ local function groupResults(s)
   ui.SameLine(0, 8 * s)
   ui.BeginGroup()
   K.Caption("Classes it wants")
-  resultList("GLP_ClassesWantedList", half, detailH - lh - 4 * s, "Select a group.")
+  if API.windows.ChildShown(WINDOW, "GLP_ClassesWantedText") == true then
+    W.Stml(WINDOW, "GLP_ClassesWantedText", half, detailH - lh - 4 * s)
+  else
+    resultList("GLP_ClassesWantedList", half, detailH - lh - 4 * s, "Select a group.")
+  end
   ui.EndGroup()
 end
 

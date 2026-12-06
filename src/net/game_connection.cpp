@@ -254,7 +254,8 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
     // theirs.
     event.from_code = !plugin::caller_name().empty();
     if (!event.from_code && !client_codes) {
-        std::erase(event.text, game::kMqColorCode);
+        // Removing a code byte can shift a /who class span's offsets.
+        if (std::erase(event.text, game::kMqColorCode) != 0) event.presentation.who_class.reset();
         if (display_text) std::erase(*display_text, game::kMqColorCode);
         std::erase(event.presentation.body, game::kMqColorCode);
     }
@@ -548,6 +549,10 @@ void GameConnection::update() {
                 server_files_ = std::make_unique<ServerFileSync>(
                     files_dir, [this](AppPacket p) { send_zone(std::move(p)); }, options_.server_files_limits,
                     access_only ? ServerFileSync::Scope::ConfigOnly : ServerFileSync::Scope::All);
+                if (!access_only) {
+                    server_files_->set_asset_folder(options_.server_files_asset_folder);
+                    server_files_->set_hash_cache(options_.server_files_hash_cache);
+                }
                 zone_session_->set_no_hold(true); // the pieces asked and acknowledged without the 150 ms hold
                 server_files_->start(ServerFileSync::Clock::now());
             }

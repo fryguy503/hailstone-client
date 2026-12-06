@@ -15,6 +15,7 @@ local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local CH = dofile("lib/child.lua")
+local TB = dofile("lib/textbox.lua")
 local C = T.C
 local WIN = "GroupSearchWnd"
 
@@ -29,6 +30,7 @@ end
 
 local st = CH.new()
 local lists = { players = {}, groups = {}, detail = {}, wanted = {} }
+local wantedText = {}
 local sortCol = { players = 0, groups = 0 }
 local wasShown = false
 
@@ -50,7 +52,8 @@ local function infoPage(group, x0, y, x1, y1, wx, wy)
   local cw = x1 - x0
   local p = group and "GIP_" or "PIP_"
   T.font(20)
-  T.draw(x0, y, T.fit(CH.plain(WIN, group and "GIP_GroupInfoLabel" or "PIP_PlayerInfoLabel"), cw), C.text)
+  local info = group and "GIP_GroupInfoLabel" or "PIP_PlayerInfoLabel"
+  T.draw(x0, y, T.fit(CH.plain(WIN, info), cw), (not group and CH.color(WIN, info)) or C.text)
   T.unfont()
   y = y + T.px(34)
   y = row(x0, y, cw, T.px(76), { field(p .. "CommentsEditbox", "Comments", 128) }, wx, wy)
@@ -65,9 +68,13 @@ local function infoPage(group, x0, y, x1, y1, wx, wy)
     for r = 0, 3 do
       local fs = {}
       for c = 1, 4 do
-        local cl = CLASSES[r * 4 + c]
-        local label = className(r * 4 + c, LABEL[cl] or cl:upper(), true)
-        fs[#fs + 1] = function(w, h) CH.toggle(WIN, "GIP_" .. cl .. "Checkbox", label, w, h, { on = "wanted", off = "-", keep = true }) end
+        local id = r * 4 + c
+        local cl = CLASSES[id]
+        local label = className(id, LABEL[cl] or cl:upper(), true)
+        fs[#fs + 1] = function(w, h)
+          CH.toggle(WIN, "GIP_" .. cl .. "Checkbox", label, w, h,
+            { on = "wanted", off = "-", keep = true, color = T.classColor(id) })
+        end
       end
       y = row(x0, y, cw, T.px(58), fs, wx, wy)
     end
@@ -102,7 +109,7 @@ local function searchPage(groups, x0, y, x1, y1, wx, wy)
   local listH = groups and (y1 - y) * 0.55 or (y1 - y)
   ui.SetCursorPos(x0 - wx, y - wy)
   local r = CH.list(WIN, listId, lists[key], cw, listH, { rowH = 52, font = 19,
-    empty = "No matches: Get Matches asks the server.",
+    empty = "No matches: Get Matches asks the server.", cellColors = true,
     columns = groups and { { 1, 0.28 }, { 2, 0.08 }, { 3, 0.14 }, { 4, 0.22 }, { 5, 0.28 } }
       or { { 1, 0.25 }, { 2, 0.1 }, { 3, 0.15 }, { 4, 0.22 }, { 5, 0.28 } } })
   if r and W.pressed("y") then API.windows.ListClick(WIN, listId, r, "double") end -- a tell
@@ -118,11 +125,18 @@ local function searchPage(groups, x0, y, x1, y1, wx, wy)
     CH.caption(x0 + half + T.px(16), dy, "Classes wanted")
     ui.SetCursorPos(x0 - wx, dy + T.px(26) - wy)
     local d = CH.list(WIN, "GLP_GroupDetailList", lists.detail, half, y1 - dy - T.px(26), { rowH = 44, font = 18,
-      empty = "Select a group.", columns = { { 1, 0.5 }, { 2, 0.3 }, { 3, 0.2, 1 } } })
+      empty = "Select a group.", cellColors = true, columns = { { 1, 0.5 }, { 2, 0.3 }, { 3, 0.2, 1 } } })
     if d and W.pressed("y") then API.windows.ListClick(WIN, "GLP_GroupDetailList", d, "double") end
-    ui.SetCursorPos(x0 + half + T.px(16) - wx, dy + T.px(26) - wy)
-    CH.list(WIN, "GLP_ClassesWantedList", lists.wanted, cw - half - T.px(16), y1 - dy - T.px(26), { rowH = 44, font = 18,
-      empty = "-", onA = function() end })
+    local xx, yy = x0 + half + T.px(16), dy + T.px(26)
+    if API.windows.ChildShown(WIN, "GLP_ClassesWantedText") == true then
+      T.font(18)
+      TB.draw(CH.text(WIN, "GLP_ClassesWantedText"), xx, yy, x1, y1, wantedText)
+      T.unfont()
+    else
+      ui.SetCursorPos(xx - wx, yy - wy)
+      CH.list(WIN, "GLP_ClassesWantedList", lists.wanted, x1 - xx, y1 - yy, { rowH = 44, font = 18,
+        empty = "-", onA = function() end })
+    end
   end
 end
 

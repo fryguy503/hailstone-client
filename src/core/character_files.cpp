@@ -134,7 +134,10 @@ bool save_chat_settings(const std::filesystem::path& chat_ini, std::string_view 
     IniFile ini;
     ini.load(chat_ini);
     for (const auto& [key, value] : values) ini.set(section, key, value);
-    return ini.save(chat_ini); // creates the folder
+    // Not waited for: a toggle or a colour while playing (the file thread logs a failure and tries again; the next
+    // load reads the queued text, core/file_writer.h). The save creates the folder.
+    ini.save_later(chat_ini);
+    return true;
 
 }
 

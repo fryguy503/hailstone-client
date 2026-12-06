@@ -1,5 +1,8 @@
 #include "app/social_ui.h"
 
+#include <bit>
+
+#include "app/class_colors.h"
 #include "game/eq_names.h"
 #include "game/zone_names.h"
 #include "mq/commands.h"
@@ -39,7 +42,7 @@ void SocialUi::update(net::GameConnection& conn, Clock::time_point now) {
     }
 }
 
-void SocialUi::draw(net::GameConnection& conn) {
+void SocialUi::draw(net::GameConnection& conn, const ClassColors& class_colors) {
     const auto& g = conn.guild();
     const auto& r = conn.raid();
     const auto& s = conn.social();
@@ -55,6 +58,9 @@ void SocialUi::draw(net::GameConnection& conn) {
         v.name = m.name;
         v.level = static_cast<int>(m.level);
         v.klass = conn.guild_member_class(m.class_); // NMS: 1000 + mask as "War/Clr"
+        const auto classes = conn.server_ext().guild_member_classes(conn, m.class_) & 0xffffu;
+        const auto first_class = classes ? static_cast<std::uint32_t>(std::countr_zero(classes) + 1) : m.class_;
+        v.class_rgb = class_colors.color(first_class);
         v.rank = game::guild_rank_name(m.rank);
         v.zone = game::guild_member_zone(m, conn.strings());
         v.note = m.public_note;
@@ -75,6 +81,7 @@ void SocialUi::draw(net::GameConnection& conn) {
         v.name = m.name;
         v.level = m.level;
         v.klass = m.class_ ? game::class_short_name(m.class_) : std::string();
+        v.class_rgb = class_colors.color(m.class_);
         v.group_leader = m.group_leader;
         v.leader = m.name == r.leader;
         raid_.groups[m.group < 12 ? m.group : 12].push_back(std::move(v));

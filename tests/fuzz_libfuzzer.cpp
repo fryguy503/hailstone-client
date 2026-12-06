@@ -24,16 +24,15 @@
 #include "assets/wld.h"
 #include "assets/wld_detail.h"
 #include "core/addon_index.h"
+#include "core/server_index.h"
 #include "core/addon_manifest.h"
 #include "core/addon_source.h"
 #include "core/binary_header.h"
 #include "core/shared_file_cache.h"
 #include "core/update_manifest.h"
 #include "core/zip_read.h"
+#include "fuzz_decoder_headers.h"
 #include "net/session_codec.h"
-#include "net/zone_packets.h"
-#include "net/zone_compatibility_packets.h"
-#include "net/neighborhood_poll_packets.h"
 #include "platform/gpu_ipc.h"
 #include "render/gpu_cache_protocol.h"
 #if defined(HAILSTONE_FUZZ_M2)
@@ -51,49 +50,7 @@
 #if defined(HAILSTONE_FUZZ_DECODERS)
 #include <iterator>
 
-#include "net/aa_packets.h"
-#include "net/achievement_packets.h"
-#include "net/ability_packets.h"
-#include "net/adventure_packets.h"
-#include "net/aggro_packets.h"
-#include "net/augment_packets.h"
-#include "net/chat_server.h"
-#include "net/door_packets.h"
-#include "net/evolving_packets.h"
-#include "net/dz_packets.h"
-#include "net/group_packets.h"
-#include "net/fellowship_packets.h"
-#include "net/guild_banner_packets.h"
-#include "net/guild_bank_packets.h"
-#include "net/item_packets.h"
 #include "net/login.h"
-#include "net/market_packets.h"
-#include "net/marketplace_packets.h"
-#include "net/merchant_packets.h"
-#include "net/mercenary_support_packets.h"
-#include "net/commerce_compat_packets.h"
-#include "net/inventory_reconcile_packets.h"
-#include "net/item_transaction_packets.h"
-#include "net/movement_packets.h"
-#include "net/notice_packets.h"
-#include "net/quest_npc_packets.h"
-#include "net/settings_packets.h"
-#include "net/server_files_packets.h"
-#include "net/server_management_packets.h"
-#include "net/zone_link_packets.h"
-#include "net/pet_packets.h"
-#include "net/real_estate_packets.h"
-#include "net/rename_packets.h"
-#include "net/reward_packets.h"
-#include "net/player_packets.h"
-#include "net/social_packets.h"
-#include "net/spell_packets.h"
-#include "net/task_packets.h"
-#include "net/shroud_packets.h"
-#include "net/trade_packets.h"
-#include "net/training_packets.h"
-#include "net/tribute_packets.h"
-#include "net/world_packets.h"
 #if defined(HAILSTONE_HAS_NMS)
 #include "nms_packets.h"
 #endif
@@ -289,6 +246,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         (void)hailstone::parse_addon_link(text);
         (void)hailstone::read_binary_header(in);
         (void)hailstone::parse_addon_index(text, hailstone::Ed25519PublicKey{});
+        (void)hailstone::parse_server_index(text, hailstone::Ed25519PublicKey{});
 #else
 #error "define one of HAILSTONE_FUZZ_PFS, HAILSTONE_FUZZ_WLD, HAILSTONE_FUZZ_TEXTURE, HAILSTONE_FUZZ_SOE, HAILSTONE_FUZZ_PACKETS, HAILSTONE_FUZZ_DECODERS, HAILSTONE_FUZZ_ZIP, HAILSTONE_FUZZ_GPUCACHE, HAILSTONE_FUZZ_MODELS, HAILSTONE_FUZZ_SERVER_CFG, HAILSTONE_FUZZ_M2"
 #endif

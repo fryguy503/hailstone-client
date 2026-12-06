@@ -236,15 +236,21 @@ std::string who_race_name(const EqStrings& strings, std::uint32_t race_id) {
     return race_name(race_id);
 }
 
-std::vector<std::string> format_who_response(const net::WhoResponse& r, const EqStrings& strings, bool multiclass_masks) {
+std::vector<std::string> format_who_response(const net::WhoResponse& r, const EqStrings& strings, bool multiclass_masks,
+                                             std::vector<std::optional<WhoClassSpan>>* class_spans) {
     std::vector<std::string> lines;
+    if (class_spans) class_spans->clear();
+    auto add_line = [&](std::string text, std::optional<WhoClassSpan> span = std::nullopt) {
+        lines.push_back(std::move(text));
+        if (class_spans) class_spans->push_back(span);
+    };
     if (r.title_string != 0xffffffff) {
-        lines.push_back(str(strings, r.title_string));
-        lines.push_back(r.line);
+        add_line(str(strings, r.title_string));
+        add_line(r.line);
     }
     for (const auto& e : r.entries) {
         if (e.format == 5026 || e.format == 5027) { // ZONE: %1 is UP / isn't ready yet
-            lines.push_back(str(strings, e.format, {zone_short_name(e.zone_id)}));
+            add_line(str(strings, e.format, {zone_short_name(e.zone_id)}));
             continue;
         }
         std::string offline, trade, afk, linkdead, rip;
@@ -279,26 +285,32 @@ std::vector<std::string> format_who_response(const net::WhoResponse& r, const Eq
             } else if (e.class_ != 0) {
                 klass = who_class_text(strings, static_cast<std::int32_t>(e.class_), static_cast<std::int32_t>(e.level));
             }
-            std::string race = who_race_name(strings, e.race);
-            lines.push_back(str(strings, e.format,
-                                {prefix, std::to_string(e.level), klass, e.name, race, e.guild, zone, pid, extra}));
+            const std::array args{std::move(prefix), std::to_string(e.level), std::move(klass), e.name,
+                                  who_race_name(strings, e.race), e.guild, std::move(zone), std::move(pid),
+                                  std::move(extra)};
+            EqStrings::ArgumentSpan class_text{3};
+            const bool track_class = class_spans && !multiclass_masks && e.class_ >= 1 && e.class_ <= 16;
+            auto line = strings.format(e.format, args, track_class ? &class_text : nullptr);
+            if (class_text.offset != std::string::npos)
+                add_line(std::move(line), WhoClassSpan{e.class_, class_text.offset, class_text.length});
+            else add_line(std::move(line));
         } else if (e.format == 5023) {
-            lines.push_back(str(strings, e.format, {prefix, e.name, e.guild, extra}));
+            add_line(str(strings, e.format, {prefix, e.name, e.guild, extra}));
         } else if (e.format == 5024) {
-            lines.push_back(str(strings, e.format, {prefix, e.name, extra}));
+            add_line(str(strings, e.format, {prefix, e.name, extra}));
         } else {
-            lines.push_back(str(strings, e.format, {prefix, e.name, e.guild, extra}));
+            add_line(str(strings, e.format, {prefix, e.name, e.guild, extra}));
         }
     }
     switch (r.footer_string) {
     case 5028: case 5034: case 5035: case 5036:
     case 5029: case 5033:
-        lines.push_back(str(strings, r.footer_string, {std::to_string(r.footer_count)}));
+        add_line(str(strings, r.footer_string, {std::to_string(r.footer_count)}));
         break;
     case 0xffffffff:
         break;
     default:
-        lines.push_back(str(strings, r.footer_string, {std::to_string(r.footer_count)}));
+        add_line(str(strings, r.footer_string, {std::to_string(r.footer_count)}));
         break;
     }
     return lines;

@@ -12,6 +12,29 @@ local P = dofile("lib/pregame.lua")
 local T = P.T
 local C = T.color
 
+local function drawCharacterDetails(c, x, y, right)
+  local ids = c.classes
+  if not ids or #ids == 0 or not API.character.ClassName then
+    c.line = c.line or string.format("Level %d %s  \194\183  %s", c.level, c.classShort, c.raceName)
+    T.Text(x, y, c.line, C.muted, T.font.small)
+    return
+  end
+  if not c.classParts then
+    c.levelText, c.raceText = "Level " .. c.level .. " ", "  \194\183  " .. c.raceName
+    c.classParts = {}
+    for i, id in ipairs(ids) do c.classParts[i] = API.character.ClassName(id, true) end
+  end
+  local _, height = T.TextSize("Ag", T.font.small)
+  ui.PushClipRect(x, y, right, y + height + 2, true)
+  x = x + T.Text(x, y, c.levelText, C.muted, T.font.small)
+  for i, id in ipairs(ids) do
+    if i > 1 then x = x + T.Text(x, y, "/", C.muted, T.font.small) end
+    x = x + T.Text(x, y, c.classParts[i], T.ClassColor(id) or C.muted, T.font.small)
+  end
+  T.Text(x, y, c.raceText, C.muted, T.font.small)
+  ui.PopClipRect()
+end
+
 local function card(view, s, bh)
   local title = view.world ~= "" and view.world or "Characters"
   P.Title(title, view.server ~= "" and view.server or nil, s)
@@ -40,13 +63,12 @@ local function card(view, s, bh)
       end
       local tx = x0 + 12 * s
       T.Text(tx, y0 + 5 * s, c.name, C.text)
-      -- (kept on the row: the view stays the same table while nothing in it changes)
-      c.line = c.line or string.format("Level %d %s  \194\183  %s", c.level, c.classShort, c.raceName)
-      T.Text(tx, y0 + 6 * s + lh, c.line, C.muted, T.font.small)
+      local detailsY, right = y0 + 6 * s + lh, x1 - 10 * s
       if c.zone ~= "" then
         local zone = T.Fit(c.zone, (x1 - x0) * 0.45, T.font.small)
-        T.Text(x1 - 10 * s, y0 + 6 * s + lh, zone, C.faint, T.font.small, "right")
+        right = right - T.Text(right, detailsY, zone, C.faint, T.font.small, "right") - 6 * s
       end
+      drawCharacterDetails(c, tx, detailsY, right)
       ui.PopID()
     end
     ui.EndChild()

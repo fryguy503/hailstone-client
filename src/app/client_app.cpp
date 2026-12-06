@@ -274,7 +274,7 @@ int ClientApp::run() {
         update_lap.mark("automation");
         if (conn_ && screen_ == Screen::InGame && player_ready_) update_local_animation();
         if (conn_ && world_objects_ && screen_ == Screen::InGame && player_ready_) {
-            world_objects_->update(*conn_, collision_ ? &*collision_ : nullptr);
+            world_objects_->update(*conn_, collision_ ? &*collision_ : nullptr, &hidden_objects_);
             // A door that came or moved (a portal stone's base is one) is floor for ground_npcs.
             if (world_objects_->floor_generation() != grounded_doors_) {
                 grounded_doors_ = world_objects_->floor_generation();
@@ -644,7 +644,14 @@ int ClientApp::run() {
         }
         if (zone_particles_ && (in_world || pre_game)) zone_particles_->update(dt, camera_.position);
         if (switch_particles_ && in_world && conn_) {
-            switch_particles_->reconcile(conn_->doors());
+            if (hidden_objects_.empty()) {
+                switch_particles_->reconcile(conn_->doors());
+            } else { // (/debug_hide: a hidden particle switch's cloud goes too)
+                std::vector<game::Door> shown;
+                for (const auto& d : conn_->doors())
+                    if (!hidden_objects_.hidden(d)) shown.push_back(d);
+                switch_particles_->reconcile(shown);
+            }
             switch_particles_->update(dt, camera_.position);
         }
         if (spell_particles_ && in_world && conn_) spell_particles_->prepare();
@@ -801,6 +808,7 @@ int ClientApp::run() {
                     actor_renderer_->set_hidden_spawns(&market_hidden_);
                     actor_renderer_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_));
                     actor_renderer_->set_pose_view(plain_vp, shadows || light_shadows);
+                    actor_renderer_->set_camera_view(camera_.view());
                     actor_renderer_->prepare_spawns(*f, camera_.position, pre_game ? *pre_game_world_ : conn_->world(),
                                                     pre_game ? pre_game_hidden_id() : hidden_spawn(), dt,
                                                     /*defer_lighting=*/true);
@@ -1235,7 +1243,7 @@ int ClientApp::run() {
             // The depth copy is taken before the grass: the target ring lies on the ground under it, not on the
             // blades (a ring traced over them twists into a coil). The water, drawn after the grass, still meets it
             // in the depth buffer.
-            if (modern || (in_game && (target_ring_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
+            if (modern || (in_game && (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
                 rec.flush(*f); // the opaque world, before its copies are taken
                 lap.mark("scene record (opaque)");
                 vk_.begin_translucent(*f, modern && zone_renderer_ && zone_renderer_->water_in_view(vp));
@@ -1664,7 +1672,11 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         actor_emitters_->simulate_async(dt, bones);
         if (actor_glows_) {
             actor_glows_->set_view(camera_.view());
-            actor_glows_->update(dt, actor_glow_list_, bones);
+            actor_glows_->update(dt, actor_glow_list_, bones,
+                                 [actors](std::uint32_t id, const assets::AnimationClip*& clip, float& time,
+                                          bool& loop, float& scale, std::optional<assets::SequenceBlend>& from) {
+                                     return actors->drawn_clip(id, clip, time, loop, scale, from);
+                                 });
             actor_glows_->request_textures();
         }
     }

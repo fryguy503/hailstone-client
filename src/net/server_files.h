@@ -8,7 +8,11 @@
 // the zone's spawns nor loads the zone) while this:
 //   1. asks the zone for the server's list of files (path, size, SHA-256);
 //   2. compares it with the profile's folder: a file is current when its size and hash match. What this put there
-//      is recorded in servers/<profile>/server_files.txt, so its files are not hashed again;
+//      is recorded in servers/<profile>/server_files.txt with its modification time, so its files are not hashed
+//      again while unchanged. A file of assets/ the asset folder already has, the same size and hash, is not
+//      downloaded: it is read from there as the server's (set_asset_folder; recorded in
+//      servers/<profile>/asset_folder_files.txt, asset_folder_links). Files are hashed on the file thread
+//      (core/file_writer.h), never on the frame;
 //   3. downloads the others, a piece at a time with several pieces asked ahead, into servers/<profile>/.download/,
 //      and checks each one's hash. A file already there and complete (an earlier, broken-off download) is kept;
 //   4. once all have come, moves them into place and deletes the files it put there earlier that the server no
@@ -33,10 +37,15 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/game_dir.h"
 #include "core/sha256.h"
 #include "net/packet.h"
 #include "net/server_files_packets.h"
 #include "plugin/policy.h"
+
+namespace hailstone::core {
+class FileWriter;
+}
 
 namespace hailstone::net {
 
@@ -71,6 +80,11 @@ plugin::Rules cached_server_rules(const std::filesystem::path& profile_dir);
 // .tga, .png, .jpg), which changes no play.
 bool asset_counts(const std::set<std::string>& only, std::string_view normalized);
 
+// The server's files of assets/ that the asset folder holds (ServerFileSync::set_asset_folder), for
+// GameDir::set_overlay_links: each one's GameDir name and its file in the asset folder. Only those whose file still
+// has the size and modification time it had when it was hashed.
+std::vector<GameDir::OverlayLink> asset_folder_links(const std::filesystem::path& profile_dir);
+
 // What a server may make this write (Hailstone's bounds; hailstone.ini's assets.server_files_max_file_mb and
 // assets.server_files_max_total_mb, docs/layout.md "Server files"). A file larger than max_file is refused (not
 // downloaded, like an unsafe name); when what is to come adds up to more than max_total the sync fails before
@@ -84,8 +98,9 @@ class ServerFileSync {
 public:
     using Clock = std::chrono::steady_clock;
     using Send = std::function<void(AppPacket)>;
-    // Verifying: the list came, and the files already in the profile's folder (or left complete in .download/) that
-    // the record does not vouch for are being hashed, kHashBytesPerUpdate a call, so the loading screen keeps drawing.
+    // Verifying: the list came, and the files already on disk that may be the server's (in the profile's folder or
+    // the asset folder, or left complete in .download/) and that neither the record nor the hash cache vouches for
+    // are being hashed on the file thread's reader, so the loading screen keeps drawing.
     enum class State { Idle, Listing, Verifying, Downloading, Done, NoAnswer, Failed };
 
     static constexpr std::chrono::seconds kListTimeout{5};
@@ -101,9 +116,8 @@ public:
     // in one burst) overflowed a 128 KiB socket buffer and stalled on EQEmu's backed-off resends, and Linux caps
     // the buffer platform/udp_socket.cpp asks for at net.core.rmem_max (often ~200 KiB).
     static constexpr int kWindow = 32;
-    // The bytes hashed in one update() call while verifying, or while downloading a file whose pieces came out of
-    // order (a few tens of ms); handle() hashes only plan()'s first share, once a list.
-    static constexpr std::uint64_t kHashBytesPerUpdate = std::uint64_t{16} << 20;
+    // The asset folder's file hashes kept in the hash cache (set_hash_cache): far more than a server lists.
+    static constexpr std::size_t kHashCacheMax = 131072;
 
     using Limits = ServerFileLimits;
     enum class Scope { All, ConfigOnly };
@@ -114,6 +128,23 @@ public:
     // ConfigOnly uses a separate folder so a transient login leaves the full download's files and record alone.
     ServerFileSync(std::filesystem::path profile_dir, Send send, Limits limits = {}, Scope scope = Scope::All);
     ~ServerFileSync();
+
+    // The file the asset folder gives for a GameDir name (GameDir::find_below_overlay). With it, a listed file of
+    // assets/ that the asset folder has with the same size and SHA-256 is neither downloaded nor kept in the
+    // profile's folder (a copy there is deleted); asset_folder_links names it. Not for the loading screen's pictures
+    // (loadingbackgrounds/), which are read from the profile's folder itself.
+    // A copy in the profile's folder from an earlier download that the asset folder has too is deleted the same way,
+    // so the space it took comes back.
+    using AssetFolderFile = std::function<std::optional<std::filesystem::path>(std::string_view name)>;
+    void set_asset_folder(AssetFolderFile find) { asset_folder_ = std::move(find); }
+    // A file of hashes of the asset folder's files (path, size, modification time, SHA-256), shared by every server
+    // profile (platform::cache_dir()), so a file the asset folder has is hashed once whichever server lists it, and
+    // one that differs from a server's is not hashed again at each login. Written on the file thread. Empty: kept
+    // for this sync alone.
+    void set_hash_cache(std::filesystem::path file) { hash_cache_file_ = std::move(file); }
+    // The file thread that hashes (default core::file_writer()). Tests give a running one of their own: the shared
+    // one is stopped there, and runs its jobs on the caller's thread.
+    void set_file_writer(core::FileWriter* writer) { writer_ = writer; }
 
     void start(Clock::time_point now);
     void handle(const ServerFilesReply& reply, Clock::time_point now);
@@ -135,12 +166,20 @@ public:
     // For the loading screen: what it is doing, and 0..1 (< 0 while it lists).
     std::string status() const;
     float progress() const;
+    // Pieces are being downloaded (otherwise it lists or checks the files on disk).
+    bool downloading() const { return state_ == State::Downloading; }
+    // Hashing on the file thread is under way. wait_for_disk waits up to `timeout` for it to bring a result: for
+    // tests, which drive the sync without frames. True when one came or none is under way.
+    bool hashing() const;
+    bool wait_for_disk(std::chrono::milliseconds timeout);
+    // The bytes of files on disk hashed to plan this sync (the profile's, the asset folder's, a broken-off download's).
+    std::uint64_t bytes_hashed() const { return bytes_hashed_; }
     std::size_t files_needed() const { return needed_.size(); }
+    // Listed files the asset folder holds (set_asset_folder), as planned.
+    std::size_t files_in_asset_folder() const { return new_links_.size(); }
     std::uint64_t bytes_needed() const { return bytes_total_; }
-    // Tests: a smaller verifying budget than kHashBytesPerUpdate.
-    void set_hash_budget(std::uint64_t bytes) { hash_budget_ = bytes; }
-
 private:
+    class Hasher;
     struct Incoming {
         std::ofstream out;
         std::uint32_t received = 0;
@@ -159,7 +198,7 @@ private:
     std::filesystem::path record_file() const { return dir_ / "server_files.txt"; }
     void fail(std::string message);
     void plan(Clock::time_point now);
-    // Hashes what plan() left to check, at most hash_budget_ bytes; true when all are checked.
+    // Takes the hashes that came for what plan() left to check; once all have, decides each file. True then.
     bool verify();
     void finish_plan(Clock::time_point now);
     void ask_more();
@@ -168,19 +207,22 @@ private:
     void received_file(std::uint32_t index);
     // A downloaded file's hash against the list's: ready, or the sync fails.
     void checked_file(std::uint32_t index, const std::optional<Sha256Digest>& got);
-    // Hashes rehash_'s files from .download/, at most hash_budget_ bytes.
+    // Takes the hashes of the files rehash_ sent to the file thread.
     void rehash();
-    // Hashes `path` into hashing_, at most `budget` bytes of it; true when done, with `got` (empty: unreadable).
-    bool hash_more(const std::filesystem::path& path, std::uint64_t& budget, std::vector<char>& buf,
-                   std::optional<Sha256Digest>& got);
     void commit();
+    void load_hash_cache();
+    void save_hash_cache() const;
     void load_record();
     void save_record() const;
+    std::filesystem::path links_file() const { return dir_ / "asset_folder_files.txt"; }
+    void save_links() const;
 
     std::filesystem::path dir_;
     Send send_;
     Limits limits_;
     Scope scope_;
+    AssetFolderFile asset_folder_;
+    core::FileWriter* writer_ = nullptr;
     State state_ = State::Idle;
     bool changed_ = false;
     std::string error_;
@@ -200,34 +242,57 @@ private:
         std::string path;
         std::uint32_t size = 0;
         Sha256Digest sha256{};
+        std::int64_t time = 0; // the file's modification time when recorded; 0: unknown (an older record)
     };
     std::map<std::string, Recorded> record_;
+    // The listed files read from the asset folder (lower-cased place -> its file there, size, hash and time): as the
+    // last sync left them (links_), and as this one finds them (new_links_), which commit() makes links_.
+    struct Linked {
+        std::string path;
+        std::filesystem::path source;
+        std::uint32_t size = 0;
+        Sha256Digest sha256{};
+        std::int64_t time = 0;
+    };
+    std::map<std::string, Linked> links_, new_links_;
+    bool links_loaded_ = false;
 
     std::vector<std::uint32_t> needed_;  // indexes into list_, in order
     std::vector<std::uint32_t> ready_;   // in staging_dir(), checked
     std::vector<bool> staged_;           // by index into list_: in ready_
     std::vector<std::string> remove_;    // lower-cased paths in record_ the server no longer lists
-    // plan()'s files to hash: the copy in the profile's folder (when its size matches but the record does not vouch
-    // for it), then the one in .download/ (when its size matches). Checked in order, kHashBytesPerUpdate a call.
+    // plan()'s files whose hash decides them: the copy in the profile's folder (when its size matches but the record
+    // does not vouch for it), the asset folder's (when its size matches and the hash cache does not know it), the one
+    // in .download/ (when its size matches). All are hashed at once; verify() then takes the first that matches, in
+    // that order.
     struct Check {
         std::uint32_t index = 0;
-        std::string key;              // lower-cased place
+        std::string key;               // lower-cased place
         std::filesystem::path present; // empty: none to hash
+        std::int64_t present_time = 0;
+        bool vouched = false;          // the present copy is the server's (the record): the asset folder's only frees it
+        std::filesystem::path base;    // the asset folder's; empty: none
+        std::int64_t base_time = 0;
+        std::optional<Sha256Digest> base_hash; // known from the hash cache
         std::filesystem::path staged;  // empty: none to hash
-        int step = 0;                  // 0 the present copy, 1 the staged one, 2 decided
     };
     std::vector<Check> checks_;
-    std::size_t next_check_ = 0;
-    struct Hashing {
-        std::ifstream in;
-        Sha256 hash;
+    std::unique_ptr<Hasher> hasher_;
+    std::map<std::filesystem::path, std::optional<Sha256Digest>> hashed_; // what the hasher sent back
+    // Files whose pieces all came but out of order (one asked for again): hashed from .download/ on the file thread.
+    std::map<std::filesystem::path, std::uint32_t> rehash_;
+    // The hash cache (set_hash_cache): by the asset folder file's path as UTF-8.
+    struct Hashed {
+        std::uint64_t size = 0;
+        std::int64_t time = 0;
+        Sha256Digest sha256{};
     };
-    std::unique_ptr<Hashing> hashing_; // the file being hashed across calls (verify(), or rehash() while downloading)
-    // Files whose pieces all came but out of order (one asked for again): hashed from disk by update(), in order.
-    std::vector<std::uint32_t> rehash_;
+    std::filesystem::path hash_cache_file_;
+    std::unordered_map<std::string, Hashed> hash_cache_;
+    bool hash_cache_loaded_ = false, hash_cache_dirty_ = false;
     std::unordered_map<std::string, bool> listed_; // plan(): the places the list names
     std::size_t refused_ = 0, skipped_ = 0;
-    std::uint64_t hash_budget_ = kHashBytesPerUpdate;
+    std::uint64_t bytes_hashed_ = 0;
     std::size_t next_file_ = 0;          // into needed_: the file pieces are asked from
     std::uint32_t next_offset_ = 0;
     int outstanding_ = 0;

@@ -63,7 +63,7 @@ ui.window("Fellowship", function()
         T.unfont()
         ui.SetCursorPos(x0 - wx, y0 + fh + T.px(45) - wy)
         local row = CH.list(WIN, "MemberList", members, listW, y1 - y0 - fh - T.px(45), { rowH = 56, font = 19,
-          empty = "You are in no fellowship: Create starts one.",
+          empty = "You are in no fellowship: Create starts one.", cellColors = true,
           columns = { { 1, 0.22 }, { 2, 0.08, 1 }, { 3, 0.12 }, { 4, 0.06 }, { 5, 0.22 }, { 6, 0.15 }, { 7, 0.15 } } })
         W.toSide(side, row)
         buttons = {

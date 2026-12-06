@@ -48,6 +48,7 @@ struct PetListRowView {
     std::string klass; // summoning class
     int hp_percent = -1;
     bool focused = false;
+    std::optional<std::uint32_t> class_rgb;
 };
 
 struct PetBuffView {

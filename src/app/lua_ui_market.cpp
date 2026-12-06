@@ -319,6 +319,10 @@ public:
             out.enabled = row;
         }
         else if (id == "BZR_QueryButton") out.enabled = !s.searching;
+        else if (int index = index_after(id, "BZR_ClassChoice");
+                 index >= 1 && index <= static_cast<int>(std::size(kClasses))) {
+            out.color = class_rgb(host, kClasses[static_cast<std::size_t>(index - 1)].value);
+        }
     }
     bool set_text(UiHost& host, std::string_view id, const std::string& text) override {
         shown(host);

@@ -46,7 +46,8 @@ local function members(showOffline, hideAlts)
       local r = API.windows.ListRow(GW, "MemberList", i)
       if r then
         local m = { row = i, name = r[1] or "", level = r[2] or "", class = r[3] or "", rank = r[4] or "",
-          alt = (r[5] or "") ~= "", lastOn = r[6] or "", zone = r[7] or "", note = r[8] or "", online = (r[7] or "") ~= "" }
+          classColor = r.colors and r.colors[3], alt = (r[5] or "") ~= "", lastOn = r[6] or "", zone = r[7] or "",
+          note = r[8] or "", online = (r[7] or "") ~= "" }
         all[#all + 1], byRow[i] = m, m
         if m.online then online = online + 1 end
         if (showOffline or m.online) and not (hideAlts and m.alt) then view[#view + 1] = m end
@@ -344,7 +345,7 @@ ui.window("Guild", function()
           local w = rx1 - rx0
           T.font(22)
           T.textIn(rx0 + w * cols[1], ry0, rx0 + w * cols[2] - T.px(8), ry1, m.name .. (m.alt and " (alt)" or ""), col, 0)
-          T.textIn(rx0 + w * cols[2], ry0, rx0 + w * cols[3] - T.px(8), ry1, m.level .. " " .. m.class, col, 0)
+          T.textIn(rx0 + w * cols[2], ry0, rx0 + w * cols[3] - T.px(8), ry1, m.level .. " " .. m.class, m.classColor or col, 0)
           T.textIn(rx0 + w * cols[3], ry0, rx0 + w * cols[4] - T.px(8), ry1, m.rank, col, 0)
           T.textIn(rx0 + w * cols[4], ry0, rx1 - T.px(12), ry1, m.online and m.zone or m.lastOn, col, 0)
           T.unfont()

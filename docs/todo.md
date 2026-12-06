@@ -629,6 +629,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Install and uninstall from a GitHub link on the login screen**, scripts and plugins: content rules, the Lua and library checks, `addons/installed.txt`, a journaled install undone when cut off. The server's own listed and not removable. The Modern pack's card, the Gamepad pack's page and the client's own window.
 - [x] **The add-on store:** every add-on of the signed add-on index with its manifest (held to the index's name and key), Install through its card; the Modern pack's add-ons card beside the characters card.
   - Open: listing the real index live, and index lines for add-ons beyond Project Triune's.
+- [x] **Find servers** (docs/server-index.md): the signed server index from projecthailstone/hailstone-server-index, on the Modern pack's Servers card, a Gamepad page, the client's own window and the first-start setup. Add saves a listing as a server and offers its required add-ons' cards one after another; a saved one is offered the list's new address.
+  - Open: the list fetched live by a released client; a live login through a listed server; the listing policy.
 - [x] **Lua Scripts window** (`ScriptsWnd`, both packs, the EQ menu's Lua Scripts row, Gamepad More > Lua Scripts).
   - Every script in the folders with its state; Run / Stop / Pause; the reason a script may not run.
   - A per-character Autorun list (`scripts.ini`), started at the login's zone-in, not again at a zone change.
@@ -894,9 +896,9 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] M2 spell looks: the kits' sounds at the cast and impact stages (`<kit>_sound`, picked by weight), in place of the game's stage sound.
 - [x] M2 spell looks: the missile's sound, looping on it as it flies.
 - [x] M2 spell looks: the state kit, on the player, its pet and its target while a buff or debuff lasts.
-- [ ] M2 spell looks: weapon points on the held item (its M2's attachments), the special points, a kit's attached models' pitch and roll (docs/unknowns.md).
+- [ ] M2 spell looks: weapon points on the held item (its M2's attachments), the special points, a kit's attached models' roll (docs/unknowns.md).
 - [x] M2 spell effects draw the model's animated mesh too: bones, batch colours, transparencies and texture transforms.
-- [ ] M2 spell effects: the missile stage, the modulating blends, the spell particle density and opacity settings.
+- [ ] M2 spell effects: the modulating blends, the spell particle density and opacity settings.
 - [x] M2 ribbons run and drawn (`M2RibbonRun`), in spell effects and on held items.
 - [x] M2 particles drawn as models (an emitter's model): turned, tumbling, sized and tinted as the reference client's.
 - [ ] M2 particles: child emitters, ground placement.
@@ -905,7 +907,17 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] A held M2 item drawn animated in the character renderer: each batch's colour, transparency and texture motion (the actor surface's tint and texture transform), its layers, its own texture's layers, blend 4 scaled by alpha.
 - [ ] M2: environment-mapped batches; a batch's second texture and second texture coordinates; animated parts on dropped items.
 - [ ] Posed M2s in the character renderer (bones moving an item's mesh), characters.
-- [ ] M2 characters and creatures in place of EQ's models (docs/research/m2-characters.md): 1 creature models, `m2races` and the animation mapping; 2 character models unarmoured; 3 armour by `ItemDisplayInfo`; 4 the rest.
+- [x] M2 creatures in place of EQ's models (docs/m2-models.md "Creature models"): `m2/eq_race_model_overrides.txt`, a race drawn as a `CreatureDisplayInfo` row (skins, geosets, scale), converted into a character model; the animation mapping with `AnimationData`'s fallbacks; new races (`like`, `name`); `m2races`; an extension hook, `assets/actor_model_hooks.h`.
+- [x] M2 creatures: their own particles and ribbons, on the spawn's bones and its clip's M2 sequence (docs/m2-models.md "Particles and ribbons").
+- [x] M2 creatures: walk and run at the spawn's speed over the sequence's `move_speed` (docs/m2-models.md "Walk and run speed").
+- [x] M2 creatures: global sequences on the scene's clock and billboard bones turned to the camera, after the clip (docs/m2-models.md "Global sequences and billboards").
+- [x] M2 creatures: grip keys for EQ's items in a creature's hands, a race's block's `grip`, `grip_right`, `grip_left`, `grip_shield` (docs/m2-models.md "Grips").
+- [ ] M2 creatures: an attack over a run split at the spine (docs/unknowns.md).
+- [x] M2 creatures: a part's alpha following each spawn's own animation (docs/m2-models.md "Parts seen only in another animation"): surface records of its own for a spawn whose clip changes it; parts under the cut not drawn.
+- [x] M2 creatures: an opaque part fading drawn blended, an alpha key's cut times its alpha (docs/m2-models.md "Parts seen only in another animation").
+- [x] M2 creatures: a part's colour and texture motion follow each spawn's own clip, as its alpha does (docs/m2-models.md "Parts seen only in another animation").
+- [x] M2 creatures: the reference client's blend between clips: the sequence's blend time and curve, a quick change not restarting it, a walk's step carried into a run, the parts' looks and the emitters' tracks mixed track by track (docs/m2-models.md "Blends between clips").
+- [ ] M2 characters in place of EQ's models (docs/research/m2-characters.md): 2 character models unarmoured; 3 armour by `ItemDisplayInfo`; 4 the rest.
 
 
 ## 4. Check live (implemented, not confirmed)

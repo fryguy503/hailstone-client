@@ -73,7 +73,7 @@ local function classes(prefix, x0, y, w, wx, wy)
   for i, c in ipairs(CLASSES) do
     fs[#fs + 1] = function(bw, bh)
       local id = prefix .. c .. "Checkbox"
-      CH.toggle(WIN, id, className(i, c, true), bw, bh, { on = "wanted", off = "-", keep = true })
+      CH.toggle(WIN, id, className(i, c, true), bw, bh, { on = "wanted", off = "-", keep = true, color = T.classColor(i) })
     end
     if i == 8 then
       y = row(x0, y, w, T.px(64), fs, wx, wy)
@@ -90,8 +90,8 @@ end
 local function number(id, caption)
   return function(w, h) CH.field(st, WIN, id, caption, w, h, { max = 8, keep = true }) end
 end
-local function combo(id, caption)
-  return function(w, h) CH.combo(st, WIN, id, caption, w, h, { keep = true }) end
+local function combo(id, caption, color)
+  return function(w, h) CH.combo(st, WIN, id, caption, w, h, { keep = true, color = color }) end
 end
 
 -- The matches and the selected one's comment under them.
@@ -99,6 +99,7 @@ local function results(k, listId, commentId, x0, y, x1, y1, wx, wy, empty)
   local commentH = math.max(T.px(90), (y1 - y) * 0.3)
   ui.SetCursorPos(x0 - wx, y - wy)
   CH.list(WIN, listId, lists[k], x1 - x0, y1 - y - commentH - T.px(14), { rowH = 52, font = 19, empty = empty,
+    cellColors = true,
     columns = { { 1, 0.3 }, { 2, 0.2 }, { 3, 0.2 }, { 4, 0.15 }, { 5, 0.15 } } })
   local cy = y1 - commentH
   ui.DrawLine(x0, cy - T.px(6), x1, cy - T.px(6), C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
@@ -115,7 +116,7 @@ end
 local DRAW = {
   function(x0, y0, x1, y1, cw, wx, wy) -- find a guild
     T.font(24)
-    T.draw(x0, y0, CH.plain(WIN, "PLFG_LevelClassLabel"), C.text)
+    T.draw(x0, y0, CH.plain(WIN, "PLFG_LevelClassLabel"), CH.color(WIN, "PLFG_LevelClassLabel") or C.text)
     T.unfont()
     local y = status(x0, y0 + T.px(38), "PLFG_OnButton", "PLFG_ExpireLabel")
     y = row(x0, y + T.px(8), cw, T.px(84), { combo("PLFG_TimeZoneCombo", "Time zone") }, wx, wy)
@@ -137,7 +138,7 @@ local DRAW = {
   end,
   function(x0, y0, x1, y1, cw, wx, wy) -- search guilds
     local y = row(x0, y0, cw, T.px(84), { number("PSFG_LevelEdit", "Your level"), number("PSFG_AACountEdit", "Your AA"),
-      combo("PSFG_ClassCombo", "Class"), combo("PSFG_TimeZoneCombo", "Time zone"),
+      combo("PSFG_ClassCombo", "Class", T.classColor), combo("PSFG_TimeZoneCombo", "Time zone"),
       function(w, h) CH.button(WIN, "PSFG_SearchButton", "Search", w, h, { primary = true, keep = true }) end }, wx, wy)
     results(1, "PSFG_SearchResultList", "PSFG_Comment", x0, y, x1, y1, wx, wy, "No guilds found yet: set the fields and Search.")
   end,

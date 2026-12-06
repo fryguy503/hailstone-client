@@ -30,16 +30,18 @@ local function pick(kind, id)
 end
 
 -- A tile that can be picked (a race, a class, a gender): the accent when it is the one chosen.
-local function tile(label, chosen, w, h, s)
+local function tile(label, chosen, w, h, color)
   local A = C.accent
   if chosen then
     ui.PushStyleColor(ui.Col.Button, A[1], A[2], A[3], 0.85)
     ui.PushStyleColor(ui.Col.ButtonHovered, A[1], A[2], A[3], 1)
     ui.PushStyleColor(ui.Col.ButtonActive, A[1] * 0.8, A[2] * 0.8, A[3] * 0.8, 1)
     ui.PushStyleColor(ui.Col.Text, rgba(C.onAccent))
+  elseif color then
+    ui.PushStyleColor(ui.Col.Text, rgba(color))
   end
   local clicked = ui.Button(label, w, h)
-  if chosen then ui.PopStyleColor(4) end
+  if chosen then ui.PopStyleColor(4) elseif color then ui.PopStyleColor(1) end
   return clicked
 end
 
@@ -51,7 +53,8 @@ local function grid(id, choices, current, kind, cols, s, bh, onPick)
   for i, c in ipairs(choices) do
     ui.PushID(id .. i)
     if (i - 1) % cols ~= 0 then ui.SameLine() end
-    if tile(T.Fit(c.name, w - 8 * s), c.id == current, w, bh, s) and c.id ~= current then onPick(c) end
+    local color = kind == "class" and T.ClassColor(c.id)
+    if tile(T.Fit(c.name, w - 8 * s), c.id == current, w, bh, color) and c.id ~= current then onPick(c) end
     point(kind, c.id)
     ui.PopID()
   end
@@ -101,9 +104,9 @@ local function whoCard(view, s, bh)
   P.Heading("Gender")
   local half = (ui.GetContentRegionAvail() - 6 * s) / 2
   ui.PushStyleVar(ui.StyleVar.ItemSpacing, 6 * s, 6 * s)
-  if tile("Male", view.gender == 0, half, bh, s) then API.pregame.CharacterCreateDo("gender", 0) end
+  if tile("Male", view.gender == 0, half, bh) then API.pregame.CharacterCreateDo("gender", 0) end
   ui.SameLine()
-  if tile("Female", view.gender == 1, half, bh, s) then API.pregame.CharacterCreateDo("gender", 1) end
+  if tile("Female", view.gender == 1, half, bh) then API.pregame.CharacterCreateDo("gender", 1) end
   ui.PopStyleVar()
 
   P.Heading("Race")
@@ -163,7 +166,7 @@ local function aboutBox(view, s)
 end
 
 local function detailsCard(view, s, bh)
-  P.Title("Beginnings", view.raceName ~= "" and (view.raceName .. " " .. view.className) or nil, s)
+  P.Title("Beginnings", view.raceName ~= "" and (view.raceName .. " " .. view.className) or nil, s, T.ClassColor(view.class))
   P.Heading("Faith and home")
   combo("##deity", "Deity", view.deities, view.deityIndex, "deity", function(c)
     if API.pregame.CharacterCreateDo("deity", c.id) then pick("deity", c.id) end

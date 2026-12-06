@@ -45,6 +45,7 @@
 #include "app/lua_ui_windows.h"
 #include "app/spell_ui.h"
 #include "ui/lua/lua_host.h"
+#include "game/augments.h"
 #include "game/spell_display.h"
 #include "net/game_connection.h"
 #include "plugin/lua_keep.h"
@@ -316,7 +317,7 @@ int DisplayItemData(lua_State* L) {
     const auto& item = (*displays)[static_cast<std::size_t>(n - 1)];
     lua_createtable(L, 0, 19);
     set_int(L, "id", item.id);
-    set_int(L, "icon", item.icon);
+    set_int(L, "icon", game::item_icon(item));
     set_str(L, "name", item.name);
     set_str(L, "lore", item.lore);
     set_int(L, "value", item.value);

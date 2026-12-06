@@ -307,7 +307,7 @@ bool PerfUi::keep_drawing(Clock::time_point now) const {
     if (in_window(g.HoveredWindow) || in_window(g.ActiveIdWindow) || in_window(g.MovingWindow) ||
         (g.NavCursorVisible && in_window(g.NavWindow)) || !g.OpenPopupStack.empty())
         return false;
-    return true;
+    return ui::lua::draw_lists_keepable(*w, g.IO.Fonts->TexData);
 }
 
 namespace {

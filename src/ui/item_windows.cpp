@@ -1,4 +1,5 @@
 #include "ui/item_windows.h"
+#include "ui/text_color.h"
 #include "ui/lua/lua_host.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include "assets/texture.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "game/augments.h"
 #include "game/eq_names.h"
 #include "render/gpu.h"
 #include "render/vk_context.h"
@@ -183,10 +185,10 @@ std::string weight_text(std::int32_t tenths) { return std::format("{}.{}", tenth
 
 } // namespace
 
-std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFormatter& format_flags,
-                                        const game::ItemDescriptionAppender& description_append,
-                                        const game::ItemDisplayContext& effect_context,
-                                        bool show_item_id) {
+static std::vector<std::string> build_item_info_lines(const Item& it, const game::ItemFlagsFormatter& format_flags,
+                                                     const game::ItemDescriptionAppender& description_append,
+                                                     const game::ItemDisplayContext& effect_context,
+                                                     bool show_item_id, std::optional<std::size_t>* classes = nullptr) {
     std::vector<std::string> out;
     // Flags (CItemDisplayWnd_CreateItemFlagsString).
     std::string flags;
@@ -210,6 +212,7 @@ std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFo
     if (format_flags) if (auto changed = format_flags(it, flags)) flags = std::move(*changed);
     if (!flags.empty()) out.push_back(flags);
     if (it.item_class == 0) {
+        if (classes) *classes = out.size();
         out.push_back("Class: " + classes_text(it.classes));
         out.push_back("Race: " + races_text(it.races));
     }
@@ -306,6 +309,12 @@ std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFo
     return out;
 }
 
+std::vector<std::string> item_info_lines(const Item& it, const game::ItemFlagsFormatter& format_flags,
+                                        const game::ItemDescriptionAppender& description_append,
+                                        const game::ItemDisplayContext& effect_context, bool show_item_id) {
+    return build_item_info_lines(it, format_flags, description_append, effect_context, show_item_id);
+}
+
 void show_item_info(ItemWindowsState& state, Item item) {
     // One window per item id: a second request brings the same window back.
     for (std::size_t i = 0; i < state.info.size(); ++i) {
@@ -356,7 +365,7 @@ bool slot_button(const char* id, const Item* item, const char* empty_label, Item
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + size, p.y + size), IM_COL32(25, 25, 30, 220), 3.0f);
     if (item) {
-        bool drawn = icons && icons->draw_at(dl, item->icon, p.x + 2, p.y + 2, size - 4);
+        bool drawn = icons && icons->draw_at(dl, game::item_icon(*item), p.x + 2, p.y + 2, size - 4);
         if (!drawn) dl->AddText(ImVec2(p.x + 3, p.y + 3), IM_COL32(230, 230, 230, 255), item->name.substr(0, 5).c_str());
         if (item->stackable() && item->stack_count >= 1) {
             std::string n = std::to_string(item->stack_count);
@@ -524,13 +533,32 @@ ItemWindowsActions item_windows(ItemWindowsState& state, const ItemWindowsInput&
         ImGui::SetNextWindowPos(at, ImGuiCond_Appearing);
         if (ImGui::Begin(std::format("{}###hailstone_info{}", it.name, state.info_ids[i]).c_str(), &open,
                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
-            if (icons) icons->draw(it.icon, em * kSlotEm, it.name.c_str());
+            if (icons) icons->draw(game::item_icon(it), em * kSlotEm, it.name.c_str());
             ImGui::SameLine();
             ImGui::BeginGroup();
             ImGui::TextColored(kGold, "%s", it.name.c_str());
-            for (const auto& line : item_info_lines(it, in.item_flags, in.item_description_append,
-                                                    in.item_effect_context, in.show_item_id))
-                ImGui::TextUnformatted(line.c_str());
+            std::optional<std::size_t> class_line;
+            auto lines = build_item_info_lines(it, in.item_flags, in.item_description_append, in.item_effect_context,
+                                               in.show_item_id, &class_line);
+            const auto mask = it.classes & 0xffffu;
+            for (std::size_t l = 0; l < lines.size(); ++l) {
+                if (class_line != l || mask == 0 || mask == 0xffffu || !in.item_effect_context.class_color) {
+                    ImGui::TextUnformatted(lines[l].c_str());
+                    continue;
+                }
+                ImGui::TextUnformatted("Class: ");
+                bool shown_class = false;
+                for (std::uint32_t id = 1; id <= 16; ++id) {
+                    if ((mask & (1u << (id - 1))) == 0) continue;
+                    if (shown_class) {
+                        ImGui::SameLine(0, 0);
+                        ImGui::TextUnformatted("/");
+                    }
+                    ImGui::SameLine(0, 0);
+                    text_with_rgb(game::class_short_name(id).c_str(), in.item_effect_context.class_color(id));
+                    shown_class = true;
+                }
+            }
             ImGui::EndGroup();
         }
         ImGui::End();
@@ -547,7 +575,7 @@ ItemWindowsActions item_windows(ItemWindowsState& state, const ItemWindowsInput&
         if (const Item* held = inv->cursor(); held && ImGui::IsMousePosValid() && !lua::replaces("CursorAttachment")) {
             ImVec2 m = ImGui::GetMousePos();
             ImDrawList* fg = ImGui::GetForegroundDrawList();
-            if (!icons || !icons->draw_at(fg, held->icon, m.x + 4, m.y + 4, slot * 0.8f))
+            if (!icons || !icons->draw_at(fg, game::item_icon(*held), m.x + 4, m.y + 4, slot * 0.8f))
                 fg->AddText(ImVec2(m.x + 8, m.y + 8), IM_COL32(255, 230, 150, 255), held->name.c_str());
         }
     }

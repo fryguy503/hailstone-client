@@ -5,6 +5,7 @@
 
 #include "assets/item_model_hooks.h"
 #include "game/appearance_data.h"
+#include "game/race_models.h"
 #include "net/commerce_compat_packets.h"
 
 namespace hailstone::game {
@@ -108,6 +109,7 @@ Spawn WorldState::make_preview_actor(const Spawn& base, const net::CommercePrevi
 	}
 
 	bool is_pc_model_race(std::uint32_t race) {
+		race = rules_race(race);
 		return race <= 12 || race == 128 || race == 130 || race == 330 || race == 522;
 	}
 

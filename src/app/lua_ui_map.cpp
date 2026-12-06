@@ -341,6 +341,7 @@ struct MapState {
         return game::find_map_files({user_root(), h.game, h.global_maps_dir}, name, skin);
     }
     void load_layers(const UiHost& h) {
+        label_window_open = false; // label ids belong to the loaded layers
         game::MapFiles files = map_files(h, zone);
         view.load(
             [&](int layer) {
@@ -1948,6 +1949,7 @@ struct ZoneView {
     float turn = 0.0f;   // the view's rotation, in heading units (the heading up)
     bool labels = false;
     bool hovered = false;
+    bool select_label = false;
     std::function<glm::vec2(float x, float y)> P;
     // > 0: the map points that can show lie within this many map units of `reach_from` (the minimap's circle), so a
     // line wholly outside the square round it is passed over without projecting it.
@@ -2005,7 +2007,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     };
     // Its parts' time in the frame's sections (the hitch log), inside the window's own.
     core::frame_sections::Lap lap;
-    const auto& v = s.view;
+    auto& v = s.view;
     // Another zone's map (an atlas zone link, hs.ShowZoneMap) is drawn without the player, the find path and the
     // height fade, which belong to the player's zone.
     auto feet = v.current_zone ? s.feet_z(h) : std::nullopt;
@@ -2034,6 +2036,14 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         for (const auto& line : v.lines) draw_line(line);
     }
     lap.mark("map view lines");
+    const ImVec2 mouse = ImGui::GetMousePos();
+    const ImVec2 clip_min = dl->GetClipRectMin(), clip_max = dl->GetClipRectMax();
+    const auto in_clip = [&](ImVec2 p) {
+        return p.x >= clip_min.x && p.x < clip_max.x && p.y >= clip_min.y && p.y < clip_max.y;
+    };
+    const bool edit_labels = zv.pick_view == 0 && v.current_zone && s.edit_mode();
+    const bool select_label = edit_labels && zv.select_label && in_clip(mouse);
+    if (select_label) v.marked_label = nullptr;
     if (vanilla) return;
     if (v.line_active) seg(zv.P(v.current_point.x, v.current_point.y), here, ink(v.current_color), w);
     if (v.layer_shown(markers.layer)) {
@@ -2063,10 +2073,13 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         }
     }
     lap.mark("map filter geometry");
+    const float label_hit_radius = std::max(5.0f, 2.5f * w);
+    std::optional<ImVec2> selected_at;
     if (zv.labels && normal_labels) {
         ImFont* f = ImGui::GetFont();
         float fs = ImGui::GetFontSize();
-        for (const auto& l : v.labels) {
+        float best_distance = FLT_MAX;
+        for (auto& l : v.labels) {
             if (!v.label_shown(l, feet) || l.text.empty()) continue;
             glm::vec2 p = zv.P(l.pos.x, l.pos.y);
             ImVec2 q = at(p);
@@ -2079,6 +2092,20 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
             ImVec2 tp(q.x - ts.x / 2, q.y - ts.y - 2.0f * w);
             dl->AddText(f, fs, ImVec2(tp.x + 1, tp.y + 1), faded(IM_COL32(0, 0, 0, 200), fade), text.c_str());
             dl->AddText(f, fs, tp, faded(ink(l.color, 255), fade), text.c_str());
+            if (select_label) {
+                // Test both the drawn text and its dot. The closest anchor wins when labels overlap.
+                const glm::vec2 delta(q.x - mouse.x, q.y - mouse.y);
+                const float distance = glm::dot(delta, delta);
+                const bool hit_text = mouse.x >= tp.x && mouse.x < tp.x + ts.x &&
+                                      mouse.y >= tp.y && mouse.y < tp.y + ts.y;
+                if (distance < best_distance && (hit_text || distance <= label_hit_radius * label_hit_radius)) {
+                    best_distance = distance;
+                    v.marked_label = &l;
+                    selected_at = q;
+                }
+            } else if (edit_labels && v.marked_label == &l) {
+                selected_at = q;
+            }
         }
     }
     if (v.current_zone && h.conn && !h.conn->find_path().empty()) {
@@ -2137,11 +2164,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     for (const auto& mk : markers.filtered) draw_filtered_mark(mk);
     for (const auto& mk : markers.ground) draw_filtered_mark(mk);
     lap.mark("map view filter marks");
-    const ImVec2 mouse = ImGui::GetMousePos();
-    const ImVec2 clip_min = dl->GetClipRectMin(), clip_max = dl->GetClipRectMax();
-    const auto in_clip = [&](ImVec2 p) {
-        return p.x >= clip_min.x && p.x < clip_max.x && p.y >= clip_min.y && p.y < clip_max.y;
-    };
+
     // Not while a button is held: the canvas pans or drags then, and the tooltip would follow the pointer.
     const bool hover_markers = zv.hovered && !zv.labels && in_clip(mouse) && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
                                !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(ImGuiMouseButton_Middle);
@@ -2205,6 +2228,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         dl->AddPolyline(std::array<ImVec2, 4>{tip, left, back, right}.data(), 4, IM_COL32(0, 0, 0, 220),
                         w, ImDrawFlags_Closed);
     }
+    if (selected_at) dl->AddCircle(*selected_at, label_hit_radius, color(kHighlight), 0, 2.0f);
 }
 
 // hs.DrawMinimap(cx, cy, radius, range [, rotate])   -- the map in a circle centred on the player, `range` world
@@ -2264,11 +2288,12 @@ int DrawMinimap(lua_State* L) {
     return 5;
 }
 
-// scale, cx, cy = hs.DrawZoneMap(x0, y0, x1, y1, zoom [, cx, cy [, labels [, hovered]]])   -- the map in that
+// scale, cx, cy = hs.DrawZoneMap(x0, y0, x1, y1, zoom [, cx, cy [, labels [, hovered [, selectLabel]]]])   -- the map in that
 // rectangle, north up: zoom 1 fits the whole zone (its lines' extent), more zooms in around (cx, cy), a point in map
 // units (default: the zone's middle). Hailstone: `hovered` (the pointer is on the canvas) shows, with labels off, the
 // label of a plugin mark that asks for it. Returns the screen pixels per map unit and the zone's middle (for panning
-// and centring), and with the player: its map position.
+// and centring), and with the player: its map position. With selectLabel true on a hovered left-button release in the
+// current zone while the map toolbar is open, select the saved label under the pointer, or clear the selection if none is hit.
 int DrawZoneMap(lua_State* L) {
     MapState& s = *state_of(L);
     UiHost& h = *host_of(L);
@@ -2313,6 +2338,7 @@ int DrawZoneMap(lua_State* L) {
     zv.width = std::max(1.5f, (y1 - y0) / 400.0f);
     zv.labels = labels;
     zv.hovered = hovered;
+    zv.select_label = hovered && lua_toboolean(L, 10) != 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
     zv.P = [&](float x, float y) { return glm::vec2((x - cx) * k, (y - cy) * k); };
     zv.pick_view = 0;
     zv.mapping = {glm::vec2(zv.c.x, zv.c.y), glm::vec2(cx, cy), k, 0.0f, 1.0f};

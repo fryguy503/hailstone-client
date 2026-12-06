@@ -24,6 +24,9 @@ namespace hailstone::assets {
 
 // The first number of the extensions' own range (to 2,147,483,647, docs/m2-models.md "Item models").
 inline constexpr std::uint32_t kFirstExtraItemModel = 1000000000;
+// The numbers given to looks tried in game (ItemModelSource::try_look, /debug_m2_item_change): from here up, one a
+// look tried, for as long as the client runs.
+inline constexpr std::uint32_t kFirstTriedItemModel = 2000000000;
 
 // How an item is held, where the game's own rules key on the model number (game::held_type,
 // game::is_shield_model). Default: those rules decide.
@@ -59,6 +62,10 @@ struct ItemModelSource {
     bool (*has)(std::uint32_t number) = nullptr;
     // The glows on IT<number>, whether the model is the source's or the game's; empty: none. May be null.
     std::vector<ItemGlow> (*glows)(std::uint32_t number) = nullptr;
+    // A look to try in game (/debug_m2_item_change): `keys` a block's keys in the source's own file's form, one
+    // "key = value" a line. A number of its own from kFirstTriedItemModel up that draws it (find, glows and held_kind
+    // answer for it from then on), or 0 with the reason in `why`. May be null.
+    std::uint32_t (*try_look)(std::string_view keys, std::string* why) = nullptr;
 };
 
 // Adds `source` for every later lookup; false when its find is null or 8 are registered.
@@ -77,5 +84,8 @@ std::optional<std::vector<std::byte>> read_extra_item_file(std::string_view name
 std::vector<ItemGlow> extra_item_glows(std::uint32_t number);
 // The first source's kind other than Default, else Default.
 HeldKind extra_held_kind(std::uint32_t number);
+// The first source's number for a look tried in game (ItemModelSource::try_look), or 0 with the reason in `why` (the
+// last source's, or that no source tries looks).
+std::uint32_t try_extra_item_look(std::string_view keys, std::string* why = nullptr);
 
 } // namespace hailstone::assets

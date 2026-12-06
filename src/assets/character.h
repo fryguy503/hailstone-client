@@ -210,6 +210,16 @@ private:
     bool share_if_equal(const AnimationTrack& other);
 };
 
+// A part of an M2 creature (assets/m2/m2_creatures.h) whose colour, alpha or texture motion a clip changes from the
+// stand's, by its material's animation (Material::animation, the same object in every mesh dressed from the model).
+// A spawn playing the clip draws the part as the animation gives it on the clip's M2 sequence at the clip's time
+// (MaterialAnimation::sample_in, clip_source_time_ms), and not at all under the cut (render/actor_renderer.cpp
+// prepare): CM2Model::AnimateMT @0x0082F0F0 animates a batch's colour, alpha and texture transform on the sequence
+// the model plays.
+struct ClipPartLook {
+    const MaterialAnimation* animation = nullptr;
+};
+
 struct AnimationClip {
     static constexpr float kMsPerSecond = 1000.0f;
     std::uint32_t frame_ms = 100;  // 0x13 frame time; 100 ms when the tracks give none
@@ -224,11 +234,34 @@ struct AnimationClip {
     // animate hold their rest pose.
     std::vector<AnimationTrack> tracks;
     bool borrowed = false; // taken from the animation donor model
+    // An M2 creature's parts whose look this clip changes from the stand's; empty for every other model.
+    std::vector<ClipPartLook> part_looks;
+    // An M2 creature's: the M2 sequence the clip was sampled from, and whether backwards (its emitters' tracks play
+    // it: MeshGlow::spawn_bones). -1 for every other model.
+    std::int32_t source_sequence = -1;
+    bool source_backwards = false;
+    // An M2 creature's walk, run or swim (m2_locomotion_animation): how far it carries the model in a second at rate
+    // 1, in EQ units at an actor scale of 1 (the M2 sequence's move speed x the conversion's scale). 0 for every
+    // other clip: EQ's own rate rule plays it (game::own_stride_rate).
+    float move_speed = 0.0f;
+    // An M2 creature's: the cross-fade into it from another of the creature's clips, in ms (its M2 sequence's blend
+    // time; 0: none), as render::GroupTrack::start fades. -1 for every other clip: EQ's cross-fade times.
+    std::int32_t blend_ms = -1;
 
     float duration_seconds() const { return static_cast<float>(length_ms()) / kMsPerSecond; }
     // The clip's length in ms: its own period when the file gives one, else frame_count x frame_ms.
     std::uint32_t length_ms() const { return duration_ms.value_or(frame_count * frame_ms); }
 };
+
+// The ms into `clip` that `seconds` is: wrapped by its length when `loop`, else held at its end (a corpse's last
+// frame).
+float clip_time_ms(const AnimationClip& clip, float seconds, bool loop);
+// The ms into its M2 sequence (AnimationClip::source_sequence) that `seconds` into `clip` is: counted back from the
+// end for a clip played backwards.
+std::uint32_t clip_source_time_ms(const AnimationClip& clip, float seconds, bool loop);
+// The M2 sequence a spawn blends out of: `previous` (an M2 creature's clip, faded out) at `seconds`, weighing 1 -
+// `weight`, `weight` the weight of the clip that plays now. nullopt for a clip of no M2 sequence, or none left.
+std::optional<SequenceBlend> clip_blend_from(const AnimationClip* previous, float seconds, bool loop, float weight);
 
 // The clip's length in ms as the original's virtual getter returns it (0x406740's crouch window, CalcAnimLength):
 // the .ani's last key time, not the resampled grid's end.
@@ -271,6 +304,42 @@ struct MeshEmitter {
     std::uint32_t cloud_animation_node = 0;
 };
 
+// How an EQ item sits at one of a model's hand points (an M2 creature's: a [race n] block's grip keys,
+// docs/m2-models.md "Grips"): EQ's items are made for EQ's grip bones, an M2 hand's attachment has a place and its
+// bone's own axes.
+// Moved `offset` (in the point's frame; the model's units: EQ's at an actor scale of 1), then turned `turn` degrees
+// about the point's up axis (z), `tilt` about its left (y) and `roll` about its forward (x), as an item override's
+// turn, tilt and roll are.
+struct HandGrip {
+    float turn = 0.0f, tilt = 0.0f, roll = 0.0f;
+    glm::vec3 offset{0.0f};
+    bool operator==(const HandGrip&) const = default;
+};
+// A model's hand points, in this order: ARMR_WEAP (an M2's attachment 1), ARML_WEAP (2), ARML_SHLD (0).
+inline constexpr std::size_t kGripRight = 0, kGripLeft = 1, kGripShield = 2;
+using HandGrips = std::array<HandGrip, 3>;
+// A hand point's pose in its bone's frame: at `at`, moved and turned by `grip`.
+BonePose hand_grip_pose(const glm::vec3& at, const HandGrip& grip);
+// The part of a model's code that tells its grips: empty for none, else "G" and a number, the same for the same grips.
+std::string hand_grips_code(const HandGrips& grips);
+
+// An M2 creature's bone that moves apart from its clip (assets/m2/m2_creatures.h): its translation, rotation or
+// scale on a global sequence, a loop of its own clock (the scene's, not the clip's), sampled every step_ms over the
+// loop; and whether it is a billboard, turned to face the camera. m2_creature_compose poses it.
+struct LiveBone {
+    template <class T>
+    struct Loop {
+        std::uint32_t loop_ms = 0, step_ms = 0;
+        std::vector<T> values; // empty: the clip's
+    };
+    std::uint32_t bone = 0;
+    std::uint32_t billboard = 0; // the M2 bone's flags 0x78: 8 spherical, 16, 32, 64 about x, y, z; 0 none
+    glm::vec3 pivot{0.0f};       // in the model's units
+    Loop<glm::vec3> translation; // the M2 track's value, in the model's units
+    Loop<glm::quat> rotation;
+    Loop<glm::vec3> scale;
+};
+
 // A held item's glow (assets/item_model_hooks.h ItemGlow, an extension's): a model played over and over, hanging from
 // `bone` (the bone the item is held by; its frame is the item's own space) through `local`.
 struct MeshGlow {
@@ -279,6 +348,11 @@ struct MeshGlow {
     std::string model;
     float scale = 1.0f;
     bool own = false; // the item's own model's moving parts (ItemGlow::own)
+    // The model's own M2 (an M2 creature's, assets/m2/m2_creatures.h): its emitters and ribbons on the spawn's drawn
+    // bones (the model's first bones are the M2's, in order), its tracks on the M2 sequence the spawn's clip was made
+    // of (AnimationClip::source_sequence); `scale` is the conversion's, M2 units to the model's. `bone` and `local`
+    // are unused (game::EffectRun::set_spawn_pose).
+    bool spawn_bones = false;
 };
 
 // A number no other mesh or model made in this run has, so a mesh freed and another made at its address are told
@@ -360,6 +434,9 @@ struct CharacterModel {
     // space). Empty for WLD models, whose vertices are in bone space.
     std::vector<glm::mat4> inverse_bind;
     bool eqg = false;
+    // EQG models: the moddat.ini code whose ROffset lowers the root (game/spawn_heights.h eqg_root_drop), when it is
+    // not `code`: an extension's model drawn for a race (assets/actor_model_hooks.h) takes the race's EQ model's.
+    std::string root_offset_code;
     bool luclin = false; // from a Luclin player-model archive (global<code>_chr)
     // The model has a TUNIC_POINT dag: InitAnimationTracks @0x407800's +0x34, which 0x4afc90 reads as its
     // new_model flag (D05 and a styled model's gender-1 animations 2 / 4 play at twice the rate).
@@ -381,6 +458,21 @@ struct CharacterModel {
     std::vector<ModelEmitter> emitters;
     // Classic skeleton clouds remain on their authored bones, so animations move their origins and axes too.
     std::vector<MeshEmitter> clouds;
+    // An extension's glows on the model itself (an M2 creature's own emitters: MeshGlow::spawn_bones), put in every
+    // mesh made of it, before its held items' own.
+    std::vector<MeshGlow> glows;
+    // An M2 creature's bones on global sequences or billboards, by bone (m2_creature_compose); empty for every other
+    // model.
+    std::vector<LiveBone> live_bones;
+    // The extension's look this model is (an M2 creature's CreatureDisplayInfo row) and the scale its race's block
+    // gives it: what /debug_m2_creature_change prints for the block. 0: none.
+    std::int32_t look = 0;
+    float look_scale = 1.0f;
+    // An M2 creature's hand points (kGripRight, kGripLeft, kGripShield): each bone, -1 for none; its place in its
+    // bone's frame before its grip; and the grips every clip poses them in (with_grips).
+    std::array<std::int32_t, 3> grip_bones{-1, -1, -1};
+    std::array<glm::vec3, 3> grip_places{};
+    HandGrips grips{};
     MeshSerial serial; // tells this model from one later made at its address (SpellPoints keys by it)
 
     const AnimationClip* clip(std::string_view code) const;
@@ -429,6 +521,10 @@ struct CharacterModel {
                                     std::unordered_set<const ObjectAnimation*>* shared_animations = nullptr) const;
     std::size_t retained_bytes() const; // estimate: object and owned payload sizes, excluding allocator overhead
 };
+
+// `model` with its hand points in `grips` (every clip's pose of them, its grips, and its code's grip part), for trying
+// a grip on a spawn in game (/debug_m2_creature_grip). A model without hand points comes back as it was.
+CharacterModel with_grips(const CharacterModel& model, const HandGrips& grips);
 
 // A skeleton built without a body: no supported mesh of its own and no cloud (race 127's IVM). It is kept for the
 // items it holds; before those were dressed onto it, it was not built at all.

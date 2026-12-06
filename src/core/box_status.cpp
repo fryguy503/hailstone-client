@@ -166,7 +166,7 @@ bool BoxStatusWatch::update(const std::filesystem::path& dir, std::vector<std::s
     }
     if (!reading_.valid() && now >= next_ && !dir.empty() && !usernames.empty()) {
         next_ = now + interval;
-        reading_ = core::file_writer().run([dir, usernames = std::move(usernames)] {
+        reading_ = core::file_writer().read([dir, usernames = std::move(usernames)] {
             std::vector<Entry> out;
             out.reserve(usernames.size());
             for (const std::string& u : usernames) out.push_back({dir, u, read_running_box_status(dir, u)});

@@ -445,6 +445,14 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::AddonEnabled:
             login_.status = {"Demo: add-ons are not installed here.", false};
             break;
+        case ui::LoginAction::ServerIndexAdd:
+        case ui::LoginAction::ServerIndexMove:
+        case ui::LoginAction::ServerIndexAddon:
+        case ui::LoginAction::ServerIndexAddonAll:
+        case ui::LoginAction::ServerIndexOpen:
+        case ui::LoginAction::ServerIndexRefresh:
+            login_.status = {"Demo: servers are not added from the list here.", false};
+            break;
         case ui::LoginAction::Quit: quit_ = true; break;
         case ui::LoginAction::None: break;
         }

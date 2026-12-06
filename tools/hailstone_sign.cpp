@@ -1,6 +1,7 @@
 // hailstone_sign: the release key and the update manifest's signature (docs/updater.md); also an add-on author's key
-// and their add-on manifest's (hailstone-addon.txt, docs/addons.md), and the add-on index's
-// (hailstone-addon-index.txt, core/addon_index.h, signed with the release key), told apart by the file's first line.
+// and their add-on manifest's (hailstone-addon.txt, docs/addons.md), the add-on index's (hailstone-addon-index.txt,
+// core/addon_index.h) and the server index's (hailstone-server-index.txt, core/server_index.h), both signed with the
+// release key, told apart by the file's first line.
 //
 //   hailstone_sign keygen <secret-key-file>            makes a release key; prints its public half (update-key.pub)
 //   hailstone_sign public <secret-key-file>            prints the public half of a key
@@ -33,6 +34,7 @@
 #include "core/addon_manifest.h"
 #include "core/atomic_file.h"
 #include "core/ed25519.h"
+#include "core/server_index.h"
 #include "core/update_manifest.h"
 #include "platform/http_get.h"
 #include "platform/private_file.h"
@@ -121,7 +123,9 @@ int sign(const fs::path& key_path, const fs::path& manifest) {
     std::string body(update_manifest_signed_part(*text));
     if (!body.empty() && body.back() != '\n') body += '\n';
     const bool addon = body.starts_with("hailstone-addon ");
-    const bool index = body.starts_with("hailstone-addon-index ");
+    const bool addon_index = body.starts_with("hailstone-addon-index ");
+    const bool server_index = body.starts_with("hailstone-server-index ");
+    const bool index = addon_index || server_index;
     if (addon) {
         // An add-on's manifest carries the key it is signed with: its line is replaced with this key's.
         std::istringstream in(body);
@@ -131,7 +135,8 @@ int sign(const fs::path& key_path, const fs::path& manifest) {
         body = kept + "key " + hex_encode(public_of(*secret)) + "\n";
     }
     if (index) {
-        // The serial the client holds a fetched index to (core/addon_index.h addon_index_older): the time it is
+        // The serial the client holds a fetched index to (core/addon_index.h addon_index_older, for both indexes): the
+        // time it is
         // signed, and always past the one it had, so a clock set back never makes a newer index look older.
         std::uint64_t serial = 0, old = 0;
         std::istringstream in(body);
@@ -155,8 +160,9 @@ int sign(const fs::path& key_path, const fs::path& manifest) {
     const std::string out = body + "signature " + hex_encode(ed25519_sign(*secret, body)) + "\n";
     std::string error;
     if (addon   ? !parse_addon_manifest(out, &error)
-        : index ? !parse_addon_index(out, public_of(*secret), &error)
-                : !parse_update_manifest(out, public_of(*secret), &error)) {
+        : addon_index  ? !parse_addon_index(out, public_of(*secret), &error)
+        : server_index ? !parse_server_index(out, public_of(*secret), &error)
+                       : !parse_update_manifest(out, public_of(*secret), &error)) {
         std::fprintf(stderr, "%s: %s\n", manifest.string().c_str(), error.c_str());
         return 1;
     }
@@ -194,6 +200,21 @@ int verify(const std::string& key_arg, const fs::path& manifest) {
         for (const auto& p : a->packages)
             std::printf("  %s: %s, %llu bytes\n", p.platform.c_str(), p.file.c_str(),
                         static_cast<unsigned long long>(p.size));
+        return 0;
+    }
+    if (text->starts_with("hailstone-server-index ")) {
+        auto index = parse_server_index(*text, *key, &error);
+        if (!index) {
+            std::fprintf(stderr, "%s: %s\n", manifest.string().c_str(), error.c_str());
+            return 1;
+        }
+        if (index->serial) std::printf("serial %llu\n", static_cast<unsigned long long>(*index->serial));
+        std::printf("%zu servers\n", index->servers.size());
+        for (const auto& sv : index->servers) {
+            std::printf("server %s: %s at %s:%d\n", sv.id.c_str(), sv.name.c_str(), sv.host.c_str(), sv.port);
+            for (const auto& a : sv.addons)
+                std::printf("  %s %s\n", a.required ? "requires" : "recommends", a.name.c_str());
+        }
         return 0;
     }
     if (text->starts_with("hailstone-addon-index ")) {

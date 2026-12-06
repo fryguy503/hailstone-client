@@ -70,7 +70,10 @@ AtomicCreate create_file_atomic(const std::filesystem::path& path, std::string_v
 }
 
 std::optional<std::string> read_text_file(const std::filesystem::path& path) {
-    core::file_writer().settle(path); // not the text from before a save still on its way (core/file_writer.h)
+    // Not the text from before a save still on its way (core/file_writer.h): the queued text itself when it is
+    // known, else after waiting for the save.
+    if (auto queued = core::file_writer().queued_text(path)) return queued;
+    core::file_writer().settle(path);
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
     std::ostringstream s;

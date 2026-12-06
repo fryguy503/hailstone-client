@@ -51,6 +51,7 @@
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "core/saturate.h"
+#include "game/augments.h"
 #include "game/eq_names.h"
 #include "game/hot_button_state.h"
 #include "game/item_sort.h"
@@ -692,7 +693,7 @@ static int push_item_record(lua_State* L, const net::Item* item, int into) {
         lua_setfield(L, -2, k);
     };
     set_int("id", item->id);
-    set_int("icon", item->icon);
+    set_int("icon", game::item_icon(*item));
     set_int("count", item->stackable() ? item->stack_count : 1);
     set_int("charges", static_cast<std::int32_t>(item->charges));
     set_int("stackSize", item->max_stack);
@@ -773,6 +774,37 @@ int ClassName(lua_State* L) {
 // hs.ClassNamesRevision() -> a number that changes whenever hs.ClassName's answers may have (a cache's key).
 int ClassNamesRevision(lua_State* L) {
     lua_pushinteger(L, static_cast<lua_Integer>(game::class_names_revision() & 0x7fffffffffffffffull));
+    return 1;
+}
+
+std::uint32_t class_color_id(lua_State* L) {
+    const auto id = lua_tointeger(L, 1);
+    return id >= 1 && id <= static_cast<lua_Integer>(ClassColors::kRaidButtonClasses.size())
+        ? static_cast<std::uint32_t>(id) : 0;
+}
+
+// hs.ClassColor(classId) -> r, g, b (0..1), or nil for an unknown class.
+int ClassColor(lua_State* L) {
+    if (const auto rgb = class_rgb(Impl::of(L).host, class_color_id(L))) {
+        lua_pushnumber(L, (*rgb)[0]);
+        lua_pushnumber(L, (*rgb)[1]);
+        lua_pushnumber(L, (*rgb)[2]);
+        return 3;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+// hs.ClassColorPick(classId) -> true if the character's color picker opened.
+int ClassColorPick(lua_State* L) {
+    lua_pushboolean(L, Impl::of(L).host.pick_class_color(class_color_id(L)));
+    return 1;
+}
+
+// hs.ClassColorReset([classId]) -> true if the character's palette was reset for the class or, if omitted, every class.
+int ClassColorReset(lua_State* L) {
+    auto& colors = Impl::of(L).host.class_colors;
+    lua_pushboolean(L, lua_isnoneornil(L, 1) ? colors.reset() : colors.reset(class_color_id(L)));
     return 1;
 }
 
@@ -2902,7 +2934,7 @@ int CursorAttachment(lua_State* L) {
     auto& m = Impl::of(L);
     m.note_replaced("CursorAttachment");
     const net::Item* held = m.host.conn && m.host.in_game ? m.host.conn->inventory().cursor() : nullptr;
-    auto icon = held && m.host.textures ? m.host.textures->item_icon(held->icon) : std::nullopt;
+    auto icon = held && m.host.textures ? m.host.textures->item_icon(game::item_icon(*held)) : std::nullopt;
     const game::HotButton* button = !held && m.host.in_game && m.host.cursor_button ? &*m.host.cursor_button : nullptr;
     // A spell from the book (type 1): AttachToCursor puts the book slot's icon in CA_Anim2, with no background.
     const game::SpellData* spell = nullptr;
@@ -3449,6 +3481,8 @@ UiApi::~UiApi() {
     UiHost& h = impl_->host;
     chat_host_gone(h, impl_->layout);
     h.chat_bubble_settings.detach();
+    if (h.color_pick && h.color_pick->caller == &h.class_colors) h.color_pick.reset();
+    h.class_colors.load(nullptr);
     // The handlers the windows installed on the host reach into this object: the host outlives it (a /loadskin).
     h.open_social_editor = nullptr;
     h.open_help = nullptr;
@@ -3537,6 +3571,9 @@ void UiApi::load_layout(const std::filesystem::path& defaults, const std::filesy
     m.lists_changed();
     m.layout.save();
     m.layout.load(defaults, file, seed);
+    if (file != m.layout_file && m.host.color_pick && m.host.color_pick->caller == &m.host.class_colors)
+        m.host.color_pick.reset();
+    m.host.class_colors.load(file.empty() ? nullptr : &m.layout);
     if (!file.empty()) m.host.chat_bubble_settings.load(m.layout);
     else m.host.chat_bubble_settings.detach();
     m.layout_defaults = defaults, m.layout_file = file, m.layout_seed = seed;
@@ -3944,7 +3981,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "InGame", "UiReady", "GameState", "SlotName", "ClassName", "ClassNamesRevision", "Money", "AltCurrencies",
         "HasSlot", "CanReuseItemRecord", "Item", "SlotItem", "BagSlotItem", "BagInfo", "InventorySpace",
         "ItemsRevision", "ItemIcon", "UiTexture", "UiImage", "UiInterfaceImage", "UiInterfaceImageByHash",
-        "SpellIcon", "Option", "OptionChoices", "UiIni", "TasksRevision", "HotBarSettingsRevision",
+        "SpellIcon", "Option", "OptionChoices", "UiIni", "ClassColor", "TasksRevision", "HotBarSettingsRevision",
         "LayoutProfilesGeneration", "Achievement", "Achievements", "ItemExpTransfer", "PluginConsent", "AddonPolicy",
         "TakeCloseTopWindow", "TakeWindowMenu", "CursorCoin", "Parcels", "ItemPreview", "RewardSelection",
         "CascadeMenus", "GameMenus", "HotBarPaging", "BoxLaunch", "LuaSocialEditRequest",
@@ -4113,6 +4150,7 @@ void UiApi::register_functions(lua_State* L) {
     static const luaL_Reg fns[] = {
         {"InGame", InGame}, {"UiReady", UiReady}, {"GameState", GameState}, {"Name", Name}, {"SlotName", SlotName},
         {"ClassName", ClassName}, {"ClassNamesRevision", ClassNamesRevision},
+        {"ClassColor", ClassColor}, {"ClassColorPick", ClassColorPick}, {"ClassColorReset", ClassColorReset},
         {"Item", Item}, {"CanReuseItemRecord", CanReuseItemRecord}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
         {"GaugeValues", GaugeValues}, {"PulsingSong", PulsingSong},
         {"ClickSlot", ClickSlot}, {"HasSlot", HasSlot}, {"AltCurrencies", AltCurrencies}, {"UiTexture", UiTexture}, {"UiImage", UiImage}, {"UiInterfaceImage", UiInterfaceImage}, {"UiInterfaceImageByHash", UiInterfaceImageByHash}, {"UiAnimation", UiAnimation},
@@ -4161,7 +4199,7 @@ void UiApi::register_functions(lua_State* L) {
         "GemInfo", "HoldingButton", "SlotItem", "ListInfo", "ListRow", "ChildState", "WindowTitle", "ChildGauge",
         "ChildColor", "TabPage", "ItemPreview",
         "ChildTooltip", "DebugScreens", "ChildUnder", "VoiceChat", "ChildRect", "WindowClient", "CursorAttachment",
-        "DebugTree", "ComboInfo", "Option", "UiIni", "OptionChoices", "PlaySoundTest", "BagInfo", "Parcels", "FindItems",
+        "DebugTree", "ComboInfo", "Option", "UiIni", "OptionChoices", "ClassColor", "PlaySoundTest", "BagInfo", "Parcels", "FindItems",
         "InventorySpace", "BagSlotItem", "CascadeMenus", "CascadeOpen", "GameMenus", "ContextMenus", "ItemJob", "InterfaceList", "InterfaceLoadBase", "InterfaceLoadData", "InterfaceStatus",
         "LayoutProfilesCanUndo", "LayoutProfilesGeneration", "LayoutProfilesList", "LayoutProfilesPreview"};
     auto changes_lists = [](lua_State* L2) -> int {

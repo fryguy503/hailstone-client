@@ -141,7 +141,7 @@ function P.field(f, id, label, value, w, h, opts)
 end
 
 -- A choice stepped in place: "< value >"; A or a click steps forward, the D-pad's left / right while it has the
--- focus steps either way. Returns the step (-1, 1) or nil, and focused. opts as P.field's.
+-- focus steps either way. Returns the step (-1, 1) or nil, and focused. opts as P.field's, plus color for the value.
 function P.cycle(f, id, label, value, w, h, opts)
   opts = opts or {}
   f:aim(id)
@@ -157,14 +157,15 @@ function P.cycle(f, id, label, value, w, h, opts)
   T.triangle("left", x0 + lw + T.px(8), cy, T.px(7), arrow, fa)
   T.triangle("right", x1 - T.px(24), cy, T.px(7), arrow, fa)
   local vx0, vx1 = x0 + lw + T.px(26), x1 - T.px(42)
+  local color = opts.color or C.text
   if opts.note and opts.note ~= "" then
     local _, th = ui.CalcTextSize("Ag")
-    T.textIn(vx0, cy - th, vx1, cy, T.fit(value, vx1 - vx0), C.text, 0.5, fa)
+    T.textIn(vx0, cy - th, vx1, cy, T.fit(value, vx1 - vx0), color, 0.5, fa)
     T.font(17)
     T.textIn(vx0, cy, vx1, cy + th, T.fit(opts.note, vx1 - vx0), C.dim, 0.5, fa)
     T.unfont()
   else
-    T.textIn(vx0, y0, vx1, y1, T.fit(value, vx1 - vx0), C.text, 0.5, fa)
+    T.textIn(vx0, y0, vx1, y1, T.fit(value, vx1 - vx0), color, 0.5, fa)
   end
   if opts.disabled then return nil, focused end
   local step

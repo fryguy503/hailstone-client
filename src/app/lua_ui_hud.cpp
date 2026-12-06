@@ -21,6 +21,7 @@
 #include "core/ascii_case.h"
 #include "game/spawn_name_lookup.h"
 #include "game/accessibility.h"
+#include "game/augments.h"
 #include "game/combat.h"
 #include "game/combat_ability_menu.h"
 #include "game/distance.h"
@@ -1195,7 +1196,7 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
         const auto& inv = host.conn->inventory();
         if (const auto at = hot_button_item_slots().find(inv, b)) {
             if (const auto* it = inv.at(*at)) {
-                if (host.textures) info.icon = host.textures->item_icon(it->icon);
+                if (host.textures) info.icon = host.textures->item_icon(game::item_icon(*it));
                 info.stack_count = game::hot_button_stack_count(inv, b.type, *it);
             }
         }

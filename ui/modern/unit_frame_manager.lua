@@ -49,7 +49,7 @@ local presetNotes = {
 }
 local examples = {
   Player = {
-    { name = "Tamsin", class = "Enchanter", tint = { 0.66, 0.48, 0.88, 1 }, values = {
+    { name = "Tamsin", class = "Enchanter", classId = 14, tint = { 0.66, 0.48, 0.88, 1 }, values = {
       health = 0.87, mana = 0.71, endurance = 0.94,
     } },
   },
@@ -63,11 +63,11 @@ local examples = {
       values = { health = 0.82, petTarget = 0.54 }, maximum = 2300 },
   },
   Party = {
-    { name = "Corvan", class = "Warrior", tint = { 0.78, 0.53, 0.34, 1 }, values = { health = 0.92, endurance = 0.82 } },
-    { name = "Hesketh", class = "Cleric", tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.97, mana = 0.72, endurance = 0.91 } },
-    { name = "Ardis", class = "Enchanter", tint = { 0.66, 0.48, 0.88, 1 }, values = { health = 0.83, mana = 0.89 } },
-    { name = "Melwyn", class = "Magician", tint = { 0.42, 0.69, 0.94, 1 }, values = { health = 0.72, mana = 0.91, endurance = 0.93, pet = 0.77 } },
-    { name = "Dunstan", class = "Druid", tint = { 0.37, 0.79, 0.52, 1 }, values = { health = 0.88, mana = 0.63, endurance = 0.97 } },
+    { name = "Corvan", class = "Warrior", classId = 1, tint = { 0.78, 0.53, 0.34, 1 }, values = { health = 0.92, endurance = 0.82 } },
+    { name = "Hesketh", class = "Cleric", classId = 2, tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.97, mana = 0.72, endurance = 0.91 } },
+    { name = "Ardis", class = "Enchanter", classId = 14, tint = { 0.66, 0.48, 0.88, 1 }, values = { health = 0.83, mana = 0.89 } },
+    { name = "Melwyn", class = "Magician", classId = 13, tint = { 0.42, 0.69, 0.94, 1 }, values = { health = 0.72, mana = 0.91, endurance = 0.93, pet = 0.77 } },
+    { name = "Dunstan", class = "Druid", classId = 6, tint = { 0.37, 0.79, 0.52, 1 }, values = { health = 0.88, mana = 0.63, endurance = 0.97 } },
   },
   Cast = {
     { values = {} },
@@ -77,10 +77,10 @@ local examples = {
     { name = "a wandering sentinel", tint = { 0.91, 0.40, 0.37, 1 }, values = { health = 0.45, mana = 0.63, aggro = 0.92 } },
   },
   raid = {
-    { name = "Vandaar", class = "Paladin", tint = { 0.93, 0.71, 0.64, 1 }, values = { health = 0.93, mana = 0.76, endurance = 0.89 } },
-    { name = "Faelrin", class = "Ranger", tint = { 0.39, 0.79, 0.57, 1 }, values = { health = 0.79, mana = 0.61, endurance = 0.84 } },
-    { name = "Veesha", class = "Wizard", tint = { 0.46, 0.69, 0.90, 1 }, values = { health = 0.97, mana = 0.59, endurance = 0.54 } },
-    { name = "Iriya", class = "Cleric", tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.86, mana = 0.81, endurance = 0.93 } },
+    { name = "Vandaar", class = "Paladin", classId = 3, tint = { 0.93, 0.71, 0.64, 1 }, values = { health = 0.93, mana = 0.76, endurance = 0.89 } },
+    { name = "Faelrin", class = "Ranger", classId = 4, tint = { 0.39, 0.79, 0.57, 1 }, values = { health = 0.79, mana = 0.61, endurance = 0.84 } },
+    { name = "Veesha", class = "Wizard", classId = 12, tint = { 0.46, 0.69, 0.90, 1 }, values = { health = 0.97, mana = 0.59, endurance = 0.54 } },
+    { name = "Iriya", class = "Cleric", classId = 2, tint = { 0.81, 0.84, 0.94, 1 }, values = { health = 0.86, mana = 0.81, endurance = 0.93 } },
   },
 }
 local noPet = { { name = "No pet", values = {}, empty = true } }
@@ -385,7 +385,7 @@ end
 
 local function stockSample(frame, sample)
   if frame == "Player" then
-    return { name = sample.name, class = "Bard", level = "60", tint = sample.tint,
+    return { name = sample.name, class = "Bard", classId = 8, level = "60", tint = sample.tint,
       values = { health = 1, mana = 1, endurance = 1 }, maximum = 5893 }
   end
   if frame == "Target" then
@@ -760,6 +760,8 @@ local function previewCard(group, card, x, y, s, bounds, castDock)
     highlight = highlight or sample.tint
   end
   local unit = card.unit
+  local classColor = T.ClassColor(sample.classId)
+  unit.classColor = classColor or sample.tint
 
   if card.stockPanel then
     T.Panel(x, y, x + width, y + card.h, s, card.stockPanel)
@@ -803,7 +805,7 @@ local function previewCard(group, card, x, y, s, bounds, castDock)
     end
     if label then T.Text(sx, by, T.Fit(label, math.max(1, endX - rightStart), T.font.tiny), c.textColor, T.font.tiny, sa, card.alpha) end
     if sample.class and (c.showClass or (frame == "Player" and group.stock)) then
-      T.Text(nameX, by + 15 * s, sample.class, C.muted, T.font.tiny, "left", card.alpha)
+      T.Text(nameX, by + 15 * s, sample.class, classColor or C.muted, T.font.tiny, "left", card.alpha)
     end
   end
 

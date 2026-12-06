@@ -196,7 +196,7 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 action = static_cast<ui::CharacterSelectAction>(*ui_host_.char_select_action);
             ui_host_.char_select_action.reset();
         } else {
-            action = ui::character_select_screen(char_view_);
+            action = ui::character_select_screen(char_view_, [this](std::uint32_t id) { return ui_host_.class_colors.color(id); });
         }
         // HAILSTONE_CHAR_CREATE=1 (testing): the character creation once the creation tables are in.
         static bool test_create = hailstone::core::env("CHAR_CREATE") != nullptr;
@@ -274,7 +274,8 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 create_action = static_cast<ui::CharacterCreateAction>(*ui_host_.char_create_action);
             ui_host_.char_create_action.reset();
         } else {
-            create_action = ui::character_create_screen(create_view_);
+            create_action = ui::character_create_screen(create_view_,
+                [this](std::uint32_t id) { return ui_host_.class_colors.color(id); });
         }
         switch (create_action) {
         case ui::CharacterCreateAction::Create: {
@@ -396,10 +397,10 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 game_view_.respawn.ready = conn_->respawn_ready();
             }
         game_view_.spawns.selected_id = world.target_id;
-        auto actions = ui::in_game_overlay(game_view_);
+        auto actions = ui::in_game_overlay(game_view_, [this](std::uint32_t id) { return ui_host_.class_colors.color(id); });
         draw_items();
         draw_world_container();
-        if (stats_ui_) stats_ui_->draw(*conn_);
+        if (stats_ui_) stats_ui_->draw(*conn_, ui_host_.class_colors);
         progress_ui_.draw(*conn_);
         market_ui_.draw(*conn_, game_view_.dev_windows);
         staff_petition_window_.draw(*conn_, staff_petition_open_);
@@ -412,8 +413,8 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 if (conn_->toggle_auto_attack()) face_target();
             }
         }
-        group_ui_.draw(*conn_);
-        social_ui_.draw(*conn_);
+        group_ui_.draw(*conn_, ui_host_.class_colors);
+        social_ui_.draw(*conn_, ui_host_.class_colors);
         if (spell_ui_) {
             spell_ui_->draw(*conn_, stats_ui_ ? stats_ui_->character() : nullptr);
             if (opts_.auto_cast != 0 && player_ready_) {

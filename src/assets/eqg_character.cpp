@@ -179,16 +179,23 @@ MeshFile parse_mesh(std::span<const std::byte> data, std::string_view label) {
             }
             def.properties.push_back(std::move(property));
         }
-        m.effect = eqg::effect_params(def, eqg::shader_class(m.shader));
-        const std::string environment = lower(def.texture("e_TextureEnvironment0"));
-        if (!environment.empty()) m.effect.textures = {environment};
+        const EqgShader shader = eqg::shader_class(m.shader);
+        m.effect = eqg::effect_params(def, shader);
+        if (shader == EqgShader::Lava2) {
+            // SkinMeshLava2 samples a separate scrolling normal for the flow.
+            m.effect.textures.push_back(lower(def.texture("e_TextureNormal1")));
+            const auto* shininess = def.find("e_fShininess0");
+            if (shininess && shininess->type == 0 && std::isfinite(shininess->f)) m.effect.shininess = shininess->f;
+        } else if (const auto environment = lower(def.texture("e_TextureEnvironment0")); !environment.empty()) {
+            m.effect.textures = {environment};
+        }
         auto has = [&](std::string_view property, std::uint32_t type) {
             const auto* p = def.find(property);
             return p && p->type == type;
         };
         m.surface_properties.diffuse = has("e_TextureDiffuse0", 2);
         m.surface_properties.normal = has("e_TextureNormal0", 2);
-        m.surface_properties.environment = has("e_TextureEnvironment0", 2);
+        m.surface_properties.environment = shader != EqgShader::Lava2 && has("e_TextureEnvironment0", 2);
         m.surface_properties.shininess = has("e_fShininess0", 0);
         m.surface_properties.env_strength = has("e_fEnvMapStrength0", 0);
         f.materials.push_back(std::move(m));
@@ -243,6 +250,10 @@ MeshFile parse_mesh(std::span<const std::byte> data, std::string_view label) {
             p.triangle_materials.push_back(mat);
         }
     };
+    // A few shipped models carry a broken weight here and there (MTH, I00, SHI, some armour pieces: bone -1 or a NaN
+    // weight). Such a weight is skipped rather than the whole model refused; the vertex's other weights still count,
+    // and a vertex left with none follows bone 0 like an unweighted one.
+    std::uint32_t skipped_weights = 0;
     auto read_weights = [&](Piece& p) {
         for (auto& v : p.vertices) {
             std::uint32_t n = r.le<std::uint32_t>();
@@ -252,8 +263,10 @@ MeshFile parse_mesh(std::span<const std::byte> data, std::string_view label) {
                 auto bone = r.le<std::int32_t>();
                 float w = r.f32();
                 if (k >= n) continue;
-                if (bone < 0 || static_cast<std::uint32_t>(bone) >= nb || !std::isfinite(w) || w < 0.0f)
-                    throw std::runtime_error("bad bone weight");
+                if (bone < 0 || static_cast<std::uint32_t>(bone) >= nb || !std::isfinite(w) || w < 0.0f) {
+                    ++skipped_weights;
+                    continue;
+                }
                 v.bones[k] = static_cast<std::uint16_t>(bone);
                 v.weights[static_cast<glm::length_t>(k)] = w;
             }
@@ -289,6 +302,7 @@ MeshFile parse_mesh(std::span<const std::byte> data, std::string_view label) {
         if (nb > 0) read_weights(p);
         f.pieces.push_back(std::move(p));
     }
+    if (skipped_weights > 0) log::warn("EQG model {}: skipped {} bad bone weights", label, skipped_weights);
     return f;
 }
 
@@ -531,7 +545,9 @@ void append_pieces(const MeshFile& mesh, const std::vector<std::size_t>& pieces,
             if (!info.diffuse.empty() && lower(info.diffuse) != "none") material.frames.push_back(info.diffuse);
             material.blend = eqg::shader_blend(info.shader);
             material.eqg_shader = eqg::shader_class(info.shader);
-            if (surface_maps) material.effect = info.effect;
+            // Lava2's secondary color and scroll rates are part of the body material.
+            const bool lava2 = material.eqg_shader == EqgShader::Lava2;
+            if (surface_maps || lava2) material.effect = info.effect;
             if (shader.find("invis") != std::string::npos || shader.find("boundary") != std::string::npos)
                 material.blend = BlendMode::Invisible;
             std::uint32_t mi = 0;
@@ -539,8 +555,9 @@ void append_pieces(const MeshFile& mesh, const std::vector<std::size_t>& pieces,
                 const Material& existing = out.materials[mi];
                 if (existing.name != material.name || existing.frames != material.frames) continue;
                 if (!same_surface(existing.effect, material.effect)) continue;
-                // Plain parts keep the legacy identity (name plus diffuse).
-                if (surface_maps && (existing.blend != material.blend || existing.eqg_shader != material.eqg_shader))
+                // Keep the legacy identity for plain parts and keep Lava2 distinct in either insertion order.
+                if ((surface_maps || lava2 || existing.eqg_shader == EqgShader::Lava2) &&
+                    (existing.blend != material.blend || existing.eqg_shader != material.eqg_shader))
                     continue;
                 break;
             }

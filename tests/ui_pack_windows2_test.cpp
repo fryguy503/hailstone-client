@@ -1294,6 +1294,203 @@ end
     }
 }
 
+// Find servers (docs/server-index.md): each pack lists the server index, adds a listing (its required add-ons
+// offered), picks a saved one and gives a moved one its new address; the setup's server step offers the list.
+TEST_CASE("UI packs: Find servers lists the server index and adds a server, in each pack") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        const bool modern = std::string(pack) == "modern";
+        fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        hailstone::test::ScratchDir dir_scratch("ui_pack_find_servers_test");
+        fs::path dir = dir_scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(src, dir / pack, fs::copy_options::recursive);
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        {
+            Session s(dir, pack);
+            s.host.in_game = s.host.ui_ready = false;
+            REQUIRE(luaL_dostring(s.lua.state(), "hs.InGame = function() return false end; hs.UI.session.InGame = hs.InGame") == LUA_OK);
+            ui::LoginView login;
+            login.servers_dir = dir / "servers";
+            login.ui_packs = {{"modern", "Modern", "", "mouse", false, {}}, {"gamepad", "Gamepad", "", "gamepad", false, {}}};
+            login.ui = login.default_ui = pack;
+            login.game_folders = {{"/games/rof2", false, true}};
+            ServerProfile p;
+            p.id = "beta";
+            p.name = "Beta";
+            p.host = "old.beta.example";
+            p.index_id = "beta";
+            login.profiles = {p};
+            ui::select_profile(login, 0);
+            ui::ServerIndexView& si = login.server_index;
+            si.available = true;
+            si.loaded = true;
+            ui::ServerIndexItemView alpha;
+            alpha.id = "alpha";
+            alpha.name = "Alpha Custom";
+            alpha.host = "login.alpha.example";
+            alpha.port = 5998;
+            alpha.description = "Custom content, boxing allowed";
+            alpha.discord = "https://discord.gg/abc";
+            alpha.website = "https://alpha.example";
+            alpha.addons = {{"alphaui", true, "missing", "The server's own windows"},
+                            {"meter", false, "missing", "Damage per second"},
+                            {"other", false, "unlisted", ""}};
+            alpha.missing_required = 1;
+            ui::ServerIndexItemView beta;
+            beta.id = "beta";
+            beta.name = "Beta";
+            beta.host = "new.beta.example";
+            beta.port = 5999;
+            beta.description = "Classic";
+            beta.profile = "beta";
+            beta.moved = true;
+            si.servers = {alpha, beta};
+            s.host.login = &login;
+            lua_State* L = s.lua.state();
+            REQUIRE(luaL_dostring(L, R"lua(
+CLICK, SEEN = nil, {}
+local button, invisible = ui.Button, ui.InvisibleButton
+ui.Button = function(label, ...)
+  local hit = button(label, ...)
+  SEEN[label] = true
+  if label == CLICK then CLICK = nil; return true end
+  return hit
+end
+ui.InvisibleButton = function(id, ...)
+  local hit = invisible(id, ...)
+  SEEN[id] = true
+  if id == CLICK then CLICK = nil; return true end
+  return hit
+end
+)lua") == LUA_OK);
+            auto no_errors = [] { return ImGui::FindWindowByName("UI errors") == nullptr; };
+            auto seen = [&](const char* label) {
+                return s.lua.run_for_test("", std::string("return SEEN[ [[") + label + "]] ] == true") == "true";
+            };
+            auto click = [&](const char* label) {
+                REQUIRE(luaL_dostring(L, (std::string("CLICK = [[") + label + "]]").c_str()) == LUA_OK);
+                s.frames(2);
+                CHECK_MESSAGE(s.lua.run_for_test("", "return CLICK == nil") == "true", label);
+            };
+            auto appear = [&](const char* test) {
+                REQUIRE(luaL_dostring(L, (std::string("ui.SetSetting('test.login', '") + test + "') SEEN = {}").c_str()) == LUA_OK);
+                s.host.login = nullptr;
+                s.frames(2);
+                s.host.login = &login;
+                s.frames(3);
+                CHECK_MESSAGE(no_errors(), test);
+            };
+
+            login.addons.available = true;
+            login.addons.browsed = true; // (else the page asks for the store's list, which is not fetched here)
+            appear("find");
+            if (modern) {
+                // Each listing is a compact card: its buttons show once it is opened (test.findopen: as a click on
+                // its row does).
+                auto setting = [&](const char* key, const char* value) {
+                    REQUIRE(luaL_dostring(L, (std::string("ui.SetSetting('") + key + "', '" + value + "')").c_str()) ==
+                            LUA_OK);
+                    s.frames(2);
+                    REQUIRE(luaL_dostring(L, "SEEN = {}") == LUA_OK);
+                    s.frames(2);
+                    CHECK(no_errors());
+                };
+                CHECK_FALSE(seen("Add and install add-ons"));
+                CHECK_FALSE(seen("Pick"));
+                setting("test.findopen", "alpha");
+                CHECK(seen("Add and install add-ons")); // alpha needs an add-on it can install
+                CHECK(seen("Install all"));             // and has two it can install
+                CHECK_FALSE(seen("Pick"));              // beta is still closed
+                s.host.login_action.reset();
+                click("Install all");
+                CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::ServerIndexAddonAll));
+                CHECK(si.choice == "alpha");
+                s.host.login_action.reset();
+                click("Add and install add-ons");
+                CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::ServerIndexAdd));
+                CHECK(si.choice == "alpha");
+                // The search, in any case: only beta's description says classic.
+                setting("test.findopen", "beta");
+                setting("test.findsearch", "CLASSIC");
+                CHECK(seen("Pick"));                          // beta is saved
+                CHECK(seen("Use the new address"));           // and moved
+                CHECK_FALSE(seen("Add and install add-ons")); // alpha, open, is not listed
+                s.host.login_action.reset();
+                click("Use the new address");
+                CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::ServerIndexMove));
+                CHECK(si.choice == "beta");
+                setting("test.findsearch", "nothing like it");
+                CHECK_FALSE(seen("Pick"));
+                CHECK_FALSE(seen("Add and install add-ons"));
+                setting("test.findsearch", "");
+                setting("test.findopen", "");
+                CHECK(seen("Add and install add-ons")); // (alpha and beta stay open)
+            } else {
+                CHECK(seen("##findsearch")); // the search button (the on-screen keys)
+                click("##findsearch");
+                CHECK(no_errors());
+                appear("none");
+                appear("find");
+            }
+            // An add-on's install card shows on the Find servers page itself, in the list's place.
+            {
+                ui::AddonOfferView offer;
+                offer.name = "alphaui";
+                offer.kind = "script";
+                offer.version = "1.0.0";
+                offer.source = "owner/alphaui";
+                offer.caps = {"read the game state"};
+                offer.needed_by = "Alpha Custom";
+                offer.needed_by_server = true;
+                login.addons.offer = offer;
+                appear("none");
+                appear("find");
+                CHECK(seen(modern ? "Cancel" : "##addoncancel"));
+                CHECK_FALSE(seen(modern ? "Pick" : "##findsearch"));
+                s.host.login_action.reset();
+                click(modern ? "Cancel" : "##addoncancel");
+                CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::AddonCancel));
+                CHECK(login.addons.open == false); // the page stays Find servers
+                login.addons.offer.reset();
+                appear("none");
+                appear("find");
+                CHECK(seen(modern ? "Pick" : "##findsearch"));
+            }
+            if (!modern) { // (Modern's Refresh is a link)
+                s.host.login_action.reset();
+                click("##findrefresh");
+                CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::ServerIndexRefresh));
+            }
+            // Nothing listed, fetching, failed or unavailable: each says so and draws.
+            for (int state = 0; state < 3; ++state) {
+                si.servers.clear();
+                si.fetching = state == 0;
+                si.error = state == 1 ? "The list of servers could not be fetched." : "";
+                si.available = state != 2;
+                si.why_off = "The list of servers is not fetched on a test run.";
+                appear("none");
+                appear("find");
+            }
+            // The first start's server step offers the list.
+            si = {};
+            si.available = true;
+            si.servers = {alpha, beta};
+            login.first_start = true;
+            appear("setup2");
+            if (!modern) {
+                CHECK(seen("##setupfind"));
+                click("##setupfind");
+                CHECK(seen("##findrefresh")); // the Find servers page
+            }
+            CHECK(no_errors());
+        }
+        ImGui::DestroyContext(ctx);
+    }
+}
+
 TEST_CASE("UI packs: the login screen's More options pick the texture pack (hs.Option texture_pack)") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(pack);

@@ -28,7 +28,7 @@ void ActorGlows::stop(Live& live) {
 }
 
 void ActorGlows::update(float dt, std::span<const ActorEmitters::Actor> actors,
-                        const ActorEmitters::BoneWorld& bone_world) {
+                        const ActorEmitters::BoneWorld& bone_world, const DrawnClip& drawn_clip) {
     for (auto& [id, live] : live_) live.seen = false;
     for (const ActorEmitters::Actor& a : actors) {
         if (!a.mesh || a.mesh->glows.empty()) continue;
@@ -40,7 +40,8 @@ void ActorGlows::update(float dt, std::span<const ActorEmitters::Actor> actors,
             live.mesh_serial = a.mesh->serial.value();
             for (const assets::MeshGlow& mg : a.mesh->glows) {
                 Glow g;
-                g.run = game::start_extra_model_effect(mg.model, mg.scale, mg.own);
+                g.run = mg.spawn_bones ? game::start_extra_spawn_model_effect(mg.model, mg.scale)
+                                       : game::start_extra_model_effect(mg.model, mg.scale, mg.own);
                 if (!g.run) log::debug("actor {}: glow {} gives no effect", a.id, mg.model);
                 g.key = take_key();
                 live.glows.push_back(std::move(g));
@@ -51,7 +52,24 @@ void ActorGlows::update(float dt, std::span<const ActorEmitters::Actor> actors,
             if (!g.run) continue;
             const assets::MeshGlow& mg = a.mesh->glows[i];
             glm::mat4 bone(1.0f);
-            if (!a.in_view || (mg.bone >= 0 && !bone_world(a.id, mg.bone, bone))) {
+            if (mg.spawn_bones) {
+                // On the spawn's own bones, its tracks on the M2 sequence its clip was made of.
+                const assets::AnimationClip* clip = nullptr;
+                float time = 0.0f, scale = 1.0f;
+                bool loop = true;
+                std::optional<assets::SequenceBlend> from;
+                if (!a.in_view || !drawn_clip || !drawn_clip(a.id, clip, time, loop, scale, from) || !clip ||
+                    clip->source_sequence < 0) {
+                    game::EffectStills::stop(particles_, g.key, 0, g.layers);
+                    g.layers = 0;
+                    continue;
+                }
+                const game::EffectRun::SpawnBone on_spawn = [&](int b, glm::mat4& world) {
+                    return bone_world(a.id, b, world);
+                };
+                g.run->set_spawn_pose(on_spawn, static_cast<std::size_t>(clip->source_sequence),
+                                      assets::clip_source_time_ms(*clip, time, loop), from ? &*from : nullptr, scale);
+            } else if (!a.in_view || (mg.bone >= 0 && !bone_world(a.id, mg.bone, bone))) {
                 // Out of view, or its bone not drawn: nothing shows, and it waits.
                 game::EffectStills::stop(particles_, g.key, 0, g.layers);
                 g.layers = 0;

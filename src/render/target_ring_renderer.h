@@ -1,13 +1,15 @@
 #pragma once
 
-// The target ring at the current target's feet (game/target_indicator.h; docs/graphics.md "The target ring"), drawn
+// The rings at the target's feet (game/target_indicator.h; docs/graphics.md "The target ring"), drawn
 // as a decal over what the scene's depth shows there (shaders/target_ring.frag): it lies on the ground under the
 // target, follows slopes and steps, and whatever stands in front of it (the target's own legs, other characters,
 // walls) hides it. Where no ground lies near the feet (a target swimming or in the air), it is a level ring at the
 // feet, hidden the same way. Needs VkContext::begin_translucent's depth copy, so it is drawn after that.
 
 #include <array>
+#include <cstddef>
 #include <filesystem>
+#include <span>
 
 #include <glm/glm.hpp>
 
@@ -41,6 +43,8 @@ struct TargetRingView {
 
 class TargetRingRenderer {
 public:
+    static constexpr std::size_t kMaxRings = 4; // personal target and three raid assist targets
+
     TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
     ~TargetRingRenderer();
     TargetRingRenderer(const TargetRingRenderer&) = delete;
@@ -48,6 +52,7 @@ public:
 
     // After VkContext::begin_translucent.
     void draw(const FrameInfo& frame, const TargetRingView& view, const TargetRing& ring);
+    void draw(const FrameInfo& frame, const TargetRingView& view, std::span<const TargetRing> rings);
 
 private:
     void create_pipeline(const std::filesystem::path& shader_dir);

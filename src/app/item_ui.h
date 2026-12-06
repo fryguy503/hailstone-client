@@ -18,6 +18,8 @@ namespace hailstone::net { class GameConnection; }
 
 namespace hailstone::app {
 
+class ClassColors;
+
 class ItemUi {
 public:
     ItemUi(render::VkContext& vk, const GameDir& game);
@@ -25,7 +27,8 @@ public:
     ItemUi() = default;
     ~ItemUi();
 
-    void draw(net::GameConnection& conn, const game::mechanics::Character* character, bool show_item_id);
+    void draw(net::GameConnection& conn, const game::mechanics::Character* character, bool show_item_id,
+              const ClassColors& class_colors);
     void toggle_inventory() { state_.show_inventory = !state_.show_inventory; }
     // The items the item display windows show (CItemDisplayWnd; the Lua windows read them).
     std::vector<net::Item>& item_displays() { return state_.info; }

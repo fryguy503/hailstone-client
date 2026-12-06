@@ -5,6 +5,7 @@
 // AA names). Templates use %1..%9 for arguments, %T<n> likewise, and
 // %B<n>(<type>) for "argument n looked up in dbstr under that type".
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -20,8 +21,14 @@ public:
     bool loaded() const { return !templates_.empty(); }
     bool has(std::uint32_t id) const { return templates_.contains(id); }
 
+    struct ArgumentSpan {
+        std::size_t index; // one-based template argument
+        std::size_t offset = std::string::npos, length = 0;
+    };
+
     // The template with its arguments filled in; "[id] args..." when the id is unknown.
-    std::string format(std::uint32_t id, std::span<const std::string> args) const;
+    // A tracked argument reports its first direct substitution, in bytes.
+    std::string format(std::uint32_t id, std::span<const std::string> args, ArgumentSpan* tracked = nullptr) const;
     std::string db_string(std::uint32_t id, std::uint32_t type) const;
     // Adds or replaces a template (tests).
     void set(std::uint32_t id, std::string text) { templates_[id] = std::move(text); }

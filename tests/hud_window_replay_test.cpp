@@ -22,6 +22,7 @@
 #include "core/ui_revision.h"
 #include "game/hotbuttons.h"
 #include "ui/dev_screens.h"
+#include "ui/imgui_draw_texture.h"
 #include "scratch_dir.h"
 #include "ui/lua/lua_host.h"
 #include "ui/lua/paint_tracking.h"
@@ -356,6 +357,81 @@ TEST_CASE("Kept windows: a window that read nothing changing keeps its ImGui win
     // Without replay (an input's repaint) every window draws.
     rig.frame(false);
     CHECK(rig.global("kept_draws") == after_leaving + 1);
+}
+
+TEST_CASE("Kept windows: atlas repacking during a draw forces a redraw before replay") {
+    ReplayRig rig(R"(
+ui.window("Atlas", function()
+    atlas_draws = (atlas_draws or 0) + 1
+    ui.SetNextWindowPos(10, 10)
+    ui.SetNextWindowSize(200, 120)
+    ui.Begin("Atlas")
+    ui.Text("before")
+    if repack_atlas then
+        repack_atlas()
+        repack_atlas = nil
+    end
+    ui.Text("after")
+    ui.End()
+end)
+)");
+    rig.frame(false);
+    rig.frame(false);
+    auto* atlas = ImGui::GetIO().Fonts;
+    const auto* old_texture = atlas->TexData;
+    lua_State* state = rig.lua->state();
+    lua_pushcfunction(state, [](lua_State*) -> int {
+        auto* fonts = ImGui::GetIO().Fonts;
+        ImFontAtlasTextureRepack(fonts, fonts->TexData->Width * 2, fonts->TexData->Height * 2);
+        return 0;
+    });
+    lua_setglobal(state, "repack_atlas");
+    rig.frame(false);
+    REQUIRE(atlas->TexData != old_texture);
+    const auto* window = ImGui::FindWindowByName("Atlas");
+    REQUIRE(window);
+    REQUIRE(std::ranges::any_of(window->DrawList->CmdBuffer, [&](const ImDrawCmd& cmd) {
+        return cmd.ElemCount && cmd.TexRef._TexData == old_texture;
+    }));
+
+    rig.frame(true);
+    CHECK(rig.global("atlas_draws") == 4);
+    rig.frame(true);
+    CHECK(rig.global("atlas_draws") == 4);
+}
+
+TEST_CASE("ImGui Vulkan draws resolve only live texture descriptors") {
+    constexpr ImTextureID invalid_descriptor = 0xf;
+    constexpr ImTextureID atlas_descriptor = 0x1000;
+    constexpr ImTextureID image_descriptor = 0x2000;
+    ImTextureData atlas;
+    atlas.SetTexID(atlas_descriptor);
+    atlas.SetStatus(ImTextureStatus_OK);
+    ImVector<ImTextureData*> textures;
+    textures.push_back(&atlas);
+    const auto resolve = [&](const ImTextureRef& ref) {
+        return ui::imgui_draw_texture(ref, &textures, [](const ImTextureData&) { return atlas_descriptor; });
+    };
+
+    CHECK(resolve({}) == ImTextureID_Invalid);
+    CHECK(resolve(ImTextureRef(invalid_descriptor)) == ImTextureID_Invalid);
+    const auto* image = reinterpret_cast<const void*>(image_descriptor);
+    ui::texture_id_added(image);
+    CHECK(resolve(ImTextureRef(image_descriptor)) == image_descriptor);
+    ui::texture_id_removed(image);
+    CHECK(resolve(ImTextureRef(image_descriptor)) == ImTextureID_Invalid);
+
+    auto atlas_ref = atlas.GetTexRef();
+    CHECK(resolve(atlas_ref) == atlas_descriptor);
+    atlas.SetTexID(invalid_descriptor);
+    CHECK(resolve(atlas_ref) == ImTextureID_Invalid);
+    atlas.SetTexID(atlas_descriptor);
+    atlas.SetStatus(ImTextureStatus_WantDestroy);
+    CHECK(resolve(atlas_ref) == ImTextureID_Invalid);
+    // Through a volatile, so GCC doesn't flag the dereference on the path the ownership check rules out.
+    volatile std::uintptr_t unowned = static_cast<std::uintptr_t>(invalid_descriptor);
+    atlas_ref._TexData = reinterpret_cast<ImTextureData*>(static_cast<std::uintptr_t>(unowned));
+    CHECK(resolve(atlas_ref) == ImTextureID_Invalid); // unowned pointers are never dereferenced
 }
 
 TEST_CASE("Kept windows: a key's repaint draws the windows that read the keys, and keeps the others") {
@@ -741,7 +817,8 @@ TEST_CASE("Kept windows: the shipped packs' kept windows match a live draw of th
             REQUIRE(w != nullptr);
             CHECK(w->DrawList->VtxBuffer.Size == k.vertices.Size);
             CHECK(w->DrawList->IdxBuffer.Size == k.indices.Size);
-            if (w->DrawList->VtxBuffer.Size == k.vertices.Size)
+            // Not with no vertices: both buffers are then null, and memcmp on null is undefined even for 0 bytes.
+            if (w->DrawList->VtxBuffer.Size == k.vertices.Size && k.vertices.Size > 0)
                 CHECK(std::memcmp(w->DrawList->VtxBuffer.Data, k.vertices.Data,
                                   sizeof(ImDrawVert) * static_cast<std::size_t>(k.vertices.Size)) == 0);
         }

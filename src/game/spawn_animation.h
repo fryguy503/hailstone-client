@@ -191,6 +191,14 @@ std::string action_clip(std::uint8_t action, const std::function<bool(std::strin
 float classic_action_rate(std::uint8_t anim, float speed, std::uint16_t race, std::uint8_t gender,
                           bool tunic_point, bool luclin_elementals);
 
+// Hailstone (M2 extension, docs/m2-models.md "Walk and run speed"): the rate of a looping clip that carries its model
+// `clip_move_speed` EQ units a second at rate 1 (AnimationClip::move_speed, at an actor scale of 1), for a spawn
+// moving at `velocity` (units per 50 ms tick) drawn at `model_scale`: its speed over the clip's, as the reference
+// client plays a locomotion sequence (CGUnit_C::PlayBaseAnimation), so the feet keep to the ground. EQ's own rule
+// (the stride a model of EQ's is made for) would not fit another's step. nullopt for a clip with no move speed:
+// EQ's rate stands.
+std::optional<float> own_stride_rate(float clip_move_speed, const glm::vec3& velocity, float model_scale);
+
 // 0x4b15b0's stand path: P01, or P08 after an animation 0x4b0860 does not name (classic_plain_stand_after). A
 // direct stand request from a sitting actor becomes the sit clip before the lookup (0x4b1917); without P07 nothing
 // plays, and with it the sit clip keeps the packet's speed (it is not the stand fallback); an actor that is not

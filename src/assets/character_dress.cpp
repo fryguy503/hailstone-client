@@ -342,6 +342,7 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
         }
         apply_npc_tint(model, a, mesh);
         if (a.banner && model.eqg && eqg_) dress_banner(*eqg_, model.code, *a.banner, mesh);
+        mesh.glows = model.glows; // an extension's on the model itself; the held items' join them
         attach_items(model, a, mesh);
         if (bodiless_skeleton(model)) mesh.held_reach = dressed_reach(model, mesh);
         add_character_tangents(model, mesh);

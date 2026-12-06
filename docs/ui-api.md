@@ -296,6 +296,13 @@ Callbacks run as their registered source, under the intersection of captured and
 - Dispatch nesting is limited to eight.
 - A saved function or proxy identity is not a lifecycle token: keep handles and use `IsRegistered`.
 
+## Map label selection
+
+UI API 1.20 adds an optional tenth argument, `selectLabel`, to `hs.UI.map.DrawZone` (`hs.DrawZoneMap`).
+Pass true on a left-button release over the canvas after a click. With the toolbar open on the player's zone,
+the visible saved label under the pointer is selected for the toolbar, or an empty click clears the selection.
+This uses the label's drawn text and dot, respects the canvas clip and map filters, and leaves the return values unchanged.
+
 ## Map overlays
 
 API 1.13 gives `hs.UI.map.DrawZone` (flat `hs.DrawZoneMap`) a ninth argument, `hovered`: true while the pointer
@@ -545,6 +552,25 @@ and bank restrictions, and the slot action validates the move again at the time 
 Item records from `inventory.Item`, `inventory.AllItems` and other inventory slot readers include the server's
 `questItem` flag in this fork. Bag records also include `bagType` and `bagSize`. Check for the fields before using
 them on other builds. Tradeskill storage bags use type 58. The fit check uses the material's tradeskill flag.
+
+## Class colors
+
+The `settings` module exposes the same per-character palette used in Options and Raid Options. Playable class IDs
+are `1` through `16`. Class colors apply to class labels and to chat names and bubbles with class coloring enabled.
+
+- `ClassColor(classId)` returns `r, g, b` in the range `0` to `1`, or `nil` for an invalid class ID. The original
+  chat colors supply the defaults.
+- `ClassColorPick(classId)` opens the color picker for the class and returns whether it opened. Accepting the
+  picker saves the color. Canceling keeps the current color.
+- `ClassColorReset([classId])` restores the default for the supplied class, or for every class when the argument
+  is omitted. It returns whether the reset succeeded.
+
+Pick and reset return `false` for an invalid class ID or if the character layout is unavailable. Callers without
+`commands` permission get `nil` from the capability gate.
+
+When a stock `/who` result shows a playable class, `character.WhoResults()` includes `displayClass`,
+`displayClassId`, and `displayClassOffset` (a one-based byte offset into `line`). These fields are absent when
+the class is hidden or a server extension supplies the result text.
 
 ## Zone entries
 

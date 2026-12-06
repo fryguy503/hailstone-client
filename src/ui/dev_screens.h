@@ -105,6 +105,7 @@ struct AddonOfferView {
     bool autoload = false;        // managed Lua addon: activate automatically when the rules allow it
     std::vector<std::string> needs; // its requires and wants, a sentence each (docs/addons.md "Dependencies")
     std::string needed_by;        // offered because this add-on, just installed, names it ("" the player's own card)
+    bool needed_by_server = false; // needed_by is a server Find servers added, which requires it
 };
 // A suggested add-on (app/addon_suggest.h, docs/addons.md "Suggested add-ons"): the picked server has an add-on of
 // its own the player does not have.
@@ -174,6 +175,39 @@ struct AddonsView {
     std::string store_error;
     std::vector<AddonStoreItemView> store;
 };
+
+// Find servers (app/server_finder.h, docs/server-index.md), a Hailstone screen: the server index's servers, what the
+// player has of each, and Add, which makes a listing a saved server.
+struct ServerIndexAddonView {
+    std::string name;
+    bool required = false;
+    std::string state; // "installed", "missing" (ServerIndexAddon installs it), "unlisted" (nothing to install from)
+    std::string description; // from its manifest, as the add-on store shows it ("" not fetched yet)
+};
+struct ServerIndexItemView {
+    std::string id, name, host, description, discord, website; // discord, website: "" none
+    int port = 0;
+    std::string profile;   // the saved server that is this listing: its id ("" not added)
+    bool moved = false;    // that saved server was added from here and has another address now (ServerIndexMove)
+    std::vector<ServerIndexAddonView> addons;
+    int missing_required = 0; // required add-ons Add offers to install
+};
+struct ServerIndexView {
+    bool open = false;      // the client's own screen's window is shown
+    bool available = false; // the list can be fetched here (else why_off)
+    std::string why_off;
+    bool fetching = false;
+    bool loaded = false;    // an index is known (fetched or cached)
+    std::string error;      // why the last fetch gave nothing
+    std::vector<ServerIndexItemView> servers; // by name
+    std::string choice;     // the listing an action is for (its id)
+    std::string choice_arg; // ServerIndexAddon: the add-on's name; ServerIndexOpen: "discord" or "web"
+    std::string search;     // the client's own screen's search text
+};
+
+// Find servers' search: whether the listing's name, description or address holds every word of `query` (spaces
+// between words, any case). An empty query matches everything.
+bool server_index_matches(const ServerIndexItemView& item, std::string_view query);
 
 // The box set screen's (core/box_sets.h): the picked server's sets as the player edits them (each change returns
 // BoxSetsChanged, which saves them), and what its buttons hand the client.
@@ -304,6 +338,7 @@ struct LoginView {
     bool session_ticket_available = false; // the app holds a returned ticket for this login endpoint
     UpdateNotice update; // the updater's news; its buttons return the Update* actions
     AddonsView addons;   // the add-on manager's; its buttons return the Addon* actions
+    ServerIndexView server_index; // Find servers; its buttons return the ServerIndex* actions
     // This build ("0.2.0-alpha (39b3e9da)", core/build_info.h build_version()), shown small on every login screen
     // so a player can say which version they run; "" shows nothing.
     std::string version;
@@ -337,6 +372,10 @@ struct LoginView {
 // this run, Never for good on this server. AddonBrowse fetches the store's list (again with choice_on);
 // AddonStoreLook opens the install card of the store item whose source is addons.choice; AddonStart starts the
 // installed tool addons.choice. ResumeToken asks the app to consume its returned ticket for this endpoint.
+// The ServerIndex* actions are Find servers' (ServerIndexView), for the listing server_index.choice: Add saves it as
+// a server and picks it (or picks the saved one), then offers its required add-ons' install cards; Move gives its
+// saved server the index's new address; Addon opens the install card of its add-on choice_arg; Open opens its
+// choice_arg link in the system browser. ServerIndexRefresh fetches the list again.
 // BoxSetsChanged: box.sets was edited (save them); BoxPlay plays box.sets' selected set; BoxCopy copies settings
 // (box.copy_*); BoxCopyUndo undoes the last copy; BoxPasswords saves box.password for box.password_for.
 enum class LoginAction {
@@ -346,6 +385,7 @@ enum class LoginAction {
     AddonInspect, AddonInstall, AddonCancel, AddonUpdate, AddonRemove, AddonAuto, AddonFolder, AddonPage, AddonCheck,
     AddonRevoke, AddonAskAgain, AddonSuggestLook, AddonSuggestLater, AddonSuggestNever, AddonBrowse, AddonStoreLook,
     AddonStart, ResumeToken, AddonEnabled,
+    ServerIndexAdd, ServerIndexMove, ServerIndexAddon, ServerIndexAddonAll, ServerIndexOpen, ServerIndexRefresh,
     BoxSetsChanged, BoxPlay, BoxCopy, BoxCopyUndo, BoxPasswords, BoxAccountNew
 };
 
@@ -438,6 +478,12 @@ bool finish_first_start(LoginView& view, Config& config);
 // Saves the view's server (its server.ini and assets folder), lists the profiles again, picks it and names it in
 // login.profile. Nullopt (with the status set) when it cannot be written; test logins are never saved.
 std::optional<ServerProfile> store_login_settings(LoginView& view, Config& config);
+// Find servers' Add (docs/server-index.md): saves `profile`, a new server, and picks it as the last one used.
+// "" when done, else why not (and the view is as it was).
+std::string add_login_profile(LoginView& view, Config& config, const ServerProfile& profile);
+// Find servers' new address for the saved server `id` (its other settings, and the fields' other edits, stay).
+// "" when done, else why not.
+std::string move_login_profile(LoginView& view, std::string_view id, std::string_view host, int port);
 // Deletes the picked server (its folder servers/<id>/, with its assets and characters' files, goes to
 // servers/.deleted/: remove_profile()) and picks another; its saved passwords leave the keyring.
 bool delete_login_profile(LoginView& view, Config& config);
@@ -505,7 +551,8 @@ struct CharacterSelectView {
 
 enum class CharacterSelectAction { None, EnterWorld, Back, Logout, Create, Delete, ReturnHome };
 
-CharacterSelectAction character_select_screen(CharacterSelectView& view);
+using ClassColorLookup = std::function<std::optional<std::uint32_t>(std::uint32_t)>;
+CharacterSelectAction character_select_screen(CharacterSelectView& view, const ClassColorLookup& class_color = {});
 
 // ---- Character creation -------------------------------------------------
 
@@ -539,7 +586,7 @@ struct CharacterCreateView {
 enum class CharacterCreateAction { None, Create, Cancel, Appearance };
 
 // Create is returned with a name, a valid view.option and every point spent.
-CharacterCreateAction character_create_screen(CharacterCreateView& view);
+CharacterCreateAction character_create_screen(CharacterCreateView& view, const ClassColorLookup& class_color = {});
 
 // The rules of the screen, shared with the UI packs' creation windows (app/lua_ui_pregame.cpp). create_normalize keeps
 // race and class among the options and view.option on a row of them (the first of race and class when the current
@@ -719,11 +766,11 @@ struct InGameActions {
 };
 
 // Info panel (top left), chat window and spawn list.
-InGameActions in_game_overlay(InGameView& view);
+InGameActions in_game_overlay(InGameView& view, const ClassColorLookup& class_color = {});
 
 // The parts of the overlay, for screens that need only some of them.
 void hud_panel(const HudView& view, bool& show_chat, bool& show_spawns, InGameActions& actions);
-std::optional<std::string> chat_window(ChatView& view, bool* open = nullptr);
+std::optional<std::string> chat_window(ChatView& view, bool* open = nullptr, const ClassColorLookup& class_color = {});
 std::optional<std::uint32_t> spawn_list_window(SpawnListView& view, bool* open = nullptr);
 void player_window(const PlayerView& view, InGameActions& actions);
 void target_window(const TargetView& view, bool attacking, InGameActions& actions);

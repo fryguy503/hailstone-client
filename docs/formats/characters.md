@@ -379,7 +379,9 @@ All little-endian; after OpenEQ's `modern.rs`:
 - Per piece (`EQGS`: `{main flag, name, vertex count, triangle count, assignment count}`):
   - vertices `{position, normal, [v3: colour u32], uv, [v3: 8 bytes]}`;
   - triangles `{3 indices, material (−1 none), flags}`;
-  - per vertex `{count ≤ 4, 4 × {bone, weight}}` (weights normalised).
+  - per vertex `{count ≤ 4, 4 × {bone, weight}}` (weights normalised). A weight on a bone that does not exist
+    (-1) or that is not a number is skipped, not the model refused; a vertex left with none follows bone 0. A few
+    shipped models have them (MTH, I00, SHI, some armour pieces).
 - An `EQGM` puts its single piece's vertices and triangles before the bones.
 
 Stored rotations are the conjugate of the usual convention.

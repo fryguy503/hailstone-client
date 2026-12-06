@@ -3,6 +3,8 @@
 // Held items' glows (assets::MeshGlow, an extension's: docs/m2-models.md "Item models"): each glow of a drawn actor's
 // dressed mesh plays its model over and over (game::start_extra_model_effect), hanging from the bone the item is held
 // by, and is drawn as still emitters (game::EffectStills) of a particle system of its own. Not the original's.
+// An M2 creature's own emitters and ribbons are such a glow of its model (MeshGlow::spawn_bones, docs/m2-models.md
+// "Particles and ribbons"): each on its own bone, its tracks on the clip the spawn plays.
 //
 // A glow starts when its actor is first drawn with that mesh, and stops when the actor is no longer drawn or is
 // dressed again (another mesh: its glows start afresh). One whose actor is outside the view this frame
@@ -11,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,6 +28,7 @@
 #include "render/particle_renderer.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::assets { struct AnimationClip; }
 
 namespace hailstone::app {
 
@@ -35,9 +39,17 @@ public:
     // Without a renderer (the tests).
     ActorGlows() = default;
 
+    // The clip an actor is drawn playing with its whole body, its time and loop, its drawn scale, and the M2 sequence
+    // it blends out of (render::ActorRenderer::drawn_clip); false when not drawn.
+    using DrawnClip = std::function<bool(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop,
+                                         float& scale, std::optional<assets::SequenceBlend>& from)>;
+
     // Starts the glows of actors drawn with a mesh that has some, stops those of actors gone or dressed again, and
-    // advances and places the rest. `actors`: this frame's drawn actors (any; those without glows are skipped).
-    void update(float dt, std::span<const ActorEmitters::Actor> actors, const ActorEmitters::BoneWorld& bone_world);
+    // advances and places the rest. `actors`: this frame's drawn actors (any; those without glows are skipped). A glow
+    // of the spawn's own model (assets::MeshGlow::spawn_bones, an M2 creature's emitters) runs on its bones, its
+    // tracks on the M2 sequence of the clip `drawn_clip` gives; without it, such a glow shows nothing.
+    void update(float dt, std::span<const ActorEmitters::Actor> actors, const ActorEmitters::BoneWorld& bone_world,
+                const DrawnClip& drawn_clip = {});
     // The camera's view matrix, before update: the glows' billboards face it (game::EffectRun::set_view).
     void set_view(const glm::mat4& view) { view_ = view; }
     // Before the frame: uploads the textures request_textures asked for that have finished loading.

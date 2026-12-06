@@ -468,6 +468,47 @@ TEST_CASE("Layout: a server's overlay over the asset folder") {
     CHECK_THROWS(GameDir(tmp.path / "missing"));
 }
 
+TEST_CASE("Layout: overlay links read a server's file from the asset folder as the overlay's") {
+    TempDir tmp("gamelinks");
+    fs::path base = tmp.path / "base";
+    fs::path over = tmp.path / "over";
+    write(base / "spells_us.txt", "spells");
+    write(base / "Resources" / "BaseData.txt", "base data");
+    write(base / "uifiles" / "default" / "CascadeMenu.txt", "menu");
+    write(over / "resources" / "basedata.txt", "server data");
+
+    GameDir game(base);
+    // Without an overlay the links count for nothing.
+    game.set_overlay_links({{"Spells_US.txt", base / "spells_us.txt"}, {"Resources/BaseData.txt", base / "Resources" / "BaseData.txt"},
+                            {"uifiles/default/CascadeMenu.txt", base / "uifiles" / "default" / "CascadeMenu.txt"}});
+    CHECK_FALSE(game.from_overlay("spells_us.txt"));
+
+    game.set_overlay(over);
+    CHECK(game.from_overlay("SPELLS_US.TXT"));
+    CHECK(game.find("spells_us.txt") == base / "spells_us.txt");
+    CHECK(game.from_overlay("uifiles/default/cascademenu.txt"));
+    // A file of the overlay folder of the same name comes first.
+    CHECK(text(game.read("Resources/BaseData.txt")) == "server data");
+    // What the layers below give, whatever the overlay holds.
+    CHECK(game.find_below_overlay("resources/basedata.txt") == base / "Resources" / "BaseData.txt");
+    CHECK_FALSE(game.find_below_overlay("newzone.s3d"));
+
+    // Kept across a rescan; the overlay filter ([assets] player = off) applies to them as to the folder's files.
+    game.rescan();
+    CHECK(game.from_overlay("spells_us.txt"));
+    game.set_overlay_filter([](std::string_view name) { return name == "spells_us.txt"; });
+    CHECK(game.from_overlay("spells_us.txt"));
+    CHECK_FALSE(game.from_overlay("uifiles/default/cascademenu.txt"));
+    CHECK(text(game.read("uifiles/default/cascademenu.txt")) == "menu"); // the base's, as itself
+    game.set_overlay_filter({});
+
+    GameDir copy = game;
+    CHECK(copy.from_overlay("uifiles/default/cascademenu.txt"));
+    game.set_overlay_links({});
+    CHECK_FALSE(game.from_overlay("spells_us.txt"));
+    CHECK(text(game.read("spells_us.txt")) == "spells");
+}
+
 TEST_CASE("Layout: an empty GameDir for the asset-folder picker") {
     TempDir tmp("picker");
     write(tmp.path / "eqstr_us.txt", "x");

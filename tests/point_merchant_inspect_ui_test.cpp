@@ -18,6 +18,7 @@
 #include "net/item_packets.h"
 #include "net/market_packets.h"
 #include "net/packet_io.h"
+#include "ui/ui_ini.h"
 
 using namespace hailstone;
 using namespace hailstone::test;
@@ -191,6 +192,28 @@ TEST_CASE("Bazaar search: a left click with Alt inspects the row, Shift or Ctrl 
     REQUIRE(rig.until([&] { return inspects() >= 1; }));
     CHECK(inspects() == 1);
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Bazaar search class choices use class IDs in display order") {
+    std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    Rig rig(MockConfig::standard());
+    REQUIRE(rig.to_zone());
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &rig.conn;
+    ui::UiIni ini;
+    host.class_colors.load(&ini);
+    REQUIRE(host.class_colors.set(8, 0x0011ff)); // Bard, the first class after Any.
+    app::UiApi api(host);
+    Lua lua(api);
+    CHECK(lua.flag(R"lua(
+        local win = "BazaarSearchWnd"
+        local choices = hs.UI.windows.ComboInfo(win, "BZR_ClassSlotCombobox")
+        local r, g, b = hs.UI.windows.ChildColor(win, "BZR_ClassChoice1")
+        local cr, cg, cb = hs.UI.settings.ClassColor(8)
+        return #choices == 17 and r == cr and g == cg and b == cb
+            and hs.UI.windows.ChildColor(win, "BZR_ClassChoice0") == nil
+    )lua"));
 }
 
 TEST_CASE("Trader: Ctrl+Shift+click looks up the item in Bazaar Search") {

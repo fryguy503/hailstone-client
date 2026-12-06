@@ -50,6 +50,7 @@ GameDir::GameDir(const GameDir& other) {
     classic_index_ = other.classic_index_;
     classic_prefer_ = other.classic_prefer_;
     overlay_keep_ = other.overlay_keep_;
+    overlay_links_ = other.overlay_links_;
     index_ = other.index_;
 }
 
@@ -65,6 +66,7 @@ GameDir& GameDir::operator=(const GameDir& other) {
     classic_index_ = other.classic_index_;
     classic_prefer_ = other.classic_prefer_;
     overlay_keep_ = other.overlay_keep_;
+    overlay_links_ = other.overlay_links_;
     index_ = other.index_;
     return *this;
 }
@@ -80,6 +82,7 @@ GameDir::GameDir(GameDir&& other) noexcept {
     classic_index_ = std::move(other.classic_index_);
     classic_prefer_ = std::move(other.classic_prefer_);
     overlay_keep_ = std::move(other.overlay_keep_);
+    overlay_links_ = std::move(other.overlay_links_);
     index_ = std::move(other.index_);
     other.index_ = std::make_shared<const Index>();
 }
@@ -96,6 +99,7 @@ GameDir& GameDir::operator=(GameDir&& other) noexcept {
     classic_index_ = std::move(other.classic_index_);
     classic_prefer_ = std::move(other.classic_prefer_);
     overlay_keep_ = std::move(other.overlay_keep_);
+    overlay_links_ = std::move(other.overlay_links_);
     index_ = std::move(other.index_);
     other.index_ = std::make_shared<const Index>();
     return *this;
@@ -149,6 +153,11 @@ void GameDir::merge_locked() {
             *merged = *overlay_index_;
         }
     }
+    if (overlay_)
+        for (const auto& link : overlay_links_) {
+            std::string key = normalize(link.relative);
+            if (!overlay_keep_ || overlay_keep_(key)) merged->emplace(key, Indexed{link.relative, link.path, true, false});
+        }
     // emplace keeps what a higher layer put there first.
     if (classic_index_ && classic_prefer_)
         for (const auto& [key, entry] : *classic_index_)
@@ -218,6 +227,12 @@ void GameDir::set_overlay_filter(PreferRule keep) {
     merge_locked();
 }
 
+void GameDir::set_overlay_links(std::vector<OverlayLink> links) {
+    std::lock_guard lock(mutex_);
+    overlay_links_ = std::move(links);
+    merge_locked();
+}
+
 void GameDir::rescan() {
     std::filesystem::path base;
     std::optional<std::filesystem::path> overlay, classic;
@@ -264,6 +279,19 @@ std::optional<std::filesystem::path> GameDir::find_base(std::string_view relativ
     auto it = idx->find(normalize(relative));
     if (it == idx->end()) return std::nullopt;
     return it->second.path;
+}
+
+std::optional<std::filesystem::path> GameDir::find_below_overlay(std::string_view relative) const {
+    const std::string key = normalize(relative);
+    std::lock_guard lock(mutex_);
+    // merge_locked's order without the overlay.
+    if (classic_index_ && classic_prefer_ && classic_prefer_(key))
+        if (auto it = classic_index_->find(key); it != classic_index_->end()) return it->second.path;
+    if (base_index_)
+        if (auto it = base_index_->find(key); it != base_index_->end()) return it->second.path;
+    if (classic_index_)
+        if (auto it = classic_index_->find(key); it != classic_index_->end()) return it->second.path;
+    return std::nullopt;
 }
 
 bool GameDir::from_overlay(std::string_view relative) const {

@@ -17,6 +17,7 @@
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
 #include "core/log.h"
+#include "game/augments.h"
 #include "game/bank.h"
 #include "game/hot_button_menu.h"
 #include "game/quantity_dialog.h"
@@ -907,7 +908,7 @@ public:
         } else if (id == "MW_SelectedPriceLabel") {
             if (item) out.text = price_text(host, *m, *item);
         } else if (id == "MW_SelectedItem") {
-            out.decal = item && host.textures ? image(host.textures->item_icon(item->icon)) : kNone;
+            out.decal = item && host.textures ? image(host.textures->item_icon(game::item_icon(*item))) : kNone;
         } else if (id == "MW_Buy_Button") {
             out.enabled = buy_slot(*m).has_value() && m->pending == 0;
         } else if (id == "MW_Sell_Button") {
@@ -959,7 +960,7 @@ public:
                        coin_column(price, 0), game::merchant_level_text(level), ""};
             // A server's client may fill the Lvl column (the NMS patch: a spell scroll's level over the class mask).
             if (auto lvl = host.conn->server_ext().merchant_level(*host.conn, item)) r.texts[7] = *lvl;
-            if (host.textures) r.icon = host.textures->item_icon(item.icon);
+            if (host.textures) r.icon = host.textures->item_icon(game::item_icon(item));
             if (m->considered && *m->considered == mslot && !selling) data_.selected = row;
             slots_.push_back(mslot);
             data_.rows.push_back(std::move(r));

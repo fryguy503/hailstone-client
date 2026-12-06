@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "assets/actor_model_hooks.h"
+
 namespace hailstone::game {
 
 namespace {
@@ -120,6 +122,8 @@ std::string race_name(std::uint32_t race_id) {
     if (race_id >= 1 && race_id <= std::size(kRaces)) return std::string(kRaces[race_id - 1]);
     for (const auto& [id, name] : kSparseRaces)
         if (id == race_id) return std::string(name);
+    // A new race's name from the extension that gives it (assets/actor_model_hooks.h), else the number.
+    if (std::string extra = assets::extra_race_name(race_id); !extra.empty()) return extra;
     return "Race " + std::to_string(race_id);
 }
 

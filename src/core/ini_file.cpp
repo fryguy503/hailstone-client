@@ -46,7 +46,12 @@ std::string IniFile::clean_key(std::string_view key) { return clean_name(key, fa
 
 bool IniFile::load(const std::filesystem::path& path, ValueWhitespace whitespace) {
     sections_.clear();
-    core::file_writer().settle(path); // not the text from before a save still on its way
+    // Not the text from before a save still on its way: the queued text when it is known, else after the save.
+    if (auto queued = core::file_writer().queued_text(path)) {
+        parse(*queued, whitespace);
+        return true;
+    }
+    core::file_writer().settle(path);
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     std::stringstream ss;

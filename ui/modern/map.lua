@@ -510,7 +510,10 @@ local OPTS = {
   place = function(sw, sh, w, h) return sw / 2 - w / 2, sh / 2 - h / 2 end,
 }
 local function body(x, y, w, h, s)
-  if M.view == "world" then return worldBody(x, y, w, h, s) end
+  if M.view == "world" then
+    M.pressAt = nil
+    return worldBody(x, y, w, h, s)
+  end
   local _, shownZone, own = API.map.ZoneShown()
   local list = own and drawnMarkers() or NONE
   local side = ui.GetSetting("map.sidebar") ~= "0"
@@ -554,7 +557,7 @@ local function body(x, y, w, h, s)
     ui.EndPopup()
   end
   tx = tx + 26 * s
-  if toolButton("##edit", tx, y, 54 * s, s, "Edit", false, "The map toolbar (lines, labels, layers)") then
+  if toolButton("##edit", tx, y, 54 * s, s, "Edit", false, "Open the map toolbar, then click a map label to select it") then
     API.windows.Show("MapToolbarWnd", true)
   end
   if toolButton("##side", x + w - 30 * s, y, 30 * s, s, side and ">" or "<", false, side and "Hide the side panel" or "Find and markers") then
@@ -574,16 +577,27 @@ local function body(x, y, w, h, s)
   ui.SetCursorPos(mx0 - wx, my0 - wy)
   ui.InvisibleButton("##maparea", math.max(mx1 - mx0, 1), math.max(my1 - my0, 1))
   local hovered, active = not MC.Open() and ui.IsItemHovered(), not MC.Open() and ui.IsItemActive()
+  local mouseX, mouseY = ui.GetMousePos()
+  local dragging = active and ui.IsMouseDragging(ui.Mouse.Left)
+  local clicked = false
+  if own and hovered and ui.IsMouseClicked(ui.Mouse.Left) then M.pressAt = { mouseX, mouseY } end
+  if dragging then M.pressAt = nil end
+  if M.pressAt and ui.IsMouseReleased(ui.Mouse.Left) then
+    local p = M.pressAt
+    M.pressAt = nil
+    clicked = own and hovered and math.abs(mouseX - p[1]) <= 4 * s and math.abs(mouseY - p[2]) <= 4 * s
+  end
+  local editing = own and API.windows.Shown("MapToolbarWnd")
   ui.PushClipRect(mx0, my0, mx1, my1, true)
   ui.PushFont(T.font.small)
   local canvasDefault = false
   local k, midx, midy, px, py = E.Component(WINDOW,"map.canvas",componentContext,function()
     canvasDefault = true
-    return API.map.DrawZone(mx0, my0, mx1, my1, M.zoom, M.cx, M.cy, labels, hovered)
+    return API.map.DrawZone(mx0, my0, mx1, my1, M.zoom, M.cx, M.cy, labels, hovered, editing and clicked)
   end)
   ui.PopFont()
   local ccx, ccy = (mx0 + mx1) / 2, (my0 + my1) / 2
-  local mouseX, mouseY = ui.GetMousePos()
+
   local cursorX, cursorY = nil, nil
   if k and k > 0 then
     if M.follow then
@@ -611,7 +625,7 @@ local function body(x, y, w, h, s)
     if hovered then cursorX, cursorY = toMap(mouseX, mouseY) end
     -- panning
     local io = ui.GetIO()
-    if active and ui.IsMouseDragging(ui.Mouse.Left) and ((io.mouseDX or 0) ~= 0 or (io.mouseDY or 0) ~= 0) then
+    if dragging and ((io.mouseDX or 0) ~= 0 or (io.mouseDY or 0) ~= 0) then
       M.follow = false
       M.cx, M.cy = cx - (io.mouseDX or 0) / k, cy - (io.mouseDY or 0) / k
     end
@@ -629,23 +643,16 @@ local function body(x, y, w, h, s)
         M.cx, M.cy = nil, nil
       end
     end
-    if hovered and ui.IsMouseDoubleClicked(ui.Mouse.Left) then
+    if hovered and not (canvasDefault and editing) and ui.IsMouseDoubleClicked(ui.Mouse.Left) then
       M.follow = false
       M.cx, M.cy = toMap(mouseX, mouseY)
     end
-    -- the QoL tab's map clicks (docs/dev-ui.md "QoL tab"): a click on an NPC's mark targets it, Shift + click walks
-    -- to it or to the spot. A press that moves more than a few pixels is a pan, not a click. The host says no
-    -- (hs.MapClickTarget / MapWalkTo) while a switch is off, here or by the server.
-    if hovered and ui.IsMouseClicked(ui.Mouse.Left) then M.pressAt = { mouseX, mouseY } end
-    if M.pressAt and ui.IsMouseReleased(ui.Mouse.Left) then
-      local p = M.pressAt
-      M.pressAt = nil
-      if own and hovered and math.abs(mouseX - p[1]) <= 4 * s and math.abs(mouseY - p[2]) <= 4 * s then
-        if io.shift then
-          if API.map.WalkTo then API.map.WalkTo(mouseX, mouseY, false, 8 * s) end
-        elseif API.map.ClickTarget then
-          API.map.ClickTarget(mouseX, mouseY, false, 8 * s)
-        end
+    -- Outside the stock editor, ordinary clicks target NPCs and Shift + click walks.
+    if clicked and not (canvasDefault and editing) then
+      if io.shift then
+        if API.map.WalkTo then API.map.WalkTo(mouseX, mouseY, false, 8 * s) end
+      elseif API.map.ClickTarget then
+        API.map.ClickTarget(mouseX, mouseY, false, 8 * s)
       end
     end
     if own and hovered and ui.IsMouseClicked(ui.Mouse.Right) and not ui.GetIO().alt then
@@ -761,6 +768,7 @@ ui.window("Map", function()
   if not API.session.InGame() then return end
   local _, here, entry = API.map.ZoneName(true)
   if M.zoneEntry ~= entry or M.playerZone ~= here then
+    M.pressAt = nil
     M.zoneEntry, M.playerZone = entry, here
     M.zoom, M.follow, M.cx, M.cy = 1, true, nil, nil
     M.closedZone = nil
@@ -793,6 +801,7 @@ ui.window("Map", function()
     end
   end
   if not shown then
+    M.pressAt = nil
     MC.Reset()
     if M.open then
       -- The minimap draws the same map, so put your zone back until the window opens again.

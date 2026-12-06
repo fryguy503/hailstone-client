@@ -427,6 +427,8 @@ while the server has not sent the pet's buffs as a target's.
 | `Buff[n]` | `buff` | the buff in pet window slot n (1-based); NULL for an empty slot |
 | `Buff[name]` | int | the slot of the first buff whose name starts with the text |
 | `BuffDuration[n\|name]` | `timestamp` | time left on that buff; NULL for none or a permanent one |
+| `Target` | `spawn` | the spawn the pet is attacking; NULL when it has none |
+| `Combat` | bool | TRUE while the pet has a target (`Target` is not NULL) |
 
 ### raid and raidmember
 

@@ -1633,6 +1633,25 @@ TEST_CASE("TLO: Me.Pet and Pet read the pet window's buffs, targeted or not") {
     CHECK(f.p("${Pet.ID} ${Me.Pet.ID} ${Debuff[pet].Count}") == "NULL 14 4");
 }
 
+TEST_CASE("TLO: Me.Pet.Target is the spawn the focused pet attacks; Combat is whether it has one") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    // No pet: NULL.
+    CHECK(f.p("${Me.Pet.Target} ${Pet.Target.ID} ${Me.Pet.Combat}") == "NULL NULL NULL");
+    f.world.add(14, "Tester`s_pet", true, 40, game::server_to_world({5, 5, 0}));
+    f.world.add(30, "a_rat", true, 5, game::server_to_world({8, 8, 0}));
+    A::world(*f.world.conn).spawns[14].pet_owner_id = 1;
+    A::pets(*f.world.conn).focused = 14;
+    // A pet without a target: NULL.
+    CHECK(f.p("${Me.Pet.Target} ${Me.Pet.Target.ID} ${Me.Pet.Combat}") == "NULL NULL FALSE");
+    // With a target: that spawn, and in combat.
+    A::pets(*f.world.conn).pet_target = 30;
+    CHECK(f.p("${Me.Pet.Target.ID} ${Pet.Target.Name} ${Pet.Combat}") == "30 a_rat TRUE");
+    // A target that no longer exists: NULL, and out of combat.
+    A::pets(*f.world.conn).pet_target = 99;
+    CHECK(f.p("${Me.Pet.Target} ${Me.Pet.Combat}") == "NULL FALSE");
+}
+
 TEST_CASE("TLO: Me.Bank, the bank's coin, and InvSlot") {
     Fixture f;
     using A = net::GameConnectionTestAccess;

@@ -75,6 +75,28 @@ std::string base_name(std::string n) {
     return n;
 }
 
+std::uint32_t nearest_raid_assist_target(const game::WorldState& world,
+                                         const std::array<std::uint32_t, 4>& assist_targets) {
+    const auto* player = world.player();
+    if (!player) return 0;
+    std::uint32_t nearest = 0;
+    float best_distance = 1'000'000.0f;
+    // RoF2 @0x55e8b0 checks raid slots in order and uses horizontal Manhattan distance, keeping the first tie.
+    for (std::size_t slot = 1; slot < assist_targets.size(); ++slot) {
+        const auto id = assist_targets[slot];
+        if (!id) continue;
+        const auto target = world.spawns.find(id);
+        if (target == world.spawns.end()) continue;
+        const auto delta = target->second.position - player->position;
+        const float distance = std::abs(delta.x) + std::abs(delta.y);
+        if (distance < best_distance) {
+            best_distance = distance;
+            nearest = id;
+        }
+    }
+    return nearest;
+}
+
 // "short.Name" (UCS senders and ignore entries) -> "Name".
 std::string after_last_dot(const std::string& s) {
     auto dot = s.rfind('.');
@@ -1398,6 +1420,21 @@ void GameConnection::assist_command(const std::string& args) {
         social_.attack_on_assist = args == on;
         return system(social_.attack_on_assist ? 13263 : 13264);
     }
+    if (!args.empty() && has_gates_of_discord()) {
+        std::uint32_t target = 0;
+        if (iequals(args, strings_.has(8786) ? fmt_eq(strings_, 8786) : "group")) {
+            const auto id = leadership_.assist_targets[0];
+            if (world_.spawns.contains(id)) target = id;
+        } else if (iequals(args, strings_.has(8787) ? fmt_eq(strings_, 8787) : "raid")) {
+            target = nearest_raid_assist_target(world_, leadership_.assist_targets);
+        }
+        // Both modes send the assist's target to the zone for validation, then the normal OP_Assist reply selects it.
+        // Keep the player-name fallback when the slot is empty or the cached spawn has not loaded.
+        if (target) {
+            send_zone(encode_assist(target, /*group=*/true));
+            return;
+        }
+    }
     std::uint32_t who = 0;
     if (args.empty()) {
         if (world_.target_id == 0 || !world_.spawns.count(world_.target_id)) {
@@ -1554,10 +1591,9 @@ void GameConnection::change_chat_filter(int filter, std::int32_t value) {
     set_chat_filter(filter, value);
     // The original writes eqclient.ini [Options]; here the character's chat.ini (the asset folder is only read).
     std::filesystem::path chat_ini = own_files().chat_ini();
-    if (!chat_ini.empty() &&
-        !save_chat_setting(chat_ini, "Options", game::ChatFilters::ini_key(filter),
-                           std::to_string(chat_filters_.settings[static_cast<std::size_t>(filter)])))
-        log::warn("cannot write {}", chat_ini.string());
+    if (!chat_ini.empty())
+        save_chat_setting(chat_ini, "Options", game::ChatFilters::ini_key(filter),
+                          std::to_string(chat_filters_.settings[static_cast<std::size_t>(filter)]));
     send_server_filter();
 }
 
@@ -1834,8 +1870,7 @@ void GameConnection::set_autosplit(bool checked, std::uint32_t message, std::uin
     const SpawnAppearance appearance{static_cast<std::uint16_t>(world_.player_id), 28, checked ? 1u : 0u};
     if (!send_zone(encode(appearance))) return;
     const auto path = own_files().options_ini();
-    if (!save_chat_setting(path, kAutosplitSection, kAutosplitKey, checked ? "1" : "0"))
-        log::warn("cannot write {}", path.string());
+    save_chat_setting(path, kAutosplitSection, kAutosplitKey, checked ? "1" : "0");
 }
 
 bool GameConnection::set_character_setting(std::string_view name, int value) {
@@ -2865,9 +2900,20 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
         if (auto r = decode_who_response(p)) {
             // A server's client may replace the whole reply with its own lines (the NMS patch: 0x10198eb0).
             auto ext_lines = server_ext().who_lines(*this, *r);
-            auto lines = ext_lines ? std::move(*ext_lines) : game::format_who_response(*r, strings_, false);
-            for (auto& line : lines)
-                chat(ChatEvent::Kind::System, std::move(line), 0, 281); // the Who filter
+            if (ext_lines) {
+                for (auto& line : *ext_lines)
+                    chat(ChatEvent::Kind::System, std::move(line), 0, 281); // the Who filter
+            } else {
+                std::vector<std::optional<WhoClassSpan>> class_spans;
+                auto lines = game::format_who_response(*r, strings_, false, &class_spans);
+                for (std::size_t i = 0; i < lines.size(); ++i) {
+                    ChatPresentation presentation;
+                    presentation.who_class = class_spans[i];
+                    chat(ChatEvent::Kind::System, std::move(lines[i]), 0, 281, {}, std::nullopt, true, false, 0,
+                         std::move(presentation));
+                }
+            }
+            last_who_used_extension_ = ext_lines.has_value();
             last_who_ = std::move(*r);
             ++who_count_;
         } else {

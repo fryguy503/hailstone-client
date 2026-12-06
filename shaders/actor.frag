@@ -7,6 +7,7 @@
 #include "weather.glsl"
 #include "preview_alpha.glsl"
 #include "zone_surface.glsl"
+#include "actor_lava.glsl"
 
 layout(push_constant) uniform Push {
     mat4 view_proj;
@@ -33,7 +34,7 @@ layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zon
 // render/scene_lighting.h SceneLighting.
 struct ActorSurface {
     vec4 params; // shininess, gloss, environment strength, coverage UV scale
-    uvec4 slots; // native normal, octahedral environment, flags, coverage/second diffuse/banner cloth tint
+    uvec4 slots; // native normal, environment/Lava2 normal, flags, coverage/second diffuse/banner cloth tint
     vec4 slide; // authored colour and alpha UV velocities
     vec4 tint;  // flags 256: an M2 batch's colour and alpha this frame
     vec4 uv_u;  // flags 256: its texture coordinates' transform, row by row
@@ -63,29 +64,46 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 #define MOTION_SET 1
 #include "motion.glsl"
 
-// Native packed maps share the zone sampler's RG normal, B illumination and A gloss channels.
-vec3 armor_normal_vector(vec3 n, vec3 m) {
+bool actor_surface_frame(vec3 n, out vec3 t, out vec3 b) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
     vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
     // The mesh's own frame where its triangle has one (assets::add_character_tangents); else the screen derivatives'.
-    vec3 vt, vb;
-    if (tangent_frame(n, v_tangent, vt, vb)) return vt * m.x + vb * m.y + n * m.z;
+    if (tangent_frame(n, v_tangent, t, b)) return true;
     vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
-    vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
-    vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+    t = dp2perp * duv1.x + dp1perp * duv2.x;
+    b = dp2perp * duv1.y + dp1perp * duv2.y;
     float scale = max(dot(t, t), dot(b, b));
-    // No tangent frame (collapsed UVs, a helper pixel): the surface's own normal. Not n * m.z, which a map's
-    // negative z (lava's dark blue, an RGB map's low blue) would turn to face away.
-    if (!(scale > 1e-20)) return n;
-    float inv = inversesqrt(scale) * frame_side(dp1, dp2, n); // lighting.glsl: +u, +v under Vulkan's window y
-    vec3 mapped = t * inv * m.x + b * inv * m.y + n * m.z;
-    return mapped;
+    if (!(scale > 1e-20)) return false;
+    float inv = inversesqrt(scale) * frame_side(dp1, dp2, n); // +u, +v under Vulkan's window y
+    t *= inv;
+    b *= inv;
+    return true;
 }
 
-vec3 armor_normal(vec3 n, vec4 texel, bool packed_channels) {
-    vec3 mapped = armor_normal_vector(n, zone_surface_normal(texel, packed_channels));
+vec3 armor_normal_vector(vec3 n, vec3 m) {
+    vec3 t, b;
+    // No tangent frame (collapsed UVs, a helper pixel): the surface's own normal. Not n * m.z, which a map's
+    // negative z (lava's dark blue, an RGB map's low blue) would turn to face away.
+    if (!actor_surface_frame(n, t, b)) return n;
+    return t * m.x + b * m.y + n * m.z;
+}
+
+// In Lava2, Normal0 stores the body normal's RG, B illumination and A gloss with Z fixed to 0.8.
+vec3 armor_normal(vec3 n, vec4 texel, bool packed_channels, bool lava2) {
+    vec3 tangent_normal = zone_surface_normal(texel, packed_channels);
+    if (lava2) tangent_normal.z = 0.8;
+    vec3 mapped = armor_normal_vector(n, tangent_normal);
     float len = length(mapped);
     return len > 1e-6 ? mapped / len : n;
+}
+
+float lava2_light(vec3 n, vec3 world_light, vec3 molten_normal) {
+    vec3 t, b;
+    vec3 tangent_light = vec3(0.0, 0.0, dot(n, world_light));
+    if (actor_surface_frame(n, t, b)) tangent_light.xy = vec2(dot(t, world_light), dot(b, world_light));
+    float len = length(tangent_light);
+    if (len > 1e-6) tangent_light /= len;
+    return actor_lava2_light(molten_normal, tangent_light);
 }
 
 vec2 armor_environment_uv(vec3 d) {
@@ -140,6 +158,8 @@ void main() {
     ActorSurface surface = lighting.surfaces[material & 4095u];
     bool waterfall = (surface.slots.z & 32u) != 0u;
     bool lava = (surface.slots.z & 64u) != 0u;
+    bool lava2 = (surface.slots.z & 1024u) != 0u;
+    bool molten = lava2 && surface.slots.w != 0u;
     bool animated = (surface.slots.z & 256u) != 0u;
     vec2 color_uv = waterfall || lava ? v_uv + surface.slide.xy * lighting.time.w : v_uv;
     if (animated) color_uv = vec2(dot(surface.uv_u.xyz, vec3(v_uv, 1.0)), dot(surface.uv_v.xyz, vec3(v_uv, 1.0)));
@@ -148,7 +168,7 @@ void main() {
     if (waterfall) tex.a = texture(textures[colour_slot], v_uv + surface.slide.zw * lighting.time.w).a;
     if (animated) tex *= surface.tint;
     float lava_alpha = tex.a;
-    if (lava) tex.a = 1.0;
+    if (lava || lava2) tex.a = 1.0;
     if ((surface.slots.z & 16u) != 0u)
         tex.rgb = surface_coverage_color(tex.rgb, texture(textures[surface.slots.w], v_uv * surface.params.w).rgb);
     float out_alpha;
@@ -158,7 +178,10 @@ void main() {
     float test_alpha = pc.fog.z > 0.0
         ? tex.a * (1.0 + max(textureQueryLod(textures[colour_slot], v_uv).x, 0.0) * 0.25)
         : tex.a;
-    if (!alpha_test(test_alpha, pc.fog.z, pc.fog.w, out_alpha)) discard;
+    // An M2 batch's alpha key is times its alpha (CM2SceneRender::SetupMaterial @0x0081FE90), so a cut-out keeps its
+    // shape as it fades.
+    float alpha_ref = animated ? pc.fog.z * surface.tint.a : pc.fog.z;
+    if (!alpha_test(test_alpha, alpha_ref, pc.fog.w, out_alpha)) discard;
 #ifdef HAILSTONE_PREVIEW
     // Alpha-to-coverage accepts some samples; their stored alpha must be 1 so resolving does not square coverage.
     // This separate shader variant never combines SampleMask with fixed-function alpha-to-coverage.
@@ -191,6 +214,14 @@ void main() {
     if (lava && surface.slots.x != 0u)
         lava_normal = 2.0 * (texture(textures[surface.slots.x], color_uv).rgb +
                              texture(textures[surface.slots.x], secondary_uv).rgb) - 2.0;
+    vec3 molten_color = vec3(0.0);
+    vec3 molten_normal = vec3(0.0, 0.0, 1.0);
+    if (molten) {
+        vec4 molten_uv = actor_lava2_uvs(v_uv, surface.slide, lighting.time.w);
+        molten_color = texture(textures[surface.slots.w], molten_uv.xy).rgb * tint;
+        if (surface.slots.y != 0u)
+            molten_normal = actor_lava2_normal(texture(textures[surface.slots.y], molten_uv.zw).rg);
+    }
     vec3 color;
     if (unlit) {
         // AddAlpha's authored SELECTARG1 texture colour is independent of scene light, including in previews.
@@ -203,7 +234,7 @@ void main() {
         float len = length(v_normal);
         vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
         // Native armor maps take precedence over the pack; the surface's normal still places the shadows.
-        vec3 sn = surface.slots.x != 0u ? armor_normal(n, native_surface, packed_channels)
+        vec3 sn = surface.slots.x != 0u ? armor_normal(n, native_surface, packed_channels, lava2)
             : (normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n);
         if (lava && surface.slots.x != 0u) {
             vec3 moving_normal = armor_normal_vector(n, lava_normal);
@@ -260,6 +291,9 @@ void main() {
             }
         }
         if (glowing) shaded += zone_surface_glow(to_linear(base), native_surface.b, true);
+        if (molten)
+            shaded = actor_lava2_color(shaded, to_linear(molten_color), lava_alpha,
+                                       lava2_light(n, lighting.to_light.xyz, molten_normal));
         color = fogged ? actor_haze(shaded) : shaded;
         if (!kAdditive)
             color += underwater_shafts(water_map, lighting.cover, lighting.cover_params, lighting.camera.xyz, v_world,
@@ -271,6 +305,7 @@ void main() {
         // the walls round it; v_light shapes the body.
         float len = length(v_normal);
         vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
+        vec3 sn = lava2 && surface.slots.x != 0u ? armor_normal(n, native_surface, packed_channels, true) : n;
         vec3 baked = vec3(0.0);
         float share = 1.0;
         if (lighting.probe.w > 0.5) {
@@ -279,8 +314,8 @@ void main() {
         }
         vec3 dn = lighting.direction.xyz;
         vec3 light = baked + lighting.special_ambient.rgb +
-                     share * (lighting.ambient.rgb + lighting.bounce.rgb * max(dot(n, dn), 0.0) +
-                              lighting.directional.rgb * max(dot(n, -dn), 0.0));
+                     share * (lighting.ambient.rgb + lighting.bounce.rgb * max(dot(sn, dn), 0.0) +
+                              lighting.directional.rgb * max(dot(sn, -dn), 0.0));
         light = clamp(light, vec3(0.25), vec3(1.0)); // render::kClassicActorFloor
         color = min(base * light * v_light, vec3(1.0));
         if (lava) {
@@ -289,6 +324,8 @@ void main() {
                                         lava_secondary, lava_alpha, bump);
         }
         if (glowing) color += zone_surface_glow(base, native_surface.b, false);
+        if (molten)
+            color = actor_lava2_color(color, molten_color, lava_alpha, lava2_light(n, -dn, molten_normal));
         color = actor_classic_fog(color);
     }
     // An M2 add with alpha (blend 4): the additive pass adds whole, so its alpha scales it here.

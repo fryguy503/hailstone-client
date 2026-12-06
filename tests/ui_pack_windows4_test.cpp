@@ -1520,6 +1520,84 @@ TEST_CASE("UI packs (modern): the Options window's Textures section picks the te
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("UI packs: Options Colors opens the class picker and resets the palette") {
+    for (const std::string pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("ui_pack_class_colors");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack,
+                 fs::copy_options::recursive);
+        ImGuiContext* prior_context = ImGui::GetCurrentContext();
+        auto destroy_context = [prior_context](ImGuiContext* context) {
+            ImGui::DestroyContext(context);
+            ImGui::SetCurrentContext(prior_context);
+        };
+        std::unique_ptr<ImGuiContext, decltype(destroy_context)> ctx(ImGui::CreateContext(), destroy_context);
+        ImGui::SetCurrentContext(ctx.get());
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        Session s(dir, pack);
+        REQUIRE(s.lua.set_setting("options.section", "Colors"));
+        lua_State* L = s.lua.state();
+        REQUIRE(luaL_dostring(L, R"lua(
+            points = {}
+            local button, drawText = ui.Button, ui.DrawText
+            local function wanted(label)
+                return label == "Warrior" or label == "Reset Class Colors"
+            end
+            ui.Button = function(label, ...)
+                local clicked = button(label, ...)
+                if wanted(label) then
+                    local x0, y0, x1, y1 = ui.GetItemRect()
+                    points[label] = { (x0 + x1) / 2, (y0 + y1) / 2 }
+                end
+                return clicked
+            end
+            ui.DrawText = function(x, y, r, g, b, a, label, ...)
+                if wanted(label) then
+                    local w, h = ui.CalcTextSize(label)
+                    points[label] = { x + w / 2, y + h / 2 }
+                end
+                return drawText(x, y, r, g, b, a, label, ...)
+            end
+        )lua") == LUA_OK);
+        s.api.show("OptionsWindow", true);
+        s.frames(4);
+
+        auto click = [&](const char* label) {
+            lua_getglobal(L, "points");
+            lua_getfield(L, -1, label);
+            REQUIRE_MESSAGE(lua_istable(L, -1), label);
+            lua_rawgeti(L, -1, 1);
+            lua_rawgeti(L, -2, 2);
+            io.AddMousePosEvent(static_cast<float>(lua_tonumber(L, -2)), static_cast<float>(lua_tonumber(L, -1)));
+            lua_pop(L, 4);
+            s.frames(1);
+            io.AddMouseButtonEvent(0, true);
+            s.frames(1);
+            io.AddMouseButtonEvent(0, false);
+            s.frames(3);
+        };
+        click("Warrior");
+        REQUIRE(s.api.shown("ColorPickerWnd"));
+        REQUIRE(s.host.color_pick);
+        CHECK(s.host.color_pick->rgb == 0xdba774u);
+        REQUIRE(s.api.click_child("ColorPickerWnd", "CPW_TC14Button"));
+        REQUIRE(s.api.click_child("ColorPickerWnd", "CPW_Accept_Button"));
+        CHECK(s.host.class_colors.color(1) == 0u);
+        if (pack == "gamepad") {
+            s.frames(3);
+            io.AddMouseWheelEvent(0, -20);
+            s.frames(3);
+        }
+        click("Reset Class Colors");
+        CHECK(s.host.class_colors.color(1) == 0xdba774u);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+}
+
 TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and respects addon contributions to name plates") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(std::string(pack));

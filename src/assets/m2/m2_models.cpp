@@ -203,6 +203,7 @@ struct ItemIndex {
     std::optional<std::filesystem::path> folder;
     std::map<std::uint32_t, EqItemModelOverride> entries;
     std::map<std::int32_t, ItemLook> item_visuals; // item_visuals.txt's [itemdbc <n>] blocks
+    float item_scale = kM2ItemToEqScale;            // assets.txt's (PackAssets::item_scale)
 
     mutable std::mutex mutex;
     // Each number's look (its itemdbc's, its own keys over it), as asked for.
@@ -217,6 +218,24 @@ struct ItemIndex {
 
 std::mutex item_index_mutex;
 std::shared_ptr<const ItemIndex> item_index_now;
+
+// Looks tried in game (m2_try_item_look), by their numbers from kFirstTriedItemModel up: kept whatever pack is set.
+std::mutex tried_items_mutex;
+std::map<std::uint32_t, EqItemModelOverride> tried_items;
+std::uint32_t next_tried_item = kFirstTriedItemModel;
+
+// IT<number>'s block: the pack's, else a look tried in game; nullopt for neither.
+std::optional<EqItemModelOverride> entry_of(const ItemIndex& index, std::uint32_t number) {
+    if (const auto it = index.entries.find(number); it != index.entries.end()) return it->second;
+    if (number < kFirstTriedItemModel) return std::nullopt;
+    std::lock_guard lock(tried_items_mutex);
+    if (const auto it = tried_items.find(number); it != tried_items.end()) return it->second;
+    return std::nullopt;
+}
+bool any_tried_items() {
+    std::lock_guard lock(tried_items_mutex);
+    return !tried_items.empty();
+}
 
 // The index for the pack in use, made again each time the pack is set (TextureOverrides::generation).
 std::shared_ptr<const ItemIndex> item_index() {
@@ -274,6 +293,9 @@ std::shared_ptr<const ItemIndex> item_index() {
     if (assets.mpq.empty()) log::info("archive folder: none (the texture pack's m2/assets.txt names no mpq)");
     else log::info("archive folder: {} (the texture pack's m2/assets.txt)", path_utf8(assets.mpq));
     set_mpq_folder(assets.mpq, assets.mpq_locale);
+    index->item_scale = assets.item_scale;
+    if (assets.item_scale != kM2ItemToEqScale)
+        log::info("m2/: item models drawn {} times their size (item_scale)", assets.item_scale);
     item_index_now = index;
     return index;
 }
@@ -300,13 +322,13 @@ std::shared_ptr<const ItemDbcTables> item_tables(const ItemIndex& index) {
 // IT<number>'s look: its block's itemdbc's (item_visuals.txt's block, else the archive folder's tables), its own keys
 // over it; null when the pack has no block for it.
 std::shared_ptr<const ItemLook> item_look_of(const ItemIndex& index, std::uint32_t number) {
-    const auto it = index.entries.find(number);
-    if (it == index.entries.end()) return nullptr;
+    const auto block = entry_of(index, number);
+    if (!block) return nullptr;
     {
         std::lock_guard lock(index.mutex);
         if (const auto l = index.looks.find(number); l != index.looks.end()) return l->second;
     }
-    const EqItemModelOverride& o = it->second;
+    const EqItemModelOverride& o = *block;
     ItemLook base;
     if (o.itemdbc != 0) {
         if (const auto v = index.item_visuals.find(o.itemdbc); v != index.item_visuals.end()) {
@@ -373,10 +395,12 @@ std::optional<ItemM2> item_m2(const std::string& name, const std::optional<std::
     return ItemM2{std::move(*bytes), std::move(skin), path_utf8(path->filename())};
 }
 
-// How `o` places its model: scale, roll, tilt, turn, then the offset.
-M2Ref placement_of(const EqItemModelOverride& o) {
+// How `o` places its model: scale, roll, tilt, turn, then the offset. `item_scale`: the M2 items' size over EQ's
+// (kM2ItemToEqScale, or the pack's item_scale) for a model drawn as an M2, times the block's own; 1 for the game's own
+// model (a block that only puts glows on it).
+M2Ref placement_of(const EqItemModelOverride& o, float item_scale = 1.0f) {
     M2Ref place;
-    place.scale = o.scale;
+    place.scale = o.scale * item_scale;
     place.turn = o.turn;
     place.roll = o.roll;
     place.tilt = o.tilt;
@@ -409,7 +433,7 @@ std::shared_ptr<const Mesh> item_mesh_of(std::uint32_t number) {
         if (auto m2 = item_m2(look->m2model, index->folder, &why))
             if (auto mesh =
                     mesh_of(m2->m2, m2->skin, m2->where, &why, look->m2texture, look->own_effects.value_or(true))) {
-                place_by_ref(*mesh, placement_of(index->entries.at(number)));
+                place_by_ref(*mesh, placement_of(*entry_of(*index, number), index->item_scale));
                 mesh->name = "IT" + std::to_string(number);
                 made = std::make_shared<const Mesh>(std::move(*mesh));
             }
@@ -459,7 +483,8 @@ std::shared_ptr<const std::vector<ItemGlow>> item_glows_of(std::uint32_t number)
         }
         if (!model) log::warn("m2/eq_item_model_overrides.txt: [model {}]: no glows: {}", number, why);
     }
-    const M2Ref place = placement_of(index->entries.at(number));
+    const M2Ref place =
+        placement_of(*entry_of(*index, number), look->m2model.empty() ? 1.0f : index->item_scale);
     const glm::mat4 placed = placement_matrix(place);
     auto glows = std::make_shared<std::vector<ItemGlow>>();
     if (own_parts && model && skin && m2_has_item_effects(*model, *skin)) {
@@ -871,8 +896,12 @@ PackAssets parse_pack_assets(std::string_view text, const std::filesystem::path&
             out.mpq = folder.is_absolute() ? folder : pack / folder;
         } else if (key == "mpq_locale") {
             out.mpq_locale = std::string(value);
+        } else if (key == "item_scale") {
+            const auto v = finite_float_from_text<float>(value);
+            if (v && *v > 0.0f) out.item_scale = *v;
+            else problem("item_scale is a number above 0");
         } else {
-            problem("'" + key + "' is not a key here (mpq, mpq_locale)");
+            problem("'" + key + "' is not a key here (mpq, mpq_locale, item_scale)");
         }
     }
     return out;
@@ -972,7 +1001,7 @@ void item_texture_missed(std::string_view name, const std::string& why) {
 std::optional<std::vector<std::byte>> m2_item_file(std::string_view name) {
     if (!lower(name).ends_with(".blp")) return std::nullopt;
     const auto index = item_index();
-    if (index->entries.empty()) {
+    if (index->entries.empty() && !any_tried_items()) {
         const std::filesystem::path pack = texture_overrides().folder();
         const std::string in_use = pack.empty() ? "none: display.texture_folder is empty" : path_utf8(pack);
         item_texture_missed(name, "the texture pack in use (" + in_use +
@@ -1009,6 +1038,41 @@ std::optional<std::vector<std::byte>> m2_item_file(std::string_view name) {
     }
     item_texture_missed(name, why);
     return std::nullopt;
+}
+
+std::uint32_t m2_try_item_look(std::string_view keys, std::string* why) {
+    // The keys as a block of a number of the tried range, read as the file's are.
+    std::uint32_t number = 0;
+    {
+        std::lock_guard lock(tried_items_mutex);
+        if (next_tried_item < kFirstTriedItemModel) {
+            if (why) *why = "no numbers left for tried looks";
+            return 0;
+        }
+        number = next_tried_item;
+    }
+    std::vector<std::string> problems;
+    const std::string text = "[model " + std::to_string(number) + "]\n" + std::string(keys) + "\n";
+    auto blocks = parse_eq_item_model_overrides(text, &problems);
+    if (!problems.empty() || blocks.size() != 1) {
+        if (why) *why = problems.empty() ? "nothing to draw" : problems.front();
+        return 0;
+    }
+    {
+        std::lock_guard lock(tried_items_mutex);
+        if (number != next_tried_item) { // another try took it meanwhile
+            number = next_tried_item;
+            blocks[0].number = static_cast<std::int32_t>(number);
+        }
+        tried_items.emplace(number, std::move(blocks[0]));
+        ++next_tried_item;
+    }
+    // Read now, so a look that does not draw says so (item_mesh_of logs the reason).
+    if (!item_mesh_of(number)) {
+        if (why) *why = "its model did not read (the log says why)";
+        return 0;
+    }
+    return number;
 }
 
 HeldKind m2_held_kind(std::uint32_t number) {
@@ -1126,7 +1190,8 @@ bool register_m2_models() {
         register_model_loader(".m2", load_m2_file) && register_model_loader(".m2ref", load_m2ref_file) &&
         register_zone_hook(m2_zone_hook) &&
         register_item_model_source(
-            ItemModelSource{m2_item_model, m2_item_file, m2_held_kind, m2_has_item_model, m2_item_glows});
+            ItemModelSource{m2_item_model, m2_item_file, m2_held_kind, m2_has_item_model, m2_item_glows,
+                            m2_try_item_look});
 
     return registered;
 }

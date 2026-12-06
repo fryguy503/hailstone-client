@@ -279,6 +279,7 @@ TEST_CASE("who: OP_WhoAllResponse decodes and formats like HandleWhoAllResponse"
     b.format = 5024;
     b.name = "Anon";
     b.flags = 1; // AFK
+    b.class_ = a.class_; // The format controls which data the line reveals.
     r.entries = {a, b};
     auto p = encode(r);
     auto d = decode_who_response(p);
@@ -296,20 +297,43 @@ TEST_CASE("who: OP_WhoAllResponse decodes and formats like HandleWhoAllResponse"
     CHECK(u32_at(bytes, 0x3c) == 2);
 
     auto s = test_strings();
-    auto lines = game::format_who_response(*d, s, false);
+    std::vector<std::optional<WhoClassSpan>> class_spans;
+    auto lines = game::format_who_response(*d, s, false, &class_spans);
     REQUIRE(lines.size() == 5);
     CHECK(lines[0] == "Players in EverQuest:");
     CHECK(lines[2].rfind("* GM * [30 Cleric] Bob (Human) <Knights> ZONE: ", 0) == 0);
     CHECK(lines[3] == " AFK [ANONYMOUS] Anon ");
     CHECK(lines[4] == "There are 2 players in EverQuest.");
+    REQUIRE(class_spans.size() == lines.size());
+    REQUIRE(class_spans[2]);
+    CHECK(class_spans[2]->class_id == 2);
+    CHECK(lines[2].substr(class_spans[2]->offset, class_spans[2]->length) == "Cleric");
+    CHECK_FALSE(class_spans[0]);
+    CHECK_FALSE(class_spans[1]);
+    CHECK_FALSE(class_spans[3]);
+    CHECK_FALSE(class_spans[4]);
     // Above level 50 the class column carries the level title (0x44d420).
     d->entries[0].level = 51;
     CHECK(game::format_who_response(*d, s, false)[2].find("[51 Vicar (Cleric)]") != std::string::npos);
     d->entries[0].level = 30;
     // NMS multiclass: the class field is a bit mask.
     d->entries[0].class_ = (1u << 0) | (1u << 1); // warrior + cleric
-    auto multi = game::format_who_response(*d, s, true);
+    auto multi = game::format_who_response(*d, s, true, &class_spans);
     CHECK(multi[2].find("[30 WAR/CLR]") != std::string::npos);
+    CHECK_FALSE(class_spans[2]);
+
+    // Localized templates can put an identical label in another field or omit the class.
+    d->entries[0].class_ = 2;
+    d->entries[0].guild = "Cleric";
+    s.set(5025, "%6 [%3] %4");
+    lines = game::format_who_response(*d, s, false, &class_spans);
+    CHECK(lines[2] == "Cleric [Cleric] Bob");
+    REQUIRE(class_spans[2]);
+    CHECK(class_spans[2]->offset == 8);
+    s.set(5025, "%6 %4");
+    lines = game::format_who_response(*d, s, false, &class_spans);
+    CHECK(lines[2] == "Cleric Bob");
+    CHECK_FALSE(class_spans[2]);
 }
 
 TEST_CASE("random: Cmd_random's numbers") {

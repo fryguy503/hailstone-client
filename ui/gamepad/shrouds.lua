@@ -93,7 +93,10 @@ local function picker(screen, title, accept, close)
           if not v then return end
           local p = T.px(12)
           T.textIn(rx0 + p, ry0, rx1 - p, ry1, T.fit(v[1] or "", (rx1 - rx0) * 0.7), C.text, 0)
-          if v[2] then T.textIn(rx0, ry0, rx1 - p, ry1, v[2], C.dim, 1) end
+          if v[2] then
+            local color = v.colors and v.colors[2] or C.dim
+            T.textIn(rx0, ry0, rx1 - p, ry1, v[2], color, 1)
+          end
         end,
         id ~= "Stats" and function(i)
           API.windows.ListClick(screen, id, i - 1, "left")

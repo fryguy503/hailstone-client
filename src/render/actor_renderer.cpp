@@ -11,6 +11,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/actor_model_hooks.h"
+#include "assets/m2/m2.h"
 #include "assets/mesh_tangents.h"
 #include "assets/texture.h"
 #include "core/frame_sections.h"
@@ -318,6 +320,9 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     looks_.clear();
     claims_.reset();
     by_code_.clear();
+    by_look_.clear();
+    by_spawn_.clear();
+    item_swaps_.clear();
     prepared_.clear();
     prepared_ids_.clear();
     last_draws_.clear();
@@ -538,7 +543,8 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
         if (!m.tint_layer.empty()) pp.texture2 = TextureRef{m.tint_layer, false, TextureUse::Color, std::nullopt};
         pp.normal = {m.frames.front(), false, TextureUse::Data, assets::TextureMap::Normal};
         pp.rough = {m.frames.front(), false, TextureUse::Data, assets::TextureMap::Roughness};
-        const bool lava = actor_lava_surface(m.eqg_shader); // Lava2 too, as material_state keeps its layers' alpha
+        const bool lava = actor_lava_surface(m.eqg_shader);
+        const bool lava2 = m.eqg_shader == assets::EqgShader::Lava2;
         const bool banner = m.banner_base_tint != 0;
         part.native_surface = has_actor_surface(m.effect) || m.eqg_shader == assets::EqgShader::WaterFall || lava ||
                               banner || m.animation || m.additive_by_alpha;
@@ -549,12 +555,12 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
                 part.animation = m.animation;
             }
             if (m.additive_by_alpha) part.surface.slots.z |= kActorSurfaceAlphaAdd;
-            pp.packed_normal = m.effect.packed_normal;
-            pp.glow = m.effect.glow;
+            pp.packed_normal = m.effect.packed_normal || lava2;
+            pp.glow = m.effect.glow || lava2;
             if (!m.effect.normal_map.empty())
                 pp.native_normal = TextureRef{m.effect.normal_map, false, TextureUse::Data, std::nullopt};
-            if (m.effect.reflective && !m.effect.textures.empty() && !m.effect.textures[0].empty())
-                pp.environment = TextureRef{m.effect.textures[0], false, TextureUse::Color, std::nullopt, true};
+            if (!lava2 && m.effect.reflective && !m.effect.textures.empty() && !m.effect.textures[0].empty())
+                pp.auxiliary_surface = TextureRef{m.effect.textures[0], false, TextureUse::Color, std::nullopt, true};
             if (banner) {
                 part.surface.slots.z |= kActorSurfaceBanner;
                 part.surface.slots.w = m.banner_base_tint;
@@ -563,11 +569,13 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
             }
             if (m.eqg_shader == assets::EqgShader::WaterFall) part.surface.slots.z |= kActorSurfaceWaterFall;
             if (lava) {
-                part.surface.slots.z |= kActorSurfaceLava;
+                part.surface.slots.z |= lava2 ? kActorSurfaceLava2 : kActorSurfaceLava;
                 if (!m.effect.textures.empty() && !m.effect.textures[0].empty())
                     pp.secondary = TextureRef{m.effect.textures[0], false, TextureUse::OpaqueColor, std::nullopt};
                 if (m.effect.textures.size() > 1 && !m.effect.textures[1].empty())
                     pp.native_normal = TextureRef{m.effect.textures[1], false, TextureUse::Data, std::nullopt};
+                if (lava2 && m.effect.textures.size() > 2 && !m.effect.textures[2].empty())
+                    pp.auxiliary_surface = TextureRef{m.effect.textures[2], false, TextureUse::Data, std::nullopt};
             }
         }
         part.pass = static_cast<Pass>(st.pass);
@@ -622,7 +630,7 @@ const ActorRenderer::GpuModel* ActorRenderer::install(const assets::CharacterMes
         part.normal_map = resolve(pp.normal);
         part.rough_map = resolve(pp.rough);
         if (pp.native_normal) part.surface.slots.x = resolve(*pp.native_normal);
-        if (pp.environment) part.surface.slots.y = resolve(*pp.environment);
+        if (pp.auxiliary_surface) part.surface.slots.y = resolve(*pp.auxiliary_surface);
         if (pp.coverage) {
             part.surface.slots.w = resolve(*pp.coverage);
             if (part.surface.slots.w != 0) part.surface.slots.z |= kActorSurfaceCoverage;
@@ -633,7 +641,8 @@ const ActorRenderer::GpuModel* ActorRenderer::install(const assets::CharacterMes
             if (pp.glow) part.surface.slots.z |= kActorSurfaceGlow;
         }
         // A missing optional map keeps the pack normal / unreflected surface; slot zero is the white placeholder.
-        if (part.surface.slots.y != 0 && part.surface.params.z > 0.0f)
+        if (pp.auxiliary_surface && pp.auxiliary_surface->environment && part.surface.slots.y != 0 &&
+            part.surface.params.z > 0.0f)
             part.surface.slots.z |= kActorSurfaceReflective;
         g.parts.push_back(part);
     }
@@ -657,7 +666,7 @@ bool ActorRenderer::waits_for_claimed(const MeshPlan& plan) const {
     for (const auto& pp : plan.parts) {
         if (std::any_of(pp.frames.begin(), pp.frames.end(), waits) ||
             (pp.texture2 && waits(*pp.texture2)) || waits(pp.normal) || waits(pp.rough) ||
-            (pp.native_normal && waits(*pp.native_normal)) || (pp.environment && waits(*pp.environment)) ||
+            (pp.native_normal && waits(*pp.native_normal)) || (pp.auxiliary_surface && waits(*pp.auxiliary_surface)) ||
             (pp.coverage && waits(*pp.coverage)) || (pp.secondary && waits(*pp.secondary)))
             return true;
     }
@@ -685,7 +694,7 @@ ActorRenderer::Dressing ActorRenderer::dress_off_thread(const assets::CharacterL
         read(pp.normal);
         read(pp.rough);
         if (pp.native_normal) read(*pp.native_normal);
-        if (pp.environment) read(*pp.environment);
+        if (pp.auxiliary_surface) read(*pp.auxiliary_surface);
         if (pp.coverage) read(*pp.coverage);
         if (pp.secondary) read(*pp.secondary);
     }
@@ -801,7 +810,46 @@ const std::shared_ptr<const assets::CharacterMesh>* ActorRenderer::applied_look(
     return nullptr;
 }
 
+void ActorRenderer::set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model) {
+    if (!model) {
+        by_spawn_.erase(spawn_id);
+        return;
+    }
+    ModelChoice c;
+    c.model = std::move(model);
+    c.actor = true;
+    by_spawn_.insert_or_assign(spawn_id, std::move(c));
+}
+
+void ActorRenderer::set_item_swap(std::uint32_t from, std::uint32_t to) {
+    if (to == 0) item_swaps_.erase(from);
+    else item_swaps_.insert_or_assign(from, to);
+}
+
+void ActorRenderer::swap_held_items(game::Appearance& look,
+                                    const std::unordered_map<std::uint32_t, std::uint32_t>& swaps) {
+    if (swaps.empty()) return;
+    for (const std::size_t slot : {std::size_t{7}, std::size_t{8}}) // the primary and secondary item models
+        if (const auto it = swaps.find(look.material[slot]); it != swaps.end()) look.material[slot] = it->second;
+}
+
 ActorRenderer::ModelChoice ActorRenderer::choose_model(const game::Spawn& spawn) {
+    if (!by_spawn_.empty())
+        if (const auto it = by_spawn_.find(spawn.id); it != by_spawn_.end()) return it->second;
+    // An extension's model for the race, gender and texture (assets/actor_model_hooks.h: an M2 creature, or a new
+    // race's look) comes before the game's. Asked once a look; a look it has none for keeps the game's model.
+    const std::uint32_t look = (std::uint32_t{spawn.race} << 16) | (std::uint32_t{spawn.gender} << 8) |
+                               spawn.appearance.texture;
+    auto [extra, fresh] = by_look_.try_emplace(look);
+    if (fresh && assets::has_extra_actor_model(spawn.race)) {
+        extra->second.model = assets::find_extra_actor_model(spawn.race, spawn.gender, spawn.appearance.texture,
+                                                             game::height_model_code(spawn.race, spawn.gender));
+        extra->second.actor = extra->second.model != nullptr;
+        log::debug("race {} gender {} texture {}: {}", spawn.race, spawn.gender, spawn.appearance.texture,
+                   extra->second.model ? "an extension's model " + extra->second.model->code
+                                       : std::string("the extension has no model; the game's"));
+    }
+    if (extra->second.model) return extra->second;
     const std::string_view human = spawn.gender == 1 ? "HUF" : "HUM";
     const auto* rm = game::find_race_model(spawn.race, spawn.gender);
     std::string code(rm ? rm->code : human);
@@ -861,6 +909,9 @@ PoseInput ActorRenderer::pose_input(const ActorDraw& a) {
     in.upper_previous_loop = a.upper_previous_loop;
     in.upper_blend = a.upper_blend;
     in.bone_groups = a.bone_groups;
+    in.global_ms = a.global_ms;
+    if (a.camera_view && a.model && !a.model->live_bones.empty())
+        in.view = assets::m2_camera_frame(*a.camera_view, instance_matrix(a));
     return in;
 }
 
@@ -953,6 +1004,32 @@ bool ActorRenderer::drawn_standing(std::uint32_t id) const {
 bool ActorRenderer::drawn_playing(std::uint32_t id, std::string_view code, float& time) const {
     auto it = last_draws_.find(id);
     return it != last_draws_.end() && playing(it->second, code, time);
+}
+
+bool ActorRenderer::takes_clip_looks(const ActorDraw& a) {
+    if (a.clip && !a.clip->part_looks.empty()) return true;
+    return a.previous_clip && a.blend < 1.0f && !a.previous_clip->part_looks.empty();
+}
+
+bool ActorRenderer::clip_names_part(const ActorDraw& a, const assets::MaterialAnimation* animation) {
+    auto names = [&](const assets::AnimationClip* clip) {
+        return clip && std::any_of(clip->part_looks.begin(), clip->part_looks.end(),
+                                   [&](const assets::ClipPartLook& p) { return p.animation == animation; });
+    };
+    return names(a.clip) || (a.blend < 1.0f && names(a.previous_clip));
+}
+
+bool ActorRenderer::drawn_clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop,
+                               float& scale, std::optional<assets::SequenceBlend>& from) const {
+    auto it = last_draws_.find(id);
+    if (it == last_draws_.end() || !it->second.clip) return false;
+    const ActorDraw& a = it->second;
+    clip = a.clip;
+    time = a.time;
+    loop = a.loop;
+    scale = a.scale;
+    from = assets::clip_blend_from(a.previous_clip, a.previous_time, a.previous_loop, a.blend);
+    return true;
 }
 
 bool ActorRenderer::playing(const ActorDraw& a, std::string_view code, float& time) {
@@ -1098,7 +1175,8 @@ bool ActorRenderer::seat_rider(const ActorDraw& mount, ActorDraw& rider, const g
     // An EQG rider's ROOT_BONE keys are lowered by its moddat.ini ROffset in its model units (the animation loader,
     // 0x1003cd55), so the drop is in the bone's frame too: model_z_offset gives it in the world for a standing actor.
     if (rider.model->eqg)
-        rider.parent = at * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -game::eqg_root_drop(tables, rider.model->code, 1.0f)));
+        rider.parent =
+            at * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, model_z_offset(*rider.model, 1.0f, tables)));
     rider.attached = true;
     rider.position = glm::vec3(rider.parent[3]); // bounds and culling
     return true;
@@ -1217,6 +1295,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     stats_.instances = 0;
     stats_.draws = 0;
     stats_.unposed = 0;
+    stats_.own_surface_tables = 0;
     prepared_.assign(actors.size(), Prepared{});
     seen_view_.reset();
     // Upload new models first: that may add textures, and the descriptor
@@ -1307,35 +1386,72 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     lighting_data_.resize(sizeof(SceneLighting) + sizeof(ActorSurface));
     const ActorSurface plain;
     std::memcpy(lighting_data_.data() + sizeof(SceneLighting), &plain, sizeof(plain));
+    surface_hidden_.assign(1, 0);
+    surface_faded_.assign(1, 0);
     std::unordered_map<const GpuModel*, std::uint32_t>& surface_offsets = surface_offsets_; // kept, cleared each frame
     surface_offsets.clear();
     std::size_t surfaces_used = 1;
-    for (auto& prepared : prepared_) {
-        if (!prepared.gpu) continue;
-        auto [entry, fresh] = surface_offsets.try_emplace(prepared.gpu, 0u);
-        if (fresh && std::any_of(prepared.gpu->parts.begin(), prepared.gpu->parts.end(),
-                                 [](const Part& part) { return part.native_surface; })) {
-            if (auto offset = actor_surface_range(surfaces_used, prepared.gpu->parts.size())) {
-                entry->second = *offset;
-                surfaces_used += prepared.gpu->parts.size();
-                const std::size_t start = lighting_data_.size();
-                lighting_data_.resize(sizeof(SceneLighting) + surfaces_used * sizeof(ActorSurface));
-                std::size_t at = start;
-                for (const auto& part : prepared.gpu->parts) {
-                    if (part.animation) {
-                        ActorSurface now = part.surface;
-                        animate_actor_surface(now, *part.animation, texture_time_ms_);
-                        std::memcpy(lighting_data_.data() + at, &now, sizeof(ActorSurface));
-                    } else {
-                        std::memcpy(lighting_data_.data() + at, &part.surface, sizeof(ActorSurface));
-                    }
-                    at += sizeof(ActorSurface);
-                }
-            } else if (!surface_capacity_reported_) {
+    // A table of `gpu`'s parts at the end of the frame's, its animated parts sampled (a spawn playing `clip` draws the
+    // parts the clip changes on the clip's M2 sequence: AnimationClip::part_looks). nullopt when it does not fit.
+    auto add_table = [&](const GpuModel& gpu, const ActorDraw* clip_of) -> std::optional<std::uint32_t> {
+        const auto offset = actor_surface_range(surfaces_used, gpu.parts.size());
+        if (!offset) {
+            if (!surface_capacity_reported_) {
                 log::warn("actor armor surface table full; further meshes use their base material lighting");
                 surface_capacity_reported_ = true;
             }
+            return std::nullopt;
         }
+        surfaces_used += gpu.parts.size();
+        std::size_t at = lighting_data_.size();
+        lighting_data_.resize(sizeof(SceneLighting) + surfaces_used * sizeof(ActorSurface));
+        surface_hidden_.resize(surfaces_used, 0);
+        surface_faded_.resize(surfaces_used, 0);
+        for (std::size_t k = 0; k < gpu.parts.size(); ++k) {
+            const Part& part = gpu.parts[k];
+            ActorSurface now = part.surface;
+            if (part.animation) {
+                animate_actor_surface(now, *part.animation, texture_time_ms_);
+                if (clip_of && clip_of->clip && clip_of->clip->source_sequence >= 0 &&
+                    clip_names_part(*clip_of, part.animation.get())) {
+                    glm::vec4 color(1.0f);
+                    glm::mat3 uv(1.0f);
+                    const auto sequence = static_cast<std::size_t>(clip_of->clip->source_sequence);
+                    const std::uint32_t sequence_ms =
+                        assets::clip_source_time_ms(*clip_of->clip, clip_of->time, clip_of->loop);
+                    // Mixed with the clip it blends out of, track by track (CM2Model::AnimateMT's root bone blend).
+                    const auto from = assets::clip_blend_from(clip_of->previous_clip, clip_of->previous_time,
+                                                              clip_of->previous_loop, clip_of->blend);
+                    if (part.animation->sample_in(sequence, sequence_ms, texture_time_ms_, from ? &*from : nullptr,
+                                                  color, uv))
+                        set_actor_surface_look(now, color, uv);
+                }
+                surface_hidden_[*offset + k] = now.tint.a < kActorSurfaceUnseenAlpha ? 1 : 0;
+                surface_faded_[*offset + k] = part.pass == Pass::Opaque && now.tint.a < kActorSurfaceFadedAlpha ? 1 : 0;
+            }
+            std::memcpy(lighting_data_.data() + at, &now, sizeof(ActorSurface));
+            at += sizeof(ActorSurface);
+        }
+        return offset;
+    };
+    for (std::size_t i = 0; i < prepared_.size(); ++i) {
+        Prepared& prepared = prepared_[i];
+        if (!prepared.gpu) continue;
+        const bool any_surface = std::any_of(prepared.gpu->parts.begin(), prepared.gpu->parts.end(),
+                                             [](const Part& part) { return part.native_surface; });
+        if (!any_surface) continue;
+        // A spawn whose clip changes its parts' look (an M2 creature dying, say), or the clip it blends out of did,
+        // has a table of its own; the rest of a mesh's spawns share one.
+        const ActorDraw& a = actors[i];
+        if (takes_clip_looks(a))
+            if (const auto offset = add_table(*prepared.gpu, &a)) {
+                prepared.surface_offset = *offset;
+                ++stats_.own_surface_tables;
+                continue;
+            }
+        auto [entry, fresh] = surface_offsets.try_emplace(prepared.gpu, 0u);
+        if (fresh)
+            if (const auto offset = add_table(*prepared.gpu, nullptr)) entry->second = *offset;
         prepared.surface_offset = entry->second;
     }
     if (!defer_lighting) upload_lighting(frame);
@@ -1369,8 +1485,9 @@ void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
         if (!p.gpu || (shadow_reach_ > 0.0f && glm::length(p.center - shadow_from_) - p.radius > shadow_reach_)) continue;
         if (!box_in_frustum(frustum, sphere_box(p.center, p.radius))) continue;
         bool bound = false;
-        for (const auto& part : p.gpu->parts) {
-            if (part.pass != Pass::Opaque) continue;
+        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+            const Part& part = p.gpu->parts[part_index];
+            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
             if (!bound) {
                 VkDeviceSize offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
@@ -1414,8 +1531,9 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
         glm::vec3 r(p.radius);
         if (!box_reaches_face(light, face, p.center - r, p.center + r)) continue;
         bool bound = false;
-        for (const auto& part : p.gpu->parts) {
-            if (part.pass != Pass::Opaque) continue;
+        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+            const Part& part = p.gpu->parts[part_index];
+            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
             if (!bound) {
                 VkDeviceSize offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
@@ -1459,10 +1577,14 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
             if (!seen_[i]) continue;
             const Prepared& p = prepared_[i];
             static_assert(static_cast<int>(Pass::Opaque) == 0 && static_cast<int>(Pass::Blended) == 1);
-            const auto [first_part, end_part] = pass_part_range(p.gpu->pass_offsets, pass, p.alpha < 1.0f);
+            const bool faded = p.alpha < 1.0f;
+            const auto [first_part, end_part] =
+                pass_part_range(p.gpu->pass_offsets, pass, faded, p.surface_offset != 0);
             bool any = false;
             for (std::size_t part_index = first_part; part_index < end_part; ++part_index) {
                 const auto& part = p.gpu->parts[part_index];
+                if (part_hidden(p, part_index)) continue;
+                if (!part_in_pass(pass, part.pass == Pass::Opaque, faded, part_faded(p, part_index))) continue;
                 if (!bound_set) {
                     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
@@ -1538,8 +1660,9 @@ void ActorRenderer::draw_silhouette(const FrameInfo& frame, const glm::mat4& vie
         pc.bone_offset = p.bone_offset;
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
         // The body's opaque parts only: blended and additive ones (hair cards, glows) would outline their quads.
-        for (const auto& part : p.gpu->parts) {
-            if (part.pass != Pass::Opaque) continue;
+        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+            const Part& part = p.gpu->parts[part_index];
+            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
             vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
             ++stats_.draws;
         }
@@ -1675,6 +1798,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         // taken at once.
         // Races without per-slot armour show no armour colours (game::drawn_appearance).
         game::Appearance look = game::drawn_appearance(s.appearance, s.race);
+        swap_held_items(look, item_swaps_);
         // Only what the active ActorNewArmorFilter makes of the spawn's kind and group/raid membership counts, so
         // a group join does not rebuild a look the filter draws the same.
         const game::AppearanceData* data = library_->appearance_data();
@@ -1844,6 +1968,9 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             req.base = motion;
             req.base_anim = choice.anim;
             req.rate = choice.rate;
+            // An M2 creature's walk or run keeps to the ground at the spawn's speed (game::own_stride_rate).
+            if (choice.loop)
+                if (const auto own = game::own_stride_rate(motion->move_speed, in.velocity, scale)) req.rate = *own;
             req.loop = choice.loop;
             req.reverse = choice.reverse;
             // 0x4b15b0's stand path plays the follow-up +0x10c4 when the movement choice asked for a stand.
@@ -1929,7 +2056,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         a.previous_clip = lower.blend < 1.0f ? lower.previous : nullptr;
         a.previous_time = lower.shown_previous_time();
         a.previous_loop = lower.previous_loop;
-        a.blend = lower.blend;
+        a.blend = lower.weight();
         if (layers.split()) {
             const GroupTrack& upper = layers.group[game::kUpperBones];
             a.upper_clip = upper.clip;
@@ -1938,7 +2065,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             a.upper_previous_clip = upper.blend < 1.0f ? upper.previous : nullptr;
             a.upper_previous_time = upper.shown_previous_time();
             a.upper_previous_loop = upper.previous_loop;
-            a.upper_blend = upper.blend;
+            a.upper_blend = upper.weight();
             a.bone_groups = &bone_groups(*model);
         }
         if (mount) {
@@ -1947,6 +2074,8 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             auto md = last_draws_.find(s.mount_id);
             if (md != last_draws_.end()) seat_rider(md->second, a, world.height_tables.get());
         }
+        a.global_ms = static_cast<std::uint32_t>(texture_time_ms_);
+        a.camera_view = camera_view_;
         a.motion_key = std::uint64_t{id} + 1;
         spawn_draws_.push_back(a);
         prepared_ids_.push_back(id);
@@ -2002,7 +2131,8 @@ float ActorRenderer::model_z_offset(const assets::CharacterModel& model, float s
     // The actor's origin is the spawn's z. WLD models are authored with their origin there (ROffset x scale above
     // the feet). EQG models have it at the feet, and the animation loader lowers their ROOT_BONE by moddat.ini's
     // ROffset of the model code (model units): ROffset x scale in the world (game/spawn_heights.h eqg_root_drop).
-    return model.eqg ? -game::eqg_root_drop(tables, model.code, scale) : 0.0f;
+    if (!model.eqg) return 0.0f;
+    return -game::eqg_root_drop(tables, model.root_offset_code.empty() ? model.code : model.root_offset_code, scale);
 }
 
 void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {

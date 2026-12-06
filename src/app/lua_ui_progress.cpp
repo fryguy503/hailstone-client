@@ -12,6 +12,7 @@
 
 #include "app/lua_ui_windows.h"
 #include "core/msvc_atoi.h"
+#include "game/augments.h"
 #include "game/eq_names.h"
 #include "game/hot_button_press.h"
 #include "game/leadership.h"
@@ -674,6 +675,7 @@ public:
                            ListRow{{"Intelligence", std::to_string(stats->int_)}},
                            ListRow{{"Agility", std::to_string(stats->agi)}},
                            ListRow{{"Wisdom", std::to_string(stats->wis)}}};
+            stats_.rows.front().cell_colors = {std::nullopt, class_rgb(host, stats->class_)};
             return &stats_;
         }
         if (id == "Abilities") {
@@ -1463,7 +1465,7 @@ public:
         else if (id == "TMW_SelectedItem") {
             const net::Item* held = host.conn->inventory().cursor();
             if (held && host.textures)
-                if (auto cell = host.textures->item_icon(held->icon)) {
+                if (auto cell = host.textures->item_icon(game::item_icon(*held))) {
                     out.decal.kind = ChildArt::Image;
                     out.decal.cell = *cell;
                 }

@@ -1,4 +1,5 @@
 #include "ui/social_windows.h"
+#include "ui/text_color.h"
 
 #include <format>
 
@@ -63,7 +64,7 @@ void guild_window(GuildWindowView& view, SocialActions& actions) {
             ImGui::TableNextColumn();
             ImGui::Text("%d", m.level);
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(m.klass.c_str());
+            text_with_rgb(m.klass.c_str(), m.class_rgb);
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(m.rank.c_str());
             ImGui::TableNextColumn();
@@ -136,7 +137,11 @@ void raid_window(RaidWindowView& view, SocialActions& actions) {
                 ImGui::TextColored(kDim, g < 12 ? "Group %d" : "Ungrouped", static_cast<int>(g + 1));
                 for (const auto& m : view.groups[g]) {
                     ImVec4 c = m.leader ? kLeader : ImVec4(1, 1, 1, 1);
-                    ImGui::TextColored(c, "%s%s %d %s", m.group_leader ? "*" : " ", m.name.c_str(), m.level, m.klass.c_str());
+                    ImGui::TextColored(c, "%s%s %d", m.group_leader ? "*" : " ", m.name.c_str(), m.level);
+                    if (!m.klass.empty()) {
+                        ImGui::SameLine();
+                        text_with_rgb(m.klass.c_str(), m.class_rgb);
+                    }
                 }
             }
             ImGui::EndTable();

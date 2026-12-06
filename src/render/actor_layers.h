@@ -9,6 +9,7 @@
 // both, an OP_Animation action on both or on the upper body alone.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,11 +31,17 @@ struct GroupTrack {
     float previous_time = 0.0f;
     bool previous_reverse = false;
     bool previous_loop = true; // the previous clip's loop flag: a played-out one-shot holds its last frame
-    float blend = 1.0f;       // the new track's weight
+    float blend = 1.0f;       // how far through the cross-fade (1: done)
     float blend_seconds = 0.1f;
+    bool m2_blend = false;    // the cross-fade is between two of an M2 creature's clips (start)
 
     // BlendToAnimation (blend_seconds > 0 on a group that plays something) or SetCurrentAnimation. The clip it
     // already plays (same direction) only takes the new rate and loop flag, unless `restart`. True when it started.
+    // From one of an M2 creature's clips to another, the reference client's rules instead
+    // (CM2Model::SetPrimaryBoneSequence @0x00826C40): the cross-fade lasts the new clip's own blend time
+    // (AnimationClip::blend_ms; 0, none), the clip faded out stays while it still weighs more than half (a quick
+    // change of clips does not start the fade again), and a walk or run into another starts at the same place in its
+    // step (CGUnit_C::PlayBaseAnimation: the time times the new length over the old).
     bool start(const assets::AnimationClip* c, std::uint8_t code, float speed, bool loops, bool reversed,
                float blend_s, bool restart = false, std::int32_t style_column = 0);
     void advance(float dt);
@@ -46,6 +53,8 @@ struct GroupTrack {
     // The clip at the end of its playback, as if it had played through: no cross-fade left and nothing to complete.
     // Reversed, that is the first source frame; at rate 0 it stays incomplete (completed() is false).
     void finish();
+    // The new clip's weight in the cross-fade: `blend`, or between two M2 clips M2's curve (assets::m2_blend_weight).
+    float weight() const;
     // The clip time to sample (reversed clips run from their end).
     float shown_time() const;
     float shown_previous_time() const;
@@ -93,6 +102,10 @@ struct PoseInput {
     bool upper_previous_loop = true;
     float upper_blend = 1.0f;
     const std::vector<std::uint8_t>* bone_groups = nullptr; // per bone (game/anim_layers.h)
+    // An M2 creature's live bones (assets::m2_creature_compose): the scene's clock, and the camera's frame in model
+    // space its billboards face (none: not turned).
+    std::uint32_t global_ms = 0;
+    std::optional<glm::mat3> view;
 };
 // The actor's bone matrices: the lower group's clip, the upper group's own when `upper_clip` is set, each
 // cross-faded from its previous clip by the linear weight. A played-out one-shot holds its last frame; only a

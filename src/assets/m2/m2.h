@@ -303,6 +303,18 @@ glm::quat m2_sample(const M2Track<glm::quat>& track, const M2Model& model, std::
                     std::uint32_t global_time, glm::quat rest);
 float m2_sample(const M2Track<float>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
                 std::uint32_t global_time, float rest);
+// The same, mixed with the track's value in `from`'s sequence at its time by its weight, as M2AnimateTrack @0x0082B340
+// mixes a track with its bone's secondary sequence while the model blends into a new one: lerp, slerp for a rotation.
+// A track on a global sequence, or `from` null or weighing 0: the value above.
+glm::vec3 m2_sample(const M2Track<glm::vec3>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
+                    std::uint32_t global_time, glm::vec3 rest, const SequenceBlend* from);
+glm::quat m2_sample(const M2Track<glm::quat>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
+                    std::uint32_t global_time, glm::quat rest, const SequenceBlend* from);
+float m2_sample(const M2Track<float>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
+                std::uint32_t global_time, float rest, const SequenceBlend* from);
+// The secondary sequence's weight `remaining` (1 at the blend's start, 0 at its end) of the way through a blend
+// (CM2Model::AnimateMT's bone pass): t * t * (3 - 2t), clamped to 0..1.
+float m2_blend_weight(float remaining);
 // A track's first value in its first sequence, as a model's emitters start from (CM2Model's setup), or `rest`.
 float m2_first_value(const M2Track<float>& track, float rest);
 
@@ -323,6 +335,14 @@ std::vector<glm::mat4> m2_pose(const M2Model& model, std::size_t sequence, std::
 // room. When each bone's parent comes before it, as the files keep them, the bones are made in their order.
 void m2_pose(const M2Model& model, std::size_t sequence, std::uint32_t time, std::uint32_t global_time,
              const glm::mat3* view, std::vector<glm::mat4>& out);
+// Bone `bone` (model space) of a billboard `kind` turned to the camera (CM2Model::AnimateMT's bone pass, flags
+// 0x78), in the camera's frame as the client poses it: `view` takes model space there (x right, y up, z ahead).
+// Its axes there are set, then scaled by its own size, and it is moved so its pivot stays where it was. Spherical
+// (8): its own turn `local` with its x towards the eye, y to the right, z up. About an axis (16 x, 32 y, 64 z): that
+// axis kept, the next one level across the view and the third square to both. Another mix of the flags is left as
+// it is (Hailstone's; the client turns none of them and scales it a second time).
+glm::mat4 m2_billboarded(const glm::mat4& bone, const glm::mat3& local, std::uint32_t kind, const glm::vec3& pivot,
+                         const glm::mat3& view);
 // Whether no bone of `model` moves: none is a billboard, and no track has more than one key in a sequence
 // (m2_posed_batch's test). Its pose is then the same at any time and from any view.
 bool m2_still(const M2Model& model);
@@ -336,12 +356,20 @@ glm::vec3 m2_skin_position(const M2Vertex& v, const std::vector<glm::mat4>& bone
 
 // The colour and alpha `batch` draws with: its colour track's (white without one) with that track's alpha times its
 // transparency weight's (CM2Model's batch alpha, CM2SceneRender's diffuse).
+// Blended from `from` when given (each track on its own, by the root bone's blend: CM2Model::AnimateMT).
 glm::vec4 m2_batch_color(const M2Model& model, const M2Skin::Batch& batch, std::size_t sequence, std::uint32_t time,
-                         std::uint32_t global_time);
+                         std::uint32_t global_time, const SequenceBlend* from = nullptr);
+// The alpha under which the reference client draws no batch: CM2Scene::Animate @0x00821A20 skips it each frame, its
+// alpha being the model's times its colour's alpha times its transparency weight, on the sequence the model plays
+// (CM2Model::AnimateMT @0x0082F0F0).
+inline constexpr float kM2UnseenAlpha = 0.0001f;
+// Whether `batch` is seen at some time of sequence `sequence` (after its aliases): m2_batch_color's alpha at least
+// kM2UnseenAlpha, sampled every 33 ms and at its end. Keys in an .anim file not read count as none (at rest).
+bool m2_batch_seen(const M2Model& model, const M2Skin::Batch& batch, std::size_t sequence);
 // Its texture coordinates' transform (CM2Model::AnimateTextureTransformsMT): the translation first, then the scale
 // and the rotation about (0.5, 0.5). The identity without one. Applied as glm::vec2(m * glm::vec3(uv, 1)).
 glm::mat3 m2_batch_uv_transform(const M2Model& model, const M2Skin::Batch& batch, std::size_t sequence,
-                                std::uint32_t time, std::uint32_t global_time);
+                                std::uint32_t time, std::uint32_t global_time, const SequenceBlend* from = nullptr);
 // Which of a vertex's texture coordinates `batch` uses (0 or 1; 0 for the environment map, not done).
 std::size_t m2_batch_uv_set(const M2Model& model, const M2Skin::Batch& batch);
 
@@ -353,10 +381,12 @@ bool m2_posed_batch(const M2Model& model, const M2Skin& skin, const M2Skin::Batc
 // a file (one on the replaceable texture, the item's own, stays in the still mesh).
 bool m2_has_item_effects(const M2Model& model, const M2Skin& skin);
 // The colour, transparency and texture motion of `batch` of `model` as a material animation (assets::Material), its
-// first sequence looping on the scene's clock and its global sequences on theirs; null when the batch has no colour,
-// transparency or texture transform track.
+// sequence `sequence` (the first unless given) looping on the scene's clock and its global sequences on theirs; null
+// when the batch has no colour, transparency or texture transform track.
 std::shared_ptr<const MaterialAnimation> m2_batch_animation(std::shared_ptr<const M2Model> model,
-                                                            const M2Skin::Batch& batch);
+                                                            const M2Skin::Batch& batch, std::size_t sequence = 0);
+// The batch an animation m2_batch_animation made is of, or null for any other animation.
+const M2Skin::Batch* m2_animation_batch(const MaterialAnimation& animation);
 
 
 // The static mesh of `model` with `skin`, in the model's own frame (x forward, y left, z up: the zone's handedness, so
@@ -366,11 +396,12 @@ std::shared_ptr<const MaterialAnimation> m2_batch_animation(std::shared_ptr<cons
 // equivalent here (modulate): docs/formats/m2.md "What is drawn". A batch `leave_out` names (by its index) is left out
 // without a reason: one drawn elsewhere. nullopt with *error set when the skin does not fit the model.
 // `animate` (the same model, shared): drawn as a held item is, every batch with its material animation
-// (m2_batch_animation; each such batch a material of its own), the layers over another too, an added one with alpha
-// (blend 4) scaled by it; a batch on the environment map is left out (not drawn yet).
+// (m2_batch_animation of sequence `animate_sequence`; each such batch a material of its own), the layers over another
+// too, an added one with alpha (blend 4) scaled by it; a batch on the environment map is left out (not drawn yet).
 std::optional<Mesh> m2_static_mesh(const M2Model& model, const M2Skin& skin,
                                    std::vector<std::string>* skipped = nullptr, std::string* error = nullptr,
                                    const std::function<bool(std::size_t)>& leave_out = {},
-                                   std::shared_ptr<const M2Model> animate = nullptr);
+                                   std::shared_ptr<const M2Model> animate = nullptr,
+                                   std::size_t animate_sequence = 0);
 
 } // namespace hailstone::assets

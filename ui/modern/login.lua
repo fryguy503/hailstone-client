@@ -7,14 +7,16 @@
 --                   Settings, Box set or Add-ons) beside it when one is open; a screen too narrow for both shows the
 --                   panel in the card's place:
 --                     Setup         the first start (view.firstStart: no login has gone through yet): the game
---                                   files, the server (the one eqhost.txt named, when it did) and the account, a
---                                   step each
+--                                   files, the server (picked from Hailstone's list, or the one eqhost.txt named,
+--                                   or typed) and the account, a step each
 --                     Characters    the characters seen on the server's accounts, the one played last picked; Play
 --                                   logs in, picks its world and enters it (a password typed under the list when its
 --                                   account has none saved)
 --                     Account       username and password, the saved accounts as buttons above them, Remember me
 --                                   (then Save my password), Log in
---                     Servers       the saved servers, each one's name, address, interface and files; Save, Delete
+--                     Servers       My servers: the saved servers, each one's name, address, interface and files;
+--                                   Save, Delete. Find servers: Hailstone's list of servers (docs/server-index.md),
+--                                   each with Add and the add-ons it needs
 --                     Settings      the music, the interface, the game files, the texture pack
 --                     Box set       the accounts that log in together, each in a window of its own, and what each
 --                                   plays
@@ -45,6 +47,11 @@ local forgetName = nil  -- the account the Forget question is about
 local removeName = nil  -- the add-on the Remove question is about
 local removeAsk = false -- a row's Remove was pressed: the question opens at the window's level
 local addonTab = nil    -- the add-ons card's tab to select next frame ("store" or "mine"), nil: as it is
+local serverTab = nil   -- the servers card's tab to select next frame ("mine" or "find"), nil: as it is
+local findQuery = ""    -- Find servers' search text
+local findOpen = {}     -- Find servers: the ids of the listings opened to their full card
+local findCache = {}    -- the last search: { servers, query, list }
+local findTested = nil  -- test.findsearch as it was last applied
 local testedTab = nil   -- test.addontab as last applied
 local held = nil        -- the view drawn last frame: hs.LoginScreen gives true while it still holds (its revision)
 
@@ -65,6 +72,13 @@ local UI_TIP = "The look and layout of the game's windows on this server, kept w
 local DELETE_NOTE = "Its folder (the server's files, maps and the characters' files) moves to servers/.deleted/, from "
   .. "where it can be brought back by hand."
 local ADDRESS_HINT = "login.example.com:5999"
+local INDEX_ADDON_TIP = "Opens its install card: what it is and what it asks to do. Nothing is installed until you "
+  .. "say yes there."
+local INDEX_ALL_TIP = "Offers each add-on it names that you do not have, required ones first, each on its own "
+  .. "install card."
+local INDEX_ADD_TIP = "Saves it in your servers. Its required add-ons are offered next, each on its own install card."
+local INDEX_FOOTER = "Listed alphabetically. Server owners can ask to be listed at "
+  .. "github.com/projecthailstone/hailstone-server-index."
 
 local function packName(view, id)
   for _, p in ipairs(view.uiPacks) do
@@ -452,6 +466,40 @@ local function setupCard(view, s, bh, appearing)
     if P.Primary("Next", -1, bh, view.gameFolders[1] ~= nil) then st.setup.step = 2 end
   elseif step == 2 then
     P.Heading("Your server")
+    local si = view.serverIndex
+    if si.available and #si.servers > 0 then
+      wrapped("Pick it from Hailstone's list of servers, or type its address below.")
+      ui.Dummy(0, 2 * s)
+      local _, lh = ui.CalcTextSize("Ag")
+      local rowH = lh * 2 + 14 * s
+      ui.PushStyleVar(ui.StyleVar.ItemSpacing, 8 * s, 4 * s)
+      ui.BeginChild("##setupindex", 0, math.min(#si.servers, 4) * (rowH + 4 * s), false)
+      for _, sv in ipairs(si.servers) do
+        ui.PushID(sv.id)
+        local picked = view.host == sv.host and view.port == sv.port
+        local clicked, _, x0, y0, x1 = P.Row("##pick", picked, rowH, s)
+        if clicked and API.pregame.LoginDo("serverIndexAdd", sv.id) then
+          st.setup.step = 3
+          st.focusUser = true
+        end
+        if ui.IsItemHovered() then ui.SetTooltip(sv.host .. ":" .. sv.port .. "\n" .. sv.description) end
+        local tx = x0 + 14 * s
+        T.Text(tx, y0 + 6 * s, sv.name, C.text)
+        ui.PushClipRect(tx, y0, x1 - 10 * s, y0 + rowH, true)
+        T.Text(tx, y0 + 7 * s + lh, sv.description, C.muted, T.font.small)
+        ui.PopClipRect()
+        if sv.missingRequired > 0 then
+          ui.PushFont(T.font.tiny)
+          local pw = ui.CalcTextSize("needs an add-on") + 12 * s
+          ui.PopFont()
+          P.Pill(x1 - 10 * s - pw, y0 + 7 * s, "needs an add-on", C.gold, s)
+        end
+        ui.PopID()
+      end
+      ui.EndChild()
+      ui.PopStyleVar()
+      ui.Dummy(0, 4 * s)
+    end
     wrapped(view.host ~= "" and ("This server is filled in already. Keep it, or type the login address your server "
       .. "gives on its website, such as " .. ADDRESS_HINT .. ".")
       or ("Type the login address your server gives on its website, such as " .. ADDRESS_HINT .. "."))
@@ -559,8 +607,202 @@ local function serverDetails(view, s)
   end
 end
 
-local function serversCard(view, s, bh)
-  P.Title("Servers", "The servers you play on", s)
+local offerCard -- (an add-on's install card: with the add-ons card below; Find servers shows it too)
+
+-- Find servers (view.serverIndex, docs/server-index.md): a listing's add-ons, each with what the player has of it
+-- and, on hover, what it is (from its manifest, once the store's list is fetched).
+local function indexAddons(sv, s)
+  local missing = 0
+  for _, a in ipairs(sv.addons) do
+    local state = a.state == "installed" and "installed" or a.state == "missing" and "not installed"
+      or "not in the add-on store"
+    local col = a.state == "installed" and C.good or a.required and C.gold or C.muted
+    ui.TextColored(col[1], col[2], col[3], 1,
+      string.format("%s %s (%s)", a.required and "Requires" or "Recommends", a.name, state))
+    if a.description ~= "" then P.Tip(a.description) end
+    if a.state == "missing" then missing = missing + 1 end
+    if a.state == "missing" then
+      ui.SameLine()
+      ui.PushID(a.name)
+      if ui.SmallButton("Install") then API.pregame.LoginDo("serverIndexAddon", sv.id, a.name) end
+      P.Tip(INDEX_ADDON_TIP)
+      ui.PopID()
+    end
+  end
+  if missing > 1 then
+    if ui.Button("Install all") then API.pregame.LoginDo("serverIndexAddonAll", sv.id) end
+    P.Tip(INDEX_ALL_TIP)
+  end
+end
+
+-- The listings whose name, description or address hold every word of the search, in any case; the whole list for
+-- an empty search. Kept while the list and the search are the same.
+local function findFiltered(servers, query)
+  if query == "" then return servers end
+  local c = findCache
+  if c.servers == servers and c.query == query then return c.list end
+  local words = {}
+  for w in query:lower():gmatch("%S+") do words[#words + 1] = w end
+  local list = {}
+  for _, sv in ipairs(servers) do
+    local hay = (sv.name .. "\n" .. sv.description .. "\n" .. sv.host):lower()
+    local all = true
+    for _, w in ipairs(words) do
+      if not hay:find(w, 1, true) then
+        all = false
+        break
+      end
+    end
+    if all then list[#list + 1] = sv end
+  end
+  c.servers, c.query, c.list = servers, query, list
+  return list
+end
+
+-- The rest of a listing's card, under its description once opened: the address, the add-ons and what to do.
+local function indexDetails(view, sv, s)
+  local x0, y0 = ui.GetCursorScreenPos()
+  local w = ui.GetContentRegionAvail()
+  ui.Indent(14 * s)
+  ui.Dummy(0, 2 * s)
+  ui.PushTextWrapPos(x0 + w - 10 * s - ui.GetWindowPos())
+  P.Faint(sv.host .. ":" .. sv.port)
+  indexAddons(sv, s)
+  if sv.moved then
+    ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, string.format(
+      "This server moved to %s:%d. Your saved server still uses its old address.", sv.host, sv.port))
+  end
+  ui.PopTextWrapPos()
+  if not sv.added then
+    local label = sv.missingRequired > 0 and "Add and install add-ons" or "Add"
+    if P.Primary(label, 0, 0, not view.busy) and API.pregame.LoginDo("serverIndexAdd", sv.id)
+      and sv.missingRequired == 0 then
+      serverTab = "mine" -- (else its add-ons' cards come up here first)
+    end
+    P.Tip(INDEX_ADD_TIP)
+  else
+    ui.BeginDisabled(view.busy)
+    if ui.Button("Pick") and API.pregame.LoginDo("serverIndexAdd", sv.id) then serverTab = "mine" end
+    ui.EndDisabled()
+  end
+  if sv.moved then
+    ui.SameLine()
+    ui.BeginDisabled(view.busy)
+    if ui.Button("Use the new address") then API.pregame.LoginDo("serverIndexMove", sv.id) end
+    ui.EndDisabled()
+  end
+  for _, link in ipairs({ { "discord", sv.discord, "Discord" }, { "web", sv.website, "Website" } }) do
+    if link[2] ~= "" then
+      ui.SameLine(0, 12 * s)
+      local x, y = ui.GetCursorPos()
+      ui.SetCursorPos(x, y + 4 * s) -- (level with the buttons)
+      if P.Link(link[3] .. "##" .. link[1]) then API.pregame.LoginDo("serverIndexOpen", sv.id, link[1]) end
+      P.Tip(link[2])
+    end
+  end
+  ui.Unindent(14 * s)
+  ui.Dummy(0, 2 * s)
+  local _, y1 = ui.GetCursorScreenPos()
+  ui.DrawRect(x0, y0, x0 + w, y1 - 2 * s, C.frameBorder[1], C.frameBorder[2], C.frameBorder[3], 1, 6 * s, 1)
+  ui.Dummy(0, 2 * s)
+end
+
+-- A listing as a compact card: a row with its name and what the player has of it, its description under it; a
+-- click on the row opens the rest of the card (address, add-ons, buttons), and another closes it.
+local function indexItem(view, sv, s, lh)
+  ui.PushID("index:" .. sv.id)
+  local open = findOpen[sv.id] == true
+  local rowH = lh + 8 * s
+  local clicked, _, x0, y0, x1 = P.Row("##indexrow", open, rowH, s)
+  if clicked then findOpen[sv.id] = not open or nil end
+  local tag, col
+  if sv.moved then tag, col = "moved", C.gold
+  elseif sv.added then tag, col = "in your servers", C.good
+  elseif sv.missingRequired > 0 then tag, col = "needs an add-on", C.gold end
+  if tag then
+    ui.PushFont(T.font.tiny)
+    local pw = ui.CalcTextSize(tag) + 12 * s
+    ui.PopFont()
+    P.Pill(x1 - 10 * s - pw, y0 + 5 * s, tag, col, s)
+  end
+  T.Text(x0 + 14 * s, y0 + 4 * s, (open and "- " or "+ ") .. sv.name, C.text)
+  ui.Indent(14 * s)
+  ui.PushTextWrapPos(x1 - 10 * s - ui.GetWindowPos())
+  ui.PushFont(T.font.small)
+  ui.PushStyleColor(ui.Col.Text, C.muted[1], C.muted[2], C.muted[3], 1)
+  ui.TextWrapped(sv.description)
+  ui.PopStyleColor()
+  ui.PopFont()
+  ui.PopTextWrapPos()
+  ui.Unindent(14 * s)
+  if open then indexDetails(view, sv, s) end
+  ui.Dummy(0, 2 * s)
+  ui.PopID()
+end
+
+local function findServersTab(view, s, bh)
+  local si = view.serverIndex
+  local a = view.addons
+  local _, lh = ui.CalcTextSize("Ag")
+  -- (the store's list: each add-on's manifest, which says what it is)
+  if a.available and not a.browsed and not a.browsing then API.pregame.LoginDo("addonBrowse") end
+  if a.offer or a.inspecting then
+    -- A listing's add-on's install card (Install, Install all, Add), here in the list's place: the list is back once
+    -- it is answered, or the next one comes up.
+    ui.BeginChild("##serverindex", 0, 17 * lh, false)
+    P.Status(a.status, a.inspecting or a.moving, s)
+    if a.offer then offerCard(a.offer, s, bh) end
+    ui.EndChild()
+    return
+  end
+  if a.moving or (a.status.text ~= "" and a.status.error) then P.Status(a.status, a.moving, s) end
+  -- testing: test.findsearch (a search) and test.findopen (a listing's id: its card opened) in ui/settings/modern.txt,
+  -- for screenshots and the tests
+  local test = T.Setting("test.findsearch")
+  if test and test ~= findTested then
+    findTested, findQuery = test, test
+  end
+  test = T.Setting("test.findopen")
+  if test and test ~= "" then findOpen[test] = true end
+  if si.available and #si.servers > 0 then
+    ui.SetNextItemWidth(-1)
+    findQuery = ui.InputTextWithHint("##findsearch", "Search servers", findQuery, 65)
+  end
+  ui.BeginChild("##serverindex", 0, 17 * lh, false)
+  if not si.available then
+    ui.PushTextWrapPos(0)
+    P.Faint(si.whyOff)
+    ui.PopTextWrapPos()
+  elseif #si.servers == 0 then
+    if si.fetching then
+      P.Spinner(lh / 2, s)
+      ui.SameLine()
+      P.Muted("Fetching the list of servers...")
+    else
+      ui.PushTextWrapPos(0)
+      P.Faint(si.error ~= "" and si.error or "No servers are listed yet.")
+      ui.PopTextWrapPos()
+    end
+  else
+    if si.error ~= "" then
+      ui.PushTextWrapPos(0)
+      P.Faint(si.error)
+      ui.PopTextWrapPos()
+    end
+    local list = findFiltered(si.servers, findQuery)
+    if #list == 0 then P.Faint("No server matches the search.") end
+    ui.PushStyleVar(ui.StyleVar.ItemSpacing, 8 * s, 3 * s)
+    for _, sv in ipairs(list) do indexItem(view, sv, s, lh) end
+    ui.PopStyleVar()
+  end
+  ui.EndChild()
+  ui.PushTextWrapPos(0)
+  P.Faint(INDEX_FOOTER)
+  ui.PopTextWrapPos()
+  if si.available and not si.fetching and P.Link("Refresh the list") then API.pregame.LoginDo("serverIndexRefresh") end
+end
+
+local function myServersTab(view, s)
   ui.BeginDisabled(view.busy)
   if ui.BeginTable("##serverslayout", 2, ui.TableFlags.SizingFixedFit) then
     ui.TableSetupColumn("list", ui.TableColumnFlags.WidthFixed, 170 * s)
@@ -580,6 +822,23 @@ local function serversCard(view, s, bh)
     ui.EndTable()
   end
   ui.EndDisabled()
+end
+
+local function serversCard(view, s, bh)
+  P.Title("Servers", "The servers you play on", s)
+  local Sel = ui.TabItemFlags.SetSelected
+  if ui.BeginTabBar("##servertabs") then
+    if ui.BeginTabItem("My servers", serverTab == "mine" and Sel or 0) then
+      myServersTab(view, s)
+      ui.EndTabItem()
+    end
+    if ui.BeginTabItem("Find servers", serverTab == "find" and Sel or 0) then
+      findServersTab(view, s, bh)
+      ui.EndTabItem()
+    end
+    ui.EndTabBar()
+  end
+  serverTab = nil
   P.Status(view.status, view.busy, s)
   P.AlignRight(P.ButtonsWidth(DONE, s))
   if ui.Button("Done") then st.panel = nil end
@@ -1340,7 +1599,7 @@ local function bullets(list, s)
   for _, line in ipairs(list) do ui.BulletText(line) end
 end
 
-local function offerCard(o, s, bh)
+function offerCard(o, s, bh)
   ui.Dummy(0, 4 * s)
   P.Heading(string.format("%s %s", o.name, o.version))
   P.Muted(string.format("A %s%s, from %s", o.autoload and "managed add-on" or o.kind, o.author ~= "" and (" by " .. o.author) or "", o.source))
@@ -1348,7 +1607,8 @@ local function offerCard(o, s, bh)
   if o.description ~= "" then ui.TextWrapped(o.description) end
   if o.autoload then ui.TextWrapped("Starts automatically when enabled. Manage it from My add-ons.") end
   if o.installedVersion ~= "" then P.Faint("Installed now: " .. o.installedVersion) end
-  if (o.neededBy or "") ~= "" then P.Faint(o.neededBy .. " names it: install it only if you want it too.") end
+  if (o.neededBy or "") ~= "" and o.neededByServer then P.Faint(o.neededBy .. " requires it to play there.")
+  elseif (o.neededBy or "") ~= "" then P.Faint(o.neededBy .. " names it: install it only if you want it too.") end
   if o.kind ~= "tool" and o.kind ~= "upscaler" and o.kind ~= "ui" then
     ui.Text("It asks to:")
     bullets(o.caps, s)
@@ -1789,8 +2049,16 @@ local function serverSwitcher(view, s)
     if ui.Selectable("+ Add a server") then
       API.pregame.LoginDo("new")
       openServers()
+      serverTab = "mine"
     end
-    if ui.Selectable("Manage servers...") then openServers() end
+    if view.serverIndex.available and ui.Selectable("Find a server...") then
+      openServers()
+      serverTab = "find"
+    end
+    if ui.Selectable("Manage servers...") then
+      openServers()
+      serverTab = "mine"
+    end
     ui.EndCombo()
   end
   P.Tip(view.host ~= "" and ("The server you play on: " .. view.host .. ":" .. view.port) or "The server you play on")
@@ -1918,7 +2186,8 @@ local function appear(view)
   st.setup = view.firstStart and { step = 1 } or nil
   st.mode = #view.characters > 0 and "characters" or "account"
   -- testing: test.login = addons, boxset (boxoptions, boxcopy: its tabs; boxplay plays the set; boxcopygo copies
-  -- the first character's settings to the rest, test.boxcopyparts the parts, 63 all; boxundo undoes the last copy), servers, settings, notes, account or setup (and setup2, setup3) in
+  -- the first character's settings to the rest, test.boxcopyparts the parts, 63 all; boxundo undoes the last copy), servers,
+  -- find (the servers card's Find servers tab), settings, notes, account or setup (and setup2, setup3) in
   -- ui/settings/modern.txt opens that card as the screen first appears, and again when the screen appears after the
   -- setting changed, for screenshots and the tests
   local test = ui.GetSetting("test.login") or ""
@@ -1927,6 +2196,9 @@ local function appear(view)
     if test == "addons" then API.pregame.LoginSet("addonsOpen", true)
     elseif test == "boxset" or test == "servers" or test == "settings" or test == "notes" then
       st.panel = test
+    elseif test == "find" then -- (the servers card's Find servers tab)
+      st.panel = "servers"
+      serverTab = "find"
     elseif test == "boxoptions" or test == "boxcopy" then
       st.panel = "boxset"
       box.tab = test == "boxoptions" and "options" or "copy"

@@ -22,6 +22,7 @@ struct GuildMemberView {
     std::string rank;
     std::string zone;  // "" offline
     std::string note;
+    std::optional<std::uint32_t> class_rgb;
 };
 
 struct GuildWindowView {
@@ -43,6 +44,7 @@ struct RaidMemberView {
     std::string klass;
     bool group_leader = false;
     bool leader = false;
+    std::optional<std::uint32_t> class_rgb;
 };
 
 struct RaidWindowView {

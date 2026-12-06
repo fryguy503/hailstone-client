@@ -5,6 +5,8 @@
 
 #include "ui_pack_session.h"
 
+#include "core/file_writer.h"
+
 namespace {
 
 net::AppPacket respawn_window_packet(std::uint8_t validity) {
@@ -405,6 +407,109 @@ TEST_CASE("UI packs: Modern's maps leave their own marks out of vanilla maps") {
         CHECK(count(kMarker) > 0);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("UI packs: Modern selects saved map labels for editing, moving and removing") {
+    test::ScratchDir scratch("ui_pack_map_label_editing");
+    const fs::path dir = scratch.path();
+    const fs::path maps = dir / "server" / "maps";
+    const fs::path zone_map = maps / "qeynos2.txt";
+    fs::create_directories(dir / "game");
+    fs::create_directories(maps);
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui/modern", dir / "modern", fs::copy_options::recursive);
+    std::ofstream(zone_map) << "L -100, -100, 0,  100, 100, 0,  0, 255, 0\n"
+                              "P 0, 0, 0,  0, 0, 0,  3,  Existing\n"
+                              "P -55, 55, 0,  0, 0, 0,  3,  Untouched\n";
+
+    std::unique_ptr<ImGuiContext, void(*)(ImGuiContext*)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_entry_scripts({"map.lua"});
+    s.host.zone_short_name = "qeynos2";
+    s.host.maps_dir = maps;
+    s.api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    s.host.feet_valid = true;
+    auto& world = s.conn.world_for_test();
+    world.zone_short_name = "qeynos2";
+    world.player_id = 1;
+    auto& me = world.spawns[1];
+    me.id = 1;
+    me.name = "Tester";
+    ++world.spawn_set_serial;
+
+    auto* L = s.lua.state();
+    REQUIRE(luaL_dostring(L, R"lua(
+        local invisible = ui.InvisibleButton
+        ui.InvisibleButton = function(id, ...)
+            local clicked = invisible(id, ...)
+            if id == '##maparea' then mapRect = {ui.GetItemRect()} end
+            return clicked
+        end
+        ui.SetSetting('map.sidebar', '0')
+        hs.ShowWindow('MapViewWnd', true)
+    )lua") == LUA_OK);
+    s.api.show("MapToolbarWnd", true);
+    REQUIRE(s.api.shown("MapToolbarWnd"));
+    s.frames(3);
+
+    REQUIRE(luaL_dostring(L, "return table.unpack(assert(mapRect))") == LUA_OK);
+    const float x0 = static_cast<float>(lua_tonumber(L, -4)), y0 = static_cast<float>(lua_tonumber(L, -3));
+    const float x1 = static_cast<float>(lua_tonumber(L, -2)), y1 = static_cast<float>(lua_tonumber(L, -1));
+    lua_settop(L, 0);
+    const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    // The fixture has symmetric, 200-unit extents and the map is fitted to the zone.
+    const float scale = std::min(x1 - x0, y1 - y0) * 0.94f / 200.0f;
+    auto click = [&](float x, float y) {
+        io.AddMousePosEvent(x, y);
+        s.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        s.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        s.frames(2);
+    };
+    constexpr auto toolbar = "MapToolbarWnd";
+    constexpr auto dialog = "EditLabelWnd";
+    constexpr auto text = "ELW_LabelTextEditbox";
+    auto save = [&] {
+        REQUIRE(s.api.click_child(toolbar, "MTW_SaveMapButton"));
+        core::file_writer().settle(zone_map);
+        for (int layer = 1; layer < 4; ++layer)
+            core::file_writer().settle(maps / ("qeynos2_" + std::to_string(layer) + ".txt"));
+        std::ifstream in(zone_map, std::ios::binary);
+        REQUIRE(in.is_open());
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+
+    click(cx, cy); // the original label's dot
+    REQUIRE(s.api.click_child(toolbar, "MTW_EditLabelButton"));
+    REQUIRE(s.api.shown(dialog));
+    CHECK(s.api.child_text(dialog, text) == "Existing");
+    REQUIRE(s.api.set_child_text(dialog, text, "Renamed existing map label"));
+    REQUIRE(s.api.click_child(dialog, "ELW_DoneButton"));
+    s.host.feet[0] = 20;
+    s.host.feet[1] = -20;
+    s.host.feet[2] = 3;
+    REQUIRE(s.api.click_child(toolbar, "MTW_MoveLabelToMeButton"));
+    const auto edited = save();
+    CHECK(edited.find("P 20.0000, -20.0000, 3.0000,  0, 0, 0,  3,  Renamed_existing_map_label") != std::string::npos);
+    CHECK(edited.find("  Existing") == std::string::npos);
+    CHECK(edited.find("Untouched") != std::string::npos);
+
+    click(cx + 50, cy + 50); // clear the selection before clicking the renamed text
+    REQUIRE(s.api.click_child(toolbar, "MTW_EditLabelButton"));
+    CHECK_FALSE(s.api.shown(dialog));
+    click(cx + 20 * scale - 28, cy - 20 * scale - 9); // inside the text and away from the dot
+    REQUIRE(s.api.click_child(toolbar, "MTW_EditLabelButton"));
+    REQUIRE(s.api.shown(dialog));
+    CHECK(s.api.child_text(dialog, text) == "Renamed existing map label");
+    REQUIRE(s.api.click_child(dialog, "ELW_CancelButton"));
+    REQUIRE(s.api.click_child(toolbar, "MTW_RemoveLabelButton"));
+    const auto removed = save();
+    CHECK(removed.find("Renamed_existing_map_label") == std::string::npos);
+    CHECK(removed.find("Untouched") != std::string::npos);
+    CHECK(s.lua.load_status().error_count == 0);
 }
 
 TEST_CASE("UI packs: context submenus cascade inward at either screen edge and accept a choice") {

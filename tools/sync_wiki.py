@@ -37,6 +37,7 @@ PAGES = [
         ("docs/layout.md", "Folder-Layout"),
         ("docs/gamepad.md", "Gamepad"),
         ("docs/addons.md", "Add-ons"),
+        ("docs/server-index.md", "Find-Servers"),
         ("docs/updater.md", "Updater"),
         ("docs/browser.md", "Browser"),
         ("docs/navigation.md", "Navigation"),

@@ -37,6 +37,10 @@ function CH.shown(win, id) return API.windows.ChildShown(win, id) ~= false end
 function CH.enabled(win, id) return API.windows.ChildState(win, id) ~= false end
 function CH.checked(win, id) return select(2, API.windows.ChildState(win, id)) == true end
 function CH.text(win, id) return API.windows.Text(win, id) or "" end
+function CH.color(win, id)
+  local r, g, b = API.windows.ChildColor(win, id)
+  return r and { r, g, b, 1 } or nil
+end
 -- STML / a label's text as plain text (no tags).
 function CH.plain(win, id)
   local s = CH.text(win, id):gsub("<[Bb][Rr]%s*/?>", " "):gsub("<[^>]*>", "")
@@ -63,7 +67,7 @@ function CH.toggle(win, id, label, w, h, opts)
   if not CH.shown(win, id) and not opts.keep then return false end
   local on = CH.checked(win, id)
   local o = { sub = on and (opts.on or "On") or (opts.off or "Off"), align = opts.align or 0, primary = on,
-    disabled = not CH.enabled(win, id) }
+    disabled = not CH.enabled(win, id), color = opts.color }
   if T.button("##" .. win .. id, label, w, h, o, pad) then
     API.windows.ClickChild(win, id, "left")
     return true
@@ -124,10 +128,12 @@ function CH.combo(st, win, id, caption, w, h, opts)
   local current = choices[(selected or -1) + 1] or "-"
   local enabled = CH.enabled(win, id) and #choices > 0
   refocus(st, "combo" .. win .. id)
-  if T.button("##" .. win .. id, caption, w, h, { sub = current, align = 0, disabled = not enabled }, pad) and enabled then
+  local subColor = opts.color and opts.color((selected or -1) + 1)
+  if T.button("##" .. win .. id, caption, w, h, { sub = current, subColor = subColor, align = 0,
+      disabled = not enabled }, pad) and enabled then
     local sel = math.max(0, selected or 0)
     st.pick = { win = win, id = id, caption = caption, list = { offset = math.max(0, sel - 1) },
-      choices = choices, selected = selected, colors = opts.colors, at = ui.GetTime() }
+      choices = choices, selected = selected, color = opts.color, colors = opts.colors, at = ui.GetTime() }
     st.pick.list.focusNext = sel - st.pick.list.offset + 1
     st.edit = nil
     st.from = "combo" .. win .. id
@@ -185,7 +191,7 @@ function CH.modal(st, x0, y0, x1, y1)
   local picked
   W.list("pick" .. (p.id or p.caption), p.list, #p.choices, visible, rowH, math.min(x1 - x0, T.px(900)),
     function(i, rx0, ry0, rx1, ry1)
-      local c = p.colors and p.colors[i] or (i == p.list.selected and C.accent or C.text)
+      local c = (p.color and p.color(i)) or (p.colors and p.colors[i]) or (i == p.list.selected and C.accent or C.text)
       T.font(22)
       T.textIn(rx0 + T.px(18), ry0, rx1 - T.px(14), ry1, T.fit(p.choices[i], rx1 - rx0 - T.px(32)), c, 0)
       T.unfont()
@@ -225,7 +231,8 @@ end
 -- click) selects the row in the original (hs.ListClick; opts.onA(row, texts) instead). opts: rowH (design px,
 -- default 58), columns = { { column (1-based), width fraction [, align] }, ... } (default: the first column),
 -- draw(row, texts, x0, y0, x1, y1, focused, rowColor) instead, filter(row, texts), color(row, texts) the text colour (default:
--- the row's colour from the list), empty (a text shown when there are no rows). Returns the focused row (0-based)
+-- the row's colour from the list), cellColors to respect native cell colours, empty (a text shown when there are no
+-- rows). Returns the focused row (0-based)
 -- and its texts.
 local DEFAULT_COLUMNS = { { 1, 1 } }
 -- Without opts.filter only the rows in view are read (hs.ListRow builds each row's texts), once a frame before they
@@ -308,7 +315,8 @@ function CH.list(win, id, state, width, height, opts)
     for k, c in ipairs(cols) do
       local cw = w * c[2]
       local t = s.texts[c[1]] or ""
-      T.textIn(x, ry0, x + cw - T.px(8), ry1, T.fit(t, cw - T.px(8)), k == 1 and col or C.dim, c[3] or 0)
+      local color = opts.cellColors and s.texts.colors and s.texts.colors[c[1]] or (k == 1 and col or C.dim)
+      T.textIn(x, ry0, x + cw - T.px(8), ry1, T.fit(t, cw - T.px(8)), color, c[3] or 0)
       x = x + cw
     end
     T.unfont()

@@ -31,6 +31,7 @@ if(HAILSTONE_M2)
       src/assets/blp/blp.cpp
       src/assets/m2/m2.cpp
       src/assets/m2/m2_models.cpp
+      src/assets/m2/m2_creatures.cpp
       src/assets/m2/override_text.cpp
       src/assets/dbc/dbc.cpp
       src/assets/m2/m2_particles.cpp
@@ -42,6 +43,7 @@ if(HAILSTONE_M2)
       tests/mpq/mpq_archive_set_test.cpp
       tests/blp/blp_test.cpp
       tests/m2/m2_test.cpp
+      tests/m2/m2_creatures_test.cpp
     LIBRARIES hailstone_bzip2)
   # The fuzz tests of its readers (tests/fuzz_assets_test.cpp) and their seeds (tests/m2/m2_test.cpp).
   if(TARGET hailstone_tests)
@@ -63,4 +65,10 @@ if(HAILSTONE_M2)
   add_executable(m2spells tools/m2spells.cpp ${HAILSTONE_WIN_MANIFEST})
   target_compile_options(m2spells PRIVATE ${HAILSTONE_WARNINGS})
   target_link_libraries(m2spells PRIVATE hailstone_engine)
+
+  # m2races: writes race_visuals.txt from an archive folder's creature tables, and finds creatures by model name
+  # (docs/m2-models.md "Creature models").
+  add_executable(m2races tools/m2races.cpp ${HAILSTONE_WIN_MANIFEST})
+  target_compile_options(m2races PRIVATE ${HAILSTONE_WARNINGS})
+  target_link_libraries(m2races PRIVATE hailstone_engine)
 endif()

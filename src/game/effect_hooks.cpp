@@ -79,6 +79,18 @@ std::unique_ptr<EffectRun> start_extra_model_effect(std::string_view model, floa
     return nullptr;
 }
 
+std::unique_ptr<EffectRun> start_extra_spawn_model_effect(std::string_view model, float scale) {
+    for (const EffectSource& s : sources().entries()) {
+        if (!s.spawn_model_effect) continue;
+        try {
+            if (auto run = s.spawn_model_effect(model, scale)) return run;
+        } catch (const std::exception& e) {
+            log::warn("{}: an extension's effect failed: {}", model, e.what());
+        }
+    }
+    return nullptr;
+}
+
 void EffectStills::stop(ParticleSystem& particles, std::uint32_t key, std::size_t from, std::size_t shown) {
     for (std::size_t i = from; i < shown; ++i) particles.stop(EmitterKey{key + static_cast<std::uint32_t>(i)});
 }

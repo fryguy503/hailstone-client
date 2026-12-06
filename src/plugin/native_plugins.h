@@ -143,7 +143,7 @@ public:
     };
     // The plugin files in the directories, with their hashes and what the policy says.
     std::vector<Info> list() const;
-    // list() in two steps, so the dev window lists on the file thread (core/file_writer.h): the job lists the folders
+    // list() in two steps, so the dev window lists on the reader thread (core/file_writer.h): the job lists the folders
     // and hashes the files (one whose size and time are those last hashed is not read again), touching nothing of
     // the host while it runs; list_from() applies the rules and the loaded state, on the frame.
     struct Listed {

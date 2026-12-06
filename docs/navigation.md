@@ -28,6 +28,11 @@ heading is set at once, as `/follow`'s FollowPlayerAI sets it (`game/follow.h`).
   reached by floating over it. A levitating body drifts down slower than a path down a hill drops,
   so it floats over the path; held to the corners' height (8), a walk downhill circled them, never arrived, and took
   the slow descent for a stall, with its strafes and jumps. A point above the feet still needs its height.
+- Levitating on a walk over the mesh, the move-down key is held while the path 4 on is more than 12 under the feet
+  (`Navigator::kNavSink`). A levitating body sinks only from 11 over its floor, and then about a unit a second (the
+  original's rule at 60 frames a second, docs/mechanics.md), so a path down a hill left it high over its corners,
+  past the 20 above. The key lets go inside the band the body hovers in. Not for a flat `/moveto` or the server's
+  path, whose heights are not the ground's; `/afollow` has its own rule (below).
 - A sitting player is stood up (the sit key's toggle) when a walk, `/stick` or `/afollow` needs to move them, as
   MQ2Nav and MQ2MoveUtils do by pressing forward with Allow Auto Stand on; asked again at most once a second while
   they still sit (a mesmerized player cannot stand). A `/nav` or `/moveto` walk always moves, so it always stands
@@ -300,6 +305,21 @@ followed spawn and runs straight at it, so a corner loses it, and it gives up pa
 2. After three of those it finds a new path from where it stands, or first clicks a closed door in the way.
 3. After three new paths with no corner reached it stops with "Navigation stuck going to ...".
 
+**Straight over or under the next point.** A corner or the end within reach across (2) but out of reach in height
+(a drop's landing, the top or foot of a column of water, a floor the character fell off, a point far under a
+levitating body) has no heading that leads to it. Aimed at each step, the heading turned about with every step taken
+across the point, and the character spun on the spot until the stall's new path. Instead
+(`SteerOutput::over_point`):
+
+- the walk keeps the heading it had, and presses forward until the point is 1 behind it, so a ledge's edge over a
+  landing is walked off; then it stands (or, levitating, hovers and sinks) and the steps above find it a new path;
+- swimming, it swims on to the point's column by the look pitch, then up or down on the spot (the swim's
+  vertical-only push, as `/afollow`'s held depth), without the forward that would drift it off the column; level at
+  the surface it holds;
+- at the surface under a point out of the water, the heading is aimed and forward held as before: the swim jump
+  climbs out by them (still turning about there until it has);
+- `/follow`'s detour is as before (`FollowerTuning::hold_over_point` off): its forward is the original's own.
+
 Those times count only up to 0.25 s of any one frame, so a hitch is not a stall. A strafe is held back (the walk only
 jumps) when the floor 4 to either side is more than 5 under the feet, so it never steps off a walkway over a pit.
 
@@ -446,7 +466,7 @@ from its last update) and as drawn (`drawn`), its fly mode, how far it is across
 water; the trail's length left, the distance and the trail's points; the walk's next corner (its index, how far across
 and in height, in the water or not, the height of the point a little on that the swim pitches at, the arrival distance,
 the follower's state and whether it is stuck); and the steering (yaw and pitch in degrees, forward, up or down only,
-move-down, jump, strafe). A trail cut short by a later point near the feet is logged as well. Switched on for the
+move-down, jump, strafe, and whether the next point is straight over or under: `over`). A trail cut short by a later point near the feet is logged as well. Switched on for the
 leader too (it follows nothing), its own place goes in its log, so the two can be laid side by side. Not saved.
 
 `${AdvPath}` (TRUE), `.Active` (TRUE), `.State` (1 following, else 0), `.Status` (0 off, 1 on, 2 paused),
@@ -646,6 +666,10 @@ dims the others ("Not on this server"). The finder's footer says which rule appl
 ## Not done
 
 - Swimming is not yet seen live end to end (unit tests only). Levitation and boats are not handled.
+- A path search takes at most 65535 nodes (Detour's node index is 16 bits; it was 32768). In the largest zones (The
+  Wakening Land, about 115000 polygons) a long way round can still run out: the path then ends part of the way, as
+  for a goal the mesh cannot reach ("Stopped ... below", "... short of"), and the log says `the path search ran out
+  of nodes`. A search of our own without that limit is not written yet.
 - Lifts, and jumps up onto ledges, as links between parts of the mesh; walks across zones (`/travel`); tactical
   queries (a spot in range with line of sight, behind a mob); a mesh editor and waypoints; several characters in one
   process.

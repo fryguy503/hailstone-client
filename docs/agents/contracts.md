@@ -93,6 +93,12 @@ fresh zone-in policy and the behavior when policy changes while the player is al
   Preserve old-file/new-file consistency if a write is interrupted.
   [Safe saves](../layout.md#safe-saves) · [Atomic files](../../src/core/atomic_file.h) ·
   [Durable writes](../../src/platform/durable_file.h)
+- **Keep the disk off the frame.** Hand saves, appends and write jobs to the file thread and periodic listings or
+  polls to its reader thread (`read()`); never wait for either on a path that runs during play. Only an editor's
+  explicit save that reports a failure, and exit, may wait. Read saved files through `read_text_file` or
+  `IniFile::load` so a queued save is seen.
+  [File thread](../../src/core/file_writer.h) · [Writing files](../layout.md#writing-files) ·
+  [File writer tests](../../tests/file_writer_test.cpp)
 - **Treat authentication data as transient or secret according to its contract.** A launcher login ticket is
   scoped to the explicit endpoint for that run and stays out of settings, the keyring and diagnostic evidence.
   Use the established redaction in reports and synthetic identifiers in fixtures. [Login protocol](../protocol/login.md) ·

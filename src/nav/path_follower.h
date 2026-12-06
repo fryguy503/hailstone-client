@@ -37,6 +37,12 @@ struct SteerOutput {
     // Hailstone: the player sits and the walk, /stick or /afollow needs to move: stand them up (the sit key's toggle,
     // GameConnection::sit_toggle). Nothing else is steered until they stand.
     bool stand = false;
+    // Hailstone: the next point is straight over or under the feet (within the tuning's corner_reach across, out of
+    // its reach in height), so no heading leads to it: `yaw` is the heading the walk had, not one aimed at it, and
+    // `forward` ends once the point is over_point_past behind along that heading (PathFollower::step).
+    bool over_point = false;
+    // ... and it is no longer ahead along that heading (beside the feet, or behind them).
+    bool beside_point = false;
 };
 
 struct FollowerTuning {
@@ -56,6 +62,14 @@ struct FollowerTuning {
     // A frame longer than this (a hitch: a zone loading, a new model built) gives the character no more time to
     // move than this much; the rest is not counted toward a stall or against a jump and strafe.
     double max_frame_seconds = 0.25;
+    // Hailstone: a point straight over or under the feet does not turn the walk (SteerOutput::over_point). Aimed at
+    // each step, the heading turned about with every step the character took across the point: it spun on the spot
+    // until the stall's new path. Off: the heading is aimed at the point whatever its height (/follow's detour, whose
+    // forward is the original's own).
+    bool hold_over_point = true;
+    // ... and how far past the point the walk goes on before it stops pressing forward: a ledge's edge over a
+    // landing is walked off, not stopped at. Our number; less than corner_reach, so the walk stops inside it.
+    float over_point_past = 1.0f;
 };
 
 class PathFollower {
@@ -134,6 +148,8 @@ private:
     int unsticks_ = 0;
     int paths_ = 0;               // replacements since a corner was last reached
     bool stuck_ = false;          // a stall found, no progress since (stuck())
+    float yaw_ = 0.0f;            // the heading last aimed (kept across replace(): a new path from the same place)
+    bool have_yaw_ = false;
     std::string failure_;
 };
 

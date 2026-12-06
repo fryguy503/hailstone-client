@@ -15,6 +15,20 @@ local WINDOW = "BazaarSearchWnd"
 local LIST = "BZR_ItemList"
 
 local SIDE_W = 230 -- the filters' column, design pixels
+local classChoices, classColors = {}, {}
+for i = 2, 17 do
+  classChoices[i], classColors[i] = "BZR_ClassChoice" .. (i - 1), { 0, 0, 0, 1 }
+end
+local function classChoiceColor(index)
+  local child = classChoices[index]
+  if not child then return nil end
+  local r, g, b = API.windows.ChildColor(WINDOW, child)
+  if not r then return nil end
+  local color = classColors[index]
+  color[1], color[2], color[3] = r, g, b
+  return color
+end
+local CLASS_COMBO = { color = classChoiceColor }
 
 -- the drop-downs, in the order a buyer narrows by
 local COMBOS = {
@@ -74,7 +88,7 @@ local function filters(s, lh)
       local x, y = ui.GetCursorScreenPos()
       ui.DrawText(x, y + 3 * s, C.muted[1], C.muted[2], C.muted[3], 1, c[2])
       ui.SetCursorScreenPos(x + capW, y)
-      W.Combo(WINDOW, c[1])
+      W.Combo(WINDOW, c[1], c[1] == "BZR_ClassSlotCombobox" and CLASS_COMBO or nil)
       M.Tip(c[3])
     end
   end

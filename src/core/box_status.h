@@ -11,8 +11,8 @@
 //   <account>.cmd      written by the launcher, taken (read and deleted) by the box window: "focus" (raise the
 //                      window), "quit" (close it: in the world it camps to the desktop)
 // A status whose lock no process holds is a window that is gone: the settings copy then takes the character as
-// logged out. (A hung window still holds it, and counts as running.) The windows write and read these files on the
-// file thread (core/file_writer.h), never on the frame.
+// logged out. (A hung window still holds it, and counts as running.) The windows write these files on the file
+// thread and read them on its reader thread (core/file_writer.h), never on the frame.
 
 #include <chrono>
 #include <cstdint>
@@ -78,7 +78,7 @@ void send_box_command_later(const std::filesystem::path& dir, std::string_view u
 // The command waiting for this account, deleted once read; nullopt when there is none.
 std::optional<std::string> take_box_command(const std::filesystem::path& dir, std::string_view username);
 
-// The frame's view of other windows' statuses: update() starts a read of the accounts on the file thread (one at a
+// The frame's view of other windows' statuses: update() starts a read of the accounts on the reader thread (one at a
 // time, `interval` apart at most), and live() answers from the last read that came back.
 class BoxStatusWatch {
 public:

@@ -585,7 +585,7 @@ local function displayTab()
       "Hailstone: your target's name stays visible behind walls and other things in the way. Off, it is hidden like any other name, as in the original client.")
     check("plate_overlap_fade", "Fade Overlapping Names",
       "Hailstone: when names pile up on top of each other, the ones behind fade out so the nearest stay readable. Your target's name never fades. Turn it off to draw every name at full strength.")
-    check("show_target_ring", "Show 3D Target Ring", "A colored ring appears around your current target's feet.")
+    check("show_target_ring", "Show 3D Target Ring", "Show ground rings under your target and your raid's main assist targets.")
     check("tab_skip_pets", "Tab Skips Pets",
       "Hailstone: the NPC target keys (Tab, F8) skip players' pets and mercenaries.")
     check("tab_target_through_walls", "Tab Target Through Walls and Doors",
@@ -1372,13 +1372,68 @@ local function chatTab()
 end
 
 local COLORS = "ColorChooseList"
+local CLASS_COLORS = "Class Colors"
+local classNames, classNamesRevision = {}, nil
 
--- The original's Colors page: each user colour with its sample; a row selected, Change Selected Color opens the
--- colour picker on it (Accept stores it in eqclient.ini) and Reset Default Colors asks before restoring them all.
+local function classColors()
+  if not API.Supports("settings", "ClassColor") then return end
+  local revision = API.character.ClassNamesRevision()
+  if classNamesRevision ~= revision then
+    for id = 1, 16 do classNames[id] = API.character.ClassName(id) end
+    classNamesRevision = revision
+  end
+  local reset = "Reset Class Colors"
+  local resetShown = fuzzy.match(search, reset)
+  if not resetShown then
+    local found = false
+    for _, name in ipairs(classNames) do
+      if fuzzy.match(search, name, CLASS_COLORS) then found = true break end
+    end
+    if not found then return end
+  end
+
+  heading(CLASS_COLORS)
+  local width = ui.GetContentRegionAvail()
+  if ui.BeginTable("##class-colors", width >= 360 * U and 2 or 1, ui.TableFlags.SizingStretchSame) then
+    for id, name in ipairs(classNames) do
+      if fuzzy.match(search, name, CLASS_COLORS) then
+        local r, g, b = API.settings.ClassColor(id)
+        if r then
+          ui.TableNextColumn()
+          local x, y = ui.GetCursorScreenPos()
+          local size = 18 * U
+          ui.Dummy(size, size)
+          ui.DrawRectFilled(x, y, x + size, y + size, r, g, b, 1, 3 * U)
+          local border = C.frameBorder
+          ui.DrawRect(x, y, x + size, y + size, border[1], border[2], border[3], border[4], 3 * U)
+          ui.SameLine()
+          ui.PushID(id)
+          if ui.Button(name, -1, 0) then API.settings.ClassColorPick(id) end
+          ui.PopID()
+        end
+      end
+    end
+    ui.EndTable()
+  end
+  if resetShown and ui.Button(reset) then API.settings.ClassColorReset() end
+  ui.Spacing()
+end
+
+-- Player class colors and the chat's user colors have separate defaults and reset controls.
 local function colorsTab()
-  ui.TextDisabled("The colours of the chat's kinds of text.")
+  classColors()
   local rows, _, selected = API.windows.ListInfo(WINDOW, COLORS)
   if not rows then return end
+  local chatColors = "Chat Colors"
+  if search ~= "" and not fuzzy.match(search, chatColors) then
+    local found = false
+    for r = 0, rows - 1 do
+      local texts = API.windows.ListRow(WINDOW, COLORS, r)
+      if texts and fuzzy.match(search, texts[1], chatColors) then found = true break end
+    end
+    if not found then return end
+  end
+  heading(chatColors)
   local _, availH = ui.GetContentRegionAvail()
   local footer = 32 * U -- the buttons below
   local flags = ui.TableFlags.Borders | ui.TableFlags.RowBg | ui.TableFlags.ScrollY
@@ -1388,7 +1443,7 @@ local function colorsTab()
     ui.TableHeadersRow()
     for r = 0, rows - 1 do
       local texts = API.windows.ListRow(WINDOW, COLORS, r)
-      if texts and matches(texts[1]) then
+      if texts and fuzzy.match(search, texts[1], chatColors) then
         ui.TableNextRow()
         ui.TableNextColumn()
         if ui.Selectable((texts[1] or "") .. "##c" .. r, r == selected, ui.SelectableFlags.SpanAllColumns) then

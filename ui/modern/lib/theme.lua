@@ -19,6 +19,22 @@ modern_colors = modern_colors or {}
 T.color = modern_colors
 local C = T.color
 
+-- Read the native palette on every draw that uses it so a kept window tracks edits.
+local classColors = {}
+function T.ClassColor(classId)
+  local read = API.settings and API.settings.ClassColor
+  if not read or not classId then return nil end
+  local r, g, b = read(classId)
+  if not r then return nil end
+  local color = classColors[classId]
+  if not color then
+    color = { 0, 0, 0, 1 }
+    classColors[classId] = color
+  end
+  color[1], color[2], color[3] = r, g, b
+  return color
+end
+
 -- An empty options table, for the pieces called without one (none of them keeps or changes it).
 local NO_OPTS = {}
 T.NO_OPTS = NO_OPTS

@@ -44,9 +44,7 @@ local function memberOf(list, r)
   local t = r.texts
   m = { list = list, row = r.row, group = tonumber(t[1] or ""), name = t[2] or "", level = t[3] or "",
     class = t[4] or "", role = t[5] or "", rank = t[6] or "" }
-  -- the class colour picked in Raid Options (the game's class cell colour); white (the default) keeps this pack's
-  local cc = t.colors and t.colors[4]
-  if cc and not (cc[1] >= 0.999 and cc[2] >= 0.999 and cc[3] >= 0.999) then m.classColor = cc end
+  m.classColor = t.colors and t.colors[4]
   -- what the search compares and the line's id, made once a record
   m.lname, m.lclass, m.labbr = m.name:lower(), m.class:lower(), S.ClassAbbr(m.class):lower()
   m.id = "##m" .. list .. r.row
@@ -438,8 +436,10 @@ local function actions(raid, s)
     local cc = sel.classColor or S.ClassColor(sel.class)
     ui.TextColored(cc[1], cc[2], cc[3], 1, sel.name)
     ui.SameLine()
+    ui.TextColored(cc[1], cc[2], cc[3], 1, sel.level .. " " .. sel.class)
+    ui.SameLine()
     ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1,
-      sel.level .. " " .. sel.class .. "  -  " .. (sel.group and ("Group " .. sel.group) or "not in a group"))
+      sel.group and ("Group " .. sel.group) or "Not in a group")
   end
   ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1,
     API.menus.Contexts() and "Right-click a member for actions." or "Select a member, then choose an action.")

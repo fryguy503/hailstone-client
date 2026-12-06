@@ -1,4 +1,5 @@
 #include "app/group_ui.h"
+#include "app/class_colors.h"
 #include "ui/lua/lua_host.h"
 
 #include <algorithm>
@@ -73,7 +74,7 @@ void GroupUi::set_testing(const std::string& commands, bool accept_invites) {
     auto_accept_ = accept_invites;
 }
 
-void GroupUi::draw(net::GameConnection& conn) {
+void GroupUi::draw(net::GameConnection& conn, const ClassColors& class_colors) {
     const auto& world = conn.world();
     const auto& g = conn.group();
 
@@ -183,6 +184,7 @@ void GroupUi::draw(net::GameConnection& conn) {
             row.hp_percent = it->second.hp_percent;
         }
         if (e.class_id) row.klass = game::class_name(e.class_id);
+        row.class_rgb = class_colors.color(e.class_id);
         row.focused = e.spawn_id == pets.focused;
         pet_.pets.push_back(std::move(row));
     }

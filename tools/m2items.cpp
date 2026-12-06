@@ -92,7 +92,9 @@ int main(int argc, char** argv) {
                  "mpq = "
               << path_utf8(std::filesystem::absolute(archives_path, ec)) << "\n"
               << "# mpq_locale = enUS     # the locale folder to search; not given: enUS when there is one, else "
-                 "the first\n";
+                 "the first\n"
+                 "# item_scale = 2         # every M2 item model this many times its size, times its own block's "
+                 "scale; not given: 2\n";
             if (!a) {
                 std::fprintf(stderr, "m2items: %s cannot be written\n", path_utf8(assets_file).c_str());
                 return 1;

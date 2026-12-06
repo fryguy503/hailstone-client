@@ -189,6 +189,8 @@ std::string default_addon_index() { return HAILSTONE_ADDON_INDEX; }
 
 std::optional<Ed25519PublicKey> addon_index_key() { return hex_decode<32>(HAILSTONE_ADDON_INDEX_KEY); }
 
+std::string default_server_index() { return HAILSTONE_SERVER_INDEX; }
+
 std::string default_project_page() { return HAILSTONE_PROJECT_PAGE; }
 
 std::string newest_seen_release(const fs::path& data_dir, const std::string& feed) {

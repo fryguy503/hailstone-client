@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==19)
+assert(API.version.major==1 and API.version.minor==20)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -1557,6 +1557,9 @@ TEST_CASE("UI HUD frames: the player and group frames follow the game from frame
         const auto cast = slurp(ui_dir() / "modern" / "lib" / "player_cast.lua");
         REQUIRE(luaL_loadbuffer(L, cast.data(), cast.size(), "lib/player_cast.lua") == LUA_OK);
         lua_setglobal(L, "load_player_cast");
+        const auto social = slurp(ui_dir() / "modern" / "lib" / "social.lua");
+        REQUIRE(luaL_loadbuffer(L, social.data(), social.size(), "lib/social.lua") == LUA_OK);
+        lua_setglobal(L, "load_social");
         const char* stubs = R"lua(
 local any
 local function self() return any end
@@ -1588,8 +1591,12 @@ hs = stub({
 })
 local T = stub({
   font = stub({}),
-  Text = function(_, _, text, color) texts[#texts + 1] = { text = text, color = color } end,
-  TextSize = function() return 0, 0 end,
+  Text = function(_, _, text, color)
+    texts[#texts + 1] = { text = text, color = color }
+    return #text, 1
+  end,
+  TextSize = function(text) return #text, 1 end,
+  ClassColor = function(id) if id and id >= 1 and id <= 16 then return { id / 16, 0.5, 0.75, 1 } end end,
   Setting = function() end,
   Fit = function(text) return text end,
   Hit = function() return false end,
@@ -1619,6 +1626,7 @@ dofile = function(name)
   if name == "lib/vitals.lua" then return load_vitals() end
   if name == "lib/unit_frames.lua" then return load_unit_frames() end
   if name == "lib/player_cast.lua" then return load_player_cast() end
+  if name == "lib/social.lua" then return load_social() end
   if name == "lib/frame_shared.lua" then return function(_, build) return build() end end
   return any
 end
@@ -1639,14 +1647,16 @@ end
 labels[2], labels[3], labels[17], labels[18] = "60", "Warrior/Cleric", "1234", "5678"
 gauges[1], gauges[2] = { 0.5, "Tester" }, { 0.25, nil, 0 }
 local d = frame()
-assert(d["Warrior / Cleric"], "the class line")
+assert(d["Warrior"] and d["Cleric"] and d[" / "], "the multiclass line")
+assert(d["Warrior"].color[1] == 1 / 16 and d["Cleric"].color[1] == 2 / 16, "each class has its own color")
 assert(bars["player.hp"].text == "1,234 / 5,678", tostring(bars["player.hp"].text))
 assert(bars["player.hp"].right == "50%", tostring(bars["player.hp"].right))
 assert(bars["player.mana"].fraction == 0.25, "the mana bar")
 labels[3], labels[17] = "Wizard", "999"
 gauges[1], gauges[2] = { 0.2, "Tester" }, { 0.75, nil, 0 }
 d = frame()
-assert(d["Wizard"] and not d["Warrior / Cleric"], "the class line follows the label")
+assert(d["Wizard"] and not d["Warrior"] and not d["Cleric"], "the class line follows the label")
+assert(d["Wizard"].color[1] == 12 / 16, "the new class has its own color")
 assert(bars["player.hp"].text == "999 / 5,678", tostring(bars["player.hp"].text))
 assert(bars["player.hp"].right == "20%", tostring(bars["player.hp"].right))
 assert(bars["player.mana"].fraction == 0.75, "the mana bar follows the gauge")

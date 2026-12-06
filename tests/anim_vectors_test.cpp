@@ -354,6 +354,22 @@ TEST_CASE("Classic models: walk, run, backward, still") {
     CHECK_FALSE(c.loop);
 }
 
+TEST_CASE("An M2 creature's walk plays at the spawn's speed over its own stride") {
+    using hailstone::game::own_stride_rate;
+    // 0.5 units a 50 ms tick is 10 a second; a clip of 2.5 a second on an actor drawn at 2 covers 5: twice the rate.
+    auto rate = own_stride_rate(2.5f, glm::vec3(0.3f, 0.4f, 0.0f), 2.0f);
+    REQUIRE(rate);
+    CHECK(*rate == doctest::Approx(2.0f));
+    // Climbing or falling counts, as EQ's own rule counts it.
+    rate = own_stride_rate(10.0f, glm::vec3(0.0f, 0.3f, 0.4f), 1.0f);
+    REQUIRE(rate);
+    CHECK(*rate == doctest::Approx(1.0f));
+    CHECK(*own_stride_rate(5.0f, glm::vec3(0.0f), 1.0f) == 0.0f);
+    // A clip with no move speed keeps EQ's rate.
+    CHECK_FALSE(own_stride_rate(0.0f, glm::vec3(0.5f, 0.0f, 0.0f), 1.0f));
+    CHECK_FALSE(own_stride_rate(2.5f, glm::vec3(0.5f, 0.0f, 0.0f), 0.0f));
+}
+
 TEST_CASE("Classic movement falls back from a one-frame walk or run") {
     Model m{{"P01", "L01", "L02"}};
     m.clips.at("P01").frame_count = 1;

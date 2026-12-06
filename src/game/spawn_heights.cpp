@@ -203,6 +203,8 @@ std::string_view height_model_code(std::int32_t race, std::uint8_t gender) {
 }
 
 HeightInputs height_inputs(const HeightTables* tables, std::int32_t race, std::uint8_t gender, bool old_model_scale) {
+    // A new race's heights are those of the race it is like (rules_race).
+    if (race > 0) race = static_cast<std::int32_t>(rules_race(static_cast<std::uint32_t>(race)));
     HeightInputs in;
     in.race = race;
     in.new_style_model = is_new_style_model_race(race);

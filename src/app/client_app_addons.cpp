@@ -226,12 +226,15 @@ void ClientApp::start_addons() {
     if (!opts_.updates) {
         v.why_off = opts_.box_child ? "Add-ons are fetched and installed by the box set's first window."
                                     : "Add-ons are not fetched on a test run.";
+        login_view_.server_index.why_off = opts_.box_child ? "The box set's first window has the list of servers."
+                                                           : "The list of servers is not fetched on a test run.";
         return;
     }
     std::string why;
     if (!platform::http_available(&why)) {
         log::warn("Add-ons: none fetched ({})", why);
         v.why_off = "Add-ons cannot be fetched here: " + why + ".";
+        login_view_.server_index.why_off = "The list of servers cannot be fetched here: " + why + ".";
         return;
     }
     AddonsEnv env;
@@ -239,10 +242,12 @@ void ClientApp::start_addons() {
     env.client_version = release_version();
     env.platform = std::string(update_platform());
     env.settings = addon_settings(config_);
-    // The add-on index (docs/addons.md), signed with the release key: the store lists it, and the suggestions come
+    // The add-on index (docs/addons.md): the store lists it, and the suggestions come
     // from it (hailstone.ini addons.suggest = 0 turns those off). addons.index names another index (on GitHub).
     env.index_url = config_.get_string("addons.index", default_addon_index());
     env.index_key = addon_index_key();
+    // Find servers' list (docs/server-index.md) uses the same index key.
+    env.server_index_url = config_.get_string("servers.index", default_server_index());
     const std::string agent = std::string("Hailstone/") + release_version();
     env.fetch = [agent](const std::string& url, const std::function<bool(std::string_view)>& allow_url,
                         const std::function<bool(std::span<const std::byte>)>& sink,
@@ -254,10 +259,14 @@ void ClientApp::start_addons() {
         return platform::http_get(url, options, sink,
                                   [&keep_going](std::uint64_t, std::uint64_t) { return keep_going(); });
     };
+    const bool server_list = !env.server_index_url.empty() && env.index_key.has_value();
     addons_ = std::make_unique<AddonManager>(std::move(env));
+    login_view_.server_index.available = server_list;
+    if (!server_list) login_view_.server_index.why_off = "This build has no list of servers.";
     v.available = true;
     addons_->check_updates(false);
     addons_->refresh_index(false);
+    addons_->refresh_server_index(false);
 }
 
 std::vector<AddonSuggestion> ClientApp::suggestions_for(std::string_view profile, std::string_view host,
@@ -337,6 +346,9 @@ void ClientApp::update_addons() {
     const bool relist = profile != addons_profile_ || now - addons_listed_ > std::chrono::seconds(3);
     const std::uint32_t changes = addons_ ? addons_->changes() : 0;
     std::string view_key = profile + '\n' + login_view_.name + '\n' + login_view_.host;
+    // Find servers says which listings are saved: the saved servers' addresses and index ids count too.
+    for (const ServerProfile& p : login_view_.profiles)
+        view_key += '\n' + p.id + ' ' + p.host + ' ' + std::to_string(p.port) + ' ' + p.index_id;
     if (!relist && addons_view_built_ && changes == addons_changes_ && view_key == addons_view_key_) return;
     addons_view_built_ = true;
     addons_changes_ = changes;
@@ -394,6 +406,7 @@ void ClientApp::update_addons() {
         ov.caps = addon_access(o.manifest.kind, o.caps);
         for (const auto& need : o.needs) ov.needs.push_back(need.text);
         ov.needed_by = o.needed_by;
+        ov.needed_by_server = o.for_server;
         v.offer = std::move(ov);
     }
 
@@ -436,6 +449,7 @@ void ClientApp::update_addons() {
         }
         v.store.push_back(std::move(item));
     }
+    update_server_index_view(st);
 
     // What this server does with the player's own: its hailstone.cfg as the last login left it.
     const plugin::Rules& rules = addons_rules_;

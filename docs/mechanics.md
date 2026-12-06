@@ -756,6 +756,18 @@ activity id, not packet order) has a type other than 0/-1 and a nonempty zone li
 " or ". It ignores the preview flag and is not a reward line. Checked: `CTaskSelectWnd_ShowTaskDescription`
 (@0x76b310), `TaskElement_FormatTargetNames` (@0x480780). Static tracing only; not tested live.
 
+## Socketed augments
+
+Inspect a worn or carried item, then right-click the socketed augment’s icon or name. In Gamepad, focus its row
+and press A. With an empty cursor, **Remove** returns the augment to the cursor. If the augment requires a
+distiller, have the matching Augmentation Distiller or a Perfected Augmentation Distiller in your possessions
+and confirm its use. An augment that requires no distiller can be removed directly. **Destroy** permanently clears
+the socket after confirmation and consumes no distiller. The item stays in your inventory. With an item on the
+cursor the menu offers **Swap** in place of **Remove**.
+
+The client checks the installed augment again before sending a confirmed removal or destruction. The server
+applies the action to the inventory slot and socket, then refreshes the item.
+
 ## Item moves and coin
 
 `game/item_moves.*`; vectors in `tests/item_moves_vectors_test.cpp`.
@@ -2096,6 +2108,13 @@ row in the gamepad pack).
   picker still move members.
 - With Context Menus off, both packs show the direct member buttons.
 
+#### Assist shortcuts
+
+`/assist group` requests the group main assist's target. `/assist raid` requests the nearest available raid main
+assist target by horizontal Manhattan distance, with raid slot order breaking ties. Both use the target IDs already
+sent by the server and select after the server confirms the request. They use the usual `/assist on` or `/assist off`
+attack setting. A cached target whose spawn is absent is skipped, so it cannot hide another assist's available target.
+
 #### Raid marks
 
 `/rmarknpc 1`, `/rmarknpc 2`, `/rmarknpc 3` or leadership hotkeys; marking the same target again sends the same
@@ -2313,6 +2332,9 @@ behaviour worth keeping.
 
 #### Other rules
 
+- Item windows draw the instance's ornament icon when it is set and the ornament is enabled
+  (`game::item_icon`, RoF2's ItemBase::GetImageNum @0x7b2fb0). Otherwise they draw the base item icon.
+  An ornament icon can be present independently of the model or an augment in the appearance socket.
 - Stats-disabled flags (`game::update_stats_disabled`): from the UseItem (0x13) and Ornament (0x15) game features and
   OP_SendMembership, on worn items before the stat sums and on a shown item. A disabled child adds nothing unless its
   owner is disabled too. EQEmu sends UseItem -1 and Ornament 1, so nothing is disabled there.

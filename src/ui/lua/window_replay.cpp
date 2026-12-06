@@ -18,14 +18,17 @@ bool root_of(const ImGuiWindow* w, const ImGuiWindow* root) {
 }
 
 // The draw lists the window keeps when skipped: its own and its visible children's (SetWindowActiveForSkipRefresh).
-bool lists_keepable(const ImGuiWindow& w, bool textures_removed, int depth = 0) {
+bool lists_keepable(const ImGuiWindow& w, const ImTextureData* atlas, bool textures_removed, int depth = 0) {
     if (depth > 64) return false;
     for (const ImDrawCmd& cmd : w.DrawListInst.CmdBuffer) {
         if (cmd.UserCallback) return false; // its data may be gone
-        if (!cmd.TexRef._TexData && textures_removed) return false;
+        if (cmd.ElemCount == 0) continue;
+        // Atlas growth during a live draw leaves earlier commands on the old page, even when the record captured
+        // the new atlas. That page can be destroyed on a later frame. Compare pointers without reading the old page.
+        if (cmd.TexRef._TexData ? cmd.TexRef._TexData != atlas : textures_removed) return false;
     }
     for (const ImGuiWindow* child : w.DC.ChildWindows)
-        if (child && !child->Hidden && !lists_keepable(*child, textures_removed, depth + 1)) return false;
+        if (child && !child->Hidden && !lists_keepable(*child, atlas, textures_removed, depth + 1)) return false;
     return true;
 }
 
@@ -38,6 +41,7 @@ AtlasSignature atlas_signature() {
     if (!atlas) return s;
     s.texture = atlas->TexData;
     if (atlas->TexData) {
+        s.texture_unique_id = atlas->TexData->UniqueID;
         s.width = atlas->TexData->Width;
         s.height = atlas->TexData->Height;
     }
@@ -170,6 +174,10 @@ Interaction current_interaction() {
     return {root(g.HoveredWindow), root(g.ActiveIdWindow), root(g.NavWindow)};
 }
 
+bool draw_lists_keepable(const ImGuiWindow& window, const ImTextureData* atlas, bool textures_removed) {
+    return lists_keepable(window, atlas, textures_removed);
+}
+
 bool can_replay(const PaintRecord& record, std::uint64_t texture_removals, const Interaction& last) {
     if (!record.captured || !ImGui::GetCurrentContext()) return false;
     ImGuiContext& g = *GImGui;
@@ -190,7 +198,7 @@ bool can_replay(const PaintRecord& record, std::uint64_t texture_removals, const
         // The window the mouse left or let go of; focus moved to or from it.
         if (root.id == last.hovered || root.id == last.active) return false;
         if (now.focused != last.focused && (root.id == now.focused || root.id == last.focused)) return false;
-        if (!lists_keepable(*w, textures_removed)) return false;
+        if (!draw_lists_keepable(*w, record.atlas.texture, textures_removed)) return false;
     }
     return true;
 }

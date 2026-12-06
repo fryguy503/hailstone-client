@@ -4,6 +4,7 @@
 --   Cross Hotbar  which hot button each cross hotbar slot fires (hs.gamepad.cross_slot / set_cross_slot)
 --   Interface, Game, Display, Audio   the client options (hs.Option / hs.SetOption), as the classic Options window
 --   Sounds        the Individual Sounds volumes: left / right steps one, A plays the sound (Test), the last row resets
+--   Colors        the character's class colors: A opens the picker or resets the defaults
 --   Camera        the isometric camera's (the iso_* options, docs/isometric.md)
 -- Every row is changed with the D-pad left / right (or A); the mouse clicks a row (right click: back).
 local API = hs.UI
@@ -13,6 +14,7 @@ local W = dofile("lib/window.lua")
 local interfaceStatus = dofile("lib/interface_status.lua")
 local V = dofile("lib/sound_volumes.lua")
 local vitals = dofile("lib/vitals.lua")
+local G = dofile("lib/stock.lua")
 local C = T.C
 
 local OW = "OptionsWindow"
@@ -226,6 +228,20 @@ local function inputLabel(input)
   local parts = {}
   for b in input:gmatch("[^+]+") do parts[#parts + 1] = pad.label(b) end
   return table.concat(parts, " + ")
+end
+
+local classColors, classNamesRevision = {}, nil
+local function classColorRows()
+  if not API.Supports("settings", "ClassColor") then return classColors end
+  local revision = API.character.ClassNamesRevision()
+  if classNamesRevision ~= revision then
+    for id = 1, 16 do
+      classColors[id] = { API.character.ClassName(id), "", classId = id, key = "class-color:" .. id }
+    end
+    classColors[17] = { "Reset Class Colors", "", press = API.settings.ClassColorReset }
+    classNamesRevision = revision
+  end
+  return classColors
 end
 
 local PAGES = {
@@ -597,6 +613,7 @@ local PAGES = {
     end
     return rows
   end },
+  { "Colors", classColorRows },
   -- Hailstone's settings for this computer, every character's (hailstone.ini): the shared asset cache (docs/layout.md
   -- "Shared archive memory", app/shared_memory_options.h), read at start.
   { "Advanced", function()
@@ -643,24 +660,25 @@ local savedSection = nil
 
 local function pageTabs(x0, y0, x1)
   T.font(19)
-  local x = x0
   local _, th = ui.CalcTextSize("Ag")
   local h = th + T.px(16)
   local gw = T.glyphWidth(pad, "lb", T.px(28))
-  T.glyph(pad, "lb", x + gw / 2, y0 + h / 2, T.px(28))
-  x = x + gw + T.px(10)
+  local gw2 = T.glyphWidth(pad, "rb", T.px(28))
+  T.glyph(pad, "lb", x0 + gw / 2, y0 + h / 2, T.px(28))
+  local start = x0 + gw + T.px(10)
+  local x, y = start, y0
   for i, p in ipairs(PAGES) do
     local tw = ui.CalcTextSize(p[1])
     local w = tw + T.px(28)
-    T.rect(x, y0, x + w, y0 + h, page == i and C.accent or C.raised, page == i and 0.9 or 1, T.px(10))
-    T.textIn(x, y0, x + w, y0 + h, p[1], page == i and C.onAccent or C.text, 0.5)
-    if T.mouseOver(x, y0, x + w, y0 + h) and ui.IsMouseClicked(ui.Mouse.Left) then showPage(i) end
+    if x > start and x + w + T.px(8) + gw2 > x1 then x, y = start, y + h + T.px(8) end
+    T.rect(x, y, x + w, y + h, page == i and C.accent or C.raised, page == i and 0.9 or 1, T.px(10))
+    T.textIn(x, y, x + w, y + h, p[1], page == i and C.onAccent or C.text, 0.5)
+    if T.mouseOver(x, y, x + w, y + h) and ui.IsMouseClicked(ui.Mouse.Left) then showPage(i) end
     x = x + w + T.px(8)
   end
-  local gw2 = T.glyphWidth(pad, "rb", T.px(28))
-  T.glyph(pad, "rb", x + gw2 / 2, y0 + h / 2, T.px(28))
+  T.glyph(pad, "rb", x + gw2 / 2, y + h / 2, T.px(28))
   T.unfont()
-  return y0 + h + T.px(18)
+  return y + h + T.px(18)
 end
 
 ui.window("Options", function()
@@ -671,6 +689,7 @@ ui.window("Options", function()
   local hints = picking and { { "a", "Choose" }, { "b", "Back" } }
       or page == 2 and { { "a", "Choose action" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or PAGES[page][1] == "Sounds" and { { "left", "Less" }, { "right", "More" }, { "a", "Test / reset" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
+      or PAGES[page][1] == "Colors" and { { "a", "Select" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or { { "left", "Less" }, { "right", "More" }, { "a", "Change" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
   local back = false
   if W.begin("Options", { w = 1300, h = 940, title = picking and ("Button " .. inputLabel(picking)) or "Options", hints = hints }) then
@@ -701,6 +720,12 @@ ui.window("Options", function()
       if W.pressed("lb") then showPage((page - 2) % #PAGES + 1) end
       if W.pressed("rb") then showPage(page % #PAGES + 1) end
       local top = pageTabs(x0, y0, x1)
+      if PAGES[page][1] == "Colors" then
+        T.font(19)
+        T.draw(x0, top, "Class Colors", C.text)
+        T.unfont()
+        top = top + T.px(34)
+      end
       ui.SetCursorPos(x0 - wx, top - wy)
       local rows = contributedRows(PAGES[page][2](), PAGES[page][3])
       if savedSection ~= PAGES[page][1] then
@@ -721,6 +746,11 @@ ui.window("Options", function()
         end
         local vx1 = rx1 - T.px(18)
         local midY = (ry0 + ry1) / 2
+        if r.classId then
+          local red, green, blue = API.settings.ClassColor(r.classId)
+          if red then G.swatch(vx1 - T.px(36), midY - T.px(14), vx1, midY + T.px(14), red, green, blue) end
+          return
+        end
         local geo = rowGeometry[i] or {}
         rowGeometry[i] = geo
         geo.chipX0, geo.chipX1, geo.leftX, geo.rightX = nil, nil, nil, nil
@@ -750,6 +780,7 @@ ui.window("Options", function()
         local r = rows[i]
         if r.action then API.contributions.Activate(OW, r.contribution.owner, r.contribution.id) return end
         if r.pick then picking = r.pick lists.pick = { offset = 0, want = true } return end
+        if r.classId then API.settings.ClassColorPick(r.classId) return end
         -- W.list calls this once per click of the row's button: ImGui's press and release over it (the mouse; so
         -- IsMouseReleased is true this frame) or the pad's A (nav activation). One call, one action.
         -- A release counts only with the mouse over this row, so a stray release in the frame of the pad's A is not

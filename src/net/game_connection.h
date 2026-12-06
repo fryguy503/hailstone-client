@@ -411,6 +411,11 @@ struct ConnectionOptions {
     std::filesystem::path server_access_dir;
     // How much those files may come to (hailstone.ini's assets.server_files_max_*_mb).
     ServerFileSync::Limits server_files_limits;
+    // The asset folder's file of a name (GameDir::find_below_overlay): a server file it has is not downloaded
+    // (ServerFileSync::set_asset_folder). Empty: every file is compared with the profile's folder alone.
+    ServerFileSync::AssetFolderFile server_files_asset_folder;
+    // The asset folder's file hashes, shared by every server profile (ServerFileSync::set_hash_cache).
+    std::filesystem::path server_files_hash_cache;
     // Hailstone: the bank as last seen is read from and saved to the character's bank.dat (game/bank_snapshot.h).
     // Off: kept for the session only (tests, which share character names).
     bool bank_snapshot_file = false;
@@ -2875,6 +2880,7 @@ public:
     // The last OP_WhoAllResponse as it came (its lines went to the chat window) and how many have come: the
     // gamepad pack's Who window lists it (a client extension: RoF2 has only the chat lines).
     const WhoResponse* last_who() const { return last_who_ ? &*last_who_ : nullptr; }
+    bool last_who_used_extension() const { return last_who_used_extension_; }
     std::uint32_t who_count() const { return who_count_; }
     // A member's public note (Send_OP_GuildPublicNote; the window checks permission 12, the server too).
     void guild_set_public_note(const std::string& member, const std::string& note);
@@ -4383,6 +4389,7 @@ private:
     std::uint64_t fellowship_revision_ = 0;
     std::int64_t fellowship_invite_expires_ = 0;
     std::optional<WhoResponse> last_who_;
+    bool last_who_used_extension_ = false;
     std::uint32_t who_count_ = 0;
     std::unique_ptr<ChatServer> chat_server_;
     std::optional<ChatServerInfo> chat_server_info_; // OP_SetChatServer2, until the zone is up
@@ -4738,6 +4745,7 @@ private:
     // would, but nothing is sent. The next waiting question that stays takes the screen.
     void discard_questions(const std::function<bool(const Confirmation&)>& which = {});
     void unwind_question(const Confirmation& c);
+    void answer_augment_confirmation(const Confirmation& c);
     void auto_consume();
     PvP pvp_;
     ZoneInstancePicker zone_instance_picker_;

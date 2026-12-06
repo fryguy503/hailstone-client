@@ -307,7 +307,9 @@ private:
     void draw_keys(net::GameConnection& conn);
     void hot_button_menu(net::GameConnection& conn, const game::mechanics::Character* ch, game::HotButton& b);
     void changed() { dirty_ = true; }
-    void save_now(); // the character file written at once (SaveHotButtonsToIni, SaveHotButtonLoadoutsToIni)
+    // The character file handed to the file thread now, not after the delay (SaveHotButtonsToIni,
+    // SaveHotButtonLoadoutsToIni).
+    void save_now();
     void run_socials(net::GameConnection& conn);
 
     Config& config_;

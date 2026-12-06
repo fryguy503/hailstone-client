@@ -22,6 +22,7 @@ local roles = dofile("lib/role_icons.lua")
 local vitals = dofile("lib/vitals.lua")
 local C = T.C
 local ROLE_COLORS = { C.mana, C.accent, C.endurance }
+local playerClassColor = { 0, 0, 0, 1 }
 
 -- A HUD window at x, y (design px), w x h; inputs: the mouse may click in it. draw(x0, y0, x1, y1).
 local function hud(name, x, y, w, h, inputs, draw)
@@ -93,7 +94,9 @@ ui.window("HUD Player", function()
     end
     local p = T.px(16)
     local name = (API.character.Label(1, true) or ""):gsub("\n.*", "")
-    local lvl, cls = num(2), num(3)
+    local lvl = num(2)
+    local cls, cr, cg, cb = API.character.Label(3)
+    cls = cls or ""
     local level = (lvl ~= "" and ("Level " .. lvl) or "") .. (cls ~= "" and ("  " .. cls) or "")
     local timer = API.character.Label(137) or ""
     T.font(18)
@@ -122,7 +125,10 @@ ui.window("HUD Player", function()
     end
     T.unfont()
     T.font(18)
-    T.textIn(x0 + p, y0 + p, x1 - p, y0 + p + nh, level, C.dim, 1)
+    if cr then
+      playerClassColor[1], playerClassColor[2], playerClassColor[3] = cr, cg, cb
+    end
+    T.textIn(x0 + p, y0 + p, x1 - p, y0 + p + nh, level, cr and playerClassColor or C.dim, 1)
     -- the combat timer (label 137: OP_RestState's downtime left), left of the level while it runs
     if timer ~= "" then
       T.textIn(x0 + p, y0 + p, x1 - p - levelW - T.px(14), y0 + p + nh, timer, C.endurance, 1)

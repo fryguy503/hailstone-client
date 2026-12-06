@@ -8,14 +8,18 @@
 //   find NAME      which archive a name is read from
 //   extract NAME   writes the file to OUT, or to its own name (without folders) here
 //   texture NAME   decodes a texture (BLP, DDS ...): its format, and with OUT.png its first level as a PNG
-//   model NAME     reads an M2 and its skin: its static mesh, what is left out, and how its faces wind; with
-//                  OUT.glb the mesh as a binary glTF (textures named by file)
+//   model NAME     reads an M2, its skin and its .anim files: its static mesh, what is left out, and how its faces
+//                  wind; its parts (where each lies, which bones move it) and batches (texture, material, and the
+//                  animations it is seen in: docs/m2-models.md "Looking inside"); with OUT.glb the mesh as a binary
+//                  glTF (textures named by file)
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -24,8 +28,10 @@
 #include <vector>
 
 #include "assets/blp/blp.h"
+#include "assets/dbc/dbc.h"
 #include "assets/gltf_mesh.h"
 #include "assets/m2/m2.h"
+#include "assets/m2/m2_creatures.h"
 #include "assets/mpq/mpq_archive_set.h"
 #include "assets/texture.h"
 #include "core/path_utf8.h"
@@ -121,10 +127,97 @@ double ccw_share(const Mesh& mesh) {
     return counted ? static_cast<double>(agree) / static_cast<double>(counted) : 0.0;
 }
 
-int show_model(const std::vector<std::byte>& m2, const std::optional<std::vector<std::byte>>& skin_bytes,
-               const std::string& out) {
+using ReadFile = std::function<std::optional<std::vector<std::byte>>(const std::string&)>;
+
+// A sequence by its AnimationData name and variation ("Stand", "Stand 2"), else its id ("id 1").
+std::string sequence_label(const M2Sequence& s, const AnimationTable& names) {
+    const AnimationRow* row = names.row(s.id);
+    std::string label = row ? row->name : "id " + std::to_string(s.id);
+    if (s.variation) label += " " + std::to_string(s.variation);
+    return label;
+}
+
+// Each part (skin section): its geoset, size, height and the bones that move it, most vertices first.
+void show_parts(const M2Model& model, const M2Skin& skin) {
+    std::printf("parts:\n");
+    for (std::size_t i = 0; i < skin.sections.size(); ++i) {
+        const M2Skin::Section& sec = skin.sections[i];
+        std::map<std::uint32_t, std::size_t> bones;
+        glm::vec3 lo(0.0f), hi(0.0f);
+        bool first = true;
+        for (std::uint32_t k = 0; k < sec.vertex_count; ++k) {
+            const std::size_t local = std::size_t{sec.first_vertex} + k;
+            if (local >= skin.vertices.size() || skin.vertices[local] >= model.vertices.size()) continue;
+            const M2Vertex& v = model.vertices[skin.vertices[local]];
+            lo = first ? v.position : glm::min(lo, v.position);
+            hi = first ? v.position : glm::max(hi, v.position);
+            first = false;
+            for (std::size_t w = 0; w < 4; ++w)
+                if (v.bone_weights[w]) ++bones[v.bone_indices[w]];
+        }
+        std::vector<std::pair<std::size_t, std::uint32_t>> most;
+        for (const auto& [bone, count] : bones) most.emplace_back(count, bone);
+        std::sort(most.begin(), most.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string list;
+        for (std::size_t b = 0; b < most.size() && b < 6; ++b) {
+            const std::uint32_t bone = most[b].second;
+            list += (list.empty() ? "" : ", ") + std::to_string(bone);
+            if (bone < model.bones.size() && model.bones[bone].parent < 0) list += " (a root)";
+        }
+        if (most.size() > 6) list += " and " + std::to_string(most.size() - 6) + " more";
+        std::printf("  part %zu: geoset %u, %u vertices, z %.2f .. %.2f, bones %s\n", i, sec.id, sec.vertex_count,
+                    static_cast<double>(lo.z), static_cast<double>(hi.z), list.empty() ? "none" : list.c_str());
+    }
+}
+
+// Each batch: its part, texture, material, and the sequences it is seen in (m2_batch_seen).
+void show_batches(const M2Model& model, const M2Skin& skin, const AnimationTable& names) {
+    std::printf("batches (seen: alpha at least %g, under which the reference client draws none):\n",
+                static_cast<double>(kM2UnseenAlpha));
+    for (std::size_t i = 0; i < skin.batches.size(); ++i) {
+        const M2Skin::Batch& b = skin.batches[i];
+        std::string texture = "none";
+        const bool looked_up = b.texture_combo < model.texture_lookup.size();
+        const std::uint16_t t = looked_up ? model.texture_lookup[b.texture_combo] : 0;
+        if (looked_up && t < model.textures.size()) {
+            const M2Texture& tex = model.textures[t];
+            texture = std::to_string(t) + (tex.file.empty() ? " (type " + std::to_string(tex.type) + ")" : "");
+        }
+        std::string material = std::to_string(b.material);
+        if (b.material < model.materials.size()) {
+            char m[48];
+            const M2Material& mat = model.materials[b.material];
+            std::snprintf(m, sizeof m, " (blend %u, flags 0x%x)", static_cast<unsigned>(mat.blend),
+                          static_cast<unsigned>(mat.flags));
+            material += m;
+        }
+        std::vector<std::string> seen, hidden;
+        for (std::size_t q = 0; q < model.sequences.size(); ++q)
+            (m2_batch_seen(model, b, q) ? seen : hidden).push_back(sequence_label(model.sequences[q], names));
+        auto join = [](const std::vector<std::string>& v) {
+            std::string out;
+            for (const std::string& x : v) out += (out.empty() ? "" : ", ") + x;
+            return out;
+        };
+        const std::string alpha = hidden.empty()                 ? "seen in every animation"
+                                  : seen.empty()                 ? "seen in none"
+                                  : seen.size() <= hidden.size() ? "seen only in " + join(seen)
+                                                                 : "hidden in " + join(hidden);
+        std::printf("  batch %zu: part %u, texture %s, material %s, layer %u; %s\n", i,
+                    static_cast<unsigned>(b.section), texture.c_str(), material.c_str(),
+                    static_cast<unsigned>(b.layer), alpha.c_str());
+    }
+}
+
+int show_model(const std::string& name, const ReadFile& read, const std::string& out) {
+    const auto m2 = read(name);
+    if (!m2) {
+        std::fprintf(stderr, "mpqdump: no file %s\n", name.c_str());
+        return 1;
+    }
+    const auto skin_bytes = read(m2_skin_name(name));
     std::string why;
-    const auto model = read_m2(m2, &why);
+    auto model = read_m2(*m2, &why);
     if (!model) {
         std::fprintf(stderr, "mpqdump: %s\n", why.c_str());
         return 1;
@@ -175,6 +268,22 @@ int show_model(const std::vector<std::byte>& m2, const std::optional<std::vector
                     hi.z);
     }
 
+    // The sequences kept in .anim files, for the batches' alpha.
+    std::size_t anims_read = 0, anims_missing = 0;
+    for (std::size_t q = 0; model->animation_error.empty() && q < model->sequences.size(); ++q) {
+        const M2Sequence& s = model->sequences[q];
+        if (s.alias() || s.in_model()) continue;
+        const auto bytes = read(m2_anim_name(name, s));
+        if (bytes && read_m2_anim(*model, q, *bytes)) ++anims_read;
+        else ++anims_missing;
+    }
+    if (anims_read || anims_missing)
+        std::printf("  .anim files: %zu read, %zu missing or not read\n", anims_read, anims_missing);
+    // AnimationData names the sequences, when the archives have it.
+    AnimationTable names;
+    if (const auto table = read("DBFilesClient\\AnimationData.dbc"))
+        if (const auto dbc = read_dbc(*table); dbc && dbc->fields() >= 8) names = AnimationTable::from(*dbc);
+
     if (!skin_bytes) {
         std::fprintf(stderr, "mpqdump: no skin file\n");
         return 1;
@@ -197,6 +306,8 @@ int show_model(const std::vector<std::byte>& m2, const std::optional<std::vector
     else
         std::printf("; counter-clockwise faces their normals: %.1f%%\n", 100.0 * ccw_share(*mesh));
     for (const std::string& s : skipped) std::printf("  left out: %s\n", s.c_str());
+    show_parts(*model, *skin);
+    show_batches(*model, *skin, names);
     if (out.empty()) return 0;
     const auto glb = write_glb(*mesh);
     std::ofstream file(out, std::ios::binary);
@@ -258,7 +369,7 @@ int main(int argc, char** argv) {
             }
             if (command == "check") return check(a, path_utf8(path.filename())) ? 1 : 0;
             if (command == "model")
-                return show_model(a.read(name).value_or(std::vector<std::byte>{}), a.read(m2_skin_name(name)), out);
+                return show_model(name, [&](const std::string& n) { return a.read(n); }, out);
             const auto entry = a.entry(name);
             if (command == "find") {
                 std::printf("%s\n", entry == MpqArchive::Entry::Present   ? "present"
@@ -290,9 +401,7 @@ int main(int argc, char** argv) {
             for (const auto& a : set->archives()) failed += check(a.mpq, a.name);
             return failed ? 1 : 0;
         }
-        if (command == "model")
-            return show_model(set->read(name).value_or(std::vector<std::byte>{}), set->read(m2_skin_name(name)),
-                              out);
+        if (command == "model") return show_model(name, [&](const std::string& n) { return set->read(n); }, out);
         const auto* source = set->source(name);
         if (command == "find") {
             if (!source) {

@@ -1083,7 +1083,18 @@ alpha (`display.target_ring_opacity`, at most opaque).
 
 **Max Size** (`display.target_ring_max_size`, 4 .. 40 units, 0 off, the default) is a deliberate difference. It caps
 the radius so a giant's or dragon's ring (AvatarHeight times the model's scale) does not fill the screen; band, dashes
-and chevron follow the capped radius (`game::cap_ring_radius`). Off, every ring is the original's size.
+and chevron follow the capped radius (`game::cap_ring_radius`). Off, the personal ring keeps the original radius.
+
+#### Raid main assist rings
+
+While **Show 3D Target Ring** is on, a steady cyan ring follows each distinct raid main assist target in view, even
+when you have no target selected. If you select the same target, its con ring surrounds the cyan ring. The raid rings
+share the ground projection, Max Size, Glow, and Through Models settings with the personal ring.
+
+RoF2's marker uses the nearest cached group or raid assist target. Hailstone shows the distinct targets from the
+three raid assist slots so the group assist or another raid assist cannot hide the target you are following. A slot
+changes with the server's assist-target update and clears when the target leaves the zone, the assignment ends, or
+you leave the raid or zone. The ring moves with that spawn while it remains the slot's target.
 
 ## Loading screen
 
@@ -1685,7 +1696,7 @@ Equipment environment maps, cubemaps or 2D sphere maps (the cleric epic shield's
 textures for the actor renderer. Sphere-map coordinates follow the native `SkinMeshCBSGE1` vertex shader. A malformed
 cubemap is rejected, not read as a sphere map.
 
-#### EQG surface maps: held MPL, waterfall and lava materials
+#### EQG surface maps: actor MPL, waterfall and lava materials
 
 - **MPL:** keep their separately scaled coverage texture and modulate diffuse RGB per component
   (`saturate(2 * diffuse * coverage)`); alpha stays separate. A missing optional coverage texture keeps the diffuse
@@ -1693,12 +1704,14 @@ cubemap is rejected, not read as a sphere map.
 - **WaterFall:** colour and alpha scroll independently.
 - **Lava:** keeps both scrolling diffuse layers and the shared normal map sampled at both coordinates; the primary
   alpha blends its lit colour against the bump-lit secondary.
-- **Lava2** is drawn as Lava, as the zone draws it (its own formula is not settled, docs/unknowns.md).
+- **Lava2** on actors, including NPC bodies, samples the rock colour, its alpha mask and its normal at the
+  original mesh UV. The lava colour scrolls by Slide1 and its separate normal scrolls by Slide2. The rock alpha
+  weights the lit rock and its inverse weights the bump-lit lava. Tirranun and the Lava Spider Queen use this material.
 - Over an MPL coverage map a lava material keeps its second layer, the two sharing one slot
   (`render::actor_lava_surface`).
 
-In classic lighting the native surface map is read only for a glowing part. These effects use the display clock,
-wrapped at 100 seconds as the native preshader does.
+In classic lighting the native surface map is read for glowing parts and the lava effects. These effects use
+the display clock, wrapped at 100 seconds.
 
 #### EQG surface maps: additive zone surfaces
 

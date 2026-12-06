@@ -81,6 +81,30 @@ TEST_CASE("build_item_display: info lines, then the grid in its columns and bloc
     CHECK(d.measured[7].empty()); // no deity
 }
 
+TEST_CASE("Item inspection colors each listed class without changing the measured text") {
+    auto eq_strings = strings();
+    net::Item item;
+    item.classes = (1u << 0) | (1u << 2);
+    game::ItemDisplayContext ctx;
+    ctx.strings = &eq_strings;
+    ctx.class_color = [](std::uint32_t id) -> std::optional<std::uint32_t> {
+        if (id == 1) return 0;
+        if (id == 3) return 0x2f89ff;
+        return std::nullopt;
+    };
+
+    auto display = game::build_item_display(item, ctx);
+    REQUIRE(display.info.size() >= 3);
+    CHECK(display.measured[3] == "Class: WAR PAL ");
+    CHECK(display.info[2].text == display.measured[3]);
+    CHECK(display.info[2].rich_text == "Class: <C \"#000000\">WAR</C> <C \"#2F89FF\">PAL</C> ");
+
+    item.classes = 0xffff;
+    display = game::build_item_display(item, ctx);
+    REQUIRE(display.info.size() >= 3);
+    CHECK(display.info[2].rich_text.empty());
+}
+
 TEST_CASE("Item inspection shows the deities allowed by the item mask") {
     net::Item item;
     item.name = "Blessed Champion Arrows";

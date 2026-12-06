@@ -154,6 +154,20 @@ local results = {}
 local searched, lastDrawn = false, -10
 local lookupRevision
 
+local classChoices, classColors = {}, {}
+for i = 2, 17 do
+  classChoices[i], classColors[i] = "BZR_ClassChoice" .. (i - 1), { 0, 0, 0, 1 }
+end
+local function classChoiceColor(index)
+  local child = classChoices[index]
+  if not child then return nil end
+  local r, g, b = API.windows.ChildColor(SW, child)
+  if not r then return nil end
+  local color = classColors[index]
+  color[1], color[2], color[3] = r, g, b
+  return color
+end
+
 local FILTERS = {
   { "combo", "BZR_PlayersCombobox", "Trader" },
   { "combo", "BZR_ItemSlotCombobox", "Slot" },
@@ -219,8 +233,11 @@ ui.window("Bazaar Search", function()
       for _, f in ipairs(FILTERS) do
         if f[1] == "edit" or API.windows.ComboInfo(SW, f[2]) then
           if col == 1 then ui.SameLine(0, gap) else ui.SetCursorPos(x0 - wx, select(2, ui.GetCursorScreenPos()) - wy) end
-          if f[1] == "combo" then M.combo(F, SW, f[2], f[3], half, fh)
-          else M.field(F, SW, f[2], f[3], half, fh, { hint = f[4], max = 10 }) end
+          if f[1] == "combo" then
+            M.combo(F, SW, f[2], f[3], half, fh, f[2] == "BZR_ClassSlotCombobox" and classChoiceColor or nil)
+          else
+            M.field(F, SW, f[2], f[3], half, fh, { hint = f[4], max = 10 })
+          end
           col = 1 - col
         end
       end

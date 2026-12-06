@@ -21,6 +21,7 @@
 #include "app/actions_ui.h"
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
+#include "game/augments.h"
 #include "game/combat.h"
 #include "game/xtarget.h"
 #include "game/hot_button_state.h"
@@ -1478,7 +1479,8 @@ bool destructive_confirmation_up(const UiHost& host) {
     if (!host.conn) return false;
     if (host.drop_confirm && *host.drop_confirm && host.conn->inventory().cursor()) return false;
     const auto& c = host.conn->confirmation();
-    return c && !c->ok_only && (c->id == net::kConfirmDestroy || c->id == net::kConfirmGuildDelete);
+    return c && !c->ok_only &&
+           (c->id == net::kConfirmDestroy || c->id == game::kConfirmAugDestroy || c->id == net::kConfirmGuildDelete);
 }
 
 bool refuse_code_destroy_yes(const UiHost& host, bool by_code) {

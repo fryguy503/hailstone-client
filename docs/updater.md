@@ -200,8 +200,8 @@ and SHA-256 after the download and again before the install.
 
 - **Why sign:** TLS and GitHub's digests prove only that a file came from GitHub. Someone with write access to the
   releases but not the key cannot make clients run their code.
-- **The same key signs the add-on index** (docs/addons.md "Suggested add-ons"); `hailstone_sign sign` gives an
-  index its serial.
+- **The same key signs the add-on index** (docs/addons.md "Suggested add-ons") and the server index
+  (docs/server-index.md); `hailstone_sign sign` gives either index its serial, and `hailstone_sign verify` lists it.
 - **Keep the secret key off GitHub,** including Actions secrets, unless releases are signed in CI on purpose. Whoever
   has it can run code on every Hailstone install.
 - **Changing the key** needs a release signed with the old key that carries the new public key. After that, only

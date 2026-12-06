@@ -312,6 +312,14 @@ void ClientApp::login_action(ui::LoginAction action) {
     case ui::LoginAction::AddonStoreLook:
         addons_login_action(action);
         break;
+    case ui::LoginAction::ServerIndexAdd:
+    case ui::LoginAction::ServerIndexMove:
+    case ui::LoginAction::ServerIndexAddon:
+    case ui::LoginAction::ServerIndexAddonAll:
+    case ui::LoginAction::ServerIndexOpen:
+    case ui::LoginAction::ServerIndexRefresh:
+        server_index_login_action(action);
+        break;
     default:
         break;
     }
@@ -323,11 +331,15 @@ void ClientApp::apply_server_profile(const ServerProfile& profile) {
     // The server's assets folder over the asset folder (GameDir's overlay); a test login's has none.
     std::optional<std::filesystem::path> overlay;
     if (!profile.id.empty()) overlay = profile_assets_dir(profile.id, login_view_.servers_dir);
+    // The server's files that the asset folder holds, read from there as the overlay's (net::asset_folder_links).
+    std::vector<GameDir::OverlayLink> links;
+    if (overlay) links = net::asset_folder_links(overlay->parent_path());
     // What was read last came from an overlay with files (even if they are gone since), or this one has files.
-    const bool with_files = has_files(overlay);
+    const bool with_files = has_files(overlay) || !links.empty();
     const bool changed = overlay_loaded_ || with_files;
     if (overlay) apply_asset_rules(overlay->parent_path());
     else apply_asset_rules({});
+    game_.set_overlay_links(std::move(links));
     game_.set_overlay(overlay);
     if (overlay) log::info("server {}: assets {}", profile.id, overlay->string());
     if (auto missing = missing_server_files(game_); !missing.empty()) {
@@ -520,7 +532,7 @@ void ClientApp::sync_plugin_windows() {
     plugin::UiBridge* bridge = automation_ ? &automation_->plugin_ui() : nullptr;
     ui_host_.plugin_ui = bridge;
     const auto now = std::chrono::steady_clock::now();
-    // Each plugin's UI folder is worked out on the file thread (core/file_writer.h): ui::plugin_ui_folder checks up
+    // Each plugin's UI folder is worked out on the reader thread (core/file_writer.h): ui::plugin_ui_folder checks up
     // to three folders a plugin, each through two weakly_canonical calls that check every folder up the path, which
     // with a few plugins took a frame-time spike every second. The frame takes the result while it is still for the
     // running pack and the bridge's plugins (LuaUi::set_folders does nothing when the folders are the same).
@@ -545,7 +557,7 @@ void ClientApp::sync_plugin_windows() {
     }
     plugin_ui_resolving_pack_ = ui_name_;
     plugin_ui_resolving_sources_ = plugin_ui_sources_;
-    plugin_ui_resolving_ = core::file_writer().run([sources = plugin_ui_sources_, pack = *pack] {
+    plugin_ui_resolving_ = core::file_writer().read([sources = plugin_ui_sources_, pack = *pack] {
         std::vector<ui::lua::LuaUi::Folder> folders;
         for (const auto& [name, folder] : sources) {
             auto path = ui::plugin_ui_folder(folder, pack);
@@ -921,6 +933,10 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     // A saved server's client files come at the first zone-in, into its assets/ (net/server_files.h).
     if (!server_profile_.id.empty()) {
         copts.server_files_dir = profile_dir(server_profile_.id, login_view_.servers_dir);
+        // A server file the asset folder already has, byte for byte, is read from there instead of downloaded.
+        copts.server_files_asset_folder = [this](std::string_view name) { return game_.find_below_overlay(name); };
+        // The asset folder's hashes, shared by every server (one that differs from a server's is not hashed again).
+        copts.server_files_hash_cache = platform::cache_dir() / "asset_folder_hashes.txt";
         // Bounds on what the server may make this write (net/server_files.h), in MB; 0 or less keeps the default.
         auto mb = [&](std::string_view key, std::uint64_t fallback) {
             const int v = config_.get_int(key, 0);
@@ -1148,6 +1164,8 @@ void ClientApp::update_connection() {
     if (conn_->take_server_files_changed() || assets_ruled) {
         // The server's files came at this zone-in: read again what was read from the old ones, before the zone
         // loads.
+        if (!server_profile_.id.empty())
+            game_.set_overlay_links(net::asset_folder_links(profile_dir(server_profile_.id, login_view_.servers_dir)));
         game_.rescan();
         conn_->reload_game_files();
         reload_server_files(false);
@@ -1271,7 +1289,7 @@ void ClientApp::update_connection() {
         loading_view_.detail = conn_->status();
         if (const auto* files = conn_->server_files_download()) {
             // Said plainly, so a long first zone-in on a server is not taken for a hang.
-            loading_view_.title = "Downloading server files";
+            loading_view_.title = files->downloading() ? "Downloading server files" : "Checking server files";
             loading_view_.detail = files->status();
             loading_view_.progress = files->progress();
             if (screen_ == Screen::InGame) retire_world_geometry();

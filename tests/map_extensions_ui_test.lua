@@ -42,8 +42,11 @@ local function rig(pack)
   AutoZ=function(value)if value~=nil then s.autoZ=value;mapAction("AutoZ",value)end;return s.autoZ end,
   FindPathShown=function()return s.pathShown end,
   Vanilla=function()return false end,
-  DrawZone=function(x0,y0,x1,y1,zoom,cx,cy,labels)
-   draw();s.geometry[#s.geometry+1]={zone=s.shownZone,zoom=zoom,cx=cx,cy=cy,labels=labels,x0=x0,y0=y0,x1=x1,y1=y1}
+  ClickTarget=function(...)return mapAction("ClickTarget",...)end,
+  WalkTo=function(...)return mapAction("WalkTo",...)end,
+  DrawZone=function(x0,y0,x1,y1,zoom,cx,cy,labels,_,selectLabel)
+   draw();s.geometry[#s.geometry+1]={zone=s.shownZone,zoom=zoom,cx=cx,cy=cy,labels=labels,x0=x0,y0=y0,x1=x1,y1=y1,
+    selectLabel=selectLabel==true}
    if s.noMap then return nil end
    if s.own then return 1,0,0,s.playerX,s.playerY end
    return 1,0,0
@@ -52,8 +55,15 @@ local function rig(pack)
  local function checkPackCombo(screen,id)
   equal(screen,"MapViewWnd");equal(id,"MVW_MapsDirCombobox")
  end
- local windows={Shown=function(screen)check(screen=="MapViewWnd","Only map visibility is queried");return s.shown end,
-  Show=function(screen,value)if screen=="MapViewWnd"then s.shown=value end;return mapAction("ShowWindow",screen,value)end,
+ local windows={Shown=function(screen)
+   if screen=="MapToolbarWnd"then return s.toolbarShown==true end
+   equal(screen,"MapViewWnd");return s.shown
+  end,
+  Show=function(screen,value)
+   if screen=="MapViewWnd"then s.shown=value end
+   if screen=="MapToolbarWnd"then s.toolbarShown=value end
+   return mapAction("ShowWindow",screen,value)
+  end,
   ListInfo=function(screen,id)equal(screen,"FindLocationWnd");equal(id,"FLW_FindLocationList");return 0 end,
   ChildState=function(screen,id)equal(screen,"ZoneGuideWnd");equal(id,"ZGW_DataAvailable");return false end,
   ComboInfo=function(screen,id)checkPackCombo(screen,id);return s.mapPacks,s.mapPack end,
@@ -130,14 +140,14 @@ local function rig(pack)
  ui.SetCursorPos=ui.SetCursorScreenPos;ui.GetWindowPos=function()return 0,0 end
  ui.GetContentRegionAvail=function()return 480,520 end
  ui.CalcTextSize=function(text)return #tostring(text)*7,14 end
- ui.GetIO=function()return s.io end;ui.GetMousePos=function()return 400,240 end
+ ui.GetIO=function()return s.io end;ui.GetMousePos=function()return s.mouseX or 400,s.mouseY or 240 end
  ui.IsItemHovered=function()return s.hover==s.lastRaw end;ui.IsItemActive=function()return s.active==s.lastRaw end
  ui.IsItemFocused=function()return s.focus==s.last end
  ui.IsWindowFocused=function()return true end
  ui.IsMouseDragging=function()return s.drag==true end
  ui.IsMouseClicked=function(button)return button==s.mouseClick end
- ui.IsMouseDoubleClicked=function()return false end;ui.IsMouseReleased=function()return false end
- ui.IsMouseDown=function()return false end;ui.IsItemClicked=function()return false end
+ ui.IsMouseDoubleClicked=function()return false end;ui.IsMouseReleased=function(button)return button==s.mouseRelease end
+ ui.IsMouseDown=function(button)return button==s.mouseDown end;ui.IsItemClicked=function()return false end
  ui.IsMouseHoveringRect=function()return false end
  ui.IsWindowAppearing=function()return s.popupAppearing==true end
  ui.SetKeyboardFocusHere=function(offset)if offset==-1 then s.focusQueued=s.last else s.requestFocus=true end end
@@ -358,6 +368,50 @@ for _,pack in ipairs({"modern","gamepad"})do
 end
 
 local function lastMap(s)return s.geometry[#s.geometry]end
+
+-- Stock Modern canvas clicks select labels only while editing, and keep the ordinary navigation shortcuts outside edit mode.
+do
+ local s=rig("modern");local left=ui.Mouse.Left
+ s.hover="##maparea"
+ local function press()
+  s.active="##maparea";s.mouseDown=left;s.mouseClick=left;s.draw();s.mouseClick=nil
+ end
+ local function release()
+  s.active=nil;s.mouseDown=nil;s.mouseRelease=left;s.draw();s.mouseRelease=nil
+ end
+
+ press();release()
+ check(not lastMap(s).selectLabel,"Ordinary map clicks do not request label selection")
+ equal(s.mapActions[#s.mapActions][1],"ClickTarget")
+ s.io.shift=true;press();release();s.io.shift=false
+ equal(s.mapActions[#s.mapActions][1],"WalkTo")
+
+ s.draw({},"##edit");local actions=#s.mapActions
+ press();check(not lastMap(s).selectLabel,"Pressing alone does not select a label")
+ release();check(lastMap(s).selectLabel,"Releasing a short edit click selects a label")
+ s.io.shift=true;press();release();s.io.shift=false
+ check(lastMap(s).selectLabel,"The stock toolbar takes priority over Shift-click navigation")
+ equal(#s.mapActions,actions,"Edit clicks never target or walk")
+
+ press();s.mouseX=450;s.drag=true;s.io.mouseDX=50;s.draw()
+ s.mouseX=400;s.io.mouseDX=-50;s.draw();s.drag=false;s.io.mouseDX=0;release()
+ check(not lastMap(s).selectLabel,"Dragging out and back does not select a label")
+ equal(#s.mapActions,actions,"An edit drag never targets or walks")
+
+ press();s.hover=nil;release();s.hover="##maparea"
+ check(not lastMap(s).selectLabel,"Releasing outside the canvas does not select a label")
+ s.own=false;s.shownZone="beta";press();release()
+ check(not lastMap(s).selectLabel,"A different zone's labels are not editable")
+ s.own=true;s.shownZone=s.zone
+
+ s.replaceSlot="map.canvas";local geometry=#s.geometry
+ press();release()
+ equal(#s.geometry,geometry,"A replaced canvas never forwards stock label selection")
+ equal(#s.mapActions,actions,"A replaced canvas does not run stock click shortcuts")
+ s.replaceSlot=nil;s.draw()
+ check(not lastMap(s).selectLabel,"Restoring the stock canvas does not replay an old click")
+ s.restore()
+end
 
 local function panAndZoom(s)
  s.hover="##maparea";s.io.wheel=1;s.draw();s.io.wheel=0;s.draw()

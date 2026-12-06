@@ -27,6 +27,7 @@
 #include "app/addon_install.h"
 #include "app/server_management_view.h"
 #include "core/addon_index.h"
+#include "core/server_index.h"
 #include "core/addon_manifest.h"
 #include "platform/http_get.h"
 #include "plugin/consent.h"
@@ -60,6 +61,9 @@ struct AddonsEnv {
     // nullopt: no index).
     std::string index_url;
     std::optional<Ed25519PublicKey> index_key;
+    // The server index (core/server_index.h, docs/server-index.md): its address ("" none), signed with index_key too.
+    // The manager fetches it because it fetches the add-on index the same way, and Find servers joins the two.
+    std::string server_index_url;
     std::function<std::int64_t()> now; // seconds (the check interval); empty: the system clock
     std::function<void()> on_move;     // tests: called on the mover thread before its moves (empty: nothing)
 };
@@ -94,6 +98,7 @@ struct AddonOffer {
     bool suggested = false;    // opened from a suggestion (docs/addons.md "Suggested add-ons")
     std::vector<AddonOfferNeed> needs; // its requires and wants
     std::string needed_by;     // opened because this add-on, just installed, needs or wants it ("" the player's own)
+    bool for_server = false;   // needed_by is a server of the server index that requires it (inspect_for)
 };
 
 enum class AddonState : std::uint8_t {
@@ -143,6 +148,11 @@ struct AddonsStatus {
     bool browsed = false;             // the list was made this run (catalog_error: why it is empty)
     std::string catalog_error;
     std::vector<AddonCatalogEntry> catalog;
+    // The server index (refresh_server_index()), fetched or cached (nullopt: none yet); server_index_error: why the
+    // last fetch gave nothing ("" it did, or none was made).
+    std::optional<ServerIndex> server_index;
+    bool server_index_fetching = false;
+    std::string server_index_error;
 };
 
 class AddonManager {
@@ -155,6 +165,17 @@ public:
     // Fetches the manifest a link names: the offer, or a message why not. `expect`: a suggested add-on's, from the
     // add-on index. The add-ons a previous install still had to offer (its dependencies) are not offered.
     void inspect(std::string link, std::optional<AddonExpect> expect = std::nullopt);
+    // Opens an install card for each of `cards` (a link and the add-on index's name and key), one after another as
+    // a dependency chain is offered (AddonOffer::needed_by is `needed_by`, a server's name, and for_server is set):
+    // each is installed only on its own yes, and one put away goes on to the next. Find servers' Add, Install and
+    // Install all, for a server's add-ons (docs/server-index.md). A card not `required` (a recommended add-on) says
+    // the server names it rather than requires it.
+    struct Card {
+        std::string link;
+        AddonExpect expect;
+        bool required = true;
+    };
+    void inspect_for(std::string needed_by, std::vector<Card> cards);
     // Reads cached dependency declarations. An explicit request queues a manifest-only check.
     std::optional<ServerManagementAddonTlos> addon_tlos(std::string_view source, bool request);
     // Puts the card away. One opened for a dependency (AddonOffer::needed_by) goes on to the next one waiting.
@@ -178,6 +199,8 @@ public:
     // Reads the cached add-on index (addons/index.txt), then fetches it again when the cached one is older than
     // addons.check_hours (`now`: whatever its age). Nothing without env.index_url and env.index_key.
     void refresh_index(bool now);
+    // The same for the server index (server-index.txt in the data folder; env.server_index_url, env.index_key).
+    void refresh_server_index(bool now);
     // The store: fetches the manifest of each add-on the index lists (once a run; `again`: once more). It runs after
     // refresh_index()'s job, so a fresh index is used.
     void browse(bool again);
@@ -234,7 +257,9 @@ private:
     AddonStatus* row(std::string_view name); // under mutex_
     void set_row(const AddonStatus& s);
     void set_row_locked(const AddonStatus& s); // under mutex_
-    std::optional<std::string> fetch_text(const std::string& url, std::string* error);
+    std::optional<std::string> fetch_text(const std::string& url, std::string* error,
+                                          std::uint64_t max_bytes = kMaxFetchedText);
+    static constexpr std::uint64_t kMaxFetchedText = 64 * 1024; // a manifest, the add-on index
     // The manifest of a source: the first of its addresses that answers, checked; nullopt with *error.
     std::optional<std::pair<AddonManifest, std::string>> fetch_manifest(std::string_view source, std::string* error);
     // What is wrong with a manifest whatever it is for ("" nothing): the client's version, the platform, the
@@ -252,7 +277,8 @@ private:
     };
     int check_one(const InstalledAddon& a, const std::optional<Approval>& approved);
     void reload_rows();
-    void inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by);
+    void inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by,
+                      bool for_server = false);
     // The offer's needs against what is installed, being installed or put in by hand, and where each can be found.
     std::vector<AddonOfferNeed> offer_needs(const AddonManifest& m);
     // Opens the next dependency's card waiting (false: none; the chain's errors are said then).
@@ -260,6 +286,7 @@ private:
     struct DependencyCard {
         std::string needed_by, name, link;
         std::optional<AddonExpect> expect;
+        bool for_server = false;
     };
 
     AddonsEnv env_;

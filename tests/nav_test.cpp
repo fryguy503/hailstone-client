@@ -426,6 +426,223 @@ TEST_CASE("nav: levitating, a floor far below is not reached by floating over it
     CHECK(lev.state() == nav::FollowState::Arrived); // 18 over the end, within 20
 }
 
+TEST_CASE("nav: a point straight over or under the feet does not turn the walk about") {
+    // A ramp that turns back over itself: the corner after the first is straight over it, 20 up.
+    nav::PathFollower f;
+    f.start({{0, 0, 0}, {10, 0, 0}, {10, 0, 20}, {30, 0, 20}}, 2.0f);
+    nav::SteerOutput o = f.step({5, 0, 0}, 0.0);
+    CHECK(o.yaw == doctest::Approx(0.0f));
+    CHECK_FALSE(o.over_point);
+    // Under it, short of it: the heading it had, and on.
+    o = f.step({9.5f, 0.2f, 0}, 0.02);
+    REQUIRE(f.next() == 2);
+    CHECK(o.over_point);
+    CHECK_FALSE(o.beside_point);
+    CHECK(o.yaw == doctest::Approx(0.0f));
+    CHECK(o.forward);
+    // Past it: the same heading still (aimed, it would be the other way about), forward on for one unit more.
+    o = f.step({10.5f, 0.2f, 0}, 0.04);
+    CHECK(o.over_point);
+    CHECK(o.beside_point);
+    CHECK(o.yaw == doctest::Approx(0.0f));
+    CHECK(o.forward);
+    o = f.step({11.2f, 0.2f, 0}, 0.06);
+    CHECK(o.yaw == doctest::Approx(0.0f));
+    CHECK_FALSE(o.forward);
+    // Standing there the heading stays, step after step.
+    for (int i = 0; i < 10; ++i) {
+        o = f.step({11.2f, 0.2f, 0}, 0.08 + 0.02 * i);
+        CHECK(o.yaw == doctest::Approx(0.0f));
+        CHECK_FALSE(o.forward);
+    }
+    // Out of its reach across (a strafe), it is aimed at again.
+    o = f.step({10, 5, 0}, 0.4);
+    CHECK_FALSE(o.over_point);
+    CHECK(o.yaw == doctest::Approx(-glm::half_pi<float>()));
+    CHECK(o.forward);
+    // At its height it is a corner like any other.
+    f.step({10, 0, 14}, 0.5);
+    CHECK(f.next() == 3);
+}
+
+TEST_CASE("nav: a landing under a ledge is walked on to, past the edge, and reached once fallen") {
+    // The ledge's lip, then the landing 3.5 out and 12 down.
+    nav::PathFollower f;
+    f.start({{0, 0, 0}, {10, 0, 0}, {13.5f, 0, -12}, {30, 0, -12}}, 2.0f);
+    f.step({9, 0, 0}, 0.0);
+    REQUIRE(f.next() == 2);
+    // Still on the ledge, within reach of the landing across: forward stays on, straight ahead, to past its place.
+    for (float x : {11.6f, 12.4f, 13.2f, 13.9f, 14.4f}) {
+        nav::SteerOutput o = f.step({x, 0, 0}, 0.1);
+        CAPTURE(x);
+        CHECK(o.over_point);
+        CHECK(o.yaw == doctest::Approx(0.0f));
+        CHECK(o.forward);
+    }
+    // Fallen to it: reached.
+    f.step({14.4f, 0, -11}, 0.2);
+    CHECK(f.next() == 3);
+}
+
+TEST_CASE("nav: the end straight over the feet holds the heading too, and a walk that starts under its point") {
+    // Within the arrival distance across, 20 under it: no arrival, and no turning about on the way across.
+    nav::PathFollower e;
+    e.start({{0, 0, 0}, {20, 0, 20}}, 5.0f);
+    nav::SteerOutput o = e.step({17, 0, 0}, 0.0);
+    CHECK_FALSE(o.over_point); // not yet within a corner's reach of its place
+    CHECK(o.forward);
+    o = e.step({19, 0, 0}, 0.02);
+    CHECK(o.over_point);
+    o = e.step({20.5f, 0, 0}, 0.04);
+    CHECK(o.yaw == doctest::Approx(0.0f));
+    CHECK(e.state() == nav::FollowState::Moving);
+    // A path whose first point is straight over where it starts: the first heading is kept.
+    nav::PathFollower s;
+    s.start({{0, 0, 0}, {0.3f, 0, 30}}, 2.0f);
+    const float first = s.step({0, 0, 0}, 0.0).yaw;
+    CHECK(s.step({0.6f, 0, 2}, 0.02).yaw == doctest::Approx(first));
+    CHECK(s.step({0.1f, 0.4f, 4}, 0.04).yaw == doctest::Approx(first));
+    // A new path from the same place (replace) keeps the heading the walk had; a new walk (start) does not.
+    nav::PathFollower r;
+    r.start({{0, 0, 0}, {10, 0, 0}}, 1.0f);
+    r.step({5, 0, 0}, 0.0);
+    r.replace({{5, 0, 0}, {4.5f, 0, 30}});
+    CHECK(r.step({5, 0, 0}, 0.02).yaw == doctest::Approx(0.0f));
+    r.start({{5, 0, 0}, {4.5f, 0, 30}}, 1.0f);
+    CHECK(std::abs(r.step({5, 0, 0}, 0.04).yaw) == doctest::Approx(glm::pi<float>()));
+}
+
+TEST_CASE("nav: held under a point, the walk still finds itself stuck and asks for a new path") {
+    nav::PathFollower f;
+    f.start({{0, 0, 0}, {10, 0, 0}, {10, 0, 20}}, 2.0f);
+    int jumps = 0;
+    f.step({5, 0, 0}, 0.0);
+    double t = 0.02;
+    for (; t < 10.0 && f.state() == nav::FollowState::Moving; t += 0.02) {
+        nav::SteerOutput o = f.step({10.5f, 0, 0}, t);
+        if (o.jump) ++jumps;
+        if (f.state() == nav::FollowState::Moving) CHECK(o.yaw == doctest::Approx(0.0f));
+    }
+    CHECK(jumps == 3);
+    CHECK(f.state() == nav::FollowState::NeedsPath);
+}
+
+TEST_CASE("nav: with the hold off, a point over the feet is aimed at whatever its height") {
+    nav::FollowerTuning t;
+    t.hold_over_point = false;
+    nav::PathFollower f(t);
+    f.start({{0, 0, 0}, {10, 0, 20}}, 2.0f);
+    f.step({9, 0, 0}, 0.0);
+    nav::SteerOutput o = f.step({10.5f, 0, 0}, 0.02);
+    CHECK_FALSE(o.over_point);
+    CHECK(std::abs(o.yaw) == doctest::Approx(glm::pi<float>()));
+    CHECK(o.forward);
+}
+
+TEST_CASE("nav: levitating over a point far below, the walk hovers there until it has sunk within reach") {
+    nav::PathFollower lev;
+    lev.start({{0, 0, 0}, {10, 0, -30}, {30, 0, -30}}, 2.0f);
+    lev.set_levitating(true);
+    lev.step({8, 0, 0}, 0.0);
+    nav::SteerOutput o = lev.step({11.5f, 0, 0}, 0.02);
+    CHECK(o.over_point);
+    CHECK(o.yaw == doctest::Approx(0.0f));
+    CHECK_FALSE(o.forward);
+    o = lev.step({11.5f, 0, -8}, 0.04);
+    CHECK(lev.next() == 1);
+    CHECK_FALSE(o.forward);
+    lev.step({11.5f, 0, -11}, 0.06); // 19 over it
+    CHECK(lev.next() == 2);
+}
+
+TEST_CASE("nav: a walk swimming straight over or under its next point goes up or down on the spot") {
+    app::Navigator nav{app::Navigator::Env{}};
+    app::Navigator::Frame f;
+    f.swimming = true;
+    f.head_under = true;
+    f.feet = {0, 0, 0};
+    nav.frame(f);
+    // A dive: the point 30 under, 10 on.
+    REQUIRE(nav.go_to_point({10, 0, -30}, 2.0f, "the floor", true).empty());
+    f.feet = {9.5f, 0, 0};
+    f.now = 0.02;
+    nav::SteerOutput o = nav.frame(f);
+    REQUIRE(o.active);
+    CHECK(o.over_point);
+    CHECK(o.forward); // to its column first
+    CHECK_FALSE(o.vertical_only);
+    f.feet = {10.4f, 0, 0};
+    f.now = 0.04;
+    o = nav.frame(f);
+    CHECK(o.yaw == doctest::Approx(0.0f)); // not about
+    CHECK_FALSE(o.forward);
+    CHECK(o.vertical_only);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch < -1.0f);
+    // A rise: the same from under.
+    REQUIRE(nav.go_to_point({10, 0, 30}, 2.0f, "the top", true).empty());
+    f.feet = {10.4f, 0, 0};
+    f.now = 0.06;
+    o = nav.frame(f);
+    CHECK(o.over_point);
+    f.feet = {9.8f, 0, 0};
+    f.now = 0.08;
+    o = nav.frame(f);
+    CHECK(o.vertical_only);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch > 1.0f);
+    // Level at the surface (the head out, the point over it): nothing to push at, it holds without turning.
+    f.head_under = false;
+    f.now = 0.1;
+    const float held = o.yaw;
+    o = nav.frame(f);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch == doctest::Approx(0.0f));
+    CHECK_FALSE(o.forward);
+    CHECK_FALSE(o.vertical_only);
+    CHECK(o.yaw == doctest::Approx(held));
+    // Not swimming, the pitch and the up-or-down push are left alone: it stands.
+    f.swimming = false;
+    f.feet = {8.5f, 0, 0};
+    f.now = 0.12;
+    o = nav.frame(f);
+    CHECK_FALSE(o.pitch.has_value());
+    CHECK_FALSE(o.vertical_only);
+    CHECK_FALSE(o.forward);
+}
+
+TEST_CASE("nav: a levitating walk holds the move-down key while its path is well under the feet") {
+    app::Navigator nav{app::Navigator::Env{}};
+    app::Navigator::Frame f;
+    f.levitating = true;
+    f.feet = {0, 0, 0};
+    nav.frame(f);
+    // Down a hill: 40 down over 100.
+    REQUIRE(nav.go_to_point({100, 0, -40}, 2.0f, "the foot", true).empty());
+    f.now = 0.02;
+    CHECK_FALSE(nav.frame(f).move_down); // the path at the feet
+    f.feet = {50, 0, 0}; // floated on: the path 4 on is some 21 under
+    f.now = 0.04;
+    CHECK(nav.frame(f).move_down);
+    f.feet = {50, 0, -12}; // sunk into the band it hovers in over it
+    f.now = 0.06;
+    CHECK_FALSE(nav.frame(f).move_down);
+    // Not levitating, or in the water (the look pitch's), the key is left alone.
+    f.feet = {50, 0, 0};
+    f.levitating = false;
+    f.now = 0.08;
+    CHECK_FALSE(nav.frame(f).move_down);
+    f.levitating = true;
+    f.swimming = true;
+    f.now = 0.1;
+    CHECK_FALSE(nav.frame(f).move_down);
+    // A flat walk's heights are not the ground's (a /moveto without a Z): never.
+    f.swimming = false;
+    REQUIRE(nav.go_to_point({100, 0, -40}, 2.0f, "the foot", true, true).empty());
+    f.now = 0.12;
+    CHECK_FALSE(nav.frame(f).move_down);
+}
+
 TEST_CASE("nav: ground steeper than the slope limit is not walkable") {
     Scene s;
     // 70 degrees: z rises 2.75 for each unit of x.
@@ -2516,6 +2733,30 @@ TEST_CASE("nav: a step a little over 3 is walked up") {
     CHECK_FALSE(r.partial);
 }
 
+TEST_CASE("nav: at the surface under a point out of the water, the swim jump's heading and forward are as before") {
+    WaterScene w;
+    game::CollisionMesh collision = w.scene.collision();
+    app::Navigator nav{app::Navigator::Env{}};
+    nav.zone_loaded(collision, &w.regions, {});
+    app::Navigator::Frame f;
+    f.swimming = true;
+    f.feet = {70, 20, -5};
+    nav.frame(f);
+    REQUIRE(nav.go_to_point({75, 20, 8}, 1.0f, "the ledge", true).empty());
+    f.now = 0.02;
+    nav.frame(f);
+    f.feet = {75.5f, 20, -5};
+    f.now = 0.04;
+    nav::SteerOutput o = nav.frame(f);
+    REQUIRE(o.active);
+    CHECK(o.over_point);
+    REQUIRE(o.pitch);
+    CHECK(*o.pitch > 0.5f);
+    CHECK(o.forward);
+    CHECK_FALSE(o.vertical_only);
+    CHECK(std::abs(o.yaw) == doctest::Approx(glm::pi<float>())); // aimed at it
+}
+
 TEST_CASE("nav: water: the look pitch while swimming") {
     WaterScene w;
     game::CollisionMesh collision = w.scene.collision();
@@ -3479,7 +3720,11 @@ void walk_real_zone(const GameDir& game, const char* name, glm::vec3 from, glm::
                 mk.strafe_left = st.strafe < 0;
                 mk.strafe_right = st.strafe > 0;
                 if (st.pitch) pitch = *st.pitch;
+                // (as app/client_app_player.cpp applies them)
+                if (st.vertical_only && st.pitch)
+                    mk.follow_swim = game::mechanics::SwimSteering{*st.pitch * 256.0f / glm::pi<float>(), true};
             }
+            mk.move_down = st.move_down;
             now += static_cast<std::uint32_t>(dt);
             t += dt / 1000.0;
             fr = m.update(mk, yaw, pitch, dt, now, conn, &zone.regions, avatar, &world);

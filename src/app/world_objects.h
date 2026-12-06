@@ -39,6 +39,7 @@ namespace hailstone::net { class GameConnection; }
 namespace hailstone::game { class CollisionMesh; struct ViewDistance; }
 
 namespace hailstone::app {
+class HiddenObjectTypes;
 
 class WorldObjects {
 public:
@@ -54,8 +55,10 @@ public:
 
     // Follows the connection's doors and ground objects: loads new models
     // and computes this frame's transforms. Call once per frame after the
-    // connection's update.
-    void update(const net::GameConnection& conn, const game::CollisionMesh* terrain);
+    // connection's update. `hidden` (/debug_hide, app/debug_hide.h): the doors and ground objects of those types
+    // are left out, as if the server had not sent them (not drawn, solid or picked).
+    void update(const net::GameConnection& conn, const game::CollisionMesh* terrain,
+                const HiddenObjectTypes* hidden = nullptr);
     // The missiles in flight (game/missiles.h), after update: their actors this frame. CDisplay::CreateActor's
     // model, or IT63, or RED_BLOB when it has none; at the actor's position, turned (heading, tilt, 0) as
     // CActorData::SetEulerRotation512 does, at CreateActor's scale.

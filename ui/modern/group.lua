@@ -107,7 +107,7 @@ local function memberDetails(m)
   m.level = level and level > 0 and level or nil
   local knownClass = class and class >= 1 and class <= #social.CLASSES
   m.class = knownClass and (API.character.ClassName and API.character.ClassName(class) or social.CLASSES[class][1]) or nil
-  m.classColor = social.Class(m.class) and social.ClassColor(m.class) or nil
+  m.classColor = T.ClassColor(class)
   m.distance, m.owner = distance and distance >= 0 and distance or nil, owner
   m.leader, m.merc = (flags & 1) ~= 0, (flags & 2) ~= 0
   m.offline, m.linkdead, m.selected = (flags & 4) ~= 0, (flags & 8) ~= 0, (flags & 16) ~= 0
@@ -426,7 +426,8 @@ local function drawCustomCard(cfg, card, x, y, w, s)
     end
     if details then
       local tx, alignment = UF.TextAnchor(cfg.statusAnchor, dx, detailW)
-      T.Text(tx, textY, T.Fit(details, detailW, T.font.tiny), status and C.faint or C.muted, T.font.tiny, alignment, alpha)
+      local color = class and m.classColor or (status and C.faint or C.muted)
+      T.Text(tx, textY, T.Fit(details, detailW, T.font.tiny), color, T.font.tiny, alignment, alpha)
     end
     local iconSize, iconGap = 12 * s, 3 * s
     local iconW = roles.Width(roleMask, iconSize, iconGap)

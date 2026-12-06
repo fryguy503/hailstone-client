@@ -8,8 +8,7 @@ local C = T.color
 local S = {}
 
 -- ---------------------------------------------------------------- classes
--- The class names the game's lists show (game/eq_names.cpp), their abbreviations and a colour per role (a tank,
--- a healer, a melee or hybrid damage dealer, a caster): the colours are this UI's, for reading a roster at a glance.
+-- The class names the game's lists show (game/eq_names.cpp), their abbreviations and colours for role headings.
 local ROLE_COLOR = {
   tank = { 0.45, 0.70, 1.00, 1 },
   healer = { 0.42, 0.88, 0.55, 1 },
@@ -70,7 +69,7 @@ end
 
 function S.ClassColor(text)
   local e = S.Class(text)
-  return e and ROLE_COLOR[e.role] or C.text
+  return e and (T.ClassColor(e.bit + 1) or ROLE_COLOR[e.role]) or C.text
 end
 
 function S.ClassAbbr(text)

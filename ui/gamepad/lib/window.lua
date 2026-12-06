@@ -48,7 +48,7 @@ end
 local current
 
 -- Begins the window `name` (also its ImGui name, which hs.gamepad.request_focus is given). opts: w, h (design px),
--- x, y (design px from the top left; default centred), title, subtitle, hints ({ { button, text } }), close
+-- x, y (design px from the top left; default centred), title, subtitle, subtitleColor, hints ({ { button, text } }), close
 -- (false: no close button / B), noFocus (does not take the pad's focus when it appears), alwaysFocus (takes it even
 -- just after zoning in), noNav (no ImGui navigation: the window reads the pad's buttons itself), alpha.
 function W.begin(name, opts)
@@ -123,7 +123,7 @@ function W.begin(name, opts)
     if opts.subtitle and opts.subtitle ~= "" then
       T.font(18)
       local _, sh = ui.CalcTextSize("Ag")
-      T.draw(x + pd, top + T.px(2), opts.subtitle, T.C.dim)
+      T.draw(x + pd, top + T.px(2), opts.subtitle, opts.subtitleColor or T.C.dim)
       T.unfont()
       top = top + sh + T.px(2)
     end

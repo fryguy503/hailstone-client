@@ -233,6 +233,7 @@ login screen tells a first-time player it exists. The client names no server in 
   worlds it is for (the login server's host, `*` for any, and the world's name as the login server lists it).
 - **Signed:** with the release key, as the update manifest. An index that does not check is not used.
 - **Fetched:** at start, at most every `addons.check_hours`; kept in `addons/index.txt` and checked again when read.
+  The server index (docs/server-index.md) names add-ons by their name here, for the servers that need them.
   Known before any login, it reaches a player on their first visit.
 - **Serial:** a `serial <n>` record, once, after the first line. `hailstone_sign sign` writes the time it signs (seconds
   since 1970), always more than the previous serial. A fetched index with a lower serial than the kept one, or with none

@@ -997,6 +997,53 @@ TEST_CASE("EQG character meshes: with bones v runs up from the texture's bottom 
     CHECK(v[2].uv == glm::vec2(0.5f, 0.0f));
 }
 
+TEST_CASE("EQG character meshes: a bad bone weight (bone -1, NaN) is skipped, the model still loads") {
+    std::vector<glm::vec3> pos{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    std::vector<glm::vec2> uv{{0, 0}, {1, 0}, {0, 1}};
+    auto data = make_model(false, 1, {{"body", "Opaque_MaxCBS1.fx", "c_pma_bd_s00_c.dds"}}, pos, uv, {{0, 1, 2, 0, 0}});
+    // Two bones (the count after magic, version, string, material, vertex and triangle counts).
+    constexpr std::uint32_t kBones = 2;
+    ByteWriter n;
+    n.le<std::uint32_t>(kBones);
+    std::copy(n.data().begin(), n.data().end(), data.begin() + 24);
+    ByteWriter extra;
+    for (std::uint32_t b = 0; b < kBones; ++b) {
+        extra.le<std::int32_t>(0);  // name
+        extra.le<std::int32_t>(-1); // next sibling
+        extra.le<std::uint32_t>(0); // children
+        extra.le<std::int32_t>(-1); // first child
+        for (float f : {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f}) extra.f32(f);
+    }
+    struct Weight {
+        std::int32_t bone;
+        float weight;
+    };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // Vertex 0: bone -1 next to a good weight on bone 1. Vertex 1: only a NaN weight. Vertex 2: one good weight.
+    const std::vector<std::vector<Weight>> weights{{{-1, 0.7f}, {1, 0.3f}}, {{1, nan}}, {{1, 1.0f}}};
+    for (const auto& vertex : weights) {
+        extra.le(static_cast<std::uint32_t>(vertex.size()));
+        for (std::size_t k = 0; k < 4; ++k) {
+            const Weight w = k < vertex.size() ? vertex[k] : Weight{0, 0.0f};
+            extra.le<std::int32_t>(w.bone);
+            extra.f32(w.weight);
+        }
+    }
+    data.insert(data.end(), extra.data().begin(), extra.data().end());
+    auto mesh = eqg_character::parse_mesh(data, "TST");
+    REQUIRE(mesh.bones.size() == kBones);
+    const auto& v = mesh.pieces.at(0).vertices;
+    REQUIRE(v.size() == 3);
+    // The good weight left on vertex 0 carries it alone.
+    CHECK(v[0].bones[1] == 1);
+    CHECK(v[0].weights == glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
+    // Vertex 1 has nothing left: it follows bone 0.
+    CHECK(v[1].bones[0] == 0);
+    CHECK(v[1].weights == glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+    CHECK(v[2].bones[0] == 1);
+    CHECK(v[2].weights == glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+}
+
 TEST_CASE("EQG string tables: a name is cut at 256 bytes, however many references share a long run") {
     ByteWriter w;
     const std::string run(100000, 'm');

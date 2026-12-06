@@ -1,4 +1,5 @@
 #include "ui/group_windows.h"
+#include "ui/text_color.h"
 
 #include <algorithm>
 #include <format>
@@ -131,7 +132,9 @@ void pet_window(PetWindowView& view, GroupActions& actions) {
             ImGui::PushID(static_cast<int>(p.spawn_id));
             std::string label = p.name.empty() ? std::format("#{}", p.spawn_id) : p.name;
             if (!p.klass.empty()) label += " (" + p.klass + ")";
+            if (p.class_rgb) ImGui::PushStyleColor(ImGuiCol_Text, rgb_color(*p.class_rgb));
             if (ImGui::Selectable(label.c_str(), p.focused) && !p.focused) actions.focus_pet = p.spawn_id;
+            if (p.class_rgb) ImGui::PopStyleColor();
             if (p.hp_percent >= 0)
                 bar(static_cast<float>(p.hp_percent) / 100.0f, kHpColor, std::format("{}%", p.hp_percent), em * 0.5f);
             ImGui::PopID();

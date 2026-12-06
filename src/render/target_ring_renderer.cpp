@@ -34,7 +34,7 @@ struct GpuRing {
 TargetRingRenderer::TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = sizeof(GpuRing);
+        bi.size = sizeof(GpuRing) * kMaxRings;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         VmaAllocationCreateInfo aci{};
         aci.usage = VMA_MEMORY_USAGE_AUTO;
@@ -57,14 +57,20 @@ TargetRingRenderer::~TargetRingRenderer() {
 }
 
 void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view, const TargetRing& ring) {
-    if (!pipeline_) return;
-    // The ring lies on ground within this height of the feet: enough for a slope under a large target's ring, the
-    // rest (a cliff's foot, a floor below) left to the level ring.
-    const float band = 1.0f + 0.6f * ring.radius;
-    *static_cast<GpuRing*>(mapped_[frame.frame_slot]) =
-        GpuRing{glm::vec4(ring.feet, ring.radius), ring.color, glm::vec4(ring.width, ring.spin, ring.facing, band),
-                glm::vec4(ring.pulse, ring.flash, ring.xray, ring.glow)};
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuRing));
+    draw(frame, view, std::span(&ring, 1));
+}
+
+void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view, std::span<const TargetRing> rings) {
+    if (!pipeline_ || rings.empty() || rings.size() > kMaxRings) return;
+    auto* instances = static_cast<GpuRing*>(mapped_[frame.frame_slot]);
+    for (const auto& ring : rings) {
+        // A slope under a large target needs more height. A cliff's foot or a lower floor uses the level ring.
+        const float band = 1.0f + 0.6f * ring.radius;
+        *instances++ = GpuRing{glm::vec4(ring.feet, ring.radius), ring.color,
+                               glm::vec4(ring.width, ring.spin, ring.facing, band),
+                               glm::vec4(ring.pulse, ring.flash, ring.xray, ring.glow)};
+    }
+    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, rings.size() * sizeof(GpuRing));
     const float range = std::max(view.far_plane - view.near_plane, 1e-3f);
     Push pc{view.view_proj,
             glm::vec4(view.camera, static_cast<float>(std::fmod(view.seconds, 4096.0))),
@@ -79,7 +85,7 @@ void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
     vkCmdBindVertexBuffers(cmd, 0, 1, &instances_[frame.frame_slot].buffer, &offset);
     vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
-    vkCmdDraw(cmd, 36, 1, 0, 0); // a box round the ring (target_ring.vert)
+    vkCmdDraw(cmd, 36, static_cast<std::uint32_t>(rings.size()), 0, 0); // a box round each ring (target_ring.vert)
 }
 
 void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir) {

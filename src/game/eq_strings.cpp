@@ -56,19 +56,35 @@ std::string EqStrings::db_string(std::uint32_t id, std::uint32_t type) const {
     return it == db_.end() ? std::string() : it->second;
 }
 
-std::string EqStrings::format(std::uint32_t id, std::span<const std::string> args) const {
+std::string EqStrings::format(std::uint32_t id, std::span<const std::string> args, ArgumentSpan* tracked) const {
+    std::string out;
+    if (tracked) {
+        tracked->offset = std::string::npos;
+        tracked->length = 0;
+    }
+    static const std::string empty;
+    auto arg = [&](std::size_t n) -> const std::string& { return n >= 1 && n <= args.size() ? args[n - 1] : empty; };
+    auto append_arg = [&](std::size_t n) {
+        const auto& value = arg(n);
+        if (tracked && tracked->index == n && tracked->offset == std::string::npos && !value.empty()) {
+            tracked->offset = out.size();
+            tracked->length = value.size();
+        }
+        out += value;
+    };
     auto it = templates_.find(id);
     if (it == templates_.end()) {
-        std::string out = "[" + std::to_string(id) + "]";
-        for (const auto& a : args) out += " " + a;
+        out = "[" + std::to_string(id) + "]";
+        for (std::size_t n = 1; n <= args.size(); ++n) {
+            out += ' ';
+            append_arg(n);
+        }
         return out;
     }
-    auto arg = [&](std::size_t n) -> std::string { return n >= 1 && n <= args.size() ? args[n - 1] : std::string(); };
     // FormatEqStrTemplate @0x4e1540: %T<n> expands argument n as an eqstr id with the same arguments
     // (EQEmu's GENERIC_STRINGID_SAY 554 "%1 says '%T2'" for NPC SayString),
     // nested at most 10 deep.
-    auto expand = [&](auto& self, const std::string& t, int depth) -> std::string {
-        std::string out;
+    auto expand = [&](auto& self, const std::string& t, int depth) -> void {
         for (std::size_t i = 0; i < t.size(); ++i) {
             if (t[i] != '%' || i + 1 >= t.size()) {
                 out.push_back(t[i]);
@@ -81,7 +97,7 @@ std::string EqStrings::format(std::uint32_t id, std::span<const std::string> arg
                 continue;
             }
             if (std::isdigit(static_cast<unsigned char>(k))) {
-                out += arg(static_cast<std::size_t>(k - '0'));
+                append_arg(static_cast<std::size_t>(k - '0'));
                 ++i;
             } else if ((k == 'T' || k == 'B') && i + 2 < t.size() && std::isdigit(static_cast<unsigned char>(t[i + 2]))) {
                 std::size_t n = static_cast<std::size_t>(t[i + 2] - '0');
@@ -92,27 +108,28 @@ std::string EqStrings::format(std::uint32_t id, std::span<const std::string> arg
                         auto type = static_cast<std::uint32_t>(std::strtoul(t.substr(i + 2, close - i - 2).c_str(), nullptr, 10));
                         auto value = static_cast<std::uint32_t>(std::strtoul(arg(n).c_str(), nullptr, 10));
                         std::string name = db_string(value, type);
-                        out += name.empty() ? arg(n) : name;
+                        if (name.empty()) append_arg(n);
+                        else out += name;
                         i = close;
                         continue;
                     }
                 }
-                std::string a = arg(n);
+                const auto& a = arg(n);
                 if (k == 'T' && depth < 10 && !a.empty() && std::isdigit(static_cast<unsigned char>(a[0]))) {
                     auto inner = templates_.find(static_cast<std::uint32_t>(std::strtoul(a.c_str(), nullptr, 10)));
                     if (inner != templates_.end()) {
-                        out += self(self, inner->second, depth + 1);
+                        self(self, inner->second, depth + 1);
                         continue;
                     }
                 }
-                out += a;
+                append_arg(n);
             } else {
                 out.push_back('%');
             }
         }
-        return out;
     };
-    return expand(expand, it->second, 0);
+    expand(expand, it->second, 0);
+    return out;
 }
 
 } // namespace hailstone::game

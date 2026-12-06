@@ -1,4 +1,5 @@
 #include "app/item_ui.h"
+#include "app/class_colors.h"
 
 #include <imgui.h>
 
@@ -59,7 +60,8 @@ void ItemUi::close_bags_when_bank_hides(net::GameConnection& conn) {
 
 void ItemUi::link_clicked(net::GameConnection& conn, const game::ItemLink& link) { conn.request_item(link); }
 
-void ItemUi::draw(net::GameConnection& conn, const game::mechanics::Character* character, bool show_item_id) {
+void ItemUi::draw(net::GameConnection& conn, const game::mechanics::Character* character, bool show_item_id,
+                  const ClassColors& class_colors) {
     while (auto item = conn.take_item_display()) ui::show_item_info(state_, std::move(*item));
     while (auto item = conn.take_item_refresh()) ui::refresh_item_info(state_, *item);
 
@@ -77,6 +79,7 @@ void ItemUi::draw(net::GameConnection& conn, const game::mechanics::Character* c
     };
     in.item_effect_context.character = character;
     in.item_effect_context.player_level = conn.player_status().level;
+    in.item_effect_context.class_color = [&class_colors](std::uint32_t id) { return class_colors.color(id); };
     // Spell Slot Details (the QoL tab), as the server's [qol] allows it.
     in.item_effect_context.show_extended_spell_data =
         conn.client_option(game::ClientOption::ShowExtendedSpellData) &&

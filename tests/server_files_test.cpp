@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 
+#include "core/file_writer.h"
 #include "core/sha256.h"
 #include "mock_server/harness.h"
 #include "mq/commands.h"
@@ -112,12 +113,17 @@ struct FakeServer {
 };
 
 // Runs a sync against the fake server until it finishes.
-ServerFileSync::State run(const fs::path& profile, FakeServer& server, bool* changed = nullptr,
-                          ServerFileSync::Limits limits = {}, std::string* error = nullptr) {
-    ServerFileSync sync(profile, [&](net::AppPacket p) { server.receive(p); }, limits);
+// `hashed`: set when the sync hashed files on disk.
+// `begin`: false for a sync the test started itself.
+void drive(ServerFileSync& sync, FakeServer& server, bool* hashed = nullptr, bool begin = true) {
     auto now = ServerFileSync::Clock::now();
-    sync.start(now);
+    if (begin) sync.start(now);
     for (int steps = 0; !sync.finished() && steps < 100000; ++steps) {
+        if (server.replies.empty() && sync.hashing()) {
+            REQUIRE(sync.wait_for_disk(std::chrono::seconds(30))); // the file thread's hashing, not a silent server
+            sync.update(now);
+            continue;
+        }
         if (server.replies.empty()) {
             now += std::chrono::seconds(10);
             sync.update(now);
@@ -129,6 +135,13 @@ ServerFileSync::State run(const fs::path& profile, FakeServer& server, bool* cha
         REQUIRE(reply);
         sync.handle(*reply, now);
     }
+    if (hashed) *hashed = sync.bytes_hashed() > 0;
+}
+
+ServerFileSync::State run(const fs::path& profile, FakeServer& server, bool* changed = nullptr,
+                          ServerFileSync::Limits limits = {}, std::string* error = nullptr) {
+    ServerFileSync sync(profile, [&](net::AppPacket p) { server.receive(p); }, limits);
+    drive(sync, server);
     if (changed) *changed = sync.changed();
     if (error) *error = sync.error();
     return sync.state();
@@ -925,9 +938,9 @@ TEST_CASE("server files: [assets] player = off keeps the server's files and text
     CHECK_FALSE(net::server_asset_only(dir.path));
 }
 
-TEST_CASE("server files: files the record does not know are hashed a budget at a time, not all in one call") {
+TEST_CASE("server files: files the record does not know are hashed on the file thread before the download") {
     // A profile whose server_files.txt is gone but whose files are there (copied in by hand): every one is hashed
-    // before the download is planned. That happens over several update() calls so the frame goes on.
+    // before the download is planned, on the file thread, while update() keeps returning.
     TempDir dir("verify");
     FakeServer server;
     server.page = 10;
@@ -937,8 +950,9 @@ TEST_CASE("server files: files the record does not know are hashed a budget at a
     write(dir.path / "assets" / "a.bin", server.files["a.bin"]);
     write(dir.path / "assets" / "b.bin", std::string(3000, 'x')); // the right size, other bytes: downloaded again
     write(dir.path / ".download" / "assets" / "c.bin", server.files["c.bin"]); // came complete in an earlier try
+    core::FileWriter writer; // a running file thread (the tests' shared one is stopped)
     ServerFileSync sync(dir.path, [&](net::AppPacket p) { server.receive(p); });
-    sync.set_hash_budget(1000);
+    sync.set_file_writer(&writer);
     auto now = ServerFileSync::Clock::now();
     sync.start(now);
     while (sync.state() == ServerFileSync::State::Listing && !server.replies.empty()) {
@@ -946,43 +960,34 @@ TEST_CASE("server files: files the record does not know are hashed a budget at a
         server.replies.pop_front();
         sync.handle(*net::decode_server_files(p), now);
     }
-    REQUIRE(sync.state() == ServerFileSync::State::Verifying); // 1000 bytes of 12000 hashed in the last page's call
-    CHECK(server.requests == 0);
-    int calls = 0;
-    while (sync.state() == ServerFileSync::State::Verifying && calls < 100) {
+    // (The file thread may have finished already: then the download began in the list's reply.)
+    for (int calls = 0; sync.state() == ServerFileSync::State::Verifying && calls < 1000; ++calls) {
+        CHECK(sync.status().starts_with("Checking the files on disk"));
+        REQUIRE(sync.wait_for_disk(std::chrono::seconds(30)));
         now += std::chrono::seconds(10); // no list timeout while hashing
         sync.update(now);
-        ++calls;
     }
-    CHECK(calls >= 11);
     REQUIRE(sync.state() == ServerFileSync::State::Downloading);
     CHECK(sync.files_needed() == 2); // b.bin, and c.bin already in .download/
-    for (int steps = 0; !sync.finished() && steps < 1000; ++steps) {
-        if (server.replies.empty()) {
-            sync.update(now);
-            continue;
-        }
-        auto p = server.replies.front();
-        server.replies.pop_front();
-        sync.handle(*net::decode_server_files(p), now);
-    }
+    CHECK(sync.bytes_hashed() == 12000);
+    drive(sync, server, nullptr, false);
     CHECK(sync.state() == ServerFileSync::State::Done);
     CHECK(server.requests == 1); // b.bin's one piece; a.bin matched, c.bin came before
     CHECK(read(dir.path / "assets" / "a.bin") == server.files["a.bin"]);
     CHECK(read(dir.path / "assets" / "b.bin") == server.files["b.bin"]);
     CHECK(read(dir.path / "assets" / "c.bin") == server.files["c.bin"]);
     CHECK(read(dir.path / "server_files.txt").find("a.bin") != std::string::npos); // the player's copy recorded
+    CHECK(writer.stats().reads > 0); // hashed on the reader thread
 }
 
-TEST_CASE("server files: a file whose pieces came out of order is hashed from disk a budget at a time") {
+TEST_CASE("server files: a file whose pieces came out of order is hashed from disk on the file thread") {
     // A piece asked for again comes after later ones, so the file cannot be hashed as it comes: it is read back from
-    // .download/ over several calls instead of all at once (a large file would stop the frame).
+    // .download/ on the file thread instead (a large file would stop the frame).
     TempDir dir("rehash");
     FakeServer server;
     server.files["a.bin"] = std::string(100000, 'a'); // four pieces
     server.drop = {1};                                // the first: asked again after the others came
     ServerFileSync sync(dir.path, [&](net::AppPacket p) { server.receive(p); });
-    sync.set_hash_budget(1000);
     auto now = ServerFileSync::Clock::now();
     sync.start(now);
     for (int steps = 0; !server.replies.empty() && steps < 1000; ++steps) {
@@ -991,14 +996,12 @@ TEST_CASE("server files: a file whose pieces came out of order is hashed from di
         sync.handle(*net::decode_server_files(p), now);
     }
     CHECK(server.requests == 5);
-    REQUIRE(sync.state() == ServerFileSync::State::Downloading); // all came; 1000 of 100000 bytes checked
-    int calls = 0;
-    while (sync.state() == ServerFileSync::State::Downloading && calls < 1000) {
+    REQUIRE(sync.state() == ServerFileSync::State::Downloading); // all came; the hash is the file thread's
+    for (int calls = 0; sync.state() == ServerFileSync::State::Downloading && calls < 1000; ++calls) {
+        REQUIRE(sync.wait_for_disk(std::chrono::seconds(30)));
         now += std::chrono::seconds(10); // no chunk timeout while hashing: nothing is asked for
         sync.update(now);
-        ++calls;
     }
-    CHECK(calls >= 99);
     CHECK(sync.state() == ServerFileSync::State::Done);
     CHECK(read(dir.path / "assets" / "a.bin") == server.files["a.bin"]);
 }
@@ -1014,6 +1017,7 @@ TEST_CASE("server files: a file whose pieces came out of order and does not matc
     bool spoiled = false;
     for (int steps = 0; !sync.finished() && steps < 1000; ++steps) {
         if (server.replies.empty()) {
+            if (sync.hashing()) REQUIRE(sync.wait_for_disk(std::chrono::seconds(30)));
             now += std::chrono::seconds(1);
             sync.update(now);
             continue;
@@ -1034,34 +1038,28 @@ TEST_CASE("server files: a file whose pieces came out of order and does not matc
     CHECK_FALSE(fs::exists(dir.path / ".download" / "assets" / "a.bin"));
 }
 
-TEST_CASE("server files: chunks of other files handled in one frame do not hash an out-of-order file") {
-    // The frame drains every chunk that came: hashing a budget's worth on each would hash a large file in one frame.
-    // The file that came out of order is hashed by update() alone, one budget a call.
-    TempDir dir("rehash_frame");
+TEST_CASE("server files: a sync dropped while it hashes leaves the file thread's work to end on its own") {
+    TempDir dir("dropped");
     FakeServer server;
-    server.files["a.bin"] = std::string(100000, 'a');                          // four pieces, the first asked again
-    server.files["b.bin"] = std::string(64 * net::kServerFilesChunkMax, 'b'); // still coming after a.bin is all here
-    server.drop = {1};
-    ServerFileSync sync(dir.path, [&](net::AppPacket p) { server.receive(p); });
-    sync.set_hash_budget(1000);
-    auto now = ServerFileSync::Clock::now();
-    sync.start(now);
-    for (int steps = 0; !server.replies.empty() && steps < 1000; ++steps) {
-        auto p = server.replies.front();
-        server.replies.pop_front();
-        sync.handle(*net::decode_server_files(p), now);
-    }
-    REQUIRE(sync.state() == ServerFileSync::State::Downloading); // b.bin came in order; a.bin is not hashed yet
-    int calls = 0;
-    while (sync.state() == ServerFileSync::State::Downloading && calls < 1000) {
-        now += std::chrono::seconds(10);
-        sync.update(now);
-        ++calls;
-    }
-    CHECK(calls >= 100); // all of a.bin's 100000 bytes, 1000 a call
-    CHECK(sync.state() == ServerFileSync::State::Done);
-    CHECK(read(dir.path / "assets" / "a.bin") == server.files["a.bin"]);
-    CHECK(read(dir.path / "assets" / "b.bin") == server.files["b.bin"]);
+    server.files["big.bin"] = std::string(8 << 20, 'b');
+    write(dir.path / "assets" / "big.bin", std::string(8 << 20, 'x')); // the right size: hashed
+    {
+        core::FileWriter writer; // a running file thread (the tests' shared one is stopped); stopped after the sync
+        ServerFileSync sync(dir.path, [&](net::AppPacket p) { server.receive(p); });
+        sync.set_file_writer(&writer);
+        auto now = ServerFileSync::Clock::now();
+        sync.start(now);
+        while (!server.replies.empty()) {
+            auto p = server.replies.front();
+            server.replies.pop_front();
+            sync.handle(*net::decode_server_files(p), now);
+        }
+        CHECK(sync.state() == ServerFileSync::State::Verifying); // 8 MB do not hash in the list's reply
+    } // the sync gone, perhaps mid-file: the reader's job ends at its next read, and nothing it touches is gone
+    bool changed = false;
+    CHECK(run(dir.path, server, &changed) == ServerFileSync::State::Done);
+    CHECK(changed);
+    CHECK(read(dir.path / "assets" / "big.bin") == server.files["big.bin"]);
 }
 
 TEST_CASE("server files: the stale errors for every piece in flight list the files again once") {
@@ -1098,4 +1096,255 @@ TEST_CASE("server files: the stale errors for every piece in flight list the fil
     }
     CHECK(sync.state() == ServerFileSync::State::Done);
     CHECK(read(dir.path / "assets" / "a.bin") == server.files["a.bin"]);
+}
+
+namespace {
+
+// A sync whose asset folder is `game`'s layers below the overlay (as ClientApp gives it).
+struct AssetFolderRun {
+    ServerFileSync::State state{};
+    bool changed = false;
+    std::size_t in_asset_folder = 0;
+    std::size_t needed = 0;
+};
+AssetFolderRun run_with_asset_folder(const fs::path& profile, FakeServer& server, const GameDir& game,
+                                     const fs::path& hash_cache = {}, bool* hashed = nullptr) {
+    ServerFileSync sync(profile, [&](net::AppPacket p) { server.receive(p); });
+    sync.set_asset_folder([&](std::string_view name) { return game.find_below_overlay(name); });
+    sync.set_hash_cache(hash_cache);
+    drive(sync, server, hashed);
+    return {sync.state(), sync.changed(), sync.files_in_asset_folder(), sync.files_needed()};
+}
+
+std::set<std::string> link_names(const fs::path& profile) {
+    std::set<std::string> out;
+    for (const auto& l : net::asset_folder_links(profile)) out.insert(l.relative);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("server files: a file the asset folder has with the same hash is not downloaded") {
+    TempDir dir("assetfolder");
+    fs::path base = dir.path / "everquest";
+    fs::path profile = dir.path / "profile";
+    fs::path assets = profile / "assets";
+    write(base / "Resources" / "BaseData.txt", "rof2 base data");
+    write(base / "gfaydark.s3d", std::string(100000, 'g'));
+    write(base / "eqstr_us.txt", "live strings!"); // the same size as the server's, another hash
+    write(base / "loadingbackgrounds" / "one.png", "picture");
+    GameDir game(base);
+
+    FakeServer server;
+    server.files["resources/basedata.txt"] = "rof2 base data"; // another case: GameDir's names are case-blind
+    server.files["assets/gfaydark.s3d"] = std::string(100000, 'g');
+    server.files["eqstr_us.txt"] = "rof2 strings!";
+    server.files["newzone.s3d"] = "new zone";
+    server.files["assets/loadingbackgrounds/one.png"] = "picture"; // read from the profile's folder itself
+    server.files["scripts/x.txt"] = "script data";
+
+    const fs::path cache = dir.path / "asset_folder_hashes.txt";
+    auto r = run_with_asset_folder(profile, server, game, cache);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(r.changed);
+    CHECK(r.in_asset_folder == 2);
+    CHECK(r.needed == 4);
+    CHECK(server.pieces == 4); // eqstr_us.txt, newzone.s3d, the picture and the script: one piece each
+    CHECK_FALSE(fs::exists(assets / "resources" / "basedata.txt"));
+    CHECK_FALSE(fs::exists(assets / "gfaydark.s3d"));
+    CHECK(read(assets / "eqstr_us.txt") == "rof2 strings!");
+    CHECK(read(assets / "newzone.s3d") == "new zone");
+    CHECK(read(assets / "loadingbackgrounds" / "one.png") == "picture");
+    CHECK(link_names(profile) == std::set<std::string>{"gfaydark.s3d", "resources/basedata.txt"});
+    for (const auto& l : net::asset_folder_links(profile))
+        CHECK(read(l.path) == (l.relative == "gfaydark.s3d" ? std::string(100000, 'g') : "rof2 base data"));
+    // Not among the files in the profile's folder (the plugin rules' list), which they are not.
+    ServerFileSync record(profile, {});
+    for (const auto& f : record.installed()) CHECK(f.path.find("gfaydark") == std::string::npos);
+
+    // Nothing changed: nothing comes, nothing changes, and the asset folder's files are not hashed again.
+    server.pieces = 0;
+    {
+        ServerFileSync sync(profile, [&](net::AppPacket p) { server.receive(p); });
+        bool asked = false;
+        sync.set_asset_folder([&](std::string_view name) {
+            asked = true;
+            return game.find_below_overlay(name);
+        });
+        sync.set_hash_cache(cache); // eqstr_us.txt, which differs, is not hashed again either
+        auto now = ServerFileSync::Clock::now();
+        sync.start(now);
+        while (!server.replies.empty() && !sync.finished()) {
+            auto p = server.replies.front();
+            server.replies.pop_front();
+            sync.handle(*net::decode_server_files(p), now);
+        }
+        CHECK(asked);
+        CHECK(sync.state() == ServerFileSync::State::Done); // in the list's reply
+        CHECK(sync.bytes_hashed() == 0);
+        CHECK_FALSE(sync.changed());
+        CHECK(sync.files_in_asset_folder() == 2);
+    }
+    CHECK(server.pieces == 0);
+
+    // The asset folder's file changes (same size, another time): it is no longer the server's, so it is downloaded.
+    write(base / "gfaydark.s3d", std::string(100000, 'h'));
+    fs::last_write_time(base / "gfaydark.s3d", fs::last_write_time(base / "gfaydark.s3d") + std::chrono::hours(1));
+    CHECK(link_names(profile) == std::set<std::string>{"resources/basedata.txt"});
+    r = run_with_asset_folder(profile, server, game);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(r.changed);
+    CHECK(r.in_asset_folder == 1);
+    CHECK(read(assets / "gfaydark.s3d") == std::string(100000, 'g'));
+
+    // The server stops listing it: nothing is linked any more.
+    server.files.erase("resources/basedata.txt");
+    server.list_id = 8;
+    r = run_with_asset_folder(profile, server, game);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(r.changed);
+    CHECK(link_names(profile).empty());
+    CHECK_FALSE(fs::exists(profile / "asset_folder_files.txt"));
+}
+
+TEST_CASE("server files: a copy in the profile's folder of a file the asset folder has is deleted") {
+    TempDir dir("assetshadow");
+    fs::path base = dir.path / "everquest";
+    fs::path profile = dir.path / "profile";
+    write(base / "spells_us.txt", "rof2 spells");
+    write(profile / "assets" / "Spells_US.txt", "old spells, longer"); // added by hand, not the server's
+    GameDir game(base);
+    FakeServer server;
+    server.files["spells_us.txt"] = "rof2 spells";
+    auto r = run_with_asset_folder(profile, server, game);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(r.changed);
+    CHECK(server.pieces == 0);
+    CHECK_FALSE(fs::exists(profile / "assets" / "Spells_US.txt"));
+    CHECK(link_names(profile) == std::set<std::string>{"spells_us.txt"});
+
+    // A copy from an earlier download goes too, to free its space; the record forgets it.
+    TempDir dir2("assetfree");
+    fs::path profile2 = dir2.path / "profile";
+    server.files["other.txt"] = "the asset folder has no such file";
+    REQUIRE(run(profile2, server) == ServerFileSync::State::Done);
+    REQUIRE(fs::exists(profile2 / "assets" / "spells_us.txt"));
+    server.pieces = 0;
+    r = run_with_asset_folder(profile2, server, game);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(r.changed);
+    CHECK(server.pieces == 0);
+    CHECK_FALSE(fs::exists(profile2 / "assets" / "spells_us.txt"));
+    CHECK(fs::exists(profile2 / "assets" / "other.txt"));
+    CHECK(link_names(profile2) == std::set<std::string>{"spells_us.txt"});
+    CHECK(read(profile2 / "server_files.txt").find("spells_us.txt") == std::string::npos);
+
+    // An earlier download the asset folder has another file of the same size for stays.
+    write(base / "other.txt", std::string(server.files["other.txt"].size(), '?'));
+    game.rescan();
+    r = run_with_asset_folder(profile2, server, game);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK_FALSE(r.changed);
+    CHECK(read(profile2 / "assets" / "other.txt") == server.files["other.txt"]);
+}
+
+TEST_CASE("server files: [assets] player = off counts the server's files kept in the asset folder") {
+    TempDir dir("assetfolderrule");
+    fs::path base = dir.path / "everquest";
+    fs::path profile = dir.path / "profile";
+    write(base / "commons.s3d", "commons");
+    GameDir game(base);
+    FakeServer server;
+    server.files["hailstone.cfg"] = "[assets]\nplayer = off\n";
+    server.files["commons.s3d"] = "commons";
+    REQUIRE(run_with_asset_folder(profile, server, game).state == ServerFileSync::State::Done);
+    auto only = net::server_asset_only(profile);
+    REQUIRE(only);
+    CHECK(only->contains("commons.s3d"));
+}
+
+TEST_CASE("server files: the hash cache keeps the asset folder's hashes for every server") {
+    TempDir dir("hashcache");
+    fs::path base = dir.path / "everquest";
+    fs::path cache = dir.path / "cache" / "asset_folder_hashes.txt";
+    write(base / "same.s3d", "the server's archive");
+    write(base / "other.s3d", "the live archive!!!!"); // the size of the server's, other bytes
+    GameDir game(base);
+    FakeServer server;
+    server.files["same.s3d"] = "the server's archive";
+    server.files["other.s3d"] = "the rof2 archive!!!!";
+
+    bool hashed = false;
+    auto r = run_with_asset_folder(dir.path / "one", server, game, cache, &hashed);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(hashed);
+    CHECK(r.in_asset_folder == 1);
+    core::file_writer().flush();
+    REQUIRE(fs::exists(cache));
+
+    // Another server listing the same files: neither the match nor the file that differs is hashed again.
+    server.pieces = 0;
+    r = run_with_asset_folder(dir.path / "two", server, game, cache, &hashed);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK_FALSE(hashed);
+    CHECK(r.in_asset_folder == 1);
+    CHECK(server.pieces == 1); // other.s3d
+    CHECK_FALSE(fs::exists(dir.path / "two" / "assets" / "same.s3d"));
+
+    // A file changed since (another time): hashed again.
+    write(base / "same.s3d", "the server's archive");
+    fs::last_write_time(base / "same.s3d", fs::last_write_time(base / "same.s3d") + std::chrono::hours(2));
+    r = run_with_asset_folder(dir.path / "three", server, game, cache, &hashed);
+    REQUIRE(r.state == ServerFileSync::State::Done);
+    CHECK(hashed);
+    CHECK(r.in_asset_folder == 1);
+}
+
+TEST_CASE("server files: the record vouches for a file only while its modification time is unchanged") {
+    TempDir dir("recordtime");
+    fs::path assets = dir.path / "assets";
+    FakeServer server;
+    server.files["spells_us.txt"] = "server spells";
+    REQUIRE(run(dir.path, server) == ServerFileSync::State::Done);
+    CHECK(read(dir.path / "server_files.txt").starts_with("# hailstone server files 3"));
+
+    // Edited by hand to the same size: no longer taken as the server's, so it comes again.
+    write(assets / "spells_us.txt", "edited spells");
+    fs::last_write_time(assets / "spells_us.txt", fs::last_write_time(assets / "spells_us.txt") + std::chrono::hours(1));
+    server.pieces = 0;
+    bool changed = false;
+    REQUIRE(run(dir.path, server, &changed) == ServerFileSync::State::Done);
+    CHECK(changed);
+    CHECK(server.pieces == 1);
+    CHECK(read(assets / "spells_us.txt") == "server spells");
+
+    // Only touched: hashed, found the same, kept without a download.
+    fs::last_write_time(assets / "spells_us.txt", fs::last_write_time(assets / "spells_us.txt") + std::chrono::hours(1));
+    server.pieces = 0;
+    REQUIRE(run(dir.path, server, &changed) == ServerFileSync::State::Done);
+    CHECK_FALSE(changed);
+    CHECK(server.pieces == 0);
+}
+
+TEST_CASE("server files: a record without modification times vouches for its files once") {
+    TempDir dir("recordv2");
+    FakeServer server;
+    server.files["spells_us.txt"] = "server spells";
+    write(dir.path / "assets" / "spells_us.txt", "server spells");
+    write(dir.path / "server_files.txt", "# hailstone server files 2\n" + to_hex(sha256(std::string("server spells"))) +
+                                             " 13 assets/spells_us.txt\n");
+    ServerFileSync sync(dir.path, [&](net::AppPacket p) { server.receive(p); });
+    auto now = ServerFileSync::Clock::now();
+    sync.start(now);
+    while (!server.replies.empty()) {
+        auto p = server.replies.front();
+        server.replies.pop_front();
+        sync.handle(*net::decode_server_files(p), now);
+    }
+    CHECK(sync.state() == ServerFileSync::State::Done);
+    CHECK(sync.bytes_hashed() == 0);
+    CHECK(server.pieces == 0);
+    const std::string record = read(dir.path / "server_files.txt");
+    CHECK(record.starts_with("# hailstone server files 3"));
+    CHECK(record.find(" 13 0 ") == std::string::npos); // the time recorded
 }

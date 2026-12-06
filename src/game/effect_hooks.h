@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -20,6 +21,8 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+
+#include "assets/model.h"
 
 namespace hailstone::game {
 
@@ -71,6 +74,16 @@ public:
     // The spawn's points, before update: an effect with parts at the spawn's head or hands uses them. Not given:
     // every part is at the feet.
     virtual void set_points(const EffectPoints& points) { (void)points; }
+    // An effect of the spawn's own model (EffectSource::spawn_model_effect, an M2 creature's emitters), before update:
+    // `bone(i, world)` gives the model's bone i as the spawn is drawn (false when it cannot), its tracks play `time` ms
+    // into its sequence `sequence`, blended from `from` while the spawn blends out of another (null: none), and the
+    // spawn is drawn `scale` times its model's size. update's `world` is then unused. Not given this frame: it shows
+    // nothing and waits.
+    using SpawnBone = std::function<bool(int bone, glm::mat4& world)>;
+    virtual void set_spawn_pose(const SpawnBone& bone, std::size_t sequence, std::uint32_t time,
+                                const assets::SequenceBlend* from, float scale) {
+        (void)bone, (void)sequence, (void)time, (void)from, (void)scale;
+    }
     // Stops it emitting (its projectile has landed): what it has made finishes, and update then ends it.
     virtual void finish() {}
     // What it shows now, into `out` (cleared first by the caller).
@@ -126,6 +139,10 @@ struct EffectSource {
     // source answers it (with none, silence), false when the next source, then the game's sound, answer.
     // `replaces`: whether the game's sound of that stage is left out. May be null.
     bool (*spell_sound)(const SpellStageRequest& request, std::vector<StageSound>& out, bool& replaces) = nullptr;
+    // The emitters and ribbons of a spawn's own model `model` (an M2 creature's, assets::MeshGlow::spawn_bones), `scale`
+    // its units to the converted model's, running for ever on the spawn's bones (EffectRun::set_spawn_pose); null when
+    // the source has no such model or it has none. May be null.
+    std::unique_ptr<EffectRun> (*spawn_model_effect)(std::string_view model, float scale) = nullptr;
 };
 
 // Adds `source` for every later effect; false when its spell_stage is null or 8 are registered.
@@ -142,6 +159,8 @@ bool start_extra_spell_effect(const SpellStageRequest& request, std::vector<Stag
 bool start_extra_spell_sound(const SpellStageRequest& request, std::vector<StageSound>& out, bool& replaces);
 // The first source's looping effect of the model, or null.
 std::unique_ptr<EffectRun> start_extra_model_effect(std::string_view model, float scale, bool item_parts = false);
+// The first source's effect of a spawn's own model (EffectSource::spawn_model_effect), or null.
+std::unique_ptr<EffectRun> start_extra_spawn_model_effect(std::string_view model, float scale);
 // The first source's texture of that name, or nullopt.
 std::optional<std::vector<std::byte>> read_extra_effect_texture(std::string_view name);
 

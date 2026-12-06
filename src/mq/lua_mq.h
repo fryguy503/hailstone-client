@@ -188,7 +188,7 @@ public:
         std::string why;        // when caps is 0
     };
     std::vector<Found> found() const;
-    // found() in two steps, so the Scripts window lists on the file thread (core/file_writer.h): the job lists the
+    // found() in two steps, so the Scripts window lists on the reader thread (core/file_writer.h): the job lists the
     // folders and hashes the files (a file whose size and time are those last hashed is not read again), touching
     // nothing of the host while it runs; found_from() applies the rules to its list, on the frame.
     struct Listed {

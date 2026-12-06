@@ -150,7 +150,7 @@ void ClientApp::update_box_launch() {
     update_box_self_status(now);
 
     // on the login screen: which of the picked set's accounts have a window running (the copy leaves them alone),
-    // read on the file thread every few seconds
+    // read on the reader thread (core/file_writer.h) every few seconds
     if (screen_ == Screen::Login) {
         const BoxSet* set = ui::selected_box_set(login_view_);
         const std::string id = ui::selected_profile_id(login_view_);
@@ -175,7 +175,7 @@ void ClientApp::update_box_launch() {
     }
     if (now >= box_poll_at_) {
         box_poll_at_ = now + kBoxPoll;
-        // (the windows' status files read on the file thread: what the last read found)
+        // (the windows' status files read on the reader thread: what the last read found)
         std::vector<std::string> users;
         for (const auto& w : box_launcher_.windows())
             if (!w.self && w.process >= 0) users.push_back(w.entry.username);
@@ -282,7 +282,7 @@ void ClientApp::refresh_box_pick() {
     }
     const auto dir = box_status_dir(id);
     {
-        // (read on the file thread: the rows show what the last read found; refresh_box_pick runs every few seconds)
+        // (read on the reader thread: the rows show what the last read found; refresh_box_pick runs every few seconds)
         std::vector<std::string> users;
         for (const auto& e : set->entries) users.push_back(e.username);
         box_pick_watch_.update(dir, std::move(users), Clock::now(), {});
@@ -542,8 +542,8 @@ void ClientApp::update_box_child() {
         box_child_lock_tried_ = true;
         take_box_lock(box_child_lock_, box_child_dir_, opts_.account);
     }
-    // The status is written when it changes, and only then; the command is looked for every half second: both on
-    // the file thread (core/file_writer.h).
+    // The status is written when it changes, and only then, on the file thread; the command is looked for every
+    // half second, on its reader thread (core/file_writer.h).
     const BoxStatus s = own_box_status();
     if (s.state != box_child_written_.state || s.character != box_child_written_.character ||
         s.note != box_child_written_.note) {
@@ -559,7 +559,7 @@ void ClientApp::update_box_child() {
     }
     if (!box_child_cmd_.valid() && now >= box_child_cmd_at_) {
         box_child_cmd_at_ = now + kBoxCommandPoll;
-        box_child_cmd_ = core::file_writer().run(
+        box_child_cmd_ = core::file_writer().read(
             [dir = box_child_dir_, account = opts_.account] { return take_box_command(dir, account); });
     }
 }

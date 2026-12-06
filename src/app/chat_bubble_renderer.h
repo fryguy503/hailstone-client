@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -22,7 +23,7 @@ struct ChatBubbleDrawCandidate {
     std::string_view name;
     std::string_view badge;
     std::uint32_t channel_color = 0xd4e7f6;
-    std::uint32_t class_color = 0;
+    std::optional<std::uint32_t> class_color;
     ImVec2 anchor;
     float distance = 0.0f;
     bool has_line_of_sight = true;

@@ -805,6 +805,40 @@ float m2_sample(const M2Track<float>& track, const M2Model& model, std::size_t s
     return sample_value(track, model, sequence, time, global_time, rest);
 }
 
+namespace {
+template <class T>
+bool blends(const M2Track<T>& track, const SequenceBlend* from) {
+    return from && from->weight > 0.0f && track.global_sequence < 0;
+}
+} // namespace
+
+glm::vec3 m2_sample(const M2Track<glm::vec3>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
+                    std::uint32_t global_time, glm::vec3 rest, const SequenceBlend* from) {
+    const glm::vec3 v = m2_sample(track, model, sequence, time, global_time, rest);
+    if (!blends(track, from)) return v;
+    return v + (m2_sample(track, model, from->sequence, from->ms, global_time, rest) - v) * from->weight;
+}
+
+glm::quat m2_sample(const M2Track<glm::quat>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
+                    std::uint32_t global_time, glm::quat rest, const SequenceBlend* from) {
+    const glm::quat v = m2_sample(track, model, sequence, time, global_time, rest);
+    if (!blends(track, from)) return v;
+    return glm::slerp(v, m2_sample(track, model, from->sequence, from->ms, global_time, rest), from->weight);
+}
+
+float m2_sample(const M2Track<float>& track, const M2Model& model, std::size_t sequence, std::uint32_t time,
+                std::uint32_t global_time, float rest, const SequenceBlend* from) {
+    const float v = m2_sample(track, model, sequence, time, global_time, rest);
+    if (!blends(track, from)) return v;
+    return v + (m2_sample(track, model, from->sequence, from->ms, global_time, rest) - v) * from->weight;
+}
+
+float m2_blend_weight(float remaining) {
+    if (!(remaining > 0.0f)) return 0.0f;
+    if (remaining >= 1.0f) return 1.0f;
+    return remaining * ((3.0f - (remaining + remaining)) * remaining);
+}
+
 float m2_first_value(const M2Track<float>& track, float rest) {
     if (track.sequences.empty() || track.sequences[0].values.empty()) return rest;
     return track.sequences[0].values[0];
@@ -841,14 +875,10 @@ glm::vec3 unit_or_zero(const glm::vec3& v) {
     return len > 0.0f ? v / len : v; // NormalizeSafe
 }
 
-// Bone `bone` (model space) of a billboard `kind` turned to the camera (CM2Model::AnimateMT's bone pass, flags
-// 0x78), in the camera's frame as the client poses it: `view` takes model space there (x right, y up, z ahead).
-// Its axes there are set, then scaled by its own size, and it is moved so its pivot stays where it was. Spherical
-// (8): its own turn `local` with its x towards the eye, y to the right, z up. About an axis (16 x, 32 y, 64 z): that
-// axis kept, the next one level across the view and the third square to both. Another mix of the flags is left as
-// it is (Hailstone's; the client turns none of them and scales it a second time).
-glm::mat4 billboarded(const glm::mat4& bone, const glm::mat3& local, std::uint32_t kind, const glm::vec3& pivot,
-                      const glm::mat3& view) {
+} // namespace
+
+glm::mat4 m2_billboarded(const glm::mat4& bone, const glm::mat3& local, std::uint32_t kind, const glm::vec3& pivot,
+                         const glm::mat3& view) {
     const glm::vec3 scale(glm::length(glm::vec3(bone[0])), glm::length(glm::vec3(bone[1])),
                           glm::length(glm::vec3(bone[2])));
     const glm::vec3 at = glm::vec3(bone * glm::vec4(pivot, 1.0f));
@@ -886,8 +916,6 @@ glm::mat4 billboarded(const glm::mat4& bone, const glm::mat3& local, std::uint32
     out[3] = glm::vec4(at - glm::mat3(out) * pivot, 1.0f);
     return out;
 }
-
-} // namespace
 
 glm::mat3 m2_camera_frame(const glm::mat4& camera_view, const glm::mat4& placed) {
     // The camera's right, up and ahead in the world: the view matrix's rows (ahead is its -z).
@@ -939,7 +967,7 @@ void m2_pose(const M2Model& model, std::size_t sequence, std::uint32_t time, std
             if (b.parent >= 0 && static_cast<std::size_t>(b.parent) < n)
                 local = out[static_cast<std::size_t>(b.parent)] * local;
             if (const std::uint32_t kind = b.flags & 0x78; kind && view)
-                local = billboarded(local, glm::mat3_cast(r), kind, b.pivot, *view);
+                local = m2_billboarded(local, glm::mat3_cast(r), kind, b.pivot, *view);
             out[i] = local;
         }
         return;
@@ -969,7 +997,7 @@ void m2_pose(const M2Model& model, std::size_t sequence, std::uint32_t time, std
                 if (state[p] == 2) local = out[p] * local; // a parent loop: the bone is taken as a root
             }
             if (const std::uint32_t kind = b.flags & 0x78; kind && view)
-                local = billboarded(local, glm::mat3_cast(r), kind, b.pivot, *view);
+                local = m2_billboarded(local, glm::mat3_cast(r), kind, b.pivot, *view);
             out[i] = local;
             state[i] = 2;
         }
@@ -1007,30 +1035,40 @@ M2Vertex m2_skin_vertex(const M2Vertex& v, const std::vector<glm::mat4>& bones) 
 }
 
 glm::vec4 m2_batch_color(const M2Model& model, const M2Skin::Batch& batch, std::size_t sequence, std::uint32_t time,
-                         std::uint32_t global_time) {
+                         std::uint32_t global_time, const SequenceBlend* from) {
     glm::vec4 out(1.0f);
     if (batch.color < model.colors.size()) {
         const M2Color& c = model.colors[batch.color];
-        out = glm::vec4(m2_sample(c.color, model, sequence, time, global_time, glm::vec3(1.0f)),
-                        m2_sample(c.alpha, model, sequence, time, global_time, 1.0f));
+        out = glm::vec4(m2_sample(c.color, model, sequence, time, global_time, glm::vec3(1.0f), from),
+                        m2_sample(c.alpha, model, sequence, time, global_time, 1.0f, from));
     }
     if (batch.texture_count && batch.transparency_combo < model.transparency_lookup.size()) {
         const std::uint16_t w = model.transparency_lookup[batch.transparency_combo];
         if (w < model.texture_weights.size())
-            out.a *= m2_sample(model.texture_weights[w], model, sequence, time, global_time, 1.0f);
+            out.a *= m2_sample(model.texture_weights[w], model, sequence, time, global_time, 1.0f, from);
     }
     return out;
 }
 
+bool m2_batch_seen(const M2Model& model, const M2Skin::Batch& batch, std::size_t sequence) {
+    const std::size_t keyed = m2_keyed_sequence(model, sequence);
+    const std::uint32_t length = keyed < model.sequences.size() ? model.sequences[keyed].duration : 0;
+    constexpr std::uint32_t kStepMs = 33; // as a creature's clips are sampled (m2_creatures.cpp)
+    for (std::uint32_t t = 0;; t = std::min(t + kStepMs, length)) {
+        if (m2_batch_color(model, batch, sequence, t, t).a >= kM2UnseenAlpha) return true;
+        if (t >= length) return false;
+    }
+}
+
 glm::mat3 m2_batch_uv_transform(const M2Model& model, const M2Skin::Batch& batch, std::size_t sequence,
-                                std::uint32_t time, std::uint32_t global_time) {
+                                std::uint32_t time, std::uint32_t global_time, const SequenceBlend* from) {
     if (batch.transform_combo >= model.transform_lookup.size()) return glm::mat3(1.0f);
     const std::uint16_t i = model.transform_lookup[batch.transform_combo];
     if (i >= model.texture_transforms.size()) return glm::mat3(1.0f);
     const M2TextureTransform& x = model.texture_transforms[i];
-    const glm::vec3 t = m2_sample(x.translation, model, sequence, time, global_time, glm::vec3(0.0f));
-    const glm::vec3 s = m2_sample(x.scaling, model, sequence, time, global_time, glm::vec3(1.0f));
-    const glm::quat q = m2_sample(x.rotation, model, sequence, time, global_time, glm::quat(1, 0, 0, 0));
+    const glm::vec3 t = m2_sample(x.translation, model, sequence, time, global_time, glm::vec3(0.0f), from);
+    const glm::vec3 s = m2_sample(x.scaling, model, sequence, time, global_time, glm::vec3(1.0f), from);
+    const glm::quat q = m2_sample(x.rotation, model, sequence, time, global_time, glm::quat(1, 0, 0, 0), from);
     const glm::mat3 r3 = glm::mat3_cast(q);
     // 2D homogeneous, columns: about the centre (0.5, 0.5).
     auto about_centre = [](const glm::mat3& m) {
@@ -1050,7 +1088,7 @@ std::size_t m2_batch_uv_set(const M2Model& model, const M2Skin::Batch& batch) {
 
 std::optional<Mesh> m2_static_mesh(const M2Model& model, const M2Skin& skin, std::vector<std::string>* skipped,
                                    std::string* error, const std::function<bool(std::size_t)>& leave_out,
-                                   std::shared_ptr<const M2Model> animate) {
+                                   std::shared_ptr<const M2Model> animate, std::size_t animate_sequence) {
 
     auto fail = [&](const std::string& why) -> std::optional<Mesh> {
         if (error) *error = why;
@@ -1128,7 +1166,7 @@ std::optional<Mesh> m2_static_mesh(const M2Model& model, const M2Skin& skin, std
         out.frames = {tex.file};
         out.raw_render_method = (std::uint32_t{mat.flags} << 16) | mat.blend;
         if (animate) {
-            out.animation = m2_batch_animation(animate, b);
+            out.animation = m2_batch_animation(animate, b, animate_sequence);
             out.additive_by_alpha = mat.blend == 4;
         }
         // A batch with an animation is a material of its own; the rest share one by texture, blend and flags.
@@ -1203,20 +1241,30 @@ bool bone_moves(const M2Model& model, std::size_t i, std::vector<std::uint8_t>& 
 
 class M2BatchAnimation final : public MaterialAnimation {
 public:
-    M2BatchAnimation(std::shared_ptr<const M2Model> model, const M2Skin::Batch& batch)
-        : model_(std::move(model)), batch_(batch) {}
+    M2BatchAnimation(std::shared_ptr<const M2Model> model, const M2Skin::Batch& batch, std::size_t sequence)
+        : model_(std::move(model)), batch_(batch), sequence_(sequence) {}
+    const M2Skin::Batch& batch() const { return batch_; }
     void sample(std::uint64_t time_ms, glm::vec4& color, glm::mat3& uv) const override {
-        // The clock in ms wraps past 32 bits, as the client's does; the first sequence loops on it.
+        // The clock in ms wraps past 32 bits, as the client's does; the sequence loops on it.
         const auto t = static_cast<std::uint32_t>(time_ms & 0xffffffffu);
-        const std::uint32_t length = model_->sequences.empty() ? 0 : model_->sequences[0].duration;
+        const std::size_t keyed = m2_keyed_sequence(*model_, sequence_);
+        const std::uint32_t length = keyed < model_->sequences.size() ? model_->sequences[keyed].duration : 0;
         const std::uint32_t in_sequence = length ? t % length : 0;
-        color = m2_batch_color(*model_, batch_, 0, in_sequence, t);
-        uv = m2_batch_uv_transform(*model_, batch_, 0, in_sequence, t);
+        color = m2_batch_color(*model_, batch_, sequence_, in_sequence, t);
+        uv = m2_batch_uv_transform(*model_, batch_, sequence_, in_sequence, t);
+    }
+    bool sample_in(std::size_t sequence, std::uint32_t sequence_ms, std::uint64_t time_ms, const SequenceBlend* from,
+                   glm::vec4& color, glm::mat3& uv) const override {
+        const auto t = static_cast<std::uint32_t>(time_ms & 0xffffffffu);
+        color = m2_batch_color(*model_, batch_, sequence, sequence_ms, t, from);
+        uv = m2_batch_uv_transform(*model_, batch_, sequence, sequence_ms, t, from);
+        return true;
     }
 
 private:
     std::shared_ptr<const M2Model> model_;
     M2Skin::Batch batch_;
+    std::size_t sequence_ = 0;
 };
 
 } // namespace
@@ -1255,7 +1303,7 @@ bool m2_has_item_effects(const M2Model& model, const M2Skin& skin) {
 }
 
 std::shared_ptr<const MaterialAnimation> m2_batch_animation(std::shared_ptr<const M2Model> model,
-                                                            const M2Skin::Batch& batch) {
+                                                            const M2Skin::Batch& batch, std::size_t sequence) {
     if (!model) return nullptr;
     const bool color = batch.color < model->colors.size();
     const bool weight = batch.texture_count && batch.transparency_combo < model->transparency_lookup.size() &&
@@ -1263,7 +1311,12 @@ std::shared_ptr<const MaterialAnimation> m2_batch_animation(std::shared_ptr<cons
     const bool transform = batch.transform_combo < model->transform_lookup.size() &&
                            model->transform_lookup[batch.transform_combo] < model->texture_transforms.size();
     if (!color && !weight && !transform) return nullptr;
-    return std::make_shared<M2BatchAnimation>(std::move(model), batch);
+    return std::make_shared<M2BatchAnimation>(std::move(model), batch, sequence);
+}
+
+const M2Skin::Batch* m2_animation_batch(const MaterialAnimation& animation) {
+    const auto* m2 = dynamic_cast<const M2BatchAnimation*>(&animation);
+    return m2 ? &m2->batch() : nullptr;
 }
 
 const M2Attachment* m2_attachment(const M2Model& model, std::uint32_t id) {

@@ -14,6 +14,7 @@
 #include "net/opcodes.h"
 #include "ui/item_windows.h"
 #include "json_lite.h"
+#include "mock_server/harness.h"
 #include "vector_files.h"
 
 using namespace hailstone;
@@ -436,7 +437,7 @@ TEST_CASE("Destroy, the click and the context menu") {
     CHECK(game::augment_socket_click(k.host, 1, k.ctx()).eqstr == 5479);
     k.cursor = item_with(5, 11, "Rock");
     CHECK(game::augment_socket_click(k.host, 0, k.ctx()).eqstr == 5475); // not an augment
-    // The menu: title, Swap (cursor held), Destroy (the augment has a solvent).
+    // The menu: title, Swap (cursor held), Destroy (no distiller on the character).
     auto rows = game::augment_socket_menu(k.host, 0, k.ctx(), nullptr);
     REQUIRE(rows.size() == 3);
     CHECK(rows[0].text == "Frozen Egg of Stamina");
@@ -446,15 +447,128 @@ TEST_CASE("Destroy, the click and the context menu") {
     CHECK(rows[2].id == game::kAugMenuDestroy);
     CHECK(rows[2].argb == 0xffc08080);
     k.cursor.reset();
-    k.host.contents[0].item.aug_distiller = 0;
     rows = game::augment_socket_menu(k.host, 0, k.ctx(), nullptr);
-    REQUIRE(rows.size() == 2);
+    REQUIRE(rows.size() == 3);
     CHECK(rows[1].id == game::kAugMenuRemove);
     CHECK(rows[1].argb == 0xff8aa3ff);
+    CHECK(rows[2].id == game::kAugMenuDestroy);
+    k.host.contents[0].item.aug_distiller = 0;
+    rows = game::augment_socket_menu(k.host, 0, k.ctx(), nullptr);
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[1].id == game::kAugMenuRemove);
+    CHECK(rows[2].id == game::kAugMenuDestroy);
+    // A display or menu from before a socket changed cannot act on the replacement.
+    const net::Item old = k.host;
+    ++k.host.contents[0].item.instance_id;
+    CHECK(game::augment_socket_menu(old, 0, k.ctx(), nullptr).empty());
     // Only for possessions items.
     net::Item bank = k.host;
     bank.slot.type = net::kInvBank;
     CHECK(game::augment_socket_menu(bank, 0, k.ctx(), nullptr).empty());
+}
+
+TEST_CASE("Socketed augment actions send the matching RoF2 request after confirmation") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    Kit k;
+    k.host.slot = net::ItemSlot::possessions(net::kSlotNeck);
+    k.socket(0, egg());
+
+    auto receive_item = [&](const net::Item& item) {
+        net::ItemPacket packet;
+        packet.type = net::kItemPacketTrade;
+        packet.item = item;
+        conn.receive_zone_packet_for_test(net::encode_item_packet(false, packet));
+    };
+    receive_item(k.host);
+    REQUIRE(conn.inventory().at(k.host.slot));
+    const net::Item displayed = *conn.inventory().at(k.host.slot);
+    REQUIRE(game::augment_in(displayed, 0));
+
+    auto observed = [&] {
+        std::vector<net::AugmentItem> actions;
+        for (const auto& packet : rig.server.zone_log) {
+            if (packet.opcode != net::to_wire(net::Op::AugmentItem)) continue;
+            if (auto action = net::decode_augment_item(packet)) actions.push_back(*action);
+        }
+        return actions;
+    };
+    auto flush = [&] {
+        // A reliable packet after the action lets the mock server finish reading any earlier messages.
+        const net::AppPacket marker(0x7f01);
+        conn.send_zone_packet(marker);
+        REQUIRE(rig.until([&] { return !rig.server.zone_log.empty() && rig.server.zone_log.back().opcode == marker.opcode; }));
+    };
+
+    SUBCASE("Remove needs a distiller and sends its inventory slot when confirmed") {
+        conn.augment_menu_select(displayed, 0, game::kAugMenuRemove);
+        CHECK_FALSE(conn.confirmation());
+        auto distiller = item_with(47009, game::kItemTypeDistiller, "Class IX Distiller");
+        distiller.slot = net::ItemSlot::possessions(net::kSlotGeneral1);
+        receive_item(distiller);
+        conn.augment_menu_select(displayed, 0, game::kAugMenuRemove);
+        REQUIRE(conn.confirmation());
+        CHECK(conn.confirmation()->id == game::kConfirmAugRemove);
+        flush();
+        CHECK(observed().empty());
+        conn.answer_confirmation(true);
+        REQUIRE(rig.until([&] { return !observed().empty(); }));
+        const auto actions = observed();
+        REQUIRE(actions.size() == 1);
+        CHECK(actions.front().action == net::AugmentAction::Remove);
+        CHECK(actions.front().socket == 0);
+        CHECK(actions.front().host.same(k.host.slot));
+        CHECK(actions.front().distiller.same(distiller.slot));
+    }
+    SUBCASE("Remove does not spend a different distiller that replaces the quoted one") {
+        auto distiller = item_with(47009, game::kItemTypeDistiller, "Class IX Distiller");
+        distiller.slot = net::ItemSlot::possessions(net::kSlotGeneral1);
+        receive_item(distiller);
+        conn.augment_menu_select(displayed, 0, game::kAugMenuRemove);
+        REQUIRE(conn.confirmation());
+
+        const auto slot = distiller.slot;
+        distiller = item_with(47100, game::kItemTypePerfectedDistiller, "Perfected Distiller");
+        distiller.slot = slot;
+        receive_item(distiller);
+        conn.answer_confirmation(true);
+        CHECK_FALSE(conn.confirmation());
+        flush();
+        CHECK(observed().empty());
+    }
+    SUBCASE("Destroy needs no distiller and sends only after Yes") {
+        conn.augment_menu_select(displayed, 0, game::kAugMenuDestroy);
+        REQUIRE(conn.confirmation());
+        CHECK(conn.confirmation()->id == game::kConfirmAugDestroy);
+        conn.answer_confirmation(false);
+        flush();
+        CHECK(observed().empty());
+
+        conn.augment_menu_select(displayed, 0, game::kAugMenuDestroy);
+        REQUIRE(conn.confirmation());
+        conn.answer_confirmation(true);
+        REQUIRE(rig.until([&] { return !observed().empty(); }));
+        const auto actions = observed();
+        REQUIRE(actions.size() == 1);
+        CHECK(actions.front().action == net::AugmentAction::Destroy);
+        CHECK(actions.front().socket == 0);
+        CHECK(actions.front().host.same(k.host.slot));
+        CHECK(actions.front().distiller.same(net::ItemSlot::invalid()));
+    }
+    SUBCASE("A menu or confirmation for the previous augment cannot destroy its replacement") {
+        conn.augment_menu_select(displayed, 0, game::kAugMenuDestroy);
+        REQUIRE(conn.confirmation());
+        ++k.host.contents[0].item.instance_id;
+        receive_item(k.host);
+        conn.answer_confirmation(true);
+        CHECK_FALSE(conn.confirmation());
+
+        conn.augment_menu_select(displayed, 0, game::kAugMenuDestroy);
+        CHECK_FALSE(conn.confirmation());
+        flush();
+        CHECK(observed().empty());
+    }
 }
 
 // ---------------------------------------------------------------- the display
@@ -690,6 +804,41 @@ TEST_CASE("worn_look: the ornament a worn item shows on its wearer") {
     gone.aug_texture_disabled = true;
     sword = with_aug(sword, 0, gone);
     CHECK(game::worn_look(sword, 7).material == 5);
+}
+
+TEST_CASE("item_icon: use the ornament icon while its augment is enabled") {
+    net::Item item;
+    item.icon = 592;
+    CHECK(game::item_icon(item) == 592);
+
+    // A transformed item can carry only the icon override, without a model or a socket.
+    item.ornament_icon = 772;
+    CHECK(game::item_icon(item) == 772);
+
+    item.aug_sockets[5] = {21, 1, 0};
+    net::Item ornament;
+    ornament.icon = 801;
+    ornament.prestige = 1;
+    item.contents.push_back({5, ornament});
+    game::update_stats_disabled(item, -1, 1, true);
+    CHECK(game::item_icon(item) == 772);
+    game::update_stats_disabled(item, -1, 0, true);
+    CHECK(game::item_icon(item) == 592);
+    game::update_stats_disabled(item, 0, 1, true);
+    CHECK(game::item_icon(item) == 592);
+    game::update_stats_disabled(item, -1, 1, true);
+    CHECK(game::item_icon(item) == 772);
+    CHECK(item.icon == 592);
+
+    net::Item bag;
+    bag.item_class = 1;
+    bag.icon = 550;
+    bag.contents.push_back({0, item});
+    CHECK(game::item_icon(bag) == 550);
+    bag.ornament_icon = 799;
+    CHECK(game::item_icon(bag) == 799);
+    REQUIRE(bag.content(0));
+    CHECK(game::item_icon(*bag.content(0)) == 772);
 }
 
 TEST_CASE("Augment socket rows: the augment's name is escaped inside its link") {

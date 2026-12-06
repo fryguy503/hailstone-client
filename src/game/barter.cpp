@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <format>
 
+#include "game/augments.h"
 #include "game/bazaar.h"
 #include "game/inventory.h"
 
@@ -47,7 +48,7 @@ void add_item(std::vector<BarterInventoryItem>& out, const net::Item& item) {
         }
     BarterInventoryItem e;
     e.item_id = item.id;
-    e.icon = item.icon;
+    e.icon = item_icon(item);
     if (item.effects[net::kEffectClick].max_charges() > 0) e.charges = item.charges;
     e.count = n;
     e.name = item.name.substr(0, 63);

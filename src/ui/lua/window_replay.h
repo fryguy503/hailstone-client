@@ -13,6 +13,8 @@
 #include "core/ui_revision.h"
 #include "ui/lua/paint_tracking.h"
 
+struct ImGuiWindow;
+
 // A cached HUD's Lua windows drawn only when what they show may have changed (docs/dev-ui.md "UI refresh rate").
 // A window's live draw records what it read (ui/lua/paint_tracking.h) and which ImGui windows it began. On a later
 // HUD refresh with nothing it read changed, its Lua does not run: its ImGui windows are begun again with ImGui's
@@ -43,8 +45,8 @@ std::chrono::milliseconds replay_age_for(std::string_view name);
 
 // The font atlas's texture and packing: a kept draw list's glyph coordinates hold only while it is the same.
 struct AtlasSignature {
-    const void* texture = nullptr;
-    int width = 0, height = 0, discarded_rects = 0, discarded_bakes = 0;
+    const ImTextureData* texture = nullptr;
+    int texture_unique_id = 0, width = 0, height = 0, discarded_rects = 0, discarded_bakes = 0;
     bool operator==(const AtlasSignature&) const = default;
 };
 AtlasSignature atlas_signature();
@@ -101,6 +103,9 @@ struct Interaction {
     bool operator==(const Interaction&) const = default;
 };
 Interaction current_interaction();
+
+// A window and its visible children can keep their draw lists only while they use the current atlas page.
+bool draw_lists_keepable(const ImGuiWindow& window, const ImTextureData* atlas, bool textures_removed = false);
 
 // Whether ImGui still has the windows as captured, none is hovered, held, moved or holds the navigation cursor, nor
 // was hovered or held on the last repaint, nor gained or lost focus since (`last`), the display and font atlas are the

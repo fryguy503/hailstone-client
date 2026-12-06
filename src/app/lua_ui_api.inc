@@ -404,6 +404,9 @@ UI_METHOD("UiReady", "session", "UiReady", 0)
 UI_METHOD("VoiceChat", "session", "VoiceChat", 0)
 
 // settings
+UI_METHOD("ClassColor", "settings", "ClassColor", 0)
+UI_METHOD("ClassColorPick", "settings", "ClassColorPick", kCapCommands)
+UI_METHOD("ClassColorReset", "settings", "ClassColorReset", kCapCommands)
 UI_METHOD("Option", "settings", "Option", 0)
 UI_METHOD("OptionChoices", "settings", "OptionChoices", 0)
 UI_METHOD("PlaySoundTest", "settings", "PlaySoundTest", 0)

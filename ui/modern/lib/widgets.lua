@@ -206,7 +206,8 @@ function W.Edit(win, id, opts)
   return text, committed
 end
 
--- A drop-down for a combo child: picking a choice chooses it in the original. Returns the 0-based choice picked.
+-- A drop-down for a combo child: picking a choice chooses it in the original. opts.color(index) supplies the
+-- text colour by 1-based choice; this returns the 0-based choice picked.
 function W.Combo(win, id, opts)
   opts = opts or {}
   local choices, selected = API.windows.ComboInfo(win, id)
@@ -215,10 +216,18 @@ function W.Combo(win, id, opts)
   ui.SetNextItemWidth(opts.width or -1)
   ui.BeginDisabled(not enabled)
   local picked = nil
-  if ui.BeginCombo("##" .. id, choices[selected + 1] or "", ui.ComboFlags.HeightLarge) then
+  local color = opts.color and opts.color(selected + 1)
+  if color then ui.PushStyleColor(ui.Col.Text, color[1], color[2], color[3], 1) end
+  local open = ui.BeginCombo("##" .. id, choices[selected + 1] or "", ui.ComboFlags.HeightLarge)
+  if color then ui.PopStyleColor(1) end
+  if open then
     for i, c in ipairs(choices) do
       local chosen = i - 1 == selected
-      if ui.Selectable(c .. "##" .. i, chosen) and not chosen then
+      color = opts.color and opts.color(i)
+      if color then ui.PushStyleColor(ui.Col.Text, color[1], color[2], color[3], 1) end
+      local clicked = ui.Selectable(c .. "##" .. i, chosen)
+      if color then ui.PopStyleColor(1) end
+      if clicked and not chosen then
         API.windows.ComboSelect(win, id, i - 1)
         picked = i - 1
       end

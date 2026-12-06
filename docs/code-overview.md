@@ -232,8 +232,8 @@ Login, server select, character select, zoning (behind a loading screen), in zon
   install's newer files (hero's forge layers) need `EQ_LIVE_DIR`.
 - `mock_*_test.cpp` drive the real login and game connection against the in-process mock server
   (`tests/mock_server/README.md`).
-- `fuzz_*`: every decoder in `src/net/` must be in `fuzz_decoders.inc`; `fuzz_assets_test.cpp` covers the asset
-  parsers.
+- `fuzz_*`: every decoder in `src/net/` must be in `fuzz_decoders.inc`, and its header in `fuzz_decoder_headers.h`;
+  `fuzz_assets_test.cpp` covers the asset parsers.
 - Helpers: `scratch_dir.h` for temporary files, `manual_clock.h` for time, `mq_test_world.h` for script tests.
 
 How to build, run and add tests is in [CONTRIBUTING.md](../CONTRIBUTING.md) and docs/ci.md.

@@ -1,8 +1,8 @@
 # M2 characters (proposal)
 
 A design for drawing EQ spawns with M2 models from the reference data folder: which model a spawn gets, which of its
-animations plays for an EQ animation, where things attach, and what it wears. Nothing here is built yet; the work is
-tracked in docs/todo.md ("M2 models").
+animations plays for an EQ animation, where things attach, and what it wears. Phase 1, creatures and new races, is
+built (docs/m2-models.md "Creature models"); the rest is a proposal, tracked in docs/todo.md ("M2 models").
 
 It is part of the M2 extension (docs/m2-models.md), on only when the texture pack has the files. Collision, picking,
 heights, nameplate rules and every game rule stay EQ's; the models are a look, so nothing changes against a stock
@@ -30,11 +30,9 @@ A pack file, `m2/eq_race_model_overrides.txt`, in the style of the item and spel
 ```ini
 [race 54]                  # orc, any gender and texture
 creaturedisplay = 1234     # a CreatureDisplayInfo row: model, textures, geosets, scale
+texture2 = 1240            # orc in texture 2 (built: a key, as the override files' headers are [kind number])
 
-[race 54 texture 2]        # orc in texture 2
-creaturedisplay = 1240
-
-[race 1 male]              # human male: a character model, dressed (see "Armour and clothes")
+[race 1 male]              # proposed: human male, a character model, dressed (see "Armour and clothes")
 character = 1 male         # ChrRaces row and gender
 scale  = 1.0               # over EQ's own height scaling
 offset = 0 0 0
@@ -45,6 +43,68 @@ turn   = 0
   A spawn with no block keeps EQ's model.
 - EQ's height rules still decide the size (`game/spawn_heights.h`). M2 models have their origin at the feet, as EQG
   models do; `scale` corrects a model that comes out the wrong size.
+
+## Creature models
+
+The first phase: every race the pack gives a `CreatureDisplayInfo` row (or a model of its own) is drawn as that
+creature. What the reference client reads for one (DB/Rec/*Rec.h's layouts):
+
+| Table | What it gives |
+|---|---|
+| `CreatureDisplayInfo` (16) | 1 model (a `CreatureModelData` row), 4 scale, 6-8 three texture variations, 14 geosets |
+| `CreatureModelData` (28) | 2 the model's file name, 4 its scale, 14-15 collision width and height, 17-22 its box |
+| `AnimationData` (8) | 1 a name, 5 the fallback, 4 flags (0x10 and 0x20: a fallback played backwards) |
+
+- **Skins** (`CCharacterComponent::ReplaceMonsterSkin` @0x004F20C0): each texture variation that is not empty is a
+  file in the model's own folder, put in replaceable texture slot 11, 12 or 13.
+- **Geosets** (`ApplyMonsterGeosets` @0x004E7790): four bits a group, 100s to 800s; a group's bits not 0 show that
+  variant of it alone.
+- **Size.** M2 units are about a third of EQ's (an M2 human some 2 tall, an EQ one 6). Proposed: EQ's own height rule
+  (`game/spawn_heights.h`) times 3, times the two rows' scales, times the pack's `scale`; checked on a few races
+  against their EQ models before it is settled.
+- **Speed.** A walk or run plays at the spawn's speed over its sequence's `move_speed`, as the reference client
+  plays it (docs/m2-models.md "Walk and run speed"); other clips at EQ's rate.
+- **Each texture is a model.** An EQ texture number that picks another `CreatureDisplayInfo` row makes a model of its
+  own, sharing the M2 file and its clips (their keys are shared on copy).
+- **Not at first:** a creature's own particle emitters and ribbons (an elemental's flames, a wisp's glow). They follow
+  the creature's animated bones, which the glow path (it poses its own copy) does not; next, a glow posed by the
+  creature's clip and time. Global sequences and billboard bones are posed after the clip (docs/m2-models.md "Global
+  sequences and billboards").
+- **Kept EQ's:** sounds, collision, and mount riders (a rider needs the mount's point; M2 mounts have one for later).
+
+## New races
+
+A server may give an NPC a race no RoF2 row has, and a pack may draw it. EQEmu sends what it is given: an NPC's race
+is 16 bits (`npc_types.race`), and its `model` column, when set, is what the spawn packet carries in place of the race
+(`Mob::FillSpawnStruct`: `use_model ? use_model : race`), passed on unchanged by the RoF2 encoder. So a server owner
+keeps the race the server's own rules want and sends the new number as `model`; `#feature race` and illusions take any
+16-bit number too. A spawn's race is 32 bits on the wire, an illusion's 16: a new race is 1 to 65535.
+
+The client keys many rules on a race: the race table's row (heights, classic or new-style animation choice, an
+animation fallback race), sounds (`game/sound_rules.h`), player-model armour (`is_pc_model_race`), mounts and
+vehicles, collision and the name. A new race borrows them from an EQ race:
+
+```ini
+[race 12000]                 # a new race: an id with no row in RoF2's race table
+like            = 42         # race 42's rules (wolf): its row, heights, sounds, animation choice, collision ...
+name            = Dire Panther
+name_plural     = Dire Panthers
+creaturedisplay = 1234       # its look, as a replaced race's
+scale           = 1.2
+```
+
+- **`like`** is required for a new race. `game::rules_race(race)` answers at the top of the race-keyed lookups
+  (`find_race_model`, `sound_race`, the height rules, `is_pc_model_race`, `is_mount_race`, `is_vehicle_race`): the
+  race it borrows, else the race. The spawn keeps its own number everywhere else (the server, `/who`, illusions).
+- **`name`, `name_plural`** answer where `dbstr_us.txt` has none for the number (GetRaceDesc @0x515ce0's type 11); a
+  number it names keeps the game's name.
+- A block for a race RoF2 has replaces its look alone: `like` and `name` are refused there.
+- A race with no row and no block stays as now: drawn as a human (HUM / HUF), as RoF2 draws it. A stock client, or
+  Hailstone without the pack, sees that too.
+- Any number with no RoF2 row is taken; the docs suggest 10000 and up, clear of races EQEmu may add (RoF2's go to the
+  700s). Not enforced: a server may already use numbers of its own.
+
+## The m2races tool
 
 A tool, `m2races`, as `m2items` and `m2spells`:
 
@@ -90,20 +150,26 @@ Proposed defaults (each name checked against `AnimationData.dbc` when read):
 An EQ clip with no match (L07 climb, C10 the swimming attack, some socials) takes its `AnimationData` fallback and gets
 a row in docs/unknowns.md.
 
-The pack may change any line, for every M2 race or for one:
+The pack may change any line for one race (built), by EQ tag or classic code:
 
 ```ini
-[animations]           # every M2 race
-C07 = ShieldBash
 [race 54]
 C08 = AttackUnarmed 1  # a name, and which variation
+STDA = ReadyUnarmed
 ```
+
+Built by EQ's sequence tags (STND, WALK, SLPR ...): the converted model's clips are named `<tag>_BA_1`, and the classic
+codes are their aliases, so both EQ's classic and new-style animation choice find them. A line for every race at once
+is not built.
 
 Timing:
 
 - A one-shot plays at its sequence's length; a loop loops.
-- Walk and run play at the movement speed / `move_speed`, as the reference client scales them.
-- Cross-fades take the sequence's `blend_time` in place of EQ's 100 and 175 ms.
+- Walk and run play at the spawn's speed over the sequence's `move_speed` (see "Creature models").
+- Cross-fades are EQ's (100 and 175 ms) at first; the sequence's `blend_time` later.
+- A missing animation follows `AnimationData`'s fallbacks as `CM2Model::ResolveSequenceFallback` @0x00825F40 does
+  (bounded: a row may name itself), the last resort Stand; `SequenceFallbackById` @0x00826350 plays a fallback reached
+  through a row with flag 0x10 or 0x20 backwards.
 
 Attacking while moving: EQ layers an attack over a run (`game/anim_layers.h`). How the reference client splits an M2
 body for that is not confirmed. At first a one-shot plays on the whole body (a row in docs/unknowns.md); a split at
@@ -192,17 +258,27 @@ slot tints or mixed pieces. An option beside the full path, not in place of it.
 
 ## Where it lives in the code
 
-- **A hook, `assets/actor_model_hooks.h`**, as `item_model_hooks.h`: for a spawn's race, gender, texture and
-  appearance, a skinned mesh (up to 4 weights a vertex), its textures and batch surfaces, its attachments, and a
-  function that poses it for an EQ clip code and time.
-- **The M2 extension answers it**: the model, its `.anim` files (`read_m2_anim`), the dressing and the mapping. The
-  client names no M2.
-- **`ActorRenderer` gains an extension actor**: bones from the hook each frame, beside the held M2 item's batch colour,
-  transparency and texture motion it draws now ("Posed M2s in the character renderer" in docs/todo.md).
+An M2 is converted, when it loads, into the `assets::CharacterModel` EQG models already are: vertices in bind space
+with up to four weights, clips resampled onto a time grid, `clip_aliases` from EQ's codes to the model's own names
+(as `eqg_character::classic_aliases` gives "C05" -> "SLPR_BA_1"), spell `points`, bounds, Z up and the front to +X,
+the origin at the feet. Everything a spawn's model does then works unchanged: EQ's animation choice and cross-fades,
+posing on the workers, culling, shadows, picking, spell points, the nameplate bone, corpses, illusions.
 
-Converting an M2 into the engine's WLD / EQG model is the other way. It would resample every track at a fixed rate and
-lose per-track key times, global sequences, billboard bones and batch animation, which the held-item path keeps; so
-not that.
+- **Bones.** An M2 bone's matrix turns about its pivot: T(pivot + t) R S T(-pivot), which is the `BonePose`
+  translation pivot + t - R(S pivot), rotation R and scale S; the parents compose as `m2_pose`'s do, and since the
+  M2's vertices are in bind space the inverse bind matrices are the identity.
+- **Clips.** Each sequence sampled onto the grid, as the EQG loader samples an `.ani`; a sequence in an `.anim` file
+  is read when the model is.
+- **Materials.** The M2 mesh builder's, with a batch's colour, transparency and texture motion through
+  `Material::animation`, as held M2 items draw now.
+- **Points.** Spell points from attachments 20, 34, 19, 21, 22 and 17; the nameplate bone from 18. EQ finds hands and
+  shield by bone name (`R_POINT`, `L_POINT`, `SHIELD_POINT`, character_dress.cpp), so a still bone of each name is
+  added under attachments 1, 2 and 0: an orc holds its EQ weapon with no change to the dressing.
+- **The hook,** `assets/actor_model_hooks.h` as `item_model_hooks.h`: for a race, gender and texture, a
+  `CharacterModel` or none. The M2 extension answers it; the client names no M2.
+
+Kept after converting: global sequences and billboard bones, as the model's live bones, posed after its clip (see
+"Creature models").
 
 Cost:
 
@@ -213,9 +289,10 @@ Cost:
 
 ## Phases
 
-1. **Creature models and animations.** `eq_race_model_overrides.txt`, `m2races`, the hook, the renderer's extension
-   actor, the animation mapping with `AnimationData`'s fallbacks, and attachments for held items, spell points and the
-   nameplate. It proves the renderer path and the mapping on models that need no dressing.
+1. **Creature models and new races.** The three tables read; an M2 converted into a `CharacterModel` (skins,
+   geosets, clips, points); the animation mapping with `AnimationData`'s fallbacks; `eq_race_model_overrides.txt` with
+   new races (`like`, `name`); `game::rules_race`; `m2races`. Tests: the converted bones against `m2_pose`, geosets,
+   skins, aliases and fallbacks, every `CreatureDisplayInfo` row of a reference data folder.
 2. **Character models without armour.** The body texture with skin, face, hair and beard; the head table; hair and
    beard geosets.
 3. **Armour.** `eq_armor_overrides.txt`: materials to `ItemDisplayInfo` by slot, tints by region, geosets, robes,
@@ -230,5 +307,9 @@ Each becomes a docs/unknowns.md row when its phase is built:
 - How the reference client splits a body to attack while moving.
 - EQ clips with no M2 counterpart (climb, the swimming attack, some socials): `AnimationData`'s fallback meanwhile.
 - Races with no counterpart (Drakkin, Froglok, Vah Shir, Iksar): a creature model the pack picks, or EQ's own model.
+- The size rule for creatures (times 3), until checked against EQ's models.
+- What a stock RoF2 client names a race `dbstr_us.txt` has no row for (Hailstone: "Race <n>").
+- Whether every EQEmu path takes a new race: pets, `#race`, illusion spells (only the spawn's `model` and `#feature
+  race` are checked).
 - EQ material and hero's forge numbers have no relation to `ItemDisplayInfo` rows, so the armour table is chosen by
   hand; `m2races` could list armour rows grouped by look to help.

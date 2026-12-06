@@ -697,7 +697,10 @@ public:
         };
         if (view->level != 0) add("Level", std::to_string(view->level));
         if (view->race != 0) add("Race", game::race_name(view->race));
-        if (view->class_ != 0) add("Class", game::class_name(view->class_));
+        if (view->class_ != 0) {
+            add("Class", game::class_name(view->class_));
+            list_.rows.back().cell_colors = {std::nullopt, class_rgb(host, view->class_)};
+        }
         if (view->guild_id != 0 && view->guild_id != 0xffffffffu) {
             const auto& names = host.conn->guild().names;
             auto it = names.find(view->guild_id);

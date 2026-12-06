@@ -290,12 +290,9 @@ struct ImGuiLayer::LiveOverlays {
         data.DisplayPos = viewport.Pos;
         data.DisplaySize = viewport.Size;
         data.FramebufferScale = viewport.FramebufferScale;
-        data.Textures = &ImGui::GetPlatformIO().Textures;
-        // World text can grow the font atlas on a frame with no ImGui::Render(). Upload new pages now,
-        // before the next EndFrame publishes the list that the backend normally uses.
-        for (ImTextureData* texture : ImGui::GetIO().Fonts->TexList)
-            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates)
-                ImGui_ImplVulkan_UpdateTexture(texture);
+        // A frame that kept the HUD can draw overlays before EndFrame publishes the backend's texture list.
+        // Use the live atlas list so the backend sees both newly grown pages and pages removed by NewFrame.
+        data.Textures = &ImGui::GetIO().Fonts->TexList;
         data.AddDrawList(&list);
         ImGui_ImplVulkan_RenderDrawData(&data, frame.cmd);
     }

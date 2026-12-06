@@ -1062,6 +1062,68 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     CHECK_FALSE(ui.host.login_action);
     v.addons.inspecting = false;
 
+    // Find servers (docs/server-index.md): view.serverIndex, and its buttons only for what each listing allows.
+    {
+        ui::ServerIndexItemView alpha;
+        alpha.id = "alpha";
+        alpha.name = "Alpha";
+        alpha.host = "login.alpha.example";
+        alpha.port = 5998;
+        alpha.description = "Custom";
+        alpha.discord = "https://discord.gg/abc";
+        alpha.addons = {{"alphaui", true, "missing", "The server's own windows"}, {"meter", false, "installed", ""}};
+        alpha.missing_required = 1;
+        ui::ServerIndexItemView beta = alpha;
+        beta.id = "beta";
+        beta.profile = "beta";
+        beta.moved = true;
+        beta.discord.clear();
+        beta.addons.clear();
+        beta.missing_required = 0;
+        v.server_index.available = true;
+        v.server_index.servers = {alpha, beta};
+        CHECK(ui("local si = hs.LoginScreen().serverIndex local a, b = si.servers[1], si.servers[2] "
+                 "return #si.servers .. '|' .. a.host .. ':' .. a.port .. '|' .. tostring(a.added) .. '|' .. "
+                 "a.addons[1].state .. '|' .. tostring(b.moved) .. '|' .. b.profile .. '|' .. a.missingRequired")
+              == "2|login.alpha.example:5998|false|missing|true|beta|1");
+        CHECK(ui("return hs.LoginScreen().serverIndex.servers[1].addons[1].description") == "The server's own windows");
+        auto act = [&](const std::string& call) {
+            ui.host.login_action.reset();
+            return ui("return hs.LoginDo(" + call + ")");
+        };
+        CHECK(act("'serverIndexAdd', 'alpha'") == "true");
+        CHECK(ui.host.login_action == static_cast<int>(A::ServerIndexAdd));
+        CHECK(v.server_index.choice == "alpha");
+        CHECK(act("'serverIndexAdd', 'none'") == "false");
+        CHECK(act("'serverIndexMove', 'alpha'") == "false"); // not moved
+        CHECK(act("'serverIndexMove', 'beta'") == "true");
+        CHECK(ui.host.login_action == static_cast<int>(A::ServerIndexMove));
+        CHECK(act("'serverIndexAddon', 'alpha', 'alphaui'") == "true");
+        CHECK(ui.host.login_action == static_cast<int>(A::ServerIndexAddon));
+        CHECK(v.server_index.choice_arg == "alphaui");
+        CHECK(act("'serverIndexAddon', 'alpha', 'meter'") == "false"); // installed
+        CHECK(act("'serverIndexAddonAll', 'alpha'") == "true");
+        CHECK(ui.host.login_action == static_cast<int>(A::ServerIndexAddonAll));
+        CHECK(v.server_index.choice == "alpha");
+        CHECK(act("'serverIndexAddonAll', 'beta'") == "false"); // nothing to install
+        CHECK(act("'serverIndexOpen', 'alpha', 'discord'") == "true");
+        CHECK(v.server_index.choice_arg == "discord");
+        CHECK(act("'serverIndexOpen', 'alpha', 'web'") == "false"); // none
+        CHECK(act("'serverIndexOpen', 'beta', 'discord'") == "false");
+        CHECK(act("'serverIndexRefresh'") == "true");
+        CHECK(ui.host.login_action == static_cast<int>(A::ServerIndexRefresh));
+        v.server_index.fetching = true;
+        CHECK(act("'serverIndexRefresh'") == "false");
+        v.server_index.fetching = false;
+        v.busy = true;
+        CHECK(act("'serverIndexAdd', 'alpha'") == "false");
+        CHECK(act("'serverIndexMove', 'beta'") == "false");
+        v.busy = false;
+        CHECK(ui("return (pcall(hs.LoginDo, 'serverIndexWhatever'))") == "false");
+        ui.host.login_action.reset();
+        v.server_index = {};
+    }
+
     // A plugin's window gets none of it (hs.LoginScreen is nil there): checked with the other pre-game functions.
     CHECK(ui("return (pcall(hs.LoginDo, 'addonWhatever'))") == "false");
 }

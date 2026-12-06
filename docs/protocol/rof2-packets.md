@@ -634,7 +634,7 @@ Server side: zone `Handle_OP_Group*` (client_packet.cpp), `Group::*` (groups.cpp
 | GroupAcknowledge | Z→C | 0x7323 | 4 B: "You have joined the group." (12004). Sent to both sides when a group forms |
 | GroupLeadershipAAUpdate | Z→C | 0x02cf | leadership AAs; sent after every group update; the group leader's ability ranks and NPC marker are kept (`GameConnection::handle_leadership_ability`) |
 | Group member index | Z→C | 0x063a | 68 B: `char[64]` member, i32 index. Updates member metadata in the current roster |
-| AssistGroup | Z→C | 0x27f8 | 4 B: u32 spawn ID. Selects the spawn locally if present |
+| AssistGroup | C↔Z | 0x27f8 | 4 B: u32 target spawn ID. `/assist group` and `/assist raid` request the cached target. EQEmu validates it and answers with `Assist`. An inbound `AssistGroup` selects the spawn locally if present |
 | Raid assist target | Z→C | 0x4c9d | 8 B: u32 spawn ID (0 clears), u32 raid assist slot (0–2) |
 | Leadership delegation denied | Z→C | 0x0eb4 | 8 B: 4 B, u32 reason (0–6). Displays a local notice |
 | Raid / group leadership rank tables | Z→C | 0x4015 / 0x6261 | 320 B: 64 B, 64 × u32 ranks. The raid table updates ranks 16–31 and the group table updates ranks 0–15 for the current roster |

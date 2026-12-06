@@ -750,7 +750,7 @@ struct LuaUi::Impl {
     // The UI's folder, then each plugin folder: new and changed scripts load. A folder no longer listed takes its
     // scripts and windows with it.
     void scan(bool force_all) {
-        ++scan_generation; // (a list under way on the file thread is older than this)
+        ++scan_generation; // (a list under way on the reader thread is older than this)
         if (folders_changed) {
             folders_changed = false;
             auto listed = [&](const std::string& tag) {
@@ -782,7 +782,7 @@ struct LuaUi::Impl {
     }
 
     // A folder's scripts as the disk has them: each entry name's nearest file and its time. Only the file system:
-    // the periodic scan lists on the file thread (core/file_writer.h) and the frame applies the list.
+    // the periodic scan lists on the reader thread (core/file_writer.h) and the frame applies the list.
     struct ListedFile {
         fs::path path;
         fs::file_time_type written{};
@@ -839,7 +839,7 @@ struct LuaUi::Impl {
         apply_listing(tag, list_folder(tag, folder, bases, entries), force_all);
     }
 
-    // The periodic scan (LuaUi::frame): listed on the file thread, then applied here; a list started before a scan
+    // The periodic scan (LuaUi::frame): listed on the reader thread, then applied here; a list started before a scan
     // of the frame's own (a folder added, a reload) is dropped.
     struct PendingListing {
         std::uint64_t generation = 0;
@@ -849,7 +849,7 @@ struct LuaUi::Impl {
     std::uint64_t scan_generation = 0;
     bool scan_now = false; // rescan_for_test: the next frame scans on the frame, at once
     void start_listing() {
-        listing = core::file_writer().run([generation = scan_generation, ui_dir = dir, plugin_folders = folders,
+        listing = core::file_writer().read([generation = scan_generation, ui_dir = dir, plugin_folders = folders,
                                            base_dirs = bases, entry_names = entries] {
             return PendingListing{generation, list_all(ui_dir, plugin_folders, base_dirs, entry_names)};
         });
@@ -2834,7 +2834,7 @@ void LuaUi::frame(bool draw) {
         m.last_scan = Clock::now();
         m.scan(false);
     } else {
-        // Changed scripts reload: the folders are listed every second on the file thread (core/file_writer.h), and
+        // Changed scripts reload: the folders are listed every second on the reader thread (core/file_writer.h), and
         // the frame loads only the files whose time changed.
         if (m.listing.valid() && m.listing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             auto listed = m.listing.get();

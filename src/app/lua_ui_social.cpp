@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <charconv>
 #include <cctype>
 #include <cstdlib>
 #include <ctime>
@@ -268,6 +270,10 @@ public:
                 r.texts = {m->name, std::to_string(m->level), host.conn->guild_member_class(m->class_),
                            g.rank_name(m->rank), m->alt ? "A" : "", last_on(m->last_on), zone, m->public_note, "", ""};
                 r.color = m->online() ? Rgb{1, 1, 1} : argb_to_rgb(0xffc0c0c0);
+                const auto mask = host.conn->server_ext().guild_member_classes(*host.conn, m->class_);
+                const auto class_id = mask ? static_cast<std::uint32_t>(std::countr_zero(mask) + 1) : m->class_;
+                if (const auto color = class_rgb(host, class_id))
+                    r.cell_colors = {std::nullopt, std::nullopt, color};
                 if (m->name == selected_name_) members_.selected = static_cast<int>(members_.rows.size());
                 members_.rows.push_back(std::move(r));
             }
@@ -907,32 +913,6 @@ class RaidWindow : public StockWindow {
 public:
     RaidWindow() : StockWindow("RaidWindow", false) {}
 
-    // The class colours (CRaidWnd +0x2d8, sub_00729700; CRaidOptionsWnd's sub_00728040 reads the same keys): [RaidWindow]
-    // ClassColor0..15 of the UI ini, by the options window's button order (Bard, Beastlord, Cleric, Druid, Enchanter,
-    // Magician, Monk, Necro, Paladin, Ranger, Rogue, Shadow Knight, Shaman, Warrior, Wizard, Berserker); a key the ini
-    // lacks ("*NULL*") is written as -1, the ARGB white the class column then shows.
-    void ini_loaded(UiHost&, ui::UiIni& ini, const std::filesystem::path&) override {
-        ini_ = &ini;
-        for (int i = 0; i < 16; ++i) {
-            std::string key = std::format("ClassColor{}", i);
-            auto v = ini.get("RaidWindow", key);
-            if (!v || v->empty() || (*v)[0] == '*') {
-                ini.put("RaidWindow", key, "-1");
-                class_colors_[static_cast<std::size_t>(i)] = 0xffffffffu;
-            } else {
-                class_colors_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(std::atoi(v->c_str()));
-            }
-        }
-    }
-    std::uint32_t class_color(int button) const { return class_colors_[static_cast<std::size_t>(button & 15)]; }
-    // CRaidOptionsWnd::WndNotification's 0x25 (a colour picked for a class button): the ini key, then
-    // CRaid::UpdateClassColor (CRaidWnd::SetClassColor and the members' class cells, CRaidWnd::SetPlayerClassColor).
-    void set_class_color(int button, std::uint32_t argb) {
-        if (button < 0 || button > 15) return;
-        class_colors_[static_cast<std::size_t>(button)] = argb;
-        if (ini_) ini_->put("RaidWindow", std::format("ClassColor{}", button), std::to_string(static_cast<std::int32_t>(argb)));
-    }
-
     // CRaid_HandleInvite: an invitation opens the window ("click the accept button in the raid window").
     bool shown(UiHost& host) override {
         bool invited = host.conn && !host.conn->raid().inviter.empty();
@@ -1064,8 +1044,8 @@ public:
                         {1, 1, 1},
                         std::nullopt};
             // CRaidWnd_SetRowClassColor: the class column in the class's colour.
-            if (int b = class_button(m.class_); b >= 0)
-                row.cell_colors = {std::nullopt, std::nullopt, std::nullopt, argb_to_rgb(class_color(b))};
+            if (const auto color = class_rgb(host, m.class_))
+                row.cell_colors = {std::nullopt, std::nullopt, std::nullopt, color};
             d.rows.push_back(std::move(row));
         }
         return &d;
@@ -1291,12 +1271,6 @@ private:
         return true;
     }
 
-    // The options window's button for a class (the inverse of CRaid::UpdateClassColor's button-to-class table), -1
-    // for none. Indexed by class id: warrior 1 is button 13, bard 8 button 0, berserker 16 button 15.
-    static int class_button(std::uint8_t class_id) {
-        static constexpr std::int8_t kButtonOfClass[17] = {-1, 13, 2, 8, 9, 11, 3, 6, 0, 10, 12, 7, 14, 5, 4, 1, 15};
-        return class_id < 17 ? kButtonOfClass[class_id] : -1;
-    }
     const game::RaidMember* note_member(UiHost& host) const {
         if (!host.conn || note_name_.empty()) return nullptr;
         for (const auto& m : host.conn->raid().members)
@@ -1313,12 +1287,6 @@ private:
     std::string motd_, note_name_, note_edit_, note_seen_;
     bool was_invited_ = false;
     int page_ = 0;
-    ui::UiIni* ini_ = nullptr;
-    std::array<std::uint32_t, 16> class_colors_ = [] {
-        std::array<std::uint32_t, 16> a{};
-        a.fill(0xffffffffu);
-        return a;
-    }();
 };
 
 
@@ -1327,10 +1295,10 @@ private:
 // on it; picking a type sends it as /setloottype does (CRaid::SetLootType with itoa(choice + 1)). The looter list is
 // CRaid::UpdateOptionsWindow's: the leader, then the group leaders (type 2) or the raid looters (type 3), or only
 // "Entire Raid" (type 4). The sixteen class buttons open the colour picker on their colour (CRNormal); the colour
-// picked is the class's in the raid window (RaidWindow::set_class_color).
+// picked updates the shared class palette.
 class RaidOptionsWindow : public StockWindow {
 public:
-    explicit RaidOptionsWindow(RaidWindow& raid) : StockWindow("RaidOptionsWindow", false), raid_(raid) {}
+    RaidOptionsWindow() : StockWindow("RaidOptionsWindow", false) {}
 
     bool shown(UiHost& host) override { return host.conn && host.conn->raid_options().open && host.conn->raid().active; }
     void set_shown(UiHost& host, bool show) override {
@@ -1342,7 +1310,7 @@ public:
         if (id == "RAIDOPTIONS_CurrentLootType") {
             if (r.active) out.text = std::to_string(r.loot_type);
         } else if (id == "RAIDOPTIONS_SetLootTypeCombo") out.enabled = r.active && is_leader(host);
-        else if (int b = class_button(id); b >= 0) out.color = argb_to_rgb(raid_.class_color(b));
+        else if (const auto class_id = button_class(id)) out.color = class_rgb(host, class_id);
     }
     const ComboData* combo(UiHost& host, std::string_view id) override {
         if (!host.conn || id != "RAIDOPTIONS_SetLootTypeCombo") return nullptr;
@@ -1376,12 +1344,7 @@ public:
     }
     bool list_click(UiHost&, std::string_view id, int, bool, int) override { return id == "RAIDOPTIONS_LooterList"; }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
-        int b = class_button(id);
-        if (b < 0 || button != "left") return false;
-        // CColorPickerWnd::Open(this, the button's colour); its answer (0x25) is the class's colour.
-        RaidWindow& raid = raid_;
-        host.pick_color(raid.class_color(b), [&raid, b](std::uint32_t argb) { raid.set_class_color(b, argb); }, this);
-        return true;
+        return button == "left" && host.pick_class_color(button_class(id));
     }
 
 private:
@@ -1391,16 +1354,15 @@ private:
                    return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
                });
     }
-    // RAIDOPTIONS_ClassColor0..15 → 0..15, else -1.
-    static int class_button(std::string_view id) {
+    static std::uint32_t button_class(std::string_view id) {
         constexpr std::string_view kPrefix = "RAIDOPTIONS_ClassColor";
-        if (id.size() <= kPrefix.size() || id.substr(0, kPrefix.size()) != kPrefix) return -1;
-        std::string_view n = id.substr(kPrefix.size());
-        if (n.empty() || n.size() > 2 || !std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; })) return -1;
-        int v = std::atoi(std::string(n).c_str());
-        return v < 16 ? v : -1;
+        if (!id.starts_with(kPrefix)) return 0;
+        const std::string_view n = id.substr(kPrefix.size());
+        std::size_t v = 0;
+        const auto [ptr, err] = std::from_chars(n.data(), n.data() + n.size(), v);
+        const auto& classes = ClassColors::kRaidButtonClasses;
+        return err == std::errc{} && ptr == n.data() + n.size() && v < classes.size() ? classes[v] : 0;
     }
-    RaidWindow& raid_;
     ComboData types_;
     ListData looters_;
 };
@@ -1431,9 +1393,10 @@ public:
         const auto& l = host.conn->lfguild();
         const auto* me = host.conn->world().player();
         if (id == "PLFG_CommentsEdit") out.text = player_comment_;
-        else if (id == "PLFG_LevelClassLabel")
+        else if (id == "PLFG_LevelClassLabel") {
             out.text = me ? std::format("Level {} {}", me->level, game::class_name(me->class_id)) : std::string();
-        else if (id == "PLFG_OnButton") out.checked = l.player.on;
+            if (me) out.color = class_rgb(host, me->class_id);
+        } else if (id == "PLFG_OnButton") out.checked = l.player.on;
         else if (id == "PLFG_OffButton") out.checked = !l.player.on;
         else if (id == "PLFG_ExpireLabel") out.text = posted(l.player.on, l.player.posted);
         else if (id == "GLFP_CommentsEdit") out.text = guild_.comment;
@@ -1514,8 +1477,12 @@ public:
             players_.columns = 4;
             players_.labels = {"Name", "Level", "Class", "AA"};
             players_.widths = {120, 45, 110, 45};
-            for (const auto& m : l.players)
-                players_.rows.push_back(ListRow{{m.name, std::to_string(m.level), game::class_name(m.class_), std::to_string(m.aa)}});
+            for (const auto& m : l.players) {
+                ListRow row{{m.name, std::to_string(m.level), game::class_name(m.class_), std::to_string(m.aa)}};
+                if (const auto color = class_rgb(host, m.class_))
+                    row.cell_colors = {std::nullopt, std::nullopt, color};
+                players_.rows.push_back(std::move(row));
+            }
             players_.selected = player_sel_;
             return &players_;
         }
@@ -1889,14 +1856,12 @@ private:
 } // namespace
 
 void add_social_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
-    auto raid = std::make_unique<RaidWindow>();
-    RaidWindow& raid_window = *raid;
     out.push_back(std::make_unique<GuildBankWindow>());
     out.push_back(std::make_unique<LFGuildWindow>());
-    out.push_back(std::make_unique<RaidOptionsWindow>(raid_window));
+    out.push_back(std::make_unique<RaidOptionsWindow>());
     out.push_back(std::make_unique<FriendsWindow>());
     out.push_back(std::make_unique<GuildWindow>());
-    out.push_back(std::move(raid));
+    out.push_back(std::make_unique<RaidWindow>());
 }
 
 namespace {
@@ -1905,6 +1870,7 @@ namespace {
 // (0: none yet), and its players as { name, level, class, race (ids), raceName, guild, zone (short name, "" when the
 // reply leaves it out), anonymous (format 5024), roleplay (5023), afk, linkdead, trader, buyer, offline (the flag
 // bits), line (the player's line as the chat window printed it) }. The gamepad pack's Who window lists the reply.
+// A visible stock class supplies displayClass, displayClassId and displayClassOffset (one-based byte offset in line).
 int WhoResults(lua_State* L) {
     auto& h = *static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
     const net::WhoResponse* r = h.conn ? h.conn->last_who() : nullptr;
@@ -1913,13 +1879,14 @@ int WhoResults(lua_State* L) {
     struct Entry {
         net::WhoResponse one;
         std::vector<std::string> lines;
+        std::vector<std::optional<WhoClassSpan>> class_spans;
         std::string race, zone;
     };
     Entry& t = plugin::lua_keep<Entry>(L);
     lua_pushinteger(L, h.conn ? h.conn->who_count() : 0);
     lua_newtable(L);
     if (!r) return 2;
-    auto set_str = [&](const char* k, const std::string& v) {
+    auto set_str = [&](const char* k, std::string_view v) {
         lua_pushlstring(L, v.data(), v.size());
         lua_setfield(L, -2, k);
     };
@@ -1938,7 +1905,9 @@ int WhoResults(lua_State* L) {
             // The player's own line: the reply cut down to this entry, without its title and footer.
             t.one.entries.assign(1, e);
             auto ext = h.conn->server_ext().who_lines(*h.conn, t.one);
-            t.lines = ext ? std::move(*ext) : game::format_who_response(t.one, h.conn->strings(), false);
+            t.class_spans.clear();
+            t.lines = ext ? std::move(*ext) : game::format_who_response(t.one, h.conn->strings(), false,
+                h.conn->last_who_used_extension() ? nullptr : &t.class_spans);
             t.race = game::who_race_name(h.conn->strings(), e.race);
             t.zone.clear();
             if (e.zone_string != 0xffffffff)
@@ -1960,6 +1929,12 @@ int WhoResults(lua_State* L) {
         set_bool("buyer", (e.flags & 0x20) != 0);
         set_bool("offline", (e.flags & 0x400) != 0);
         set_str("line", t.lines.empty() ? e.name : t.lines.front());
+        if (!t.class_spans.empty() && t.class_spans.front()) {
+            const auto& span = *t.class_spans.front();
+            set_str("displayClass", std::string_view(t.lines.front()).substr(span.offset, span.length));
+            set_int("displayClassId", span.class_id);
+            set_int("displayClassOffset", static_cast<lua_Integer>(span.offset + 1));
+        }
         lua_rawseti(L, -2, ++n);
     }
     return 2;

@@ -28,8 +28,15 @@ inline constexpr std::uint8_t kHasAnimationFallback = 0x04;
 // The row for (race, gender). The original looks the pair up exactly and
 // uses HUM/HUF when it is missing; this falls back to the race's gender-2,
 // then gender-0, then gender-1 row first, because EQEmu sends NPCs of
-// single-model races with any gender. nullptr when the race has no row.
+// single-model races with any gender. nullptr when the race has no row. A new race (an extension's, below) with no
+// row of its own takes the row of the race it is like.
 const RaceModel* find_race_model(std::uint16_t race, std::uint8_t gender);
+
+// The race whose rules a spawn of `race` follows (its row, heights, sounds, animation choice, mount and vehicle rules):
+// a new race, one the table has no row for that an extension's model source gives a `like` race with a row
+// (assets/actor_model_hooks.h, docs/m2-models.md "New races"), follows that race's; any other race its own. A race the
+// table has keeps its own, whatever an extension says. Hailstone's: RoF2 draws a race with no row as a human.
+std::uint32_t rules_race(std::uint32_t race);
 
 // Model code that `code` borrows animation clips from (LanternExtractor's
 // animationsources.txt), or empty. `tunic_point`: the actor has a

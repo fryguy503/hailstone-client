@@ -80,4 +80,18 @@ HeldKind extra_held_kind(std::uint32_t number) {
     return HeldKind::Default;
 }
 
+std::uint32_t try_extra_item_look(std::string_view keys, std::string* why) {
+    std::string reason = "no extension tries item looks";
+    for (const ItemModelSource& s : sources().entries()) {
+        if (!s.try_look) continue;
+        try {
+            if (const std::uint32_t number = s.try_look(keys, &reason)) return number;
+        } catch (const std::exception& e) {
+            reason = e.what();
+        }
+    }
+    if (why) *why = reason;
+    return 0;
+}
+
 } // namespace hailstone::assets

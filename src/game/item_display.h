@@ -38,6 +38,7 @@ struct ItemDisplayContext {
     std::int32_t player_level = 1;
     std::uint8_t player_class = 0;  // the class the original reads (profile +0x3374)
     std::uint32_t player_classes = 0; // the classes bit mask (bit 0 Warrior; NMS multiclass may set several)
+    std::function<std::optional<std::uint32_t>(std::uint32_t)> class_color;
     // PcZoneClient::CanEquipItem(item, slot, 0) for any possessions slot (the name line's colour).
     std::function<bool(const net::Item&)> can_equip;
     // CEverQuest::GetDeityDesc(id) for deity ids 201..216 and Agnostic (396).
@@ -85,6 +86,7 @@ struct ItemDisplayCell {
 struct ItemDisplayLine {
     std::string text;
     std::uint32_t argb = 0xffffffff;
+    std::string rich_text;
 };
 
 struct ItemDisplay {
@@ -97,6 +99,7 @@ struct ItemDisplay {
     int last_row = 0;                          // the lowest row any column uses
     int heroic_count = 0;
     std::string description; // the description STML (ItemInfo + "<BR>Item information:<BR>" + ...)
+    std::string scroll_class_levels; // the class-colored Level Needed line within description, if present
     std::string mod_button;  // IDW_ModButtonLabel: "Unmodified" / "Modified"
     // The strings BuildItemInfo measures for the window's width (@006a9e6b): the name, the flags, the first slots
     // line, the two class, race and deity lines (empty when not built).

@@ -20,7 +20,8 @@ void ActionsUi::save_now() {
     if (char_ini_path_.empty()) return;
     store_.save(char_ini_);
     sets_.save(char_ini_);
-    if (!char_ini_.save(char_ini_path_)) log::warn("cannot write {}", char_ini_path_.string());
+    // Handed over, not waited for: the set commands are played, not edited (the file thread logs a failure).
+    char_ini_.save_later(char_ini_path_);
     dirty_ = false;
 }
 
@@ -37,7 +38,7 @@ void ActionsUi::save_hot_button_set(net::GameConnection& conn, int bar, const st
         IniFile file;
         file.load(path);
         game::write_hot_button_set(file, store_, bar);
-        if (!file.save(path)) log::warn("cannot write {}", path.string());
+        file.save_later(path);
     }
     // eqstr 8007 with the name as the entry has it, then 0x5199c0 (sorted, every entry written)
     messages_.emplace_back(conn.strings().format(game::kStrHbSetSaved, std::vector<std::string>{sets_.at(n).name}), 0xf);

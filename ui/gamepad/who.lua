@@ -76,11 +76,21 @@ end
 -- The rest of the line the chat printed (the server's level, class, race, guild and zone), once per player.
 local function infoOf(p)
   if p.info then return p.info end
-  local info = p.line
+  local info, classAt = p.line, p.displayClassOffset
   local at, to = info:find(p.name, 1, true)
-  if at then info = (info:sub(1, at - 1):gsub("[%[%s]+$", "") .. info:sub(to + 1):gsub("^[%]%s%-]+", "")) end
-  info = info:gsub("^%s+", "")
-  p.info = info
+  if classAt and at then
+    local classEnd = classAt + #p.displayClass - 1
+    if to >= classAt and at <= classEnd then at, to = info:find(p.name, classEnd + 1, true) end
+  end
+  if at then
+    local prefix = info:sub(1, at - 1):gsub("[%[%s]+$", "")
+    local suffix = info:sub(to + 1):gsub("^[%]%s%-]+", "")
+    if classAt and classAt > to then classAt = classAt - (#info - #prefix - #suffix) end
+    info = prefix .. suffix
+  end
+  local trimmed = info:gsub("^%s+", "")
+  p.info, p.infoClassOffset = trimmed, classAt and (classAt - (#info - #trimmed))
+  info = trimmed
   return info
 end
 
@@ -164,7 +174,8 @@ ui.window("Who", function()
     end
     if filter("##scope", "Where", f.all and "Everywhere" or "This zone") then f.all = not f.all end
     if filter("##level", "Level", LEVELS[f.level][1]) then f.level = f.level % #LEVELS + 1 end
-    if filter("##class", "Class", f.class > 1 and className(f.class - 1, CLASSES[f.class]) or CLASSES[f.class]) then f.class = f.class % #CLASSES + 1 end
+    if filter("##class", "Class", f.class > 1 and className(f.class - 1, CLASSES[f.class]) or CLASSES[f.class],
+        { subColor = T.classColor(f.class - 1) }) then f.class = f.class % #CLASSES + 1 end
     if filter("##lfg", "Looking for group", f.lfg and "Only" or "Anyone", { disabled = f.all }) then f.lfg = not f.lfg end
     if filter("##name", "Name", f.name ~= "" and f.name or "Anyone") then K.open(kb, "A name (or the start of one)", f.name, 64, true) end
     if T.button("##search", "Search", bw, bh, { primary = true, glyph = "x" }, pad) then run(command()) end
@@ -194,7 +205,22 @@ ui.window("Who", function()
         T.textIn(rx0 + T.px(18), ry0, rx0 + w * 0.28, ry1, p.name, col, 0)
         T.unfont()
         T.font(19)
-        T.textIn(rx0 + w * 0.29, ry0, rx1 - T.px(14), ry1, T.fit(infoOf(p), w * 0.7), C.dim, 0)
+        local x, right = rx0 + w * 0.29, rx1 - T.px(14)
+        local info = T.fit(infoOf(p), right - x)
+        local first = p.infoClassOffset
+        local last = first and (first + #p.displayClass - 1)
+        local color = first and info:sub(first, last) == p.displayClass and T.classColor(p.displayClassId)
+        if color then
+          local _, th = ui.CalcTextSize("Ag")
+          local y = ry0 + (ry1 - ry0 - th) / 2
+          ui.PushClipRect(x, ry0, right, ry1, true)
+          x = x + T.text(x, y, info:sub(1, first - 1), C.dim)
+          x = x + T.text(x, y, p.displayClass, color)
+          T.draw(x, y, info:sub(last + 1), C.dim)
+          ui.PopClipRect()
+        else
+          T.textIn(x, ry0, right, ry1, info, C.dim, 0)
+        end
         T.unfont()
       end, function(i) selected, selectedName, selectedFrom = i, players[i].name, count end)
       W.toSide(side, focusedRow)

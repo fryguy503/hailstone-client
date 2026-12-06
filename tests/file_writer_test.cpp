@@ -5,6 +5,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -102,9 +103,14 @@ TEST_CASE("file writer: texts handed over before the thread gets to them are sav
     const std::filesystem::path path = dir.path() / "a.ini";
     core::FileWriter writer;
     // A job that holds the thread while the texts queue behind it.
-    std::promise<void> release;
+    std::promise<void> release, started;
     std::shared_future<void> released = release.get_future().share();
-    writer.post([released] { released.wait(); });
+    auto running = started.get_future();
+    writer.post([released, &started] {
+        started.set_value();
+        released.wait();
+    });
+    running.wait(); // (the texts then queue behind it, not in its batch)
     writer.replace(path, "1\n");
     writer.replace(path, "2\n");
     writer.replace(path, "3\n");
@@ -129,6 +135,112 @@ TEST_CASE("file writer: jobs run in order with the writes, and their results com
     writer.post([] { throw std::runtime_error("boom"); });
     auto after = writer.run([] { return 7; });
     CHECK(after.get() == 7);
+}
+
+TEST_CASE("file writer: a read that stalls holds up neither the saves nor a wait for them") {
+    test::ScratchDir dir("hailstone_file_writer_reader");
+    const std::filesystem::path path = dir.path() / "a.ini";
+    core::FileWriter writer;
+    // A read that holds the reader thread (a folder listing on a slow disk), and one queued behind it.
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    auto stalled = writer.read([released] {
+        released.wait();
+        return 1;
+    });
+    auto queued = writer.read([&] { return writer.on_reader_thread(); });
+    writer.replace(path, "saved\n");
+    CHECK(writer.flush(path)); // returns while the read still waits
+    CHECK(read_file(path) == "saved\n");
+    CHECK(stalled.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    auto job = writer.run([&] { return writer.on_file_thread() && !writer.on_reader_thread(); });
+    CHECK(job.get());
+    release.set_value();
+    CHECK(stalled.get() == 1);
+    CHECK(queued.get());
+    CHECK_FALSE(writer.on_reader_thread());
+    CHECK(writer.stats().reads == 2);
+}
+
+TEST_CASE("file writer: stop runs the reads still queued, and later reads run on the caller's thread") {
+    core::FileWriter writer;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    auto first = writer.read([released] {
+        released.wait();
+        return 1;
+    });
+    auto second = writer.read([] { return 2; });
+    std::thread stopper([&] { writer.stop(); });
+    release.set_value();
+    stopper.join();
+    CHECK(first.get() == 1);
+    CHECK(second.get() == 2); // drained, not dropped (a dropped one would throw broken_promise)
+    const auto caller = std::this_thread::get_id();
+    auto after = writer.read([caller] { return std::this_thread::get_id() == caller; });
+    CHECK(after.get());
+}
+
+TEST_CASE("file writer: a save still queued is read from the queue, unless what follows it is not known") {
+    test::ScratchDir dir("hailstone_file_writer_queued");
+    const std::filesystem::path path = dir.path() / "a.ini";
+    const std::filesystem::path other = dir.path() / "b.ini";
+    core::FileWriter writer(std::chrono::hours(1));
+    std::promise<void> release, started;
+    std::shared_future<void> released = release.get_future().share();
+    auto running = started.get_future();
+    writer.post([released, &started] {
+        started.set_value();
+        released.wait();
+    });
+    running.wait();
+    CHECK_FALSE(writer.queued_text(path)); // nothing pending: the disk's
+    writer.replace(path, "1\n");
+    writer.replace(path, "2\n");
+    CHECK(writer.queued_text(path) == std::optional<std::string>("2\n")); // the latest, without waiting
+    writer.replace(other, "b\n");
+    writer.post(other, [] {}); // a job of its own after the text: not known
+    CHECK_FALSE(writer.queued_text(other));
+    writer.append(path, "line\n"); // lines to append after it: not known
+    CHECK_FALSE(writer.queued_text(path));
+    release.set_value();
+    writer.flush();
+    CHECK_FALSE(writer.queued_text(path)); // written: the disk's again
+    CHECK(read_file(path) == "2\nline\n");
+}
+
+TEST_CASE("file writer: flush(path) waits for that file's jobs, not the ones after them or other files' lines") {
+    test::ScratchDir dir("hailstone_file_writer_flush_path");
+    const std::filesystem::path path = dir.path() / "a.ini";
+    const std::filesystem::path idle = dir.path() / "idle.ini";
+    const std::filesystem::path log = dir.path() / "log.txt";
+    const std::filesystem::path other_log = dir.path() / "other.txt";
+    core::FileWriter writer(std::chrono::hours(1));
+    // The interval's first line goes out at once; the next one waits out the hour.
+    writer.append(other_log, "first\n");
+    CHECK(writer.flush(other_log));
+    writer.append(other_log, "waits\n");
+    // A save, then a job behind it that holds the thread.
+    writer.replace(path, "saved\n");
+    std::promise<void> release, started;
+    std::shared_future<void> released = release.get_future().share();
+    auto running = started.get_future();
+    writer.post([released, &started] {
+        started.set_value();
+        released.wait();
+    });
+    CHECK(writer.flush(path)); // the save is out; the job after it still runs
+    CHECK(read_file(path) == "saved\n");
+    CHECK(writer.flush(idle)); // nothing for it: at once
+    running.wait();
+    release.set_value();
+    // A file's own lines go out with its flush; another file's keep waiting out the interval.
+    writer.append(log, "mine\n");
+    CHECK(writer.flush(log));
+    CHECK(read_file(log) == "mine\n");
+    CHECK(read_file(other_log) == "first\n");
+    writer.flush();
+    CHECK(read_file(other_log) == "first\nwaits\n");
 }
 
 TEST_CASE("file writer: after stop, calls write on the caller's thread") {

@@ -8,6 +8,7 @@
 #include "game/spawn_animation.h"
 
 #include <array>
+#include <cmath>
 #include <optional>
 
 #include "assets/character.h"
@@ -15,6 +16,7 @@
 #include "game/anim_layers.h"
 #include "game/animation_types.h"
 #include "game/mechanics/anim_select.h"
+#include "game/mechanics/physics.h"
 
 namespace hailstone::game {
 
@@ -482,6 +484,14 @@ std::string action_clip(std::uint8_t action, const std::function<bool(std::strin
     if (playing) *playing = num(AnimationType::Stand);
     if (stand_request) *stand_request = true;
     return {};
+}
+
+std::optional<float> own_stride_rate(float clip_move_speed, const glm::vec3& velocity, float model_scale) {
+    const float stride = clip_move_speed * model_scale;
+    if (!(stride > 0.0f) || !std::isfinite(stride)) return std::nullopt;
+    const float speed = glm::length(velocity) * mech::kTicksPerMs * 1000.0f; // units a second
+    if (!std::isfinite(speed)) return std::nullopt;
+    return speed / stride;
 }
 
 float classic_action_rate(std::uint8_t anim, float speed, std::uint16_t race, std::uint8_t gender,

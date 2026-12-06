@@ -2,7 +2,7 @@
 -- type and what it means, Set the loot type (the window's drop-down: a list of the four types; the game enables it
 -- for the raid leader and sends the pick), the looters as the game lists them (the leader, then the group leaders or
 -- the looters the raid window's Add / Remove Looter set, or the entire raid), and the sixteen class buttons: each
--- opens the colour picker, and the colour picked is that class's in the raid window.
+-- opens the colour picker, and the colour picked is shared across class displays.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -71,7 +71,7 @@ ui.window("Raid Options", function()
       -- the class colours: two columns of buttons, each name in its colour
       local rx0 = x0 + leftW + T.px(30)
       local rw = x1 - rx0
-      CH.caption(rx0, y0, "Class colours in the raid window")
+      CH.caption(rx0, y0, "Class colors")
       local bw = (rw - T.px(10)) / 2
       local bh = T.px(70)
       for i = 0, 15 do

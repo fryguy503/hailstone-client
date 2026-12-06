@@ -1,12 +1,19 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "core/ascii_case.h"
 
 namespace hailstone {
+
+struct WhoClassSpan {
+    std::uint32_t class_id = 0;
+    std::size_t offset = 0, length = 0; // bytes in the stock /who line
+};
 
 // Display metadata kept separate from the game sentence, routing, and the tell link's peer.
 struct ChatPresentation {
@@ -17,6 +24,7 @@ struct ChatPresentation {
     std::string body;                   // filtered body when compact formatting can replace the sentence
     std::uint8_t class_id = 0, level = 0; // only known player information
     std::string mention;                // local character's name, when it occurs in the incoming body
+    std::optional<WhoClassSpan> who_class;
 };
 
 // ASCII whole-name matching used by the chat intake and renderer. A player's name is neither a substring of

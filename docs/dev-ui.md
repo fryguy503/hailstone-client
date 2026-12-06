@@ -84,6 +84,8 @@ use the current local character, live player spawns, and available roster data. 
 ordinary name and color. Reformatting uses the message's structured fields where available. Incoming routing and
 shared text filters use the original message.
 
+Class-colored names use the palette from [Options → Colors → Class Colors](#class-colors).
+
 The editor's Lua window requests the native settings snapshot by revision only while shown. It reuses the native
 records and refreshes its filter and preview lists only when their inputs change. The HUD can keep the editor
 between updates. The actual chat rendering uses the standard path until a tab enables an optional format.
@@ -258,6 +260,10 @@ The setting caps routine in-game HUD refreshes. Between refreshes, the client co
 full output resolution. Input and immediate interactions can refresh sooner. The scene, camera-relative nameplates,
 and other live overlays continue at their usual cadence. Login, loading, and modal dialogs can redraw every frame.
 The setting is independent of the game frame cap, VSync, and render scale.
+
+If a window drew with an old font atlas page during an atlas repack, its draw list cannot be kept for the next
+refresh. The Vulkan backend also skips individual draws whose texture has been retired or has an invalid handle,
+while continuing to draw the rest of the HUD.
 
 #### Kept windows
 
@@ -819,6 +825,7 @@ Helper: `lib/social.lua`.
   - A member dropped on a card, or "Move here", is selected in the game's list and that group's button pressed. The game enables those buttons only in a locked raid, so an unlocked raid's leader gets it locked first. A full group refuses the drop.
 - **RaidOptionsWindow**, **LFGuildWnd**.
 - **GuildManagementWnd**: roster, notes, message of the day, ranks. Promote, Demote, Make Leader and Remove ask first, naming the selected member; selecting another member puts the question away (Hailstone, as the gamepad pack).
+  - Guild starts closed on a fresh layout. Each character's UI.ini saves whether the window was open when they camped. Modern also restores whether it was rolled up.
 - **InspectWnd**: worn grid and gear by name.
 - **MailWindow**, **MailAddressBookWindow** and **MailCompositionWindow**.
 - **GroupSearchWnd**: your post (as player or group) beside sortable, searchable results; a group's members and wanted classes under it.
@@ -925,6 +932,16 @@ Its search field filters the open tab:
 - Words may be loose (`lib/fuzzy.lua`): initials of consecutive words ("fov" for Field of View), a word's letters in order from its first (four letters or more), or one letter off (five or more).
 - Key bindings, chat filters and colours match by name; the key list reads only rows in view without a search.
 - Empty sections are left out whole, and section buttons hide while searching. Tests: `tests/lua_scripts_test.cpp`, `tests/ui_pack_windows4_test.cpp`.
+
+#### Class Colors
+
+In Modern and Gamepad, open **Options → Colors → Class Colors** and choose a class to open the color picker. Use
+**Reset Class Colors** to restore the original chat palette for all 16 classes. The selections are saved per
+character. Guild and Raid rosters and other class displays use the shared palette. Chat tabs and overhead chat
+bubbles use it when class coloring is enabled in their own settings.
+
+Raid Options edits the same palette. Existing Raid Options overrides carry over. Older profiles used white for
+unset classes, so those entries use the chat defaults.
 
 #### QoL tab
 
@@ -1138,7 +1155,7 @@ BrowserWnd (`ui/modern/browser.lua`, `ui/gamepad/browser.lua`; docs/browser.md) 
 
 #### `lua_ui_scripts.cpp`
 
-ScriptsWnd (`ui/modern/scripts.lua`, `ui/gamepad/scripts.lua`; docs/plugins.md "The Scripts window") and the EQ menu's Lua Scripts row (`kMenuScripts`). `hs.Scripts([rescan])` reads the folders at most once a second, on the file thread (`core/file_writer.h`); `rescan` reads them at once.
+ScriptsWnd (`ui/modern/scripts.lua`, `ui/gamepad/scripts.lua`; docs/plugins.md "The Scripts window") and the EQ menu's Lua Scripts row (`kMenuScripts`). `hs.Scripts([rescan])` reads the folders at most once a second, on the file writer's reader thread (`core/file_writer.h`); `rescan` reads them at once.
 
 #### `lua_ui_luasocial.cpp`
 
@@ -1263,6 +1280,10 @@ MapViewWnd, MapToolbarWnd and EditLabelWnd (`map.lua`, `maptoolbar.lua`, `editla
 **Drawing**, as MapViewMap::Draw: the 472 × 360 fit; zoom (wheel ×1.5, buttons ×1.1, kept across zones, 1000 at first); pan; layer, label and height filters; label placement (24 places) and search; the maps directory combo (`Main` `MapSkin`); lines, labels, the line being walked, group members, the player's arrow (Sense Heading over 190, else a plus) along the compass heading, and "Range = n". Other players, NPCs and the target are not drawn; the modern map's Find marks are a Hailstone addition.
 
 **The toolbar** needs the Planes of Power bit: hover, marks, Ctrl-drag lasso, start / end line, add point, remove line, join at intersect, automap, add / edit / move / remove label, save. Colour buttons use `UiHost::pick_color`; Clear Map / Clear Layer confirm.
+
+**Selecting labels in Modern.** With the editing toolbar open, click a visible label's text or dot on your zone map.
+The selected label is circled in yellow and becomes the target of **Edit Label**, **Move To Me**, and **Remove Label**.
+Clicking empty map space clears the selection. Dragging still pans the map.
 
 **Saving.** Saved layers go to `servers/<profile>/maps/[<dir>/]<zone>_<n>.txt`, read before the server's, global and game maps (docs/layout.md "Maps"). Window settings are the UI ini's `[MapViewWnd]` keys (CMapViewWnd::LoadIniInfo / StoreIniInfo).
 

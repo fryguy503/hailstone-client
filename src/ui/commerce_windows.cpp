@@ -8,6 +8,7 @@
 
 #include <imgui.h>
 
+#include "game/augments.h"
 #include "game/merchant.h"
 #include "ui/item_windows.h"
 
@@ -49,7 +50,7 @@ bool slot(const char* id, const Item* item, ItemIconCache* icons, float size, bo
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + size, p.y + size), IM_COL32(25, 25, 30, 220), 3.0f);
     if (item) {
-        if (!icons || !icons->draw_at(dl, item->icon, p.x + 2, p.y + 2, size - 4))
+        if (!icons || !icons->draw_at(dl, game::item_icon(*item), p.x + 2, p.y + 2, size - 4))
             dl->AddText(ImVec2(p.x + 3, p.y + 3), IM_COL32(230, 230, 230, 255), item->name.substr(0, 5).c_str());
         if (item->stackable() && item->stack_count >= 1) {
             std::string n = std::to_string(item->stack_count);
@@ -99,7 +100,7 @@ CommerceWindowsActions commerce_windows(CommerceWindowsState& st, const Commerce
                         item.item_type == 20 && item.effects[net::kEffectScroll].effect > 0).start : 1;
                 }
                 ImGui::SetCursorPos(row);
-                if (icons) icons->draw(item.icon, em * 1.6f, item.name.c_str());
+                if (icons) icons->draw(game::item_icon(item), em * 1.6f, item.name.c_str());
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted(item.name.c_str());

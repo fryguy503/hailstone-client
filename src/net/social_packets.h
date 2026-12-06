@@ -148,7 +148,8 @@ std::optional<Emote> decode_emote(const AppPacket& p);
 
 // OP_Assist (0x4478), both directions, 4 bytes: u32 spawn id. The client
 // sends whom it assists; the server answers with that spawn's target.
-AppPacket encode_assist(std::uint32_t spawn_id);
+// Regular assist sends the player to assist. Group/raid assist sends their cached target instead.
+AppPacket encode_assist(std::uint32_t spawn_id, bool group = false);
 std::optional<std::uint32_t> decode_assist(const AppPacket& p);
 
 // ---------------------------------------------------------------- /lfg

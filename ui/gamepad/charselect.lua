@@ -19,6 +19,30 @@ local F = P.focus()
 
 local function px(n) return T.px(n) end
 
+local function drawCharacterDetails(c, x, y, right, height, alpha)
+  local ids = c.classes
+  if not ids or #ids == 0 or not API.character.ClassName then
+    local what = "Level " .. c.level .. (c.classShort ~= "" and (" " .. c.classShort) or "")
+    if c.raceName ~= "" then what = what .. "  ·  " .. c.raceName end
+    T.draw(x, y, T.fit(what, right - x), C.dim, alpha)
+    return
+  end
+  if not c.classParts then
+    c.levelText = "Level " .. c.level .. " "
+    c.raceText = c.raceName ~= "" and ("  ·  " .. c.raceName) or ""
+    c.classParts = {}
+    for i, id in ipairs(ids) do c.classParts[i] = API.character.ClassName(id, true) end
+  end
+  ui.PushClipRect(x, y, right, y + height + T.px(2), true)
+  x = x + T.text(x, y, c.levelText, C.dim, alpha)
+  for i, id in ipairs(ids) do
+    if i > 1 then x = x + T.text(x, y, "/", C.dim, alpha) end
+    x = x + T.text(x, y, c.classParts[i], T.classColor(id) or C.dim, alpha)
+  end
+  if c.raceText ~= "" then T.draw(x, y, c.raceText, C.dim, alpha) end
+  ui.PopClipRect()
+end
+
 -- Puts the pad's focus on row i of the list, scrolled into view.
 local function focusRow(i, count, visible)
   local s = st.list
@@ -188,9 +212,7 @@ ui.window(NAME, function()
           T.unfont()
           T.font(19)
           local _, lh = ui.CalcTextSize("Ag")
-          local what = "Level " .. c.level .. (c.classShort ~= "" and (" " .. c.classShort) or "")
-          if c.raceName ~= "" then what = what .. "  ·  " .. c.raceName end
-          T.text(ix0, ry0 + px(10) + nh, T.fit(what, ix1 - ix0), C.dim, fa)
+          drawCharacterDetails(c, ix0, ry0 + px(10) + nh, ix1, lh, fa)
           T.unfont()
           if c.zone ~= "" then
             T.font(17)

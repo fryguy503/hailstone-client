@@ -332,6 +332,57 @@ TEST_CASE("Login profiles: saved and picked again, never the password") {
     CHECK(ui::selected_profile_id(out) == "play-example-org");
 }
 
+TEST_CASE("Login profiles: Find servers adds a server and gives a saved one its new address") {
+    using namespace hailstone;
+    TempServers servers;
+    Config cfg;
+    ui::LoginView view;
+    CHECK_FALSE(ui::load_login_settings(view, cfg, servers.path));
+    ServerProfile listed;
+    listed.id = "alpha";
+    listed.name = "Alpha";
+    listed.host = "login.alpha.example";
+    listed.port = 5998;
+    listed.index_id = "alpha";
+    CHECK(ui::add_login_profile(view, cfg, listed).empty());
+    REQUIRE(view.profiles.size() == 1);
+    CHECK(ui::selected_profile_id(view) == "alpha");
+    CHECK(view.host == "login.alpha.example");
+    CHECK(view.port == 5998);
+    CHECK(cfg.get_string("login.profile") == "alpha");
+    CHECK(view.profiles[0].index_id == "alpha");
+    // Saving the picked server's edits keeps its index id.
+    view.name = "Alpha, renamed";
+    REQUIRE(ui::store_login_settings(view, cfg));
+    CHECK(load_profile("alpha", servers.path)->index_id == "alpha");
+
+    // A new address: saved, the picked server's fields follow, its other edits stay.
+    view.name = "Not saved yet";
+    CHECK(ui::move_login_profile(view, "alpha", "new.alpha.example", 6000).empty());
+    CHECK(view.host == "new.alpha.example");
+    CHECK(view.port == 6000);
+    CHECK(view.name == "Not saved yet");
+    auto moved = load_profile("alpha", servers.path);
+    REQUIRE(moved);
+    CHECK(moved->host == "new.alpha.example");
+    CHECK(moved->port == 6000);
+    CHECK(moved->name == "Alpha, renamed");
+    CHECK(moved->index_id == "alpha");
+    // Another server picked: its fields are left alone.
+    ServerProfile other;
+    other.id = "other";
+    other.name = "Other";
+    other.host = "other.example";
+    CHECK(ui::add_login_profile(view, cfg, other).empty());
+    CHECK(ui::move_login_profile(view, "alpha", "third.alpha.example", 6001).empty());
+    CHECK(ui::selected_profile_id(view) == "other");
+    CHECK(view.host == "other.example");
+    CHECK(load_profile("alpha", servers.path)->host == "third.alpha.example");
+    CHECK_FALSE(ui::move_login_profile(view, "gone", "x.example", 1).empty());
+    view.transient = true;
+    CHECK_FALSE(ui::add_login_profile(view, cfg, listed).empty());
+}
+
 TEST_CASE("Login profiles: eqhost.txt's login server") {
     using namespace hailstone;
     // [LoginServer]'s first Host line, with its port.
@@ -1015,4 +1066,19 @@ TEST_CASE("Login: the client's own screen draws the corner, What's new's button 
     v.addons.offer = offer;
     CHECK(frame(v) == ui::LoginAction::None);
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("dev_ui: Find servers' search matches every word in a listing's name, description or address") {
+    hailstone::ui::ServerIndexItemView it;
+    it.name = "Project Triune";
+    it.description = "Multi class server, boxing allowed.";
+    it.host = "eq-emulator.com";
+    CHECK(hailstone::ui::server_index_matches(it, ""));
+    CHECK(hailstone::ui::server_index_matches(it, "   "));
+    CHECK(hailstone::ui::server_index_matches(it, "triune"));
+    CHECK(hailstone::ui::server_index_matches(it, "BOXING multi"));        // any case, any order
+    CHECK(hailstone::ui::server_index_matches(it, "emulator"));            // the address
+    CHECK(hailstone::ui::server_index_matches(it, "  project\tclass  "));  // spaces and tabs between words
+    CHECK_FALSE(hailstone::ui::server_index_matches(it, "triune seasonal")); // every word
+    CHECK_FALSE(hailstone::ui::server_index_matches(it, "Project Triune, the longest name of all"));
 }

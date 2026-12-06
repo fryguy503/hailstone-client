@@ -112,7 +112,7 @@ struct Automation::Impl {
     // approvals file, so it is asked once a second (and at once after a button there), not every frame.
     std::vector<plugin::NativePlugins::Info> dev_plugins;
     std::optional<std::chrono::steady_clock::time_point> dev_plugins_at;
-    std::future<std::vector<plugin::NativePlugins::Listed>> dev_plugins_listing; // on the file thread
+    std::future<std::vector<plugin::NativePlugins::Listed>> dev_plugins_listing; // on the reader thread
     // MacroQuest's .cfg files (app/autoexec.h, docs/autoexec.md): the names to run at the next frame() and at the
     // one after (zoned.cfg, which MacroQuest runs delayed), run there rather than inside the hook that raised them.
     plugin::Hooks::Owner cfg_owner = 0;
@@ -708,7 +708,7 @@ void Automation::Impl::dev_window() {
     }
     if (ImGui::CollapsingHeader("Compiled plugins", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto now = std::chrono::steady_clock::now();
-        // The folders are listed and the files hashed on the file thread (core/file_writer.h) every second; the
+        // The folders are listed and the files hashed on the reader thread (core/file_writer.h) every second; the
         // first look, and one after a load or unload, here and now.
         if (dev_plugins_listing.valid() &&
             dev_plugins_listing.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
@@ -718,7 +718,7 @@ void Automation::Impl::dev_window() {
             dev_plugins_at = now;
         } else if (!dev_plugins_listing.valid() && now - *dev_plugins_at >= std::chrono::seconds(1)) {
             dev_plugins_at = now;
-            dev_plugins_listing = core::file_writer().run(plugins->list_job());
+            dev_plugins_listing = core::file_writer().read(plugins->list_job());
         }
         for (const auto& i : dev_plugins) {
             ImGui::PushID(i.name.c_str());

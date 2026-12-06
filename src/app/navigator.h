@@ -121,6 +121,13 @@ public:
     // The follower's unsticking strafe, or 0 when a drop is beside the walk.
     int safe_strafe(const Frame& f, const nav::SteerOutput& out) const;
     static bool swim_needs_air(const Frame& f);
+    // Levitating on a walk over the mesh, the move-down key is held while the path kNavSinkAhead on is more than
+    // this under the feet. A levitating body sinks about one unit a second on its own, and only from 11 over the
+    // floor (the original's GetEnvCoefficients), so down a hill it was left high over the path, past the 20 a point
+    // below still counts as reached from. Hailstone's numbers: just over that 11, so the key lets go inside the band
+    // the body hovers in.
+    static constexpr float kNavSink = 12.0f;
+    static constexpr float kNavSinkAhead = 4.0f;
     std::optional<float> swim_pitch(const Frame& f, const glm::vec3& aim,
                                     std::optional<glm::vec3> along = std::nullopt) const;
     FollowAssist assist_follow(const glm::vec3& feet, const glm::vec3& target_feet, bool clear_line, double now);
@@ -258,6 +265,10 @@ private:
     // and MQ2MoveUtils, which move by the forward key, do with Allow Auto Stand on; asked at most once a second, so
     // a stand the game refuses (mesmerized) is not sent every frame.
     nav::SteerOutput stand_up(const Frame& f);
+    // What a walk's step (walk_frame) adds for the body it steers: swimming, the look pitch, and straight over or
+    // under the next point (SteerOutput::over_point) up or down on the spot; levitating, the move-down key while the
+    // path is well under the feet (kNavSink).
+    void steer_body(const Frame& f, nav::SteerOutput& out) const;
     bool afollow_current() const; // the spawn followed is still the one given, in this zone
     float afollow_left(const glm::vec3& feet) const; // the trail's flat length from the feet, and the gap to the spawn
     bool doors_on() const { return options_.open_doors && !goal_.no_doors; }

@@ -192,7 +192,7 @@ void M2EmitterRun::emit(float dt, const glm::mat4& to_world, const glm::vec3& fr
 }
 
 void M2EmitterRun::update(float dt, std::size_t sequence, std::uint32_t time, std::uint32_t global_time,
-                          const glm::mat4& emitter_to_world) {
+                          const glm::mat4& emitter_to_world, const SequenceBlend* blend) {
     if (dt <= 0.0f) return;
     const M2ParticleEmitter& e = *emitter_;
     const M2Model& m = *model_;
@@ -200,7 +200,7 @@ void M2EmitterRun::update(float dt, std::size_t sequence, std::uint32_t time, st
     // whose value is not a finite number (some converted models store NaN), where the client would place its
     // particles nowhere.
     auto take = [&](const M2Track<float>& t, float& value) {
-        const float v = m2_sample(t, m, sequence, time, global_time, value);
+        const float v = m2_sample(t, m, sequence, time, global_time, value, blend);
         if (std::isfinite(v)) value = v;
     };
     visible_ = emitting_ && m2_sample(e.visibility, m, sequence, time, global_time, 1.0f) != 0.0f;
@@ -388,13 +388,13 @@ M2RibbonEdge M2RibbonRun::edge_at(float t) const {
 }
 
 void M2RibbonRun::update(float dt, std::size_t sequence, std::uint32_t time, std::uint32_t global_time,
-                         const glm::mat4& ribbon_to_world) {
+                         const glm::mat4& ribbon_to_world, const SequenceBlend* from) {
     const M2Ribbon& r = *ribbon_;
     // The tracks (CM2Model::AnimateMT): a track without keys keeps the value it had.
-    color_ = m2_sample(r.color, *model_, sequence, time, global_time, color_);
-    alpha_ = m2_sample(r.alpha, *model_, sequence, time, global_time, alpha_);
-    above_ = m2_sample(r.height_above, *model_, sequence, time, global_time, above_);
-    below_ = m2_sample(r.height_below, *model_, sequence, time, global_time, below_);
+    color_ = m2_sample(r.color, *model_, sequence, time, global_time, color_, from);
+    alpha_ = m2_sample(r.alpha, *model_, sequence, time, global_time, alpha_, from);
+    above_ = m2_sample(r.height_above, *model_, sequence, time, global_time, above_, from);
+    below_ = m2_sample(r.height_below, *model_, sequence, time, global_time, below_, from);
     const float slot = m2_sample(r.texture_slot, *model_, sequence, time, global_time, static_cast<float>(slot_));
     if (std::isfinite(slot) && slot >= 0.0f && static_cast<std::uint32_t>(slot) != slot_)
         set_slot(static_cast<std::uint32_t>(slot));

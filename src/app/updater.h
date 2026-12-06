@@ -47,6 +47,8 @@ bool launcher_manages_updates();
 // The add-on index's address and its independent trust key (core/addon_index.h).
 std::string default_addon_index();
 std::optional<Ed25519PublicKey> addon_index_key();
+// The server index's address (CMake HAILSTONE_SERVER_INDEX, core/server_index.h; "" none), signed with the index key.
+std::string default_server_index();
 // Hailstone's page (CMake HAILSTONE_PROJECT_PAGE), which the login screen links to.
 std::string default_project_page();
 

@@ -16,6 +16,7 @@ void PathFollower::start(std::vector<glm::vec3> points, float arrive, bool check
     stuck_ = false;
     arrive_ = std::max(arrive, 0.5f);
     arrive_height_ = -1.0f;
+    have_yaw_ = false;
     failure_.clear();
     replace(std::move(points), check_height);
 }
@@ -42,6 +43,7 @@ void PathFollower::stop() {
     points_.clear();
     next_ = 0;
     stuck_ = false;
+    have_yaw_ = false;
 }
 
 void PathFollower::forgive(double now) {
@@ -145,8 +147,25 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
         stuck_ = false;
     }
     out.active = true;
-    out.yaw = std::atan2(target.y - feet.y, target.x - feet.x);
     out.forward = true;
+    // Straight over or under the feet (within reach across, out of reach in height: a drop's landing, the top of a
+    // column of water, a floor the character fell off): the heading it had is kept. Aimed at the point, it turned
+    // about with every step taken across it. Forward goes on a little past the point (a ledge is walked off), then
+    // ends: there is nothing further that way.
+    const bool last = next_ + 1 == points_.size();
+    const bool over = tune_.hold_over_point && d <= tune_.corner_reach &&
+                      !within(target, last ? end_reach : tune_.vertical_reach);
+    if (!over || !have_yaw_) {
+        yaw_ = std::atan2(target.y - feet.y, target.x - feet.x);
+        have_yaw_ = true;
+    }
+    out.yaw = yaw_;
+    if (over) {
+        const float to_go = (target.x - feet.x) * std::cos(yaw_) + (target.y - feet.y) * std::sin(yaw_);
+        out.over_point = true;
+        out.beside_point = to_go <= 0.0f;
+        out.forward = to_go > -tune_.over_point_past;
+    }
 
     if (now < unstick_until_) {
         out.strafe = unstick_side_;

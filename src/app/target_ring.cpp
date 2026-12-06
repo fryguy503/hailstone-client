@@ -1,64 +1,97 @@
-// ClientApp: the 3D target indicator, the ring at the current target's feet (game/target_indicator.h).
+// ClientApp: the 3D rings at the personal and raid assist targets' feet (game/target_indicator.h).
 
 #include "app/client_app_internal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <span>
 
 #include "core/ini_file.h"
 #include "game/coords.h"
 
 namespace hailstone::app::client_internal {
 
-bool ClientApp::target_ring_shown() const {
+std::array<std::uint32_t, 3> ClientApp::raid_assist_ring_targets() const {
+    if (!conn_->raid().active) return {};
+    auto targets = game::raid_assist_ring_targets(conn_->world(), conn_->leadership().assist_targets);
+    for (auto& id : targets)
+        if (market_hidden_.contains(id)) id = 0;
+    return targets;
+}
+
+bool ClientApp::target_rings_shown() const {
     if (!conn_ || !conn_->client_option(game::ClientOption::ShowTargetRing)) return false;
     const auto& world = conn_->world();
-    return world.target_id && world.spawns.contains(world.target_id);
+    if (world.target_id && world.spawns.contains(world.target_id)) return true;
+    return std::ranges::any_of(raid_assist_ring_targets(), [](auto id) { return id != 0; });
 }
 
 void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane,
                                  bool modern, double seconds) {
     const double dt = ring_last_seconds_ >= 0.0 ? std::clamp(seconds - ring_last_seconds_, 0.0, 0.25) : 0.0;
     ring_last_seconds_ = seconds;
-    // TargetIndicator_Update @0x5c5650 → TargetIndicator_UpdateTargetRing @0x5c5250: hidden without a target or
-    // with the indicator off (Show3dTargetIndicator, TargetIndicator +0); otherwise the section of the target's
-    // con, hidden for con 0.
-    auto hide = [this] { ring_target_ = 0; };
-    if (!target_ring_shown()) return hide();
-    const game::Spawn& s = conn_->world().spawns.at(conn_->world().target_id);
-    auto section = game::target_ring_section(game::con_level(s, conn_->player_status().level, conn_->pvp_rules()));
-    if (!section) return hide();
-    // Hailstone: the player's colour and opacity over the ini's (Options > Display "Target Ring").
-    const game::TargetRingStyle style =
-        game::apply_ring_colors(target_indicator().styles[static_cast<std::size_t>(*section)], *section, ring_colors_);
-
-    bool has_actor = actor_renderer_ && actor_renderer_->model_for(s);
-    float radius = game::target_ring_radius(s.heights.avatar_height, s.heights.model_scale, has_actor);
-    // Hailstone, a deliberate difference: the player's Max Size, off by default (game::cap_ring_radius).
-    radius = game::cap_ring_radius(radius, ring_max_size_);
-    glm::vec3 base = s.display_valid ? s.display_position : s.position;
-    glm::vec3 feet = base - glm::vec3(0, 0, s.heights.avatar_height);
-
-    // Drawn this client's way (render/target_ring_renderer.h); the look is Hailstone's (game::target_ring_look).
-    if (s.id != ring_target_) {
-        ring_target_ = s.id;
-        ring_target_since_ = seconds;
+    if (!conn_ || !conn_->client_option(game::ClientOption::ShowTargetRing)) {
+        ring_target_ = 0;
+        return;
     }
-    const bool attacking = conn_->auto_attack();
-    ring_spin_ = static_cast<float>(std::fmod(
-        ring_spin_ + game::target_ring_spin_rate(attacking, ring_cues_) * dt, static_cast<double>(glm::two_pi<float>())));
-    game::TargetRingLook look = game::target_ring_look(radius, seconds, seconds - ring_target_since_, attacking, ring_cues_);
+
+    const auto& world = conn_->world();
+    auto ring_at = [&](const game::Spawn& spawn) {
+        render::TargetRing ring;
+        const bool has_actor = actor_renderer_ && actor_renderer_->model_for(spawn);
+        ring.radius = game::cap_ring_radius(
+            game::target_ring_radius(spawn.heights.avatar_height, spawn.heights.model_scale, has_actor), ring_max_size_);
+        const glm::vec3 base = spawn.display_valid ? spawn.display_position : spawn.position;
+        ring.feet = base - glm::vec3(0, 0, spawn.heights.avatar_height);
+        ring.facing = game::heading_to_yaw(spawn.display_valid ? spawn.display_heading : spawn.heading);
+        ring.xray = ring_xray_ ? 0.2f : 0.0f;
+        ring.glow = game::target_ring_core_boost(ring_colors_.glow);
+        return ring;
+    };
+
+    std::array<render::TargetRing, render::TargetRingRenderer::kMaxRings> rings;
+    std::size_t count = 0;
+    // TargetIndicator_UpdateTargetRing @0x5c5250 selects the con style of the personal target and hides on con 0.
+    if (const auto target = world.spawns.find(world.target_id); world.target_id && target != world.spawns.end()) {
+        const auto& spawn = target->second;
+        if (const auto section = game::target_ring_section(
+                game::con_level(spawn, conn_->player_status().level, conn_->pvp_rules()))) {
+            auto ring = ring_at(spawn);
+            const auto style = game::apply_ring_colors(target_indicator().styles[static_cast<std::size_t>(*section)],
+                                                       *section, ring_colors_);
+            if (spawn.id != ring_target_) {
+                ring_target_ = spawn.id;
+                ring_target_since_ = seconds;
+            }
+            const bool attacking = conn_->auto_attack();
+            ring_spin_ = static_cast<float>(std::fmod(ring_spin_ + game::target_ring_spin_rate(attacking, ring_cues_) * dt,
+                                                     static_cast<double>(glm::two_pi<float>())));
+            const auto look = game::target_ring_look(ring.radius, seconds, seconds - ring_target_since_, attacking,
+                                                     ring_cues_);
+            ring.color = glm::vec4(style.red, style.green, style.blue, style.alpha) / 255.0f;
+            ring.width = look.width;
+            ring.spin = ring_spin_;
+            ring.pulse = look.pulse;
+            ring.flash = look.flash;
+            rings[count++] = ring;
+        }
+    }
+    if (count == 0) ring_target_ = 0;
+
+    // RoF2's TargetIndicator_Update @0x5c5650 updates the assist marker separately from the personal selection.
+    // Hailstone draws each distinct raid target, with a steady inner band that fits inside the personal con ring.
+    for (const auto id : raid_assist_ring_targets()) {
+        if (!id) continue;
+        auto ring = ring_at(world.spawns.at(id));
+        const float width = game::target_ring_width(ring.radius);
+        ring.radius -= 4.0f * width;
+        ring.width = 0.75f * width;
+        ring.color = glm::vec4(0.18f, 0.95f, 1.0f, 0.9f);
+        rings[count++] = ring;
+    }
+    if (count == 0) return;
 
     if (!target_ring_renderer_) target_ring_renderer_ = std::make_unique<render::TargetRingRenderer>(vk_, shader_dir_);
-
-    render::TargetRing ring;
-    ring.feet = feet;
-    ring.radius = radius;
-    ring.color = glm::vec4(style.red, style.green, style.blue, style.alpha) / 255.0f;
-    ring.width = look.width;
-    ring.spin = ring_spin_;
-    ring.facing = game::heading_to_yaw(s.display_valid ? s.display_heading : s.heading);
-    ring.pulse = look.pulse;
-    ring.flash = look.flash;
-    ring.xray = ring_xray_ ? 0.2f : 0.0f;
-    ring.glow = game::target_ring_core_boost(ring_colors_.glow);
     render::TargetRingView view;
     view.view_proj = view_proj;
     view.camera = camera_.position;
@@ -67,7 +100,7 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
     view.far_plane = far_plane;
     view.haze = modern ? frame_lighting_.haze : glm::vec4(0.0f);
     view.seconds = seconds;
-    target_ring_renderer_->draw(frame, view, ring);
+    target_ring_renderer_->draw(frame, view, std::span(rings).first(count));
 }
 
 const game::TargetIndicatorSettings& ClientApp::target_indicator() const {

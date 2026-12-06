@@ -334,11 +334,19 @@ local function toolbar(x, y, w, s)
     fx = fx + 8 * s
     ui.SetCursorPos(fx - wx, y - wy + 2 * s)
     ui.SetNextItemWidth(130 * s)
-    if ui.BeginCombo("##class", name) then
+    local color = T.ClassColor(cls)
+    if color then ui.PushStyleColor(ui.Col.Text, color[1], color[2], color[3], 1) end
+    local open = ui.BeginCombo("##class", name)
+    if color then ui.PopStyleColor(1) end
+    if open then
       if ui.Selectable("All classes", cls == 0) then setSetting("class", 0) end
       if ui.Selectable("Shared", cls == -1) then setSetting("class", -1) end
       for _, c in ipairs(st.classes) do
-        if ui.Selectable(c.name, c.id == cls) then setSetting("class", c.id) end
+        color = T.ClassColor(c.id)
+        if color then ui.PushStyleColor(ui.Col.Text, color[1], color[2], color[3], 1) end
+        local clicked = ui.Selectable(c.name, c.id == cls)
+        if color then ui.PopStyleColor(1) end
+        if clicked then setSetting("class", c.id) end
       end
       ui.EndCombo()
     end
@@ -393,7 +401,9 @@ local function listView(rows, groups, x, y, w, h, s)
       header = g
       local px, py = ui.GetCursorScreenPos()
       ui.Dummy(cw, HEAD_H * s)
-      T.Text(px + 4 * s, py + 6 * s, g:upper(), C.faint, T.font.tiny)
+      local _, classId
+      if cfg.sort == "Class" then _, classId = classOf(e) end
+      T.Text(px + 4 * s, py + 6 * s, g:upper(), T.ClassColor(classId) or C.faint, T.font.tiny)
       ui.DrawLine(px, py + HEAD_H * s - 3 * s, px + cw, py + HEAD_H * s - 3 * s, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
     end
     local px, py = ui.GetCursorScreenPos()
@@ -467,7 +477,8 @@ local function detailsPane(x, y, w, h, s)
   if e.level > 0 then sub = sub .. "  \xC2\xB7  level " .. e.level end
   T.Text(x + 62 * s, y + th + 6 * s, T.Fit(sub, w - 62 * s, T.font.small), C.muted, T.font.small)
   if multiclass() then
-    T.Text(x + 62 * s, y + th + 22 * s, classOf(e), C.faint, T.font.small)
+    local class, id = classOf(e)
+    T.Text(x + 62 * s, y + th + 22 * s, class, T.ClassColor(id) or C.faint, T.font.small)
   end
   -- the numbers in tiles
   local ty = y + 64 * s

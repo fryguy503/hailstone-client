@@ -255,6 +255,39 @@ TEST_CASE("Actor lava retains its primary-alpha blend and bump-lit secondary") {
                       (primary + secondary * 1.5f) * 0.5f) < 1e-6f);
 }
 
+namespace actor_lava_test {
+using glm::vec2;
+using glm::vec3;
+using glm::vec4;
+using glm::abs;
+using glm::clamp;
+using glm::mix;
+#include "../shaders/actor_lava.glsl"
+}
+
+TEST_CASE("Actor Lava2 gives the molten diffuse and normal independent UV offsets") {
+    using namespace actor_lava_test;
+    const vec2 uv(0.25f, 0.5f);
+    const vec4 slide(0.125f, 0.25f, -0.25f, 0.125f);
+    CHECK(actor_lava2_uvs(uv, slide, 0.0f) == vec4(uv, uv));
+    CHECK(actor_lava2_uvs(uv, slide, 2.0f) == vec4(0.5f, 1.0f, -0.25f, 0.75f));
+}
+
+TEST_CASE("Actor Lava2 mixes stationary crust with independently lit molten color") {
+    using namespace actor_lava_test;
+    const vec3 body(0.125f, 0.125f, 0.125f), molten(0.75f, 0.25f, 0.0f);
+    CHECK(actor_lava2_color(body, molten, 1.0f, 2.0f) == body);
+    CHECK(actor_lava2_color(body, molten, 0.0f, 2.0f) == 2.0f * molten);
+    CHECK(actor_lava2_color(body, molten, 0.25f, 1.5f) == 0.25f * body + 1.125f * molten);
+
+    const vec3 flat(0.0f, 0.0f, 1.0f), back_light(0.0f, 0.0f, -1.0f), side_light(1.0f, 0.0f, 0.0f);
+    CHECK(glm::length(actor_lava2_normal(vec2(0.5f)) - flat) < 1e-6f);
+    CHECK(actor_lava2_light(flat, back_light) > 1.0f);
+    CHECK(actor_lava2_light(flat, side_light) > 0.0f);
+    CHECK(actor_lava2_light(actor_lava2_normal(vec2(1.0f, 0.5f)), side_light) >
+          actor_lava2_light(actor_lava2_normal(vec2(0.0f, 0.5f)), side_light));
+}
+
 TEST_CASE("EQG glow: an authored mask emits in darkness, with HDR headroom only in modern lighting") {
     using namespace zone_surface_test;
     const glm::vec3 albedo(0.4f, 0.8f, 1.0f);
@@ -1340,7 +1373,7 @@ TEST_CASE("ao visibility: open, shaded and closed stay within [0, 1]") {
     CHECK(ao_kernel_test::ao_visibility(12.0f, 4.0f, 12.0f) == 0.0f);
 }
 
-TEST_CASE("actor surfaces: Lava2 draws as Lava, and lava keeps its second layer over a coverage map") {
+TEST_CASE("actor surfaces: both lava classes keep their second layer over a coverage map") {
     using assets::EqgShader;
     CHECK(render::actor_lava_surface(EqgShader::Lava));
     CHECK(render::actor_lava_surface(EqgShader::Lava2));

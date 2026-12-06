@@ -4,6 +4,8 @@
 #include <iterator>
 #include <set>
 
+#include "assets/actor_model_hooks.h"
+
 namespace hailstone::game {
 
 namespace {
@@ -38,11 +40,27 @@ const RaceModel* exact(std::uint16_t race, std::uint8_t gender) {
 
 } // namespace
 
-const RaceModel* find_race_model(std::uint16_t race, std::uint8_t gender) {
+namespace {
+
+const RaceModel* any_gender(std::uint16_t race, std::uint8_t gender) {
     if (const auto* m = exact(race, gender)) return m;
     for (std::uint8_t g : {std::uint8_t{2}, std::uint8_t{0}, std::uint8_t{1}})
         if (const auto* m = exact(race, g)) return m;
     return nullptr;
+}
+
+} // namespace
+
+const RaceModel* find_race_model(std::uint16_t race, std::uint8_t gender) {
+    if (const auto* m = any_gender(race, gender)) return m;
+    const std::uint32_t like = rules_race(race);
+    return like != race ? any_gender(static_cast<std::uint16_t>(like), gender) : nullptr;
+}
+
+std::uint32_t rules_race(std::uint32_t race) {
+    if (race > 0xffff || any_gender(static_cast<std::uint16_t>(race), 2)) return race;
+    const std::uint32_t like = assets::extra_race_like(race);
+    return like != 0 && like <= 0xffff && any_gender(static_cast<std::uint16_t>(like), 2) ? like : race;
 }
 
 std::string animation_source(std::string_view code, bool tunic_point) {
@@ -94,6 +112,7 @@ const RaceModel* find_model_code(std::string_view code) {
 }
 
 bool is_mount_race(std::int32_t race) {
+    if (race > 0) race = static_cast<std::int32_t>(rules_race(static_cast<std::uint32_t>(race)));
     switch (race) {
     case 216: case 472: case 492: case 517: case 582: case 583: case 584: case 594: case 597: case 598: case 623:
     case 625: case 631: case 652: case 654: case 655: case 656: case 657: case 671: case 672: case 673: case 674:

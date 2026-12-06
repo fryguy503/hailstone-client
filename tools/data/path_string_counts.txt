@@ -1,7 +1,6 @@
 # path::string() and generic_string() calls per file (tools/check_path_strings.py): `<count> <file>` per line.
 # Counts only go down (tools/check_path_strings.py --update lowers them). New code uses core/path_utf8.h.
 2 src/app/actions_ui.cpp
-2 src/app/actions_ui_sets.cpp
 19 src/app/addon_install.cpp
 7 src/app/addon_manager.cpp
 3 src/app/automation.cpp
@@ -41,8 +40,8 @@
 12 src/mq/lua_mq.cpp
 3 src/nav/zone_nav.cpp
 1 src/net/game_connection_bank.cpp
-5 src/net/game_connection_social.cpp
-6 src/net/server_files.cpp
+3 src/net/game_connection_social.cpp
+5 src/net/server_files.cpp
 2 src/platform/crash_log.cpp
 9 src/platform/mapped_file.cpp
 2 src/platform/open_folder.cpp

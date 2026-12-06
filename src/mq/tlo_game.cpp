@@ -2403,6 +2403,20 @@ void register_e3_members2() {
         return V::nil();
     };
     add(g.pet, "Buff", [pet_buff](const Context& c, const Value&, std::string_view index) { return pet_buff(c, index); });
+    // The spawn the pet is attacking (OP_PetHoTT), known only for the focused pet. The original keeps it as the pet's
+    // follow link (+0xe40), set by OP_PetHoTT and cleared when that spawn is removed, so a gone spawn counts as none.
+    auto pet_target = [](const Context& c, const Value& v) -> const game::Spawn* {
+        if (!c.conn) return nullptr;
+        const auto& p = c.conn->pets();
+        if (!p.pet_target || p.focused != v.i) return nullptr;
+        return spawn_of(c, p.pet_target);
+    };
+    // Target: that spawn, NULL when none.
+    add(g.pet, "Target", [pet_target](const Context& c, const Value& v, std::string_view) { return spawn_value(pet_target(c, v)); });
+    // Combat: TRUE while the pet has a target (MQ reads the same follow link as Target).
+    add(g.pet, "Combat", [pet_target](const Context& c, const Value& v, std::string_view) {
+        return V::boolean(pet_target(c, v) != nullptr);
+    });
     // BuffDuration[n|name]: the time left on that pet buff; NULL for none or a permanent one.
     add(g.pet, "BuffDuration", [pet_buff](const Context& c, const Value&, std::string_view index) -> V {
         V b = pet_buff(c, index);

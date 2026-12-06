@@ -290,6 +290,7 @@ TEST_CASE("item serialization: evolving block and ornament names") {
     bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(at), bytes.begin() + static_cast<std::ptrdiff_t>(at + 2));
     std::vector<std::uint8_t> orn = {'I', 'T', '9', '9', 0, 'I', 'T', '9', '9', 0};
     bytes.insert(bytes.begin() + static_cast<std::ptrdiff_t>(at), orn.begin(), orn.end());
+    put32(bytes, at + orn.size(), 772); // ItemSerializationHeaderFinish starts with ornamentIcon.
     std::vector<std::uint8_t> pkt;
     append_u32(pkt, kItemPacketTrade);
     append(pkt, bytes);
@@ -301,6 +302,8 @@ TEST_CASE("item serialization: evolving block and ornament names") {
     CHECK(ip->item.evolving.activated == 1);
     CHECK(ip->item.ornament_main == "IT99");
     CHECK(ip->item.ornament_off == "IT99");
+    CHECK(ip->item.ornament_icon == 772);
+    CHECK(ip->item.icon == h.icon);
     CHECK(ip->item.name == "Short Sword");
     CHECK(bytes_of(encode_item_packet(false, *ip)) == pkt);
     CHECK(encode_item_packet(true, *ip).opcode == to_wire(Op::ItemLinkResponse));

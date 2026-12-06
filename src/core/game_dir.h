@@ -76,6 +76,15 @@ public:
     // Which of the overlay's files count (a normalized relative name; empty: all), for a server that uses only its
     // own files there (net::server_asset_filter). Rebuilds the merged view; no rescan.
     void set_overlay_filter(PreferRule keep);
+    // Files of the overlay kept where the layers below have them: a server's file found byte for byte in the asset
+    // folder is not downloaded again (net::ServerFileSync, docs/layout.md "Server files"). Each counts as the
+    // overlay's (from_overlay, set_overlay_filter) and is read from `path`; a file of the overlay folder of the same
+    // name comes first. Kept across rescan() and set_overlay(); they count only while an overlay is set.
+    struct OverlayLink {
+        std::string relative; // the name in the overlay, '/' separated
+        std::filesystem::path path;
+    };
+    void set_overlay_links(std::vector<OverlayLink> links);
     // Walks every layer again, to see files added or removed since.
     void rescan();
 
@@ -84,6 +93,8 @@ public:
     bool exists(std::string_view relative) const { return find(relative).has_value(); }
     // The same lookup in the base folder only, ignoring the overlay (for example the install's own defaults).
     std::optional<std::filesystem::path> find_base(std::string_view relative) const;
+    // The file the layers below the overlay give: what a server's file of that name would replace.
+    std::optional<std::filesystem::path> find_below_overlay(std::string_view relative) const;
     // True when `relative` is found and comes from the overlay.
     bool from_overlay(std::string_view relative) const;
     // True when `relative` is found and comes from the classic folder.
@@ -129,6 +140,7 @@ private:
     std::shared_ptr<const Index> classic_index_;
     PreferRule classic_prefer_;
     PreferRule overlay_keep_;
+    std::vector<OverlayLink> overlay_links_;
     std::shared_ptr<const Index> index_; // the merged view, never null
 };
 

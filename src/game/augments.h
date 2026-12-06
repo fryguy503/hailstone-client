@@ -111,6 +111,8 @@ std::uint32_t aug_restriction_string_id(std::uint32_t restriction);
 // Whether the item's first ornament socket (types 20, 21) holds an augment whose stats are disabled
 // (ItemBase_HasDisabledOrnamentAug @0x7b2ea0).
 bool has_disabled_ornament(const net::Item& item);
+// The icon a window draws for an item instance (ItemBase::GetImageNum @0x7b2fb0).
+std::uint32_t item_icon(const net::Item& item);
 struct WornLook {
     std::uint32_t material = 0, hero_forge = 0, tint = 0;
 };
@@ -223,10 +225,11 @@ AugmentRequest destroy_augment_request(const net::Item& window_item, int socket,
 // with something on the cursor → swap.
 AugmentRequest augment_socket_click(const net::Item& window_item, int socket, const AugmentContext& ctx);
 
-// The socket's context menu (sub_006a01b0 @006a01b0): only for a possessions item (Location 0) that resolves and
-// holds an augment in the socket. Rows: the augment's name (id 1, 0xFF00FF00, disabled), then 5470 Remove (100) with
-// an empty cursor or 5483 Swap (0x65) with something on it (0xFF8AA3FF), then 5471 Destroy (0x66, 0xFFC08080) when
-// the augment has a SolventItemID.
+// The context menu only acts on the displayed augment while it still occupies that socket on the player's item.
+const net::Item* augment_socket_menu_item(const net::Item& window_item, int socket, const AugmentContext& ctx);
+
+// The socket's context menu (sub_006a01b0 @006a01b0): name, Remove with an empty cursor or Swap with something
+// on it, then Destroy. EQEmu accepts Destroy for occupied sockets regardless of their solvent requirement.
 struct AugmentMenuRow {
     std::string text;
     std::uint32_t id = 0;

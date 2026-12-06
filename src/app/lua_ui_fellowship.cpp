@@ -120,6 +120,7 @@ public:
                              online ? game::zone_long_name(m.zone_id) : "Offline", online ? "Online" : last_on(m.last_seen),
                              m.capped ? "Capped" : m.sharing ? "On" : "Off"};
                 row.color = online ? Rgb{1, 1, 1} : argb_to_rgb(0xffc0c0c0);
+                row.cell_colors = {std::nullopt, std::nullopt, class_rgb(host, m.class_)};
                 members_.rows.push_back(std::move(row));
                 member_ids_.push_back(m.character_id);
             }

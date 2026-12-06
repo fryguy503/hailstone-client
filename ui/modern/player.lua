@@ -56,7 +56,7 @@ end
 
 -- The class label (one class a line on a multiclass server) as a list, its names joined, their short names joined
 -- and the hover text; kept while the label reads the same.
-local classLabel, classList, classFull, classShort, classTip = nil, {}, "", "", ""
+local classLabel, classList, shortList, classFull, classShort, classTip = nil, {}, {}, "", "", ""
 local function classes()
   local label = API.character.Label(3) or ""
   if label ~= classLabel then
@@ -70,10 +70,25 @@ local function classes()
     end
     local short = {}
     for i, c in ipairs(list) do short[i] = shortName(c) end
-    classList, classFull, classShort = list, table.concat(list, " / "), table.concat(short, " / ")
+    classList, shortList = list, short
+    classFull, classShort = table.concat(list, " / "), table.concat(short, " / ")
     classTip = table.concat(list, "\n")
   end
   return classList, classFull, classShort, classTip
+end
+
+local function classLine(x, y, text, align, firstColor)
+  local parts = text == classFull and classList or text == classShort and shortList
+  if not parts or #parts < 2 then
+    T.Text(x, y, text, firstColor, T.font.small, align)
+    return
+  end
+  local width = T.TextSize(text, T.font.small)
+  if align == "right" then x = x - width elseif align == "center" then x = x - width / 2 end
+  for i, name in ipairs(parts) do
+    if i > 1 then x = x + T.Text(x, y, " / ", C.muted, T.font.small) end
+    x = x + T.Text(x, y, name, (i == 1 and firstColor) or social.ClassColor(classList[i]), T.font.small)
+  end
 end
 
 -- The health bar's "hp / max" text, kept while the two labels read the same.
@@ -332,11 +347,10 @@ local function hitCustomVitals(cfg, id, bx, by, s, caption, current, maximum)
   end
 end
 
-local function drawCustomVitals(cfg, x, y, s, pad, name, firstClass, classStatus)
+local function drawCustomVitals(cfg, x, y, s, pad, name, classStatus)
   local bx = x + pad + (frame.badge and 52 * s or 0)
   local by = y + pad + frame.headerHeight * s
   customUnit.name = cfg.showHeader ~= false and cfg.showName ~= false and name or nil
-  customUnit.classColor = social.ClassColor(firstClass)
   customUnit.status = cfg.showHeader and cfg.showClass and classStatus or nil
   UF.Draw(cfg, frame.vitals, bx, by, s, "player", customUnit)
   -- Register the health anchor first so the insets can own their hover targets.
@@ -407,8 +421,9 @@ local function body(x, y, w, h, s)
   local iconSize, iconGap = 16 * s, 3 * s
   local iconW = roles.Width(mask, iconSize, iconGap)
   local list, full, short, tip = classes()
+  local classColor = list[1] and social.ClassColor(list[1]) or C.muted
   if cfg then
-    customUnit.classColor = social.ClassColor(list[1])
+    customUnit.classColor = classColor
     nameColor = UF.NameColor(cfg, customUnit) or nameColor
   end
   local headerText, headerW = "", 0
@@ -445,14 +460,14 @@ local function body(x, y, w, h, s)
   if not cfg or frame.classRow then
     local tx, align = bx0, "left"
     if cfg then tx, align = UF.TextAnchor(cfg.statusAnchor, bx0, bx1 - bx0) end
-    T.Text(tx, cy0, text, C.muted, T.font.small, align)
+    classLine(tx, cy0, text, align, classColor)
     if (not cfg or cfg.tooltip ~= false) and #list > 0 and ui.IsMouseHoveringRect(bx0, cy0, bx1, cy0 + ch)
         and ui.IsWindowHovered() then ui.SetTooltip(tip) end
   end
 
   local by
   if cfg then
-    by = drawCustomVitals(cfg, x, y, s, pad, name, list[1], full)
+    by = drawCustomVitals(cfg, x, y, s, pad, name, full)
   else
     by = cy0 + ch + 3 * s
     local hp, maxHp = API.character.Label(17), API.character.Label(18)

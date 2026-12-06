@@ -452,16 +452,18 @@ function M.field(F, win, child, label, w, h, opts)
 end
 
 -- A drop-down of the stock window as a button w x h at the cursor: its label and choice; A shows its choices.
-function M.combo(F, win, child, label, w, h)
+-- color(index) optionally colours a choice (1-based).
+function M.combo(F, win, child, label, w, h, color)
   local id = "##c" .. win .. child
   focusBack(F, id)
   local choices, chosen = API.windows.ComboInfo(win, child)
   choices = choices or {}
-  local clicked, focused = T.button(id, label, w, h, { sub = choices[(chosen or 0) + 1] or "-", align = 0,
-    disabled = #choices == 0 or not enabled(win, child) }, pad)
+  local index = (chosen or 0) + 1
+  local clicked, focused = T.button(id, label, w, h, { sub = choices[index] or "-", align = 0,
+    subColor = color and color(index), disabled = #choices == 0 or not enabled(win, child) }, pad)
   if clicked then
     F.pick = { win = win, child = child, label = label, choices = choices, chosen = chosen or 0, id = id,
-      state = { offset = 0 }, at = ui.GetFrameCount() }
+      state = { offset = 0 }, at = ui.GetFrameCount(), color = color }
   end
   return clicked, focused
 end
@@ -516,7 +518,7 @@ function M.modal(F, x0, y0, x1, y1)
     end
     local current = i == p.chosen
     local clicked, focused = T.button("##pick" .. i, p.choices[i + 1] or "", bw, bh,
-      { primary = current, align = 0 }, pad)
+      { primary = current, align = 0, color = p.color and p.color(i + 1) }, pad)
     if focused then
       -- past the shown ones: the next page
       if k == math.min(fits, n - first) - 1 and i < n - 1 and pad.menuPressed("down") then

@@ -41,6 +41,18 @@ std::optional<int> target_ring_section(Con con) {
     }
 }
 
+std::array<std::uint32_t, 3> raid_assist_ring_targets(const WorldState& world,
+                                                    const std::array<std::uint32_t, 4>& assist_targets) {
+    std::array<std::uint32_t, 3> targets{};
+    for (std::size_t slot = 0; slot < targets.size(); ++slot) {
+        const auto id = assist_targets[slot + 1];
+        if (!id || std::ranges::find(targets, id) != targets.end()) continue;
+        const auto spawn = world.spawns.find(id);
+        if (spawn != world.spawns.end() && !spawn->second.is_corpse) targets[slot] = id;
+    }
+    return targets;
+}
+
 float target_ring_radius(float avatar_height, float actor_scale, bool has_actor) {
     float r = has_actor ? avatar_height * actor_scale : avatar_height;
     return std::max(r, 2.0f);

@@ -2,7 +2,7 @@
 -- type, the drop-down that sets it (the game enables it for the raid leader; picking a type is the window's own
 -- choice, which sends it), the looters as the game lists them (the leader, then the group leaders or the looters
 -- set from the raid window's Add / Remove Looter, or the entire raid), and the sixteen class buttons: each opens
--- the colour picker, and the colour picked is that class's in the raid window (kept in the UI ini).
+-- the colour picker, and the colour picked is shared across class displays (kept in the UI ini).
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
@@ -61,7 +61,7 @@ local function drawWindow(x, y, w, h, s)
     W.List(WINDOW, "RAIDOPTIONS_LooterList", 0, -classH, { columns = { [1] = { "", 0 } } })
   end
   -- the class colours: four buttons a row, each in its colour; a click opens the colour picker
-  W.Heading("Class colours in the raid window")
+  W.Heading("Class colors")
   local aw = ui.GetContentRegionAvail()
   local bw = (aw - 3 * 6 * s) / 4
   for i = 0, 15 do

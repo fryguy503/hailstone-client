@@ -1192,6 +1192,88 @@ TEST_CASE("Scrolling held surfaces keep distinct authored UV velocities when the
     CHECK(mesh.parts[0].material != mesh.parts[1].material);
 }
 
+TEST_CASE("Lava2 textures and slide rates survive loading and dressing an EQG actor body") {
+    ByteWriter strings, material;
+    auto str = [&](std::string_view value) {
+        const auto offset = static_cast<std::uint32_t>(strings.size());
+        strings.fixed_string(value, value.size() + 1);
+        return offset;
+    };
+    material.le<std::uint32_t>(0);
+    material.le(str("Fixture"));
+    material.le(str("Opaque_MaxSMLava2.fx"));
+    material.le<std::uint32_t>(10);
+    for (const auto& [key, value] : std::array{
+             std::pair{"e_TextureDiffuse0", "CRUST_C.DDS"}, std::pair{"e_TextureNormal0", "CRUST_N.DDS"},
+             std::pair{"e_TextureDiffuse1", "FLOW_C.DDS"}, std::pair{"e_TextureNormal1", "FLOW_N.DDS"},
+             std::pair{"e_TextureEnvironment0", "UNUSED_E.DDS"}}) {
+        material.le(str(key));
+        material.le<std::uint32_t>(2);
+        material.le(str(value));
+    }
+    for (const auto& [key, value] : std::array{
+             std::pair{"e_fSlide1X", 0.25f}, std::pair{"e_fSlide1Y", -0.5f}, std::pair{"e_fSlide2X", 0.75f},
+             std::pair{"e_fSlide2Y", 0.125f}, std::pair{"e_fShininess0", 12.0f}}) {
+        material.le(str(key));
+        material.le<std::uint32_t>(0);
+        material.f32(value);
+    }
+    const auto root = str("ROOT");
+    ByteWriter mesh;
+    mesh.fixed_string("EQGM", 4);
+    for (std::uint32_t value : {1u, static_cast<std::uint32_t>(strings.size()), 1u, 3u, 1u, 1u}) mesh.le(value);
+    mesh.bytes(strings.data());
+    mesh.bytes(material.data());
+    for (const glm::vec2 position : {glm::vec2(0, 0), glm::vec2(1, 0), glm::vec2(0, 1)})
+        for (float value : {position.x, position.y, 0.0f, 0.0f, 0.0f, 1.0f, position.x, position.y}) mesh.f32(value);
+    for (std::uint32_t value : {0u, 1u, 2u, 0u, 0u}) mesh.le(value);
+    mesh.le(root);
+    mesh.le<std::int32_t>(-1);
+    mesh.le<std::uint32_t>(0);
+    mesh.le<std::int32_t>(-1);
+    for (float value : {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f}) mesh.f32(value);
+    for (int i = 0; i < 3; ++i) {
+        mesh.le<std::uint32_t>(1);
+        for (float weight : {1.0f, 0.0f, 0.0f, 0.0f}) {
+            mesh.le<std::int32_t>(0);
+            mesh.f32(weight);
+        }
+    }
+
+    test::ScratchDir dir("lava2_actor");
+    write_armor_fixture(dir.path() / "tst.eqg", test::pfs_fixtures::make_pfs({{"tst.mod", mesh.take()}}));
+    const auto library = CharacterLibrary::load(GameDir(dir.path()), "");
+    const auto model = library.model("TST");
+    REQUIRE(model);
+    const auto dressed = library.dress(*model, game::Appearance{});
+    REQUIRE(dressed);
+    for (const auto* materials : {&model->materials, &dressed->materials}) {
+        REQUIRE(materials->size() == 1);
+        const auto& surface = materials->front();
+        CHECK(surface.eqg_shader == EqgShader::Lava2);
+        CHECK(surface.frames == std::vector<std::string>{"CRUST_C.DDS"});
+        CHECK(surface.effect.textures == std::vector<std::string>{"flow_c.dds", "crust_n.dds", "flow_n.dds"});
+        CHECK(surface.effect.slide == glm::vec4(0.25f, -0.5f, 0.75f, 0.125f));
+        CHECK(surface.effect.shininess == 12.0f);
+    }
+}
+
+TEST_CASE("Lava2 actor material identity differs from a plain material in either order") {
+    const auto original = eqg_character::parse_mesh(armor_fixture_mesh(0.0f, false), "fixture");
+    REQUIRE(original.materials.size() == 2);
+    for (std::size_t lava_slot : {0u, 1u}) {
+        auto source = original;
+        source.materials[0].name = source.materials[1].name = "SHARED";
+        source.materials[lava_slot].shader = "Opaque_MaxSMLava2.fx";
+        source.materials[lava_slot].effect = {};
+        CharacterMesh body;
+        eqg_character::append_pieces(source, {0}, body);
+        REQUIRE(body.materials.size() == 2);
+        CHECK(body.materials[lava_slot].eqg_shader == EqgShader::Lava2);
+        CHECK(body.materials[1 - lava_slot].eqg_shader == EqgShader::None);
+    }
+}
+
 TEST_CASE("hero's forge armor aliases precede colliding generic parts without sharing their cache") {
     test::ScratchDir dir("armor_alias");
     armor_fixture_folder(dir.path());

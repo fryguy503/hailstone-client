@@ -76,9 +76,17 @@ std::vector<AddedObject> parse_placements(std::string_view text, std::vector<std
 //                           absolute, or relative to the pack's folder (`pack`)
 //   mpq_locale = <locale>   the locale folder to search (enUS ...); not given: enUS when there is one, else the first
 // Each problem (a line that is not key = value, a key not known, an empty folder) adds a message ("line 3: ...").
+// An item model drawn as an M2 is made this many times its size before its block's scale: the archive folder's weapons
+// and shields are about half the size EQ's hands need (every one tried by eye; docs/unknowns.md "M2 item sizes"), as
+// kM2ToEqScale is for creatures.
+inline constexpr float kM2ItemToEqScale = 2.0f;
+
 struct PackAssets {
     std::filesystem::path mpq; // empty: none
     std::string mpq_locale;
+    // In place of kM2ItemToEqScale for the pack's items (docs/m2-models.md "The archive folder"): for M2s of another
+    // size. kM2ItemToEqScale when not given.
+    float item_scale = kM2ItemToEqScale;
 };
 PackAssets parse_pack_assets(std::string_view text, const std::filesystem::path& pack,
                              std::vector<std::string>* problems = nullptr);
@@ -195,6 +203,10 @@ bool m2_has_item_model(std::uint32_t number);
 std::vector<ItemGlow> m2_item_glows(std::uint32_t number);
 std::optional<std::vector<std::byte>> m2_item_file(std::string_view name);
 HeldKind m2_held_kind(std::uint32_t number);
+// ItemModelSource::try_look: `keys` read as a [model n] block's (its number one of the tried range, so itemdbc or
+// m2model is needed), kept for as long as the client runs; 0 with the reason when a key does not read or the model
+// does not draw.
+std::uint32_t m2_try_item_look(std::string_view keys, std::string* why);
 
 // The zone hook (assets/zone_hooks.h): adds placements.txt's objects to `zone`, then gives it the BLP textures its
 // drawn objects name and its archives lack. Any problem is logged; the zone loads either way.

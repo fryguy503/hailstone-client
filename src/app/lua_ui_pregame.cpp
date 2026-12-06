@@ -297,6 +297,7 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         emit_strings(o, "caps", of.caps);
         emit_strings(o, "needs", of.needs);
         o.str("neededBy", of.needed_by);
+        o.boolean("neededByServer", of.needed_by_server);
         o.close("offer");
     }
     o.table();
@@ -353,6 +354,47 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
     }
     o.close("store");
     o.close("addons");
+}
+
+// view.serverIndex (docs/server-index.md): Find servers.
+template <class Out>
+void emit_server_index(Out& o, const ui::ServerIndexView& si) {
+    o.table();
+    o.boolean("available", si.available);
+    o.str("whyOff", si.why_off);
+    o.boolean("fetching", si.fetching);
+    o.boolean("loaded", si.loaded);
+    o.str("error", si.error);
+    o.table();
+    for (std::size_t i = 0; i < si.servers.size(); ++i) {
+        const ui::ServerIndexItemView& it = si.servers[i];
+        o.table();
+        o.str("id", it.id);
+        o.str("name", it.name);
+        o.str("host", it.host);
+        o.integer("port", it.port);
+        o.str("description", it.description);
+        o.str("discord", it.discord);
+        o.str("website", it.website);
+        o.str("profile", it.profile);
+        o.boolean("added", !it.profile.empty());
+        o.boolean("moved", it.moved);
+        o.integer("missingRequired", it.missing_required);
+        o.table();
+        for (std::size_t j = 0; j < it.addons.size(); ++j) {
+            const ui::ServerIndexAddonView& a = it.addons[j];
+            o.table();
+            o.str("name", a.name);
+            o.boolean("required", a.required);
+            o.str("state", a.state);
+            o.str("description", a.description);
+            o.close(j);
+        }
+        o.close("addons");
+        o.close(i);
+    }
+    o.close("servers");
+    o.close("serverIndex");
 }
 
 const ui::AddonRowView* addon_row(const ui::AddonsView& a, std::string_view name) {
@@ -459,6 +501,7 @@ void emit_login(Out& o, const ui::LoginView& v) {
     emit_strings(o, "notes", v.release_notes);
     o.close("about");
     emit_addons(o, v.addons);
+    emit_server_index(o, v.server_index);
     o.boolean("transient", v.transient);
     o.str("version", v.version); // this build (LoginView::version), "" none
     o.boolean("ready", login_ready(v));
@@ -570,10 +613,16 @@ void emit_login(Out& o, const ui::LoginView& v) {
 //       required} (the picked server's offered add-ons: docs/addons.md "Suggested add-ons"),
 //     offer {name, kind, version, author, description, source, page, notes, key
 //     (the signing key's start, "" unsigned), installedVersion, blocked (why not, "" it can), caps (in words),
-//     needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none)},
+//     needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none;
+//     with neededByServer, the server Find servers added, which requires it)},
 //     rows {name, kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
 //     description, state, stateText, newVersion, caps, newCaps, modified, note, autoUpdate, signed, canUpdate,
-//     canRemove, canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")}.
+//     canRemove, canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")},
+//   serverIndex (Find servers, docs/server-index.md): available (else whyOff says why), fetching, loaded (a list is
+//     known), error (why the last fetch gave nothing), servers {id, name, host, port, description, discord, website
+//     ("" none), profile (the saved server that is this one, "" none), added, moved (added from here, and the list
+//     has a new address for it: hs.LoginDo "serverIndexMove"), missingRequired (required add-ons Add offers),
+//     addons {name, required, state ("installed", "missing", "unlisted")}} by name.
 int LoginScreen(lua_State* L) {
     UiHost& h = host_of(L);
     // An interface Hailstone does not ship never sees the login screen (UiHost::trusted_ui): the password and the
@@ -929,6 +978,14 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //                             on this server
 //   "addonBrowse" [, again]   fetch the store's list (addons.store) once a run; again: once more
 //   "addonStoreLook", src     open the install card of the store's add-on whose source is src
+//   "serverIndexAdd", id      add Find servers' listing id as a saved server and pick it (or pick the saved one), then
+//                             offer its required add-ons' install cards one after another
+//   "serverIndexMove", id     give the saved server added from listing id the list's new address (its moved)
+//   "serverIndexAddon", id, name  open the install card of listing id's add-on name (its state "missing")
+//   "serverIndexAddonAll", id     open the install cards of each of listing id's add-ons with state "missing", required
+//                                 ones first, one after another (the cards are view.addons.offer, as the store's are)
+//   "serverIndexOpen", id, which  open listing id's "discord" or "web" link in the system browser
+//   "serverIndexRefresh"      fetch the list of servers again
 // false when the action cannot go now (busy, not ready, no such row).
 int LoginDo(lua_State* L) {
     UiHost& h = host_of(L);
@@ -1054,6 +1111,51 @@ int LoginDo(lua_State* L) {
             if (ok) action = A::AddonPage;
         }
         if (ok) a.choice = name;
+    } else if (what.starts_with("serverIndex")) {
+        static constexpr std::string_view kServerIndexActions[] = {"serverIndexAdd", "serverIndexMove",
+                                                                   "serverIndexAddon", "serverIndexAddonAll",
+                                                                   "serverIndexOpen", "serverIndexRefresh"};
+        if (std::find(std::begin(kServerIndexActions), std::end(kServerIndexActions), what) ==
+            std::end(kServerIndexActions))
+            return luaL_error(L, "hs.LoginDo: no action %s", lua_tostring(L, 1));
+        luaL_optstring(L, 2, "");
+        luaL_optstring(L, 3, ""); // (both checked before a string is made: a Lua error longjmps past destructors)
+        ui::ServerIndexView& si = v.server_index;
+        if (what == "serverIndexRefresh") {
+            ok = si.available && !si.fetching;
+            if (ok) action = A::ServerIndexRefresh;
+        } else {
+            const std::string id = luaL_optstring(L, 2, "");
+            const std::string arg = luaL_optstring(L, 3, "");
+            const ui::ServerIndexItemView* it = nullptr;
+            for (const auto& x : si.servers)
+                if (x.id == id) it = &x;
+            if (what == "serverIndexAdd") {
+                ok = it && !v.busy && !v.transient;
+                if (ok) action = A::ServerIndexAdd;
+            } else if (what == "serverIndexMove") {
+                ok = it && it->moved && !v.busy && !v.transient;
+                if (ok) action = A::ServerIndexMove;
+            } else if (what == "serverIndexAddon") {
+                ok = it && v.addons.available && !v.addons.inspecting &&
+                     std::any_of(it->addons.begin(), it->addons.end(), [&](const ui::ServerIndexAddonView& a) {
+                         return a.name == arg && a.state == "missing";
+                     });
+                if (ok) action = A::ServerIndexAddon;
+            } else if (what == "serverIndexAddonAll") {
+                ok = it && v.addons.available && !v.addons.inspecting &&
+                     std::any_of(it->addons.begin(), it->addons.end(),
+                                 [](const ui::ServerIndexAddonView& a) { return a.state == "missing"; });
+                if (ok) action = A::ServerIndexAddonAll;
+            } else { // serverIndexOpen
+                ok = it && ((arg == "discord" && !it->discord.empty()) || (arg == "web" && !it->website.empty()));
+                if (ok) action = A::ServerIndexOpen;
+            }
+            if (ok) {
+                si.choice = id;
+                si.choice_arg = arg;
+            }
+        }
     } else if (v.busy) {
         ok = false;
     } else if (what == "login") {

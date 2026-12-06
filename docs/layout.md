@@ -62,7 +62,8 @@ hailstone/
                              upscalers/example/
   maps/                      the player's in-game maps for every server, maps/<dir>/ a maps directory (below)
   servers/<profile>/         one folder per saved server (core/server_profile.h); servers/.deleted/ the deleted ones
-    server.ini               [Server] name, host, port, username, remember
+    server.ini               [Server] name, host, port, username, remember; index, the server index's id for a server
+                             added from Find servers (docs/server-index.md)
     assets/                  the server's own client files, over the asset folder (downloaded, or added by hand)
     hailstone.cfg            the server's rules for plugins, scripts and assets (downloaded; docs/plugins.md)
     cfg/                     the player's .cfg command files for this server, over <data>/cfg/ (docs/autoexec.md;
@@ -123,6 +124,8 @@ hailstone/
                              installed.bak.txt, its downloads, an
                              install's journal and the add-on index (index.txt); the add-ons themselves go in
                              scripts/lua/<name>/ and plugins/<name>/
+  server-index.txt           the server index Find servers lists (docs/server-index.md), as last fetched;
+                             server-index-checked.txt, when it was last checked
   update/                    the updater's downloads, the installed components' file lists, the files the last
                              update replaced (until the new version has started) and its journal (docs/updater.md);
                              feed-seen.txt, the newest release each update feed showed (docs/updater.md "A feed
@@ -133,7 +136,8 @@ hailstone/
                              navigation meshes (docs/navigation.md), cache/terrain/<server>/<zone>.bin the land's
                              worn terrain round a zone (docs/graphics.md "Horizon hills"; the viewer's under
                              cache/terrain/viewer/), cache/box/<server>/ a running box set's status and command files
-                             ("Box sets" below). Up to 0.7 the neighbour zones, the world atlas and the distant
+                             ("Box sets" below), cache/asset_folder_hashes.txt the asset folder's file hashes for every
+                             server ("Server files" below). Up to 0.7 the neighbour zones, the world atlas and the distant
                              copies kept cache/horizon/, cache/atlas/ and cache/proxies/ here; nothing reads them
                              now, and they are not removed (delete them by hand, or the whole cache/)
     assets/v1/pfs/           the shared asset cache, when on ("Shared archive memory" below)
@@ -208,9 +212,15 @@ The client writes its files on one thread of their own (`core/file_writer.h`), n
 snapshot, kept items, notes, address books, map layers and zone links), the box status files and the logs (`/log`,
 the barter log, the chat history). A file is saved whole through a new file renamed over the old one, and not at
 all when it already holds that text; a save that fails is tried again a few times. Appended lines go out in a batch
-at most once a second. The listings of the Lua UI's folders, the Scripts window's and the dev plugin list's run there
-too, every second; the frame loads only the files that changed. `/debug_hudstats` shows the thread's counts and any
-save still made on the frame's thread.
+at most once a second. The listings of the Lua UI's folders, the Scripts window's and the dev plugin list's, each
+plugin's UI folder and the box status reads run every second or so on a second, reader thread, so a slow disk or
+network folder under a scan never holds up a save or the frame's wait for one; the frame loads only the files that
+changed. A read of a file with a save on its way takes the queued text, or waits for the save when the text is not
+known yet (lines still to append, a job of its own). Only an editor's explicit save and the exit wait for the
+thread, and a save waits only for its own file's jobs (and those handed over before them), not for later ones or
+other files' lines; the saves made while playing (hot buttons and their sets, chat filters and colours, autosplit,
+the account notes at character select) are handed over and a failure is logged and tried again. `/debug_hudstats`
+shows the threads' counts and any save still made on the frame's thread.
 
 ### Shared archive memory
 
@@ -578,7 +588,7 @@ So a hostile server's `../` or absolute name cannot reach files outside these fo
 
 The login screen lists the saved servers (`core/server_profile.h`, `src/ui/dev_screens.h`), with the last one used
 (`login.profile`) picked; New, Save and Delete edit the list (the Modern pack's Servers card, the Gamepad pack's
-Server settings).
+Server settings). Find servers adds one from Hailstone's list of servers (docs/server-index.md).
 
 - A server has a name, an address and port, and its accounts when "Remember me" is ticked. A password is never in a
   file: with "Save my password" it goes to the system keyring.
@@ -605,6 +615,25 @@ needed.
 At a login's first zone-in the client asks the zone for the list (path, size, SHA-256) and, before asking for spawns
 (`OP_ReqClientSpawn`), downloads what `servers/<profile>/` lacks (`net/server_files.h`). The loading screen shows
 **Downloading server files** with progress and speed.
+
+A file of `assets/` that the asset folder already has, the same size and SHA-256, is not downloaded:
+
+- The asset folder's file of the name is hashed when its size matches, on the file thread. The file it would replace
+  is compared: the asset folder's, or the classic folder's where that one comes first.
+- Its hash is kept in `cache/asset_folder_hashes.txt` (path, size, modification time), shared by every server, so a
+  file is hashed once whichever server lists it, and one that differs from a server's is not hashed again at each
+  login.
+- A match is recorded in `servers/<profile>/asset_folder_files.txt` (hash, size, the file's modification time, its
+  place, and the asset folder's file) and is read from the asset folder as the server's file
+  (`GameDir::set_overlay_links`). It counts as the server's everywhere the client asks (`GameDir::from_overlay`:
+  revamped zones, the EQ menu, the files a live folder must match, maps, `[assets] player = off`).
+- A copy of it in `servers/<profile>/assets/` is deleted, since GameDir would read it first: one added by hand, and
+  one an earlier download left, whose space comes back.
+- At the next login a file whose size and modification time are unchanged is not hashed again. One that changed (the
+  asset folder was patched, or another folder picked) is no longer read as the server's, and is hashed again or
+  downloaded.
+- Not for the loading screen's pictures (`loadingbackgrounds/`), which are read from `servers/<profile>/assets/`
+  itself.
 
 1. The files come into `.download/` in pieces (32 KB, 32 asked ahead), each checked against its hash.
 2. Only when all have come are they moved into place, and files the server no longer lists are deleted.
@@ -643,7 +672,10 @@ How much it may write is bounded too, since a size in the list is the server's w
 These are Hailstone's bounds (`ServerFileSync::Limits`), far above the largest server measured (below).
 
 Files the player added by hand stay unless the server lists the same name; one that matches the server's hash is kept.
-Hashing such files runs 16 MB a frame, so the loading screen keeps drawing (**Checking the server's files**).
+`server_files.txt` records each file with its modification time: one whose time changed (edited by hand) is hashed
+again, and downloaded again when it no longer matches. A record from an older client, without times, is taken as it is
+once. Files are hashed on the file thread (`core/file_writer.h`), never on the frame. The loading screen shows
+**Checking server files** with the MB hashed.
 
 #### On a live asset folder
 
@@ -715,7 +747,7 @@ While a set plays, the window that started it and each window it started talk th
   another window's Box Set counts that character as online.
 - `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
 
-The windows write and read these files on the file thread (`core/file_writer.h`), not on the frame.
+The windows write these files on the file thread and read them on its reader thread (`core/file_writer.h`), not on the frame.
 
 A copy of a character's settings (the Box set's Copy settings) backs up every file it replaces or adds first, under
 `servers/<profile>/copy-backups/<date>-<time>/`, with a `manifest.txt` naming the characters written and their files.
@@ -761,7 +793,7 @@ files are in `servers/<profile>/characters/<world>/<name>/` (`core/character_fil
 
 | File | What |
 |---|---|
-| `UI.ini` | window places and the chat windows |
+| `UI.ini` | window places, chat windows, and the class color palette shared by the interface packs |
 | `hailstone-windows.ini` | Hailstone: Dear ImGui's own window places, sizes and tables while the character is in the world: the plugins' and scripts' windows (E3's under HSMono). A character's first entry starts from the shared file's places; the shared file is used again at character select. Each box window's character keeps its own |
 | `hotbuttons.ini` | the original's character ini (`<name>_<server>.ini`): hot buttons and socials, and the blocked buff lists (see below) |
 | `BZR.ini` | trader prices |

@@ -19,6 +19,22 @@ local PALETTES = dofile("lib/palettes.lua")
 T.C = {}
 local C = T.C
 
+-- Read the native palette on every draw that uses it so a kept window tracks edits.
+local classColors = {}
+function T.classColor(classId)
+  local read = API.settings and API.settings.ClassColor
+  if not read or not classId then return nil end
+  local r, g, b = read(classId)
+  if not r then return nil end
+  local color = classColors[classId]
+  if not color then
+    color = { 0, 0, 0, 1 }
+    classColors[classId] = color
+  end
+  color[1], color[2], color[3] = r, g, b
+  return color
+end
+
 local function paletteColors(id)
   local byId = {}
   for _, p in ipairs(PALETTES.list) do byId[p.id] = p end
@@ -381,7 +397,8 @@ function T.settledPress(pad, b)
 end
 
 -- A button w x h: returns clicked, focused, x0, y0, x1, y1. opts: primary (accent face), disabled, glyph (a pad
--- button drawn on its left), sub (a second, dimmer line), align (0 left, 0.5 centre). off: disabled as well (a wrapper
+-- button drawn on its left), sub (a second, dimmer line), align (0 left, 0.5 centre), color and subColor for the
+-- two text lines. off: disabled as well (a wrapper
 -- that disables the caller's opts passes it here rather than copying them).
 local NO_OPTS = {}
 T.NO_OPTS = NO_OPTS -- (an empty opts to pass without making one; never written to)
@@ -415,11 +432,11 @@ function T.button(id, label, w, h, opts, pad, off)
     T.glyph(pad, opts.glyph, tx + gw / 2, (y0 + y1) / 2, gs, fa)
     tx = tx + gw + T.px(12)
   end
-  local col = opts.primary and C.onAccent or C.text
+  local col = opts.color or (opts.primary and C.onAccent or C.text)
   if opts.sub then
     local _, th = ui.CalcTextSize("Ag")
     T.textIn(tx, y0 + h * 0.5 - th, x1 - T.px(12), y0 + h * 0.5, label, col, opts.align or 0, fa)
-    T.textIn(tx, y0 + h * 0.5, x1 - T.px(12), y0 + h * 0.5 + th, opts.sub, C.dim, opts.align or 0, fa)
+    T.textIn(tx, y0 + h * 0.5, x1 - T.px(12), y0 + h * 0.5 + th, opts.sub, opts.subColor or C.dim, opts.align or 0, fa)
   else
     local ax = opts.align or (opts.glyph and 0 or 0.5)
     T.textIn(ax == 0.5 and x0 + T.px(8) or tx, y0, x1 - T.px(8), y1, label, col, ax, fa)

@@ -23,6 +23,8 @@ struct WorldState;
 
 namespace hailstone::app {
 
+class ClassColors;
+
 // Which spawn each group member is, by name (a spawn's may carry EQEmu's trailing digits; no case), kept from frame
 // to frame: a member's spawn is checked by its id, and a member with none (in another zone) is looked for again
 // among all the spawns only when their number changed or a second has passed. Each frame: begin(), find() per member,
@@ -59,7 +61,7 @@ bool group_member_is(std::string_view member, std::string_view spawn);
 
 class GroupUi {
 public:
-    void draw(net::GameConnection& conn);
+    void draw(net::GameConnection& conn, const ClassColors& class_colors);
     void toggle_group() { group_.open = !group_.open; }
     void toggle_pet() { pet_.open = !pet_.open; }
     // Testing (--auto-commands, --auto-accept): chat lines typed one every 3 s

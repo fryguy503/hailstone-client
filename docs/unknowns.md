@@ -571,6 +571,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   pitch and roll channels still need in-game coverage.
 - **Loose coin pickup.** `trace` Piles appear and disappear on zone messages. The pickup request and cursor-coin
   transfer await a complete send/receive capture. The removal message's recipient field is parsed for that follow-up.
+- **A point straight over or under a walk.** `player` (docs/navigation.md "Getting unstuck"). The heading is held
+  within a corner's reach across (2), forward for 1 past the point, and a levitating walk holds the move-down key
+  from 12 over its path: our numbers. The swim jump out of the water under a ledge still turns about. Not yet tried
+  live; which of these a player's reported spinning was is not known (a trace of one, `/afollow debug on`, would say).
 - **Doors on a walk.** `player` A walk clicks a closed door it stalls in front of. RoF2's door record has no teleport
   destination (the server decides on the click), so a door that zones the player would be clicked too;
   `/nav option doors off` stops it. Not tried live.
@@ -1158,8 +1162,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: a packet capture at the native handler boundary.
 - **The own model's ornaments after a gear change** `player` (`game::worn_look`). Follow PcClient_RefreshWornSlotVisual @0x4919b0.
   - Not traced: whether the original redraws its own model at zone-in from the spawn record or from its inventory.
-  - Not traced: whether ItemDefinition+0x11a (which makes ItemBase_HasDisabledOrnamentAug @0x7b2ea0 return at once) is
-    in the item packet. Hailstone treats it as unset.
   - The original's material override from ItemBase+0xf0 is not used: stock EQEmu always sends -1 there.
 - **Armour colours under an illusion of a race without per-slot armour.** `player`
   - The RoF2 client draws a player under a skeleton illusion in dyed armour with undyed bones (seen by the user), so
@@ -1878,3 +1880,56 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - Unknown: the alpha below which an M2's alpha-key texel (blend 1) is cut.
   - Now: Masked's, 0.5.
   - Settle: the original's alpha reference for that blend.
+- **An M2 creature's size.** `player` (`assets/m2/m2_creatures.h` kM2ToEqScale)
+  - Unknown: what scale makes a reference data folder's creature the size of EQ's model of the race.
+  - Now: 3 times its size (an M2 human some 2 tall, an EQ one 6), times its rows' and the block's scales, then EQ's
+    height rules for the spawn.
+  - Settle: a few races side by side with their EQ models in the model viewer; then perhaps a scale a race.
+- **M2 item sizes.** `player` (`assets/m2/m2_models.h` kM2ItemToEqScale)
+  - Unknown: what scale makes an archive folder's weapon or shield the size of EQ's items in EQ's hands.
+  - Now: 2 times its size (every item tried by eye needed it), times the block's `scale`; a pack's `item_scale`
+    (m2/assets.txt) in place of the 2.
+  - Settle: a few of EQ's own weapons beside M2 ones of the same kind in the model viewer.
+- **An M2 fallback held.** `player` (`assets/m2/m2_creatures.cpp` m2_choose_sequence)
+  - Unknown: what `SequenceFallbackById` @0x00826350's modes 2 and 3 (a fallback reached through a row of flag 0x20)
+    play: thought to hold the end or the start of the sequence.
+  - Now: played forward; mode 1 (flag 0x10) plays it backwards.
+  - Settle: what the reference client's callers do with the mode.
+- **An M2 creature attacking while it moves.** `player` (`assets/m2/m2_creatures.cpp`)
+  - Unknown: how the reference client splits an M2 body to attack over a run.
+  - Now: every bone is in EQ's upper group, so a one-shot plays on the whole body and the legs stop under an attack.
+  - Settle: the reference client's bone split; then the bones below the spine's key bone in the lower group.
+- **An M2 creature's particles and ribbons.** `player` (`game/m2_effects.cpp` make_m2_spawn_effect,
+  `app/actor_glows.cpp`)
+  - Unknown: nothing; not done yet. The reference client animates an emitter's tracks on the sequence the model plays,
+    the bone's own (an upper body's over the legs).
+  - Now: they play the M2 sequence of the clip the spawn's whole body plays, at its time, blended from the clip it
+    leaves; an upper-body clip over the legs is not followed. A creature out of view (as a held item's glow) emits
+    nothing and its particles wait. Global sequences run on the effect's own clock.
+  - Settle: with the bone split for attacks while moving (the row above), each emitter on its bone's group's clip.
+- **An M2 creature's parts seen in one animation.** `player` (`assets/m2/m2_creatures.cpp`, `render/actor_renderer.cpp`
+  prepare)
+  - Unknown: nothing; not drawn yet. The reference client animates a batch's colour, alpha and texture motion on the
+    root bone's sequence, blended into the next.
+  - Now: each clip names the parts whose look it changes from the stand, and a spawn playing it, or blending out of
+    it, gets surface records of its own, those parts sampled on the clip's sequence and mixed with the one it leaves
+    (the rest share one set, on the stand's keys). Not followed yet:
+    - an upper-body clip over the legs (the whole body's clip gives the look; `M2AnimateTrack` reads the root
+      bone's);
+    - a frame whose surface table (`kMaxActorSurfaces`) is full: a spawn past it shares its mesh's records, the
+      stand's look.
+  - Settle: measure the frame time of a crowd of walking creatures whose walk changes a part's look
+    (`ActorRenderStats::own_surface_tables` counts the spawns with records of their own).
+- **EQ's items in an M2 creature's hands.** `player` (`assets/m2/m2_creatures.cpp`)
+  - Unknown: how an EQ item, made for EQ's grip bones, should turn in an M2 hand (attachments 1, 2 and 0 have a place
+    and no turn).
+  - Now: held in the model's own axes at the attachment, turned and moved by the race's grip keys
+    (docs/m2-models.md "Grips"), which a pack chooses by eye; none given, not turned.
+  - Settle: grips for common races in the docs' examples, once seen in game; a rule (a model's hand bone's axes, say)
+    if one turns up that fits most models.
+- **A new race on a server.** `player` (`game/race_models.h` rules_race, docs/m2-models.md "New races")
+  - Unknown: whether every EQEmu path takes a race RoF2 has no row for (pets, `#race`, illusion spells; the spawn's
+    `model` column and `#feature race` are checked), and what a stock RoF2 client names one (Hailstone: the pack's
+    `name`, else "Race <n>").
+  - Now: a new race is any number the race table has no row for; `like` gives it an EQ race's rules.
+  - Settle: such an NPC on a test server, seen by a stock client and by Hailstone.

@@ -38,7 +38,7 @@ struct FoundCache {
     std::vector<mq::ScriptHost::Found> found;
     std::chrono::steady_clock::time_point at{};
     bool valid = false;
-    // The list under way on the file thread (core/file_writer.h): the folders are read there every second, not on
+    // The list under way on the reader thread (core/file_writer.h): the folders are read there every second, not on
     // the frame.
     std::future<std::vector<mq::ScriptHost::Listed>> listing;
     std::vector<Row> rows;
@@ -94,7 +94,7 @@ int Scripts(lua_State* L) {
             c.valid = true;
         } else if (!c.listing.valid() && now - c.at >= kRescan) {
             c.at = now;
-            c.listing = core::file_writer().run(h.scripts->found_job());
+            c.listing = core::file_writer().read(h.scripts->found_job());
         }
         c.folders.clear();
         for (const auto& f : h.scripts->folders()) c.folders.push_back(f.string());

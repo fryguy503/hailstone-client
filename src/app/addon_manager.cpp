@@ -27,8 +27,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint64_t kMaxManifestBytes = 64 * 1024;
-
 std::string lower(std::string_view s) {
     std::string out(s);
     for (char& c : out)
@@ -212,10 +210,11 @@ void AddonManager::reload_rows() {
     status_.addons = std::move(rows);
 }
 
-std::optional<std::string> AddonManager::fetch_text(const std::string& url, std::string* error) {
+std::optional<std::string> AddonManager::fetch_text(const std::string& url, std::string* error,
+                                                   std::uint64_t max_bytes) {
     std::string text;
     auto got = env_.fetch(url, addon_download_allowed, [&](std::span<const std::byte> piece) {
-        if (text.size() + piece.size() > kMaxManifestBytes) return false;
+        if (text.size() + piece.size() > max_bytes) return false;
         text.append(reinterpret_cast<const char*>(piece.data()), piece.size());
         return !cancel_.load();
     }, [this] { return !cancel_.load(); });
@@ -356,6 +355,22 @@ void AddonManager::inspect(std::string link, std::optional<AddonExpect> expect) 
     inspect_card(std::move(link), std::move(expect), {});
 }
 
+void AddonManager::inspect_for(std::string needed_by, std::vector<Card> cards) {
+    {
+        Changing lock(*this);
+        dependency_cards_.clear();
+        dependency_offered_.clear();
+        dependency_errors_.clear();
+        for (auto& c : cards) {
+            if (dependency_cards_.size() >= kMaxDependencyCards) break;
+            if (!dependency_offered_.insert(lower(c.expect.name)).second) continue;
+            dependency_cards_.push_back(
+                {needed_by, c.expect.name, std::move(c.link), std::move(c.expect), c.required});
+        }
+    }
+    next_dependency_card();
+}
+
 std::vector<AddonOfferNeed> AddonManager::offer_needs(const AddonManifest& m) {
     std::vector<AddonOfferNeed> out;
     if (m.dependencies.empty()) return out;
@@ -423,26 +438,29 @@ bool AddonManager::next_dependency_card() {
         card = std::move(dependency_cards_.front());
         dependency_cards_.pop_front();
     }
-    inspect_card(std::move(card.link), std::move(card.expect), std::move(card.needed_by));
+    inspect_card(std::move(card.link), std::move(card.expect), std::move(card.needed_by), card.for_server);
     return true;
 }
 
-void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by) {
+void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by,
+                                bool for_server) {
     {
         Changing lock(*this);
         status_.inspecting = true;
         status_.offer.reset();
         status_.message = needed_by.empty() ? "Looking at " + link + "..."
+                          : for_server      ? "Looking at " + link + ", which " + needed_by + " requires..."
                                             : "Looking at " + link + ", which " + needed_by + " names...";
         status_.message_error = false;
         ++status_.message_serial;
     }
-    post([this, link = std::move(link), expect = std::move(expect), needed_by = std::move(needed_by)] {
+    post([this, link = std::move(link), expect = std::move(expect), needed_by = std::move(needed_by), for_server] {
         std::string error;
         AddonOffer offer;
         offer.link = link;
         offer.suggested = expect.has_value();
         offer.needed_by = needed_by;
+        offer.for_server = for_server;
         auto source = parse_addon_link(link, &error);
         std::optional<std::pair<AddonManifest, std::string>> got;
         if (source) {
@@ -546,6 +564,68 @@ void AddonManager::refresh_index(bool now) {
         log::info("Add-ons: the add-on index lists {} add-ons", index->addons.size());
         Changing lock(*this);
         status_.index = std::move(*index);
+    });
+}
+
+void AddonManager::refresh_server_index(bool now) {
+    if (env_.server_index_url.empty() || !env_.index_key) return;
+    {
+        Changing lock(*this);
+        status_.server_index_fetching = true;
+    }
+    post([this, now] {
+        const fs::path cache = env_.data_dir / "server-index.txt";
+        const fs::path stamp = env_.data_dir / "server-index-checked.txt";
+        std::string why;
+        std::optional<std::uint64_t> kept_serial;
+        if (auto text = read_text_file(cache)) {
+            // Checked again: the file is the player's to change.
+            if (auto index = parse_server_index(*text, *env_.index_key, &why)) {
+                kept_serial = index->serial;
+                Changing lock(*this);
+                status_.server_index = std::move(*index);
+            } else {
+                log::warn("Servers: the cached server index is not used: {}", why);
+            }
+        }
+        auto done = [this](std::string error) {
+            Changing lock(*this);
+            status_.server_index_fetching = false;
+            status_.server_index_error = std::move(error);
+        };
+        const std::int64_t t = env_.now();
+        if (!now && env_.settings.check_hours > 0) {
+            if (auto text = read_text_file(stamp)) {
+                std::int64_t last = 0;
+                std::from_chars(text->data(), text->data() + text->size(), last);
+                if (t >= last && t - last < static_cast<std::int64_t>(env_.settings.check_hours) * 3600)
+                    return done({});
+            }
+        }
+        auto text = fetch_text(env_.server_index_url, &why, kMaxServerIndexBytes);
+        if (!text) {
+            log::info("Servers: the server index cannot be fetched ({})", why);
+            return done("The list of servers could not be fetched. Check your connection and try again.");
+        }
+        auto index = parse_server_index(*text, *env_.index_key, &why);
+        if (!index) {
+            log::warn("Servers: the server index is refused: {}", why);
+            return done("The list of servers that was fetched is not valid: " + why + ".");
+        }
+        // Signed is not enough: an older signed index, served again, would bring back a server a later one took out.
+        if (std::string older = addon_index_older(kept_serial, index->serial); !older.empty()) {
+            log::warn("Servers: the fetched server index is refused, the one kept stays: {}", older);
+            return done({});
+        }
+        std::error_code ec;
+        fs::create_directories(cache.parent_path(), ec);
+        write_file_atomic(cache, *text);
+        write_file_atomic(stamp, std::to_string(t) + "\n");
+        log::info("Servers: the server index lists {} servers", index->servers.size());
+        Changing lock(*this);
+        status_.server_index = std::move(*index);
+        status_.server_index_fetching = false;
+        status_.server_index_error.clear();
     });
 }
 

@@ -909,7 +909,7 @@ void GameConnection::open_tradeskill_bag(const ItemSlot& bag_slot) {
     tradeskill_.object_type = bag->bag_type;
     tradeskill_.container_id = bag->id;
     tradeskill_.container_name = bag->name;
-    tradeskill_.container_icon = bag->icon;
+    tradeskill_.container_icon = game::item_icon(*bag);
     tradeskill_show_favorites();
 }
 

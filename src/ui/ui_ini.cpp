@@ -67,7 +67,8 @@ WindowIniInfo window_ini_info(std::string_view screen) {
         {"BandolierWnd", {}, 0xfffffdff, 1},      {"LeadershipWindow", {}, 0xfffffdff, 1},
         {"RespawnWnd", {}, 0xfffffdff, 1},        {"PotionBeltWnd", {}, 0xfffffdff, 1},
         {"InventoryWindow", {}, 0xfffffcff, 2},   {"MerchantWnd", {}, 0xfffffcff, 3},
-        {"GuildManagementWnd", {}, 0xfffffcff, 1}, {"TipWindow", {}, 0xfffffcff, 1},
+        // Hailstone keeps Guild visibility per character, like Raid.
+        {"GuildManagementWnd", {}, 0xfffffdff, 1}, {"TipWindow", {}, 0xfffffcff, 1},
         {"EQMainWnd", {}, 0xfffffeff, 1},
         {"MapViewWnd", {}, 0xfffffdff, 1},        {"EditLabelWnd", {}, 0xfffffdff, 1},
         // CChatWindowManager: the first chat window is "MainChat" (EnableIniStorage 0xfffffeff).

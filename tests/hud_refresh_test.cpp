@@ -392,6 +392,18 @@ TEST_CASE("Actor parts per pass: boundaries, and a faded actor's opaque parts in
     CHECK(ActorRenderer::pass_part_range(offsets, 0, true) == Range{0, 0});
     CHECK(ActorRenderer::pass_part_range(offsets, 1, true) == Range{0, 5});
     CHECK(ActorRenderer::pass_part_range(offsets, 2, true) == Range{5, 6});
+    // Opaque parts that may fade on their own: the blended pass runs over them too, the others unchanged.
+    CHECK(ActorRenderer::pass_part_range(offsets, 0, false, true) == Range{0, 3});
+    CHECK(ActorRenderer::pass_part_range(offsets, 1, false, true) == Range{0, 5});
+    CHECK(ActorRenderer::pass_part_range(offsets, 2, false, true) == Range{5, 6});
+    // An opaque part fading is drawn in the blended pass, not the opaque one; one not fading the other way about.
+    CHECK_FALSE(ActorRenderer::part_in_pass(0, true, false, true));
+    CHECK(ActorRenderer::part_in_pass(1, true, false, true));
+    CHECK(ActorRenderer::part_in_pass(0, true, false, false));
+    CHECK_FALSE(ActorRenderer::part_in_pass(1, true, false, false));
+    // Blended parts, and every part of a faded actor, stay in their range.
+    CHECK(ActorRenderer::part_in_pass(1, false, false, false));
+    CHECK(ActorRenderer::part_in_pass(1, true, true, false));
 
     // A pass with no parts is empty; no parts at all, every pass empty.
     const std::vector<TestPart> no_blended{{0}, {2}};

@@ -6,6 +6,8 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include "assets/m2/m2.h"
+#include "assets/m2/m2_creatures.h"
 #include "game/anim_layers.h"
 #include "game/mechanics/anim_select.h"
 
@@ -31,16 +33,28 @@ bool GroupTrack::start(const assets::AnimationClip* c, std::uint8_t code, float 
         anim = code;
         return false;
     }
-    if (clip && blend_s > 0.0f) {
+    const bool m2 = clip && clip->source_sequence >= 0 && c->source_sequence >= 0 && c->blend_ms >= 0;
+    if (m2) blend_s = static_cast<float>(c->blend_ms) / 1000.0f;
+    float start_at = 0.0f;
+    if (m2 && clip->move_speed > 0.0f && c->move_speed > 0.0f && !reverse && !reversed) {
+        const float from = clip->duration_seconds(), to = c->duration_seconds();
+        if (from > 0.0f && to > 0.0f) start_at = std::fmod(std::fmod(time, from) / from * to, to);
+    }
+    if (m2 && previous && blend < 1.0f && 1.0f - weight() > 0.5f) {
+        // The clip fading out weighs more than half: it stays, and the fade goes on (the clip that was fading in is
+        // dropped).
+    } else if (clip && blend_s > 0.0f) {
         previous = clip;
         previous_time = time;
         previous_reverse = reverse;
         previous_loop = loop;
         blend = 0.0f;
         blend_seconds = blend_s;
+        m2_blend = m2;
     } else {
         previous = nullptr;
         blend = 1.0f;
+        m2_blend = false;
     }
     clip = c;
     anim = code;
@@ -48,9 +62,14 @@ bool GroupTrack::start(const assets::AnimationClip* c, std::uint8_t code, float 
     rate = speed;
     loop = loops;
     reverse = reversed;
-    time = 0.0f;
+    time = start_at;
     elapsed = 0.0f;
     return true;
+}
+
+float GroupTrack::weight() const {
+    if (!m2_blend) return blend;
+    return 1.0f - assets::m2_blend_weight(1.0f - blend);
 }
 
 void GroupTrack::advance(float dt) {
@@ -321,7 +340,10 @@ void pose_actor(const assets::CharacterModel& model, const PoseInput& in, std::v
         for (std::size_t b = 0; b < local.size() && b < upper.size() && b < groups.size(); ++b)
             if (groups[b] == game::kUpperBones) local[b] = upper[b];
     }
-    model.compose(local, world);
+    if (!model.live_bones.empty())
+        assets::m2_creature_compose(model, local, in.global_ms, in.view ? &*in.view : nullptr, world);
+    else
+        model.compose(local, world);
 }
 
 std::vector<std::string> describe_pose(const assets::CharacterModel& model, const PoseInput& in) {

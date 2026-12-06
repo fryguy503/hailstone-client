@@ -10,6 +10,8 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "app/lua_ui.h"
+#include "game/eq_names.h"
 #include "ui/lua/lua_host.h"
 #include "scratch_dir.h"
 
@@ -29,6 +31,54 @@ std::string read(const fs::path& p) {
     return ss.str();
 }
 } // namespace
+
+TEST_CASE("Class colors migrate raid overrides and stay with the character through resets and reloads") {
+    using namespace hailstone;
+    test::ScratchDir scratch("class_colors");
+    const auto first = scratch.path() / "First.ini", second = scratch.path() / "Second.ini";
+    // Legacy buttons 0 and 13 are Bard and Warrior respectively. Old clients seeded every missing key with -1.
+    std::ofstream(first) << "[RaidWindow]\nClassColor0=-16711936\nClassColor13=-1\n"
+                          "[ClassColors]\nColor2=16777216\nColor3=16777215\n";
+    app::UiHost host;
+    app::UiApi api(host);
+    CHECK_FALSE(host.pick_class_color(1));
+    CHECK_FALSE(host.class_colors.color(0).has_value());
+    CHECK_FALSE(host.class_colors.color(17).has_value());
+    api.load_layout({}, first, {});
+    CHECK(host.class_colors.color(8) == 0x00ff00u);
+    CHECK(host.class_colors.color(1) == game::chat_class_color(1));
+    CHECK(host.class_colors.color(2) == game::chat_class_color(2));
+    CHECK(host.class_colors.color(3) == 0xffffffu);
+
+    const auto revision = host.class_colors.revision();
+    REQUIRE(api.click_child("RaidOptionsWindow", "RAIDOPTIONS_ClassColor13", "left"));
+    REQUIRE(host.color_pick);
+    CHECK(host.color_pick->rgb == game::chat_class_color(1));
+    host.color_pick->done(0xff000000u);
+    CHECK(host.class_colors.color(1) == 0u);
+    CHECK(host.class_colors.revision() > revision);
+    REQUIRE(api.save_layout());
+    CHECK(read(first).find("Color8=65280") != std::string::npos);
+
+    api.load_layout({}, second, {});
+    CHECK_FALSE(host.color_pick);
+    for (std::uint32_t c = 1; c <= 16; ++c)
+        CHECK(host.class_colors.color(c) == game::chat_class_color(c));
+
+    api.load_layout({}, first, {});
+    CHECK(host.class_colors.color(1) == 0u);
+    CHECK(host.class_colors.color(8) == 0x00ff00u);
+    REQUIRE(host.class_colors.reset(8));
+    REQUIRE(api.save_layout());
+    api.load_layout({}, first, {});
+    CHECK(host.class_colors.color(1) == 0u);
+    CHECK(host.class_colors.color(8) == game::chat_class_color(8));
+    REQUIRE(host.class_colors.reset());
+    REQUIRE(api.save_layout());
+    api.load_layout({}, first, {});
+    CHECK(host.class_colors.color(1) == game::chat_class_color(1));
+    CHECK(host.class_colors.color(3) == game::chat_class_color(3));
+}
 
 TEST_CASE("Layout profiles: pack placement and chat settings restore without changing task or shared preferences") {
     using hailstone::ui::lua::LuaUi;

@@ -42,7 +42,7 @@ local function readMembers()
       local r = API.windows.ListRow(RW, l, i)
       if r then
         out[#out + 1] = { list = l, row = i, group = tonumber(r[1] or ""), name = r[2] or "", level = r[3] or "",
-          class = r[4] or "", role = r[5] or "", rank = r[6] or "" }
+          class = r[4] or "", classColor = r.colors and r.colors[4], role = r[5] or "", rank = r[6] or "" }
       end
     end
   end
@@ -275,7 +275,7 @@ ui.window("Raid", function()
           T.unfont()
           T.font(22)
           T.textIn(gx1 + T.px(14), ry0, rx0 + w * 0.42, ry1, m.name, col, 0)
-          T.textIn(rx0 + w * 0.42, ry0, rx0 + w * 0.72, ry1, m.level .. " " .. m.class, col, 0)
+          T.textIn(rx0 + w * 0.42, ry0, rx0 + w * 0.72, ry1, m.level .. " " .. m.class, m.classColor or col, 0)
           local role = (m.role:find("A", 1, true) and "MA " or "") .. (m.role:find("M", 1, true) and "MK " or "")
           local rank = role .. m.rank
           if m.note ~= "" then rank = (rank ~= "" and (rank .. "  ") or "") .. "\"" .. m.note .. "\"" end

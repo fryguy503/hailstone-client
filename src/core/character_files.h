@@ -99,7 +99,8 @@ IniFile load_chat_settings(const GameDir& game, const std::filesystem::path& cha
 // A character's game options: options.ini over the asset folder's eqclient.ini, as load_chat_settings.
 IniFile load_option_settings(const GameDir& game, const std::filesystem::path& options_ini);
 // Stores one chat setting in chat.ini (created with its folder when missing); the asset folder is never written.
-// False when `chat_ini` is empty or cannot be written.
+// Handed to the file thread without waiting (core/file_writer.h), which logs a failure; false only when `chat_ini`
+// is empty.
 bool save_chat_setting(const std::filesystem::path& chat_ini, std::string_view section, std::string_view key,
                        std::string_view value);
 // Several keys of one section in one write.

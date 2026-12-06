@@ -889,7 +889,7 @@ TEST_CASE("M2: item models from m2/eq_item_model_overrides.txt: the mesh, its te
     CHECK(blade->mesh.name == "IT1000000000");
     CHECK(blade->mesh.front_ccw);
     CHECK(blade->mesh.indices.size() == 6);
-    CHECK(blade->mesh.vertices[1].position.x == doctest::Approx(2.0f)); // scaled
+    CHECK(blade->mesh.vertices[1].position.x == doctest::Approx(4.0f)); // its scale 2, times the M2 items' 2
     CHECK(find_extra_item_model(1000000001u));
     CHECK(find_extra_item_model(1000000002u));
     CHECK_FALSE(find_extra_item_model(1000000003u)); // its model is missing: logged, nothing
@@ -946,6 +946,51 @@ TEST_CASE("M2: item models from m2/eq_item_model_overrides.txt: the mesh, its te
     CHECK_FALSE(find_extra_item_model(63u));
     CHECK(extra_held_kind(63u) == HeldKind::Default);
     CHECK_FALSE(game::is_shield_model(1000000001u, nullptr));
+}
+
+TEST_CASE("M2: a look tried in game has a number of its own, read as a block's keys, and keeps it") {
+    REQUIRE(register_m2_models());
+    test::ScratchDir dir("m2_tried_items");
+    const auto items = dir.path() / "m2";
+    write_bytes(items / "sword.m2", make_m2(crate()));
+    write_bytes(items / "sword00.skin", crate_skin({batch(0, 0, 0)}));
+    texture_overrides().set_folder(dir.path());
+    // A pack with no item blocks of its own: the tried look draws all the same.
+    std::string why;
+    const std::uint32_t a = try_extra_item_look("m2model = sword.m2\nscale = 2\nkind = shield\n", &why);
+    REQUIRE(a >= kFirstTriedItemModel);
+    const auto mesh = find_extra_item_model(a);
+    REQUIRE(mesh);
+    CHECK(mesh->mesh.name == "IT" + std::to_string(a));
+    CHECK(mesh->mesh.vertices[1].position.x == doctest::Approx(4.0f)); // its scale times the M2 items' 2
+    CHECK(extra_held_kind(a) == HeldKind::Shield);
+    // Each try a number of its own: the same look tried again is not the old one's caches.
+    const std::uint32_t b = try_extra_item_look("m2model = sword.m2\n", &why);
+    CHECK(b > a);
+    REQUIRE(find_extra_item_model(b));
+    CHECK(find_extra_item_model(b)->mesh.vertices[1].position.x == doctest::Approx(2.0f));
+    // Refused: a key that does not read, a look with no model, a model that is not there.
+    CHECK(try_extra_item_look("m2model = sword.m2\nscale = big\n", &why) == 0);
+    CHECK(why.find("scale") != std::string::npos);
+    CHECK(try_extra_item_look("kind = blade\n", &why) == 0);
+    CHECK(try_extra_item_look("m2model = missing.m2\n", &why) == 0);
+    CHECK(why.find("did not read") != std::string::npos);
+    // Kept when the pack is set again.
+    texture_overrides().set_folder({});
+    texture_overrides().set_folder(dir.path());
+    CHECK(find_extra_item_model(a));
+
+    // The pack's item_scale in place of the 2, times a block's own scale.
+    write_text(items / "assets.txt", "item_scale = 3\n");
+    write_text(items / "eq_item_model_overrides.txt", "[model 1000000020]\nm2model = sword.m2\nscale = 1.5\n");
+    texture_overrides().set_folder({});
+    texture_overrides().set_folder(dir.path());
+    REQUIRE(find_extra_item_model(1000000020u));
+    CHECK(find_extra_item_model(1000000020u)->mesh.vertices[1].position.x == doctest::Approx(4.5f));
+    const std::uint32_t c = try_extra_item_look("m2model = sword.m2\n", &why);
+    REQUIRE(c);
+    CHECK(find_extra_item_model(c)->mesh.vertices[1].position.x == doctest::Approx(3.0f));
+    texture_overrides().set_folder({});
 }
 
 TEST_CASE("M2: an item model whose archive entry is damaged is refused once for the pack, not at each lookup") {
@@ -1220,16 +1265,16 @@ TEST_CASE("M2: itemdbc: the archive folder's Item, ItemDisplayInfo and item visu
 
     const auto blade = find_extra_item_model(1000000000u);
     REQUIRE(blade);
-    CHECK(blade->mesh.vertices[1].position.x == doctest::Approx(2.0f)); // scaled
+    CHECK(blade->mesh.vertices[1].position.x == doctest::Approx(4.0f)); // its scale 2, times the M2 items' 2
     CHECK(extra_held_kind(1000000000u) == HeldKind::Blade);
     const auto glows = extra_item_glows(1000000000u);
     REQUIRE(glows.size() == 2);
     CHECK(glows[0].model == "Spells\\Glow.m2");
-    CHECK(glows[0].position == glm::vec3(2, 0, 0)); // attachment 0, scaled with the model
-    CHECK(glows[0].scale == 2.0f);
+    CHECK(glows[0].position == glm::vec3(4, 0, 0)); // attachment 0, scaled with the model
+    CHECK(glows[0].scale == 4.0f);
     CHECK(glows[1].model == "Spells\\Spark.m2");
-    CHECK(glows[1].position == glm::vec3(0, 0, 4));
-    CHECK(glows[1].scale == 6.0f);
+    CHECK(glows[1].position == glm::vec3(0, 0, 8));
+    CHECK(glows[1].scale == 12.0f);
     // Slot 0 dropped; slot 1's model has no attachment 1 to go on: only slot 4's.
     const auto some = extra_item_glows(1000000001u);
     REQUIRE(some.size() == 1);
@@ -3335,7 +3380,7 @@ TEST_CASE("M2 items: an item's emitters play as its own effect, placed and turne
     CHECK(moving[0].own);
     CHECK(moving[0].model == "Item\\ObjectComponents\\Weapon\\Spark_Test.m2");
     CHECK(moving[0].position == glm::vec3(0, 0, 1));
-    CHECK(moving[0].scale == 2.0f);
+    CHECK(moving[0].scale == 4.0f);
     const glm::vec3 turned = moving[0].turn * glm::vec3(1, 0, 0);
     CHECK(turned.x == doctest::Approx(0.0f).epsilon(1e-5));
     CHECK(turned.y == doctest::Approx(1.0f));
@@ -3374,6 +3419,13 @@ TEST_CASE("M2: the texture pack's m2/assets.txt names the archive folder") {
     const auto absolute = std::filesystem::absolute("elsewhere");
     CHECK(parse_pack_assets("mpq = " + path_utf8(absolute), pack).mpq == absolute);
     CHECK(parse_pack_assets("", pack).mpq.empty());
+    // item_scale: the built-in 2 when not given; a number above 0.
+    CHECK(a.item_scale == kM2ItemToEqScale);
+    CHECK(kM2ItemToEqScale == 2.0f);
+    CHECK(parse_pack_assets("item_scale = 1", pack).item_scale == 1.0f);
+    problems.clear();
+    CHECK(parse_pack_assets("item_scale = 0\nitem_scale = big", pack, &problems).item_scale == kM2ItemToEqScale);
+    CHECK(problems.size() == 2);
 
     // The pack in use gives the archives; another pack, or none, gives its own or none.
     test::ScratchDir dir("m2_pack_assets");
@@ -3550,3 +3602,52 @@ M2FuzzSeeds m2_fuzz_seeds() {
 }
 
 } // namespace hailstone::test
+
+TEST_CASE("M2 creatures' own emitters: on the spawn's bones as drawn, sized by the conversion and the spawn") {
+    TestEmitter head;
+    head.flags = M2ParticleFlags::kHead;
+    auto b = make_m2(crate());
+    std::vector<std::byte> anim;
+    add_animation(b, anim, {}, {test_sequence(0, 1000, 0x20)}, {TestBone{}});
+    put_array(b, 296, 1, emitter_record(b, anim, head));
+    std::string why;
+    auto model = read_m2(b, &why);
+    REQUIRE_MESSAGE(model, why);
+    auto shared = std::make_shared<const M2Model>(std::move(*model));
+    CHECK_FALSE(game::make_m2_spawn_effect(std::make_shared<const M2Model>(read_m2(make_m2(crate())).value()), 3.0f));
+
+    auto run = game::make_m2_spawn_effect(shared, 3.0f); // M2 units to the converted model's: 3
+    REQUIRE(run);
+    std::vector<game::EffectLayer> layers;
+    // Not posed: nothing is emitted.
+    for (int f = 0; f < 3; ++f) CHECK(run->update(0.1f, glm::mat4(1.0f)));
+    run->layers(layers);
+    CHECK(layers.empty());
+
+    // The spawn's bone 0 drawn at x 100, the spawn at twice its model's size.
+    int asked = 0;
+    const game::EffectRun::SpawnBone bone = [&](int i, glm::mat4& w) {
+        ++asked;
+        if (i != 0) return false;
+        w = glm::translate(glm::mat4(1.0f), glm::vec3(100, 0, 0));
+        return true;
+    };
+    for (int f = 0; f < 3; ++f) {
+        run->set_spawn_pose(bone, 0, static_cast<std::uint32_t>(f * 100), nullptr, 2.0f);
+        CHECK(run->update(0.1f, glm::mat4(1.0f)));
+    }
+    CHECK(asked == 3); // only the bone its emitter hangs from, once a frame
+    run->layers(layers);
+    REQUIRE(layers.size() == 1);
+    REQUIRE(layers[0].quads.size() == 3);
+    CHECK(layers[0].quads[0].size == glm::vec2(12, 24)); // half sizes 1 x 2, doubled, at 3 x 2
+    // Its offset in M2 units times the conversion's 3, from the drawn bone.
+    CHECK(layers[0].quads[0].position.x == doctest::Approx(100.0f + 0.5f * 3.0f).epsilon(1e-4));
+
+    // A frame without the spawn's pose: it emits nothing more; what it made lives on.
+    run->update(0.1f, glm::mat4(1.0f));
+    layers.clear();
+    run->layers(layers);
+    REQUIRE(layers.size() == 1);
+    CHECK(layers[0].quads.size() == 3);
+}

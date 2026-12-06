@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/chat_presentation.h"
 #include "game/guild_ranks.h"
 
 namespace hailstone::net { struct WhoResponse; struct WhoRequest; }
@@ -62,8 +63,10 @@ std::string who_race_name(const EqStrings& strings, std::uint32_t race_id);
 // HandleWhoAllResponse @0x4bc010: the lines to print (colour 0x119), in
 // order: the title and rule line, one per player, the footer.
 // `multiclass_masks`: the class field is a bit mask of classes (NMS).
+// `class_spans`, when supplied, gets one entry per line, with a span only for a visible playable class.
 std::vector<std::string> format_who_response(const net::WhoResponse& r, const EqStrings& strings,
-                                             bool multiclass_masks);
+                                             bool multiclass_masks,
+                                             std::vector<std::optional<WhoClassSpan>>* class_spans = nullptr);
 
 // EQ_Character::KunarkClass @0x4465a0 for a class and level: the eqstr id of the class name (levels below 51,
 // or `base_name`) or of its level title (51..54, 55..59, 60..64, 65..69, 70..74, 75 and up; classes 1..16).

@@ -9,6 +9,7 @@
 #include <random>
 #include <set>
 #include <system_error>
+#include <utility>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -160,10 +161,19 @@ void batch_layers(const M2Model& m, const assets::M2Skin& s, const MeshPlan& pla
 class M2EffectRun final : public EffectRun {
 public:
     M2EffectRun(std::shared_ptr<const M2Model> model, std::shared_ptr<const assets::M2Skin> skin, float scale,
-                float seconds, bool item_parts, std::size_t sequence)
+                float seconds, bool item_parts, std::size_t sequence, bool spawn_bones = false)
         : model_(std::move(model)), skin_(std::move(skin)), scale_(scale > 0.0f ? scale : 1.0f),
           sequence_(sequence < model_->sequences.size() ? sequence : 0),
-          plan_(mesh_plan(*model_, skin_.get(), item_parts)) {
+          plan_(mesh_plan(*model_, skin_.get(), item_parts)), model_scale_(scale_), spawn_bones_(spawn_bones) {
+        // The bones its emitters and ribbons hang from: the only ones a spawn's pose is asked for.
+        if (spawn_bones_) {
+            std::set<int> bones;
+            for (const assets::M2ParticleEmitter& e : model_->particle_emitters) bones.insert(e.bone);
+            for (const assets::M2Ribbon& r : model_->ribbons) bones.insert(static_cast<int>(r.bone));
+            for (const int b : bones)
+                if (b >= 0 && static_cast<std::size_t>(b) < model_->bones.size()) hung_from_.push_back(b);
+            pose_.assign(model_->bones.size(), glm::mat4(1.0f));
+        }
         const std::uint32_t length = model_->sequences.empty() ? 0 : model_->sequences[sequence_].duration;
         seconds_ = seconds < 0.0f   ? std::numeric_limits<double>::infinity()
                    : seconds > 0.0f ? seconds
@@ -180,6 +190,7 @@ public:
     }
 
     bool update(float dt, const glm::mat4& world) override {
+        if (spawn_bones_) return update_on_spawn(dt);
         if (dt <= 0.0f) return true;
         age_ += dt;
         // The clock in ms wraps past 32 bits (49 days), as the client's does.
@@ -218,6 +229,15 @@ public:
 
     void set_view(const glm::mat4& view) override { view_ = view; }
     void finish() override { seconds_ = std::min(seconds_, age_); }
+    void set_spawn_pose(const SpawnBone& bone, std::size_t sequence, std::uint32_t time,
+                        const assets::SequenceBlend* from, float scale) override {
+        spawn_bone_ = &bone;
+        spawn_sequence_ = sequence < model_->sequences.size() ? sequence : 0;
+        spawn_time_ = time;
+        spawn_from_.reset();
+        if (from && from->weight > 0.0f && from->sequence < model_->sequences.size()) spawn_from_ = *from;
+        spawn_scale_ = scale > 0.0f && std::isfinite(scale) ? scale : 1.0f;
+    }
 
     void layers(std::vector<EffectLayer>& out) const override {
         mesh_layers(out);
@@ -299,6 +319,42 @@ public:
     }
 
 private:
+    // A spawn's own model's emitters and ribbons (spawn_bones_): each on its bone as the spawn is drawn (the converted
+    // model's bone i is the M2's, its units `model_scale_` times the M2's), its tracks at the spawn's clip's place in
+    // the M2 sequence it was made of. Runs for ever; a frame without the spawn's pose shows what it made, aging.
+    bool update_on_spawn(float dt) {
+        const SpawnBone* bone = std::exchange(spawn_bone_, nullptr);
+        if (dt <= 0.0f) return true;
+        age_ += dt;
+        const auto t = static_cast<std::uint32_t>(std::fmod(age_ * 1000.0, 4294967296.0));
+        time_ = t;
+        sequence_ = spawn_sequence_;
+        in_sequence_ = spawn_time_;
+        // Sizes and speeds: the spawn's scale over the conversion's (as an effect's scale_).
+        scale_ = model_scale_ * spawn_scale_;
+        bool placed = bone != nullptr;
+        // The M2 bone's matrix in the world: the converted bone's (its rest at the M2's times model_scale_) after
+        // scaling the M2's units up to it.
+        const glm::mat4 to_converted = glm::scale(glm::mat4(1.0f), glm::vec3(model_scale_));
+        for (const int b : hung_from_) {
+            glm::mat4 world(1.0f);
+            if (placed && (*bone)(b, world)) pose_[static_cast<std::size_t>(b)] = world * to_converted;
+            else placed = false;
+        }
+        // Not placed: nothing more is emitted (from last frame's places), and what was lives on.
+        for (auto& run : runs_) {
+            run.set_emitting(placed);
+            run.update(dt, sequence_, in_sequence_, t, assets::m2_emitter_matrix(run.emitter(), pose_),
+                       spawn_from_ ? &*spawn_from_ : nullptr);
+        }
+        for (auto& ribbon : ribbons_) {
+            ribbon.set_emitting(placed);
+            ribbon.update(dt, sequence_, in_sequence_, t, assets::m2_ribbon_matrix(ribbon.ribbon(), pose_),
+                          spawn_from_ ? &*spawn_from_ : nullptr);
+        }
+        return true;
+    }
+
     // The ribbons as triangles, two an edge to the next (the client's strip, CRibbonEmitter::Render @0x00980B70),
     // drawn once for each of its textures with its material's blend; a texture that is not a file, or a modulating
     // blend (5 and 6, not drawn yet), is left out. Each triangle takes the colour of the older edge it starts at (the
@@ -414,6 +470,16 @@ private:
     mutable std::vector<glm::vec3> particle_posed_;
     std::vector<assets::M2EmitterRun> runs_;
     std::vector<assets::M2RibbonRun> ribbons_;
+    // A spawn's own model's (set_spawn_pose): the conversion's scale, the bones its parts hang from, and this frame's
+    // pose, kept until update.
+    float model_scale_ = 1.0f;
+    bool spawn_bones_ = false;
+    std::vector<int> hung_from_;
+    const SpawnBone* spawn_bone_ = nullptr;
+    std::size_t spawn_sequence_ = 0;
+    std::uint32_t spawn_time_ = 0;
+    std::optional<assets::SequenceBlend> spawn_from_; // the sequence the spawn blends out of, this frame
+    float spawn_scale_ = 1.0f;
 };
 
 // A look's kit on a spawn: each model at its point, turned with the spawn's heading, the stage's offset, turn and
@@ -551,10 +617,14 @@ std::shared_ptr<Index> index() {
     return index;
 }
 
-// The model `name` playing `sequence`, read once for the pack (with that sequence's .anim when it keeps one, and its
-// skin).
+// Read all of a model's sequences' .anim files (model_of): a spawn's own model plays whichever its clip was made of.
+constexpr std::size_t kEverySequence = std::numeric_limits<std::size_t>::max();
+
+// The model `name` playing `sequence`, read once for the pack (with that sequence's .anim when it keeps one, every
+// .anim for kEverySequence, and its skin).
 Index::Loaded model_of(Index& index, const std::string& name, std::size_t sequence = 0) {
-    const std::string key = lower(name) + "#" + std::to_string(sequence);
+    const bool every = sequence == kEverySequence;
+    const std::string key = lower(name) + "#" + (every ? std::string("all") : std::to_string(sequence));
     {
         std::lock_guard lock(index_mutex);
         if (auto it = index.models.find(key); it != index.models.end()) return it->second;
@@ -568,19 +638,25 @@ Index::Loaded model_of(Index& index, const std::string& name, std::size_t sequen
     std::string why = "not in the archive folder or m2/";
     if (bytes) {
         if (auto m = assets::read_m2(*bytes, &why)) {
+            auto read_anim = [&](std::size_t q) {
+                const std::string anim = assets::m2_anim_name(name, m->sequences[q]);
+                std::optional<std::vector<std::byte>> anim_bytes;
+                if (archives && !loose) anim_bytes = archives->read(anim);
+                if (!anim_bytes && index.folder)
+                    if (auto p = file_in(*index.folder, base_name(anim))) anim_bytes = read_file(*p);
+                if (anim_bytes) assets::read_m2_anim(*m, q, *anim_bytes);
+            };
+            if (every) {
+                for (std::size_t q = 0; q < m->sequences.size(); ++q)
+                    if (!m->sequences[q].alias() && !m->sequences[q].in_model()) read_anim(q);
+                sequence = 0;
+            }
             if (sequence >= m->sequences.size()) {
                 log::warn("M2 effect {}: it has {} sequences, not {}; it plays its first", name, m->sequences.size(),
                           sequence + 1);
                 sequence = 0;
             }
-            if (!m->sequences.empty() && !m->sequences[sequence].in_model()) {
-                const std::string anim = assets::m2_anim_name(name, m->sequences[sequence]);
-                std::optional<std::vector<std::byte>> anim_bytes;
-                if (archives && !loose) anim_bytes = archives->read(anim);
-                if (!anim_bytes && index.folder)
-                    if (auto p = file_in(*index.folder, base_name(anim))) anim_bytes = read_file(*p);
-                if (anim_bytes) assets::read_m2_anim(*m, sequence, *anim_bytes);
-            }
+            if (!every && !m->sequences.empty() && !m->sequences[sequence].in_model()) read_anim(sequence);
             if (!m->particle_error.empty()) log::warn("M2 effect {}: its emitters: {}", name, m->particle_error);
             const std::string skin_name = assets::m2_skin_name(name);
             std::optional<std::vector<std::byte>> skin_bytes;
@@ -873,6 +949,18 @@ std::unique_ptr<EffectRun> m2_model_effect(std::string_view model, float scale, 
     return make_m2_effect(loaded.model, loaded.skin, scale, -1.0f, item_parts);
 }
 
+std::unique_ptr<EffectRun> make_m2_spawn_effect(std::shared_ptr<const assets::M2Model> model, float scale) {
+    if (!model || (model->particle_emitters.empty() && model->ribbons.empty())) return nullptr;
+    // Its mesh is the spawn's (the actor renderer's): the emitters and ribbons alone.
+    return std::make_unique<M2EffectRun>(std::move(model), nullptr, scale, -1.0f, false, 0, true);
+}
+
+std::unique_ptr<EffectRun> m2_spawn_model_effect(std::string_view model, float scale) {
+    const auto idx = index();
+    const Index::Loaded loaded = model_of(*idx, assets::m2_file_name(model), kEverySequence);
+    return make_m2_spawn_effect(loaded.model, scale);
+}
+
 std::optional<std::vector<std::byte>> m2_effect_texture(std::string_view name) {
     // Any BLP: a spell stage's model or a held item's glow may name it.
     if (!lower(name).ends_with(".blp")) return std::nullopt;
@@ -886,7 +974,8 @@ std::optional<std::vector<std::byte>> m2_effect_texture(std::string_view name) {
 
 bool register_m2_effects() {
     static const bool registered =
-        register_effect_source(EffectSource{m2_spell_effect, m2_effect_texture, m2_model_effect, m2_spell_sound});
+        register_effect_source(EffectSource{m2_spell_effect, m2_effect_texture, m2_model_effect, m2_spell_sound,
+                                            m2_spawn_model_effect});
     return registered;
 }
 

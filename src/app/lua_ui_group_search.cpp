@@ -13,6 +13,7 @@
 #include "game/chat_text.h"
 #include "game/eq_names.h"
 #include "game/group_search.h"
+#include "game/spell_slot_colors.h"
 #include "game/zone_names.h"
 #include "net/game_connection.h"
 
@@ -32,6 +33,28 @@ std::string class_code(const net::GameConnection& c, std::int32_t id) {
     static constexpr std::uint32_t kCodes[16] = {3065, 3066, 3067, 3069, 3068, 3070, 3071, 3072,
                                                  3073, 3074, 3075, 3076, 3077, 3078, 3079, 5810};
     return fmt(c, id >= 1 && id <= 16 ? kCodes[id - 1] : 2456);
+}
+
+std::string wanted_classes(const UiHost& host, const net::LfpMatch& group, bool rich) {
+    const auto& c = *host.conn;
+    auto text = fmt(c, 6710);
+    if (rich) text = stml_escape(text);
+    if (group.classes == game::group_search_all_classes()) {
+        auto any = fmt(c, 6718);
+        return text + " " + (rich ? stml_escape(any) : any);
+    }
+    for (int i = 0; i < 16; ++i) {
+        const auto id = game::group_search_class_id(i);
+        if (((group.classes >> id) & 1u) == 0) continue;
+        auto name = class_code(c, static_cast<std::int32_t>(id));
+        if (rich) {
+            name = stml_escape(name);
+            if (auto color = host.class_colors.color(id)) name = game::stml_colored(*color, name);
+        }
+        text += ' ';
+        text += name;
+    }
+    return text;
 }
 
 // ProfanityFilter_CensorText: with the bad word filter on (mode 1) the comment's bad words are starred.
@@ -125,7 +148,13 @@ public:
         auto& c = *host.conn;
         const auto& gs = c.group_search();
         int lock = game::group_search_query_lock(net::GameConnection::eq_time(), gs.last_query_ms);
-        if (id == "PIP_PlayerInfoLabel") out.text = player_label_;
+        if (id == "PIP_PlayerInfoLabel") {
+            out.text = player_label_;
+            if (const auto* me = c.world().player()) out.color = class_rgb(host, me->class_id);
+        } else if (id == "GLP_ClassesWantedText") {
+            out.shown = detail_ >= 0 && detail_ < static_cast<int>(gs.groups.size());
+            if (*out.shown) out.text = wanted_classes(host, gs.groups[static_cast<std::size_t>(detail_)], true);
+        }
         else if (id == "GIP_GroupInfoLabel") out.text = group_label_;
         else if (id == "PIP_CommentsEditbox") out.text = gs.player_comments;
         else if (id == "PIP_LevelRangeMinEditbox") out.text = gs.player_min;
@@ -133,7 +162,10 @@ public:
         else if (id == "GIP_CommentsEditbox") out.text = gs.group_comments;
         else if (id == "GIP_LevelRangeMinEditbox") out.text = gs.group_min;
         else if (id == "GIP_LevelRangeMaxEditbox") out.text = gs.group_max;
-        else if (int i = box_index(id); i >= 0) out.checked = gs.roles[static_cast<std::size_t>(i)];
+        else if (int i = box_index(id); i >= 0) {
+            out.checked = gs.roles[static_cast<std::size_t>(i)];
+            out.color = class_rgb(host, game::group_search_class_id(i));
+        }
         // The post / Update / off buttons as 0x678df0, 0x678250, 0x6786a0 (the player's) and
         // 0x679d30, 0x678310, 0x679480 (the group's) leave them.
         else if (id == "PIP_PostMyInfoButton") {
@@ -218,8 +250,10 @@ public:
             player_rows_.clear();
             for (const auto& m : gs.players) {
                 player_rows_.push_back(player_rows_.size());
-                players_.rows.push_back(ListRow{{m.name, std::to_string(m.level), class_code(c, m.class_),
-                                                 zone_text(c, m.zone, m.anon != 0), censored(c, m.comments)}});
+                ListRow row{{m.name, std::to_string(m.level), class_code(c, m.class_),
+                             zone_text(c, m.zone, m.anon != 0), censored(c, m.comments)}};
+                row.cell_colors = {std::nullopt, std::nullopt, class_rgb(host, static_cast<std::uint32_t>(m.class_))};
+                players_.rows.push_back(std::move(row));
             }
             sort_rows(players_, player_rows_, player_sort_, [](int column) { return column == 1; });
             players_.selected = row_of(player_rows_, player_selected_);
@@ -255,6 +289,7 @@ public:
                 for (const auto& e : g->members) {
                     ListRow r{{e.name, class_code(c, e.class_), std::to_string(e.level)}};
                     if (c.group_search_filtered(e.name, e.guild)) r.color = argb_to_rgb(0xffff0000);
+                    r.cell_colors = {std::nullopt, class_rgb(host, static_cast<std::uint32_t>(e.class_))};
                     details_.rows.push_back(std::move(r));
                 }
             details_.selected = detail_selected_ < static_cast<int>(details_.rows.size()) ? detail_selected_ : -1;
@@ -266,16 +301,7 @@ public:
             wanted_.columns = 1;
             wanted_.labels = {"Desired Classes"};
             wanted_.widths = {400};
-            if (g) {
-                std::string line = fmt(c, 6710);
-                if (g->classes == game::group_search_all_classes()) line += " " + fmt(c, 6718);
-                else
-                    for (int i = 0; i < 16; ++i) {
-                        std::uint32_t id_ = game::group_search_class_id(i);
-                        if ((g->classes >> id_) & 1) line += " " + class_code(c, static_cast<std::int32_t>(id_));
-                    }
-                wanted_.rows.push_back(ListRow{{line}});
-            }
+            if (g) wanted_.rows.push_back(ListRow{{wanted_classes(host, *g, false)}});
             return &wanted_;
         }
         return nullptr;

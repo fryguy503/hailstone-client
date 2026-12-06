@@ -103,11 +103,19 @@ void GameConnection::run_augment_request(const game::AugmentRequest& r) {
         // The block goes to a heap copy the dialog keeps; IsItemPending + 1 and PendingRequestLog_PushPendingReason
         // (0x13) until ConfirmationDialog_HandleResponse answers (0x4232f0 takes both back).
         log::info("augment: confirmation {:#x}, eqstr {}", r.dialog, r.eqstr);
-        ++spells_.pending;
         Confirmation c;
         c.id = r.dialog;
         c.text = strings_.format(r.eqstr, r.args);
         c.offer = encode(r.packet);
+        if (c.id == game::kConfirmAugRemove || c.id == game::kConfirmAugDestroy) {
+            const Item* host = inventory_.at(r.packet.host);
+            const Item* aug = host ? game::augment_in(*host, r.packet.socket) : nullptr;
+            if (!aug) return;
+            c.data = aug->id;
+            c.data2 = aug->instance_id;
+            if (c.id == game::kConfirmAugRemove) c.value = r.args.front(); // name of the quoted distiller
+        }
+        ++spells_.pending;
         ask(std::move(c));
         break;
     }
@@ -115,14 +123,48 @@ void GameConnection::run_augment_request(const game::AugmentRequest& r) {
 }
 
 void GameConnection::augment_click(const Item& window_item, int socket) {
-    run_augment_request(game::augment_socket_click(window_item, socket, augment_context()));
+    const game::AugmentContext c = augment_context();
+    if (window_item.slot.type == kInvPossessions && game::augment_in(window_item, socket) &&
+        !game::augment_socket_menu_item(window_item, socket, c)) return;
+    run_augment_request(game::augment_socket_click(window_item, socket, c));
 }
 
 void GameConnection::augment_menu_select(const Item& window_item, int socket, std::uint32_t id) {
-    game::AugmentContext c = augment_context();
+    const game::AugmentContext c = augment_context();
+    if (!game::augment_socket_menu_item(window_item, socket, c)) return;
     if (id == game::kAugMenuRemove) run_augment_request(game::remove_augment_request(window_item, socket, c));
     else if (id == game::kAugMenuSwap) run_augment_request(game::swap_augment_request(window_item, socket, c));
     else if (id == game::kAugMenuDestroy) run_augment_request(game::destroy_augment_request(window_item, socket, c));
+}
+
+void GameConnection::answer_augment_confirmation(const Confirmation& c) {
+    if (c.id == game::kConfirmAugRemove || c.id == game::kConfirmAugDestroy) {
+        // EQEmu acts on the slot/socket and ignores the host serial in the packet.
+        const auto request = decode_augment_item(c.offer);
+        if (!request) return;
+        const Item* host = inventory_.at(request->host);
+        const Item* aug = host ? game::augment_in(*host, request->socket) : nullptr;
+        if (!aug || host->instance_id != request->serial || host->parcel_item_id != request->serial_high ||
+            aug->id != c.data || aug->instance_id != c.data2) {
+            chat(ChatEvent::Kind::System, "The item or augment changed. Reopen its details to try again.", 0,
+                 game::kAugmentChatColor);
+            return;
+        }
+        if (c.id == game::kConfirmAugRemove) {
+            if (inventory_.cursor()) {
+                system(5478, {}, game::kAugmentChatColor);
+                return;
+            }
+            const Item* distiller = inventory_.at(request->distiller);
+            if (!distiller || distiller->name != c.value ||
+                (distiller->item_type != game::kItemTypePerfectedDistiller &&
+                 (distiller->item_type != game::kItemTypeDistiller || distiller->id != aug->aug_distiller))) {
+                system(5474, {}, game::kAugmentChatColor);
+                return;
+            }
+        }
+    }
+    send_zone(c.offer);
 }
 
 void GameConnection::request_augment_info(std::uint32_t solvent_id, std::uint32_t window) {

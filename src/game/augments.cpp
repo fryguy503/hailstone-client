@@ -200,13 +200,18 @@ const net::Item* augment_in(const net::Item& item, int socket) {
 }
 
 bool has_disabled_ornament(const net::Item& item) {
-    // ItemBase_HasDisabledOrnamentAug @0x7b2ea0: the first ornament socket (types 20, 21) decides.
+    // ItemBase_HasDisabledOrnamentAug @0x7b2ea0: only common items have augments. The first ornament socket decides.
+    if (item.item_class != 0) return false;
     for (int socket = 0; socket < kAugSockets; ++socket) {
         if (!is_ornament_socket_type(aug_socket_type(item, socket))) continue;
         const net::Item* aug = augment_in(item, socket);
         return aug && stats_disabled(*aug);
     }
     return false;
+}
+
+std::uint32_t item_icon(const net::Item& item) {
+    return item.ornament_icon != 0 && !has_disabled_ornament(item) ? item.ornament_icon : item.icon;
 }
 
 WornLook worn_look(const net::Item& item, int material_slot) {
@@ -395,7 +400,7 @@ AugmentSockets build_augment_sockets(const net::Item& item, const net::Item* cur
         AugmentSocketRow row;
         row.text = augment_socket_row_text(item, i, s, fits);
         row.filled = aug != nullptr;
-        row.icon = aug ? aug->icon : 0; // IconCache::GetIcon(ItemBase::GetImageNum(aug))
+        row.icon = aug ? item_icon(*aug) : 0; // IconCache::GetIcon(ItemBase::GetImageNum(aug))
         if (!is_ornament_socket_type(type)) {
             row.shown = true;
             row.tooltip = str(s.strings, aug ? 4671 : 4670);
@@ -522,20 +527,26 @@ AugmentRequest augment_socket_click(const net::Item& window_item, int socket, co
     return swap_augment_request(window_item, socket, ctx);
 }
 
+const net::Item* augment_socket_menu_item(const net::Item& window_item, int socket, const AugmentContext& ctx) {
+    if (window_item.slot.type != net::kInvPossessions || !window_item.slot.valid() || window_item.slot.aug >= 0)
+        return nullptr;
+    const net::Item* displayed = augment_in(window_item, socket);
+    if (!displayed) return nullptr;
+    const Start s = start(window_item, socket, ctx);
+    if (s.done || s.host->slot.type != net::kInvPossessions || s.host->id != window_item.id) return nullptr;
+    const net::Item* current = augment_in(*s.host, socket);
+    return current && current->id == displayed->id && same_serial(*current, *displayed) ? current : nullptr;
+}
+
 std::vector<AugmentMenuRow> augment_socket_menu(const net::Item& window_item, int socket, const AugmentContext& ctx,
                                                 const EqStrings* strings) {
     std::vector<AugmentMenuRow> rows;
-    if (window_item.slot.type != net::kInvPossessions || !ctx.has_pc) return rows;
-    const net::Item* host = ctx.item_at ? ctx.item_at(window_item.slot) : nullptr;
-    if (!host || !same_serial(*host, window_item))
-        host = ctx.item_by_serial ? ctx.item_by_serial(window_item.instance_id, window_item.parcel_item_id) : nullptr;
-    if (!host) return rows;
-    const net::Item* aug = augment_in(*host, socket);
+    const net::Item* aug = augment_socket_menu_item(window_item, socket, ctx);
     if (!aug) return rows;
     rows.push_back({aug->name, 1, 0xff00ff00, false});
     if (!ctx.cursor) rows.push_back({str(strings, 5470), kAugMenuRemove, 0xff8aa3ff, true});
     else rows.push_back({str(strings, 5483), kAugMenuSwap, 0xff8aa3ff, true});
-    if (has_solvent(*aug)) rows.push_back({str(strings, 5471), kAugMenuDestroy, 0xffc08080, true});
+    rows.push_back({str(strings, 5471), kAugMenuDestroy, 0xffc08080, true});
     return rows;
 }
 

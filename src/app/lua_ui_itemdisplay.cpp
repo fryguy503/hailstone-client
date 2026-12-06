@@ -70,7 +70,7 @@ void transfer_item(lua_State* L, const net::Item& item) {
     lua_setfield(L, -2, "maxLevel");
     lua_pushnumber(L, std::isfinite(item.evolving.progress) ? item.evolving.progress : 0.0);
     lua_setfield(L, -2, "progress");
-    lua_pushinteger(L, item.icon);
+    lua_pushinteger(L, game::item_icon(item));
     lua_setfield(L, -2, "icon");
 }
 
@@ -297,6 +297,22 @@ public:
     void child(UiHost& host, std::string_view id, Child& out) override {
         const game::ItemDisplay* d = display(host);
         if (!d) return;
+        if (id == "IDW_ScrollClassLevels") {
+            out.shown = !d->scroll_class_levels.empty();
+            if (*out.shown) out.text = d->scroll_class_levels;
+            return;
+        }
+        if (int n = index_after(id, "IDW_ItemInfoRich"); n >= 1) {
+            out.shown = false;
+            if (n <= static_cast<int>(d->info.size())) {
+                const auto& rich_text = d->info[static_cast<std::size_t>(n - 1)].rich_text;
+                if (!rich_text.empty()) {
+                    out.shown = true;
+                    out.text = rich_text;
+                }
+            }
+            return;
+        }
         if (int n = index_after(id, "IDW_ItemInfo"); n >= 1) {
             if (n > static_cast<int>(d->info.size())) {
                 out.shown = false;
@@ -355,7 +371,7 @@ public:
         }
         if (int n = socket_of(id); n >= 0) {
             const game::AugmentSocketRow& socket_row = sockets_.rows[static_cast<std::size_t>(n)];
-            socket_child(host, id, socket_row, socket_row.shown, out);
+            socket_child(host, id, n, socket_row, socket_row.shown, out);
             return;
         }
         if (id.starts_with("IDW_Appearance_Socket")) {
@@ -364,7 +380,7 @@ public:
                 out.tooltip = sockets_.buy_tooltip;
                 return;
             }
-            socket_child(host, id, sockets_.appearance, sockets_.appearance_shown, out);
+            socket_child(host, id, sockets_.appearance_socket, sockets_.appearance, sockets_.appearance_shown, out);
             return;
         }
         if (id == "IDW_ModButtonLabel") {
@@ -374,7 +390,7 @@ public:
         if (id == "IconButton") {
             const net::Item* it = item(host);
             if (it && host.textures)
-                if (auto cell = host.textures->item_icon(it->icon)) {
+                if (auto cell = host.textures->item_icon(game::item_icon(*it))) {
                     out.decal.kind = ChildArt::Image;
                     out.decal.cell = *cell;
                 }
@@ -524,10 +540,14 @@ private:
     }
 
     // A socket screen's children: the screen shown, the button's decal (the augment's icon) and tooltip, the STML.
-    void socket_child(UiHost& host, std::string_view id, const game::AugmentSocketRow& row, bool shown, Child& out) {
+    void socket_child(UiHost& host, std::string_view id, int socket, const game::AugmentSocketRow& row, bool shown,
+                      Child& out) {
         if (id.ends_with("_Screen")) {
             out.shown = shown;
         } else if (id.ends_with("_Item")) {
+            const net::Item* it = item(host);
+            out.enabled = shown && row.filled && it && host.conn && host.context_menus() &&
+                          game::augment_socket_menu_item(*it, socket, host.conn->augment_context());
             out.tooltip = row.tooltip;
             out.decal.kind = ChildArt::None;
             if (row.filled && host.textures)
@@ -592,7 +612,8 @@ private:
                                               : c.client_option(game::ClientOption::ShowExtendedSpellData);
         const auto colors = spell_slot_colors(host.slot_colors, host.get_option);
         // The key, compared field by field each frame (no string built): a new key builds again at once.
-        const bool same = cached_ && key_.matches(*it, extended, colors);
+        const auto palette_revision = host.class_colors.revision();
+        const bool same = cached_ && key_.matches(*it, extended, colors, palette_revision);
         const bool presentation_changed =
             cached_presentation_revision_ != presentation_revision || cached_commerce_revision_ != commerce_revision;
         if (presentation_changed || (cached_ && !same)) {
@@ -614,6 +635,7 @@ private:
         ctx.player_level = c.player_status().level;
         ctx.player_class = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
         ctx.player_classes = c.player_class_mask();
+        ctx.class_color = [&host](std::uint32_t id) { return host.class_colors.color(id); };
         ctx.modified = modified_;
         ctx.heading = host.in_game ? host.heading : -1.0f; // a compass item's direction
         ctx.power_source_drain = host.in_game ? c.power_source_drain(shown) : std::nullopt;
@@ -647,7 +669,7 @@ private:
         ctx.spells = &c.spell_table();
         ctx.db_string = [&c](std::uint32_t id, std::uint32_t type) { return c.strings().db_string(id, type); };
         cached_ = game::build_item_display(*it, ctx);
-        key_.store(*it, extended, colors);
+        key_.store(*it, extended, colors, palette_revision);
         cached_presentation_revision_ = presentation_revision;
         cached_commerce_revision_ = commerce_revision;
         built_ms_ = now;
@@ -720,6 +742,7 @@ private:
         std::string serial;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> augments; // (index, item id)
         std::uint64_t class_names = 0;
+        std::uint64_t palette_revision = 0;
         bool extended = false;
         game::SpellSlotColors colors;
         std::uint8_t evolving = 0;
@@ -729,9 +752,9 @@ private:
             return a.final_item_id == b.final_item_id && a.evolve_level == b.evolve_level &&
                    a.evolve_max_level == b.evolve_max_level && a.progress == b.progress && a.activated == b.activated;
         }
-        bool matches(const net::Item& it, bool ext, const game::SpellSlotColors& c) const {
+        bool matches(const net::Item& it, bool ext, const game::SpellSlotColors& c, std::uint64_t palette) const {
             if (id != it.id || item_class != it.item_class || serial != it.serial || extended != ext || colors != c ||
-                class_names != game::class_names_revision() || evolving != it.is_evolving ||
+                class_names != game::class_names_revision() || palette_revision != palette || evolving != it.is_evolving ||
                 augments.size() != it.contents.size())
                 return false;
             for (std::size_t i = 0; i < augments.size(); ++i)
@@ -739,13 +762,14 @@ private:
                     return false;
             return !evolving || same_evolve(evolve, it.evolving);
         }
-        void store(const net::Item& it, bool ext, const game::SpellSlotColors& c) {
+        void store(const net::Item& it, bool ext, const game::SpellSlotColors& c, std::uint64_t palette) {
             id = it.id;
             item_class = it.item_class;
             serial = it.serial;
             augments.clear();
             for (const auto& child : it.contents) augments.emplace_back(child.index, child.item.id);
             class_names = game::class_names_revision();
+            palette_revision = palette;
             extended = ext;
             colors = c;
             evolving = it.is_evolving;

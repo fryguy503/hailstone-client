@@ -215,7 +215,10 @@ LabelValue stock_label(const UiHost& host, int type) {
     case 2: return int_value(ps.level);                       // case 1: GetLevel
     case 3: {                                                 // case 2: KunarkClass(-1, 0, 0, 0)
         const auto* me = world.player();
-        return {game::class_name(me ? me->class_id : (c.profile() ? c.profile()->class_ : 0)), std::nullopt};
+        const auto class_id = me ? me->class_id : (c.profile() ? c.profile()->class_ : 0);
+        auto color = host.class_colors.color(class_id);
+        if (color) *color |= 0xff000000u;
+        return {game::class_name(class_id), color};
     }
     case 4: { // case 3: CEverQuest::GetDeityDesc
         std::uint32_t deity = c.profile() ? c.profile()->deity : 0;

@@ -30,7 +30,8 @@ It is built in unless CMake is given `-DHAILSTONE_M2=OFF`. It needs bzip2, which
 | Particles drawn as models: a cone of cold's shards, a whirlwind's funnel, floating skulls | done |
 | WMO models: an extension of their own | later |
 | Animated M2 drawn: a held item's batches' colour, transparency and texture motion, and its layers | done |
-| Posed M2 drawn (bones moving the mesh) in the character renderer, characters ([research/m2-characters.md](research/m2-characters.md): a proposal) | later |
+| Creature models: a race drawn as an M2 creature, posed and animated by EQ's rules, and new races that borrow an EQ race's rules; `m2races` ("Creature models") | done |
+| Character models (player races, dressed in EQ's armour) ([research/m2-characters.md](research/m2-characters.md): a proposal) | later |
 
 ## The archive folder
 
@@ -42,7 +43,15 @@ mpq = D:\Games\WoW335\Data     # one holding a Data folder of archives, or the a
                                 # absolute, or relative to the pack's folder
 mpq_locale = enUS               # optional: the locale folder to search; not given: enUS when there is one,
                                 # else the first
+item_scale = 2                  # optional: every item model drawn as an M2 this many times its size, times its
+                                # own block's scale (not the game's own models a block only puts glows on);
+                                # not given: 2
 ```
+
+The archive folder's weapons and shields are about half the size EQ's hands need (seen by eye on every item tried), so
+an item drawn as an M2 is made twice its size (`kM2ItemToEqScale`) before its block's own `scale`, which fine-tunes
+one; `item_scale` changes that for a pack whose M2s are of another size (1: as stored). The factor is not measured
+against EQ's own items yet (docs/unknowns.md "M2 item sizes").
 
 A pack without the file, or without `mpq`, reads no archives: its models come from loose files in `m2/` and
 `models/<zone>/` alone. The file is read each time the pack is set, with the pack's other files. Naming it opens
@@ -117,6 +126,17 @@ Held items, and the dressed characters holding them, are built again when the te
 character's own settings (after character select built the items without it) shows from that zone on. A change
 in the options shows on the next zone, as the pack's textures do.
 
+**Trying a look in game:** `/debug_m2_item_change <n> <itemdbc row | M2 name> [key=value ...]` draws every spawn
+holding `IT<n>` as holding that look at once; `primary` or `secondary` in place of the number takes what your target
+(yourself without one) holds in that hand. The rest are a `[model n]` block's keys (`scale=1.2 turn=90 offset=0 0 1
+kind=shield`), read by the file's own parser, and the command prints the block to paste into
+`eq_item_model_overrides.txt`. `/debug_m2_item_change <n> off` puts one back, `/debug_m2_item_change off` all. How it
+works: the look gets a number of its own from 2,000,000,000 up (`assets::kFirstTriedItemModel`,
+`ItemModelSource::try_look`), and the character renderer draws that number in place of `IT<n>` in a spawn's hands
+(`ActorRenderer::set_item_swap`), so the spawn is dressed again and nothing cached for `IT<n>` is touched. Only the
+hands: the item preview and items on the ground keep the number's own model. It lasts until the zone changes; nothing
+is saved or sent to the server.
+
 ### The m2/ folder and its override files
 
 Everything the extension reads from the texture pack, but for a zone's objects (`models/<zone>/`), is in the pack's
@@ -155,7 +175,7 @@ commented out, so it is never read as a model:
 # m2texture   = Item\ObjectComponents\Weapon\Sword_1H_Example.blp
 #                             # the texture on the M2; left out: the M2's own
 # kind        = blade         # how it's held: blade, shield, whip or other; left out: the game's rules
-# scale       = 1.0           # size                                           (default 1)
+# scale       = 1.0           # size, over the M2 items' 2 (item_scale)        (default 1)
 # turn        = 0             # degrees about the up axis                      (default 0)
 # roll        = 0             # degrees about the forward axis                 (default 0)
 # tilt        = 0             # degrees about the left axis                    (default 0)
@@ -254,6 +274,199 @@ The files are read again each time the texture pack is set (at start, when a cha
 is changed), and each model, look and glow they give is worked out once for that pack, when it is first shown. A
 character already drawn keeps the model it was drawn with until it is dressed again (its look changes, or the zone
 loads again). The pack's `items/` folder of before (`IT<n>.m2ref` files) is not read; a line in the log says so.
+
+## Creature models
+
+The texture pack's `m2/eq_race_model_overrides.txt` draws an EQ race as a creature of the archive folder: a
+`CreatureDisplayInfo` row's model, skins, geosets and scale. Each spawn of the race is drawn as it, everywhere a spawn's
+model is (the world, corpses, illusions, the model viewer's spawns), posed and animated by EQ's own rules. Collision,
+picking, sounds, the nameplate's rules and every game rule stay EQ's. The design, and what is still to come (player
+races dressed in armour), is [research/m2-characters.md](research/m2-characters.md).
+
+```ini
+# m2/eq_race_model_overrides.txt
+[race 42]                     # wolves
+creaturedisplay = 165         # CreatureDisplayInfo row: model, skins, geosets, scale (race_visuals.txt lists them)
+texture1 = 161                # EQ body texture 1's look (texture0 to texture254), in place of creaturedisplay's
+scale = 1.0                   # over EQ's own size for the spawn (default 1)
+STDA = ReadyUnarmed           # which animation plays for an EQ animation: its tag or classic code (C05, P01 ...),
+C05 = Attack1H 1              #   an AnimationData name, and which of its variations (default 0)
+grip = 0 90 0                 # how EQ's items sit in its hands: turn, tilt, roll (degrees) [x y z] (below)
+grip_shield = 0 0 0 0 0.2 0   #   grip_right, grip_left, grip_shield: one point; grip: all three
+
+[race 12000]                  # a new race (below)
+like = 42
+name = Dire Panther
+name_plural = Dire Panthers
+creaturedisplay = 1234
+```
+
+- **The look.** `CCharacterComponent::ReplaceMonsterSkin` @0x004F20C0: each of the row's three skins is a file of the
+  model's own folder, in replaceable texture 11, 12 or 13. `ApplyMonsterGeosets` @0x004E7790: four bits a geoset
+  group, 100s to 800s; a group's bits not 0 show that variant of it alone. The rest of the model draws as a held
+  item's does (its batches' colour, transparency and texture motion, their layers).
+- **Parts seen only in another animation.** The reference client animates a batch's colour, alpha (its colour alpha
+  times its transparency weight) and texture motion on the sequence the model plays (`CM2Model::AnimateMT`
+  @0x0082F0F0) and skips, each frame, a batch whose alpha is under 0.0001 (`CM2Scene::Animate` @0x00821A20). A
+  converted model does the same per spawn:
+  - Each clip names the parts whose colour, alpha or texture motion it changes from the stand
+    (`AnimationClip::part_looks`; a track on a global sequence changes nothing, as it runs on the scene's clock in
+    any clip). A spawn playing such a clip gets surface records of its own for the frame, those parts sampled on the
+    clip's M2 sequence at its time (`MaterialAnimation::sample_in`; held at the end of a one-shot, so a corpse keeps
+    its death's last frame), their global sequences on the scene's clock. Every other spawn of the model shares one
+    set, playing the stand's keys.
+  - A part under 0.0001 is not drawn in any pass, shadows included. The DreadLord's bats and the fire elemental's
+    falling bracers show at their deaths; its arm bracers vanish as they fall.
+  - A part seen in none of the clips the conversion keeps is left out of the mesh.
+  - An opaque part whose alpha is under 1 (0.99999) is drawn in the blended pass, blended by its alpha, ahead of the
+    blended parts, as the reference client sorts it with its transparent batches (`CM2Scene::Animate`) and blends an
+    opaque material there (`s_blendModes`): a fire elemental's body fades out as it dies. An alpha-keyed part's cut is
+    times its alpha (`CM2SceneRender::SetupMaterial` @0x0081FE90), so it keeps its shape while it fades. Shadows take
+    such a part whole until it is under 0.0001.
+  - What is not done is in docs/unknowns.md ("An M2 creature's parts seen in one animation"): the upper body's own
+    clip is not followed.
+  - Spell effects (EQ's, M2 spell looks, particles at the spell points) are not affected.
+- **The model** is converted, when first drawn, into the character model EQG models are (`assets/m2/m2_creatures.h`):
+  its vertices in bind space with their four weights, each bone posed about its pivot, its clips sampled every 33 ms.
+  Everything EQ does with a spawn's model then works unchanged.
+- **Size.** M2 units are about a third of EQ's: a model is drawn 3 times its size, times its row's scale and its
+  model's (`CreatureModelData`), times the block's `scale`, and then sized by EQ's own height rules for the spawn as
+  any model is (docs/unknowns.md). Its feet stand where the EQ model's would: its root is lowered by moddat.ini's
+  `ROffset` of the race's EQ model, as an EQG model's.
+- **Animations.** EQ's rules choose what plays (`game/spawn_animation.h`): a tag such as `STND` or `NRUN` on a
+  new-style race, a classic code such as `P01` or `L02` on another. Each tag plays an `AnimationData` animation of the
+  model (the table below; a block's `<tag or code> = <name> [variation]` changes one for that race), and the classic
+  codes are aliases of the tags as an EQG model's are. A model without the animation plays what its `AnimationData`
+  fallbacks reach first (`CM2Model::SequenceFallbackById` @0x00826350: Run falls to Walk, Attack1H to AttackUnarmed,
+  then Stand), backwards where a fallback row says so. A tag none of whose fallbacks the model has is left to EQ's own
+  fallbacks (the stand at last). A one-shot plays on the whole body: an attack while running stops the legs
+  (docs/unknowns.md).
+- **Points.** EQ's held items go in the creature's hands (attachments 1 and 2; a shield at 0), its nameplate stands at
+  attachment 18, and spell effects at its head (20), chest (34), feet (19), hands (21, 22) and mouth (17). A model
+  without one of them uses EQ's rule for a model without the point.
+- **Grips.** An M2 attachment has a place and its bone's own axes; EQ's items are made for EQ's grip bones, so an EQ
+  sword in an M2 hand may point anywhere. The race's block turns each hand point (`assets::CreatureGrip`):
+  `grip_right`, `grip_left` and `grip_shield` (`grip` all three, a point's own key winning) take a turn, a tilt and a
+  roll in degrees, about the point's up (z), left (y) and forward (x) axes in that order (an item override's turn,
+  tilt and roll), and perhaps an offset `x y z` (forward, left, up in the point's frame, before the turns; EQ units
+  at the creature's size before EQ's own size for the spawn). None given: the attachment's own axes. There is no
+  rule to find the right turn (no reference client holds EQ's items): target a creature holding a weapon and try
+  turns of 90 with `/debug_m2_creature_grip right 0 90 0` (or `left`, `shield`, `all`; an offset after the roll;
+  `none` for no grips), which draws it in that grip at once (`assets::with_grips`); `/debug_m2_creature_grip` alone
+  prints its grips as the lines to paste into the race's block. The file itself is read when the pack is set (at
+  start, or when the pack is changed in the options). A creature with grips has a code of its own (`creature_code`'s
+  "G"), so its dressed meshes are not shared with the same look gripped otherwise.
+- **Particles and ribbons.** The creature's own emitters and ribbons (an elemental's flames, a wraith's smoke) run as a
+  glow of its model (`app::ActorGlows`, `game::make_m2_spawn_effect`): each on its bone as the spawn is drawn, its
+  tracks (rate, visibility, colour) on the M2 sequence the spawn's clip was made of, at the clip's time, so an emitter
+  that only burns in a cast or at a death does so then. Particles live in the world: a moving creature leaves its
+  flames and smoke behind it, as in the reference client. Sizes follow the conversion's scale and the spawn's.
+- **Walk and run speed.** A sequence the reference client counts as moving (walks, runs, swims, flying and the like:
+  `IsLocomotionAnimId` @0x00714E80) carries the model its `move_speed` a second at its own pace. Its clip keeps that
+  speed at the conversion's scale (`AnimationClip::move_speed`), and while it loops, the spawn's speed over it, at the
+  spawn's size, is its rate (`game::own_stride_rate`), as the reference client sets it (`CGUnit_C::PlayBaseAnimation`):
+  the feet keep to the ground at any speed. EQ's own rate (`PlayerAnimation_SelectMovementAnim`'s stride, 0x4afc90's
+  per race) is made for the step of EQ's models, so it plays only the clips without a move speed: a stand, a jump,
+  a walk that fell back to another animation. A run started from a walk (and back) starts at the same place in its
+  step ("Blends between clips").
+- **Global sequences and billboards.** A bone whose translation, rotation or scale runs on a global sequence, and a
+  billboard bone (flags 0x78), are the model's live bones (`CharacterModel::live_bones`). After the clip is sampled
+  and blended, each global channel takes its loop's value on the scene's clock (the clock the parts' own global
+  sequences keep), sampled every 33 ms over the loop; then the bones are composed parents first, each billboard
+  turned to face the camera as `m2_pose` turns it (`CM2Model::AnimateMT`'s bone pass), its children with it
+  (`assets::m2_creature_compose`). Wings that beat, tails and flames that sway on their own, and the flat sprites of
+  wraiths and elementals stay right whatever the clip. The model and item viewers draw them unturned, on clock 0.
+- **Blends between clips.** From one of a creature's clips to another, the cross-fade is the reference client's
+  (`CM2Model::SetPrimaryBoneSequence` @0x00826C40, `render::GroupTrack::start`), not EQ's 100 or 175 ms:
+  - it lasts the new sequence's own blend time (`AnimationClip::blend_ms`; 0, none), the clip faded out weighing
+    `t * t * (3 - 2t)` of the way left (`assets::m2_blend_weight`), not a straight fade;
+  - while the clip fading out still weighs more than half, a new clip does not start the fade again: it takes the
+    place of the one fading in, and the fade goes on, so a quick change of clips does not jerk;
+  - a walk or run into another starts at the same place in its step (its time times the new length over the old,
+    as `CGUnit_C::PlayBaseAnimation` starts it);
+  - the parts' colour, alpha and texture motion (`MaterialAnimation::sample_in`), and the creature's own emitters'
+    and ribbons' tracks (`EffectRun::set_spawn_pose`), are mixed track by track with the clip faded out by its
+    weight, as `M2AnimateTrack` @0x0082B340 mixes a track with the bone's secondary sequence. A visibility track
+    (an emitter's, a ribbon's) and a ribbon's texture slot are not mixed: they take the new clip's at once. A track
+    on a global sequence is not mixed either.
+
+  The bones' poses are mixed as EQ mixes them (the clips' poses, not each track), with M2's weight. A clip of EQ's
+  own (a borrowed one, the rest pose) fades in and out with EQ's times.
+
+| EQ tags | Animation |
+|---|---|
+| STND, STDA, WALK, BWLK, NRUN | Stand, ReadyUnarmed, Walk, Walkbackwards, Run |
+| TURN, LTRN, CRCH, CWLK | ShuffleRight, ShuffleLeft, StealthStand, StealthWalk |
+| NSIT, SIDL, STNG, STDG, KNEL | SitGround, SitGround, SitGroundDown, SitGroundUp, KneelLoop |
+| JMPA, JMPU, FALL, TWTR, SWIM, STUN | JumpStart, Jump, Fall, SwimIdle, Swim, Stun |
+| SLPR, BLPR, CATK; STPR, BSTB | Attack1H; Attack1HPierce |
+| SLSC, BLSC, STSC, SATK; SL2H; BL2H, ST2H | AttackOff; Attack2H; Attack2HL |
+| TOSS, BASH, PATK, WATK, MHA1, MHA2, BATK | AttackThrown, ShieldBash, AttackUnarmed (MHA2 AttackUnarmedOff), AttackBow |
+| KICK, RKCK, MKCK | Kick |
+| FLCH, SPAS, MSHT, CRMP | CombatWound, CombatWound, CombatCritical, Death |
+| DODG, PRRY, RPST | Dodge, Parry1H, ShieldBlock |
+| GCST, GAPO; DCST; MCST | SpellCastOmni; SpellCastDirected; SpellCastArea |
+| Socials | EmoteBow, EmoteSalute, EmoteWave, EmoteYes, EmoteApplaud, EmotePoint, EmoteLaugh, EmoteCheer, EmoteNo, EmoteKneel, EmoteShy, EmoteCry, EmoteDance, EmoteBeg; the rest EmoteTalk |
+
+- **Trying a grip in game:** `/debug_m2_creature_grip` ("Grips" above).
+- **Trying a look in game:** target a spawn and `/debug_m2_creature_change <creaturedisplay> [scale]` (scale 1 when
+  not given) draws it as that row at once, with its race block's animation choices; `off` puts its own model back. It
+  lasts until the zone changes and is never saved. `/debug_m2_creature_change` alone prints the `[race n]` block's
+  lines that draw it as it is drawn now: its `creaturedisplay` (and the `texture<n>` key for its EQ body texture
+  alone, as a comment), its `scale` and any grips tried (`CharacterModel::look`, `look_scale`, `grips`), to paste
+  into the file; the block's other keys (animations, `like`, `name`) are as they were.
+
+### New races
+
+A server may give an NPC a race RoF2's race table has no row for, and a pack may draw it. EQEmu sends an NPC's `model`
+column, when set, in place of its race (`Mob::FillSpawnStruct`), and `#feature race` takes any 16-bit number, so a
+server owner keeps the race its own rules want and sends the new number. The docs suggest 10,000 and up, clear of
+races EQEmu may add.
+
+- **`like`** names the EQ race whose rules the new race takes: its race table row, heights, sounds, classic or
+  new-style animation choice, player-model armour rule, mount and vehicle rules (`game::rules_race`). Without a look
+  of its own, the new race is drawn as that race's EQ model. The spawn keeps its own number everywhere else.
+- **`name`, `name_plural`**: its name where the game's strings have none.
+- `like` is not taken for a race RoF2 has: a block for one changes its look alone.
+- A race with no row and no block stays as RoF2 draws it, a human, as a stock client, or Hailstone without the pack,
+  draws it.
+
+### `m2races`
+
+```
+m2races ARCHIVES OUT_FOLDER       writes OUT_FOLDER/race_visuals.txt (below); a starting eq_race_model_overrides.txt
+                                  when there is none
+m2races ARCHIVES find TEXT        the rows of the creature models whose name holds TEXT
+```
+
+`race_visuals.txt` is a list to choose from, not read by the client, and written anew each time. Nothing is written
+into ARCHIVES. Each creature model is listed by name, with notes:
+
+```
+# Creature\Gnoll\gnoll.m2
+#   Run, Walk, Stand, Ready1H, ReadyUnarmed, Attack1H, Death, ...
+#   height 2.04, length 1.59: about 6.1 tall in EQ at scale 1 (an EQ human is 6), before EQ's own size for the spawn
+#   lacks kick (Kick) plays AttackUnarmed; cast (SpellCastOmni) plays SpellCast; sit (SitGround) plays Stand; ...
+#   holds EQ items at: right hand, left hand, shield; nameplate at its point; spell effects at: head, chest, ...
+creaturedisplay 174  scale 1.10  skins RiverPawGnollWhelpSkin
+creaturedisplay 161, 4613, 25265  scale 1.00  skins WolfSkinCoyote, WolfSkinCoyoteAlpha
+```
+
+- The animations it has, by `AnimationData` name, each once.
+- Its height and length at rest, and about how tall that is in EQ at scale 1 (3 times: "Size" above).
+- Which of EQ's main animations (stand, walk, run, attack, kick, hit, death, cast, sit, swim, jump) it lacks, and what
+  plays instead: its `AnimationData` fallback, or EQ's own.
+- Where EQ's held items, the nameplate and spell effects go on it ("Points" above).
+- Its own particle emitters and ribbons, when it has any ("Particles and ribbons" above).
+- Its parts hidden all through the stand ("Parts seen only in another animation" above), by the animations they are
+  seen in: `hidden at the stand: 22 parts seen in Death` (the DreadLord's bats), shown while a spawn plays one of
+  those. A part seen in no animation is listed too; every part of the model counts, whatever a row's geosets show. A
+  variation is numbered after its name (`Stand 2`, a fidget): the stand is variation 0. Lists are cut after six names.
+
+Then its rows: those that look the same (scale, geosets and skins) are on one line, as they differ only in what the
+client does not draw here (sounds, blood, a portrait); any one of them gives that look. The player races' models
+(`Character\...`) are left out: their rows are NPCs (guards, merchants) whose face, hair and gear other tables give,
+for the character models still to come.
 
 ## Spell effects
 
@@ -545,13 +758,30 @@ mpqdump PATH check                reads every listed file of every archive; coun
 mpqdump PATH find NAME            which archive NAME is read from
 mpqdump PATH extract NAME [OUT]   writes the file to OUT, or to its own name here
 mpqdump PATH texture NAME [OUT.png]  decodes a texture (BLP, DDS ...): its format, and its first level as a PNG
-mpqdump PATH model NAME [OUT.glb]    reads an M2 and its skin: its animation (bones, sequences), its particle
-                                     emitters and their textures, its bounds, the static mesh, what is left out, how
-                                     its faces wind; with OUT.glb the mesh as a binary glTF
+mpqdump PATH model NAME [OUT.glb]    reads an M2, its skin and its .anim files: its animation (bones, sequences),
+                                     its particle emitters and their textures, its bounds, the static mesh, what is
+                                     left out, how its faces wind, its parts and batches (below); with OUT.glb the
+                                     mesh as a binary glTF
 mpqdump --locale deDE PATH ...    a folder's other locale
 ```
 
 It writes only the file it is asked to extract, where it is told to.
+
+`model`'s parts and batches are for finding out why something of a model shows where it should not:
+
+```
+parts:
+  part 7: geoset 0, 48 vertices, z 3.00 .. 3.78, bones 0 (a root)
+batches (seen: alpha at least 0.0001, under which the reference client draws none):
+  batch 0: part 7, texture 0 (type 11), material 15 (blend 0, flags 0x4), layer 0; seen only in Death
+```
+
+- A part (skin section): its geoset (0 always shown; 101 ... a creature's row picks one of a group), its vertices,
+  its height at rest, and the bones that move it, most vertices first (a root: no parent).
+- A batch: its part, its texture (an index into the model's; a type other than 0 is a replaceable texture, 11 to 13
+  a creature's skins), its material's blend and flags, its layer (0 the base, more drawn over it), and the
+  animations it is seen in (`m2_batch_seen`): every one, none, `seen only in ...` or `hidden in ...`, whichever list
+  is shorter. Animations are named from the archives' `AnimationData` (by id without it), a variation after the name.
 
 ## Checked against
 

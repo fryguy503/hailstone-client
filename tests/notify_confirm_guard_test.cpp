@@ -1,14 +1,16 @@
 // The destroy guard on /notify and the Window methods (app::run_notify_command, run_window_act): code (a script, a
-// plugin: plugin::caller_name() not empty) cannot press ConfirmationDialogBox's Yes while it asks a destroy's or a
-// guild disband's question, as through hs.ClickChild and hs.WindowButton (refuse_code_destroy_yes). Any other
+// plugin: plugin::caller_name() not empty) cannot press ConfirmationDialogBox's Yes to destroy an item or augment
+// or disband a guild, as through hs.ClickChild and hs.WindowButton (refuse_code_destroy_yes). Any other
 // question, and the player's own typed /notify, still take the Yes. No ImGui context and no Lua here.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
 
 #include "app/lua_ui.h"
+#include "game/augments.h"
 #include "mq/parse.h"
 #include "mq/tlo.h"
 #include "mq_test_world.h"
@@ -18,6 +20,8 @@ using namespace hailstone;
 using A = net::GameConnectionTestAccess;
 
 namespace {
+
+constexpr std::array kDestructiveConfirmations{net::kConfirmDestroy, game::kConfirmAugDestroy, net::kConfirmGuildDelete};
 
 struct Rig {
     mq_test::World world{"hailstone_notify_confirm_guard"};
@@ -58,8 +62,8 @@ struct Rig {
 
 } // namespace
 
-TEST_CASE("notify guard: a script's /notify Yes on a destroy or a guild disband is refused") {
-    for (const std::uint32_t id : {net::kConfirmDestroy, net::kConfirmGuildDelete}) {
+TEST_CASE("notify guard: a script's /notify Yes on a destructive question is refused") {
+    for (const std::uint32_t id : kDestructiveConfirmations) {
         CAPTURE(id);
         Rig r;
         r.ask(id);
@@ -82,8 +86,8 @@ TEST_CASE("notify guard: a script's /notify Yes on a destroy or a guild disband 
     }
 }
 
-TEST_CASE("notify guard: a script's Window Child LeftMouseUp on a destroy or a guild disband's Yes is refused") {
-    for (const std::uint32_t id : {net::kConfirmDestroy, net::kConfirmGuildDelete}) {
+TEST_CASE("notify guard: a script's Window Child LeftMouseUp on a destructive question is refused") {
+    for (const std::uint32_t id : kDestructiveConfirmations) {
         CAPTURE(id);
         Rig r;
         r.ask(id);

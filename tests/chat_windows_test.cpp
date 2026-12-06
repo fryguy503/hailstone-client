@@ -83,6 +83,33 @@ end
 
 } // namespace
 
+TEST_CASE("Chat text recolors existing class labels when the character palette changes") {
+    test::ScratchDir scratch("chat_class_colors");
+    ui::ChatView chat;
+    app::UiHost host;
+    host.chat = &chat;
+    app::UiApi api(host);
+    api.load_layout({}, scratch.path() / "UI.ini", {});
+    Lua lua(api);
+
+    ChatPresentation presentation;
+    presentation.who_class = WhoClassSpan{1, 4, 7};
+    chat.add(ui::ChatChannel::System, "[60 Warrior] Matched", 0, 0, {}, false, -1, presentation);
+    chat.add(ui::ChatChannel::System, "[ANONYMOUS] Hidden");
+    CHECK(lua.run(R"lua(
+local version, lines = hs.ChatText(1)
+kept = version
+return lines[1]:find('<c "#dba774">Warrior</c>', 1, true) ~= nil
+   and lines[2]:find('#dba774', 1, true) == nil
+)lua") == "true");
+
+    REQUIRE(host.class_colors.set(1, 0));
+    CHECK(lua.run(R"lua(
+local version, lines, reset = hs.ChatText(1, kept, false, false, true)
+return version ~= kept and reset and lines[1]:find('<c "#000000">Warrior</c>', 1, true) ~= nil
+)lua") == "true");
+}
+
 // The eqstr texts the chat window manager's menus and answers use (as in eqstr_us.txt).
 void write_strings(const fs::path& game) {
     std::ofstream(game / "eqstr_us.txt") << "EQST0002\n"

@@ -13,6 +13,8 @@ namespace hailstone::net { class GameConnection; }
 
 namespace hailstone::app {
 
+class ClassColors;
+
 class SocialUi {
 public:
     // The invitations' timers and the raid window opening for an invitation: every game frame, whether or not the
@@ -20,7 +22,7 @@ public:
     void update(net::GameConnection& conn) { update(conn, std::chrono::steady_clock::now()); }
     void update(net::GameConnection& conn, std::chrono::steady_clock::time_point now);
     bool raid_open() const { return raid_.open; }
-    void draw(net::GameConnection& conn);
+    void draw(net::GameConnection& conn, const ClassColors& class_colors);
     void toggle_guild() { guild_.open = !guild_.open; }
     void toggle_raid() { raid_.open = !raid_.open; }
     void toggle_friends() { friends_.open = !friends_.open; }

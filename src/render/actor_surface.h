@@ -13,10 +13,10 @@
 namespace hailstone::render {
 
 // Appended to the actor's existing SceneLighting buffer, leaving its push constants and texture descriptors intact.
-// Slot zero is the old material path. EQG armor and held models opt into these surface properties in the asset loader.
+// Slot zero is the plain material path. EQG armor, held models and Lava2 bodies carry these surface properties.
 struct ActorSurface {
     glm::vec4 params{40.0f, 0.2f, 0.0f, 0.0f}; // shininess, gloss, environment strength, coverage UV scale
-    glm::uvec4 slots{}; // native normal, octahedral environment, flags, coverage/second diffuse/banner cloth tint
+    glm::uvec4 slots{}; // native normal, environment/Lava2 normal, flags, coverage/second diffuse/banner cloth tint
     glm::vec4 slide{0.0f}; // authored colour and alpha UV velocities
     // kActorSurfaceAnimated: this frame's colour and alpha the texels are multiplied by, and the texture coordinates'
     // transform, its rows (u' = dot(uv_u.xyz, (u, v, 1)), v' likewise): an M2 batch's (assets::MaterialAnimation).
@@ -39,21 +39,25 @@ constexpr std::uint32_t kActorSurfaceLava = 64;
 constexpr std::uint32_t kActorSurfaceBanner = 128;
 constexpr std::uint32_t kActorSurfaceAnimated = 256; // tint and uv_u / uv_v apply
 constexpr std::uint32_t kActorSurfaceAlphaAdd = 512; // added scaled by its alpha (the additive pass adds whole)
+constexpr std::uint32_t kActorSurfaceLava2 = 1024;
 
 // An animated part's record for this frame: `animation` sampled at `time_ms` into `surface`.
-inline void animate_actor_surface(ActorSurface& surface, const assets::MaterialAnimation& animation,
-                                  std::uint64_t time_ms) {
-    glm::vec4 color(1.0f);
-    glm::mat3 uv(1.0f);
-    animation.sample(time_ms, color, uv);
+// An animated part's colour and alpha, and its texture coordinates' transform.
+inline void set_actor_surface_look(ActorSurface& surface, const glm::vec4& color, const glm::mat3& uv) {
     surface.tint = color;
     // glm::vec2(uv * glm::vec3(u, v, 1)): its rows.
     surface.uv_u = glm::vec4(uv[0][0], uv[1][0], uv[2][0], 0.0f);
     surface.uv_v = glm::vec4(uv[0][1], uv[1][1], uv[2][1], 0.0f);
 }
+inline void animate_actor_surface(ActorSurface& surface, const assets::MaterialAnimation& animation,
+                                  std::uint64_t time_ms) {
+    glm::vec4 color(1.0f);
+    glm::mat3 uv(1.0f);
+    animation.sample(time_ms, color, uv);
+    set_actor_surface_look(surface, color, uv);
+}
 
-// A part drawn with the lava surface: Lava, and Lava2 as the zone draws it (zone_renderer.cpp: RegionLava2's own
-// formula is not settled). Both read e_TextureDiffuse1 and e_TextureNormal0 as their second layer and normal.
+// Both lava classes use the secondary diffuse slot and retain the alpha in their primary texture.
 inline bool actor_lava_surface(assets::EqgShader shader) {
     return shader == assets::EqgShader::Lava || shader == assets::EqgShader::Lava2;
 }
@@ -62,6 +66,13 @@ inline bool actor_lava_surface(assets::EqgShader shader) {
 inline bool actor_takes_coverage(const assets::Material& m) {
     return !m.effect.coverage_map.empty() && !actor_lava_surface(m.eqg_shader);
 }
+// An animated part (an M2 batch) whose alpha is under this is not drawn this frame, in any pass: CM2Scene::Animate
+// @0x00821A20 skips such a batch.
+constexpr float kActorSurfaceUnseenAlpha = 0.0001f;
+// An animated opaque part whose alpha is under this is drawn blended, in the blended pass: CM2Scene::Animate puts a
+// batch below it with the transparent ones, and their passes blend an opaque material by its alpha (s_blendModes).
+constexpr float kActorSurfaceFadedAlpha = 0.99999f;
+
 // Table entries per frame in flight (48 bytes each, host-visible: 192 KiB). A drawn look with any surface takes one
 // entry per part, so this holds dozens of distinct armored looks a frame; past it a look keeps plain lighting.
 constexpr std::uint32_t kMaxActorSurfaces = 4096;

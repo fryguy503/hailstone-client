@@ -78,6 +78,10 @@ struct ActorDraw {
     bool attached = false;
     glm::mat4 parent{1.0f};
     float alpha = 1.0f; // actor visibility supplied by its owner, independent of material opacity
+    // An M2 creature's live bones (assets::LiveBone): the scene's clock its global sequences keep, and the camera's
+    // view (the world to the eye) its billboards face; unset, they are not turned.
+    std::uint32_t global_ms = 0;
+    std::optional<glm::mat4> camera_view;
     // Who this is from frame to frame (a spawn's id + 1), for its motion under the temporal upscaler: its bones a frame
     // ago are drawn beside this frame's (ActorRenderer::prepare). 0: none kept, it moves with the camera only.
     std::uint64_t motion_key = 0;
@@ -87,6 +91,8 @@ struct ActorRenderStats {
     std::size_t instances = 0;
     std::size_t unposed = 0;  // instances in neither the view nor a shadow's reach: not posed (actor_needs_pose)
     std::size_t draws = 0;
+    // Spawns given a surface table of their own this frame (a clip changing their parts' alpha: an M2 creature's)
+    std::size_t own_surface_tables = 0;
     std::size_t models = 0;   // meshes (models and appearances) uploaded so far
     std::size_t dressed = 0;  // appearances applied this frame
     std::size_t undressed = 0; // spawns drawn this frame still waiting for theirs (being built, or past the budget)
@@ -141,6 +147,17 @@ public:
         bool human_fallback = false;
     };
     ModelChoice choose_model(const game::Spawn& spawn);
+    // A model drawn for one spawn in place of what choose_model would give (/debug_m2_creature_change), until the zone
+    // changes; null puts the spawn's own back.
+    void set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model);
+    // Every spawn holding item model IT<from> (primary or secondary) drawn holding IT<to> instead
+    // (/debug_m2_item_change: a look tried in game, assets::try_extra_item_look), until the zone changes; `to` 0 puts
+    // IT<from> back, and clear_item_swaps puts every one back.
+    void set_item_swap(std::uint32_t from, std::uint32_t to);
+    void clear_item_swaps() { item_swaps_.clear(); }
+    const std::unordered_map<std::uint32_t, std::uint32_t>& item_swaps() const { return item_swaps_; }
+    // `look` with its held items swapped (set_item_swap).
+    static void swap_held_items(game::Appearance& look, const std::unordered_map<std::uint32_t, std::uint32_t>& swaps);
     std::shared_ptr<const assets::CharacterModel> model_for(const game::Spawn& spawn) { return choose_model(spawn).model; }
     // The model origin's height above the spawn's z at the actor scale `scale` (SetHeights' +0x31c, a spawn's
     // heights.model_scale): 0 for WLD models, the ROOT_BONE drop for EQG ones (game/spawn_heights.h).
@@ -199,6 +216,8 @@ public:
     }
     // The view the frame's scene is drawn with, and whether shadows can take spawns this frame: prepare poses only
     // the instances that can show (actor_needs_pose). Until it is set, every instance is posed (the viewers).
+    // The camera's view matrix (the world to the eye) an M2 creature's billboard bones face (ActorDraw::camera_view).
+    void set_camera_view(const glm::mat4& view) { camera_view_ = view; }
     void set_pose_view(const glm::mat4& view_proj, bool shadows) {
         pose_view_ = frustum_from(view_proj);
         pose_shadows_ = shadows;
@@ -298,14 +317,22 @@ public:
         return offsets;
     }
     // The parts drawn in `pass` (0 opaque, 1 blended, 2 additive): a faded actor draws its opaque parts in the
-    // blended pass, ahead of its blended ones and in the same order, and none in the opaque pass.
+    // blended pass, ahead of its blended ones and in the same order, and none in the opaque pass. `fading_parts`, an
+    // actor some of whose opaque parts may fade (a surface table of animated parts): the blended pass runs over its
+    // opaque parts too, for part_in_pass to pick them.
     static std::pair<std::size_t, std::size_t> pass_part_range(const std::array<std::size_t, 4>& offsets, int pass,
-                                                               bool faded) {
+                                                               bool faded, bool fading_parts = false) {
         const auto p = static_cast<std::size_t>(pass);
         std::size_t first = offsets[p], end = offsets[p + 1];
         if (faded && pass == 0) end = first;
-        if (faded && pass == 1) first = 0;
+        if ((faded || fading_parts) && pass == 1) first = 0;
         return {first, end};
+    }
+    // Whether a part in pass_part_range's range for `pass` is drawn there: an opaque part fading on its own
+    // (`part_faded`: an M2 batch's alpha under kActorSurfaceFadedAlpha) in the blended pass alone, ahead of the
+    // blended parts as a faded actor's opaque parts are; any other in its range.
+    static bool part_in_pass(int pass, bool opaque_part, bool actor_faded, bool part_faded) {
+        return actor_faded || !opaque_part || part_faded == (pass != 0);
     }
     // The pose prepare_spawns keeps for a spawn it does not draw (render_attempt_transform's `undrawn`): its own
     // render pose, seated on its mount when the mount was drawn this attempt (`drawn`). False, leaving `world` alone,
@@ -366,6 +393,17 @@ public:
     // Whether the actor drawn last was playing the clip `code` (its whole body or its upper body), and how far in.
     bool drawn_playing(std::uint32_t id, std::string_view code, float& time) const;
     static bool playing(const ActorDraw& a, std::string_view code, float& time);
+    // The clip the actor drawn last played with its whole body, its time and loop, and its drawn scale; false when it
+    // was not drawn or had no clip.
+    // Whether an instance's parts take their look from its clips (an M2 creature's: AnimationClip::part_looks): its
+    // clip names some, or the clip it is blending out of does. Such an instance has surface records of its own.
+    static bool takes_clip_looks(const ActorDraw& a);
+    // Whether the part of material animation `animation` is one: its clip names it, or the clip it blends out of. It is
+    // then drawn on the clip's M2 sequence, blended from the one it leaves.
+    static bool clip_names_part(const ActorDraw& a, const assets::MaterialAnimation* animation);
+    // `from`: the M2 sequence it blends out of (assets::clip_blend_from), or nullopt.
+    bool drawn_clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop, float& scale,
+                    std::optional<assets::SequenceBlend>& from) const;
 
     // Before the renderer goes with its zone (ClientApp::unload_zone): what the next zone's may keep (see Kept).
     // Waits for the GPU to go idle; the renderer draws no characters afterwards.
@@ -471,7 +509,7 @@ private:
             std::vector<TextureRef> frames;
             TextureRef normal, rough;
             std::optional<TextureRef> texture2;
-            std::optional<TextureRef> native_normal, environment, coverage, secondary;
+            std::optional<TextureRef> native_normal, auxiliary_surface, coverage, secondary;
         };
         std::vector<std::byte> vertices;
         std::vector<PartPlan> parts;
@@ -569,6 +607,17 @@ private:
     SceneLighting lighting_ = classic_full_bright();
     std::unique_ptr<FrameBuffers> lighting_buffers_; // SceneLighting and armor surfaces per frame (binding 1)
     std::vector<std::byte> lighting_data_; // only the used surface-table prefix is copied each frame
+    // Per record of this frame's surface table: its part is not drawn (an animated alpha under
+    // kActorSurfaceUnseenAlpha). Record 0 (the old path) is never hidden.
+    std::vector<std::uint8_t> surface_hidden_;
+    bool part_hidden(const Prepared& p, std::size_t part_index) const {
+        return p.surface_offset != 0 && surface_hidden_[p.surface_offset + part_index] != 0;
+    }
+    // Per record: an opaque part whose animated alpha is under kActorSurfaceFadedAlpha, drawn in the blended pass.
+    std::vector<std::uint8_t> surface_faded_;
+    bool part_faded(const Prepared& p, std::size_t part_index) const {
+        return p.surface_offset != 0 && surface_faded_[p.surface_offset + part_index] != 0;
+    }
     bool surface_capacity_reported_ = false;
     std::unordered_map<const GpuModel*, std::uint32_t> surface_offsets_; // prepare()'s per-mesh tables, reused
     std::shared_ptr<const assets::CharacterLibrary> library_;
@@ -582,6 +631,12 @@ private:
     std::unordered_map<const assets::CharacterModel*, std::shared_ptr<const assets::CharacterMesh>> default_meshes_;
     double build_budget_ms_ = kBuildBudgetMs;
     std::unordered_map<std::string, ModelChoice> by_code_;
+    // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
+    // no model: the game's.
+    std::unordered_map<std::uint32_t, ModelChoice> by_look_;
+    // set_spawn_model's models, by spawn id.
+    std::unordered_map<std::uint32_t, ModelChoice> by_spawn_;
+    std::unordered_map<std::uint32_t, std::uint32_t> item_swaps_; // set_item_swap's: IT<from> -> IT<to>
     // prepare_spawns' spawns whose actor draws nothing: empty, or past the actor clip (no box either).
     std::vector<std::uint32_t> empty_ids_;
     float actor_clip_ = 0.0f; // set_actor_clip
@@ -602,6 +657,7 @@ private:
     PlayerMotion player_motion_;
     std::uint32_t now_ms_ = 0; // the display clock
     std::uint64_t texture_time_ms_ = 0;
+    std::optional<glm::mat4> camera_view_; // set_camera_view's
     double clock_ = 0.0;
     std::minstd_rand rng_{0x5eed};
 

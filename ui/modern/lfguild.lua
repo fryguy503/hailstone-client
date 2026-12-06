@@ -1,7 +1,7 @@
 -- Looking for Guild: replaces the game's LFGuildWnd. Its four pages as tabs:
 --   * Find a Guild: your own entry (your level and class, time zone, a comment), whether it is posted, and the
 --     window's Post / Remove / Update buttons.
---   * Recruit: your guild's entry: the classes it wants as toggle chips (coloured by role), the level range, a
+--   * Recruit: your guild's entry: the classes it wants as class-coloured toggle chips, the level range, a
 --     minimum AA count, time zone and comment, and Post / Remove / Update (the game enables them in a guild).
 --   * Search Guilds and Search Players: the search's fields, Search, the matches as a sortable table and the
 --     selected match's comment under it.
@@ -55,21 +55,25 @@ local function classChips(prefix, s)
   cw = (avail - (per - 1) * gap) / per
   local _, lh = ui.CalcTextSize("Ag")
   local n = 0
-  for _, c in ipairs(S.CLASSES) do
+  for classId, c in ipairs(S.CLASSES) do
     local id = prefix .. c[2] .. "Checkbox"
     local enabled, checked = W.State(WINDOW, id)
-    local col = S.ROLE_COLOR[c[3]]
+    local col = T.ClassColor(classId) or S.ROLE_COLOR[c[3]]
     if n % per ~= 0 then ui.SameLine(0, gap) end
     n = n + 1
     ui.PushStyleColor(ui.Col.Button, col[1], col[2], col[3], checked and 0.32 or 0.05)
     ui.PushStyleColor(ui.Col.ButtonHovered, col[1], col[2], col[3], checked and 0.42 or 0.16)
     ui.PushStyleColor(ui.Col.ButtonActive, col[1], col[2], col[3], 0.5)
-    if checked then ui.PushStyleColor(ui.Col.Text, C.text[1], C.text[2], C.text[3], 1) else ui.PushStyleColor(ui.Col.Text, C.faint[1], C.faint[2], C.faint[3], 1) end
+    ui.PushStyleColor(ui.Col.Text, col[1], col[2], col[3], checked and 1 or 0.75)
     ui.BeginDisabled(not enabled)
-    if ui.Button(c[2] .. "##" .. id, cw, lh + 8 * s) and enabled then API.windows.ClickChild(WINDOW, id, "left") end
+    local short = API.character.ClassName and API.character.ClassName(classId, true) or c[2]
+    if ui.Button(short .. "##" .. id, cw, lh + 8 * s) and enabled then API.windows.ClickChild(WINDOW, id, "left") end
     ui.EndDisabled()
     ui.PopStyleColor(4)
-    if ui.IsItemHovered() then ui.SetTooltip(c[1] .. " (" .. S.ROLE_NAME[c[3]] .. ")" .. (checked and "" or "  -  off")) end
+    if ui.IsItemHovered() then
+      local name = API.character.ClassName and API.character.ClassName(classId) or c[1]
+      ui.SetTooltip(name .. " (" .. S.ROLE_NAME[c[3]] .. ")" .. (checked and "" or "  -  off"))
+    end
   end
   W.Button(WINDOW, prefix .. "SelectAllRolesButton", "Select All")
   ui.SameLine()
@@ -170,7 +174,7 @@ local function searchGuildsPage(s)
   form("psfg", {
     { "Your level", function() number("PSFG_LevelEdit", s) end },
     { "Your AA", function() number("PSFG_AACountEdit", s) end },
-    { "Class", function() W.Combo(WINDOW, "PSFG_ClassCombo") end },
+    { "Class", function() W.Combo(WINDOW, "PSFG_ClassCombo", { color = T.ClassColor }) end },
     { "Time zone", function() W.Combo(WINDOW, "PSFG_TimeZoneCombo") end },
   }, s)
   W.Button(WINDOW, "PSFG_SearchButton", "Search", { primary = true, width = -1, tooltip = "Guilds recruiting a player like this" })

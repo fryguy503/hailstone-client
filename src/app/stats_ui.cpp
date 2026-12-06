@@ -10,12 +10,14 @@
 #include <vector>
 
 #include "core/game_dir.h"
+#include "app/class_colors.h"
 #include "core/log.h"
 #include "game/eq_names.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/sheet_builder.h"
 #include "game/mechanics/tables.h"
 #include "net/game_connection.h"
+#include "ui/text_color.h"
 
 namespace hailstone::app {
 
@@ -117,7 +119,7 @@ void StatsUi::update(net::GameConnection& conn) {
     share_own_hp_items(conn, character_.get());
 }
 
-void StatsUi::draw(net::GameConnection& conn) {
+void StatsUi::draw(net::GameConnection& conn, const ClassColors& class_colors) {
     const auto& profile = conn.profile();
     if (!profile || !character_) return;
 
@@ -194,13 +196,24 @@ void StatsUi::draw(net::GameConnection& conn) {
         ImGui::End();
         return;
     }
-    ImGui::Text("%s  level %d %s %s", profile->name.c_str(), sheet.level, game::race_name(sheet.race).c_str(),
-                game::class_name(sheet.class_id).c_str());
+    ImGui::Text("%s  level %d %s", profile->name.c_str(), sheet.level, game::race_name(sheet.race).c_str());
+    ImGui::SameLine();
+    ui::text_with_rgb(game::class_name(sheet.class_id).c_str(), class_colors.color(sheet.class_id));
     if (sheet.class_mask) {
-        std::string classes;
-        for (std::uint32_t c = 1; c <= 16; ++c)
-            if (sheet.class_mask & (1u << (c - 1))) classes += (classes.empty() ? "" : " / ") + game::class_name(c);
-        ImGui::TextDisabled("classes: %s (the client's formulas use the profile class)", classes.c_str());
+        ImGui::TextDisabled("classes:");
+        bool shown_class = false;
+        for (std::uint32_t c = 1; c <= 16; ++c) {
+            if ((sheet.class_mask & (1u << (c - 1))) == 0) continue;
+            if (shown_class) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("/");
+            }
+            ImGui::SameLine();
+            ui::text_with_rgb(game::class_name(c).c_str(), class_colors.color(c));
+            shown_class = true;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(the client's formulas use the profile class)");
     }
     ImGui::TextDisabled("x87 at 24-bit precision, as in game (Direct3D 9)");
 

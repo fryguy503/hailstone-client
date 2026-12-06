@@ -107,8 +107,10 @@ local function roster(s)
       ui.SameLine()
       ui.TextColored(C.text[1], C.text[2], C.text[3], 1, t[1] or "")
       ui.SameLine()
-      local info = (t[2] or "") .. " " .. (t[3] or "") .. "  \xC2\xB7  " .. (t[4] or "")
-      ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, info)
+      local color = t.colors and t.colors[3] or C.faint
+      ui.TextColored(color[1], color[2], color[3], 1, (t[2] or "") .. " " .. (t[3] or ""))
+      ui.SameLine()
+      ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, "\xC2\xB7  " .. (t[4] or ""))
     end
   else
     ui.TextColored(C.faint[1], C.faint[2], C.faint[3], 1, "Select a member for the rank and roster actions.")

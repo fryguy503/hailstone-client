@@ -2,11 +2,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <charconv>
+#include <condition_variable>
+#include <deque>
 #include <format>
+#include <mutex>
 #include <system_error>
 
+#include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/windows_names.h"
 #include "plugin/policy.h"
 
@@ -73,7 +81,71 @@ bool is_safe_path_shape(std::string_view path) {
     return true;
 }
 
-constexpr std::string_view kRecordHeader = "# hailstone server files 2";
+// 3: each line has the file's modification time. 2: without it. No header: from before scripts and plugins.
+constexpr std::string_view kRecordHeader = "# hailstone server files 3";
+constexpr std::string_view kRecordHeaderV2 = "# hailstone server files 2";
+constexpr std::string_view kHashCacheHeader = "# hailstone file hashes 1";
+constexpr std::string_view kLinksHeader = "# hailstone asset folder files 1";
+
+// A file's size and modification time, to tell whether an asset folder's file is still the one hashed. The time's
+// count is only compared on the machine that wrote it.
+struct FileStamp {
+    std::uint64_t size = 0;
+    std::int64_t time = 0;
+};
+std::optional<FileStamp> file_stamp(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return std::nullopt;
+    const auto size = fs::file_size(p, ec);
+    if (ec) return std::nullopt;
+    const auto time = fs::last_write_time(p, ec);
+    if (ec) return std::nullopt;
+    return FileStamp{size, static_cast<std::int64_t>(time.time_since_epoch().count())};
+}
+
+// A place in the profile's folder whose file may be read from the asset folder instead: one of assets/, not the
+// loading screen's pictures, which are read from the profile's folder itself (ui/screen_pictures.h).
+bool asset_folder_may_hold(std::string_view key) {
+    return key.starts_with("assets/") && !key.starts_with("assets/loadingbackgrounds/");
+}
+
+struct LinkLine {
+    std::string path;
+    fs::path source;
+    std::uint32_t size = 0;
+    Sha256Digest sha256{};
+    std::int64_t time = 0;
+};
+
+// asset_folder_files.txt: "<sha256 hex> <size> <time> <place>\t<file in the asset folder>" a line.
+std::vector<LinkLine> read_links(const fs::path& file) {
+    std::vector<LinkLine> out;
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    if (!std::getline(in, line) || !line.starts_with(kLinksHeader)) return out;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        const std::string_view head = std::string_view(line).substr(0, tab);
+        const auto a = head.find(' ');
+        const auto b = a == std::string_view::npos ? a : head.find(' ', a + 1);
+        const auto c = b == std::string_view::npos ? b : head.find(' ', b + 1);
+        if (c == std::string_view::npos) continue;
+        LinkLine l;
+        auto sha = parse_sha256(head.substr(0, a));
+        if (!sha) continue;
+        l.sha256 = *sha;
+        if (std::from_chars(head.data() + a + 1, head.data() + b, l.size).ec != std::errc{}) continue;
+        if (std::from_chars(head.data() + b + 1, head.data() + c, l.time).ec != std::errc{}) continue;
+        l.path = std::string(head.substr(c + 1));
+        const std::string source = line.substr(tab + 1);
+        l.source = fs::path(std::u8string(source.begin(), source.end()));
+        if (!is_safe_path_shape(l.path) || !asset_folder_may_hold(lower(l.path)) || l.source.empty()) continue;
+        out.push_back(std::move(l));
+    }
+    return out;
+}
 
 std::string megabytes(std::uint64_t bytes) {
     return std::format("{:.1f}", static_cast<double>(bytes) / (1024.0 * 1024.0));
@@ -150,13 +222,140 @@ std::optional<std::set<std::string>> server_asset_only(const fs::path& profile_d
     std::set<std::string> only;
     for (const auto& f : files)
         if (lower(f.path).starts_with("assets/")) only.insert(lower(f.path.substr(7)));
+    for (const auto& l : asset_folder_links(profile_dir)) only.insert(lower(l.relative));
     return only;
+}
+
+std::vector<GameDir::OverlayLink> asset_folder_links(const fs::path& profile_dir) {
+    std::vector<GameDir::OverlayLink> out;
+    for (auto& l : read_links(profile_dir / "asset_folder_files.txt")) {
+        // A file changed or gone since it was hashed is not the server's: the next sync downloads it.
+        auto stamp = file_stamp(l.source);
+        if (!stamp || stamp->size != l.size || stamp->time != l.time) continue;
+        out.push_back({l.path.substr(7), std::move(l.source)});
+    }
+    return out;
 }
 
 bool asset_counts(const std::set<std::string>& only, std::string_view normalized) {
     constexpr std::array kTextures{".dds", ".bmp", ".tga", ".png", ".jpg", ".jpeg"};
     return only.contains(std::string(normalized)) || !ext_in(normalized, kTextures).empty();
 }
+
+// Hashes files on the file thread's reader (core::file_writer().read), one after another, handing each result back
+// for the frame to take. A job gives the reader up after about 50 ms and queues itself again, so the client's other
+// reads (folder polls) are not held up for a whole folder's hashing. Dropping the Hasher ends the work at the next
+// read; the job holds its own reference to what it works on.
+class ServerFileSync::Hasher {
+public:
+    using Result = std::pair<fs::path, std::optional<Sha256Digest>>;
+    explicit Hasher(core::FileWriter& writer) { work_->writer = &writer; }
+    ~Hasher() { work_->cancel = true; }
+
+    void add(fs::path path, std::uint64_t size) {
+        {
+            std::lock_guard lock(work_->mutex);
+            work_->queue.push_back(std::move(path));
+            work_->bytes_total += size;
+        }
+        pump();
+    }
+    std::vector<Result> take() {
+        std::lock_guard lock(work_->mutex);
+        return std::exchange(work_->done, {});
+    }
+    // Something queued, being hashed, or done and not taken.
+    bool busy() const {
+        std::lock_guard lock(work_->mutex);
+        return work_->posted || !work_->queue.empty() || !work_->done.empty();
+    }
+    bool wait(std::chrono::milliseconds timeout) {
+        std::unique_lock lock(work_->mutex);
+        return work_->cv.wait_for(lock, timeout, [&] { return !work_->done.empty() || !work_->posted; });
+    }
+    std::uint64_t bytes_total() const {
+        std::lock_guard lock(work_->mutex);
+        return work_->bytes_total;
+    }
+    std::uint64_t bytes_done() const { return work_->bytes_done.load(); }
+
+private:
+    struct Work {
+        mutable std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<fs::path> queue;
+        std::vector<Result> done;
+        bool posted = false; // a job is queued on the reader or running
+        std::uint64_t bytes_total = 0;
+        std::atomic<std::uint64_t> bytes_done{0};
+        std::atomic<bool> cancel{false};
+        core::FileWriter* writer = nullptr; // outlives the work (the client's, or a test's stopped after it)
+        // The reader's alone (its jobs run one at a time): the file part hashed when a job gave the reader up.
+        std::optional<fs::path> current;
+        std::ifstream in;
+        Sha256 hash;
+        std::vector<char> buf;
+    };
+
+    void pump() {
+        {
+            std::lock_guard lock(work_->mutex);
+            if (work_->posted || work_->queue.empty()) return;
+            work_->posted = true;
+        }
+        post(work_);
+    }
+    static void post(std::shared_ptr<Work> w) {
+        core::FileWriter& writer = *w->writer;
+        writer.post_read([w = std::move(w)] { run(w); });
+    }
+    static void run(const std::shared_ptr<Work>& w) {
+        const auto start = std::chrono::steady_clock::now();
+        // Once the file thread has stopped (at exit) a job runs on its caller's thread: no point giving it up then.
+        const bool slice = !w->writer->stopped();
+        if (w->buf.empty()) w->buf.resize(std::size_t{1} << 20);
+        while (!w->cancel) {
+            if (!w->current) {
+                std::lock_guard lock(w->mutex);
+                if (w->queue.empty()) {
+                    w->posted = false;
+                    w->cv.notify_all();
+                    return;
+                }
+                w->current = std::move(w->queue.front());
+                w->queue.pop_front();
+                w->in = std::ifstream(*w->current, std::ios::binary);
+                w->hash = Sha256();
+            }
+            bool finished = !w->in;
+            if (!finished) {
+                w->in.read(w->buf.data(), static_cast<std::streamsize>(w->buf.size()));
+                const auto n = static_cast<std::size_t>(w->in.gcount());
+                if (n) w->hash.update(std::string_view(w->buf.data(), n));
+                w->bytes_done += n;
+                finished = !w->in;
+            }
+            if (finished) {
+                std::optional<Sha256Digest> got;
+                if (w->in.eof() && !w->in.bad()) got = w->hash.finish(); // unopened or a read error: none
+                std::lock_guard lock(w->mutex);
+                w->done.emplace_back(std::move(*w->current), got);
+                w->current.reset();
+                w->in = std::ifstream();
+                w->cv.notify_all();
+            }
+            if (slice && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(50)) {
+                post(w);
+                return;
+            }
+        }
+        std::lock_guard lock(w->mutex);
+        w->posted = false;
+        w->cv.notify_all();
+    }
+
+    std::shared_ptr<Work> work_ = std::make_shared<Work>();
+};
 
 ServerFileSync::ServerFileSync(fs::path profile_dir, Send send, Limits limits, Scope scope)
     : dir_(std::move(profile_dir)), send_(std::move(send)), limits_(limits), scope_(scope) {
@@ -168,11 +367,17 @@ ServerFileSync::ServerFileSync(fs::path profile_dir, Send send, Limits limits, S
 
 ServerFileSync::~ServerFileSync() = default;
 
+bool ServerFileSync::hashing() const { return hasher_ && hasher_->busy(); }
+
+bool ServerFileSync::wait_for_disk(std::chrono::milliseconds timeout) {
+    return !hasher_ || hasher_->wait(timeout);
+}
+
 void ServerFileSync::start(Clock::time_point now) {
     state_ = State::Listing;
     checks_.clear();
-    next_check_ = 0;
-    hashing_.reset();
+    hasher_.reset();
+    hashed_.clear();
     rehash_.clear();
     list_.clear();
     list_id_ = total_ = 0;
@@ -188,8 +393,9 @@ void ServerFileSync::fail(std::string message) {
     state_ = State::Failed;
     incoming_.clear(); // closes the files; what came stays in .download/ for the next try
     asks_.clear();
-    hashing_.reset();
+    hasher_.reset();
     rehash_.clear();
+    save_hash_cache(); // what was hashed holds whatever became of the download
 }
 
 void ServerFileSync::handle(const ServerFilesReply& reply, Clock::time_point now) {
@@ -303,9 +509,12 @@ void ServerFileSync::received_file(std::uint32_t index) {
     Incoming& in = *node.mapped();
     in.out.close();
     if (!in.in_order) {
-        // A piece came again after later ones: the file is hashed from .download/ by update(), kHashBytesPerUpdate
-        // a call, not all at once here (a large file would stop the frame).
-        rehash_.push_back(index);
+        // A piece came again after later ones: the file is hashed from .download/ on the file thread, not here (a
+        // large file would stop the frame).
+        fs::path staged = staging_dir() / dest_[index];
+        if (!hasher_) hasher_ = std::make_unique<Hasher>(writer_ ? *writer_ : core::file_writer());
+        hasher_->add(staged, list_[index].size);
+        rehash_[std::move(staged)] = index;
         return;
     }
     checked_file(index, in.hash.finish());
@@ -324,14 +533,14 @@ void ServerFileSync::checked_file(std::uint32_t index, const std::optional<Sha25
 }
 
 void ServerFileSync::rehash() {
-    std::vector<char> buf;
-    std::uint64_t budget = hash_budget_;
-    while (state_ == State::Downloading && !rehash_.empty() && budget > 0) {
-        std::optional<Sha256Digest> got;
-        if (!hash_more(staging_dir() / dest_[rehash_.front()], budget, buf, got)) return;
-        const std::uint32_t index = rehash_.front();
-        rehash_.erase(rehash_.begin());
+    if (!hasher_) return;
+    for (auto& [path, got] : hasher_->take()) {
+        auto it = rehash_.find(path);
+        if (it == rehash_.end()) continue;
+        const std::uint32_t index = it->second;
+        rehash_.erase(it);
         checked_file(index, got);
+        if (state_ != State::Downloading) return;
     }
 }
 
@@ -339,11 +548,14 @@ void ServerFileSync::load_record() {
     record_.clear();
     std::ifstream in(record_file());
     std::string line;
-    // A record without the header line came before scripts and plugins: its paths are in assets/.
-    bool v2 = false;
+    // A record without the header line came before scripts and plugins: its paths are in assets/. Version 2 has no
+    // modification times: its files are taken as recorded once, and their times recorded then.
+    int version = 1;
     while (std::getline(in, line)) {
-        if (line.starts_with(kRecordHeader)) v2 = true;
-        // <sha256 hex> <size> <path>
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.starts_with(kRecordHeader)) version = 3;
+        else if (line.starts_with(kRecordHeaderV2)) version = 2;
+        // <sha256 hex> <size> [<time>] <path>
         auto a = line.find(' ');
         auto b = a == std::string::npos ? a : line.find(' ', a + 1);
         if (b == std::string::npos) continue;
@@ -351,10 +563,15 @@ void ServerFileSync::load_record() {
         if (!sha) continue;
         Recorded r;
         r.sha256 = *sha;
-        r.size = static_cast<std::uint32_t>(std::strtoul(line.c_str() + a + 1, nullptr, 10));
+        if (std::from_chars(line.data() + a + 1, line.data() + b, r.size).ec != std::errc{}) continue;
+        if (version == 3) {
+            auto c = line.find(' ', b + 1);
+            if (c == std::string::npos) continue;
+            if (std::from_chars(line.data() + b + 1, line.data() + c, r.time).ec != std::errc{}) continue;
+            b = c;
+        }
         r.path = line.substr(b + 1);
-        if (!r.path.empty() && r.path.back() == '\r') r.path.pop_back();
-        if (!v2) r.path = "assets/" + r.path;
+        if (version == 1) r.path = "assets/" + r.path;
         if (is_safe_path_shape(r.path)) record_[lower(r.path)] = std::move(r);
     }
 }
@@ -364,21 +581,72 @@ void ServerFileSync::save_record() const {
     tmp += ".tmp";
     {
         std::ofstream out(tmp, std::ios::trunc);
-        out << kRecordHeader << "\n# The files Hailstone downloaded from this server: SHA-256, size, path.\n";
-        for (const auto& [key, r] : record_) out << to_hex(r.sha256) << ' ' << r.size << ' ' << r.path << '\n';
+        out << kRecordHeader
+            << "\n# The files Hailstone downloaded from this server: SHA-256, size, modification time, path.\n";
+        for (const auto& [key, r] : record_)
+            out << to_hex(r.sha256) << ' ' << r.size << ' ' << r.time << ' ' << r.path << '\n';
     }
     std::error_code ec;
     fs::rename(tmp, record_file(), ec);
-    if (ec) log::warn("server files: could not write {}: {}", record_file().string(), ec.message());
+    if (ec) log::warn("server files: could not write {}: {}", path_utf8(record_file()), ec.message());
+}
+
+void ServerFileSync::load_hash_cache() {
+    hash_cache_loaded_ = true;
+    if (hash_cache_file_.empty()) return;
+    auto text = read_text_file(hash_cache_file_); // a save of it may be queued on the file thread
+    if (!text || !text->starts_with(kHashCacheHeader)) return;
+    // "<sha256 hex> <size> <time>\t<path>" a line.
+    std::size_t at = 0;
+    while (at < text->size() && hash_cache_.size() < kHashCacheMax) {
+        std::size_t end = text->find('\n', at);
+        if (end == std::string::npos) end = text->size();
+        std::string_view line = std::string_view(*text).substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        const auto tab = line.find('\t');
+        const auto a = line.find(' ');
+        const auto b = a == std::string_view::npos ? a : line.find(' ', a + 1);
+        if (tab == std::string_view::npos || b == std::string_view::npos || b > tab) continue;
+        Hashed h;
+        auto sha = parse_sha256(line.substr(0, a));
+        if (!sha) continue;
+        h.sha256 = *sha;
+        if (std::from_chars(line.data() + a + 1, line.data() + b, h.size).ec != std::errc{}) continue;
+        if (std::from_chars(line.data() + b + 1, line.data() + tab, h.time).ec != std::errc{}) continue;
+        hash_cache_[std::string(line.substr(tab + 1))] = h;
+    }
+}
+
+void ServerFileSync::save_hash_cache() const {
+    if (hash_cache_file_.empty() || !hash_cache_dirty_) return;
+    std::string text(kHashCacheHeader);
+    text += "\n";
+    for (const auto& [path, h] : hash_cache_)
+        text += std::format("{} {} {}\t{}\n", to_hex(h.sha256), h.size, h.time, path);
+    // Several clients (a box set) may write it at once: each save is whole, and the last one stands. It is only a
+    // cache, so what another client hashed in the meantime is at worst hashed again.
+    core::file_writer().replace(hash_cache_file_, std::move(text));
 }
 
 void ServerFileSync::plan(Clock::time_point now) {
     if (record_.empty()) load_record();
+    if (!hash_cache_loaded_) load_hash_cache();
+    if (!links_loaded_) {
+        links_loaded_ = true;
+        links_.clear();
+        for (auto& l : read_links(links_file())) {
+            std::string key = lower(l.path); // (before the move: the assignment's right side goes first)
+            links_[key] = Linked{std::move(l.path), std::move(l.source), l.size, l.sha256, l.time};
+        }
+    }
+    new_links_.clear();
     needed_.clear();
     ready_.clear();
     staged_.assign(list_.size(), false);
     remove_.clear();
     bytes_total_ = bytes_done_ = 0;
+    bytes_hashed_ = 0;
     std::unordered_map<std::string, fs::path> present = present_files();
     std::error_code ec;
     std::unordered_map<std::string, bool>& listed = listed_;
@@ -387,8 +655,8 @@ void ServerFileSync::plan(Clock::time_point now) {
     std::size_t& skipped = skipped_;
     refused = skipped = 0;
     checks_.clear();
-    next_check_ = 0;
-    hashing_.reset();
+    hasher_.reset();
+    hashed_.clear();
     dest_.assign(list_.size(), std::string());
     for (std::uint32_t i = 0; i < list_.size(); ++i) {
         const ServerFileEntry& e = list_[i];
@@ -418,20 +686,57 @@ void ServerFileSync::plan(Clock::time_point now) {
         Check c;
         c.index = i;
         c.key = key;
-        if (auto p = present.find(key); p != present.end() && fs::file_size(p->second, ec) == e.size && !ec) {
-            auto r = record_.find(key);
-            // The access decision needs the current cfg, even if the cached file was edited without changing its size.
-            if (key != plugin::kServerCfgName && r != record_.end() && r->second.sha256 == e.sha256 &&
-                r->second.size == e.size)
-                continue;
-            c.present = p->second;
+        if (auto p = present.find(key); p != present.end()) {
+            if (auto stamp = file_stamp(p->second); stamp && stamp->size == e.size) {
+                c.present = p->second;
+                c.present_time = stamp->time;
+                auto r = record_.find(key);
+                // The record vouches for a file it has with the same hash, size and modification time (an older
+                // record's, without a time, once). The access decision needs the current cfg, even if the cached file
+                // was edited without changing its size.
+                c.vouched = key != plugin::kServerCfgName && r != record_.end() && r->second.sha256 == e.sha256 &&
+                            r->second.size == e.size && (r->second.time == stamp->time || r->second.time == 0);
+                if (c.vouched) r->second.time = stamp->time;
+            }
         }
-        fs::path staged = staging_dir() / *dest;
-        if (fs::exists(staged, ec) && fs::file_size(staged, ec) == e.size) c.staged = staged;
+        // The asset folder's file of the name, when its size matches: its hash from the cache, else hashed.
+        if (asset_folder_ && asset_folder_may_hold(key)) {
+            if (auto base = asset_folder_(std::string_view(*dest).substr(7))) {
+                if (auto stamp = file_stamp(*base); stamp && stamp->size == e.size) {
+                    c.base = *base;
+                    c.base_time = stamp->time;
+                    if (auto h = hash_cache_.find(path_utf8(*base));
+                        h != hash_cache_.end() && h->second.size == stamp->size && h->second.time == stamp->time) {
+                        c.base_hash = h->second.sha256;
+                    } else if (auto l = links_.find(key); l != links_.end() && l->second.source == *base &&
+                                                          l->second.size == stamp->size &&
+                                                          l->second.time == stamp->time) {
+                        c.base_hash = l->second.sha256; // (the cache was deleted)
+                    }
+                }
+            }
+        }
+        if (c.vouched && c.base.empty()) continue; // the server's already, and nothing to free it for
+        if (!c.vouched) {
+            fs::path staged = staging_dir() / *dest;
+            if (fs::exists(staged, ec) && fs::file_size(staged, ec) == e.size) c.staged = staged;
+        }
         checks_.push_back(std::move(c));
     }
-    // The hashing, kHashBytesPerUpdate at a time: a folder of large files the record does not know (deleted, or
-    // copied in by hand) would otherwise stop the frame for as long as reading them takes.
+    // What decides a file is hashed on the file thread: a folder of large files nothing vouches for (copied in by
+    // hand, or a first look at the asset folder) would otherwise stop the frame for as long as reading them takes.
+    for (const Check& c : checks_) {
+        const std::uint64_t size = list_[c.index].size;
+        auto hash = [&](const fs::path& p) {
+            if (p.empty() || hashed_.contains(p)) return;
+            if (!hasher_) hasher_ = std::make_unique<Hasher>(writer_ ? *writer_ : core::file_writer());
+            hashed_[p] = std::nullopt; // asked for
+            hasher_->add(p, size);
+        };
+        if (!c.vouched) hash(c.present);
+        if (!c.base_hash) hash(c.base);
+        hash(c.staged); // (left by a broken-off download: rare, so hashed even when another may match first)
+    }
     if (!verify()) {
         state_ = State::Verifying;
         return;
@@ -439,66 +744,73 @@ void ServerFileSync::plan(Clock::time_point now) {
     finish_plan(now);
 }
 
-bool ServerFileSync::hash_more(const fs::path& path, std::uint64_t& budget, std::vector<char>& buf,
-                               std::optional<Sha256Digest>& got) {
-    if (!hashing_) {
-        hashing_ = std::make_unique<Hashing>();
-        hashing_->in.open(path, std::ios::binary);
-    }
-    got.reset();
-    if (hashing_->in) {
-        if (buf.empty()) buf.resize(1 << 16);
-        while (hashing_->in && budget > 0) {
-            const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), budget));
-            hashing_->in.read(buf.data(), static_cast<std::streamsize>(want));
-            auto n = static_cast<std::size_t>(hashing_->in.gcount());
-            if (n) hashing_->hash.update(std::string_view(buf.data(), n));
-            budget -= std::min<std::uint64_t>(budget, std::max<std::size_t>(n, 1));
-        }
-        if (hashing_->in) return false; // more to read
-        got = hashing_->hash.finish();
-    }
-    hashing_.reset();
-    return true;
-}
-
 bool ServerFileSync::verify() {
-    std::vector<char> buf;
-    std::uint64_t budget = hash_budget_;
-    while (next_check_ < checks_.size()) {
-        Check& c = checks_[next_check_];
+    if (hasher_) {
+        for (auto& [path, got] : hasher_->take()) hashed_[path] = got;
+        if (hasher_->busy()) return false;
+        bytes_hashed_ += hasher_->bytes_total();
+        hasher_.reset();
+    }
+    auto matches = [&](const fs::path& p, const Sha256Digest& want) {
+        auto it = hashed_.find(p);
+        return !p.empty() && it != hashed_.end() && it->second == want;
+    };
+    for (const Check& c : checks_) {
         const ServerFileEntry& e = list_[c.index];
-        if (c.step == 0 && c.present.empty()) c.step = 1;
-        if (c.step == 1 && c.staged.empty()) c.step = 2;
-        if (c.step == 2) {
-            needed_.push_back(c.index);
-            ++next_check_;
-            continue;
-        }
-        std::optional<Sha256Digest> got;
-        if (!hash_more(c.step == 0 ? c.present : c.staged, budget, buf, got)) return false; // the next call goes on
-        const bool match = got && *got == e.sha256;
-        if (c.step == 0) {
-            if (match) {
-                record_[c.key] = Recorded{dest_[c.index], e.size, e.sha256}; // the player's copy is the server's
-                ++next_check_;
-            } else {
-                c.step = 1;
+        std::optional<Sha256Digest> base_hash = c.base_hash;
+        if (!c.base.empty() && !base_hash) {
+            if (auto it = hashed_.find(c.base); it != hashed_.end()) base_hash = it->second;
+            if (base_hash) {
+                hash_cache_[path_utf8(c.base)] = Hashed{e.size, c.base_time, *base_hash};
+                hash_cache_dirty_ = true;
             }
+        }
+        const bool base_match = base_hash && *base_hash == e.sha256;
+        if (c.vouched) {
+            // The profile's copy is the server's: one the asset folder has too is deleted to free its space.
+            if (base_match) new_links_[c.key] = Linked{dest_[c.index], c.base, e.size, e.sha256, c.base_time};
             continue;
         }
-        if (match) {
+        if (matches(c.present, e.sha256)) {
+            record_[c.key] = Recorded{dest_[c.index], e.size, e.sha256, c.present_time}; // the player's copy is the server's
+            continue;
+        }
+        if (base_match) {
+            new_links_[c.key] = Linked{dest_[c.index], c.base, e.size, e.sha256, c.base_time}; // not downloaded
+            continue;
+        }
+        if (matches(c.staged, e.sha256)) {
             ready_.push_back(c.index); // came complete in an earlier download
             staged_[c.index] = true;
         }
-        c.step = 2;
+        needed_.push_back(c.index);
     }
     return true;
+}
+
+void ServerFileSync::save_links() const {
+    std::error_code ec;
+    if (links_.empty()) {
+        fs::remove(links_file(), ec);
+        return;
+    }
+    fs::path tmp = links_file();
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << kLinksHeader << '\n';
+        for (const auto& [key, l] : links_)
+            out << to_hex(l.sha256) << ' ' << l.size << ' ' << l.time << ' ' << l.path << '\t' << path_utf8(l.source)
+                << '\n';
+    }
+    fs::rename(tmp, links_file(), ec);
+    if (ec) log::warn("server files: could not write {}: {}", path_utf8(links_file()), ec.message());
 }
 
 void ServerFileSync::finish_plan(Clock::time_point now) {
     checks_.clear();
-    next_check_ = 0;
+    hashed_.clear();
+    save_hash_cache(); // now, whatever becomes of the download
     const std::unordered_map<std::string, bool>& listed = listed_;
     const std::size_t refused = refused_, skipped = skipped_;
     // Checked in the list's order whether hashed at once or over several calls.
@@ -511,8 +823,10 @@ void ServerFileSync::finish_plan(Clock::time_point now) {
     if (bytes_total_ > limits_.max_total)
         return fail(std::format("the server's files to download come to {} MB, more than the limit of {} MB",
                                 megabytes(bytes_total_), megabytes(limits_.max_total)));
-    log::info("server files: {} listed, {} to download ({} MB), {} already downloaded, {} to delete{}{}", list_.size(),
-              needed_.size() - ready_.size(), megabytes(bytes_total_ - bytes_done_), ready_.size(), remove_.size(),
+    log::info("server files: {} listed, {} to download ({} MB), {} already downloaded, {} in the asset folder, {} to "
+              "delete, {} MB hashed{}{}",
+              list_.size(), needed_.size() - ready_.size(), megabytes(bytes_total_ - bytes_done_), ready_.size(),
+              new_links_.size(), remove_.size(), megabytes(bytes_hashed_),
               refused ? std::format(", {} refused", refused) : std::string(),
               skipped ? std::format(", {} for other platforms", skipped) : std::string());
     if (needed_.size() == ready_.size()) {
@@ -583,7 +897,8 @@ void ServerFileSync::commit() {
         ec.clear();
         fs::rename(staging_dir() / dest_[i], dst, ec);
         if (ec) return fail("could not move " + e.path + " into " + dst.string() + ": " + ec.message());
-        record_[key] = Recorded{dest_[i], e.size, e.sha256};
+        auto stamp = file_stamp(dst);
+        record_[key] = Recorded{dest_[i], e.size, e.sha256, stamp ? stamp->time : 0};
         if (asset(key)) changed_ = true;
     }
     for (const auto& key : remove_) {
@@ -593,6 +908,24 @@ void ServerFileSync::commit() {
         }
         record_.erase(key);
     }
+    // A file read from the asset folder leaves no copy in the profile's folder (an earlier download, or one added by
+    // hand), which GameDir would read instead.
+    for (const auto& [key, l] : new_links_) {
+        if (auto p = present.find(key); p != present.end()) {
+            fs::remove(p->second, ec);
+            changed_ = true;
+        }
+        record_.erase(key);
+    }
+    auto same = [](const auto& a, const auto& b) {
+        return a.size() == b.size() &&
+               std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) {
+                   return x.first == y.first && x.second.source == y.second.source;
+               });
+    };
+    if (!same(links_, new_links_)) changed_ = true;
+    links_ = new_links_;
+    save_links();
     save_record();
     fs::remove_all(staging_dir(), ec);
     double secs = state_ == State::Downloading ? std::chrono::duration<double>(Clock::now() - download_started_).count() : 0;
@@ -665,8 +998,13 @@ void ServerFileSync::update(Clock::time_point now) {
 std::string ServerFileSync::status() const {
     switch (state_) {
     case State::Listing: return "Checking the server's files";
-    case State::Verifying:
-        return std::format("Checking the server's files ({} of {})", next_check_, checks_.size());
+    case State::Verifying: {
+        // The files already on disk: the profile's, the asset folder's, a broken-off download's.
+        const std::uint64_t total = hasher_ ? hasher_->bytes_total() : 0;
+        if (total == 0) return "Checking the files on disk";
+        return std::format("Checking the files on disk, {} of {} MB", megabytes(std::min(hasher_->bytes_done(), total)),
+                           megabytes(total));
+    }
     case State::Downloading:
         return std::format("{} of {} files, {} of {} MB{}", ready_.size(), needed_.size(), megabytes(bytes_done_),
                            megabytes(bytes_total_), rate_ > 0 ? std::format(" ({} MB/s)", megabytes(static_cast<std::uint64_t>(rate_))) : "");
@@ -675,6 +1013,9 @@ std::string ServerFileSync::status() const {
 }
 
 float ServerFileSync::progress() const {
+    if (state_ == State::Verifying && hasher_ && hasher_->bytes_total() > 0)
+        return static_cast<float>(static_cast<double>(std::min(hasher_->bytes_done(), hasher_->bytes_total())) /
+                                  static_cast<double>(hasher_->bytes_total()));
     if (state_ != State::Downloading || bytes_total_ == 0) return -1.0f;
     return static_cast<float>(static_cast<double>(bytes_done_) / static_cast<double>(bytes_total_));
 }

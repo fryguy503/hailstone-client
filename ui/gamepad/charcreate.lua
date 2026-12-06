@@ -134,7 +134,8 @@ end
 -- ---------------------------------------------------------------- the main page
 local function choiceRow(v, id, label, list, index, kind, w, h)
   local cur = list[index]
-  local step, focused = P.cycle(F, id, label, cur and cur.name or "-", w, h, { disabled = v.busy })
+  local color = kind == "class" and cur and T.classColor(cur.id)
+  local step, focused = P.cycle(F, id, label, cur and cur.name or "-", w, h, { disabled = v.busy, color = color })
   -- (the gender has no description)
   if focused then st.about = cur and kind ~= "gender" and { kind = kind, id = cur.id } or nil end
   if step and #list > 1 then
@@ -244,7 +245,8 @@ ui.window(NAME, function()
   end
   local opts = { w = v.scene and 720 or 920, h = 1000, x = v.scene and 70 or nil, close = false, alwaysFocus = true,
     title = st.page == "stats" and "Stats" or "New character",
-    subtitle = v.raceName ~= "" and (v.raceName .. " " .. v.className) or "", hints = hints }
+    subtitle = v.raceName ~= "" and (v.raceName .. " " .. v.className) or "",
+    subtitleColor = T.classColor(v.class), hints = hints }
   if W.begin(NAME, opts) then
     local x0, y0, x1, y1, w = W.area()
     local busy = v.busy

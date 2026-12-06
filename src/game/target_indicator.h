@@ -46,6 +46,11 @@ struct TargetIndicatorSettings {
 // With no target, or the indicator off, the ring is hidden too.
 std::optional<int> target_ring_section(Con con);
 
+// The raid's three assist slots follow the group slot in the server's assist-target state. Empty slots, corpses,
+// spawns outside the current zone and repeated targets contribute no ring.
+std::array<std::uint32_t, 3> raid_assist_ring_targets(const WorldState& world,
+                                                    const std::array<std::uint32_t, 4>& assist_targets);
+
 // 0x5c46f0: the ring's size, the target's AvatarHeight (+0x138; 3 without a target) times its
 // actor's scale when it has an actor, at least 2.
 float target_ring_radius(float avatar_height, float actor_scale, bool has_actor);

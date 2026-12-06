@@ -75,12 +75,10 @@ void ChatBubbleFeed::receive(std::uint32_t speaker, std::uint64_t incarnation, C
     entry.name = name;
     entry.text = plain;
     entry.badge = level ? std::to_string(level) : std::string();
-    if (const auto rgb = game::chat_class_color(class_id)) {
+    entry.class_id = class_id;
+    if (game::chat_class_color(class_id)) {
         if (!entry.badge.empty()) entry.badge += ' ';
         entry.badge += game::class_short_name(class_id);
-        entry.class_color = rgb;
-    } else {
-        entry.class_color = 0;
     }
 }
 

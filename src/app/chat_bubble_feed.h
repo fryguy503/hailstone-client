@@ -28,7 +28,7 @@ struct ChatBubbleMessage {
     std::uint64_t received_ms = 0;
     ChatBubbleChannel channel = ChatBubbleChannel::Say;
     std::string name, text, badge;
-    std::uint32_t class_color = 0;
+    std::uint32_t class_id = 0;
 };
 
 class ChatBubbleFeed {

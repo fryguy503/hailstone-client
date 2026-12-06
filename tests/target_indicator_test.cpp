@@ -18,6 +18,24 @@ TEST_CASE("target indicator: the con picks the section, con 0 hides the ring") {
     CHECK(game::target_ring_section(Con::Red) == 6);       // Deadly
 }
 
+TEST_CASE("target indicator: raid assist rings keep distinct live targets in slot order") {
+    game::WorldState world;
+    world.spawns[101].id = 101;
+    world.spawns[102].id = 102;
+    world.spawns[103].id = 103;
+    world.spawns[104].id = 104;
+    world.spawns[104].is_corpse = true;
+
+    CHECK(game::raid_assist_ring_targets(world, {101, 102, 103, 102}) ==
+          std::array<std::uint32_t, 3>{102, 103, 0});
+    world.target_id = 102;
+    CHECK(game::raid_assist_ring_targets(world, {101, 102, 103, 102}) ==
+          std::array<std::uint32_t, 3>{102, 103, 0});
+    CHECK(game::raid_assist_ring_targets(world, {101, 104, 105, 103}) ==
+          std::array<std::uint32_t, 3>{0, 0, 103});
+    CHECK(game::raid_assist_ring_targets(world, {101, 0, 0, 0}) == std::array<std::uint32_t, 3>{});
+}
+
 TEST_CASE("target indicator: TargetIndicator.ini's colours, LoadIndicatorSettings' defaults") {
     IniFile ini;
     ini.parse("[TargetIndicator]\nAdditive=1\nPointCount=64\n[Deadly]\nAlpha=255\nRed=255\nGreen=0\nBlue=0\n"

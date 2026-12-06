@@ -1,6 +1,7 @@
 #include "game/sound_rules.h"
 
 #include "assets/item_model_hooks.h"
+#include "game/race_models.h"
 
 namespace hailstone::game {
 
@@ -51,7 +52,9 @@ std::int32_t pick_swing(std::int32_t r) {
 SpawnSounds spawn_sounds(const std::unordered_map<std::int32_t, assets::RaceSoundIds>& races, std::int32_t race,
                          std::uint8_t gender) {
     const assets::RaceSoundIds* row = nullptr;
-    if (auto it = races.find(sound_race(race)); it != races.end()) row = &it->second;
+    // A new race sounds as the race it is like (rules_race).
+    const std::int32_t own = race > 0 ? static_cast<std::int32_t>(rules_race(static_cast<std::uint32_t>(race))) : race;
+    if (auto it = races.find(sound_race(own)); it != races.end()) row = &it->second;
     // RaceManager_GetSoundID(race, gender, kind, default).
     auto get = [&](std::int64_t kind, std::int32_t fallback) {
         if (!row || kind < 0 || kind >= static_cast<std::int64_t>(kSoundKinds)) return fallback;

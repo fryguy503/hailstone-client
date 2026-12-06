@@ -111,6 +111,27 @@ FetchContent_Declare(imgui
   GIT_TAG c1aaac65e896a45f81f47a4d68f9959e0f86c859 # v1.93.0
   SYSTEM)
 FetchContent_MakeAvailable(imgui)
+# Guard the backend's texture bind in a build-local copy. It runs after texture uploads and can skip both the bind
+# and the draw. Fail configuration if an ImGui update changes the draw loop, so the guard is never silently dropped.
+set(imgui_vulkan_original "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${imgui_vulkan_original}")
+file(READ "${imgui_vulkan_original}" imgui_vulkan_source)
+set(imgui_texture_bind "VkDescriptorSet image_view = (VkDescriptorSet)pcmd->GetTexID();")
+string(FIND "${imgui_vulkan_source}" "${imgui_texture_bind}" imgui_texture_bind_offset)
+if(imgui_texture_bind_offset EQUAL -1)
+  message(FATAL_ERROR "Update Hailstone's ImGui Vulkan texture guard for the new backend")
+endif()
+string(REPLACE "${imgui_texture_bind}" [=[const ImTextureID texture_id = hailstone::ui::imgui_draw_texture(
+                    pcmd->TexRef, draw_data->Textures, [](const ImTextureData& data) -> ImTextureID {
+                        const auto* texture = static_cast<const ImGui_ImplVulkan_Texture*>(data.BackendUserData);
+                        return texture ? (ImTextureID)texture->DescriptorSet : ImTextureID_Invalid;
+                    });
+                if (texture_id == ImTextureID_Invalid)
+                    continue;
+                VkDescriptorSet image_view = (VkDescriptorSet)texture_id;]=] imgui_vulkan_source "${imgui_vulkan_source}")
+string(PREPEND imgui_vulkan_source "#include \"ui/imgui_draw_texture.h\"\n")
+set(imgui_vulkan_backend "${CMAKE_CURRENT_BINARY_DIR}/imgui_impl_vulkan.cpp")
+file(CONFIGURE OUTPUT "${imgui_vulkan_backend}" CONTENT "${imgui_vulkan_source}" @ONLY)
 add_library(imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -119,8 +140,9 @@ add_library(imgui STATIC
   ${imgui_SOURCE_DIR}/imgui_demo.cpp
   ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+  ${imgui_vulkan_backend})
 target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp)
+target_include_directories(imgui PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK VK_NO_PROTOTYPES IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 target_link_libraries(imgui PUBLIC SDL3::SDL3 Vulkan::Headers volk::volk_headers)
 

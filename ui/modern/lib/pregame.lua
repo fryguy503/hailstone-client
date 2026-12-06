@@ -94,13 +94,16 @@ function P.Heading(text)
 end
 
 -- The card's title: the wordmark (or a screen's name) large, a muted line under it.
-function P.Title(title, subtitle, s)
+function P.Title(title, subtitle, s, subtitleColor)
   ui.PushFont(T.font.huge)
   ui.SetWindowFontScale(1.45)
   ui.TextColored(C.text[1], C.text[2], C.text[3], 1, title)
   ui.SetWindowFontScale(1)
   ui.PopFont()
-  if subtitle and subtitle ~= "" then P.Muted(subtitle) end
+  if subtitle and subtitle ~= "" then
+    local color = subtitleColor or C.muted
+    ui.TextColored(color[1], color[2], color[3], 1, subtitle)
+  end
   ui.Dummy(0, 2 * s)
 end
 

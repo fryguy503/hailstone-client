@@ -13,6 +13,7 @@
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
 #include "core/saturate.h"
+#include "game/augments.h"
 #include "game/inventory.h"
 #include "game/quantity_dialog.h"
 #include "net/game_connection.h"
@@ -598,7 +599,7 @@ public:
             if (!s) return;
             for (const auto& r : s->rows) {
                 ListRow row{{"", r.item.name.empty() ? r.name : r.item.name, where, r.placed ? "Placed" : "Stored"}};
-                if (host.textures) row.icon = host.textures->item_icon(r.item.icon);
+                if (host.textures) row.icon = host.textures->item_icon(game::item_icon(r.item));
                 list_.rows.push_back(std::move(row));
                 rows_.push_back({r.re, r.item_id, r.item.serial, r.item});
             }

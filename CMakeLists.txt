@@ -137,6 +137,7 @@ add_library(hailstone_engine STATIC
   src/core/addon_dependency.cpp
   src/core/addon_manifest.cpp
   src/core/addon_index.cpp
+  src/core/server_index.cpp
   src/core/changelog.cpp
   src/core/addon_source.cpp
   src/core/binary_header.cpp
@@ -406,6 +407,7 @@ add_library(hailstone_engine STATIC
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
   src/app/addon_suggest.cpp
+  src/app/server_finder.cpp
   src/app/addon_requirements.cpp
   src/app/connection_frontend.cpp
   src/app/addon_upscaler_policy.cpp
@@ -448,6 +450,7 @@ add_library(hailstone_engine STATIC
   src/assets/zone_flora.cpp
   src/assets/zone_hooks.cpp
   src/assets/item_model_hooks.cpp
+  src/assets/actor_model_hooks.cpp
   src/assets/animation_track.cpp
   src/assets/character_memory.cpp
   src/assets/character.cpp
@@ -680,6 +683,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_tint.cpp
   src/app/lua_ui_customization.cpp
   src/app/lua_ui_dialogs.cpp
+  src/app/class_colors.cpp
   src/app/lua_ui_menu.cpp
   src/app/spawn_interaction.cpp
   src/app/lua_ui_social.cpp
@@ -752,6 +756,9 @@ add_library(hailstone_engine STATIC
   src/render/actor_renderer.cpp
   src/render/actor_layers.cpp
   src/render/object_renderer.cpp
+  src/app/debug_hide.cpp
+  src/app/debug_m2_creature.cpp
+  src/app/debug_m2_item.cpp
   src/app/world_objects.cpp
   src/app/world_objects_ladder.cpp
   src/render/vma_impl.cpp
@@ -875,6 +882,9 @@ set(HAILSTONE_UPDATE_FEED "https://github.com/projecthailstone/hailstone-client/
 # The add-on index (core/addon_index.h, docs/addons.md "Suggested add-ons"), signed with the same release key.
 set(HAILSTONE_ADDON_INDEX "https://raw.githubusercontent.com/projecthailstone/hailstone-addon-index/HEAD/hailstone-addon-index.txt"
     CACHE STRING "The add-on index's address; empty: no suggested add-ons")
+# The server index (core/server_index.h, docs/server-index.md), signed with the add-on index key.
+set(HAILSTONE_SERVER_INDEX "https://raw.githubusercontent.com/projecthailstone/hailstone-server-index/HEAD/hailstone-server-index.txt"
+    CACHE STRING "The server index's address; empty: no Find servers list")
 # Hailstone's page, which the login screen's GitHub button opens (docs/updater.md "What the player sees").
 set(HAILSTONE_PROJECT_PAGE "https://github.com/projecthailstone/hailstone-client" CACHE STRING "Hailstone's web page")
 # A server whose patcher installs Hailstone inside the EverQuest folder (<EverQuest>/hailstone/) builds with this on:
@@ -921,7 +931,7 @@ if(HAILSTONE_MANAGED_UPDATES)
 else()
   set(HAILSTONE_ADDON_INDEX_KEY_DEFAULT "${HAILSTONE_UPDATE_KEY}")
 endif()
-set(HAILSTONE_ADDON_INDEX_KEY "default" CACHE STRING "The suggested add-on index key (hex or default)")
+set(HAILSTONE_ADDON_INDEX_KEY "default" CACHE STRING "The shared add-on and server index key (hex or default)")
 if(HAILSTONE_ADDON_INDEX_KEY STREQUAL "default")
   set(HAILSTONE_ADDON_INDEX_KEY "${HAILSTONE_ADDON_INDEX_KEY_DEFAULT}")
 endif()
@@ -936,7 +946,8 @@ set_property(SOURCE src/app/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_UPDATE_FEED="${HAILSTONE_UPDATE_FEED}" HAILSTONE_UPDATE_KEY="${HAILSTONE_UPDATE_KEY}"
              HAILSTONE_MANAGED_UPDATES=$<BOOL:${HAILSTONE_MANAGED_UPDATES}>
              HAILSTONE_ADDON_INDEX_KEY="${HAILSTONE_ADDON_INDEX_KEY}"
-             HAILSTONE_ADDON_INDEX="${HAILSTONE_ADDON_INDEX}" HAILSTONE_PROJECT_PAGE="${HAILSTONE_PROJECT_PAGE}")
+             HAILSTONE_ADDON_INDEX="${HAILSTONE_ADDON_INDEX}" HAILSTONE_SERVER_INDEX="${HAILSTONE_SERVER_INDEX}"
+             HAILSTONE_PROJECT_PAGE="${HAILSTONE_PROJECT_PAGE}")
 target_link_libraries(hailstone_engine PUBLIC SDL3::SDL3 Vulkan::Headers volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(hailstone_engine PUBLIC ws2_32 advapi32 dbghelp winhttp ole32 shell32)
@@ -1089,7 +1100,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
   set(HAILSTONE_HAS_TRIUNE ON)
 endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp)
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
@@ -1315,6 +1326,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_dependency_test.cpp
     tests/addon_manifest_test.cpp
     tests/addon_index_test.cpp
+    tests/server_index_test.cpp
     tests/changelog_test.cpp
     tests/addon_dependency_gate_test.cpp
     tests/addon_install_test.cpp
@@ -1603,6 +1615,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/augments_test.cpp
     tests/evolving_transfer_test.cpp
     tests/item_preview_test.cpp
+    tests/debug_hide_test.cpp
+    tests/debug_m2_creature_test.cpp
+    tests/debug_m2_item_test.cpp
     tests/doors_test.cpp
     tests/touching_switch_test.cpp
     tests/position_tracker_test.cpp

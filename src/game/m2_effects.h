@@ -38,6 +38,11 @@ std::unique_ptr<EffectRun> make_m2_effect(std::shared_ptr<const assets::M2Model>
                                           std::shared_ptr<const assets::M2Skin> skin, float scale, float seconds,
                                           bool item_parts = false, std::size_t sequence = 0);
 
+// A spawn's own model's run (m2_spawn_model_effect): `model`'s emitters and ribbons, `scale` its units to the converted
+// model's, each on its bone as EffectRun::set_spawn_pose gives it, for ever; its mesh is not drawn. Null for a model
+// with neither.
+std::unique_ptr<EffectRun> make_m2_spawn_effect(std::shared_ptr<const assets::M2Model> model, float scale);
+
 // The effect source (game/effect_hooks.h): the stage's look from the pack's m2/eqspell_overrides.txt ([spell] block,
 // else [effect] block), read once for each pack, with its models; its textures. False (the game's emitters play)
 // when neither block gives the stage, its look has no model for it, or its look or models do not read (logged).
@@ -54,6 +59,10 @@ std::optional<std::vector<std::byte>> m2_effect_texture(std::string_view name);
 // m2/; an .mdx or .mdl name as the .m2), playing for ever; null when it does not read or has nothing to draw.
 // `item_parts`: a held item's own model's moving parts (make_m2_effect).
 std::unique_ptr<EffectRun> m2_model_effect(std::string_view model, float scale, bool item_parts);
+// The spawn's own model effect source (EffectSource::spawn_model_effect): `model`'s emitters and ribbons (read as
+// m2_model_effect's, with every sequence's .anim), each on its bone as the spawn is drawn and its tracks on the M2
+// sequence and time EffectRun::set_spawn_pose gives; null when it does not read or has neither.
+std::unique_ptr<EffectRun> m2_spawn_model_effect(std::string_view model, float scale);
 
 // Registers the effect source; once, any number of calls. False when the list was full.
 bool register_m2_effects();

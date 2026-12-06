@@ -36,8 +36,10 @@ void fnv(std::uint64_t& h, float f) { fnv(h, std::bit_cast<std::uint32_t>(f)); }
 
 int border_cells(const BuildParams& p) { return static_cast<int>(std::ceil(p.agent_radius / p.cell_size)) + 3; }
 
-// Detour's nodes per search: enough for a path across the largest zones (the limit is 65535).
-constexpr int kQueryNodes = 32768;
+// Detour's nodes per search: the most it takes (its node index is 16 bits). Not enough for every path across the
+// largest zones: The Wakening Land has some 115000 polygons, and a long way round there still runs out
+// (docs/navigation.md "Not done").
+constexpr int kQueryNodes = 65535;
 constexpr int kMaxPathPolys = 4096;
 constexpr int kMaxStraight = 2048;
 constexpr float kStartReachDown = 100.0f; // a start off the mesh looks this far up and down for it
@@ -1105,6 +1107,8 @@ PathResult NavMesh::find_path(const glm::vec3& from, const glm::vec3& to, const 
         query_->closestPointOnPoly(polys[static_cast<std::size_t>(npolys - 1)], end.pt, stop, nullptr);
     }
     if (st & DT_PARTIAL_RESULT) r.partial = true;
+    // The search gave up at kQueryNodes: the path is only part of the way, though the mesh may go on.
+    if (st & DT_OUT_OF_NODES) log::info("nav: the path search ran out of nodes ({}); the path is partial", kQueryNodes);
     std::vector<float> straight(static_cast<std::size_t>(kMaxStraight) * 3);
     std::vector<unsigned char> sflags(static_cast<std::size_t>(kMaxStraight));
     std::vector<dtPolyRef> srefs(static_cast<std::size_t>(kMaxStraight));

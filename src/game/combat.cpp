@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "game/accessibility.h"
+#include "game/appearance.h"
 #include "game/coords.h"
 #include "game/mechanics/anim_select.h"
 
@@ -43,8 +44,6 @@ const Spawn* find(const WorldState& w, std::uint32_t id) {
     auto it = w.spawns.find(id);
     return it == w.spawns.end() ? nullptr : &it->second;
 }
-
-bool is_pc_model_race(std::uint32_t race) { return race <= 12 || race == 128 || race == 130 || race == 330 || race == 522; }
 
 } // namespace
 
