@@ -1,8 +1,8 @@
 hailstone-update 1
-version 0.7.4-bastion.14
-notes https://github.com/fryguy503/hailstone-client/releases/tag/bastion-v0.7.4-bastion.14
+version 0.7.5-bastion.1
+notes https://github.com/fryguy503/hailstone-client/releases/tag/bastion-v0.7.5-bastion.1
 bastion-channel stable
-bastion-runtime-sha256 3dc2b5af2172eba65de0cd502ed2c23ee097234218b58de69bf1660ac665c40b
-bastion-setup 183345659 48e5952cb3ce90174987d06a1a2af52651487a6d4611762f36ea75f29a181dc5 Hailstone-0.7.4-bastion.14-42087ee3-Windows-x64-Setup.exe
-package windows-x64 core 202424890 d4fe2f31881126114610c209dc71d01493384f84deabe36fede13c8b3ef14b4a hailstone-0.7.4-bastion.14-windows-x64.zip
-signature fd3c80cbf536ff722f8ffb35397740bf57c8c2407ffec5ecac4c5b7d32f4fe41aa0d0b96efd21634b22b1d70781a69c111b3c3199989ac81f9a34f30a192ec0b
+bastion-runtime-sha256 e2b0d3b899208a432f5d3adfdc6d03cab6fbd7f1bf3f83b960c7d45340e9037c
+bastion-setup 183370413 1b2fb285c089c09838ccc290bea6ac0367b7aacfc663b0bb49d14fc4a6210b9e Hailstone-0.7.5-bastion.1-b2baa8cf-Windows-x64-Setup.exe
+package windows-x64 core 202453690 24c300b1a252ab7860514e6e0325d31395148308250e67cbf2c01f4388b003bd hailstone-0.7.5-bastion.1-windows-x64.zip
+signature 38ab9d9f3183ea55652596843be9e4d81e0a89d0aa52a7fadd3a839040b35d13d99d77bace46287fde6422fbda6e70e14e507acc2e2fee093f0e0fd857d3c801
