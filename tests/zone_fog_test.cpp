@@ -2,6 +2,9 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <vector>
 
 #include "render/horizon.h"
@@ -131,4 +134,40 @@ TEST_CASE("zone fog: never round the camera, even where the field has it outside
     const glm::vec3 up30 = eye + glm::vec3(std::cos(0.5236f), 0.0f, std::sin(0.5236f)) * render::kZoneFogReach;
     CHECK(render::zone_fog_transmittance(fog, eye, up30) > 0.9f);
     CHECK(render::zone_fog_transmittance(fog, eye, eye + glm::vec3(4000.0f, 0.0f, 0.0f)) < 0.05f);
+}
+
+TEST_CASE("zone fog: the half-size target covers every scene pixel's block") {
+    CHECK(render::zone_fog_half_size({2560, 1366}) == glm::uvec2(1280, 683));
+    CHECK(render::zone_fog_half_size({1281, 721}) == glm::uvec2(641, 361)); // the odd last column and row too
+    CHECK(render::zone_fog_half_size({1, 1}) == glm::uvec2(1, 1));
+}
+
+TEST_CASE("zone fog: the upsample keeps a near edge off far fogged land") {
+    using W = std::array<float, 4>;
+    // A pixel the march ran along (even x and y) takes its own texel only.
+    W w = render::zone_fog_up_weights({10, 20}, 500.0f, {500.0f, 3000.0f, 3000.0f, 3000.0f});
+    CHECK(w[0] == doctest::Approx(1.0f));
+    // On level ground between two texels: half of each.
+    w = render::zone_fog_up_weights({11, 20}, 500.0f, {500.0f, 500.0f, 0.0f, 0.0f});
+    CHECK(w[0] == doctest::Approx(0.5f));
+    CHECK(w[1] == doctest::Approx(0.5f));
+    // Between a near trunk's texel and the far land's: the trunk's.
+    w = render::zone_fog_up_weights({11, 21}, 40.0f, {40.0f, 6000.0f, 6000.0f, 6000.0f});
+    CHECK(w[0] > 0.99f);
+    // Sky between texels on a hill and texels on the sky: the sky's.
+    w = render::zone_fog_up_weights({11, 21}, 16000.0f, {900.0f, 16000.0f, 900.0f, 16000.0f});
+    CHECK(w[1] + w[3] > 0.99f);
+    // A thin near shape none of the four was marched along: the nearest's fog, the weights still summing to 1.
+    w = render::zone_fog_up_weights({11, 21}, 40.0f, {6000.0f, 7000.0f, 8000.0f, 9000.0f});
+    CHECK(w[0] + w[1] + w[2] + w[3] == doctest::Approx(1.0f));
+    CHECK(w[0] > w[3]);
+}
+
+TEST_CASE("zone fog: the upsample shader's tolerance is render::kZoneFogUpTolerance") {
+    std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/shaders/zone_fog_up.frag"), std::ios::binary);
+    REQUIRE(in);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const auto at = text.find("const float kTolerance = ");
+    REQUIRE(at != std::string::npos);
+    CHECK(std::stof(text.substr(at + 25)) == doctest::Approx(render::kZoneFogUpTolerance));
 }

@@ -297,7 +297,7 @@ std::optional<ReItemList> decode_re_item_list(const AppPacket& p) {
     return decode_with(p, [op](ByteReader& r) {
         ReItemList v;
         v.re = r.le<std::uint32_t>();
-        if (op == kOpReItemRowAdd) {
+        if (op == kOpReItemRowAdd || op == kOpReItemSummaryUpdate) {
             v.rows.push_back(read_re_item_row(r));
             return v;
         }
@@ -311,7 +311,7 @@ std::optional<ReItemList> decode_re_item_list(const AppPacket& p) {
 AppPacket encode(std::uint16_t op, const ReItemList& v) {
     ByteWriter w;
     w.le(v.re);
-    if (op == kOpReItemRowAdd) {
+    if (op == kOpReItemRowAdd || op == kOpReItemSummaryUpdate) {
         if (!v.rows.empty()) write_re_item_row(w, v.rows.front());
         return AppPacket(op, w.take());
     }
@@ -681,6 +681,7 @@ std::optional<ReMenu> decode_re_menu(const AppPacket& p) {
     v.key = fixed_text(b, 0, 18);
     v.re = get_u32(b, 0x20);
     v.item = get_u32(b, 0x24);
+    v.spawn_id = get_u32(b, 0x28);
     v.name = fixed_text(b, 0x2c, 0x40);
     for (int i = 0; i < 40; ++i) {
         std::size_t at = 0x6c + 0x10 * static_cast<std::size_t>(i);
@@ -704,6 +705,7 @@ std::optional<ReMenu> decode_re_menu(const AppPacket& p) {
 AppPacket encode(const ReMenu& v) {
     auto b = body(kReMenuSize);
     item_head(b, v.key, v.re, v.item);
+    put_u32(b, 0x28, v.spawn_id);
     put_text(b, 0x2c, 0x40, v.name);
     std::fill(b.begin() + 0x6c, b.begin() + 0x6c + 0x10 * 40, std::byte{0xff});
     for (const auto& e : v.entries) {
@@ -761,6 +763,18 @@ AppPacket encode_re_menu5(std::uint32_t re, std::uint32_t item) {
     put_u32(b, 0, re);
     put_u32(b, 4, item);
     return AppPacket(kOpReMenu5, std::move(b));
+}
+
+AppPacket encode_re_swap_houses(std::uint32_t placed_re, std::uint32_t placed_item,
+                               std::uint32_t replacement_re, std::uint32_t replacement_item) {
+    ByteWriter w;
+    w.le<std::int32_t>(-1);
+    w.le<std::uint32_t>(0);
+    w.le(placed_re);
+    w.le(placed_item);
+    w.le(replacement_re);
+    w.le(replacement_item);
+    return AppPacket(kOpReSwapHouses, w.take());
 }
 
 std::optional<Item> decode_re_inspect(const AppPacket& p) {
@@ -917,11 +931,18 @@ AppPacket encode(const RePlaceRequest& v) {
     put_index(b, 0x14, v.index);
     put_u32(b, 0x20, v.re);
     put_u32(b, 0x24, v.item);
-    put_u32(b, 0x2c, 1);
+    put_u32(b, 0x2c, v.operation);
     b[0x30] = std::byte{1};
     put_u32(b, 0x34, static_cast<std::uint32_t>(v.x));
     put_u32(b, 0x38, static_cast<std::uint32_t>(v.y));
     return AppPacket(kOpRePlace, std::move(b));
+}
+
+AppPacket encode_re_store_cursor(std::string_view key, std::uint32_t destination, std::uint32_t quantity) {
+    auto request = encode_re_to_storage(key, 0xffffffffu, 0xffffffffu, destination);
+    put_index(request.data, 0x14, {0, kReCursorSlot, -1, -1});
+    put_u32(request.data, 0x28, quantity);
+    return request;
 }
 
 std::optional<RePlaceRequest> decode_re_place_request(const AppPacket& p) {
@@ -932,6 +953,7 @@ std::optional<RePlaceRequest> decode_re_place_request(const AppPacket& p) {
     v.index = get_index(b, 0x14);
     v.re = get_u32(b, 0x20);
     v.item = get_u32(b, 0x24);
+    v.operation = get_u32(b, 0x2c);
     v.x = static_cast<std::int32_t>(get_u32(b, 0x34));
     v.y = static_cast<std::int32_t>(get_u32(b, 0x38));
     return v;

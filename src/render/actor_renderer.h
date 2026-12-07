@@ -186,8 +186,14 @@ public:
     // draw_spawns in two halves, so the shadow cascades can be drawn between them: prepare_spawns animates and
     // poses (before VkContext::begin_scene), draw_prepared records the scene pass and returns the ids drawn.
     // Set defer_lighting when the lights depend on these poses, then call upload_lighting before drawing.
+    struct SpawnPreview {
+        std::uint32_t id;
+        glm::vec3 position;
+        float heading;
+    };
     void prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos, const game::WorldState& world,
-                        std::uint32_t hide_id, float dt, bool defer_lighting = false);
+                        std::uint32_t hide_id, float dt, bool defer_lighting = false,
+                        const SpawnPreview* preview = nullptr);
     // `phase` splits it round the grass (ActorPhase); Translucent returns the ids the Opaque call found.
     const std::unordered_set<std::uint32_t>& draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj,
                                                            const glm::vec3& camera_pos, const game::ViewDistance& view,

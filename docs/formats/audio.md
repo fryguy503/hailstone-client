@@ -267,6 +267,13 @@ reported.
 - Jump (the race's Jump), crouch, climbing (alternating ladder steps).
 - Swim/tread water (0x65/0x66, every 600/550 ms), drown, death, sit.
 
+**Death.** OP_Death starts the dead spawn's death animation, whose sound is the race's `Death` id, played at the spawn
+(PlayerAnimation_PlayAnimationSound @0x4b09d0's case 0x10, the `Death_SoundID` +0x1110 actor field). An NPC or a
+corpse plays it; a player's own death plays it too, but an actor built for a player already dead (stand state 115 with
+0 HP) is silent. Race 0x7f makes no animation sounds, and an id of 0x1f or below is a shared wave and is not played
+(`game::death_sound`). A corpse that is already dead when first drawn, or a repeated OP_Death for it, is silent: the
+original clears `Death_SoundID` around the corpse pose (docs/mechanics.md "Animations").
+
 **Footsteps.**
 
 - The local player walking or running plays one of `StepWlkR/L/2/3` or `StepRunR/L/2/3` at random every 500 ms (not

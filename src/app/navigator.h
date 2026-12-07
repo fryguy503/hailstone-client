@@ -77,6 +77,8 @@ public:
     };
     explicit Navigator(Env env);
     ~Navigator() override;
+    Navigator(const Navigator&) = delete; // the follower's arrival guard holds `this`
+    Navigator& operator=(const Navigator&) = delete;
 
     // A zone's collision is loaded. `collision` and `regions` (may be null) must stay until zone_unloaded. The mesh
     // is cached as `cache_file`.
@@ -110,6 +112,7 @@ public:
         float remaining = 0.0f;       // with detour: the way left to the spawn along the path
         glm::vec3 aim{0.0f};          // with detour: the path's next corner (for swim_pitch)
         glm::vec3 along{0.0f};        // with detour: the point a little on along the path (for swim_pitch)
+        bool shore = false;           // with detour: a shore near along the path (for swim_pitch)
     };
     static constexpr float kFollowLeash = 400.0f;
     // Swimming towards `aim` (a path corner or the followed spawn's feet): the look pitch to set, since forward
@@ -118,6 +121,8 @@ public:
     // (DoSwimJump: forward with the pitch up, the surface ahead clear) climbs out. At the surface with the way ahead
     // no deeper: level, so the head stays out. Otherwise towards `along` (a point a little on along the path:
     // PathFollower::ahead), so the swim keeps to the path's height (diving, or rising to it); `aim` without it.
+    // `shore`: the path reaches dry ground close ahead (shore_ahead), whatever its next corner: up, as for a corner
+    // out of the water.
     // The follower's unsticking strafe, or 0 when a drop is beside the walk.
     int safe_strafe(const Frame& f, const nav::SteerOutput& out) const;
     static bool swim_needs_air(const Frame& f);
@@ -129,7 +134,13 @@ public:
     static constexpr float kNavSink = 12.0f;
     static constexpr float kNavSinkAhead = 4.0f;
     std::optional<float> swim_pitch(const Frame& f, const glm::vec3& aim,
-                                    std::optional<glm::vec3> along = std::nullopt) const;
+                                    std::optional<glm::vec3> along = std::nullopt, bool shore = false) const;
+    // Whether the path's ground comes out of the water within the swimmer's shore reach (12) along it.
+    bool shore_ahead(const nav::PathFollower& path, const glm::vec3& feet) const;
+    // On a ladder link of the walk's path (nav::LadderLink: the leg from its foot to its top, or back): +1 up, -1
+    // down, 0 not. Climbing is walking into the ladder with the look pitch up (or down): the movement's ladder rule
+    // (docs/mechanics.md "Ladders") keeps the pitch's push up the ladder.
+    int ladder_leg(const glm::vec3& feet, nav::LadderLink* which = nullptr) const;
     FollowAssist assist_follow(const glm::vec3& feet, const glm::vec3& target_feet, bool clear_line, double now);
     // The follow ended or paused: the detour's path is dropped.
     void end_follow();
@@ -383,6 +394,9 @@ private:
     std::vector<std::pair<std::uint8_t, double>> doors_gave_way_; // doors any walk shut to give way, and when
     double early_checked_at_ = -10.0;
     bool swim_logged_ = false; // the walk is swimming (logged once each way)
+    bool ladder_pitched_ = false; // the walk set the pitch for a ladder: levelled once off it
+    // The pitch for a leg up or down a ladder, and levelled again once off it.
+    void steer_ladder(const Frame& f, nav::SteerOutput& out);
     double swim_changed_at_ = -1.0; // when the swimming state last differed from the logged one
 
     const game::CollisionMesh* collision_ = nullptr;

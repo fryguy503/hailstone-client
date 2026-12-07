@@ -1704,7 +1704,7 @@ bool ActorRenderer::undrawn_transform(const game::Spawn& spawn, const assets::Ch
 
 void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
-                                   bool defer_lighting) {
+                                   bool defer_lighting, const SpawnPreview* preview) {
     drawn_.clear();
     last_draws_.clear();
     undrawn_transforms_.clear();
@@ -1767,7 +1767,8 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             empty_ids_.push_back(id);
             continue;
         }
-        glm::vec3 pos = s.display_valid ? s.display_position : s.position;
+        const bool previewing = preview && preview->id == id;
+        const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
         // The camera's actor clip (game::actor_clip_distance): a spawn past it is not drawn, and is not handed to
         // the placeholder boxes either.
         const game::SpawnDraw what =
@@ -1778,7 +1779,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             continue;
         }
         const auto& model = actor.model;
-        float heading = s.display_valid ? s.display_heading : s.heading;
+        const float heading = previewing ? preview->heading : (s.display_valid ? s.display_heading : s.heading);
         float scale = s.heights.model_scale; // the actor's scale: SetHeights' +0x31c (game/spawn_heights.h)
 
         auto& st = spawns_[id];

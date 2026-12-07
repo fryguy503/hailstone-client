@@ -337,7 +337,8 @@ publish_packages() {
   # containers: Linux's container cannot run the browser tests, Windows' Wine fails some (docs/ci.md).
   # A failed build is tried once more: MSVC under Wine now and then stops a large build with an internal compiler error
   # in its file reading (p0io.c) and a linker that cannot open an object, at a different file each time, and the same
-  # build carried on passes. Ninja resumes where it stopped, so the second try is short.
+  # build carried on passes. msvc_launcher.sh runs such a command again on the spot; this is for what still gets
+  # through. Ninja resumes where it stopped, so the second try is short.
   # Linux arm64 natively on another machine, at the same time as the builds here (tools/docker/remote_build.sh).
   local arm64_pid="" platforms=(linux-x64 windows-x64)
   if [ -n "${HAILSTONE_NIGHTLY_ARM64_HOST:-}" ]; then

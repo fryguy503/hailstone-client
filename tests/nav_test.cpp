@@ -13,6 +13,7 @@
 
 #include "app/navigator.h"
 #include "app/player_movement.h"
+#include "app/zone_move_world.h"
 #include "game/swept_sphere.h"
 #include "assets/regions.h"
 #include "assets/zone.h"
@@ -797,8 +798,9 @@ TEST_CASE("nav: the builder's fingerprint scene has one of each thing the builde
         return water ? nav::Area::Water : nav::Area::Ground;
     });
     z.finish();
-    bool drop = false, column = false, flooded = false;
-    z.mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both) {
+    bool drop = false, column = false, flooded = false, ladder = false;
+    z.mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both, nav::Area area) {
+        if (area == nav::Area::Ladder && both && a.z < 1.0f && b.z > 14.0f) ladder = true; // up the cliff's ladder
         if (!both && a.z > 10.0f && b.z < 1.0f) drop = true;                          // off the ledge
         if (both && glm::length(glm::vec2(a - b)) < 0.1f && std::abs(a.z - b.z) > 20) column = true; // pool floor
         if (both && a.x > 130 && a.z > -1.0f && b.z < -8.0f) flooded = true;          // into the flooded room
@@ -806,6 +808,7 @@ TEST_CASE("nav: the builder's fingerprint scene has one of each thing the builde
     CHECK(drop);
     CHECK(column);
     CHECK(flooded);
+    CHECK(ladder);
     CHECK_FALSE(z.mesh().find_path({25, 30, 0}, {35, 10, 3.6f}).partial); // up the step
     CHECK_FALSE(z.mesh().find_path({25, 30, 0}, {200, 20, 0}).partial);   // through both waters
     bool zone_line = false;
@@ -2690,7 +2693,7 @@ TEST_CASE("nav: links: a walk drops off a ledge it cannot climb back up, but not
     CHECK(dropped);
     CHECK(low->mesh().find_path({80, 20, 0}, {20, 20, 12}).partial); // one way: nothing goes back up
     bool drawn = false;
-    low->mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both) {
+    low->mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both, nav::Area) {
         CHECK(a.z > b.z);
         CHECK_FALSE(both);
         drawn = true;
@@ -2717,7 +2720,7 @@ TEST_CASE("nav: links: a floor under deep water is joined to the surface over it
     REQUIRE(up.found());
     CHECK_FALSE(up.partial);
     int swims = 0;
-    z.mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both) {
+    z.mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both, nav::Area) {
         if (both && std::abs(a.z - b.z) > 30.0f) ++swims;
     });
     CHECK(swims > 0);
@@ -2867,7 +2870,7 @@ TEST_CASE("nav: links: a drop into water that comes up near the ledge goes both 
     REQUIRE(r.found());
     CHECK_FALSE(r.partial);
     bool both = false;
-    z.mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool two_way) {
+    z.mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool two_way, nav::Area) {
         if (two_way && a.z > -1.0f && b.z < -8.0f) both = true;
     });
     CHECK(both);
@@ -3618,45 +3621,87 @@ TEST_CASE("nav: a walk stops before it steps into a zone line, unless zone lines
 
 
 namespace {
-struct MeshMoveWorld final : app::MoveWorld {
-    const game::CollisionMesh* mesh;
-    const assets::ZoneRegions* regions;
-    bool collision_loaded() const override { return true; }
-    std::optional<std::pair<glm::vec3, glm::vec3>> world_box() const override { return mesh->bounds(); }
-    Sweep sweep(const glm::vec3& from, const glm::vec3& to, float radius) const override {
-        game::SphereSweep s = game::SphereSweep::make(from, to, radius);
-        Sweep out;
-        if (s.valid()) mesh->sweep_sphere(s);
-        out.out = game::sweep_output(s);
-        out.collided = s.collided;
-        return out;
-    }
-    Sweep world_sweep(const glm::vec3& from, const glm::vec3& to, float radius) const override {
-        game::SphereSweep s = game::SphereSweep::make(from, to, radius);
-        s.floor_only = true;
-        Sweep out;
-        if (s.valid()) mesh->sweep_sphere(s);
-        out.out = game::sweep_output(s);
-        out.collided = s.collided;
-        return out;
-    }
-    bool in_world(const glm::vec3& p) const override { return regions->in_world(p); }
-    std::optional<float> floor_below(const glm::vec3& p, float step_up) const override { return mesh->floor_below(p, step_up); }
-    float floor_sweep(const glm::vec3& from, const glm::vec3& to, float radius, std::uint32_t* = nullptr,
-                      std::vector<FloorSwitchHit>* = nullptr) const override {
-        game::SphereSweep s = game::SphereSweep::make(from, to, radius);
-        s.floor_only = true;
-        if (s.valid()) mesh->sweep_sphere(s);
-        return game::sweep_output(s).position.z;
-    }
-    std::optional<float> ceiling_above(const glm::vec3& p) const override { return mesh->ceiling_above(p); }
+// A walk by the movement rules themselves (app::PlayerMovement over `collision`, as ZoneMoveWorld sweeps it, ladders
+// climbed): from `from` to `to` (world coordinates) with frames of `frame_ms`, a sweep radius and an avatar height.
+// No monsters, no breath.
+struct BodyWalk {
+    glm::vec3 end{0.0f};
+    double seconds = 0.0;
+    int damage = 0;
+    bool still_active = false;
+    std::vector<std::string> chat;
 };
-} // namespace
+struct Body {
+    float frame_ms, radius, avatar;
+};
+BodyWalk walk_body(game::CollisionMesh& collision, const assets::ZoneRegions* regions, app::Navigator& nav,
+                   std::vector<std::string>& chat, glm::vec3 from, glm::vec3 to, Body body, float arrive = 5.0f,
+                   double limit = 1800.0, const char* name = "walk") {
+    test::ScratchDir scratch("navwalk");
+    GameDir gd(scratch.path());
+    net::GameConnection conn(gd, {});
+    collision.set_solid_ladders(true);
+    app::ZoneMoveWorld world(&collision, nullptr, regions);
+    world.set_passable_ladders(true);
+    const bool trace = hailstone::core::env("NAV_WALK_TRACE") != nullptr;
+    chat.clear();
+    BodyWalk out;
+    glm::vec3 feet = from;
+    app::PlayerMovement m;
+    const float avatar = body.avatar;
+    const float dt = body.frame_ms;
+    m.reset(feet, 0.0f);
+    m.set_collision_radius(body.radius);
+    REQUIRE(nav.go_to_point(to, arrive, "the goal", false).empty());
+    std::uint32_t now = 10000;
+    float yaw = 0.0f, pitch = 0.0f;
+    app::PlayerMovement::Frame fr = m.update(app::MovementKeys{}, yaw, pitch, dt, now, conn, regions, avatar, &world);
+    feet = fr.feet;
+    double t = 0.0, traced = -10.0;
+    while (nav.status().active && t < limit) {
+        app::Navigator::Frame nf;
+        nf.feet = feet;
+        nf.now = t;
+        nf.height = avatar;
+        nf.swimming = fr.body_wet >= 5;
+        nf.head_under = assets::is_water_type(fr.head_wet);
+        nf.air = 1.0f;
+        nav::SteerOutput st = nav.frame(nf);
+        app::MovementKeys mk;
+        if (st.active) {
+            yaw = st.yaw;
+            mk.forward = st.forward;
+            mk.jump = st.jump;
+            mk.strafe_left = st.strafe < 0;
+            mk.strafe_right = st.strafe > 0;
+            if (st.pitch) pitch = *st.pitch;
+            // (as app/client_app_player.cpp applies them)
+            if (st.vertical_only && st.pitch)
+                mk.follow_swim = game::mechanics::SwimSteering{*st.pitch * 256.0f / glm::pi<float>(), true};
+        }
+        mk.move_down = st.move_down;
+        now += static_cast<std::uint32_t>(dt);
+        t += dt / 1000.0;
+        fr = m.update(mk, yaw, pitch, dt, now, conn, regions, avatar, &world);
+        feet = fr.feet;
+        if (fr.fall_damage) out.damage += *fr.fall_damage;
+        if (trace && t - traced >= 0.5) {
+            traced = t;
+            glm::vec3 q = game::world_to_server(feet);
+            std::printf("%s t %.1f at %.1f %.1f %.1f wet %d pitch %.2f fwd %d jump %d\n", name, t, q.x, q.y, q.z,
+                        int(fr.body_wet), pitch, int(mk.forward), int(mk.jump));
+        }
+    }
+    out.end = feet;
+    out.seconds = t;
+    out.still_active = nav.status().active;
+    out.chat = chat;
+    return out;
+}
 
-namespace {
-// A walk across a real zone by the movement rules themselves (app::PlayerMovement over the zone's collision): from
-// `from` to `to` (server coordinates, /loc's x y z), once with frames of 8 ms (as the client runs) and a human's
-// size, once with 16 ms and a bigger body. No monsters, no breath. Checks it arrives, unhurt, without a word.
+// A walk across a real zone by the movement rules: from `from` to `to` (server coordinates, /loc's x y z), once with
+// frames of 8 ms (as the client runs) and a human's size, once with 16 ms and a bigger body. Checks it arrives,
+// unhurt, without a word.
 void walk_real_zone(const GameDir& game, const char* name, glm::vec3 from, glm::vec3 to) {
     CAPTURE(name);
     assets::Zone zone = assets::load_zone(game, name);
@@ -3676,74 +3721,19 @@ void walk_real_zone(const GameDir& game, const char* name, glm::vec3 from, glm::
         std::this_thread::yield();
     }
     REQUIRE(nav.status().mesh_complete);
-    test::ScratchDir scratch("navwalk");
-    GameDir gd(scratch.path());
-    net::GameConnection conn(gd, {});
-    MeshMoveWorld world;
-    world.mesh = &collision;
-    world.regions = &zone.regions;
-    const bool trace = hailstone::core::env("NAV_WALK_TRACE") != nullptr;
-    struct Body {
-        float frame_ms, radius, avatar;
-    };
     for (Body body : {Body{8.0f, 1.78f, 5.0f}, Body{16.0f, 3.0f, 7.0f}}) {
         CAPTURE(body.frame_ms);
         CAPTURE(body.radius);
-        chat.clear();
-        glm::vec3 feet = zone_in;
-        app::PlayerMovement m;
-        const float avatar = body.avatar;
-        const float dt = body.frame_ms;
-        m.reset(feet, 0.0f);
-        m.set_collision_radius(body.radius);
-        REQUIRE(nav.go_to_point(game::server_to_world(to), 5.0f, "the goal", false).empty());
-        std::uint32_t now = 10000;
-        float yaw = 0.0f, pitch = 0.0f;
-        app::PlayerMovement::Frame fr = m.update(app::MovementKeys{}, yaw, pitch, dt, now, conn, &zone.regions, avatar, &world);
-        feet = fr.feet;
-        double t = 0.0, traced = -10.0;
-        int damage = 0;
-        while (nav.status().active && t < 1800.0) {
-            app::Navigator::Frame nf;
-            nf.feet = feet;
-            nf.now = t;
-            nf.height = avatar;
-            nf.swimming = fr.body_wet >= 5;
-            nf.head_under = assets::is_water_type(fr.head_wet);
-            nf.air = 1.0f;
-            nav::SteerOutput st = nav.frame(nf);
-            app::MovementKeys mk;
-            if (st.active) {
-                yaw = st.yaw;
-                mk.forward = st.forward;
-                mk.jump = st.jump;
-                mk.strafe_left = st.strafe < 0;
-                mk.strafe_right = st.strafe > 0;
-                if (st.pitch) pitch = *st.pitch;
-                // (as app/client_app_player.cpp applies them)
-                if (st.vertical_only && st.pitch)
-                    mk.follow_swim = game::mechanics::SwimSteering{*st.pitch * 256.0f / glm::pi<float>(), true};
-            }
-            mk.move_down = st.move_down;
-            now += static_cast<std::uint32_t>(dt);
-            t += dt / 1000.0;
-            fr = m.update(mk, yaw, pitch, dt, now, conn, &zone.regions, avatar, &world);
-            feet = fr.feet;
-            if (fr.fall_damage) damage += *fr.fall_damage;
-            if (trace && t - traced >= 1.0) {
-                traced = t;
-                glm::vec3 q = game::world_to_server(feet);
-                std::printf("%s t %.0f at %.1f %.1f %.1f wet %d pitch %.2f\n", name, t, q.x, q.y, q.z, int(fr.body_wet), pitch);
-            }
-        }
-        glm::vec3 end = game::world_to_server(feet);
-        MESSAGE(name << ": " << t << " s of walking, ended at " << end.x << ", " << end.y << ", " << end.z);
-        for (const std::string& line : chat) MESSAGE(line);
-        CHECK_FALSE(nav.status().active);
+        BodyWalk w = walk_body(collision, &zone.regions, nav, chat, zone_in, game::server_to_world(to), body, 5.0f,
+                               1800.0, name);
+        glm::vec3 end = game::world_to_server(w.end);
+        MESSAGE(name << ": " << w.seconds << " s of walking, ended at " << end.x << ", " << end.y << ", " << end.z);
+        for (const std::string& line : w.chat) MESSAGE(line);
+        CHECK_FALSE(w.still_active);
         CHECK(glm::distance(glm::vec2(end), glm::vec2(to)) <= 6.0f);
         CHECK(std::abs(end.z - to.z) < 6.0f);
-        CHECK(damage == 0);
-        CHECK(chat.empty());
+        CHECK(w.damage == 0);
+        CHECK(w.chat.empty());
     }
 }
 } // namespace
@@ -3818,4 +3808,268 @@ TEST_CASE("nav: Navigation.Velocity is the player's speed in units a second") {
     // the speed per 50 ms tick (3, 4: 5 a tick), 20 ticks a second
     net::GameConnectionTestAccess::velocity(*h.world.conn) = glm::vec3(3.0f, 4.0f, 0.0f);
     CHECK(h.p("${Navigation.Velocity}") == "100");
+}
+
+namespace {
+// A pool (x 0..50, floor at -30) whose drawn surface lies `h` under the land beside it (x 50..100, z 0), with a
+// sheer wall between.
+struct LedgePool {
+    Scene scene;
+    std::vector<std::uint8_t> solid;
+    assets::ZoneRegions regions;
+    explicit LedgePool(float h)
+        : regions(assets::ZoneRegions::from_boxes({{"AWT_pool", {25, 20, (-30.0f - h) * 0.5f}, {0, 0, 0}, {25, 20, (30.0f - h) * 0.5f}}})) {
+        scene.floor(50, 0, 100, 40, 0);
+        scene.floor(0, 0, 50, 40, -30);
+        scene.tri({50, 0, -30}, {50, 40, -30}, {50, 40, 0}, false);
+        scene.tri({50, 0, -30}, {50, 40, 0}, {50, 0, 0}, false);
+        solid.assign(scene.verts.size() / 3, 1);
+        scene.floor(0, 0, 50, 40, -h);
+        solid.resize(scene.verts.size() / 3, 0);
+    }
+    game::CollisionMesh collision() const {
+        std::vector<game::CollisionTriangle> t;
+        for (std::size_t i = 0; i + 2 < scene.verts.size(); i += 3)
+            t.push_back(game::CollisionTriangle::make(scene.verts[i], scene.verts[i + 1], scene.verts[i + 2],
+                                                      solid[i / 3] ? std::uint8_t{0} : game::kTrianglePassable));
+        return game::CollisionMesh::from_triangles(std::move(t));
+    }
+};
+} // namespace
+
+namespace {
+// A walk's own navigator over `collision`, its mesh built.
+struct SceneNav {
+    std::vector<std::string> chat;
+    app::Navigator nav;
+    SceneNav(const game::CollisionMesh& collision, const assets::ZoneRegions* regions)
+        : nav([this] {
+              app::Navigator::Env env;
+              env.chat = [this](const std::string& t) { chat.push_back(t); };
+              return env;
+          }()) {
+        nav.zone_loaded(collision, regions, {});
+        nav.build_now();
+        auto start = std::chrono::steady_clock::now();
+        while (!nav.status().mesh_complete && std::chrono::steady_clock::now() - start < std::chrono::seconds(60)) {
+            app::Navigator::Frame f;
+            nav.frame(f);
+            std::this_thread::yield();
+        }
+        REQUIRE(nav.status().mesh_complete);
+    }
+};
+} // namespace
+
+TEST_CASE("nav: water: a swimmer climbs out onto a bank up to 4 over the water, though the path has no corner at the shore") {
+    // Recast joins a water surface and a bank within a climb of it into one stretch, so the path's next corner is
+    // far inland; the swimmer still heads up at the shore (Navigator::shore_ahead) for the swim jump. Walked by the
+    // movement rules, a small and a big body.
+    for (float h : {1.0f, 2.5f, 4.0f}) {
+        CAPTURE(h);
+        LedgePool pool(h);
+        game::CollisionMesh collision = pool.collision();
+        SceneNav sn(collision, &pool.regions);
+        for (Body body : {Body{8.0f, 1.78f, 5.0f}, Body{16.0f, 3.0f, 7.0f}}) {
+            CAPTURE(body.avatar);
+            BodyWalk w = walk_body(collision, &pool.regions, sn.nav, sn.chat, {20, 20, -h - 3.0f}, {80, 20, 0}, body, 3.0f, 60.0);
+            CHECK_FALSE(w.still_active);
+            CHECK(w.chat.empty());
+            CHECK(w.end.x > 75.0f);
+            CHECK(w.end.z == doctest::Approx(0.0f).epsilon(0.05));
+        }
+    }
+}
+
+TEST_CASE("nav: water: a bank 5 or more over the water is no way out (the swim jump does not reach it)") {
+    // Measured with the movement rules (avatar heights 3 to 7): every body climbs out onto 4, none onto 5.
+    LedgePool pool(6.0f);
+    game::CollisionMesh collision = pool.collision();
+    auto geo = nav::InputGeometry::from_collision(collision, {}, [&](const glm::vec3& p) { return pool.regions.lookup(p).is_water(); });
+    nav::ZoneNav z(geo, {}, [&](const glm::vec3& p) { return pool.regions.lookup(p).is_water() ? nav::Area::Water : nav::Area::Ground; });
+    z.finish();
+    // Dropped into, never climbed out of.
+    CHECK_FALSE(z.mesh().find_path({80, 20, 0}, {20, 20, -6}).partial);
+    CHECK(z.mesh().find_path({20, 20, -6}, {80, 20, 0}).partial);
+    // Within the reach: both ways.
+    LedgePool low(4.0f);
+    game::CollisionMesh low_collision = low.collision();
+    auto low_geo = nav::InputGeometry::from_collision(low_collision, {}, [&](const glm::vec3& p) { return low.regions.lookup(p).is_water(); });
+    nav::ZoneNav lz(low_geo, {}, [&](const glm::vec3& p) { return low.regions.lookup(p).is_water() ? nav::Area::Water : nav::Area::Ground; });
+    lz.finish();
+    CHECK_FALSE(lz.mesh().find_path({20, 20, -4}, {80, 20, 0}).partial);
+}
+
+namespace {
+// A floor (z 0) with a cliff of height `h` over x 50..100, and a ladder up its face (x 49.3..50, y 18..22) a unit
+// higher than the cliff: its polygons and its slab (game/zone_ladders.h), as a zone's are.
+game::CollisionMesh ladder_cliff(float h, float ladder_top_over = 1.0f) {
+    Scene s;
+    s.floor(0, 0, 100, 40, 0);
+    s.wall_box(50, 0, 100, 40, 0, h);
+    std::vector<game::CollisionTriangle> t;
+    for (std::size_t i = 0; i + 2 < s.verts.size(); i += 3)
+        t.push_back(game::CollisionTriangle::make(s.verts[i], s.verts[i + 1], s.verts[i + 2], 0));
+    Scene ladder;
+    ladder.wall_box(49.3f, 18, 50, 22, 0, h + ladder_top_over);
+    for (std::uint8_t extra : {std::uint8_t{0}, game::kTriangleLadderSlab})
+        for (std::size_t i = 0; i + 2 < ladder.verts.size(); i += 3)
+            t.push_back(game::CollisionTriangle::make(ladder.verts[i], ladder.verts[i + 1], ladder.verts[i + 2],
+                                                      std::uint8_t(game::kTriangleObject | game::kTriangleLadder | extra)));
+    return game::CollisionMesh::from_triangles(std::move(t));
+}
+} // namespace
+
+TEST_CASE("nav: ladders: one box a placement (its polygons and its slab), linked both ways from the floor to the top") {
+    game::CollisionMesh collision = ladder_cliff(20.0f);
+    std::vector<nav::LadderBox> boxes = nav::find_ladders(collision);
+    REQUIRE(boxes.size() == 1);
+    CHECK(boxes[0].z_lo == doctest::Approx(0.0f));
+    CHECK(boxes[0].z_hi == doctest::Approx(21.0f));
+    CHECK(boxes[0].half_depth == doctest::Approx(0.35f).epsilon(0.05));
+    CHECK(boxes[0].half_width == doctest::Approx(2.0f).epsilon(0.05));
+    auto geo = nav::InputGeometry::from_collision(collision, {});
+    REQUIRE(geo->ladder_links().size() == 1);
+    const nav::LadderLink& l = geo->ladder_links()[0];
+    CHECK(l.foot.x < 49.3f);
+    CHECK(l.foot.z == doctest::Approx(0.0f));
+    CHECK(l.top.x > 50.0f);
+    CHECK(l.top.z == doctest::Approx(20.0f));
+    nav::ZoneNav z(geo, {}, ground);
+    z.finish();
+    int ladders = 0;
+    z.mesh().for_each_link([&](const glm::vec3&, const glm::vec3&, bool both, nav::Area area) {
+        if (area == nav::Area::Ladder) {
+            ++ladders;
+            CHECK(both);
+        }
+    });
+    CHECK(ladders == 1);
+    CHECK_FALSE(z.mesh().find_path({20, 20, 0}, {80, 20, 20}).partial);
+    CHECK_FALSE(z.mesh().find_path({80, 20, 20}, {20, 20, 0}).partial);
+    // A ladder no taller than a step is no ladder to the mesh; a box with no floor at its top neither.
+    CHECK(nav::InputGeometry::from_collision(ladder_cliff(3.0f, 0.5f), {})->ladder_links().empty());
+}
+
+TEST_CASE("nav: ladders: walked up and down by the movement rules, looking up or down the ladder") {
+    assets::ZoneRegions regions = assets::ZoneRegions::from_boxes({});
+    for (float h : {12.0f, 40.0f}) {
+        CAPTURE(h);
+        game::CollisionMesh collision = ladder_cliff(h);
+        SceneNav sn(collision, &regions);
+        for (Body body : {Body{8.0f, 1.78f, 5.0f}, Body{16.0f, 3.0f, 7.0f}}) {
+            CAPTURE(body.avatar);
+            BodyWalk up = walk_body(collision, &regions, sn.nav, sn.chat, {20, 20, 0}, {80, 20, h}, body, 3.0f, 60.0);
+            CHECK_FALSE(up.still_active);
+            CHECK(up.chat.empty());
+            CHECK(up.end.z == doctest::Approx(h).epsilon(0.02));
+            CHECK(up.damage == 0);
+            BodyWalk down = walk_body(collision, &regions, sn.nav, sn.chat, {80, 20, h}, {20, 20, 0}, body, 3.0f, 60.0);
+            CHECK_FALSE(down.still_active);
+            CHECK(down.chat.empty());
+            CHECK(down.end.z == doctest::Approx(0.0f).epsilon(0.02));
+            CHECK(down.damage == 0); // climbed down, not dropped 40
+        }
+        // A walk to a point near the top, with room to spare across, is not done partway up the ladder.
+        BodyWalk near = walk_body(collision, &regions, sn.nav, sn.chat, {20, 20, 0}, {55, 20, h}, Body{8.0f, 1.78f, 5.0f}, 8.0f, 60.0);
+        CHECK_FALSE(near.still_active);
+        CHECK(near.end.z > h - 0.1f); // on the floor at the top, or on the ladder's own top (a unit over it)
+        CHECK(near.end.z < h + 1.1f);
+    }
+}
+
+namespace {
+// A pool whose surface lies `h` under the land beside it (LedgePool), with a ladder up the wall from the pool's
+// floor to a unit over the land (x 49.3..50, y 18..22).
+game::CollisionMesh ladder_pool(const LedgePool& pool) {
+    game::CollisionMesh base = pool.collision();
+    std::vector<game::CollisionTriangle> t(base.triangles().begin(), base.triangles().end());
+    Scene ladder;
+    ladder.wall_box(49.3f, 18, 50, 22, -30, 1);
+    for (std::uint8_t extra : {std::uint8_t{0}, game::kTriangleLadderSlab})
+        for (std::size_t i = 0; i + 2 < ladder.verts.size(); i += 3)
+            t.push_back(game::CollisionTriangle::make(ladder.verts[i], ladder.verts[i + 1], ladder.verts[i + 2],
+                                                      std::uint8_t(game::kTriangleObject | game::kTriangleLadder | extra)));
+    return game::CollisionMesh::from_triangles(std::move(t));
+}
+} // namespace
+
+TEST_CASE("nav: ladders: a ladder out of the water is swum to and climbed, by small and big bodies") {
+    LedgePool pool(12.0f);
+    game::CollisionMesh collision = ladder_pool(pool);
+    SceneNav sn(collision, &pool.regions);
+    for (Body body : {Body{8.0f, 1.2f, 3.0f}, Body{8.0f, 1.78f, 5.0f}, Body{16.0f, 3.0f, 7.0f}}) {
+        CAPTURE(body.avatar);
+        BodyWalk up = walk_body(collision, &pool.regions, sn.nav, sn.chat, {20, 20, -15}, {80, 20, 0}, body, 3.0f, 60.0);
+        CHECK_FALSE(up.still_active);
+        CHECK(up.chat.empty());
+        CHECK(up.end.x > 75.0f);
+        CHECK(up.end.z == doctest::Approx(0.0f).epsilon(0.05));
+    }
+}
+
+TEST_CASE("nav: ladders: a ladder a walk could not climb is left out, and the next path goes round") {
+    // A cliff with a ladder and, far along, a ramp down from its top: the ladder is the short way.
+    Scene s;
+    s.floor(0, 0, 100, 120, 0);
+    s.wall_box(50, 0, 100, 80, 0, 12);
+    s.tri({50, 80, 12}, {100, 80, 12}, {100, 120, 0}); // the ramp, down from the cliff's top
+    s.tri({50, 80, 12}, {100, 120, 0}, {50, 120, 0});
+    std::vector<game::CollisionTriangle> t;
+    for (std::size_t i = 0; i + 2 < s.verts.size(); i += 3)
+        t.push_back(game::CollisionTriangle::make(s.verts[i], s.verts[i + 1], s.verts[i + 2], 0));
+    Scene ladder;
+    ladder.wall_box(49.3f, 18, 50, 22, 0, 13);
+    for (std::size_t i = 0; i + 2 < ladder.verts.size(); i += 3)
+        t.push_back(game::CollisionTriangle::make(ladder.verts[i], ladder.verts[i + 1], ladder.verts[i + 2],
+                                                  std::uint8_t(game::kTriangleObject | game::kTriangleLadder)));
+    game::CollisionMesh collision = game::CollisionMesh::from_triangles(std::move(t));
+    auto geo = nav::InputGeometry::from_collision(collision, {});
+    REQUIRE(geo->ladder_links().size() == 1);
+    nav::ZoneNav z(geo, {}, ground);
+    z.finish();
+    auto by_ladder = z.mesh().find_path({20, 20, 0}, {80, 20, 12});
+    REQUIRE_FALSE(by_ladder.partial);
+    CHECK(length(by_ladder.points) < 80.0f);
+    const nav::LadderLink& l = geo->ladder_links()[0];
+    CHECK(z.mesh().disable_link(l.top, l.foot) == 1); // either way round
+    auto round = z.mesh().find_path({20, 20, 0}, {80, 20, 12});
+    REQUIRE_FALSE(round.partial);
+    CHECK(length(round.points) > 100.0f);
+    for (const glm::vec3& p : round.points) CHECK_FALSE((p.x > 45.0f && p.x < 55.0f && p.y > 15.0f && p.y < 25.0f && p.z > 1.0f && p.z < 11.0f));
+}
+
+TEST_CASE("nav: ladders: on a ladder leg the walk looks up (or down) it, and levels the look once off it") {
+    game::CollisionMesh collision = ladder_cliff(20.0f);
+    assets::ZoneRegions regions = assets::ZoneRegions::from_boxes({});
+    SceneNav sn(collision, &regions);
+    REQUIRE(sn.nav.go_to_point({80, 20, 20}, 2.0f, "the top", false).empty());
+    app::Navigator::Frame f;
+    f.feet = {46.0f, 20.0f, 0.0f}; // at the ladder's foot
+    f.now = 1.0;
+    nav::SteerOutput out = sn.nav.frame(f);
+    REQUIRE(out.active);
+    REQUIRE(out.pitch);
+    CHECK(*out.pitch > 1.0f);
+    CHECK(sn.nav.ladder_leg(f.feet) == 1);
+    // Off the ladder at the top: level once.
+    f.feet = {53.5f, 20.0f, 20.0f};
+    f.now = 1.1;
+    out = sn.nav.frame(f);
+    REQUIRE(out.active);
+    REQUIRE(out.pitch);
+    CHECK(*out.pitch == doctest::Approx(0.0f));
+    f.now = 1.2;
+    out = sn.nav.frame(f);
+    CHECK_FALSE(out.pitch);
+}
+
+// Up ladders in real zones by the movement rules: Qeynos's well, out of Oggok's water, Blackburrow's ladder out of
+// its pool.
+TEST_CASE("nav: real zones: up the ladders out of Qeynos's well, Oggok's water and Blackburrow's pool") {
+    if (const GameDir* game = test::game_dir()) {
+        walk_real_zone(*game, "qeynos", {-580.9f, 34.3f, 0.0f}, {-580.8f, 27.3f, 28.0f});
+        walk_real_zone(*game, "oggok", {166.6f, -4.8f, -63.0f}, {183.4f, 2.7f, -11.0f});
+        walk_real_zone(*game, "blackburrow", {-64.4f, 295.9f, -169.9f}, {-59.7f, 303.0f, -127.9f});
+    }
 }

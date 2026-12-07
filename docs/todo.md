@@ -67,14 +67,11 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 ### 0.11, real estate
 
-- [ ] Placement: the ghost's wall and surface fit, free mode's mouse moves, the flatness test.
-- [ ] **The rest of the housing windows.**
-  - Item-move pre-checks and button greying.
-  - Alternate-currency deposits.
-  - NPC-item binding.
-  - The item menu's unbuilt entries.
-  - Neighborhood polls and vote window.
-- [ ] Played live on a server with housing; the real estate rows of `docs/unknowns.md` settled.
+- [x] Placement modes, surface fit, item preview status, and placed NPC preview binding.
+- [x] Item filters, Locate, storage from the cursor, placement from storage, item-specific context actions, and alternate-currency escrow.
+- [x] Neighborhood voting and trophy windows when the server supplies their state.
+- [ ] Saved layouts, bulk restore, and undo.
+- [ ] Verify housing interactions live and complete the remaining permission and item-move checks in `docs/unknowns.md`.
 
 ### 0.12, memory and soak
 
@@ -452,9 +449,10 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] The guild bank in every guild hall zone; an instanced hall only for the guild whose plot holds it.
 - [x] The plot, manage, items, neighborhood and plot search windows and the item context menu, in both packs.
 - [x] Placed objects drawn in the world (collision, right-click menu), placement mode with its keys, the area check and the 0x711a confirm.
-- [ ] Placement: the ghost's wall and surface fit, free mode's mouse moves, the flatness test (unknowns.md).
-- [ ] Play it live against a server with housing (Project Triune) and settle the rows of the real estate section in unknowns.md.
-- [ ] The item-move pre-checks and button greying, alternate-currency deposits, the NPC-item binding, the item menu's unbuilt entries, the neighborhood polls and vote window (unknowns.md).
+- [x] Placement controls, surface fit and preview feedback in all four modes, including placed NPC previews.
+- [x] Housing item list filters, placement, location, storage, item-specific menu actions, and housing item exports.
+- [x] Alternate-currency escrow, neighborhood voting, and trophy windows.
+- [ ] Saved layouts, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
 
 ## 2. Looks and sound
 
@@ -579,7 +577,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Not yet in a session, with the camera moving, or on an NVIDIA GPU.
 - [x] **Upscaler add-ons, each in its own repository** against `sdk/hailstone_upscaler.h`, released as 1.0.0 for clients from 0.7.2-beta.
   - Intel XeSS (projecthailstone/hailstone-xess): Windows only (the SDK ships no Linux build); any vendor's GPU.
-  - AMD FSR 4 (projecthailstone/hailstone-fsr4): Windows only; RX 7000 and 9000.
+  - AMD FSR 4 (projecthailstone/hailstone-fsr4): on Windows AMD's runtime, RX 7000 and 9000 only; from 1.1.0 on Linux x64 and arm64 Vela's fsr4vk provider (GPL-3.0, FSR 4.1.1 INT8) on any GPU with the Vulkan features it needs. Run on an RX 9060 XT (RADV) and an AYN Odin 3 (Adreno 830, Turnip).
   - NVIDIA DLSS is not planned: its licence forbids use under an open-source licence and puts logo and approval duties on the application.
 - [ ] AMD FSR 4 add-on: the FidelityFX SDK's licence file lists its signed DLLs under MIT; confirm that with AMD.
 - [x] Upscaler add-ons: XeSS and FSR 4 are listed in the add-on index (since 0.7.2-beta).
@@ -810,6 +808,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] /follow helped by the mesh (round corners and walls, unstuck, a 400 leash), switchable with `nav.follow`.
 - [ ] /follow's help live (following a player round corners and through a doorway).
 - [ ] Lifts, jumps and safe drops as off-mesh links (drops checked against the fall-damage rules).
+- [x] **Ladders and banks out of the water** (docs/navigation.md "Links: drops, swims and ladders", "Water"). Ladder links both ways from the zone's ladder placements, climbed by looking up or down them; a swimmer heads up at a shore along the path, not only at a corner; the climb out of the water limited to the measured 4. Walked offline over the zone's collision (Qeynos's well, Oggok, Blackburrow); not tried live.
+- [ ] **Ladders, open** (docs/unknowns.md "Ladders on a walk"). Ladders found but not walked in Cabilis East's towers and some canal ladders, Ak'Anon, Lake Rathe, Permafrost and a few in the Guks; climbing a ladder out of the water is slow for a human-sized body; live tries.
 - [ ] Walks across zones (`/travel <zone>`) over the zone lines and zone points.
 - [x] **The map's World view and zone finder** (docs/navigation.md "Zone atlas"; modern pack). Atlas pages zoomed and panned; zones searched by name; another zone's map; routes over the server script's zone links or the zone points learned per server; the exits on the map and "Walk there" through the next zone line. Not tried live.
 - [ ] **Zone atlas, open.**
@@ -942,6 +942,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Open: zoning in, the leader printed "<name> joined the raid." for each of the 17 members (docs/unknowns.md).
 - [x] **Gamepad pack: the window under a closed one takes the pad back.** Two windows asking for the pad in one frame kept only the last request; every request is kept now. Checked live 2026-10-31.
 - [x] Melee sounds (the cues fire with the right waves; not listened to).
+- [x] **A spawn's death sound** on OP_Death, for an NPC and the local player (beside the death music). The cue and the
+  race's Death id are unit-tested; not listened to live.
 - [ ] **The six RoF2 sound triggers added together:** an item moved by a click (0x92), bags and containers
   (0x85/0x86/0x91), an adventure's loss and win (0x8c/0x8d), a quest reward (0x8d), struck down by the gods (0x8f),
   water in and out (0x64/0x63). Each cue and its condition is unit-tested, the water path end to end through

@@ -101,6 +101,10 @@ does, so the hot bar windows show and edit the same buttons.
 
 A trigger counts as held past 0.5; the stick dead zone is 0.2 (radial). Every value is a setting.
 
+When housing placement starts from a menu, the controller switches to cursor mode after you release A.
+Use the left stick to aim or move the preview, A to place, and B to cancel or return to game mode.
+D-pad Up cycles placement modes, LB and RB rotate, and the right stick adjusts height in Free mode.
+
 ## 4. Settings
 
 The bindings are client-wide, in `hailstone.ini`:

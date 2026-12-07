@@ -16,6 +16,7 @@
 // The distance past the zone and the fog's floor (the zone's edge's height carried out, HorizonField::edge) come
 // from the land's field (render::HorizonField), on its squares: zone_fog_field packs them for the GPU.
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -78,6 +79,16 @@ float zone_fog_density(const ZoneFogField& field, glm::vec3 p, glm::vec3 eye, fl
 // it (kZoneFogSteps, without its dither).
 inline constexpr int kZoneFogSteps = 40;
 float zone_fog_transmittance(const ZoneFogField& field, glm::vec3 from, glm::vec3 to);
+
+// The march runs at half the scene's size: texel q of a target this size (zone_fog_half_size) along the line of
+// sight of scene pixel 2q (the 2 x 2 block's top left). shaders/zone_fog_up.frag mixes it over the scene, each pixel
+// p taking texels p / 2 + (0, 0), (1, 0), (0, 1), (1, 1) (clamped to the target) by their bilinear weights over
+// (kZoneFogUpTolerance + |texel's view depth - pixel's| / pixel's)^2: zone_fog_up_weights, normalised. A pixel of a thin
+// near shape none of the four was marched along takes the nearest's fog.
+inline constexpr float kZoneFogUpTolerance = 0.02f;
+glm::uvec2 zone_fog_half_size(glm::uvec2 scene);
+// `depth`: view depth at scene pixel `p`; `texel_depth`: at each of its four texels' pixels, in the order above.
+std::array<float, 4> zone_fog_up_weights(glm::ivec2 p, float depth, const std::array<float, 4>& texel_depth);
 
 // What the fog pass needs each frame (VkContext::set_zone_fog): the view as world vectors, the haze's colour and
 // the sun's glow in it.

@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <format>
+#include <unordered_set>
 
 #include "game/augments.h"
 #include "game/eq_strings.h"
 #include "game/inventory.h"
 #include "game/option_commands.h"
+#include "game/real_estate.h"
 #include "game/spells.h"
 #include "net/guild_bank_packets.h"
 
@@ -143,6 +145,54 @@ std::string guild_bank_file(const std::vector<std::optional<net::GuildBankItem>>
     return out;
 }
 
-std::string real_estate_file() { return "RealEstateLocation\tRealEstateName\tItemName\tItemOwner\tStatus\tID\tCount\n"; }
+std::string real_estate_file(const RealEstateManager& estates, const Inventory& inventory,
+                             std::optional<std::uint32_t> guild_plot) {
+    std::string out = "RealEstateLocation\tRealEstateName\tItemName\tItemOwner\tStatus\tID\tCount\n";
+    std::unordered_set<std::uint32_t> visited;
+    const auto cell = [](std::string value) {
+        std::replace_if(value.begin(), value.end(), [](char c) { return c == '\t' || c == '\r' || c == '\n'; }, ' ');
+        return value;
+    };
+    const auto write_tree = [&](std::uint32_t root, std::string_view location) {
+        std::vector<std::uint32_t> pending{root};
+        while (!pending.empty()) {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (id == kReNone || !visited.insert(id).second) continue;
+            const auto* record = estates.record(id);
+            const auto* summary = estates.summary(id);
+            if (summary) {
+                const std::string address = record && !record->address.empty() ? record->address : std::string(location);
+                const std::string name = record && !record->name.empty() ? record->name : summary->name;
+                for (const auto& row : summary->rows) {
+                    out += std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", cell(address), cell(name),
+                                       cell(row.item.name.empty() ? row.name : row.item.name), cell(row.text),
+                                       row.placed ? "Placed" : "Stored", row.item.id,
+                                       row.item.stackable() ? row.item.stack_count : 1);
+                }
+            }
+            if (record) pending.insert(pending.end(), record->children.rbegin(), record->children.rend());
+        }
+    };
+    if (guild_plot) {
+        write_tree(*guild_plot, "Neighborhood");
+        return out;
+    }
+
+    for (auto list : {RealEstateManager::OwnedList::A, RealEstateManager::OwnedList::C})
+        for (auto id : estates.owned(list))
+            if (re_is_owner_type(estates.record_type(id))) write_tree(id, "Neighborhood");
+
+    const auto write_item = [&](const auto& self, const net::Item& item) -> void {
+        if (item.unknowna4 > 0) write_tree(static_cast<std::uint32_t>(item.unknowna4), "Inventory");
+        if (item.is_bag())
+            for (const auto& child : item.contents) self(self, child.item);
+    };
+    for (const auto& entry : inventory.items())
+        if (entry.first.first == net::kInvPossessions || entry.first.first == net::kInvBank ||
+            entry.first.first == net::kInvSharedBank)
+            write_item(write_item, entry.second);
+    return out;
+}
 
 } // namespace hailstone::game

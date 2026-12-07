@@ -35,6 +35,14 @@ const net::ReCostSet* RealEstateManager::cost_set(std::uint32_t id) const {
     return nullptr;
 }
 
+bool RealEstateManager::accepts_escrow_currency(std::uint32_t currency) const {
+    for (const auto& set : catalog_.costs)
+        for (const auto& entry : set.entries)
+            for (const auto& leaf : entry.leaves)
+                if (leaf.currency == currency) return true;
+    return false;
+}
+
 void RealEstateManager::add_record(net::ReRecord record) {
     auto id = record.id;
     records_[id] = std::move(record);
@@ -104,6 +112,18 @@ void RealEstateManager::add_item_rows(const net::ReItemList& list) {
         if (it != s.rows.end()) *it = row;
         else s.rows.push_back(row);
     }
+}
+
+bool RealEstateManager::update_item_row(std::uint32_t summary_id, net::ReItemRow row) {
+    auto summary = summaries_.find(summary_id);
+    if (summary == summaries_.end()) return false;
+    auto& rows = summary->second.rows;
+    auto existing = std::find_if(rows.begin(), rows.end(), [&](const net::ReItemRow& entry) {
+        return entry.item_id == row.item_id;
+    });
+    if (existing == rows.end()) return false;
+    *existing = std::move(row);
+    return true;
 }
 
 void RealEstateManager::rename_summary(std::uint32_t re, std::string name) {

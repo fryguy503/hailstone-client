@@ -171,6 +171,11 @@ void reset_camera_defaults(std::array<GameCamera, 6>& cameras) {
     u2.look_pitch = true;
 }
 
+float on_foot_view_height(float avatar_height, float eye_height, bool ducking_in_first_person) {
+    // EQCamera_FirstPerson_UpdateFromActor @0x79795a uses the spawn's Z directly while ducking.
+    return ducking_in_first_person ? avatar_height : avatar_height + eye_height;
+}
+
 glm::vec3 wheel_follow_position(const glm::vec3& eye, const glm::vec3& back, float distance, const CameraSweep& sweep) {
     const glm::vec3 wanted = eye + back * distance;
     if (!sweep) return wanted;

@@ -18,8 +18,6 @@ void ClientApp::update_item_input() {
     // CEverQuest::RMouseUp: ClickedPlayer, then RightClickedOnPlayer.
     PickTarget picked = pick_at(right_down_pos_.x, right_down_pos_.y, game::kClickRequired, game::kClickSkip, "right click");
     auto sx = static_cast<std::int32_t>(right_down_pos_.x), sy = static_cast<std::int32_t>(right_down_pos_.y);
-    // RMouseUp: nothing while placing; a placed object asks for its menu (0x21ec); so does a spawn the server marked
-    // as a real estate NPC item, before its own right click.
     if (conn_->placement().active()) return;
     // Click to move (the isometric camera's, or mouse.click_move): an NPC or a corpse out of reach is walked to, then
     // right clicked.
@@ -29,9 +27,17 @@ void ClientApp::update_item_input() {
             conn_->re_request_placed_menu(picked.re, picked.item, b->center, b->radius, sx, sy);
         return;
     }
-    if (picked.kind == PickTarget::Kind::Spawn && conn_->re_npc_item(picked.id) &&
-        conn_->re_request_npc_item_menu(picked.id, sx, sy))
-        return;
+    if (picked.kind == PickTarget::Kind::Spawn && conn_->re_npc_item(picked.id)) {
+        const auto& input = window_.input();
+        const bool shift = input.key_down[0x2a] || input.key_down[0x36];
+        const auto& spawns = conn_->world().spawns;
+        const auto npc = spawns.find(picked.id);
+        if (!shift && npc != spawns.end()) {
+            const glm::vec3 delta = npc->second.position - (feet_ + glm::vec3(0, 0, floor_offset_));
+            if (glm::dot(delta, delta) <= 20.0f * 20.0f && right_click_spawn(picked.id)) return;
+        }
+        if (conn_->re_request_npc_item_menu(picked.id, sx, sy)) return;
+    }
     if (picked.kind != PickTarget::Kind::Spawn) return;
     // Hailstone (a deliberate difference, game::opens_player_menu): another player's menu over them, where the
     // original inspects; with the switch off, context menus off or the player down, the original's right click.

@@ -440,10 +440,11 @@ TEST_CASE("texture overrides: the folder changes while other threads look textur
     TextureOverrides& o = texture_overrides();
     o.set_folder({});
     std::atomic<bool> done{false};
-    std::atomic<int> found{0}, wrong{0};
+    std::atomic<int> found{0}, wrong{0}, started{0};
     std::vector<std::thread> readers;
     for (int t = 0; t < 3; ++t)
         readers.emplace_back([&, t] {
+            ++started;
             for (int i = 0; !done; ++i) {
                 const std::string name = "TEX" + std::to_string((i * 7 + t) % 300) + ".BMP";
                 auto file = o.find(name, "zone" + std::to_string(i % 7));
@@ -452,7 +453,10 @@ TEST_CASE("texture overrides: the folder changes while other threads look textur
                 if (file->stem() != "tex" + std::to_string((i * 7 + t) % 300)) ++wrong;
             }
         });
-    for (int i = 0; i < 40; ++i) o.set_folder(i % 2 ? std::filesystem::path() : dir);
+    // The swaps start once every reader runs, and go on past 40 until a reader has found a file: under Wine a thread
+    // could start after 40 swaps were over, and the run checked nothing.
+    while (started < 3) std::this_thread::yield();
+    for (int i = 0; i < 40 || (found == 0 && i < 100000); ++i) o.set_folder(i % 2 ? std::filesystem::path() : dir);
     done = true;
     for (auto& r : readers) r.join();
     o.set_folder({});

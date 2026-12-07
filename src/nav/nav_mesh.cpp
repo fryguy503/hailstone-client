@@ -253,6 +253,7 @@ std::shared_ptr<const InputGeometry> InputGeometry::from_collision(const game::C
         geo->surface_.push_back(0);
     }
     geo->finish();
+    if (geo->triangle_count() > 0) geo->link_ladders(find_ladders(mesh));
     return geo;
 }
 
@@ -261,9 +262,11 @@ std::shared_ptr<const InputGeometry> InputGeometry::from_world(std::span<const g
                                                                const WaterTest& water, std::vector<AreaBox> boxes) {
     std::vector<game::CollisionTriangle> tris;
     for (std::size_t i = 0; i + 2 < vertices.size(); i += 3) {
-        bool blocks = i / 3 < solid.size() ? solid[i / 3] != 0 : true;
-        tris.push_back(game::CollisionTriangle::make(vertices[i], vertices[i + 1], vertices[i + 2],
-                                                     blocks ? std::uint8_t{0} : game::kTrianglePassable));
+        const std::uint8_t kind = i / 3 < solid.size() ? solid[i / 3] : std::uint8_t{1};
+        const std::uint8_t flags = kind == 0 ? game::kTrianglePassable
+                                   : kind == 2 ? std::uint8_t(game::kTriangleObject | game::kTriangleLadder)
+                                               : std::uint8_t{0};
+        tris.push_back(game::CollisionTriangle::make(vertices[i], vertices[i + 1], vertices[i + 2], flags));
     }
     return from_collision(game::CollisionMesh::from_triangles(std::move(tris)), p, water, std::move(boxes));
 }
@@ -397,6 +400,131 @@ bool InputGeometry::blocked(const glm::vec3& a, const glm::vec3& b) const {
     return test(ta) || (tb.data() != ta.data() && test(tb));
 }
 
+std::vector<LadderBox> find_ladders(const game::CollisionMesh& mesh) {
+    // A run of ladder triangles one after another, each near the run's box so far: one placement's polygons, or its
+    // slab (game/zone_ladders.h ladder_slab, which follows its polygons). The slab, when there is one, is what the
+    // movement meets (solid ladders, the default) and stands for the ladder; a passable ladder has only polygons.
+    struct Run {
+        std::vector<glm::vec3> points;
+        glm::vec3 lo{0.0f}, hi{0.0f};
+        bool slab = false;
+    };
+    std::vector<Run> runs;
+    bool open = false;
+    for (const game::CollisionTriangle& t : mesh.triangles()) {
+        if (!(t.flags & game::kTriangleLadder)) {
+            open = false;
+            continue;
+        }
+        const bool slab = (t.flags & game::kTriangleLadderSlab) != 0;
+        const glm::vec3 tlo = glm::min(t.v0, glm::min(t.v1, t.v2)), thi = glm::max(t.v0, glm::max(t.v1, t.v2));
+        const bool near = open && runs.back().slab == slab &&
+                          glm::all(glm::lessThanEqual(tlo, runs.back().hi + 3.0f)) &&
+                          glm::all(glm::greaterThanEqual(thi, runs.back().lo - 3.0f));
+        if (!near) {
+            runs.push_back({{}, tlo, thi, slab});
+            open = true;
+        }
+        Run& r = runs.back();
+        r.lo = glm::min(r.lo, tlo);
+        r.hi = glm::max(r.hi, thi);
+        r.points.insert(r.points.end(), {t.v0, t.v1, t.v2});
+    }
+    auto overlaps = [](const Run& x, const Run& y) {
+        return glm::all(glm::lessThanEqual(x.lo, y.hi + 1.0f)) && glm::all(glm::greaterThanEqual(x.hi, y.lo - 1.0f));
+    };
+    std::vector<LadderBox> out;
+    for (const Run& run : runs) {
+        if (!run.slab && std::any_of(runs.begin(), runs.end(), [&](const Run& o) { return o.slab && overlaps(o, run); }))
+            continue; // its slab stands for it
+        const std::vector<glm::vec3>& v = run.points;
+        // The box's axes: the main axis of the points seen from above (both axes' sides are tried for a way up, so
+        // a nearly square slab that gives either is no matter).
+        glm::vec2 mean(0.0f);
+        for (const glm::vec3& q : v) mean += glm::vec2(q);
+        mean /= static_cast<float>(v.size());
+        float sxx = 0.0f, sxy = 0.0f, syy = 0.0f;
+        for (const glm::vec3& q : v) {
+            const glm::vec2 d = glm::vec2(q) - mean;
+            sxx += d.x * d.x;
+            sxy += d.x * d.y;
+            syy += d.y * d.y;
+        }
+        const float angle = 0.5f * std::atan2(2.0f * sxy, sxx - syy);
+        LadderBox b;
+        b.across = {std::cos(angle), std::sin(angle)};
+        const glm::vec2 n = b.normal();
+        float w0 = std::numeric_limits<float>::max(), w1 = std::numeric_limits<float>::lowest();
+        float d0 = w0, d1 = w1;
+        b.z_lo = run.lo.z;
+        b.z_hi = run.hi.z;
+        for (const glm::vec3& q : v) {
+            const glm::vec2 d = glm::vec2(q) - mean;
+            w0 = std::min(w0, glm::dot(d, b.across));
+            w1 = std::max(w1, glm::dot(d, b.across));
+            d0 = std::min(d0, glm::dot(d, n));
+            d1 = std::max(d1, glm::dot(d, n));
+        }
+        b.centre = mean + b.across * ((w0 + w1) * 0.5f) + n * ((d0 + d1) * 0.5f);
+        b.half_width = (w1 - w0) * 0.5f;
+        b.half_depth = (d1 - d0) * 0.5f;
+        // A ladder is a few units across and taller than a step: anything else flagged so (a stray piece, a flat
+        // foot plate) is no way up.
+        if (b.half_width + b.half_depth > 0.5f && b.half_width < 10.0f && b.half_depth < 10.0f && b.z_hi - b.z_lo > 1.0f)
+            out.push_back(b);
+    }
+    return out;
+}
+
+namespace {
+// Our numbers (docs/unknowns.md): where a ladder is stood at, how far past it its top is looked for, and how far
+// under its top that floor may lie.
+constexpr float kLadderStandOff = 1.0f; // past the agent's radius from the ladder, at its foot
+constexpr float kLadderStepOff = 6.0f;  // ... and the farthest from it, at its top
+constexpr float kLadderTopBelow = 6.0f;
+} // namespace
+
+void InputGeometry::link_ladders(std::span<const LadderBox> ladders) {
+    const BuildParams& p = params_;
+    for (const LadderBox& l : ladders) {
+        if (l.z_hi - l.z_lo <= p.agent_climb + 0.5f) continue;
+        // Climbed from any side, facing the ladder, and stepped off on the far side at the top. Walking into a
+        // ladder from its edge climbs it as well as from its face (any hit on it), and zones place them both ways
+        // against their ledges.
+        for (int k = 0; k < 4; ++k) {
+            const glm::vec2 axis = k < 2 ? l.normal() : l.across;
+            const float half = k < 2 ? l.half_depth : l.half_width;
+            const glm::vec2 n = axis * (k % 2 == 0 ? 1.0f : -1.0f);
+            const glm::vec2 f = l.centre + n * (half + p.agent_radius + kLadderStandOff);
+            // The foot: the first floor (or water) straight down from a climb under the top (Recast z is -y).
+            auto foot = cast_down(f.x, -f.y, l.z_hi - p.agent_climb, l.z_lo - p.agent_climb);
+            if (!foot || area(foot->tri) != RC_WALKABLE_AREA) continue;
+            if (!water_surface(foot->tri) && cast_up(f.x, -f.y, foot->y + 0.5f, foot->y + p.agent_height)) continue;
+            // The top: the nearest dry floor past the ladder about level with its top, with room to stand.
+            for (float out = p.agent_radius + 0.5f; out <= kLadderStepOff + 0.01f; out += 1.0f) {
+                const glm::vec2 t = l.centre - n * (half + out);
+                auto top = cast_down(t.x, -t.y, l.z_hi + p.agent_climb, l.z_hi - kLadderTopBelow);
+                if (!top || area(top->tri) != RC_WALKABLE_AREA || water_surface(top->tri)) continue;
+                if (top->y - foot->y <= p.agent_climb + 0.5f) break; // walked up, no ladder needed
+                if (cast_up(t.x, -t.y, top->y + 0.5f, top->y + p.agent_height)) continue;
+                // Nothing in the way from the top of the ladder to over the floor: a climber clears the ladder's top
+                // and steps across, up to a climb (a well's rim a little over the ladder).
+                const float base = std::max(top->y, l.z_hi);
+                const glm::vec3 up(0.0f, 1.0f, 0.0f);
+                const glm::vec3 edge = to_recast({l.centre.x, l.centre.y, base}) + glm::vec3(-n.x, 0.0f, n.y) * (half + 0.1f);
+                const glm::vec3 land(t.x, base, -t.y);
+                if (blocked(edge + up * (p.agent_climb + 0.5f), land + up * (p.agent_climb + 0.5f)) ||
+                    blocked(edge + up * (p.agent_height - 0.5f), land + up * (p.agent_height - 0.5f)))
+                    break;
+                ladder_links_.push_back({{f.x, f.y, foot->y}, {t.x, t.y, top->y}});
+                break;
+            }
+        }
+    }
+    for (const LadderLink& k : ladder_links_)
+        for (float v : {k.foot.x, k.foot.y, k.foot.z, k.top.x, k.top.y, k.top.z}) fnv(hash_, v);
+}
+
 namespace {
 
 // The highest drop a walk takes onto dry ground: the most the fall-damage formula (game/mechanics/movement.h,
@@ -420,7 +548,7 @@ float safe_drop() {
 // Into water: no fall damage (LandingAndFallCheck skips it in water), so as deep as a zone goes (Kedge Keep's way
 // in is a shaft of water some 270 deep).
 constexpr float kMaxWaterDrop = 2000.0f;
-constexpr float kClimbOut = 5.0f;       // a ledge this little over the water is climbed out onto (the swim jump)
+constexpr float kClimbOut = 4.0f;       // a ledge this little over the water is climbed out onto (the swim jump)
 constexpr float kLinkSpacing = 5.0f;    // along a ledge
 constexpr float kColumnSpacing = 15.0f; // between deep-water floor links
 constexpr float kReachFar = 4.0f;       // how far past the agent's radius a ledge's landing is looked for first
@@ -448,7 +576,8 @@ struct Links {
 // - off a ledge (an open polygon edge): when a walk off it lands on walkable ground within the safe drop, or in
 //   water (any height up to kMaxWaterDrop), a one-way link from the edge to the landing; both ways when it lands
 //   in water no more than kClimbOut under the ledge;
-// - from a floor under deep water up to the water's surface over it, both ways (swum).
+// - from a floor under deep water up to the water's surface over it, both ways (swum);
+// - up and down the ladders whose foot is in the tile (InputGeometry::link_ladders), both ways.
 void find_links(const InputGeometry& geo, const rcPolyMesh& pm, Links& out) {
     const BuildParams& p = geo.params();
     const int nvp = pm.nvp;
@@ -527,6 +656,13 @@ void find_links(const InputGeometry& geo, const rcPolyMesh& pm, Links& out) {
                 }
             }
         }
+    }
+    // Up and down the ladders whose foot is in this tile (Detour keeps a link in the tile its start is in). The
+    // polygon mesh's bounds are the tile's own, without the build's border (rcBuildContours takes it off).
+    for (const LadderLink& l : geo.ladder_links()) {
+        const glm::vec3 a = to_recast(l.foot), b = to_recast(l.top);
+        if (a.x < pm.bmin[0] || a.x >= pm.bmax[0] || a.z < pm.bmin[2] || a.z >= pm.bmax[2]) continue;
+        out.add(a, b, kLadderSnap, true, Area::Ladder, kFlagLadder);
     }
 }
 
@@ -811,7 +947,7 @@ void NavMesh::mark_areas(int tx, int ty, const std::function<Area(const glm::vec
 }
 
 void NavMesh::make_filter(const PathOptions& opt, dtQueryFilter& f) const {
-    std::uint16_t include = kFlagWalk | kFlagZoneLine | kFlagJump;
+    std::uint16_t include = kFlagWalk | kFlagZoneLine | kFlagJump | kFlagLadder;
     if (!opt.avoid_water) include |= kFlagSwim;
     if (opt.allow_hazards) include |= kFlagHazard;
     std::uint16_t exclude = kFlagDisabled;
@@ -823,6 +959,7 @@ void NavMesh::make_filter(const PathOptions& opt, dtQueryFilter& f) const {
     f.setAreaCost(static_cast<int>(Area::Water), 3.0f);
     f.setAreaCost(static_cast<int>(Area::Lava), 20.0f);
     f.setAreaCost(static_cast<int>(Area::Jump), 2.0f); // a drop: taken when it saves the long way round
+    f.setAreaCost(static_cast<int>(Area::Ladder), 2.0f); // a ladder: slower than walking
     // A zone line's volume is crossed only when there is no other way (or allowed): stepping in leaves the zone.
     f.setAreaCost(static_cast<int>(Area::ZoneLine), opt.allow_zone_lines ? 1.0f : 1000.0f);
 }
@@ -1244,7 +1381,7 @@ std::optional<float> NavMesh::walkable_part(const glm::vec3& from, const glm::ve
     return std::min(t, 1.0f);
 }
 
-void NavMesh::for_each_link(const std::function<void(const glm::vec3&, const glm::vec3&, bool)>& fn) const {
+void NavMesh::for_each_link(const std::function<void(const glm::vec3&, const glm::vec3&, bool, Area)>& fn) const {
     if (!mesh_) return;
     const dtNavMesh& mesh = *mesh_;
     for (int t = 0; t < mesh.getMaxTiles(); ++t) {
@@ -1252,9 +1389,33 @@ void NavMesh::for_each_link(const std::function<void(const glm::vec3&, const glm
         if (!tile || !tile->header) continue;
         for (int i = 0; i < tile->header->offMeshConCount; ++i) {
             const dtOffMeshConnection& c = tile->offMeshCons[i];
-            fn(to_world(&c.pos[0]), to_world(&c.pos[3]), (c.flags & DT_OFFMESH_CON_BIDIR) != 0);
+            const dtPoly& poly = tile->polys[c.poly];
+            fn(to_world(&c.pos[0]), to_world(&c.pos[3]), (c.flags & DT_OFFMESH_CON_BIDIR) != 0,
+               static_cast<Area>(poly.getArea()));
         }
     }
+}
+
+int NavMesh::disable_link(const glm::vec3& a, const glm::vec3& b) {
+    if (!mesh_) return 0;
+    int n = 0;
+    auto near = [](const glm::vec3& p, const glm::vec3& q) { return glm::distance(p, q) <= 0.5f; };
+    for (int t = 0; t < mesh_->getMaxTiles(); ++t) {
+        const dtMeshTile* tile = static_cast<const dtNavMesh*>(mesh_)->getTile(t);
+        if (!tile || !tile->header) continue;
+        for (int i = 0; i < tile->header->offMeshConCount; ++i) {
+            const dtOffMeshConnection& c = tile->offMeshCons[i];
+            const glm::vec3 p = to_world(&c.pos[0]), q = to_world(&c.pos[3]);
+            if (!((near(p, a) && near(q, b)) || (near(p, b) && near(q, a)))) continue;
+            const dtPolyRef ref = mesh_->getPolyRefBase(tile) | static_cast<dtPolyRef>(c.poly);
+            unsigned short flags = 0;
+            if (dtStatusFailed(mesh_->getPolyFlags(ref, &flags))) continue;
+            mesh_->setPolyFlags(ref, static_cast<unsigned short>(flags | kFlagDisabled));
+            ++n;
+        }
+    }
+    if (n > 0) ++generation_;
+    return n;
 }
 
 void NavMesh::for_each_polygon(const std::function<void(std::span<const glm::vec3>, Area)>& fn) const {
@@ -1306,9 +1467,10 @@ std::shared_ptr<const InputGeometry> fingerprint_scene() {
         v.insert(v.end(), {a, b, c});
         solid.push_back(blocks ? 1 : 0);
     };
+    std::uint8_t kind = 1; // 2 while the ladder is laid
     auto quad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d) {
         v.insert(v.end(), {a, b, c, a, c, d});
-        solid.insert(solid.end(), {1, 1});
+        solid.insert(solid.end(), {kind, kind});
     };
     auto floor = [&](float x0, float y0, float x1, float y1, float z, bool blocks = true) {
         tri({x0, y0, z}, {x1, y0, z}, {x1, y1, z}, blocks);
@@ -1333,6 +1495,10 @@ std::shared_ptr<const InputGeometry> fingerprint_scene() {
     floor(100, 0, 140, 40, 0);
     pit(140, 180, -10);          // a flooded room with no surface: dropped into, climbed out of
     floor(180, 0, 220, 40, 0);
+    box(205, 0, 220, 40, 0, 15); // a cliff, and a ladder up its face
+    kind = 2;
+    box(204.3f, 18, 205, 22, 0, 16);
+    kind = 1;
     floor(60, 0, 100, 40, -1, false); // the pool's drawn surface (passable)
     auto water = [](const glm::vec3& p) {
         return p.y >= 0 && p.y <= 40 && p.z <= -1 && ((p.x >= 60 && p.x <= 100 && p.z >= -30) || (p.x >= 140 && p.x <= 180 && p.z >= -10));
@@ -1347,7 +1513,8 @@ std::uint64_t builder_fingerprint() {
         std::uint64_t h = kFnvOffset;
         fnv(h, kCacheVersion);
         // The links' numbers too: a small change to one may not show in the scene and still change real zones.
-        for (float f : {safe_drop(), kMaxWaterDrop, kClimbOut, kLinkSpacing, kColumnSpacing, kReachFar, kReachNear})
+        for (float f : {safe_drop(), kMaxWaterDrop, kClimbOut, kLinkSpacing, kColumnSpacing, kReachFar, kReachNear,
+                        kLadderStandOff, kLadderStepOff, kLadderTopBelow, kLadderSnap})
             fnv(h, f);
         for (int ty = 0; ty < geo->tiles_y(); ++ty)
             for (int tx = 0; tx < geo->tiles_x(); ++tx)

@@ -207,17 +207,35 @@ void ClientApp::outputfile_command(const std::string& args) {
         write(file, game::guild_bank_file(c.guild_bank().main, c.guild_bank().deposit, c.strings()));
         return;
     case game::OutputFileKind::RealEstate:
-        // OutputFile_WriteRealEstate @0x5b37d0: the header and the real estate's items. The rows (0x5b3600) are not
-        // traced, so only the header is written (docs/unknowns.md).
         if (file.empty()) file = me + "-RealEstate.txt";
-        write(file, game::real_estate_file());
+        write(file, game::real_estate_file(c.real_estate(), c.inventory()));
         return;
-    case game::OutputFileKind::GuildHall:
-        // Cmd_outputfile's guild hall: a guild (5438), standing in our guild's hall plot (5439: the real estate
-        // manager's current estate), permission to modify its items (5440). The file itself is not traced: 5439
-        // always (docs/unknowns.md).
+    case game::OutputFileKind::GuildHall: {
         if (!c.guild().in_guild()) return c.show_eqstr(5438);
-        return c.show_eqstr(5439);
+        const auto& estates = c.real_estate();
+        const auto* plot = estates.record(estates.occupancy().yard);
+        if (!plot || estates.definition_type(plot->definition) != net::ReType::GuildPlot ||
+            static_cast<std::uint32_t>(plot->guild_id) != c.guild().guild_id)
+            return c.show_eqstr(5439);
+        bool may_edit = c.player_is_gm() || game::same_no_case(plot->owner, me);
+        if (const auto* access = estates.access(plot->id); access && !may_edit) {
+            std::uint32_t group = 0;
+            for (const auto& member : access->members)
+                if (game::same_no_case(member.name, me)) group = member.group;
+            constexpr auto edits = net::kReAccessRemoveCrate | net::kReAccessAddCrate | net::kReAccessRemoveHouse |
+                                   net::kReAccessAddHouse | net::kReAccessRemoveItem | net::kReAccessAddItem |
+                                   net::kReAccessMoveItem;
+            for (const auto& entry : access->groups)
+                if (entry.group == group && (entry.bits & edits)) may_edit = true;
+        }
+        if (!may_edit) return c.show_eqstr(5440);
+        if (file.empty()) {
+            const auto guild = c.guild().name_of(c.guild().guild_id);
+            file = (guild.empty() ? me : guild) + "-RealEstate.txt";
+        }
+        write(file, game::real_estate_file(estates, c.inventory(), plot->id));
+        return;
+    }
     case game::OutputFileKind::None:
         return;
     }

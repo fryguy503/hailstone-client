@@ -136,6 +136,33 @@ TEST_CASE("Animation sounds: footsteps every 500 ms, jumps, attacks, loops of ot
     CHECK(animation_sounds(h, in, st, 7000, rnd).play.empty());
 }
 
+TEST_CASE("Death sound: the race's Death id, for NPCs and corpses; a dead player's actor is silent") {
+    auto races = human();
+    SpawnSounds h = spawn_sounds(races, 1, 0);
+    CHECK(death_sound(h, 1, 100, 80, 1) == 39);  // an NPC
+    CHECK(death_sound(h, 0, 100, 100, 1) == 39); // a living player
+    CHECK(death_sound(h, 0, 0x78, 0, 1) == 39);  // a player already in the dead stand state
+    CHECK(death_sound(h, 0, 115, 0, 1) == 0);    // a dead player's actor build: silent
+    CHECK(death_sound(h, 2, 115, 0, 1) == 39);   // a corpse (the cue arrives after the change): the death sound
+    CHECK(death_sound(h, 1, 100, 80, 0x7f) == 0); // race 0x7f makes no animation sounds
+
+    // PlayAnimationSound's CHECK: a shared low wave is not played.
+    SpawnSounds low = h;
+    low.ids[static_cast<std::size_t>(SoundKind::Death)] = 0x1f;
+    CHECK(death_sound(low, 1, 100, 80, 1) == 0);
+    low.ids[static_cast<std::size_t>(SoundKind::Death)] = 0x20;
+    CHECK(death_sound(low, 1, 100, 80, 1) == 0x20);
+
+    // The animation path still plays the same id on action 0x10.
+    AnimationSoundState st;
+    AnimationSoundInput in;
+    in.race = 1;
+    in.spawn_type = 1;
+    in.action = 0x10;
+    CHECK(animation_sounds(h, in, st, 1000, [](std::int32_t lo, std::int32_t) { return lo; }).play ==
+          std::vector<std::int32_t>{39});
+}
+
 TEST_CASE("Individual sounds: which animations are footsteps, and which loops") {
     // OP_Animation numbers: walk, run, the two jumps, crouch walk, climb, swim, tread water.
     constexpr std::int32_t kMovement[] = {0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x19, 0x25};

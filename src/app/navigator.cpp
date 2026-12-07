@@ -34,6 +34,15 @@ constexpr float kOtherFloor = 8.0f;
 constexpr float kSpawnArriveHeight = 15.0f;
 // /stick walks straight at its spot within this (flat), when the way is in plain sight; over the mesh beyond.
 constexpr float kStickStraight = 40.0f;
+// A swimmer heads up to climb out (the swim jump) when a shore is this near along the path (Navigator::swim_pitch,
+// shore_ahead), looking for its floor from this far over the path (our numbers).
+constexpr float kShoreReach = 12.0f;
+constexpr float kShoreProbeUp = 8.0f;
+// Climbing a ladder (Navigator::steer_ladder, our numbers): the look pitch up or down it, and how near its other end
+// a walk that found a new path on it still counts as on it.
+constexpr float kLadderPitch = 1.2f;
+constexpr float kLadderNear = 8.0f;
+constexpr float kLadderOff = 2.0f; // this near the far end's floor: off the ladder
 // How far on along the path a swimmer aims its pitch (Navigator::swim_pitch).
 constexpr float kSwimAhead = 4.0f;
 // /afollow's view of the spawn's feet. A player's is where its last position update put it (Spawn::update_position),
@@ -94,6 +103,14 @@ nav::FollowerTuning follow_tuning() {
 
 Navigator::Navigator(Env env) : env_(std::move(env)), follow_path_(follow_tuning()) {
     options_.assist_follow = env_.assist_follow;
+    // Not done partway up or down a ladder: stopped there, the climber would hang on it (or fall off it).
+    follower_.set_hold_arrival([this](const glm::vec3& feet) {
+        nav::LadderLink l;
+        const int leg = ladder_leg(feet, &l);
+        // Under the top's floor going up; over the foot's going down (a swimmer at a foot in the water floats with
+        // the feet under it).
+        return leg > 0 ? feet.z < l.top.z - kLadderOff : leg < 0 && feet.z > l.foot.z + kLadderOff;
+    });
 }
 
 Navigator::~Navigator() = default;
@@ -1499,6 +1516,14 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
                                   follower_.checks_height());
             return out;
         }
+        // Stuck on a ladder (one the movement does not climb, or not from where the link starts): the way up or
+        // down it is left out, and the new path goes round if there is a way.
+        nav::LadderLink stuck_ladder;
+        if (zone_ && ladder_leg(f.feet, &stuck_ladder) != 0 &&
+            zone_->mesh().disable_link(stuck_ladder.foot, stuck_ladder.top) > 0)
+            log::info("nav: could not climb the ladder from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f}); left out",
+                      stuck_ladder.foot.x, stuck_ladder.foot.y, stuck_ladder.foot.z, stuck_ladder.top.x,
+                      stuck_ladder.top.y, stuck_ladder.top.z);
         const bool planned = plan(f.feet);
         if (revision != goal_revision_) return {};
         if (!planned) {
@@ -1542,6 +1567,7 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
         out = follower_.step(f.feet, f.now);
         out.strafe = safe_strafe(f, out);
         steer_body(f, out);
+        steer_ladder(f, out);
         return out;
     }
     case nav::FollowState::Failed:
@@ -1552,6 +1578,7 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
     default: break;
     }
     steer_body(f, out);
+    steer_ladder(f, out);
     // A /moveto id out of the water looks at the spawn (its place as last taken), from the player's own height:
     // the pitch is only the view there, the walk keeps to the ground.
     if (out.active && goal_.track_spawn && !f.swimming) {
@@ -1570,10 +1597,66 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
     return out;
 }
 
+bool Navigator::shore_ahead(const nav::PathFollower& path, const glm::vec3& feet) const {
+    if (!collision_ || !regions_ || path.next() >= path.points().size()) return false;
+    // Along the path, not only its next corner: the mesh joins a water surface and a bank that is within a climb
+    // of it into one stretch, so the path can cross the shore with no corner there. Ground the path is over is
+    // the shore where its solid floor (water surfaces are passable, not floors) is out of the water.
+    for (float d = 1.0f; d <= kShoreReach; d += 1.0f) {
+        const glm::vec3 p = path.ahead(feet, d);
+        const std::optional<float> floor = collision_->floor_below(p + glm::vec3(0.0f, 0.0f, kShoreProbeUp), 0.0f);
+        if (floor && *floor > feet.z && !water_at(glm::vec3(p.x, p.y, *floor + 0.5f))) return true;
+    }
+    return false;
+}
+
+int Navigator::ladder_leg(const glm::vec3& feet, nav::LadderLink* which) const {
+    if (!geo_ || geo_->ladder_links().empty()) return 0;
+    const auto& pts = follower_.points();
+    const std::size_t next = follower_.next();
+    if (next == 0 || next >= pts.size()) return 0;
+    const glm::vec3& from = pts[next - 1];
+    const glm::vec3& to = pts[next];
+    // Detour moves a link's ends onto the mesh, up to kLadderSnap across and a climb in height.
+    auto same = [](const glm::vec3& a, const glm::vec3& b) {
+        return glm::length(glm::vec2(a - b)) <= nav::kLadderSnap + 0.1f && std::abs(a.z - b.z) <= 4.5f;
+    };
+    auto flat = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(glm::vec2(a - b)); };
+    for (const nav::LadderLink& l : geo_->ladder_links()) {
+        // The leg from one end to the other; or, with a path found on the way (from where the walk stood), the
+        // other end next and the walk still near the ladder.
+        int leg = 0;
+        if (same(to, l.top) && (same(from, l.foot) || (flat(feet, l.foot) < kLadderNear && feet.z < l.top.z - 1.0f)))
+            leg = 1;
+        else if (same(to, l.foot) && (same(from, l.top) || (flat(feet, l.top) < kLadderNear && feet.z > l.foot.z + 1.0f)))
+            leg = -1;
+        if (leg == 0) continue;
+        if (which) *which = l;
+        return leg;
+    }
+    return 0;
+}
+
+void Navigator::steer_ladder(const Frame& f, nav::SteerOutput& out) {
+    if (!out.active) return;
+    if (const int leg = ladder_leg(f.feet)) {
+        out.pitch = static_cast<float>(leg) * kLadderPitch;
+        // Into the rungs, whatever steer_body made of a top or foot straight over or under the feet: the movement
+        // rules climb only while the walk presses forward into the ladder.
+        out.forward = true;
+        out.vertical_only = false;
+        ladder_pitched_ = true;
+        return;
+    }
+    // Off the ladder: the look levelled once (the swim pitch takes over in the water).
+    if (ladder_pitched_ && !out.pitch) out.pitch = 0.0f;
+    ladder_pitched_ = false;
+}
+
 void Navigator::steer_body(const Frame& f, nav::SteerOutput& out) const {
     if (!out.active || follower_.next() >= follower_.points().size()) return;
     const glm::vec3& target = follower_.points()[follower_.next()];
-    out.pitch = swim_pitch(f, target, follower_.ahead(f.feet, kSwimAhead));
+    out.pitch = swim_pitch(f, target, follower_.ahead(f.feet, kSwimAhead), f.swimming && shore_ahead(follower_, f.feet));
     // Levitating, the body floats on over a path that drops away: the move-down key takes it down to it. Only a
     // path at the mesh's heights (not the server's, a flat /moveto's or /afollow's trail, which has its own rule).
     if (f.levitating && !f.swimming && !goal_.trail && !goal_.flat && follower_.checks_height())
@@ -1617,16 +1700,16 @@ bool Navigator::swim_needs_air(const Frame& f) {
     return f.head_under && f.air < kAirLow;
 }
 
-std::optional<float> Navigator::swim_pitch(const Frame& f, const glm::vec3& aim, std::optional<glm::vec3> along) const {
+std::optional<float> Navigator::swim_pitch(const Frame& f, const glm::vec3& aim, std::optional<glm::vec3> along,
+                                           bool shore) const {
     if (!f.swimming) return std::nullopt;
-    // Our own numbers (docs/navigation.md "Water"): when to head for air, how near a shore to climb, how steep.
-    constexpr float kClimbOut = 0.7f, kUp = 1.0f, kSteepest = 1.1f, kShoreReach = 12.0f,
-                    kSteepVertical = 1.4f;
+    // Our own numbers (docs/navigation.md "Water"): when to head for air, how steep.
+    constexpr float kClimbOut = 0.7f, kUp = 1.0f, kSteepest = 1.1f, kSteepVertical = 1.4f;
     if (swim_needs_air(f)) return kUp;
     float d = glm::length(glm::vec2(aim - f.feet));
     float dz = aim.z - f.feet.z;
     bool aim_wet = wet_point(aim);
-    if (regions_ && !aim_wet && d < kShoreReach) return kClimbOut;
+    if (regions_ && (shore || (!aim_wet && d < kShoreReach))) return kClimbOut;
     if (along) {
         d = glm::length(glm::vec2(*along - f.feet));
         dz = along->z - f.feet.z;
@@ -1692,6 +1775,7 @@ Navigator::FollowAssist Navigator::assist_follow(const glm::vec3& feet, const gl
     if (follow_path_.next() < pts.size()) {
         out.aim = pts[follow_path_.next()];
         out.along = follow_path_.ahead(feet, kSwimAhead);
+        out.shore = shore_ahead(follow_path_, feet);
     }
     out.remaining = follow_path_.remaining(feet) + (pts.empty() ? 0.0f : glm::length(glm::vec2(target_feet - pts.back())));
     return out;
@@ -1722,12 +1806,14 @@ void Navigator::draw_overlay(ImDrawList* dl, const glm::mat4& view_proj, const g
                     dl->AddLine(a2, b2, colour, 1.0f);
             }
         });
-        // The links: drops in orange, swims (and drops it can climb back up) in light blue.
-        zone_->mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both) {
+        // The links: drops in orange, swims (and drops it can climb back up) in light blue, ladders in green.
+        zone_->mesh().for_each_link([&](const glm::vec3& a, const glm::vec3& b, bool both, nav::Area kind) {
             if (glm::distance(a, feet_) > kRange) return;
             ImVec2 a2, b2;
-            if (project(a, a2) && project(b, b2))
-                dl->AddLine(a2, b2, both ? IM_COL32(140, 200, 255, 200) : IM_COL32(255, 150, 40, 200), 2.0f);
+            const ImU32 colour = kind == nav::Area::Ladder ? IM_COL32(90, 230, 110, 220)
+                                 : both                    ? IM_COL32(140, 200, 255, 200)
+                                                           : IM_COL32(255, 150, 40, 200);
+            if (project(a, a2) && project(b, b2)) dl->AddLine(a2, b2, colour, 2.0f);
         });
     }
     for (const nav::PathFollower* f : {&follower_, &follow_path_}) {

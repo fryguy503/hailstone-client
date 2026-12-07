@@ -470,6 +470,7 @@ local PAGES = {
       optionRow("Vertical sync", "vsync", { "Off", "On", "Adaptive" }),
       detectGraphicsRow(),
       optionRow("Shadows", "shadows", { "Off", "Low", "Medium", "High" }),
+      optionRow("Keep far shadows", "shadow_keep", "bool"),
       optionRow("Anti-aliasing", "msaa", { "Off", "2x", "4x" }),
       upscaleQualityRow(),
       optionRow("Render scale", "render_scale", { 33, 100, 1, " %" }),

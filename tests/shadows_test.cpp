@@ -1,6 +1,10 @@
 // render/shadows.h: the cascades' splits, coverage and texel snapping.
 #include <doctest/doctest.h>
 
+#include <fstream>
+#include <iterator>
+#include <string>
+
 #include "render/cover_map.h"
 #include "render/scene_lighting.h"
 #include "render/shadows.h"
@@ -152,4 +156,104 @@ TEST_CASE("cover map: drawn again only when its view or what it shows changes") 
     CHECK(cover_contents(1, 1, 0) != cover_contents(1, 2, 0));
     CHECK(cover_contents(1, 1, 0) != cover_contents(1, 1, 5));
     CHECK(cover_contents(1, 2, 0) != cover_contents(2, 1, 0));
+}
+
+TEST_CASE("shadow cascades: padding widens a cascade's view round the same slice") {
+    glm::vec3 to_light = glm::normalize(glm::vec3(0.3f, -0.4f, 0.8f));
+    auto cam = camera_at({100, 200, 30});
+    auto plain = fit_shadow_cascades(cam, to_light, 1200.0f, 1500.0f, 2048);
+    auto padded = fit_shadow_cascades(cam, to_light, 1200.0f, 1500.0f, 2048, {0.0f, 0.0f, 0.1f, 0.1f});
+    CHECK(padded.texel_world.x == plain.texel_world.x);
+    CHECK(padded.texel_world.z > plain.texel_world.z * 1.09f);
+    CHECK(padded.texel_world.w > plain.texel_world.w * 1.09f);
+    for (std::size_t c = 2; c < 4; ++c) // the padded ones: their slices' corners well inside
+        for (const glm::vec3& p : padded.corners[c]) {
+            glm::vec3 q = clip(padded.view_proj[c], p);
+            CHECK(std::abs(q.x) <= 1.0f / 1.09f);
+            CHECK(std::abs(q.y) <= 1.0f / 1.09f);
+        }
+}
+
+TEST_CASE("shadow cascade cache: the far cascades drawn every few frames, on different frames") {
+    glm::vec3 to_light = glm::normalize(glm::vec3(0.3f, -0.4f, 0.8f));
+    auto cam = camera_at({100, 200, 30});
+    ShadowCascadeCache cache;
+    auto fit = [&] { return fit_shadow_cascades(cam, to_light, 1200.0f, 1500.0f, 2048, cache.padding()); };
+    auto first = fit();
+    CHECK(cache.plan(first, to_light, 2048, 1) == 0xFu); // nothing kept yet
+    std::array<int, 4> drawn{};
+    for (int frame = 1; frame <= 8; ++frame) {
+        auto s = fit();
+        const std::uint32_t draw = cache.plan(s, to_light, 2048, 1);
+        CHECK((draw & 3u) == 3u);                    // the near cascades every frame
+        CHECK((draw & 0xCu) != 0xCu);                // never both far ones in one frame
+        for (int c = 0; c < 4; ++c) drawn[static_cast<std::size_t>(c)] += (draw >> c) & 1u;
+        // A kept cascade has the view its map was drawn with.
+        for (std::size_t c = 2; c < 4; ++c)
+            if (!(draw & (1u << c))) CHECK(s.view_proj[c] == first.view_proj[c]);
+    }
+    CHECK(drawn[0] == 8);
+    CHECK(drawn[1] == 8);
+    CHECK(drawn[2] == 4);
+    CHECK(drawn[3] == 2);
+}
+
+TEST_CASE("shadow cascade cache: drawn early when the kept map no longer covers the view") {
+    glm::vec3 to_light = glm::normalize(glm::vec3(0.3f, -0.4f, 0.8f));
+    ShadowCascadeCache cache;
+    auto cam = camera_at({100, 200, 30});
+    auto plan = [&](const ShadowCamera& c, glm::vec3 light, std::uint64_t contents, std::uint32_t size = 2048) {
+        auto s = fit_shadow_cascades(c, light, 1200.0f, 1500.0f, size, cache.padding());
+        return cache.plan(s, light, size, contents);
+    };
+    CHECK(plan(cam, to_light, 1) == 0xFu);
+    // Find a frame where neither far cascade is due, then check each reason to draw them.
+    auto settle = [&] {
+        for (int i = 0; i < 8; ++i)
+            if (plan(cam, to_light, 1) == 3u) return true;
+        return false;
+    };
+    REQUIRE(settle());
+    // A small step: still covered.
+    {
+        auto moved = cam;
+        moved.position += glm::vec3(1.0f, 0.5f, 0.0f);
+        CHECK((plan(moved, to_light, 1) & 0xCu) != 0xCu);
+    }
+    REQUIRE(settle());
+    // Turned half round: the far slices are elsewhere.
+    {
+        auto turned = cam;
+        turned.forward = -cam.forward;
+        turned.right = -cam.right;
+        CHECK(plan(turned, to_light, 1) == 0xFu);
+    }
+    REQUIRE(settle());
+    // The light moved.
+    CHECK(plan(cam, glm::normalize(to_light + glm::vec3(0.05f, 0.0f, 0.0f)), 1) == 0xFu);
+    REQUIRE(settle());
+    // Another zone or shadow map, another map size.
+    CHECK(plan(cam, to_light, 2) == 0xFu);
+    REQUIRE(settle());
+    CHECK(plan(cam, to_light, 2, 1024) == 0xFu);
+    REQUIRE(settle());
+    // A frame without shadows, or the cache switched off: all again, and every frame while off.
+    cache.invalidate();
+    CHECK(plan(cam, to_light, 2) == 0xFu);
+    cache.set_enabled(false);
+    CHECK(cache.padding()[3] == 0.0f);
+    CHECK(plan(cam, to_light, 2) == 0xFu);
+    CHECK(plan(cam, to_light, 2) == 0xFu);
+}
+
+// display.shadow_keep is switched in the game (the Options window): ClientApp reads it from the scene options each
+// frame (ShadowCascadeCache::set_enabled), so it applies at once.
+TEST_CASE("shadow cascades: both UI packs' Options windows offer keeping the far cascades") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);
+        REQUIRE(in);
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        INFO(pack);
+        CHECK(text.find("\"shadow_keep\"") != std::string::npos);
+    }
 }

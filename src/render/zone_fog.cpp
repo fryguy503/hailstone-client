@@ -179,4 +179,21 @@ float zone_fog_transmittance(const ZoneFogField& field, glm::vec3 from, glm::vec
     return std::exp(-tau);
 }
 
+glm::uvec2 zone_fog_half_size(glm::uvec2 scene) { return (scene + 1u) / 2u; }
+
+std::array<float, 4> zone_fog_up_weights(glm::ivec2 p, float depth, const std::array<float, 4>& texel_depth) {
+    const glm::vec2 f = glm::vec2(p & 1) * 0.5f;
+    std::array<float, 4> w{};
+    float total = 0.0f;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const glm::vec2 o(static_cast<float>(i & 1), static_cast<float>(i >> 1));
+        const glm::vec2 b = (1.0f - f) * (1.0f - o) + f * o;
+        const float e = kZoneFogUpTolerance + std::abs(texel_depth[i] - depth) / std::max(depth, 1.0f);
+        w[i] = b.x * b.y / (e * e);
+        total += w[i];
+    }
+    for (float& x : w) x /= total; // > 0: one texel's bilinear weight is at least 0.25
+    return w;
+}
+
 } // namespace hailstone::render

@@ -168,6 +168,14 @@ FindRequest PlayerPath::find_point(const glm::vec3& point, bool face, std::uint3
     return request(now_ms);
 }
 
+FindRequest PlayerPath::find_estate_item(std::int32_t estate, std::int32_t item, bool face, std::uint32_t now_ms) {
+    target(FindKind::RealEstateItem, -1);
+    item_a_ = estate;
+    item_b_ = item;
+    face_ = face;
+    return request(now_ms);
+}
+
 FindRequest PlayerPath::find_plot(std::int32_t plot, bool face, std::uint32_t now_ms) {
     target(FindKind::RealEstatePlot, -1);
     item_a_ = plot; // +0x34; +0x38 stays -1 (Stop set it)

@@ -1575,6 +1575,9 @@ Mail commands go on the chat session as OP_Mail with the mail command text, the 
 | MailNew | UCS→C | 0x10 | strings: mailbox, id, time, status, from, subject → 4547 (another mailbox: 4533) |
 | MailDeliveryStatus | UCS→C | 0x12 | strings: sequence, recipient (failure), subject, "1" sent / "0" failed → 4530 / 4531 |
 
+- Background header counts update mailbox state silently. The first valid count for the current mailbox within
+  30 seconds of a client header request reports the result in chat. UCS replies carry the mailbox number and
+  no request identifier, so a background count for that mailbox can provide the result while a check is pending.
 - A mail packet with more than 64 strings is dropped (Hailstone's limit; the longest stock layout, MailHeader, has 8), so a packet of NULs cannot become one string per byte.
 - Delete in the inbox sends TRASH, in the trash DELETED. Purge sends DELETED for the trash.
 - The composition window's From is the current mailbox's address as MailLogin listed it.
@@ -1741,7 +1744,8 @@ Layouts come from NMS-Release-Extras' research headers (`Housing.h`, `HousingNpc
 | 0x2698 | Z→C | u32 n definitions {u32 id, f01 (the area id that links an estate to an area), price group, upkeep group, capacity, vault, f06..f08, type, category; str name; f11, pet capacity, f13..f16; u32 m × u32}; u32 k cost sets {u32 id, u32 e × {u32 key, u32 l × {u32 currency, u32 sub, u64 amount}}} | the catalog, replaced |
 | 0x63fd / 0x6fd0 / 0x4f09 | Z→C | one record: u32 id, f18, parent, definition, guild (-1), f28; str address; str owner; u32 f34; u32 child count; str name; u32 children[count]; u8 n × {u32 currency, f64 balance}; u32 upkeep set, f40; u8 opt out | add / set current (the root) and add / remove |
 | 0x3968 / 0x485d | Z→C | u32 re; 7 × {u32 group, u32 bits}; u32 n × {str name, u32 group}; 0x3968 then an optional u32 | an estate's access table |
-| 0x087f / 0x1cef / 0x2cf7 | Z→C | u32 re; [0x087f: str name]; u32 n (0x2cf7: one) × item row {u32 re, u32 item, u8 placed, u32, 7 × u32 counters, str, str name, the item as in OP_ItemPacket after its type} | an estate's item rows |
+| 0x087f / 0x1cef / 0x2cf7 | Z→C | u32 re; [0x087f: str name]; u32 n (implicit one for 0x2cf7), then item rows {u32 re, u32 item, u8 placed, u32, 7 × u32, str owner, str name, serialized item} | an estate's item rows |
+| 0x1097 | Z→C | u32 summary estate, then one complete item row | replaces an existing row and updates a placement session for the same item serial |
 | 0x1967 / 0x1baf / 0x7d28 | Z→C | {u32 re, cstr name} / {u32 re, u32 item} / u32 re | rename / an item gone / forget the rows |
 | 0x1228 / 0x66bf / 0x68ba | Z→C | i32 code | result / sell / transfer: the code's eqstr in colour 13 (an unlisted 0x1228 code prints 5223; 0 and -1 print nothing) |
 | 0x2691 | both | see note 1 | searches and their answers |
@@ -1751,10 +1755,11 @@ Layouts come from NMS-Release-Extras' research headers (`Housing.h`, `HousingNpc
 | 0x2aa7 / 0x3e00 / 0x66df, 0x76c6 / 0x0c13 | Z→C | u32 n × u32 / {u32 id, the byte at +0x68} | the character's owned-estate lists A, B, C, replaced; A and B toggled |
 | 0x5a63 | both | the 0xbc-byte body (+0x0c the giver) | "Do you wish to accept %1 from %2?" (7636, 5 min); the answer echoes it with +0xb9 = yes (a no also prints 7638) |
 | 0x1045 / 0x2a9e | Z→C | EQPlacedItem {cstr tag, u8 NPC item, u32, u32, cstr key, u32 re, u32 item, f32 scale, heading, pitch, roll, x, y, z, u8 no collision, u8 wall only, u8 no free mode, u32 wall allowed, 7 × u32} / ≥ 0x28 B with re at +0x20, item at +0x24 | a placed object added or updated / removed |
-| 0x21ea | Z→C | u32 spawn id, cstr guid at +4 (16 characters), u32 estate at +0x18, u32 item at +0x1c | marks a spawn as a placed NPC item (a merchant, a pet); a right click on it within 60, or with its estate the current one, asks for the item's menu (0x21ec) |
+| 0x21ea | Z→C | u32 spawn id, cstr item serial at +4 (16 characters), u32 estate at +0x18, u32 item at +0x1c | marks a placed NPC and binds a matching placement session to its visual actor |
 | 0x49df | Z→C | u32 n × {u32 id, f32[16] row-major local → world, 5 × i32} | the areas, replaced |
 | 0x21ec | both | 768 B: cstr key, slot {-1, -1, 0xffff} at +0x14, +0x20 re, +0x24 item, +0x2c name (reply), 40 entries at +0x6c of {type, parameter, text id, sub-menu parameter} (request: 0xff), +0x2ec a filter byte (request: 1), +0x2f0 / +0x2f4 the click, +0x2f8 one more field | an estate item's context menu (ShowItemContextMenu @0x7375f0, 0x542a90) |
-| 0x050c / 0x51e3 / 0x64a3 / 0x7ad1 | C→Z | {re, item, the entry's parameter} / 0x7ad1 {re, item, 140 zero bytes} | the menu's entry types 8, 9, 0x13 and 5; meaning not known |
+| 0x050c / 0x51e3 / 0x64a3 / 0x7ad1 | C→Z | {re, item, the entry's parameter} / 0x7ad1 {re, item, 140 zero bytes} | dispatches menu entry types 8, 9, 0x13 and 5 |
+| 0x21ba | C→Z | six u32 values: -1, 0, installed estate and item IDs, replacement estate and item IDs | swaps an installed house with the selected one after confirmation |
 | 0x58c7 | both | C→Z {re, item}; Z→C an item | inspect |
 | 0x2b35 | Z→C | u8 mode | toggles the plot search window (only in a neighborhood: 8078 otherwise) |
 | 0x218c / 0x796c / 0x6573 / 0x3146 / 0x3424 / 0x2036 / 0x6917 / 0x613d | C→Z | {id, secondary, 0} / u32 plot / {re, u32} / {re, access table} / {char[18] key, slot {-1, -1, 0xffff} at +0x14, +0x20 re, +0x24 item, +0x28 0, +0x2c dest: 3 yard (shed), 2 house (closet), 6 crate} / the same without the destination / empty / u8 pack | travel, plot select, opt out, save access, to storage / inventory, store all, pack the crate |
@@ -1798,7 +1803,15 @@ Placement mode (`game/placement.{h,cpp}`; modes collision, wall, cursor, free, a
 
 A 0x1228 {0} or 0x6213 ends it, and so does a zone change. Escape cancelling it is Hailstone's own.
 
-Not built: the ghost's fit to walls and surfaces (ItemPlacement_UpdatePosition), free mode's mouse moves, the binding of a placement session to the 0x21ea NPC item whose guid it is, the polls, `/outputfile realestate`'s rows.
+The preview fits a rotated, scaled item box to the support plane. Non-free modes check the surface normal and
+report 0x1d for an unsuitable surface. Collision and free modes use relative mouse movement. The 0x21ea serial
+can bind an active NPC placement to its spawn whether the mark arrived before or after the placement reply.
+Removing the row that is being placed cancels the preview.
+
+Menu type 9 uses database string type 28 and dispatches the item's action parameter. It may appear as a standalone
+entry or under a matching type 10 group. For cursor-to-storage requests on 0x3424, the slot is {0,33,-1,-1},
+both estate and item IDs are -1, and +0x28 holds the selected stack quantity (0 for a single item).
+Escrow deposit entries for alternate currency use the server's currency ID, sub-ID, and cursor stack count.
 
 ### Zone environment
 

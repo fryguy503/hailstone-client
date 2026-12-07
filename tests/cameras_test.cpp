@@ -1,4 +1,4 @@
-// The original's in-game cameras 1..5 (game/cameras.h): defaults, updates, ToggleView, the keys and the mouse.
+// In-game view placement (game/cameras.h), camera defaults, updates, ToggleView, keys and mouse.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -242,6 +242,14 @@ TEST_CASE("CENTERVIEW: the overhead's pitch back to -100, the others' look-at fl
     CHECK(c[kCameraChase].f.look_pitch);
     center_view(kCameraTether, c[kCameraTether]);
     CHECK(c[kCameraTether].f.look_pitch);
+}
+
+TEST_CASE("First-person ducking puts the view at the unmounted spawn's Z") {
+    // The height drop depends on the spawn's eye height, with the crouched view still above the feet.
+    CHECK(on_foot_view_height(3.75f, 3.69f, false) == doctest::Approx(7.44f));
+    CHECK(on_foot_view_height(3.75f, 3.69f, true) == 3.75f);
+    CHECK(on_foot_view_height(1.5f, 2.25f, false) == 3.75f);
+    CHECK(on_foot_view_height(1.5f, 2.25f, true) == 1.5f);
 }
 
 TEST_CASE("wheel_follow_position: the camera behind the player stops where the sweep does, without steps") {

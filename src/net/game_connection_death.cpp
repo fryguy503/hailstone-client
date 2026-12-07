@@ -103,6 +103,14 @@ void GameConnection::handle_death(const Death& d) {
         return;
     }
     if (!dead) return; // report_death only handles known spawns; this keeps the corpse update below safe
+    // PlayerZoneClient::IDied starts the death clip, whose Death id is the race's (PlayAnimationSound's case 0x10).
+    // A spawn already a corpse was built with that id cleared, so only a living spawn's death plays it.
+    if (!dead->is_corpse) {
+        SoundCue cue;
+        cue.kind = SoundCue::Kind::Death;
+        cue.target = d.spawn_id;
+        sound_cues_.push_back(cue);
+    }
     if (in.dead_is_local) send_position_history(true); // PlayerZoneClient::IDied @0x5a3d91
     using F = game::DeathCall::Fn;
     auto text = [&](const game::DeathChat& c) {

@@ -150,9 +150,10 @@ this off (`docs/unknowns.md`).
 (place, heading and closed heading, swing, state, type, scale, whether its model is on the body, whether a walk opened
 it, its recent clicks) and the door the way on runs into. Early clicks and ways round are logged too.
 
-### Links: drops and swims
+### Links: drops, swims and ladders
 
-Recast meshes only what is walked, so a ledge, a pool's floor and the water over it are separate parts of the mesh.
+Recast meshes only what is walked, so a ledge, a pool's floor, the water over it and the floors a ladder joins are
+separate parts of the mesh.
 Each tile's build joins them with Detour off-mesh links (`find_links` in `nav/nav_mesh.cpp`).
 
 **Drops.** From every open edge of the mesh, every 5 units, the builder looks 6 (then 3.5) units out. With nothing
@@ -163,13 +164,30 @@ a climb below gets a one-way link when the fall is within the safe height or it 
   `game/mechanics/movement.h`) forgives a character carrying nothing, falling from rest at the default gravity.
 - Into water the drop can be any depth up to 2000 (no fall damage in water). It is a swim (water's cost, left out
   with water avoided).
-- A drop into water goes both ways when the water comes up to within 5 of the ledge, whether it lands on the surface
-  or the floor under it.
+- A drop into water goes both ways when the water comes up to within 4 of the ledge, whether it lands on the surface
+  or the floor under it: the swim jump climbs out onto 4 over the water for every body size, and onto 5 for none
+  (measured with the movement rules, `docs/unknowns.md`).
 
 **Swims.** A polygon under deep water (water 2 over its middle) whose column of water reaches a water surface over it
 gets a link both ways to that surface, at most one every 15 units, at water's cost (3). A swim link between a ledge
 and the water beside or under it turns at the top (or foot) of the open column it was found in, since the straight
 line between its ends can run into the floor over the water.
+
+**Ladders.** The zone's ladders (placed objects whose tag starts with LADDER, `game/zone_ladders.h`) are in the
+collision as triangles flagged as a ladder's, followed by the slab the movement meets (solid ladders). The builder
+takes each placement's box (`nav::find_ladders`: the slab, or the polygons of a passable ladder) and, from each of its
+four sides, looks for a way up (`InputGeometry::link_ladders`):
+
+- the foot: the first floor or water surface straight down, 1 past the agent's radius out from the ladder, with room
+  to stand (a water surface is swum);
+- the top: on the far side, the nearest dry floor within 6 past the ladder, between 6 under the ladder's top and a
+  climb over it, with room to stand and nothing in the way from over the ladder's top (a well's rim a little over the
+  ladder is stepped across);
+- more than a climb between the two.
+
+Each such way is a link both ways, at twice its length's cost, whose ends join the mesh within 4 across (a ladder's
+foot often stands in a corner the mesh keeps its margin from). A ladder no taller than a step, or with no floor at its
+top, is no link. These numbers are ours (`docs/unknowns.md`).
 
 **Walking the links.**
 
@@ -179,11 +197,18 @@ line between its ends can run into the floor over the water.
 - A walk that starts off the mesh starts from the nearest polygon within 100 up or down.
 - A walk that cannot find a new path while off the mesh (falling, or in a column of water) carries on along the one it
   has.
-- `/nav ui` draws the drops in orange and the swims (and drops that go both ways) in light blue.
+- A ladder by walking into it towards the far end, looking up it (1.2 radians) or down it: the movement's ladder rule
+  keeps the look's push up or down the ladder (`docs/mechanics.md` "Ladders"). Off it, the look is levelled once. A
+  walk is not done while partway up or down a ladder (more than 2 under the top's floor, or over the foot's), however
+  near its end; stopped there, the climber would hang on it.
+- A walk stuck on a ladder (its unsticking spent) leaves that link out until the mesh is built again
+  (`NavMesh::disable_link`), and the next path goes round if there is a way.
+- `/nav ui` draws the drops in orange, the swims (and drops that go both ways) in light blue and the ladders in green.
 
 **Walked:** Kedge Keep from the arrival to Phinigel Autropos, all under water; Lower Guk from the undead side's
 entrance to the ghoul lord, a drop into a flooded room and the swim back out. The real-zones test (`EQ_GAME_DIR`) walks
-Old Sebilis from the zone-in to Trakanon's lair over the zone's collision, through a drop into water and a swim.
+Old Sebilis from the zone-in to Trakanon's lair over the zone's collision, through a drop into water and a swim, and
+up the ladders out of Qeynos's well, Oggok's water and Blackburrow's pool.
 
 ### When it is built
 
@@ -214,7 +239,7 @@ A `/nav` word of three letters or more that begins only one subcommand stands fo
 server). Safe to delete. Layout (`nav::encode_cache`):
 
 ```
-u32 magic "HSNM"   u32 version (4)   u32 native layout (Detour version | sizeof(dtPolyRef) << 16 | little-endian << 24)
+u32 magic "HSNM"   u32 version (6)   u32 native layout (Detour version | sizeof(dtPolyRef) << 16 | little-endian << 24)
 u64 geometry hash  u32 build-parameter hash   u64 builder fingerprint
 f32 origin x, y, z (Recast axes)   f32 tile size   i32 tiles x, tiles y
 u32 tile count, then for each: i32 tx, i32 ty, u32 size, the tile's Detour data
@@ -223,7 +248,7 @@ u64 FNV-1a of everything before it
 
 **Builder fingerprint** (`nav::builder_fingerprint`): a hash of what this build of the client makes of a small fixed
 scene (`nav::fingerprint_scene`, one of each thing the builder makes: ground and a step, a drop, a pool's floor joined
-to its surface, a flooded room, a zone line's box) and of the links' numbers, computed once at the first zone load. A
+to its surface, a flooded room, a ladder, a zone line's box) and of the links' numbers, computed once at the first zone load. A
 file from a builder that makes anything else of it is rebuilt, with no version to raise by hand. A new kind of link
 should be added to the scene (a test checks each kind is there).
 
@@ -271,7 +296,10 @@ Forward swims along the look pitch, so while swimming (BodyWet 5 and up) the wal
 (`Navigator::swim_pitch`). The same rules apply to /follow on mesh detours, near the shore, or when surfacing for air:
 
 - The head under water and the air below 35% of the most: straight up, whatever the corner.
-- A corner out of the water within 12: up, so the original's swim jump (DoSwimJump) climbs out onto the shore.
+- A corner out of the water within 12, or dry ground along the path within 12 (its solid floor out of the water and
+  over the feet; `Navigator::shore_ahead`): up, so the original's swim jump (DoSwimJump) climbs out onto the shore. The
+  path need not bend at the shore: the mesh joins a water surface and a bank within a climb of it into one stretch,
+  and a swimmer that only looked at the next corner swam level into the bank.
 - At the surface (the head out, or no water a little over the head) and the way ahead no deeper: level.
 - Otherwise towards the point 4 units on along the path at the path's height there (`PathFollower::ahead`), at most
   63 degrees (80 when the next corner is straight over or under: a swim link).

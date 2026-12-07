@@ -43,6 +43,7 @@ ui_api() {
   run python3 -m unittest discover -s tests -p 'test_perf_track.py'
   run python3 -m unittest discover -s tests -p 'test_symbolize_crash.py'
   run python3 -m unittest discover -s tests -p 'test_live_smoke.py'
+  run python3 -m unittest discover -s tests -p 'test_msvc_launcher.py'
 }
 
 [ $# -eq 0 ] && set -- core-names layers wiki ui-api

@@ -3483,7 +3483,8 @@ UiApi::~UiApi() {
     h.chat_bubble_settings.detach();
     if (h.color_pick && h.color_pick->caller == &h.class_colors) h.color_pick.reset();
     h.class_colors.load(nullptr);
-    // The handlers the windows installed on the host reach into this object: the host outlives it (a /loadskin).
+    // Menus and host callbacks can retain windows owned by this API when the UI is reloaded.
+    h.menus.clear();
     h.open_social_editor = nullptr;
     h.open_help = nullptr;
     h.layout_sources = nullptr;

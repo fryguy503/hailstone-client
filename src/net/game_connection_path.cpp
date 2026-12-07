@@ -447,6 +447,29 @@ void GameConnection::find_real_estate_plot(std::uint32_t plot) {
     send_find(path_.find_plot(static_cast<std::int32_t>(plot), true, eq_time()));
 }
 
+bool GameConnection::can_find_real_estate_item(std::uint32_t estate) const {
+    if (estate == game::kReNone || !in_zone_before_exit() || !world_.player()) return false;
+    const auto root = real_estate_.occupancy().root;
+    const auto* record = real_estate_.record(estate);
+    return root != game::kReNone && (estate == root || (record && record->parent == root));
+}
+
+void GameConnection::find_real_estate_item(std::uint32_t estate, std::uint32_t item) {
+    if (item == game::kReNone || !can_find_real_estate_item(estate)) return;
+    const auto estate_id = static_cast<std::int32_t>(estate);
+    const auto item_id = static_cast<std::int32_t>(item);
+    if (has_find_path() && path_.finds_estate_item(estate_id, item_id)) {
+        stop_find_path();
+        return;
+    }
+    cancel_server_path(shown_find_lease_);
+    ++shown_find_generation_;
+    npc_find_identity_.reset();
+    expedition_find_identity_.reset();
+    find_location_identity_.reset();
+    send_find(path_.find_estate_item(estate_id, item_id, true, eq_time()));
+}
+
 void GameConnection::dz_find_entrance() {
     const auto target = dz_entrance_switch();
     if (!target || !world_.player()) return;

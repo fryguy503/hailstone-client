@@ -112,6 +112,192 @@ TEST_CASE("mock server: housing placement updates the pending item and anchor tr
     for (std::uint32_t value : {14u, 5u, 0u, 1234u, 0xffffffffu}) CHECK(r.le<std::uint32_t>() == value);
 }
 
+TEST_CASE("mock server: housing item updates refresh known rows and keep placement in sync") {
+    using namespace std::chrono_literals;
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+
+    ReItemRow row;
+    row.re = 7;
+    row.item_id = 12;
+    row.item.id = 482;
+    row.item.serial = "0123456789ABCDEF";
+    row.item.name = "Lamp";
+    row.text = "Owner";
+    server.zone.send_reliable(encode(kOpReItemSummary, ReItemList{7, "Lot", {row}}));
+    REQUIRE(rig.until([&] { return conn.real_estate().summary(7) != nullptr; }));
+
+    RePlaceReply placement;
+    placement.item.key = row.item.serial;
+    placement.item.re = row.re;
+    placement.item.item_id = row.item_id;
+    placement.index.slot = 33;
+    server.zone.send_reliable(encode(placement));
+    REQUIRE(rig.until([&] { return conn.placement().active(); }));
+
+    // A single-row update cannot create a row, even when it names an active placement serial.
+    ReItemRow unrelated = row;
+    unrelated.item_id = 13;
+    server.zone.send_reliable(encode(kOpReItemSummaryUpdate, ReItemList{7, {}, {unrelated}}));
+    auto update = [&] {
+        ByteWriter w;
+        w.le<std::uint32_t>(7);
+        write_re_item_row(w, row);
+        return AppPacket(kOpReItemSummaryUpdate, w.take());
+    };
+    AppPacket truncated = update();
+    truncated.data.resize(37);
+    server.zone.send_reliable(std::move(truncated));
+    rig.run_for(40ms);
+    REQUIRE(conn.real_estate().summary(7)->rows.size() == 1);
+    CHECK(conn.placement().index().slot == 33);
+
+    row.placed = true;
+    row.re = 8;
+    row.name = "Garden Lamp";
+    server.zone.send_reliable(update());
+    REQUIRE(rig.until([&] { return conn.placement().ghost().re == 8; }));
+    CHECK(conn.real_estate().summary(7)->name == "Lot");
+    CHECK(conn.real_estate().summary(7)->rows.front().name == "Garden Lamp");
+    CHECK(conn.real_estate().summary(7)->rows.front().placed);
+    CHECK(conn.placement().index().slot == -1);
+
+    ByteWriter remove;
+    remove.le<std::uint32_t>(8);
+    remove.le(row.item_id);
+    server.zone.send_reliable(AppPacket(kOpReItemRemoved, remove.take()));
+    REQUIRE(rig.until([&] { return !conn.placement().active(); }));
+}
+
+TEST_CASE("mock server: housing marks placed NPCs and binds the matching placement preview") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+
+    auto marker = [&](std::uint32_t id, std::string_view key) {
+        ByteWriter w;
+        w.le(id);
+        w.fixed_string(key, 20);
+        w.le<std::uint32_t>(7);
+        w.le<std::uint32_t>(12);
+        server.zone.send_reliable(AppPacket(kOpReNpcItem, w.take()));
+    };
+
+    RePlaceReply reply;
+    reply.item.key = "0123456789ABCDEF";
+    reply.item.npc_item = true;
+    reply.item.re = 7;
+    reply.item.item_id = 12;
+    marker(70, "FEDCBA9876543210");
+    server.zone.send_reliable(encode(reply));
+    REQUIRE(rig.until([&] { return conn.placement().active(); }));
+    CHECK_FALSE(conn.placement().npc_spawn_id());
+    marker(71, reply.item.key);
+    REQUIRE(rig.until([&] { return conn.placement().npc_spawn_id() == 71; }));
+    CHECK(conn.re_npc_item(71) == std::pair<std::uint32_t, std::uint32_t>{7, 12});
+
+    server.zone.send_reliable(AppPacket(kOpRePlaceStop));
+    REQUIRE(rig.until([&] { return !conn.placement().active(); }));
+    CHECK_FALSE(conn.placement().npc_spawn_id());
+    server.zone.send_reliable(encode(reply));
+    REQUIRE(rig.until([&] { return conn.placement().npc_spawn_id() == 71; }));
+
+    server.remove_spawn(71);
+    REQUIRE(rig.until([&] { return !conn.placement().npc_spawn_id(); }));
+    CHECK_FALSE(conn.re_npc_item(71));
+}
+
+TEST_CASE("mock server: cursor storage keeps the source index, destination and selected stack quantity") {
+    MockConfig config = MockConfig::standard();
+    auto held = make_item(22000, "Token", kSlotCursor, 6);
+    held.serial = "0123456789ABCDEF";
+    config.characters[0].inventory.push_back(held);
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(conn.inventory().cursor());
+
+    ReCatalog catalog;
+    catalog.definitions = {def(2, ReType::Plot)};
+    server.zone.send_reliable(encode(catalog));
+    server.zone.send_reliable(encode_re_record(kOpReSetCurrent, rec(7, game::kReNone, 2)));
+    REQUIRE(rig.until([&] { return conn.re_can_store_cursor(3); }));
+    CHECK_FALSE(conn.re_can_store_cursor(2));
+    CHECK_FALSE(conn.re_store_cursor(3, 0));
+    CHECK_FALSE(conn.re_store_cursor(3, 7));
+    REQUIRE(conn.re_store_cursor(3, 2));
+    CHECK(conn.real_estate().pending());
+    CHECK_FALSE(conn.re_store_cursor(3, 2));
+    REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReToStorage); }));
+    CHECK(last_sent(server.zone_log, kOpReToStorage)->data == encode_re_store_cursor(held.serial, 3, 2).data);
+    REQUIRE(conn.inventory().cursor());
+    CHECK(conn.inventory().cursor()->stack_count == 6);
+}
+
+TEST_CASE("mock server: escrow accepts a listed housing currency from the cursor") {
+    using namespace std::chrono_literals;
+    constexpr std::uint32_t currency = 31, sub = 4, token = 22000;
+    MockConfig config = MockConfig::standard();
+    config.characters[0].inventory.push_back(make_item(token, "Token", kSlotCursor, 6));
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(conn.inventory().cursor());
+
+    ReCatalog catalog;
+    catalog.definitions = {def(2, ReType::Plot)};
+    auto plot = rec(7, game::kReNone, 2);
+    plot.owner = conn.character_name();
+    server.zone.send_reliable(encode(catalog));
+    server.zone.send_reliable(encode_re_record(kOpReSetCurrent, plot));
+    server.zone.send_reliable(encode_alt_currency_populate({{currency, token, 1, 20, true, sub}}));
+    REQUIRE(rig.until([&] {
+        return conn.real_estate().occupancy().yard == 7 && conn.alt_currencies().contains(currency);
+    }));
+
+    CHECK_FALSE(conn.re_can_deposit());
+    conn.re_escrow(ReEscrowAction::Deposit);
+    rig.run_for(40ms);
+    CHECK_FALSE(last_sent(server.zone_log, kOpReEscrow));
+
+    catalog.costs = {{99, {{1, {{currency, sub, 10}}}}}};
+    server.zone.send_reliable(encode(catalog));
+    REQUIRE(rig.until([&] { return conn.re_can_deposit(); }));
+    conn.re_escrow(ReEscrowAction::Deposit);
+    REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReEscrow); }));
+    const auto deposit = decode_re_escrow(*last_sent(server.zone_log, kOpReEscrow));
+    REQUIRE(deposit);
+    CHECK(deposit->action == 0);
+    CHECK(deposit->re == 7);
+    REQUIRE(deposit->entries.size() == 1);
+    CHECK(deposit->entries.front().currency == currency);
+    CHECK(deposit->entries.front().coin_type == sub);
+    CHECK(deposit->entries.front().amount == 6);
+    REQUIRE(conn.inventory().cursor());
+    CHECK(conn.inventory().cursor()->stack_count == 6);
+}
+
+TEST_CASE("mock server: housing commands open the trophy window and housing help") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.take_context_tips();
+
+    conn.real_estate_command("Trophies");
+    auto requests = conn.take_server_window_requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests.front().window == "TributeTrophyWnd");
+    CHECK(requests.front().visibility == WindowVisibility::Toggle);
+
+    conn.real_estate_command("overview");
+    CHECK(conn.take_context_tips() == std::vector<int>{0x100051});
+}
+
 TEST_CASE("mock server: first-use alerts, window visibility and PvP confirmation use their own packet paths") {
     using namespace std::chrono_literals;
     Rig rig;

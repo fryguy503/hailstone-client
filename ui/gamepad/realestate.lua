@@ -124,34 +124,77 @@ end)
 local IW = "RealEstateItemsWnd"
 local IF = M.form()
 local items = {}
+local itemPage = 1
+local ITEM_PAGES = { "Items", "Filters" }
+local ITEM_HINTS = { { "a", "Select" }, { "y", "Item menu" }, { "lb", "Items" }, { "rb", "Filters" }, { "b", "Close" } }
+local ITEM_FILTERS = {
+  { "ShowYard", "Yard" }, { "ShowHouse", "House" }, { "ShowCrate", "Crate" },
+  { "ShowPlaced", "Placed" }, { "ShowStored", "Stored" }, { "ShowPlaceable", "Placeable" }, { "ShowVault", "Vault" },
+  { "ShowOwned", "Mine" }, { "ShowUnowned", "Other owners" },
+}
+local FILTER_STYLE = { on = "Shown", off = "Hidden" }
+local HOUSING_LINKS = { { "TrophiesButton", "Trophies", always = true }, { "HelpButton", "Help", always = true } }
+local itemRowStyle = {}
+local ITEM_LIST = {
+  rowH = 60, empty = "No matching items.", draw = function(r, x0, y0, x1, y1)
+    itemRowStyle.sub = r.texts[5]
+    M.row(r, x0, y0, x1, y1, r.texts[2] or "", (r.texts[3] or "") .. " · " .. (r.texts[4] or ""), itemRowStyle)
+  end,
+}
+local capacityStyle = {}
+local function showCapacity(x0, y0, x1)
+  capacityStyle.rightW = T.px(470)
+  local rows = M.rows(IW, "CapacityList")
+  for _, row in ipairs(rows) do
+    M.row(row, x0, y0, x1, y0 + T.px(42), row.texts[1],
+      row.texts[2] .. " items · " .. row.texts[3] .. " vault", capacityStyle)
+    y0 = y0 + T.px(42)
+  end
+end
+local function selectItemPage(page) itemPage = page end
 -- (one button a row, each row's list made once)
 local ITEM_BUTTONS = {}
 for i, b in ipairs({ { "InventoryButton", "To Inventory" }, { "ClosetButton", "To Closet" }, { "ShedButton", "To Shed" },
-  { "CrateButton", "To Crate" }, { "InspectButton", "Inspect" }, { "StowButton", "Store All" },
+  { "CrateButton", "To Crate" }, { "PlaceButton", "Place" }, { "LocateButton", "Locate" },
+  { "InspectButton", "Inspect" }, { "StowButton", "Store All" },
   { "PackButton", "Pack Crate" }, { "UnpackButton", "Unpack Crate" } }) do
-  ITEM_BUTTONS[i] = { { b[1], b[2], always = true } }
+  ITEM_BUTTONS[i] = { { b[1], b[2], { afterA = i >= 2 and i <= 4 }, always = true } }
 end
 ui.window("Real Estate Items", function()
   if not M.visible(IW) then return end
   M.frame()
-  if W.begin("Real Estate Items", { w = 1400, h = 900, title = "Real Estate Items",
-    hints = M.hints(IF, { { "a", "Select" }, { "y", "Item menu" }, { "b", "Close" } }) }) then
+  if W.begin("Real Estate Items", { w = 1400, h = 960, title = "Real Estate Items", hints = ITEM_HINTS }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
+    if M.pressed("Real Estate Items", "lb") then itemPage = 1 end
+    if M.pressed("Real Estate Items", "rb") then itemPage = 2 end
+    local top = M.tabs(ITEM_PAGES, itemPage, x0, y0, selectItemPage)
     local bh = T.px(60)
-    local rx0 = x1 - T.px(420)
-    -- Y right-clicks the focused row: the server's item menu.
-    M.list(IW, "ItemList", items, x0, y0, rx0 - T.px(24), y1, {
-      rowH = 60, empty = "No items here.", draw = function(r, ax0, ay0, ax1, ay1)
-        M.row(r, ax0, ay0, ax1, ay1, r.texts[2] or "", (r.texts[3] or "") .. " · " .. (r.texts[4] or ""))
-      end })
-    for i, row in ipairs(ITEM_BUTTONS) do
-      if i == 1 then
-        ui.SetCursorPos(rx0 - wx, y0 - wy)
-      else
-        ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(6) - wy)
+    if itemPage == 1 then
+      local rx0 = x1 - T.px(420)
+      local listRight = rx0 - T.px(24)
+      local listBottom = y1 - T.px(166)
+      local held = API.windows.Text(IW, "CursorItemLabel")
+      if held and held ~= "" then
+        M.caption(x0, top, held)
+        top = top + T.px(30)
       end
-      M.buttons(IW, row, rx0, x1, bh)
+      M.list(IW, "ItemList", items, x0, top, listRight, listBottom, ITEM_LIST)
+      showCapacity(x0, listBottom + T.px(12), listRight)
+      for i, row in ipairs(ITEM_BUTTONS) do
+        ui.SetCursorPos(rx0 - wx, top + (i - 1) * (bh + T.px(6)) - wy)
+        M.buttons(IW, row, rx0, x1, bh)
+      end
+      ui.SetCursorPos(rx0 - wx, top + #ITEM_BUTTONS * (bh + T.px(6)) - wy)
+      M.buttons(IW, HOUSING_LINKS, rx0, x1, bh)
+    else
+      local width = (x1 - x0 - T.px(12)) / 2
+      for i, filter in ipairs(ITEM_FILTERS) do
+        local column = (i - 1) % 2
+        local row = (i - 1) // 2
+        ui.SetCursorPos(x0 + column * (width + T.px(12)) - wx, top + row * (bh + T.px(10)) - wy)
+        M.toggle(IW, filter[1], filter[2], width, bh, FILTER_STYLE)
+      end
     end
   end
   if W.finish() then API.windows.Show(IW, false) end

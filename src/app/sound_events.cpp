@@ -300,6 +300,16 @@ void SoundEvents::set_placed_loops(const std::vector<game::PlacedStageSound>& so
     audio_.drop_sound_loops_except(keys);
 }
 
+void SoundEvents::death_cue(net::GameConnection& conn, const net::SoundCue& c) {
+    const game::Spawn* s = find_spawn(conn.world(), c.target);
+    if (!s) return;
+    // The corpse's state is what the cue reaches: its Type is 2+, so the player-only HP/stand check does not apply.
+    const std::uint8_t spawn_type = s->is_corpse ? 2 : s->is_npc ? 1 : 0;
+    play_at(*s, game::death_sound(audio_.spawn_sounds(s->race, s->gender), spawn_type, s->stand_state, s->hp_percent,
+                                  s->race),
+            c.target == my_id_);
+}
+
 void SoundEvents::play_cue(net::GameConnection& conn, const net::SoundCue& c) {
     log::debug("sound cue {} source {} target {} damage {} spell {}", static_cast<int>(c.kind), c.source, c.target,
                c.damage, c.spell);
@@ -327,6 +337,9 @@ void SoundEvents::play_cue(net::GameConnection& conn, const net::SoundCue& c) {
         break;
     case net::SoundCue::Kind::CastInterrupted:
         end_cast_sounds(c.source);
+        break;
+    case net::SoundCue::Kind::Death:
+        death_cue(conn, c);
         break;
     case net::SoundCue::Kind::SpawnWave:
         // PlayerClient::PlaySound(wave) at a spawn (HitBySpell's Teleport sound).

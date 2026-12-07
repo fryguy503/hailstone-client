@@ -94,6 +94,10 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
         else if (!conn_ || conn_->npc_find_enabled()) ui_host_.find_open = true;
         return;
     }
+    if (cmd == static_cast<int>(C::CMD_REAL_ESTATE_HELP_WINDOW)) {
+        conn_->real_estate_command("overview");
+        return;
+    }
     // The window keys and EQ menu entries of the Lua windows: the stock window's show / hide.
     if (const char* screen = toggle_command_window(cmd); screen && ui_api_ && ui_api_->replaces(screen)) {
         ui_api_->toggle(screen);
@@ -157,13 +161,13 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_SET_MODE_WALL: conn_->placement_set_mode(1); break;
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_SET_MODE_CURSOR: conn_->placement_set_mode(2); break;
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_SET_MODE_FREE: conn_->placement_set_mode(3); break;
-    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_MOUSE_X_ROTATION: conn_->placement_reset_rotation(true, false, false); break;
-    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_MOUSE_Y_ROTATION: conn_->placement_reset_rotation(false, true, false); break;
-    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_WHEEL_ROTATION: conn_->placement_reset_rotation(false, false, true); break;
+    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_MOUSE_X_ROTATION: conn_->placement_reset_rotation(false, true, false); break;
+    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_MOUSE_Y_ROTATION: conn_->placement_reset_rotation(false, false, true); break;
+    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_WHEEL_ROTATION: conn_->placement_reset_rotation(true, false, false); break;
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_RESET_ITEM_SIZE: conn_->placement_reset_scale(); break;
-    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_MOUSE_X_ROTATION_90_DEGREES: conn_->placement_rotate(128.0f, 0, 0); break;
-    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_MOUSE_Y_ROTATION_90_DEGREES: conn_->placement_rotate(0, 128.0f, 0); break;
-    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_WHEEL_ROTATION_90_DEGREES: conn_->placement_rotate(0, 0, 128.0f); break;
+    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_MOUSE_X_ROTATION_90_DEGREES: conn_->placement_rotate(0, 128.0f, 0); break;
+    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_MOUSE_Y_ROTATION_90_DEGREES: conn_->placement_rotate(0, 0, 128.0f); break;
+    case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_WHEEL_ROTATION_90_DEGREES: conn_->placement_rotate(128.0f, 0, 0); break;
     case C::CMD_LOCK_AGGRO: conn_->aggro_lock_toggle(); break;
     case C::CONSIDER: conn_->consider(); break;
     case C::HAIL:
@@ -512,7 +516,7 @@ void ClientApp::update_game_camera(const glm::vec3& feet) {
     camera_.pitch = std::clamp(pitch * glm::pi<float>() / 256.0f, -1.55f, 1.55f);
 }
 
-glm::vec3 ClientApp::eye_position() const {
+glm::vec3 ClientApp::eye_position(bool first_person_view) const {
     const game::Spawn* me = conn_ ? conn_->world().player() : nullptr;
     if (conn_ && conn_->world().view_id)
         if (auto it = conn_->world().spawns.find(conn_->world().view_id); it != conn_->world().spawns.end()) me = &it->second;
@@ -545,7 +549,12 @@ glm::vec3 ClientApp::eye_position() const {
         glm::vec2 dir(std::cos(yaw_), std::sin(yaw_)); // heading 0 faces +x (game/coords.h)
         return glm::vec3(glm::vec2(at.x, at.y) + dir * forward, seat + eye);
     }
-    return feet_ + glm::vec3(0, 0, floor_offset_ + eye);
+    bool ducking_in_first_person = false;
+    if (first_person_view && me) {
+        const auto stand = me->id == conn_->world().player_id ? conn_->player_status().stand_state : me->stand_state;
+        ducking_in_first_person = stand == net::kStandCrouching;
+    }
+    return feet_ + glm::vec3(0, 0, game::on_foot_view_height(floor_offset_, eye, ducking_in_first_person));
 }
 
 // What the abilities code needs from the client this frame (app/actions_ui.h).
@@ -833,27 +842,23 @@ void ClientApp::melee_test(MovementKeys& mk) {
 
 void ClientApp::update_combat_input() {
     for (const auto& e : key_events_) key_command(e);
+    update_placement();
     // CEverQuest::LMouseUp (update_mouse_look: a world click, not during mouse look): ClickedPlayer, then
     // LeftClickedOnPlayer; no spawn: a door or a ground object (click_world), or, with an item on the cursor, the
     // ground: drop it after asking (DropHeldItemOnGround without /fastdrop).
     if (auto at = std::exchange(left_click_, std::nullopt)) {
-        // ItemPlacement_OnLeftMouseUp first: while placing, a click confirms a valid spot (0x711a) and does nothing
-        // else. The box sent is the ghost's world box (0x4907f0's, max then min).
+        // While placing, a world click confirms the current preview and its transformed bounds.
         if (conn_->placement().active()) {
-            glm::vec3 lo{0.0f}, hi{0.0f};
-            if (world_objects_)
-                if (auto b = world_objects_->ghost_bounds()) {
-                    glm::mat4 t = game::placed_transform(conn_->placement().ghost());
-                    lo = glm::vec3(std::numeric_limits<float>::max());
-                    hi = -lo;
-                    for (int i = 0; i < 8; ++i) {
-                        glm::vec3 c{(i & 1) ? b->hi.x : b->lo.x, (i & 2) ? b->hi.y : b->lo.y, (i & 4) ? b->hi.z : b->lo.z};
-                        glm::vec3 w = glm::vec3(t * glm::vec4(c, 1.0f));
-                        lo = glm::min(lo, w);
-                        hi = glm::max(hi, w);
-                    }
+            if (window_.input().focused && !ui_.wants_mouse() && !mouse_look_.active && view_area_.contains(at->x, at->y) &&
+                pick_camera_valid_ && pick_camera_epoch_ == world_epoch_) {
+                if (const auto code = conn_->placement().code(); code != 0) {
+                    if (auto message = game::re_result_message(static_cast<std::int32_t>(code))) conn_->show_eqstr(message);
+                } else {
+                    const auto bounds = housing_placement_bounds();
+                    const auto [lo, hi] = game::placement_bounds(conn_->placement().ghost(), bounds.first, bounds.second);
+                    conn_->placement_click(hi, lo);
                 }
-            conn_->placement_click(hi, lo);
+            }
             return;
         }
         PickTarget hit = pick_at(at->x, at->y, game::kClickRequired, game::kClickSkip, "left click");

@@ -30,6 +30,7 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
     if (is("--light-shadows")) return as("display.light_shadows", arg);
     if (is("--no-ao")) return as("display.ao", "0");
     if (is("--depth-prepass")) return as("display.depth_prepass", "1");
+    if (is("--no-shadow-keep")) return as("display.shadow_keep", "0");
     if (is("--no-relief")) return as("display.relief", "0");
     if (is("--bloom")) return as("display.bloom", arg);
     if (is("--render-scale")) return as("display.render_scale", arg);

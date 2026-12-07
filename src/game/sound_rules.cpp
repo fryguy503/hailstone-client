@@ -203,6 +203,14 @@ bool is_movement_animation(std::int32_t action) {
     }
 }
 
+std::int32_t death_sound(const SpawnSounds& s, std::uint8_t spawn_type, std::uint8_t stand_state, std::int32_t hp,
+                         std::int32_t race) {
+    if (race == 0x7f) return 0; // SetSounds: this race makes no animation sounds
+    if (spawn_type == 0 && stand_state != 0x78 && hp <= 0) return 0;
+    const std::int32_t sound = s[SoundKind::Death];
+    return sound > 0x1f ? sound : 0; // PlayAnimationSound's CHECK: a shared low wave is not played
+}
+
 AnimationSounds animation_sounds(const SpawnSounds& s, const AnimationSoundInput& in, AnimationSoundState& st,
                                  std::uint32_t now_ms, const RandomLowHigh& random) {
     AnimationSounds out;
@@ -290,12 +298,7 @@ AnimationSounds animation_sounds(const SpawnSounds& s, const AnimationSoundInput
         case 0x21: if (!in.sneaking) sound = in.race == 0x3c ? 0x1d0 : 0x62; break;
         case 0x24: if (!in.sneaking) sound = 0x62; break;
         case 0x0f: sound = s[SoundKind::Drown]; check = true; break;
-        case 0x10:
-            if (in.spawn_type == 0 ? (in.stand_state == 0x78 || in.hp > 0) : true) {
-                sound = s[SoundKind::Death];
-                check = true;
-            }
-            break;
+        case 0x10: sound = death_sound(s, in.spawn_type, in.stand_state, in.hp, in.race); break;
         case 1: sound = 0x7e; break;
         case 2: sound = in.right_holding == 5 ? 0x96 : 0x7a; break;
         case 3: sound = in.right_holding == 5 ? 0x96 : 0x77; break;

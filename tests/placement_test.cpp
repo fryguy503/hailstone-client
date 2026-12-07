@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "core/byte_io.h"
+#include "game/swept_sphere.h"
 #include "game/placement.h"
 #include "net/real_estate_packets.h"
 
@@ -220,4 +221,61 @@ TEST_CASE("placement: a session from the reply, its keys, the area query and the
     CHECK(pl.code() == 1);
     pl.stop();
     CHECK_FALSE(pl.active());
+}
+
+TEST_CASE("housing previews rest the transformed bounds on floors, walls and ceilings") {
+    RePlacedItem item = chair();
+    item.scale = 2.0f;
+    const glm::vec3 lo{-1.0f, -2.0f, -3.0f}, hi{1.0f, 2.0f, 4.0f};
+    const PlacementSurface floor{{0.0f, 0.0f, 5.0f}, {0.0f, 0.0f, 1.0f}};
+    const PlacementSurface ceiling{{0.0f, 0.0f, 25.0f}, {0.0f, 0.0f, -1.0f}};
+    const PlacementSurface wall{{0.0f, 10.0f, 0.0f}, {0.0f, -1.0f, 0.0f}};
+    CHECK(placement_surface_flat(floor, false));
+    CHECK_FALSE(placement_surface_flat(ceiling, false));
+    CHECK(placement_surface_flat(ceiling, false, true));
+    CHECK(placement_surface_flat(wall, true));
+    CHECK_FALSE(placement_surface_flat({{}, {0.6f, 0.0f, 0.8f}}, true));
+    item.server_pos = placement_on_surface(item, floor, lo, hi);
+    CHECK(placement_bounds(item, lo, hi).first.z == doctest::Approx(5.0f));
+    item.server_pos = placement_on_surface(item, ceiling, lo, hi);
+    CHECK(placement_bounds(item, lo, hi).second.z == doctest::Approx(25.0f));
+
+    RePlaceReply reply;
+    reply.item = item;
+    reply.item.wall_allowed = 1;
+    Placement placement;
+    placement.begin(reply);
+    REQUIRE(placement.set_mode(static_cast<int>(PlaceMode::Wall)));
+    placement.align_to_wall(wall.normal);
+    placement.rotate(24.0f, 0.0f, 0.0f);
+    item = placement.ghost();
+    CHECK(item.heading == doctest::Approx(384.0f));
+    CHECK(item.roll == doctest::Approx(24.0f));
+    item.server_pos = placement_on_surface(item, wall, lo, hi);
+    CHECK(placement_bounds(item, lo, hi).second.y == doctest::Approx(10.0f));
+}
+
+TEST_CASE("housing surface picking uses the closest solid surface and excludes the original item") {
+    const auto triangle = [](float z, std::uint8_t flags = 0) {
+        return PickTriangle{{-5, -5, z}, {5, -5, z}, {0, 5, z}, {0, 0, 1}, flags};
+    };
+    PickActor actor;
+    actor.bound_center = {0, 0, 4};
+    actor.bound_radius = 5;
+    actor.triangles = [&](const PickTriangleSink& emit) { emit(triangle(4.f)); };
+    const std::array actors{actor};
+    PickScene scene;
+    scene.actors = actors;
+    scene.world = [&](const PickSegment&, const PickTriangleSink& emit) {
+        emit(triangle(0.f));
+        emit(triangle(7.f, kTrianglePassable));
+    };
+    const PickSegment ray{{0, 0, 10}, {0, 0, -15}};
+    const auto picked = find_placement_surface(ray, scene);
+    REQUIRE(picked);
+    CHECK(picked->point.z == doctest::Approx(4.f));
+    scene.exclude_a = 0;
+    const auto ground = find_placement_surface(ray, scene);
+    REQUIRE(ground);
+    CHECK(ground->point.z == doctest::Approx(0.f));
 }

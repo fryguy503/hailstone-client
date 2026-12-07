@@ -20,6 +20,7 @@
 #include "net/game_connection.h"
 #include "net/item_packets.h"
 #include "net/packet_io.h"
+#include "net/player_packets.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -310,6 +311,34 @@ TEST_CASE("GM kill: the struck-down wave (0x8f) only for our own name") {
     auto line = c.poll_chat();
     REQUIRE(line);
     CHECK(line->color == 10);
+}
+
+TEST_CASE("Death: OP_Death cues the dead spawn's death sound once, for an NPC and for a player") {
+    mq_test::World w("sound_death");
+    auto& c = *w.conn;
+    c.take_sound_cues();
+    auto death_of = [](std::uint32_t id) {
+        net::Death d;
+        d.spawn_id = id;
+        d.killer_id = 1;
+        d.corpse_id = id;
+        return net::encode(d);
+    };
+    c.receive_zone_packet_for_test(death_of(10)); // a rat
+    auto cues = c.take_sound_cues();
+    REQUIRE(cues.size() == 1);
+    CHECK(cues[0].kind == net::SoundCue::Kind::Death);
+    CHECK(cues[0].target == 10);
+    // The spawn is already a corpse now: a repeat OP_Death adds no death sound.
+    c.receive_zone_packet_for_test(death_of(10));
+    CHECK(c.take_sound_cues().empty());
+
+    // The local player's death plays it too (the death music is separate, app/client_app_zone.cpp).
+    c.receive_zone_packet_for_test(death_of(1));
+    cues = c.take_sound_cues();
+    REQUIRE(cues.size() == 1);
+    CHECK(cues[0].kind == net::SoundCue::Kind::Death);
+    CHECK(cues[0].target == 1);
 }
 
 TEST_CASE("GM kill: the named player is left at -10000 HP, alive, until the server's next HP update") {

@@ -316,6 +316,8 @@ struct SoundCue {
         CastInterrupted, // Hailstone: OP_InterruptCast for spawn `source`; it plays nothing of the game's, and ends
                          // an extension's sound for the cast (app::SoundEvents)
         PositionalWave, // server wave-table cue with a fixed hearing radius
+        Death,       // OP_Death: the dead spawn's death animation sound, at `target` (PlayerAnimation_PlayAnimationSound
+                     // case 0x10; a corpse actor built already dead is silent, Death_SoundID +0x1110 cleared)
     };
     Kind kind = Kind::Hit;
     std::uint32_t source = 0, target = 0;
@@ -1068,6 +1070,8 @@ public:
     void find_map_location(const glm::vec3& at);
     // PlayerPath_FindRealEstatePlot (the plot search window's Go with mode 0): the path to a plot.
     void find_real_estate_plot(std::uint32_t plot);
+    bool can_find_real_estate_item(std::uint32_t estate) const;
+    void find_real_estate_item(std::uint32_t estate, std::uint32_t item);
     // PlayerPath_Stop (the find key / End Find while a path is shown): the path ends with its abort sound unless it
     // is a silent background path or the caller asks for silence.
     void stop_find_path(bool audible = true);
@@ -1371,16 +1375,22 @@ public:
     // as it is at the Yes.
     void re_transfer(std::uint32_t target, const std::string& name);
     void re_opt_out(bool opt_out);
+    bool re_can_deposit() const;
     void re_escrow(ReEscrowAction action, std::vector<ReEscrow::Entry> entries = {});
     void re_save_access(std::uint32_t re, const ReAccess& access);
     // The item's serial as its key (net::Item::serial), its estate and id; the destination re_container_index's.
     void re_to_storage(std::string_view key, std::uint32_t re, std::uint32_t item, std::uint32_t destination);
+    bool re_can_store_cursor(std::uint32_t destination) const;
+    bool re_store_cursor(std::uint32_t destination, std::uint32_t quantity = 0);
     void re_to_inventory(std::string_view key, std::uint32_t re, std::uint32_t item);
     // The upkeep combo's choice (CRealEstatePurchaseWnd / ManageWnd notification on the combo): escrow action 2 for
     // the yard with the entry's key at +8.
     void re_set_upkeep(std::uint32_t key);
     // The item menu's other requests (net::encode_re_item_op / encode_re_menu5).
     void re_item_op(std::uint16_t op, std::uint32_t re, std::uint32_t item, std::uint32_t param);
+    // A house swap identifies the current installed house and its stored replacement by estate and item.
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> re_house_swap_source(std::uint32_t re, std::uint32_t item) const;
+    void re_swap_houses(std::pair<std::uint32_t, std::uint32_t> source, std::uint32_t re, std::uint32_t item);
     void re_store_all();
     void re_pack_crate(bool pack);
     void re_inspect(std::uint32_t re, std::uint32_t item);
@@ -1403,12 +1413,14 @@ public:
     // CEverQuest::LMouseUp with a placeable item on the cursor: true when it asked to place it (0x626e) and the drop
     // must not happen. Not while a request is pending (the click is used up) or while placing.
     bool re_place_cursor_item(std::int32_t x, std::int32_t y);
-    // The items window's Place on a row: an item already in an estate ({re, item}, the index left at -1s).
-    void re_place_row(const std::string& serial, std::uint32_t re, std::uint32_t item, std::int32_t x, std::int32_t y);
+    // Start placement for an estate item using the item menu's operation or the Items window's default.
+    void re_place_row(const std::string& serial, std::uint32_t re, std::uint32_t item, std::int32_t x, std::int32_t y,
+                      std::uint32_t operation = 1);
     // The placement keys (CMD_REAL_ESTATE_ITEM_PLACEMENT_*): ItemPlacement_SetMode (-1 toggles), the resets, the
     // 90-degree turns, the scale (the mouse with the size modifier).
     void placement_set_mode(int mode);
     void placement_rotate(float heading, float pitch, float roll) { placement_.rotate(heading, pitch, roll); }
+    void placement_align_to_wall(const glm::vec3& normal) { placement_.align_to_wall(normal); }
     void placement_reset_rotation(bool x, bool y, bool wheel) { placement_.reset_rotation(x, y, wheel); }
     void placement_adjust_scale(float delta) { placement_.adjust_scale(delta); }
     void placement_reset_scale() { placement_.reset_scale(); }
@@ -3887,6 +3899,7 @@ private:
     void update_merc();
     // Mail (net/game_connection_mail.cpp).
     bool mail_send_command(const std::string& text);
+    void expect_mail_count_notice();
     void handle_mail_event(const ChatServerEvent& e);
 
     const GameDir& game_;
@@ -4668,7 +4681,7 @@ private:
     game::RealEstateManager real_estate_;
     RealEstateUi re_ui_;
     game::Placement placement_;
-    std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> re_npc_items_; // spawn -> {re, item}
+    std::unordered_map<std::uint32_t, ReNpcItem> re_npc_items_;
     Aggro aggro_;
     bool bug_report_open_ = false;
     bool feedback_open_ = false;
@@ -4768,6 +4781,7 @@ private:
     std::vector<std::uint32_t> eligible_poll_ids_;
     void real_estate_tick();
     void reset_real_estate_for_zone();
+    std::optional<ReEscrow::Entry> re_cursor_deposit() const;
     void server_coin(Op op, const AppPacket& p); // begging and pick-pocket coin (net/game_connection_abilities.cpp)
     void handle_adventure(Op op, const AppPacket& p);
     bool handle_adventure_status(const AppPacket& p);
@@ -4781,6 +4795,11 @@ private:
 
     // Mail.
     game::MailState mail_;
+    struct PendingMailCountNotice {
+        int mailbox;
+        std::int64_t expires_ms;
+    };
+    std::optional<PendingMailCountNotice> pending_mail_count_notice_;
     game::MercManager merc_;
     bool answer_merc_offer(const Confirmation& choice, bool yes);
     std::uint64_t merc_offer_deadline_ = 0;

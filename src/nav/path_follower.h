@@ -99,6 +99,9 @@ public:
     // only within the height allowances, as on a checked path (/afollow's points in water, so a swimmer goes to the
     // depth the spawn swam at). Kept across replace(); none (the default): flat is flat everywhere.
     void set_height_rule(std::function<bool(const glm::vec3&)> rule) { height_rule_ = std::move(rule); }
+    // While `hold` answers true for the feet, the walk is not done, however near the end (partway up a ladder, the
+    // end on the floor at its top: app/navigator.h). Kept across paths.
+    void set_hold_arrival(std::function<bool(const glm::vec3&)> hold) { hold_arrival_ = std::move(hold); }
     // Moves the last point (a goal that is taken again as it moves, Navigator::moveto_spawn).
     void set_end(const glm::vec3& end) {
         if (!points_.empty()) points_.back() = end;
@@ -133,6 +136,7 @@ private:
     bool checks_height_at(const glm::vec3& p) const { return check_height_ || (height_rule_ && height_rule_(p)); }
     FollowerTuning tune_;
     std::function<bool(const glm::vec3&)> height_rule_; // set_height_rule's
+    std::function<bool(const glm::vec3&)> hold_arrival_; // set_hold_arrival's
     FollowState state_ = FollowState::Idle;
     std::vector<glm::vec3> points_;
     std::size_t next_ = 0;

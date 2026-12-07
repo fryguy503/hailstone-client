@@ -218,6 +218,21 @@ TEST_CASE("real estate: fixed bodies") {
     CHECK(sr.le<std::uint32_t>() == 9); // +0x24 item
     sr.skip(4);
     CHECK(sr.le<std::uint32_t>() == 3); // +0x2c the destination
+    const auto cursor_store = encode_re_store_cursor("1234567890123456", 6, 5);
+    REQUIRE(cursor_store.data.size() == 48);
+    CHECK(cursor_store.opcode == kOpReToStorage);
+    ByteReader cs(cursor_store.data);
+    CHECK(cs.fixed_string(20) == "1234567890123456");
+    CHECK(cs.le<std::int32_t>() == 0);
+    CHECK(cs.le<std::int16_t>() == 33);
+    CHECK(cs.le<std::int16_t>() == -1);
+    CHECK(cs.le<std::int16_t>() == -1);
+    cs.skip(2);
+    CHECK(cs.le<std::uint32_t>() == game::kReNone);
+    CHECK(cs.le<std::uint32_t>() == game::kReNone);
+    CHECK(cs.le<std::uint32_t>() == 5);
+    CHECK(cs.le<std::uint32_t>() == 6);
+
     CHECK(encode_re_to_inventory("1234567890123456", 2, 9).data.size() == 44);
     CHECK(re_container_index(ReType::House) == 2);
     CHECK(re_container_index(ReType::GuildPlot) == 3);

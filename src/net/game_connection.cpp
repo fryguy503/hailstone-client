@@ -2144,6 +2144,8 @@ std::optional<TimeOfDay> GameConnection::current_time_of_day() const {
 
 void GameConnection::remove_zone_spawn(std::uint32_t id, bool decayed) {
     remove_spline_attachment(id);
+    re_npc_items_.erase(id);
+    placement_.forget_npc(id);
     if (findable_npcs_.erase(id)) ++findable_npcs_revision_;
     duel_spawn_removed(id, decayed);
     if (trade_ && trade_->partner_id == id) trade_cancel();

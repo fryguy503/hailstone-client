@@ -61,6 +61,14 @@ void ClientApp::update_gamepad(float dt) {
     if (in_world && conn_->interface_locked() && gp.mode() != PadMode::Game &&
         !(gp.mode() == PadMode::Menu && pad_chat_window(ui_.pad_focus_window())))
         gp.set_mode(PadMode::Game);
+    if (in_world && active && !conn_->interface_locked() && conn_->placement().active() &&
+        !pad.is_down(PadButton::A) &&
+        (gp.mode() == PadMode::Menu || (gp.mode() == PadMode::Game && pad.was_released(PadButton::A)))) {
+        // Release the A that chose Place before it becomes the placement cursor's click.
+        if (gp.mode() == PadMode::Menu && ui_.pad_focus_window() == "Real Estate Items")
+            conn_->set_real_estate_window(net::GameConnection::ReWindow::Items, false);
+        gp.set_mode(PadMode::Cursor);
+    }
     const PadMode mode = active ? gp.mode() : PadMode::Game;
     if (!active || mode != PadMode::Game || !in_world) release_pad_game_input();
     window_.set_pad_pointer(active && mode == PadMode::Cursor);
@@ -198,6 +206,10 @@ void ClientApp::pad_target_group() {
 // an item (CEverQuest::DropItemOrMoneyOnPlayer: a trade with a player, the give window with an NPC, the item into
 // the open trade).
 void ClientApp::pad_interact() {
+    if (conn_->placement().active()) return;
+    const float center_x = view_area_.x + view_area_.w * 0.5f;
+    const float center_y = view_area_.y + view_area_.h * 0.5f;
+    const auto sx = static_cast<std::int32_t>(center_x), sy = static_cast<std::int32_t>(center_y);
     const auto& world = conn_->world();
     if (auto it = world.spawns.find(world.target_id); it != world.spawns.end() && it->first != world.player_id) {
         glm::vec3 to = it->second.display_valid ? it->second.display_position : it->second.position;
@@ -209,6 +221,7 @@ void ClientApp::pad_interact() {
                 return;
             }
             if (right_click_spawn(it->first)) return;
+            if (conn_->re_npc_item(it->first) && conn_->re_request_npc_item_menu(it->first, sx, sy)) return;
             if (holding && !it->second.is_corpse) {
                 left_click_spawn(it->first);
                 return;
@@ -221,6 +234,10 @@ void ClientApp::pad_interact() {
 // B: stop casting (CMD_STOP_CAST), else close the top window (CLOSE_TOP_WINDOW), else clear the target
 // (CLEAR_TARGET).
 void ClientApp::pad_cancel() {
+    if (conn_->placement().active()) {
+        conn_->placement_cancel();
+        return;
+    }
     if (conn_->spell_state().casting.casting()) {
         pad_key(game::KeyCommand::CMD_STOP_CAST);
         return;
@@ -263,6 +280,16 @@ void ClientApp::pad_camera(const platform::GamepadState& pad, float dt) {
 // Cursor mode: the left stick moves the pointer, the right stick scrolls, A is the left button and X the right one;
 // B or Back leaves.
 void ClientApp::pad_cursor(const platform::GamepadState& pad, float dt) {
+    if (conn_ && conn_->placement().active()) {
+        if (pad.was_pressed(PadButton::B)) {
+            conn_->placement_cancel();
+            gamepad_->set_mode(PadMode::Game);
+            return;
+        }
+        if (pad.was_pressed(PadButton::Up)) conn_->placement_set_mode(-1);
+        if (pad.was_pressed(PadButton::LB)) conn_->placement_rotate(-128.0f, 0.0f, 0.0f);
+        if (pad.was_pressed(PadButton::RB)) conn_->placement_rotate(128.0f, 0.0f, 0.0f);
+    }
     const float lx = pad.axis(PadAxis::LX), ly = pad.axis(PadAxis::LY);
     // Slow near the centre for aiming, fast at full deflection.
     const float mag = std::sqrt(lx * lx + ly * ly);

@@ -3,7 +3,7 @@
 --   Plot           RealEstatePurchaseWnd: the plot's address, owner, kind and capacities, the price and upkeep
 --                  choices, Purchase, Sell, Transfer (to your target), the opt-out box, and Items / Manage
 --   Manage         RealEstateManageWnd: who may do what on your plot (seven groups of permissions, the member list)
---                  and its escrow (balances, upkeep, time left; Deposit the coin on your cursor, Withdraw, Add Day /
+--                  and its escrow (balances, upkeep, time left; Deposit the currency on your cursor, Withdraw, Add Day /
 --                  Week, Withdraw All)
 --   Items          RealEstateItemsWnd: the items of the yard, house and crate you stand in; move them to your
 --                  inventory, the closet, shed or crate, inspect them; a right click asks the server for the item's
@@ -111,7 +111,7 @@ local function accessPage(s)
 end
 
 local ESCROW_BUTTONS = {
-  { "DepositButton", "Deposit", { primary = true, hidden = false, tooltip = "Put the coin on your cursor into the escrow" } },
+  { "DepositButton", "Deposit", { primary = true, hidden = false, tooltip = "Deposit held coin or housing currency" } },
   { "WithdrawButton", "Withdraw", { hidden = false, tooltip = "Take some of the selected balance (asks how much)" } },
   { "WithdrawAllButton", "Withdraw All", { hidden = false } },
 }
@@ -156,27 +156,47 @@ end)
 
 -- ---------------------------------------------------------------- items
 local IW = "RealEstateItemsWnd"
-local ITEMS_OPTS = { size = function() return 520, 520 end, resizable = { 380, 360 } }
+local ITEMS_OPTS = { size = function() return 560, 600 end, resizable = { 400, 430 } }
 local SORTABLE = { sortable = true }
+local FILTER_ROWS = {
+  { { "ShowYard", "Yard" }, { "ShowHouse", "House" }, { "ShowCrate", "Crate" } },
+  { { "ShowPlaced", "Placed" }, { "ShowStored", "Stored" }, { "ShowPlaceable", "Placeable" }, { "ShowVault", "Vault" } },
+  { { "ShowOwned", "Mine" }, { "ShowUnowned", "Other owners" } },
+}
 local STORE_BUTTONS = {
   { "InventoryButton", "Inventory", { hidden = false, tooltip = "Move the item to your inventory" } },
-  { "ClosetButton", "Closet", { hidden = false, tooltip = "Store it in the house's closet" } },
-  { "ShedButton", "Shed", { hidden = false, tooltip = "Store it in the yard's shed" } },
-  { "CrateButton", "Crate", { hidden = false, tooltip = "Store it in the moving crate" } },
+  { "ClosetButton", "Closet", { hidden = false, tooltip = "Store the held or selected item in the house's closet" } },
+  { "ShedButton", "Shed", { hidden = false, tooltip = "Store the held or selected item in the yard's shed" } },
+  { "CrateButton", "Crate", { hidden = false, tooltip = "Store the held or selected item in the moving crate" } },
   { "InspectButton", "Inspect", { hidden = false } },
 }
 local PLACE_BUTTONS = {
-  { "PlaceButton", "Place", { hidden = false, tooltip = "Placing items is not available yet" } },
+  { "PlaceButton", "Place", { hidden = false, tooltip = "Start placing the held or selected stored item" } },
+  { "LocateButton", "Locate", { hidden = false, tooltip = "Find the selected placed item" } },
   { "StowButton", "Store All", { hidden = false, tooltip = "Move every placed item into storage (asks first)" } },
   { "PackButton", "Pack", { hidden = false } },
   { "UnpackButton", "Unpack", { hidden = false } },
 }
+local HOUSING_LINKS = {
+  { "TrophiesButton", "Trophies", { hidden = false, tooltip = "Manage trophy benefits" } },
+  { "HelpButton", "Housing Help", { hidden = false, tooltip = "Read the housing overview and topic guides" } },
+}
 local function itemsBody(x, y, w, h, s)
   local bh = btnH()
-  W.List(IW, "ItemList", 0, -(2 * bh + 14 * s), SORTABLE)
+  for _, row in ipairs(FILTER_ROWS) do
+    for i, filter in ipairs(row) do
+      if i > 1 then ui.SameLine() end
+      W.Check(IW, filter[1], filter[2], PERM_CHECK)
+    end
+  end
+  W.List(IW, "CapacityList", 0, 4 * bh)
+  local held = W.Text(IW, "CursorItemLabel")
+  if held ~= "" then ui.Text(held) end
+  W.List(IW, "ItemList", 0, -(3 * bh + 20 * s), SORTABLE)
   if ui.IsItemHovered() then ui.SetTooltip("Right click an item for its menu") end
   W.ButtonRow(IW, STORE_BUTTONS, bh)
   W.ButtonRow(IW, PLACE_BUTTONS, bh)
+  W.ButtonRow(IW, HOUSING_LINKS, bh)
 end
 ui.window("Real Estate Items", function()
   if not API.session.InGame() then return end

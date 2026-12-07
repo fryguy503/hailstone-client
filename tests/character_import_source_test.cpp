@@ -145,7 +145,10 @@ TEST_CASE("Character import refuses link escapes and case-ambiguous settings fil
     }
     ec.clear();
     fs::create_directory_symlink(outside, game / "UserData", ec);
-    if (!ec) {
+    // Under Wine the call can succeed and make something is_symlink does not take for a link (docs/ci.md).
+    if (ec || !fs::is_symlink(game / "UserData")) {
+        MESSAGE("Directory link creation is unavailable on this host");
+    } else {
         CHECK(discover_character_import_sources(game).sources.empty());
         // A link as the folder itself is the folder chosen, and is followed (a Wine dosdevices path, a linked /home).
         const auto linked_root = discover_character_import_sources(game / "UserData");

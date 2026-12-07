@@ -114,6 +114,11 @@ public:
     // 0x59c210 / FindManager::SetDestSwitch / 0x59c3c0: the Find Location rows of kinds 2, 6 and 7.
     FindRequest find_target(FindKind kind, std::int32_t id, bool face, std::uint32_t now_ms = 0);
     FindRequest find_point(const glm::vec3& point, bool face, std::uint32_t now_ms = 0);
+    // Housing finds use their estate and item ids in place of a spawn id.
+    FindRequest find_estate_item(std::int32_t estate, std::int32_t item, bool face, std::uint32_t now_ms = 0);
+    bool finds_estate_item(std::int32_t estate, std::int32_t item) const {
+        return kind_ == FindKind::RealEstateItem && item_a_ == estate && item_b_ == item;
+    }
     // PlayerPath_FindRealEstatePlot @0x59c2c0.
     FindRequest find_plot(std::int32_t plot, bool face, std::uint32_t now_ms = 0);
     // Send_OP_FindPersonRequest: the request again (0x59a9c0 on zoning while active; RefreshIfMoved).

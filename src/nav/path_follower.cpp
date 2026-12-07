@@ -121,7 +121,8 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
     const glm::vec3& target = points_[next_];
     float d = flat(feet, target);
     const float end_reach = arrive_height_ >= 0.0f ? arrive_height_ : tune_.vertical_reach;
-    if (next_ + 1 == points_.size() && d <= arrive_ && within(target, end_reach)) {
+    const bool held = hold_arrival_ && hold_arrival_(feet);
+    if (!held && next_ + 1 == points_.size() && d <= arrive_ && within(target, end_reach)) {
         state_ = FollowState::Arrived;
         return out;
     }
@@ -129,7 +130,7 @@ SteerOutput PathFollower::step(const glm::vec3& feet, double now) {
     // corner (a /nav distance=45 stops 45 short, however the path bends round the goal). Along the path, never
     // straight across: a goal behind a wall is not reached through it. In height the end may be as far off as the
     // distance itself, or the end's height allowance (vertical_reach, set_arrive_height) when that is more.
-    if (next_ + 1 < points_.size() && remaining(feet) <= arrive_ &&
+    if (!held && next_ + 1 < points_.size() && remaining(feet) <= arrive_ &&
         within(points_.back(), std::max(end_reach, arrive_))) {
         state_ = FollowState::Arrived;
         return out;

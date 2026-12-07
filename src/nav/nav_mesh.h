@@ -44,6 +44,7 @@ enum class Area : std::uint8_t {
     ZoneLine = 4, // a zone line's volume: stepping in leaves the zone
     PvP = 5,
     Jump = 6,     // a link off a ledge (a drop, or into water): taken by walking off it
+    Ladder = 7,   // a link up a ladder (and down it): climbed by walking into it, looking up or down
 };
 inline constexpr std::uint16_t kFlagWalk = 0x01;
 inline constexpr std::uint16_t kFlagSwim = 0x02;
@@ -51,6 +52,7 @@ inline constexpr std::uint16_t kFlagHazard = 0x04;   // lava, slime
 inline constexpr std::uint16_t kFlagZoneLine = 0x08;
 inline constexpr std::uint16_t kFlagPvP = 0x10;
 inline constexpr std::uint16_t kFlagJump = 0x20;     // a drop off a ledge
+inline constexpr std::uint16_t kFlagLadder = 0x40;   // a ladder
 inline constexpr std::uint16_t kFlagDisabled = 0x8000;
 
 inline glm::vec3 to_recast(const glm::vec3& w) { return {w.x, w.z, -w.y}; }
@@ -81,6 +83,25 @@ struct AreaBox {
     Area area = Area::ZoneLine;
 };
 
+// A ladder of the zone (game/zone_ladders.h) as the box round its triangles, world coordinates: a run of triangles
+// flagged kTriangleLadder one after another in the collision mesh (a placement's polygons, then its slab).
+struct LadderBox {
+    glm::vec2 centre{0.0f};          // x, y
+    glm::vec2 across{1.0f, 0.0f};    // unit, along the rungs
+    float half_width = 0.0f, half_depth = 0.0f;
+    float z_lo = 0.0f, z_hi = 0.0f;
+    glm::vec2 normal() const { return {-across.y, across.x}; }
+};
+std::vector<LadderBox> find_ladders(const game::CollisionMesh& mesh);
+
+// A way up a ladder (world coordinates): the floor (or water) at its foot, and the floor its top is stepped off onto.
+// Its ends join the mesh within kLadderSnap across (Detour moves each to the nearest polygon), so a ladder's foot in
+// a corner the mesh keeps its margin from is still reached.
+struct LadderLink {
+    glm::vec3 foot{0.0f}, top{0.0f};
+};
+inline constexpr float kLadderSnap = 4.0f;
+
 // The zone's triangles in Recast axes, with each one's area (Ground or none) and, per tile, the triangles that
 // touch it. Built once on the main thread; the tile builds read it from worker threads.
 class InputGeometry {
@@ -92,7 +113,7 @@ public:
                                                                const WaterTest& water = {},
                                                                std::vector<AreaBox> boxes = {});
     // From world-space triangles (three vertices each) and whether each one blocks movement (tests and tools).
-    // `solid` false makes the triangle passable (left out unless it is a water surface).
+    // `solid` 0 makes the triangle passable (left out unless it is a water surface); 2 makes it a ladder's.
     static std::shared_ptr<const InputGeometry> from_world(std::span<const glm::vec3> vertices,
                                                            std::span<const std::uint8_t> solid, const BuildParams& p,
                                                            const WaterTest& water = {}, std::vector<AreaBox> boxes = {});
@@ -125,9 +146,13 @@ public:
     // Whether a solid triangle (not a water surface) crosses the segment (Recast axes).
     bool blocked(const glm::vec3& a, const glm::vec3& b) const;
     const std::vector<AreaBox>& boxes() const { return boxes_; }
+    // The ways up the zone's ladders (find_ladders), worked out once with the geometry.
+    const std::vector<LadderLink>& ladder_links() const { return ladder_links_; }
 
 private:
     void finish();
+    void link_ladders(std::span<const LadderBox> ladders);
+    std::vector<LadderLink> ladder_links_;
     BuildParams params_;
     std::vector<float> verts_;          // nine floats a triangle, Recast axes
     std::vector<std::uint8_t> areas_;   // RC_WALKABLE_AREA or RC_NULL_AREA
@@ -199,9 +224,12 @@ public:
     // nullopt when `from` is not on the mesh.
     std::optional<float> walkable_part(const glm::vec3& from, const glm::vec3& to, const PathOptions& opt = {}) const;
 
-    // Every link (off a ledge, or between a deep floor and the water's surface): its ends in world coordinates and
-    // whether it goes both ways. For the debug overlay.
-    void for_each_link(const std::function<void(const glm::vec3& from, const glm::vec3& to, bool both)>& fn) const;
+    // Every link (off a ledge, between a deep floor and the water's surface, up a ladder): its ends in world
+    // coordinates, whether it goes both ways and its area (Jump, Water or Ladder). For the debug overlay.
+    void for_each_link(const std::function<void(const glm::vec3& from, const glm::vec3& to, bool both, Area area)>& fn) const;
+    // Leaves out the link (either way) whose ends are within 0.5 of `a` and `b` (world coordinates): a ladder a walk
+    // could not climb. Until the mesh is built again. The number of links left out.
+    int disable_link(const glm::vec3& a, const glm::vec3& b);
     // Every polygon's outline in world coordinates, for the debug overlay (a loop of points each).
     void for_each_polygon(const std::function<void(std::span<const glm::vec3> outline, Area area)>& fn) const;
 
@@ -243,8 +271,8 @@ struct CacheHeader {
     int tiles_x = 0, tiles_y = 0;
 };
 // A small scene with one of each thing the builder makes: ground and a step a little over 3, a drop off a ledge, a
-// pool whose floor is joined to its drawn surface, a flooded room that is dropped into and climbed out of, and a
-// zone line's box. Its tiles' bytes are the builder's fingerprint.
+// pool whose floor is joined to its drawn surface, a flooded room that is dropped into and climbed out of, a ladder
+// up a cliff, and a zone line's box. Its tiles' bytes are the builder's fingerprint.
 std::shared_ptr<const InputGeometry> fingerprint_scene();
 // A hash of what this build of the client makes of fingerprint_scene(), worked out once (a few milliseconds).
 // Any change to what the builder makes there (its rules, its links, Recast itself, the compiler's arithmetic)

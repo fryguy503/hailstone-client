@@ -84,6 +84,7 @@ private:
     void play_cue(net::GameConnection& conn, const net::SoundCue& cue);
     void hit_cue(net::GameConnection& conn, const net::SoundCue& cue);
     void spell_cue(net::GameConnection& conn, const net::SoundCue& cue);
+    void death_cue(net::GameConnection& conn, const net::SoundCue& cue);
     // An extension's sound (an M2 spell look's kit sound) at a spawn, decoded once by its name; its voice, or 0.
     std::uint32_t play_extra_at(const game::Spawn& s, const game::StageSound& sound, bool local);
     // Such a sound, decoded once by its name; null when it does not decode.

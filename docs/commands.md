@@ -213,7 +213,7 @@ number is a name.
 | `/combatmusic [on\|off]`, `/mixahead <1..100>`, `/reversesound <normal\|reverse>` | Sound settings. |
 | `/feedback`, `/bugreport`, `/report <name>`, `/petition <text>`, `/guidehelp <text>`, `/survey` | Feedback, bug report, reporting a player, petitions. |
 | `/url <address>`, `/www <address>` | Open a web address in your system's browser (`/www` adds `http://`). |
-| `/realestate <items \| manage \| plot>`, `/leaverealestate` | Housing windows. |
+| `/realestate <items \| manage \| plot \| overview \| trophies>`, `/leaverealestate` | Housing windows and help. |
 | `/safelock [password]` | Lock or unlock the interface. |
 | `/alarm` | The alarm window. |
 | `/stopsocial` | Stop a running social. |

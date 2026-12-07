@@ -67,6 +67,7 @@ TEST_CASE("display flags: the client takes them as its display settings") {
     CHECK(display_flag_setting("--no-vsync") == Setting{"display.vsync", "off"}); // --bench runs (tools/perf_track.py)
     CHECK(display_flag_setting("--no-ao") == Setting{"display.ao", "0"});
     CHECK(display_flag_setting("--depth-prepass") == Setting{"display.depth_prepass", "1"});
+    CHECK(display_flag_setting("--no-shadow-keep") == Setting{"display.shadow_keep", "0"});
     CHECK(display_flag_setting("--no-relief") == Setting{"display.relief", "0"});
     CHECK(display_flag_setting("--bloom", "0.2") == Setting{"display.bloom", "0.2"});
     CHECK(display_flag_setting("--render-scale", "67") == Setting{"display.render_scale", "67"});

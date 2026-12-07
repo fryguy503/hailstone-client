@@ -115,6 +115,11 @@ struct AnimationSounds {
 // Whether an animation's sound is a footstep in the sense of the "Individual Sounds" volumes: walking, running,
 // jumping, crouch walking, climbing, swimming and treading water (the animations with a step, jump or stroke).
 bool is_movement_animation(std::int32_t action);
+// The death animation's sound (PlayerAnimation_PlayAnimationSound's case 0x10): the race's Death id, when it is
+// above 0x1f. An NPC or a corpse always gets it; a player only in the dead stand state (0x78) or still above 0 HP, so
+// an actor built for a player who is already dead is silent. Race 0x7f makes no animation sounds.
+std::int32_t death_sound(const SpawnSounds& s, std::uint8_t spawn_type, std::uint8_t stand_state, std::int32_t hp,
+                         std::int32_t race);
 // `random(low, high)` is RandomNumberLowHigh.
 using RandomLowHigh = std::function<std::int32_t(std::int32_t, std::int32_t)>;
 AnimationSounds animation_sounds(const SpawnSounds& s, const AnimationSoundInput& in, AnimationSoundState& st,

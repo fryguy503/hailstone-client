@@ -78,6 +78,7 @@ const char* toggle_command_window(int command) {
         {C::CMD_MARKETPLACE, "MarketplaceWnd"}, // __ExecuteCmd case 132: Cmd_marketplace @0x4ed930, the toggle
         {C::CMD_REAL_ESTATE_ITEMS_WINDOW, "RealEstateItemsWnd"}, {C::CMD_REAL_ESTATE_MANAGE_WINDOW, "RealEstateManageWnd"},
         {C::CMD_REAL_ESTATE_PLOT_SEARCH_WINDOW, "RealEstatePlotSearchWnd"},
+        {C::CMD_REAL_ESTATE_TROPHIES_WINDOW, "TributeTrophyWnd"},
         {C::CMD_VOTE_RESULTS, "VoteWnd"},
         // __ExecuteCmd cases 164 / 165 (no pack draws ZoneGuideWnd yet; ZonePathWnd refuses to show without a path)
         {C::TOGGLE_ZONE_GUIDE_WINDOW, "ZoneGuideWnd"}, {C::TOGGLE_ZONE_PATH_WINDOW, "ZonePathWnd"},
@@ -111,6 +112,7 @@ bool menu_command_offered(int command, const std::function<bool(std::string_view
     // Hailstone: both packs draw the aggro meter in the target window, so it has no row of its own (a server's
     // CascadeMenu.txt row goes too); /aggrometer and its key still toggle the game's AggroMeterWnd.
     case C::CMD_TOGGLE_AGGRO: return false;
+    case C::CMD_REAL_ESTATE_HELP_WINDOW: return replaces && replaces("TipWindow");
     default: break;
     }
     const char* screen = toggle_command_window(command);

@@ -1,6 +1,6 @@
 #pragma once
 
-// The original's in-game cameras besides first person and the wheel-follow camera: EverQuest::Cameras[1..5]
+// In-game view placement, including the original's EverQuest::Cameras[1..5]
 // (unk_InitCameras @0x5338a0): the overhead camera (1, EQCamera_Overhead), the chase camera (2, EQCamera_Chase), the
 // two user cameras (3, 4, EQCamera_User) and the tether camera (5, vftable 0x9d11c8). Each frame
 // unk_CameraDriverPerFrame @0x796dd0 runs the active camera's update (vtable +8) on the view actor's spawn (the
@@ -75,6 +75,9 @@ void reset_camera_defaults(std::array<GameCamera, 6>& cameras);
 
 // The active camera's update (vtable +8) in game (GameState 5): cameras 1..5.
 CameraPose update_camera(int type, GameCamera& cam, const CameraTarget& target, const CameraSweep& sweep);
+
+// Height above the feet for an unmounted view actor. The first-person crouch uses the actor's spawn height.
+float on_foot_view_height(float avatar_height, float eye_height, bool ducking_in_first_person);
 
 // Hailstone's camera behind the player (6, the mouse wheel's): `distance` from `eye` along `back` (a unit vector),
 // stopped where unk_EQCamera_SetPosition's sweep (radius 0.25, the zone and its objects) stops, as cameras 1..5 are.

@@ -253,8 +253,12 @@ loading screen) holds them too. SDL buttons 2, 4, 5, 6, 7 and 8 map to these (`p
 (1), chase (2), user 1 and 2 (3, 4) and tether (5). This client adds the wheel-follow camera behind the player (6) and
 the isometric camera (7, docs/isometric.md).
 
-The player's model is drawn in every camera but first person. Each camera, the one behind the player included, stands
-where a 0.25 sphere swept from the player's eye toward its point stops (unk_EQCamera_SetPosition,
+On foot, first person drops to the spawn's Z (feet plus AvatarHeight) while ducking and restores normal eye height
+on the next camera update when the actor stands (EQCamera_FirstPerson_UpdateFromActor @0x79795a).
+Mouse picking uses that camera height.
+
+The player's model is drawn in every camera but first person. The third-person cameras, including wheel-follow,
+sweep a 0.25 sphere from the player's eye toward the camera's intended position (unk_EQCamera_SetPosition,
 `wheel_follow_position`).
 
 | Camera | Where it stands (each frame, on the player as drawn) | Mouse look: sideways / up-down | Keys that act |
@@ -2320,6 +2324,23 @@ Previews never enter the inventory and no success is reported locally: the serve
 A refusal changes nothing (EQEmu prints "Transfer Failed"). RoF2 clears both selections after sending (`0x6b00b0`).
 Zoning or disconnecting closes the window.
 
+#### Real estate items
+
+Use the Items window to filter the current housing inventory, see storage capacity, locate a placed item, or place a
+stored one. To store a held item, choose Closet, Shed, or Crate. Stacks ask for a quantity, and the reply updates the
+cursor. Named item actions come from the server menu and the installed game's text for that item. A house swap asks
+for confirmation and checks that both houses are still eligible before sending.
+
+Cursor mode aims at the surface under the mouse. Collision mode moves along the ground or ceiling and sweeps against
+solid geometry. Wall mode faces the preview against the wall. Free mode moves independently of that geometry and
+uses the wheel for height. Alt and vertical motion resize supported items. Ctrl and mouse motion or the wheel rotate
+the item. Ctrl+Alt and vertical motion change height in free mode. Shift slows relative movement and adjustments.
+The preview and its status show whether the current position passes the area, surface, and player-overlap checks.
+
+`/outputfile realestate` lists the character's loaded plots and packed estates. `/outputfile guildhall` lists the
+current guild plot and its descendants when the player can edit that plot's items. Both use the housing state the
+server has sent in this session.
+
 #### Real estate: transferring a plot
 
 The packets and the original's checks are in docs/protocol/rof2-packets.md "Real estate". The Transfer button (the
@@ -2946,8 +2967,9 @@ Which group plays what:
   backward. It is a plain play: a walk or jump replaces it (`game::choose_spawn_animation`).
 - Corpses (is_corpse, or stand state 115) play the death clip D05 (D04, else P01) on both groups once and drop any
   action.
-  - A spawn that dies while drawn plays it from the start, even if its model changes that frame.
-  - One already dead when first drawn shows the last frame at once.
+  - A spawn that dies while drawn plays it from the start, even if its model changes that frame, and plays its race's
+    Death sound (docs/formats/audio.md "Death").
+  - One already dead when first drawn shows the last frame at once, silently (`Death_SoundID` cleared).
   - OP_Illusion rebuilds the actor; a lying corpse keeps its end pose (also on a held-variant change or redraw,
     `docs/unknowns.md`).
   - The cross-fade out of the death clip starts from the lying pose.

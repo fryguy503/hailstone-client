@@ -59,6 +59,7 @@ public:
     // DefinitionTypeOf @0x7f4fa0: Unknown (10) for a missing definition.
     net::ReType definition_type(std::uint32_t definition) const;
     const net::ReCostSet* cost_set(std::uint32_t id) const;
+    bool accepts_escrow_currency(std::uint32_t currency) const;
     const std::vector<net::ReDefinition>& definitions() const { return catalog_.definitions; }
 
     // 0x63fd / 0x6fd0: add or replace (mgr vt+0x24); 0x6fd0 also sets the root and its type first.
@@ -80,6 +81,7 @@ public:
 
     // Map B.
     void add_item_rows(const net::ReItemList& list);
+    bool update_item_row(std::uint32_t summary_id, net::ReItemRow row);
     void rename_summary(std::uint32_t re, std::string name);
     void remove_item(std::uint32_t re, std::uint32_t item_id);
     void forget_summary(std::uint32_t re) { summaries_.erase(re); }

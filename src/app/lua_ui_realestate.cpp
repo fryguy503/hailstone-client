@@ -6,14 +6,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
+#include <unordered_map>
 
 #include <imgui.h>
 
 #include "app/lua_ui_windows.h"
+#include "app/spawn_interaction.h"
 #include "app/ui_input.h"
 #include "core/saturate.h"
 #include "game/augments.h"
+#include "game/dbstr_types.h"
 #include "game/inventory.h"
 #include "game/quantity_dialog.h"
 #include "net/game_connection.h"
@@ -343,8 +347,7 @@ public:
             out.text = game::re_format_time_left(days);
             if (days == 0) out.color = kRed;
         } else if (id == "DepositButton") {
-            const auto& held = c.cursor_coins();
-            out.enabled = c.real_estate().already_owned(r->id) && std::any_of(held.begin(), held.end(), [](auto n) { return n != 0; });
+            out.enabled = c.re_can_deposit();
         } else if (id == "WithdrawButton") out.enabled = balance_sel_ >= 0 && balance_sel_ < static_cast<int>(balance_rows_.size());
         else if (id == "AddMemberButton" || id == "UpkeepCombo") out.enabled = own;
         else if (id == "RemoveMemberButton" || id == "MemberGroupCombo")
@@ -478,12 +481,15 @@ public:
                 ask_transfer(host, c);
             }
         } else if (id == "AddMemberButton") {
+            if (!r) return true;
+            const auto context = c.zone_action_context();
+            const auto estate = r->id;
             UiHost::TextEntry e;
             e.prompt = "Name";
             e.min_chars = 1;
             e.max_chars = 64;
-            e.done = [this, &host](const std::string& name) {
-                if (!host.conn || !yard(host) || name.empty()) return;
+            e.done = [this, &host, context, estate](const std::string& name) {
+                if (name.empty() || !still_on_yard(host, context, estate)) return;
                 net::ReAccess a = access(host);
                 a.members.push_back({name, 1}); // a visitor to start with
                 save(host, a);
@@ -509,6 +515,10 @@ private:
         if (!host.conn) return nullptr;
         return host.conn->real_estate().record(host.conn->real_estate().occupancy().yard);
     }
+    bool still_on_yard(UiHost& host, std::uint64_t context, std::uint32_t estate) {
+        const auto* record = yard(host);
+        return record && record->id == estate && host.conn->zone_action_context() == context;
+    }
     net::ReAccess access(UiHost& host) {
         const net::ReAccess* a = host.conn->real_estate().access(host.conn->real_estate().occupancy().yard);
         return a ? *a : net::ReAccess{};
@@ -526,7 +536,10 @@ private:
     void withdraw(UiHost& host) {
         // SendEscrowFromCursor's second path: the quantity window (max: the balance in that denomination, at most
         // 1e9), then escrow action 1 {currency, coin type (alternate currencies 1), amount}.
-        if (balance_sel_ < 0 || balance_sel_ >= static_cast<int>(balance_rows_.size())) return;
+        const auto* record = yard(host);
+        if (!record || balance_sel_ < 0 || balance_sel_ >= static_cast<int>(balance_rows_.size())) return;
+        const auto context = host.conn->zone_action_context();
+        const auto estate = record->id;
         BalanceRow b = balance_rows_[static_cast<std::size_t>(balance_sel_)];
         std::uint64_t max = b.currency == 0 ? b.total / static_cast<std::uint64_t>(std::pow(10.0, b.coin_type)) : b.total;
         max = std::min<std::uint64_t>(max, 1000000000);
@@ -538,8 +551,8 @@ private:
             q.x = static_cast<std::int32_t>((host.click_rect[0] + host.click_rect[2]) / 2);
             q.y = static_cast<std::int32_t>((host.click_rect[1] + host.click_rect[3]) / 2);
         }
-        open_quantity(host, q, [&host, b](std::int32_t n) {
-            if (host.conn && n > 0)
+        open_quantity(host, q, [this, &host, context, estate, b](std::int32_t n) {
+            if (n > 0 && still_on_yard(host, context, estate))
                 host.conn->re_escrow(net::ReEscrowAction::Withdraw, {{b.currency, b.coin_type, static_cast<std::uint64_t>(n)}});
         });
     }
@@ -574,171 +587,401 @@ public:
 
     void child(UiHost& host, std::string_view id, Child& out) override {
         if (!host.conn) return;
-        const auto& occ = host.conn->real_estate().occupancy();
-        const Row* row = selected();
-        bool busy = host.conn->real_estate().pending();
-        bool any = row && !busy;
-        if (id == "InventoryButton" || id == "InspectButton") out.enabled = any;
-        else if (id == "ClosetButton") out.enabled = any && occ.house != kReNone;
-        else if (id == "ShedButton") out.enabled = any && occ.yard != kReNone;
-        else if (id == "CrateButton") out.enabled = any && occ.crate != kReNone;
-        else if (id == "PlaceButton") out.enabled = false; // placement mode is not built
-        else if (id == "StowButton" || id == "PackButton" || id == "UnpackButton") out.enabled = !busy && occ.yard != kReNone;
+        if (const auto filter = filter_for(id)) {
+            out.checked = (filters_ & *filter) != 0;
+            return;
+        }
+        if (id == "CursorItemLabel") {
+            if (const auto* held = host.conn->inventory().cursor()) out.text = "Held item: " + held->name;
+            return;
+        }
+        out.enabled = item_action_enabled(*host.conn, id, selected(*host.conn));
     }
 
     const ListData* list(UiHost& host, std::string_view id) override {
-        if (!host.conn || id != "ItemList") return nullptr;
-        const auto& m = host.conn->real_estate();
-        const auto& occ = m.occupancy();
-        // A row's section is the estate it was fed under (H 43.139).
-        list_ = make_list({{"", 24}, {"Item", 200}, {"Where", 70}, {"State", 70}});
+        if (!host.conn) return nullptr;
+        const auto& estate = host.conn->real_estate();
+        const auto places = locations(estate.occupancy());
+        if (id == "CapacityList") {
+            capacities_ = make_list({{"Location", 80}, {"Items", 86}, {"Vault", 86}});
+            for (const auto& place : places) {
+                const auto* record = estate.record(place.estate);
+                const auto* definition = record ? estate.definition(record->definition) : nullptr;
+                if (!definition) continue;
+                const auto* summary = estate.summary(place.estate);
+                const auto total = summary ? summary->rows.size() : 0;
+                const auto vault = summary ? static_cast<std::size_t>(std::count_if(
+                    summary->rows.begin(), summary->rows.end(), [](const net::ReItemRow& row) {
+                        return row.item.id != 0 && row.item.placeable_flags() == 0;
+                    })) : 0;
+                ListRow row{{place.label, capacity_text(summary, total, definition->capacity),
+                             capacity_text(summary, vault, definition->vault_capacity)}};
+                row.cell_colors = {std::nullopt, capacity_color(summary, total, definition->capacity),
+                                   capacity_color(summary, vault, definition->vault_capacity)};
+                capacities_.rows.push_back(std::move(row));
+            }
+            return &capacities_;
+        }
+        if (id != "ItemList") return nullptr;
+        list_ = make_list({{"", 24}, {"Item", 200}, {"Where", 70}, {"State", 70}, {"Owner", 110}});
         rows_.clear();
-        auto add = [&](std::uint32_t re, const char* where) {
-            if (re == kReNone) return;
-            const game::ReItemSummary* s = m.summary(re);
-            if (!s) return;
-            for (const auto& r : s->rows) {
-                ListRow row{{"", r.item.name.empty() ? r.name : r.item.name, where, r.placed ? "Placed" : "Stored"}};
+        for (const auto& place : places) {
+            const auto* summary = estate.summary(place.estate);
+            if (!summary || !(filters_ & place.filter)) continue;
+            for (const auto& r : summary->rows) {
+                if (!row_visible(*host.conn, r)) continue;
+                ListRow row{{"", r.item.name.empty() ? r.name : r.item.name, place.label, r.placed ? "Placed" : "Stored",
+                             r.text}};
                 if (host.textures) row.icon = host.textures->item_icon(game::item_icon(r.item));
                 list_.rows.push_back(std::move(row));
-                rows_.push_back({r.re, r.item_id, r.item.serial, r.item});
+                rows_.push_back({place.estate, r.re, r.item_id, r.item.serial});
+                if (selection_ && *selection_ == rows_.back()) list_.selected = static_cast<int>(rows_.size() - 1);
             }
-        };
-        add(occ.yard, "Yard");
-        add(occ.house, "House");
-        add(occ.crate, "Crate");
-        list_.selected = -1;
-        for (std::size_t i = 0; i < rows_.size(); ++i)
-            if (rows_[i].re == sel_re_ && rows_[i].item_id == sel_item_) list_.selected = static_cast<int>(i);
+        }
         return &list_;
     }
+
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
         if (id != "ItemList") return false;
-        if (row < 0 || row >= static_cast<int>(rows_.size())) return true;
-        const Row& r = rows_[static_cast<std::size_t>(row)];
-        sel_re_ = r.re;
-        sel_item_ = r.item_id;
-        // WndNotification 3 on the list: the 0x21ec request with the item's key, ids and the mouse.
-        if (right && host.conn) {
-            ImVec2 mp = ui_mouse_pos();
-            host.conn->re_request_menu(r.key, r.re, r.item_id, static_cast<std::int32_t>(mp.x), static_cast<std::int32_t>(mp.y),
-                                       r.item.id);
+        if (!host.conn || row < 0 || row >= static_cast<int>(rows_.size())) return true;
+        const ItemKey& key = rows_[static_cast<std::size_t>(row)];
+        const net::ReItemRow* r = resolve(*host.conn, key);
+        if (!r) return true;
+        selection_ = key;
+        if (right) {
+            const auto [x, y] = pointer_position();
+            host.conn->re_request_menu(r->item.serial, r->re, r->item_id, x, y, r->item.id);
         }
         return true;
     }
 
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.conn || button != "left") return false;
+        if (const auto filter = filter_for(id)) {
+            filters_ ^= *filter;
+            if (selection_ && !selected(*host.conn)) selection_.reset();
+            return true;
+        }
         auto& c = *host.conn;
-        const auto& occ = c.real_estate().occupancy();
-        const Row* r = selected();
+        if (id == "HelpButton" || id == "TrophiesButton") {
+            c.real_estate_command(id == "HelpButton" ? "overview" : "trophies");
+            return true;
+        }
+        const net::ReItemRow* r = selected(c);
+        const auto enabled = item_action_enabled(c, id, r);
+        if (!enabled) return false;
+        if (!*enabled) return true;
         if (id == "InventoryButton") {
-            if (r) c.re_to_inventory(r->key, r->re, r->item_id);
-        } else if (id == "ClosetButton" || id == "ShedButton" || id == "CrateButton") {
-            // The destination: the container index of the estate the button names (2 house, 3 yard, 6 crate).
-            std::uint32_t dest = id == "ClosetButton" ? 2 : id == "ShedButton" ? 3 : 6;
-            if (r) c.re_to_storage(r->key, r->re, r->item_id, dest);
+            c.re_to_inventory(r->item.serial, r->re, r->item_id);
+        } else if (const auto destination = storage_destination(id); destination != 0) {
+            if (const auto* held = c.inventory().cursor()) store_held_item(host, *held, destination);
+            else c.re_to_storage(r->item.serial, r->re, r->item_id, destination);
+        } else if (id == "LocateButton") {
+            c.find_real_estate_item(r->re, r->item_id);
+        } else if (id == "PlaceButton") {
+            const auto [x, y] = pointer_position();
+            if (c.inventory().cursor()) c.re_place_cursor_item(x, y);
+            else c.re_place_row(r->item.serial, r->re, r->item_id, x, y);
         } else if (id == "InspectButton") {
-            // Type 7's arm: an item the client has shows at once, else 0x58c7 asks for it.
-            if (r && r->item.id != 0 && host.inspect_item) host.inspect_item(r->item);
-            else if (r) c.re_inspect(r->re, r->item_id);
-        } else if (id == "StowButton") {
-            // CRealEstateItemsWnd_DialogResponse 100: 0x6917 (the dialog's own text is not traced: this client's).
-            ask_confirm(host, "Move every placed item into storage?", 0, [&host] { if (host.conn) host.conn->re_store_all(); });
-        } else if (id == "PackButton" || id == "UnpackButton") {
-            // Responses 101 / 102: 0x613d {1 pack, 0 unpack}.
-            bool pack = id == "PackButton";
-            ask_confirm(host, pack ? "Pack the moving crate?" : "Unpack the moving crate?", 0,
-                        [&host, pack] { if (host.conn) host.conn->re_pack_crate(pack); });
-        } else return false;
-        (void)occ;
+            if (r->item.id != 0 && host.inspect_item) host.inspect_item(r->item);
+            else c.re_inspect(r->re, r->item_id);
+        } else {
+            const bool store = id == "StowButton";
+            const bool pack = id == "PackButton";
+            const auto context = c.zone_action_context();
+            const auto occupancy = c.real_estate().occupancy();
+            ask_confirm(host, store ? "Move every placed item into storage?" :
+                        pack ? "Pack the moving crate?" : "Unpack the moving crate?", 0,
+                        [&host, context, occupancy, store, pack] {
+                if (!host.conn || host.conn->zone_action_context() != context) return;
+                const auto& estate = host.conn->real_estate();
+                const auto& current = estate.occupancy();
+                if (estate.pending() || host.conn->placement().active() || current.yard != occupancy.yard ||
+                    (!store && current.crate != occupancy.crate)) return;
+                if (store) host.conn->re_store_all();
+                else host.conn->re_pack_crate(pack);
+            });
+        }
         return true;
     }
 
-    // The menu's rows (exposed for tests): ShowItemContextMenu's, the item's name first.
-    static std::vector<UiHost::MenuRow> menu_rows(UiHost& host, const net::ReMenu& menu) {
-        std::vector<UiHost::MenuRow> rows;
+    static std::vector<UiHost::MenuRow> menu_rows(UiHost& host, const net::ReMenu& menu, ItemsWindow* window = nullptr) {
+        if (!host.conn) return {};
+        using Rows = std::vector<UiHost::MenuRow>;
+        Rows rows;
         UiHost::MenuRow title;
         title.text = menu.name;
         title.rgb = 0x00ff00;
         title.enabled = false;
         rows.push_back(std::move(title));
-        auto text_of = [&](const net::ReMenu::Entry& e) {
-            return e.type == 9 || e.type == 0xa ? host.conn->strings().db_string(e.text, 0x1c) : eqstr(host, e.text);
-        };
-        auto act_of = [&host, menu](const net::ReMenu::Entry& e) { return [&host, menu, e] { choose(host, menu, e); }; };
-        for (const auto& e : menu.entries) {
-            if (menu.restricted && ((e.type == 2 && e.param == 1) || e.type == 3 || e.type == 4 || e.type == 0xb || e.type == 0xe))
+
+        auto action_menu = std::make_shared<const net::ReMenu>(menu);
+        const auto context = host.conn->zone_action_context();
+        std::unordered_map<std::int32_t, std::shared_ptr<Rows>> groups;
+        for (const auto& entry : menu.entries) {
+            if (menu.restricted && ((entry.type == 2 && entry.param == 1) || entry.type == 3 || entry.type == 4 ||
+                                    entry.type == 0xb || entry.type == 0xe))
                 continue;
-            if (e.type == 9) continue; // under its sub-menu
+
+            const bool group = entry.type == 0xa;
+            const bool database_text = group || entry.type == 9;
             UiHost::MenuRow row;
-            row.text = text_of(e);
-            row.enabled = e.type != 0x12 && e.type != 2; // 0x12 disabled; 2 needs placement mode
-            if (e.type == 0xa) {
-                std::vector<UiHost::MenuRow> sub;
-                for (const auto& s : menu.entries)
-                    if (s.type == 9 && s.sub == e.param) {
-                        UiHost::MenuRow r;
-                        r.text = text_of(s);
-                        r.act = act_of(s);
-                        sub.push_back(std::move(r));
-                    }
-                row.submenu = [sub] { return sub; };
-            } else {
-                row.act = act_of(e);
+            row.text = database_text ? host.conn->strings().db_string(entry.text, game::eContextMenu)
+                                     : eqstr(host, entry.text);
+            if (row.text.empty()) row.text = "Item action (" + std::to_string(entry.text) + ")";
+            row.enabled = menu_action_enabled(*host.conn, menu, entry.type);
+
+            // A group can be nested, and a database action can be directly in the item's menu.
+            Rows* target = &rows;
+            if (database_text && entry.sub != -1) {
+                if (const auto parent = groups.find(entry.sub); parent != groups.end())
+                    target = parent->second.get();
             }
-            rows.push_back(std::move(row));
+            if (group) {
+                auto children = std::make_shared<Rows>();
+                row.submenu = [children] { return *children; };
+                groups.insert_or_assign(entry.param, std::move(children));
+            } else if (row.enabled) {
+                row.act = [&host, window, context, action_menu, entry] {
+                    if (!host.conn || host.conn->zone_action_context() != context) return;
+                    choose(host, *action_menu, entry, window);
+                };
+            }
+            target->push_back(std::move(row));
         }
         return rows;
     }
 
-    // The 0x65 + index arm for the entry's type (CRealEstateItemsWnd::WndNotification).
-    static void choose(UiHost& host, const net::ReMenu& m, const net::ReMenu::Entry& e) {
-        if (!host.conn) return;
+    static bool menu_action_enabled(const GameConnection& c, const net::ReMenu& menu, std::int32_t type) {
+        switch (type) {
+        case 2: case 3: case 4: case 5:
+            return !c.real_estate().pending() && !c.placement().active();
+        case 0xc: case 0xd:
+            return menu.spawn_id != 0 && c.world().spawns.contains(menu.spawn_id);
+        case 0x11:
+            return c.re_house_swap_source(menu.re, menu.item).has_value();
+        case 0: case 1: case 7: case 8: case 9: case 0xa: case 0xb: case 0xe: case 0x13:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static void choose(UiHost& host, const net::ReMenu& m, const net::ReMenu::Entry& e, ItemsWindow* window) {
         auto& c = *host.conn;
-        bool busy = c.real_estate().pending();
+        if (!c.in_zone_before_exit() || !menu_action_enabled(c, m, e.type)) return;
         switch (e.type) {
         case 0: c.set_real_estate_window(GameConnection::ReWindow::Manage, !c.real_estate_ui().manage_open); break;
-        case 1: c.re_travel(m.re, m.item); break; // 0x218c {re, item, 0}: a house's door
+        case 1: c.re_travel(m.re, m.item); break;
+        case 2: {
+            const auto [x, y] = pointer_position(std::pair{m.x, m.y});
+            c.re_place_row(m.key, m.re, m.item, x, y, static_cast<std::uint32_t>(e.param));
+            break;
+        }
         case 3:
-            if (!busy) c.re_to_storage(m.key, m.re, m.item, net::re_container_index(c.real_estate().record_type(m.re)));
+            c.re_to_storage(m.key, m.re, m.item, net::re_container_index(c.real_estate().record_type(m.re)));
             break;
-        case 4:
-            if (!busy) c.re_to_inventory(m.key, m.re, m.item);
-            break;
-        case 5:
-            if (!busy) c.re_item_op(net::kOpReMenu5, m.re, m.item, 0);
-            break;
+        case 4: c.re_to_inventory(m.key, m.re, m.item); break;
+        case 5: c.re_item_op(net::kOpReMenu5, m.re, m.item, 0); break;
         case 7: c.re_inspect(m.re, m.item); break;
         case 8: c.re_item_op(net::kOpReMenu8, m.re, m.item, static_cast<std::uint32_t>(e.param)); break;
         case 9: c.re_item_op(net::kOpReMenu9, m.re, m.item, static_cast<std::uint32_t>(e.param)); break;
-        case 0xb: c.set_real_estate_window(GameConnection::ReWindow::Items, !c.real_estate_ui().items_open); break;
+        case 0xb: {
+            const bool open = !c.real_estate_ui().items_open;
+            c.set_real_estate_window(GameConnection::ReWindow::Items, open);
+            if (open && window) window->select_menu_item(host, m);
+            break;
+        }
+        case 0xc: case 0xd: right_click_spawn(c, m.spawn_id, true, true); break;
+        case 0xe:
+            if (host.activate_tip) host.activate_tip(0x4b + kTipForce);
+            break;
+        case 0x11: {
+            const auto source = c.re_house_swap_source(m.re, m.item);
+            if (!source) break;
+            const std::string prompt = c.strings().has(5337) ? eqstr(host, 5337)
+                : "Swap the placed house with this house? Its items will be moved into storage in the replacement house.";
+            ask_confirm(host, prompt, 30000,
+                        [&host, context = c.zone_action_context(), source = *source, re = m.re, item = m.item] {
+                if (host.conn && host.conn->zone_action_context() == context)
+                    host.conn->re_swap_houses(source, re, item);
+            });
+            break;
+        }
         case 0x13: c.re_item_op(net::kOpReMenu13, m.re, m.item, static_cast<std::uint32_t>(e.param)); break;
-        // 2 (placement), 0xc / 0xd (the item's spawn as target), 0xe (window 0x4b) and 0x11 (dialog 0x67, eqstr
-        // 0x14d9) are not built.
         default: break;
         }
     }
 
+
 private:
-    struct Row {
-        std::uint32_t re = 0, item_id = 0;
-        std::string key;
-        net::Item item;
-    };
-    const Row* selected() const {
-        for (const auto& r : rows_)
-            if (r.re == sel_re_ && r.item_id == sel_item_) return &r;
-        return nullptr;
-    }
-    static void open_menu(UiHost& host, const net::ReMenu& menu) {
-        // Pops up at the point the request sent (+0x2f0 / +0x2f4).
-        host.open_menu(static_cast<float>(menu.x), static_cast<float>(menu.y), menu_rows(host, menu));
+    using PointerPosition = std::pair<std::int32_t, std::int32_t>;
+
+    static PointerPosition pointer_position(std::optional<PointerPosition> fallback = std::nullopt) {
+        const ImVec2 mouse = ui_mouse_pos();
+        if (ui_mouse_pos_valid(&mouse))
+            return {saturate_cast<std::int32_t>(mouse.x), saturate_cast<std::int32_t>(mouse.y)};
+        if (fallback) return *fallback;
+        const ImVec2 display = ui_display_size();
+        return {saturate_cast<std::int32_t>(display.x * 0.5f), saturate_cast<std::int32_t>(display.y * 0.5f)};
     }
 
-    ListData list_;
-    std::vector<Row> rows_;
-    std::uint32_t sel_re_ = kReNone, sel_item_ = kReNone;
+    enum ItemFilter : unsigned {
+        Yard = 1u << 0, House = 1u << 1, Crate = 1u << 2, Stored = 1u << 3,
+        Placed = 1u << 4, Placeable = 1u << 5, Vault = 1u << 6, Owned = 1u << 7, Unowned = 1u << 8,
+    };
+
+    struct ItemKey {
+        std::uint32_t summary, re, item;
+        std::string serial;
+        bool operator==(const ItemKey&) const = default;
+    };
+
+    struct Location {
+        std::uint32_t estate;
+        const char* label;
+        ItemFilter filter;
+    };
+
+    static std::array<Location, 3> locations(const game::ReOccupancy& occ) {
+        return {{{occ.yard, "Yard", Yard}, {occ.house, "House", House}, {occ.crate, "Crate", Crate}}};
+    }
+
+    static std::optional<ItemFilter> filter_for(std::string_view id) {
+        static constexpr std::pair<std::string_view, ItemFilter> filters[] = {
+            {"ShowYard", Yard}, {"ShowHouse", House}, {"ShowCrate", Crate}, {"ShowStored", Stored},
+            {"ShowPlaced", Placed}, {"ShowPlaceable", Placeable}, {"ShowVault", Vault},
+            {"ShowOwned", Owned}, {"ShowUnowned", Unowned},
+        };
+        for (const auto& [name, filter] : filters)
+            if (id == name) return filter;
+        return std::nullopt;
+    }
+
+    static unsigned row_filters(const GameConnection& c, const net::ReItemRow& row) {
+        const bool owned = !row.text.empty() && iequals(row.text, c.character_name());
+        unsigned filters = (row.placed ? Placed : Stored) | (owned ? Owned : Unowned);
+        if (row.item.id != 0) filters |= row.item.placeable_flags() != 0 ? Placeable : Vault;
+        return filters;
+    }
+
+    bool row_visible(const GameConnection& c, const net::ReItemRow& row) const {
+        const unsigned required = row_filters(c, row);
+        return (filters_ & required) == required;
+    }
+
+    const net::ReItemRow* resolve(const GameConnection& c, const ItemKey& key) const {
+        const auto& estate = c.real_estate();
+        for (const auto& place : locations(estate.occupancy())) {
+            if (place.estate != key.summary || !(filters_ & place.filter)) continue;
+            const auto* summary = estate.summary(place.estate);
+            if (!summary) return nullptr;
+            const auto row = std::find_if(summary->rows.begin(), summary->rows.end(), [&](const net::ReItemRow& candidate) {
+                return candidate.re == key.re && candidate.item_id == key.item && candidate.item.serial == key.serial;
+            });
+            return row != summary->rows.end() && row_visible(c, *row) ? &*row : nullptr;
+        }
+        return nullptr;
+    }
+
+    const net::ReItemRow* selected(const GameConnection& c) const {
+        return selection_ ? resolve(c, *selection_) : nullptr;
+    }
+
+    void select_menu_item(UiHost& host, const net::ReMenu& menu) {
+        if (!host.conn) return;
+        const auto& estate = host.conn->real_estate();
+        selection_.reset();
+        for (const auto& place : locations(estate.occupancy())) {
+            const auto* summary = estate.summary(place.estate);
+            if (!summary) continue;
+            for (const auto& row : summary->rows) {
+                if (row.re != menu.re || row.item_id != menu.item) continue;
+                filters_ |= place.filter | row_filters(*host.conn, row);
+                selection_ = ItemKey{place.estate, row.re, row.item_id, row.item.serial};
+                return;
+            }
+        }
+    }
+
+    static std::uint32_t storage_destination(std::string_view id) {
+        if (id == "ClosetButton") return 2;
+        if (id == "ShedButton") return 3;
+        if (id == "CrateButton") return 6;
+        return 0;
+    }
+
+    static std::uint32_t storage_estate(const game::ReOccupancy& occ, std::uint32_t destination) {
+        if (destination == 2) return occ.house;
+        if (destination == 3) return occ.yard;
+        return occ.crate;
+    }
+
+    static void store_held_item(UiHost& host, const net::Item& held, std::uint32_t destination) {
+        auto& c = *host.conn;
+        if (!held.stackable() || held.stack_count <= 1) {
+            c.re_store_cursor(destination);
+            return;
+        }
+        const auto zone = c.zone_action_context();
+        const auto placement = c.inventory().cursor_placement();
+        const auto estate = storage_estate(c.real_estate().occupancy(), destination);
+        game::QuantityOpen quantity;
+        quantity.max = quantity.start = static_cast<std::int32_t>(
+            std::min<std::uint32_t>(held.stack_count, std::numeric_limits<std::int32_t>::max()));
+        if (host.click_rect[0] >= 0) {
+            quantity.x = static_cast<std::int32_t>((host.click_rect[0] + host.click_rect[2]) / 2);
+            quantity.y = static_cast<std::int32_t>((host.click_rect[1] + host.click_rect[3]) / 2);
+        }
+        open_quantity(host, quantity, [&host, zone, placement, estate, destination](std::int32_t amount) {
+            if (!host.conn || amount <= 0 || host.conn->zone_action_context() != zone ||
+                host.conn->inventory().cursor_placement() != placement ||
+                storage_estate(host.conn->real_estate().occupancy(), destination) != estate) return;
+            host.conn->re_store_cursor(destination, static_cast<std::uint32_t>(amount));
+        });
+    }
+
+    static std::optional<bool> item_action_enabled(const GameConnection& c, std::string_view id,
+                                                   const net::ReItemRow* row) {
+        const auto& estate = c.real_estate();
+        const auto& occ = estate.occupancy();
+        const bool ready = !estate.pending() && !c.placement().active();
+        const auto* held = c.inventory().cursor();
+        if (const auto destination = storage_destination(id); destination != 0) {
+            if (held) return ready && c.re_can_store_cursor(destination);
+            const auto target = storage_estate(occ, destination);
+            return row && ready && target != kReNone && (row->re != target || row->placed);
+        }
+        if (id == "InspectButton") return row != nullptr;
+        if (id == "LocateButton") return row && row->placed && c.can_find_real_estate_item(row->re);
+        if (id == "InventoryButton") return row && ready;
+        if (id == "PlaceButton") {
+            if (held) return ready && occ.current != kReNone && held->placeable_flags() != 0;
+            return row && ready && !row->placed && row->item.placeable_flags() != 0;
+        }
+        if (id == "StowButton") return ready && occ.yard != kReNone;
+        if (id == "PackButton" || id == "UnpackButton") return ready && occ.yard != kReNone && occ.crate != kReNone;
+        return std::nullopt;
+    }
+
+    static std::string capacity_text(const game::ReItemSummary* summary, std::size_t used, std::int32_t maximum) {
+        return (summary ? std::to_string(used) : "?") + " / " +
+               (maximum >= 0 ? std::to_string(maximum) : "Unlimited");
+    }
+
+    static std::optional<Rgb> capacity_color(const game::ReItemSummary* summary, std::size_t used, std::int32_t maximum) {
+        return summary && maximum > 0 && used >= static_cast<std::size_t>(maximum) ? std::optional(kRed) : std::nullopt;
+    }
+
+    void open_menu(UiHost& host, const net::ReMenu& menu) {
+        host.open_menu(static_cast<float>(menu.x), static_cast<float>(menu.y), menu_rows(host, menu, this));
+    }
+
+    ListData list_, capacities_;
+    std::vector<ItemKey> rows_;
+    std::optional<ItemKey> selection_;
+    static constexpr unsigned kAllFilters = Yard | House | Crate | Stored | Placed | Placeable | Vault | Owned | Unowned;
+    unsigned filters_ = kAllFilters;
 };
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -336,6 +336,30 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
         }
         break;
     case Screen::InGame: {
+        if (const auto& placement = conn_->placement(); placement.active()) {
+            const auto mode = static_cast<game::PlaceMode>(placement.mode());
+            const bool allowed = placement.code() == 0;
+            const char* name = mode == game::PlaceMode::Wall ? "Wall" : mode == game::PlaceMode::Free ? "Free" :
+                               mode == game::PlaceMode::Collision ? "Collision" : "Cursor";
+            ImGui::SetNextWindowPos(ImVec2(view_area_.x + view_area_.w * 0.5f, view_area_.y + 14.0f),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+            ImGui::SetNextWindowBgAlpha(0.75f);
+            constexpr auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+            if (ImGui::Begin("##HousingPlacement", nullptr, flags)) {
+                ImGui::TextColored(allowed ? ImVec4(0.36f, 1.0f, 0.5f, 1.0f) : ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
+                                   "%s placement | %s", name, allowed ? "Ready" : "Blocked");
+                if (gamepad_ && gamepad_->active() && gamepad_->mode() == PadMode::Cursor) {
+                    ImGui::TextUnformatted("A place   B cancel   D-pad Up mode   LB/RB rotate");
+                    if (mode == game::PlaceMode::Free) ImGui::TextUnformatted("Right stick adjusts height");
+                } else {
+                    ImGui::TextUnformatted("Click to place   Esc cancel   Ctrl rotate   Alt resize");
+                    if (mode == game::PlaceMode::Free) ImGui::TextUnformatted("Mouse wheel adjusts height");
+                }
+            }
+            ImGui::End();
+        }
         const auto& world = conn_->world();
         auto& hud = game_view_.hud;
         hud.zone = conn_->zone_display_name();

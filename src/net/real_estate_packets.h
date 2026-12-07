@@ -163,26 +163,26 @@ struct ReAccessMessage {
 std::optional<ReAccessMessage> decode_re_access(const AppPacket& p);
 AppPacket encode(std::uint16_t op, const ReAccessMessage& v); // server direction, for tests
 
-// One item row (0x3c; 0x5abd20): u32 re, u32 item; u8 placed, u32 f04; 7 × u32 counters; str, str name; then the
-// item serialized as in OP_ItemPacket after its type (ItemClient::CreateItemClient).
+// One item row: u32 estate, u32 item, u8 placed, u32 f04, seven 32-bit placement fields, then the
+// owner's name and item label as length-prefixed strings, followed by the serialized item.
 struct ReItemRow {
     std::uint32_t re = 0, item_id = 0;
     bool placed = false;
     std::uint32_t f04 = 0;
-    std::array<std::uint32_t, 7> counters{}; // [1] vault used, [2] pets used, [6] total used
+    std::array<std::uint32_t, 7> counters{}; // Preserved as raw placement fields.
     std::string text, name;
     Item item;
 };
 ReItemRow read_re_item_row(ByteReader& r);
 void write_re_item_row(ByteWriter& w, const ReItemRow& v);
-// 0x087f: u32 re, str name, u32 n, rows. 0x1cef: the same without the name. 0x1097: u32 re, then a summary update
-// (0x5ab4b0, not decoded: kept raw). 0x2cf7: u32 re, one row.
+// 0x087f: u32 re, str name, u32 n, rows. 0x1cef: the same without the name.
+// 0x1097 replaces a known row, and 0x2cf7 adds one. Both carry u32 re followed by one row.
 struct ReItemList {
     std::uint32_t re = 0;
     std::optional<std::string> name;
     std::vector<ReItemRow> rows;
 };
-std::optional<ReItemList> decode_re_item_list(const AppPacket& p); // 0x087f / 0x1cef / 0x2cf7
+std::optional<ReItemList> decode_re_item_list(const AppPacket& p);
 AppPacket encode(std::uint16_t op, const ReItemList& v);           // server direction, for tests
 // 0x1967: u32 re, then the new name (NUL-terminated at +4).
 struct ReRename {
@@ -257,7 +257,7 @@ struct ReEscrow {
     std::uint8_t b = 0;
     std::uint32_t c = 0;
     struct Entry {
-        std::uint32_t currency = 0, coin_type = 0;
+        std::uint32_t currency = 0, coin_type = 0; // In a token deposit, coin_type carries the currency's sub-ID.
         std::uint64_t amount = 0;
     };
     std::vector<Entry> entries;
@@ -293,7 +293,7 @@ struct RePlacedItem {
     float scale = 1, heading = 0, pitch = 0, roll = 0;
     glm::vec3 server_pos{0.0f}; // +0x8c..+0x94 as sent: the actor's position, world x, y, z (game::placed_world_position)
     bool no_collision = false, wall_only = false, no_free_mode = false;
-    std::uint32_t wall_allowed = 0;
+    std::uint32_t wall_allowed = 0; // 1 wall, 2 ceiling
     std::array<std::uint32_t, 7> tail{};
 };
 RePlacedItem read_re_placed_item(ByteReader& r);
@@ -311,27 +311,27 @@ struct ReArea {
 std::optional<std::vector<ReArea>> decode_re_areas(const AppPacket& p);
 AppPacket encode(const std::vector<ReArea>& v); // server direction, for tests
 
-// 0x21ea: u32 spawn id, cstr guid at +4 (16 characters), +0x18 → spawn +0x198, +0x1c → spawn +0x420.
+// 0x21ea: u32 spawn id, a 16-character GUID at +4, estate and item IDs at +0x18 and +0x1c.
 struct ReNpcItem {
     std::uint32_t spawn_id = 0;
     std::string guid;
-    std::uint32_t f18 = 0, f1c = 0;
+    std::uint32_t re = 0, item = 0;
 };
 std::optional<ReNpcItem> decode_re_npc_item(const AppPacket& p);
 
 // 0x21ec (768 bytes both ways). The request (0x542a90, from the items window's right click on a row): char[18]
 // key (the item's 16-digit serial) at +0, a slot {-1, -1, 0xffff} at +0x14, +0x20 re, +0x24 item, +0x28 0, the name
-// zeroed, 40 entries 0xff-filled, u8 1 at +0x2ec, the mouse's x, y at +0x2f0 / +0x2f4, the item's +0xec at +0x2f8.
-// The reply (CRealEstateItemsWnd_ShowItemContextMenu @0x7375f0): the same, +0x2c cstr name, 40 entries at +0x6c +
-// 0x10 i {i32 type (-1 unused), i32 parameter, u32 text (an eqstr; types 9 and 0xa a dbstr of kind 0x1c), i32 the
-// sub-menu's parameter}; with +0x2ec set types 3, 4, 0xb, 0xe and type 2 with parameter 1 are left out. A chosen
-// entry's type picks what the window does (CRealEstateItemsWnd::WndNotification's 0x65 + index arms).
+// zeroed, 40 entries 0xff-filled, u8 1 at +0x2ec, the mouse's x, y at +0x2f0 / +0x2f4, the item definition ID at +0x2f8.
+// The reply includes the spawned NPC's ID at +0x28, cstr name at +0x2c and 40 entries at +0x6c.
+// Each entry contains {i32 type (-1 unused), i32 parameter, u32 text ID, i32 parent group (-1 at the root)}.
+// Types 9 and 0xa use database strings of kind 28. A type 0xa entry's parameter names its group.
+// The list-view filter at +0x2ec leaves out types 3, 4, 0xb, 0xe and type 2 with parameter 1.
 // A right click in the world (CEverQuest::RMouseUp on a placed object or a real estate NPC item) calls the same
 // builder with the empty key (sixteen '0'), +0x2ec 0 and +0x2f8 -1.
 inline constexpr std::size_t kReMenuSize = 768;
 struct ReMenu {
     std::string key, name;
-    std::uint32_t re = 0, item = 0;
+    std::uint32_t re = 0, item = 0, spawn_id = 0;
     struct Entry {
         int index = 0; // 0..39: the menu id is 0x65 + index
         std::int32_t type = -1, param = 0;
@@ -353,6 +353,9 @@ AppPacket encode_re_menu_request(std::uint32_t re, std::uint32_t item, std::int3
 inline constexpr std::uint16_t kOpReMenu8 = 0x050c, kOpReMenu9 = 0x51e3, kOpReMenu13 = 0x64a3, kOpReMenu5 = 0x7ad1;
 AppPacket encode_re_item_op(std::uint16_t op, std::uint32_t re, std::uint32_t item, std::uint32_t param);
 AppPacket encode_re_menu5(std::uint32_t re, std::uint32_t item);
+inline constexpr std::uint16_t kOpReSwapHouses = 0x21ba;
+AppPacket encode_re_swap_houses(std::uint32_t placed_re, std::uint32_t placed_item,
+                               std::uint32_t replacement_re, std::uint32_t replacement_item);
 
 // 0x58c7 (S→C): an item to inspect, serialized as in OP_ItemPacket after its type.
 std::optional<Item> decode_re_inspect(const AppPacket& p);
@@ -382,6 +385,7 @@ AppPacket encode_re_access_save(std::uint32_t re, const ReAccess& access);
 // +0, a slot {-1, -1, 0xffff} at +0x14, +0x20 re, +0x24 item, +0x28 0, and for storage the destination at +0x2c: the
 // container index of the estate's type (0x7f5ec0: 2 a house (closet), 3 a plot (shed), 6 a crate). 48 / 44 bytes.
 AppPacket encode_re_to_storage(std::string_view key, std::uint32_t re, std::uint32_t item, std::uint32_t destination);
+AppPacket encode_re_store_cursor(std::string_view key, std::uint32_t destination, std::uint32_t quantity);
 AppPacket encode_re_to_inventory(std::string_view key, std::uint32_t re, std::uint32_t item);
 // 0x7f5ec0: an estate type's container index (the storage destinations).
 std::uint32_t re_container_index(ReType type);
@@ -398,11 +402,13 @@ inline constexpr std::int16_t kReCursorSlot = 33;
 // 0x626e (C→S, 60 bytes; 0x5424d0's defaults, then CEverQuest::LMouseUp with a placeable item on the cursor or
 // the items window's Place): +0x00 the item's serial (16 characters + u16), +0x14 the item index (the cursor: {0,
 // 33, -1, -1}), +0x20 re, +0x24 item (an item already placed: its row's ids, the index left at -1s; else -1, -1),
-// +0x28 0, +0x2c 1, +0x30 u8 1, +0x34 / +0x38 the mouse's screen x, y.
+// +0x28 0, +0x2c placement operation (1 by default or the item menu's parameter), +0x30 u8 1,
+// +0x34 / +0x38 the mouse's screen x, y.
 struct RePlaceRequest {
     std::string key = "0000000000000000";
     ReItemIndex index;
     std::uint32_t re = 0xffffffffu, item = 0xffffffffu;
+    std::uint32_t operation = 1;
     std::int32_t x = 0, y = 0;
 };
 AppPacket encode(const RePlaceRequest& v);

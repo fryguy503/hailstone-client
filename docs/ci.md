@@ -134,8 +134,8 @@ Each fix left behaviour unchanged; they explain rules in AGENTS.md.
 | MSVC under Wine | Recorded vectors CSpellBookWnd::GetSpellMemTicksLeft: `calc_dex() + calc_int()` called INT first | the calls as separate statements, in the original's order; the other query calls an operator or argument list ordered too |
 | MSVC under Wine | "http_get: cancelled ends a transfer stalled waiting for the answer" takes about 21 s (note 2) | not a client fault (note 2) |
 | MSVC under Wine | The build stops for good at `hailstone_engine.lib` (note 3) | `CMAKE_NINJA_FORCE_RESPONSE_FILE` when building for Windows on another host: the objects go in a response file |
-| MSVC under Wine (the release containers) | Now and then a large build stops with an internal compiler error (C1001, in `p0io.c`) and LNK1104 on an object, at a different file each time; the same build carried on passes | not a client fault; it came with 20 jobs, not with build.sh's default 8. `tools/nightly.sh` builds Windows with 8 and tries a failed package build once more |
-| MSVC under Wine | Now and then a compile stops with C1083, "Cannot open include file", on a header that is there (`game/swept_sphere.h`, `nav/nav_control.h`), a different one each time; the same build carried on passes | Wine bug [55200](https://bugs.winehq.org/show_bug.cgi?id=55200): cl.exe can miss a header in a folder named `-I/path` but not `-Iz:/path`. msvc-wine's wrapper writes `z:` into the command line only; `tools/docker/msvc_launcher.sh`, the compiler launcher `msvc_build.sh` sets, writes it into the response files too |
+| MSVC under Wine (the release containers) | Now and then a large build stops with an internal compiler error (C1001, in `p0io.c`) and LNK1104 on an object, at a different file each time; the same build carried on passes | not a client fault; it came with 20 jobs, not with build.sh's default 8, and still comes at 8 (LNK1104 on 2026-12-06, on objects an earlier run built). `tools/docker/msvc_launcher.sh`, which runs every compile, link and static library (`msvc_lib.sh`) of `msvc_build.sh`, runs a command that stopped so up to 3 times in all; `tools/nightly.sh` also builds Windows with 8 and tries a failed package build once more |
+| MSVC under Wine | Now and then a compile stops with C1083, "Cannot open include file", on a header that is there (`game/swept_sphere.h`, `nav/nav_control.h`), a different one each time; the same build carried on passes | Wine bug [55200](https://bugs.winehq.org/show_bug.cgi?id=55200): cl.exe can miss a header in a folder named `-I/path` but not `-Iz:/path`. msvc-wine's wrapper writes `z:` into the command line only; `tools/docker/msvc_launcher.sh`, the compiler launcher `msvc_build.sh` sets, writes it into the response files too. It came again on an STL header (`format`, 2026-12-06), which cl.exe finds through `INCLUDE`, already `z:` paths, so `z:` is not the whole story: the launcher also runs a compile that stopped with C1083 up to 3 times in all |
 | MSVC under Wine (the release containers) | Once, compiles hung for good: the 2026-12-02 nightly waited 40 hours on three cl.exe, and the next night's never started | not a client fault. `msvc_build.sh` stops a build still going after `BUILD_TIMEOUT` (default 2h; a clean build takes 10 to 25 minutes); its container goes with it, and the nightly tries once more |
 | MSVC under Wine | 33 shared-cache, mapped-archive and animation tests: the cache never mapped (note 4) | `platform/shared_file.cpp` accepts a LocalSystem entry beside the user's (note 4) |
 | Linux, Windows | CI set-up only (SDL3 dev packages; the glslang asset name and executable name) | see the workflow |
@@ -442,6 +442,11 @@ WINEDEBUG=-all EQ_GAME_DIR= HAILSTONE_TEST_TRACE=1 wine build-msvc/hailstone_tes
 - The folders the build reads must be mounted at the same path: a worktree's dependency sources through
   `FETCHCONTENT_SOURCE_DIR_*`, a symlinked plugin clone.
 - Under Wine a fast fail shows as doctest's "test case CRASHED: SIGSEGV", with the case named.
+- Under Wine a tool now and then fails to open a file that is there (C1083 on a header, LNK1104 on an object, C1001
+  in `p0io.c`; "Problems the first runs showed" above). `msvc_launcher.sh` runs such a command again, up to
+  `MSVC_LAUNCHER_TRIES` times in all (default 3), with a `msvc_launcher:` line on stderr for each; any other
+  failure stops the build at once. `tests/test_msvc_launcher.py` checks it against a stand-in compiler (CI's checks
+  run it).
 
 This is the build the Windows release is made from (docs/updater.md "Making a release").
 
@@ -513,14 +518,17 @@ needs git, rsync and rootless podman, nothing else.
   fail only under Wine:
   - the browser tests (Chromium does not run under Wine);
   - "cancelled ends a transfer stalled waiting for the answer" (above);
-  - "allow_url refuses an empty..." (Wine's WinHTTP reports another address to the check);
-  - "File time" and "Story window: a page's href links..." (MSVC's `clock_cast` from a file time needs Windows'
-    `icu.dll`, which every Windows the client supports has).
+  - "allow_url refuses an empty..." (Wine's WinHTTP reports another address to the check).
 
-  Run them on Windows by hand when a change touches the browser, `web/` or file times, and for a release.
+  Run them on Windows by hand when a change touches the browser or `web/`, and for a release.
+- A file's time is turned into calendar time without MSVC's `clock_cast` (`core/file_time.h`): it goes through
+  `utc_clock`, whose leap second table loads `icu.dll`, and under the image's Wine 9, which has none, `lfs.attributes`,
+  `lfs.touch`, bug reports and the story window's links threw "Module not found". The fixed offset from FILETIME's
+  1601 epoch is what Windows' own conversions use.
 - Under Wine, `create_symlink` reports success but makes something `is_symlink` does not take for a link, so the
-  tests of links that escape a folder (shared files, UI packs, UI data) skip their link checks there, as they do on
-  a Windows that cannot make links (no Developer Mode). Only a run on Windows with links allowed checks them.
+  tests of links that escape a folder (shared files, UI packs, UI data, character import) skip their link checks
+  there, as they do on a Windows that cannot make links (no Developer Mode). Only a run on Windows with links allowed
+  checks them.
 - The script does not register QEMU for linux-arm64, since that changes the host's kernel settings. It prints the
   pinned `tonistiigi/binfmt` command to run once per boot.
 - macOS is not built here: Apple's compiler and SDK run only on a Mac ("macOS arm64" below).

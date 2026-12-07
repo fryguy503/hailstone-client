@@ -658,3 +658,92 @@ TEST_CASE("UCS mail integration authenticates, switches boxes, reads and deletes
     CHECK(rig.conn.social().friends.empty());
     CHECK(rig.conn.social().ignored.empty());
 }
+
+TEST_CASE("UCS mail count chat acknowledges an explicit check once and stays quiet for background replies") {
+    ManualClock clock;
+    clock.hold();
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config), options);
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app) << "4538 Empty mailbox %1.\n"
+                                                               << "4539 One message in mailbox %1.\n"
+                                                               << "4547 Incoming mail from %1: %2\n";
+    rig.conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return !rig.server.ucs_log.empty(); }));
+    rig.server.ucs.send_reliable(mailbox_reply());
+    REQUIRE(rig.until([&] { return rig.conn.chat_server_connected() && rig.conn.mail().mailboxes.size() == 2; }));
+
+    const auto send_count = [&](std::string_view box, std::string_view count) {
+        rig.server.ucs.send_reliable(strings(0x0d, {box, "25015275", "1", count}));
+    };
+    const auto flush_ucs = [&](std::string_view marker) {
+        rig.server.ucs.send_reliable(strings(0x02, {marker}));
+        return rig.until([&] {
+            const auto channels = rig.conn.chat_channels();
+            return channels.size() == 1 && channels.front() == marker;
+        });
+    };
+    const auto empty_lines = [](const std::vector<ChatEvent>& lines) {
+        return std::count_if(lines.begin(), lines.end(),
+                             [](const ChatEvent& event) { return event.text == "Empty mailbox Hero."; });
+    };
+
+    rig.conn.mail_open();
+    rig.server.ucs.send_reliable(strings(0x14, {"0"}));
+    const auto native_request = strings(0x02, {";getheaders", ""});
+    REQUIRE(rig.until([&] {
+        return std::any_of(rig.server.ucs_log.begin(), rig.server.ucs_log.end(), [&](const AppPacket& packet) {
+            return packet.opcode == native_request.opcode && packet.data == native_request.data;
+        });
+    }));
+    rig.chat();
+    send_count("1", "0");
+    send_count("0", "0");
+    send_count("0", "0");
+    REQUIRE(flush_ucs("after_open"));
+    CHECK(empty_lines(rig.chat()) == 1);
+
+    REQUIRE(rig.conn.mail().window_open);
+    send_count("0", "0");
+    send_count("0", "0");
+    send_count("0", "1");
+    rig.server.ucs.send_reliable(
+        strings(0x0e, {"0", "25015275", "0", "42", "1700000000", "3", "SOE.EQ.test.Friend", "Stored"}));
+    REQUIRE(flush_ucs("after_background"));
+    const auto background = rig.chat();
+    CHECK(empty_lines(background) == 0);
+    CHECK_FALSE(has_line(background, "One message in mailbox Hero."));
+    CHECK(rig.conn.mail().expected == 1);
+    CHECK(rig.conn.mail().headers.contains(42));
+
+    rig.conn.set_client_option_for_session(game::ClientOption::NewMailNotify, 1);
+    rig.server.ucs.send_reliable(strings(0x10, {"0", "43", "1700000001", "1", "SOE.EQ.test.Friend", "Fresh"}));
+    REQUIRE(flush_ucs("after_new_mail"));
+    CHECK(has_line(rig.chat(), "Incoming mail from Friend: Fresh"));
+    CHECK(rig.conn.mail().unread);
+
+    const auto raw_requests = [&] {
+        return std::count_if(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const AppPacket& packet) {
+            if (from_wire(packet.opcode) != Op::ChannelMessage) return false;
+            const auto command = decode_channel_message(packet);
+            return command && command->channel == 20 && command->message == "[GeThEaDeRs";
+        });
+    };
+    rig.conn.mail_close();
+    rig.conn.send_command("/chat GeThEaDeRs");
+    REQUIRE(rig.until([&] { return raw_requests() == 1; }));
+    send_count("0", "0");
+    send_count("0", "0");
+    REQUIRE(flush_ucs("after_raw"));
+    CHECK(empty_lines(rig.chat()) == 1);
+
+    rig.conn.send_command("/chat GeThEaDeRs");
+    REQUIRE(rig.until([&] { return raw_requests() == 2; }));
+    clock.advance(30s + 1ms);
+    send_count("0", "0");
+    REQUIRE(flush_ucs("after_timeout"));
+    CHECK(empty_lines(rig.chat()) == 0);
+}

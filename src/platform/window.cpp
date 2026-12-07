@@ -598,8 +598,12 @@ void Window::move_pad_pointer(float dx, float dy, float wheel) {
     if (!pointer_.active) return;
     int w = 0, h = 0;
     SDL_GetWindowSize(window_, &w, &h);
-    pointer_.x = std::clamp(pointer_.x + dx, 0.0f, static_cast<float>(std::max(w - 1, 0)));
-    pointer_.y = std::clamp(pointer_.y + dy, 0.0f, static_cast<float>(std::max(h - 1, 0)));
+    const float x = std::clamp(pointer_.x + dx, 0.0f, static_cast<float>(std::max(w - 1, 0)));
+    const float y = std::clamp(pointer_.y + dy, 0.0f, static_cast<float>(std::max(h - 1, 0)));
+    input_.mouse_dx += x - pointer_.x;
+    input_.mouse_dy += y - pointer_.y;
+    pointer_.x = x;
+    pointer_.y = y;
     pointer_.wheel += wheel;
     input_.wheel += wheel;
     if (!input_.left_clicked) {

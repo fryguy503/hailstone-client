@@ -9,6 +9,7 @@
 #include <limits>
 #include <cstdlib>
 #include <format>
+#include <utility>
 
 #include "core/log.h"
 #include "net/chat_server.h"
@@ -17,6 +18,8 @@
 namespace hailstone::net {
 
 namespace {
+
+constexpr std::int64_t kMailCountReplyMs = 30000;
 
 std::optional<std::uint32_t> to_u32(const std::string& s) {
     std::uint32_t value = 0;
@@ -73,9 +76,14 @@ void GameConnection::mail_select_mailbox(int index) {
     mail_send_command(std::format("[selectmailbox {}", index));
 }
 
+void GameConnection::expect_mail_count_notice() {
+    pending_mail_count_notice_ = PendingMailCountNotice{mail_.current, session_now_ms() + kMailCountReplyMs};
+}
+
 void GameConnection::mail_request_headers() {
     // MailMgr_RequestHeaders @0x46c010: the headers are dropped, "[getheaders".
     if (!mail_send_command("[getheaders")) return;
+    expect_mail_count_notice();
     mail_.headers.clear();
     mail_.expected = -1;
     mail_.unread = false;
@@ -161,6 +169,7 @@ void GameConnection::handle_mail_event(const ChatServerEvent& e) {
     };
     switch (e.kind) {
     case K::Disconnected:
+        pending_mail_count_notice_.reset();
         mail_.mailboxes.clear();
         mail_.current = 0;
         mail_.headers.clear();
@@ -174,6 +183,7 @@ void GameConnection::handle_mail_event(const ChatServerEvent& e) {
         // options window syncs the mail page (COptionsWnd::sub_00700dc0, at the UI's creation, when the chat
         // service is there); here when the mail login is answered, the first moment the chat service takes commands.
         if (!e.accepted) break;
+        pending_mail_count_notice_.reset();
         mail_.mailboxes = f;
         mail_.current = 0;
         mail_.headers.clear();
@@ -206,12 +216,14 @@ void GameConnection::handle_mail_event(const ChatServerEvent& e) {
         int box = static_cast<int>(*box_value);
         bool ok = f[2] != "0";
         auto count = static_cast<std::int32_t>(*count_value);
-        if (!ok) {
-            system(4541, {box_name(box)});
-            break;
-        }
-        mail_.expected = count;
-        if (count == 0) system(4538, {box_name(box)});
+        if (ok) mail_.expected = count;
+
+        // UCS can push the same count packet during a background refresh. With no request ID,
+        // only the first current-mailbox count after a recent explicit request gets a chat line.
+        auto notice = std::exchange(pending_mail_count_notice_, std::nullopt);
+        if (!notice || notice->mailbox != box || session_now_ms() >= notice->expires_ms) break;
+        if (!ok) system(4541, {box_name(box)});
+        else if (count == 0) system(4538, {box_name(box)});
         else if (count == 1) system(4539, {box_name(box)});
         else system(4540, {box_name(box), std::to_string(count)});
         break;

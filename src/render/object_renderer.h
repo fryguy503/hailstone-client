@@ -41,6 +41,7 @@ public:
     // the equipment archives for item models).
     using FileReader = std::function<std::optional<std::vector<std::byte>>(std::string_view)>;
 
+    enum class PlacementPreview : std::uint8_t { None, Allowed, Blocked };
     struct Instance {
         int model = -1;
         glm::mat4 transform{1.0f};
@@ -48,6 +49,7 @@ public:
         // the temporal upscaler: its transform a frame ago is drawn beside this one. 0: none kept (it moves with the
         // camera only).
         std::uint64_t motion_key = 0;
+        PlacementPreview placement_preview = PlacementPreview::None;
     };
     // A motion key for item `id` of a kind of thing (`kind` 1..15, the caller's own numbering).
     static constexpr std::uint64_t make_motion_key(std::uint32_t kind, std::uint64_t id) {
@@ -131,6 +133,7 @@ private:
         std::uint32_t instance = 0;
         BoundingSphere bounds; // world
         glm::mat4 transform{1.0f};
+        PlacementPreview placement_preview = PlacementPreview::None;
     };
 
     // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), 0 = none.

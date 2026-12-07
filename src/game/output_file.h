@@ -21,6 +21,7 @@ namespace hailstone::game {
 
 class EqStrings;
 class Inventory;
+class RealEstateManager;
 struct SpellData;
 
 enum class OutputFileKind : std::uint8_t { None, Guild, Raid, Spellbook, Inventory, GuildBank, RealEstate, GuildHall };
@@ -64,8 +65,8 @@ std::string guild_roster_file(const DumpList& members, const DumpList& tribute, 
 // (6103 + permission).
 std::string guild_bank_file(const std::vector<std::optional<net::GuildBankItem>>& main,
                             const std::vector<std::optional<net::GuildBankItem>>& deposit, const EqStrings& strings);
-// OutputFile_WriteRealEstate @0x5b37d0 (default "<name>-RealEstate.txt"): the header, then the items of the
-// character's real estate (none under EQEmu, which has no real estate).
-std::string real_estate_file();
+// The housing item register. A guild export starts at its plot. A character export includes their estates and crates.
+std::string real_estate_file(const RealEstateManager& estates, const Inventory& inventory,
+                             std::optional<std::uint32_t> guild_plot = std::nullopt);
 
 } // namespace hailstone::game

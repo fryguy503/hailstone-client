@@ -846,6 +846,8 @@ local function graphicsTab()
     end
     combo("shadows", "Shadows", { "Off", "Low", "Medium", "High" },
       "Sun and moon shadows (modern lighting). Higher is sharper and slower.")
+    check("shadow_keep", "Keep Far Shadows",
+      "Redraws the sun's two farthest shadow ranges every second and fourth frame instead of every frame, and at once when the view turns or moves past them (modern lighting). Faster; moving shadows far off update in small steps. Applies at once.")
     slider("shadow_clip_plane", "Shadow Clip Plane", 0, 100,
       function(v) return string.format("%d (%d units)", v, v * 5 + 10) end,
       "How far from the camera characters cast shadows (the original's advanced display setting; /shadows on <n>).")

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -36,6 +37,54 @@ glm::mat4 placed_transform(const net::RePlacedItem& o) {
     m = glm::rotate(m, o.roll * kUnit, glm::vec3(1, 0, 0));
     float s = std::isfinite(o.scale) && o.scale > 0.0f ? o.scale : 1.0f;
     return glm::scale(m, glm::vec3(s));
+}
+
+std::optional<PlacementSurface> find_placement_surface(const PickSegment& ray, const PickScene& scene) {
+    float nearest = 1.0f;
+    std::optional<PlacementSurface> surface;
+    const auto visit = [&](const PickTriangle& triangle) {
+        constexpr auto excluded = kTrianglePassable | kTriangleTransparent | kTriangleInvisible |
+                                  kTriangleLadderSlab | kTriangleNoVisualSurface;
+        if ((triangle.flags & excluded) || glm::dot(triangle.normal, ray.dir) >= 0.0f) return;
+        const auto hit = segment_triangle_distance(ray, triangle.v0, triangle.v1, triangle.v2);
+        if (hit.distance_squared > kPickHitDistanceSquared || hit.t >= nearest) return;
+        nearest = hit.t;
+        surface = PlacementSurface{ray.start + ray.dir * hit.t, triangle.normal};
+    };
+    if (scene.world) scene.world(ray, visit);
+    for (std::size_t i = 0; i < scene.actors.size(); ++i) {
+        if (static_cast<int>(i) == scene.exclude_a || static_cast<int>(i) == scene.exclude_b) continue;
+        const auto& actor = scene.actors[i];
+        if (actor.disabled || actor.invisible || !actor.triangles) continue;
+        const float radius = actor.bound_radius + 0.01f;
+        if (point_segment_distance_squared(ray, actor.bound_center) <= radius * radius) actor.triangles(visit);
+    }
+    return surface;
+}
+
+bool placement_surface_flat(const PlacementSurface& surface, bool wall, bool ceiling) {
+    if (wall) return std::abs(surface.normal.z) <= 0.2f;
+    return ceiling ? surface.normal.z <= -0.8f : surface.normal.z >= 0.8f;
+}
+
+glm::vec3 placement_on_surface(const net::RePlacedItem& item, const PlacementSurface& surface,
+                               const glm::vec3& lo, const glm::vec3& hi) {
+    const auto local_normal = glm::transpose(glm::mat3(placed_transform(item))) * surface.normal;
+    const glm::vec3 corner{local_normal.x >= 0.0f ? lo.x : hi.x, local_normal.y >= 0.0f ? lo.y : hi.y,
+                           local_normal.z >= 0.0f ? lo.z : hi.z};
+    return surface.point - glm::dot(corner, local_normal) * surface.normal;
+}
+
+std::pair<glm::vec3, glm::vec3> placement_bounds(const net::RePlacedItem& item, const glm::vec3& lo, const glm::vec3& hi) {
+    const auto transform = placed_transform(item);
+    glm::vec3 low(std::numeric_limits<float>::max()), high = -low;
+    for (int i = 0; i < 8; ++i) {
+        const glm::vec3 corner{(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z};
+        const auto point = glm::vec3(transform * glm::vec4(corner, 1.0f));
+        low = glm::min(low, point);
+        high = glm::max(high, point);
+    }
+    return {low, high};
 }
 
 bool placed_menu_in_reach(const glm::vec3& actor, float actor_radius, const glm::vec3& player, float player_height,
@@ -129,16 +178,31 @@ bool Placement::set_mode(int mode) {
 
 void Placement::rotate(float heading, float pitch, float roll) {
     if (!active_) return;
+    if (mode_ == static_cast<int>(PlaceMode::Wall)) {
+        ghost_.roll = wrap512(ghost_.roll + heading + roll);
+        return;
+    }
     ghost_.heading = wrap512(ghost_.heading + heading);
     ghost_.pitch = wrap512(ghost_.pitch + pitch);
     ghost_.roll = wrap512(ghost_.roll + roll);
 }
 
+void Placement::align_to_wall(const glm::vec3& normal) {
+    if (!active_ || mode_ != static_cast<int>(PlaceMode::Wall)) return;
+    const float offset = as_float(ghost_.tail[3]);
+    ghost_.heading = wrap512(std::atan2(normal.y, normal.x) / kUnit + (std::isfinite(offset) ? offset : 0.0f));
+    ghost_.pitch = 0.0f;
+}
+
 void Placement::reset_rotation(bool heading, bool pitch, bool roll) {
-    (void)roll;
-    if (!active_ || mode_ == static_cast<int>(PlaceMode::Wall)) return;
+    if (!active_) return;
+    if (mode_ == static_cast<int>(PlaceMode::Wall)) {
+        if (heading || roll) ghost_.roll = 0.0f;
+        return;
+    }
     if (heading) ghost_.heading = as_float(ghost_.tail[4]);
     if (pitch) ghost_.pitch = as_float(ghost_.tail[5]);
+    if (roll) ghost_.roll = 0.0f;
 }
 
 void Placement::adjust_scale(float delta) {
@@ -157,6 +221,15 @@ void Placement::reset_scale() {
 
 void Placement::move_to(const glm::vec3& world) {
     if (active_) ghost_.server_pos = world;
+}
+
+void Placement::bind_npc(const net::ReNpcItem& npc) {
+    if (!active_ || !ghost_.npc_item || npc.guid.size() != 16 || npc.guid != ghost_.key) return;
+    npc_spawn_id_ = npc.spawn_id;
+}
+
+void Placement::forget_npc(std::uint32_t spawn_id) {
+    if (npc_spawn_id_ == spawn_id) npc_spawn_id_.reset();
 }
 
 void Placement::update_pending_item(const net::RePlacementUpdate& update) {

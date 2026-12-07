@@ -11,6 +11,7 @@
 #include "game/eq_strings.h"
 #include "game/inventory.h"
 #include "game/output_file.h"
+#include "game/real_estate.h"
 #include "mock_server/harness.h"
 #include "net/player_packets.h"
 
@@ -291,4 +292,62 @@ TEST_CASE("mock server: /report once per zone-in, /guidehelp, /uptime, /veteranR
     conn.send_command("/paperdoll");
     conn.send_command("/vreport");
     CHECK(rig.chat().empty());
+}
+
+TEST_CASE("housing exports include plot descendants and packed crates with each item counted once") {
+    game::RealEstateManager estates;
+    ReCatalog catalog;
+    ReDefinition plot_type;
+    plot_type.id = 1;
+    plot_type.type = ReType::Plot;
+    catalog.definitions.push_back(plot_type);
+    estates.set_catalog(std::move(catalog));
+    ReRecord plot;
+    plot.id = 12;
+    plot.definition = plot_type.id;
+    plot.address = "Cedar Lane";
+    plot.name = "Garden";
+    plot.children = {14, 14};
+    estates.add_record(plot);
+    ReRecord house;
+    house.id = 14;
+    house.children = {12};
+    estates.add_record(house);
+    estates.set_owned(game::RealEstateManager::OwnedList::A, {12});
+    estates.set_owned(game::RealEstateManager::OwnedList::C, {12});
+
+    ReItemRow row;
+    row.re = 12;
+    row.item_id = 9;
+    row.placed = true;
+    row.name = "Display label";
+    row.text = "Gardener";
+    row.item.name = "Garden Chair";
+    row.item.id = 42;
+    estates.add_item_rows({12, {}, {row}});
+    row.re = 14;
+    row.item.name = "Candle\tLantern";
+    row.item.id = 43;
+    row.item.max_stack = 20;
+    row.item.stack_count = 4;
+    row.placed = false;
+    estates.add_item_rows({14, "Garden House", {row}});
+    row.re = 19;
+    row.item.name = "Small Vase";
+    row.item.id = 44;
+    row.text.clear();
+    row.item.max_stack = 1;
+    estates.add_item_rows({19, "Moving Crate", {row}});
+
+    game::Inventory inventory;
+    Item crate;
+    crate.unknowna4 = 19;
+    REQUIRE(inventory.put(ItemSlot::possessions(24), crate));
+
+    const auto header = std::string("RealEstateLocation\tRealEstateName\tItemName\tItemOwner\tStatus\tID\tCount\n");
+    const auto neighborhood = std::string("Cedar Lane\tGarden\tGarden Chair\tGardener\tPlaced\t42\t1\n") +
+                              "Neighborhood\tGarden House\tCandle Lantern\tGardener\tStored\t43\t4\n";
+    CHECK(game::real_estate_file(estates, inventory) ==
+          header + neighborhood + "Inventory\tMoving Crate\tSmall Vase\t\tStored\t44\t1\n");
+    CHECK(game::real_estate_file(estates, inventory, 12) == header + neighborhood);
 }

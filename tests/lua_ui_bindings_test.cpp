@@ -153,9 +153,15 @@ TEST_CASE("EQ menu: only the rows this client runs") {
 
     using C = game::KeyCommand;
     for (C c : {C::CMD_MARKETPLACE_SILVER, C::CMD_MARKETPLACE_GOLD, C::CMD_TOGGLE_CLAIM_WIN,
-                C::CMD_REAL_ESTATE_TROPHIES_WINDOW, C::CMD_REAL_ESTATE_LEAVE, C::OPEN_ETN_HELP,
+                C::CMD_REAL_ESTATE_LEAVE, C::OPEN_ETN_HELP,
                 C::CMD_TOGGLE_TCG, C::CMD_SOCIAL_SHARE})
         CHECK_FALSE(app::menu_command_offered(static_cast<int>(c), [](std::string_view) { return true; }));
+    const int help = static_cast<int>(C::CMD_REAL_ESTATE_HELP_WINDOW);
+    const int trophies = static_cast<int>(C::CMD_REAL_ESTATE_TROPHIES_WINDOW);
+    CHECK(app::menu_command_offered(help, [](std::string_view screen) { return screen == "TipWindow"; }));
+    CHECK_FALSE(app::menu_command_offered(help, [](std::string_view) { return false; }));
+    CHECK(std::string(app::toggle_command_window(trophies)) == "TributeTrophyWnd");
+    CHECK(app::menu_command_offered(trophies, [](std::string_view screen) { return screen == "TributeTrophyWnd"; }));
     const int polls = static_cast<int>(C::CMD_VOTE_RESULTS);
     CHECK(std::string(app::toggle_command_window(polls)) == "VoteWnd");
     CHECK(app::menu_command_offered(polls, [](std::string_view screen) { return screen == "VoteWnd"; }));

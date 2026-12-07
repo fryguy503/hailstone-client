@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.4 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.5 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -975,6 +975,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/zone.vert
   shaders/zone.frag
   shaders/zone_fog.frag
+  shaders/zone_fog_up.frag
   shaders/zone_depth.frag
   shaders/spawn.vert
   shaders/spawn.frag

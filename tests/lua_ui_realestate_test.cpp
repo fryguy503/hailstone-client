@@ -2,6 +2,7 @@
 // plot search windows show from the server's records and what their buttons send, against the mock server.
 #include <doctest/doctest.h>
 
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -182,6 +183,7 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
         row.item_id = 9;
         row.item.id = 1001;
         row.item.name = "Chair";
+        row.placed = true;
         row.item.serial = "0000000000000042";
         list.rows = {row};
         server.zone.send_reliable(encode(kOpReItemSummary, list));
@@ -207,7 +209,8 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
             r.skip(4);
             CHECK(r.le<std::uint32_t>() == 3);
         }
-        // A right click asks for the item's menu (0x21ec with the key and ids).
+        // Without a pointer, open the item's menu at the center of the display.
+        ImGui::GetIO().DisplaySize = {800, 600};
         CHECK(ui("return hs.ListClick(" + iw + ", 'ItemList', 0, 'right')") == "true");
         REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReContextMenu) != nullptr; }));
         auto q = decode_re_menu(*last_sent(server.zone_log, kOpReContextMenu));
@@ -215,17 +218,19 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
         CHECK(q->key == "0000000000000042");
         CHECK(q->item == 9);
         CHECK(q->f2f8 == 1001);
-        // The server's menu: "enter" (type 1) and a placement (type 2, greyed). Entering sends 0x218c {re, item}.
+        CHECK(q->x == 400);
+        CHECK(q->y == 300);
+        // The server's menu offers entering and adjustment for the same item.
         ReMenu menu = *q;
         menu.name = "Small House";
         menu.restricted = false;
-        menu.entries = {{0, 1, 0, 5244, -1}, {1, 2, 0, 719, -1}};
+        menu.entries = {{0, 1, 0, 0, -1}, {1, 2, 0, 5244, -1}};
         server.zone.send_reliable(encode(menu));
         REQUIRE(rig.until([&] { return rig.conn.real_estate_ui().menu.has_value(); }));
         auto rows = app::real_estate_menu_rows(ui.host, *rig.conn.real_estate_ui().menu);
         REQUIRE(rows.size() == 3); // the name, then the two entries
         CHECK(rows[0].text == "Small House");
-        CHECK(rows[2].enabled == false);
+        CHECK(rows[2].enabled);
         REQUIRE(rows[1].act);
         rows[1].act();
         REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReTravel) != nullptr; }));
@@ -234,6 +239,143 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
             CHECK(r.le<std::uint32_t>() == 2);
             CHECK(r.le<std::uint32_t>() == 9);
         }
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("housing house swap confirms the installed and replacement item IDs") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        Ui ui;
+        auto& rig = ui.rig;
+        auto& server = rig.server;
+        REQUIRE(rig.to_zone());
+
+        ReCatalog catalog;
+        catalog.definitions = {def(20, ReType::Plot), def(30, ReType::House)};
+        server.zone.send_reliable(encode(catalog));
+        ReRecord plot = rec(2, game::kReNone, 20, {3});
+        plot.owner = rig.conn.character_name();
+        server.zone.send_reliable(encode_re_record(kOpReSetCurrent, plot));
+        server.zone.send_reliable(encode_re_record(kOpReRecord, rec(3, 2, 30)));
+        REQUIRE(rig.until([&] { return rig.conn.real_estate().occupancy().yard == 2; }));
+
+        ReItemList list;
+        list.re = 2;
+        ReItemRow installed, replacement;
+        installed.re = replacement.re = 2;
+        installed.item_id = 81;
+        installed.placed = true;
+        installed.item.id = 100;
+        installed.item.name = "Installed House";
+        installed.item.unknowna4 = 3;
+        replacement.item_id = 82;
+        replacement.item.id = 200;
+        replacement.item.name = "Replacement House";
+        list.rows = {installed, replacement};
+        server.zone.send_reliable(encode(kOpReItemSummary, list));
+        REQUIRE(rig.until([&] { return rig.conn.re_house_swap_source(2, 82).has_value(); }));
+
+        ReMenu menu;
+        menu.re = 2;
+        menu.item = 82;
+        menu.name = "Replacement House";
+        menu.restricted = true;
+        menu.entries = {{0, 0x11, 0, 5336, -1}};
+        const auto rows = app::real_estate_menu_rows(ui.host, menu);
+        REQUIRE(rows.size() == 2);
+        REQUIRE(rows[1].act);
+        rows[1].act();
+        REQUIRE(ui.host.confirm);
+        CHECK(ui.host.confirm->timeout_ms == 30000);
+        ui.host.confirm->done(false);
+        CHECK(last_sent(server.zone_log, kOpReSwapHouses) == nullptr);
+
+        rows[1].act();
+        REQUIRE(ui.host.confirm);
+        ui.host.confirm->done(true);
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReSwapHouses) != nullptr; }));
+        const auto& packet = *last_sent(server.zone_log, kOpReSwapHouses);
+        REQUIRE(packet.data.size() == 24);
+        ByteReader body(packet.data);
+        CHECK(body.le<std::int32_t>() == -1);
+        CHECK(body.le<std::uint32_t>() == 0);
+        CHECK(body.le<std::uint32_t>() == 2);
+        CHECK(body.le<std::uint32_t>() == 81);
+        CHECK(body.le<std::uint32_t>() == 2);
+        CHECK(body.le<std::uint32_t>() == 82);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("housing item menus expose direct and nested database actions and send their parameters") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        Ui ui;
+        auto& rig = ui.rig;
+        auto& server = rig.server;
+        std::ofstream(rig.dir.path() / "dbstr_us.txt") << "201^28^Wind the clockwork toy^0^\n"
+                                                     << "202^28^Configure toy^0^\n"
+                                                     << "203^28^Appearance^0^\n"
+                                                     << "204^28^Change color^0^\n";
+        rig.game.rescan();
+        rig.conn.reload_game_files();
+        REQUIRE(rig.to_zone());
+
+        ReMenu menu;
+        menu.re = 2;
+        menu.item = 9;
+        menu.name = "Clockwork Toy";
+        menu.key = "0000000000000042";
+        menu.entries = {
+            {0, 9, 50, 201, -1}, {1, 0xa, 60, 202, -1}, {2, 0xa, 70, 203, 60},
+            {3, 9, 80, 204, 70}, {4, 2, 0, 5244, -1}, {5, 9, 90, 205, 999},
+        };
+        server.zone.send_reliable(encode(menu));
+        REQUIRE(rig.until([&] { return rig.conn.real_estate_ui().menu.has_value(); }));
+        const auto rows = app::real_estate_menu_rows(ui.host, *rig.conn.real_estate_ui().menu);
+        REQUIRE(rows.size() == 5);
+        CHECK(rows[1].text == "Wind the clockwork toy");
+        REQUIRE(rows[1].act);
+        rows[1].act();
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReMenu9) != nullptr; }));
+        {
+            ByteReader body(last_sent(server.zone_log, kOpReMenu9)->data);
+            CHECK(body.le<std::uint32_t>() == 2);
+            CHECK(body.le<std::uint32_t>() == 9);
+            CHECK(body.le<std::uint32_t>() == 50);
+        }
+
+        CHECK(rows[2].text == "Configure toy");
+        REQUIRE(rows[2].submenu);
+        const auto group = rows[2].submenu();
+        REQUIRE(group.size() == 1);
+        CHECK(group[0].text == "Appearance");
+        REQUIRE(group[0].submenu);
+        const auto nested = group[0].submenu();
+        REQUIRE(nested.size() == 1);
+        CHECK(nested[0].text == "Change color");
+        REQUIRE(nested[0].act);
+        nested[0].act();
+        REQUIRE(rig.until([&] {
+            const auto* packet = last_sent(server.zone_log, kOpReMenu9);
+            if (!packet) return false;
+            ByteReader body(packet->data);
+            body.skip(8);
+            return body.le<std::uint32_t>() == 80;
+        }));
+        CHECK(rows[4].text == "Item action (205)");
+        REQUIRE(rows[4].act);
+
+        REQUIRE(rows[3].act);
+        rows[3].act();
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpRePlace) != nullptr; }));
+        const auto request = decode_re_place_request(*last_sent(server.zone_log, kOpRePlace));
+        REQUIRE(request);
+        CHECK(request->key == menu.key);
+        CHECK(request->re == menu.re);
+        CHECK(request->item == menu.item);
+        CHECK(request->operation == 0);
     }
     ImGui::DestroyContext(ctx);
 }
@@ -350,6 +492,212 @@ TEST_CASE("real estate windows: the neighborhood list and the plot search") {
         REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpRePlotSelect) != nullptr; }));
         ByteReader r(last_sent(server.zone_log, kOpRePlotSelect)->data);
         CHECK(r.le<std::uint32_t>() == 2);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("real estate items: filters, placement and location use the current row") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        Ui ui;
+        auto& rig = ui.rig;
+        auto& server = rig.server;
+        REQUIRE(rig.to_zone());
+
+        ReCatalog catalog;
+        catalog.definitions = {def(20, ReType::Plot), def(30, ReType::House)};
+        server.zone.send_reliable(encode(catalog));
+        server.zone.send_reliable(encode_re_record(kOpReRecord, rec(3, 2, 30)));
+        server.zone.send_reliable(encode_re_record(kOpReSetCurrent, rec(2, game::kReNone, 20, {3})));
+        REQUIRE(rig.until([&] { return rig.conn.real_estate().occupancy().house == 3; }));
+
+        ReItemRow chair;
+        chair.re = 2;
+        chair.item_id = 9;
+        chair.item.id = 101;
+        chair.item.name = "Chair";
+        chair.text = rig.conn.character_name();
+        chair.item.placeable = 8;
+        chair.item.serial = "0000000000000042";
+        ReItemRow rug = chair;
+        rug.item_id = 10;
+        rug.item.id = 102;
+        rug.item.name = "Rug";
+        rug.item.serial = "0000000000000043";
+        rug.placed = true;
+        rug.text = "AnotherOwner";
+        ReItemRow gem;
+        gem.re = 3;
+        gem.item_id = 11;
+        gem.item.id = 103;
+        gem.item.name = "Gem";
+        gem.item.serial = "0000000000000044";
+        server.zone.send_reliable(encode(kOpReItemSummary, ReItemList{2, "Yard", {chair, rug}}));
+        server.zone.send_reliable(encode(kOpReItemSummary, ReItemList{3, "House", {gem}}));
+        REQUIRE(rig.until([&] { return rig.conn.real_estate().summary(3) != nullptr; }));
+
+        ui("iw = 'RealEstateItemsWnd'; hs.ShowWindow(iw, true)");
+        CHECK(ui("return (hs.ListInfo(iw, 'ItemList'))") == "3");
+        CHECK(ui("return hs.ListRow(iw, 'ItemList', 0)[5]") == rig.conn.character_name());
+        CHECK(ui("return hs.ClickChild(iw, 'ShowUnowned', 'left')") == "true");
+        CHECK(ui("return (hs.ListInfo(iw, 'ItemList'))") == "1");
+        CHECK(ui("return hs.ClickChild(iw, 'ShowUnowned', 'left')") == "true");
+        CHECK(ui("return (hs.ListInfo(iw, 'ItemList'))") == "3");
+        CHECK(ui("return hs.ListRow(iw, 'CapacityList', 0)[2]") == "2 / 40");
+        CHECK(ui("return hs.ListRow(iw, 'CapacityList', 1)[3]") == "1 / 10");
+        CHECK(ui("return (hs.ChildState(iw, 'PackButton'))") == "false");
+        CHECK(ui("return hs.ListClick(iw, 'ItemList', 0, 'left')") == "true");
+        CHECK(ui("return (hs.ChildState(iw, 'PlaceButton'))") == "true");
+        CHECK(ui("return (hs.ChildState(iw, 'ShedButton'))") == "false");
+        CHECK(ui("return (hs.ChildState(iw, 'ClosetButton'))") == "true");
+        CHECK(ui("return (hs.ChildState(iw, 'LocateButton'))") == "false");
+
+        CHECK(ui("return hs.ClickChild(iw, 'ShowStored', 'left')") == "true");
+        CHECK(ui("return (select(2, hs.ChildState(iw, 'ShowStored')))") == "false");
+        CHECK(ui("return (hs.ListInfo(iw, 'ItemList'))") == "1");
+        CHECK(ui("return (hs.ChildState(iw, 'PlaceButton'))") == "false");
+        CHECK(ui("return hs.ListClick(iw, 'ItemList', 0, 'left')") == "true");
+        CHECK(ui("return hs.ClickChild(iw, 'LocateButton', 'left')") == "true");
+        const auto find_opcode = to_wire(Op::FindPersonRequest);
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, find_opcode) != nullptr; }));
+        ByteReader find(last_sent(server.zone_log, find_opcode)->data);
+        CHECK(find.le<std::uint32_t>() == 3);
+        CHECK(find.le<std::uint32_t>() == 0xffff);
+        CHECK(find.le<std::uint32_t>() == 2);
+        CHECK(find.le<std::uint32_t>() == 10);
+
+        CHECK(ui("return hs.ClickChild(iw, 'ShowStored', 'left')") == "true");
+        CHECK(ui("return hs.ClickChild(iw, 'ShowVault', 'left')") == "true");
+        CHECK(ui("return (hs.ListInfo(iw, 'ItemList'))") == "2");
+        CHECK(ui("return hs.ListClick(iw, 'ItemList', 0, 'left')") == "true");
+        ImGui::GetIO().DisplaySize = {1000, 800};
+        CHECK(ui("return hs.ClickChild(iw, 'PlaceButton', 'left')") == "true");
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpRePlace) != nullptr; }));
+        const auto request = decode_re_place_request(*last_sent(server.zone_log, kOpRePlace));
+        REQUIRE(request);
+        CHECK(request->key == chair.item.serial);
+        CHECK(request->re == chair.re);
+        CHECK(request->item == chair.item_id);
+        CHECK(request->x == 500);
+        CHECK(request->y == 400);
+        CHECK(request->index.location == -1);
+
+        ByteWriter remove;
+        remove.le(chair.re);
+        remove.le(chair.item_id);
+        server.zone.send_reliable(AppPacket(kOpReItemRemoved, remove.take()));
+        REQUIRE(rig.until([&] {
+            const auto* summary = rig.conn.real_estate().summary(2);
+            return summary && summary->rows.size() == 1;
+        }));
+        CHECK(ui("return (hs.ChildState(iw, 'InspectButton'))") == "false");
+
+        ByteWriter result;
+        result.le<std::int32_t>(0);
+        server.zone.send_reliable(AppPacket(kOpReResult, result.take()));
+        REQUIRE(rig.until([&] { return !rig.conn.real_estate().pending(); }));
+        auto& inventory = GameConnectionTestAccess::inventory(rig.conn);
+        const ItemSlot cursor{kInvPossessions, kSlotCursor, -1, -1};
+        Item held = chair.item;
+        held.max_stack = 20;
+        held.stack_count = 6;
+        held.serial = "0000000000000091";
+        REQUIRE(inventory.put(cursor, held));
+        CHECK(ui("return (hs.WindowText(iw, 'CursorItemLabel'))") == "Held item: Chair");
+        CHECK(ui("return (hs.ChildState(iw, 'ShedButton'))") == "true");
+        CHECK(ui("return hs.ClickChild(iw, 'ShedButton', 'left')") == "true");
+        REQUIRE(ui.host.quantity);
+        CHECK(ui.host.quantity->max == 6);
+        auto stale = std::move(ui.host.quantity->done);
+        ui.host.quantity.reset();
+        held.serial = "0000000000000092";
+        REQUIRE(inventory.put(cursor, held));
+        stale(2);
+        CHECK_FALSE(rig.conn.real_estate().pending());
+
+        CHECK(ui("return hs.ClickChild(iw, 'ShedButton', 'left')") == "true");
+        REQUIRE(ui.host.quantity);
+        auto accept = std::move(ui.host.quantity->done);
+        ui.host.quantity.reset();
+        accept(3);
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReToStorage) != nullptr; }));
+        ByteReader move(last_sent(server.zone_log, kOpReToStorage)->data);
+        move.skip(0x14);
+        CHECK(move.le<std::uint32_t>() == 0);
+        CHECK(move.le<std::uint16_t>() == kSlotCursor);
+        move.skip(6);
+        CHECK(move.le<std::uint32_t>() == game::kReNone);
+        CHECK(move.le<std::uint32_t>() == game::kReNone);
+        CHECK(move.le<std::uint32_t>() == 3);
+        CHECK(move.le<std::uint32_t>() == 3);
+        REQUIRE(rig.conn.inventory().cursor());
+        CHECK(rig.conn.inventory().cursor()->stack_count == 6);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("real estate management prompts keep their original plot") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        Ui ui;
+        auto& rig = ui.rig;
+        auto& server = rig.server;
+        REQUIRE(rig.to_zone());
+        ReCatalog catalog;
+        catalog.definitions = {def(20, ReType::Plot)};
+        server.zone.send_reliable(encode(catalog));
+        auto go_to_plot = [&](std::uint32_t id) {
+            ReRecord plot = rec(id, game::kReNone, 20);
+            plot.owner = rig.conn.character_name();
+            plot.escrow = {{0, 2000.0}};
+            server.zone.send_reliable(encode_re_record(kOpReSetCurrent, plot));
+            REQUIRE(rig.until([&] { return rig.conn.real_estate().occupancy().yard == id; }));
+        };
+        auto withdraw = [&] {
+            REQUIRE(ui("return (hs.ListInfo(mw, 'BalanceList'))") == "4");
+            REQUIRE(ui("return hs.ListClick(mw, 'BalanceList', 0, 'left')") == "true");
+            REQUIRE(ui("return hs.ClickChild(mw, 'WithdrawButton', 'left')") == "true");
+            REQUIRE(ui.host.quantity);
+            auto accept = std::move(ui.host.quantity->done);
+            ui.host.quantity.reset();
+            return accept;
+        };
+        auto add_member = [&] {
+            REQUIRE(ui("return hs.ClickChild(mw, 'AddMemberButton', 'left')") == "true");
+            REQUIRE(ui.host.text_entry);
+            auto accept = std::move(ui.host.text_entry->done);
+            ui.host.text_entry.reset();
+            return accept;
+        };
+        go_to_plot(2);
+        ui("mw = 'RealEstateManageWnd'; hs.ShowWindow(mw, true)");
+        auto previous_withdraw = withdraw();
+        auto previous_add = add_member();
+
+        go_to_plot(3);
+        previous_withdraw(2);
+        previous_add("WrongPlot");
+        withdraw()(1);
+        add_member()("RightPlot");
+        REQUIRE(rig.until([&] {
+            return last_sent(server.zone_log, kOpReEscrow) && last_sent(server.zone_log, kOpReAccessSave);
+        }));
+        int withdrawals = 0, access_edits = 0;
+        for (const auto& packet : server.zone_log) {
+            if (packet.opcode == kOpReEscrow) {
+                ++withdrawals;
+                const auto escrow = decode_re_escrow(packet);
+                REQUIRE(escrow);
+                CHECK(escrow->re == 3);
+            }
+            if (packet.opcode == kOpReAccessSave) {
+                ++access_edits;
+                ByteReader access(packet.data);
+                CHECK(access.le<std::uint32_t>() == 3);
+            }
+        }
+        CHECK(withdrawals == 1);
+        CHECK(access_edits == 1);
     }
     ImGui::DestroyContext(ctx);
 }

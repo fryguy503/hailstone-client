@@ -2538,7 +2538,9 @@ void GameConnection::send_chat_server_message(const std::string& text, bool via_
             m.message.resize(body);
             m.message += game::encode_chat_percents(std::string_view(text).substr(body), kChannelMessageMaxText - body);
         }
-        send_zone(encode(m));
+        if (send_zone(encode(m)) && chat_server_connected() &&
+            iequals(std::string_view(text).substr(0, separator), "[getheaders"))
+            expect_mail_count_notice();
         return;
     }
     if (!chat_server_ || chat_server_->failed()) return system(4529); // Please wait until we reconnect you ...

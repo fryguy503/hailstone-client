@@ -585,14 +585,16 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
             instances_.push_back({p.model->gpu, p.transform, Objects::make_motion_key(2, id)});
             add_object_emitters(p);
         }
+    const auto& placement = conn.placement();
+    const auto adjusted = (std::uint64_t{placement.ghost().re} << 32) | placement.ghost().item_id;
     for (auto& [id, p] : placed_)
-        if (p.model) {
+        if (p.model && !(ghost_ && ghost_->model && id == adjusted)) {
             instances_.push_back({p.model->gpu, p.transform, Objects::make_motion_key(3, id)});
             add_object_emitters(p);
         }
     if (ghost_ && ghost_->model) {
-        instances_.push_back({ghost_->model->gpu, ghost_->transform, Objects::make_motion_key(4, 0)});
-        add_object_emitters(*ghost_);
+        const auto color = placement.code() == 0 ? Objects::PlacementPreview::Allowed : Objects::PlacementPreview::Blocked;
+        instances_.push_back({ghost_->model->gpu, ghost_->transform, Objects::make_motion_key(4, adjusted), color});
     }
     const auto draw_scene = [&](auto& actors, std::uint8_t kind) {
         for (auto& [id, p] : actors) {
@@ -813,7 +815,8 @@ bool WorldObjects::visual_surfaces(const glm::vec2& low,const glm::vec2& high,
 }
 
 bool WorldObjects::sweep_sphere(game::SphereSweep& sweep, std::vector<DoorHit>* hits,
-                                const std::vector<std::uint8_t>* pass) const {
+                                const std::vector<std::uint8_t>* pass,
+                                std::optional<std::uint64_t> ignored_estate_item) const {
     bool hit = false;
     for (const auto& [id, p] : doors_) {
         if (pass && std::find(pass->begin(), pass->end(), id) != pass->end()) continue;
@@ -822,9 +825,11 @@ bool WorldObjects::sweep_sphere(game::SphereSweep& sweep, std::vector<DoorHit>* 
             if (hits) hits->push_back({id, p.type, sweep.t});
         }
     }
-    // Placed objects block like any solid actor; they are not switches, so no door hit is recorded.
+    // An item being adjusted cannot block its own preview.
     for (const auto& [id, p] : placed_)
-        if (p.model && p.solid && game::sweep_sphere(p.model->shape, p.transform, p.inverse, p.scale, sweep)) hit = true;
+        if (ignored_estate_item != id && p.model && p.solid &&
+            game::sweep_sphere(p.model->shape, p.transform, p.inverse, p.scale, sweep))
+            hit = true;
     for (const auto& [id, p] : named_scene_)
         if (p.model && p.solid && game::sweep_sphere(p.model->shape, p.transform, p.inverse, p.scale, sweep)) hit = true;
     return hit;

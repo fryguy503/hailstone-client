@@ -14,10 +14,14 @@ export PATH="${MSVC_DIR:?set MSVC_DIR to the msvc-wine install}/bin/x64:$PATH" W
 # One wine server for the whole build, rather than one started and stopped per compile.
 wineserver -p 2>/dev/null || true
 wine wineboot >/dev/null 2>&1 || true
-# The include folders in the compiles' response files as z: paths (msvc_launcher.sh). Given every run, so a build
-# folder configured before it takes it too.
-launcher=$(cd "$(dirname "$0")" && pwd -P)/msvc_launcher.sh
-release+=("-DCMAKE_C_COMPILER_LAUNCHER=$launcher" "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher")
+# Compiles, links and static libraries through msvc_launcher.sh: the include folders in the compiles' response files
+# as z: paths, and a tool that fails to open a file that is there run again. Given every run, so a build folder
+# configured before it takes it too.
+tools=$(cd "$(dirname "$0")" && pwd -P)
+launcher=$tools/msvc_launcher.sh
+release+=("-DCMAKE_C_COMPILER_LAUNCHER=$launcher" "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher"
+          "-DCMAKE_C_LINKER_LAUNCHER=$launcher" "-DCMAKE_CXX_LINKER_LAUNCHER=$launcher"
+          "-DCMAKE_AR=$tools/msvc_lib.sh")
 if [ ! -f "$build/CMakeCache.txt" ]; then
     CC=cl CXX=cl cmake -S "$src" -B "$build" -G Ninja -DCMAKE_SYSTEM_NAME=Windows "${release[@]}" "$@"
 else

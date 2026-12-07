@@ -292,7 +292,7 @@ void usage() {
         "  --lighting MODE    classic (the original's vertex lighting, default), smooth (the classic, per pixel),\n"
         "                     modern (docs/graphics.md) or none (full-bright; the viewer only)\n"
         "                     The client takes --lighting, --msaa, --tonemap, --exposure, --shadows, --light-shadows,\n"
-        "                     --no-ao, --depth-prepass, --no-relief, --bloom, --render-scale, --sharpness, --upscaler,\n"
+        "                     --no-ao, --depth-prepass, --no-shadow-keep, --no-relief, --bloom, --render-scale, --sharpness, --upscaler,\n"
         "                     --frame-gen and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
         "                     in the Options window takes over and is saved); their defaults are the viewer's\n"
         "  --msaa N           samples per pixel (1, 2, 4, 8; default 4)\n"
@@ -303,6 +303,7 @@ void usage() {
         "  --light-shadows N  how many lights cast shadows (0 off; default 8, at most 8), modern\n"
         "  --no-ao            no screen-space ambient occlusion (--lighting modern)\n"
         "  --depth-prepass    draw the opaque geometry depth-only first, then colour it (--lighting modern)\n"
+        "  --no-shadow-keep   draw every sun cascade every frame (default: the far ones every few frames)\n"
         "  --no-relief        a texture pack's height maps not drawn in relief (--lighting modern)\n"
         "  --gpu-timing       viewer, with --frames: log each pass's mean GPU time over the timed frames\n"
         "  --bloom N          bloom strength 0..1 (--lighting modern; default 0.5)\n"
@@ -533,6 +534,8 @@ Options parse_args(int argc, char** argv) {
             o.gpu_timing = true;
         } else if (arg("--depth-prepass")) {
             o.scene.depth_prepass = true;
+        } else if (arg("--no-shadow-keep")) {
+            o.scene.shadow_keep = false;
         } else if (arg("--weather-age")) {
             need(1);
             o.weather_age = std::strtof(argv[++i], nullptr);
@@ -1056,7 +1059,7 @@ int main(int argc, char** argv) {
         }
 
         platform::WindowDesc window_desc;
-        if (opts.ui_demo && opts.window_size_given) {
+        if (opts.window_size_given) { // the UI demo, or a zone viewer run measured at a size (--bench, --gpu-timing)
             window_desc.width = opts.window_width;
             window_desc.height = opts.window_height;
         }
@@ -1099,6 +1102,8 @@ int main(int argc, char** argv) {
         render::ZoneFogField zone_fog_field;                        // that field
         render::PointShadows point_shadows;
         render::CoverMapState cover_state, water_state; // what the cover and water maps last showed
+        render::ShadowCascadeCache shadow_cache;         // the far sun cascades kept between frames
+        std::uint32_t shadow_cascades_drawn = 0;
         render::FlyCamera camera;
         if (zone) {
             const GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
@@ -1536,9 +1541,14 @@ int main(int argc, char** argv) {
                     auto lighting = render::make_scene_lighting(scene_light, lights, glows.size(), render::LightingMode::Modern, sky);
                     bool shadows = vk.shadows_enabled() && sky.light != glm::vec3(0.0f);
                     if (shadows) {
+                        shadow_cache.set_enabled(vk.scene_options().shadow_keep);
                         auto cascades = render::fit_shadow_cascades(camera.shadow_camera(width, height), sky.to_light,
                                                                     std::min(render::kShadowDistance, draw_view.far_plane),
-                                                                    render::kShadowCasterReach, vk.shadow_size());
+                                                                    render::kShadowCasterReach, vk.shadow_size(),
+                                                                    shadow_cache.padding());
+                        shadow_cascades_drawn = shadow_cache.plan(
+                            cascades, sky.to_light, vk.shadow_size(),
+                            render::cover_contents(zone_renderer->id(), vk.shadow_generation(), 0));
                         render::set_shadows(lighting, cascades, vk.shadow_size(), camera.position, camera.forward());
                     }
                     if (assets::is_water_type(camera_region)) {
@@ -1592,8 +1602,10 @@ int main(int argc, char** argv) {
                         render::draw_point_shadows(vk, *f, point_shadows, zone->lights, point_builds, *zone_renderer,
                                                    nullptr);
                     vk.gpu_mark(*f, "light shadows");
+                    if (!shadows) shadow_cache.invalidate();
                     if (shadows)
                         for (std::uint32_t c = 0; c < render::kShadowCascades; ++c) {
+                            if (!(shadow_cascades_drawn & (1u << c))) continue;
                             vk.begin_shadow_cascade(*f, c);
                             zone_renderer->draw_shadow(*f, c);
                             vk.end_shadow_cascade(*f);

@@ -14,7 +14,7 @@ layout(push_constant) uniform Push {
     uint texture_index;
     uint instance;
     uint maps; // a texture pack's normal map slot | roughness map slot << 16 (0 = none)
-    uint flags; // bit 0 unlit, bit 1 no fog
+    uint flags; // bit 0 unlit, bit 1 no fog, bits 2 and 3 placement preview
 } pc;
 
 layout(set = 0, binding = 2) uniform sampler2D textures[];
@@ -115,6 +115,11 @@ void main() {
                                    caustic_hash(gl_FragCoord.xy));
     } else {
         color = to_linear(mix(pc.fog_color.rgb, tex.rgb * pc.camera_pos.w, v_fog));
+    }
+    uint placement = (pc.flags >> 2u) & 3u;
+    if (placement != 0u) {
+        vec3 marker = placement == 1u ? vec3(0.04, 0.8, 0.16) : vec3(0.85, 0.035, 0.02);
+        color = mix(color, marker, 0.6);
     }
     o_color = vec4(color, out_alpha);
     o_motion = motion_uv(v_now, v_then);

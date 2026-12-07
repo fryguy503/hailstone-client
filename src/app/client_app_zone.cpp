@@ -987,6 +987,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "distance_blur") return config_.get_bool("display.distance_blur", true) ? 1 : 0;
     // The zone's depth pre-pass (render/zone_renderer.h set_depth_prepass), off by default; switched at once.
     if (name == "depth_prepass") return config_.get_bool("display.depth_prepass", false) ? 1 : 0;
+    // Hailstone: the far sun cascades kept between frames (render/shadows.h ShadowCascadeCache), on by default.
+    if (name == "shadow_keep") return config_.get_bool("display.shadow_keep", true) ? 1 : 0;
     if (name == "color_grade") return config_.get_bool("display.color_grade", true) ? 1 : 0;
     if (name == "horizon_hills") return horizon_hills_ ? 1 : 0;
     if (name == "relief") return relief_ ? 1 : 0;
@@ -1191,7 +1193,8 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         lighting_command(render::lighting_mode_name(static_cast<render::LightingMode>(std::clamp(value, 0, 2))));
         // (saves and applies)
         return true;
-    } else if (name == "ao" || name == "distance_blur" || name == "color_grade" || name == "depth_prepass") {
+    } else if (name == "ao" || name == "distance_blur" || name == "color_grade" || name == "depth_prepass" ||
+               name == "shadow_keep") {
         config_.set_bool("display." + std::string(name), value != 0);
     } else if (name == "render_scale") {
         config_.set_int("display.render_scale", std::clamp(value, render::kMinRenderScalePercent, 100));

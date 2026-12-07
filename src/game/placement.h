@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
 
+#include "game/picking.h"
 #include "net/real_estate_packets.h"
 
 namespace hailstone::game {
@@ -24,6 +26,18 @@ inline glm::vec3 placed_world_position(const net::RePlacedItem& o) { return o.se
 // (CActorData::SetEulerRotation512, as for doors and ground objects: Rz(heading) Ry(-pitch) Rx(roll), 0..512),
 // scaled by +0x7c (0x504830). A scale that is not a positive number draws at 1.
 glm::mat4 placed_transform(const net::RePlacedItem& o);
+
+struct PlacementSurface {
+    glm::vec3 point;
+    glm::vec3 normal;
+};
+
+// First solid surface met by the ray, including placed scenery.
+std::optional<PlacementSurface> find_placement_surface(const PickSegment& ray, const PickScene& scene);
+bool placement_surface_flat(const PlacementSurface& surface, bool wall, bool ceiling = false);
+glm::vec3 placement_on_surface(const net::RePlacedItem& item, const PlacementSurface& surface,
+                               const glm::vec3& lo, const glm::vec3& hi);
+std::pair<glm::vec3, glm::vec3> placement_bounds(const net::RePlacedItem& item, const glm::vec3& lo, const glm::vec3& hi);
 // The actor flags: collision off when +0x98 is set (the flags | 5); the client sets it for NPC items.
 inline bool placed_solid(const net::RePlacedItem& o) { return !o.no_collision && !o.npc_item; }
 // CEverQuest::RMouseUp's test before it asks for a placed object's menu: the actor within the player's height + 50 +
@@ -57,6 +71,9 @@ public:
     // first allowed mode from cursor (the original's choice of the start mode is not traced: docs/unknowns.md).
     void begin(const net::RePlaceReply& reply);
     void update_pending_item(const net::RePlacementUpdate& update);
+    void bind_npc(const net::ReNpcItem& npc);
+    void forget_npc(std::uint32_t spawn_id);
+    std::optional<std::uint32_t> npc_spawn_id() const { return npc_spawn_id_; }
     // ItemPlacement_Stop: the session over (a commit on 0x1228 {0}, 0x6213, a zone change).
     void stop() { *this = Placement(); }
 
@@ -72,9 +89,8 @@ public:
     // 0x558820 (the 90-degree keys pass 128 on one axis): adds to (heading, pitch, roll), each kept in 0..512
     // (the body of 0x558820 is not traced: the wrap is this client's).
     void rotate(float heading, float pitch, float roll);
-    // ItemPlacement_ResetRotation(x, y, wheel) (the three reset keys): outside wall mode x sets the heading to
-    // +0xb0, y the pitch to +0xb4, the roll keeps its value. In wall mode only the wheel key acts, on the heading or
-    // the pitch by 0x5043e0 (not traced): nothing here.
+    void align_to_wall(const glm::vec3& normal);
+    // Restore the item's default heading and pitch or clear rotation about its roll axis.
     void reset_rotation(bool heading, bool pitch, bool roll);
     // ItemPlacement_AdjustScale: not for NPC items; clamped to [+0xa0, +0xa4]. ResetScale: +0xa8.
     void adjust_scale(float delta);
@@ -94,6 +110,7 @@ private:
     bool active_ = false;
     net::RePlacedItem ghost_;
     net::ReItemIndex index_;
+    std::optional<std::uint32_t> npc_spawn_id_;
     int mode_ = static_cast<int>(PlaceMode::Cursor);
     std::uint32_t code_ = 1;
     std::uint8_t b1_ = 0, b2_ = 0, b3_ = 0;

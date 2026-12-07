@@ -375,27 +375,134 @@ ClientApp::pick_mesh(const game::CollisionMesh& m) const {
     };
 }
 
-void ClientApp::update_placement() {
-    if (!conn_ || !world_objects_ || !conn_->placement().active()) return;
-    const auto& in = window_.input();
-    const game::Placement& pl = conn_->placement();
-    glm::vec3 at = game::placed_world_position(pl.ghost());
-    // Collision, wall and cursor modes: the ghost on the surface under the mouse. ItemPlacement_UpdatePosition's
-    // own placement (CollideWithWorld @0x558030, 0x557630 / 0x557c40: the wall fit, the box resting on the
-    // surface) and free mode's mouse-delta moves (ItemPlacement_HandleMouseMove) are not built (docs/unknowns.md).
-    if (pl.mode() != static_cast<int>(game::PlaceMode::Free) && !ui_.wants_mouse())
-        if (auto p = world_point_at(in.mouse_x, in.mouse_y)) at = *p;
-    glm::vec3 lo{-1.0f}, hi{1.0f};
-    if (auto b = world_objects_->ghost_bounds()) lo = b->lo, hi = b->hi;
-    // 0x505210: a player inside the object's box refuses it (0x1c); here the local player.
-    std::uint32_t extra = 0;
-    if (!pl.ghost().npc_item) {
-        net::RePlacedItem moved = pl.ghost();
-        moved.server_pos = at;
-        glm::vec3 local = glm::vec3(glm::inverse(game::placed_transform(moved)) * glm::vec4(feet_, 1.0f));
-        if (glm::all(glm::greaterThanEqual(local, lo)) && glm::all(glm::lessThanEqual(local, hi))) extra = 0x1c;
+std::pair<glm::vec3, glm::vec3> ClientApp::housing_placement_bounds() const {
+    if (auto id = conn_->placement().npc_spawn_id()) {
+        const auto spawn = conn_->world().spawns.find(*id);
+        if (spawn != conn_->world().spawns.end() && !spawn->second.removal_pending) {
+            const float size = spawn->second.size > 0.0f ? spawn->second.size : 6.0f;
+            return {{-size * 0.25f, -size * 0.25f, 0.0f}, {size * 0.25f, size * 0.25f, size}};
+        }
     }
-    conn_->placement_update(at, lo, hi, extra);
+    if (world_objects_)
+        if (const auto bounds = world_objects_->ghost_bounds()) return {bounds->lo, bounds->hi};
+    return {glm::vec3(-1.0f), glm::vec3(1.0f)};
+}
+
+void ClientApp::update_placement() {
+    if (!conn_ || !world_objects_ || !conn_->placement().active() || conn_->real_estate().pending()) return;
+    const auto& in = window_.input();
+    const auto& placement = conn_->placement();
+    const auto& ghost = placement.ghost();
+    const auto mode = static_cast<game::PlaceMode>(placement.mode());
+    const auto [lo, hi] = housing_placement_bounds();
+    glm::vec3 at = game::placed_world_position(ghost);
+    if (!in.focused || ui_.wants_mouse() || mouse_look_.active || !player_ready_ || conn_->interface_locked() || !pick_camera_valid_ ||
+        pick_camera_epoch_ != world_epoch_ || !view_area_.contains(in.mouse_x, in.mouse_y)) return;
+
+    if (ghost.npc_item) {
+        const auto id = placement.npc_spawn_id();
+        const auto spawn = id ? conn_->world().spawns.find(*id) : conn_->world().spawns.end();
+        if (spawn == conn_->world().spawns.end() || spawn->second.removal_pending) {
+            conn_->placement_update(at, lo, hi, 1);
+            return;
+        }
+    }
+
+    const bool shift = in.key_down[0x2a] || in.key_down[0x36];
+    const bool ctrl = in.key_down[0x1d] || in.key_down[0x9d];
+    const bool alt = in.key_down[0x38] || in.key_down[0xb8];
+    const float fine = shift ? 0.2f : 1.0f;
+    if (ctrl) {
+        conn_->placement_rotate(fine * (in.wheel * 8.0f + (alt ? in.mouse_dx : 0.0f)),
+                                alt ? 0.0f : -fine * in.mouse_dy, alt ? 0.0f : fine * in.mouse_dx);
+    } else if (alt) {
+        conn_->placement_adjust_scale(-in.mouse_dy * 0.01f * fine);
+    }
+
+    glm::vec3 travel{0.0f};
+    if ((mode == game::PlaceMode::Free || mode == game::PlaceMode::Collision) && !ctrl && !alt) {
+        const float depth = std::max(1.0f, glm::dot(at - pick_camera_.position, pick_camera_.forward));
+        const float pixels = pick_camera_.half_width * game::cmath_cot_folded(pick_camera_.half_fov);
+        const auto right = game::normalize_or_zero(glm::vec3(pick_camera_.right.x, pick_camera_.right.y, 0.0f));
+        const glm::vec3 forward{-right.y, right.x, 0.0f};
+        travel = (right * in.mouse_dx - forward * in.mouse_dy) * (fine * depth / std::max(1.0f, pixels));
+    }
+    if (mode == game::PlaceMode::Free) {
+        if (!alt && !ctrl) travel.z = in.wheel * fine;
+        if (alt && ctrl) travel.z = -in.mouse_dy * 0.05f * fine;
+        at += travel;
+    }
+
+    std::uint32_t refusal = 0;
+    if (mode != game::PlaceMode::Free) {
+        const bool wall = mode == game::PlaceMode::Wall;
+        const bool ceiling = ghost.wall_allowed == 2;
+        std::vector<game::PickActor> actors;
+        std::vector<WorldObjects::PickRef> refs;
+        world_objects_->pick_actors(actors, refs, false);
+        game::PickScene scene;
+        scene.world = pick_world();
+        if (mode != game::PlaceMode::Collision && world_visual_collision_) {
+            // The visual mesh includes refined upward surfaces. Walls and ceilings still come from the zone mesh.
+            scene.world = [solid = std::move(scene.world), visible = pick_mesh(*world_visual_collision_)](
+                              const game::PickSegment& ray, const game::PickTriangleSink& emit) {
+                visible(ray, emit);
+                if (solid) solid(ray, [&](const game::PickTriangle& face) {
+                    if (face.normal.z <= 0.0f) emit(face);
+                });
+            };
+        }
+        scene.actors = actors;
+        const auto original = std::find_if(refs.begin(), refs.end(), [&](const WorldObjects::PickRef& ref) {
+            return ref.is_placed && ref.re == ghost.re && ref.item == ghost.item_id;
+        });
+        if (original != refs.end()) scene.exclude_a = static_cast<int>(original - refs.begin());
+
+        game::PickSegment ray = game::screen_ray(pick_camera_, in.mouse_x - view_area_.x, in.mouse_y - view_area_.y);
+        if (mode == game::PlaceMode::Collision) {
+            const auto [low, high] = game::placement_bounds(ghost, lo, hi);
+            const float radius = std::max(0.01f, std::min({high.x - low.x, high.y - low.y, high.z - low.z}) * 0.5f);
+            const auto center = (low + high) * 0.5f;
+            if (travel != glm::vec3(0.0f) && collision_) {
+                auto sweep = game::SphereSweep::make(center, center + travel, radius);
+                collision_->sweep_sphere(sweep);
+                const auto key = (std::uint64_t{ghost.re} << 32) | ghost.item_id;
+                world_objects_->sweep_sphere(sweep, nullptr, nullptr, key);
+                travel *= sweep.t;
+            }
+            const float start = ceiling ? high.z - 0.1f : low.z + 0.1f;
+            ray = {glm::vec3(at.x, at.y, start) + travel, {0.0f, 0.0f, ceiling ? 100.0f : -100.0f}};
+        }
+
+        if (const auto surface = game::find_placement_surface(ray, scene)) {
+            if (!game::placement_surface_flat(*surface, wall, ceiling) ||
+                (animated_objects_ && animated_objects_->blocks(ray.start, surface->point)))
+                refusal = 0x1d;
+            if (wall && refusal == 0) conn_->placement_align_to_wall(surface->normal);
+            at = game::placement_on_surface(ghost, *surface, lo, hi);
+        } else {
+            at += travel;
+            refusal = 0x1d;
+        }
+    }
+
+    if (!refusal && !ghost.npc_item) {
+        net::RePlacedItem moved = ghost;
+        moved.server_pos = at;
+        const auto inverse = glm::inverse(game::placed_transform(moved));
+        const auto inside = [&](const glm::vec3& position) {
+            const auto local = glm::vec3(inverse * glm::vec4(position, 1.0f));
+            return glm::all(glm::greaterThanEqual(local, lo)) && glm::all(glm::lessThanEqual(local, hi));
+        };
+        if (inside(feet_)) refusal = 0x1c;
+        for (const auto& [id, spawn] : conn_->world().spawns) {
+            if (refusal) break;
+            if (id != conn_->world().player_id && !spawn.is_npc && !spawn.is_corpse && !spawn.removal_pending &&
+                inside(spawn.display_valid ? spawn.display_position : spawn.position))
+                refusal = 0x1c;
+        }
+    }
+    conn_->placement_update(at, lo, hi, refusal);
 }
 
 void ClientApp::region_teleport(const std::string& text) {
@@ -620,9 +727,15 @@ void ClientApp::use_key(bool at_cursor) {
         if (!ui_.wants_mouse() && click_world(pick_at(in.mouse_x, in.mouse_y, game::kClickRequired, game::kClickSkip, "use key")))
             return;
     } else {
-        if (click_world(pick_at(view_area_.x + view_area_.w * 0.5f, view_area_.y + view_area_.h * 0.5f,
-                                game::kClickRequired, game::kClickSkip, "pad use")))
+        const float x = view_area_.x + view_area_.w * 0.5f, y = view_area_.y + view_area_.h * 0.5f;
+        const auto hit = pick_at(x, y, game::kClickRequired, game::kClickSkip, "pad use");
+        if (hit.kind == PickTarget::Kind::Placed) {
+            if (const auto box = world_objects_->placed_bounds(hit.re, hit.item))
+                conn_->re_request_placed_menu(hit.re, hit.item, box->center, box->radius,
+                                              static_cast<std::int32_t>(x), static_cast<std::int32_t>(y));
             return;
+        }
+        if (click_world(hit)) return;
     }
     if (auto id = world_objects_->nearest_door(feet_, yaw_, 40.0f)) use_door(*id);
 }

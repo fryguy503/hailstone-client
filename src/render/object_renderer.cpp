@@ -40,7 +40,7 @@ struct PushConstants {
     std::uint32_t texture;
     std::uint32_t instance;
     std::uint32_t maps; // a texture pack's normal map slot | roughness map slot << 16 (0 = none)
-    std::uint32_t flags; // bit 0 unlit, bit 1 no fog
+    std::uint32_t flags; // bit 0 unlit, bit 1 no fog, bits 2 and 3 placement preview
 };
 static_assert(sizeof(PushConstants) <= 128);
 
@@ -347,7 +347,7 @@ void ObjectRenderer::prepare(const FrameInfo& frame, std::span<const Instance> i
         const GpuModel& g = models_[static_cast<std::size_t>(m)];
         if (g.parts.empty()) continue;
         prepared_.push_back({&g, static_cast<std::uint32_t>(i), transform_sphere(instances[i].transform, g.bounds),
-                             instances[i].transform});
+                             instances[i].transform, instances[i].placement_preview});
     }
     // VMA may place the buffer in host-visible memory that is not coherent; a no-op where it is.
     if (count) {
@@ -391,7 +391,8 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
                 pc.texture = frame_texture(part);
                 pc.instance = p.instance;
                 pc.maps = part.maps;
-                pc.flags = (part.lit ? 0u : 1u) | (part.fog ? 0u : 2u);
+                pc.flags = (part.lit ? 0u : 1u) | (part.fog ? 0u : 2u) |
+                           (static_cast<std::uint32_t>(p.placement_preview) << 2u);
                 pc.fog = part.fog ? glm::vec4(view.fog_start, view.fog_end, part.alpha_ref, part.opacity)
                                   : glm::vec4(kNoFogStart, kNoFogEnd, part.alpha_ref, part.opacity);
                 vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -405,6 +406,7 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
 // The opaque pass's parts (alpha-tested ones discard by their texture) are the casters; the blended and additive
 // ones (glass, glows) let the light through, as in the zone and the characters.
 template <class Push> void ObjectRenderer::draw_casters(VkCommandBuffer cmd, const Prepared& p, Push& pc, bool solid) {
+    if (p.placement_preview != PlacementPreview::None) return;
     bool bound = false;
     for (const auto& part : p.gpu->parts) {
         if (part.pass != Pass::Opaque || part.flame || (solid && part.alpha_ref > 0.0f)) continue;

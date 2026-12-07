@@ -129,7 +129,8 @@ public:
     };
     // `pass`: door ids the sphere goes through.
     bool sweep_sphere(game::SphereSweep& sweep, std::vector<DoorHit>* hits = nullptr,
-                      const std::vector<std::uint8_t>* pass = nullptr) const;
+                      const std::vector<std::uint8_t>* pass = nullptr,
+                      std::optional<std::uint64_t> ignored_estate_item = std::nullopt) const;
     // The floor test's sweep against the doors FloorActorFilter lets through: floor switches only.
     void sweep_floor_switches(game::SphereSweep& sweep, std::vector<DoorHit>* hits = nullptr) const;
     bool trader_stall_at(const glm::vec3& feet) const;
