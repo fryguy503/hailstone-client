@@ -45,4 +45,28 @@ private:
 // than their fields, or whose sizes do not match the file's.
 std::optional<DbcTable> read_dbc(std::span<const std::byte> data, std::string* error = nullptr);
 
+// Makes a .dbc file (m2cache): rows of `fields` 4-byte fields, each 0 until set, and the strings they point to, each
+// stored once.
+class DbcWriter {
+public:
+    explicit DbcWriter(std::uint32_t fields) : fields_(fields) {}
+    // A new row, all 0; returns its index.
+    std::uint32_t add_row();
+    void set_u32(std::uint32_t row, std::uint32_t field, std::uint32_t value);
+    void set_i32(std::uint32_t row, std::uint32_t field, std::int32_t value) {
+        set_u32(row, field, static_cast<std::uint32_t>(value));
+    }
+    void set_f32(std::uint32_t row, std::uint32_t field, float value);
+    // An empty string is offset 0, the block's leading NUL, as the reference client's tables keep it.
+    void set_string(std::uint32_t row, std::uint32_t field, std::string_view value);
+    std::uint32_t rows() const { return static_cast<std::uint32_t>(rows_.size()); }
+    std::vector<std::byte> bytes() const;
+
+private:
+    std::uint32_t fields_;
+    std::vector<std::vector<std::uint32_t>> rows_;
+    std::string strings_ = std::string(1, '\0');
+    std::unordered_map<std::string, std::uint32_t> string_at_;
+};
+
 } // namespace hailstone::assets

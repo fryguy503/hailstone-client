@@ -3,11 +3,17 @@
 #include <algorithm>
 #include <cctype>
 
+#include "core/ui_revision.h"
 #include "hailstone_ui_contribution.h"
 
 namespace hailstone::plugin {
 
 namespace {
+void contribution_changed(UiBridge::Kind kind) {
+    // Upscaler providers populate temporary snapshots when the UI asks for their notices.
+    if (kind != UiBridge::Kind::Upscaler) core::ui_revision::bump(core::ui_revision::Source::Ui);
+}
+
 bool iequal(std::string_view a, std::string_view b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
                return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
@@ -196,12 +202,16 @@ bool UiBridge::set_contribution(Contribution entry) {
 
     for (auto& old : contributions_)
         if (old.kind == entry.kind && iequal(old.plugin, entry.plugin) && old.id == entry.id) {
-            old = std::move(entry);
+            if (old != entry) {
+                old = std::move(entry);
+                contribution_changed(old.kind);
+            }
             return true;
         }
     if (contributions_.size() >= kMaxTotalContributions ||
         owned(contributions_, entry.kind, entry.plugin) >= kMaxContributions) return false;
     contributions_.push_back(std::move(entry));
+    contribution_changed(contributions_.back().kind);
     return true;
 }
 
@@ -231,9 +241,11 @@ bool UiBridge::set_contribution_from_sdk(std::string_view plugin, const Hailston
 }
 
 bool UiBridge::remove_contribution(std::string_view plugin, std::string_view id, Kind kind) {
-    return std::erase_if(contributions_, [&](const Contribution& entry) {
+    const bool removed = std::erase_if(contributions_, [&](const Contribution& entry) {
         return entry.kind == kind && iequal(entry.plugin, plugin) && entry.id == id;
     }) != 0;
+    if (removed) contribution_changed(kind);
+    return removed;
 }
 
 bool UiBridge::remove_contribution_from_sdk(std::string_view plugin, const char* id, Kind kind) {
@@ -242,9 +254,10 @@ bool UiBridge::remove_contribution_from_sdk(std::string_view plugin, const char*
 }
 
 void UiBridge::remove_contributions(std::string_view plugin, Kind kind) {
-    std::erase_if(contributions_, [&](const Contribution& entry) {
-        return entry.kind == kind && iequal(entry.plugin, plugin);
-    });
+    if (std::erase_if(contributions_, [&](const Contribution& entry) {
+            return entry.kind == kind && iequal(entry.plugin, plugin);
+        }) != 0)
+        contribution_changed(kind);
 }
 
 const UiBridge::Contribution* UiBridge::find_contribution(std::string_view window, std::string_view owner,

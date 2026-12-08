@@ -87,5 +87,11 @@ AppPacket encode_achievement_reward_view(std::uint32_t definition_index); // act
 AppPacket encode_reward_inspect(RewardLane lane, std::uint32_t set_id, std::uint32_t wire_option_id,
                                std::uint32_t entry_id, std::uint32_t item_id);
 AppPacket encode_reward_claim(std::uint32_t pending_id, std::uint32_t set_id, std::uint32_t wire_option_id);
+// Action 8, the marketplace's Inspect of a kind 3 entry (CMarketplaceWnd 0x6d2d00 -> PendingRewardMgr 0x463c10 on the
+// claimable manager, whose +0x88 is 0, so always 0x6411): u32 8, u32 the marketplace entry's id (+0x10).
+AppPacket encode_reward_marketplace_inspect(std::uint32_t marketplace_entry_id);
+// PendingRewardMgr_Ctor(10, 0, 0) for the claimable manager: PendingRewardList::MaxPending 10, ZoneMaxPending 0 (no
+// zone cap). The marketplace refuses a kind 3 purchase while the list holds that many (0x6e4670).
+inline constexpr std::size_t kMaxPendingRewards = 10;
 
 } // namespace hailstone::net

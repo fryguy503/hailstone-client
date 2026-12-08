@@ -19,6 +19,7 @@
 #include "game/augments.h"
 #include "game/dbstr_types.h"
 #include "game/inventory.h"
+#include "game/merchant.h"
 #include "game/quantity_dialog.h"
 #include "net/game_connection.h"
 
@@ -80,14 +81,31 @@ std::string currency_line(const GameConnection& c, std::uint32_t currency, std::
     return std::to_string(amount) + " " + name;
 }
 
-// One cost entry's text: its leaves together (PopulateCostCombo @0x74d240 lists one entry per choice).
+// One cost leaf's text (0x5aa5e0): the amount's magnitude; coin as FormatMoneyWords @0x4dc5f0 (" 1 platinum 2 gold");
+// another currency as " %I64d " and its name (0x5aa540): CDBStr of the name id that the PC's point table (+0x298c, the
+// OP_AltCurrency entries) gives for {currency, sub} (0x7f7e70: none gives 0, except {999999, 1}), type 0x11 for an
+// amount of 1, else 0x12. A negative currency has no name.
+std::string cost_leaf_text(const GameConnection& c, const net::ReCostLeaf& leaf) {
+    const auto signed_amount = static_cast<std::int64_t>(leaf.amount);
+    const std::uint64_t amount = signed_amount < 0 ? ~leaf.amount + 1 : leaf.amount;
+    if (leaf.currency == 0) return game::money_words(static_cast<std::int64_t>(amount));
+    std::string text = " " + std::to_string(amount) + " ";
+    if (static_cast<std::int32_t>(leaf.currency) < 0) return text;
+    std::uint32_t name_id = leaf.currency == 999999 && leaf.sub == 1 ? 999999u : 0u;
+    if (auto it = c.alt_currencies().find(leaf.currency);
+        it != c.alt_currencies().end() && it->second.entry.sub_id == leaf.sub)
+        name_id = it->second.entry.name_id;
+    return text + c.strings().db_string(name_id, amount == 1 ? 0x11 : 0x12);
+}
+
+// One cost entry's text (RealEstate::PopulateCostCombo @0x74d240 -> 0x5aa760): its leaves joined by ",".
 std::string cost_text(const GameConnection& c, const net::ReCostEntry& e) {
     std::string s;
     for (const auto& leaf : e.leaves) {
-        if (!s.empty()) s += ", ";
-        s += currency_line(c, leaf.currency, leaf.amount);
+        if (!s.empty()) s += ",";
+        s += cost_leaf_text(c, leaf);
     }
-    return s.empty() ? "free" : s;
+    return s;
 }
 
 void fill_cost_combo(const GameConnection& c, std::uint32_t group, ComboData& combo, std::vector<std::uint32_t>& keys,
@@ -102,7 +120,10 @@ void fill_cost_combo(const GameConnection& c, std::uint32_t group, ComboData& co
     }
     int keep = combo.selected;
     for (const auto& e : set->entries) {
-        combo.choices.push_back(cost_text(c, e));
+        // An entry whose text is empty (no leaves) is not listed.
+        std::string text = cost_text(c, e);
+        if (text.empty()) continue;
+        combo.choices.push_back(std::move(text));
         keys.push_back(e.key);
     }
     combo.selected = -1;
@@ -160,6 +181,14 @@ void ask_transfer(UiHost& host, net::GameConnection& c) {
     });
 }
 
+// A record in a window title: its name, and " (<id>)" for a GM (CRealEstatePurchaseWnd_SetPlotInfo @0x74dcb0,
+// CRealEstateItemsWnd_UpdateTitleAndCounts @0x7320d0).
+std::string record_title(const net::GameConnection& c, const net::ReRecord& r) {
+    std::string t = r.name;
+    if (c.player_is_gm()) t += " (" + std::to_string(r.id) + ")";
+    return t;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // RealEstatePurchaseWnd: CRealEstatePurchaseWnd_SetPlotInfo @0x74dcb0 and WndNotification @0x74d500.
 class PurchaseWindow : public StockWindow {
@@ -172,12 +201,9 @@ public:
     }
 
     std::string title(UiHost& host) override {
-        // The title: the record's address, with " (<id>)" for a GM (the PC's vt+0x90).
+        // The title: the record's name (+0x38, "%s%s"), with " (<id>)" for a GM (the PC's vt+0x90).
         const net::ReRecord* r = record(host);
-        if (!r) return {};
-        std::string t = r->address.empty() ? r->name : r->address;
-        if (host.conn->player_is_gm()) t += " (" + std::to_string(r->id) + ")";
-        return t;
+        return r ? record_title(*host.conn, *r) : std::string();
     }
 
     void child(UiHost& host, std::string_view id, Child& out) override {
@@ -524,8 +550,7 @@ private:
         return a ? *a : net::ReAccess{};
     }
     void save(UiHost& host, const net::ReAccess& a) {
-        // The original queues edits and sends them with CRealEstateManageWnd_SendQueuedUpdates @0x747ed0 (0x3146);
-        // here each edit goes at once, and the server's 0x485d brings the table back.
+        // Queued, as the original: GameConnection::re_save_access.
         host.conn->re_save_access(host.conn->real_estate().occupancy().yard, a);
     }
     static std::string group_name(std::uint32_t g) {
@@ -575,6 +600,16 @@ public:
     bool shown(UiHost& host) override { return host.conn && host.conn->real_estate_ui().items_open; }
     void set_shown(UiHost& host, bool show) override {
         if (host.conn) host.conn->set_real_estate_window(GameConnection::ReWindow::Items, show);
+    }
+
+    std::string title(UiHost& host) override {
+        // CRealEstateItemsWnd_UpdateTitleAndCounts @0x7320d0: "Items - " and the yard's name (+0x38), else the
+        // house's, each with " (<id>)" for a GM; with neither, "Real Estate Items". The crate is not named.
+        if (!host.conn) return {};
+        const auto& estate = host.conn->real_estate();
+        const net::ReRecord* r = estate.record(estate.occupancy().yard);
+        if (!r) r = estate.record(estate.occupancy().house);
+        return r ? "Items - " + record_title(*host.conn, *r) : std::string("Real Estate Items");
     }
 
     void frame(UiHost& host) override {
@@ -690,8 +725,9 @@ public:
             const bool pack = id == "PackButton";
             const auto context = c.zone_action_context();
             const auto occupancy = c.real_estate().occupancy();
-            ask_confirm(host, store ? "Move every placed item into storage?" :
-                        pack ? "Pack the moving crate?" : "Unpack the moving crate?", 0,
+            // WndNotification @0x73cc50: eqstr 5218 (Store All, dialog 100), 5238 (Pack, 0x65), 5239 (Unpack, 0x66),
+            // Yes / No, 10 s; a timeout sends nothing (DialogResponse @0x735480 acts only on a yes).
+            ask_confirm(host, eqstr(host, store ? 5218 : pack ? 5238 : 5239), 10000,
                         [&host, context, occupancy, store, pack] {
                 if (!host.conn || host.conn->zone_action_context() != context) return;
                 const auto& estate = host.conn->real_estate();

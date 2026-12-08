@@ -154,10 +154,16 @@ struct BuffIcons {
 };
 AppPacket encode(const BuffIcons& v, bool target_window); // server direction, for tests
 
-// The most buff slots a spawn other than the player has in RoF2 (an NPC's or a pet's, EQEmu's RoF2 NPC_BUFFS):
-// the target and pet windows ignore an OP_TargetBuffs / OP_PetBuffWindow entry for a slot past it, so a hostile
-// packet cannot grow their lists past this many entries.
-inline constexpr std::uint32_t kMaxSpawnBuffSlots = 97;
+// The slots the target and pet windows take, so a hostile packet cannot grow their lists either.
+// CTargetWnd::RefreshTargetBuffs @0x76a1b0 takes an OP_TargetBuffs entry for slot < 42 when the target is a player
+// (Type 0) or a mercenary, else for slot < 55 (an NPC's); later ones are skipped.
+inline constexpr std::uint32_t kTargetBuffSlotsPlayer = 42, kTargetBuffSlotsNpc = 55;
+inline constexpr std::uint32_t target_buff_slots(bool player_or_mercenary) {
+    return player_or_mercenary ? kTargetBuffSlotsPlayer : kTargetBuffSlotsNpc;
+}
+// CPetInfoWnd_HandlePetBuffWindow @0x7101b0 takes OP_PetBuffWindow slots below 98 into 97 buttons (one past them
+// at 97, the original's off-by-one); slot 97 and later are ignored here (EQEmu's RoF2 NPC_BUFFS is 97).
+inline constexpr std::uint32_t kPetBuffWindowSlots = 97;
 std::optional<BuffIcons> decode_buff_icons(const AppPacket& p);
 
 // OP_BuffRemoveRequest, client → zone (8 bytes): u32 buff slot, u32 entity.

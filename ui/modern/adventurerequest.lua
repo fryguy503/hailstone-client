@@ -100,7 +100,7 @@ local function drawWindow(x, y, w, h, s)
     if not leaveToken or assignment ~= leaveToken or ui.IsKeyPressed(ui.Key.Escape) then
       ui.CloseCurrentPopup()
     else
-      ui.Text("Give up the current adventure?")
+      ui.TextWrapped(W.Text(WINDOW, "AdvRqst_LeaveQuestion"))
       ui.Dummy(0, 4 * s)
       if W.Button(WINDOW, "AdvRqst_LeaveButton", "Leave", { danger = true, width = 100 * s }) then
         ui.CloseCurrentPopup()

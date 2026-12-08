@@ -7,6 +7,7 @@
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
+#include "core/ui_revision.h"
 #include "ui/lua/lua_host.h"
 #include "ui/texture_ids.h"
 
@@ -498,6 +499,19 @@ void ClientApp::update_ui_host() {
     h.conn = conn_.get();
     h.real_fps = perf_ui_.real_fps();
     h.real_frame_ms = perf_ui_.real_frame_ms();
+    const bool active_upscaler = vk_.active_upscaler_provider() != nullptr;
+    if (active_upscaler != static_cast<bool>(h.collect_upscaler_ui_contributions)) {
+        if (active_upscaler) {
+            h.collect_upscaler_ui_contributions = [this](plugin::UiBridge& snapshot) {
+                if (const auto* provider = vk_.active_upscaler_provider())
+                    for (const auto* entry : provider->ui_contributions())
+                        snapshot.set_contribution_from_sdk(provider->name(), entry, plugin::UiBridge::Kind::Upscaler);
+            };
+        } else {
+            h.collect_upscaler_ui_contributions = {};
+        }
+        core::ui_revision::bump(core::ui_revision::Source::Ui);
+    }
     if (!h.item_preview_image) {
         h.item_preview_image = [this](int w, int ht, int view) -> void* {
             auto& slot = previews_[static_cast<std::size_t>(view)];
@@ -513,11 +527,7 @@ void ClientApp::update_ui_host() {
             if (conn_) conn_->preview_item_id(item_id);
         };
         h.plugin_caps = [this](std::string_view name) { return automation_ ? automation_->plugin_caps(name) : 0u; };
-        h.collect_upscaler_ui_contributions = [this](plugin::UiBridge& snapshot) {
-            if (const auto* provider = vk_.active_upscaler_provider())
-                for (const auto* entry : provider->ui_contributions())
-                    snapshot.set_contribution_from_sdk(provider->name(), entry, plugin::UiBridge::Kind::Upscaler);
-        };
+
         h.plugin_consent = [this]() -> std::optional<plugin::ConsentPrompt> {
             return automation_ ? automation_->plugin_consent() : std::nullopt;
         };

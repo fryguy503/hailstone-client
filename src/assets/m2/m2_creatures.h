@@ -24,9 +24,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,8 +36,10 @@
 
 #include "assets/actor_model_hooks.h"
 #include "assets/character.h"
+#include "assets/dbc/db2_defs.h"
 #include "assets/dbc/dbc.h"
 #include "assets/m2/m2.h"
+#include "assets/m2/m2_spells.h"
 
 namespace hailstone::assets {
 
@@ -49,7 +53,29 @@ struct CreatureLook {
     std::array<std::string, 3> skins; // replaceable textures 11, 12 and 13: files in the model's folder, or empty
     std::uint32_t geosets = 0;        // four bits a geoset group, 100s to 800s
     float scale = 1.0f;               // the row's scale times its model's (CreatureModelData)
+    std::int32_t sound_data = 0;      // its CreatureSoundData row: its own SoundID, else its model's; 0 none
 };
+
+// A CreatureSoundData row's sounds that an EQ kind can take (CreatureSoundDataRec), each a list of files by weight;
+// its five fidgets as one list.
+struct CreatureSounds {
+    std::int32_t id = 0;
+    std::vector<SpellSoundFile> exertion, exertion_critical, injury, injury_critical, death, stand, fidget, loop,
+        jump_start;
+};
+// Each EQ kind's sounds from a creature's (empty: the creature has none of that kind). Hailstone's choice, not a
+// client's rule (docs/m2-models.md "Creature sounds"): loop <- the loop; idle1 <- stand (else a fidget), idle2 <- the
+// fidgets (else stand); jump <- jump start; hit1 to hit4 <- injury; gasp1 and gasp2 <- critical injury (else
+// injury); death <- death; attack1 and attack2 <- exertion, attack3 <- critical exertion (else exertion). Steps,
+// swimming, weapon swings and the rest have none.
+std::array<std::vector<SpellSoundFile>, kRaceSoundKinds> eq_kind_sounds(const CreatureSounds& sounds);
+struct EqRaceModelOverride;
+// A race's sounds by EQ kind as its block gives them: nullopt plays EQ's own, an empty list nothing. With `sounds =
+// creature` and the creature's sounds (`creature`), every kind takes the creature's, and a kind it has none of is
+// silent: a creature was never made to sound as an EQ race does. Without them, every kind is EQ's. Then the block's
+// own keys over that: sound_<kind> = <files>, none (silent) or eq (EQ's own).
+std::array<std::optional<std::vector<SpellSoundFile>>, kRaceSoundKinds>
+race_sound_table(const EqRaceModelOverride& block, const std::optional<CreatureSounds>& creature);
 
 // An AnimationData row: what an M2 sequence's id names.
 struct AnimationRow {
@@ -73,11 +99,16 @@ private:
     std::map<std::string, std::uint32_t, std::less<>> by_name_; // lower case
 };
 
-// The archive folder's creature tables (DBFilesClient\CreatureDisplayInfo, CreatureModelData, AnimationData).
+// The archive folder's creature tables (DBFilesClient\CreatureDisplayInfo, CreatureModelData, AnimationData). When
+// the folder has no CreatureDisplayInfo.dbc or CreatureModelData.dbc, the two are a CASC install's DB2 tables, their
+// columns from `definitions` (assets/dbc/db2_defs.h; docs/m2-models.md "A CASC install"): a row's model and skins
+// by number (fileid\<n>.m2, fileid\<n>.blp), its scale; not its geosets (docs/unknowns.md). AnimationData is the
+// archive folder's alone: a DB2 one has no names, and EQ's animations are found by name.
 class CreatureDbcTables {
 public:
     // Reads them from `archives`; a table missing or damaged is named in `problems`, and what needs it is not there.
-    static CreatureDbcTables read(const MpqArchiveSet& archives, std::vector<std::string>* problems = nullptr);
+    static CreatureDbcTables read(const MpqArchiveSet& archives, std::vector<std::string>* problems = nullptr,
+                                  const std::filesystem::path& definitions = shipped_db2_definitions());
     static CreatureDbcTables from(std::optional<DbcTable> displays, std::optional<DbcTable> models,
                                   std::optional<DbcTable> animations);
     // Row `display`'s look, or nullopt when there is no such row or its model is missing.
@@ -85,9 +116,22 @@ public:
     // Every row's look that has a model, by id.
     std::vector<CreatureLook> looks() const;
     const AnimationTable& animations() const { return animations_; }
+    // CreatureSoundData row `id`'s sounds (a look's sound_data), or nullopt when it is not there: the archive
+    // folder's CreatureSoundData.dbc and SoundEntries.dbc, else with the DB2 pair the install's CreatureSoundData and
+    // SoundKitEntry (files by number).
+    std::optional<CreatureSounds> sounds(std::int32_t id) const;
+    // Sets the sound tables (tests; read() reads them).
+    void set_sound_tables(std::optional<DbcTable> sound_data, std::optional<DbcTable> sound_entries) {
+        sound_data_ = std::move(sound_data);
+        sound_entries_ = std::move(sound_entries);
+    }
 
 private:
+    std::optional<CreatureLook> look_db2(std::int32_t display) const;
+    std::optional<DbcTable> sound_data_, sound_entries_;          // CreatureSoundData, SoundEntries
+    std::optional<Db2NamedTable> sound_data2_, sound_kit_entries2_; // their DB2 ones, with the DB2 pair
     std::optional<DbcTable> displays_, models_;
+    std::optional<Db2NamedTable> displays2_, models2_; // the DB2 pair, when the DBC pair is not there
     AnimationTable animations_;
 };
 
@@ -118,11 +162,31 @@ struct CreatureAnimation {
 };
 std::span<const CreatureAnimation> creature_animations();
 
-// A pack's choice of animation for an EQ tag: an AnimationData name and its variation.
+// A pack's choice of animation for an EQ tag: an AnimationData name, or its id (`id`, then `name` is the id as text:
+// for a newer client's table, which has no names), and its variation; then perhaps more to try in order (`then`):
+// the first the model has a sequence of plays, else the first's AnimationData fallbacks.
 struct AnimationChoice {
     std::string name;
     std::uint16_t variation = 0;
+    std::optional<std::uint32_t> id;
+    std::vector<AnimationChoice> then;
 };
+// An animation key's value: "<name or id> [variation]" ("Stand", "Stand 2", "0", "0 2"), or a comma-separated list of
+// them tried left to right ("0, 12345, Stand 2"); nullopt (with `why`) when an entry does not read.
+std::optional<AnimationChoice> parse_animation_choice(std::string_view value, std::string* why = nullptr);
+
+// m2/eq_race_model_mappings.txt (docs/m2-models.md "Animation mappings"): which animation each EQ tag plays for every
+// creature of the pack, under a race block's own keys and over the names of creature_animations():
+//   [m2 animation mapping]
+//   # Stand
+//   STND = 0          an EQ tag (or a classic code) = an AnimationData id, or a name, and perhaps a variation
+// A pack whose archive folder has no AnimationData names (a CASC install's table has none) plays its creatures by
+// it. Each problem adds a message ("line 3: ...") to `problems`; a line that does not read is skipped.
+std::map<std::string, AnimationChoice, std::less<>> parse_eq_animation_mappings(
+    std::string_view text, std::vector<std::string>* problems = nullptr);
+// The file m2races writes: the header, then each tag of creature_animations() with its name as a comment and its id in
+// `animations` (a name the table lacks: the line commented out).
+std::string write_eq_animation_mappings(const AnimationTable& animations);
 
 // M2 units are about a third of EQ's (an M2 human some 2 tall, an EQ one 6): a converted model is made this many
 // times its size before its rows' and the pack's scales (docs/unknowns.md until checked against EQ's models).
@@ -188,6 +252,12 @@ struct EqRaceModelOverride {
     std::array<CreatureGrip, 3> grips{};                            // kGripRight, kGripLeft, kGripShield
     std::uint32_t like = 0; // 0: none
     std::string name, name_plural;
+    // sounds = creature: its row's creature sounds (eq_kind_sounds) in place of EQ's for the kinds they give.
+    bool creature_sounds = false;
+    // sound_<kind> = <file> [weight], ...: a kind's files over any other (empty: none: that kind is silent).
+    std::map<std::size_t, std::vector<SpellSoundFile>> sounds;
+    // sound_<kind> = eq: that kind is EQ's own, whatever the creature's.
+    std::set<std::size_t> eq_sounds;
 };
 // The [race <n>] blocks of an eq_race_model_overrides.txt. Each problem adds a message ("line 3: ...") to `problems`;
 // a key whose value does not read is skipped, and an unknown key or another kind of block is warned about and
@@ -210,6 +280,14 @@ std::string m2_race_name(std::uint32_t race, bool plural);
 // /debug_m2_creature_change. Null with the reason in `why`.
 std::shared_ptr<const CharacterModel> m2_creature_look(std::int32_t display, const ActorLookTry& how,
                                                        std::uint32_t race, std::string_view eq_code, std::string* why);
+// ActorModelSource::sound_kinds and sound: a race's block's sounds (sounds = creature, sound_<kind>), each kind's
+// files read once for the pack from the archive folder, else m2/.
+std::uint64_t m2_race_sound_kinds(std::uint32_t race);
+std::optional<ActorSound> m2_race_sound(std::uint32_t race, std::uint8_t kind, std::uint32_t roll);
+// ActorModelSource::look_sound_files and look_sound: CreatureDisplayInfo row `look`'s creature sounds by EQ kind
+// (eq_kind_sounds), whatever the race blocks give.
+std::array<std::vector<std::string>, kRaceSoundKinds> m2_look_sound_files(std::int32_t look);
+std::optional<ActorSound> m2_look_sound(std::int32_t look, std::uint8_t kind, std::uint32_t roll);
 
 // Registers the actor model source; once, any number of calls. False when the list was full.
 bool register_m2_creatures();

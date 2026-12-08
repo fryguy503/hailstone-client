@@ -186,6 +186,39 @@ FetchContent_MakeAvailable(stb)
 add_library(hailstone_stb INTERFACE)
 target_include_directories(hailstone_stb SYSTEM INTERFACE ${stb_SOURCE_DIR})
 
+# libogg and libvorbis (BSD-3-Clause, Xiph.org): Ogg Vorbis sounds, a newer client's (src/audio/pcm.cpp decode_ogg),
+# the reference decoder (stb_vorbis crashed on damaged files the fuzz tests made). Populated only: their decoding
+# sources (not the encoder's, nor the tools) are built here as one static library, libogg's config_types.h written
+# from <stdint.h> in place of its configure step.
+FetchContent_Declare(ogg
+  GIT_REPOSITORY https://github.com/xiph/ogg.git
+  GIT_TAG be05b13e98b048f0b5a0f5fa8ce514d56db5f822 # v1.3.6
+  SOURCE_SUBDIR hailstone-sources-only
+  SYSTEM)
+FetchContent_Declare(vorbis
+  GIT_REPOSITORY https://github.com/xiph/vorbis.git
+  GIT_TAG 0657aee69dec8508a0011f47f3b69d7538e9d262 # v1.3.7
+  SOURCE_SUBDIR hailstone-sources-only
+  SYSTEM)
+FetchContent_MakeAvailable(ogg vorbis)
+file(WRITE ${PROJECT_BINARY_DIR}/generated/ogg/config_types.h
+  "#ifndef __CONFIG_TYPES_H__\n#define __CONFIG_TYPES_H__\n#include <stdint.h>\n"
+  "typedef int16_t ogg_int16_t;\ntypedef uint16_t ogg_uint16_t;\ntypedef int32_t ogg_int32_t;\n"
+  "typedef uint32_t ogg_uint32_t;\ntypedef int64_t ogg_int64_t;\ntypedef uint64_t ogg_uint64_t;\n#endif\n")
+set(hailstone_vorbis_sources
+  mdct.c smallft.c block.c envelope.c window.c lsp.c lpc.c analysis.c synthesis.c psy.c info.c floor1.c floor0.c
+  res0.c mapping0.c registry.c codebook.c sharedbook.c lookup.c bitrate.c vorbisfile.c)
+list(TRANSFORM hailstone_vorbis_sources PREPEND ${vorbis_SOURCE_DIR}/lib/)
+add_library(hailstone_vorbis STATIC ${ogg_SOURCE_DIR}/src/bitwise.c ${ogg_SOURCE_DIR}/src/framing.c
+            ${hailstone_vorbis_sources})
+target_include_directories(hailstone_vorbis SYSTEM PUBLIC ${PROJECT_BINARY_DIR}/generated ${ogg_SOURCE_DIR}/include
+                           ${vorbis_SOURCE_DIR}/include PRIVATE ${vorbis_SOURCE_DIR}/lib)
+set_target_properties(hailstone_vorbis PROPERTIES LINKER_LANGUAGE C POSITION_INDEPENDENT_CODE ON)
+target_compile_options(hailstone_vorbis PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
+if(NOT WIN32)
+  target_link_libraries(hailstone_vorbis PRIVATE m)
+endif()
+
 # cgltf (MIT): binary glTF reading for replacement models (src/assets/gltf_mesh.cpp, docs/graphics.md "Model
 # overrides"). A single header: populated only; its implementation is built here as one C file.
 FetchContent_Declare(cgltf

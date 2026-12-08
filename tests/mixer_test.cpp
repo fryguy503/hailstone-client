@@ -23,6 +23,7 @@
 #include "core/step_clock.h"
 #include "game/weather.h"
 #include "game_files.h"
+#include "ogg_test_tones.h"
 #include "pfs_fixtures.h"
 #include "scratch_dir.h"
 
@@ -128,6 +129,41 @@ TEST_CASE("WAV decoding: 16-bit mono at 22000 Hz") {
     REQUIRE(pcm->frames() == 4);
     CHECK(pcm->samples[1] == doctest::Approx(0.5).epsilon(0.001));
     CHECK_FALSE(decode_wav(std::vector<std::byte>(10)));
+}
+
+TEST_CASE("Ogg Vorbis decoding: mono and stereo, by the data, and files that are not one") {
+    const auto mono = decode_sound(test::ogg_bytes(test::kOggMono22050));
+    REQUIRE(mono);
+    CHECK(mono->rate == 22050);
+    CHECK(mono->channels == 1);
+    // 0.2 seconds (the encoder may pad the last block).
+    CHECK(mono->frames() >= 4000);
+    CHECK(mono->frames() <= 4600);
+    float peak = 0.0f;
+    for (const float x : mono->samples) {
+        REQUIRE(std::isfinite(x));
+        peak = std::max(peak, std::abs(x));
+    }
+    CHECK(peak > 0.1f); // the tone, not silence
+    CHECK(peak <= 1.5f);
+
+    const auto stereo = decode_ogg(test::ogg_bytes(test::kOggStereo44100));
+    REQUIRE(stereo);
+    CHECK(stereo->rate == 44100);
+    CHECK(stereo->channels == 2);
+    CHECK(stereo->samples.size() == stereo->frames() * 2);
+    CHECK(stereo->frames() >= 8000);
+
+    // Not an Ogg file, a truncated one, one whose pages are damaged: refused, or what reads of it.
+    CHECK_FALSE(decode_ogg(std::vector<std::byte>(64)));
+    auto cut = test::ogg_bytes(test::kOggMono22050);
+    cut.resize(200);
+    CHECK_FALSE(decode_ogg(cut));
+    auto damaged = test::ogg_bytes(test::kOggMono22050);
+    for (std::size_t i = 300; i < damaged.size(); i += 7) damaged[i] = std::byte{0x5a};
+    const auto partial = decode_ogg(damaged);
+    if (partial)
+        for (const float x : partial->samples) CHECK(std::isfinite(x));
 }
 
 TEST_CASE("WAV encoding: little-endian header and samples, read back as written") {
@@ -429,11 +465,11 @@ TEST_CASE("Audio system without a device: zone emitters and sounds from the game
     auto pcm = audio.library().wave("darkwds1.wav");
     REQUIRE(pcm);
     CHECK(pcm->frames() > 1000);
-    // Level up (id 0x8b) resolves through soundassets.txt and plays once decoded.
-    audio.play_wave_2d(game::kSoundLevelUp);
-    audio.library().wait_idle();
+    // Both progression chimes are preloaded and play on the first request.
     audio.play_wave_2d(game::kSoundLevelUp);
     CHECK(audio.wave_playing(game::kSoundLevelUp));
+    audio.play_wave_2d(game::kSoundEndQuest);
+    CHECK(audio.wave_playing(game::kSoundEndQuest));
     // Updating with the listener in the zone starts some emitters (offline).
     for (std::uint32_t t = 1; t < 50; ++t) {
         audio.set_listener({0, 0, 0}, 0.0f);
@@ -587,8 +623,9 @@ TEST_CASE("Audio settings: SoundMixAhead (SoundManager::SetMixAhead's 4..96 frag
     CHECK(out.get_int("audio.mix_ahead", 0) == 20);
 }
 
-TEST_CASE("Audio settings: the individual sound volumes (audio.own_footsteps ... audio.equip)") {
+TEST_CASE("Audio settings: individual sound volumes load and save independently") {
     constexpr int kPetSteps = 35, kTooLoud = 400, kBelowZero = -3;
+    constexpr int kAA = 25, kLevelUp = 75;
     // One entry for each group but None and Count, with a name of its own, and every volume starts at full.
     std::set<std::string_view> names;
     std::set<SoundGroup> groups;
@@ -611,10 +648,14 @@ TEST_CASE("Audio settings: the individual sound volumes (audio.own_footsteps ...
     c.set_int("audio.pet_footsteps", kPetSteps);
     c.set_int("audio.thunder", kTooLoud);  // clamped to 0..100
     c.set_int("audio.money", kBelowZero);
+    c.set_int("audio.aa_gain", kAA);
+    c.set_int("audio.level_up", kLevelUp);
     s = load_audio_settings(c);
     CHECK(s.individual[SoundGroup::PetFootsteps] == kPetSteps);
     CHECK(s.individual[SoundGroup::Thunder] == kFullVolumePercent);
     CHECK(s.individual[SoundGroup::Money] == kSilentPercent);
+    CHECK(s.individual[SoundGroup::AAGain] == kAA);
+    CHECK(s.individual[SoundGroup::LevelUp] == kLevelUp);
     CHECK(s.individual[SoundGroup::OwnFootsteps] == kFullVolumePercent);
     CHECK(s.individual[SoundGroup::None] == kFullVolumePercent);
 
@@ -622,6 +663,8 @@ TEST_CASE("Audio settings: the individual sound volumes (audio.own_footsteps ...
     store_audio_settings(s, out);
     CHECK(out.get_int("audio.pet_footsteps", -1) == kPetSteps);
     CHECK(out.get_int("audio.money", -1) == kSilentPercent);
+    CHECK(out.get_int("audio.aa_gain", -1) == kAA);
+    CHECK(out.get_int("audio.level_up", -1) == kLevelUp);
     CHECK(out.get_int("audio.own_footsteps", -1) == kFullVolumePercent);
     CHECK(out.get_int("audio.equip", -1) == kFullVolumePercent);
 }

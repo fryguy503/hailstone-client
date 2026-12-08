@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include "core/byte_io.h"
 
 #include <dr_mp3.h>
 #include <dr_wav.h>
+#define OV_EXCLUDE_STATIC_CALLBACKS // its unused static callbacks, which read FILEs
+#include <vorbis/vorbisfile.h>
 
 namespace hailstone::audio {
 
@@ -88,8 +92,79 @@ std::optional<Pcm> decode_mp3(std::span<const std::byte> data) {
     return out;
 }
 
+namespace {
+
+// vorbisfile's reads of a file in memory.
+struct OggMemory {
+    std::span<const std::byte> data;
+    std::size_t at = 0;
+};
+
+std::size_t ogg_read(void* out, std::size_t size, std::size_t count, void* source) {
+    auto* m = static_cast<OggMemory*>(source);
+    if (size == 0) return 0;
+    const std::size_t want = std::min(count, (m->data.size() - m->at) / size);
+    std::memcpy(out, m->data.data() + m->at, want * size);
+    m->at += want * size;
+    return want;
+}
+
+int ogg_seek(void* source, ogg_int64_t offset, int whence) {
+    auto* m = static_cast<OggMemory*>(source);
+    const ogg_int64_t base = whence == SEEK_SET ? 0
+                             : whence == SEEK_CUR ? static_cast<ogg_int64_t>(m->at)
+                                                  : static_cast<ogg_int64_t>(m->data.size());
+    const ogg_int64_t to = base + offset;
+    if (to < 0 || to > static_cast<ogg_int64_t>(m->data.size())) return -1;
+    m->at = static_cast<std::size_t>(to);
+    return 0;
+}
+
+long ogg_tell(void* source) { return static_cast<long>(static_cast<OggMemory*>(source)->at); }
+
+} // namespace
+
+std::optional<Pcm> decode_ogg(std::span<const std::byte> data) {
+    OggMemory memory{data};
+    OggVorbis_File file;
+    const ov_callbacks callbacks{ogg_read, ogg_seek, nullptr, ogg_tell};
+    if (ov_open_callbacks(&memory, &file, nullptr, 0, callbacks) != 0) return std::nullopt;
+    std::optional<Pcm> out;
+    const vorbis_info* info = ov_info(&file, -1);
+    if (info && (info->channels == 1 || info->channels == 2) && info->rate > 0 && info->rate <= 384000) {
+        out.emplace();
+        out->rate = static_cast<std::uint32_t>(info->rate);
+        out->channels = static_cast<std::uint32_t>(info->channels);
+        // Decoded as it comes, not by the length the file claims: a damaged file's is not to be trusted.
+        const std::size_t limit = std::size_t{out->rate} * kMaxOggSeconds * out->channels;
+        int section = 0;
+        for (;;) {
+            float** pcm = nullptr;
+            const long frames = ov_read_float(&file, &pcm, 4096, &section);
+            if (frames == OV_HOLE) continue; // a gap in the data: decoding carries on after it
+            if (frames <= 0) break;
+            // A later chained stream of another channel count is not this sound's.
+            const vorbis_info* now = ov_info(&file, section);
+            if (!now || now->channels != info->channels) break;
+            if (out->samples.size() + static_cast<std::size_t>(frames) * out->channels > limit) {
+                out.reset();
+                break;
+            }
+            for (long f = 0; f < frames; ++f)
+                for (std::uint32_t c = 0; c < out->channels; ++c) {
+                    const float x = pcm[c][f];
+                    out->samples.push_back(std::isfinite(x) ? x : 0.0f);
+                }
+        }
+        if (out && out->samples.empty()) out.reset();
+    }
+    ov_clear(&file);
+    return out;
+}
+
 std::optional<Pcm> decode_sound(std::span<const std::byte> data) {
     if (data.size() >= 4 && std::memcmp(data.data(), "RIFF", 4) == 0) return decode_wav(data);
+    if (data.size() >= 4 && std::memcmp(data.data(), "OggS", 4) == 0) return decode_ogg(data);
     return decode_mp3(data);
 }
 

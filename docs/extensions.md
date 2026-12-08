@@ -55,4 +55,4 @@ since zones and textures load in the background.
 
 | Name | What it adds | Doc |
 |---|---|---|
-| `m2` | M2 models from a folder of MPQ archives | [m2-models.md](m2-models.md) |
+| `m2` | M2 models from a folder of MPQ archives, and from a local CASC install | [m2-models.md](m2-models.md) |

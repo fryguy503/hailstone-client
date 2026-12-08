@@ -22,6 +22,9 @@ constexpr IndividualSound kSounds[] = {
     {SoundGroup::Equip, "equip", "Equipping items", "The sound of putting on or taking off an item."},
     {SoundGroup::CreatureAmbient, "creature_ambient", "Creature ambient sounds",
      "The sounds some creatures make all the time, such as a spectre's hum."},
+    {SoundGroup::AAGain, "aa_gain", "AA gain",
+     "The chime for earning AA points and other standalone chimes sent by the server."},
+    {SoundGroup::LevelUp, "level_up", "Level-up", "The chime for gaining a character level."},
     {SoundGroup::Beep, "beep", "Beep", "The /beep command's sound, a script's alert (its sound: Beep sound)."},
 };
 

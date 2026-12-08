@@ -196,6 +196,64 @@ TEST_CASE("achievement connection: clicked snapshots are independent of target a
     CHECK_FALSE(rig.conn.inspect_achievement_link(fixture::metadata()));
 }
 
+TEST_CASE("achievement connection: a clicked link asks a player in the zone with Shift as its u8; an NPC by that name does nothing") {
+    // CChatWindow::WndNotification @0x656640, notification 0x1f: no spawn by the link's name shows the link's own
+    // snapshot; a player is sent 0x675d (its u8 the Shift key) and nothing shows until the 0x28e0 reply; any other
+    // spawn by that name does nothing.
+    Rig rig;
+    REQUIRE(rig.to_zone()); received(rig);
+    peer(rig);
+    GameConnectionTestAccess::world(rig.conn).target_id = 0;
+    REQUIRE(rig.conn.inspect_achievement_link(fixture::metadata(), true));
+    REQUIRE(rig.until([&] { return requests(rig, kOpAchievementLinkRequest) == 1; }));
+    CHECK(last_request(rig, kOpAchievementLinkRequest).data.back() == std::byte{1});
+    CHECK_FALSE(rig.conn.achievements().detail_shown());
+    CHECK_FALSE(rig.conn.achievements().detail_link());
+    CHECK(rig.conn.achievement_message() == "Waiting for the linked player's current achievement data.");
+    rig.conn.receive_zone_packet_for_test(fixture::inspect("Peer", 900, 9));
+    CHECK_FALSE(rig.conn.achievements().link_pending());
+    REQUIRE(rig.conn.achievements().detail_shown());
+    REQUIRE(rig.conn.achievements().detail_link());
+    CHECK(rig.conn.achievements().detail_state()->counts[1][0] == 9);
+    CHECK(rig.conn.achievement_message().empty());
+    // Without Shift the u8 is 0.
+    rig.conn.close_achievement_detail();
+    REQUIRE(rig.conn.inspect_achievement_link(fixture::metadata()));
+    REQUIRE(rig.until([&] { return requests(rig, kOpAchievementLinkRequest) == 2; }));
+    CHECK(last_request(rig, kOpAchievementLinkRequest).data.back() == std::byte{0});
+    CHECK_FALSE(rig.conn.achievements().detail_shown());
+    rig.conn.receive_zone_packet_for_test(fixture::inspect("Peer", 900, 10));
+    CHECK(rig.conn.achievements().detail_state()->counts[1][0] == 10);
+
+    // An NPC by the link's name: nothing shown and nothing sent.
+    rig.conn.close_achievement_detail();
+    const auto position = game::world_to_server(rig.conn.world().player()->position);
+    rig.server.add_spawn(make_spawn("Npcname", 78, 1, 1, position.x, position.y, position.z));
+    REQUIRE(rig.until([&] { return rig.conn.world().spawns.contains(78); }));
+    CHECK_FALSE(rig.conn.inspect_achievement_link(fixture::metadata("Npcname")));
+    CHECK_FALSE(rig.conn.achievements().detail_shown());
+    barrier(rig);
+    CHECK(requests(rig, kOpAchievementLinkRequest) == 2);
+}
+
+TEST_CASE("achievement connection: a link request that gets no reply says so") {
+    ManualClock clock;
+    auto options = quick_options(); options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone()); received(rig); peer(rig);
+    REQUIRE(rig.conn.inspect_achievement_link(fixture::metadata()));
+    REQUIRE(rig.until([&] { return requests(rig, kOpAchievementLinkRequest) == 1; }));
+    clock.hold(); clock.advance(std::chrono::milliseconds(game::Achievements::kRequestTimeoutMs)); rig.step();
+    CHECK(rig.conn.achievements().link_retired());
+    CHECK(rig.conn.achievement_message() == "The linked player's achievement data did not arrive.");
+    CHECK_FALSE(rig.conn.achievements().detail_shown());
+    // While it drains, another click on a player's link shows the link's own snapshot (Hailstone's one request).
+    REQUIRE(rig.conn.inspect_achievement_link(fixture::metadata()));
+    CHECK(rig.conn.achievements().detail_shown());
+    CHECK(rig.conn.achievements().detail_state()->counts[1][0] == 4);
+    CHECK(requests(rig, kOpAchievementLinkRequest) == 1);
+}
+
 TEST_CASE("achievement connection: chat links show snapshots and receive updates during the camp countdown") {
     Rig rig;
     REQUIRE(rig.to_zone());
@@ -336,7 +394,7 @@ TEST_CASE("achievement connection: outgoing link hooks cannot send or reopen a r
             });
         CHECK_FALSE(rig.conn.inspect_achievement_link(fixture::metadata()));
         CHECK_FALSE(rig.conn.achievements().link_pending());
-        CHECK(rig.conn.achievements().detail_shown() == (mode == 0)); // dropped refresh leaves only the admitted snapshot
+        CHECK_FALSE(rig.conn.achievements().detail_shown()); // a player's link shows nothing before its reply
         hooks.remove(owner);
         if (mode != 3) barrier(rig);
         CHECK(requests(rig, kOpAchievementLinkRequest) == 0);

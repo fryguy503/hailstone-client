@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "app/debug_m2_creature.h"
+#include "assets/actor_model_hooks.h"
 
 using namespace hailstone::app;
 
@@ -55,6 +56,28 @@ TEST_CASE("/debug_m2_creature_change: a row and a scale, off, and what is refuse
     CHECK(error.find("usage") != std::string::npos);
     CHECK_FALSE(parse_creature_change("60074 skin4=a.blp", &error));
     CHECK_FALSE(parse_creature_change("60074 1 skin1=", &error));
+}
+
+TEST_CASE("/debug_m2_creature_change: sounds, and a sound kind to play") {
+    std::string error;
+    auto c = parse_creature_change("sounds");
+    REQUIRE(c);
+    CHECK(c->sounds);
+    CHECK_FALSE(c->sound);
+    c = parse_creature_change("SOUND Death");
+    REQUIRE(c);
+    CHECK(c->sound == hailstone::assets::race_sound_kind("death"));
+    CHECK_FALSE(c->sound_eq);
+    c = parse_creature_change("sound hit1 eq");
+    REQUIRE(c);
+    CHECK(c->sound == hailstone::assets::race_sound_kind("hit1"));
+    CHECK(c->sound_eq);
+    CHECK_FALSE(parse_creature_change("sound", &error));
+    CHECK(error.find("usage") != std::string::npos);
+    CHECK_FALSE(parse_creature_change("sound roar", &error));
+    CHECK(error.find("roar") != std::string::npos);
+    CHECK_FALSE(parse_creature_change("sound death loud", &error));
+    CHECK_FALSE(parse_creature_change("sounds 2", &error)); // not a row either
 }
 
 TEST_CASE("/debug_m2_creature_grip: show, none, a point's grip, and what is refused") {

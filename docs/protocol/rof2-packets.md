@@ -570,7 +570,7 @@ The online client never finishes a cast itself: it gates the cast, starts its ca
 | Damage (spell) | Z→C | 0x6f15 | as above with type 231: the client prints the landing text from it (`ReportSuccessfulHit`). See note 1 |
 | Buff | both | 0x659c | 100 B: u32 entity, SpellBuff (88 B), u32 slot, u32 fade. See note 2 |
 | BuffCreate | Z→C | 0x3377 | u32 entity, u32 tic timer, u8 all buffs (1 = the whole list), u16 count, count × {u32 slot, u32 spell (0xffffffff = removed), u32 tics, u32 num hits, cstr caster}, u8 type (0 own window). See note 3 |
-| TargetBuffs | Z→C | 0x4f4b | as BuffCreate, type 5 (PC) or 7 (NPC): the target window's buffs; an entry for slot 97 or past it (an NPC's most in RoF2, EQEmu's `NPC_BUFFS`) is ignored |
+| TargetBuffs | Z→C | 0x4f4b | as BuffCreate, type 5 (PC) or 7 (NPC): the target window's buffs. CTargetWnd::RefreshTargetBuffs (0x76a1b0) skips an entry for slot 42 or past it when the target is a player or a mercenary, and for slot 55 or past it otherwise |
 | BuffRemoveRequest | C→Z | 0x64f2 | 8 B: u32 slot, u32 entity (own id or the pet's): click a buff off. EQEmu fades it if it is not detrimental |
 | DeleteSpell | both | 0x3358 | 8 B: i16 book slot, 2 B, u8 success (the echo: 1 = deleted), 3 B |
 | LoadSpellSet | C→Z | 0x261d | 16 B: u8 forget[12] (non-zero = forget that gem), u32 count (12). See note 4 |
@@ -672,7 +672,7 @@ EQEmu server; the GUI client and `playprobe` as the second player.
 | PetCommands | C→Z | 0x0159 | 12 B: u32 command, u32 target, u8 flag 0, 3 B (note 1) |
 | PetCommandState | Z→C | 0x1dc8 | 8 B: u32 button (EQEmu PET_BUTTON_*: 0 sit, 1 stop, 2 regroup, 3 follow, 4 guard, 5 taunt, 6 hold, 7 ghold, 8 focus, 9 spell hold), u32 state |
 | PetHoTT | Z→C | 0x794a | 4 B: the focused pet's target |
-| PetBuffWindow | Z→C | 0x5882 | the OP_BuffCreate layout (u32 pet, u32 0, u8 1, u16 count, entries, u8 0); slots from 97 on are ignored, as for TargetBuffs |
+| PetBuffWindow | Z→C | 0x5882 | the OP_BuffCreate layout (u32 pet, u32 0, u8 1, u16 count, entries, u8 0); slots from 97 on are ignored (0x7101b0 takes slots below 98 into 97 buttons, an off-by-one) |
 | SpawnAppearance type 25 | Z→C | 0x0971 | the spawn's owner (MasterID); 0 when a charm breaks |
 
 1. PetCommands:
@@ -904,6 +904,7 @@ An offered task's Preview Reward sends the same action-4 request as an active ta
 | 4 | C→Z | u32 task id; preview manager only |
 | 5 | C→Z | u32 achievement definition **index**, not achievement id; pending manager |
 | 6 | C→Z | no body; explicitly restore pending rewards |
+| 8 | C→Z | u32 marketplace entry id: Inspect on a kind 3 marketplace entry (0x463c10 on the pending manager); no reply case in 0x4656e0 |
 
 ##### Reward set layout
 
@@ -950,9 +951,9 @@ Keep the received definition order, including hidden definitions: an achievement
 | Progress | Z→C | 0x2b42 | u32 count, then 20-byte records: achievement id, component id, requirement id, requirement type (any value; part of the record's key), current count |
 | Comparison snapshot | Z→C | 0x059d | one state for every received definition, no leading count or target identity; never initializes own state |
 | Refresh | C→Z | 0x47cb | native one-byte 0x30 (servers may also accept an empty request) |
-| Open window | Z→C | 0x171e | empty; opens the window without querying again |
+| Open window | Z→C | 0x171e | no body is read (any is ignored); shows the window without querying again |
 | Compare request | C→Z | 0x1665 | u32 target spawn id, u32 requester spawn id |
-| Link inspection | C→Z / Z→C | 0x675d / 0x28e0 | player name C string, u32 achievement id, state with counts, u8 trailing flag |
+| Link inspection | C→Z / Z→C | 0x675d / 0x28e0 | player name C string, u32 achievement id, state with counts, u8 window flag (the Shift key at the click; echoed by the reply) |
 | Earned | Z→C | 0x17f8 | u32 achiever spawn id, achievement id, sound id, caret-delimited link metadata C string |
 | Guild announcement | Z→C | GuildUpdate action 3 | action at 0, fixed 64-byte player name at 12, achievement id at 80, link metadata at 84 |
 
@@ -986,14 +987,17 @@ Initialization is definitions, complete dense primary, then progress, including 
 - The primary update's leading u32 is ignored, so every well-formed update applies.
 - Hidden or class-ineligible definitions keep their wire indices.
 
-Checked: progress handler 0x403020, sum 0x7c53b0, primary update 0x403b90.
+Checked: progress handler 0x403020, sum 0x7c53b0, primary update 0x403b90. In the receive dispatch (CEverQuest::HandleWorldMessage 0x4c3250), 0xdab0 inflates the body after its u32 length and hands it to AchievementManager::HandleDefinitionsMessage 0x403f50; 0x059d goes to HandleComparisonStatesMessage 0x4040e0 (the comparison snapshot); 0x171e reads nothing and calls the achievements window's vf+0xd8 with (1, 1, 1), its show (0x4ccfc5). 0x675d is sent by the chat window (above).
 
 ##### Achievement comparisons and links
 
 Catalog replacement retires selection, linked detail and comparison views; all data retires on character/zone/connection changes.
 
 - A comparison is bound to the current catalog and the exact nearby PC spawn (within 20). Only one reply (which carries no identity) may be outstanding; after cancellation or the 10 s timeout it is still awaited, so a late reply cannot attach to a newer comparison.
-- Link inspection is bound to the named player, catalog and current detail; changing target does not affect it. A nonlocal link can show its received snapshot without a request.
+- Link inspection is bound to the named player, catalog and current detail; changing target does not affect it.
+- A clicked link (CChatWindow::WndNotification 0x656640, notification 0x1f) looks up a spawn by the link's player name. With none, the link's own snapshot shows and nothing is sent. A player spawn (Type 0) is sent 0x675d and nothing shows until the 0x28e0 reply. Any other spawn by that name does nothing.
+- The request's trailing u8 is the Shift key (keyboard flags & 1). The server echoes it in 0x28e0, whose handler 0x402cd0 passes it to the display manager (ShowAchievement 0x611730 -> FindWindow 0x796420 with `u8 == 0`): 0 opens a new or hidden display window, non-zero reuses the most recently shown one. Hailstone has one linked-detail view, which every reply replaces.
+- Hailstone keeps one link request outstanding (no reply carries a nonce or target id). A player's link clicked while one drains shows the link's own snapshot, where the original would send another request.
 - These views never overwrite the character's own state. Getters and drawing send nothing.
 - A request in flight when definitions change keeps its original catalog for decoding; its reply then drains without touching the new views. Malformed replies do not clear it.
 
@@ -1340,7 +1344,7 @@ replace each list. Find data clears with its zone session. The Zone Guide catalo
 | Translocate / RezzRequest → RezzAnswer | both | 0x6580 / 0x3c21 → 0x701c | 92 B Translocate_Struct (zone, spell, u32, `char[64]` caster, y, x, z, u32 complete +88) / 236 B RoF2 Resurrect_Struct (rezzer +92, corpse +160, action +224); the client echoes the packet with the yes / no |
 | SharedTaskInvite / SharedTaskInviteResponse | Z→C / C→Z | 0x3444 / 0x7582 | 136 B {i32, i32 invite id, `char[64]` task, `char[64]` inviter} / 12 B {0, invite id, i8 accepted, 3} |
 | Stun / ItemRecastDelay / Bind_Wound | Z→C | 0x36a4 / 0x15a9 / 0x0386 | u32 duration ms (+2 B) / 12 B {delay s, recast type, bool} / 8 B {u16 target, u16, u16 type: 3 start, 1 done, 4 target dead, 5 gone, 7 no bandage} |
-| Sound (QuestReward_Struct) / CashReward | Z→C | 0x1a30 / 0x5f7a | 68 B {giver, our id, exp, faction, mod, copper +20, silver, gold, platinum} / 16 B {copper, silver, gold, platinum}: coin added without a coin update |
+| Sound (QuestReward_Struct) / CashReward | Z→C | 0x1a30 / 0x5f7a | 68 B {giver, our id, exp, faction, mod, copper +20, silver, gold, platinum} / 16 B {copper, silver, gold, platinum}: coin added without a coin update. EQEmu's `SendSound` uses a fixed 68 B OP_Sound with a placeholder recipient and no coin to play the chime by itself. |
 | GMKill | Z→C | 0x51d3 | 132 B {`char[64]` the named player, `char[64]` the GM, u32} (EQEmu forwards the GM's own /kill packet to every client in the zone, the GM's included, and does not kill the player itself): the name is compared with our name without case, and on a match the struck-down line (eqstr 1391, colour 10), wave 0x8f and the client's own kill: the profile HP (`0x45ffa0`, PcProfile +0x3394) and the own spawn's HPCurrent (`0x4423b0`, +0x2e4) set to -10000 and the RespawnTimer (+0x2bc) cleared, with nothing sent back, no OP_Death and no respawn window, so the player lies at -10000 until the server's next OP_HPUpdate (in the original the zone message handler at `0x4c3250` takes 0x51d3 to the case at `0x4c8a23` through the byte and pointer tables at `0x4d4998` / `0x4d4980`) |
 | GuildMemberAdd / Delete / Level / PublicNote / SetGuildRank (= RankAltBanker) / Details | Z→C | 0x2925 / 0x3141 / 0x1bd3 / 0x01f9 / 0x0b9c / 0x69b9 | u32 guild first; see GameConnection::handle_world_social |
 | Charm / DisciplineUpdate / Untargetable / YellForHelp / GetGuildMOTDReply | Z→C | 0x5d92 / 0x759e / 0x053c / 0x4e56 / 0x4f1f | 12 B {owner, pet, 1 on / 0 off} / 300 × u32 / 8 B {spawn, targetable} / u32 yeller / the GuildMOTD struct |
@@ -1591,7 +1595,7 @@ The in-game store (CMarketplaceWnd). Unit-tested and mock-server tested; not tri
 - Layouts are the original's readers and senders (NMS-Release-Extras' `offsets/Market.h` section 44, HandleWorldMessage's cases).
 - The funding pages (Add Funds, credit cards) used the publisher's web service and are not offered.
 
-A catalog counting more than 10,000 entries is refused (Hailstone's limit; docs/unknowns.md). The feeds are read as the original's `CUnSerializeBuffer` does, each field bounds-checked on its own, so a short packet leaves the missing fields at their defaults. Catalog strings are NUL-terminated and cut to the node's buffer (name 127, the 64-byte one 63, the rest 1023 characters) while the cursor skips the whole string. The state feed's string is a u32 length and the bytes.
+A catalog counting more than 10,000 entries is refused (Hailstone's limit; see below). The feeds are read as the original's `CUnSerializeBuffer` does, each field bounds-checked on its own, so a short packet leaves the missing fields at their defaults. Catalog strings are NUL-terminated and cut to the node's buffer (name 127, the 64-byte one 63, the rest 1023 characters) while the cursor skips the whole string. The state feed's string is a u32 length and the bytes.
 
 | Packet | Dir | Opcode | Layout |
 |---|---|---|---|
@@ -1615,7 +1619,38 @@ A catalog counting more than 10,000 entries is refused (Hailstone's limit; docs/
 2. States: ignored while a catalog that came with the window hidden waits for the next show. Every row starts in state 2, which keeps it out of the category counts (and so out of the tree); Buy needs state 0. Only rows of an open window take it: answer every Ready.
 3. PurchaseResult: u32 +0x40 entry id, u8 +0xc8 success, u32 +0xd8 (set: eqstr 7621, else 5361), u32 +0xdc new balance, u32 +0xe0 where the item went (1 inventory, 2 bank, 4 shared bank), u32 +0xec failure code (1, 4 → 7622; 2 → 7623; 3 → 7624; 6 → 7632; 8 → 714; else 7626), cstr +0xf0, cstr +0x4f0 (appended to the success text).
 
-Opcodes the original sends that this client does not (their meaning is unknown or belongs to the publisher's services): 0x2a44, 0x3e15, 0x14c3, 0x6c8b, 0x7679, 0x54e6.
+A catalog's count is not bounded by the original: `MarketplaceItemList::Parse` (@0x7f90e0) makes one entry per count, past the packet's end too. The 10,000 above is this client's own limit.
+
+Kind 3 (a quest-reward gate):
+
+- Inspect asks the claimable reward manager (0x6411 action 8, "Reward selection" above) instead of linking an item (0x6d2d00 → `PendingRewardMgr` 0x463c10). The server's answer to it is not known (docs/unknowns.md).
+- Buy is refused while 10 claimable rewards wait (`PendingRewardMgr_Ctor(10, 0, 0)`; 0x6e4670), with an OK popup: "You must claim one or more of your quest rewards before purchasing this item." (exe text @0x9f1368).
+
+A right click on the details icon inspects; with Alt (keyboard flags & 0xc) it shows the object preview instead (0x6d2db0).
+
+The window's popups share one callback (0x6d8570), by dialog id:
+
+| Id | Popup | Answer |
+|---|---|---|
+| 0 | the zip code refused; kind 3 refused | the buttons enabled again, the page kept |
+| 2 | "Please Enter a Valid CSV" (@0x9f1310; the publisher's card pages, not offered) | the same |
+| 3 | not traced (not offered) | the same |
+| 1 | not traced (not offered) | answer 2: the add-card screen; answer 1: a Cancel click; else as id 0 |
+| 4 | not traced (not offered) | a Results OK click, then the hello (0x5bd5) and Commerce's funds ping (0x6d5f90) |
+| -1, any other | a purchase's answer, its 60 s give-up | a Results OK click (back to the main page), the buttons enabled again |
+
+Every answer also clears the window's popup flag (+0x315). A Results OK click (0x6e3420) also calls 0x88e060(1), which writes the byte at +0x1da of a control; what that byte does is not traced.
+
+Opcodes the original sends that this client does not. They belong to the welcome screen and Commerce, the publisher's services (layouts from the senders; nothing in the window needs them):
+
+| Opcode | Layout | Sender |
+|---|---|---|
+| 0x7679 | u32: 0 from 0x5f84c0 (the welcome screen, reached after a wallet or a purchase answer through 0x5f8920), 2 from WelcomeScreen_Process | welcome screen |
+| 0x6c8b | 14 B: u32 open time, u32 time accumulated, u32 0xFFFFFF00 ORed with a byte | the welcome window's close (0x5f7eb0) |
+| 0x3e15 | C string: the chat friends' names joined by commas | 0x5f76f0 |
+| 0x14c3 | C string from the welcome and web code | 0x5f8080 |
+| 0x2a44 | 72 B; +0x40 = 0x19 from the welcome screen, 2 from Commerce | welcome screen, Commerce (0x6d9b00) |
+| 0x54e6 | no body: Commerce's funds refresh | 0x6d5f90 |
 
 Opcodes it accepts that this client ignores: 0x1eba (a funding preview's debug line), 0x3036, and the eight the original also ignores (0x1b5d, 0x1f6e, 0x20d9, 0x3042, 0x4ffc, 0x6e2a, 0x740d, 0x7aa9).
 
@@ -1783,6 +1818,33 @@ Occupancy, once a second (`RealEstateManagerClient_Process`):
 4. The crate is the first crate below the yard.
 
 Buy, sell and transfer checks print the original's refusals before sending; the server decides.
+
+Window titles (`hs.WindowTitle`): the plot window shows the record's name (+0x38), with " (<id>)" for a GM
+(`CRealEstatePurchaseWnd_SetPlotInfo` @0x74dcb0). The items window shows "Items - " and the yard's name, else the
+house's, each with the GM suffix, and "Real Estate Items" with neither (`CRealEstateItemsWnd_UpdateTitleAndCounts`
+@0x7320d0).
+
+The price and upkeep combos (`RealEstate::PopulateCostCombo` @0x74d240) list each cost entry whose text is not empty,
+its leaves joined by "," (0x5aa760). A coin leaf is FormatMoneyWords of its amount (" 50 platinum"); another
+currency is " <amount> " and the currency's name: dbstr type 0x11 for an amount of 1, else 0x12, of the name id the
+OP_AltCurrency entry with that currency and sub id carries (0x5aa540, 0x7f7e70; none known gives no name).
+
+A zone change (ProcessGame @0x541016 → 0x5aff20) resets the root to none and its type to 10 and empties the item
+summaries (map B, 0x5ae880). The records, access tables, catalog, costs and owned-estate lists stay; the server's
+arrival volley replaces them. Placed objects go with the zone (`CEverQuest_ClearZoneWorldState` @0x4939b0). 0x5b1cf0,
+which clears more, has no callers.
+
+A 0x1045 for a placed object already known takes the new data and moves, turns and rescales its actor, without
+rebuilding it (`EQPlacedItem_CopyFrom` @0x504fd0). The purchase check's two walks up the parents (0x5b5b60, 0x5b5130)
+are FindChildAtPosition @0x4d6790: the record and at most 10 parents.
+
+Store All, Pack and Unpack ask eqstr 5218, 5238 and 5239 (Yes / No, 10 s, dialogs 100 to 0x66,
+`CRealEstateItemsWnd::WndNotification` @0x73cc50). A yes sends 0x6917 or 0x613d {1} / {0} only while no request is
+pending, and sets the pending latch; a no or a timeout sends nothing (`CRealEstateItemsWnd_DialogResponse` @0x735480).
+
+Access edits change the table at once and queue its estate (the manage window's +0x2c4). The queue goes out 3 s
+after the last edit (`CRealEstateManageWnd::OnProcessFrame` @0x748180) and before a 0x485d is applied (0x3968 does
+not send it): one 0x3146 per queued estate, in estate order (`CRealEstateManageWnd_SendQueuedUpdates` @0x747ed0).
 
 Where the client's code corrects the headers:
 - Escrow is one serialized object in both directions, not a fixed struct.
@@ -1976,7 +2038,7 @@ Requests never change membership locally; the server validates everything.
 
 #### Fellowships: invitations
 
-The invitation opcode is `0x62ab`, 0x434 bytes; only the inviter spawn at 12 is read, and no dialog shows when that spawn is not found. The dialog expires after 100 seconds. Acceptance sends action 3, declining action 4, with no target (PR #5134 reads 4 as a legacy camp destruction; the client still sends what RoF2 sends). Checked: `Handle_Opcode_0x62ab` @0x667db0, `Send_Opcode_0x7121` @0x668710.
+The invitation opcode is `0x62ab`, 0x434 bytes; only the inviter spawn at 12 is read, and no dialog shows when that spawn is not found. The dialog expires after 100 seconds and then sends action 4, as declining does. Acceptance sends action 3, declining action 4, with no target (PR #5134 reads 4 as a legacy camp destruction; the client still sends what RoF2 sends). Checked: `Handle_Opcode_0x62ab` @0x667db0, `CConfirmationDialogBoxWnd_CloseAndNotify` @0x71de30, `Send_Opcode_0x7121` @0x668710.
 
 **Extension beyond RoF2:** a 1080-byte invitation (PR #5134's form: action 5 at 0, inviter at 4) is accepted too, inviter from 12 when set, else 4. If that spawn is not in the zone the dialog shows without a name (such a server may invite across zones). The 0x434-byte form never does either.
 

@@ -645,8 +645,9 @@ void GameConnection::answer_confirmation(bool yes) {
     }
     if (c.id == kConfirmFirstUseAlert || c.id == kConfirmPollList) return;
     if (c.id == kConfirmMarketplaceResult || c.id == kConfirmMarketplaceNotice) {
-        // The window's popup callback (0x6d8570): a purchase's answer goes back to the main page (a Results OK
-        // click); every popup then runs UpdateButtonStates and clears wnd +0x315.
+        // The window's popup callback (0x6d8570) by dialog id: a purchase's answer (-1) goes back to the main page
+        // (a Results OK click); the zip-code and kind 3 refusals (0) keep the page. Every popup then runs
+        // UpdateButtonStates and clears wnd +0x315.
         if (c.id == kConfirmMarketplaceResult) marketplace_.window.page = game::MarketplacePage::Main;
         marketplace_.busy = false;
         marketplace_.dialog = false;

@@ -19,6 +19,7 @@ local T = dofile("lib/theme.lua")
 local snap = dofile("lib/snap.lua")
 local esc = dofile("lib/escape.lua")
 local interfaceStatus = dofile("lib/interface_status.lua")
+local OptionContributions = dofile("lib/option_contributions.lua")
 local C = T.color
 local WINDOW = "OptionsWindow"
 
@@ -37,19 +38,6 @@ local search = "" -- the search field's text; a row that does not match it is le
 local lastRowShown = true -- the last row() drew its row, so a note() under it goes too
 local contributions = {}
 
-local function collectContributions()
-  local groups = {}
-  if API.Supports("contributions", "List") then
-    for _, item in ipairs(API.contributions.List(WINDOW)) do
-      local group = groups[item.target] or {}
-      groups[item.target] = group
-      group[#group + 1] = item
-      group.disabled = group.disabled or item.disabled
-    end
-  end
-  return groups
-end
-
 local function canChange(name)
   local group = contributions["setting:" .. name]
   return not group or not group.disabled
@@ -59,23 +47,8 @@ local function setOption(name, value)
   if canChange(name) then API.settings.SetOption(name, value) end
 end
 
-local function noticeText(item)
-  return item.text ~= "" and (item.plugin .. ": " .. item.text) or item.plugin
-end
-
-local function drawNotice(item)
-  ui.TextWrapped(noticeText(item))
-  if item.action_label and item.action_label ~= "" and API.Supports("contributions", "Activate") then
-    ui.PushID(item.owner)
-    ui.PushID(item.id)
-    if ui.Button(item.action_label) then API.contributions.Activate(WINDOW, item.owner, item.id) end
-    ui.PopID()
-    ui.PopID()
-  end
-end
-
 local function noticeMatches(item, title)
-  return fuzzy.match(search, noticeText(item), (item.action_label or "") .. " " .. title)
+  return fuzzy.match(search, OptionContributions.Text(item), (item.action_label or "") .. " " .. title)
 end
 
 local function hasMatchingNotice(group, title)
@@ -87,7 +60,7 @@ end
 
 local function drawSectionNotices(group, title)
   for _, item in ipairs(group) do
-    if noticeMatches(item, title) then drawNotice(item) end
+    if noticeMatches(item, title) then OptionContributions.Draw(item) end
   end
 end
 
@@ -148,7 +121,7 @@ local function row(label, tooltip, draw, name)
       ui.TableNextRow()
       ui.TableNextColumn()
       ui.TableNextColumn()
-      drawNotice(item)
+      OptionContributions.Draw(item)
     end
   end
 end
@@ -306,8 +279,6 @@ local function generalTab()
     check("auto_consent_guild", "Auto Consent Guild",
       "Toggle whether to automatically give your guild consent to move your corpse.")
     check("autojoin_help", "Join General Channels", "Toggle whether to autojoin general help chat channels.")
-    check("use_tell_windows", "Use Tell Windows",
-      "Toggle whether you want tells to appear in their own separate chat windows.")
     check("accept_kick_requests", "Accept Kick Requests",
       "If checked, you will automatically accept any kick requests made by another player logging into your account.")
   end)
@@ -355,7 +326,6 @@ local function generalTab()
     check("pet_window_popup", "Pet Window Auto-Popup", "The pet window opens when you get a pet.")
     check("target_click_help", "Target Click Shows Help",
       "Show help text when you left click on a target object or player.")
-    check("pet_owner_names", "Show Pet Owner Names", "Show/hide pet owner names under pet name.")
   end)
   section("Movement and Clicking", function()
     check("allow_auto_duck", "Allow Auto-duck",
@@ -533,19 +503,6 @@ local function displayTab()
         end
       end)
     end
-    -- The map pack: the map window's maps directory (its MVW_MapsDirCombobox, "Main" "MapSkin" in the character's
-    -- UI ini), the subfolders of maps/ (docs/layout.md "Maps"). The map, minimap and zone map change at once.
-    local packs, pack = API.windows.ComboInfo("MapViewWnd", "MVW_MapsDirCombobox")
-    if packs and #packs > 0 then
-      row("Map Pack", "The folder under maps/ the map, minimap and zone map are read from first, kept for this character. Default: maps/ itself.", function()
-        if ui.BeginCombo("##map_pack", packs[pack + 1] or packs[1]) then
-          for i, n in ipairs(packs) do
-            if ui.Selectable(n .. "##mp" .. i, i - 1 == pack) then API.windows.ComboSelect("MapViewWnd", "MVW_MapsDirCombobox", i - 1) end
-          end
-          ui.EndCombo()
-        end
-      end)
-    end
     -- The original's General page font button and list (the system's faces; /fontface).
     local fonts = API.settings.OptionChoices("font_face")
     if fonts and #fonts > 0 then
@@ -566,10 +523,6 @@ local function displayTab()
         if changed then setOption("ui_refresh_fps", v >= uncapped and 0 or v) end
       end, "ui_refresh_fps")
     end
-    check("pc_names", "Show Player Names", "The names over other players.")
-    check("own_name", "Show My Name",
-      "Hailstone: your own name over your head in the third-person views, with your title and guild as /shownames sets them for everyone.")
-    check("npc_names", "Show NPC Names", "The names over NPCs.")
     combo("find_trail_style", "Find Trail", { "Gold line (default)", "Rainbow trail" },
       "Choose the gold ground line or thin, winding rainbow strands hovering a few feet above the terrain along your Find route.")
     check("item_compare", "Compare Items",
@@ -578,13 +531,6 @@ local function displayTab()
       "Hailstone: the comparison also says Upgrade, Downgrade or Mixed, weighing the changes by what matters for your class. It is a guide: the numbers are always shown.")
     check("item_show_id", "Show Item ID",
         "Hailstone: shows the item ID at the bottom of the inspection window's description.")
-    check("con_name_colour", "Con-Coloured NPC Names", "Hailstone: NPC names take their consider colour, as your target's does. Off keeps them yellow.")
-    check("target_plate_highlight", "Highlight Target Name",
-      "Hailstone: makes your target's name easy to spot, on a dark background with a coloured edge and a small bouncing arrow above it. Turn it off to show the name as plain text in its colour.")
-    check("target_plate_through_walls", "Target Name Through Walls",
-      "Hailstone: your target's name stays visible behind walls and other things in the way. Off, it is hidden like any other name, as in the original client.")
-    check("plate_overlap_fade", "Fade Overlapping Names",
-      "Hailstone: when names pile up on top of each other, the ones behind fade out so the nearest stay readable. Your target's name never fades. Turn it off to draw every name at full strength.")
     check("show_target_ring", "Show 3D Target Ring", "Show ground rings under your target and your raid's main assist targets.")
     check("tab_skip_pets", "Tab Skips Pets",
       "Hailstone: the NPC target keys (Tab, F8) skip players' pets and mercenaries.")
@@ -619,26 +565,6 @@ local function displayTab()
       "Hailstone: how strongly full-screen effects show: the lightning's flash, the camera shaking and being drunk "
       .. "warping the view. 0 % turns them off.")
   end)
-  -- Hailstone's name plate text (game/nameplate_style.h; docs/graphics.md "Name plates"): the names over heads in
-  -- their own face and size. Changes show at once.
-  section("Name Plates", function()
-    check("show_invis_undead", "Bracket Invis vs. Undead",
-      "Show square brackets around names when Invisibility versus Undead is active and the client knows about it.")
-    local faces = API.settings.OptionChoices("plate_font_face")
-    if faces and #faces > 0 then
-      combo("plate_font_face", "Font", faces,
-        "Hailstone: the face the names over players and NPCs are drawn in. Same as UI follows Current Font.")
-    end
-    slider("plate_font_size", "Size", 8, 48, nil, "Hailstone: how big the names are, in points (15 is the UI's size).")
-    check("plate_font_bold", "Bold",
-      "Hailstone: names in the face's bold. A face with no bold is thickened instead.")
-    combo("plate_edge", "Edge", { "Shadow", "Outline", "None" },
-      "Hailstone: the dark edge that keeps names readable over bright scenery: a drop shadow, an outline all round, or none.")
-    slider("plate_far_scale", "Size at Distance", 25, 100, pct,
-      "Hailstone: how big a name is at the farthest names are shown, against one close by. 100 % keeps every name the same size.")
-    slider("plate_tag_scale", "Guild and Owner Lines", 50, 100, pct,
-      "Hailstone: the size of the lines under a name (a player's guild, an NPC's role or a pet's owner), against the name's.")
-  end, "section:nameplates")
   -- Hailstone's target ring settings (app/target_ring.cpp; docs/graphics.md "The target ring"): its colour for each
   -- con (the colour picker, hs.ClickChild TargetRingColor<n>), how opaque and how bright it is, and its cues.
   section("Target Ring", function()
@@ -723,18 +649,6 @@ local function displayTab()
         if changed then ui.SetSetting("hud.snap.size", tostring(v)) end
       end)
     end
-  end)
-  section("Buffs and Songs", function()
-    check("show_buff_timer", "Show Buff Timer", "Determines whether the buff timer is displayed on the buff.")
-    check("show_buff_counters", "Show Buff Counters",
-      "Determines whether the buff counters are displayed on the buff.")
-    check("show_buff_limit_use", "Show Buff Limit Uses",
-      "Determines whether the buff limit uses are displayed on the buff.")
-    check("show_song_timer", "Show Song Timer", "Determines whether the song timer is displayed on the song.")
-    check("show_song_counters", "Show Song Counters",
-      "Determines whether the song counters are displayed on the song.")
-    check("show_song_limit_use", "Show Song Limit Uses",
-      "Determines whether the song limit uses are displayed on the song.")
   end)
   -- The original's Particles tabs (Spell, Environment, Actor): each kind's density (COptionsWnd's density combos;
   -- /particledensity sets the environment's).
@@ -1185,7 +1099,9 @@ local function audioTab()
     slider("npc_hits", "NPC Hit Sounds", 0, 100, pct,
       "NPCs being hit, blocking and dodging, on top of Sound Effects (a Hailstone option).")
     if API.settings.Option("own_footsteps") ~= nil then
-      row("Individual Sounds", "A volume for each of a few tiresome sounds: footsteps, bags, money, thunder, equipping and /beep, and the sound /beep plays (Hailstone options).",
+      row("Individual Sounds",
+        "Set volumes for footsteps, bags, money, thunder, equipping, creature sounds, AA gain, level-up and /beep. " ..
+        "Choose the sound /beep plays.",
         function() if ui.Button("Individual Sounds...", FILL_WIDTH, AUTO_SIZE) then soundsOpen = true end end)
     end
   end)
@@ -1309,39 +1225,8 @@ end
 -- ---------------------------------------------------------------- Chat
 local FILTERS, FILTER_SETTING = "FilterList", "FilterComboBox"
 
--- MacroQuest's /filter name (hs.ChatTextFilters, a Hailstone option): game lines hidden from the chat windows by
--- their text. Plugins, scripts and the chat log still get them.
-local textFilterInput = ""
-local function textFilters()
-  if not API.chat.TextFilters then return end
-  local on, texts = API.chat.TextFilters()
-  if on == nil then return end
-  local v, changed = ui.Checkbox("Hide chat lines by text##textfilters", on)
-  if changed then API.chat.SetTextFiltersOn(v) end
-  tip("MacroQuest's /filter name: a game line that starts with a text below is hidden (case ignored), or one that "
-    .. "contains it when the text starts with *. Plugins, scripts and the chat log still get the line. Shared by "
-    .. "every character.")
-  local add
-  ui.SetNextItemWidth(-90 * U)
-  textFilterInput, add = ui.InputTextWithHint("##textfilteradd", "Text a line starts with, or *text anywhere in it",
-    textFilterInput, 256, ui.InputTextFlags.EnterReturnsTrue)
-  ui.SameLine()
-  if (ui.Button("Add##textfilter", -1, 0) or add) and textFilterInput ~= "" then
-    if API.chat.AddTextFilter(textFilterInput) then textFilterInput = "" end
-  end
-  for i, t in ipairs(texts) do
-    ui.PushID("textfilter" .. i)
-    if ui.SmallButton("Remove") then API.chat.RemoveTextFilter(t) end
-    ui.SameLine()
-    ui.Text(t)
-    ui.PopID()
-  end
-  ui.Separator()
-end
-
 local function chatTab()
   ui.TextDisabled("What the chat windows show of each kind of message.")
-  textFilters()
   local rows = API.windows.ListInfo(WINDOW, FILTERS)
   if not rows then return end
   local _, availH = ui.GetContentRegionAvail()
@@ -1642,7 +1527,7 @@ local function pages(visible)
         local sectionName = t[1] == "Display" and "Interface" or t[1]
         if savedSection ~= sectionName then ui.SetSetting("options.section", sectionName) savedSection = sectionName end
         if ui.BeginChild("##" .. t[1], 0, 0, false) then
-          contributions = collectContributions()
+          contributions = OptionContributions.Collect()
           local windowNotices = contributions[""]
           if windowNotices then drawSectionNotices(windowNotices, t[1]) end
           local pageNotices = contributions[t[3]]

@@ -38,6 +38,7 @@
 #include "core/byte_io.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "dbc/db2_writer.h"
 #include "game/appearance.h"
 #include "game/m2_effects.h"
 #include "game/particles.h"
@@ -2912,7 +2913,8 @@ TEST_CASE("M2 spell looks: the archive folder's spell tables, spell_visuals.txt 
 
     // The pack: spells by Spell.dbc row, by a look of its own, and an effect's stage hidden.
     const auto m2 = dir.path() / "m2";
-    write_text(m2 / "assets.txt", "mpq = archives\n");
+    // The looks at their models' own size (spell_scale 1), for the places checked below; the pack's default after.
+    write_text(m2 / "assets.txt", "mpq = archives\nspell_scale = 1\n");
     write_text(m2 / "spells.txt", "13 cast a.m2\n"); // no longer read: logged
     write_text(m2 / "spell_visuals.txt", "[spell_visual 1000000001]\n"
                                          "precast_head_m2model = Spells\\Glow.m2\n"
@@ -3077,6 +3079,19 @@ TEST_CASE("M2 spell looks: the archive folder's spell tables, spell_visuals.txt 
     const auto stayed = quad_positions(*runs[0].run);
     CHECK(stayed.size() >= 3);
     CHECK(std::all_of(stayed.begin(), stayed.end(), [](const glm::vec3& p) { return std::abs(p.x - 100.5f) < 0.01f; }));
+    runs.clear();
+
+    // Without spell_scale, a look's models are 10 times their size (kM2SpellToEqScale), their places from their
+    // points too: the head model's emitter, 0.5 ahead of the head, is 5 ahead.
+    write_text(m2 / "assets.txt", "mpq = archives\n");
+    texture_overrides().set_folder({});
+    texture_overrides().set_folder(dir.path());
+    CHECK(pack_spell_scale() == kM2SpellToEqScale);
+    REQUIRE(game::m2_spell_effect({2346, 0, EffectStage::Cast}, runs, replaces));
+    runs[0].run->set_points(points);
+    REQUIRE(runs[0].run->update(0.1f, feet));
+    CHECK(any_near(quad_positions(*runs[0].run), {15.0f, 20.0f}));
+    CHECK_FALSE(any_near(quad_positions(*runs[0].run), {10.5f, 20.0f}));
     texture_overrides().set_folder({});
 }
 
@@ -3151,6 +3166,81 @@ TEST_CASE("M2 spell looks: an eqspell_overrides.txt block changes its look's mod
     CHECK(problems.empty());
     CHECK(looks.at(5).kit(SpellKit::Precast).models.empty());
     CHECK(looks.at(5).kit(SpellKit::Cast).models.size() == 1);
+}
+
+TEST_CASE("M2 spell looks: a block tried in game takes the file's place, says what each stage plays, and goes") {
+    test::ScratchDir dir("m2_tried_spells");
+    write_bytes(dir.path() / "m2" / "Glow.m2", make_m2(crate()));
+    write_bytes(dir.path() / "m2" / "Glow00.skin", crate_skin({batch(0, 0, 0)}));
+    write_text(dir.path() / "m2" / "eqspell_overrides.txt", "[spell 100]\n"
+                                                            "casting_m2model = Spells\\Glow.m2\n"
+                                                            "[effect 7]\n"
+                                                            "landing_m2model = Spells\\Missing.m2\n"
+                                                            "landing_scale = 2\n");
+    write_text(dir.path() / "m2" / "spell_visuals.txt", "[spell_visual 1000000001]\n"
+                                                        "precast_head_m2model = Spells\\Glow.m2\n"
+                                                        "precast_sound = Sound\\NotThere.wav\n");
+    REQUIRE(game::register_m2_effects());
+    texture_overrides().set_folder(dir.path());
+    const game::SpellStageRequest spell{100, 7, game::EffectStage::Cast};
+
+    // The file's blocks: the spell's for its cast, the effect's for its landing.
+    auto lines = game::describe_extra_spell(spell);
+    REQUIRE(lines.size() == 4);
+    CHECK(lines[0] == "casting: m2model Spells\\Glow.m2, from m2/eqspell_overrides.txt [spell 100]");
+    CHECK(lines[1] == "landing: m2model Spells\\Missing.m2, scale 2, from m2/eqspell_overrides.txt [effect 7] "
+                      "(does not read: the log says why; EQ's own plays)");
+    CHECK(lines[2] == "flight: no block gives it: EQ's own plays");
+    CHECK(lines[3] == "lasting: no block gives it: EQ's own plays");
+
+    // Tried: the whole [spell 100] block in place of the file's, its look for every stage it does not give.
+    std::string why;
+    REQUIRE(game::try_extra_spell_block(false, 100, "spell_visual = 1000000001\nlanding_m2model = none\n", &why));
+    lines = game::describe_extra_spell(spell);
+    REQUIRE(lines.size() >= 8);
+    CHECK(lines[0] == "casting: spell_visual 1000000001, from /debug_m2_spell_change [spell 100]");
+    CHECK(lines[1] == "  precast on the caster: head Spells\\Glow.m2; sound Sound\\NotThere.wav (not found)");
+    CHECK(lines[2] == "landing: none, from /debug_m2_spell_change [spell 100]: nothing plays, and no sound");
+    CHECK(lines[3] == "flight: spell_visual 1000000001, from /debug_m2_spell_change [spell 100]");
+    CHECK(lines[4] == "  missile in flight: nothing");
+    CHECK(lines[5] == "  no model at this stage: EQ's own effect plays");
+    // It plays: the landing is silenced and drawn as nothing.
+    bool replaces = false;
+    std::vector<game::StageEffect> runs;
+    CHECK(game::m2_spell_effect({100, 7, game::EffectStage::Impact}, runs, replaces));
+    CHECK(runs.empty());
+    CHECK(replaces);
+
+    // A look that is nowhere: said so, and why.
+    REQUIRE(game::try_extra_spell_block(false, 100, "spell_visual = 1000000002\n", &why));
+    lines = game::describe_extra_spell(spell);
+    REQUIRE(lines.size() >= 2);
+    CHECK(lines[0] == "casting: its look is not found: EQ's own plays");
+    CHECK(lines[1].find("spell_visual 1000000002 is neither in m2/spell_visuals.txt") != std::string::npos);
+
+    // What is refused: a value that does not read, an unknown key, and a block giving no stage.
+    CHECK_FALSE(game::try_extra_spell_block(false, 100, "landing_scale = big\n", &why));
+    CHECK(why.find("landing_scale") != std::string::npos);
+    CHECK_FALSE(game::try_extra_spell_block(false, 100, "landing_colour = red\n", &why));
+    CHECK(why.find("landing_colour") != std::string::npos);
+    CHECK_FALSE(game::try_extra_spell_block(true, 7, "landing_scale = 2\n", &why));
+    CHECK(why.find("its keys name nothing to play") != std::string::npos);
+    CHECK_FALSE(game::try_extra_spell_block(true, 7, "# nothing\n", &why));
+    CHECK(why.find("gives no stage") != std::string::npos);
+
+    // Put back: the file's block again; once only.
+    CHECK(game::untry_extra_spell_blocks(false, 100));
+    CHECK_FALSE(game::untry_extra_spell_blocks(false, 100));
+    lines = game::describe_extra_spell(spell);
+    REQUIRE_FALSE(lines.empty());
+    CHECK(lines[0] == "casting: m2model Spells\\Glow.m2, from m2/eqspell_overrides.txt [spell 100]");
+    // An effect's block, and every one at once.
+    REQUIRE(game::try_extra_spell_block(true, 7, "landing_m2model = Spells\\Glow.m2\n", &why));
+    CHECK(game::describe_extra_spell(spell)[1] == "landing: m2model Spells\\Glow.m2, from /debug_m2_spell_change "
+                                                 "[effect 7]");
+    CHECK(game::untry_extra_spell_blocks(false, 0));
+    CHECK_FALSE(game::untry_extra_spell_blocks(true, 7));
+    texture_overrides().set_folder({});
 }
 
 // HAILSTONE_MPQ_DIR: a real archive folder's spell tables read whole, and spell_visuals.txt as m2spells writes it
@@ -3554,6 +3644,22 @@ TEST_CASE("M2: the texture pack's m2/assets.txt names the archive folder") {
     problems.clear();
     CHECK(parse_pack_assets("item_scale = 0\nitem_scale = big", pack, &problems).item_scale == kM2ItemToEqScale);
     CHECK(problems.size() == 2);
+    // spell_scale: the built-in 10 when not given; a number above 0.
+    CHECK(a.spell_scale == kM2SpellToEqScale);
+    CHECK(kM2SpellToEqScale == 10.0f);
+    CHECK(parse_pack_assets("spell_scale = 1", pack).spell_scale == 1.0f);
+    problems.clear();
+    CHECK(parse_pack_assets("spell_scale = -2\nspell_scale = big", pack, &problems).spell_scale == kM2SpellToEqScale);
+    CHECK(problems.size() == 2);
+    // casc: a local CASC install searched after the archives, relative to the pack; casc_product: which product.
+    problems.clear();
+    const PackAssets c = parse_pack_assets("casc = wow\nCASC_Product = wow_classic\ncasc =\n", pack, &problems);
+    CHECK(c.casc.folder == pack / "wow");
+    CHECK(c.casc.product == "wow_classic");
+    CHECK(c.mpq.empty());
+    REQUIRE(problems.size() == 1);
+    CHECK(problems[0].starts_with("line 3: "));
+    CHECK(parse_pack_assets("mpq = x", pack).casc.folder.empty());
 
     // The pack in use gives the archives; another pack, or none, gives its own or none.
     test::ScratchDir dir("m2_pack_assets");
@@ -3771,6 +3877,29 @@ M2FuzzSeeds m2_fuzz_seeds() {
     t.fields = 3;
     t.rows = {{7, t.str("Spells\\Glow.mdx"), 0x3fc00000u}, {9, t.str("Other"), 0}};
     s.dbc = t.bytes();
+    {
+        std::vector<Db2TestField> f(5);
+        f[0] = {0, 32, 0};
+        f[1] = {32, 6, 5, 32, 6};
+        f[2] = {38, 2, 3, 38, 2, 0, {5, 6, 7}};
+        f[3] = {40, 1, 4, 40, 1, 2, {1, 2, 3, 4}};
+        f[4] = {41, 0, 2, 9, 0, 0, {}, {{2, 8}}};
+        Db2TestSection a, b;
+        for (std::uint32_t id : {1u, 2u}) {
+            std::vector<std::byte> rec(8);
+            put_bits(rec, 0, 32, id);
+            put_bits(rec, 32, 6, 61);
+            put_bits(rec, 38, 2, id);
+            put_bits(rec, 40, 1, 1);
+            a.records.insert(a.records.end(), rec.begin(), rec.end());
+        }
+        a.strings = {'a', '\0'};
+        b.records.resize(8);
+        put_bits(b.records, 0, 32, 3);
+        b.copies = {{4, 1}};
+        b.parents = {{90, 0}};
+        s.db2 = make_db2(8, 0, f, {a, b});
+    }
     return s;
 }
 

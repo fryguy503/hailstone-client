@@ -131,6 +131,10 @@ std::optional<AchievementLink> make_achievement_link(std::string_view player_nam
     const AchievementDefinition& definition, const AchievementState& state);
 
 AppPacket encode_achievement_window_request(); // the native sender uses the one byte 0x30
-AppPacket encode_achievement_link_request(const AchievementLink& link);
+// 0x675d, sent by CChatWindow::WndNotification @0x656640 (notification 0x1f) for a link whose player is in the zone:
+// the name, achievement id, state with counts, then a u8 that is the Shift key (keyboard flags & 1). The server
+// echoes it as 0x28e0's trailing u8, which ShowAchievement @0x611730 passes to CWndDisplayManager::FindWindow
+// @0x796420 as (u8 == 0): 0 opens a new or hidden display window, non-zero reuses the most recently shown one.
+AppPacket encode_achievement_link_request(const AchievementLink& link, bool shift = false);
 
 } // namespace hailstone::net

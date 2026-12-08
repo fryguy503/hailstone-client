@@ -1,6 +1,6 @@
-// An adventure recruiter's Request (net/game_connection_adventure.cpp): stock EQEmu drops one from a player in no
-// group or raid unanswered, so the client stops it with its own line; a server extension's solo_adventure switch
-// (game/server_ext.h) lets it go out.
+// An adventure recruiter's Request (net/game_connection_adventure.cpp): Send_OP_AdventureRequest @0x4209f0 refuses a
+// player in no group or a group of one, or in a raid or group they do not lead, with its own line in the window; a
+// server extension's solo_adventure switch (game/server_ext.h) lets a player with no group ask.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -19,7 +19,8 @@ using namespace hailstone;
 
 namespace {
 
-constexpr const char* kRefusal = "You must be in a group or raid to request an adventure.";
+// The refusal as the window shows it: the line from the player's string table.
+std::string refusal(const net::GameConnection& c, std::uint32_t eqstr) { return c.strings().format(eqstr, {}); }
 
 net::AppPacket adventure_text(net::Op op, std::string_view text) {
     ByteWriter w;
@@ -66,21 +67,58 @@ TEST_CASE("adventure: a solo request is stopped unless a server extension takes 
     solo_at_recruiter(w);
 
     w.conn->adventure_request(2, 1);
-    CHECK(w.conn->adventure().npc_text == kRefusal);
+    CHECK(w.conn->adventure().npc_text == refusal(*w.conn, 5125));
+    CHECK(w.conn->adventure_request_ready()); // nothing went out, so no guard started
 
     ext->on = true;
     REQUIRE(w.conn->open_adventure_recruiter(20)); // clears the text
     w.conn->adventure_request(2, 1);
     CHECK(w.conn->adventure().npc_text.empty()); // sent (no zone session here), not refused
+    CHECK_FALSE(w.conn->adventure_request_ready());
 }
 
-TEST_CASE("adventure: a grouped request goes out without the switch") {
+TEST_CASE("adventure: only the leader of a group of two or more, or of a raid, may request") {
+    using A = net::GameConnectionTestAccess;
     mq_test::World w("hailstone_adventure_request_test");
+    auto& c = *w.conn;
     w.add(20, "Mannis_McGuyett000", true, 65, game::server_to_world({0, 10, 0}));
-    net::GameConnectionTestAccess::world(*w.conn).spawns[20].class_id = 60;
-    REQUIRE(w.conn->open_adventure_recruiter(20)); // the test world's player is in a group
-    w.conn->adventure_request(1, 0);
-    CHECK(w.conn->adventure().npc_text.empty());
+    A::world(c).spawns[20].class_id = 60;
+    REQUIRE(c.open_adventure_recruiter(20)); // the test world's player is in Groupie's group
+
+    c.adventure_request(1, 0);
+    CHECK(c.adventure().npc_text == refusal(c, 5127)); // in a group but not its leader
+    CHECK(c.adventure_request_ready());
+
+    auto& group = A::group(c);
+    group.leader = "Tester";
+    group.slots[0] = {}; // a group of one, the player alone
+    CHECK(c.adventure_request_refusal() == 5125);
+
+    auto& raid = A::raid(c);
+    raid.active = true;
+    raid.leader = "Groupie";
+    CHECK(c.adventure_request_refusal() == 5137); // a raid's member who is not its leader, whatever the group
+    c.adventure_request(1, 0);
+    CHECK(c.adventure().npc_text == refusal(c, 5137));
+    raid.leader = "tester";
+    CHECK(c.adventure_request_refusal() == 0); // a raid's leader asks, even with no group to speak of
+    raid = {};
+
+    group.slots[0].name = "Groupie";
+    group.slots[0].offline = true; // GetNumPlayersInGroup(1) counts an offline member too
+    CHECK(c.adventure_request_refusal() == 0);
+    group.leader.clear(); // a leader not yet known counts as someone else
+    CHECK(c.adventure_request_refusal() == 5127);
+    group.leader = "Tester";
+    REQUIRE(c.open_adventure_recruiter(20));
+    c.adventure_request(1, 0);
+    CHECK(c.adventure().npc_text.empty());
+    CHECK_FALSE(c.adventure_request_ready()); // sent: the five-second guard runs
+}
+
+TEST_CASE("adventure: the Leave button asks the original's question from the string table") {
+    mq_test::World w("hailstone_adventure_request_test");
+    CHECK(w.conn->adventure_leave_question() == w.conn->strings().format(8511, {}));
 }
 
 TEST_CASE("adventure: status can open without a recruiter and a departed recruiter cannot be used") {
@@ -385,6 +423,7 @@ TEST_CASE("adventure: a late offer is declined after switching recruiters") {
     mq_test::World w("adventure_switch_recruiter", options);
     clock.hold();
     auto& c = *w.conn;
+    net::GameConnectionTestAccess::group(c).leader = "Tester"; // only a group's leader may ask
     auto add_recruiter = [&](std::uint32_t id) {
         w.add(id, "Adventure_Recruiter", true, 65, game::server_to_world({0, 10, 0}));
         net::GameConnectionTestAccess::world(c).spawns[id].class_id = 60;

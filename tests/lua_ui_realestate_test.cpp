@@ -12,6 +12,7 @@
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
+#include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/real_estate_packets.h"
@@ -61,8 +62,22 @@ const AppPacket* last_sent(const std::vector<AppPacket>& log, std::uint16_t op) 
     return nullptr;
 }
 
+net::ConnectionOptions clocked(const ManualClock& clock) {
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    return options;
+}
+
+// Access edits go out 3 s after the last one (CRealEstateManageWnd::OnProcessFrame @0x748180): the session clock
+// held and moved past that.
+void pass_access_delay(ManualClock& clock) {
+    clock.hold();
+    clock.advance(std::chrono::milliseconds(3001));
+}
+
 struct Ui {
-    Rig rig;
+    ManualClock clock;
+    Rig rig{MockConfig::standard(), clocked(clock)};
     app::UiHost host;
     app::UiApi api{host};
     lua_State* L = nullptr;
@@ -112,7 +127,7 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
         CHECK(ui("return (hs.WindowText(" + pw + ", 'TypeLabel'))") == "Player");
         CHECK(ui("return (hs.WindowText(" + pw + ", 'CapacityLabel'))") == "40");
         CHECK(ui("return #(hs.ComboInfo(" + pw + ", 'PriceCombo'))") == "2");
-        CHECK(ui("return (hs.ComboInfo(" + pw + ", 'PriceCombo'))[1]") == "50 platinum");
+        CHECK(ui("return (hs.ComboInfo(" + pw + ", 'PriceCombo'))[1]") == " 50 platinum");
         CHECK(ui("return (hs.ChildState(" + pw + ", 'PurchaseButton'))") == "true");
         CHECK(ui("return hs.ChildShown(" + pw + ", 'SellButton')") == "false");
         // The second price, then Purchase: 0x45be with keys 12 and 3.
@@ -163,9 +178,15 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
         CHECK(ui("return hs.ComboSelect(" + mw + ", 'UpkeepCombo', 0)") == "true");
         REQUIRE(rig.until([&] { return decode_re_escrow(*last_sent(server.zone_log, kOpReEscrow))->action == 2; }));
         CHECK(decode_re_escrow(*last_sent(server.zone_log, kOpReEscrow))->f8 == 3);
-        // An access bit toggled sends the whole table on 0x3146 (Everyone's Enter goes off).
+        // An access bit toggled: the table takes it at once (Everyone's Enter goes off), and the whole table goes on
+        // 0x3146 3 s later (WndNotification @0x745090, OnProcessFrame @0x748180).
         CHECK(ui("return (select(2, hs.ChildState(" + mw + ", 'Perm_0_1')))") == "true");
         CHECK(ui("return hs.ClickChild(" + mw + ", 'Perm_0_1', 'left')") == "true");
+        CHECK(ui("return (select(2, hs.ChildState(" + mw + ", 'Perm_0_1')))") == "false");
+        CHECK(rig.conn.re_queued_access_edits() == 1);
+        rig.step();
+        CHECK(last_sent(server.zone_log, kOpReAccessSave) == nullptr);
+        pass_access_delay(ui.clock);
         REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReAccessSave) != nullptr; }));
         {
             ByteReader r(last_sent(server.zone_log, kOpReAccessSave)->data);
@@ -239,6 +260,50 @@ TEST_CASE("real estate windows: the plot window's purchase, the manage window's 
             CHECK(r.le<std::uint32_t>() == 2);
             CHECK(r.le<std::uint32_t>() == 9);
         }
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("real estate windows: the plot and items titles name the record, with its id for a GM") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        Ui ui;
+        auto& rig = ui.rig;
+        auto& server = rig.server;
+        REQUIRE(rig.to_zone());
+        const std::string iw = "'RealEstateItemsWnd'", pw = "'RealEstatePurchaseWnd'";
+        // UpdateTitleAndCounts @0x7320d0: with no yard and no house, "Real Estate Items".
+        CHECK(ui("return hs.WindowTitle(" + iw + ")") == "Real Estate Items");
+
+        ReCatalog catalog;
+        catalog.definitions = {def(10, ReType::Neighborhood), def(20, ReType::Plot, 7), def(30, ReType::House)};
+        // PopulateCostCombo @0x74d240: an entry's leaves joined by ",", an entry with no text left out.
+        catalog.costs = {{100, {{11, {{0, 0, 50000}, {5, 1, 1}}}, {12, {}}, {13, {{0, 0, 1234}, {5, 0, ~std::uint64_t{19}}}}}},
+                         {200, {{3, {{0, 0, 1000}}}}}};
+        server.zone.send_reliable(encode(catalog));
+        ReRecord plot = rec(2, 1, 20, {3});
+        plot.name = "Hilltop Plot";
+        server.zone.send_reliable(encode_re_record(kOpReRecord, plot));
+        server.zone.send_reliable(encode_re_record(kOpReRecord, rec(3, 2, 30)));
+        server.zone.send_reliable(encode_re_record(kOpReSetCurrent, rec(1, game::kReNone, 10, {2})));
+        ReArea area;
+        area.id = 7;
+        area.m = {86, 0, 0, 0, 0, 86, 0, 0, 0, 0, 350, 0, -285, -148, 0, 1};
+        server.zone.send_reliable(encode(std::vector<ReArea>{area}));
+        REQUIRE(rig.until([&] { return rig.conn.real_estate().occupancy().yard == 2; }));
+
+        // SetPlotInfo @0x74dcb0: the record's name (+0x38), not its address.
+        rig.conn.re_show_plot(2);
+        CHECK(ui("return hs.WindowTitle(" + pw + ")") == "Hilltop Plot");
+        // 0x5aa5e0: coin in words with a leading space; another currency " <n> " and its name (none known here, and
+        // -20 shown as 20).
+        CHECK(ui("return #(hs.ComboInfo(" + pw + ", 'PriceCombo'))") == "2");
+        CHECK(ui("return (hs.ComboInfo(" + pw + ", 'PriceCombo'))[1]") == " 50 platinum, 1 ");
+        CHECK(ui("return (hs.ComboInfo(" + pw + ", 'PriceCombo'))[2]") == " 1 platinum 2 gold 3 silver 4 copper, 20 ");
+        CHECK(ui("return hs.WindowTitle(" + iw + ")") == "Items - Hilltop Plot");
+        rig.conn.world_for_test().spawns.at(rig.conn.world().player_id).gm = true;
+        CHECK(ui("return hs.WindowTitle(" + pw + ")") == "Hilltop Plot (2)");
+        CHECK(ui("return hs.WindowTitle(" + iw + ")") == "Items - Hilltop Plot (2)");
     }
     ImGui::DestroyContext(ctx);
 }
@@ -679,6 +744,7 @@ TEST_CASE("real estate management prompts keep their original plot") {
         previous_add("WrongPlot");
         withdraw()(1);
         add_member()("RightPlot");
+        pass_access_delay(ui.clock);
         REQUIRE(rig.until([&] {
             return last_sent(server.zone_log, kOpReEscrow) && last_sent(server.zone_log, kOpReAccessSave);
         }));
@@ -698,6 +764,56 @@ TEST_CASE("real estate management prompts keep their original plot") {
         }
         CHECK(withdrawals == 1);
         CHECK(access_edits == 1);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("real estate items: Store All and Pack ask the original's questions and set the pending latch") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        Ui ui;
+        auto& rig = ui.rig;
+        auto& server = rig.server;
+        REQUIRE(rig.to_zone());
+        ReCatalog catalog;
+        catalog.definitions = {def(20, ReType::Plot), def(40, ReType::Crate)};
+        server.zone.send_reliable(encode(catalog));
+        server.zone.send_reliable(encode_re_record(kOpReRecord, rec(4, 2, 40)));
+        server.zone.send_reliable(encode_re_record(kOpReSetCurrent, rec(2, game::kReNone, 20, {4})));
+        REQUIRE(rig.until([&] { return rig.conn.real_estate().occupancy().crate == 4; }));
+        ui("iw = 'RealEstateItemsWnd'; hs.ShowWindow(iw, true)");
+
+        // WndNotification @0x73cc50: eqstr 5218, Yes / No, 10 s.
+        CHECK(ui("return hs.ClickChild(iw, 'StowButton', 'left')") == "true");
+        REQUIRE(ui.host.confirm);
+        CHECK(ui.host.confirm->timeout_ms == 10000);
+        CHECK(ui.host.confirm->text == rig.conn.strings().format(5218, std::vector<std::string>{}));
+        auto store = ui.host.confirm->done;
+        ui.host.confirm.reset();
+        // Pack: eqstr 5238.
+        CHECK(ui("return hs.ClickChild(iw, 'PackButton', 'left')") == "true");
+        REQUIRE(ui.host.confirm);
+        CHECK(ui.host.confirm->text == rig.conn.strings().format(5238, std::vector<std::string>{}));
+        auto pack = ui.host.confirm->done;
+        ui.host.confirm.reset();
+
+        // DialogResponse @0x735480: a yes sends 0x6917 and sets the pending latch, so the pack's yes sends nothing.
+        store(true);
+        CHECK(rig.conn.real_estate().pending());
+        pack(true);
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpReStoreAll) != nullptr; }));
+        ByteWriter result;
+        result.le<std::int32_t>(0);
+        server.zone.send_reliable(AppPacket(kOpReResult, result.take()));
+        REQUIRE(rig.until([&] { return !rig.conn.real_estate().pending(); }));
+        CHECK(last_sent(server.zone_log, kOpRePackCrate) == nullptr);
+        CHECK(ui("return hs.ClickChild(iw, 'UnpackButton', 'left')") == "true");
+        REQUIRE(ui.host.confirm);
+        CHECK(ui.host.confirm->text == rig.conn.strings().format(5239, std::vector<std::string>{}));
+        ui.host.confirm->done(true);
+        REQUIRE(rig.until([&] { return last_sent(server.zone_log, kOpRePackCrate) != nullptr; }));
+        ByteReader r(last_sent(server.zone_log, kOpRePackCrate)->data);
+        CHECK(r.le<std::uint8_t>() == 0);
     }
     ImGui::DestroyContext(ctx);
 }

@@ -4,6 +4,7 @@
 
 #include <optional>
 
+#include "game/merchant.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/item_packets.h"
@@ -159,4 +160,44 @@ TEST_CASE("/destroycursor and /stowcursor act only on the cursor item of the id 
     const net::Item* stowed = conn.inventory().at(net::ItemSlot::possessions(kSecondGeneral));
     REQUIRE(stowed);
     CHECK(stowed->id == 3000u);
+
+    // A real-estate item (+0x7c RealEstateID, EQEmu's unknowna4, not -1) is never destroyed: the inventory's
+    // Destroy always asks about one (CInventoryWnd::DestroyHeld @0x692340, eqstr 5222), even with Fast Item Destroy.
+    net::Item chair = make_item(4000, "Wooden Chair", net::kSlotCursor);
+    chair.unknowna4 = 7;
+    server.item_packet(net::kItemPacketLimbo, chair);
+    REQUIRE(rig.until([&] { return holds(conn, 4000); }));
+    REQUIRE(conn.inventory().cursor()->unknowna4 == 7);
+    conn.send_command("/destroycursor 4000");
+    CHECK(holds(conn, 4000));
+    conn.change_client_option(game::ClientOption::FastItemDestroy, 1);
+    conn.send_command("/destroy");
+    CHECK(holds(conn, 4000));
+    REQUIRE(conn.confirmation());
+    CHECK(conn.confirmation()->id == net::kConfirmDestroy);
+    conn.answer_confirmation(false);
+    CHECK(holds(conn, 4000));
+    CHECK(MockEqServer::count(server.zone_log, net::Op::MoveItem) == moves + 2);
+}
+
+TEST_CASE("a real-estate item: the item's own RealEstateID, or a bag's content's, one level down") {
+    // ItemBase_IsOrContainsRealEstateItem(true) @0x7b34e0.
+    net::Item plain = make_item(1, "Chair", 0);
+    CHECK_FALSE(game::is_or_contains_real_estate(plain));
+    plain.unknowna4 = 3;
+    CHECK(game::is_or_contains_real_estate(plain));
+    net::Item bag = bag_item(2, 0);
+    net::Item inner = make_item(3, "Lamp", 0);
+    inner.unknowna4 = 4;
+    bag.contents.push_back({0, inner});
+    CHECK(game::is_or_contains_real_estate(bag));
+    // Only a bag's contents count (ItemClass 1); and a content's own contents are not asked.
+    net::Item common = make_item(5, "Sword", 0);
+    common.contents.push_back({0, inner});
+    CHECK_FALSE(game::is_or_contains_real_estate(common));
+    net::Item outer = bag_item(6, 0);
+    net::Item middle = bag_item(7, 0);
+    middle.contents.push_back({0, inner});
+    outer.contents.push_back({0, middle});
+    CHECK_FALSE(game::is_or_contains_real_estate(outer));
 }

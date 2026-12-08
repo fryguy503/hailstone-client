@@ -1243,6 +1243,21 @@ void GameConnection::handle_spell_action(const Action& a, std::int64_t now, bool
         land_spell_on_me(a, now);
 }
 
+bool GameConnection::play_spell_stage_locally(bool landing, std::uint32_t caster, std::uint32_t target,
+                                              std::uint32_t spell, std::int32_t cast_ms) {
+    if (!spell_table_ || !spell_table_->get(spell)) return false;
+    SoundCue c;
+    c.kind = landing ? SoundCue::Kind::SpellLanded : SoundCue::Kind::BeginCast;
+    c.source = caster;
+    c.target = landing ? target : 0;
+    c.spell = spell;
+    c.cast_ms = landing ? 0 : cast_ms;
+    sound_cues_.push_back(c);
+    if (landing) effect_cues_.push_back({kImpactStage, target, target, spell, 0, caster});
+    else effect_cues_.push_back({kCastStage, caster, 0, spell, cast_ms});
+    return true;
+}
+
 void GameConnection::spell_missile_hit(const game::Missile& missile) {
     // EQMissile's destruction case for spell 859 calls IWasHit with flag zero only inside 40 horizontal units.
     // It is a local presentation: no OP_Action is sent, no success flag is manufactured, and no buff is applied.
@@ -1517,8 +1532,15 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                 // The target window's buffs (OP_TargetBuffs is OP_BuffCreate's layout).
                 if (spells_.target_buffs_entity != bi->entity_id || bi->all_buffs) spells_.target_buffs.clear();
                 spells_.target_buffs_entity = bi->entity_id;
+                // RefreshTargetBuffs @0x76a1b0 asks the current target (pinstTarget) whether it is a player or a
+                // mercenary; without one, the packet's spawn, and without that the smaller (a player's) count.
+                auto who = world_.spawns.find(world_.target_id);
+                if (who == world_.spawns.end()) who = world_.spawns.find(bi->entity_id);
+                const bool player_or_merc = who == world_.spawns.end() ||
+                    (!who->second.is_npc && !who->second.is_corpse) || who->second.mercenary;
+                const std::uint32_t slots = target_buff_slots(player_or_merc);
                 for (const auto& e : bi->entries) {
-                    if (e.slot >= kMaxSpawnBuffSlots) continue;
+                    if (e.slot >= slots) continue;
                     auto it = std::find_if(spells_.target_buffs.begin(), spells_.target_buffs.end(),
                                            [&](const auto& t) { return t.first == e.slot; });
                     if (e.spell_id == 0xffffffffu) {

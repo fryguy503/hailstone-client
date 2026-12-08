@@ -490,10 +490,10 @@ AppPacket encode(const ItemLinkRequest& v);
 // without telling the client and answers with OP_Stamina.
 // Coin the server adds without a coin update (EQEmu AddMoneyToPP with no client update): OP_Sound carrying a
 // QuestReward_Struct (68 bytes: u32 giver, u32 our id, u32 exp, u32 faction, i32 mod, then u32 copper, silver,
-// gold, platinum at +20; also used for plain sounds, with no coin), and OP_CashReward (16 bytes: copper, silver,
-// gold, platinum).
+// gold, platinum at +20), and OP_CashReward (16 bytes: copper, silver, gold, platinum).
+// The sound-only OP_Sound sent by EQEmu's SendSound carries neither coin nor a recipient.
 struct CoinReward {
-    std::uint32_t target_id = 0; // OP_Sound only; 0 for OP_CashReward
+    std::optional<std::uint32_t> target_id; // present for a quest reward
     Coins coins;
 };
 std::optional<CoinReward> decode_quest_reward(const AppPacket& p);

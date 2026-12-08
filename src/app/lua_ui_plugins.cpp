@@ -293,6 +293,7 @@ int UiContributionList(lua_State* L) {
         };
         if (h.plugin_ui) collect(*h.plugin_ui);
         if (caller().empty() && plugin::caller_name().empty() && h.collect_upscaler_ui_contributions) {
+            ui::lua::paint::note(ui::lua::paint::kVolatile, "upscaler UI contributions");
             plugin::UiBridge upscaler;
             h.collect_upscaler_ui_contributions(upscaler);
             collect(upscaler);

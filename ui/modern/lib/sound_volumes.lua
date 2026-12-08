@@ -18,6 +18,8 @@ M.SOUNDS = {
   { "equip", "Equipping items", "The sound of putting on or taking off an item." },
   { "creature_ambient", "Creature ambient sounds",
     "The sounds some creatures make all the time, such as a spectre's hum." },
+  { "aa_gain", "AA gain", "The chime a server can play when you earn AA points or when a quest plays it by itself." },
+  { "level_up", "Level-up", "The chime when your character gains a level." },
   { "beep", "Beep", "The /beep command's sound, a script's alert (its sound: Beep sound)." },
 }
 

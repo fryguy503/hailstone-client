@@ -157,12 +157,32 @@ std::vector<std::filesystem::path> mpq_search_order(const std::filesystem::path&
     return order;
 }
 
-std::shared_ptr<const MpqArchiveSet> MpqArchiveSet::open(const std::filesystem::path& folder, std::string_view locale) {
+std::shared_ptr<const MpqArchiveSet> MpqArchiveSet::open(const std::filesystem::path& folder, std::string_view locale,
+                                                         const CascFolder& casc) {
+    auto set = std::make_shared<MpqArchiveSet>();
+    set->numbered_ = std::make_shared<Numbered>();
+    set->locale_ = locale;
+    if (!folder.empty() || casc.folder.empty()) set->open_archives(folder, locale);
+    if (!casc.folder.empty()) {
+        try {
+            set->casc_ = platform::CascStorage::open(casc.folder, casc.product, set->locale_);
+            log::info("CASC install: {}{}{}", path_utf8(casc.folder), casc.product.empty() ? "" : ", product ",
+                      casc.product);
+        } catch (const std::exception& e) {
+            if (set->archives_.empty()) throw;
+            log::warn("CASC install left out: {}", e.what());
+        }
+    }
+    if (set->archives_.empty() && !set->casc_)
+        throw std::runtime_error(path_utf8(set->data_) + ": no MPQ archive opens");
+    return set;
+}
+
+void MpqArchiveSet::open_archives(const std::filesystem::path& folder, std::string_view locale) {
     const auto data = mpq_data_folder(folder);
     if (!data) throw std::runtime_error(path_utf8(folder) + ": not a folder");
-    auto set = std::make_shared<MpqArchiveSet>();
+    MpqArchiveSet* set = this;
     set->data_ = *data;
-    set->numbered_ = std::make_shared<Numbered>();
     if (locale.empty()) {
         const auto locales = mpq_locales(*data);
         const auto en = std::find_if(locales.begin(), locales.end(), [](const std::string& l) { return iequals(l, "enUS"); });
@@ -183,10 +203,9 @@ std::shared_ptr<const MpqArchiveSet> MpqArchiveSet::open(const std::filesystem::
             log::warn("MPQ archives: {} left out: {}", path_utf8(path), e.what());
         }
     }
-    if (set->archives_.empty()) throw std::runtime_error(path_utf8(*data) + ": no MPQ archive opens");
-    log::info("MPQ archives: {} in {}{}{}", set->archives_.size(), path_utf8(*data),
-              set->locale_.empty() ? "" : ", locale ", set->locale_);
-    return set;
+    if (!set->archives_.empty())
+        log::info("MPQ archives: {} in {}{}{}", set->archives_.size(), path_utf8(*data),
+                  set->locale_.empty() ? "" : ", locale ", set->locale_);
 }
 
 // The listed names by the number their file names are, read once.
@@ -234,7 +253,38 @@ std::optional<std::vector<std::byte>> MpqArchiveSet::read(std::string_view name)
     if (deleted) return std::nullopt;
     std::string real;
     if (const Archive* a = numbered_holder(name, real)) return a->mpq.read(real);
-    return std::nullopt;
+    if (!casc_) return std::nullopt;
+    auto id = file_id_of(name);
+    if (!id) id = file_name_number(name);
+    return id ? casc_->read(*id) : casc_->read_named(name);
+}
+
+std::optional<std::vector<std::byte>> MpqArchiveSet::read_table(std::string_view name) const {
+    bool deleted = false;
+    if (const Archive* a = holder(archives_, name, deleted)) return a->mpq.read(name);
+    if (deleted) return std::nullopt;
+    std::string real;
+    if (const Archive* a = numbered_holder(name, real)) return a->mpq.read(real);
+    if (!casc_) return std::nullopt;
+    auto id = file_id_of(name);
+    if (!id) id = file_name_number(name);
+    if (!id) return casc_->read_named(name);
+    return casc_->read_zero_filling(*id);
+}
+
+bool MpqArchiveSet::in_casc(std::string_view name) const {
+    if (!casc_) return false;
+    bool deleted = false;
+    if (holder(archives_, name, deleted) || deleted) return false;
+    std::string real;
+    if (numbered_holder(name, real)) return false;
+    auto id = file_id_of(name);
+    if (!id) id = file_name_number(name);
+    return id ? casc_->has(*id) : casc_->read_named(name).has_value();
+}
+
+bool MpqArchiveSet::has_numbered(std::uint32_t id) const {
+    return numbered_name(id) || (casc_ && casc_->has(id));
 }
 
 const MpqArchiveSet::Archive* MpqArchiveSet::source(std::string_view name) const {
@@ -277,6 +327,7 @@ struct GlobalSet {
     std::mutex mutex;
     std::filesystem::path folder;
     std::string locale;
+    CascFolder casc;
     std::shared_ptr<const MpqArchiveSet> set;
     bool tried = false;
 };
@@ -288,12 +339,13 @@ GlobalSet& global_set() {
 
 } // namespace
 
-void set_mpq_folder(const std::filesystem::path& folder, std::string_view locale) {
+void set_mpq_folder(const std::filesystem::path& folder, std::string_view locale, const CascFolder& casc) {
     GlobalSet& g = global_set();
     std::lock_guard lock(g.mutex);
-    if (folder == g.folder && locale == g.locale) return;
+    if (folder == g.folder && locale == g.locale && casc == g.casc) return;
     g.folder = folder;
     g.locale = locale;
+    g.casc = casc;
     g.set.reset();
     g.tried = false;
 }
@@ -301,11 +353,11 @@ void set_mpq_folder(const std::filesystem::path& folder, std::string_view locale
 std::shared_ptr<const MpqArchiveSet> mpq_archives() {
     GlobalSet& g = global_set();
     std::lock_guard lock(g.mutex);
-    if (g.folder.empty()) return nullptr;
+    if (g.folder.empty() && g.casc.folder.empty()) return nullptr;
     if (!g.tried) {
         g.tried = true;
         try {
-            g.set = MpqArchiveSet::open(g.folder, g.locale);
+            g.set = MpqArchiveSet::open(g.folder, g.locale, g.casc);
         } catch (const std::exception& e) {
             log::warn("MPQ archives (m2/assets.txt): {}", e.what());
         }

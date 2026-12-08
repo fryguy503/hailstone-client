@@ -172,6 +172,9 @@ AppPacket encode_reward_inspect(RewardLane lane, std::uint32_t set_id, std::uint
                                std::uint32_t entry_id, std::uint32_t item_id) {
     return request(lane, {1, set_id, option, entry_id, item_id});
 }
+AppPacket encode_reward_marketplace_inspect(std::uint32_t entry_id) {
+    return request(RewardLane::Pending, {8, entry_id});
+}
 AppPacket encode_reward_claim(std::uint32_t pending_id, std::uint32_t set_id, std::uint32_t option) {
     // The native sender clears only the low trailer byte; deterministic zero padding is sufficient.
     return request(RewardLane::Pending, {3, pending_id, set_id, option, 0});

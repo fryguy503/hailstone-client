@@ -15,6 +15,7 @@
 #include <string>
 
 #include "app/lua_ui_windows.h"
+#include "app/ui_input.h"
 #include "game/marketplace.h"
 #include "net/game_connection.h"
 
@@ -140,9 +141,11 @@ public:
         if (!host.conn) return false;
         auto& c = *host.conn;
         if (button == "right") {
-            // XWM_RCLICK on MKPW_DetailsIcon alone: Inspect (Alt: the object preview, not read here).
+            // XWM_RCLICK on MKPW_DetailsIcon alone (WndNotification @0x6e1f70): with Alt (GetKeyboardFlags & 0xc)
+            // the object preview (0x6d2db0), else Inspect (0x6d2d00).
             if (id != "MKPW_DetailsIcon") return false;
-            c.marketplace_inspect(false);
+            if (ui_keys().alt) c.marketplace_preview_window();
+            else c.marketplace_inspect(false);
             return true;
         }
         if (button != "left") return false;

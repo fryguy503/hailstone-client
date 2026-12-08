@@ -39,7 +39,7 @@ struct DestroyInput {
     bool item = false;              // an item on the cursor
     bool money = false;             // coin on the cursor (CDisplay DragMoney)
     bool satchel_in_trader = false; // the item is a trader satchel and CBazaarWnd is active in trader mode
-    bool real_estate = false;       // ItemBase_IsOrContainsRealEstateItem (no such items on this client's servers)
+    bool real_estate = false;       // ItemBase_IsOrContainsRealEstateItem (game::is_or_contains_real_estate)
     bool fast_destroy = false;      // 0xde0bf4
 };
 struct DestroyResult {

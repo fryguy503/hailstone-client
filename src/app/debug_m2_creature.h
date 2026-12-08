@@ -11,6 +11,11 @@
 //                                                         with those files for its creature skins in place of the
 //                                                         row's (a race block's skin1 to skin3)
 //   /debug_m2_creature_change off                         draw it as its own model again
+//   /debug_m2_creature_change sounds                      the creature sounds of the row it is drawn as, by EQ kind
+//                                                         (what a race block's `sounds = creature` gives it)
+//   /debug_m2_creature_change sound <kind> [eq]           play that kind of sound on it now (death, hit1, attack1,
+//                                                         idle1, loop ...): its race block's own if it gives one,
+//                                                         else its row's creature sound, else EQ's; eq: EQ's own
 //
 // /debug_m2_creature_grip: how EQ's items sit in the target's (else your own) hands, when it is drawn as an M2
 // creature (assets::HandGrip), to try a grip before putting it in the race's block (docs/m2-models.md "Grips"); the
@@ -38,6 +43,9 @@ struct CreatureChange {
     std::int32_t display = 0;  // a CreatureDisplayInfo row, 1 or more
     float scale = 1.0f;        // above 0
     std::array<std::string, 3> skins; // skin1 to skin3: files; empty: the row's
+    bool sounds = false;              // sounds: list its look's creature sounds
+    std::optional<std::size_t> sound; // sound <kind>: play that kind (assets::race_sound_kind)
+    bool sound_eq = false;            // ... eq: EQ's own
 };
 
 // The command's arguments, or nullopt with the reason in `error`.

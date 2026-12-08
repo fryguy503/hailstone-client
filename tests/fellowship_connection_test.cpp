@@ -127,13 +127,21 @@ TEST_CASE("fellowship connection: invite accept, decline action 4, replacement a
     CHECK(requests(rig, 4) == 1); // a repeated or stale answer sends nothing
     rig.conn.answer_fellowship_invite(false);
     rig.conn.receive_zone_packet_for_test(fellowship::invite());
-    clock.hold(); clock.advance(std::chrono::milliseconds(100000));
+    clock.hold(); clock.advance(std::chrono::milliseconds(99999));
+    rig.step();
+    CHECK(rig.conn.fellowship().invite);
+    clock.advance(std::chrono::milliseconds(1));
     rig.step();
     CHECK_FALSE(rig.conn.fellowship().invite);
     CHECK_FALSE(rig.conn.confirmation());
-    rig.conn.answer_fellowship_invite(false); // after expiry
+    // CConfirmationDialogBoxWnd_CloseAndNotify @0x71de30 answers the timed-out
+    // dialog with 2, which Send_Opcode_0x7121 @0x668710 sends as action 4.
     barrier(rig);
-    CHECK(requests(rig, 4) == 1);
+    CHECK(requests(rig, 4) == 2);
+    rig.conn.answer_fellowship_invite(false); // after expiry
+    rig.step();
+    barrier(rig);
+    CHECK(requests(rig, 4) == 2);
 }
 
 TEST_CASE("fellowship connection: invitations and roster actions work until camp sends Logout") {

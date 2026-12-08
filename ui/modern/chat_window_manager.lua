@@ -1,6 +1,7 @@
 -- Window Cards editor. The native chat manager owns all edits and returns a snapshot only when its settings change.
 -- Keep the view and derived lists private to this window. The closed window asks only whether it is shown.
 local API = hs.UI
+local OptionContributions = dofile("lib/option_contributions.lua")
 if not API.Supports("chat", "ManagerState") then return end
 
 local WINDOW = "ChatWindowManagerWindow"
@@ -680,7 +681,8 @@ local function globalPage(x, y, w)
   local s = scale
   rect(x, y, w, 104 * s, panel, 4)
   outline(x, y, w, 104 * s, border, 4)
-  local tells = check("Use Tell Windows", state.tells, x + 12 * s, y + 12 * s)
+  local group = OptionContributions.Collect()["setting:use_tell_windows"]
+  local tells = check("Use Tell Windows", state.tells, x + 12 * s, y + 12 * s, group and group.disabled)
   if tells ~= nil then run("tells", nil, tells) end
   local width, right = (w - 36 * s) / 2, x + w / 2 + 6 * s
   label(x + 12 * s, y + 47 * s, "Melee hit reports")
@@ -690,6 +692,14 @@ local function globalPage(x, y, w)
   local spell = combo("##spell reports", (state.spells or 0) + 1, hitModes, nil, right, y + 65 * s, width)
   if spell then run("spells", nil, spell - 1) end
   y = y + 116 * s
+  if group then
+    at(x + 12 * s, y)
+    ui.PushTextWrapPos()
+    OptionContributions.DrawGroup(group)
+    ui.PopTextWrapPos()
+    local _, nextY = ui.GetCursorScreenPos()
+    y = nextY + 6 * s
+  end
   local height = (125 + 34 * #state.textFilters) * s
   rect(x, y, w, height, panel, 4)
   outline(x, y, w, height, border, 4)

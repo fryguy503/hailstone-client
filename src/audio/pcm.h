@@ -2,7 +2,9 @@
 
 // Decoded sound: interleaved float samples at the file's own rate. The game's
 // WAVs are PCM (8-bit unsigned, 16/24-bit signed; mono or stereo; 8000..48000 Hz,
-// including 22000) and its music MP3s; dr_wav and dr_mp3 decode both.
+// including 22000) and its music MP3s; dr_wav and dr_mp3 decode both. A newer
+// client's sounds are Ogg Vorbis (an M2 creature's or spell's, docs/m2-models.md);
+// libvorbis decodes them.
 
 #include <cstddef>
 #include <cstdint>
@@ -27,7 +29,11 @@ Pcm make_tone(std::uint32_t rate, double hz, std::uint32_t ms, std::uint32_t fad
 // nullopt for a file that is not a WAV dr_wav can read, or has more than two channels.
 std::optional<Pcm> decode_wav(std::span<const std::byte> data);
 std::optional<Pcm> decode_mp3(std::span<const std::byte> data);
-// By the data: RIFF -> WAV, else MP3.
+// An Ogg Vorbis file, whole; nullopt for one libvorbis cannot read, of more than two channels, or longer than
+// kMaxOggSeconds (a sound, not music: a longer one would be streamed, which is not done).
+inline constexpr std::uint32_t kMaxOggSeconds = 600;
+std::optional<Pcm> decode_ogg(std::span<const std::byte> data);
+// By the data: RIFF -> WAV, OggS -> Ogg Vorbis, else MP3.
 std::optional<Pcm> decode_sound(std::span<const std::byte> data);
 
 // A 16-bit PCM WAV (RIFF, little-endian on every host) of interleaved samples in -1..1 (clamped), `channels` 1 or 2:

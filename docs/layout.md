@@ -21,6 +21,9 @@ hailstone/
                              MaterialIcons-Regular.ttf (Google's Material Icons) with its Apache-2.0 text
                              (MaterialIcons-Apache-2.0.txt); Roboto is also in the UI, name plate and chat tab font
                              lists; replaced by an update
+  m2/db2/dbdef/               shipped with the M2 models extension: WoWDBDefs' table definitions (.dbd files and
+                             manifest.json, CC BY-SA 4.0, with their LICENSE.md), unchanged: the columns of a CASC
+                             install's DB2 tables (docs/m2-models.md "A CASC install"); replaced by an update
   flora/                     shipped: Hailstone's flora rules for zones without flora of their own (docs/graphics.md
                              "Zone flora"): default.txt for every outdoor classic zone, <zone>.txt for one, the
                              shared parts and climate families they include; replaced

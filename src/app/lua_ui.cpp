@@ -3974,7 +3974,8 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     if (binding == "ChatManagerState" || binding == "ChatManagerFilters")
         return static_cast<Classes>(kGame | kAreaChat | kAreaOther);
     if (binding == "ChatManagerPreview") return static_cast<Classes>(kGame | kAreaChat);
-    if (binding == "ChatBubbleSettings") return static_cast<Classes>(kGame | kAreaOther);
+    if (binding == "ChatBubbleSettings" || binding == "UiContributionList")
+        return static_cast<Classes>(kGame | kAreaOther);
     if (binding == "NameplateManagerRevision" || binding == "NameplateManagerRead" ||
         binding == "NameplateManagerProfiles" || binding == "NameplateManagerDrawPreview")
         return static_cast<Classes>(kGame | kAreaOther);

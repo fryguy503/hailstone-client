@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/dbc/dbc.h"
+#include "assets/file_ids.h"
 #include "assets/gltf_mesh.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/override_text.h"
@@ -250,6 +251,7 @@ struct ItemIndex {
     std::map<std::uint32_t, EqItemModelOverride> entries;
     std::map<std::int32_t, ItemLook> item_visuals; // item_visuals.txt's [itemdbc <n>] blocks
     float item_scale = kM2ItemToEqScale;            // assets.txt's (PackAssets::item_scale)
+    float spell_scale = kM2SpellToEqScale;          // assets.txt's (PackAssets::spell_scale)
 
     mutable std::mutex mutex;
     // Each number's look (its itemdbc's, its own keys over it), as asked for.
@@ -340,10 +342,15 @@ std::shared_ptr<const ItemIndex> item_index() {
     }
     if (assets.mpq.empty()) log::info("archive folder: none (the texture pack's m2/assets.txt names no mpq)");
     else log::info("archive folder: {} (the texture pack's m2/assets.txt)", path_utf8(assets.mpq));
-    set_mpq_folder(assets.mpq, assets.mpq_locale);
+    if (!assets.casc.folder.empty())
+        log::info("CASC install: {} (the texture pack's m2/assets.txt)", path_utf8(assets.casc.folder));
+    set_mpq_folder(assets.mpq, assets.mpq_locale, assets.casc);
     index->item_scale = assets.item_scale;
     if (assets.item_scale != kM2ItemToEqScale)
         log::info("m2/: item models drawn {} times their size (item_scale)", assets.item_scale);
+    index->spell_scale = assets.spell_scale;
+    if (assets.spell_scale != kM2SpellToEqScale)
+        log::info("m2/: spell looks' models drawn {} times their size (spell_scale)", assets.spell_scale);
     item_index_now = index;
     return index;
 }
@@ -786,8 +793,12 @@ ItemLook merge_looks(ItemLook base, const ItemLook& own) {
     return base;
 }
 
-ItemDbcTables ItemDbcTables::read(const MpqArchiveSet& archives, std::vector<std::string>* problems) {
+ItemDbcTables ItemDbcTables::read(const MpqArchiveSet& archives, std::vector<std::string>* problems,
+                                  const std::filesystem::path& definitions) {
     ItemDbcTables t;
+    std::vector<std::string> dbc_problems;
+    std::vector<std::string>* const all = problems;
+    problems = &dbc_problems;
     auto table = [&](const char* name) -> std::optional<DbcTable> {
         std::optional<std::vector<std::byte>> bytes;
         std::string why = "not in the archive folder";
@@ -805,10 +816,97 @@ ItemDbcTables ItemDbcTables::read(const MpqArchiveSet& archives, std::vector<std
     t.displays_ = table("DBFilesClient\\ItemDisplayInfo.dbc");
     t.visuals_ = table("DBFilesClient\\ItemVisuals.dbc");
     t.effects_ = table("DBFilesClient\\ItemVisualEffects.dbc");
+    problems = all;
+    if (t.items_ && t.displays_) {
+        if (problems) problems->insert(problems->end(), dbc_problems.begin(), dbc_problems.end());
+        return t;
+    }
+
+    // A CASC install's DB2 tables, their columns by name.
+    std::vector<std::string> db2_problems;
+    auto db2 = [&](std::string_view name) {
+        std::string why;
+        auto out = Db2NamedTable::read(archives, name, definitions, &why);
+        if (!out) db2_problems.push_back(why);
+        return out;
+    };
+    t.items2_ = db2("Item");
+    t.modified2_ = db2("ItemModifiedAppearance");
+    t.appearances2_ = db2("ItemAppearance");
+    t.displays2_ = db2("ItemDisplayInfo");
+    t.model_files2_ = db2("ModelFileData");
+    t.texture_files2_ = db2("TextureFileData");
+    t.visuals2_ = db2("ItemVisuals");
+    if (t.items2_ && t.modified2_ && t.appearances2_ && t.displays2_ && t.model_files2_) {
+        t.modified2_->index_by(t.modified2_->column("ItemID"));
+        t.model_files2_->index_by(t.model_files2_->column("ModelResourcesID"));
+        if (t.texture_files2_) t.texture_files2_->index_by(t.texture_files2_->column("MaterialResourcesID"));
+        if (problems) problems->insert(problems->end(), db2_problems.begin(), db2_problems.end());
+        return t;
+    }
+    t.items2_.reset();
+    if (problems) {
+        problems->insert(problems->end(), dbc_problems.begin(), dbc_problems.end());
+        problems->insert(problems->end(), db2_problems.begin(), db2_problems.end());
+    }
     return t;
 }
 
+std::optional<ItemDbcEntry> ItemDbcTables::entry_db2(std::int32_t itemdbc) const {
+    const auto row = items2_->row_of(static_cast<std::uint32_t>(itemdbc));
+    if (!row) return std::nullopt;
+    ItemDbcEntry e;
+    e.itemdbc = itemdbc;
+    e.item_class = items2_->u32(*row, items2_->column("ClassID"));
+    e.subclass = items2_->u32(*row, items2_->column("SubclassID"));
+    e.inventory_type = items2_->u32(*row, items2_->column("InventoryType"));
+    if (!held_inventory_type(e.inventory_type)) return std::nullopt;
+    // Its default appearance: the one of modifier 0, else the first by order (docs/unknowns.md "A CASC install's
+    // item looks").
+    const Db2Column* modifier = modified2_->column("ItemAppearanceModifierID");
+    const Db2Column* order = modified2_->column("OrderIndex");
+    auto better = [&](std::uint32_t a, std::uint32_t b) {
+        const bool a0 = modified2_->u32(a, modifier) == 0, b0 = modified2_->u32(b, modifier) == 0;
+        if (a0 != b0) return a0;
+        return modified2_->u32(a, order) < modified2_->u32(b, order);
+    };
+    std::optional<std::uint32_t> chosen;
+    const Db2Column* item = modified2_->column("ItemID");
+    for (const std::uint32_t m : modified2_->rows_with(item, static_cast<std::uint32_t>(itemdbc)))
+        if (!chosen || better(m, *chosen)) chosen = m;
+    if (!chosen) return std::nullopt;
+    const auto arow = appearances2_->row_of(modified2_->u32(*chosen, modified2_->column("ItemAppearanceID")));
+    if (!arow) return std::nullopt;
+    e.display = appearances2_->i32(*arow, appearances2_->column("ItemDisplayInfoID"));
+    const auto drow = displays2_->row_of(static_cast<std::uint32_t>(e.display));
+    if (!drow) return std::nullopt;
+    // A model resource's file, and a material resource's: the first row of the resource (a weapon has one).
+    auto first_file = [](const Db2NamedTable* files, const char* resource, std::uint32_t id) -> std::uint32_t {
+        if (!files || id == 0) return 0;
+        const auto& rows = files->rows_with(files->column(resource), id);
+        return rows.empty() ? 0 : files->id(rows.front());
+    };
+    const std::uint32_t model = first_file(&*model_files2_, "ModelResourcesID",
+                                           displays2_->u32(*drow, displays2_->column("ModelResourcesID"), 0));
+    if (model == 0) return std::nullopt;
+    e.model_name = file_id_name(model, "m2");
+    e.look.m2model = e.model_name;
+    if (const std::uint32_t texture =
+            first_file(texture_files2_ ? &*texture_files2_ : nullptr, "MaterialResourcesID",
+                       displays2_->u32(*drow, displays2_->column("ModelMaterialResourcesID"), 0)))
+        e.look.m2texture = file_id_name(texture, "blp");
+    e.look.kind = kind_of(e.inventory_type, e.subclass);
+    e.item_visual = displays2_->i32(*drow, displays2_->column("ItemVisual"));
+    if (e.item_visual != 0 && visuals2_)
+        if (const auto vrow = visuals2_->row_of(static_cast<std::uint32_t>(e.item_visual)))
+            for (std::uint32_t i = 0; i < 5; ++i)
+                if (const std::uint32_t file = visuals2_->u32(*vrow, visuals2_->column("ModelFileID"), i))
+                    e.look.effects[i].m2model = file_id_name(file, "m2");
+    return e;
+}
+
 std::optional<ItemDbcEntry> ItemDbcTables::entry(std::int32_t itemdbc) const {
+    if (items2_) return entry_db2(itemdbc);
     if (!items_ || !displays_) return std::nullopt;
     const auto row = items_->row_of(itemdbc);
     if (!row) return std::nullopt;
@@ -844,9 +942,13 @@ std::optional<ItemDbcEntry> ItemDbcTables::entry(std::int32_t itemdbc) const {
 
 std::vector<ItemDbcEntry> ItemDbcTables::held_entries() const {
     std::vector<ItemDbcEntry> out;
-    if (!items_) return out;
-    for (std::uint32_t row = 0; row < items_->rows(); ++row)
-        if (auto e = entry(items_->i32(row, 0))) out.push_back(std::move(*e));
+    if (items2_) {
+        for (std::uint32_t row = 0; row < items2_->rows(); ++row)
+            if (auto e = entry_db2(static_cast<std::int32_t>(items2_->id(row)))) out.push_back(std::move(*e));
+    } else if (items_) {
+        for (std::uint32_t row = 0; row < items_->rows(); ++row)
+            if (auto e = entry(items_->i32(row, 0))) out.push_back(std::move(*e));
+    }
     std::sort(out.begin(), out.end(), [](const ItemDbcEntry& a, const ItemDbcEntry& b) { return a.itemdbc < b.itemdbc; });
     out.erase(std::unique(out.begin(), out.end(),
                           [](const ItemDbcEntry& a, const ItemDbcEntry& b) { return a.itemdbc == b.itemdbc; }),
@@ -949,12 +1051,25 @@ PackAssets parse_pack_assets(std::string_view text, const std::filesystem::path&
             out.mpq = folder.is_absolute() ? folder : pack / folder;
         } else if (key == "mpq_locale") {
             out.mpq_locale = std::string(value);
+        } else if (key == "casc") {
+            if (value.empty()) {
+                problem("casc names no folder");
+                continue;
+            }
+            const std::filesystem::path folder{std::u8string(value.begin(), value.end())};
+            out.casc.folder = folder.is_absolute() ? folder : pack / folder;
+        } else if (key == "casc_product") {
+            out.casc.product = std::string(value);
         } else if (key == "item_scale") {
             const auto v = finite_float_from_text<float>(value);
             if (v && *v > 0.0f) out.item_scale = *v;
             else problem("item_scale is a number above 0");
+        } else if (key == "spell_scale") {
+            const auto v = finite_float_from_text<float>(value);
+            if (v && *v > 0.0f) out.spell_scale = *v;
+            else problem("spell_scale is a number above 0");
         } else {
-            problem("'" + key + "' is not a key here (mpq, mpq_locale, item_scale)");
+            problem("'" + key + "' is not a key here (mpq, mpq_locale, casc, casc_product, item_scale, spell_scale)");
         }
     }
     return out;
@@ -964,6 +1079,8 @@ std::shared_ptr<const MpqArchiveSet> pack_archives() {
     item_index(); // sets the pack's folder when the pack has changed
     return mpq_archives();
 }
+
+float pack_spell_scale() { return item_index()->spell_scale; }
 
 std::vector<AddedObject> parse_placements(std::string_view text, std::vector<std::string>* problems) {
     std::vector<AddedObject> out;
@@ -1073,7 +1190,8 @@ std::optional<std::vector<std::byte>> m2_item_file(std::string_view name) {
                 return bytes;
             }
             why = "not in the archive folder (" + std::to_string(archives->archives().size()) + " archives in " +
-                  path_utf8(archives->data_folder()) + ")";
+                  path_utf8(archives->data_folder()) +
+                  (archives->casc() ? ", nor the CASC install " + path_utf8(archives->casc()->folder()) : "") + ")";
         } catch (const std::exception& e) {
             why = std::string("the archive folder's copy cannot be read: ") + e.what();
         }

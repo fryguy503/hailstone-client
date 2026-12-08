@@ -10,6 +10,7 @@
 
 #include <glm/gtc/constants.hpp>
 
+#include "assets/file_ids.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/override_text.h"
 #include "assets/mpq/mpq_archive_set.h"
@@ -446,8 +447,12 @@ SpellOverrides parse_eqspell_overrides(std::string_view text, std::vector<std::s
     return out;
 }
 
-SpellDbcTables SpellDbcTables::read(const MpqArchiveSet& archives, bool spells, std::vector<std::string>* problems) {
+SpellDbcTables SpellDbcTables::read(const MpqArchiveSet& archives, bool spells, std::vector<std::string>* problems,
+                                    const std::filesystem::path& definitions) {
     SpellDbcTables t;
+    std::vector<std::string> dbc_problems;
+    std::vector<std::string>* const all = problems;
+    problems = &dbc_problems;
     auto table = [&](const char* name) -> std::optional<DbcTable> {
         std::optional<std::vector<std::byte>> bytes;
         std::string why = "not in the archive folder";
@@ -470,7 +475,131 @@ SpellDbcTables SpellDbcTables::read(const MpqArchiveSet& archives, bool spells, 
     if (t.attaches_)
         for (std::uint32_t r = 0; r < t.attaches_->rows(); ++r)
             t.attaches_by_kit_.emplace(t.attaches_->i32(r, 1), r); // m_parentSpellVisualKitID
+    problems = all;
+    if (t.visuals_) {
+        if (problems) problems->insert(problems->end(), dbc_problems.begin(), dbc_problems.end());
+        return t;
+    }
+
+    // A CASC install's DB2 tables, their columns by name.
+    std::vector<std::string> db2_problems;
+    auto db2 = [&](std::string_view name) {
+        std::string why;
+        auto out = Db2NamedTable::read(archives, name, definitions, &why);
+        if (!out) db2_problems.push_back(why);
+        return out;
+    };
+    t.visuals2_ = db2("SpellVisual");
+    t.events2_ = db2("SpellVisualEvent");
+    t.effect_names2_ = db2("SpellVisualEffectName");
+    t.attaches2_ = db2("SpellVisualKitModelAttach");
+    t.missiles2_ = db2("SpellVisualMissile");
+    if (spells) {
+        t.names2_ = db2("SpellName");
+        t.spell_visuals2_ = db2("SpellXSpellVisual");
+    }
+    if (t.visuals2_ && t.effect_names2_) {
+        if (t.attaches2_) t.attaches2_->index_by(t.attaches2_->column("ParentSpellVisualKitID"));
+        if (t.events2_) t.events2_->index_by(t.events2_->column("SpellVisualID"));
+        if (t.missiles2_) t.missiles2_->index_by(t.missiles2_->column("SpellVisualMissileSetID"));
+        if (t.spell_visuals2_) t.spell_visuals2_->index_by(t.spell_visuals2_->column("SpellID"));
+        if (problems) problems->insert(problems->end(), db2_problems.begin(), db2_problems.end());
+        return t;
+    }
+    t.visuals2_.reset();
+    if (problems) {
+        problems->insert(problems->end(), dbc_problems.begin(), dbc_problems.end());
+        problems->insert(problems->end(), db2_problems.begin(), db2_problems.end());
+    }
     return t;
+}
+
+std::string SpellDbcTables::model_name_db2(std::uint32_t effect_name, float* scale) const {
+    const auto row = effect_names2_->row_of(effect_name);
+    if (!row) return {};
+    const std::uint32_t file = effect_names2_->u32(*row, effect_names2_->column("ModelFileDataID"));
+    if (file == 0) return {};
+    if (scale) {
+        const float s = effect_names2_->f32(*row, effect_names2_->column("Scale"));
+        *scale = std::isfinite(s) && s > 0.0f ? s : 1.0f;
+    }
+    return file_id_name(file, "m2");
+}
+
+SpellKitLook SpellDbcTables::kit_db2(std::int32_t id) const {
+    SpellKitLook out;
+    if (!attaches2_ || id <= 0) return out;
+    const Db2NamedTable& a = *attaches2_;
+    std::int32_t next = 0;
+    for (const std::uint32_t r : a.rows_with(a.column("ParentSpellVisualKitID"), static_cast<std::uint32_t>(id))) {
+        SpellModel m;
+        m.m2model = model_name_db2(a.u32(r, a.column("SpellVisualEffectNameID")), &m.scale);
+        if (m.m2model.empty()) continue;
+        const std::int32_t attachment = a.i32(r, a.column("AttachmentID"));
+        if (const auto p = spell_point_of_attachment(attachment)) m.point = *p;
+        else m.note = "attachment " + std::to_string(attachment) + ": no EQ point, at the feet";
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            const float v = a.f32(r, a.column("Offset"), i);
+            m.offset[static_cast<int>(i)] = std::isfinite(v) ? v : 0.0f;
+        }
+        const float yaw = a.f32(r, a.column("Yaw"));
+        m.turn = std::isfinite(yaw) ? yaw * 180.0f / glm::pi<float>() : 0.0f;
+        const float pitch = a.f32(r, a.column("Pitch")), roll = a.f32(r, a.column("Roll"));
+        if ((std::isfinite(pitch) && pitch != 0.0f) || (std::isfinite(roll) && roll != 0.0f))
+            m.note += std::string(m.note.empty() ? "" : "; ") + "its pitch and roll are not used";
+        const float own = a.f32(r, a.column("Scale"));
+        if (std::isfinite(own) && own != 0.0f && own != 1.0f)
+            m.note += std::string(m.note.empty() ? "" : "; ") + "its own scale is not used";
+        m.attach = next++;
+        out.models.push_back(std::move(m));
+    }
+    return out;
+}
+
+std::optional<SpellVisualLook> SpellDbcTables::visual_db2(std::int32_t id) const {
+    const auto row = visuals2_->row_of(static_cast<std::uint32_t>(id));
+    if (!row) return std::nullopt;
+    SpellVisualLook look;
+    look.kit(SpellKit::State) = kit_db2(visuals2_->i32(*row, visuals2_->column("StateKit")));
+    // Its kits by the event they start at. The numbers were matched against the stock 3.3.5 tables' slots: of every
+    // 3.3.5 spell with a look, the kits sharing a model with its retail look's kits put start event 1 (to 2) in the
+    // precast slot 5,639 times, 3 (to 13) in the cast slot 8,348 times, 6 (to 13) in the impact slot 17,276 times,
+    // 7 (to 8) in the state slot 4,937 times and 11 (to 12) in the channel slot 1,038 times, each far above any
+    // other slot (docs/unknowns.md; tools/match_spell_events.py makes the counts). Other events (4 and 5, 8, 9 and
+    // 10 ...) are not placed. A slot given twice takes the models of both.
+    if (events2_) {
+        const Db2NamedTable& e = *events2_;
+        for (const std::uint32_t r : e.rows_with(e.column("SpellVisualID"), static_cast<std::uint32_t>(id))) {
+            std::optional<SpellKit> slot;
+            switch (e.u32(r, e.column("StartEvent"))) {
+            case 1: slot = SpellKit::Precast; break;
+            case 3: slot = SpellKit::Cast; break;
+            case 6: slot = SpellKit::Impact; break;
+            case 7: slot = SpellKit::State; break;
+            case 11: slot = SpellKit::Channel; break;
+            default: break;
+            }
+            if (!slot) continue;
+            SpellKitLook more = kit_db2(e.i32(r, e.column("SpellVisualKitID")));
+            SpellKitLook& to = look.kit(*slot);
+            for (SpellModel& m : more.models) {
+                m.attach = static_cast<std::int32_t>(to.models.size());
+                to.models.push_back(std::move(m));
+            }
+        }
+    }
+    // The missile: the first of its set (a set's others are not chosen between: docs/unknowns.md).
+    if (missiles2_)
+        if (const std::uint32_t set = visuals2_->u32(*row, visuals2_->column("SpellVisualMissileSetID"))) {
+            const auto& rows = missiles2_->rows_with(missiles2_->column("SpellVisualMissileSetID"), set);
+            if (!rows.empty()) {
+                SpellModel m;
+                m.m2model = model_name_db2(missiles2_->u32(rows.front(), missiles2_->column("SpellVisualEffectNameID")),
+                                           &m.scale);
+                if (!m.m2model.empty()) look.kit(SpellKit::Missile).models.push_back(std::move(m));
+            }
+        }
+    return look;
 }
 
 std::string SpellDbcTables::model_name(std::int32_t effect_name, float* scale) const {
@@ -485,21 +614,39 @@ std::string SpellDbcTables::model_name(std::int32_t effect_name, float* scale) c
     return m2_file_name(effect_names_->string(*row, 2));
 }
 
-std::vector<SpellSoundFile> SpellDbcTables::sound(std::int32_t id) const {
+std::vector<SpellSoundFile> sound_entry_files(const DbcTable& sound_entries, std::int32_t id) {
     std::vector<SpellSoundFile> out;
-    if (!sounds_ || id <= 0) return out;
-    const auto row = sounds_->row_of(id);
+    if (id <= 0) return out;
+    const auto row = sound_entries.row_of(id);
     if (!row) return out;
     // SoundEntriesRec: id, soundType, name, file[10], freq[10], directoryBase, ...
-    std::string folder(sounds_->string(*row, 23));
+    std::string folder(sound_entries.string(*row, 23));
     if (!folder.empty() && folder.back() != '\\') folder += '\\';
     for (std::uint32_t i = 0; i < 10; ++i) {
-        const std::string_view file = sounds_->string(*row, 3 + i);
+        const std::string_view file = sound_entries.string(*row, 3 + i);
         if (file.empty()) continue;
-        const std::int32_t weight = sounds_->i32(*row, 13 + i);
+        const std::int32_t weight = sound_entries.i32(*row, 13 + i);
         out.push_back({folder + std::string(file), weight > 0 ? weight : 1});
     }
     return out;
+}
+
+std::vector<SpellSoundFile> sound_kit_files(const Db2NamedTable& kit_entries, std::uint32_t kit) {
+    std::vector<SpellSoundFile> out;
+    if (kit == 0) return out;
+    const Db2Column* file = kit_entries.column("FileDataID");
+    const Db2Column* frequency = kit_entries.column("Frequency");
+    for (const std::uint32_t r : kit_entries.rows_with(kit_entries.column("SoundKitID"), kit)) {
+        const std::uint32_t id = kit_entries.u32(r, file);
+        if (id == 0) continue;
+        const auto weight = static_cast<std::int32_t>(kit_entries.u32(r, frequency));
+        out.push_back({file_id_name(id, "ogg"), weight > 0 ? weight : 1});
+    }
+    return out;
+}
+
+std::vector<SpellSoundFile> SpellDbcTables::sound(std::int32_t id) const {
+    return sounds_ ? sound_entry_files(*sounds_, id) : std::vector<SpellSoundFile>{};
 }
 
 SpellKitLook SpellDbcTables::kit(std::int32_t id) const {
@@ -543,6 +690,7 @@ SpellKitLook SpellDbcTables::kit(std::int32_t id) const {
 }
 
 std::optional<SpellVisualLook> SpellDbcTables::visual(std::int32_t id) const {
+    if (visuals2_) return visual_db2(id);
     if (!visuals_) return std::nullopt;
     const auto row = visuals_->row_of(id);
     if (!row) return std::nullopt;
@@ -566,6 +714,15 @@ std::optional<SpellVisualLook> SpellDbcTables::visual(std::int32_t id) const {
 }
 
 std::int32_t SpellDbcTables::visual_of_spell(std::int32_t spelldbc) const {
+    if (spell_visuals2_) {
+        // Its look for no particular difficulty (0), the first such row (docs/unknowns.md).
+        const Db2NamedTable& x = *spell_visuals2_;
+        std::optional<std::uint32_t> chosen;
+        for (const std::uint32_t r : x.rows_with(x.column("SpellID"), static_cast<std::uint32_t>(spelldbc)))
+            if (!chosen || (x.u32(r, x.column("DifficultyID")) == 0 && x.u32(*chosen, x.column("DifficultyID")) != 0))
+                chosen = r;
+        return chosen ? x.i32(*chosen, x.column("SpellVisualID")) : 0;
+    }
     if (!spells_) return 0;
     const auto row = spells_->row_of(spelldbc);
     return row ? spells_->i32(*row, 131) : 0; // SpellRec m_spellVisualID[0] (+0x20c)
@@ -573,6 +730,18 @@ std::int32_t SpellDbcTables::visual_of_spell(std::int32_t spelldbc) const {
 
 std::vector<SpellDbcRow> SpellDbcTables::spells() const {
     std::vector<SpellDbcRow> out;
+    if (names2_) {
+        out.reserve(names2_->rows());
+        for (std::uint32_t r = 0; r < names2_->rows(); ++r) {
+            SpellDbcRow s;
+            s.id = static_cast<std::int32_t>(names2_->id(r));
+            s.visuals = {visual_of_spell(s.id), 0};
+            s.name = names2_->string(r, names2_->column("Name_lang"));
+            out.push_back(s);
+        }
+        std::sort(out.begin(), out.end(), [](const SpellDbcRow& a, const SpellDbcRow& b) { return a.id < b.id; });
+        return out;
+    }
     if (!spells_) return out;
     out.reserve(spells_->rows());
     for (std::uint32_t r = 0; r < spells_->rows(); ++r) {
@@ -588,8 +757,12 @@ std::vector<SpellDbcRow> SpellDbcTables::spells() const {
 
 std::vector<std::int32_t> SpellDbcTables::visual_ids() const {
     std::vector<std::int32_t> out;
-    if (!visuals_) return out;
-    for (std::uint32_t r = 0; r < visuals_->rows(); ++r) out.push_back(visuals_->i32(r, 0));
+    if (visuals2_) {
+        for (std::uint32_t r = 0; r < visuals2_->rows(); ++r)
+            out.push_back(static_cast<std::int32_t>(visuals2_->id(r)));
+    } else if (visuals_) {
+        for (std::uint32_t r = 0; r < visuals_->rows(); ++r) out.push_back(visuals_->i32(r, 0));
+    }
     std::sort(out.begin(), out.end());
     return out;
 }
@@ -740,7 +913,7 @@ std::string eqspell_overrides_template() {
            "#                                # in m2/; none: nothing plays for this stage\n"
            "# casting_spell_visual = 67      # a look: spell_visuals.txt's, else the archive folder's\n"
            "# casting_spelldbc     = 133     # Spell.dbc row 133's look\n"
-           "# casting_scale        = 1.0     # size, times each model's own                 (default 1)\n"
+           "# casting_scale        = 1.0     # size, times spell_scale and each model's own (default 1)\n"
            "# casting_seconds      = 0       # how long it emits; 0: its animation's length, at least 1 s\n"
            "#                                # (a missile plays until it lands)\n"
            "# casting_keepeq       = no      # yes: EQ's own emitters play too              (default no)\n"

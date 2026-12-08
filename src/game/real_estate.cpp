@@ -313,6 +313,14 @@ void RealEstateManager::reset() {
     *this = RealEstateManager();
 }
 
+void RealEstateManager::reset_for_zone() {
+    occ_.root = kReNone;
+    occ_.root_type = net::ReType::Unknown;
+    summaries_.clear();
+    placed_.clear();
+    areas_.clear();
+}
+
 namespace {
 
 // RealEstate::ShowResultCode @0x5ae1f0's lines: {eqstr id, result code}, by eqstr id.

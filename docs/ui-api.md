@@ -813,9 +813,13 @@ or a broken pack; docs/plugins.md "Adding to a pack's window"), so a pack need n
 On an explicit action click, call `Activate(window, owner, id)`. The host resolves the current registration and
 checks its owner's current permissions before dispatch. It returns false if the action is unavailable.
 
-Stock Modern and Gamepad Options use `OptionsWindow` with a window notice area, `section:display`,
-`section:graphics`, `section:nameplates` and `setting:<id>` for supported option rows. Future presenters can use
-the same API with their own window and target IDs. See [plugin windows](plugins.md#adding-to-a-packs-window) for
+Stock Options uses `OptionsWindow` with a window notice area, `section:display`, `section:graphics` and
+`setting:<id>` for supported option rows. Gamepad Options also presents `section:nameplates`. Modern presents
+that section and the moved name setting targets in **Nameplate Manager → Standard Names**. Modern's
+**Buff & Song Bar Manager → Standard Overlays** and **Chat Window Manager → Chat-wide settings** present the
+moved buff, song and tell window setting targets. All of these managers read and activate those contributions
+under the existing `OptionsWindow` ID. Future presenters can use the same API with their own window and target IDs.
+See [plugin windows](plugins.md#adding-to-a-packs-window) for
 registration APIs.
 
 ## Owned method hooks

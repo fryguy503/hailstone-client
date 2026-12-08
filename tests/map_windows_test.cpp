@@ -38,7 +38,7 @@ std::string run(lua_State* L, const std::string& code) {
     return out;
 }
 
-// The Options window's map pack row: hs.ComboInfo / hs.ComboSelect on the map window's maps directory combo.
+// hs.ComboInfo and hs.ComboSelect on the map window's maps directory combo.
 struct MapLua {
     app::UiHost host;
     app::UiApi api{host};

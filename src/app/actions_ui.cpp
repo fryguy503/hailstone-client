@@ -844,6 +844,7 @@ void ActionsUi::update(net::GameConnection& conn, const mech::Character* ch, con
         }
     }
     run_socials(conn);
+    rebind_item_links(conn.inventory());
     if (!ch) return;
     mech::SkillContext ctx = context(conn, *ch, view);
     state_.timers.update(*ch, ctx.now, state_.sneaking, state_.hidden);
@@ -852,6 +853,24 @@ void ActionsUi::update(net::GameConnection& conn, const mech::Character* ch, con
     if (auto m = mech::check_hide_moved(ctx, state_, hide_class)) message(conn, *m);
     if (state_.fishing && static_cast<std::int32_t>(ctx.now - state_.fishing_eta) >= 0) state_.fishing = false;
     conn.note_hide_state(state_.hidden, state_.sneaking);
+}
+
+bool ActionsUi::rebind_item_links(const game::Inventory& inv) {
+    std::array<int, game::kHotBars> pages{};
+    for (int bar = 0; bar < game::kHotBars; ++bar) pages[static_cast<std::size_t>(bar)] = store_.page(bar);
+    if (&inv == links_inv_ && inv.revision() == links_revision_ && pages == links_pages_) return false;
+    links_inv_ = &inv;
+    links_revision_ = inv.revision();
+    links_pages_ = pages;
+    if (char_ini_path_.empty()) return false; // (no character's hotbuttons yet)
+    // The original walks each hot button window's buttons on its page; the bars' windows being open is not known
+    // here, so every bar's current page is looked at.
+    bool rebound = false;
+    for (int bar = 0; bar < game::kHotBars; ++bar)
+        for (int button = 0; button < game::kHotButtons; ++button)
+            rebound = game::rebind_hot_button_link(inv, store_.current(bar, button)) || rebound;
+    if (rebound) save_now();
+    return rebound;
 }
 
 void ActionsUi::melee_timers(net::GameConnection& conn, const mech::Character* ch, const AbilityView& view) {

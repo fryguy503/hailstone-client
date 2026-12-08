@@ -5,6 +5,7 @@
 #include <iterator>
 #include <span>
 
+#include "assets/actor_model_hooks.h"
 #include "audio/audio_system.h"
 #include "audio/listener.h"
 #include "audio/pcm.h"
@@ -71,6 +72,7 @@ audio::SoundGroup wave_cue_group(const net::SoundCue& cue) {
     case Context::Bag: return audio::SoundGroup::OpenBag;
     case Context::BankBag: return audio::SoundGroup::OpenBank;
     case Context::ItemWorn: return audio::SoundGroup::Equip;
+    case Context::AAGain: return audio::SoundGroup::AAGain;
     case Context::None: break;
     }
     return static_cast<std::int32_t>(cue.spell) == game::kSoundCoin ? audio::SoundGroup::Money : audio::SoundGroup::None;
@@ -88,6 +90,8 @@ std::int32_t test_wave(audio::SoundGroup group, std::uint32_t pick) {
     case audio::SoundGroup::Money: return game::kSoundCoin;
     case audio::SoundGroup::Thunder: return game::Weather::kThunder1;
     case audio::SoundGroup::Equip: return game::kSoundItemMoved;
+    case audio::SoundGroup::AAGain: return game::kSoundEndQuest;
+    case audio::SoundGroup::LevelUp: return game::kSoundLevelUp;
     case audio::SoundGroup::Beep: // no wave id: the chosen Beep sound (ClientApp::beep_command)
     case audio::SoundGroup::None:
     case audio::SoundGroup::Count: break;
@@ -135,8 +139,49 @@ void SoundEvents::end_due_cast_sounds() {
     });
 }
 
+std::string SoundEvents::play_kind(const game::Spawn& s, std::size_t kind,
+                                   const std::optional<assets::ActorSound>& sound, bool eq, bool local) {
+    if (kind >= game::kSoundKinds) return {};
+    if (sound) {
+        auto pcm = decoded(game::StageSound{sound->name, sound->data, false});
+        if (!pcm) return {};
+        const glm::vec3 at = s.display_valid ? s.display_position : s.position;
+        audio_.play_sound(std::move(pcm), audio::spawn_sound_control(at, height_of(s), local));
+        return sound->name;
+    }
+    const game::SpawnSounds ids = eq ? audio_.spawn_sounds(s.race, s.gender) : race_sounds(s);
+    const std::int32_t wave = ids.ids[kind];
+    if (wave == 0) return {};
+    play_at(s, wave, local);
+    return wave >= kRaceSoundIds ? std::string("its race's sound") : "EQ wave " + std::to_string(wave);
+}
+
+game::SpawnSounds SoundEvents::race_sounds(const game::Spawn& s) {
+    game::SpawnSounds ids = audio_.spawn_sounds(s.race, s.gender);
+    const std::uint64_t kinds = assets::extra_race_sound_kinds(s.race);
+    for (std::size_t k = 0; k < game::kSoundKinds; ++k)
+        if (kinds & (std::uint64_t{1} << k)) ids.ids[k] = kRaceSoundIds + s.race * 64 + static_cast<std::int32_t>(k);
+    return ids;
+}
+
 void SoundEvents::play_at(const game::Spawn& s, std::int32_t wave, bool local, int volume_percent) {
     if (wave == 0 || volume_percent <= audio::kSilentPercent) return;
+    if (wave >= kRaceSoundIds) {
+        // A race's own sound: one of its files by weight (none: the kind is silent).
+        const auto race = static_cast<std::uint32_t>((wave - kRaceSoundIds) / 64);
+        const auto kind = static_cast<std::uint8_t>((wave - kRaceSoundIds) % 64);
+        const auto roll = static_cast<std::uint32_t>(rand_.between(0, 32767));
+        const auto sound = assets::find_extra_race_sound(race, kind, roll);
+        if (!sound) return;
+        auto pcm = decoded(game::StageSound{sound->name, sound->data, false});
+        if (!pcm) return;
+        audio::SoundControl c =
+            audio::spawn_sound_control(s.display_valid ? s.display_position : s.position, height_of(s), local);
+        if (volume_percent < audio::kFullVolumePercent)
+            c.volume *= audio::option_volume_factor(volume_percent, c.positional());
+        audio_.play_sound(std::move(pcm), c);
+        return;
+    }
     // PlayerClient::PlaySound: the spawn's position, its height for the distances.
     audio::SoundControl c =
         audio::spawn_sound_control(s.display_valid ? s.display_position : s.position, height_of(s), local);
@@ -146,7 +191,7 @@ void SoundEvents::play_at(const game::Spawn& s, std::int32_t wave, bool local, i
 
 void SoundEvents::animation(const game::Spawn& s, std::int32_t action, bool local, const LocalMotion* me,
                             std::uint32_t now_ms, SpawnState& st) {
-    const game::SpawnSounds& ids = audio_.spawn_sounds(s.race, s.gender);
+    const game::SpawnSounds ids = race_sounds(s);
     game::AnimationSoundInput in;
     in.action = action;
     in.local = local;
@@ -177,6 +222,8 @@ void SoundEvents::animation(const game::Spawn& s, std::int32_t action, bool loca
         // SetCurrentLoopSound: 0 means the Loop3d sound; nothing for corpses.
         std::int32_t loop = *out.loop == 0 ? ids[game::SoundKind::Loop3d] : *out.loop;
         if (in.spawn_type > 1) loop = 0;
+        // A race's own loop sound (an M2 creature's) is not looped yet: no loop (docs/m2-models.md "Creature sounds").
+        if (loop >= kRaceSoundIds) loop = 0;
         st.loop = loop;
         st.loop_is_step = out.loop_is_step;
     }
@@ -197,7 +244,7 @@ void SoundEvents::hit_cue(net::GameConnection& conn, const net::SoundCue& c) {
         in.defender_level = d->level;
         in.defender_corpse = d->is_corpse;
         in.environment = c.environment;
-        for (std::int32_t w : game::hit_sounds(audio_.spawn_sounds(d->race, d->gender), in, rand_.between(kFirstHitPick, kLastHitPick)))
+        for (std::int32_t w : game::hit_sounds(race_sounds(*d), in, rand_.between(kFirstHitPick, kLastHitPick)))
             play_at(*d, w, local, volume);
     } else if (c.damage == kBlockedDamage) {
         const game::Spawn* a = find_spawn(world, c.source);
@@ -305,7 +352,7 @@ void SoundEvents::death_cue(net::GameConnection& conn, const net::SoundCue& c) {
     if (!s) return;
     // The corpse's state is what the cue reaches: its Type is 2+, so the player-only HP/stand check does not apply.
     const std::uint8_t spawn_type = s->is_corpse ? 2 : s->is_npc ? 1 : 0;
-    play_at(*s, game::death_sound(audio_.spawn_sounds(s->race, s->gender), spawn_type, s->stand_state, s->hp_percent,
+    play_at(*s, game::death_sound(race_sounds(*s), spawn_type, s->stand_state, s->hp_percent,
                                   s->race),
             c.target == my_id_);
 }
@@ -315,14 +362,13 @@ void SoundEvents::play_cue(net::GameConnection& conn, const net::SoundCue& c) {
                c.damage, c.spell);
     switch (c.kind) {
     case net::SoundCue::Kind::Wave:
-        // Hailstone: the coin sound, a bag opening and an item put on or off have volumes of their own.
         audio_.play_group_2d(static_cast<std::int32_t>(c.spell), wave_cue_group(c));
         break;
     case net::SoundCue::Kind::NewMail:
         audio_.play_named_2d("YouveGotMail");
         break;
     case net::SoundCue::Kind::LevelUp:
-        audio_.play_wave_2d(game::kSoundLevelUp);
+        audio_.play_group_2d(game::kSoundLevelUp, audio::SoundGroup::LevelUp);
         break;
     case net::SoundCue::Kind::Door:
         for (std::int32_t w : game::door_sounds(c.door_type, c.door_state))
@@ -405,7 +451,7 @@ void SoundEvents::update_spawn(std::uint32_t id, const game::Spawn& s, bool loca
     if (s.animation_sound_until_ms && !s.is_corpse && s.race != 127 &&
         net::GameConnection::now_ms() < s.animation_sound_until_ms &&
         (!st.last_timed_gasp_ms || now_ms - st.last_timed_gasp_ms > timed_gasp_interval_ms)) {
-        const auto wave = audio_.spawn_sounds(s.race, s.gender)[game::SoundKind::Gasp2];
+        const auto wave = race_sounds(s)[game::SoundKind::Gasp2];
         if (wave > 0 && rand_.between(1, 100) <= 20) {
             play_at(s, wave, local, audio_.settings().individual[audio::SoundGroup::CreatureAmbient]);
             st.last_timed_gasp_ms = now_ms;

@@ -30,6 +30,7 @@
 #include "assets/wld.h"
 #include "assets/wld_detail.h"
 #include "assets/xmi.h"
+#include "audio/pcm.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -42,11 +43,13 @@
 #include "render/gpu_cache_protocol.h"
 #include "render/horizon.h"
 #include "fuzz_support.h"
+#include "ogg_test_tones.h"
 #include "scratch_dir.h"
 #include "pfs_fixtures.h"
 #include "wld_fixtures.h"
 #if defined(HAILSTONE_HAS_M2)
 #include "assets/blp/blp.h"
+#include "assets/dbc/db2.h"
 #include "assets/dbc/dbc.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/m2_models.h"
@@ -548,6 +551,17 @@ TEST_CASE("fuzz: EQG models, ZON, heightmap, ECO, TOG, water and character files
     sweep("parse_animation", anim_seeds, 4, 600, [](std::span<const std::byte> d) { (void)eqg_character::parse_animation(d); });
 }
 
+TEST_CASE("fuzz: sounds: WAV, MP3 and Ogg Vorbis files") {
+    const std::vector<float> tone = {0.0f, 0.5f, -0.5f, 0.25f, -0.25f, 1.0f};
+    sweep("decode_sound",
+          {test::ogg_bytes(test::kOggMono22050), test::ogg_bytes(test::kOggStereo44100),
+           audio::encode_wav16(tone, 22050, 1), audio::encode_wav16(tone, 44100, 2)},
+          16, 400, [](std::span<const std::byte> d) {
+              if (const auto pcm = audio::decode_sound(d))
+                  for (const float x : pcm->samples) REQUIRE(std::isfinite(x));
+          });
+}
+
 TEST_CASE("fuzz: model side files (EQGL layers, PTS, PRT), texture animations and radial flora") {
     fuzz::QuietLog quiet;
     Rng rng(0x51de);
@@ -928,6 +942,23 @@ TEST_CASE("fuzz: BLP textures and DBC tables (M2 models extension)") {
                 (void)t->f32(r, f);
                 (void)t->string(r, f);
             }
+        (void)t->row_of(7);
+    });
+    sweep("read_db2", {test::m2_fuzz_seeds().db2}, 20, 600, [](std::span<const std::byte> d) {
+        std::string err;
+        const auto t = read_db2(d, &err);
+        if (!t) return;
+        for (std::uint32_t r = 0; r < std::min<std::uint32_t>(t->rows(), 64) + 1; ++r) {
+            (void)t->id(r);
+            (void)t->parent(r);
+            for (std::uint32_t f = 0; f < std::min<std::uint32_t>(t->fields(), 64) + 1; ++f)
+                for (std::uint32_t e = 0; e < std::min<std::uint32_t>(t->elements(f), 8) + 1; ++e) {
+                    (void)t->u32(r, f, e);
+                    (void)t->u32(r, f, e, 8);
+                    (void)t->f32(r, f, e);
+                    (void)t->string(r, f, e);
+                }
+        }
         (void)t->row_of(7);
     });
 }

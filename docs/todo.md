@@ -212,7 +212,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 ### Combat and spells (do first)
 - [ ] **Right-click consider: remaining interactions** (docs/mechanics.md "Right click on an NPC"): consider a non-trader player before inspecting, fall through to consider when a merchant, banker or guildmaster interaction fails, and consider within 20 with the USE key.
-- [ ] **Target and pet window buff slot limit.** Check the original's against the 97 the client keeps (`net::kMaxSpawnBuffSlots`, docs/unknowns.md).
+- [x] **Target and pet window buff slot limit.** The target window takes slots below 42 for a player or mercenary target and below 55 for an NPC (CTargetWnd::RefreshTargetBuffs 0x76a1b0); the pet window below 97 (0x7101b0). `net::target_buff_slots`, `net::kPetBuffWindowSlots`.
 - [x] **Cure counters over multiple effect slots of one buff.**
   - A cure spends against that buff's whole local counter pool and caps it at zero, leaving removal to the server's fade.
   - Surplus is not carried to later buffs, as in RoF2. Tests: `tests/cure_counters_test.cpp`.
@@ -474,7 +474,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Same-frame per-pixel occlusion against the scene's depth: a hidden name is dropped, no ghost.
   - Nearer over farther with overlap fading: 10 %-20 % coverage to 10 % alpha, tau 0.3 s; the Fade Overlapping Names option.
   - The target always full at its projected head; a Highlight Target Name option.
-- [x] **Name plate text options** (Options > Display "Name Plates"): font face, size, bold, shadow / outline / no edge, shrink with distance, guild and owner line size.
+- [x] **Name plate text options** (**Nameplate Manager → Standard Names** in Modern): font face, size, bold, shadow / outline / no edge, shrink with distance, guild and owner line size.
 - [x] Invisibility markers on nameplates and HUD captions, with optional brackets for known invisibility versus undead.
 - [x] **Animation layering:** the original's upper/lower bone groups, actions over the legs, per-group cross-fades and SyncToBoneGroup; rider actions on the arms, other spawns' water (d8c9fc2). Live split not seen in a screenshot.
 - [x] Animation: a busy upper body queues (classic, +0x10c4) or drops an action as the original does; the same action never replays over itself (84046fb).
@@ -703,6 +703,51 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Dependencies between add-ons** (`requires` / `wants`): each offered on its own card after the add-on (the index first, else the record's source), an add-on that waits until what it requires runs and stops with it, `mq.addon` and the host's `addon_version`, the rows' notes (docs/addons.md "Dependencies"). Unit tests, test hosts and an in-memory GitHub.
   - Open: a dependency's card from the real add-on index; an add-on with `requires` released and installed from GitHub; a plugin that requires a script, live.
 
+### MacroQuest TLO gaps (docs/scripting-reference.md)
+
+Measured against MacroQuest's emulator branch (`src/main/datatypes/`, `MQDataAPI.cpp`) for the RoF2 build: its member lists per type against `mq/tlo.cpp` and `mq/tlo_game.cpp`. Each item follows MQ's member names and NULL rules, with unit tests; check MQ's getter before guessing a value, and add a row to docs/unknowns.md where it cannot be confirmed.
+
+Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount` / `Illusion` / `Familiar` / `TeleportationItem` / `ActivatedItem` / `EquipmentItem`, `TradeskillDepot`), members it answers NULL for in that build (leadership experience pieces, personas, subscription, most post-RoF2 alt currencies), and MQ's own internals (`AutoLogin`, `FrameLimiter`, `MacroQuest.Parser` / `MQ2DataError` / `SyntaxError`).
+
+**Small, self-contained members:**
+- [ ] `xtarget.TargetType` (the slot's kind: auto hater, target of target, group member ...).
+- [ ] `Me.TotalCounters` and `Me.CountersPoison` / `CountersDisease` / `CountersCurse` / `CountersCorruption`, and the same on `buff` (the numbers `Debuff` already has).
+- [ ] `Target.Beneficial` and `Me.Beneficial` (the first beneficial buff), `Target.AggroHolder`.
+- [ ] The buff shortcuts on `character` and `target`: `Haste`/`Hasted`, `Aego`, `Skin`, `Clarity`, `Regen`, `Focus`, `Symbol`, `Brells`, `SV`, `SE`, `HybridHP`, `Growth`, `Shining`, `Pred`, `Strength`, `DSed`, `RevDSed`, `Tashed`, `Maloed`, `Crippled`, `Dotted` (MQ matches them by spell effect and name; read its getters first).
+- [ ] `class`: `CanCast`, `PureCaster`, `PetClass`, `HealerType`, `ClericType`, `DruidType`, `ShamanType`, `NecromancerType`, `MercType`.
+- [ ] `time`: `Format`, `Hour12`, `Time12`, `Millisecond`, `MillisecondsSinceEpoch`, `MillisecondsSinceMidnight`; `timestamp`: `Days`, `TimeDHM`, `Float`.
+- [ ] `altability`: `ShortName`, `ShortName2`, `Category`, `Index`, `NextIndex`, `CanTrain`, `PointsSpent`, `MyReuseTime`, `AARankRequired`, `RequiresAbility`, `RequiresAbilityPoints`, `Expansion`, `Flags`.
+- [ ] `raid`: `MainAssist`, `MasterLooter`, `Looter`, `Looters`, `MarkNPC`, `Invited`.
+- [ ] `mercenary`: `Stance`, `AAPoints`. `pet`: `Stance`, `Taunt`, `Hold`, `GHold`, `SpellHold`, `ProcHold`, `Stop`, `ReGroup`, `Resume`, `Focus`, `FindBuff`.
+- [ ] `switch`: `Toggle`, `Use`, `LineOfSight`, `DefaultHeading`, `Target`. `zone.ZoneFlags`, `plugin.Version`, `auratype.Remove`, `bandolier.Activate`, `augtype.Infusable` / `Solvent`.
+- [ ] `merchant`: `Buy`, `Sell`, `SelectItem`, `SelectedItem`, `OpenWindow`, `CloseWindow`, `Full`.
+
+**Larger member sets on existing types:**
+- [ ] **`item` stats** (32 of MQ's 169): `AC`, `HP`, `Mana`, `Endurance`, `Damage`, `Delay`, `ItemDelay`, the stats and `Heroic*`, the resists and `HeroicSv*`, `Haste`, `Attack`, `Accuracy`, `Avoidance`, the regens, `SpellShield`, `DamShield`, `Shielding`, `StrikeThrough`, `StunResist`, `CombatEffects`, `DoTShielding`, `HealAmount`, `SpellDamage`, `Clairvoyance`, `BaneDMG`, `DMGBonus`, `Range`, `Size`, `SizeCapacity`, `Light`.
+- [ ] **`item` restrictions and slots:** `Class`/`Classes`, `Race`/`Races`, `Deity`/`Deities`, `RequiredLevel`, `RecommendedLevel`, `Level`, `CanUse`, `WornSlots`, `InvSlot`, `AugSlot1`..`AugSlot6`, `AugType`, `AugRestrictions`, `FirstFreeSlot`, `SlotsUsedByItem`, `SellPrice`, `BuyPrice`, `MerchQuantity`, flags (`Artifact`, `Summoned`, `Quest`, `Expendable`, `Attuneable`, `Heirloom`, `Collectible`, `NoDestroy`, `Combinable`), `LoreText`, `IDFile`, `Inspect`.
+- [ ] **MQ's `itemspell` type** and `item.Clicky` / `Proc` / `Focus` / `Focus2` / `Worn` / `Scroll` / `Familiar` / `Illusion` / `Mount` returning it (`Spell`, `SpellID`, `CastTime`, `EffectType`, `RequiredLevel`, `ProcRate`, `MaxCharges`, `TimerID`, `RecastType`); settles the `Item.Spell` order row in docs/unknowns.md.
+- [ ] **`character` stats:** `STR`..`CHA`, `Base*`, `Heroic*Bonus`, `sv*` saves, `HPBonus`, `ManaBonus`, `EnduranceBonus`, the `*Regen` and `*RegenBonus`, `AttackBonus`, `AttackSpeed`, `AccuracyBonus`, `AvoidanceBonus`, `ShieldingBonus`, `StrikeThroughBonus`, `StunResistBonus`, `DoTShieldBonus`, `DamageShieldBonus`, `HealAmountBonus`, `ClairvoyanceBonus`, `CombatEffectsBonus`, `CurrentWeight`.
+- [ ] **`character` skills and state:** `Skill`, `SkillBase`, `SkillCap`, `Language`, `LanguageSkill`, `BoundLocation`, `ZoneBound*`, `AirSupply`/`MaxAirSupply`/`PctAirSupply`, `Drunk`, `Zoning`, `LastZoned`, `InInstance`, `Running`, `XTHaterCount`, `XTAggroCount`, `SecondaryAggroPlayer`, `AggroLock`, `BardSongPlaying`, `SpellInCooldown`, `RangedReady`, `AltTimerReady`, `AmIGroupLeader`, `Invited`/`Inviter`, `GroupAssistTarget`, `RaidAssistTarget`, `GroupMarkNPC`, `RaidMarkNPC`, `BlockedBuff`, `BlockedPetBuff`, `NumBagSlots`, `LargestFreeInventory`, the `Cursor*` coins, `Vitality` / `AAVitality` and their percents, `PctExpToAA`, `GroupLeaderExp` / `RaidLeaderExp` and the `LA*` leadership abilities, `AltCurrency` and the RoF2-era named currencies (`LDoNPoints`, `Doubloons`, `Orux`, `Phosphenes`, `Phosphites`, `Faycites`, `Chronobines`, `SilverTokens`, `GoldTokens`, `McKenzie`, `Bayle`, `Reclamation`, `Brellium`, `Motes`, `RebellionChits`, `DiamondCoins`, `BronzeFiats`, `Voucher`, `VeliumShards`, `CrystallizedFear`, `ShadowStones`, `DreadStones`, `MarksOfValor`, `MedalsOfHeroism`, `RadiantCrystals`, `EbonCrystals`, `Commemoratives`, `Nobles`, `Fists`, `EnergyCrystals`, `PiecesofEight` ...).
+- [ ] **`character` methods:** `Sit`, `Stand`, `StopCast`, `Dismount`, `Spell` (a book spell), `Spawn`, `FindBuff`, `Fellowship`.
+- [ ] **`spawn` for any spawn:** `CurrentMana`, `MaxMana`, `CurrentEndurance`, `MaxEndurance` (where the server sends them), `Invis`, `SeeInvis`, `Sneaking`, `Stunned`, `State`, `Following`, `Fleeing`, `Holding`, `Binding`, `Blind`, `Hovering`, `Underwater`, `GroupLeader`, `GuildStatus`, `GMRank`, `AARank`, `AATitle`, `Mark`, `Assist`/`AssistName`, `MercID`, `ContractorID`, `TemporaryPet`, `IsSummoned`, `TimeBeenDead`, `Speed`, `PlayerState`, `Light`, `Animation`, `FloorZ`, `MaxRange`, `MaxRangeTo`, `TargetOfTarget`, `EncounterLock*`, `CanSplashLand`.
+- [ ] **`spawn` positions and walks:** `N`/`S`/`E`/`W`/`U`/`D`, `DistanceX`/`Y`/`N`/`W`/`U`, `DistancePredict`, `HeadingToLoc`, `LocYXZ`, `MQLoc`, `EQLoc`, `Next`, `Prev`, `NearestSpawn[...]`.
+- [ ] **`spawn` methods:** `DoTarget`, `DoFace`, `DoAssist`, `LeftClick`, `RightClick`, `Look`.
+- [ ] **`spawn` cached buffs:** MQ's `cachedbuff` type, `CachedBuff`, `CachedBuffCount`, `MyBuffCount`, `FindBuff`.
+- [ ] **`spell`:** `Stacks`, `StacksPet`, `StacksSpawn`, `WillStack`, `NewStacks`/`NewStacksWith`, `Rank`, `RankName`, `BaseName`, `HasSPA`, `NumEffects`, `Attrib`, `Base2`, `Max`, `Calc`, `CalcIndex`, `Extra`, `Trigger`, `ReagentID`/`ReagentCount`, `NoExpendReagentID`, `MyDuration`, `DurationValue1`, `EQSpellDuration`, `CastByMe`/`CastByOther`/`CastOnYou`/`CastOnAnother`/`WearOff`, `Link`, `Inspect`, `SpellGroup`, `SubSpellGroup`, `RecastTimerID`, `MinCasterLevel`, `MaxLevel`, `PushBack`, `Location`, `TimeOfDay`, `IsSkill`, `IsSwarmSpell`, `IsActiveAA`, `CanMGB`, `Deletable`, `BookIcon`, `CategoryID`, `HastePct`, `SongCap`, `PreventsRegen`, `IllusionOkWhenMounted`, `AutoCast`.
+- [ ] **`window`:** `X`, `Y`, `Width`, `Height`, `Size`, `Minimized`, `MouseOver`, `Style`, `BGColor`, `Type`, `ScreenID`, `Tooltip`, `Checked`, `Highlighted`, `Items`, `Select`, `SelectedIndex`, `GetCurSel`, `Tab`, `TabCount`, `CurrentTab`, `CurrentTabIndex`, `SetCurrentTab`, `SetText`, `SetAlpha`, `SetFadeAlpha`, `SetBGColor`, `Move`, `Parent`, `FirstChild`, `Next`, `Children`, `Siblings`, the scroll members, `LeftMouseDown`/`Held`/`HeldUp` and the right-button ones, `HisTradeReady`, `MyTradeReady`, `InvSlot`, `HotButton` (MQ's `hotbuttonwindow` and `invslotwindow` types).
+- [ ] **`everquest`:** `LastTell`, `LastCommand`, `MouseX`, `MouseY`, `LastMouseOver`, `LClickedObject`, the `Viewport*` members, `ScreenMode`, `Path`, `LoginName`, `CurrentUI`, `IsDefaultUILoaded`, `ChatChannel`/`ChatChannels`, `ConnectionStrength`, `CharSelectList` (MQ's `charselectlist`), `ValidLoc`, `Running`, `WinTitle`, `PID`, `MaxFPS`, `MaxBGFPS`.
+
+**Missing TLOs and their types:**
+- [ ] `Switch` and `SwitchTarget` (the `DoorTarget` type, by search or the targeted door), `SelectedItem`, `LastSpawn`, `NamingSpawn`.
+- [ ] `Ground`, `ItemTarget`, `GroundItemCount` and MQ's `ground` type (ground items by search, `DoTarget`, `Grab`, `DoFace`, `Next`/`Prev`).
+- [ ] `Skill` (MQ's `skill` type: `ID`, `Name`, `ReuseTime`, `MinLevel`, `SkillCap`, `Activated`, `Auto`, `AltTimer`).
+- [ ] `Task` (`task`, `taskobjective`, `taskmember`), from the quest journal's state.
+- [ ] `DynamicZone` (`dynamiczone`, `dzmember`, `dztimer`), from the expedition state.
+- [ ] `Me.Fellowship` (`fellowship`, `fellowshipmember`), from the fellowship roster.
+- [ ] `Friends`, `Social` (the social buttons), `Menu`, `CursorAttachment`, `Inventory` (`Inventory.Bank`: MQ's `bank` type), `PointMerchant` (`pointmerchantitem`), `Achievement` (the four achievement types).
+- [ ] `Defined`, `SubDefined`, `Macro`, `Alias`, `Ini` (MQ's `iniadv` types), `Type`, MQ's `timer` type: they belong with a macro engine, if one comes.
+- [ ] `Alert` (`alert`, `alertlist`), with MacroQuest's alert lists above.
+
 ## 3. UI
 
 - [ ] The C++ spell windows' icons (`ui/spell_windows.cpp` `SpellIconCache`) read stock RoF2's 7 `spells01..07.tga`
@@ -885,6 +930,18 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] M2: the chunked kind (MD21, versions 272 and 274): the model, its skins, textures and `.anim` files by number (`fileid\<n>.<ext>`, archives' numbered files, loose `<n>.<ext>`), chunked `.anim` files (AFM2, AFSB); version 272's 492-byte emitters, compressed gravity and packed textures; `mpqdump model` reports it.
 - [x] M2: a chunked model's shared skeleton (`.skel`: SKS1, SKB1, SKA1, AFID, its parent by SKPD merged in), for creatures, spell effects and `mpqdump`.
 - [ ] M2: `BFID` bone files, and a listfile for loose files named by path.
+- [x] A local CASC install (`casc` in `m2/assets.txt`, CascLib) searched after the archives: files by number, or by the name hashes it keeps; `--casc` for the tools.
+- [x] CASC: the install's own data tables (DB2, WDC5; columns from WoWDBDefs' definitions in `m2/db2/dbdef/`) for creature, item and spell rows when the archive folder has none; `mpqdump db2`.
+- [x] Ogg Vorbis sounds (a newer client's sound files, SoundKitEntry's by number): libvorbis (with libogg) beside dr_wav and dr_mp3, whole files up to 10 minutes (`audio::decode_ogg`).
+- [x] Creature sounds: a race block's `sounds = creature` (its row's CreatureSoundData, DBC or DB2) and `sound_<kind>` keys in place of EQ's sound kinds; `m2races` lists each row's; `m2cache` keeps them.
+- [x] Animation mappings (`m2/eq_race_model_mappings.txt`, written by `m2races`): EQ's animations by M2 animation id, so creatures from a CASC install (whose AnimationData has no names) animate; a CASC install's AnimationData fallbacks; ids in a race block's animation keys.
+- [x] `/debug_m2_spell_change` (a spell's or effect's block tried in place of the file's; what each stage plays and why; the spells last cast) and `/debug_m2_spell_play` (a spell's cast and landing played locally).
+- [ ] `/debug_m2_spell_play` flight and lasting: a local projectile from you to your target; a pretend buff with a timer for the state look.
+- [ ] Creature sounds: a creature's loop sound looped; the M2 file's timed sound events (footsteps); a DB2 spell look's sounds (SoundKit); streaming long Ogg files (music).
+- [ ] CASC: a DB2 spell look's other events and its sounds (Ogg, above); a creature row's geosets; sparse DB2 tables; encryption keys; an install's files not held locally (online, from the CDN: not planned without a decision on it).
+- [ ] A race block's `model = <file>` (`fileid\4036647.m2`, or a path): a creature drawn from a model no CreatureDisplayInfo row names (a CASC install's, whose rows are DB2, not read), with `scale`, `skin1` to `skin3` and the rest of the block as now.
+- [x] A pack's cache MPQ (`m2cache`, docs/m2-models.md "A pack's cache"): one MPQ of only what a texture pack's override files use (its race, item and spell blocks, the rows they name, `.m2ref` files) with each model's skins, textures, `.anim` files, shared skeletons and particle models, and the tables of those rows made anew in the DBC layout (from DBC or DB2 rows), so the pack plays from it without the install or the archive folder.
+- [ ] m2cache: a row's skins its blocks leave unnamed (the listfile's files of the model's folder, as `m2races --listfile` lists them); `.bone` files (with the character models); a writer that streams to disk (the archive is made in memory, up to 4 GiB).
 - [ ] WMO models: an extension of their own, beside `m2` (the MPQ and BLP readers shared).
 - [x] Item models: weapons and shields from `m2/eq_item_model_overrides.txt` (`[model <n>]` blocks; an extension hook, `assets/item_model_hooks.h`), held, on the ground and in the item preview; `kind` for the shield point and the hit sounds; `roll`, `tilt`, `offset`; each model read once a pack (`has_item` no longer reads it).
 - [x] Item looks by Item.dbc id (`itemdbc`; DBC tables, `docs/formats/dbc.md`), `m2/item_visuals.txt` and the `m2items` tool; glows (`effect<0-4>_m2model`, an item's ItemVisuals) on the M2's attachments, played on the hand that holds the item (`app::ActorGlows`).

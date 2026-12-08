@@ -90,6 +90,17 @@ void GameConnection::fellowship_invite_tick() {
         discard_questions([](const Confirmation& c) { return c.id == kConfirmFellowshipInvite; });
         fellowship_.invite.reset();
         fellowship_invite_expires_ = 0;
+        ++fellowship_revision_;
+        // The native dialog (type 0xc, 100000 ms, @0x667db0) times out through
+        // CConfirmationDialogBoxWnd_CloseAndNotify @0x71de30, which calls the
+        // fellowship window's handler with answer 2: Send_Opcode_0x7121 @0x668710
+        // sends action 4, the same as no.
+        if (in_zone_before_exit()) {
+            const auto revision = fellowship_revision_;
+            send_zone(encode_fellowship_request(FellowshipAction::Decline), true, [this, revision] {
+                return in_zone_before_exit() && !fellowship_.invite && fellowship_revision_ == revision;
+            });
+        }
     }
 }
 

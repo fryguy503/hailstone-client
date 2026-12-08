@@ -101,6 +101,7 @@ public:
         bool disabled = false;
         Kind kind = Kind::Plugin;
         std::string owner() const { return owner_tag(kind, plugin); }
+        bool operator==(const Contribution&) const = default;
     };
 
     // `plugin` names the owner (with `kind`); in the lookups below it is a bare name or a tag (owner_tag).

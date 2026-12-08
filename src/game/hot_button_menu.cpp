@@ -91,6 +91,18 @@ std::optional<net::ItemSlot> hot_button_item_slot(const Inventory& inv, const Ho
     return by_id;
 }
 
+bool rebind_hot_button_link(const Inventory& inv, HotButton& b) {
+    if (b.type != HotButtonType::ItemLink) return false;
+    const auto at = hot_button_item_slot(inv, b);
+    if (!at) return false;
+    const net::Item* item = inv.at(*at);
+    // The serial search wins in hot_button_item_slot, so a found item with another serial is an id match.
+    if (!item || item->serial.empty() || item->serial == b.guid) return false;
+    if (item->serial.find_first_not_of('0') == std::string::npos) return false; // (no GUID to take)
+    b.guid = item->serial;
+    return true;
+}
+
 std::optional<net::ItemSlot> HotButtonItemSlots::find(const Inventory& inv, const HotButton& b) {
     if (b.type != HotButtonType::ItemLink) return hot_button_item_slot(inv, b); // (no search: nothing to keep)
     if (inv_ != &inv || revision_ != inv.revision()) {

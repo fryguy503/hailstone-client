@@ -95,6 +95,13 @@ std::optional<HotButton> inventory_hot_button(const net::ItemSlot& slot, const n
 // with its item id, top-level slots in order, each bag's contents after the bag; never the cursor. Nullopt: none.
 std::optional<net::ItemSlot> hot_button_item_slot(const Inventory& inv, const HotButton& b);
 
+// CHotButtonWnd_UpdateButtonStates @0x5516c0, a type 12 button with no item yet: FindItemByGUID with the record's
+// GUID, else FindItemByID with its item id, and on that id match the record takes the found item's GUID
+// (EqItemGuid_SetFromString), is marked changed and SaveHotButtonsToIni runs. With neither the button shows eqstr
+// 0x1952. Here: when no possessions item has the link's serial and hot_button_item_slot's id search finds one with
+// another (non-empty) serial, `b` takes that serial; whether it changed (the caller saves the hotbuttons).
+bool rebind_hot_button_link(const Inventory& inv, HotButton& b);
+
 // Hailstone: hot_button_item_slot for buttons asked about every frame (the hot bars' cool-downs). A link's search
 // walks every item and bag, which with a few bars of clickies took a frame-time spike; a button's answer is kept while
 // the inventory's revision stays the same (its puts, takes, swaps, loads and clears: where an item is changes only

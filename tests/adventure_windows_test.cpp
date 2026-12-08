@@ -161,6 +161,9 @@ TEST_CASE("adventure windows: recruiter offers and active adventures expose sepa
     CHECK(ui.world.conn->adventure().data.assigned);
     const auto assignment = ui("return hs.WindowText('AdventureRequestWnd', 'AdvRqst_LeaveToken')");
     REQUIRE_FALSE(assignment.empty());
+    // The packs' Leave question: eqstr 8511, the one RoF2 asks for Request on an adventure.
+    CHECK(ui("return hs.WindowText('AdventureRequestWnd', 'AdvRqst_LeaveQuestion')") ==
+          ui.world.conn->strings().format(8511, {}));
 
     active.time_to_enter = 0;
     active.time_left = 90;
@@ -190,6 +193,7 @@ TEST_CASE("adventure windows: recruiter offers and active adventures expose sepa
 TEST_CASE("adventure windows: the request cooldown leaves kind and risk editable") {
     AdventureUi ui;
     ui.recruiter();
+    net::GameConnectionTestAccess::group(*ui.world.conn).leader = "Tester"; // only the group's leader may ask
     REQUIRE(ui("return hs.ClickChild('AdventureRequestWnd', 'AdvRqst_RequestButton', 'left')") == "true");
     CHECK(ui("return (hs.ChildState('AdventureRequestWnd', 'AdvRqst_RequestButton'))") == "false");
     CHECK(ui("return hs.WindowText('AdventureRequestWnd', 'AdvRqst_StatusLabel')") ==

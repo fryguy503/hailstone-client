@@ -323,6 +323,41 @@ TEST_CASE("real estate: occupancy follows the root, the areas, then the house, y
     CHECK(empty.occupancy().current == game::kReNone);
 }
 
+TEST_CASE("real estate: a zone change resets only the root, its type, the item rows, placed objects and areas") {
+    RealEstateManager m = town();
+    m.set_areas({box(7, {100, 100, 0}, {86, 86, 350})});
+    m.set_owned(RealEstateManager::OwnedList::B, {2});
+    m.set_access(2, ReAccess{});
+    ReItemList list;
+    list.re = 2;
+    m.add_item_rows(list);
+    RePlacedItem placed;
+    placed.re = 2;
+    placed.item_id = 7;
+    m.add_placed(placed);
+    m.set_pending(1000);
+    m.process(1000, true, {120, 90, 0});
+    REQUIRE(m.occupancy().yard == 2);
+
+    // 0x5aff20: +0x8c = -1, +0x90 = 10, then map B emptied (0x5ae880).
+    m.reset_for_zone();
+    CHECK(m.occupancy().root == game::kReNone);
+    CHECK(m.occupancy().root_type == ReType::Unknown);
+    CHECK(m.summaries().empty());
+    CHECK(m.placed_items().empty());
+    CHECK(m.areas().empty());
+    // Kept: the records, the catalog, the access tables, the owned lists and the pending latch.
+    CHECK(m.records().size() == 4);
+    CHECK(m.definition(20) != nullptr);
+    CHECK(m.access(2) != nullptr);
+    CHECK(m.owned(RealEstateManager::OwnedList::B) == std::vector<std::uint32_t>{2});
+    CHECK(m.pending());
+    // The next process puts the player at the (gone) root.
+    m.process(2000, true, {120, 90, 0});
+    CHECK(m.occupancy().current == game::kReNone);
+    CHECK(m.occupancy().yard == game::kReNone);
+}
+
 TEST_CASE("real estate: a crate search over child lists that repeat and name themselves ends") {
     // 0x5b45b0 walks the child lists depth first, 10 deep. A plot listing itself 1000 times branched 1000 ways
     // at every level (1000^10 calls, a frozen client); each record's children are walked once per depth now.

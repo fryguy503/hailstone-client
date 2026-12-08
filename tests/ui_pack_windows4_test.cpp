@@ -1628,8 +1628,16 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
             std::map<std::string_view, int> settings{
                 {"find_trail_style", 0}, {"show_invis_undead", 0},
                 {"tab_target_through_walls", 0}, {"tab_target_offscreen", 0}};
+            const bool modern = std::string_view(pack) == "modern";
+            bool read_moved_name_setting = false;
+            if (modern) {
+                settings.emplace("pc_names", 1);
+                settings.emplace("pet_owner_names", 0);
+            }
             std::map<std::string_view, std::vector<int>> changes;
             s.host.find_option = [&](std::string_view name) -> std::optional<int> {
+                if (modern && (name == "show_invis_undead" || name == "pc_names" || name == "pet_owner_names"))
+                    read_moved_name_setting = true;
                 if (auto it = settings.find(name); it != settings.end()) return it->second;
                 return std::nullopt;
             };
@@ -1650,6 +1658,11 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                 end
                 local combo, selectable, checkbox, text = ui.BeginCombo, ui.Selectable, ui.Checkbox, ui.DrawText
                 local button, wrapped, slider = ui.Button, ui.TextWrapped, ui.SliderInt
+                local separator = ui.SeparatorText
+                ui.SeparatorText = function(label, ...)
+                    if label == "Name Plates" then widgets["Name Plates section"] = true end
+                    return separator(label, ...)
+                end
                 local buttons = { ["Open caption settings"] = "action", ["Open visibility settings"] = "visibility action" }
                 local notices = { ["captions: Captions are active."] = "section notice",
                     ["captions: Captions own the brackets."] = "captions reason",
@@ -1765,57 +1778,61 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
             CHECK(settings.at("find_trail_style") == 0);
             CHECK(changes["find_trail_style"] == std::vector<int>{1, 0});
             CHECK_FALSE(changes.contains("show_invis_undead"));
-            click(point("Bracket Invis vs. Undead"));
-            CHECK(settings.at("show_invis_undead") == 1);
-            click(point("Bracket Invis vs. Undead"));
-            CHECK(settings.at("show_invis_undead") == 0);
-            CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0});
-
-            REQUIRE(bridge.set_contribution({"captions", "status", "OptionsWindow", "section:nameplates",
-                                             "Captions are active.", {}, {}}));
-            REQUIRE(bridge.set_contribution({"captions", "brackets", "OptionsWindow", "setting:show_invis_undead",
-                                             "Captions own the brackets.", "Open caption settings", "/captions", true}));
-            REQUIRE(bridge.set_contribution({"visibility", "brackets", "OptionsWindow", "setting:show_invis_undead",
-                                             "Visibility owns the brackets.", "Open visibility settings", "/visibility", true}));
-            s.frames(3);
-            CHECK(point("section notice").y < point("Bracket Invis vs. Undead").y);
-            CHECK(point("captions reason").y < point("visibility reason").y);
-            click(point("Bracket Invis vs. Undead"));
-            CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0});
-            click(point("action"));
-            CHECK(actions == std::vector<std::pair<std::string, std::string>>{{"plugin:captions", "/captions"}});
-
             if (std::string_view(pack) == "modern") {
+                CHECK_FALSE(read_moved_name_setting);
+                REQUIRE(luaL_dostring(L, R"lua(
+                    assert(widgets["Name Plates section"] == nil)
+                    assert(widgets["Bracket Invis vs. Undead"] == nil)
+                )lua") == LUA_OK);
                 click(point("combo"));
                 click(point("rainbow"));
+                CHECK(settings.at("find_trail_style") == 1);
             } else {
+                click(point("Bracket Invis vs. Undead"));
+                CHECK(settings.at("show_invis_undead") == 1);
+                click(point("Bracket Invis vs. Undead"));
+                CHECK(settings.at("show_invis_undead") == 0);
+                CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0});
+
+                REQUIRE(bridge.set_contribution({"captions", "status", "OptionsWindow", "section:nameplates",
+                                                 "Captions are active.", {}, {}}));
+                REQUIRE(bridge.set_contribution({"captions", "brackets", "OptionsWindow", "setting:show_invis_undead",
+                                                 "Captions own the brackets.", "Open caption settings", "/captions", true}));
+                REQUIRE(bridge.set_contribution({"visibility", "brackets", "OptionsWindow", "setting:show_invis_undead",
+                                                 "Visibility owns the brackets.", "Open visibility settings", "/visibility", true}));
+                s.frames(3);
+                CHECK(point("section notice").y < point("Bracket Invis vs. Undead").y);
+                CHECK(point("captions reason").y < point("visibility reason").y);
+                click(point("Bracket Invis vs. Undead"));
+                CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0});
+                click(point("action"));
+                CHECK(actions == std::vector<std::pair<std::string, std::string>>{{"plugin:captions", "/captions"}});
+
                 click(point("Find trail"));
-            }
-            CHECK(settings.at("find_trail_style") == 1);
+                CHECK(settings.at("find_trail_style") == 1);
 
-            // Releasing a click after its notice disappears must not run the action that moved into its row.
-            const auto removed_action = point("action");
-            auto& io = ImGui::GetIO();
-            io.AddMousePosEvent(removed_action.x, removed_action.y);
-            s.frames(1);
-            io.AddMouseButtonEvent(0, true);
-            s.frames(1);
-            REQUIRE(bridge.remove_contribution("captions", "brackets"));
-            s.frames(3);
-            io.AddMouseButtonEvent(0, false);
-            s.frames(3);
-            REQUIRE(actions.size() == 1);
-            click(point("visibility action"));
-            REQUIRE(actions.size() == 2);
-            CHECK(actions.back() == std::pair<std::string, std::string>{"plugin:visibility", "/visibility"});
-            click(point("Bracket Invis vs. Undead"));
-            CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0});
-            REQUIRE(bridge.remove_contribution("visibility", "brackets"));
-            s.frames(3);
-            click(point("Bracket Invis vs. Undead"));
-            CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0, 1});
+                // Releasing a click after its notice disappears must not run the action that moved into its row.
+                const auto removed_action = point("action");
+                auto& io = ImGui::GetIO();
+                io.AddMousePosEvent(removed_action.x, removed_action.y);
+                s.frames(1);
+                io.AddMouseButtonEvent(0, true);
+                s.frames(1);
+                REQUIRE(bridge.remove_contribution("captions", "brackets"));
+                s.frames(3);
+                io.AddMouseButtonEvent(0, false);
+                s.frames(3);
+                REQUIRE(actions.size() == 1);
+                click(point("visibility action"));
+                REQUIRE(actions.size() == 2);
+                CHECK(actions.back() == std::pair<std::string, std::string>{"plugin:visibility", "/visibility"});
+                click(point("Bracket Invis vs. Undead"));
+                CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0});
+                REQUIRE(bridge.remove_contribution("visibility", "brackets"));
+                s.frames(3);
+                click(point("Bracket Invis vs. Undead"));
+                CHECK(changes["show_invis_undead"] == std::vector<int>{1, 0, 1});
 
-            if (std::string_view(pack) == "gamepad") {
                 // Gamepad rows have no tooltips: Hailstone's own options carry a tag after their label, the
                 // original's do not.
                 auto tagged = [&](float y) {
@@ -2585,16 +2602,18 @@ TEST_CASE("UI packs (modern): the Options search draws every tab, and only the s
         };
         const std::string all = headings_for("");
         CHECK(all.find("Target Ring") != std::string::npos);
-        CHECK(all.find("Name Plates") != std::string::npos);
+        CHECK(all.find("Volume") != std::string::npos);
         CHECK(all.find("Demo Helper") != std::string::npos);
         auto has = [](const std::string& list, std::string_view name) {
             return ("," + list + ",").find("," + std::string(name) + ",") != std::string::npos;
         };
+        CHECK_FALSE(has(all, "Name Plates"));
+        CHECK_FALSE(has(all, "Buffs and Songs"));
         // The section's title is searched: all its rows show, and the sections with nothing that matches go (the
         // controls tab's key list keeps its own heading).
         const std::string ring = headings_for("target ring");
         CHECK(has(ring, "Target Ring"));
-        CHECK_FALSE(has(ring, "Name Plates"));
+        CHECK_FALSE(has(ring, "Accessibility"));
         CHECK_FALSE(has(ring, "Volume"));
         const std::string demo = headings_for("demo"); // a plugin's section by the plugin's name
         CHECK(demo == "Demo Helper,Key Bindings");

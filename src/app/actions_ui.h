@@ -10,6 +10,7 @@
 // eqclient.ini [KeyMaps]); hot buttons, socials and the Actions window's buttons per character in
 // servers/<profile>/characters/<world>/<name>/hotbuttons.ini (the original's <name>_<server>.ini), in its sections and format.
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
@@ -34,6 +35,7 @@
 namespace hailstone { class Config; }
 namespace hailstone::platform { struct InputState; }
 namespace hailstone::net { class GameConnection; }
+namespace hailstone::game { class Inventory; }
 namespace hailstone::game::mechanics { class Character; }
 
 namespace hailstone::app {
@@ -111,6 +113,11 @@ public:
     bool hotbar_bindings_dirty() const;
     bool apply_hotbar_bindings(std::string& error);
     game::HotButtonStore& hot_buttons() { return store_; }
+    // CHotButtonWnd_UpdateButtonStates @0x5516c0: an item link (type 12) on a bar's current page whose GUID no item
+    // has but whose item id one does takes that item's GUID, and the hotbuttons are saved at once (SaveHotButtonsToIni;
+    // here handed to the file thread). game::rebind_hot_button_link. Looked at again only when the inventory's
+    // revision or a bar's page changes; whether anything was re-bound. Called by update().
+    bool rebind_item_links(const game::Inventory& inv);
     // A button put on bar 0..9, button 0..11 of the bar's current page (dropped from the cursor), saved.
     void set_hot_button(int bar, int button, const game::HotButton& b) {
         if (bar < 0 || bar >= game::kHotBars || button < 0 || button >= game::kHotButtons) return;
@@ -326,6 +333,10 @@ private:
     std::string loaded_for_;
     bool dirty_ = false;
     std::optional<std::int64_t> dirty_seen_ms_; // when save_if_due first saw the change waiting
+    // What rebind_item_links last looked at (the inventory, its revision and each bar's page).
+    const game::Inventory* links_inv_ = nullptr;
+    std::uint64_t links_revision_ = 0;
+    std::array<int, game::kHotBars> links_pages_{};
     bool loadouts_fresh_ = false; // the spell sets are read into the connection on the next update
     game::mechanics::SkillState state_;
     game::CompassError compass_;

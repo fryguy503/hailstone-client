@@ -5,11 +5,13 @@ local Plates = API.nameplates
 local Config = dofile("lib/nameplate_manager_config.lua")
 local T = dofile("lib/theme.lua")
 local style = dofile("lib/style.lua")
+local OptionContributions = dofile("lib/option_contributions.lua")
 local C = T.color
 local WINDOW = "NameplateManagerWindow"
 local TITLE = "Nameplate Manager"
 
-local modes = {"Design", "Arrange", "Presets & Copy"}
+local STANDARD = "Standard Names"
+local modes = {"Design", "Arrange", "Presets & Copy", STANDARD}
 local pages = {"Appearance", "Text", "Visibility", "Indicators"}
 local sources = {"Draft", "Saved"}
 local librarySources = {"Preset", "Draft", "Saved"}
@@ -451,6 +453,73 @@ local function panel(id, width, height, draw, a, b)
   ui.EndChild()
 end
 
+local standardChecks = {
+  {"pc_names", "Show Player Names"},
+  {"own_name", "Show My Name", "Show your own name in third person."},
+  {"npc_names", "Show NPC Names"},
+  {"pet_owner_names", "Show Pet Owner Names"},
+  {"con_name_colour", "Con-Coloured NPC Names", "Colour NPC names by consider level. Turn this off to keep them yellow."},
+  {"target_plate_highlight", "Highlight Target Name", "Add a background and a marker to your target's name."},
+  {"target_plate_through_walls", "Target Name Through Walls", "Keep the target's name visible behind walls and other objects."},
+  {"plate_overlap_fade", "Fade Overlapping Names", "Fade names behind nearer names. Your target's name stays fully visible."},
+  {"show_invis_undead", "Bracket Invis vs. Undead", "Bracket names when the client knows Invisibility versus Undead is active."},
+}
+local standardEdges = {"Shadow", "Outline", "None"}
+local standardFonts
+
+local function standardCombo(value, key, label, choices)
+  ui.Text(label)
+  ui.SetNextItemWidth(-1)
+  if ui.BeginCombo("##" .. key, choices[value + 1] or tostring(value)) then
+    local nextValue
+    for i, choice in ipairs(choices) do
+      if ui.Selectable(choice .. "##" .. i, value == i - 1) then nextValue = i - 1 end
+    end
+    ui.EndCombo()
+    return nextValue
+  end
+end
+
+local function standardSlider(value, key, label, minimum, maximum, percent, help)
+  ui.Text(label)
+  ui.SetNextItemWidth(-1)
+  local adjusted, changed = ui.SliderInt("##" .. key, value, minimum, maximum, percent and (value .. " %") or nil)
+  if help and ui.IsItemHovered(ui.HoveredFlags.DelayShort) then ui.SetTooltip(help) end
+  if changed then return adjusted end
+end
+
+local function standardText(groups)
+  ui.SeparatorText("Text style")
+  standardFonts = standardFonts or API.settings.OptionChoices("plate_font_face")
+  if #standardFonts > 0 then
+    OptionContributions.Setting(groups, "plate_font_face", standardCombo, "Font", standardFonts)
+  end
+  OptionContributions.Setting(groups, "plate_font_size", standardSlider, "Size", 8, 48)
+  OptionContributions.Check(groups, "plate_font_bold", "Bold")
+  OptionContributions.Setting(groups, "plate_edge", standardCombo, "Edge", standardEdges)
+  OptionContributions.Setting(groups, "plate_far_scale", standardSlider, "Size at Distance", 25, 100, true,
+    "Size at maximum nameplate range as a percentage of the size up close.")
+  OptionContributions.Setting(groups, "plate_tag_scale", standardSlider, "Guild and Owner Lines", 50, 100, true,
+    "Size of guild, role and owner lines as a percentage of the name size.")
+end
+
+local function standardNames(s)
+  local groups = OptionContributions.Collect()
+  ui.TextWrapped("Changes apply immediately to the standard nameplates.")
+  OptionContributions.DrawGroup(groups["section:nameplates"])
+  local width = ui.GetContentRegionAvail()
+  if ui.BeginTable("##np-standard-fields", width >= 600 * s and 2 or 1, ui.TableFlags.SizingStretchSame) then
+    ui.TableNextColumn()
+    ui.SeparatorText("Visibility")
+    for _, check in ipairs(standardChecks) do
+      OptionContributions.Check(groups, check[1], check[2], check[3])
+    end
+    ui.TableNextColumn()
+    standardText(groups)
+    ui.EndTable()
+  end
+end
+
 local function workbench(width, height, s)
   if width >= 790 * s then
     local navWidth, inspectorWidth = 150 * s, math.min(355 * s, width * 0.34)
@@ -754,20 +823,26 @@ local function footer(width, s)
 end
 
 local function draw(s)
-  local mode = buttonRow(modes, S.mode)
+  local width = ui.GetContentRegionAvail()
+  local mode = buttonRow(modes, S.mode, width < 390 * s and 4 or nil)
   if mode and mode ~= S.mode then
     S.mode, S.profilePrompt = mode, nil
     if mode == "Arrange" then S.scenario = "crowd" end
     if mode == "Presets & Copy" and unitFields[S.unit] then S.scopeType = S.unit end
   end
-  local width = ui.GetContentRegionAvail()
-  if width >= 490 * s then ui.SameLine(math.max(1, width - 190 * s)) end
-  field("enabled")
+  local standard = S.mode == STANDARD
+  if not standard then
+    if width >= 630 * s then ui.SameLine(math.max(1, width - 190 * s)) end
+    field("enabled")
+  end
   ui.Separator()
   local _, room = ui.GetContentRegionAvail()
-  local height = math.max(100 * s, room - (width < 535 * s and 62 or 37) * s)
-  if S.mode == "Presets & Copy" then library(width, height, s) else workbench(width, height, s) end
-  footer(width, s)
+  local showFooter = not standard or S.ask or S.draftText ~= S.savedText
+  local height = math.max(100 * s, room - (showFooter and (width < 535 * s and 62 or 37) * s or 0))
+  if standard then panel("##np-standard", 0, height, standardNames, s)
+  elseif S.mode == "Presets & Copy" then library(width, height, s)
+  else workbench(width, height, s) end
+  if showFooter then footer(width, s) end
 end
 
 ui.window(TITLE, function()

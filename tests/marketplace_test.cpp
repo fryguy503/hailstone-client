@@ -12,6 +12,8 @@
 #include "mock_server/harness.h"
 #include "net/item_packets.h"
 #include "net/marketplace_packets.h"
+#include "net/reward_packets.h"
+#include "reward_test_packets.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -682,4 +684,66 @@ TEST_CASE("marketplace connection: the 60 s give-up and the keep-alive run on th
     REQUIRE(conn.confirmation());
     CHECK(conn.confirmation()->text == "[7626]"); // no eqstr table in the test
     CHECK(conn.marketplace().window.page == game::MarketplacePage::Main);
+}
+
+TEST_CASE("marketplace connection: kind 3 inspects through the reward manager and is refused at 10 rewards waiting") {
+    test::Rig rig(test::MockConfig::standard(), test::quick_options());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    std::vector<MarketplaceEntry> c = {item(31, "Quest Crate", "Misc", 10), item(32, "Thing", "Misc", 10)};
+    c[0].kind = 3;
+    server.zone.send_reliable(encode_marketplace_items(c));
+    REQUIRE(rig.until([&] { return conn.marketplace().catalog.size() == 2; }));
+    conn.set_marketplace_open(true);
+    MarketplaceWallet wallet;
+    wallet.balance = 1000;
+    wallet.zip_on_file = true;
+    server.zone.send_reliable(encode(wallet));
+    server.zone.send_reliable(encode_marketplace_states({{31, 0, 5001, 0, ""}, {32, 0, 5002, 0, ""}}));
+    REQUIRE(rig.until([&] { return conn.marketplace().window.visible.size() == 2 && conn.marketplace().zip_on_file; }));
+    conn.marketplace_select_entry(31);
+    REQUIRE(conn.marketplace().window.selected_entry(conn.marketplace().catalog)->id == 31);
+
+    // 0x6d2d00: kind 3 asks PendingRewardMgr (0x6411: u32 8, u32 the entry's id), not an item link.
+    conn.marketplace_inspect(false);
+    REQUIRE(rig.until([&] { return !sent_raw(server, kOpPendingRewards).empty(); }));
+    const AppPacket ask = sent_raw(server, kOpPendingRewards).back();
+    REQUIRE(ask.data.size() == 8);
+    CHECK(u32(ask, 0) == 8);
+    CHECK(u32(ask, 4) == 31);
+    conn.marketplace_select_entry(32);
+    conn.marketplace_inspect(false);
+    REQUIRE(rig.until([&] { return !sent_raw(server, to_wire(Op::ItemLinkResponse)).empty(); }));
+    CHECK(u32(sent_raw(server, to_wire(Op::ItemLinkResponse)).back(), 0) == 5002);
+    CHECK(sent_raw(server, kOpPendingRewards).size() == 1);
+
+    // Nine claimable rewards waiting: kind 3 still goes on to the confirmation.
+    conn.marketplace_select_entry(31);
+    for (std::uint32_t i = 0; i < 9; ++i)
+        server.zone.send_reliable(test::reward_fixture::single(RewardLane::Pending, 100 + i, 700 + i, 12));
+    REQUIRE(rig.until([&] { return conn.rewards().lane(RewardLane::Pending).tabs.size() == 9; }));
+    conn.marketplace_buy();
+    CHECK(conn.marketplace().window.page == game::MarketplacePage::Confirm);
+    CHECK_FALSE(conn.confirmation());
+    conn.marketplace_cancel();
+
+    // Ten: the window's dialog 0 with the exe's sentence; its OK re-enables and stays on the page (0x6d8570).
+    server.zone.send_reliable(test::reward_fixture::single(RewardLane::Pending, 109, 709, 12));
+    REQUIRE(rig.until([&] { return conn.rewards().lane(RewardLane::Pending).tabs.size() == 10; }));
+    conn.marketplace_buy();
+    REQUIRE(conn.confirmation());
+    CHECK(conn.confirmation()->ok_only);
+    CHECK(conn.confirmation()->text == "You must claim one or more of your quest rewards before purchasing this item.");
+    CHECK(conn.marketplace().dialog);
+    CHECK_FALSE(conn.marketplace().busy); // nothing is disabled for this one
+    CHECK(conn.marketplace().window.page == game::MarketplacePage::Main);
+    conn.answer_confirmation(true);
+    CHECK_FALSE(conn.marketplace().dialog);
+    CHECK(conn.marketplace().window.page == game::MarketplacePage::Main);
+
+    // Another kind is not gated.
+    conn.marketplace_select_entry(32);
+    conn.marketplace_buy();
+    CHECK(conn.marketplace().window.page == game::MarketplacePage::Confirm);
 }

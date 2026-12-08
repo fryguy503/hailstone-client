@@ -1,7 +1,9 @@
 #include "game/m2_effects.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -555,6 +557,9 @@ struct Index {
     std::optional<std::filesystem::path> folder;
     std::map<std::int32_t, assets::SpellVisualLook> visuals;
     assets::SpellOverrides overrides;
+    // Blocks tried in game (/debug_m2_spell_change, m2_try_spell_block): each in place of the file's block of its
+    // kind and number, until the zone changes or the pack is set again.
+    assets::SpellOverrides tried;
     struct Loaded {
         std::shared_ptr<const M2Model> model; // null: it does not read
         std::shared_ptr<const assets::M2Skin> skin; // null: none (its particles alone are drawn)
@@ -733,14 +738,18 @@ std::shared_ptr<const assets::SpellDbcTables> tables_of(Index& index, bool spell
     return t;
 }
 
-// Look `number`: spell_visuals.txt's block, else (below kFirstPackSpellNumber) the archive folder's row.
-std::optional<assets::SpellVisualLook> look_of(Index& index, std::int32_t number, const std::string& who) {
+// Look `number`: spell_visuals.txt's block, else (below kFirstPackSpellNumber) the archive folder's row. Why not,
+// into `notes` when given.
+std::optional<assets::SpellVisualLook> look_of(Index& index, std::int32_t number, const std::string& who,
+                                               std::vector<std::string>* notes = nullptr) {
     if (const auto it = index.visuals.find(number); it != index.visuals.end()) return it->second;
     if (number < assets::kFirstPackSpellNumber)
         if (const auto tables = tables_of(index, false))
             if (auto look = tables->visual(number)) return look;
-    warn_once(index, who + ": spell_visual " + std::to_string(number) +
-                         " is neither in m2/spell_visuals.txt nor a SpellVisual.dbc row of the archive folder");
+    const std::string why = who + ": spell_visual " + std::to_string(number) +
+                            " is neither in m2/spell_visuals.txt nor a SpellVisual.dbc row of the archive folder";
+    warn_once(index, why);
+    if (notes) notes->push_back(why);
     return std::nullopt;
 }
 
@@ -754,28 +763,42 @@ std::size_t stage_of(const SpellStageRequest& request) {
     }
 }
 
-// What eqspell_overrides.txt gives a stage: its [spell] block's, else its [effect] block's, and (a spell_visual or
-// spelldbc) the look. Nullopt when neither gives it, or its look cannot be found (logged once).
+// What eqspell_overrides.txt gives a stage: its [spell] block's, else its [effect] block's (a block tried in game in
+// place of the file's of its kind and number), and (a spell_visual or spelldbc) the look. Nullopt when neither gives
+// it, or its look cannot be found (logged once). `notes` (when given): why its look was not found, and what of the
+// block's changes to its look did not take.
 struct StageLook {
     const assets::SpellStageOverride* s = nullptr;
     const assets::SpellOverride* block = nullptr; // the block that gives the stage
     std::optional<assets::SpellVisualLook> look;
     std::string who;
+    std::int32_t look_number = 0; // the look's, a spell_visual's or the spelldbc row's
 };
-std::optional<StageLook> stage_look(Index& idx, const SpellStageRequest& request, std::size_t stage) {
+std::optional<StageLook> stage_look(Index& idx, const SpellStageRequest& request, std::size_t stage,
+                                    std::vector<std::string>* notes = nullptr) {
     StageLook out;
-    auto take = [&](const std::map<std::int32_t, assets::SpellOverride>& blocks, std::uint32_t number,
+    auto take = [&](const std::map<std::int32_t, assets::SpellOverride>& tried,
+                    const std::map<std::int32_t, assets::SpellOverride>& blocks, std::uint32_t number,
                     const char* kind) {
         if (out.s || number == 0 || number > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
             return;
-        const auto it = blocks.find(static_cast<std::int32_t>(number));
-        if (it == blocks.end() || it->second.stages[stage].source == assets::SpellStageSource::NotGiven) return;
-        out.s = &it->second.stages[stage];
-        out.block = &it->second;
-        out.who = std::string("m2/eqspell_overrides.txt [") + kind + " " + std::to_string(number) + "]";
+        const auto key = static_cast<std::int32_t>(number);
+        const assets::SpellOverride* block = nullptr;
+        bool is_tried = false;
+        if (const auto it = tried.find(key); it != tried.end()) {
+            block = &it->second;
+            is_tried = true;
+        } else if (const auto at = blocks.find(key); at != blocks.end()) {
+            block = &at->second;
+        }
+        if (!block || block->stages[stage].source == assets::SpellStageSource::NotGiven) return;
+        out.s = &block->stages[stage];
+        out.block = block;
+        out.who = std::string(is_tried ? "/debug_m2_spell_change [" : "m2/eqspell_overrides.txt [") + kind + " " +
+                  std::to_string(number) + "]";
     };
-    take(idx.overrides.spells, request.spell, "spell");
-    take(idx.overrides.effects, request.effect, "effect");
+    take(idx.tried.spells, idx.overrides.spells, request.spell, "spell");
+    take(idx.tried.effects, idx.overrides.effects, request.effect, "effect");
     if (!out.s) return std::nullopt;
     const auto source = out.s->source;
     if (source != assets::SpellStageSource::SpellVisual && source != assets::SpellStageSource::SpellDbc) return out;
@@ -784,19 +807,25 @@ std::optional<StageLook> stage_look(Index& idx, const SpellStageRequest& request
         const auto tables = out.s->number < assets::kFirstPackSpellNumber ? tables_of(idx, true) : nullptr;
         number = tables ? tables->visual_of_spell(out.s->number) : 0;
         if (number <= 0) {
-            warn_once(idx, out.who + ": spelldbc " + std::to_string(out.s->number) +
-                               " is not a Spell.dbc row of the archive folder with a look");
+            const std::string why = out.who + ": spelldbc " + std::to_string(out.s->number) +
+                                    " is not a Spell.dbc row of the archive folder with a look";
+            warn_once(idx, why);
+            if (notes) notes->push_back(why);
             return std::nullopt;
         }
     }
-    out.look = look_of(idx, number, out.who);
+    out.look_number = number;
+    out.look = look_of(idx, number, out.who, notes);
     if (!out.look) return std::nullopt;
     // The block's changes to the look's models, for this spell (or effect) alone.
     if (!out.block->look_keys.empty()) {
         std::vector<std::string> problems;
         out.look = assets::apply_spell_look_keys(std::move(*out.look), out.block->look_keys, &problems);
-        for (const std::string& p : problems) warn_once(idx, out.who + " over spell_visual " + std::to_string(number) +
-                                                                 ": " + p);
+        for (const std::string& p : problems) {
+            const std::string what = out.who + " over spell_visual " + std::to_string(number) + ": " + p;
+            warn_once(idx, what);
+            if (notes) notes->push_back(what);
+        }
     }
     return out;
 }
@@ -889,17 +918,20 @@ bool m2_spell_effect(const SpellStageRequest& request, std::vector<StageEffect>&
         if (wants.empty()) return false;
     }
     const glm::mat4 stage_frame = placing(s->offset, s->turn, s->pitch);
+    // The pack's spell_scale (kM2SpellToEqScale, 10 when not given): the look's models, and their places from their
+    // points, in EQ's size; the stage's own offset is EQ's units already.
+    const float size = assets::pack_spell_scale() * s->scale;
     std::array<std::vector<M2KitRun::Part>, 2> parts; // the target's, the caster's
     for (const Want& w : wants) {
         const Index::Loaded loaded = model_of(*idx, assets::m2_file_name(w.model.m2model), s->sequence);
         // A missile's plays until it lands, a state's until its buff goes (finish()).
         const float seconds = stage >= 2 ? -1.0f : s->seconds;
-        auto run = make_m2_effect(loaded.model, loaded.skin, w.model.scale * s->scale, seconds, false, s->sequence);
+        auto run = make_m2_effect(loaded.model, loaded.skin, w.model.scale * size, seconds, false, s->sequence);
         if (!run) continue;
         M2KitRun::Part p;
         p.run = std::move(run);
         p.point = w.model.point;
-        p.local = stage_frame * placing(w.model.offset * s->scale, w.model.turn, w.model.pitch);
+        p.local = stage_frame * placing(w.model.offset * size, w.model.turn, w.model.pitch);
         parts[w.on_caster ? 1 : 0].push_back(std::move(p));
     }
     // Nothing of it reads (each model's problem logged): the game's emitters play.
@@ -981,10 +1013,151 @@ std::optional<std::vector<std::byte>> m2_effect_texture(std::string_view name) {
     return std::nullopt;
 }
 
+bool m2_try_spell_block(bool effect, std::int32_t number, std::string_view keys, std::string* why) {
+    auto fail = [&](std::string what) {
+        if (why) *why = std::move(what);
+        return false;
+    };
+    if (number < 1) return fail("a spell or effect number is 1 or more");
+    // Read as the file's block would be: its keys on the lines after its header.
+    const std::string text = std::format("[{} {}]\n{}", effect ? "effect" : "spell", number, keys);
+    std::vector<std::string> problems;
+    assets::SpellOverrides parsed = assets::parse_eqspell_overrides(text, &problems);
+    if (!problems.empty()) {
+        std::string all;
+        for (const std::string& p : problems) all += (all.empty() ? "" : "; ") + p;
+        return fail(all);
+    }
+    auto& blocks = effect ? parsed.effects : parsed.spells;
+    const auto it = blocks.find(number);
+    if (it == blocks.end()) return fail("the block does not read");
+    if (std::all_of(it->second.stages.begin(), it->second.stages.end(), [](const assets::SpellStageOverride& st) {
+            return st.source == assets::SpellStageSource::NotGiven;
+        }))
+        return fail("it gives no stage: spell_visual, spelldbc, or a stage's casting_, landing_, flight_ or lasting_ "
+                    "keys");
+    const auto idx = index();
+    (effect ? idx->tried.effects : idx->tried.spells).insert_or_assign(number, std::move(it->second));
+    return true;
+}
+
+bool m2_untry_spell_blocks(bool effect, std::int32_t number) {
+    const auto idx = index();
+    if (number == 0) {
+        const bool any = !idx->tried.spells.empty() || !idx->tried.effects.empty();
+        idx->tried = {};
+        return any;
+    }
+    return (effect ? idx->tried.effects : idx->tried.spells).erase(number) > 0;
+}
+
+namespace {
+
+std::string_view stage_name(std::size_t stage) {
+    static constexpr std::array<std::string_view, assets::kSpellStageCount> kNames{"casting", "landing", "flight",
+                                                                                    "lasting"};
+    return kNames[stage];
+}
+
+// A stage's own keys that change what it plays, as ", scale 2, keepeq ..." (none: empty).
+std::string stage_keys_text(const assets::SpellStageOverride& s) {
+    std::string out;
+    if (s.scale != 1.0f) out += std::format(", scale {:g}", s.scale);
+    if (s.seconds != 0.0f) out += std::format(", seconds {:g}", s.seconds);
+    if (s.sequence != 0) out += std::format(", sequence {}", s.sequence);
+    if (s.offset != glm::vec3(0.0f)) out += std::format(", offset {:g} {:g} {:g}", s.offset.x, s.offset.y, s.offset.z);
+    if (s.turn != 0.0f) out += std::format(", turn {:g}", s.turn);
+    if (s.pitch != 0.0f) out += std::format(", pitch {:g}", s.pitch);
+    if (s.keepeq) out += ", keepeq";
+    return out;
+}
+
+} // namespace
+
+std::vector<std::string> m2_describe_spell(const SpellStageRequest& request) {
+    const auto idx = index();
+    std::vector<std::string> out;
+    using K = assets::SpellKit;
+    for (std::size_t stage = 0; stage < assets::kSpellStageCount; ++stage) {
+        SpellStageRequest r = request;
+        r.stage = stage == 0 ? EffectStage::Cast
+                  : stage == 1 ? EffectStage::Impact
+                  : stage == 2 ? EffectStage::Missile
+                               : EffectStage::State;
+        std::vector<std::string> notes;
+        const auto sl = stage_look(*idx, r, stage, &notes);
+        const std::string name(stage_name(stage));
+        if (!sl) {
+            out.push_back(name + (notes.empty() ? ": no block gives it: EQ's own plays"
+                                                : ": its look is not found: EQ's own plays"));
+            for (const std::string& n : notes) out.push_back("  " + n);
+            continue;
+        }
+        const assets::SpellStageOverride& s = *sl->s;
+        const std::string keys = stage_keys_text(s);
+        if (s.source == assets::SpellStageSource::None) {
+            out.push_back(name + ": none, from " + sl->who + ": nothing plays, and no sound");
+            continue;
+        }
+        if (s.source == assets::SpellStageSource::M2Model) {
+            const bool reads = model_of(*idx, assets::m2_file_name(s.m2model), s.sequence).model != nullptr;
+            out.push_back(name + ": m2model " + s.m2model + keys + ", from " + sl->who +
+                          (reads ? "" : " (does not read: the log says why; EQ's own plays)"));
+            continue;
+        }
+        out.push_back(std::format("{}: {}spell_visual {}{}, from {}", name,
+                                  s.source == assets::SpellStageSource::SpellDbc
+                                      ? std::format("spelldbc {}'s look, ", s.number)
+                                      : std::string(),
+                                  sl->look_number, keys, sl->who));
+        const assets::SpellVisualLook& look = *sl->look;
+        std::vector<std::pair<K, const char*>> kits;
+        if (stage == 0) kits = {{K::Precast, "on the caster"}};
+        else if (stage == 1)
+            kits = {{target_impact_kit(look), "on the target"}, {K::Cast, "on the caster"},
+                    {K::CasterImpact, "on the caster"}};
+        else if (stage == 2) kits = {{K::Missile, "in flight"}};
+        else kits = {{K::State, "on the spawn while it lasts"}};
+        bool any_model = false;
+        for (const auto& [kit, where] : kits) {
+            const assets::SpellKitLook& k = look.kit(kit);
+            std::string line = std::format("  {} {}: ", assets::spell_kit_name(kit), where);
+            if (k.empty()) {
+                out.push_back(line + "nothing");
+                continue;
+            }
+            std::string models;
+            for (const assets::SpellModel& m : k.models) {
+                any_model = true;
+                const bool reads = model_of(*idx, assets::m2_file_name(m.m2model), s.sequence).model != nullptr;
+                const std::string at = m.attach >= 0
+                                           ? std::format("attach{} at {}", m.attach, assets::spell_point_name(m.point))
+                                           : std::string(assets::spell_point_name(m.point));
+                models += std::format("{}{} {}{}{}", models.empty() ? "" : "; ", at, m.m2model,
+                                      m.scale != 1.0f ? std::format(" x{:g}", m.scale) : std::string(),
+                                      reads ? "" : " (does not read)");
+            }
+            std::string sound;
+            for (const assets::SpellSoundFile& f : k.sound)
+                sound += std::format("{}{}{}{}", sound.empty() ? "sound " : ", ", f.file,
+                                     k.sound.size() > 1 ? std::format(" {}", f.weight) : std::string(),
+                                     sound_of(*idx, f.file) ? "" : " (not found)");
+            if (!sound.empty() && stage == 3) sound += " (not played: a lasting look is silent)";
+            line += models;
+            if (!models.empty() && !sound.empty()) line += "; ";
+            out.push_back(line + sound);
+        }
+        if (!any_model) out.push_back("  no model at this stage: EQ's own effect plays");
+        for (const std::string& n : notes) out.push_back("  " + n);
+    }
+    return out;
+}
+
 bool register_m2_effects() {
     static const bool registered =
         register_effect_source(EffectSource{m2_spell_effect, m2_effect_texture, m2_model_effect, m2_spell_sound,
-                                            m2_spawn_model_effect});
+                                            m2_spawn_model_effect, m2_try_spell_block, m2_untry_spell_blocks,
+                                            m2_describe_spell});
     return registered;
 }
 

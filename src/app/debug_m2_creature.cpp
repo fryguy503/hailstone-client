@@ -6,6 +6,7 @@
 #include <system_error>
 #include <vector>
 
+#include "assets/actor_model_hooks.h"
 #include "core/float_chars.h"
 
 namespace hailstone::app {
@@ -13,8 +14,8 @@ namespace hailstone::app {
 namespace {
 
 constexpr std::string_view kUsage = "usage: /debug_m2_creature_change <creaturedisplay> [scale] [skin1=<file>] "
-                                    "[skin2=<file>] [skin3=<file>], /debug_m2_creature_change off, or nothing for "
-                                    "the race's block";
+                                    "[skin2=<file>] [skin3=<file>], /debug_m2_creature_change off, sounds, "
+                                    "sound <kind> [eq], or nothing for the race's block";
 
 std::vector<std::string_view> words_of(std::string_view s) {
     std::vector<std::string_view> out;
@@ -107,8 +108,28 @@ std::optional<CreatureChange> parse_creature_change(std::string_view args, std::
         c.show = true;
         return c;
     }
-    if (words.size() == 1 && (words[0] == "off" || words[0] == "OFF" || words[0] == "Off")) {
+    auto is = [](std::string_view w, std::string_view word) {
+        if (w.size() != word.size()) return false;
+        for (std::size_t i = 0; i < w.size(); ++i)
+            if ((w[i] >= 'A' && w[i] <= 'Z' ? static_cast<char>(w[i] - 'A' + 'a') : w[i]) != word[i]) return false;
+        return true;
+    };
+    if (words.size() == 1 && is(words[0], "off")) {
         c.off = true;
+        return c;
+    }
+    if (words.size() == 1 && is(words[0], "sounds")) {
+        c.sounds = true;
+        return c;
+    }
+    if (is(words[0], "sound")) {
+        if (words.size() < 2 || words.size() > 3 || (words.size() == 3 && !is(words[2], "eq")))
+            return fail("usage: /debug_m2_creature_change sound <kind> [eq] (death, hit1, attack1, idle1, loop ...)");
+        c.sound = assets::race_sound_kind(words[1]);
+        if (!c.sound)
+            return fail(std::string("no sound kind ") + std::string(words[1]) +
+                        " (death, hit1 to hit4, attack1 to attack3, idle1, idle2, gasp1, gasp2, jump, loop, ...)");
+        c.sound_eq = words.size() == 3;
         return c;
     }
     const std::string_view d = words[0];

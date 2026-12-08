@@ -107,7 +107,7 @@ ui.window("Adventure", function()
       if M.shown(AR, "AdvRqst_LeaveButton") then
         T.heading("Current adventure")
         if T.button("##advleave", "Leave Adventure", cw, bh, { disabled = assignment == "", align = 0 }, pad) then
-          arState.confirm = { "Give up the current adventure?",
+          arState.confirm = { M.text(AR, "AdvRqst_LeaveQuestion"),
             function() API.windows.ClickChild(AR, "AdvRqst_LeaveButton", "left") end,
             assignment = assignment }
         end

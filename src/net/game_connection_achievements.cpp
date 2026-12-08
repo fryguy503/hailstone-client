@@ -26,6 +26,8 @@ namespace {
 constexpr std::string_view kCompareWaiting = "Waiting for the selected player's achievement comparison.";
 constexpr std::string_view kCompareTimedOut =
     "The comparison timed out. Compare again once the server's late reply arrives, or after zoning.";
+constexpr std::string_view kLinkWaiting = "Waiting for the linked player's current achievement data.";
+constexpr std::string_view kLinkTimedOut = "The linked player's achievement data did not arrive.";
 } // namespace
 
 void GameConnection::reset_achievements() {
@@ -105,26 +107,38 @@ void GameConnection::clear_achievement_comparison() {
 bool GameConnection::achievement_link_ready() const {
     return reward_request_ready();
 }
-bool GameConnection::inspect_achievement_link(std::string_view metadata) {
+bool GameConnection::inspect_achievement_link(std::string_view metadata, bool shift) {
     if (!achievement_link_ready() || !achievements_.catalog()) return false;
     auto link = parse_achievement_link(metadata, *achievements_.catalog());
     if (!link) return false;
-    const auto peer = std::find_if(world_.spawns.begin(), world_.spawns.end(), [&](const auto& entry) {
-        return !entry.second.is_npc && !entry.second.is_corpse && game::same_no_case(entry.second.name, link->player_name);
-    });
-    if (!achievements_.open_link(*link)) return false;
-    // A new displayed snapshot has its own ownership. An older retired
-    // request remains in the model only to drain its reply, not this view.
-    achievement_link_target_.reset(); achievement_link_request_token_.reset();
-    // A chat link is a received snapshot. The native client can display it even
-    // when its owner has left; only a local named player can answer an inspection.
+    // CChatWindow::WndNotification @0x656640, notification 0x1f: GetSpawnByName with the link's player. No spawn: the
+    // link's own snapshot is shown. A player (spawn +0x125, Type, 0): 0x675d is sent and nothing is shown until its
+    // 0x28e0 reply. Any other spawn by that name: nothing. Which of two spawns with the name GetSpawnByName answers
+    // is not traced; a player among them is taken.
+    auto peer = world_.spawns.end();
+    bool other = false;
+    for (auto it = world_.spawns.begin(); it != world_.spawns.end(); ++it) {
+        if (!game::same_no_case(it->second.name, link->player_name)) continue;
+        if (it->second.is_npc || it->second.is_corpse) { other = true; continue; }
+        peer = it;
+        break;
+    }
     if (peer == world_.spawns.end()) {
+        if (other) return false;
+        if (!achievements_.open_link(*link)) return false;
+        // A new displayed snapshot has its own ownership. An older retired
+        // request remains in the model only to drain its reply, not this view.
+        achievement_link_target_.reset(); achievement_link_request_token_.reset();
         achievement_message_ = "Showing the linked snapshot; this player is not in the current zone.";
         return true;
     }
     const auto owner_id = peer->first; const auto owner_incarnation = peer->second.incarnation;
-    const auto request = achievements_.reserve_link(std::move(*link), reward_now_ms());
+    const auto request = achievements_.reserve_link(*link, reward_now_ms());
     if (!request) {
+        // Hailstone: one link request is outstanding at a time (the replies carry no nonce), so while an earlier one
+        // drains the click shows the link's own snapshot, where the original would send another request.
+        if (!achievements_.open_link(std::move(*link))) return false;
+        achievement_link_target_.reset(); achievement_link_request_token_.reset();
         achievement_message_ = "Showing the linked snapshot while an earlier inspection reply drains.";
         return true;
     }
@@ -135,8 +149,8 @@ bool GameConnection::inspect_achievement_link(std::string_view metadata) {
         return achievement_link_ready() && achievements_.link_current(*request) && at != world_.spawns.end() &&
             at->second.incarnation == owner_incarnation && game::same_no_case(at->second.name, request->link.player_name);
     };
-    if (send_zone(encode_achievement_link_request(request->link), true, current)) {
-        achievement_message_ = "Showing the linked snapshot; waiting for the player's current data.";
+    if (send_zone(encode_achievement_link_request(request->link, shift), true, current)) {
+        achievement_message_ = std::string(kLinkWaiting);
         return true;
     }
     achievements_.cancel_unsent_link(*request);
@@ -188,6 +202,8 @@ void GameConnection::update_achievements() {
             achievements_.retire_link(); achievement_link_target_.reset(); achievement_link_request_token_.reset();
         }
     }
+    if ((achievements_.link_retired() || !achievements_.link_pending()) && achievement_message_ == kLinkWaiting)
+        achievement_message_ = std::string(kLinkTimedOut);
     if (achievement_refresh_token_ && now >= achievement_refresh_sent_ms_ &&
         now - achievement_refresh_sent_ms_ >= game::Achievements::kRequestTimeoutMs) {
         achievement_refresh_token_.reset();
@@ -243,8 +259,13 @@ bool GameConnection::handle_achievements(const AppPacket& p) {
                 if (at == world_.spawns.end() || at->second.incarnation != achievement_link_target_->second)
                     achievements_.retire_link();
             }
+            // The reply's trailing u8 (the request's Shift) picks a new or the last display window in the original
+            // (ShowAchievement @0x611730); Hailstone has one linked-detail view, which the reply replaces.
             achievements_.receive_inspect(std::move(*decoded)); valid = true;
-            if (!achievements_.link_pending()) { achievement_link_target_.reset(); achievement_link_request_token_.reset(); }
+            if (!achievements_.link_pending()) {
+                achievement_link_target_.reset(); achievement_link_request_token_.reset();
+                if (achievement_message_ == kLinkWaiting) achievement_message_.clear();
+            }
         }
         break;
     case kOpAchievementWindow:

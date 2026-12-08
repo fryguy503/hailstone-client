@@ -10,7 +10,11 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "app/actions_ui.h"
 #include "app/lua_ui.h"
+#include "core/config.h"
+#include "core/file_writer.h"
+#include "core/ini_file.h"
 #include "game/hot_button_menu.h"
 #include "game/hotbuttons.h"
 #include "game/inventory.h"
@@ -137,6 +141,61 @@ TEST_CASE("inventory hot button: a link finds its item by serial, else by id") {
     game::HotButton social;
     social.type = game::HotButtonType::Social;
     CHECK_FALSE(game::hot_button_item_slot(inv, social));
+}
+
+TEST_CASE("inventory hot button: a link found by its id takes that item's serial and is saved") {
+    // CHotButtonWnd_UpdateButtonStates @0x5516c0: FindItemByGUID, else FindItemByID, and on the id match the record
+    // takes the item's GUID and SaveHotButtonsToIni runs.
+    game::Inventory inv;
+    inv.load({item(13005, "Potion", 25, "0000000000000050"), item(13005, "Potion", 26, "0000000000000060")});
+    game::HotButton link;
+    link.type = game::HotButtonType::ItemLink;
+    link.slot = -1;
+    link.item_id = 13005;
+
+    // Its serial found: nothing changes.
+    link.guid = "0000000000000060";
+    CHECK_FALSE(game::rebind_hot_button_link(inv, link));
+    CHECK(link.guid == "0000000000000060");
+    // A serial no item has (another zone's): the first with the id, whose serial the link keeps from now on.
+    link.guid = "0000000000009999";
+    CHECK(game::rebind_hot_button_link(inv, link));
+    CHECK(link.guid == "0000000000000050");
+    CHECK_FALSE(game::rebind_hot_button_link(inv, link));
+    // No serial saved at all: the same.
+    link.guid.clear();
+    CHECK(game::rebind_hot_button_link(inv, link));
+    CHECK(link.guid == "0000000000000050");
+    // Nothing with the id: left as it was (the button shows eqstr 0x1952).
+    link.guid = "0000000000009999";
+    link.item_id = 1;
+    CHECK_FALSE(game::rebind_hot_button_link(inv, link));
+    CHECK(link.guid == "0000000000009999");
+    // Not a link.
+    game::HotButton slot;
+    slot.type = game::HotButtonType::InventorySlot;
+    slot.slot = 25;
+    CHECK_FALSE(game::rebind_hot_button_link(inv, slot));
+
+    // The bars: a re-bound link is written to the character's file on the file thread.
+    test::ScratchDir dir("hot_button_rebind");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    const auto ini = dir.path() / "hotbuttons.ini";
+    actions.enter_zone(ini);
+    link.item_id = 13005;
+    link.guid = "0000000000009999";
+    actions.hot_buttons().current(0, 3) = link;
+    CHECK(actions.rebind_item_links(inv));
+    CHECK(actions.hot_buttons().current(0, 3).guid == "0000000000000050");
+    CHECK_FALSE(actions.rebind_item_links(inv)); // the same inventory and pages: not looked at again
+    core::file_writer().flush();
+    IniFile saved;
+    saved.load(ini);
+    game::HotButtonStore reread;
+    reread.load(saved);
+    CHECK(reread.at(0, 0, 3).type == game::HotButtonType::ItemLink);
+    CHECK(reread.at(0, 0, 3).guid == "0000000000000050");
 }
 
 TEST_CASE("inventory hot button: the bars' kept item slots answer as the search does, until the inventory changes") {

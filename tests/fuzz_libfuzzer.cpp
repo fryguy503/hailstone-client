@@ -23,6 +23,7 @@
 #include "assets/texture.h"
 #include "assets/wld.h"
 #include "assets/wld_detail.h"
+#include "audio/pcm.h"
 #include "core/addon_index.h"
 #include "core/server_index.h"
 #include "core/addon_manifest.h"
@@ -39,6 +40,7 @@
 #include <string>
 
 #include "assets/blp/blp.h"
+#include "assets/dbc/db2.h"
 #include "assets/dbc/dbc.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/m2_models.h"
@@ -83,6 +85,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 const auto track = hailstone::assets::AnimationTrack::from_wld(def->frames);
                 for (std::size_t i = 0; i < track.size(); ++i) (void)track[i];
             }
+#elif defined(HAILSTONE_FUZZ_SOUND)
+        // WAV, MP3 and Ogg Vorbis, by the data (audio/pcm.h).
+        (void)hailstone::audio::decode_sound(in);
 #elif defined(HAILSTONE_FUZZ_TEXTURE)
         (void)hailstone::assets::decode_texture(in);
         (void)hailstone::assets::decode_cube_as_octahedral(in, 16);
@@ -197,6 +202,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 if (const auto t = a::read_dbc(body, &error))
                     for (std::uint32_t r = 0; r < t->rows() && r < 64; ++r)
                         for (std::uint32_t f = 0; f < t->fields() && f < 64; ++f) (void)t->string(r, f);
+                // The same bytes as a DB2 table (WDC5).
+                if (const auto t = a::read_db2(body, &error))
+                    for (std::uint32_t r = 0; r < t->rows() && r < 64; ++r)
+                        for (std::uint32_t f = 0; f < t->fields() && f < 64; ++f)
+                            for (std::uint32_t e = 0; e < t->elements(f) && e < 8; ++e) {
+                                (void)t->u32(r, f, e);
+                                (void)t->string(r, f, e);
+                            }
                 break;
             case 3:
                 if (const auto m = a::read_m2(body, &error)) {

@@ -3697,24 +3697,53 @@ TEST_CASE("mock server: a failure on the world link ends its queue; a packet beh
     CHECK(rig.server.zone.sessions() == 0);
 }
 
-TEST_CASE("mock server: the target and pet windows keep no buff slot past RoF2's 97") {
+TEST_CASE("mock server: the target window keeps RoF2's 42 or 55 buff slots, the pet window 97") {
+    // CTargetWnd::RefreshTargetBuffs @0x76a1b0: slot < 42 for a player or mercenary target, < 55 otherwise;
+    // CPetInfoWnd_HandlePetBuffWindow @0x7101b0: below 97 (its 98 is an off-by-one).
     Rig rig;
     REQUIRE(rig.to_zone());
+    rig.server.add_spawn(make_spawn("a_rat", 4321, 1, 1, 0.0f, 0.0f, 0.0f));
+    rig.server.add_spawn(make_spawn("Visitor", 4322, 0, 1, 0.0f, 0.0f, 0.0f));
+    REQUIRE(rig.until([&] { return rig.conn.world().spawns.contains(4321) && rig.conn.world().spawns.contains(4322); }));
     BuffIcons icons;
-    icons.entity_id = 4321;
     icons.all_buffs = 1;
-    for (std::uint32_t slot : {3u, 96u, 97u, 5000u, 0xfffffffeu}) icons.entries.push_back({slot, 12, 10, 0, "Gennro"});
+    for (std::uint32_t slot : {3u, 41u, 42u, 54u, 55u, 96u, 97u, 5000u, 0xfffffffeu})
+        icons.entries.push_back({slot, 12, 10, 0, "Gennro"});
+    const auto slots = [&] {
+        std::vector<std::uint32_t> out;
+        for (const auto& [slot, buff] : rig.conn.spell_state().target_buffs) out.push_back(slot);
+        return out;
+    };
+
+    // An NPC target: below 55.
+    GameConnectionTestAccess::world(rig.conn).target_id = 4321;
+    icons.entity_id = 4321;
     rig.server.zone.send_reliable(encode(icons, true)); // OP_TargetBuffs
+    REQUIRE(rig.until([&] { return !rig.conn.spell_state().target_buffs.empty(); }));
+    CHECK(slots() == std::vector<std::uint32_t>{3, 41, 42, 54});
+
+    // A player target: below 42.
+    GameConnectionTestAccess::world(rig.conn).target_id = 4322;
+    icons.entity_id = 4322;
+    rig.server.zone.send_reliable(encode(icons, true));
+    REQUIRE(rig.until([&] { return rig.conn.spell_state().target_buffs_entity == 4322; }));
+    CHECK(slots() == std::vector<std::uint32_t>{3, 41});
+
+    // A mercenary counts as a player.
+    GameConnectionTestAccess::world(rig.conn).spawns.at(4321).mercenary = true;
+    GameConnectionTestAccess::world(rig.conn).target_id = 4321;
+    icons.entity_id = 4321;
+    rig.server.zone.send_reliable(encode(icons, true));
+    REQUIRE(rig.until([&] { return rig.conn.spell_state().target_buffs_entity == 4321; }));
+    CHECK(slots() == std::vector<std::uint32_t>{3, 41});
+
+    icons.entity_id = 4321;
     AppPacket pet = encode(icons, false);
     pet.opcode = to_wire(Op::PetBuffWindow);
     rig.server.zone.send_reliable(pet);
-    REQUIRE(rig.until([&] { return !rig.conn.pet_buffs().empty(); })); // in order: the target's came first
-    const auto& target = rig.conn.spell_state().target_buffs;
-    REQUIRE(target.size() == 2);
-    CHECK(target[0].first == 3);
-    CHECK(target[1].first == 96);
-    REQUIRE(rig.conn.pet_buffs().size() == 2);
-    CHECK(rig.conn.pet_buffs()[1].first == 96);
+    REQUIRE(rig.until([&] { return !rig.conn.pet_buffs().empty(); }));
+    REQUIRE(rig.conn.pet_buffs().size() == 6);
+    CHECK(rig.conn.pet_buffs()[5].first == 96);
 }
 
 TEST_CASE("mock server: losing the zone connection ends the session, and start() connects again") {

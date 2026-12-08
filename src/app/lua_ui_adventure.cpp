@@ -298,7 +298,8 @@ std::vector<std::size_t> adventure_leader_ranks(const net::AdventureLeaderboard&
 
 // AdventureRequestWnd: the recruiter's words (or the adventure offered, or the current adventure's description),
 // the objective and risk to ask for, Request, Accept / Decline for an offer, the current adventure's times and
-// progress, and View Stats. Leave is an explicit Hailstone control, confirmed by each UI pack.
+// progress, and View Stats. Leave is an explicit Hailstone control, confirmed by each UI pack with
+// AdvRqst_LeaveQuestion (eqstr 8511, which the original asks when Request is pressed on an adventure).
 class AdventureRequestWindow : public StockWindow {
 public:
     AdventureRequestWindow() : StockWindow("AdventureRequestWnd", false) {}
@@ -339,6 +340,8 @@ public:
         } else if (id == "AdvRqst_LeaveButton") {
             out.shown = assigned;
             out.enabled = conn.adventure_leave_ready();
+        } else if (id == "AdvRqst_LeaveQuestion") {
+            out.text = conn.adventure_leave_question();
         } else if (id == "AdvRqst_LeaveToken") {
             if (conn.adventure_leave_ready())
                 out.text = std::format("{}:{}", conn.interaction_context(), conn.adventure_assignment_revision());

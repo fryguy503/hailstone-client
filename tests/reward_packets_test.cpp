@@ -25,6 +25,7 @@ TEST_CASE("reward packets: native request opcodes, actions and exact identity fi
     verify(encode_reward_inspect(RewardLane::Pending, 700, 93, 777, 1234567), 0x6411, {1, 700, 93, 777, 1234567});
     verify(encode_reward_inspect(RewardLane::Preview, 700, 93, 777, 1234567), 0x6471, {1, 700, 93, 777, 1234567});
     verify(encode_reward_claim(42, 700, 93), 0x6411, {3, 42, 700, 93, 0});
+    verify(encode_reward_marketplace_inspect(77), 0x6411, {8, 77}); // 0x463c10 on the claimable manager: 10 bytes
 }
 
 TEST_CASE("reward packets: literal collections keep common choices, provider ID collisions and wire IDs") {

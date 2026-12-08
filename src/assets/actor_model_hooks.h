@@ -28,6 +28,20 @@ struct ActorLookTry {
     std::array<std::string, 3> skins;
 };
 
+// EQ's spawn sound kinds (game::SoundKind: RaceManager_GetSoundID's 0..43, in its order), by the names a race block's
+// sound keys and /debug_m2_creature_change use ("loop", "idle1", "hit1", "death" ...).
+inline constexpr std::size_t kRaceSoundKinds = 44;
+std::string_view race_sound_kind_name(std::size_t kind);
+// The kind named `name` (any case), or nullopt.
+std::optional<std::size_t> race_sound_kind(std::string_view name);
+
+// A sound a source gives a race (ActorModelSource::sound): its file's name (the decoded sound is kept by it) and
+// its bytes.
+struct ActorSound {
+    std::string name;
+    std::shared_ptr<const std::vector<std::byte>> data;
+};
+
 struct ActorModelSource {
     // Whether the source has a look for `race` (any gender or texture). Cheap: asked for every spawn each frame
     // until the answer is cached.
@@ -49,6 +63,18 @@ struct ActorModelSource {
     // none; `why` says why. May be null.
     std::shared_ptr<const CharacterModel> (*look)(std::int32_t look, const ActorLookTry& how, std::uint32_t race,
                                                   std::string_view eq_code, std::string* why) = nullptr;
+    // Which of EQ's spawn sound kinds (RaceManager_GetSoundID's 0..43, game::SoundKind) race `race` has sounds of its
+    // own for, a bit each (bit k: kind k), in place of its EQ race's; 0: none. May be null.
+    std::uint64_t (*sound_kinds)(std::uint32_t race) = nullptr;
+    // One of race `race`'s sounds of `kind`, picked by `roll` among its files by weight; nullopt when the kind is
+    // silent or its file does not read. May be null.
+    std::optional<ActorSound> (*sound)(std::uint32_t race, std::uint8_t kind, std::uint32_t roll) = nullptr;
+    // The sounds of the source's look number `look` (the M2 extension's: a CreatureDisplayInfo row's creature sounds),
+    // by EQ kind, as a race block's `sounds = creature` would give them: each kind's file names (none: EQ's would
+    // play). For trying sounds in game (/debug_m2_creature_change sounds). May be null.
+    std::array<std::vector<std::string>, kRaceSoundKinds> (*look_sound_files)(std::int32_t look) = nullptr;
+    // One of those of `kind`, picked by `roll` by weight: its name and bytes; nullopt for none. May be null.
+    std::optional<ActorSound> (*look_sound)(std::int32_t look, std::uint8_t kind, std::uint32_t roll) = nullptr;
 };
 
 // Adds `source` for every later lookup; false when has or find is null, or 8 are registered.
@@ -68,6 +94,14 @@ std::optional<std::vector<std::byte>> read_extra_actor_file(std::string_view nam
 std::uint32_t extra_race_like(std::uint32_t race);
 // The first source's name for `race`, or empty.
 std::string extra_race_name(std::uint32_t race, bool plural = false);
+// The first source's sound kinds of `race` (ActorModelSource::sound_kinds), or 0.
+std::uint64_t extra_race_sound_kinds(std::uint32_t race);
+// The first source with sound kinds for `race`: its sound of `kind` (ActorModelSource::sound), or nullopt.
+std::optional<ActorSound> find_extra_race_sound(std::uint32_t race, std::uint8_t kind, std::uint32_t roll);
+// The first source's sounds of look `look` by kind (ActorModelSource::look_sound_files), or all empty.
+std::array<std::vector<std::string>, kRaceSoundKinds> extra_look_sound_files(std::int32_t look);
+// The first source's sound of look `look` and `kind` (ActorModelSource::look_sound), or nullopt.
+std::optional<ActorSound> find_extra_look_sound(std::int32_t look, std::uint8_t kind, std::uint32_t roll);
 // The first source's model of look `look` (ActorModelSource::look), or null with the reason in `why` (the last
 // source's, or that no source gives looks).
 std::shared_ptr<const CharacterModel> find_extra_actor_look(std::int32_t look, const ActorLookTry& how,

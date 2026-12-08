@@ -120,8 +120,15 @@ public:
     void clear_pending() { pending_ = false; }
     bool pending() const { return pending_; }
 
-    // Everything forgotten (a zone change keeps nothing: the server sends it again on arrival).
+    // Everything forgotten.
     void reset();
+    // A zone change (ProcessGame @0x541016 -> 0x5aff20 -> 0x5ae880): the root to none and its type to Unknown (10),
+    // and map B (the item summaries) emptied. The records, access tables, catalog, owned lists, the pending latch
+    // and the other occupancy ids stay (the next process recomputes those). Placed objects go too
+    // (CEverQuest_ClearZoneWorldState @0x4939b0 -> EQPlacedItemManager_DeleteAll @0x506080). The areas are emptied as
+    // well: the original's only AreaManager::Clear call is in the 0x49df handler, and keeping the last zone's areas
+    // until the new ones arrive is not traced (docs/unknowns.md), so they are dropped as the safe choice.
+    void reset_for_zone();
 
     // The record or the nearest parent whose type is in `mask`, within 10 steps (so a parent cycle ends); or null.
     const net::ReRecord* find_up(const net::ReRecord* r, std::uint32_t mask) const;

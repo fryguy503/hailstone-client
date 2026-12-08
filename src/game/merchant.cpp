@@ -117,6 +117,13 @@ bool is_droppable(const Item& item, bool recursive, bool no_real_estate) {
     return true;
 }
 
+bool is_or_contains_real_estate(const Item& item) {
+    if (item.unknowna4 != -1) return true;
+    if (item.item_class != 1) return false;
+    return std::any_of(item.contents.begin(), item.contents.end(),
+                       [](const auto& b) { return b.item.unknowna4 != -1; });
+}
+
 namespace {
 // ItemBase_IsFVNoDrop(recursive, no_real_estate) @0x7b3bc0.
 bool is_fv_no_drop(const Item& item, bool recursive, bool no_real_estate) {

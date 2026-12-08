@@ -45,9 +45,7 @@ struct AudioSettings {
     int effects = 80;           // audio.effects (event sounds and zone emitters)
     int npc_hits = 100;         // audio.npc_hits, 0..100: Hailstone, not in the original: the sounds of an NPC being
                                 // hit, blocking or dodging, scaled on top of audio.effects (app/sound_events.cpp)
-    // Hailstone, not in the original: audio.own_footsteps, pet_footsteps, other_footsteps, open_bag, open_bank, money,
-    // thunder, equip and creature_ambient (audio/individual_sounds.h), each 0..100 on top of audio.effects
-    // (app/sound_events.cpp).
+    // Individual Sounds (audio/individual_sounds.h), each 0..100 on top of audio.effects (app/sound_events.cpp).
     GroupVolumes individual;
     bool mute = false;          // audio.mute
     // audio.mute_in_background: Hailstone, not in the original: no sound while another window has the focus

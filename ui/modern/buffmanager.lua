@@ -4,10 +4,16 @@ local Tray = dofile("lib/bufftray.lua")
 local T = dofile("lib/theme.lua")
 local style = dofile("lib/style.lua")
 local fuzzy = dofile("lib/fuzzy.lua")
+local OptionContributions = dofile("lib/option_contributions.lua")
 local C = T.color
 
 local WINDOW = "BuffSongBarManagerWindow"
-local modes = { "Design", "Arrange", "Presets & Copy" }
+local standardOverlaysMode = "Standard Overlays"
+local modes = { "Design", "Arrange", "Presets & Copy", standardOverlaysMode }
+local standardOverlayGroups = {
+  {"Buffs", "show_buff_timer", "show_buff_counters", "show_buff_limit_use"},
+  {"Songs", "show_song_timer", "show_song_counters", "show_song_limit_use"},
+}
 local samples = { table.unpack(Config.Scenarios) }
 samples[#samples + 1] = { "live", "Live effects" }
 local targets = { { "selected", "Selected bar" }, { "both", "Both bars" } }
@@ -653,11 +659,12 @@ local function footer(s)
   ui.Separator()
   local width = ui.GetContentRegionAvail()
   local changes = dirty()
+  local showReset = S.mode ~= standardOverlaysMode
   local status = S.feedback or (S.ask and "Apply or discard your changes before closing." or (changes and "Unapplied changes" or "Draft matches saved settings"))
   if width >= 620 * s then
     ui.TextDisabled(fit(status, width - 355 * s, T.font.small))
     if ui.IsItemHovered() then ui.SetTooltip(status) end
-    ui.SameLine(math.max(1, width - 342 * s), 0)
+    ui.SameLine(math.max(1, width - (not S.ask and not showReset and 217 or 342) * s), 0)
   end
   if S.ask then
     if button("Keep editing", 99 * s, 26 * s) then S.ask = false end
@@ -666,11 +673,13 @@ local function footer(s)
     ui.SameLine(0, 7 * s)
     if button("Apply and close", 105 * s, 26 * s, true) and S.draft and apply() then close() end
   else
-    if button("Reset bar##buff-reset", 99 * s, 26 * s) then
-      S.draft[S.bar] = Config.Default(S.bar)
-      S.feedback = Config.Title(S.bar) .. " reset in the draft."
+    if showReset then
+      if button("Reset bar##buff-reset", 99 * s, 26 * s) then
+        S.draft[S.bar] = Config.Default(S.bar)
+        S.feedback = Config.Title(S.bar) .. " reset in the draft."
+      end
+      ui.SameLine(0, 7 * s)
     end
-    ui.SameLine(0, 7 * s)
     ui.BeginDisabled(not changes)
     if button("Discard draft##buff-discard", 105 * s, 26 * s) then discard(); S.feedback = "Draft discarded." end
     ui.SameLine(0, 7 * s)
@@ -678,6 +687,26 @@ local function footer(s)
     ui.EndDisabled()
   end
   if width < 620 * s then ui.TextDisabled(fit(status, width, T.font.small)) end
+end
+
+local function refreshLegacyCounter(window, field)
+  if S.examples or Config.HasCustom(window) then return end
+  local saved, draft = S.saved[window], S.draft[window]
+  local value = Config.Read(window)[field]
+  if draft[field] == saved[field] then draft[field] = value end
+  saved[field] = value
+end
+
+local function standardOverlays()
+  ui.TextWrapped("Changes apply immediately. Modern trays use the timer from their layout. Applied layouts also have their own counter settings.")
+  local groups = OptionContributions.Collect()
+  for i, group in ipairs(standardOverlayGroups) do
+    ui.Spacing()
+    heading(group[1])
+    OptionContributions.Check(groups, group[2], "Show timer")
+    if OptionContributions.Check(groups, group[3], "Show cure counters") then refreshLegacyCounter(windows[i], "cures") end
+    if OptionContributions.Check(groups, group[4], "Show limited-use hits") then refreshLegacyCounter(windows[i], "hits") end
+  end
 end
 
 local function stacked(s, height)
@@ -700,13 +729,20 @@ local function draw(s)
   if changed then S.mode, S.query = "Design", query end
   if width > 700 * s then ui.SameLine(0, 12 * s) end
   for i, mode in ipairs(modes) do
-    if i > 1 then ui.SameLine(0, 6 * s) end
+    if i > 1 and (mode ~= standardOverlaysMode or width >= 420 * s) then ui.SameLine(0, 6 * s) end
     local size = T.TextSize(mode, T.font.small) + 23 * s
     if button(mode .. "##buff-mode", size, 26 * s, mode == S.mode) then switchMode(mode) end
   end
   ui.Separator()
   local _, room = ui.GetContentRegionAvail()
-  local height = math.max(60 * s, room - (width >= 620 * s and 43 or 64) * s)
+  local showFooter = S.mode ~= standardOverlaysMode or S.ask or dirty()
+  local footerHeight = showFooter and (width >= 620 * s and 43 or 64) * s or 0
+  local height = math.max(60 * s, room - footerHeight)
+  if S.mode == standardOverlaysMode then
+    panel("##buff-standard-overlays", 0, height, standardOverlays)
+    if showFooter then footer(s) end
+    return
+  end
   if width >= 785 * s then
     local gap, nav = 7 * s, 153 * s
     panel("##buff-sidebar", nav, height, sidebar, s, true)

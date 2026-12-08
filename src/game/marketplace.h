@@ -133,8 +133,9 @@ struct MarketplaceTreeRow {
 // keeps. `in_game` is the gamestate test the original makes (false at character select, where the window also
 // lives); this client only shows it in game.
 //
-// A deliberate difference: ResetView @0x6e1df0, SyncShelfToSelection @0x6d8030 and NavigateToEntry's fallback set
-// the current category to array[1] ("Player Studio") while they highlight id 1 ("All Items") in the tree; the next
+// A deliberate difference: ResetView @0x6e1df0 and SyncShelfToSelection @0x6d8030 set the current category to
+// array[1] ("Player Studio") while they highlight id 1 ("All Items") in the tree (NavigateToEntry @0x6dca60 has no
+// such fallback: it takes the entry's own category, or array[0] for a new or featured one); the next
 // refilter that a category click did not cause then shows only the Player Studio items. Here they use "All Items",
 // which the tree shows and the screen already holds.
 class MarketplaceWindow {

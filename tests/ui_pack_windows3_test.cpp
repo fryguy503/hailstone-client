@@ -6,7 +6,32 @@
 #include "core/ini_file.h"
 #include "game/counter_spas.h"
 #include "game/spells.h"
+#include "mq/chat_text_filter.h"
 #include "mq_test_world.h"
+
+namespace {
+
+void click_captured_control(Session& session, const char* name) {
+    INFO(name);
+    auto* L = session.lua.state();
+    lua_getglobal(L, "targets");
+    lua_getfield(L, -1, name);
+    REQUIRE(lua_istable(L, -1));
+    lua_rawgeti(L, -1, 1);
+    const auto x = static_cast<float>(lua_tonumber(L, -1));
+    lua_rawgeti(L, -2, 2);
+    const auto y = static_cast<float>(lua_tonumber(L, -1));
+    lua_pop(L, 4);
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(x, y);
+    session.frames(1);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    session.frames(1);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    session.frames(2);
+}
+
+} // namespace
 
 TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and keeps separate character settings") {
     test::ScratchDir scratch("ui_pack_buff_song_manager");
@@ -83,6 +108,214 @@ TEST_CASE("UI packs (modern): Buff & Song Bar Manager opens from the EQ menu and
         assert(C.Read(songs).preset == 'Full-Width Countdown')
     )lua");
     s.frames(2);
+    for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
+    CHECK(s.lua.load_status().errors.empty());
+}
+
+TEST_CASE("UI packs (modern): Buff & Song Bar Manager edits the standard overlays without applying a tray") {
+    test::ScratchDir scratch("ui_pack_buff_song_overlays");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    plugin::UiBridge bridge;
+    Session s(dir, "modern");
+    s.host.plugin_ui = &bridge;
+    s.host.plugin_caps = [](std::string_view owner) {
+        return owner == "plugin:tray" ? plugin::kCapUi | plugin::kCapExtend : 0u;
+    };
+    s.host.find_option = [&](std::string_view name) -> std::optional<int> {
+        const auto option = game::find_client_option(name);
+        return option ? std::optional<int>(s.conn.client_options().get(*option)) : std::nullopt;
+    };
+    s.host.set_option = [&](std::string_view name, int value) {
+        const auto option = game::find_client_option(name);
+        REQUIRE(option);
+        s.conn.set_client_option_for_session(*option, value);
+    };
+    s.lua.set_entry_scripts({"buffmanager.lua"});
+    s.frames(2);
+    auto* L = s.lua.state();
+    const auto run = [&](const char* code) {
+        const int status = luaL_dostring(L, code);
+        REQUIRE_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+    };
+    run(R"lua(
+        targets, checked = {}, {}
+        local function capture(id)
+          local x0, y0, x1, y1 = ui.GetItemRect()
+          targets[id] = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        local button, checkbox = ui.Button, ui.Checkbox
+        ui.Button = function(label, ...)
+          local clicked = button(label, ...)
+          if label == 'Standard Overlays##buff-mode' or label == 'Design##buff-mode'
+              or label == 'Counters##buff-page-Counters' or label == 'Apply draft##buff-apply' then
+            capture(label)
+          end
+          return clicked
+        end
+        ui.Checkbox = function(label, value, ...)
+          local nextValue, changed = checkbox(label, value, ...)
+          local id = label:match('##(.+)$')
+          if id and (id:match('^show_') or id == 'buff-cures' or id == 'buff-hits') then
+            capture(id)
+            checked[id] = value
+          end
+          return nextValue, changed
+        end
+        modern_buff_manager.Open()
+    )lua");
+    s.frames(3);
+    const auto click = [&](const char* name) { click_captured_control(s, name); };
+    click("Standard Overlays##buff-mode");
+    REQUIRE(bridge.set_contribution({"tray", "timer", "OptionsWindow", "setting:show_buff_timer",
+                                     "The timer is controlled by the add-on.", {}, {}, true}));
+    s.frames(2);
+    click("show_buff_timer");
+    CHECK(s.conn.client_option(game::ClientOption::ShowBuffTimer));
+    REQUIRE(bridge.remove_contribution("tray", "timer"));
+    s.frames(2);
+    for (const char* name : {"show_buff_timer", "show_buff_counters", "show_buff_limit_use",
+                             "show_song_timer", "show_song_counters", "show_song_limit_use"}) {
+        const auto option = game::find_client_option(name);
+        REQUIRE(option);
+        CHECK(s.conn.client_option(*option));
+        click(name);
+        CHECK_FALSE(s.conn.client_option(*option));
+    }
+    run("local c = dofile('lib/buffconfig.lua'); for _, w in ipairs(c.Windows) do assert(not c.HasCustom(w)) end");
+
+    click("Design##buff-mode");
+    click("Counters##buff-page-Counters");
+    run("assert(checked['buff-cures'] == false and checked['buff-hits'] == false)");
+    click("buff-cures");
+    click("Standard Overlays##buff-mode");
+    click("show_buff_limit_use");
+    CHECK(s.conn.client_option(game::ClientOption::ShowBuffLimitUse));
+    CHECK_FALSE(s.conn.client_option(game::ClientOption::ShowBuffCounters));
+    click("Design##buff-mode");
+    run("assert(checked['buff-cures'] == true and checked['buff-hits'] == true)");
+    click("Apply draft##buff-apply");
+    run(R"lua(
+        local c = dofile('lib/buffconfig.lua')
+        local buffs, songs = table.unpack(c.Windows)
+        assert(c.HasCustom(buffs) and c.Read(buffs).cures and c.Read(buffs).hits)
+        assert(not c.HasCustom(songs))
+    )lua");
+    CHECK_FALSE(s.conn.client_option(game::ClientOption::ShowBuffCounters));
+    for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
+    CHECK(s.lua.load_status().errors.empty());
+}
+
+TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects Options contributions for tells") {
+    test::ScratchDir scratch("ui_pack_chat_settings");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    plugin::UiBridge bridge;
+    mq::ChatTextFilters filters;
+    std::vector<std::pair<std::string, std::string>> actions;
+    Session s(dir, "modern");
+    s.host.chat_text_filters = &filters;
+    s.host.plugin_ui = &bridge;
+    s.host.plugin_caps = [](std::string_view owner) {
+        return owner == "plugin:chat-addon" ? plugin::kCapUi | plugin::kCapExtend : 0u;
+    };
+    s.host.find_option = [](std::string_view name) -> std::optional<int> {
+        if (name == "use_tell_windows") return 0;
+        return std::nullopt;
+    };
+    s.host.submit_chat = [&](const std::string& line) { actions.emplace_back(plugin::caller_name(), line); };
+    s.lua.set_entry_scripts({"options.lua", "chat_window_manager.lua"});
+    s.lua.set_setting("test.page.ChatWindowManagerWindow", "Chat-wide settings");
+    s.frames(2);
+    auto* L = s.lua.state();
+    const auto run = [&](const char* code) {
+        const int status = luaL_dostring(L, code);
+        REQUIRE_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+    };
+    run(R"lua(
+        targets, visited = {}, {}
+        local function capture(id)
+          local x0, y0, x1, y1 = ui.GetItemRect()
+          targets[id] = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        local tab, checkbox, button = ui.BeginTabItem, ui.Checkbox, ui.Button
+        local wrapped, input = ui.TextWrapped, ui.InputTextWithHint
+        ui.BeginTabItem = function(label, ...)
+          local opened = tab(label, ...)
+          if opened then visited[label] = true end
+          return opened
+        end
+        ui.Checkbox = function(label, ...)
+          local value, changed = checkbox(label, ...)
+          if label == 'Use Tell Windows' or label == '##use_tell_windows'
+              or label == 'Hide messages matching a text filter' or label == 'Hide chat lines by text##textfilters' then
+            capture(label)
+          end
+          return value, changed
+        end
+        ui.Button = function(label, ...)
+          local clicked = button(label, ...)
+          if label == 'Open tell settings' or label == 'Add filter' or label == 'Remove' then capture(label) end
+          return clicked
+        end
+        ui.TextWrapped = function(text, ...)
+          wrapped(text, ...)
+          if text == 'chat-addon: The add-on controls tells.' then capture('reason') end
+        end
+        ui.InputTextWithHint = function(label, ...)
+          local value, changed = input(label, ...)
+          if label == '##text filter' then capture(label) end
+          return value, changed
+        end
+    )lua");
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    run("assert(visited.General and not targets['##use_tell_windows'])");
+    run("hs.UI.windows.SetTabPage('OptionsWindow', 'OPTW_OptionsSubwindows', 4)");
+    s.frames(3);
+    run("assert(visited.Chat and not targets['Hide chat lines by text##textfilters'])");
+
+    s.api.show("OptionsWindow", false);
+    s.api.show("ChatWindowManagerWindow", true);
+    s.frames(3);
+    run("local _, state = hs.UI.chat.ManagerState(); assert(not state.tells)");
+    const auto click = [&](const char* name) { click_captured_control(s, name); };
+    click("Use Tell Windows");
+    run("local _, state = hs.UI.chat.ManagerState(); assert(state.tells)");
+    REQUIRE(bridge.set_contribution({"chat-addon", "tells", "OptionsWindow", "setting:use_tell_windows",
+                                     "The add-on controls tells.", "Open tell settings", "/tellsettings", true}));
+    s.frames(2);
+    run("assert(targets.reason and targets['Open tell settings'])");
+    click("Use Tell Windows");
+    run("local _, state = hs.UI.chat.ManagerState(); assert(state.tells)");
+    click("Open tell settings");
+    CHECK(actions == std::vector<std::pair<std::string, std::string>>{{"plugin:chat-addon", "/tellsettings"}});
+    REQUIRE(bridge.remove_contribution("chat-addon", "tells"));
+    s.frames(2);
+    click("Use Tell Windows");
+    run("local _, state = hs.UI.chat.ManagerState(); assert(not state.tells)");
+
+    click("Hide messages matching a text filter");
+    CHECK_FALSE(filters.enabled());
+    click("##text filter");
+    io.AddInputCharactersUTF8("A rat says");
+    s.frames(2);
+    click("Add filter");
+    CHECK(filters.names() == std::vector<std::string>{"A rat says"});
+    click("Remove");
+    CHECK(filters.names().empty());
     for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
     CHECK(s.lua.load_status().errors.empty());
 }

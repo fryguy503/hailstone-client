@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <limits>
 
 #include "achievement_test_packets.h"
@@ -152,6 +153,11 @@ TEST_CASE("achievement packets: link snapshots and canonical sharing keep known 
     CHECK(r.le<std::int16_t>() == 1); CHECK(r.le<std::uint16_t>() == 0); CHECK(r.le<std::uint16_t>() == 0);
     CHECK(r.le<std::uint32_t>() == 4); CHECK(r.le<std::uint32_t>() == 4);
     CHECK(r.le<std::uint8_t>() == 0); CHECK(r.empty());
+    // The trailing u8 is the Shift key at the click (CChatWindow::WndNotification @0x656640: keyboard flags & 1).
+    const auto shifted = encode_achievement_link_request(*link, true);
+    REQUIRE(shifted.data.size() == request.data.size());
+    CHECK(shifted.data.back() == std::byte{1});
+    CHECK(std::equal(request.data.begin(), request.data.end() - 1, shifted.data.begin()));
     auto unknown = link->state; unknown.counts[1][0].reset();
     CHECK_FALSE(make_achievement_link("Peer", data.definitions[1], unknown));
     auto overflow = link->state; overflow.counts[1][0] = 0x100000000ull;
@@ -203,5 +209,7 @@ TEST_CASE("achievement packets: authoritative inspect and notifications never co
     const auto open = encode_achievement_window_request();
     CHECK(open.opcode == 0x47cb); REQUIRE(open.data.size() == 1); CHECK(open.data[0] == std::byte{0x30});
     CHECK(decode_achievement_window(AppPacket(0x171e)));
-    CHECK_FALSE(decode_achievement_window(AppPacket(0x171e, {std::byte{0}})));
+    // HandleWorldMessage's 0x171e case (@0x4ccfc5) reads no body: it only shows the window.
+    CHECK(decode_achievement_window(AppPacket(0x171e, {std::byte{0}})));
+    CHECK_FALSE(decode_achievement_window(AppPacket(0x171f)));
 }

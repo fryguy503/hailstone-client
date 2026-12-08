@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "core/byte_io.h"
+#include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "net/real_estate_packets.h"
 #include "net/packet_io.h"
@@ -544,6 +545,82 @@ TEST_CASE("mock server: real estate arrives, occupancy follows the plot's area, 
     gone[0x24] = std::byte{9};
     server.zone.send_reliable(AppPacket(kOpRePlacedItemRemove, gone));
     REQUIRE(rig.until([&] { return conn.real_estate().placed(2, 9) == nullptr; }));
+}
+
+TEST_CASE("mock server: a zone change keeps the records and forgets the root and the item rows") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    ReCatalog catalog;
+    catalog.definitions = {def(10, ReType::Neighborhood), def(20, ReType::Plot, 7)};
+    server.zone.send_reliable(encode(catalog));
+    server.zone.send_reliable(encode_re_record(kOpReRecord, rec(2, 1, 20)));
+    server.zone.send_reliable(encode_re_record(kOpReSetCurrent, rec(1, game::kReNone, 10, {2})));
+    ReItemList list;
+    list.re = 2;
+    list.name = "Lot 2";
+    server.zone.send_reliable(encode(kOpReItemSummary, list));
+    REQUIRE(rig.until([&] { return conn.real_estate().occupancy().root == 1 && conn.real_estate().summary(2); }));
+    conn.set_real_estate_window(GameConnection::ReWindow::Items, true);
+
+    // ProcessGame @0x541016 -> 0x5aff20: the root and its type, and map B; the records and catalog stay.
+    server.request_zone_change(1, 20, 10, 3);
+    REQUIRE(rig.until([&] { return conn.state() == ConnectionState::ZoneConnecting; }));
+    CHECK(conn.real_estate().occupancy().root == game::kReNone);
+    CHECK(conn.real_estate().occupancy().root_type == ReType::Unknown);
+    CHECK(conn.real_estate().summaries().empty());
+    CHECK(conn.real_estate().record(1) != nullptr);
+    CHECK(conn.real_estate().record(2) != nullptr);
+    CHECK(conn.real_estate().definition(20) != nullptr);
+    CHECK_FALSE(conn.real_estate_ui().items_open);
+}
+
+TEST_CASE("mock server: queued access edits go out before a 0x485d is applied, not before a 0x3968") {
+    ManualClock clock; // held: the 3 s send never comes due here
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    Rig rig(MockConfig::standard(), options);
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    auto saves = [&] {
+        std::vector<std::uint32_t> estates;
+        for (const auto& p : server.zone_log)
+            if (p.opcode == kOpReAccessSave) estates.push_back(ByteReader(p.data).le<std::uint32_t>());
+        return estates;
+    };
+    auto barrier = [&] {
+        const auto before = server.zone_log.size();
+        conn.send_zone_packet(AppPacket(0x7f01));
+        REQUIRE(rig.until([&] {
+            return server.zone_log.size() > before && server.zone_log.back().opcode == 0x7f01;
+        }));
+    };
+    clock.hold();
+    ReAccess edited;
+    edited.groups[0].bits = 1;
+    conn.re_save_access(5, edited);
+    conn.re_save_access(2, edited);
+    CHECK(conn.real_estate().access(2)->groups[0].bits == 1); // the table takes the edit at once
+    CHECK(conn.re_queued_access_edits() == 2);
+
+    // HandleMessage @0x5b2500: 0x3968 is applied without sending the queue ...
+    ReAccessMessage table;
+    table.re = 7;
+    table.tail = 0;
+    server.zone.send_reliable(encode(kOpReAccess, table));
+    REQUIRE(rig.until([&] { return conn.real_estate().access(7) != nullptr; }));
+    barrier();
+    CHECK(saves().empty());
+    // ... 0x485d sends it first (SendQueuedUpdates @0x747ed0, in estate order), then is applied.
+    table.re = 2;
+    table.tail.reset();
+    server.zone.send_reliable(encode(kOpReAccessUpdate, table));
+    REQUIRE(rig.until([&] { return saves().size() == 2; }));
+    CHECK(saves() == std::vector<std::uint32_t>{2, 5});
+    CHECK(conn.re_queued_access_edits() == 0);
+    CHECK(conn.real_estate().access(2)->groups[0].bits == 3);
 }
 
 TEST_CASE("mock server: a purchase check on a plot whose parents form a cycle ends") {

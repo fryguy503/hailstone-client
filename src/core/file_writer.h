@@ -186,7 +186,9 @@ private:
     std::vector<Staged> staged_;
     std::vector<Failed> failed_;
     Clock::time_point append_due_{};
-    Clock::time_point last_append_{};
+    // The last append's time; none yet: the first goes out at once. (Not a zero time point: steady_clock's zero is
+    // the boot on Linux, so a first line was held until the interval after the boot had passed.)
+    std::optional<Clock::time_point> last_append_;
     std::uint64_t queued_ = 0, done_ = 0; // the last job handed over, and the last done (ids, done in order)
     bool flush_now_ = false;
     bool rearm_ = false; // a new deadline (the first staged append) for a thread that may be waiting without one

@@ -68,4 +68,47 @@ std::optional<DbcTable> read_dbc(std::span<const std::byte> data, std::string* e
     return t;
 }
 
+std::uint32_t DbcWriter::add_row() {
+    rows_.emplace_back(fields_, 0u);
+    return static_cast<std::uint32_t>(rows_.size() - 1);
+}
+
+void DbcWriter::set_u32(std::uint32_t row, std::uint32_t field, std::uint32_t value) {
+    if (row < rows_.size() && field < fields_) rows_[row][field] = value;
+}
+
+void DbcWriter::set_f32(std::uint32_t row, std::uint32_t field, float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof bits);
+    set_u32(row, field, bits);
+}
+
+void DbcWriter::set_string(std::uint32_t row, std::uint32_t field, std::string_view value) {
+    if (value.empty()) {
+        set_u32(row, field, 0);
+        return;
+    }
+    const std::string key(value);
+    auto it = string_at_.find(key);
+    if (it == string_at_.end()) {
+        it = string_at_.emplace(key, static_cast<std::uint32_t>(strings_.size())).first;
+        strings_ += key;
+        strings_ += '\0';
+    }
+    set_u32(row, field, it->second);
+}
+
+std::vector<std::byte> DbcWriter::bytes() const {
+    ByteWriter w;
+    w.bytes(std::as_bytes(std::span<const char>("WDBC", 4)));
+    w.le(static_cast<std::uint32_t>(rows_.size()));
+    w.le(fields_);
+    w.le(fields_ * 4);
+    w.le(static_cast<std::uint32_t>(strings_.size()));
+    for (const auto& r : rows_)
+        for (const std::uint32_t v : r) w.le(v);
+    w.bytes(std::as_bytes(std::span<const char>(strings_.data(), strings_.size())));
+    return w.take();
+}
+
 } // namespace hailstone::assets

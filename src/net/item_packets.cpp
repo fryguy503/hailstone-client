@@ -5,6 +5,7 @@
 #include "net/item_packets.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <stdexcept>
 
@@ -904,6 +905,18 @@ std::optional<ApplyPoison> decode_apply_poison(const AppPacket& p) {
 std::optional<CoinReward> decode_quest_reward(const AppPacket& p) {
     if (p.data.size() < 36) return std::nullopt;
     return detail::decode_with(p, [](ByteReader& r) {
+        // EQEmu's SendSound uses a fixed OP_Sound payload with a dummy recipient. It carries no reward.
+        constexpr std::array<std::uint32_t, 17> sound_only{
+            0x22, 0x0202, 0x2424, 0x0101, 5,
+            0, 0, 0, 0, 0,
+            0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+        };
+        if (r.remaining() == sound_only.size() * sizeof(std::uint32_t)) {
+            ByteReader signature = r;
+            if (std::all_of(sound_only.begin(), sound_only.end(),
+                            [&](std::uint32_t word) { return signature.le<std::uint32_t>() == word; }))
+                return CoinReward{};
+        }
         CoinReward v;
         r.skip(4);
         v.target_id = r.le<std::uint32_t>();

@@ -64,6 +64,17 @@ std::unique_ptr<EffectRun> m2_model_effect(std::string_view model, float scale, 
 // sequence and time EffectRun::set_spawn_pose gives; null when it does not read or has neither.
 std::unique_ptr<EffectRun> m2_spawn_model_effect(std::string_view model, float scale);
 
+// /debug_m2_spell_change (EffectSource::try_spell_block): `keys` ("key = value" lines) read as an [effect n] (else
+// [spell n]) block of eqspell_overrides.txt, which then takes the place of the file's block of that kind and number
+// until the zone changes (m2_untry_spell_blocks) or the pack is set again. False, with each problem in `why`, when it
+// does not read or gives no stage.
+bool m2_try_spell_block(bool effect, std::int32_t number, std::string_view keys, std::string* why);
+// That tried block dropped (`number` 0: every tried block, of both kinds); whether there was one.
+bool m2_untry_spell_blocks(bool effect, std::int32_t number);
+// Each stage of `request`'s spell and effect (its stage not used), a line each: which block gives it, its look, the
+// kits that look plays at the stage with their models and sounds, what does not read, and why a look is not found.
+std::vector<std::string> m2_describe_spell(const SpellStageRequest& request);
+
 // Registers the effect source; once, any number of calls. False when the list was full.
 bool register_m2_effects();
 

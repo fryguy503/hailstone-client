@@ -153,7 +153,7 @@ void FileWriter::append(const std::filesystem::path& path, std::string text) {
         else staged_.push_back({path, std::move(text)});
         if (!first) return; // the thread already waits for the batch's time
         // A line after a quiet spell goes out at once; the lines after it wait out the interval and go together.
-        append_due_ = std::max(Clock::now(), last_append_ + append_interval_);
+        append_due_ = last_append_ ? std::max(Clock::now(), *last_append_ + append_interval_) : Clock::now();
         // (the thread may be asleep with no deadline: it wakes to take this one's)
         rearm_ = true;
     }

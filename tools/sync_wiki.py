@@ -98,6 +98,7 @@ PAGES = [
         ("docs/ci.md", "CI-and-Local-Builds"),
         ("docs/extensions.md", "Extensions"),
         ("docs/m2-models.md", "M2-Models"),
+        ("docs/m2-guide.md", "M2-Pack-Guide"),
         ("docs/hardening.md", "Parser-Hardening"),
         ("docs/static-analysis.md", "Static-Analysis"),
         ("docs/wiki.md", "Wiki"),

@@ -5345,7 +5345,7 @@ TEST_CASE("hs.PlaySoundTest: asks the host to play an Individual Sounds option a
 TEST_CASE("Individual Sounds: both packs' volume rules clamp, snap, step, parse typed text and reset") {
     // The values the rules are asked about, and what they must answer (0..100, steps of 5).
     constexpr int kTooHigh = 999, kBelowZero = -20, kOffStep = 37, kOnStep = 35, kNextStepUp = 40, kTopStep = 100;
-    constexpr int kFullVolume = 100, kSoundCount = 10; // the rows: three footsteps, bag, bank bag, money, thunder, equip, creatures, beep
+    constexpr int kFullVolume = 100, kSoundCount = 12;
     for (const char* pack : {"modern", "gamepad"}) {
         CAPTURE(pack);
         const auto file = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack / "lib" / "sound_volumes.lua";
@@ -5375,14 +5375,18 @@ TEST_CASE("Individual Sounds: both packs' volume rules clamp, snap, step, parse 
 
         // Reset: every volume the client has goes to 100, one it lacks is left alone.
         REQUIRE(luaL_dostring(L.get(), R"lua(
+            local labels = {}
+            for _, entry in ipairs(V.SOUNDS) do labels[entry[1]] = entry[2] end
+            assert(labels.aa_gain == "AA gain" and labels.level_up == "Level-up")
             local set = {}
             local function option(name) if name ~= "thunder" then return 0 end end
             V.reset(option, function(name, value) set[name] = value end)
             local count = 0
             for _ in pairs(set) do count = count + 1 end
-            return count, set.money, set.thunder
+            return count, set.aa_gain, set.level_up, set.thunder
         )lua") == LUA_OK);
-        CHECK(lua_tointeger(L.get(), -3) == kSoundCount - 1);
+        CHECK(lua_tointeger(L.get(), -4) == kSoundCount - 1);
+        CHECK(lua_tointeger(L.get(), -3) == kFullVolume);
         CHECK(lua_tointeger(L.get(), -2) == kFullVolume);
         CHECK(lua_isnil(L.get(), -1));
     }

@@ -1503,7 +1503,8 @@ cursor still holds an item of that id (two items of one id look the same).
 
 - `/destroycursor <id>`: destroys the item on the cursor (OP_MoveItem to nowhere, as `/destroy` without its
   question). Never coin, never a bag (it may hold other items), never an item with a Keep mark, and only in a zone.
-  It does not refuse a real-estate item (docs/unknowns.md).
+  Never a real-estate item either (its RealEstateID, EQEmu's `unknowna4`, set, or a bag's content's): the
+  inventory's Destroy always asks about one (`CInventoryWnd::DestroyHeld` @0x692340, eqstr 5222).
 - `/stowcursor <id>`: puts the item on the cursor into the first free general slot, else the first bag with room
   that takes it, never a worn slot; "There are no open slots for the held item in your inventory." when there is none.
 
@@ -2141,9 +2142,11 @@ if hs.remove_ui_contribution then hs.remove_ui_contribution('nameplate-settings'
 
 - `id` identifies a contribution within its owner. Calling `ui_contribution` again with the same ID replaces it.
   Unloading, deactivating or losing `ui` or `extend` removes the owner's contributions.
-- Omit `target` for a window notice. Stock Options also presents `section:display`, `section:graphics`,
-  `section:nameplates`, and `setting:<id>` for supported controls. The IDs are the setting keys the Options scripts
-  pass to `hs.UI.settings.Option`, such as `setting:render_scale` and `setting:target_plate_highlight`.
+- Omit `target` for a window notice. Stock presenters support `section:display`, `section:graphics`,
+  `section:nameplates`, and `setting:<id>` for supported controls. The IDs are setting keys such as
+  `setting:render_scale` and `setting:target_plate_highlight`. In Modern, the managers present the
+  nameplate section and the moved nameplate, buff, song and tell window settings. Keep registering
+  those contributions under `OptionsWindow` for both packs.
 - Set `disabled = true` for a supported individual control. Supply `text` for a custom explanation or omit it to use
   the stock one. Three rows are the player's way out of an add-on or a broken pack and are never disabled:
   `setting:upscaler` (an upscaler add-on), `setting:ui_name` (a UI pack, or one that stopped working) and

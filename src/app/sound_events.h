@@ -15,6 +15,7 @@
 
 #include <glm/glm.hpp>
 
+#include "assets/actor_model_hooks.h"
 #include "assets/sound_files.h"
 #include "audio/individual_sounds.h"
 #include "audio/sound_control.h"
@@ -64,6 +65,12 @@ public:
     // each loops there; one no longer given fades out.
     void set_placed_loops(const std::vector<game::PlacedStageSound>& sounds);
     void reset(); // zone change
+    // Hailstone (/debug_m2_creature_change sound): sound kind `kind` (game::SoundKind) of spawn `s` now, where it is:
+    // `sound` when given (a look's creature sound), else with `eq` its EQ race's own, else as it plays in game (its
+    // race's own sound, else EQ's). What played ("fileid\\5001.ogg", "EQ wave 147", "its race's sound"), or empty
+    // when that kind has none.
+    std::string play_kind(const game::Spawn& s, std::size_t kind, const std::optional<assets::ActorSound>& sound,
+                          bool eq, bool local);
 
 private:
     struct SpawnState {
@@ -76,8 +83,14 @@ private:
         glm::vec3 last_position{0.0f};
         double last_time = 0.0;
     };
-    // `volume_percent`: a volume option on top of the sound's own (audio::option_volume_factor).
+    // `volume_percent`: a volume option on top of the sound's own (audio::option_volume_factor). A wave id from
+    // kRaceSoundIds up is a race's own sound (race_sounds), played from its extension's files.
     void play_at(const game::Spawn& s, std::int32_t wave, bool local, int volume_percent = audio::kFullVolumePercent);
+    // Hailstone: a spawn's sound ids (AudioSystem::spawn_sounds), with the kinds an extension gives its race sounds
+    // of its own for (assets::extra_race_sound_kinds: an M2 race's creature sounds) as ids from kRaceSoundIds up,
+    // kRaceSoundIds + race * 64 + kind, which the game's rules pass on as they are.
+    game::SpawnSounds race_sounds(const game::Spawn& s);
+    static constexpr std::int32_t kRaceSoundIds = 1'000'000'000;
     void animation(const game::Spawn& s, std::int32_t action, bool local, const LocalMotion* me, std::uint32_t now_ms,
                    SpawnState& st);
     // update()'s parts: one sound cue of the connection, and one spawn's sounds this frame.

@@ -4,6 +4,8 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -12,15 +14,19 @@
 #include "app/lua_ui_windows.h"
 #include "app/player_movement.h"
 #include "app/sound_events.h"
-#include "audio/individual_sounds.h"
 #include "assets/regions.h"
+#include "audio/audio_system.h"
+#include "audio/individual_sounds.h"
+#include "audio/sound_library.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "mq_test_world.h"
+#include "net/aa_packets.h"
 #include "net/game_connection.h"
 #include "net/item_packets.h"
 #include "net/packet_io.h"
 #include "net/player_packets.h"
+#include "net/zone_packets.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -54,6 +60,24 @@ net::Item make_hat() {
     hat.equip_slots = 1u << net::kSlotHead;
     hat.classes = 0xffff;
     return hat;
+}
+
+net::AppPacket quest_reward_sound(std::uint32_t target, bool coins) {
+    ByteWriter q;
+    q.zeros(4);
+    q.le(target);
+    q.zeros(12);
+    q.le<std::uint32_t>(coins ? 1u : 0u);
+    q.zeros(44);
+    return net::make_packet(net::Op::Sound, std::move(q));
+}
+
+net::AppPacket aa_gain_sound() {
+    ByteWriter sound;
+    for (std::uint32_t word : {0x22u, 0x0202u, 0x2424u, 0x0101u, 5u}) sound.le(word);
+    sound.zeros(20);
+    for (int i = 0; i < 7; ++i) sound.le<std::uint32_t>(0xffffffff);
+    return net::make_packet(net::Op::Sound, std::move(sound));
 }
 
 } // namespace
@@ -180,6 +204,8 @@ TEST_CASE("Individual sounds: the group of a Wave cue and of a spawn's footsteps
         CHECK((app::test_wave(sound.group) > 0 || sound.group == G::Beep)); // (one value: doctest takes no ||)
     CHECK(app::test_wave(G::Beep) == 0);
     CHECK(app::test_wave(G::None) == 0);
+    CHECK(app::test_wave(G::AAGain) == game::kSoundEndQuest);
+    CHECK(app::test_wave(G::LevelUp) == game::kSoundLevelUp);
 }
 
 TEST_CASE("Item sound: every click that moves an item plays 0x92, MoveItem itself plays nothing") {
@@ -280,18 +306,96 @@ TEST_CASE("Quest reward: OP_Sound plays 0x8d, OP_CashReward only credits the coi
     CHECK(credited.copper == before.copper + 1);
 
     // OP_Sound's QuestReward_Struct: another player's id stays silent, ours plays even with no coin (0x4c7ff6).
-    auto quest = [](std::uint32_t target, bool coins) {
-        ByteWriter q;
-        q.zeros(4);
-        q.le<std::uint32_t>(target);
-        q.zeros(12);
-        for (std::uint32_t v : {coins ? 1u : 0u, 0u, 0u, 0u}) q.le<std::uint32_t>(v);
-        return net::make_packet(net::Op::Sound, std::move(q));
-    };
-    c.receive_zone_packet_for_test(quest(7, true));
+    c.receive_zone_packet_for_test(quest_reward_sound(7, true));
     CHECK(wave_cues(c).empty());
-    c.receive_zone_packet_for_test(quest(1, false));
-    CHECK(wave_cues(c) == std::vector<std::int32_t>{0x8d});
+    c.receive_zone_packet_for_test(quest_reward_sound(1, false));
+    const auto cues = c.take_sound_cues();
+    REQUIRE(cues.size() == 1);
+    CHECK(cues[0].kind == net::SoundCue::Kind::Wave);
+    CHECK(cues[0].spell == game::kSoundEndQuest);
+    CHECK(cues[0].context == net::SoundCue::Context::None);
+}
+
+TEST_CASE("AA gain: EQEmu's sound-only OP_Sound plays the chime without crediting coin") {
+    mq_test::World w("sound_aa_gain");
+    auto& c = *w.conn;
+    const net::Coins before = net::GameConnectionTestAccess::coins(c);
+
+    // An AA stats update alone is silent. The server sends a separate packet when it wants the chime.
+    const auto points = c.alt_adv().points + 1;
+    c.receive_zone_packet_for_test(net::encode(net::AAExpUpdate{0, points, 100}));
+    CHECK(c.alt_adv().points == points);
+    CHECK(wave_cues(c).empty());
+
+    auto packet = aa_gain_sound();
+    c.receive_zone_packet_for_test(packet);
+    const auto cues = c.take_sound_cues();
+    REQUIRE(cues.size() == 1);
+    CHECK(cues[0].kind == net::SoundCue::Kind::Wave);
+    CHECK(cues[0].spell == game::kSoundEndQuest);
+    CHECK(cues[0].context == net::SoundCue::Context::AAGain);
+    const auto& after = net::GameConnectionTestAccess::coins(c);
+    CHECK(after.platinum == before.platinum);
+    CHECK(after.gold == before.gold);
+    CHECK(after.silver == before.silver);
+    CHECK(after.copper == before.copper);
+
+    packet.data.back() = std::byte{0};
+    c.receive_zone_packet_for_test(packet);
+    CHECK(wave_cues(c).empty());
+}
+
+TEST_CASE("Individual sounds: AA gain and level-up volumes are independent of each other and quest rewards") {
+    test::ScratchDir dir("sound_progression");
+    std::filesystem::create_directories(dir.path() / "sounds");
+    std::ofstream(dir.path() / "soundassets.txt") << "139^progress.wav\n141^progress.wav\n";
+    // Both IDs share a synthetic WAV so the test needs neither game files nor an audio device.
+    ByteWriter wav;
+    wav.fixed_string("RIFF", 4);
+    wav.le<std::uint32_t>(44);
+    wav.fixed_string("WAVEfmt ", 8);
+    wav.le<std::uint32_t>(16);
+    wav.le<std::uint16_t>(1); // PCM
+    wav.le<std::uint16_t>(1); // mono
+    wav.le<std::uint32_t>(48000);
+    wav.le<std::uint32_t>(96000);
+    wav.le<std::uint16_t>(2);
+    wav.le<std::uint16_t>(16);
+    wav.fixed_string("data", 4);
+    wav.le<std::uint32_t>(8);
+    for (int i = 0; i < 4; ++i) wav.le<std::int16_t>(16384);
+    std::ofstream(dir.path() / "sounds" / "progress.wav", std::ios::binary)
+        .write(reinterpret_cast<const char*>(wav.data().data()), static_cast<std::streamsize>(wav.size()));
+
+    GameDir game(dir.path());
+    audio::AudioSettings settings;
+    settings.individual[audio::SoundGroup::AAGain] = audio::kSilentPercent;
+    audio::AudioSystem audio_system(game, settings, false);
+    audio_system.library().wait_idle();
+    app::SoundEvents sounds(audio_system, game);
+    mq_test::World w("sound_progression");
+    auto& c = *w.conn;
+    std::uint32_t now = 0;
+    auto play = [&](const net::AppPacket& p) {
+        c.receive_zone_packet_for_test(p);
+        sounds.update(c, {}, ++now);
+    };
+
+    play(aa_gain_sound());
+    CHECK_FALSE(audio_system.wave_playing(game::kSoundEndQuest));
+    play(net::encode(net::LevelUpdate{51, 50, 0}));
+    CHECK(audio_system.wave_playing(game::kSoundLevelUp));
+    play(quest_reward_sound(1, false));
+    CHECK(audio_system.wave_playing(game::kSoundEndQuest));
+
+    audio_system.mixer().stop_all();
+    settings.individual[audio::SoundGroup::AAGain] = audio::kFullVolumePercent;
+    settings.individual[audio::SoundGroup::LevelUp] = audio::kSilentPercent;
+    audio_system.set_settings(settings);
+    play(net::encode(net::LevelUpdate{52, 51, 0}));
+    CHECK_FALSE(audio_system.wave_playing(game::kSoundLevelUp));
+    play(aa_gain_sound());
+    CHECK(audio_system.wave_playing(game::kSoundEndQuest));
 }
 
 TEST_CASE("GM kill: the struck-down wave (0x8f) only for our own name") {

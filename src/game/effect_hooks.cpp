@@ -91,6 +91,40 @@ std::unique_ptr<EffectRun> start_extra_spawn_model_effect(std::string_view model
     return nullptr;
 }
 
+bool try_extra_spell_block(bool effect, std::int32_t number, std::string_view keys, std::string* why) {
+    for (const EffectSource& s : sources().entries()) {
+        if (!s.try_spell_block) continue;
+        try {
+            return s.try_spell_block(effect, number, keys, why);
+        } catch (const std::exception& e) {
+            if (why) *why = std::string("an extension failed: ") + e.what();
+            return false;
+        }
+    }
+    if (why) *why = "no extension gives spells looks (the M2 extension is not built in)";
+    return false;
+}
+
+bool untry_extra_spell_blocks(bool effect, std::int32_t number) {
+    bool any = false;
+    for (const EffectSource& s : sources().entries())
+        if (s.untry_spell_blocks) any = s.untry_spell_blocks(effect, number) || any;
+    return any;
+}
+
+std::vector<std::string> describe_extra_spell(const SpellStageRequest& request) {
+    std::vector<std::string> out;
+    for (const EffectSource& s : sources().entries()) {
+        if (!s.describe_spell) continue;
+        try {
+            for (std::string& line : s.describe_spell(request)) out.push_back(std::move(line));
+        } catch (const std::exception& e) {
+            out.push_back(std::string("an extension failed: ") + e.what());
+        }
+    }
+    return out;
+}
+
 void EffectStills::stop(ParticleSystem& particles, std::uint32_t key, std::size_t from, std::size_t shown) {
     for (std::size_t i = from; i < shown; ++i) particles.stop(EmitterKey{key + static_cast<std::uint32_t>(i)});
 }

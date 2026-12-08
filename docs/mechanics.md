@@ -893,7 +893,8 @@ A deliberate difference: on open Hailstone uses "All Items" as the current categ
 (`game::MarketplaceWindow`); the rest follows the original (game/marketplace.h; docs/protocol/rof2-packets.md
 "Marketplace"). The original sets index 1, "Player Studio", while highlighting "All Items", so the next refilter not
 caused by a category click (a sort, a find) shows only Player Studio items. Checked: ResetView (@0x6e1df0),
-SyncShelfToSelection (@0x6d8030), NavigateToEntry's fallback.
+SyncShelfToSelection (@0x6d8030). NavigateToEntry (@0x6dca60) has no such fallback: it takes the entry's own
+category, or "New and Featured" for a new or featured entry in game, as this client does.
 
 ## Tradeskill window: Hailstone's combine batch
 
@@ -1875,11 +1876,14 @@ unk_PlayerClient_UpdateNameSprite @0x58f050.
 
 #### Which names show
 
-- Options > Display "Show Player Names" / "Show NPC Names" (hailstone.ini `display.pc_names`, `display.npc_names`;
+Modern shows these display controls under **EQ → UI Managers → Nameplate Manager → Standard Names**.
+Gamepad presents nameplate controls under **Options → Interface**.
+
+- **Show Player Names** and **Show NPC Names** (hailstone.ini `display.pc_names`, `display.npc_names`;
   `/shownames off` clears the first) switch the sprites by kind. Corpses go with the NPCs.
 - The player's own name is drawn as the original draws it, with the same `/shownames` parts: title and suffix above
   3, last name at 2, 3, 4 and 6, the `<guild>` line at 3 and 4; not in first person.
-- A deliberate difference: Options > Display "Show My Name" (hailstone.ini `display.own_name`, on by default) switches
+- A deliberate difference: **Show My Name** (hailstone.ini `display.own_name`, on by default) switches
   the own name alone.
 - Not done: the original shows the title window's chosen title and suffix on the own sprite while that window is open.
 
@@ -1909,7 +1913,7 @@ race from 0x8cd up. Checked: PlayerClient::SetNameSpriteState @0x58e2d0.
   Stock EQEmu sends the hider nothing (the others get SpawnAppearance 3), and nothing at all on a failed server roll,
   so the mark shows then too, as in the original.
 
-A Hailstone addition, off by default: Options > Display **Bracket Invis vs. Undead** (`display.show_invis_undead`)
+A Hailstone addition, off by default: **Bracket Invis vs. Undead** (`display.show_invis_undead`)
 shows `[Name]` for invisibility versus undead the client knows of (SPAs 28 and 315 in the own buffs, or the target's
 OP_TargetBuffs), `([Name])` with both.
 
@@ -1933,8 +1937,8 @@ Hailstone's own:
 - A plate's text is hidden pixel by pixel wherever the scene is nearer.
 - Of overlapping names the nearer is drawn over and the covered one fades.
 - The target's name never fades and stays at its head; the scene hides it unless
-  `display.target_plate_through_walls` (Options > Display "Target Name Through Walls", off by default).
-- Its highlight is `display.target_plate_highlight` (Options > Display "Highlight Target Name", on by default):
+  `display.target_plate_through_walls` (**Target Name Through Walls**, off by default).
+- Its highlight is `display.target_plate_highlight` (**Highlight Target Name**, on by default):
   docs/graphics.md "Name plates".
 
 ## Extended chat routing
@@ -3125,8 +3129,10 @@ there the window stays empty.
 
 - The first roster member leads. Members toggle their own sharing; the leader may toggle another's.
 - Confirmation dialogs recheck fellowship identity and permission.
-- An invitation shows its dialog only when the inviter's spawn is known; yes sends action 3, no action 4. Checked:
-  `Handle_Opcode_0x62ab` @0x667db0, `Send_Opcode_0x7121` @0x668710.
+- An invitation shows its dialog only when the inviter's spawn is known; yes sends action 3, no action 4. The
+  dialog's 100-second timeout also sends action 4: it answers the fellowship window's handler with 2, as no does.
+  Checked: `Handle_Opcode_0x62ab` @0x667db0, `CConfirmationDialogBoxWnd_CloseAndNotify` @0x71de30,
+  `Send_Opcode_0x7121` @0x668710 (the handler at the window's +0x220, vtable 0x9e7be0).
 - `/fsay` uses channel 21 and needs membership, else eqstr 4573 in colour 342 (`FellowshipSay` @0x524330).
 - MQ's `fellowship` spawn filter matches the roster by name.
 - The window opens with Ctrl+Shift+F (Options > Keys) or the EQ menu's Fellowship entry.
@@ -3188,8 +3194,18 @@ Closing the window runs RoF2's `Send_OP_LDoNButton_0041fe10`:
   `0x4201b0`);
 - an offer with no recruiter (after zoning) is declined at once.
 
-Closing the status window keeps the mission; leaving uses a separate confirmed control. The server picks the mission
-and decides eligibility, acceptance and departure.
+Closing the status window keeps the mission; leaving uses a separate confirmed control. It asks eqstr 8511, the
+question RoF2 asks when Request is pressed on an adventure (states 3 and 4; dialog 100, whose Yes sends
+OP_LeaveAdventure, `0x420960`). The server picks the mission and decides eligibility, acceptance and departure.
+
+Request first runs RoF2's own checks (`Send_OP_AdventureRequest` @0x4209f0). A refusal sends nothing and puts the
+line from the player's string table in the window as the recruiter's text (`0x420230`):
+
+- in a raid: only its leader may ask (eqstr 5137), whatever the group;
+- not in a raid, with no group or a group of one: eqstr 5125. `GetNumPlayersInGroup(1)` counts every filled slot,
+  the player, mercenaries and offline members included. A server extension's `solo_adventure` switch
+  (game/server_ext.h) lets such a player ask; stock EQEmu drops that request unanswered;
+- in a group: only its leader may ask (eqstr 5127). A leader not yet known counts as someone else.
 
 - Kind and Risk stay editable at a nearby recruiter during the request cooldown. The risk of an assigned adventure
   is shown separately from the selection for the next request.

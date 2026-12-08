@@ -163,6 +163,10 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         mark("flora renderer");
         point_shadows_.reset();
         if (spell_particles_) spell_particles_->clear();
+        // /debug_m2_spell_change's tried blocks, list and /debug_m2_spell_play's landings last until the zone changes.
+        game::untry_extra_spell_blocks(false, 0);
+        recent_spells_.clear();
+        debug_spell_landings_.clear();
         if (spell_bolts_) spell_bolts_->clear();
         if (actor_emitters_) actor_emitters_->clear();
         if (actor_glows_) actor_glows_->clear();

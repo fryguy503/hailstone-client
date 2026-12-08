@@ -991,7 +991,10 @@ hs.ChildState = function(win, child, ...)
   return ChildState(win, child, ...)
 end
 hs.WindowText = function(win, child, ...)
-  if win == 'AdventureRequestWnd' then return child == 'AdvRqst_LeaveToken' and fake.adventureToken or '' end
+  if win == 'AdventureRequestWnd' then
+    if child == 'AdvRqst_LeaveQuestion' then return 'Are you sure you want to leave the adventure?' end
+    return child == 'AdvRqst_LeaveToken' and fake.adventureToken or ''
+  end
   return WindowText(win, child, ...)
 end
 )lua");
@@ -1000,11 +1003,11 @@ end
     r.mouse_to(leave);
     r.button(ImGuiMouseButton_Left, true);
     r.button(ImGuiMouseButton_Left, false);
-    CHECK(r.saw("Give up the current adventure?"));
+    CHECK(r.saw("Are you sure you want to leave the adventure?")); // AdvRqst_LeaveQuestion
     SUBCASE("the assignment ends") { r.run("fake.adventureToken = '' seen = {}"); }
     SUBCASE("a new assignment replaces it") { r.run("fake.adventureToken = '1:2' seen = {}"); }
     r.s->frames(2);
-    CHECK_FALSE(r.saw("Give up the current adventure?"));
+    CHECK_FALSE(r.saw("Are you sure you want to leave the adventure?"));
     CHECK(r.no_errors());
 }
 

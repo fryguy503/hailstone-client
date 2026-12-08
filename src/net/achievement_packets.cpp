@@ -353,7 +353,9 @@ std::optional<AchievementEarned> decode_achievement_earned(const AppPacket& p, c
     });
 }
 std::optional<AchievementWindow> decode_achievement_window(const AppPacket& p) {
-    if (p.opcode != kOpAchievementWindow || !p.data.empty()) return std::nullopt;
+    // CEverQuest::HandleWorldMessage's 0x171e case (@0x4ccfc5) reads no body: it calls pinstCAchievementsWnd's
+    // vf+0xd8 with (1, 1, 1), the window's show.
+    if (p.opcode != kOpAchievementWindow) return std::nullopt;
     return AchievementWindow{};
 }
 std::optional<AchievementGuild> decode_achievement_guild(const AppPacket& p, const AchievementCatalog* catalog) {
@@ -408,12 +410,12 @@ std::optional<AchievementLink> make_achievement_link(std::string_view player_nam
 AppPacket encode_achievement_window_request() {
     ByteWriter w; w.le<std::uint8_t>(0x30); return {kOpAchievementWindowRequest, w.take()};
 }
-AppPacket encode_achievement_link_request(const AchievementLink& link) {
+AppPacket encode_achievement_link_request(const AchievementLink& link, bool shift) {
     ByteWriter w;
     if (!valid_player_name(link.player_name))
         throw std::out_of_range("invalid achievement link player");
     detail::write_cstring(w, link.player_name); w.le(link.achievement_id); write_state(w, link.state);
-    w.le<std::uint8_t>(0); return {kOpAchievementLinkRequest, w.take()};
+    w.le<std::uint8_t>(shift ? 1 : 0); return {kOpAchievementLinkRequest, w.take()};
 }
 
 } // namespace hailstone::net

@@ -51,6 +51,10 @@ std::int32_t item_value(const net::Item& item);
 // too (with the same no_real_estate) when recursive.
 bool is_droppable(const net::Item& item, bool recursive = true, bool no_real_estate = false);
 
+// ItemBase_IsOrContainsRealEstateItem(true) @0x7b34e0: the item's +0x7c RealEstateID (EQEmu's unknowna4) is not -1,
+// or, for a bag (ItemClass 1), one of its contents' is (one level: the contents are asked with false).
+bool is_or_contains_real_estate(const net::Item& item);
+
 // ItemClient::CanDrop(message, contents, _, no_real_estate) @0x554e50 through ItemBase_CanDropImpl @0x7b5090. Under
 // the FV rules (0xddfd34 set, or the rule set 0xddfd2c 6) ItemBase_IsFVNoDrop @0x7b3bc0 (the item's FV no-drop
 // byte +0x54c, a real estate item with no_real_estate, a content's) decides instead of IsDroppable. The answer:

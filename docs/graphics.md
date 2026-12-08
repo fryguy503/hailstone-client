@@ -2667,9 +2667,8 @@ text behind a surface more than 3 units nearer than the plate's head is not draw
 rendering rule.
 
 - Walls, objects, doors and characters can occlude a name; a pole or wall edge hides only the covered pixels.
-- The target's name is tested too, unless `target_plate_through_walls` (Options > Display "Target Name Through
-  Walls", `display.target_plate_through_walls`, default off) is on. Then it shows through any geometry, a sight the
-  original does not give.
+- **Target Name Through Walls** (`display.target_plate_through_walls`, off by default) allows the target's name to
+  show through geometry.
 - Hidden pixels are dropped. The viewer's `--plate-test-ghost A` can still draw the test names behind the scene with
   an alpha A.
 
@@ -2682,9 +2681,8 @@ version.
 
 #### Name plates: text style
 
-The text's look is Hailstone's choice (the original's name sprites have one fixed font), set in Options > Display
-"Name Plates" (`game/nameplate_style.h`, hailstone.ini keys `display.plate_*`, kept per character like the other
-display options):
+Set the text style in Modern under **EQ → UI Managers → Nameplate Manager → Standard Names**, or in Gamepad under
+**Options → Interface**. The settings are kept per character (hailstone.ini keys `display.plate_*`).
 
 | Option | Key | Default | What it does |
 |---|---|---|---|
@@ -2711,11 +2709,11 @@ original's name sprites sort by depth alone).
   nothing under `game::kPlateFadeFrom` (10 %), all of it from `game::kPlateFadeTo` (20 %), smoothstep between
   (`game/nameplate_overlap.h`). The alpha follows its goal smoothly (tau 0.3 s).
 - The target is never faded.
-- Option `plate_overlap_fade` (Options > Display "Fade Overlapping Names", `display.plate_overlap_fade`, default on).
+- Option `plate_overlap_fade` (**Fade Overlapping Names**, `display.plate_overlap_fade`, default on).
   Off, every name is drawn at full alpha, still nearer over farther.
 
-The target's highlight (dark plate, edge in its colour, bobbing marker) is option `target_plate_highlight` (Options >
-Display "Highlight Target Name", `display.target_plate_highlight`, default on). If the depth pipeline cannot be made
+The target's highlight (dark plate, edge in its colour, bobbing marker) is set by **Highlight Target Name**
+(`display.target_plate_highlight`, default on). If the depth pipeline cannot be made
 (a missing shader), the log says so and the names are drawn over the scene.
 
 #### Name plates: offline check

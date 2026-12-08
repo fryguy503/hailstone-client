@@ -157,7 +157,7 @@ file checks it exists). A selection made earlier (the login theme) is applied th
 | a spawn's sounds | the spawn | height/2, height/2 × 24 | 1.0; 0.8 for the local player (pool 3) |
 | doors, switches | the switch | 5, 80 | 1.0 |
 | a spawn's loop sound | the spawn | max(height/2, 2), × 24 | 1.0 |
-| a 2D event sound without a control (level up) | — | — | 1.0 |
+| a 2D event sound without an individual volume (quest reward) | — | — | 1.0 |
 
 A 3D play negates z (Miles space is (y, x, −z)), scales the volume by the effects level and the reverb level by the
 Realism option. A 3D sound beyond its max distance does not start.
@@ -238,6 +238,8 @@ it failed, 2D (0x4207a7, 0x4207e7).
 
 **A quest reward.** `EndQuest.WAV` (0x8d), 2D, at the end of an OP_Sound (EQEmu's `QuestReward`, sent when a quest
 script rewards you) that names you, after its four coin amounts, whether or not it carries coin (0x4c7ff6).
+EQEmu's sound-only OP_Sound also plays this wave. The server sends it when you earn AA points with
+`AA:SoundForAAEarned` enabled, or when a quest calls `SendSound`.
 OP_CashReward credits its coin but does not play it (0x4c636d → 0x4bcef0). The original also prints a line per coin
 there; Hailstone credits the coins without them (docs/unknowns.md).
 
@@ -363,6 +365,7 @@ The synthesiser is TinySoundFont with `synthusr.sf2`, so it will not sound ident
 | `audio.master`, `audio.music`, `audio.effects` | 0..100 |
 | `audio.npc_hits` | 0..100, default 100 (note 1) |
 | `audio.own_footsteps`, `audio.pet_footsteps`, `audio.other_footsteps`, `audio.open_bag`, `audio.open_bank`, `audio.money`, `audio.thunder`, `audio.equip`, `audio.creature_ambient` | 0..100, default 100 (note 4) |
+| `audio.aa_gain`, `audio.level_up` | 0..100, default 100 (note 4) |
 | `audio.mute` | |
 | `audio.mute_in_background` | no sound while another window has the focus; default on (note 5) |
 | `audio.environment` | the zone's user-disableable emitters |
@@ -396,6 +399,9 @@ The synthesiser is TinySoundFont with `synthusr.sf2`, so it will not sound ident
      decompiled client found none, docs/unknowns.md), so the bank volume is that of its bags.
    - `money`: wave 0x8a (the cash register: merchant, trader, barter, loot, split and coin moves). The quest reward's
      coin sound (0x8d) is not.
+   - `aa_gain`: the standalone server chime (0x8d), including the one EQEmu sends on AA gain. A quest reward that
+     names the player has its usual Effects volume.
+   - `level_up`: the level-up chime (0x8b).
    - `thunder`: the storm's thunder (0x8f, 0x90). The "struck down" thunder of a GM kill is not.
    - `creature_ambient`: every loop and idle sound of a spawn that is not its footsteps (a spectre's `SpecLoop.wav`,
      racedata.txt race 85). Which creatures players find tiresome is not narrowed down: this covers every non-step loop.

@@ -1,5 +1,11 @@
-// m2races [--locale LOCALE] [--listfile LISTFILE] ARCHIVES OUT_FOLDER
-// m2races [--locale LOCALE] ARCHIVES find TEXT
+// m2races [--locale LOCALE] [--casc INSTALL [--casc-product NAME]] [--dbdef FOLDER] [--listfile LISTFILE]
+//         [--mappings] ARCHIVES OUT_FOLDER
+// m2races [--locale LOCALE] [--casc INSTALL [--casc-product NAME]] ARCHIVES find TEXT
+// --casc: a local CASC install searched after the archives, as a pack's casc is (nothing is written into it); ARCHIVES
+// may then be - (the install alone: its DB2 tables, with --dbdef's definitions, else the shipped m2/db2/dbdef/).
+// When OUT_FOLDER has no eq_race_model_mappings.txt (or with --mappings, anew), it is written from the archive folder's
+// AnimationData: EQ's animation tags and their AnimationData ids (docs/m2-models.md "Animation mappings"), for a pack
+// whose creatures come from an install, whose table has no names. Without AnimationData names it is not written.
 // Writes OUT_FOLDER/race_visuals.txt (docs/m2-models.md "Creature models"): each creature model of the archive folder
 // with notes for choosing it (the animations it has, its size, the EQ animations it lacks and what plays instead, its
 // points, its own particles, its parts hidden at the stand), then its CreatureDisplayInfo rows, those
@@ -44,8 +50,10 @@ using namespace hailstone::assets;
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: m2races [--locale LOCALE] [--listfile LISTFILE] ARCHIVES OUT_FOLDER\n"
-                         "       m2races [--locale LOCALE] ARCHIVES find TEXT\n");
+    std::fprintf(stderr, "usage: m2races [--locale LOCALE] [--casc INSTALL [--casc-product NAME]]\n"
+                         "               [--dbdef FOLDER] [--listfile LISTFILE] [--mappings] ARCHIVES OUT_FOLDER\n"
+                         "       m2races [--locale LOCALE] [--casc INSTALL [--casc-product NAME]]\n"
+                         "               ARCHIVES find TEXT\n");
     return 2;
 }
 
@@ -187,7 +195,7 @@ FolderSkins folder_skins(const MpqArchiveSet& archives, const ByModel& by_model,
     std::set<std::string> numbered;
     for (const auto& [model, folder] : out.numbered_folder) numbered.insert(folder);
     read_listfile(*listfile, [&](std::uint32_t id, std::string_view name) {
-        if (!is_blp(name) || !numbered.count(name_folder(name)) || !archives.numbered_name(id)) return;
+        if (!is_blp(name) || !numbered.count(name_folder(name)) || !archives.has_numbered(id)) return;
         out.by_folder[name_folder(name)].push_back({file_id_name(id, "blp"), stem(name)});
     });
     for (auto& [folder, files] : out.by_folder)
@@ -398,6 +406,50 @@ std::vector<std::string> model_notes(const MpqArchiveSet& archives, const std::s
     return out;
 }
 
+// The creature sounds of a model's rows (CreatureSoundData), one line each set: the EQ kinds a race block's
+// `sounds = creature` gives them (eq_kind_sounds), each with its files' names (without folders), the rows after.
+std::vector<std::string> sound_notes(const CreatureDbcTables& tables, const std::vector<CreatureLook>& looks) {
+    std::map<std::int32_t, std::vector<std::int32_t>> by_sound; // CreatureSoundData row -> its CreatureDisplayInfo rows
+    for (const CreatureLook& l : looks)
+        if (l.sound_data > 0) by_sound[l.sound_data].push_back(l.display);
+    std::map<std::int32_t, std::string> rows; // the rows, cut after eight
+    for (const auto& [id, displays] : by_sound) {
+        std::string& r = rows[id];
+        for (std::size_t i = 0; i < displays.size() && i < 8; ++i) r += (i ? ", " : "") + std::to_string(displays[i]);
+        if (displays.size() > 8) r += " and " + std::to_string(displays.size() - 8) + " more";
+    }
+    std::vector<std::string> out;
+    for (const auto& [id, displays] : rows) {
+        const auto sounds = tables.sounds(id);
+        if (!sounds) continue;
+        const auto kinds = eq_kind_sounds(*sounds);
+        // The kinds of the same files on one: "hit1-4 X", not four times.
+        std::vector<std::pair<std::string, std::string>> parts; // files, kinds
+        for (std::size_t k = 0; k < kinds.size(); ++k) {
+            if (kinds[k].empty()) continue;
+            std::string files;
+            std::size_t more = 0;
+            for (const SpellSoundFile& f : kinds[k]) {
+                if (files.size() > 60) {
+                    ++more;
+                    continue;
+                }
+                files += (files.empty() ? "" : ", ") + file_part(f.file);
+            }
+            if (more) files += " and " + std::to_string(more) + " more";
+            const auto it = std::find_if(parts.begin(), parts.end(), [&](const auto& p) { return p.first == files; });
+            if (it == parts.end()) parts.emplace_back(files, std::string(race_sound_kind_name(k)));
+            else it->second += "/" + std::string(race_sound_kind_name(k));
+        }
+        if (parts.empty()) continue;
+        std::string line = "sounds " + std::to_string(id) + " (creaturedisplay " + displays + "; sounds = creature):";
+        for (const auto& [files, names] : parts) line += " " + names + " " + files + ";";
+        line.pop_back();
+        out.push_back(line);
+    }
+    return out;
+}
+
 int find(const CreatureDbcTables& tables, std::string_view text) {
     const std::string want = lower(text);
     std::size_t found = 0;
@@ -416,24 +468,43 @@ int main(int argc, char** argv) {
     std::vector<std::string_view> args(argv + 1, argv + argc);
     std::string locale;
     std::optional<std::filesystem::path> listfile;
-    while (args.size() >= 2 && (args[0] == "--locale" || args[0] == "--listfile")) {
+    CascFolder casc;
+    std::filesystem::path dbdef = shipped_db2_definitions();
+    bool rewrite_mappings = false;
+    for (;;) {
+        if (!args.empty() && args[0] == "--mappings") {
+            rewrite_mappings = true;
+            args.erase(args.begin());
+            continue;
+        }
+        if (!(args.size() >= 2 && (args[0] == "--locale" || args[0] == "--listfile" || args[0] == "--casc" ||
+                                   args[0] == "--casc-product" || args[0] == "--dbdef")))
+            break;
         if (args[0] == "--locale") locale = args[1];
+        else if (args[0] == "--dbdef")
+            dbdef = std::filesystem::path{std::u8string(args[1].begin(), args[1].end())};
+        else if (args[0] == "--casc")
+            casc.folder = std::filesystem::path{std::u8string(args[1].begin(), args[1].end())};
+        else if (args[0] == "--casc-product") casc.product = args[1];
         else listfile = std::filesystem::path{std::u8string(args[1].begin(), args[1].end())};
         args.erase(args.begin(), args.begin() + 2);
     }
     const bool finding = args.size() == 3 && args[1] == "find";
     if (args.size() != 2 && !finding) return usage();
-    const std::filesystem::path archives_path{std::u8string(args[0].begin(), args[0].end())};
+    // "-": no archive folder (with --casc, the install alone).
+    const std::filesystem::path archives_path{args[0] == "-" ? std::u8string()
+                                                             : std::u8string(args[0].begin(), args[0].end())};
     try {
-        const auto archives = MpqArchiveSet::open(archives_path, locale);
+        const auto archives = MpqArchiveSet::open(archives_path, locale, casc);
         std::vector<std::string> problems;
-        const CreatureDbcTables tables = CreatureDbcTables::read(*archives, &problems);
+        const CreatureDbcTables tables = CreatureDbcTables::read(*archives, &problems, dbdef);
         for (const std::string& p : problems) std::fprintf(stderr, "m2races: %s\n", p.c_str());
         if (finding) return find(tables, args[2]);
 
         const std::filesystem::path out_folder{std::u8string(args[1].begin(), args[1].end())};
         // The player's archive folder is read-only to Hailstone: never write the files there.
-        if (same_folder(out_folder, archives_path) || same_folder(out_folder, archives->data_folder())) {
+        if (same_folder(out_folder, archives_path) || same_folder(out_folder, archives->data_folder()) ||
+            (!casc.folder.empty() && same_folder(out_folder, casc.folder))) {
             std::fprintf(stderr, "m2races: OUT_FOLDER is the archive folder; name another\n");
             return 1;
         }
@@ -452,6 +523,7 @@ int main(int argc, char** argv) {
             text += "\n# " + model + "\n";
             for (const std::string& note : model_notes(*archives, model, looks, tables.animations(), skins))
                 text += "#   " + note + "\n";
+            for (const std::string& note : sound_notes(tables, looks)) text += "#   " + note + "\n";
             for (const std::string& line : folded_lines(looks)) {
                 text += line + "\n";
                 ++lines;
@@ -478,6 +550,24 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::printf("%s: a starting one\n", path_utf8(overrides).c_str());
+        }
+        // EQ's animations by AnimationData id, for creatures from an install (whose table has no names).
+        const std::filesystem::path mappings = out_folder / "eq_race_model_mappings.txt";
+        if (rewrite_mappings || !std::filesystem::exists(mappings, ec)) {
+            if (!tables.animations().id_of("Stand")) {
+                std::fprintf(stderr, "m2races: %s not written: the archive folder's AnimationData has no names (a "
+                                     "3.3.5 folder's has)\n",
+                             path_utf8(mappings).c_str());
+            } else {
+                std::ofstream m(mappings, std::ios::binary | std::ios::trunc);
+                m << write_eq_animation_mappings(tables.animations());
+                if (!m) {
+                    std::fprintf(stderr, "m2races: %s cannot be written\n", path_utf8(mappings).c_str());
+                    return 1;
+                }
+                std::printf("%s: %s\n", path_utf8(mappings).c_str(),
+                            rewrite_mappings ? "written anew" : "a starting one");
+            }
         }
         return problems.empty() ? 0 : 1;
     } catch (const std::exception& e) {

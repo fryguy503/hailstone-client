@@ -6,6 +6,7 @@
 #include <format>
 #include <string_view>
 
+#include "core/ascii_case.h"
 #include "core/log.h"
 #include "game/sound_rules.h"
 #include "net/game_connection.h"
@@ -90,12 +91,30 @@ bool GameConnection::adventure_request_ready() const {
            session_now_ms() >= std::max({adventure_.request_next_ms, adventure_offer_until_ms_, adventure_accept_until_ms_});
 }
 
+std::uint32_t GameConnection::adventure_request_refusal() const {
+    // Send_OP_AdventureRequest @0x4209f0, in its order. (Its first test, an adventure already assigned (states 3 and
+    // 4), asks eqstr 8511 and sends OP_LeaveAdventure on Yes (dialog 100, 0x420960). Here Request is off while
+    // assigned and the Leave button asks that question instead: adventure_leave_question.)
+    if (raid_.active) return iequals(raid_.leader, character_) ? 0 : 5137; // You must be the leader of your raid ...
+    // GetNumPlayersInGroup(1) @0x7d5c10 counts every filled slot: the player's own, mercenaries and offline members.
+    // A server extension's solo_adventure switch (game/server_ext.h) lets a player with no group ask; stock EQEmu
+    // drops such a request unanswered.
+    if ((!group_.active || group_.count() <= 1) && !server_ext().solo_adventure(*this))
+        return 5125; // You must be in a group before we can send you on an Adventure.
+    // The original compares the leader's spawn with the player's; a leader not yet known counts as someone else.
+    if (group_.active && !group_.is_leader(character_)) return 5127; // You must be the leader of your group ...
+    return 0;
+}
+
+std::string GameConnection::adventure_leave_question() const {
+    return strings_.format(8511, {}); // Are you sure you want to leave the adventure?
+}
+
 void GameConnection::adventure_request(std::uint32_t risk, std::uint32_t type) {
     if (!adventure_request_ready() || risk < 1 || risk > 2 || type > 4) return;
-    if (!group_.active && !raid_.active && !server_ext().solo_adventure(*this)) {
-        // EQEmu drops a request from a character in no group or raid without an answer; a server extension's
-        // solo_adventure switch lets it go out (game/server_ext.h).
-        adventure_.npc_text = "You must be in a group or raid to request an adventure."; // this client's line
+    if (const std::uint32_t refusal = adventure_request_refusal()) {
+        // 0x4209f0 refuses locally: the line becomes the window's text (0x420230, state 5) and nothing is sent.
+        adventure_.npc_text = strings_.format(refusal, {});
         return;
     }
     const auto now = session_now_ms();

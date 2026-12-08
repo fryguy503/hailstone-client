@@ -5,17 +5,21 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "assets/file_ids.h"
+#include "assets/m2/m2.h"
 #include "assets/mpq/mpq_archive_set.h"
 #include "core/path_utf8.h"
 #include "mpq/mpq_writer.h"
+#include "platform/casc_storage.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -172,6 +176,82 @@ TEST_CASE("MPQ archive set: the process's folder opens on first use and again wh
     set_mpq_folder(dir.path() / "missing");
     CHECK_FALSE(mpq_archives()); // does not open: null, logged
     set_mpq_folder({});
+}
+
+TEST_CASE("MPQ archive set: a CASC install that does not open is left out, or refused when it is all there is") {
+    CHECK(platform::casc_locale_flag("enUS") == 0x2u);
+    CHECK(platform::casc_locale_flag("DEDE") == 0x20u);
+    CHECK_FALSE(platform::casc_locale_flag("xxXX"));
+
+    test::ScratchDir dir("mpq_casc");
+    write_file(dir.path() / "models.MPQ", make_mpq({MpqTestFile{"tree.m2", mpq_bytes("tree")}}));
+    const auto not_install = dir.path() / "not-an-install"; // a folder without .build.info
+    std::filesystem::create_directories(not_install);
+    CHECK_THROWS_AS(platform::CascStorage::open(not_install), std::runtime_error);
+    CHECK_THROWS_AS(platform::CascStorage::open(not_install, {}, "xxXX"), std::runtime_error);
+
+    // Beside archives that open: left out (logged), and the archives read as before.
+    const auto set = MpqArchiveSet::open(dir.path(), {}, CascFolder{not_install, {}});
+    REQUIRE(set);
+    CHECK_FALSE(set->casc());
+    CHECK(set->read("tree.m2") == mpq_bytes("tree"));
+    CHECK_FALSE(set->read("fileid\\1.m2"));
+    CHECK_FALSE(set->in_casc("fileid\\1.m2"));
+    CHECK_FALSE(set->has_numbered(1));
+    // Alone: nothing to search, so refused.
+    CHECK_THROWS_AS(MpqArchiveSet::open({}, {}, CascFolder{not_install, {}}), std::runtime_error);
+    // The process's setting takes the install too, and a changed install opens the set again.
+    set_mpq_folder(dir.path());
+    const auto first = mpq_archives();
+    REQUIRE(first);
+    set_mpq_folder(dir.path(), {}, CascFolder{not_install, {}});
+    const auto second = mpq_archives();
+    REQUIRE(second);
+    CHECK(second != first);
+    CHECK_FALSE(second->casc());
+    set_mpq_folder({}, {}, CascFolder{not_install, {}});
+    CHECK_FALSE(mpq_archives()); // the install alone does not open: null, logged
+    set_mpq_folder({});
+}
+
+// HAILSTONE_CASC_DIR: a real local CASC install (the folder holding .build.info; HAILSTONE_CASC_PRODUCT: which of its
+// products, else the first). Without it this passes and checks nothing. A newer client's model by number
+// (HAILSTONE_CASC_FILEID, else the retail centaur's, 4036647) reads through the set from the install, with its
+// skeleton and first skin by number.
+TEST_CASE("MPQ archive set: a real CASC install's numbered model reads through the set") {
+    const char* env = std::getenv("HAILSTONE_CASC_DIR");
+    if (!env || !*env) {
+        MESSAGE("HAILSTONE_CASC_DIR is not set: skipped");
+        return;
+    }
+    const char* product = std::getenv("HAILSTONE_CASC_PRODUCT");
+    const char* id_env = std::getenv("HAILSTONE_CASC_FILEID");
+    const std::uint32_t id =
+        id_env && *id_env ? static_cast<std::uint32_t>(std::strtoul(id_env, nullptr, 10)) : 4036647u;
+    const auto set = MpqArchiveSet::open({}, {}, CascFolder{std::filesystem::path(env), product ? product : ""});
+    REQUIRE(set);
+    REQUIRE(set->casc());
+    const std::string name = file_id_name(id, "m2");
+    CAPTURE(name);
+    REQUIRE(set->has_numbered(id));
+    CHECK(set->in_casc(name));
+    std::optional<std::vector<std::byte>> bytes;
+    REQUIRE_NOTHROW(bytes = set->read(name));
+    REQUIRE(bytes);
+    REQUIRE(bytes->size() >= 4);
+    const std::string magic(reinterpret_cast<const char*>(bytes->data()), 4);
+    CHECK((magic == "MD21" || magic == "MD20"));
+    std::string error;
+    const auto m = read_m2(*bytes, &error, [&](std::uint32_t skel) { return set->read(file_id_name(skel, "skel")); });
+    REQUIRE_MESSAGE(m, error);
+    CHECK_MESSAGE(m->animation_error.empty(), m->animation_error);
+    CHECK_FALSE(m->sequences.empty());
+    std::optional<std::vector<std::byte>> skin;
+    for (const std::string& s : m2_skin_names(name, *bytes))
+        if ((skin = set->read(s))) break;
+    CHECK(skin);
+    MESSAGE(name << ": " << bytes->size() << " bytes, " << m->sequences.size() << " sequences, "
+                 << m->bones.size() << " bones");
 }
 
 // HAILSTONE_MPQ_DIR: a real archive folder (one holding Data, or the archives). Without it this passes and checks

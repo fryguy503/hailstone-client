@@ -34,6 +34,8 @@ constexpr ExtendedCommand kExtended[] = {
     {"/debug_m2_creature_change", "Draw your target as an M2 creature of a CreatureDisplayInfo row."},
     {"/debug_m2_creature_grip", "Turn the items your M2 creature target holds in its hands."},
     {"/debug_m2_item_change", "Draw an item model number as an M2 look."},
+    {"/debug_m2_spell_change", "Try a spell's M2 look, or see what it plays."},
+    {"/debug_m2_spell_play", "Play a spell's cast and landing on you and your target."},
     {"/destroy", "Destroy the item on your cursor."},
     {"/destroycursor", "Destroy a cursor item after checking its ID."},
     {"/docommand", "Run another command.", kHelpers},

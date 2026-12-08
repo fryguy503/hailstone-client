@@ -64,3 +64,39 @@ Kit records and their order are the client's (`SpellVisualRec`, `SpellVisualKitR
 a spell's look is its first SpellVisual id. A kit's effect slots go on the M2 attachments `AttachSelectKit` gives
 them (20 head, 34 chest, 19 base, 21 and 22 the left and right hand, 17 breath, 23 to 25 special 1 to 3); an
 impact's kit is the target's or caster's own, else the impact kit (`Spell_C_GetAppropriateImpactKit`).
+
+## DB2 tables (WDC5)
+
+A newer client keeps its tables as DB2 files of the WDC5 kind (`DBFilesClient\*.db2`, in a CASC install by number:
+docs/m2-models.md "A CASC install"). `assets/dbc/db2.h` reads them. The format is the community's documentation
+(wowdev.wiki, "DB2"), checked against a retail install's tables (build 12.1.7): `CreatureDisplayInfo`,
+`CreatureModelData`, `AnimationData`, `TextureFileData` and `ModelFileData` all read.
+
+- **Header** (204 bytes, little-endian): `WDC5`, a version (5), the build as 128 bytes of text, then the rows, fields,
+  record size, string block size, table hash, layout hash, lowest and highest id, locale; flags (16 bits: 0x1 sparse,
+  0x4 ids in a list) and the id field's index (16 bits); the fields with the ones not stored, the bit-packed block's
+  offset, lookup columns, the field-storage block's size, the common block's size, the pallet block's size, and
+  the sections.
+- **Section headers**, 40 bytes each: the hash of the key it is encrypted with (0: none), its offset in the file, its
+  rows, its string block's size, where variable-size records end (sparse), the id list's size in bytes, the
+  relationship block's size, offset-map entries, copy-table entries.
+- Each field's size and position (4 bytes each), then each field's **storage record** (24 bytes): its bit offset and
+  bit size in the record (16 bits each), the size of its data in the pallet or common block, its kind, and three
+  values. Kinds: 0 inline (bytes in the record; an array is several elements of the field's bits), 1 bits (unsigned),
+  2 a default (the first value) with exceptions by row id in the common block, 3 bits indexing the field's pallet,
+  4 bits indexing the field's pallet as arrays (the third value is the array's length), 5 signed bits.
+- The **pallet block** (each pallet field's values, 4 bytes each, in field order), then the **common block** (each
+  common field's id and value pairs, in field order).
+- Each **section**, at its offset: its records (record size each), its strings, its id list (4 bytes a row), its copy
+  table (new id, copied id), its offset map (sparse), its relationship block (entries, lowest and highest id, then
+  each entry's parent id and the row's index in the section).
+
+A row's id is its id-list entry, else its id field. A string field's value is an offset from where that field is
+stored, as if every section's records were one block followed by every section's strings. A copy is the copied row
+under the new id; its default-with-exceptions values are the copied row's. A section encrypted with a key not known
+reads as zeros from CascLib (`CascStorage::read_zero_filling`): its rows are left out and counted
+(`rows_left_out`); a retail `CreatureDisplayInfo` has 38 such rows of 121,994.
+
+The file says how a field is stored, not what it means: which field is which (a model's file number, a scale) is
+the caller's, by the table's layout hash. Not read: sparse tables (refused, with the reason). `mpqdump db2 NAME [N]`
+shows how a table's fields are stored and its first rows.

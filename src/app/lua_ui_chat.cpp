@@ -3289,7 +3289,7 @@ int ChatLink(lua_State* L) {
         std::size_t length = 0;
         const char* data = luaL_checklstring(L, 3, &length);
         if (const auto metadata = achievement_link_metadata(std::string_view(data, length)); metadata && h.conn)
-            h.conn->inspect_achievement_link(*metadata);
+            h.conn->inspect_achievement_link(*metadata, ImGui::GetIO().KeyShift); // the request's u8 (0x656640)
         return 0;
     }
     if (luaL_checkinteger(L, 2) == kNameLink) {
