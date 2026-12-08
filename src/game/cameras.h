@@ -79,6 +79,19 @@ CameraPose update_camera(int type, GameCamera& cam, const CameraTarget& target, 
 // Height above the feet for an unmounted view actor. The first-person crouch uses the actor's spawn height.
 float on_foot_view_height(float avatar_height, float eye_height, bool ducking_in_first_person);
 
+// First-person playback of the classic sit/stand pose. A newly viewed seated actor is already at the end of the clip.
+class SitCameraAnimation {
+public:
+    void step(std::uint64_t incarnation, std::uint8_t posture, float dt);
+    bool active() const;
+    std::optional<float> sample_time(float duration);
+
+private:
+    std::uint64_t incarnation_ = 0;
+    std::uint8_t posture_ = 0;
+    std::optional<float> elapsed_;
+};
+
 // Hailstone's camera behind the player (6, the mouse wheel's): `distance` from `eye` along `back` (a unit vector),
 // stopped where unk_EQCamera_SetPosition's sweep (radius 0.25, the zone and its objects) stops, as cameras 1..5 are.
 // It used to step the distance down by a fifth until the line behind was clear, so in a small room it jumped between

@@ -9,8 +9,10 @@
 //
 // A source's functions may be called from any thread at once (characters are dressed in the background).
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +20,7 @@
 
 #include <glm/glm.hpp>
 
+#include "assets/bone_poser.h"
 #include "assets/model.h"
 
 namespace hailstone::assets {
@@ -32,10 +35,23 @@ inline constexpr std::uint32_t kFirstTriedItemModel = 2000000000;
 // game::is_shield_model). Default: those rules decide.
 enum class HeldKind : std::uint8_t { Default, Other, Blade, Shield, Whip };
 
+// An item model's own bones, when parts of it move: held, its vertices hang from them, posed on the scene clock with
+// the character that holds it (CharacterMesh::PosedBones). Each vertex of the item's mesh (in its order) hangs from up
+// to four of `poser`'s bones by `bones` and `weights`, the bones posed in the model's own space; `place` takes that
+// space to the item's (its scale, turns and offset), as the mesh's vertices were placed.
+struct ItemBones {
+    std::shared_ptr<const BonePoser> poser;
+    std::vector<std::array<std::uint8_t, 4>> bones;
+    std::vector<glm::vec4> weights;
+    glm::mat4 place{1.0f};
+};
+
 struct ExtraItemModel {
     // In the item's own space, the grip at the origin, as the game's IT<n> models are (CharacterLibrary::item_mesh).
-    // front_ccw: its triangles wind the EQG way.
+    // front_ccw: its triangles wind the EQG way. Drawn as it is on the ground and in the item preview.
     Mesh mesh;
+    // Its moving parts' bones, for when it is held; null: it holds still.
+    std::shared_ptr<const ItemBones> bones;
 };
 
 // A glow on an item: a model (an effect, played over and over for as long as the item is shown) at a place in the
@@ -44,8 +60,8 @@ struct ItemGlow {
     std::string model;
     glm::vec3 position{0.0f};
     float scale = 1.0f;
-    // The item's own model, not a glow: only its moving parts (particles, glowing and animated layers) play, the
-    // still mesh drawing the rest; turned as the item is, by `turn`.
+    // The item's own model, not a glow: only its particles and ribbons play, its mesh drawing the rest (its moving
+    // parts posed with it: ExtraItemModel::bones); turned as the item is, by `turn`.
     bool own = false;
     glm::mat3 turn{1.0f};
 };

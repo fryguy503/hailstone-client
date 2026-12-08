@@ -440,3 +440,125 @@ TEST_CASE("nameplate canvas registry: native owners share current-frame validati
     command.kind = static_cast<CanvasCommandKind>(500);
     CHECK_FALSE(valid_canvas_command(command));
 }
+
+TEST_CASE("nameplate canvas registry: fallback claims retain indexes and skip fully claimed frames") {
+    NameplateCanvasRegistry registry;
+    auto frame = canvas_frame(3);
+    frame.candidates[2].context.target = true;
+    std::vector<NameplateCanvasSubmission> output;
+    const auto hide = [](const NameplateCanvasCandidate& candidate) {
+        NameplateCanvasModel model;
+        model.token = candidate.token;
+        model.hide = true;
+        return model;
+    };
+    int fallback_calls = 0;
+    const auto fallback = registry.add("fallback", [&](const NameplateCanvasFrame& current) {
+        ++fallback_calls;
+        CHECK(current.already_claimed.test(0));
+        CHECK_FALSE(current.already_claimed.test(1));
+        CHECK(current.already_claimed.test(2));
+        CHECK(current.candidates[1].token == "frame:1:1");
+
+        // A callback can reenter with either its own output or the caller's active vector.
+        std::vector<NameplateCanvasSubmission> nested(1);
+        registry.frame(frame, nested);
+        CHECK(nested.empty());
+        registry.frame(frame, output);
+        CHECK(output.size() == 2);
+        CHECK(current.already_claimed.test(0));
+        return std::vector{hide(current.candidates[1])};
+    }, {}, true);
+    bool cover_all = false;
+    const auto ordinary = registry.add("ordinary", [&](const NameplateCanvasFrame& current) {
+        CHECK(current.already_claimed.none());
+        auto models = std::vector{hide(current.candidates[0]), hide(current.candidates[2])};
+        if (cover_all) models.push_back(hide(current.candidates[1]));
+        return models;
+    });
+    REQUIRE(ordinary);
+    REQUIRE(fallback);
+    registry.frame(frame, output);
+    REQUIRE(output.size() == 3);
+    CHECK(output[0].owner == ordinary);
+    CHECK(output[0].candidate_index == 2);
+    CHECK(output[1].owner == ordinary);
+    CHECK(output[1].candidate_index == 0);
+    CHECK(output[2].owner == fallback);
+    CHECK(output[2].candidate_index == 1);
+    CHECK(frame.already_claimed.none());
+
+    cover_all = true;
+    registry.frame(frame, output);
+    REQUIRE(output.size() == 3);
+    CHECK(output[2].owner == ordinary);
+    CHECK(output[2].candidate_index == 1);
+    CHECK(fallback_calls == 1);
+    CHECK(frame.already_claimed.none());
+
+    registry.remove(fallback);
+    cover_all = false;
+    const auto failing = registry.add("failing", [](const NameplateCanvasFrame& current)
+        -> std::optional<std::vector<NameplateCanvasModel>> {
+        CHECK(current.already_claimed.test(2));
+        throw std::runtime_error("presentation failed");
+    }, {}, true);
+    REQUIRE(failing);
+    registry.frame(frame, output);
+    CHECK(output.size() == 2);
+    CHECK_FALSE(registry.owner_valid(failing));
+    CHECK(frame.already_claimed.none());
+
+    frame.viewport.w = 0;
+    registry.frame(frame, output);
+    CHECK(output.empty());
+}
+
+TEST_CASE("nameplate canvas registry: numeric aliases never claim a current candidate") {
+    NameplateCanvasRegistry registry;
+    auto frame = canvas_frame(3);
+    std::string_view suffix;
+    REQUIRE(registry.add("tokens", [&](const NameplateCanvasFrame& current) {
+        NameplateCanvasModel good;
+        good.hide = true;
+        good.token = current.candidates[0].token;
+        NameplateCanvasModel other;
+        other.hide = true;
+        other.token = current.candidates[1].token;
+        if (!suffix.empty()) {
+            other.token.resize(other.token.find_last_of(':') + 1);
+            other.token += suffix;
+        }
+        return std::vector{std::move(good), std::move(other)};
+    }));
+    CHECK(registry.frame(frame).size() == 2);
+    for (const auto invalid : {"01", "-1", "+1", "1extra", "3", "184467440737095516161"}) {
+        suffix = invalid;
+        CHECK(registry.frame(frame).empty());
+    }
+}
+
+TEST_CASE("nameplate canvas registry: frame-borrowed commands use the normal validation and budgets") {
+    NameplateCanvasRegistry registry;
+    std::vector<CanvasCommand> commands(2);
+    auto frame = canvas_frame();
+    REQUIRE(registry.add("borrowed", [&](const auto& current) {
+        NameplateCanvasModel model;
+        model.token = current.candidates[0].token;
+        model.bounds = {-20, -10, 40, 10};
+        model.frame_commands = commands;
+        return std::vector{std::move(model)};
+    }));
+    {
+        const auto borrowed = registry.frame(frame);
+        REQUIRE(borrowed.size() == 1);
+        CHECK(borrowed[0].model.commands.empty());
+        CHECK(borrowed[0].model.drawing_commands().size() == commands.size());
+        CHECK(borrowed[0].model.drawing_commands().data() == commands.data());
+        CHECK(canvas_model_vertices(borrowed[0].model) == 8);
+    }
+    commands[0].x = std::numeric_limits<float>::quiet_NaN();
+    CHECK(registry.frame(frame).empty());
+    commands.assign(kCanvasMaxCommands + 1, {});
+    CHECK(registry.frame(frame).empty());
+}

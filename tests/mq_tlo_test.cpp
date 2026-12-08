@@ -690,6 +690,11 @@ TEST_CASE("TLO: Group, items, Zone and the rest") {
     CHECK(f.p("${Hailstone.BuildDate}") == date);
     CHECK(f.p("${MacroQuest.Version}") == release_version());
     CHECK(f.p("${Hailstone.Version}") == release_version());
+    CHECK(f.p("${Hailstone.NativeNameplateManager}") == "TRUE");
+    mq::Context startup;
+    startup.registry = &f.reg;
+    CHECK(mq::parse_macro_data(startup, "${Hailstone.NativeNameplateManager}") == "TRUE");
+    CHECK(mq::parse_macro_data(startup, "${MacroQuest.NativeNameplateManager}") == "NULL");
     CHECK(f.p("${Int[7.9]} ${Float[2].Deci} ${Bool[0]} ${Bool[yes]}") == "7 2.0 FALSE TRUE");
     // No whole number for NaN, an infinity or one past int64 (the cast would be undefined); in range is cut as before.
     CHECK(f.p("${Int[nan]} ${Int[inf]} ${Int[-inf]} ${Int[1e300]} ${Int[-1e300]}") == "NULL NULL NULL NULL NULL");

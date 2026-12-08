@@ -3,6 +3,7 @@
 #include "app/client_app_internal.h"
 #include "app/nameplate_layer.h"
 #include "app/nameplate_canvas_context.h"
+#include "app/nameplate_manager_observation.h"
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
@@ -113,6 +114,17 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
                         far_plane, seconds);
     auto* canvas_registry = automation_ ? &automation_->nameplates() : nullptr;
+    const auto enabled = [this] { return conn_ && ui_host_.nameplate_settings.enabled(); };
+    if (canvas_registry && enabled() &&
+        (native_nameplate_registry_.lock() != canvas_registry->lifetime().lock() ||
+         !canvas_registry->owner_valid(native_nameplate_owner_))) {
+        native_nameplate_registry_ = canvas_registry->lifetime();
+        native_nameplate_owner_ = canvas_registry->add("client:nameplates", [this, canvas_registry](const auto& candidates) {
+            const auto& settings = ui_host_.nameplate_settings.settings();
+            return native_nameplates_.draw_frame(*canvas_registry, candidates, settings, conn_->in_combat(), ui::ui_font_revision(),
+                [&](const auto& plate) { return nameplates::observe(*conn_, target_plate_through_walls_, settings, plate); });
+        }, enabled, true);
+    }
     const bool canvas_active = canvas_registry && !canvas_registry->empty() && plate_layer_->supports_canvas();
     NameplateCanvasPaintStyle canvas_style;
     if (canvas_active) {
@@ -252,19 +264,21 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             plate.color = IM_COL32((*rgb >> 16) & 0xff, (*rgb >> 8) & 0xff, *rgb & 0xff, 255);
         entry.id = id;
         entry.head = head;
+        entry.distance = head_distance;
         ++plate_count_;
     }
     if (canvas_active) {
-        game::NameplateCanvasFrame canvas_frame;
-        canvas_frame.now_ms = static_cast<double>(net::GameConnection::now_ms());
+        auto& canvas_frame = plate_canvas_frame_;
+        const auto now_ms = net::GameConnection::now_ms();
+        canvas_frame.now_ms = static_cast<double>(now_ms);
         canvas_frame.dt_ms = static_cast<double>(dt) * 1000.0;
         canvas_frame.font_size = ui::plate_font_size();
         if (canvas_frame.font_size <= 0.0f)
             canvas_frame.font_size = canvas_style.font ? canvas_style.font->LegacySize : ImGui::GetFontSize();
         canvas_frame.viewport = {view_area_.x, view_area_.y, view_area_.w, view_area_.h};
-        std::vector<std::size_t> candidates;
-        candidates.reserve(plate_count_);
-        for (std::size_t i = 0; i < plate_count_; ++i) candidates.push_back(i);
+        auto& candidates = plate_canvas_order_;
+        candidates.resize(plate_count_);
+        for (std::size_t i = 0; i < plate_count_; ++i) candidates[i] = i;
         const auto priority = [&](std::size_t a, std::size_t b) {
             const auto& left = plates_[a]; const auto& right = plates_[b];
             if (left.plate.target != right.plate.target) return left.plate.target;
@@ -272,26 +286,27 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             return left.id < right.id;
         };
         const auto count = std::min(candidates.size(), game::kCanvasMaxCandidates);
-        std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(count), candidates.end(), priority);
+        if (count == candidates.size()) std::sort(candidates.begin(), candidates.end(), priority);
+        else std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(count), candidates.end(), priority);
         candidates.resize(count);
-        canvas_frame.candidates.reserve(count);
-        std::vector<std::size_t> frame_entries;
+        canvas_frame.candidates.resize(count);
+        auto& frame_entries = plate_canvas_entries_;
+        frame_entries.clear();
         frame_entries.reserve(count);
         for (const auto index : candidates) {
             const auto& entry = plates_[index];
             const auto spawn = world.spawns.find(entry.id);
             if (spawn == world.spawns.end()) continue;
-            game::NameplateCanvasCandidate candidate;
+            auto& candidate = canvas_frame.candidates[frame_entries.size()];
             candidate.x = entry.plate.pos.x; candidate.y = entry.plate.pos.y;
             candidate.depth = entry.plate.depth; candidate.native_scale = entry.plate.scale;
-            fill_nameplate_canvas_candidate(candidate, *conn_, spawn->second, entry.plate.name,
-                                            glm::distance(entry.head, camera_.position));
+            fill_nameplate_canvas_candidate(candidate, *conn_, spawn->second, entry.plate.name, entry.distance, now_ms);
             // The stock guild tag and NPC description/owner are mutually exclusive second lines.
             if (!entry.plate.lines.empty()) candidate.context.secondary_caption = entry.plate.lines.front();
-            canvas_frame.candidates.push_back(std::move(candidate));
             frame_entries.push_back(index);
         }
-        canvas_registry->set_measure([canvas_style](std::string_view text, float size, int font) {
+        canvas_frame.candidates.resize(frame_entries.size());
+        canvas_registry->set_measure([&canvas_style](std::string_view text, float size, int font) {
             return measure_nameplate_canvas_text(text, size, font, canvas_style);
         });
         canvas_registry->set_icon([this](std::uint32_t icon) -> std::optional<game::CanvasImage> {
@@ -302,11 +317,14 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         });
         const auto connection = conn_.get();
         const auto serial = world.spawn_set_serial;
-        auto submissions = canvas_registry->frame(canvas_frame);
+        const bool native_owner_here = native_nameplate_registry_.lock() == canvas_registry->lifetime().lock();
+        auto& submissions = plate_canvas_submissions_;
+        canvas_registry->frame(canvas_frame, submissions);
         canvas_registry->set_measure({});
         canvas_registry->set_icon({});
         // A callback can close its session. Never use candidates from a retired connection or entity set.
         if (conn_.get() != connection || !conn_ || conn_->world().spawn_set_serial != serial) {
+            submissions.clear();
             plate_count_ = 0;
             dl->PopClipRect();
             return;
@@ -315,45 +333,44 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             if (submission.candidate_index >= frame_entries.size() || !canvas_registry->owner_valid(submission.owner)) continue;
             auto& entry = plates_[frame_entries[submission.candidate_index]];
             entry.canvas_owner = submission.owner;
-            entry.plate.through_walls = submission.model.through_walls;
+            entry.plate.through_walls = submission.model.through_walls ||
+                (native_owner_here && submission.owner == native_nameplate_owner_ && entry.plate.through_walls);
             entry.plate.canvas = std::move(submission.model);
         }
-        std::size_t shown = 0;
-        for (std::size_t i = 0; i < plate_count_; ++i) {
-            if (plates_[i].plate.canvas && plates_[i].plate.canvas->hide) continue;
-            if (shown != i) plates_[shown] = std::move(plates_[i]);
-            ++shown;
-        }
-        plate_count_ = shown;
+        submissions.clear();
     }
     // Hailstone (game/nameplate_overlap.h): the nearer name is drawn over the farther, and a name a nearer one covers
     // fades toward a tenth of its alpha, smoothly (tau 0.3 s). The target stays at full alpha at its projected head.
     plate_boxes_.clear();
+    plate_box_entries_.clear();
     for (std::size_t i = 0; i < plate_count_; ++i) {
         NameplateText& p = plates_[i].plate;
+        if (p.canvas && p.canvas->hide) continue;
         const glm::vec2 size = plate_layer_->size_of(p);
         // Hailstone: the plate's bottom edge at the head, so a larger name (or more lines) grows upward, off the head.
         if (!p.canvas) p.pos.y -= size.y;
         const auto bounds = plate_layer_->bounds_of(p, size); // measured once a plate (the hit bounds below reuse it)
         plate_boxes_.push_back({bounds.x, bounds.y, bounds.z, bounds.w, p.depth, p.target});
+        plate_box_entries_.push_back(i);
     }
     if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_);
     else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     game::plate_draw_order(plate_boxes_, plate_order_);
-    for (std::size_t i = 0; i < plate_count_; ++i)
-        plates_[i].plate.alpha = plate_fade_.step(plates_[i].id, plate_alpha_[i], dt, plates_[i].plate.target);
+    for (std::size_t i = 0; i < plate_box_entries_.size(); ++i) {
+        auto& entry = plates_[plate_box_entries_[i]];
+        entry.plate.alpha = plate_fade_.step(entry.id, plate_alpha_[i], dt, entry.plate.target);
+    }
     plate_fade_.end_frame();
     for (std::size_t i : plate_order_) {
-        const auto& entry = plates_[i];
+        const auto& entry = plates_[plate_box_entries_[i]];
         const auto& plate = entry.plate;
         if (!plate_layer_->draw(plate)) continue;
-        const bool visible_canvas = plate.canvas && std::any_of(plate.canvas->commands.begin(), plate.canvas->commands.end(),
+        const bool visible_canvas = plate.canvas && plate.canvas->clickable && std::ranges::any_of(plate.canvas->drawing_commands(),
             [&](const game::CanvasCommand& command) {
                 const float alpha = command.kind == game::CanvasCommandKind::Gradient ? std::max(command.alpha, command.alpha2) : command.alpha;
                 return alpha * plate.alpha > 0.05f;
             });
-        if (visible_canvas && plate.canvas->clickable &&
-            canvas_registry && canvas_registry->owner_valid(entry.canvas_owner) && plate_hits_.size() < 1024) {
+        if (visible_canvas && canvas_registry && canvas_registry->owner_valid(entry.canvas_owner) && plate_hits_.size() < 1024) {
             const game::PlateBox& box = plate_boxes_[i];
             glm::vec4 bounds(box.x0, box.y0, box.x1, box.y1);
             bounds.x = std::max(bounds.x, view_area_.x); bounds.y = std::max(bounds.y, view_area_.y);
@@ -363,6 +380,10 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
                 plate_hits_.push_back({entry.id, bounds, entry.head, plate.through_walls, plate.depth,
                                        entry.canvas_owner, spawn->second.incarnation});
         }
+    }
+    // The native renderer lends its command storage for one draw. Hits keep just bounds and spawn identity.
+    if (canvas_active) {
+        for (std::size_t i = 0; i < plate_count_; ++i) plates_[i].plate.canvas.reset();
     }
     plate_hit_connection_ = conn_.get();
     plate_hit_serial_ = world.spawn_set_serial;

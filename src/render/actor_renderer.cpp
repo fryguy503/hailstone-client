@@ -1086,10 +1086,15 @@ void ActorRenderer::pose_instances(std::span<const ActorDraw> actors, std::span<
             const ActorDraw& a = actors[job.actor];
             pose_bones(a, local, previous, world);
             a.model->skin(world);
-            if (!job.mesh->append_skin_bones(world) || world.size() != job.count ||
-                std::size_t{job.first} + job.count > bones.size())
-                continue;
             const glm::mat4 instance = instance_matrix(a);
+            // A held item's own moving parts on the scene clock, its billboards facing the camera.
+            assets::CharacterMesh::PoseClock clock;
+            clock.time_ms = a.global_ms;
+            clock.camera_view = a.camera_view ? &*a.camera_view : nullptr;
+            clock.instance = instance;
+            if (!job.mesh->append_skin_bones(world, job.mesh->posed.empty() ? nullptr : &clock) ||
+                world.size() != job.count || std::size_t{job.first} + job.count > bones.size())
+                continue;
             glm::mat4* out = bones.data() + job.first;
             for (std::size_t b = 0; b < world.size(); ++b) out[b] = instance * world[b];
             job.posed = true;

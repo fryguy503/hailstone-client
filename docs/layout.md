@@ -120,7 +120,7 @@ hailstone/
                              each other by them (docs/plugins.md "Actors"). The .lock is held while the client
                              runs; a pair whose lock no one holds (a crash) is removed by the next client to see it
   addons/                    the add-on manager's (docs/addons.md): installed.txt (each add-on installed from GitHub,
-                             its source, version, accepted capabilities, key and files) and its copy
+                             its source, version, accepted capabilities, key, files and any declined removal reason's hash) and its copy
                              installed.bak.txt, its downloads, an
                              install's journal and the add-on index (index.txt); the add-ons themselves go in
                              scripts/lua/<name>/ and plugins/<name>/
@@ -803,6 +803,7 @@ files are in `servers/<profile>/characters/<world>/<name>/` (`core/character_fil
 | `IgnoreList.txt` | the mail ignore list (the address book's Ignore button), the same format |
 | `GuildNotes.txt` | the guild window's personal notes ("%08X %s %s" lines) |
 | `chat.ini` | chat filters and user colours |
+| `nameplates.txt` | Applied nameplate layout and named profiles. A fresh character has Classic configured with custom plates off. If this file is absent, Hailstone checks the character's Crest settings. |
 | `options.ini` | the game options (Options window, /hidecorpses, /lootnodrop, /trackplayers, /log ...) |
 | `<name>_<character>_<server>.txt` | the chat log (/log; `eqlog` unless named), named as the original names it so log parsers read the player and the server from the name. `<server>` is the server's short name (`__ServerName`), from the world's OP_LogServer before a character is chosen, so a session writes one file; Hailstone uses the login's server name when the server sent none. Hailstone: written by a thread of its own, not the frame; a line after a quiet second goes out at once, the lines after it together a second later, so a parser reading the file is at most a second behind (the original writes and flushes each line). A plugin's or a script's own lines (`print`, `/echo`, `WriteChatf`) are not in it. Kept open while logging; `/log off` closes it once its lines are out |
 
@@ -812,6 +813,12 @@ The blocked buff lists in `hotbuttons.ini` are `[BlockedSpells]` `BlockedSpellID
 The asset folder's `defaults.ini`, `eqclient.ini` and `UI_<name>_<server>.ini` are read as defaults under these files
 and never written; so are its `userdata/AddressBook.txt` and `userdata/IgnoreList.txt`, the books a character starts
 from when it has none.
+
+For nameplates the first existing store takes precedence. Hailstone checks `nameplates.txt`, then the same
+character's `plugin-config/crest/crest-settings.txt`, then the archived Lua Crest file under
+`scripts/config/crest/crest/characters/` in the client data folder. The archived filename and parent directory
+encode the exact character name and login world's host and name as hex. Hailstone reads the Lua file as saved table
+data. Applying or editing named profiles saves `nameplates.txt` and leaves both Crest files intact.
 
 #### Character settings import
 

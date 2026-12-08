@@ -357,8 +357,8 @@ TEST_CASE("build_item_display: Spell Slot Details adds a proc's rate and level a
     net::Item item;
     item.id = 5001;
     item.name = "Blade of Embers";
-    item.damage = 20;
-    item.delay = 30;
+    item.damage = 82;
+    item.delay = 25;
     auto& proc = item.effects[net::kEffectProc];
     proc.effect = -1; // masked: shown by its name
     proc.name = "Flame Lick";
@@ -369,7 +369,11 @@ TEST_CASE("build_item_display: Spell Slot Details adds a proc's rate and level a
     CHECK(text.find("Proc Rate: +50%<BR>") != std::string::npos);
     CHECK(game::build_item_display(item, ctx).description.find("<C \"#FF0000\">Proc Required Level: 60</C><BR>") !=
           std::string::npos); // above the player: red, not teal
-    CHECK(text.find("Delay/Damage Ratio: 1.50<BR>") != std::string::npos);
+    CHECK(text.find("Damage/Delay Ratio: 3.28<BR>") != std::string::npos);
+
+    item.delay = 0;
+    CHECK(game::build_item_display(item, ctx).description.find("Damage/Delay Ratio") == std::string::npos);
+    item.delay = 25;
 
     ctx.player_level = 60;
     proc.extra[4] = static_cast<std::uint32_t>(-20); // a signed modifier: less often

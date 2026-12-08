@@ -59,6 +59,31 @@ class ZipNameTests(unittest.TestCase):
 
 
 class PackageContentTests(unittest.TestCase):
+    def test_make_addon_writes_an_optional_removal_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = Path(tmp) / "src", Path(tmp) / "out"
+            src.mkdir()
+            (src / "init.lua").write_text("print('hi')\n")
+            args = ("--name", "demo", "--kind", "script", "--version", "1.0.0", "--caps", "read",
+                    *NO_TLO_DEPENDENCIES, "--dir", src, "--out", out)
+            for invalid in ("", " \t ", "two\nlines", "bad\x7f", "\u00e9" * 101):
+                with self.subTest(reason=invalid):
+                    result = run("make_addon.py", *args, "--removal-reason", invalid)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--removal-reason", result.stderr)
+                    self.assertFalse(out.exists())
+            manifest_path = out / "hailstone-addon.txt"
+            result = run("make_addon.py", *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("removal_reason", manifest_path.read_text(encoding="utf-8"))
+
+            reason = "Addon integrated into client natively."
+            result = run("make_addon.py", *args, "--removal-reason", f"  {reason}  ")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = manifest_path.read_text(encoding="utf-8")
+            self.assertIn(f"removal_reason {reason}\n", manifest)
+            self.assertIn("package any ", manifest)
+
     def test_make_addon_validates_optional_tlo_declarations_for_scripts_and_plugins(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, lib, out = Path(tmp) / "src", Path(tmp) / "lib", Path(tmp) / "out"

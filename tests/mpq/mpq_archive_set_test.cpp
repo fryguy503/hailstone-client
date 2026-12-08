@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "assets/file_ids.h"
 #include "assets/mpq/mpq_archive_set.h"
 #include "core/path_utf8.h"
 #include "mpq/mpq_writer.h"
@@ -101,6 +102,59 @@ TEST_CASE("MPQ archive set: a name reads from the first archive that has it; a d
     write_file(empty.path() / "junk.MPQ", mpq_bytes("junk"));
     CHECK_THROWS(MpqArchiveSet::open(empty.path()));
     CHECK_THROWS(MpqArchiveSet::open(empty.path() / "missing"));
+}
+
+TEST_CASE("MPQ archive set: a file named by number (fileid\\<n>.<ext>) is the one listed as that number") {
+    // The names a chunked model gives its files (assets/file_ids.h).
+    CHECK(file_id_name(775194, "blp") == "fileid\\775194.blp");
+    CHECK(file_id_of("fileid\\775194.blp") == 775194u);
+    CHECK(file_id_of("FileID/12.skin") == 12u);
+    CHECK_FALSE(file_id_of("fileid\\x\\12.skin"));
+    CHECK_FALSE(file_id_of("fileid\\12a.skin"));
+    CHECK_FALSE(file_id_of("World\\12.blp"));
+    CHECK_FALSE(file_id_of("fileid\\4294967296.blp")); // past 32 bits
+    CHECK(file_name_number("Cache\\build-1\\2\\916542.bin") == 916542u);
+    CHECK_FALSE(file_name_number("Cache\\Tree01.blp"));
+
+    // A listfile kept apart from the archives (tools/m2races --listfile): a number, ';', a name.
+    const auto e = listfile_entry("4036659;creature/centaur2_male/centaur2_male_body_1.blp\r");
+    REQUIRE(e);
+    CHECK(e->first == 4036659u);
+    CHECK(e->second == "creature/centaur2_male/centaur2_male_body_1.blp");
+    CHECK_FALSE(listfile_entry(""));
+    CHECK_FALSE(listfile_entry("id;name"));
+    CHECK_FALSE(listfile_entry("12;"));
+    CHECK_FALSE(listfile_entry("a/12;x.blp"));
+    CHECK(name_folder("creature/Centaur2_Male/x.blp") == "creature\\centaur2_male");
+    CHECK(name_folder("Creature\\centaur2_male\\x.m2") == "creature\\centaur2_male");
+    CHECK(name_folder("x.blp").empty());
+
+    test::ScratchDir dir("mpq_numbered");
+    const auto data = dir.path() / "Data";
+    write_file(data / "patch-A.MPQ", make_mpq({{"Cache\\build-1\\2\\916542.bin", mpq_bytes("a skin")},
+                                               {"Cache\\build-1\\2\\775194.bin", mpq_bytes("a texture")},
+                                               {"World\\Tree.blp", mpq_bytes("a named texture")}}));
+    MpqTestFile hidden{"Gone\\775194.blp"};
+    hidden.delete_marker = true;
+    write_file(data / "patch-B.MPQ", make_mpq({{"Other\\916542.skin", mpq_bytes("the patch's skin")}, hidden}));
+    const auto set = MpqArchiveSet::open(dir.path());
+    REQUIRE(set);
+    CHECK(set->read("fileid\\775194.blp") == mpq_bytes("a texture"));
+    // Listed by both: the first in listed_names' order (sorted by name).
+    CHECK(set->numbered_name(916542) == "Cache\\build-1\\2\\916542.bin");
+    CHECK(set->read("FILEID/916542.skin") == mpq_bytes("a skin"));
+    REQUIRE(set->source("fileid\\916542.skin"));
+    CHECK(set->source("fileid\\916542.skin")->name == "patch-A.MPQ");
+    CHECK_FALSE(set->read("fileid\\1.blp"));
+    CHECK_FALSE(set->numbered_name(1));
+    CHECK(set->read("World\\Tree.blp") == mpq_bytes("a named texture"));
+    // Another name whose file name is a number, as a modified client's tables give them: the same file. A delete
+    // marker of that name still hides it; a name that is not a number is not looked for by one.
+    CHECK(set->read("retail\\ethereal\\775194.m2") == mpq_bytes("a texture"));
+    REQUIRE(set->source("retail\\ethereal\\775194.m2"));
+    CHECK_FALSE(set->read("Gone\\775194.blp"));
+    CHECK_FALSE(set->source("Gone\\775194.blp"));
+    CHECK_FALSE(set->read("retail\\ethereal\\a775194.m2"));
 }
 
 TEST_CASE("MPQ archive set: the process's folder opens on first use and again when it changes") {

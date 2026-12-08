@@ -85,6 +85,44 @@ TEST_CASE("Appearance integration: spawn and wear records retain all five words 
     CHECK(decoded->armor[0].unknown1 == 101); // untouched slots survive too
 }
 
+TEST_CASE("Appearance integration: local Hero's Forge wear updates keep the complete armor record") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto chest = make_item(1001, "Forge chest", net::kSlotChest);
+    chest.equip_slots = 1u << net::kSlotChest;
+    chest.material = 3;
+    chest.material_unknown1 = 5;
+    chest.elite_material = 7;
+    chest.heros_forge_model = 2001;
+    chest.material_unknown2 = 2;
+    chest.color = 0xff112233u;
+
+    const auto check = [&](std::uint32_t hero) {
+        const auto& worn = rig.conn.world().player()->appearance;
+        CHECK(worn.material[game::kSlotChest] == chest.material);
+        CHECK(worn.material_variation[game::kSlotChest] == chest.material_unknown1);
+        CHECK(worn.elite_material[game::kSlotChest] == chest.elite_material);
+        CHECK(worn.hero_forge[game::kSlotChest] == hero);
+        CHECK(worn.new_armor_type[game::kSlotChest] == chest.material_unknown2);
+        CHECK(worn.tint[game::kSlotChest] == chest.color);
+    };
+    rig.conn.receive_zone_packet_for_test(net::encode_item_packet(false, {net::kItemPacketTrade, chest}));
+    check(2001);
+
+    chest.ornament_hero_model = 10801;
+    rig.conn.receive_zone_packet_for_test(net::encode_item_packet(false, {net::kItemPacketTrade, chest}));
+    check(10801);
+
+    rig.conn.click_slot(net::ItemSlot::possessions(net::kSlotChest));
+    const auto& cleared = rig.conn.world().player()->appearance;
+    CHECK(cleared.material[game::kSlotChest] == 0);
+    CHECK(cleared.material_variation[game::kSlotChest] == 0);
+    CHECK(cleared.elite_material[game::kSlotChest] == 0);
+    CHECK(cleared.hero_forge[game::kSlotChest] == 0);
+    CHECK(cleared.new_armor_type[game::kSlotChest] == 0);
+    CHECK(cleared.tint[game::kSlotChest] == 0);
+}
+
 TEST_CASE("Appearance filter: ApplyNewArmorFilter's bits by kind and membership") {
     using game::new_armor_bits;
     CHECK(new_armor_bits(1, false, false, false) == 0x10);

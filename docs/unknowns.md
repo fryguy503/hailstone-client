@@ -1198,12 +1198,12 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Modern Hero's Forge.** `player`
   - Uses an armour-specific alias resolver and native normal/environment maps in modern lighting.
   - Need original-client comparison: fits across every race/gender, animation, preview and illusion/equipment transition.
+  - Some matching Forge shoulders and bracers intersect in the supplied meshes or in bent-arm poses. Compare visible
+    seams against the original client before changing the shared bone fitting or adding more set-specific corrections.
   - Unverified: EQGL v1/v2 scalar tails, and parameters supplied only by native shader defaults.
   - Layer overrides require matching properties in the base mesh.
   - A layer row whose base mesh is missing (a mixed install) is not followed: the piece keeps its direct model, plainly
     lit. What the live client shows then is not traced.
-  - The fifth armour word is kept, but explicit nonzero values are not substituted for primary Material in the dressing
-    rules. Settle that with a native comparison before changing robe visibility.
 - **Incomplete layer catalogs.** `player`
   - Some installed layer catalogs are incomplete: a black robe mapping can request `GENERIC_CLOTH_ROBE_BLACK` while the
     available modern layer is `GENERIC_ROBE_BLACK`.
@@ -1794,6 +1794,32 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
 
 ## M2 models (the M2 models extension, docs/m2-models.md)
 
+- **A chunked M2's newer emitter fields.** `player` (`assets/m2/m2.cpp` read_particles, docs/formats/m2.md "Particles")
+  - Unknown: what the 16 bytes after an emitter's first 476 do (from version 272); where a compressed gravity's
+    sideways part should pull (flag 0x800000); and what the second and third textures of a packed texture field
+    (flag 0x10000000) add. No reference client reads these.
+  - Now: the 16 bytes are not read; the gravity is its pull down alone (the direction's z times its strength); the
+    first texture is drawn. A modified client's loader of these models does the same with gravity and textures.
+  - Settle: emitters of the newer kind compared, side by side, with a viewer that draws them as their own client does.
+- **A chunked M2's bone files and names by listfile.** `player` (`assets/m2/m2.cpp`, docs/formats/m2.md "Chunked")
+  - Unknown: nothing about the format; not done yet. `BFID` names `.bone` files (none of them in the folder checked).
+  - Now: `BFID` bone files are not read; a loose folder's files named by their path are found only for skins
+    (`<name>00.skin`), not textures.
+  - Settle: a folder with `.bone` files, then a listfile for loose files named by path.
+- **How a shared skeleton merges its parent's.** `player` (`assets/m2/m2.cpp` merge_parent, docs/formats/m2.md
+  "Shared skeletons")
+  - Unknown: how the client merges a `.skel` file with its parent (`SKPD`): which sequence an inherited alias of a
+    sequence the child has plays, and what a track whose child and parent keys differ in interpolation does.
+  - Now: the child's sequences first, then the parent's it has not; an inherited alias of a sequence the child has
+    plays the child's; keys of another interpolation than the child's are not taken (that track at rest there).
+  - Settle: a child skeleton's inherited animations watched in the client, beside the same model here.
+- **A version 274 sequence's blend-out time.** `player` (`assets/m2/m2.cpp` read_animation)
+  - Unknown: how the out time (the high 16 bits of the old blend time) is used; 7 of 7,773 sequences checked have
+    one.
+  - Now: the in time is the blend time, used as version 264's is (the new sequence's, as it starts); the out time is
+    not read.
+  - Settle: a blend between two such sequences watched in a viewer that draws them as their own client does.
+
 - **An M2's size in a zone.** `player` (`assets/m2/m2_models.h`)
   - Unknown: what scale makes a reference data folder's model the size of the zone's own objects. Its models are in
     yards; its trees at scale 3 stand well over qeynos2's.
@@ -1825,6 +1851,13 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - Now: only the keys from the last one out of order on are kept. In the patch archives checked, such tracks start
     with a few junk keys and then run in order; the base reference data folder has none.
   - Settle: such a model watched in the client, if the difference shows.
+- **An M2 .anim file made for another model.** `player` (`assets/m2/m2.cpp` read_m2_anim, `m2.h` kM2MaxAnimKey)
+  - Unknown: what the client does with an `.anim` file whose bone keys fit it but read as nonsense (1e38, NaN): one
+    archive's model with an earlier archive's `.anim` files. 708 such files in one folder of 59 patch archives.
+  - Now: a bone key that is not finite or past 1e16 refuses the file, leaving its sequence at rest. A reference data
+    folder's `.anim` keys reach about 16 and its models' own 2.7e12; the mismatched files' smallest largest key is
+    3.3e20. Keys in the model itself are not checked.
+  - Settle: such a model watched in the client; a real `.anim` with keys past 1e16 would mean raising the limit.
 - **An M2 sequence's bounds.** `player` (`assets/m2/m2.cpp` m2_pose)
   - Unknown: why about 2% of a reference data folder's poses (8,296 of 353,636) put a vertex outside the box the file
     gives their sequence. The worst stay out through the whole sequence, so they are likely props and geosets the

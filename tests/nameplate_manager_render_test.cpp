@@ -1,0 +1,332 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <memory>
+#include <string_view>
+
+#include "app/nameplate_canvas_context.h"
+#include "app/nameplate_manager_observation.h"
+#include "app/nameplate_manager_render.h"
+#include "app/nameplate_manager_settings.h"
+#include "mq_test_world.h"
+
+namespace {
+using namespace hailstone;
+
+struct Nameplates {
+    app::nameplates::Settings settings;
+    app::nameplates::Renderer renderer;
+    game::NameplateCanvasRegistry registry;
+    game::NameplateCanvasFrame frame;
+
+    Nameplates() {
+        frame.viewport = {0, 0, 1000, 700};
+        frame.font_size = 14;
+        frame.now_ms = 100;
+        frame.dt_ms = 16;
+        registry.set_measure([](std::string_view text, float size, int) {
+            const auto width = static_cast<float>(text.size()) * size / 2;
+            return game::CanvasTextMetrics{width, size, 0, 0, width, size};
+        });
+        registry.add("managed", [this](const auto& canvas) {
+            return renderer.draw(registry, canvas, settings, true);
+        }, {}, true);
+    }
+
+    void add(std::uint32_t id, std::string_view name, bool target = false) {
+        auto& actor = frame.candidates.emplace_back();
+        actor.spawn.id = id;
+        actor.spawn.incarnation = 3;
+        actor.spawn.name = name;
+        actor.spawn.npc = true;
+        actor.context.name = name;
+        actor.context.target = target;
+        actor.context.distance = 25;
+        actor.x = 170.0f * static_cast<float>(id);
+        actor.y = 350;
+        actor.depth = 30;
+    }
+};
+
+bool text_in(const game::NameplateCanvasModel& model, std::string_view text) {
+    return std::any_of(model.commands.begin(), model.commands.end(), [&](const auto& command) {
+        return command.kind == game::CanvasCommandKind::Text && command.text == text;
+    });
+}
+
+TEST_CASE("managed nameplates fill unclaimed plates after an add-on registered later") {
+    Nameplates fixture;
+    fixture.add(1, "Guard");
+    fixture.add(2, "Scout");
+    REQUIRE(fixture.settings.set("enabled", true));
+    const auto addon = fixture.registry.add("other", [](const auto& frame) {
+        game::NameplateCanvasModel model;
+        model.token = frame.candidates[0].token;
+        model.hide = true;
+        return std::vector{std::move(model)};
+    });
+    const auto submissions = fixture.registry.frame(fixture.frame);
+    REQUIRE(submissions.size() == 2);
+    CHECK(submissions[0].owner == addon);
+    CHECK(submissions[0].model.hide);
+    CHECK(submissions[1].owner != addon);
+    CHECK(text_in(submissions[1].model, "Scout"));
+}
+
+TEST_CASE("managed nameplate renderer leaves stock names alone until enabled") {
+    Nameplates fixture;
+    fixture.add(1, "Living sentry", true);
+    fixture.frame.candidates.back().context.hp_percent = 0;
+    CHECK(fixture.registry.frame(fixture.frame).empty());
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set("clickable", false));
+    const auto submissions = fixture.registry.frame(fixture.frame);
+    REQUIRE(submissions.size() == 1);
+    const auto& model = submissions.front().model;
+    CHECK(game::valid_canvas_model(model));
+    CHECK(text_in(model, "Living sentry"));
+    CHECK(text_in(model, "0%"));
+    CHECK_FALSE(model.hide);
+    CHECK_FALSE(model.clickable);
+    CHECK_FALSE(model.through_walls);
+    CHECK(model.bounds.y < 0);
+    CHECK(model.bounds.h > 0);
+
+    fixture.frame.candidates.back().context.hp_percent.reset();
+    const auto unknown = fixture.registry.frame(fixture.frame);
+    REQUIRE(unknown.size() == 1);
+    CHECK(text_in(unknown.front().model, "Living sentry"));
+    CHECK_FALSE(text_in(unknown.front().model, "0%"));
+    CHECK(unknown.front().model.bounds.h < model.bounds.h);
+}
+
+TEST_CASE("managed nameplate renderer respects target exception and independent plate-type visibility") {
+    Nameplates fixture;
+    fixture.add(1, "Warder");
+    fixture.frame.candidates.back().spawn.owner = 30;
+    fixture.frame.candidates.back().context.hp_percent = 100;
+    fixture.add(2, "Full target", true);
+    fixture.frame.candidates.back().context.hp_percent = 100;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set("injured_only", true));
+    const auto injured = fixture.registry.frame(fixture.frame);
+    REQUIRE(injured.size() == 2);
+    CHECK(injured[0].candidate_index == 1);
+    CHECK(text_in(injured[0].model, "100%"));
+    CHECK(injured[1].candidate_index == 0);
+    CHECK(injured[1].model.hide);
+
+    REQUIRE(fixture.settings.set("injured_only", false));
+    REQUIRE(fixture.settings.set("show_npcs", false));
+    const auto pets = fixture.registry.frame(fixture.frame);
+    REQUIRE(pets.size() == 2);
+    CHECK(pets[0].model.hide);
+    CHECK_FALSE(pets[1].model.hide);
+    CHECK(text_in(pets[1].model, "Warder"));
+}
+
+TEST_CASE("managed nameplate renderer lays out the measured cast clock and pet header separately") {
+    Nameplates fixture;
+    fixture.add(1, "Casting sentry", true);
+    fixture.frame.candidates.back().context.hp_percent = 64;
+    fixture.frame.candidates.back().context.casting = game::CanvasCast{10, "Rockfall", 600, 2400};
+    fixture.add(2, "Warder");
+    fixture.frame.candidates.back().spawn.owner = 30;
+    fixture.frame.candidates.back().context.hp_percent = 76;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set_text("plate_layout", "clock"));
+    REQUIRE(fixture.settings.set("pet_override", true));
+    REQUIRE(fixture.settings.set_text("pet_plate_layout", "warder"));
+    const auto models = fixture.registry.frame(fixture.frame);
+    REQUIRE(models.size() == 2);
+    CHECK(text_in(models[0].model, "Rockfall"));
+    CHECK(text_in(models[0].model, "1.8s"));
+    CHECK_FALSE(text_in(models[0].model, "Rockfall 1.8s"));
+    CHECK(text_in(models[1].model, "PET"));
+    CHECK(text_in(models[1].model, "76%"));
+    CHECK_FALSE(text_in(models[1].model, "Rockfall"));
+
+    const auto& pet = models[1].model;
+    const auto find = [&](auto matches) {
+        return std::find_if(pet.commands.begin(), pet.commands.end(), matches);
+    };
+    const auto shell = find([](const auto& c) {
+        return c.kind == game::CanvasCommandKind::RectFilled && c.color == 0x122927;
+    });
+    const auto badge = find([](const auto& c) {
+        return c.kind == game::CanvasCommandKind::RectFilled && c.color == 0x9bdec9;
+    });
+    const auto rail = find([](const auto& c) {
+        return c.kind == game::CanvasCommandKind::Rect && c.color == 0x548a7f;
+    });
+    const auto tag = find([](const auto& c) { return c.text == "PET"; });
+    const auto stat = find([](const auto& c) { return c.text == "76%"; });
+    const auto name = find([](const auto& c) { return c.text == "Warder" && c.color == 0xe5f8ee; });
+    REQUIRE(shell != pet.commands.end());
+    REQUIRE(badge != pet.commands.end());
+    REQUIRE(rail != pet.commands.end());
+    REQUIRE(tag != pet.commands.end());
+    REQUIRE(stat != pet.commands.end());
+    REQUIRE(name != pet.commands.end());
+    CHECK(badge->x0 == shell->x0);
+    CHECK(badge->y0 == shell->y0);
+    CHECK(badge->y1 == shell->y1);
+    CHECK(tag->x < badge->x1);
+    CHECK(stat->x < badge->x1);
+    CHECK(tag->y < stat->y);
+    CHECK(name->x > badge->x1);
+    CHECK(rail->x0 > badge->x1);
+    CHECK(rail->y1 < shell->y1);
+}
+
+TEST_CASE("rich nameplate layouts draw distinct artwork and only display observed values") {
+    Nameplates fixture;
+    fixture.add(1, "Sentry");
+    auto& context = fixture.frame.candidates[0].context;
+    context.hp_percent = 42;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set("highlight_aggro", true));
+    REQUIRE(fixture.settings.set_text("aggro_threshold", "85"));
+    REQUIRE(fixture.settings.set_text("aggro_color", "16219011"));
+
+    struct Artwork {
+        std::string_view layout;
+        std::uint32_t color;
+        game::CanvasCommandKind kind;
+    };
+    constexpr Artwork artwork[]{
+        {"vanguard", 0x834c3c, game::CanvasCommandKind::TriangleFilled},
+        {"beacon", 0xab966b, game::CanvasCommandKind::Circle},
+        {"blackglass", 0xab75d7, game::CanvasCommandKind::TriangleFilled}
+    };
+    for (const auto& [layout, color, kind] : artwork) {
+        CAPTURE(layout);
+        REQUIRE(fixture.settings.set_text("plate_layout", layout));
+        const auto models = fixture.registry.frame(fixture.frame);
+        REQUIRE(models.size() == 1);
+        const auto& model = models.front().model;
+        CHECK(game::valid_canvas_model(model));
+        CHECK(text_in(model, "Sentry"));
+        CHECK(text_in(model, "42%"));
+        CHECK(std::ranges::any_of(model.commands, [&](const auto& c) {
+            return c.kind == kind && c.color == color;
+        }));
+        CHECK_FALSE(std::ranges::any_of(model.commands, [](const auto& c) { return c.color == 0xf77b83; }));
+    }
+
+    context.hp_percent.reset();
+    context.aggro_percent = 92;
+    REQUIRE(fixture.settings.set("show_aggro", true));
+    REQUIRE(fixture.settings.set_text("smoothing_ms", "0"));
+    const auto missing_hp = fixture.registry.frame(fixture.frame);
+    REQUIRE(missing_hp.size() == 1);
+    const auto& model = missing_hp.front().model;
+    CHECK(game::valid_canvas_model(model));
+    CHECK_FALSE(text_in(model, "42%"));
+    CHECK_FALSE(text_in(model, "0%"));
+    CHECK(text_in(model, "92%"));
+    CHECK(std::ranges::any_of(model.commands, [](const auto& c) {
+        return c.kind == game::CanvasCommandKind::Line && c.color == 0xf77b83;
+    }));
+}
+
+TEST_CASE("nameplate native frames reuse measurements without changing owned previews") {
+    Nameplates fixture;
+    fixture.add(1, "Crypt Channeler");
+    auto& actor = fixture.frame.candidates.front();
+    actor.token = "frame:1:0";
+    actor.context.hp_percent = 67;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set_text("plate_layout", "blackglass"));
+    REQUIRE(fixture.settings.set_text("width", "200"));
+
+    int measurements = 0;
+    float glyph_width = 0.4f;
+    fixture.registry.set_measure([&](std::string_view text, float size, int) {
+        ++measurements;
+        const auto width = static_cast<float>(text.size()) * size * glyph_width;
+        return game::CanvasTextMetrics{width, size, 0, 0, width, size};
+    });
+    const auto preview = fixture.renderer.draw(fixture.registry, fixture.frame, fixture.settings, true);
+    REQUIRE(preview);
+    REQUIRE(preview->size() == 1);
+    REQUIRE(text_in(preview->front(), "Crypt Channeler"));
+    REQUIRE(preview->front().frame_commands.empty());
+
+    measurements = 0;
+    const auto frame = fixture.renderer.draw_frame(fixture.registry, fixture.frame, fixture.settings, true, 1);
+    REQUIRE(frame);
+    REQUIRE(frame->size() == 1);
+    const auto cold_measurements = measurements;
+    CHECK(cold_measurements > 0);
+    CHECK(frame->front().commands.empty());
+    REQUIRE(game::valid_canvas_model(frame->front()));
+    CHECK(frame->front().drawing_commands().size() == preview->front().commands.size());
+
+    measurements = 0;
+    const auto warm = fixture.renderer.draw_frame(fixture.registry, fixture.frame, fixture.settings, true, 1);
+    REQUIRE(warm);
+    CHECK(measurements < cold_measurements);
+
+    measurements = 0;
+    glyph_width = 0.46f;
+    actor.context.name = actor.spawn.name = "Lookout";
+    const auto refreshed = fixture.renderer.draw_frame(fixture.registry, fixture.frame, fixture.settings, true, 2);
+    REQUIRE(refreshed);
+    REQUIRE(refreshed->size() == 1);
+    CHECK(measurements >= cold_measurements);
+    CHECK(std::ranges::any_of(refreshed->front().drawing_commands(), [](const auto& command) {
+        return command.kind == game::CanvasCommandKind::Text && command.text == "Lookout";
+    }));
+    CHECK(text_in(preview->front(), "Crypt Channeler"));
+    CHECK_FALSE(text_in(preview->front(), "Lookout"));
+}
+
+TEST_CASE("managed nameplate observations use current self and target buffs from the stock client") {
+    mq_test::World fixture("managed_nameplate_observations");
+    auto& conn = *fixture.conn;
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "1000"}, {1, "Slow example"}, {83, "0"}}) + "\n" +
+                         mq_test::spell_line({{0, "1001"}, {1, "Healing example"}, {83, "1"}})) == 2);
+    conn.set_spell_table_for_test(table);
+    conn.set_own_hp_items(250, 250);
+    auto& world = net::GameConnectionTestAccess::world(conn);
+    auto& spells = net::GameConnectionTestAccess::spells(conn);
+    world.target_id = 10;
+    spells.target_buffs_entity = 10;
+    game::BuffSlot current;
+    current.spell = 1000;
+    current.tics = 10;
+    current.received_ms = net::GameConnection::now_ms();
+    auto expired = current;
+    expired.received_ms -= 120000;
+    auto beneficial = current;
+    beneficial.spell = 1001;
+    spells.target_buffs = {{0, expired}, {1, beneficial}, {2, current}};
+    spells.buffs[0] = current;
+
+    app::nameplates::Settings settings;
+    REQUIRE(settings.set("show_auras", true));
+    const auto reading = [&](std::uint32_t id) {
+        game::NameplateCanvasCandidate candidate;
+        app::fill_nameplate_canvas_candidate(candidate, conn, world.spawns.at(id), "caption", 20);
+        return app::nameplates::observe(conn, false, settings, candidate);
+    };
+    REQUIRE(reading(10).aura_count == 1);
+    CHECK(reading(10).auras[0].label == "Slow example");
+    CHECK_FALSE(reading(10).max_hp.has_value());
+    const auto self = reading(world.player_id);
+    CHECK(self.aura_count == 1);
+    REQUIRE(self.max_hp);
+    CHECK(*self.max_hp == static_cast<double>(conn.own_hp().max));
+    CHECK(reading(12).aura_count == 0);
+    spells.target_buffs_entity = 12;
+    CHECK(reading(10).aura_count == 0);
+
+    REQUIRE(settings.set_text("aura_mode", "whitelist"));
+    REQUIRE(settings.set_text("aura_names", " unknown, SLOW "));
+    CHECK(reading(world.player_id).aura_count == 1);
+    REQUIRE(settings.set_text("aura_names", "not present"));
+    CHECK(reading(world.player_id).aura_count == 0);
+}
+} // namespace

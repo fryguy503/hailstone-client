@@ -117,7 +117,8 @@ TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available ed
         function managersRow()
           for row, item in ipairs(assert(menu.Cascades()[1]).items) do
             assert(item.text ~= 'Buff & Song Bar Manager' and item.text ~= 'Hotbar Manager'
-                and item.text ~= 'Unit Frame Manager' and item.text ~= 'Chat Window Manager')
+                and item.text ~= 'Unit Frame Manager' and item.text ~= 'Chat Window Manager'
+                and item.text ~= 'Nameplate Manager')
             if item.text == 'UI Managers' then return row end
           end
         end
@@ -125,12 +126,12 @@ TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available ed
     )lua");
     toggle_menu();
     s.lua.set_entry_scripts({"menus.lua", "buffmanager.lua", "chat_window_manager.lua", "hotbar_manager.lua",
-                             "unit_frame_manager.lua"});
+                             "nameplate_manager.lua", "unit_frame_manager.lua"});
     s.lua.rescan_for_test();
     s.frames(2);
     constexpr std::array window_names{
         "Buff & Song Bar Manager##hailstone", "Chat Window Manager###chat-window-manager",
-        "Hotbar Manager##hotbar-manager", "Unit Frame Manager##hailstone"
+        "Hotbar Manager##hotbar-manager", "Nameplate Manager", "Unit Frame Manager##hailstone"
     };
     for (std::size_t i = 0; i < window_names.size(); ++i) {
         CAPTURE(window_names[i]);
@@ -143,8 +144,9 @@ TEST_CASE("UI packs (modern): the EQ UI Managers submenu opens each available ed
             assert(menu.Cascades()[1].items[row].kind == 'submenu')
             menu.CascadeHover(1, row)
             local items = assert(menu.Cascades()[2]).items
-            assert(#items == 4 and items[1].text == 'Buff & Song Bar Manager' and items[2].text == 'Chat Window Manager'
-                and items[3].text == 'Hotbar Manager' and items[4].text == 'Unit Frame Manager')
+            assert(#items == 5 and items[1].text == 'Buff & Song Bar Manager' and items[2].text == 'Chat Window Manager'
+                and items[3].text == 'Hotbar Manager' and items[4].text == 'Nameplate Manager'
+                and items[5].text == 'Unit Frame Manager')
             menu.CascadeClick(2, managerChoice)
             assert(#menu.Cascades() == 0)
         )lua");

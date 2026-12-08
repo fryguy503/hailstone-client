@@ -133,7 +133,7 @@ struct EffectSource {
     std::optional<std::vector<std::byte>> (*read_texture)(std::string_view name) = nullptr;
     // An effect of the model `model` (a held item's glow, assets::ItemGlow) at size `scale`, playing over and over
     // until it is dropped, or null when the source has no such model. `item_parts`: the held item's own model, of
-    // which only the moving parts its still mesh leaves out (ItemGlow::own). May be null.
+    // which only its particles and ribbons (ItemGlow::own; its mesh is the character's). May be null.
     std::unique_ptr<EffectRun> (*model_effect)(std::string_view model, float scale, bool item_parts) = nullptr;
     // The sounds for the stage, into `out` (app::SoundEvents, as the game's stage sound would play): true when the
     // source answers it (with none, silence), false when the next source, then the game's sound, answer.

@@ -444,7 +444,7 @@ local BY_TEXT = {
   ["Layout Profiles"] = "hotkeys",
   ["Network Bar"] = "network",
   ["UI Managers"] = "options", ["Buff & Song Bar Manager"] = "buffs",
-  ["Hotbar Manager"] = "hotkeys", ["Unit Frame Manager"] = "card",
+  ["Hotbar Manager"] = "hotkeys", ["Nameplate Manager"] = "card", ["Unit Frame Manager"] = "card",
   ["Report a Bug"] = "bug", ["Web Browser"] = "globe", ["Lua Scripts"] = "script", ["Box Set"] = "boxset", ["Ability Book"] = "abilitybook", ["Aggro Meter"] = "aggro",
   ["Help"] = "help", ["Everquest Help"] = "help", ["Mail"] = "mail", ["Mercenaries"] = "mercenary",
   ["NPC Journal"] = "npcjournal", ["PvP Stats"] = "pvp", ["Storyline"] = "story", ["Tribute"] = "tribute",

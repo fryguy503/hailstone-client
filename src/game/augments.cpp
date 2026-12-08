@@ -234,6 +234,9 @@ WornLook worn_look(const net::Item& item, int material_slot) {
     // and only until the next zone.
     w.material = item.material;
     w.hero_forge = ornament && item.ornament_hero_model != 0 ? item.ornament_hero_model : item.heros_forge_model;
+    w.variation = item.material_unknown1;
+    w.elite_material = item.elite_material;
+    w.new_armor_type = item.material_unknown2;
     return w;
 }
 

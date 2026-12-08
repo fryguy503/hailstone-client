@@ -1289,6 +1289,40 @@ end
             CHECK_FALSE(seen(modern ? "Check the server's address" : "##statusfix"));
             CHECK_FALSE(seen("Type the password again"));
             login.status = {};
+
+            // A completed background check offers Review and Dismiss in both login packs.
+            login.addons.available = true;
+            login.addons.browsed = true;
+            login.addons.pending_notice = "1 add-on update and 1 removal request.";
+            ui::AddonRowView retired;
+            retired.name = "readiness";
+            retired.source = "owner/readiness";
+            retired.kind = "script";
+            retired.group = "installed";
+            retired.version = "1.0.0";
+            retired.can_remove = true;
+            retired.removal_reason = "Integrated into Hailstone.";
+            login.addons.rows.push_back(retired);
+            s.host.login_action.reset();
+            click(modern ? "Dismiss" : "##addonpendingdismiss");
+            CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::AddonDismissPending));
+            login.addons.pending_notice.clear();
+            REQUIRE(luaL_dostring(L, "SEEN = {}") == LUA_OK);
+            s.frames(2);
+            CHECK_FALSE(seen(modern ? "Review add-ons" : "##addonpendingreview"));
+
+            login.addons.pending_notice = "1 removal request.";
+            s.host.login_action.reset();
+            click(modern ? "Review add-ons" : "##addonpendingreview");
+            CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::AddonReviewPending));
+            login.addons.open = true; // ClientApp handles the queued action in the client.
+            s.frames(3);
+            if (!modern) click("##row"); // The installed add-on opens its controller action list.
+            s.host.login_action.reset();
+            click(modern ? "Keep add-on" : "##row"); // Keep is the first controller action.
+            CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::AddonKeep));
+            CHECK(login.addons.choice == retired.name);
+            CHECK(no_errors());
         }
         ImGui::DestroyContext(ctx);
     }

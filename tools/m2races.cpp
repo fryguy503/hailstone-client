@@ -1,4 +1,4 @@
-// m2races [--locale LOCALE] ARCHIVES OUT_FOLDER
+// m2races [--locale LOCALE] [--listfile LISTFILE] ARCHIVES OUT_FOLDER
 // m2races [--locale LOCALE] ARCHIVES find TEXT
 // Writes OUT_FOLDER/race_visuals.txt (docs/m2-models.md "Creature models"): each creature model of the archive folder
 // with notes for choosing it (the animations it has, its size, the EQ animations it lacks and what plays instead, its
@@ -8,9 +8,15 @@
 // pack's m2/assets.txt mpq is (assets/mpq/mpq_archive_set.h). The file is written anew each time; it is a list to
 // read, not read by the client. When OUT_FOLDER has no eq_race_model_overrides.txt, a starting one is written (its
 // keys and an example, commented out). Files already there are kept. Nothing is written into ARCHIVES.
+// A model whose replaceable textures (skin1 to skin3) some of its rows leave unnamed gets the .blp files of its folder
+// listed under it, to give with skin1 to skin3 = <file> (docs/m2-models.md "Creature models"). A model named by number
+// ("retail\\centaur\\4036647.m2") has its folder's files by number too, named in no archive: LISTFILE (a listfile
+// of numbers and names, "4036659;creature/centaur2_male/centaur2_male_body_1.blp") gives its folder and theirs.
 // find: lists the rows of the creature models whose name holds TEXT (any case), folded as above.
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -18,6 +24,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -25,6 +32,7 @@
 
 #include <glm/glm.hpp>
 
+#include "assets/file_ids.h"
 #include "assets/m2/m2.h"
 #include "assets/m2/m2_creatures.h"
 #include "assets/mpq/mpq_archive_set.h"
@@ -36,7 +44,7 @@ using namespace hailstone::assets;
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: m2races [--locale LOCALE] ARCHIVES OUT_FOLDER\n"
+    std::fprintf(stderr, "usage: m2races [--locale LOCALE] [--listfile LISTFILE] ARCHIVES OUT_FOLDER\n"
                          "       m2races [--locale LOCALE] ARCHIVES find TEXT\n");
     return 2;
 }
@@ -112,12 +120,157 @@ ByModel creatures(const CreatureDbcTables& tables) {
     return by_model;
 }
 
+// A .blp file of a model's folder: the name to give skin1 to skin3, and for a file named by number its listfile name
+// without the folder and .blp.
+struct SkinFile {
+    std::string file;
+    std::string listed;
+};
+
+// The .blp files of the creature models' folders, by folder (name_folder: the model's own, or for a model named by
+// number its listfile name's).
+struct FolderSkins {
+    std::map<std::string, std::vector<SkinFile>> by_folder;
+    std::map<std::string, std::string, NoCase> numbered_folder; // a model named by number -> its listfile folder
+    bool listfile = false;                                       // --listfile was given
+
+    const std::vector<SkinFile>* of(const std::string& model) const {
+        std::string folder = name_folder(model);
+        if (file_name_number(model)) {
+            const auto f = numbered_folder.find(model);
+            if (f == numbered_folder.end()) return nullptr;
+            folder = f->second;
+        }
+        const auto it = by_folder.find(folder);
+        return it == by_folder.end() ? nullptr : &it->second;
+    }
+};
+
+bool is_blp(std::string_view name) { return lower(name).ends_with(".blp"); }
+
+std::string stem(std::string_view name) {
+    std::string out = file_part(name);
+    if (const auto slash = out.find_last_of('/'); slash != std::string::npos) out.erase(0, slash + 1);
+    if (const auto dot = out.rfind('.'); dot != std::string::npos) out.resize(dot);
+    return out;
+}
+
+// Reads `listfile` line by line, calling `each(id, name)` for each entry. False when it does not open.
+template <class Each>
+bool read_listfile(const std::filesystem::path& listfile, Each each) {
+    std::ifstream in(listfile, std::ios::binary);
+    if (!in) return false;
+    std::string line;
+    while (std::getline(in, line))
+        if (const auto e = listfile_entry(line)) each(e->first, e->second);
+    return true;
+}
+
+FolderSkins folder_skins(const MpqArchiveSet& archives, const ByModel& by_model,
+                         const std::optional<std::filesystem::path>& listfile) {
+    FolderSkins out;
+    std::set<std::string> folders;            // the models' named folders
+    std::map<std::uint32_t, std::string> ids; // models named by number: id -> model
+    for (const auto& [model, looks] : by_model) {
+        if (const auto id = file_name_number(model)) ids.emplace(*id, model);
+        else folders.insert(name_folder(model));
+    }
+    for (const std::string& name : archives.listed_names())
+        if (is_blp(name) && folders.count(name_folder(name))) out.by_folder[name_folder(name)].push_back({name, {}});
+    if (!listfile || ids.empty()) return out;
+
+    // Twice through: the models' folders first, then the .blp files of those folders the archives hold by number.
+    out.listfile = read_listfile(*listfile, [&](std::uint32_t id, std::string_view name) {
+        if (const auto it = ids.find(id); it != ids.end()) out.numbered_folder[it->second] = name_folder(name);
+    });
+    if (!out.listfile) throw std::runtime_error("the listfile " + path_utf8(*listfile) + " does not open");
+    std::set<std::string> numbered;
+    for (const auto& [model, folder] : out.numbered_folder) numbered.insert(folder);
+    read_listfile(*listfile, [&](std::uint32_t id, std::string_view name) {
+        if (!is_blp(name) || !numbered.count(name_folder(name)) || !archives.numbered_name(id)) return;
+        out.by_folder[name_folder(name)].push_back({file_id_name(id, "blp"), stem(name)});
+    });
+    for (auto& [folder, files] : out.by_folder)
+        std::sort(files.begin(), files.end(), [](const SkinFile& a, const SkinFile& b) {
+            return lower(a.listed.empty() ? a.file : a.listed) < lower(b.listed.empty() ? b.file : b.listed);
+        });
+    return out;
+}
+
+// A list of part numbers, runs of three or more as a range ("0-7, 26, 27, 32"), cut after eight items.
+std::string part_list(const std::set<std::uint16_t>& parts) {
+    std::vector<std::string> items;
+    for (auto it = parts.begin(); it != parts.end();) {
+        auto end = it;
+        while (std::next(end) != parts.end() && *std::next(end) == *end + 1) ++end;
+        if (std::distance(it, end) >= 2) {
+            items.push_back(std::to_string(*it) + "-" + std::to_string(*end));
+        } else {
+            for (auto i = it;; ++i) {
+                items.push_back(std::to_string(*i));
+                if (i == end) break;
+            }
+        }
+        it = std::next(end);
+    }
+    std::string out;
+    for (std::size_t i = 0; i < items.size() && i < 8; ++i) out += (i ? ", " : "") + items[i];
+    if (items.size() > 8) out += ", ...";
+    return out;
+}
+
+// The skins some of a model's rows leave unnamed (replaceable textures 11 to 13 it draws), the parts each draws (the
+// part numbers mpqdump's model prints), and the files its folder offers for them, one a line. Nothing when every row
+// names each it draws.
+std::vector<std::string> skin_notes(const M2Model& m, const M2Skin* mesh, const std::string& model,
+                                    const std::vector<CreatureLook>& looks, const FolderSkins& skins) {
+    std::array<std::set<std::uint16_t>, 3> parts; // by slot
+    if (mesh)
+        for (const M2Skin::Batch& b : mesh->batches) {
+            if (b.texture_combo >= m.texture_lookup.size()) continue;
+            const std::uint16_t t = m.texture_lookup[b.texture_combo];
+            if (t < m.textures.size() && m.textures[t].type >= 11 && m.textures[t].type <= 13)
+                parts[m.textures[t].type - 11].insert(b.section);
+        }
+    std::string slots, drawn_parts;
+    for (std::uint32_t t = 11; t <= 13; ++t) {
+        const bool drawn = std::any_of(m.textures.begin(), m.textures.end(), [&](const M2Texture& x) {
+            return x.type == t;
+        });
+        const bool unnamed = std::any_of(looks.begin(), looks.end(), [&](const CreatureLook& l) {
+            return l.skins[t - 11].empty();
+        });
+        if (!drawn || !unnamed) continue;
+        slots += (slots.empty() ? "skin" : ", skin") + std::to_string(t - 10);
+        if (!mesh) continue;
+        const auto& p = parts[t - 11];
+        drawn_parts += (drawn_parts.empty() ? "" : "; ") + ("skin" + std::to_string(t - 10)) +
+                       (p.empty() ? std::string(" draws no part")
+                                  : " draws " + std::to_string(p.size()) + (p.size() == 1 ? " part (" : " parts (") +
+                                        part_list(p) + ")");
+    }
+    if (slots.empty()) return {};
+    std::string head = slots + " (replaceable textures) not named by every row";
+    if (!drawn_parts.empty()) head += " (" + drawn_parts + ")";
+    const std::vector<SkinFile>* files = skins.of(model);
+    if (!files) {
+        if (!file_name_number(model)) return {head + "; its folder has no .blp files"};
+        if (!skins.listfile) return {head + "; its folder's files are named by number: --listfile lists them"};
+        return {head + "; the listfile names neither it nor its folder's files"};
+    }
+    std::vector<std::string> out{head + "; its folder's files, for skin<n> = <file> (which slot each fills is not "
+                                        "given; a small \"reflect\" one is not a skin):"};
+    for (const SkinFile& f : *files) out.push_back("  " + f.file + (f.listed.empty() ? "" : "  " + f.listed));
+    return out;
+}
+
 // The comment lines under a model's name: the animations it has (by AnimationData name, each once), then what helps
 // choose it: its size, which of EQ's main animations it lacks and what plays instead, where EQ's items, the nameplate
-// and spell effects go on it, its own particles, and its parts hidden at the stand (shown only in other animations).
-// One line saying why when it cannot be read.
+// and spell effects go on it, the skins its rows leave unnamed (skin_notes), its own particles, and its parts hidden
+// at the stand (shown only in other animations). One line saying why when it cannot be read.
 std::vector<std::string> model_notes(const MpqArchiveSet& archives, const std::string& model,
-                                     const AnimationTable& names) {
+                                     const std::vector<CreatureLook>& looks, const AnimationTable& names,
+                                     const FolderSkins& skins) {
     std::optional<std::vector<std::byte>> bytes;
     try {
         bytes = archives.read(model);
@@ -125,7 +278,7 @@ std::vector<std::string> model_notes(const MpqArchiveSet& archives, const std::s
         return {"(cannot be read)"};
     }
     if (!bytes) return {"(not in the archive folder)"};
-    auto m = read_m2(*bytes);
+    auto m = read_m2(*bytes, nullptr, [&](std::uint32_t id) { return archives.read(file_id_name(id, "skel")); });
     if (!m) return {"(not read)"};
     std::vector<std::string> out;
 
@@ -189,6 +342,16 @@ std::vector<std::string> model_notes(const MpqArchiveSet& archives, const std::s
     out.push_back((hands.empty() ? std::string("holds no EQ items (no hand points)") : "holds EQ items at: " + hands) +
                   "; nameplate " + (m2_attachment(*m, 18) ? "at its point" : "at EQ's height") + "; spell effects " +
                   (points.empty() ? std::string("at the feet") : "at: " + points));
+    std::optional<std::vector<std::byte>> skin_bytes;
+    try {
+        if (const auto m2 = archives.read(model))
+            for (const std::string& skin : m2_skin_names(model, *m2))
+                if ((skin_bytes = archives.read(skin))) break;
+    } catch (const std::exception&) {
+    }
+    const auto skin = skin_bytes ? read_m2_skin(*skin_bytes) : std::nullopt;
+    for (std::string& line : skin_notes(*m, skin ? &*skin : nullptr, model, looks, skins))
+        out.push_back(std::move(line));
 
     if (!m->particle_emitters.empty() || !m->ribbons.empty())
         out.push_back(std::to_string(m->particle_emitters.size()) + " particle emitters, " +
@@ -198,18 +361,12 @@ std::vector<std::string> model_notes(const MpqArchiveSet& archives, const std::s
     // shows them while it plays one of those (AnimationClip::part_looks); one EQ never plays leaves them hidden.
     const auto stand_id = names.id_of("Stand");
     const auto stand = stand_id ? m2_choose_sequence(*m, *stand_id, 0, names) : std::nullopt;
-    std::optional<std::vector<std::byte>> skin_bytes;
-    try {
-        skin_bytes = archives.read(m2_skin_name(model));
-    } catch (const std::exception&) {
-    }
-    const auto skin = skin_bytes ? read_m2_skin(*skin_bytes) : std::nullopt;
     if (stand && skin) {
         for (std::size_t q = 0; m->animation_error.empty() && q < m->sequences.size(); ++q) {
             const M2Sequence& s = m->sequences[q];
             if (s.alias() || s.in_model()) continue;
             try {
-                if (const auto anim = archives.read(m2_anim_name(model, s))) read_m2_anim(*m, q, *anim);
+                if (const auto anim = archives.read(m2_anim_name(model, m->anim_files, s))) read_m2_anim(*m, q, *anim);
             } catch (const std::exception&) {
             }
         }
@@ -258,8 +415,10 @@ int find(const CreatureDbcTables& tables, std::string_view text) {
 int main(int argc, char** argv) {
     std::vector<std::string_view> args(argv + 1, argv + argc);
     std::string locale;
-    if (args.size() >= 2 && args[0] == "--locale") {
-        locale = args[1];
+    std::optional<std::filesystem::path> listfile;
+    while (args.size() >= 2 && (args[0] == "--locale" || args[0] == "--listfile")) {
+        if (args[0] == "--locale") locale = args[1];
+        else listfile = std::filesystem::path{std::u8string(args[1].begin(), args[1].end())};
         args.erase(args.begin(), args.begin() + 2);
     }
     const bool finding = args.size() == 3 && args[1] == "find";
@@ -281,6 +440,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(out_folder);
 
         const auto by_model = creatures(tables);
+        const FolderSkins skins = folder_skins(*archives, by_model, listfile);
         std::string text =
             "# race_visuals.txt: the archive folder's creatures (CreatureDisplayInfo rows), written by m2races.\n"
             "# Each model with the animations it has, then the rows that draw it, those that look the same on one\n"
@@ -290,7 +450,7 @@ int main(int argc, char** argv) {
         std::size_t rows = 0, lines = 0;
         for (const auto& [model, looks] : by_model) {
             text += "\n# " + model + "\n";
-            for (const std::string& note : model_notes(*archives, model, tables.animations()))
+            for (const std::string& note : model_notes(*archives, model, looks, tables.animations(), skins))
                 text += "#   " + note + "\n";
             for (const std::string& line : folded_lines(looks)) {
                 text += line + "\n";

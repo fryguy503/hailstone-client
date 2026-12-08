@@ -464,16 +464,26 @@ bool ClientApp::print_screen_takes_screenshot() const {
     return true;
 }
 
+const game::Spawn* ClientApp::view_actor() const {
+    if (!conn_) return nullptr;
+    const auto& world = conn_->world();
+    if (world.view_id)
+        if (auto it = world.spawns.find(world.view_id); it != world.spawns.end()) return &it->second;
+    return world.player();
+}
+
+std::uint8_t ClientApp::view_actor_posture(const game::Spawn& actor) const {
+    return actor.id == conn_->world().player_id ? conn_->player_status().stand_state : actor.stand_state;
+}
+
 game::CameraTarget ClientApp::camera_target(const glm::vec3& feet) const {
     game::CameraTarget t;
     t.position = feet + glm::vec3(0, 0, floor_offset_); // the spawn's z: the feet plus AvatarHeight
     t.heading = game::yaw_to_heading(yaw_);
-    const game::Spawn* me = conn_ ? conn_->world().player() : nullptr;
-    if (conn_ && conn_->world().view_id)
-        if (auto it = conn_->world().spawns.find(conn_->world().view_id); it != conn_->world().spawns.end()) me = &it->second;
+    const game::Spawn* me = view_actor();
     if (!me) return t;
     t.eye_height = game::eye_height(me->heights, me->race, me->mount_id != 0);
-    const std::uint32_t stand = me->id == conn_->world().player_id ? conn_->player_status().stand_state : me->stand_state;
+    const auto stand = view_actor_posture(*me);
     t.ducking = stand == net::kStandCrouching;
     t.sitting = stand == net::kStandSitting;
     if (me->mount_id) {
@@ -517,9 +527,7 @@ void ClientApp::update_game_camera(const glm::vec3& feet) {
 }
 
 glm::vec3 ClientApp::eye_position(bool first_person_view) const {
-    const game::Spawn* me = conn_ ? conn_->world().player() : nullptr;
-    if (conn_ && conn_->world().view_id)
-        if (auto it = conn_->world().spawns.find(conn_->world().view_id); it != conn_->world().spawns.end()) me = &it->second;
+    const game::Spawn* me = view_actor();
     // PlayerClient vfd0 for a classic model on foot: ViewHeight - AvatarHeight above z (7.44 above the feet for a
     // human). New-style models use the actor definition's +0x48, whose writer is not traced (docs/unknowns.md).
     float eye = me ? game::eye_height(me->heights, me->race, me->mount_id != 0) : 0.0f;
@@ -549,12 +557,36 @@ glm::vec3 ClientApp::eye_position(bool first_person_view) const {
         glm::vec2 dir(std::cos(yaw_), std::sin(yaw_)); // heading 0 faces +x (game/coords.h)
         return glm::vec3(glm::vec2(at.x, at.y) + dir * forward, seat + eye);
     }
-    bool ducking_in_first_person = false;
-    if (first_person_view && me) {
-        const auto stand = me->id == conn_->world().player_id ? conn_->player_status().stand_state : me->stand_state;
-        ducking_in_first_person = stand == net::kStandCrouching;
-    }
+    const bool ducking_in_first_person = first_person_view && me && view_actor_posture(*me) == net::kStandCrouching;
     return feet_ + glm::vec3(0, 0, game::on_foot_view_height(floor_offset_, eye, ducking_in_first_person));
+}
+
+std::optional<glm::vec3> ClientApp::first_person_sit_position(float dt) {
+    const game::Spawn* actor = camera_type_ == game::kCameraFirstPerson ? view_actor() : nullptr;
+    if (!actor || actor->mount_id || !actor_renderer_) {
+        sit_camera_animation_ = {};
+        return std::nullopt;
+    }
+
+    sit_camera_animation_.step(actor->incarnation, view_actor_posture(*actor), dt);
+    if (!sit_camera_animation_.active()) return std::nullopt;
+
+    // EQCamera_FirstPerson_UpdateFromActor @0x797931 follows dag 0 during the classic sit/stand animation (0x21).
+    // The first-person actor is hidden, so sample P02 from this frame's interpolated transform before rendering.
+    const auto choice = actor_renderer_->choose_model(*actor);
+    const auto* model = choice.model.get();
+    const bool classic = model && !(model->eqg && game::is_new_style_model_race(actor->race));
+    const auto* clip = classic && !choice.human_fallback ? model->clip("P02", game::holds_item(actor->appearance)) : nullptr;
+    const auto time = sit_camera_animation_.sample_time(clip ? clip->duration_seconds() : 0.0f);
+    if (!clip || !time) return std::nullopt;
+
+    auto pose = render::ActorRenderer::render_pose(*actor, *model, conn_->world().height_tables.get());
+    pose.clip = clip;
+    pose.time = *time;
+    pose.loop = false;
+    glm::mat4 root;
+    if (!render::ActorRenderer::bone_world(pose, 0, root)) return std::nullopt;
+    return glm::vec3(root[3]);
 }
 
 // What the abilities code needs from the client this frame (app/actions_ui.h).

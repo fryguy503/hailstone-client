@@ -27,13 +27,15 @@ void rounded_rect(ImDrawList& draw, ImVec2 lo, ImVec2 hi, ImU32 color, float rad
         else draw.AddRect(lo, hi, color, 0, thickness, 0);
         return;
     }
-    // A public command has fixed tessellation, independent of global UI curve settings.
+    // Keep arcs deterministic and below the existing vertex budget. At small radii
+    // this holds the chord error below a tenth of a pixel without 16 segments per corner.
     constexpr float pi = 3.14159265358979323846f;
+    const int segments = std::clamp(static_cast<int>(std::ceil(2 * std::sqrt(radius))), 3, 16);
     draw.PathClear();
-    draw.PathArcTo(ImVec2(lo.x + radius, lo.y + radius), radius, pi, pi * 1.5f, 16);
-    draw.PathArcTo(ImVec2(hi.x - radius, lo.y + radius), radius, pi * 1.5f, pi * 2.0f, 16);
-    draw.PathArcTo(ImVec2(hi.x - radius, hi.y - radius), radius, 0, pi * 0.5f, 16);
-    draw.PathArcTo(ImVec2(lo.x + radius, hi.y - radius), radius, pi * 0.5f, pi, 16);
+    draw.PathArcTo(ImVec2(lo.x + radius, lo.y + radius), radius, pi, pi * 1.5f, segments);
+    draw.PathArcTo(ImVec2(hi.x - radius, lo.y + radius), radius, pi * 1.5f, pi * 2.0f, segments);
+    draw.PathArcTo(ImVec2(hi.x - radius, hi.y - radius), radius, 0, pi * 0.5f, segments);
+    draw.PathArcTo(ImVec2(lo.x + radius, hi.y - radius), radius, pi * 0.5f, pi, segments);
     if (filled) draw.PathFillConvex(color);
     else draw.PathStroke(color, thickness, ImDrawFlags_Closed);
 }
@@ -96,7 +98,7 @@ bool paint_nameplate_canvas(ImDrawList& draw, const game::NameplateCanvasModel& 
     const ImVec2 origin(anchor.x + model.offset_x, anchor.y + model.offset_y);
     const auto point = [&](float x, float y) { return ImVec2(origin.x + x, origin.y + y); };
     draw.PushClipRect(ImVec2(bounds.x, bounds.y), ImVec2(bounds.z, bounds.w), true);
-    for (const auto& command : model.commands) {
+    for (const auto& command : model.drawing_commands()) {
         const ImU32 color = canvas_color(command.color, command.alpha * opacity);
         using Kind = game::CanvasCommandKind;
         switch (command.kind) {

@@ -693,7 +693,16 @@ default 24: players 8 and NPCs 0x10; 1 self, 2 group, 4 raid; `Appearance::new_a
   0x28 (M / F one gender; a later line replaces a record).
 - The tag's `IT<number>` (and `IT<pair>` on the second part) replaces the slot's part, with `NewArmorAdjData`
   (`RotationYawPitchRoll(rx°, ry°, rz°)`, rows × s, + t) unless the tag ignores adjustment.
-- Hide Mesh hides the body slot's meshes; Show Hair keeps the hair under a helm.
+- Hide Mesh hides the corresponding Luclin body meshes once the requested Forge models for that slot are fitted.
+  Missing pieces leave the base body visible. A fitted chest keeps the neck skin from chest material piece `01`
+  and hides the covered torso.
+- On the Luclin Dark Elf female, the generic plate Forge chest and its color variants supply the outer shoulder plates.
+  These chests suppress the ordinary plate pauldrons and keep the original sleeves, wrists, and separately equipped
+  Forge pieces.
+- Show Hair keeps the hair under a helm. On EQG characters a missing Forge model uses the ordinary part for the
+  affected attachment point, including its tint and overlay.
+- Local wear updates and clothing previews use the item's complete armor record. An enabled ornament replaces the
+  item's Hero's Forge model ID. A disabled ornament leaves the item's own appearance.
 - Pieces are EQG `.mod` entries of `OnDemandResources.txt` (`genericplate.eqg`); bone-less ones are static.
 
 #### NPC tints

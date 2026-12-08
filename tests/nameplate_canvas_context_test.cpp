@@ -33,9 +33,16 @@ TEST_CASE("nameplate canvas context: unknown resources remain absent and a serve
     CHECK(*candidate.context.mana_percent == 37);
     CHECK(*candidate.context.endurance_percent == 0);
     CHECK(candidate.context.in_group);
+    candidate.context.secondary_caption = "Last actor";
+    candidate.context.group_mark = 2;
+    candidate.context.raid_mark = 3;
     app::fill_nameplate_canvas_candidate(candidate, connection, connection.world().spawns.at(10), "caption", 50);
     CHECK_FALSE(candidate.context.mana_percent);
     CHECK_FALSE(candidate.context.endurance_percent);
+    CHECK_FALSE(candidate.context.in_group);
+    CHECK(candidate.context.secondary_caption.empty());
+    CHECK(candidate.context.group_mark == 0);
+    CHECK(candidate.context.raid_mark == 0);
 }
 
 TEST_CASE("nameplate canvas context: own HP includes items and cast observations have bounded lifetimes") {

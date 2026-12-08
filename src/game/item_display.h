@@ -57,7 +57,7 @@ struct ItemDisplayContext {
     bool show_spell_descriptions = true; // eqclient.ini Defaults/ShowSpellDescriptions (default 1)
     // Hailstone (Spell Slot Details, the QoL tab: show_extended_spell_data as the server's [qol] allows it): the
     // generated effect slots of a spell without a description, a proc's rate and required level, a weapon's
-    // delay/damage ratio. Off: none of them, as the original.
+    // damage/delay ratio. Off: none of them, as the original.
     bool show_extended_spell_data = true;
     SpellSlotColors slot_colors; // their colours (game/spell_slot_colors.h; Options > QoL)
     // The player's heading (0..512, the compass's; pinstLocalPlayer +0x80): a compass item's direction. < 0 none.

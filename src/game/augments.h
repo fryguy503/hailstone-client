@@ -115,6 +115,7 @@ bool has_disabled_ornament(const net::Item& item);
 std::uint32_t item_icon(const net::Item& item);
 struct WornLook {
     std::uint32_t material = 0, hero_forge = 0, tint = 0;
+    std::uint32_t variation = 0, elite_material = 0, new_armor_type = 0;
 };
 WornLook worn_look(const net::Item& item, int material_slot);
 

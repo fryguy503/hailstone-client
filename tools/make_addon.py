@@ -305,6 +305,7 @@ def main():
     ap.add_argument("--platform", action="append", default=[], help="a plugin's, a tool's or an upscaler's PLATFORM=FOLDER, once for each")
     ap.add_argument("--author", default="")
     ap.add_argument("--description", default="")
+    ap.add_argument("--removal-reason", help="ask installed users to remove this add-on, with the given reason")
     ap.add_argument("--notes", default="", help="the release's page")
     ap.add_argument("--min-client", default="", help="the oldest Hailstone it works with")
     ap.add_argument("--autoload", action="store_true", help="managed Lua add-on: activate after installation, controlled in Add-ons")
@@ -348,6 +349,11 @@ def main():
         sys.exit("--notes: an http(s) address")
     if a.notes:
         one_line(a.notes, "notes")
+    removal_reason = None
+    if a.removal_reason is not None:
+        removal_reason = one_line(a.removal_reason.strip(" \t"), "removal-reason")
+        if not removal_reason:
+            sys.exit("--removal-reason: a reason is required")
 
     builds = []  # (platform, folder)
     if a.kind in ("script", "ui"):
@@ -380,6 +386,8 @@ def main():
         lines.append(f"author {one_line(a.author, 'author')}")
     if a.description:
         lines.append(f"description {one_line(a.description, 'description')}")
+    if removal_reason is not None:
+        lines.append(f"removal_reason {removal_reason}")
     lines.append(f"caps {','.join(caps) if caps else 'none'}")
     if managed:
         if required_tlos is not None:

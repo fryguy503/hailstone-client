@@ -7,6 +7,7 @@
 #include <span>
 #include <string_view>
 
+#include "app/nameplate_manager_settings.h"
 #include "game/bank_snapshot.h"
 #include "game/barter.h"
 #include "game/character_import.h"
@@ -16,10 +17,18 @@
 #include "game/tracking.h"
 #include "game/zoning.h"
 
+namespace hailstone::app::nameplates {
+std::optional<SettingsData> decode_legacy_crest_lua(std::string_view text);
+}
+
 namespace hailstone::game {
 
 // spell_text_hit_report over the bytes as text, on the NonMelee type (283) that takes both hit and heal forms.
 inline auto fuzz_spell_text_hit_report(std::string_view text) { return spell_text_hit_report(text, 283); }
+
+inline auto fuzz_legacy_crest_profile(std::string_view text) {
+    return app::nameplates::decode_legacy_crest_lua(text);
+}
 
 inline auto fuzz_character_import(std::string_view text) {
     const CharacterImportInput source{{CharacterImportFileKind::Settings, "Fuzz_Main.ini"}, std::string(text)};

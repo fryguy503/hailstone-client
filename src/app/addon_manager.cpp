@@ -84,6 +84,7 @@ std::string_view addon_state_word(AddonState state) {
     case AddonState::Ready: return "ready";
     case AddonState::NeedsApproval: return "approval";
     case AddonState::Modified: return "modified";
+    case AddonState::RemovalRequested: return "removal";
     case AddonState::Blocked: return "blocked";
     case AddonState::Failed: return "failed";
     }
@@ -195,12 +196,14 @@ void AddonManager::reload_rows() {
     }
     Changing lock(*this);
     for (auto& r : rows)
-        if (const AddonStatus* old = row(r.addon.name)) {
+        if (const AddonStatus* old = row(r.addon.name);
+            old && old->addon.source == r.addon.source && old->addon.key == r.addon.key) {
             // What this run found out about it stays.
             r.state = old->state;
             r.new_version = old->new_version;
             r.new_caps = old->new_caps;
             r.error = old->error;
+            r.removal_reason = old->removal_reason;
         }
     // An add-on whose first install is under way stays listed.
     for (const auto& old : status_.addons)
@@ -326,6 +329,7 @@ std::string AddonManager::manifest_problem(const AddonManifest& m, std::uint32_t
         if (running && compare_versions(*running, *m.min_client) < 0)
             return m.name + " " + m.version_text + " needs Hailstone " + m.min_client_text + " or newer";
     }
+    if (!m.removal_reason.empty()) return "The repository requests removal: " + m.removal_reason;
     if (m.kind != AddonKind::Script && m.kind != AddonKind::Ui && !addon_package_for(m, env_.platform))
         return m.name + " has no build for " + (env_.platform.empty() ? std::string("this system") : env_.platform);
     // Tools and upscalers request no host capabilities. UI packs use the separately disclosed full-interface
@@ -871,16 +875,40 @@ void AddonManager::check_updates(bool now) {
             if (now) say("No add-ons are installed", false);
             return;
         }
-        write_file_atomic(stamp, std::to_string(t) + "\n");
+        {
+            Changing lock(*this);
+            status_.checking_updates = true;
+        }
         int found = 0;
-        for (const auto& a : installed)
-            if (now || a.auto_update) found += check_one(a, std::nullopt);
-        // (the check at start says nothing: each add-on's row does)
-        if (now)
-            say(found == 0 ? "Every add-on is up to date"
-                           : found == 1 ? "A newer version of 1 add-on was found"
-                                        : "Newer versions of " + std::to_string(found) + " add-ons were found",
-                false);
+        for (const auto& a : installed) {
+            if (cancel_) break;
+            found += check_one(a, std::nullopt);
+        }
+        if (!cancel_) write_file_atomic(stamp, std::to_string(t) + "\n");
+        bool removal = false, incomplete = false;
+        {
+            Changing lock(*this);
+            status_.checking_updates = false;
+            removal = std::any_of(status_.addons.begin(), status_.addons.end(), [](const AddonStatus& row) {
+                return row.state == AddonState::RemovalRequested && !row.removal_kept();
+            });
+            incomplete = std::any_of(status_.addons.begin(), status_.addons.end(), [](const AddonStatus& row) {
+                return row.state == AddonState::Failed ||
+                       (row.state == AddonState::Blocked && row.new_version.empty());
+            });
+        }
+        if (!now) return; // the login notification and the rows show what the startup check found
+        if (removal) {
+            say(found == 0 ? "Review removal requests in My add-ons"
+                           : "Review updates and removal requests in My add-ons", false);
+        } else if (found > 0) {
+            say(found == 1 ? "A newer version of 1 add-on was found"
+                           : "Newer versions of " + std::to_string(found) + " add-ons were found", false);
+        } else if (incomplete) {
+            say("Some add-ons could not be checked. See My add-ons.", true);
+        } else {
+            say("Every add-on is up to date", false);
+        }
     });
 }
 
@@ -922,6 +950,9 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
     }
     const InstalledAddon a = *current;
     s.addon = a;
+    s.removal_reason.clear();
+    s.new_version.clear();
+    s.new_caps = 0;
     std::string error;
     auto got = fetch_manifest(a.source, &error);
     if (!got) {
@@ -938,9 +969,30 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
         set_row(s);
         return 0;
     }
+    if (!m.removal_reason.empty()) {
+        if ((a.key && a.key != m.key) || (!m.key && !env_.settings.allow_unsigned)) {
+            s.state = AddonState::Blocked;
+            s.error = "The removal request could not be verified with this add-on's signing settings.";
+        } else {
+            const auto running = parse_version(env_.client_version);
+            if (m.min_client && running && compare_versions(*running, *m.min_client) < 0) {
+                s.state = AddonState::UpToDate;
+            } else {
+                s.state = AddonState::RemovalRequested;
+                s.removal_reason = m.removal_reason;
+            }
+        }
+        Changing lock(*this);
+        // Keep may have finished saving while the manifest was being fetched.
+        if (const AddonStatus* latest = row(a.name);
+            latest && latest->addon.source == a.source && latest->addon.key == a.key &&
+            !s.removal_reason.empty() && latest->addon.kept_removal == sha256(s.removal_reason))
+            s.addon.kept_removal = latest->addon.kept_removal;
+        set_row_locked(s);
+        return 0;
+    }
     if (!newer(m.version, a.version)) {
         s.state = AddonState::UpToDate;
-        s.new_version.clear();
         set_row(s);
         return 0;
     }
@@ -1005,6 +1057,24 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
     std::erase_if(staged_, [&](const Staged& st) { return iequal(st.addon.name, next->addon.name); });
     staged_.push_back(std::move(*next));
     return 1;
+}
+
+void AddonManager::keep_removal(std::string_view name, std::string_view reason) {
+    Changing lock(*this);
+    const AddonStatus* current = row(name);
+    if (status_.moving || !current || current->state != AddonState::RemovalRequested ||
+        current->removal_reason != reason || current->removal_kept())
+        return;
+    start_moving_locked([this, addon = current->addon, digest = sha256(reason)] {
+        const bool saved = set_addon_kept_removal(env_.data_dir, addon, digest);
+        if (saved) {
+            Changing saved_lock(*this);
+            if (AddonStatus* latest = row(addon.name);
+                latest && latest->addon.source == addon.source && latest->addon.key == addon.key)
+                latest->addon.kept_removal = digest;
+        }
+        say(saved ? addon.name + " was kept installed" : "Could not save the choice to keep " + addon.name, !saved);
+    });
 }
 
 void AddonManager::set_auto_update(std::string_view name, bool on) {
@@ -1182,6 +1252,7 @@ std::vector<std::string> AddonManager::install_ready() {
             s.state = AddonState::UpToDate;
             s.new_version.clear();
             s.new_caps = 0;
+            s.removal_reason.clear();
             s.modified.clear();
             s.error.clear();
             done.push_back(st.addon.name);

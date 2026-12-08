@@ -594,11 +594,11 @@ std::string effects_text(const net::Item& item, const ItemDisplayContext& ctx, s
         if (item.tradeskills) d += str(ctx, 0x236b) + "<BR>";
         d += augment_effects_restriction(item, aug_strings(ctx)); // ItemType 54 with an AugRestrictions text
         d += meal_size_text(item, ctx);
-        // Hailstone (Spell Slot Details; the hailstone-qol add-on's line): a weapon's delay over its damage, the usual
-        // measure of its speed for what it hits (lower is better).
-        if (ctx.show_extended_spell_data && is_weapon(item) && item.delay > 0)
-            d += stml_label_line("Delay/Damage Ratio:", std::format("{:.2f}", static_cast<double>(item.delay) /
-                                                                             static_cast<double>(item.damage)), 0, ctx.slot_colors.label) + "<BR>";
+        // Spell Slot Details uses damage over delay, the same ratio as Item Compare.
+        if (ctx.show_extended_spell_data && is_weapon(item) && item.delay > 0) {
+            const double ratio = static_cast<double>(item.damage) / item.delay;
+            d += stml_label_line("Damage/Delay Ratio:", std::format("{:.2f}", ratio), 0, ctx.slot_colors.label) + "<BR>";
+        }
         for (const auto& [effect, spell, kind] : described) {
             const auto details = spell_details(spell, ctx, kind, 0x213b);
             if (details.empty()) continue;

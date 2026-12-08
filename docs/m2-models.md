@@ -18,6 +18,7 @@ It is built in unless CMake is given `-DHAILSTONE_M2=OFF`. It needs bzip2, which
 | MPQ archives: reading, and a folder's search order | done |
 | BLP textures ([formats/blp.md](formats/blp.md)), decoded wherever a texture is | done |
 | Static M2 models ([formats/m2.md](formats/m2.md)), versions 264 and 272: in place of zone objects, and added | done |
+| The chunked kind (MD21, versions 272 and 274) and the files it names by number ("Chunked models") | started: models, skins, textures, `.anim` files, shared skeletons; not bone files or a listfile |
 | Item models: weapons and shields in hand, on the ground and in the item preview, by Item.dbc id or by model, and their glows and own moving parts in hand ("Item models") | done |
 | M2 animation: sequences, bones and their tracks read and sampled, a model posed ([formats/m2.md](formats/m2.md) "Animation"); not yet drawn | done |
 | M2 particle emitters and ribbons read and run over time ([formats/m2.md](formats/m2.md) "Particles") | done |
@@ -61,6 +62,25 @@ keep the archives at the same place relative to the pack.
 
 `assets.mpq` and `assets.mpq_locale` in `hailstone.ini`, where the folder was named before, are no longer read; the
 log says so once when they are still set.
+
+### Chunked models
+
+Newer models are of the chunked kind (versions 272 and 274, [formats/m2.md](formats/m2.md) "Chunked"). They name
+their skins, textures and `.anim` files by number, not by the model's name. Hailstone gives such a file the name
+`fileid\<number>.<extension>`:
+
+- In the archive folder, that is the file its archives list as that number, with any extension, in any folder (an
+  archive of files saved by number, `<folder>\775194.bin`). A model there can be named the same way:
+  `m2model = fileid\916541.m2`, or `model = fileid\916541.m2` in an `.m2ref`. Any other name the archives lack
+  whose file name is a number is found the same way, so an archive folder whose own tables name its creatures
+  `retail\ethereal\5926159.m2` gives those creatures to `creaturedisplay` and `/debug_m2_creature_change`.
+- In `m2/` or a zone's folder, it is a file named `<number>.<extension>` (`775194.blp`). A loose chunked model's skin
+  is also found as `<name>00.skin`, as folders of such models name them.
+
+A model on a shared skeleton (`.skel`, a player race's) takes its bones, sequences and attachments from it, and from
+its parent skeleton (docs/formats/m2.md "Shared skeletons"), when it is a creature (`creaturedisplay`) or a spell
+effect's model; `mpqdump model` names the skeletons read. Not yet: a texture a loose folder names by its path, not
+its number, is not found (no listfile is read).
 
 ## Models in zones
 
@@ -230,10 +250,16 @@ effect0_m2model = Spells\Example_Glow.m2
   the item is; the layers over another too, the item's own (replaceable) texture's included; an add with alpha
   (blend 4) scaled by it; a texture that wraps repeats. A batch on the environment map is not drawn yet. Without
   it (`own_effects = no`, and on the ground) it is drawn still, without its layers.
-- **Its posed parts** play on the hand as an effect, placed and turned exactly as the item: the M2's particle
-  emitters and ribbons (such as the streaks off a sword's lightning), and the batches that hang from a bone that moves (a billboard, which turns to the camera, or one with
-  more than one key), which the still mesh, drawn unposed, leaves out. A batch on the item's own texture stays in
-  the still mesh. Bones that move the item's mesh itself wait for posed M2s in the character renderer.
+- **Its moving parts** (spinning rings, bobbing gems, a glow card that turns to the camera) are posed in the
+  character renderer with the character holding it, lit and shadowed as the rest of it is: the item's own bones join
+  the character's as extra bones hanging from the hand (`assets::ItemBones`, `CharacterMesh::PosedBones`), posed each
+  frame on the scene clock with its first sequence looping and its global sequences on theirs, billboards facing the
+  camera. An item every part of which moves draws whole, as any other (before, it was not drawn at all: 116 of the
+  reference data folder's 1,486 weapons and shields). On the ground and in the item preview it is drawn at rest.
+  Past 256 bones, or the palette's 65,536 entries, it is held still. A first sequence kept in an `.anim` file is not
+  read: those parts stand at rest.
+- **Its particles and ribbons** (such as the streaks off a sword's lightning) play on the hand as an effect, placed
+  and turned exactly as the item.
 - **Textures** are read as a zone's are: the archive folder, else a file of that name in `m2/`.
 
 ### `m2/item_visuals.txt` and m2items
@@ -289,6 +315,7 @@ races dressed in armour), is [research/m2-characters.md](research/m2-characters.
 creaturedisplay = 165         # CreatureDisplayInfo row: model, skins, geosets, scale (race_visuals.txt lists them)
 texture1 = 161                # EQ body texture 1's look (texture0 to texture254), in place of creaturedisplay's
 scale = 1.0                   # over EQ's own size for the spawn (default 1)
+skin1 = Creature\Wolf\WolfSkinGrey.blp  # a file for its skin 1, 2 or 3 in place of the row's (skin1 to skin3)
 STDA = ReadyUnarmed           # which animation plays for an EQ animation: its tag or classic code (C05, P01 ...),
 C05 = Attack1H 1              #   an AnimationData name, and which of its variations (default 0)
 grip = 0 90 0                 # how EQ's items sit in its hands: turn, tilt, roll (degrees) [x y z] (below)
@@ -305,6 +332,11 @@ creaturedisplay = 1234
   model's own folder, in replaceable texture 11, 12 or 13. `ApplyMonsterGeosets` @0x004E7790: four bits a geoset
   group, 100s to 800s; a group's bits not 0 show that variant of it alone. The rest of the model draws as a held
   item's does (its batches' colour, transparency and texture motion, their layers).
+- **Skins of the block's own.** `skin1` to `skin3` name the files for replaceable textures 11 to 13, in place of the
+  row's, as written (a path, or `fileid\<n>.blp`). A row whose skins its own client composes at run time, such as a
+  newer player race's (a modified client's centaur and ethereal rows), names none: every part needing one is left
+  out, and a model all of whose parts need one is not drawn ("nothing of it is drawn"). Hailstone's own, not the
+  reference client's.
 - **Parts seen only in another animation.** The reference client animates a batch's colour, alpha (its colour alpha
   times its transparency weight) and texture motion on the sequence the model plays (`CM2Model::AnimateMT`
   @0x0082F0F0) and skips, each frame, a batch whose alpha is under 0.0001 (`CM2Scene::Animate` @0x00821A20). A
@@ -409,12 +441,14 @@ creaturedisplay = 1234
 | Socials | EmoteBow, EmoteSalute, EmoteWave, EmoteYes, EmoteApplaud, EmotePoint, EmoteLaugh, EmoteCheer, EmoteNo, EmoteKneel, EmoteShy, EmoteCry, EmoteDance, EmoteBeg; the rest EmoteTalk |
 
 - **Trying a grip in game:** `/debug_m2_creature_grip` ("Grips" above).
-- **Trying a look in game:** target a spawn and `/debug_m2_creature_change <creaturedisplay> [scale]` (scale 1 when
-  not given) draws it as that row at once, with its race block's animation choices; `off` puts its own model back. It
-  lasts until the zone changes and is never saved. `/debug_m2_creature_change` alone prints the `[race n]` block's
-  lines that draw it as it is drawn now: its `creaturedisplay` (and the `texture<n>` key for its EQ body texture
-  alone, as a comment), its `scale` and any grips tried (`CharacterModel::look`, `look_scale`, `grips`), to paste
-  into the file; the block's other keys (animations, `like`, `name`) are as they were.
+- **Trying a look in game:** target a spawn and `/debug_m2_creature_change <creaturedisplay> [scale] [skin1=<file>]
+  [skin2=<file>] [skin3=<file>]` (scale 1 when not given) draws it as that row at once, with its race block's
+  animation choices and those skin files in place of the row's (`/debug_m2_creature_change 60074
+  skin1=fileid\4036659.blp skin2=fileid\4036660.blp`); `off` puts its own model back. It lasts until the zone
+  changes and is never saved. `/debug_m2_creature_change` alone prints the `[race n]` block's lines that draw it as it
+  is drawn now: its `creaturedisplay` (and the `texture<n>` key for its EQ body texture alone, as a comment), its
+  `scale`, skins and any grips tried (`CharacterModel::look`, `look_scale`, `look_skins`, `grips`), to paste into the
+  file; the block's other keys (animations, `like`, `name`) are as they were.
 
 ### New races
 
@@ -434,7 +468,8 @@ races EQEmu may add.
 ### `m2races`
 
 ```
-m2races ARCHIVES OUT_FOLDER       writes OUT_FOLDER/race_visuals.txt (below); a starting eq_race_model_overrides.txt
+m2races [--listfile LISTFILE] ARCHIVES OUT_FOLDER
+                                  writes OUT_FOLDER/race_visuals.txt (below); a starting eq_race_model_overrides.txt
                                   when there is none
 m2races ARCHIVES find TEXT        the rows of the creature models whose name holds TEXT
 ```
@@ -457,6 +492,23 @@ creaturedisplay 161, 4613, 25265  scale 1.00  skins WolfSkinCoyote, WolfSkinCoyo
 - Which of EQ's main animations (stand, walk, run, attack, kick, hit, death, cast, sit, swim, jump) it lacks, and what
   plays instead: its `AnimationData` fallback, or EQ's own.
 - Where EQ's held items, the nameplate and spell effects go on it ("Points" above).
+- The skins (replaceable textures 11 to 13) it draws that some of its rows leave unnamed, with the `.blp` files of its
+  folder, one a line, to give with `skin1` to `skin3` in a block or `/debug_m2_creature_change`. Which file fills
+  which slot is not given; a small "reflect" file is a reflection map, not a skin. The parts each slot draws (the part
+  numbers `mpqdump ... model` prints, runs as ranges) help tell them apart: the centaur's `skin1` draws its body
+  (`13 parts (0-7, 26, 27, 32, 34, 36)`), its `skin2` the armour over it, and each file is painted for its own parts,
+  so one in the wrong slot shows smeared. A model named by number
+  (`retail\centaur\4036647.m2`) has its folder's files by number too, and no archive names them. `--listfile` takes
+  a listfile of numbers and names kept apart from the archives, read where it lies
+  (`4036659;creature/centaur2_male/centaur2_male_body_1.blp`). It gives the model's folder and its files, each
+  listed as `fileid\<number>.blp` with its listfile name. Only files the archives hold are listed.
+
+  ```
+  #   skin1, skin2 (replaceable textures) not named by every row (skin1 draws 13 parts (0-7, 26, 27, 32, 34, 36);
+  #   skin2 draws 34 parts (...)); its folder's files, for skin<n> = <file> ...
+  #     fileid\4036659.blp  centaur2_male_body_1
+  #     fileid\4036660.blp  centaur2_male_armor_black
+  ```
 - Its own particle emitters and ribbons, when it has any ("Particles and ribbons" above).
 - Its parts hidden all through the stand ("Parts seen only in another animation" above), by the animations they are
   seen in: `hidden at the stand: 22 parts seen in Death` (the DreadLord's bats), shown while a spawn plays one of
@@ -813,23 +865,45 @@ check nothing:
   particles; one that does not read fails it. In a reference data folder 54 emitters of 13 models name one, all
   reading: 843 particles drawn as models after three seconds.
 
-The M2s of the three folders, all read in 6, 11 and 30 seconds:
+The M2s of the four folders, counted again with the chunked kind (the last folder's are all chunked, its files named
+by number):
 
 | Folder | Models | Static meshes | Every batch left out | Refused |
 |---|---|---|---|---|
 | A reference data folder | 22,112 (all version 264) | 13,911 | 8,201 | none |
-| 10 patch archives | 3,945 (1 of version 272) | 3,427 | 503 | 1: its skin does not fit it |
-| 59 patch archives | 29,948 (9 of version 272) | 14,027 | 14,955 | 12: 6 of version 256, 1 of 263, 2 chunked, 3 skins that do not fit |
+| 10 patch archives | 3,945 (1 of version 272) | 3,427 | 504 | none |
+| 59 patch archives | 29,969 (11 of version 272, 21 of 274) | 14,042 | 14,965 | 7: 6 of version 256, 1 of 263 |
+| 6 archives of files named by number | 644 (7 of version 272, 637 of 274) | 598 | 16 | none (30 with no skin in the folder) |
 
 Their animation, read and posed by the animation test (each sequence at four times):
 
 | Folder | Sequences | In `.anim` files | Tracks out of order (trimmed) | `.anim` refused | Poses outside their box |
 |---|---|---|---|---|---|
-| A reference data folder | 88,409 | 6,329, all found | none | none | 8,296 of 353,636 (2.3%) |
-| 10 patch archives | 48,144 | 3,233 (133 with no file) | 7,766 | 2: keys past the file's end | 7,718 of 192,036 (4.0%) |
-| 59 patch archives | 209,875 | 15,929 (1,309 with no file) | 35,179 | 108: keys past the file's end | 55,332 of 833,832 (6.6%) |
+| A reference data folder | 88,409 | 6,329, all found | 1 | none | 8,296 of 353,636 (2.3%) |
+| 10 patch archives | 48,144 | 3,233 (133 with no file) | 7,051 | 4: 2 keys past the file's end, 2 another model's | 7,680 of 192,028 (4.0%) |
+| 59 patch archives | 210,838 | 15,939 (1,309 with no file) | 8,441 | 815: 108 keys past the file's end, 707 another model's | 52,462 of 834,856 (6.3%) |
+| 6 archives of files named by number | 19,650 (39 models' in shared skeletons) | 3,094, by number (3 with no file) | none | none | 1,586 of 78,588 (2.0%) |
 
-The test fails past 5% out, which only the 59 patch archives pass. A rotation taken the other way round puts three
+The 4 models whose skin does not fit them (a part's vertices past the model's) now read, that part left out; as
+characters, every batch of theirs is left out here (their textures come from the tables). The tracks out of order
+are fewer than before since the `.anim` files made for another model are refused, not read.
+
+The test fails past 5% out, which only the 59 patch archives go past. What puts them out is in their files, not in
+the posing:
+
+- Most of the poses out are of models whose boxes are smaller than the model at rest (converted models whose boxes
+  were kept from another): counted against the box or the model at rest, whichever is larger, 0.9% are out in the first
+  two folders and 2.0% in the 59 patch archives.
+- 2,356 of the 59 patch archives' poses (5 of the 10's) are not finite: 17 player models of one archive whose
+  `.anim` files are an earlier archive's, most likely made for the model it replaced. Their keys fit the file, so read, and posed
+  the bones to nonsense; a bone key not finite or past 1e16 now refuses such a file (docs/unknowns.md). Two of the refused `.anim` files are the same mismatch (a model replaced in one archive, its
+  `.anim` files left as an earlier one's).
+- The other 106 refused `.anim` files are one custom race's, male and female: each holds its sequence's keys packed
+  track after track, but the model's tracks still give the keys' places as if they were in the model (all but the
+  first). Hailstone refuses such a file, leaving the sequence at rest.
+
+The 39 models of the last folder whose bones are in a shared skeleton (13 of them
+built on a parent's) are posed with it. A rotation taken the other way round puts three
 times as many out in the first folder. An `.anim` refused, or missing, leaves its sequence at rest.
 
 Their particle emitters, read and each run for three seconds by the particle test:
@@ -837,8 +911,12 @@ Their particle emitters, read and each run for three seconds by the particle tes
 | Folder | Emitters (plane, sphere, spline) | Ribbons | Refused | Particles live at the end |
 |---|---|---|---|---|
 | A reference data folder | 25,440 (18,528, 6,779, 133) | 1,502 (1,249 with 65,287 edges at the end, all finite) | none | 596,283, all finite |
-| 10 patch archives | 3,312 (2,184, 1,118, 10) | 120 | 1 model: its particle model name's count out of range | 46,031, all finite |
-| 59 patch archives | 23,239 (17,161, 6,068, 10) | 800 | the same model | 493,886, all finite |
+| 10 patch archives | 3,315 (2,187, 1,118, 10) | 120 | none | 46,034, all finite |
+| 59 patch archives | 23,322 (17,225, 6,087, 10) | 800 | none; one model names a particle model the folder lacks | 495,052, all finite |
+| 6 archives of files named by number | 484 (259, 195, 30) | 4 | none | 5,251, all finite |
+
+The one model each patch folder refused here before (its particle model name's count out of range) was of version
+272, whose emitters were read 476 bytes apart instead of 492; it reads now.
 
 The patch archives' converted models include one whose gravity track holds NaN; it is taken as no gravity.
 

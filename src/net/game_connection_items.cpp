@@ -463,7 +463,7 @@ void GameConnection::refresh_worn_slot(int slot) {
     game::WornLook look;
     if (item) look = game::worn_look(*item, ms);
     game::apply_wear_change(it->second.appearance, static_cast<std::uint8_t>(ms), look.material, look.hero_forge,
-                            look.tint);
+                            look.tint, look.variation, look.elite_material, look.new_armor_type);
     refresh_instrument_state();
 }
 

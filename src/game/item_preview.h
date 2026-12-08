@@ -40,8 +40,8 @@ ItemPreviewShow item_preview_show(const net::Item& item, std::uint8_t trailing);
 // visible slot of the item's equip slots, 2..19, that has a material slot takes it: a primary goes in the right hand
 // (the left keeps the secondary unless the item is two-handed: item types 1, 4 and 35), a secondary in the left (the
 // right keeps the primary unless that one is two-handed), anything else is worn there (PcClient_RefreshWornSlotVisual:
-// its material, tint and hero's forge model); an item with no such slot but the range slot (0x800) is held in the
-// left hand alone.
+// its complete armor record, including an enabled ornament); an item with no such slot but the range slot (0x800)
+// is held in the left hand alone.
 Appearance preview_appearance(Appearance a, const net::Item& item, const net::Item* primary, const net::Item* secondary);
 
 } // namespace hailstone::game

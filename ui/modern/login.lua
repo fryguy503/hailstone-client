@@ -47,6 +47,7 @@ local forgetName = nil  -- the account the Forget question is about
 local removeName = nil  -- the add-on the Remove question is about
 local removeAsk = false -- a row's Remove was pressed: the question opens at the window's level
 local addonTab = nil    -- the add-ons card's tab to select next frame ("store" or "mine"), nil: as it is
+local addonScrollPending = false -- a notice's Review scrolls My add-ons to the first pending row
 local serverTab = nil   -- the servers card's tab to select next frame ("mine" or "find"), nil: as it is
 local findQuery = ""    -- Find servers' search text
 local findOpen = {}     -- Find servers: the ids of the listings opened to their full card
@@ -1648,12 +1649,25 @@ end
 
 local function addonRow(a, r, s, busy)
   ui.PushID(r.group .. ":" .. r.name)
+  local removal = r.removalReason ~= ""
+  local pendingRemoval = removal and not r.removalKept
   local label = r.name .. (r.version ~= "" and (" " .. r.version) or "") .. "  \194\183  " .. (r.managed and "add-on" or r.kind)
-  if r.state ~= "" and r.state ~= "uptodate" and r.state ~= "idle" then label = label .. "  \194\183  " .. r.state end
-  if ui.TreeNode(label .. "##row") then
+  if pendingRemoval then label = label .. "  \194\183  Removal requested"
+  elseif r.state ~= "" and r.state ~= "uptodate" and r.state ~= "idle" then label = label .. "  \194\183  " .. r.state end
+  local expanded = ui.TreeNode(label .. "###row", pendingRemoval and ui.TreeNodeFlags.DefaultOpen or 0)
+  if addonScrollPending and (pendingRemoval or (r.canUpdate and r.newVersion ~= "")) then
+    ui.SetScrollHereY(0)
+    addonScrollPending = false
+  end
+  if expanded then
     ui.PushTextWrapPos(0)
     if r.description ~= "" then ui.TextWrapped(r.description) end
-    if r.source ~= "" then P.Faint("from " .. r.source .. (r.signed and ", signed" or "")) end
+    if removal then
+      P.Muted((r.removalKept and "Kept installed. Removal requested by " or "Removal requested by ") .. r.source)
+      ui.TextWrapped(r.removalReason)
+    elseif r.source ~= "" then
+      P.Faint("from " .. r.source .. (r.signed and ", signed" or ""))
+    end
     if r.stateText ~= "" then
       local col = (r.state == "failed" or r.state == "blocked") and C.danger or C.accent
       ui.TextColored(col[1], col[2], col[3], 1, r.stateText)
@@ -1696,8 +1710,13 @@ local function addonRow(a, r, s, busy)
         if ui.Button("Repository") then API.pregame.LoginDo("addonPage", r.name) end
         P.Tip(r.page)
       end
-      ui.SameLine()
-      ui.BeginDisabled(not r.canRemove)
+      if pendingRemoval then
+        ui.BeginDisabled(busy == true or not r.canRemove)
+        if ui.Button("Keep add-on") then API.pregame.LoginDo("addonKeep", r.name) end
+        ui.EndDisabled()
+      end
+      if not removal or pendingRemoval then ui.SameLine() end
+      ui.BeginDisabled(busy == true or not r.canRemove)
       if ui.Button("Remove") then
         removeName = r.name
         removeAsk = true -- (opened beside its BeginPopup: this row's ID scope would give the popup another ID)
@@ -2022,7 +2041,7 @@ end
 local function addonsWaiting(view)
   local n = #(view.addons.suggestions or {})
   for _, r in ipairs(view.addons.rows) do
-    if r.group == "installed" and r.canUpdate then n = n + 1 end
+    if r.group == "installed" and (r.canUpdate or (r.removalReason ~= "" and not r.removalKept)) then n = n + 1 end
   end
   return n
 end
@@ -2160,8 +2179,21 @@ local function signInCard(view, s, bh)
   end
 end
 
+local function addonPendingNotice(view)
+  ui.TextWrapped(view.addons.pendingNotice)
+  if P.Primary("Review add-ons", 0, 0, not view.busy) then
+    if API.pregame.LoginDo("addonReviewPending") then
+      addonTab = "mine"
+      addonScrollPending = true
+    end
+  end
+  ui.SameLine()
+  if ui.Button("Dismiss") then API.pregame.LoginDo("addonDismissPending") end
+end
+
 local BAR = { key = "login.bar", draw = topBar }
 local SIGN_IN = { key = "login", draw = signInCard, w = 440 }
+local ADDON_NOTICE = { key = "login.addon-notice", draw = addonPendingNotice, w = 360 }
 local CARDS = {
   servers = { key = "login.servers", draw = serversCard, w = 620 },
   settings = { key = "login.settings", draw = settingsCard, w = 480 },
@@ -2170,6 +2202,7 @@ local CARDS = {
   notes = { key = "login.notes", draw = notesCard, w = 560 },
 }
 local BAR_OPTS = { padX = 12, padY = 8, alpha = 0.82 }
+local ADDON_NOTICE_OPTS = { padX = 12, padY = 8, noFocusOnAppearing = true }
 
 local function drawCard(c, view, s, bh, x, y, w, maxHeight, opts)
   local ok, err = true
@@ -2248,11 +2281,17 @@ ui.window("Login", function()
   drawCard(BAR, view, s, bh, margin, margin, io.width - 2 * margin, nil, BAR_OPTS)
   local _, barH = P.Size(BAR.key, 0, 48 * s)
   local top = margin + barH + gap
+  local room = io.width - 2 * margin
+  if not view.addons.open and view.addons.pendingNotice ~= "" then
+    local w = math.min(ADDON_NOTICE.w * s, room)
+    drawCard(ADDON_NOTICE, view, s, bh, io.width - margin - w, top, w, nil, ADDON_NOTICE_OPTS)
+    local _, noticeH = P.Size(ADDON_NOTICE.key, w, 62 * s)
+    top = top + noticeH + gap
+  end
 
   -- The sign-in card, with the add-ons or a panel beside it when the screen is wide enough for both (each may give up
   -- a little of its width for that); a narrower screen shows the add-ons or the panel in the card's place.
   local panel = view.addons.open and CARDS.addons or CARDS[st.panel]
-  local room = io.width - 2 * margin
   local maxH = function(y) return math.max(1, io.height - margin - y) end
   local fit = panel and room / ((SIGN_IN.w + panel.w) * s + gap) or 0
   if panel and fit >= 0.85 then

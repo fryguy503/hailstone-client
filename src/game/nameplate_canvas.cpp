@@ -1,9 +1,10 @@
 #include "game/nameplate_canvas.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <map>
-#include <set>
 #include <utility>
 
 namespace hailstone::game {
@@ -23,6 +24,18 @@ bool valid_frame(const NameplateCanvasFrame &f) {
                return c.spawn.id != 0 && number(c.x, -65536, 65536) && number(c.y, -65536, 65536) &&
                       number(c.depth, 0.001, 1e9) && number(c.native_scale, 0.01, 16);
            });
+}
+
+std::size_t token_index(std::string_view token, std::string_view frame_prefix,
+                        const std::vector<NameplateCanvasCandidate>& candidates) {
+    if (token.size() > 128 || !token.starts_with(frame_prefix)) return candidates.size();
+    std::size_t index = 0;
+    const auto* const end = token.data() + token.size();
+    const auto result = std::from_chars(token.data() + frame_prefix.size(), end, index);
+    // A parsed number is not enough: the exact current token has no extra characters or leading zeroes.
+    if (result.ec != std::errc{} || result.ptr != end || index >= candidates.size() || candidates[index].token != token)
+        return candidates.size();
+    return index;
 }
 } // namespace
 
@@ -53,9 +66,10 @@ bool valid_canvas_command(const CanvasCommand &c) {
     return false;
 }
 bool valid_canvas_model(const NameplateCanvasModel &m) {
+    const auto commands = m.drawing_commands();
     return text(m.token, 128) && !m.token.empty() && (m.hide || bounds(m.bounds)) && number(m.offset_x, -4096, 4096) &&
-           number(m.offset_y, -4096, 4096) && m.commands.size() <= kCanvasMaxCommands &&
-           (m.hide || !m.commands.empty()) && std::all_of(m.commands.begin(), m.commands.end(), valid_canvas_command);
+           number(m.offset_y, -4096, 4096) && commands.size() <= kCanvasMaxCommands &&
+           (m.hide || !commands.empty()) && std::all_of(commands.begin(), commands.end(), valid_canvas_command);
 }
 std::size_t canvas_command_vertices(const CanvasCommand &c) {
     switch (c.kind) {
@@ -82,7 +96,7 @@ std::size_t canvas_command_vertices(const CanvasCommand &c) {
 }
 std::size_t canvas_model_vertices(const NameplateCanvasModel &m) {
     std::size_t count = 0;
-    for (const auto &c : m.commands) {
+    for (const auto &c : m.drawing_commands()) {
         const auto cost = canvas_command_vertices(c);
         if (cost > kCanvasMaxFrameVertices - count)
             return kCanvasMaxFrameVertices + 1;
@@ -96,18 +110,19 @@ struct NameplateCanvasRegistry::Impl {
         std::string tag;
         Callback callback;
         std::function<bool()> valid;
+        bool fallback;
     };
     std::map<NameplateCanvasOwner, std::shared_ptr<Entry>> entries;
     NameplateCanvasOwner next = 1;
     std::uint64_t serial = 0;
-    bool in_frame = false;
+    std::vector<NameplateCanvasSubmission>* active_output = nullptr;
     Measure measure;
     Icon icon;
     std::shared_ptr<void> lifetime = std::make_shared<int>(0);
 };
 NameplateCanvasRegistry::NameplateCanvasRegistry() : impl_(std::make_unique<Impl>()) {}
 NameplateCanvasRegistry::~NameplateCanvasRegistry() = default;
-NameplateCanvasOwner NameplateCanvasRegistry::add(std::string tag, Callback callback, std::function<bool()> valid) {
+NameplateCanvasOwner NameplateCanvasRegistry::add(std::string tag, Callback callback, std::function<bool()> valid, bool fallback) {
     if (!text(tag, 256) || tag.empty() || !callback || impl_->next == 0)
         return 0;
     // Re-registering an owner's named service retires its old callback and cached hit identity.
@@ -121,18 +136,21 @@ NameplateCanvasOwner NameplateCanvasRegistry::add(std::string tag, Callback call
         return 0;
     const auto owner = impl_->next++;
     impl_->entries.emplace(
-        owner, std::make_shared<Impl::Entry>(Impl::Entry{std::move(tag), std::move(callback), std::move(valid)}));
+        owner, std::make_shared<Impl::Entry>(Impl::Entry{std::move(tag), std::move(callback), std::move(valid), fallback}));
     return owner;
 }
 void NameplateCanvasRegistry::remove(NameplateCanvasOwner owner) { impl_->entries.erase(owner); }
 void NameplateCanvasRegistry::clear() { impl_->entries.clear(); }
 bool NameplateCanvasRegistry::empty() const {
-    std::vector<NameplateCanvasOwner> owners;
+    std::array<NameplateCanvasOwner, kCanvasMaxOwners> owners;
+    std::size_t count = 0;
     for (const auto &[id, entry] : impl_->entries) {
         (void)entry;
-        owners.push_back(id);
+        owners[count++] = id;
     }
-    return std::none_of(owners.begin(), owners.end(), [&](const auto id) { return owner_valid(id); });
+    // A validity callback can edit the registrations. Iterate the captured ids, not map iterators.
+    const auto snapshot = std::span(owners).first(count);
+    return std::none_of(snapshot.begin(), snapshot.end(), [&](const auto id) { return owner_valid(id); });
 }
 bool NameplateCanvasRegistry::owner_valid(NameplateCanvasOwner owner) const {
     const auto found = impl_->entries.find(owner);
@@ -149,23 +167,43 @@ bool NameplateCanvasRegistry::owner_valid(NameplateCanvasOwner owner) const {
 }
 std::vector<NameplateCanvasSubmission> NameplateCanvasRegistry::frame(NameplateCanvasFrame &frame) {
     std::vector<NameplateCanvasSubmission> out;
-    if (impl_->in_frame || !valid_frame(frame) || impl_->serial == UINT64_MAX)
-        return out;
+    this->frame(frame, out);
+    return out;
+}
+void NameplateCanvasRegistry::frame(NameplateCanvasFrame& frame, std::vector<NameplateCanvasSubmission>& out) {
+    if (impl_->active_output == &out) return;
+    out.clear();
+    if (impl_->active_output) return;
+    frame.already_claimed.reset();
+    if (!valid_frame(frame) || impl_->serial == UINT64_MAX) return;
     struct Guard {
-        bool &value;
-        ~Guard() { value = false; }
-    } guard{impl_->in_frame};
-    impl_->in_frame = true;
+        Impl& impl;
+        ~Guard() { impl.active_output = nullptr; }
+    } guard{*impl_};
+    impl_->active_output = &out;
     frame.serial = ++impl_->serial;
-    std::map<std::string, std::size_t> tokens;
-    for (std::size_t i = 0; i < frame.candidates.size(); ++i) {
-        auto &token = frame.candidates[i].token;
-        token = "frame:" + std::to_string(frame.serial) + ":" + std::to_string(i);
-        tokens.emplace(token, i);
+    // Both integers fit as decimal text in this buffer. Reuse the prefix across candidates.
+    std::array<char, 64> token_buffer;
+    constexpr std::string_view start = "frame:";
+    auto* const end = token_buffer.data() + token_buffer.size();
+    auto* const serial_end = std::to_chars(std::copy(start.begin(), start.end(), token_buffer.data()), end, frame.serial).ptr;
+    // Cannot happen (see above); the check keeps GCC from flagging the write past the buffer.
+    if (serial_end == end) return;
+    *serial_end = ':';
+    auto* const suffix = serial_end + 1;
+    const std::string_view prefix(token_buffer.data(), static_cast<std::size_t>(suffix - token_buffer.data()));
+    const auto candidate_count = frame.candidates.size();
+    for (std::size_t i = 0; i < candidate_count; ++i) {
+        const auto chars = std::to_chars(suffix, end, i);
+        frame.candidates[i].token.assign(token_buffer.data(), chars.ptr);
     }
-    std::vector<std::pair<NameplateCanvasOwner, std::shared_ptr<Impl::Entry>>> owners(impl_->entries.begin(),
-                                                                                      impl_->entries.end());
-    std::set<std::size_t> claimed;
+    std::array<std::pair<NameplateCanvasOwner, std::shared_ptr<Impl::Entry>>, kCanvasMaxOwners> owners;
+    std::size_t owner_count = 0;
+    for (const bool fallback : {false, true})
+        for (const auto& [id, entry] : impl_->entries)
+            if (entry->fallback == fallback) owners[owner_count++] = {id, entry};
+    std::bitset<kCanvasMaxCandidates> claimed;
+    std::array<std::size_t, kCanvasMaxCandidates> indexes;
     std::size_t command_count = 0, vertex_count = 0;
     const auto target =
         std::find_if(frame.candidates.begin(), frame.candidates.end(), [](const auto &c) { return c.context.target; });
@@ -173,48 +211,55 @@ std::vector<NameplateCanvasSubmission> NameplateCanvasRegistry::frame(NameplateC
         target == frame.candidates.end()
             ? std::nullopt
             : std::optional<std::size_t>(static_cast<std::size_t>(target - frame.candidates.begin()));
-    for (const auto &[owner, entry] : owners) {
+    for (const auto &[owner, entry] : std::span(owners).first(owner_count)) {
         if (!owner_valid(owner))
             continue;
+        if (entry->fallback && claimed.count() == candidate_count) continue;
         std::optional<std::vector<NameplateCanvasModel>> result;
         try {
+            struct ClaimsScope {
+                std::bitset<kCanvasMaxCandidates>& visible;
+                ~ClaimsScope() { visible.reset(); }
+            } claims_scope{frame.already_claimed};
+            if (entry->fallback) frame.already_claimed = claimed;
             result = entry->callback(frame);
         } catch (...) {
             remove(owner);
             continue;
         }
-        if (!owner_valid(owner) || !result || result->size() > kCanvasMaxCandidates)
+        if (!owner_valid(owner) || !result || result->size() > kCanvasMaxCandidates ||
+            frame.candidates.size() != candidate_count)
             continue;
-        std::set<std::size_t> own_claims;
+        std::bitset<kCanvasMaxCandidates> own_claims;
         bool valid = true;
-        for (const auto &model : *result) {
-            const auto candidate = tokens.find(model.token);
-            if (!valid_canvas_model(model) || candidate == tokens.end() ||
-                !own_claims.insert(candidate->second).second) {
+        for (std::size_t i = 0; i < result->size(); ++i) {
+            const auto& model = (*result)[i];
+            const auto candidate = token_index(model.token, prefix, frame.candidates);
+            if (!valid_canvas_model(model) || candidate == candidate_count || own_claims.test(candidate)) {
                 valid = false;
                 break;
             }
+            own_claims.set(candidate);
+            indexes[i] = candidate;
         }
         if (!valid)
             continue;
-        std::stable_sort(result->begin(), result->end(), [&](const auto &a, const auto &b) {
-            return frame.candidates[tokens.at(a.token)].context.target >
-                   frame.candidates[tokens.at(b.token)].context.target;
-        });
-        for (auto &model : *result) {
-            const auto index = tokens.at(model.token);
-            if (claimed.contains(index))
-                continue;
-            const auto vertices = canvas_model_vertices(model);
-            const bool reserve_target = target_index && !claimed.contains(*target_index) && index != *target_index;
-            const auto vertex_limit = kCanvasMaxFrameVertices - (reserve_target ? kCanvasMaxModelVertices : 0);
-            const auto command_limit = kCanvasMaxFrameCommands - (reserve_target ? kCanvasMaxCommands : 0);
-            if (vertices > kCanvasMaxModelVertices || vertex_count > vertex_limit ||
-                vertices > vertex_limit - vertex_count || command_count > command_limit ||
-                model.commands.size() > command_limit - command_count)
-                continue;
-            if (claimed.insert(index).second) {
-                command_count += model.commands.size();
+        // Give the target first claim without sorting models or changing each group's submission order.
+        for (const bool targets : {true, false}) {
+            for (std::size_t i = 0; i < result->size(); ++i) {
+                const auto index = indexes[i];
+                if (frame.candidates[index].context.target != targets || claimed.test(index)) continue;
+                auto& model = (*result)[i];
+                const auto vertices = canvas_model_vertices(model);
+                const auto commands = model.drawing_commands().size();
+                const bool reserve_target = target_index && !claimed.test(*target_index) && index != *target_index;
+                const auto vertex_limit = kCanvasMaxFrameVertices - (reserve_target ? kCanvasMaxModelVertices : 0);
+                const auto command_limit = kCanvasMaxFrameCommands - (reserve_target ? kCanvasMaxCommands : 0);
+                if (vertices > kCanvasMaxModelVertices || vertex_count > vertex_limit ||
+                    vertices > vertex_limit - vertex_count || command_count > command_limit ||
+                    commands > command_limit - command_count) continue;
+                claimed.set(index);
+                command_count += commands;
                 vertex_count += vertices;
                 out.push_back({owner, frame.serial, index, std::move(model)});
             }
@@ -222,7 +267,6 @@ std::vector<NameplateCanvasSubmission> NameplateCanvasRegistry::frame(NameplateC
     }
     // A later callback may disable an earlier owner. Never commit that owner's prepared claims.
     std::erase_if(out, [&](const auto &s) { return !owner_valid(s.owner); });
-    return out;
 }
 void NameplateCanvasRegistry::set_measure(Measure measure) { impl_->measure = std::move(measure); }
 std::optional<CanvasTextMetrics> NameplateCanvasRegistry::measure(std::string_view value, float size, int font) const {

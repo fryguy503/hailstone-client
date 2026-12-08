@@ -15,6 +15,7 @@
 
 #include "assets/actor_model_hooks.h"
 #include "assets/eqg_character.h"
+#include "assets/file_ids.h"
 #include "assets/m2/m2_models.h"
 #include "assets/m2/override_text.h"
 #include "assets/mpq/mpq_archive_set.h"
@@ -26,6 +27,13 @@
 namespace hailstone::assets {
 
 namespace {
+
+// The first of `names` the archives have, or nullopt.
+std::optional<std::vector<std::byte>> first_read(const MpqArchiveSet& archives, const std::vector<std::string>& names) {
+    for (const std::string& name : names)
+        if (auto bytes = archives.read(name)) return bytes;
+    return std::nullopt;
+}
 
 std::string lower(std::string_view s) {
     std::string out(s);
@@ -381,14 +389,25 @@ bool m2_locomotion_animation(std::uint32_t id) {
     }
 }
 
-std::string creature_code(std::int32_t display, float scale, const std::array<CreatureGrip, 3>& grips) {
+std::string creature_code(std::int32_t display, float scale, const std::array<CreatureGrip, 3>& grips,
+                          const std::array<std::string, 3>& skins) {
     std::string code = "M2C" + std::to_string(display);
     if (scale != 1.0f) {
         char s[32];
         std::snprintf(s, sizeof s, "S%g", static_cast<double>(scale));
         code += s;
     }
-    return code + hand_grips_code(grips);
+    code += hand_grips_code(grips);
+    if (skins != std::array<std::string, 3>{}) {
+        // The names hashed (FNV-1a), as the grips are: the same skins the same code on every run.
+        std::uint32_t hash = 2166136261u;
+        for (const std::string& s : skins) {
+            for (const char ch : s) hash = (hash ^ static_cast<unsigned char>(ch)) * 16777619u;
+            hash = (hash ^ 0xffu) * 16777619u; // between the names
+        }
+        code += "K" + std::to_string(hash);
+    }
+    return code;
 }
 
 namespace {
@@ -561,6 +580,13 @@ CharacterModel m2_creature_model(M2Model model, const M2Skin& skin, const Animat
     // Vertices, from the skin's in the mesh's order.
     m.vertices.reserve(skin.vertices.size());
     for (std::uint16_t index : skin.vertices) {
+        if (index >= model.vertices.size()) { // past the model's: m2_static_mesh left its triangles out
+            SkinnedVertex s;
+            s.bones = {static_cast<std::uint16_t>(still_bone()), 0, 0, 0};
+            s.weights = {1.0f, 0.0f, 0.0f, 0.0f};
+            m.vertices.push_back(s);
+            continue;
+        }
         const M2Vertex& v = model.vertices[index];
         SkinnedVertex s;
         s.position = v.position * k;
@@ -806,6 +832,10 @@ std::vector<EqRaceModelOverride> parse_eq_race_model_overrides(std::string_view 
                 const auto v = override_float(k.value);
                 if (v && *v > 0.0f) o.scale = *v;
                 else bad("a number above 0");
+            } else if (k.key == "skin1" || k.key == "skin2" || k.key == "skin3") {
+                const std::string_view v = trim(k.value);
+                if (v.empty()) bad("a texture file (Creature\\Wolf\\WolfSkin.blp, fileid\\123.blp)");
+                else o.skins[static_cast<std::size_t>(k.key[4] - '1')] = std::string(v);
             } else if (k.key == "grip" || k.key == "grip_right" || k.key == "grip_left" || k.key == "grip_shield") {
                 const auto g = parse_grip(k.value);
                 if (!g) bad("a turn, a tilt and a roll in degrees, and perhaps an offset (x y z)");
@@ -860,6 +890,9 @@ std::string eq_race_model_overrides_template() {
 #                               skins, geosets and scale
 #   texture<t> = <n>            the look for EQ body texture t (0 to 254), in place of creaturedisplay's
 #   scale = <factor>            over EQ's own size for the spawn (1 when not given)
+#   skin1, skin2, skin3 = <file>
+#                               the texture file for the creature's skin 1, 2 or 3 in place of the row's (a row
+#                               whose skins its own client composes, such as a newer player race's, names none)
 #   <EQ animation> = <name> [v] which animation of the model (an AnimationData name, and which of its variations)
 #                               plays for an EQ animation, by its tag (STND, WALK, NRUN, SLPR ...) or its classic
 #                               code (P01, L01, L02, C05 ...); the defaults are docs/m2-models.md's table
@@ -905,13 +938,15 @@ struct RaceIndex {
 
     mutable std::mutex mutex;
     mutable std::shared_ptr<const CreatureDbcTables> tables;
-    // (race, CreatureDisplayInfo row, EQ model code, scale) -> its model, or null with why when it could not be made
-    // (logged once).
+    // (race, CreatureDisplayInfo row, EQ model code, scale, skins) -> its model, or null with why when it could not be
+    // made (logged once).
     struct Made {
         std::shared_ptr<const CharacterModel> model;
         std::string why;
     };
-    mutable std::map<std::tuple<std::uint32_t, std::int32_t, std::string, float>, Made, std::less<>> models;
+    mutable std::map<std::tuple<std::uint32_t, std::int32_t, std::string, float, std::array<std::string, 3>>, Made,
+                     std::less<>>
+        models;
 };
 
 std::mutex race_index_mutex;
@@ -973,7 +1008,7 @@ std::shared_ptr<const CreatureDbcTables> creature_tables(const RaceIndex& index)
 std::shared_ptr<const CharacterModel> race_model_of(const RaceIndex& index, const EqRaceModelOverride& o,
                                                     std::int32_t display, std::string_view eq_code,
                                                     std::string* why_out = nullptr) {
-    const auto key = std::make_tuple(o.race, display, std::string(eq_code), o.scale);
+    const auto key = std::make_tuple(o.race, display, std::string(eq_code), o.scale, o.skins);
     {
         std::lock_guard lock(index.mutex);
         if (const auto it = index.models.find(key); it != index.models.end()) {
@@ -995,27 +1030,33 @@ std::shared_ptr<const CharacterModel> race_model_of(const RaceIndex& index, cons
             why = "no archive folder";
         } else if (const auto m2 = archives->read(look->model); !m2) {
             why = look->model + " is not in the archive folder";
-        } else if (const auto skin_bytes = archives->read(m2_skin_name(look->model)); !skin_bytes) {
-            why = m2_skin_name(look->model) + " is not in the archive folder";
+        } else if (const auto skin_bytes = first_read(*archives, m2_skin_names(look->model, *m2)); !skin_bytes) {
+            why = m2_skin_names(look->model, *m2).front() + " is not in the archive folder";
         } else {
-            auto model = read_m2(*m2, &why);
+            // A model on a shared skeleton (a player race's) takes it from the archive folder too.
+            auto model = read_m2(*m2, &why, [&](std::uint32_t id) { return archives->read(file_id_name(id, "skel")); });
             auto skin = model ? read_m2_skin(*skin_bytes, &why) : std::nullopt;
             if (model && skin) {
                 CreatureConversion how;
-                how.code = creature_code(display, o.scale, o.grips);
+                how.code = creature_code(display, o.scale, o.grips, o.skins);
                 how.scale = kM2ToEqScale * look->scale * o.scale;
                 how.geosets = look->geosets;
-                how.skins = look->skins;
+                // The block's skins over the row's.
+                for (std::size_t i = 0; i < how.skins.size(); ++i)
+                    how.skins[i] = o.skins[i].empty() ? look->skins[i] : o.skins[i];
                 how.animations = o.animations;
                 how.grips = o.grips;
                 const std::string name = look->model;
                 how.file = name;
-                how.read_anim = [&](const M2Sequence& s) { return archives->read(m2_anim_name(name, s)); };
+                // A chunked model's .anim files by number: kept apart, the model being moved below.
+                const std::vector<M2AnimFile> anim_files = model->anim_files;
+                how.read_anim = [&](const M2Sequence& s) { return archives->read(m2_anim_name(name, anim_files, s)); };
                 std::vector<std::string> notes;
                 auto m = m2_creature_model(std::move(*model), *skin, tables->animations(), how, &notes);
                 m.root_offset_code = std::string(eq_code);
                 m.look = display;
                 m.look_scale = o.scale;
+                m.look_skins = o.skins;
                 for (const std::string& n : notes) log::info("race {}: {}: {}", o.race, look->model, n);
                 log::info("race {}: {} (creaturedisplay {}): {} clips", o.race, look->model, display, m.clips.size());
                 made = std::make_shared<const CharacterModel>(std::move(m));
@@ -1077,15 +1118,17 @@ std::string m2_race_name(std::uint32_t race, bool plural) {
     return plural && !it->second.name_plural.empty() ? it->second.name_plural : it->second.name;
 }
 
-std::shared_ptr<const CharacterModel> m2_creature_look(std::int32_t display, float scale, std::uint32_t race,
-                                                       std::string_view eq_code, std::string* why) {
+std::shared_ptr<const CharacterModel> m2_creature_look(std::int32_t display, const ActorLookTry& how,
+                                                       std::uint32_t race, std::string_view eq_code, std::string* why) {
     const auto index = race_index();
-    // The race's block's animation choices, if it has one; this row and scale in place of its own.
+    // The race's block's animation choices, if it has one; this row, scale and the skins given in place of its own.
     EqRaceModelOverride o;
     if (const auto it = index->entries.find(race); it != index->entries.end()) o = it->second;
     o.race = race;
     o.creaturedisplay = display;
-    o.scale = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+    o.scale = std::isfinite(how.scale) && how.scale > 0.0f ? how.scale : 1.0f;
+    for (std::size_t i = 0; i < o.skins.size(); ++i)
+        if (!how.skins[i].empty()) o.skins[i] = how.skins[i];
     return race_model_of(*index, o, display, eq_code, why);
 }
 

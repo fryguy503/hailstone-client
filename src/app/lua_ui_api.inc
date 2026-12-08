@@ -335,8 +335,16 @@ UI_METHOD("TakeWindowMenu", "menus", "TakeWindow", 0)
 UI_METHOD("WindowContextMenu", "menus", "WindowContext", 0)
 
 // nameplates
+UI_METHOD("NameplateManagerApply", "nameplates", "Apply", kCapUi | kCapCommands)
+UI_METHOD("NameplateManagerDeleteProfile", "nameplates", "DeleteProfile", kCapUi | kCapCommands)
+UI_METHOD("NameplateManagerDrawPreview", "nameplates", "DrawPreview", kCapUi)
 UI_METHOD("NameplateMeasureText", "nameplates", "MeasureText", plugin::kCapRead | plugin::kCapUi | plugin::kCapExtend)
+UI_METHOD("NameplateManagerProfiles", "nameplates", "Profiles", kCapUi)
+UI_METHOD("NameplateManagerRead", "nameplates", "Read", kCapUi)
 UI_METHOD("NameplateRegister", "nameplates", "Register", plugin::kCapRead | plugin::kCapUi | plugin::kCapExtend)
+UI_METHOD("NameplateManagerRenameProfile", "nameplates", "RenameProfile", kCapUi | kCapCommands)
+UI_METHOD("NameplateManagerRevision", "nameplates", "Revision", kCapUi)
+UI_METHOD("NameplateManagerSaveProfile", "nameplates", "SaveProfile", kCapUi | kCapCommands)
 UI_METHOD("NameplateUnregister", "nameplates", "Unregister", plugin::kCapRead | plugin::kCapUi | plugin::kCapExtend)
 UI_CONSTANT("NameplateCanvasVersion", "nameplates", "Version")
 

@@ -264,6 +264,7 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
     o.str("link", a.link);
     o.boolean("inspecting", a.inspecting);
     o.boolean("moving", a.moving);
+    o.str("pendingNotice", a.pending_notice);
     emit_status(o, a.status);
     o.str("server", a.server);
     o.table();
@@ -315,6 +316,8 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.str("state", r.state);
         o.str("stateText", r.state_text);
         o.str("newVersion", r.new_version);
+        o.str("removalReason", r.removal_reason);
+        o.boolean("removalKept", r.removal_kept);
         emit_strings(o, "caps", r.caps);
         emit_strings(o, "newCaps", r.new_caps);
         emit_strings(o, "modified", r.modified);
@@ -608,7 +611,7 @@ void emit_login(Out& o, const ui::LoginView& v) {
 //   firstStart (the first-start setup: no login has gone through yet, and no saved server keeps an account),
 //   addons (docs/addons.md): open (the panel shown: hs.LoginSet "addonsOpen"), available (links can be installed;
 //     else whyOff says why), link, inspecting, moving (files being installed or removed: Remove and the switches
-//     wait), status,
+//     wait), status, pendingNotice (a login notification, "" when hidden),
 //     server (the picked server's name), suggestions {name ("" a server's suggestion), source, text, fromServer,
 //       required} (the picked server's offered add-ons: docs/addons.md "Suggested add-ons"),
 //     offer {name, kind, version, author, description, source, page, notes, key
@@ -616,7 +619,8 @@ void emit_login(Out& o, const ui::LoginView& v) {
 //     needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none;
 //     with neededByServer, the server Find servers added, which requires it)},
 //     rows {name, kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
-//     description, state, stateText, newVersion, caps, newCaps, modified, note, autoUpdate, signed, canUpdate,
+//     description, state, stateText, newVersion, removalReason ("" when absent), removalKept (the player kept this
+//     add-on on this request), caps, newCaps, modified, note, autoUpdate, signed, canUpdate,
 //     canRemove, canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")},
 //   serverIndex (Find servers, docs/server-index.md): available (else whyOff says why), fetching, loaded (a list is
 //     known), error (why the last fetch gave nothing), servers {id, name, host, port, description, discord, website
@@ -971,6 +975,8 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //   "addonFolder", n   open row n's folder; "addonPage" [, n]: its page (none: the offer's)
 //   "addonStart", n    start the installed tool n (its row's canStart)
 //   "addonCheck"       look for newer versions now
+//   "addonReviewPending", "addonDismissPending"   open the add-ons panel or dismiss the current notice
+//   "addonKeep", name   remember the player's choice for the installed add-on's removal request
 //   "addonRevoke", n   the server's compiled plugin n no longer runs there (consent "allowed")
 //   "addonAskAgain", n the next visit asks again about the server's compiled plugin n (consent "denied")
 //   "addonSuggestLook", src   open the install card of the suggestion whose source is src (addons.suggestions)
@@ -1024,7 +1030,8 @@ int LoginDo(lua_State* L) {
                                                              "addonAuto",    "addonFolder",  "addonPage",
                                                              "addonRevoke",  "addonAskAgain", "addonSuggestLook",
                                                              "addonSuggestLater", "addonSuggestNever",
-                                                             "addonBrowse",  "addonStoreLook", "addonStart", "addonEnabled"};
+                                                             "addonBrowse",  "addonStoreLook", "addonStart", "addonEnabled",
+                                                             "addonReviewPending", "addonDismissPending", "addonKeep"};
         if (std::find(std::begin(kAddonActions), std::end(kAddonActions), what) == std::end(kAddonActions))
             return luaL_error(L, "hs.LoginDo: no action %s", lua_tostring(L, 1));
         if (what != "addonBrowse") luaL_optstring(L, 2, ""); // (addonBrowse's is a flag: any value)
@@ -1051,6 +1058,13 @@ int LoginDo(lua_State* L) {
         } else if (what == "addonCheck") {
             ok = a.available;
             if (ok) action = A::AddonCheck;
+        } else if (what == "addonReviewPending" || what == "addonDismissPending") {
+            ok = !a.pending_notice.empty();
+            if (ok) action = what == "addonReviewPending" ? A::AddonReviewPending : A::AddonDismissPending;
+        } else if (what == "addonKeep") {
+            ok = row && row->group == "installed" && row->can_remove && !row->removal_reason.empty() &&
+                 !row->removal_kept && !v.busy && !a.moving;
+            if (ok) action = A::AddonKeep;
         } else if (what == "addonUpdate") {
             ok = row && row->can_update;
             if (ok) action = A::AddonUpdate;

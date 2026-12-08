@@ -111,6 +111,8 @@ public:
     virtual bool attach_armor(std::int32_t dag, const std::string& name, const NewArmorAdjustment* adjustment) {
         return attach(dag, name, adjustment);
     }
+    // Environments with an asset inventory can fall back when a tagged model is unavailable.
+    virtual bool armor_part_available(const std::string& /*name*/) { return true; }
     // The dag's part's SetTint (part virtual +0x114, children 0).
     virtual void tint_part(std::int32_t dag, std::uint32_t color) = 0;
     // The dag's part's overlay texture (part virtual +0x24c).

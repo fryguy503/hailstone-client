@@ -123,6 +123,8 @@ struct AddonRowView {
     std::string state;        // installed: app/addon_manager.h addon_state_word; else ""
     std::string state_text;   // a sentence for the player ("" nothing to say)
     std::string new_version;  // a newer version found
+    std::string removal_reason;
+    bool removal_kept = false;
     std::vector<std::string> caps;     // what it may do, in plain words (installed: its ceiling)
     std::vector<std::string> new_caps; // what a newer version would add (state "approval")
     std::vector<std::string> modified; // the files the player changed
@@ -161,6 +163,7 @@ struct AddonsView {
     std::string link;        // the link field, as typed
     bool inspecting = false; // a link's manifest is being fetched
     bool moving = false;     // add-ons' files are being installed or removed: removing and switching wait
+    std::string pending_notice; // non-modal login notice, empty when there is nothing to show
     StatusLine status;
     std::optional<AddonOfferView> offer;
     std::vector<AddonRowView> rows; // installed, then by hand, then the server's
@@ -385,6 +388,7 @@ enum class LoginAction {
     AddonInspect, AddonInstall, AddonCancel, AddonUpdate, AddonRemove, AddonAuto, AddonFolder, AddonPage, AddonCheck,
     AddonRevoke, AddonAskAgain, AddonSuggestLook, AddonSuggestLater, AddonSuggestNever, AddonBrowse, AddonStoreLook,
     AddonStart, ResumeToken, AddonEnabled,
+    AddonReviewPending, AddonDismissPending, AddonKeep,
     ServerIndexAdd, ServerIndexMove, ServerIndexAddon, ServerIndexAddonAll, ServerIndexOpen, ServerIndexRefresh,
     BoxSetsChanged, BoxPlay, BoxCopy, BoxCopyUndo, BoxPasswords, BoxAccountNew
 };

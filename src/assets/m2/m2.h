@@ -1,13 +1,15 @@
 #pragma once
 
 // M2 models (docs/formats/m2.md), versions 264 and 272 with an external skin file (<name>00.skin): the models of a
-// reference data folder and of the archives made for it (docs/m2-models.md "Checked against"). Read: the vertices in
-// their rest pose, the skin's triangles, a material per batch, and the skeleton's animation (sequences, global
-// sequences, bones and their tracks, the sequences kept in .anim files read on request), and the particle emitters and
-// ribbons (run by assets/m2/m2_particles.h). Lights and cameras are not read yet.
+// reference data folder and of the archives made for it (docs/m2-models.md "Checked against"); and the chunked kind
+// (MD21) of versions 272 and 274, whose skins, textures, .anim files and skeleton are files named by number
+// (M2Model::skin_files ...). Read: the vertices in their rest pose, the skin's triangles, a material per batch, and the
+// skeleton's animation (sequences, global sequences, bones and their tracks, the sequences kept in .anim files read
+// on request), and the particle emitters and ribbons (run by assets/m2/m2_particles.h). Lights and cameras are not
+// read yet.
 //
-// Refused with an error that says why: the chunked kind (MD21), other versions (the older 256 and 263 among them,
-// which keep their skins inside the model), and damaged files.
+// Refused with an error that says why: other versions (the older 256 and 263 among them, which keep their skins
+// inside the model), and damaged files.
 
 #include <array>
 #include <cstddef>
@@ -38,6 +40,7 @@ struct M2Texture {
     std::uint32_t type = 0;  // 0: the file named; else a texture the game's data tables give (not resolved here)
     std::uint32_t flags = 0; // 0x1 wrap in x, 0x2 wrap in y
     std::string file;        // as stored ("World\\...\\Tree.blp"); empty for a type other than 0
+    std::uint32_t file_id = 0; // a chunked model's (TXID): the file by its number, 0 none; `file` is then empty
 };
 
 struct M2Material {
@@ -71,6 +74,10 @@ enum class M2Stored : std::uint8_t {
     UInt16,  // an unsigned 16-bit number (a texture cell)
     UInt8,   // a byte (visibility: 0 hidden)
     QuatFloats, // a rotation track's: four floats (x, y, z, w), as texture transforms keep them
+    // A newer emitter's gravity (flag M2ParticleFlags::kCompressedGravity): a direction's x and y as signed bytes
+    // (n / 128), its z the rest of a unit length, and a signed 16-bit strength (n * 0.04238648; below 0 turns z
+    // over). Read as the pull downward, the direction's z times the strength turned over (docs/unknowns.md).
+    CompressedGravity,
 };
 
 // An animated value: per sequence, keys at times (ms from the sequence's start, or into a global sequence).
@@ -183,6 +190,8 @@ constexpr std::uint32_t kRandomCell = 0x10000;     // a random texture cell when
 constexpr std::uint32_t kHead = 0x20000;           // a quad at the particle
 constexpr std::uint32_t kTail = 0x40000;           // a quad trailing it
 constexpr std::uint32_t kScaleXYApart = 0x80000;   // its width and height vary apart
+constexpr std::uint32_t kCompressedGravity = 0x800000; // a newer emitter's: its gravity keys compressed (M2Stored)
+constexpr std::uint32_t kPackedTextures = 0x10000000;  // a newer emitter's: its texture field three 5-bit indices
 } // namespace M2ParticleFlags
 
 // A ribbon emitter: a strip of edges left behind a moving point.
@@ -207,11 +216,23 @@ struct M2Attachment {
     glm::vec3 position{0.0f};
 };
 
+// A chunked model's .anim file (its AFID chunk): the file of the sequence of that id and variation.
+struct M2AnimFile {
+    std::uint16_t id = 0, variation = 0;
+    std::uint32_t file_id = 0;
+};
+
 struct M2Model {
     std::uint32_t version = 0;
     std::string name;
     std::uint32_t global_flags = 0;
     std::uint32_t skin_profiles = 0; // skin files <name>00.skin .. ; 00 is the most detailed
+    // The chunked kind (MD21) names the files it uses by number, not by its own name:
+    bool chunked = false;
+    std::vector<std::uint32_t> skin_files; // SFID: the skin profiles' (00 first), then lower detail ones
+    std::vector<M2AnimFile> anim_files;    // AFID: the .anim files of the sequences kept outside the model
+    std::uint32_t skeleton_file = 0;       // SKID: a shared skeleton (.skel) holding its bones and sequences, or 0
+    std::vector<std::uint32_t> skeleton_files; // the .skel files read for it: SKID's, then each parent's (SKPD)
     std::vector<M2Vertex> vertices;
     std::vector<M2Texture> textures;
     std::vector<M2Material> materials;
@@ -277,20 +298,42 @@ struct M2Skin {
 
 // nullopt with *error set when `data` is not an M2 read here, or is damaged.
 std::optional<M2Model> read_m2(std::span<const std::byte> data, std::string* error = nullptr);
+// A file named by number (assets/file_ids.h), its bytes, or nullopt when it is not there.
+using M2FileReader = std::function<std::optional<std::vector<std::byte>>(std::uint32_t id)>;
+// The same, a chunked model that names a shared skeleton (SKID) taking its sequences, bones, attachments and .anim
+// files from it, read with `skeletons` (the .skel of a number), its parents (SKPD) merged in (docs/formats/m2.md
+// "Shared skeletons"). A skeleton that is not there or does not read: the model's animation_error says why, and it
+// keeps its mesh. Without this, such a model has no bones or sequences and stands at rest.
+std::optional<M2Model> read_m2(std::span<const std::byte> data, std::string* error, const M2FileReader& skeletons);
 std::optional<M2Skin> read_m2_skin(std::span<const std::byte> data, std::string* error = nullptr);
 
 // The skin file that goes with model file `m2_name` ("x\\Tree.m2" -> "x\\Tree00.skin"), profile 0.
 std::string m2_skin_name(std::string_view m2_name);
+// The skin files to look for, in order, for model file `m2_name` whose bytes are `m2`: a chunked model's first skin
+// by its number (SFID, named as assets/file_ids.h says), then m2_skin_name's (a chunked model's loose files named as
+// the models of a reference data folder are).
+std::vector<std::string> m2_skin_names(std::string_view m2_name, std::span<const std::byte> m2);
 // A model's name as a data table gives it, as a file: an .mdx or .mdl name (any case) is the .m2 of that name, as
 // CM2Cache::CreateShared reads it ("Spells\\Glow.mdx" -> "Spells\\Glow.m2"); any other name as it is.
 std::string m2_file_name(std::string_view name);
 
 // The .anim file of sequence `s` of model file `m2_name` ("x\\Wolf.m2", id 69 variation 0 -> "x\\Wolf0069-00.anim").
 std::string m2_anim_name(std::string_view m2_name, const M2Sequence& s);
+// The same for a model whose .anim files are `files` (M2Model::anim_files): a chunked model's file of the sequence by
+// its number (AFID, named as assets/file_ids.h says) when it gives one.
+std::string m2_anim_name(std::string_view m2_name, std::span<const M2AnimFile> files, const M2Sequence& s);
 // Reads the keys of sequence `sequence` from its .anim file's bytes into every track. False with *error set when its
-// bone tracks do not fit the file (nothing of it is kept); another track that does not fit is left at rest and
-// counted (M2Model::unfit_anim_tracks). A sequence in the model, or already read: true at once.
+// bone tracks do not fit the file, or a bone key is not finite or past kM2MaxAnimKey (nothing of it is kept);
+// another track that does not fit is left at rest and counted (M2Model::unfit_anim_tracks). A sequence in the model,
+// or already read: true at once. A chunked .anim file (AFM2) gives the keys of its AFM2 chunk, the bones' from its AFSB
+// chunk when it has one; one of an AFSB chunk alone, the bones' keys only.
 bool read_m2_anim(M2Model& model, std::size_t sequence, std::span<const std::byte> anim, std::string* error = nullptr);
+// The largest bone key (a translation, rotation or scale part) an .anim file may hold. An .anim made for another
+// model (one archive's model with an earlier archive's .anim files) can fit its file and read as numbers up to 1e38
+// or NaN, flinging the model's vertices to infinity. A reference data folder's .anim keys reach about 16, but its
+// models' own keys reach 2.7e12 (a part moved far off to hide it, Mimiron's torso); the smallest of 708 such
+// mismatched files' largest key is 3.3e20. The limit sits four orders from each (docs/unknowns.md).
+inline constexpr float kM2MaxAnimKey = 1e16f;
 // The sequence whose keys `sequence` plays: itself, or the one its alias chain ends at.
 std::size_t m2_keyed_sequence(const M2Model& model, std::size_t sequence);
 
@@ -394,7 +437,9 @@ const M2Skin::Batch* m2_animation_batch(const MaterialAnimation& animation);
 // material of its texture (by file name, frames[0]) and blend. A batch is left out, and its reason added to
 // `skipped`, when it is a layer over another, its texture is not a file (a replaceable texture), or its blend has no
 // equivalent here (modulate): docs/formats/m2.md "What is drawn". A batch `leave_out` names (by its index) is left out
-// without a reason: one drawn elsewhere. nullopt with *error set when the skin does not fit the model.
+// without a reason: one drawn elsewhere. A batch whose triangles use a skin vertex past the model's is left out too
+// (each such vertex a placeholder). nullopt with *error set when the skin does not fit the model (none of its
+// vertices is the model's, or its triangles name vertices it does not have).
 // `animate` (the same model, shared): drawn as a held item is, every batch with its material animation
 // (m2_batch_animation of sequence `animate_sequence`; each such batch a material of its own), the layers over another
 // too, an added one with alpha (blend 4) scaled by it; a batch on the environment map is left out (not drawn yet).

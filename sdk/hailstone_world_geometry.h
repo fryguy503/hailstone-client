@@ -16,7 +16,8 @@ enum HailstoneWorldCapability {
     HAILSTONE_WORLD_PRESENT_RECEIPTS = 8u,
     HAILSTONE_WORLD_SURFACE_PATCH = 16u,
     HAILSTONE_WORLD_PLACEMENT = 32u, /* world_placement_* supported; reported in the zone without a render frame */
-    HAILSTONE_WORLD_DECALS = 64u
+    HAILSTONE_WORLD_DECALS = 64u,
+    HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER = 128u /* built-in manager present, independent of renderer settings */
 };
 enum HailstoneWorldQueryResult {
     HAILSTONE_WORLD_DEFERRED = 0,  /* unavailable scene geometry, stale frame, or exhausted query budget */

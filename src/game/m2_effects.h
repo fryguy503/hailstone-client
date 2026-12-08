@@ -32,8 +32,8 @@ namespace hailstone::game {
 // length, at least a second; below 0: for ever, the sequence looping, as an item's glow). Additive batches, emitters
 // and ribbons (blends 3 and 4) are drawn added, the others but the modulating ones (5 and 6, not drawn) blended by
 // alpha; particle heads face the camera, tails are streaks back along the particle's velocity. `item_parts`: a held
-// item's own model, of which only the emitters, the ribbons and the batches its still mesh leaves out are drawn
-// (assets::m2_posed_batch). Null for a model with nothing to draw.
+// item's own model, of which only the emitters and ribbons are drawn (its mesh, moving parts and all, is posed with
+// the character: assets::ExtraItemModel::bones). Null for a model with nothing to draw.
 std::unique_ptr<EffectRun> make_m2_effect(std::shared_ptr<const assets::M2Model> model,
                                           std::shared_ptr<const assets::M2Skin> skin, float scale, float seconds,
                                           bool item_parts = false, std::size_t sequence = 0);
@@ -57,7 +57,7 @@ bool m2_spell_sound(const SpellStageRequest& request, std::vector<StageSound>& o
 std::optional<std::vector<std::byte>> m2_effect_texture(std::string_view name);
 // The looping effect source (EffectSource::model_effect): `model` read as a stage's is (the archive folder, else
 // m2/; an .mdx or .mdl name as the .m2), playing for ever; null when it does not read or has nothing to draw.
-// `item_parts`: a held item's own model's moving parts (make_m2_effect).
+// `item_parts`: a held item's own model's particles and ribbons (make_m2_effect).
 std::unique_ptr<EffectRun> m2_model_effect(std::string_view model, float scale, bool item_parts);
 // The spawn's own model effect source (EffectSource::spawn_model_effect): `model`'s emitters and ribbons (read as
 // m2_model_effect's, with every sequence's .anim), each on its bone as the spawn is drawn and its tracks on the M2

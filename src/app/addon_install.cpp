@@ -416,7 +416,8 @@ ParsedRegistry parse_registry(const fs::path& file) {
         else if (what == "key") {
             a.key = hex_decode<32>(rest);
             bad = bad || !a.key;
-        } else if (what == "autoupdate") a.auto_update = rest == "1";
+        } else if (what == "kept_removal") a.kept_removal = parse_sha256(rest);
+        else if (what == "autoupdate") a.auto_update = rest == "1";
         else if (what == "autoload" || what == "enabled") {
             if (rest != "0" && rest != "1") bad = true;
             else if (what == "autoload") a.autoload = rest == "1";
@@ -567,6 +568,7 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
         text += "version " + a.version + "\n";
         text += "caps " + plugin::caps_text(a.caps) + "\n";
         if (a.key) text += "key " + hex_encode(*a.key) + "\n";
+        if (a.kept_removal) text += "kept_removal " + to_hex(*a.kept_removal) + "\n";
         text += std::string("autoupdate ") + (a.auto_update ? "1" : "0") + "\n";
         text += std::string("autoload ") + (a.autoload ? "1" : "0") + "\n";
         text += std::string("enabled ") + (a.enabled ? "1" : "0") + "\n";
@@ -623,6 +625,21 @@ bool set_addon_auto_update(const fs::path& data_dir, std::string_view name, bool
             found = true;
         }
     return found && write_installed_addons(data_dir, registry.addons);
+}
+
+bool set_addon_kept_removal(const fs::path& data_dir, const InstalledAddon& addon, const Sha256Digest& reason) {
+    const auto lock = lock_addons(data_dir);
+    if (!lock) return false;
+    auto registry = read_addon_registry(data_dir);
+    if (!registry.writable()) return false;
+    for (auto& current : registry.addons) {
+        if (!iequal(current.name, addon.name) || current.kind != addon.kind ||
+            current.source != addon.source || current.key != addon.key)
+            continue;
+        current.kept_removal = reason;
+        return write_installed_addons(data_dir, registry.addons);
+    }
+    return false;
 }
 
 const InstalledAddon* find_addon(const std::vector<InstalledAddon>& addons, std::string_view name) {
@@ -1247,6 +1264,7 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     // the update downloaded).
     if (old) {
         entry.auto_update = old->auto_update;
+        if (entry.source == old->source && entry.key == old->key) entry.kept_removal = old->kept_removal;
         // Once installed as managed, updates retain the player's activation control until removal/reinstallation.
         // Dropping a manifest flag must not turn a disabled addon into an ordinary autorun script.
         entry.autoload = entry.autoload || old->autoload;

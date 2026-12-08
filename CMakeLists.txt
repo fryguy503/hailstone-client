@@ -489,6 +489,13 @@ add_library(hailstone_engine STATIC
   src/app/nameplate_layer.cpp
   src/app/nameplate_canvas_context.cpp
   src/app/nameplate_canvas_painter.cpp
+  src/app/nameplate_manager_settings.cpp
+  src/app/nameplate_manager_render.cpp
+  src/app/nameplate_manager_presentation.cpp
+  src/app/nameplate_manager_geometry.cpp
+  src/app/nameplate_manager_observation.cpp
+  src/app/nameplate_manager_personal.cpp
+  src/app/nameplate_manager_stacking.cpp
   src/app/nameplate_input.cpp
   src/app/spawn_pick.cpp
   src/game/nameplate_canvas.cpp
@@ -702,6 +709,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_mail.cpp
   src/app/lua_ui_merc.cpp
   src/app/lua_ui_chat.cpp
+  src/app/lua_ui_nameplate_manager.cpp
   src/app/lua_ui_chat_bubbles.cpp
   src/app/chat_tab_bar.cpp
   src/app/chat_bubble_feed.cpp
@@ -1168,6 +1176,7 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the logi
 # The licence (GPL-2.0-only, NOTICE.md) and the third-party notices travel with the binary.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.txt)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md DESTINATION .)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/nameplate-manager.txt DESTINATION licenses)
 if(HAILSTONE_MOLTENVK_DYLIB)
   # macOS: Vulkan itself, beside the binary (platform/paths.h bundled_vulkan_library), with its licence.
   install(FILES ${HAILSTONE_MOLTENVK_DYLIB} DESTINATION .)
@@ -1592,6 +1601,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plate_test_test.cpp
     tests/nameplate_overlap_test.cpp
     tests/nameplate_style_test.cpp
+    tests/nameplate_manager_render_test.cpp
+    tests/nameplate_manager_settings_test.cpp
+    tests/nameplate_manager_ui_test.cpp
     tests/qol_options_test.cpp
     tests/qol_policy_test.cpp
     tests/map_pick_test.cpp

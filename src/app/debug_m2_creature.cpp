@@ -12,8 +12,9 @@ namespace hailstone::app {
 
 namespace {
 
-constexpr std::string_view kUsage = "usage: /debug_m2_creature_change <creaturedisplay> [scale], "
-                                    "/debug_m2_creature_change off, or nothing for the race's block";
+constexpr std::string_view kUsage = "usage: /debug_m2_creature_change <creaturedisplay> [scale] [skin1=<file>] "
+                                    "[skin2=<file>] [skin3=<file>], /debug_m2_creature_change off, or nothing for "
+                                    "the race's block";
 
 std::vector<std::string_view> words_of(std::string_view s) {
     std::vector<std::string_view> out;
@@ -88,6 +89,8 @@ std::vector<std::string> race_block_lines(std::uint32_t race, std::uint8_t textu
     if (texture != 0xff)
         out.push_back(std::format("# or texture{} = {}, for EQ body texture {} alone", texture, model.look, texture));
     if (model.look_scale != 1.0f) out.push_back(std::format("scale = {:g}", model.look_scale));
+    for (std::size_t i = 0; i < model.look_skins.size(); ++i)
+        if (!model.look_skins[i].empty()) out.push_back(std::format("skin{} = {}", i + 1, model.look_skins[i]));
     if (model.grips != assets::HandGrips{})
         for (std::string& line : grip_lines(model.grips)) out.push_back(std::move(line));
     return out;
@@ -104,7 +107,6 @@ std::optional<CreatureChange> parse_creature_change(std::string_view args, std::
         c.show = true;
         return c;
     }
-    if (words.size() > 2) return fail(std::string(kUsage));
     if (words.size() == 1 && (words[0] == "off" || words[0] == "OFF" || words[0] == "Off")) {
         c.off = true;
         return c;
@@ -113,10 +115,16 @@ std::optional<CreatureChange> parse_creature_change(std::string_view args, std::
     const auto [end, ec] = std::from_chars(d.data(), d.data() + d.size(), c.display);
     if (ec != std::errc{} || end != d.data() + d.size() || c.display < 1)
         return fail("the creaturedisplay is a CreatureDisplayInfo row, 1 or more (race_visuals.txt lists them)");
-    if (words.size() == 2) {
-        const std::string_view s = words[1];
-        const auto [send, sec] = float_from_chars(s.data(), s.data() + s.size(), c.scale);
-        if (sec != std::errc{} || send != s.data() + s.size() || !std::isfinite(c.scale) || c.scale <= 0.0f)
+    // Then perhaps the scale, then skin<n>=<file> words.
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        const std::string_view w = words[i];
+        if (w.size() > 6 && w.starts_with("skin") && w[4] >= '1' && w[4] <= '3' && w[5] == '=') {
+            c.skins[static_cast<std::size_t>(w[4] - '1')] = std::string(w.substr(6));
+            continue;
+        }
+        if (i != 1) return fail(std::string(kUsage));
+        const auto [send, sec] = float_from_chars(w.data(), w.data() + w.size(), c.scale);
+        if (sec != std::errc{} || send != w.data() + w.size() || !std::isfinite(c.scale) || c.scale <= 0.0f)
             return fail("the scale is a number above 0");
     }
     return c;

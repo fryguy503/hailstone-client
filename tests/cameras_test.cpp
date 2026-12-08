@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "game/cameras.h"
+#include "game/spawn_animation.h"
 
 using namespace hailstone::game;
 
@@ -250,6 +251,42 @@ TEST_CASE("First-person ducking puts the view at the unmounted spawn's Z") {
     CHECK(on_foot_view_height(3.75f, 3.69f, true) == 3.75f);
     CHECK(on_foot_view_height(1.5f, 2.25f, false) == 3.75f);
     CHECK(on_foot_view_height(1.5f, 2.25f, true) == 1.5f);
+}
+
+TEST_CASE("First-person sit follows the classic animation down, holds, and reverses on stand") {
+    SitCameraAnimation camera;
+    camera.step(1, kStandStateStanding, 0.0f);
+    CHECK_FALSE(camera.sample_time(0.5f));
+    camera.step(1, kStandStateSitting, 0.0f);
+    CHECK(camera.sample_time(0.5f) == 0.0f);
+    camera.step(1, kStandStateSitting, 0.125f);
+    CHECK(camera.sample_time(0.5f) == 0.125f);
+    for (int i = 0; i < 4; ++i) camera.step(1, kStandStateSitting, 0.25f);
+    CHECK(camera.sample_time(0.5f) == 0.5f);
+
+    camera.step(1, kStandStateStanding, 0.0f);
+    CHECK(camera.sample_time(0.5f) == 0.5f);
+    camera.step(1, kStandStateStanding, 0.125f);
+    CHECK(camera.sample_time(0.5f) == 0.375f);
+    camera.step(1, kStandStateStanding, 0.25f);
+    camera.step(1, kStandStateStanding, 0.125f);
+    CHECK_FALSE(camera.sample_time(0.5f));
+    CHECK_FALSE(camera.active());
+}
+
+TEST_CASE("First-person sit starts settled for a new seated actor and yields to ducking") {
+    SitCameraAnimation camera;
+    camera.step(1, kStandStateSitting, 0.0f);
+    CHECK(camera.sample_time(0.5f) == 0.5f);
+    camera.step(1, kStandStateStanding, 0.0f);
+    CHECK(camera.sample_time(0.5f) == 0.5f);
+    camera.step(1, kStandStateDucking, 0.0f);
+    CHECK_FALSE(camera.sample_time(0.5f));
+
+    camera.step(2, kStandStateSitting, 0.0f);
+    CHECK(camera.sample_time(0.5f) == 0.5f);
+    camera.step(3, kStandStateStanding, 0.0f);
+    CHECK_FALSE(camera.sample_time(0.5f));
 }
 
 TEST_CASE("wheel_follow_position: the camera behind the player stops where the sweep does, without steps") {

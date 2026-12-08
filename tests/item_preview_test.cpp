@@ -2,10 +2,12 @@
 // and the player's copy wearing the item (0x5769a0).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "game/appearance.h"
 #include "game/item_preview.h"
+#include "mock_server/harness.h"
 #include "net/item_packets.h"
 #include "net/opcodes.h"
 
@@ -30,6 +32,15 @@ TEST_CASE("item preview: a body item carries the complete material record withou
     CHECK(preview.new_armor_type[1] == 18);
     CHECK(original.material[1] == 1);
     CHECK(original.elite_material[1] == 0);
+
+    chest.aug_sockets[0] = {21, 1, 0};
+    chest.ornament_hero_model = 10801;
+    auto& ornament = chest.contents.emplace_back();
+    ornament.index = 0;
+    ornament.item.equip_slots = chest.equip_slots;
+    CHECK(preview_appearance(original, chest, nullptr, nullptr).hero_forge[1] == 10801);
+    ornament.item.aug_texture_disabled = true;
+    CHECK(preview_appearance(original, chest, nullptr, nullptr).hero_forge[1] == 15);
 }
 
 namespace {
@@ -71,6 +82,30 @@ TEST_CASE("item preview: the request (Send_OP_ItemPreviewRequest) and the reply"
     REQUIRE(back);
     CHECK(back->item.id == 1234);
     CHECK(back->trailing == 0);
+}
+
+TEST_CASE("item preview: requests omit a disabled Hero's Forge ornament") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    net::Item chest = item(1u << 17, "IT63");
+    chest.heros_forge_model = 2001;
+    chest.ornament_hero_model = 10801;
+    chest.aug_sockets[0] = {21, 1, 0};
+    chest.contents.emplace_back();
+
+    auto check_request = [&](const net::Item* appearance) {
+        rig.server.zone_log.clear();
+        rig.conn.preview_item(&chest);
+        REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, net::Op::ItemPreviewRequest) != 0; }));
+        auto packet = std::find_if(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const net::AppPacket& p) {
+            return p.opcode == net::to_wire(net::Op::ItemPreviewRequest);
+        });
+        REQUIRE(packet != rig.server.zone_log.end());
+        CHECK(packet->data == net::encode_item_preview_request(chest.id, appearance).data);
+    };
+    check_request(&chest);
+    chest.contents.front().item.aug_texture_disabled = true;
+    check_request(nullptr);
 }
 
 TEST_CASE("item preview: what shows, and on whom") {

@@ -453,13 +453,23 @@ answers while HSMono, which runs MQ2Mono's programs such as E3Next, is loaded), 
 `scripts/config/` in Hailstone's folder, without a trailing separator, and a script's own `scripts/config/<script>/`
 (its `mq.configDir`) while a script asks; MQ's other folder names are NULL. `.Build`: MQ's build target, 4 for Emu.
 `.BuildDate`: the day the client was built, as an int, yyyymmdd. `.Version`: Hailstone's release version. Other
-members are `EverQuest`'s, as in MQ, so `.Server` is the server's name), `Hailstone` (the same members as
-`MacroQuest`),
+members are `EverQuest`'s, as in MQ, so `.Server` is the server's name), `Hailstone` (the members of `MacroQuest`
+plus `.NativeNameplateManager`, a boolean that identifies clients with the built-in Nameplate Manager),
 `Heading[deg]`, `Int`, `Float`, `Bool`, `String`, `Select`, `Math`,
 `If`, `Range`, `LineOfSight[...]`, `Debuff` and `Debuff[pet]` (`.Count`, `.Poisoned`, `.Diseased`, `.Cursed`,
 `.Corrupted`: the counters on the player or the pet; `.Silenced`; docs/scripting-reference.md), `Navigation`, `Stick`,
 `MoveTo`, `MoveUtils` and `AdvPath` (below).
 Compiled plugins can add more.
+
+`${Hailstone.NativeNameplateManager}` expands to `TRUE` as soon as the client loads the script or plugin, including
+before character select. It reports that the build includes the manager regardless of whether custom plates are
+enabled. Compiled add-ons can use `ParseMacroData` and check for `TRUE`. The `read` capability and ordinary TLO
+policy still apply.
+
+Compiled add-ons can also test the `HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER` bit in `world_capabilities` after
+checking `HAILSTONE_HOST_HAS(host, world_capabilities)`. Active plugins with `ui` and `extend` can read the bit
+in a zone even when the server blocks the `Hailstone` TLO. The bit is available before any world render frame
+and is independent of the player's nameplate settings.
 
 The data types use MQ's member names and inheritance:
 

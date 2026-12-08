@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/nameplate_manager_settings.h"
+
 // The `hs` table of the Lua UI packs (ui/<pack>): the scripts are written against the original client's
 // CXWnd tree; here the same functions, with the same arguments and returns,
 // answer from this client's own state. A stock window is a model (app/lua_ui_windows.h) keyed by its XML screen
@@ -62,6 +64,7 @@ class Gamepad;
 // What the hs.* functions read and drive; the client fills it in every frame.
 struct UiHost {
     game::NameplateCanvasRegistry* nameplates = nullptr;
+    nameplates::Store nameplate_settings;
     std::function<std::vector<ui::UiPack>()> interface_list;
     std::function<ui::InterfaceStatus()> interface_status;
     net::GameConnection* conn = nullptr;   // the world / zone connection, null before login

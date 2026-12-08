@@ -257,6 +257,11 @@ On foot, first person drops to the spawn's Z (feet plus AvatarHeight) while duck
 on the next camera update when the actor stands (EQCamera_FirstPerson_UpdateFromActor @0x79795a).
 Mouse picking uses that camera height.
 
+While sitting down, seated, or getting up in first person on foot, the camera follows the world position of bone 0
+of the classic P02 animation (EQCamera_FirstPerson_UpdateFromActor @0x797931). It holds the end while seated and
+follows the reversed clip on standing before returning to normal eye height. Models without the classic pose,
+including new-style EQG models, use the normal eye position.
+
 The player's model is drawn in every camera but first person. The third-person cameras, including wheel-follow,
 sweep a 0.25 sphere from the player's eye toward the camera's intended position (unk_EQCamera_SetPosition,
 `wheel_follow_position`).
@@ -984,8 +989,8 @@ hides the book unless it was open before, mode 2 goes on, else the cast window r
 - Hailstone: the same switch, in the item window: the effect slots of each item and augment spell, under its
   authored description or in its place (off, the authored text alone, as the original), a proc's rate modifier ("Proc Rate: +50%", the proc block's last
   dword, signed) and required level ("Proc Required Level: 60", the effect's level2, EQEmu's ProcLevel2 and
-  MacroQuest's RequiredLevel; red while the player is below it), and a weapon's delay over its damage
-  ("Delay/Damage Ratio: 1.50"). A server's `[qol] spell_slot_details = off` turns all of it off.
+  MacroQuest's RequiredLevel; red while the player is below it), and a weapon's base damage divided by its delay
+  ("Damage/Delay Ratio: 3.28" for 82 damage and 25 delay). A server's `[qol] spell_slot_details = off` turns all of it off.
 - Hailstone (QoL: Buff Slot Details, `qol_buff_slot_details`, on by default; `[qol] buff_slot_details`): a buff or
   song's tooltip in the modern pack lists the spell's effect slots, coloured as above, with the values at the
   player's level (the caster's level is not known for another's buff, as in Spell Info).

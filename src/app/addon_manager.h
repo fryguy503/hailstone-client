@@ -110,6 +110,7 @@ enum class AddonState : std::uint8_t {
     Ready,         // downloaded and checked: installed at the login screen
     NeedsApproval, // a newer version asks for more capabilities: update() approves them
     Modified,      // a newer version, but the player changed files of this one: update() overwrites them
+    RemovalRequested, // the installed add-on's source asks the player to remove it
     Blocked,       // a newer version that cannot be taken (another key, another add-on, a newer Hailstone needed)
     Failed,
 };
@@ -123,6 +124,10 @@ struct AddonStatus {
     std::uint32_t new_caps = 0; // NeedsApproval: what the newer version asks for
     std::vector<std::string> modified; // the files the player changed (any state)
     std::string error;        // Failed and Blocked: why
+    std::string removal_reason;
+    bool removal_kept() const {
+        return !removal_reason.empty() && addon.kept_removal == sha256(removal_reason);
+    }
 };
 
 // An add-on of the add-on index, as the store shows it (docs/addons.md "Finding add-ons").
@@ -135,6 +140,7 @@ struct AddonCatalogEntry {
 
 struct AddonsStatus {
     bool inspecting = false;          // a link's manifest is being fetched
+    bool checking_updates = false;    // publish a combined notification when the scan finishes
     bool moving = false;              // add-ons' files are being installed or removed (start_install, start_remove)
     std::optional<AddonOffer> offer;  // the install card
     std::string message;              // the last thing that happened, for the player
@@ -186,9 +192,10 @@ public:
     // add-on index, else the record's source) is offered on a card of its own, one after another: each is installed
     // only on its own yes, with its own capabilities. One the player declines leaves this one installed, waiting.
     void install_offer(bool older_ok = false);
-    // Looks for newer versions of the add-ons with auto-update on (`now`: whatever the interval says, and every
-    // add-on).
+    // Checks every installed add-on. `now` bypasses the startup settings and interval.
     void check_updates(bool now);
+    // Records the player's choice for the reason they reviewed, on the thread that writes installed.txt.
+    void keep_removal(std::string_view name, std::string_view reason);
     // Updates one add-on now: approves more capabilities and overwrites the player's changes when it must. What the
     // player saw and approved: the capabilities (at most these: a version that asks for more is not taken, and must be
     // reviewed again) and the version ("" any).

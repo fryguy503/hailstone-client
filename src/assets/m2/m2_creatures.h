@@ -6,6 +6,9 @@
 //   creaturedisplay = <n>       the look of CreatureDisplayInfo row n: its model, skins, geosets and scale
 //   texture<t> = <n>            the look for EQ body texture t (0 to 254), in place of creaturedisplay's
 //   scale = <factor>            over the size worked out (below); 1 when not given
+//   skin1, skin2, skin3 = <file>
+//                               the file for creature skin 1 to 3 (replaceable textures 11 to 13), in place of the
+//                               row's (a row whose skins its own client composes names none)
 //   <tag or code> = <name> [v]  which AnimationData animation (and which of its variations, 0 when not given) plays
 //                               for EQ's animation of that tag (STND, WALK, SLPR ...) or classic code (P01, L01,
 //                               C05 ...), in place of the default (kCreatureAnimations)
@@ -29,6 +32,7 @@
 #include <string_view>
 #include <vector>
 
+#include "assets/actor_model_hooks.h"
 #include "assets/character.h"
 #include "assets/dbc/dbc.h"
 #include "assets/m2/m2.h"
@@ -147,9 +151,11 @@ struct CreatureConversion {
     std::function<std::optional<std::vector<std::byte>>(const M2Sequence&)> read_anim;
 };
 
-// The code of CreatureDisplayInfo row `display`'s model at a race block's `scale` and `grips`: "M2C1234", "M2C1234S0.5"
-// at a scale other than 1, and "G" and a number for grips other than none.
-std::string creature_code(std::int32_t display, float scale, const std::array<CreatureGrip, 3>& grips = {});
+// The code of CreatureDisplayInfo row `display`'s model at a race block's `scale`, `grips` and `skins`: "M2C1234",
+// "M2C1234S0.5" at a scale other than 1, "G" and a number for grips other than none, and "K" and a number for skins
+// given (the same skins the same number on every run).
+std::string creature_code(std::int32_t display, float scale, const std::array<CreatureGrip, 3>& grips = {},
+                          const std::array<std::string, 3>& skins = {});
 
 // `model` with `skin` as a character model (docs/research/m2-characters.md "Where it lives in the code"): vertices in
 // bind space with up to four weights, each bone posed about its pivot (an M2 bone's T(pivot + t) R S T(-pivot) is the
@@ -177,6 +183,7 @@ struct EqRaceModelOverride {
     std::int32_t creaturedisplay = 0; // 0: none
     std::map<std::uint8_t, std::int32_t> textures; // EQ body texture -> CreatureDisplayInfo row
     float scale = 1.0f;
+    std::array<std::string, 3> skins; // skin1 to skin3: files over the row's creature skins; empty: the row's
     std::map<std::string, AnimationChoice, std::less<>> animations; // by tag, upper case
     std::array<CreatureGrip, 3> grips{};                            // kGripRight, kGripLeft, kGripShield
     std::uint32_t like = 0; // 0: none
@@ -198,10 +205,11 @@ std::shared_ptr<const CharacterModel> m2_race_model(std::uint32_t race, std::uin
 std::optional<std::vector<std::byte>> m2_race_file(std::string_view name);
 std::uint32_t m2_race_like(std::uint32_t race);
 std::string m2_race_name(std::uint32_t race, bool plural);
-// CreatureDisplayInfo row `display` at `scale` (the block's), for a spawn of `race` and EQ model `eq_code`, whatever
-// the pack's blocks give: ActorModelSource::look, for /debug_m2_creature_change. Null with the reason in `why`.
-std::shared_ptr<const CharacterModel> m2_creature_look(std::int32_t display, float scale, std::uint32_t race,
-                                                       std::string_view eq_code, std::string* why);
+// CreatureDisplayInfo row `display` at `how`'s scale and with its skins (in place of the block's), for a spawn of
+// `race` and EQ model `eq_code`, whatever the pack's blocks give: ActorModelSource::look, for
+// /debug_m2_creature_change. Null with the reason in `why`.
+std::shared_ptr<const CharacterModel> m2_creature_look(std::int32_t display, const ActorLookTry& how,
+                                                       std::uint32_t race, std::string_view eq_code, std::string* why);
 
 // Registers the actor model source; once, any number of calls. False when the list was full.
 bool register_m2_creatures();

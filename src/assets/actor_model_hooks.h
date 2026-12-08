@@ -7,6 +7,7 @@
 //
 // A source's functions may be called from any thread at once (spawns are posed and dressed on workers).
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,6 +19,14 @@
 namespace hailstone::assets {
 
 struct CharacterModel;
+
+// How a look is tried on a spawn (ActorModelSource::look).
+struct ActorLookTry {
+    float scale = 1.0f;
+    // Files for the look's three replaceable skins (the M2 extension's creature skins, textures 11 to 13), each in
+    // place of the look's own; empty: the look's.
+    std::array<std::string, 3> skins;
+};
 
 struct ActorModelSource {
     // Whether the source has a look for `race` (any gender or texture). Cheap: asked for every spawn each frame
@@ -34,11 +43,11 @@ struct ActorModelSource {
     std::uint32_t (*like)(std::uint32_t race) = nullptr;
     // A new race's name (`plural`: its plural), or empty when it gives none. May be null.
     std::string (*race_name)(std::uint32_t race, bool plural) = nullptr;
-    // A model of the source's own look number (the M2 extension's: a CreatureDisplayInfo row) at `scale`, for a spawn
-    // of `race` (the source's animation choices for it, if any) and EQ model `eq_code`, whatever its races give: for
-    // trying a look on a spawn in game (/debug_m2_creature_change). Null when there is none; `why` says why. May be
-    // null.
-    std::shared_ptr<const CharacterModel> (*look)(std::int32_t look, float scale, std::uint32_t race,
+    // A model of the source's own look number (the M2 extension's: a CreatureDisplayInfo row) as `how` tries it (its
+    // scale and skins), for a spawn of `race` (the source's animation choices for it, if any) and EQ model `eq_code`,
+    // whatever its races give: for trying a look on a spawn in game (/debug_m2_creature_change). Null when there is
+    // none; `why` says why. May be null.
+    std::shared_ptr<const CharacterModel> (*look)(std::int32_t look, const ActorLookTry& how, std::uint32_t race,
                                                   std::string_view eq_code, std::string* why) = nullptr;
 };
 
@@ -61,7 +70,8 @@ std::uint32_t extra_race_like(std::uint32_t race);
 std::string extra_race_name(std::uint32_t race, bool plural = false);
 // The first source's model of look `look` (ActorModelSource::look), or null with the reason in `why` (the last
 // source's, or that no source gives looks).
-std::shared_ptr<const CharacterModel> find_extra_actor_look(std::int32_t look, float scale, std::uint32_t race,
-                                                            std::string_view eq_code, std::string* why = nullptr);
+std::shared_ptr<const CharacterModel> find_extra_actor_look(std::int32_t look, const ActorLookTry& how,
+                                                            std::uint32_t race, std::string_view eq_code,
+                                                            std::string* why = nullptr);
 
 } // namespace hailstone::assets

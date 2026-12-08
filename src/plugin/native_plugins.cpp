@@ -1950,7 +1950,7 @@ std::uint32_t h_world_capabilities(void* h) {
     const auto& l = Loaded::of(h);
     if (!world_allowed(l)) return 0;
     const std::uint32_t geometry = l.world_ready ? l.host->world_geometry.capabilities() : 0;
-    return geometry | HAILSTONE_WORLD_PLACEMENT;
+    return geometry | HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER;
 }
 
 #ifdef HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256

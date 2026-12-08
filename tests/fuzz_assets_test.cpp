@@ -963,9 +963,19 @@ TEST_CASE("fuzz: M2 models, skins and .anim files, posed and run (M2 models exte
         (void)m2_still(m);
         (void)m2_attachment(m, 0);
     };
-    sweep("read_m2", {seeds.model}, 16, 1500, [&](std::span<const std::byte> d) {
+    sweep("read_m2", {seeds.model, seeds.chunked_model}, 16, 1500, [&](std::span<const std::byte> d) {
         std::string err;
+        (void)m2_skin_names("x.m2", d);
         if (auto m = read_m2(d, &err)) exercise(*m, skin);
+    });
+    // A shared skeleton, its parent kept whole: read for the model that names it.
+    sweep("read_m2 skeleton", {seeds.skeleton}, 0, 800, [&](std::span<const std::byte> d) {
+        std::string err;
+        const M2FileReader read = [&](std::uint32_t id) -> std::optional<std::vector<std::byte>> {
+            if (id == 50) return seeds.skeleton_parent;
+            return std::vector<std::byte>(d.begin(), d.end());
+        };
+        if (auto m = read_m2(seeds.skeleton_model, &err, read)) exercise(*m, skin);
     });
     const auto model = read_m2(seeds.model);
     REQUIRE(model);
@@ -976,7 +986,7 @@ TEST_CASE("fuzz: M2 models, skins and .anim files, posed and run (M2 models exte
             exercise(m, s);
         }
     });
-    sweep("read_m2_anim", {seeds.anim}, 0, 800, [&](std::span<const std::byte> d) {
+    sweep("read_m2_anim", {seeds.anim, seeds.chunked_anim}, 0, 800, [&](std::span<const std::byte> d) {
         M2Model m = *model;
         std::string err;
         if (read_m2_anim(m, 1, d, &err)) exercise(m, skin);

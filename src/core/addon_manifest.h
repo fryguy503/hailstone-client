@@ -11,6 +11,7 @@
 //   min_client 0.2.0                 optional: the oldest Hailstone it works with
 //   author Someone                   optional
 //   description Loots what you tell it to.   optional, the rest of the line
+//   removal_reason Now built into Hailstone.  optional, asks the player to remove an installed copy
 //   caps read,events,actions,ui      what it needs (docs/plugins.md "Capabilities"); a ceiling on what it gets; a
 //                                    tool's are none (it is a program of its own, not run by the client)
 //   required_tlos Me,Target          TLO roots essential to a script or plugin, or none
@@ -64,6 +65,7 @@ struct AddonManifest {
     std::string min_client_text;
     std::string author;
     std::string description;
+    std::string removal_reason; // empty unless the repository requests removal
     std::vector<std::string> caps; // the words as written, lower case (the caller checks they are capabilities); a
                                    // tool's, upscaler's and UI pack's are empty (UI trust is granted separately)
     std::string notes;             // http(s), "" none

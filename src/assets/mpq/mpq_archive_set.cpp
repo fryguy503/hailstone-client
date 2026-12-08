@@ -8,6 +8,7 @@
 #include <system_error>
 #include <unordered_map>
 
+#include "assets/file_ids.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
 
@@ -161,6 +162,7 @@ std::shared_ptr<const MpqArchiveSet> MpqArchiveSet::open(const std::filesystem::
     if (!data) throw std::runtime_error(path_utf8(folder) + ": not a folder");
     auto set = std::make_shared<MpqArchiveSet>();
     set->data_ = *data;
+    set->numbered_ = std::make_shared<Numbered>();
     if (locale.empty()) {
         const auto locales = mpq_locales(*data);
         const auto en = std::find_if(locales.begin(), locales.end(), [](const std::string& l) { return iequals(l, "enUS"); });
@@ -187,26 +189,71 @@ std::shared_ptr<const MpqArchiveSet> MpqArchiveSet::open(const std::filesystem::
     return set;
 }
 
-std::optional<std::vector<std::byte>> MpqArchiveSet::read(std::string_view name) const {
-    for (const Archive& a : archives_) {
-        switch (a.mpq.entry(name)) {
-        case MpqArchive::Entry::Present: return a.mpq.read(name);
-        case MpqArchive::Entry::Deleted: return std::nullopt;
-        case MpqArchive::Entry::Missing: break;
-        }
-    }
-    return std::nullopt;
-}
+// The listed names by the number their file names are, read once.
+struct MpqArchiveSet::Numbered {
+    std::once_flag once;
+    std::unordered_map<std::uint32_t, std::string> names;
+};
 
-const MpqArchiveSet::Archive* MpqArchiveSet::source(std::string_view name) const {
-    for (const Archive& a : archives_) {
+namespace {
+
+// The first archive in search order that has `name` by that name, or null: none does (`deleted` false), or the first
+// that knows it holds a delete marker (`deleted` true).
+const MpqArchiveSet::Archive* holder(const std::vector<MpqArchiveSet::Archive>& archives, std::string_view name,
+                                     bool& deleted) {
+    deleted = false;
+    for (const MpqArchiveSet::Archive& a : archives) {
         switch (a.mpq.entry(name)) {
         case MpqArchive::Entry::Present: return &a;
-        case MpqArchive::Entry::Deleted: return nullptr;
+        case MpqArchive::Entry::Deleted: deleted = true; return nullptr;
         case MpqArchive::Entry::Missing: break;
         }
     }
     return nullptr;
+}
+
+} // namespace
+
+const MpqArchiveSet::Archive* MpqArchiveSet::numbered_holder(std::string_view name, std::string& real) const {
+    // A name file_id_name made, or another whose file name is a number (a modified client's tables name such files
+    // "retail\\<folder>\\5926159.m2"): the file listed as that number.
+    auto id = file_id_of(name);
+    if (!id) id = file_name_number(name);
+    if (!id) return nullptr;
+    auto listed = numbered_name(*id);
+    if (!listed) return nullptr;
+    bool deleted = false;
+    const Archive* a = holder(archives_, *listed, deleted);
+    if (a) real = std::move(*listed);
+    return a;
+}
+
+std::optional<std::vector<std::byte>> MpqArchiveSet::read(std::string_view name) const {
+    bool deleted = false;
+    if (const Archive* a = holder(archives_, name, deleted)) return a->mpq.read(name);
+    if (deleted) return std::nullopt;
+    std::string real;
+    if (const Archive* a = numbered_holder(name, real)) return a->mpq.read(real);
+    return std::nullopt;
+}
+
+const MpqArchiveSet::Archive* MpqArchiveSet::source(std::string_view name) const {
+    bool deleted = false;
+    if (const Archive* a = holder(archives_, name, deleted)) return a;
+    if (deleted) return nullptr;
+    std::string real;
+    return numbered_holder(name, real);
+}
+
+std::optional<std::string> MpqArchiveSet::numbered_name(std::uint32_t id) const {
+    if (!numbered_) return std::nullopt;
+    std::call_once(numbered_->once, [&] {
+        for (std::string& n : listed_names())
+            if (const auto number = file_name_number(n)) numbered_->names.try_emplace(*number, std::move(n));
+    });
+    const auto it = numbered_->names.find(id);
+    if (it == numbered_->names.end()) return std::nullopt;
+    return it->second;
 }
 
 std::vector<std::string> MpqArchiveSet::listed_names() const {

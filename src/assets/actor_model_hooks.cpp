@@ -84,13 +84,14 @@ std::string extra_race_name(std::uint32_t race, bool plural) {
     return {};
 }
 
-std::shared_ptr<const CharacterModel> find_extra_actor_look(std::int32_t look, float scale, std::uint32_t race,
-                                                            std::string_view eq_code, std::string* why) {
+std::shared_ptr<const CharacterModel> find_extra_actor_look(std::int32_t look, const ActorLookTry& how,
+                                                            std::uint32_t race, std::string_view eq_code,
+                                                            std::string* why) {
     if (why) *why = "no extension gives models by look (the m2 extension is not built in, or not started)";
     for (const ActorModelSource& s : sources().entries()) {
         if (!s.look) continue;
         try {
-            if (auto model = s.look(look, scale, race, eq_code, why)) return model;
+            if (auto model = s.look(look, how, race, eq_code, why)) return model;
         } catch (const std::exception& e) {
             if (why) *why = e.what();
             log::warn("look {}: an extension's model failed: {}", look, e.what());

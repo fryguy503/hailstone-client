@@ -42,6 +42,19 @@ TEST_CASE("/debug_m2_creature_change: a row and a scale, off, and what is refuse
     CHECK_FALSE(parse_creature_change("165 -1", &error));
     CHECK_FALSE(parse_creature_change("165 big", &error));
     CHECK_FALSE(parse_creature_change("165 nan", &error));
+    // Skin files after the row and the scale, or after the row alone.
+    c = parse_creature_change("60074 1.5 skin1=fileid\\4036661.blp skin3=fileid\\4036662.blp");
+    REQUIRE(c);
+    CHECK(c->scale == doctest::Approx(1.5f));
+    CHECK(c->skins == std::array<std::string, 3>{"fileid\\4036661.blp", "", "fileid\\4036662.blp"});
+    c = parse_creature_change("60074 skin2=a.blp");
+    REQUIRE(c);
+    CHECK(c->scale == doctest::Approx(1.0f));
+    CHECK(c->skins[1] == "a.blp");
+    CHECK_FALSE(parse_creature_change("60074 skin1=a.blp 2", &error)); // the scale comes first
+    CHECK(error.find("usage") != std::string::npos);
+    CHECK_FALSE(parse_creature_change("60074 skin4=a.blp", &error));
+    CHECK_FALSE(parse_creature_change("60074 1 skin1=", &error));
 }
 
 TEST_CASE("/debug_m2_creature_grip: show, none, a point's grip, and what is refused") {
@@ -96,4 +109,9 @@ TEST_CASE("/debug_m2_creature_change with nothing: the race's block for the look
           std::vector<std::string>{"[race 75]", "creaturedisplay = 165",
                                    "# or texture2 = 165, for EQ body texture 2 alone", "scale = 1.5",
                                    "grip_right = 0 90 0", "grip_left = 0 0 0", "grip_shield = 0 0 0"});
+    // Skins given, after the scale.
+    model.grips = {};
+    model.look_skins = {"", "fileid\\4036661.blp", ""};
+    CHECK(race_block_lines(75, 0xff, model) ==
+          std::vector<std::string>{"[race 75]", "creaturedisplay = 165", "scale = 1.5", "skin2 = fileid\\4036661.blp"});
 }

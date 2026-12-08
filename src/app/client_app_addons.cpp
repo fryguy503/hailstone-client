@@ -47,7 +47,9 @@ std::string state_text(const AddonStatus& s) {
     case AddonState::NeedsApproval: return v + " asks to do more (below): approve it to update.";
     case AddonState::Modified:
         return v + " is out, but you changed files of this one: updating replaces them.";
-    case AddonState::Blocked: return v + " is not installed: " + s.error;
+    case AddonState::RemovalRequested:
+        return s.removal_kept() ? "You kept this add-on installed." : "The repository requests removal.";
+    case AddonState::Blocked: return s.new_version.empty() ? s.error : v + " is not installed: " + s.error;
     case AddonState::Failed: return s.error;
     default: return {};
     }
@@ -530,6 +532,8 @@ void ClientApp::update_addons() {
         r.state = std::string(addon_state_word(s.state));
         r.state_text = state_text(s);
         r.new_version = s.new_version;
+        r.removal_reason = s.removal_reason;
+        r.removal_kept = s.removal_kept();
         r.caps = addon_access(a.kind, a.caps);
         if (s.state == AddonState::NeedsApproval) r.new_caps = plugin::caps_described(s.new_caps & ~a.caps);
         r.approve_caps = s.state == AddonState::NeedsApproval ? s.new_caps : a.caps;
@@ -550,6 +554,36 @@ void ClientApp::update_addons() {
         r.folder = path_text(addon_folder(data, a.kind, a.name));
         r.can_start = s.installed && tool_program_there(data, a);
         v.rows.push_back(std::move(r));
+    }
+    if (!st.checking_updates) {
+        addons_pending_notices_.clear();
+        std::size_t updates = 0, removals = 0;
+        bool unseen = false;
+        for (const auto& r : v.rows) {
+            std::string id;
+            if (!r.removal_reason.empty() && !r.removal_kept) {
+                ++removals;
+                id = "remove\n" + r.name + '\n' + r.source + '\n' + r.removal_reason;
+            } else if (r.can_update && !r.new_version.empty()) {
+                ++updates;
+                id = "update\n" + r.name + '\n' + r.source + '\n' + r.new_version;
+            } else {
+                continue;
+            }
+            unseen |= !addons_dismissed_notices_.contains(id);
+            addons_pending_notices_.insert(std::move(id));
+        }
+        v.pending_notice.clear();
+        if (unseen) {
+            if (updates > 0)
+                v.pending_notice = std::to_string(updates) + (updates == 1 ? " pending add-on update" : " pending add-on updates");
+            if (removals > 0) {
+                if (updates > 0) v.pending_notice += " and ";
+                v.pending_notice += std::to_string(removals) +
+                    (removals == 1 ? " removal request" : " removal requests");
+            }
+            v.pending_notice += '.';
+        }
     }
     // Without the manager the installed ones are still listed (and can be removed).
     if (!addons_)
@@ -685,6 +719,17 @@ void ClientApp::addons_login_action(ui::LoginAction action) {
         break;
     case A::AddonCheck:
         if (addons_) addons_->check_updates(true);
+        break;
+    case A::AddonReviewPending:
+    case A::AddonDismissPending:
+        if (action == A::AddonReviewPending) v.open = true;
+        addons_dismissed_notices_.insert(addons_pending_notices_.begin(), addons_pending_notices_.end());
+        v.pending_notice.clear();
+        break;
+    case A::AddonKeep:
+        if (addons_ && row && row->group == "installed" && row->can_remove &&
+            !row->removal_reason.empty() && !row->removal_kept)
+            addons_->keep_removal(row->name, row->removal_reason);
         break;
     case A::AddonRemove: {
         // Only the manager's own; never the server's.

@@ -85,14 +85,55 @@ std::string base_name(std::string_view name) {
     return std::string(name);
 }
 
+// The skin of model `m2` (named `name`): the first of m2_skin_names the archives have, or nullopt.
+std::optional<std::vector<std::byte>> archive_skin(const MpqArchiveSet& archives, std::string_view name,
+                                                   const std::vector<std::byte>& m2) {
+    for (const std::string& skin : m2_skin_names(name, m2))
+        if (auto bytes = archives.read(skin)) return bytes;
+    return std::nullopt;
+}
+
+// The same from the files of `dir` (each by its name without folders, in any case).
+std::optional<std::vector<std::byte>> loose_skin(const std::filesystem::path& dir, std::string_view name,
+                                                 const std::vector<std::byte>& m2) {
+    for (const std::string& skin : m2_skin_names(name, m2))
+        if (auto path = file_in(dir, base_name(skin))) return read_file(*path);
+    return std::nullopt;
+}
+
+// A held item's M2 posed on the scene clock (CharacterMesh::PosedBones): its first sequence looping and its global
+// sequences on their own, as its batches' material animations run (m2_batch_animation), billboard bones turned to the
+// camera. A first sequence kept in an .anim file is not read: it stands at rest.
+class M2ItemPoser final : public BonePoser {
+public:
+    explicit M2ItemPoser(std::shared_ptr<const M2Model> model) : model_(std::move(model)) {}
+    std::size_t bone_count() const override { return model_->bones.size(); }
+    void pose(std::uint64_t time_ms, const glm::mat4* camera_view, const glm::mat4& placed,
+              std::vector<glm::mat4>& out) const override {
+        const auto t = static_cast<std::uint32_t>(time_ms & 0xffffffffu); // the clock wraps as the client's does
+        std::uint32_t in_sequence = 0;
+        if (!model_->sequences.empty()) {
+            const std::size_t keyed = m2_keyed_sequence(*model_, 0);
+            const std::uint32_t length = keyed < model_->sequences.size() ? model_->sequences[keyed].duration : 0;
+            in_sequence = length ? t % length : 0;
+        }
+        glm::mat3 view(1.0f);
+        if (camera_view) view = m2_camera_frame(*camera_view, placed);
+        m2_pose(*model_, 0, in_sequence, t, camera_view ? &view : nullptr, out);
+    }
+
+private:
+    std::shared_ptr<const M2Model> model_;
+};
+
 // An M2 and its skin, as bytes, to the static mesh; `where` names it in errors. `replaceable`, when set, is the file
 // drawn in every replaceable texture slot.
-// `effects_apart`: a held item drawn animated (m2_static_mesh's `animate`), whose own moving parts play as an effect
-// (m2_has_item_effects): its still mesh leaves out the batches that effect draws (m2_posed_batch, with a file texture
-// of the model's own).
+// `held`: a held item drawn animated (m2_static_mesh's `animate`). When a bone of it moves (m2_still), `bones` gets its
+// own bones (ExtraItemModel::bones, `place` left for the caller), so the character renderer poses its moving parts;
+// its effect plays only its particles and ribbons.
 std::optional<Mesh> mesh_of(const std::vector<std::byte>& m2, const std::optional<std::vector<std::byte>>& skin,
                             const std::string& where, std::string* error, const std::string& replaceable = {},
-                            bool effects_apart = false) {
+                            bool held = false, std::shared_ptr<ItemBones>* bones = nullptr) {
     std::string why;
     auto model = read_m2(m2, &why);
     if (!model) {
@@ -100,24 +141,13 @@ std::optional<Mesh> mesh_of(const std::vector<std::byte>& m2, const std::optiona
         return std::nullopt;
     }
     if (!skin) {
-        if (error) *error = "no skin file (" + m2_skin_name(base_name(where)) + ")";
+        if (error) *error = "no skin file (" + m2_skin_names(base_name(where), m2).front() + ")";
         return std::nullopt;
     }
     const auto s = read_m2_skin(*skin, &why);
     if (!s) {
         if (error) *error = why;
         return std::nullopt;
-    }
-    // Which batches the effect draws, from the model's own textures (before the replaceable ones are filled in).
-    std::vector<bool> apart;
-    if (effects_apart && m2_has_item_effects(*model, *s)) {
-        apart.resize(s->batches.size());
-        for (std::size_t i = 0; i < s->batches.size(); ++i) {
-            const M2Skin::Batch& b = s->batches[i];
-            if (!m2_posed_batch(*model, *s, b) || b.texture_combo >= model->texture_lookup.size()) continue;
-            const std::uint16_t t = model->texture_lookup[b.texture_combo];
-            apart[i] = t < model->textures.size() && model->textures[t].type == 0 && !model->textures[t].file.empty();
-        }
     }
     if (!replaceable.empty())
         for (M2Texture& t : model->textures)
@@ -126,10 +156,9 @@ std::optional<Mesh> mesh_of(const std::vector<std::byte>& m2, const std::optiona
                 t.file = replaceable;
             }
     std::vector<std::string> skipped;
-    // Its batches' animations sample this copy of the model, its replaceable textures filled in.
-    const auto animate = effects_apart ? std::make_shared<const M2Model>(*model) : nullptr;
-    auto mesh = m2_static_mesh(*model, *s, &skipped, &why,
-                               [&](std::size_t i) { return i < apart.size() && apart[i]; }, animate);
+    // Its batches' animations, and its bones, sample this copy of the model, its replaceable textures filled in.
+    const auto animate = held ? std::make_shared<const M2Model>(*model) : nullptr;
+    auto mesh = m2_static_mesh(*model, *s, &skipped, &why, {}, animate);
     if (!mesh) {
         if (error) *error = why;
         return std::nullopt;
@@ -138,6 +167,25 @@ std::optional<Mesh> mesh_of(const std::vector<std::byte>& m2, const std::optiona
     if (mesh->indices.empty()) {
         if (error) *error = "nothing of it is drawn";
         return std::nullopt;
+    }
+    // Each vertex's bones and weights, in the mesh's order (one a skin vertex, m2_static_mesh's).
+    if (held && bones && !m2_still(*model) && mesh->vertices.size() == s->vertices.size()) {
+        auto own = std::make_shared<ItemBones>();
+        own->poser = std::make_shared<M2ItemPoser>(animate);
+        own->bones.reserve(s->vertices.size());
+        own->weights.reserve(s->vertices.size());
+        for (const std::uint16_t k : s->vertices) {
+            if (k >= model->vertices.size()) { // past the model's: m2_static_mesh left its triangles out
+                own->bones.push_back({0, 0, 0, 0});
+                own->weights.emplace_back(0.0f);
+                continue;
+            }
+            const M2Vertex& v = model->vertices[k];
+            own->bones.push_back(v.bone_indices);
+            own->weights.emplace_back(v.bone_weights[0] / 255.0f, v.bone_weights[1] / 255.0f,
+                                      v.bone_weights[2] / 255.0f, v.bone_weights[3] / 255.0f);
+        }
+        *bones = std::move(own);
     }
     return mesh;
 }
@@ -149,9 +197,7 @@ std::optional<Mesh> load_m2_mesh(const std::filesystem::path& path, std::string*
         if (error) *error = "cannot be read";
         return std::nullopt;
     }
-    std::optional<std::vector<std::byte>> skin;
-    if (auto skin_path = file_in(path.parent_path(), m2_skin_name(path_utf8(path.filename()))))
-        skin = read_file(*skin_path);
+    const auto skin = loose_skin(path.parent_path(), path_utf8(path.filename()), *bytes);
     return mesh_of(*bytes, skin, path_utf8(path.filename()), error, replaceable);
 }
 
@@ -179,7 +225,7 @@ std::optional<Mesh> load_m2ref_mesh(const std::filesystem::path& path, std::stri
         std::optional<std::vector<std::byte>> m2, skin;
         try {
             m2 = archives->read(ref->model);
-            if (m2) skin = archives->read(m2_skin_name(ref->model));
+            if (m2) skin = archive_skin(*archives, ref->model, *m2);
         } catch (const std::exception& e) {
             if (error) *error = e.what();
             return std::nullopt;
@@ -208,8 +254,10 @@ struct ItemIndex {
     mutable std::mutex mutex;
     // Each number's look (its itemdbc's, its own keys over it), as asked for.
     mutable std::map<std::uint32_t, std::shared_ptr<const ItemLook>> looks;
-    // The models read so far for this pack: each number's mesh, or null when it could not be read (logged once).
+    // The models read so far for this pack: each number's mesh, or null when it could not be read (logged once), and
+    // its moving parts' bones when it has any.
     mutable std::map<std::uint32_t, std::shared_ptr<const Mesh>> meshes;
+    mutable std::map<std::uint32_t, std::shared_ptr<const ItemBones>> bones;
     // The glows worked out so far, by number.
     mutable std::map<std::uint32_t, std::shared_ptr<const std::vector<ItemGlow>>> glows;
     // The archive folder's tables, read when an itemdbc first needs them.
@@ -366,7 +414,10 @@ std::optional<ItemM2> item_m2(const std::string& name, const std::optional<std::
         } catch (const std::exception& e) {
             log::warn("m2/eq_item_model_overrides.txt: {}: {}", name, e.what());
         }
-        if (m2) return ItemM2{std::move(*m2), archives->read(m2_skin_name(name)), name};
+        if (m2) {
+            auto skin = archive_skin(*archives, name, *m2);
+            return ItemM2{std::move(*m2), std::move(skin), name};
+        }
     }
     std::optional<std::filesystem::path> path;
     if (folder) {
@@ -389,9 +440,7 @@ std::optional<ItemM2> item_m2(const std::string& name, const std::optional<std::
         if (error) *error = path_utf8(path->filename()) + " cannot be read";
         return std::nullopt;
     }
-    std::optional<std::vector<std::byte>> skin;
-    if (auto skin_path = file_in(path->parent_path(), m2_skin_name(path_utf8(path->filename()))))
-        skin = read_file(*skin_path);
+    auto skin = loose_skin(path->parent_path(), path_utf8(path->filename()), *bytes);
     return ItemM2{std::move(*bytes), std::move(skin), path_utf8(path->filename())};
 }
 
@@ -429,30 +478,35 @@ std::shared_ptr<const Mesh> item_mesh_of(std::uint32_t number) {
     // throws; that too is kept as none, so it is not read and logged again at each lookup.
     std::string why;
     std::shared_ptr<const Mesh> made;
+    std::shared_ptr<ItemBones> bones;
     try {
         if (auto m2 = item_m2(look->m2model, index->folder, &why))
-            if (auto mesh =
-                    mesh_of(m2->m2, m2->skin, m2->where, &why, look->m2texture, look->own_effects.value_or(true))) {
-                place_by_ref(*mesh, placement_of(*entry_of(*index, number), index->item_scale));
+            if (auto mesh = mesh_of(m2->m2, m2->skin, m2->where, &why, look->m2texture,
+                                    look->own_effects.value_or(true), &bones)) {
+                const M2Ref place = placement_of(*entry_of(*index, number), index->item_scale);
+                place_by_ref(*mesh, place);
+                if (bones) bones->place = placement_matrix(place);
                 mesh->name = "IT" + std::to_string(number);
                 made = std::make_shared<const Mesh>(std::move(*mesh));
             }
     } catch (const std::exception& e) {
         why = e.what();
+        bones.reset();
     }
     std::lock_guard lock(index->mutex);
+    if (made && bones) index->bones.try_emplace(number, std::move(bones));
     const auto [slot, fresh] = index->meshes.try_emplace(number, made);
     if (fresh && !made) log::warn("m2/eq_item_model_overrides.txt: [model {}]: {}", number, why);
     return slot->second;
 }
 
 // The glows of IT<number> (ItemModelSource::glows), worked out once for the pack: its look's effect slots, and its
-// M2's own moving parts. On an M2 a slot is at the model's attachment of that number, and left out when the model
-// has none (CM2Model::AttachToParent does not attach it); on the game's own model, which has no attachments, at its
-// origin (Hailstone's: the game draws no such glow). Each is placed with the model (scale, turns, offset) and scaled
-// with it. The M2's own posed parts (particles, and batches on moving or billboard bones: m2_has_item_effects),
-// unless own_effects = no, are one more, placed and turned exactly as the still mesh is, which leaves them out
-// (Hailstone's: its still mesh is drawn unposed, docs/m2-models.md "Item models").
+// M2's own particles and ribbons. On an M2 a slot is at the model's attachment of that number, and left out when the
+// model has none (CM2Model::AttachToParent does not attach it); on the game's own model, which has no attachments, at
+// its origin (Hailstone's: the game draws no such glow). Each is placed with the model (scale, turns, offset) and
+// scaled with it. The M2's own particles and ribbons, unless own_effects = no, are one more, placed and turned exactly
+// as its mesh is; its moving parts are posed with the character holding it (ExtraItemModel::bones, docs/m2-models.md
+// "Item models").
 std::shared_ptr<const std::vector<ItemGlow>> item_glows_of(std::uint32_t number) {
     static const auto none = std::make_shared<const std::vector<ItemGlow>>();
     const auto index = item_index();
@@ -469,13 +523,11 @@ std::shared_ptr<const std::vector<ItemGlow>> item_glows_of(std::uint32_t number)
     }
     // The item's own M2, for its attachments and its moving parts.
     std::optional<M2Model> model;
-    std::optional<M2Skin> skin;
     if (!look->m2model.empty()) {
         std::string why;
         try {
             if (auto m2 = item_m2(look->m2model, index->folder, &why)) {
                 model = read_m2(m2->m2, &why);
-                if (m2->skin) skin = read_m2_skin(*m2->skin);
             }
         } catch (const std::exception& e) { // a damaged archive entry: no glows, kept as such below
             model.reset();
@@ -487,7 +539,8 @@ std::shared_ptr<const std::vector<ItemGlow>> item_glows_of(std::uint32_t number)
         placement_of(*entry_of(*index, number), look->m2model.empty() ? 1.0f : index->item_scale);
     const glm::mat4 placed = placement_matrix(place);
     auto glows = std::make_shared<std::vector<ItemGlow>>();
-    if (own_parts && model && skin && m2_has_item_effects(*model, *skin)) {
+    // Its particles and ribbons: its moving parts are posed with the character that holds it (ExtraItemModel::bones).
+    if (own_parts && model && (!model->particle_emitters.empty() || !model->ribbons.empty())) {
         ItemGlow g;
         g.model = m2_file_name(look->m2model);
         g.own = true;
@@ -982,7 +1035,11 @@ void place_by_ref(Mesh& mesh, const M2Ref& ref) {
 std::optional<ExtraItemModel> m2_item_model(std::uint32_t number) {
     const auto mesh = item_mesh_of(number);
     if (!mesh) return std::nullopt;
-    return ExtraItemModel{*mesh};
+    ExtraItemModel out{*mesh, nullptr};
+    const auto index = item_index();
+    std::lock_guard lock(index->mutex);
+    if (const auto b = index->bones.find(number); b != index->bones.end()) out.bones = b->second;
+    return out;
 }
 
 bool m2_has_item_model(std::uint32_t number) { return item_mesh_of(number) != nullptr; }

@@ -1271,7 +1271,7 @@ void ClientApp::update_player(float dt) {
     camera_.pitch = std::clamp(pitch_ - behind * step_pitch_, -1.5f, 1.5f);
     const glm::vec3 eye = eye_position(camera_type_ == game::kCameraFirstPerson) -
                           (seated ? glm::vec3(0.0f) : behind * step_move_);
-    camera_.position = eye;
+    camera_.position = first_person_sit_position(dt).value_or(eye);
     if (iso()) {
         update_iso_camera(feet_ - behind * step_move_, dt);
     } else if (camera_type_ > game::kCameraFirstPerson && camera_type_ < game::kCameraWheelFollow) {

@@ -679,6 +679,7 @@ void ClientApp::enter_zone() {
     // (update_player), and a frame before the first step here would offset them by it.
     step_move_ = glm::vec3(0.0f);
     step_turn_ = step_pitch_ = 0.0f;
+    sit_camera_animation_ = {};
     if (audio_ && music_dead_) {
         // The death music stops on the zone-in after it (MSG_READY / the repop).
         audio_->music_selection(audio::kMusicDeath, false);
@@ -697,13 +698,20 @@ void ClientApp::enter_zone() {
     zone_line_.reset();
     // The character's own files: servers/<profile>/characters/<world>/<name>/ (core/character_files.h).
     std::string profile = files_profile();
-    CharacterFiles files = character_files(profile, char_view_.server_name, game::display_name(me->name));
+    const auto character = game::display_name(me->name);
+    CharacterFiles files = character_files(profile, char_view_.server_name, character);
     use_character_settings(files.dir); // (taken over at the entry into the world: the same, unless the name differs)
     actions_ui_->enter_zone(files.hot_buttons());
     // The character's autorun scripts (the Scripts window; the same file at each zone-in starts nothing again).
     if (automation_) automation_->set_zone_autorun_file(files.scripts_ini());
     // The UI's window layout is the character's (ui-<pack>.txt), its other settings shared.
     ui_character_dir_ = files.dir;
+    const auto& ticket = conn_->ticket();
+    const auto& crest_world = ticket.server_name.empty() && !server_profile_.id.empty()
+        ? server_profile_.name : ticket.server_name;
+    ui_host_.nameplate_settings.open(files.dir,
+        nameplates::legacy_crest_lua_path(platform::data_dir(), ticket.world_host, crest_world, character));
+    native_nameplates_.reset();
     if (lua_ui_) lua_ui_->set_character_settings(files.ui_settings(ui_name_));
     conn_->set_character_ini(
         [this](std::string_view section, std::string_view key, int fallback) {

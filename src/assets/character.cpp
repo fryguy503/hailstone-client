@@ -369,12 +369,23 @@ int CharacterModel::mount_point_bone(std::string_view rider_code) const {
     return find_bone_prefix("RIDER");
 }
 
-bool CharacterMesh::append_skin_bones(std::vector<glm::mat4>& bones) const {
+bool CharacterMesh::append_skin_bones(std::vector<glm::mat4>& bones, const PoseClock* clock) const {
     const auto body_count = bones.size();
     for (const auto& binding : skin_bindings)
         if (binding.host_bone >= body_count) return false;
     bones.reserve(body_count + skin_bindings.size());
     for (const auto& binding : skin_bindings) bones.push_back(bones[binding.host_bone] * binding.local);
+    if (!clock) return true;
+    thread_local std::vector<glm::mat4> pose;
+    for (const PosedBones& p : posed) {
+        const std::size_t count = p.poser ? p.poser->bone_count() : 0;
+        if (count == 0 || std::size_t{p.first} + count > skin_bindings.size()) continue;
+        // The hand's frame through the binding (the same for each of the item's bones), then the item's placement.
+        const glm::mat4 held = bones[body_count + p.first] * p.place;
+        p.poser->pose(clock->time_ms, clock->camera_view, clock->instance * held, pose);
+        if (pose.size() != count) continue;
+        for (std::size_t k = 0; k < count; ++k) bones[body_count + p.first + k] = held * pose[k] * p.place_inverse;
+    }
     return true;
 }
 

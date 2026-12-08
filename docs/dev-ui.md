@@ -524,6 +524,37 @@ The palette is Options > Display > Interface > Colour Palette (`palette` in `ui/
 
 ### Modern frames and dialogs
 
+#### Nameplate Manager
+
+Open **EQ → UI Managers → Nameplate Manager** in Modern. **Design** edits a shared style or an independent
+style for NPCs, group members, other players, pets, mercenaries, corpses, and your own plate. Each type can be
+shown or hidden while it inherits the shared style. **Arrange** previews offsets and overlap separation against
+sample world anchors. Name rules are evaluated in order and match literal names.
+
+**Presets & Copy** puts all 26 graphical presets in one searchable gallery. **Preset**, **Draft**, and **Saved**
+show the same sample scene. Use **Load preset into draft** to stage all settings, only the appearance, or one
+type's appearance. Name rules stay in the draft unless you choose to replace them. Use **Apply draft** to save
+the character's layout or **Discard draft** to return to the saved layout. You can save, load, rename, and delete
+named profiles. A fresh character starts with **Classic** configured and selected
+in the gallery. **Enable custom nameplates** starts off, so the regular caption settings still control what appears
+in the world.
+
+When the character has no native nameplate file, Hailstone loads that character's compiled Crest settings, or the
+archived Lua Crest settings if the compiled store is absent. The import keeps the layout, enabled state, named
+profiles, and name-rule order. Saving an applied draft or a named profile creates the native file and leaves the
+Crest source intact.
+
+Spellwatch displays observed NPC casts. Aftermath shows nearby corpse names and distances. Crowd Control displays
+observed casts, stock group and raid marks, and known target effects. Warder Badge places pet health and a mint
+nameplate badge side by side. Iron Vanguard gives NPCs a shield and segmented health, Beacon gives group members a
+compass and their known health and mana, and Blackglass gives NPCs a faceted frame that highlights known aggro
+and shows observed casts. Missing resources and effects are omitted. The preset tiles, sample previews and
+world plates share the same native drawing code.
+Optional server-specific signals remain the responsibility of that server's add-on. Visible custom nameplates use the
+same scene depth and guarded click-to-target path as other world nameplates. Add-on canvas providers keep first claim.
+The saved layout renders in both packs. The editor is in Modern. Use `--ui-demo nameplate-manager` or
+`--ui-demo nameplate-presets` to inspect the editor against a zone backdrop with sample data.
+
 #### Unit Frame Manager
 
 In Modern, open **Unit Frame Manager** from **EQ → UI Managers** or a managed frame's right-click menu. Select a frame or click a bar in the preview to open its settings. Use **Arrange** to drag frames or set anchors and offsets. **Presets & Copy** can stage a preset for all eligible frames or the selected frame, and copy selected settings between frames. **Show saved layout** compares your edits with the current HUD. Use **Apply draft** to save or **Discard draft** to restore the saved settings. The draft is kept in memory only: changes not applied are lost when the manager is closed (it opens on a fresh draft of the saved layout), and a change of character starts a fresh draft from that character's frames.
@@ -954,7 +985,7 @@ to a spawn from a list) and server-specific parts (the named tracker, item versi
 | --- | --- | --- | --- |
 | NPC Level | `qol_npc_level` | `hailstone.ini` `qol.npc_level`, on by default | A living NPC's level after its name: name plates, the target window's caption and the map's labels (`" [12]"`). |
 | NPC Class | `qol_npc_class` | `hailstone.ini` `qol.npc_class`, on by default | A living NPC's class short name after its name: name plates and the target window's caption (`" [12 WAR]"`, `" [WAR]"` with NPC Level off). |
-| Spell Slot Details | `show_extended_spell_data` | the character's options (game/client_options.h), on by default | The Spell Info window's and the books' extra lines: recovery and recast times, range, the resist type, an instant spell's damage per mana, each effect slot, landing and wear-off messages. In the item window: each item and augment spell's effect slots (under its written description, or in its place), a proc's rate and required level, a weapon's delay/damage ratio (docs/mechanics.md). The lines are coloured (game/spell_slot_colors.h): teal labels (the original's "Effect:", "Recast Time:", "Spell Effect:", "Bane:" too, with the switch off as well), gold slot numbers, a green duration, pale yellow landing and wear-off messages; each colour is its own row below. It was on the Display tab before. |
+| Spell Slot Details | `show_extended_spell_data` | the character's options (game/client_options.h), on by default | The Spell Info window's and the books' extra lines: recovery and recast times, range, the resist type, an instant spell's damage per mana, each effect slot, landing and wear-off messages. In the item window: each item and augment spell's effect slots (under its written description, or in its place), a proc's rate and required level, a weapon's damage/delay ratio (docs/mechanics.md). The lines are coloured (game/spell_slot_colors.h): teal labels (the original's "Effect:", "Recast Time:", "Spell Effect:", "Bane:" too, with the switch off as well), gold slot numbers, a green duration, pale yellow landing and wear-off messages; each colour is its own row below. It was on the Display tab before. |
 | Buff Slot Details | `qol_buff_slot_details` | `hailstone.ini` `qol.buff_slot_details`, on by default | The modern pack's buff and song trays (lib/bufftray.lua) list a hovered buff's effect slots under its tooltip, coloured as Spell Info's, values at the player's level (`hs.UI.spells.SlotLines`, UI API 1.15). The text is built once per spell, level and colours (an 8-entry cache in C++), handed to Lua only when it changed and parsed once there, so a frame on the same buff builds and allocates nothing. The gamepad pack's buffs have no tooltips, so the row is the modern pack's only. `[qol] buff_slot_details` turns it off. |
 | NPCs in Consider Colours | `qol_map_npcs` | `/mapfilter`'s own `All`, `NPC` and `NPCConColor` (mq/map_filter.h `set_map_npcs_con`) | Living NPCs on the map and minimap, in their consider colours. Off turns NPC and NPCConColor off. |
 | Click an NPC to Target It | `qol_map_click_target` | `hailstone.ini` `qol.map_click_target`, on by default | A click (not a drag) on a living NPC's mark on the zone map or minimap targets it (`hs.MapClickTarget`); elsewhere the minimap still opens the map. Needs `/target` allowed by the server's `[commands]`. |

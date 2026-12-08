@@ -266,6 +266,9 @@ void CharacterLibrary::build_item_mesh(std::uint32_t number, std::optional<ItemM
         item.mesh.indices = m.indices;
         item.mesh.materials = m.materials;
         item.mesh.parts = m.parts;
+        if (extra->bones && extra->bones->poser && extra->bones->bones.size() == m.vertices.size() &&
+            extra->bones->weights.size() == m.vertices.size())
+            item.bones = extra->bones;
 
         if (!item.mesh.indices.empty()) {
             out = std::move(item);
@@ -796,7 +799,37 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
             to_model = glm::inverse(model.inverse_bind[static_cast<std::size_t>(bone)]);
         auto vbase = static_cast<std::uint32_t>(mesh.vertices.size());
         auto mbase = static_cast<std::uint32_t>(mesh.materials.size());
-        for (auto v : item->vertices) {
+        // An extension's item whose parts move: a binding for each of its bones, from this bone through to_model
+        // (CharacterMesh::PosedBones), its vertices left in the item's space and hung from those. Past the palette's
+        // 65,536 entries it is held still, as any other.
+        const ItemBones* own = held->bones.get();
+        const std::size_t body_bones = model.bone_names.size();
+        const std::size_t first = mesh.skin_bindings.size();
+        const std::size_t count = own ? own->poser->bone_count() : 0;
+        if (own && (count == 0 || count > 256 || body_bones + first + count > 0x10000u)) own = nullptr;
+        if (own) {
+            for (std::size_t k = 0; k < count; ++k)
+                mesh.skin_bindings.push_back({static_cast<std::uint16_t>(bone), to_model});
+            mesh.posed.push_back({own->poser, static_cast<std::uint32_t>(first), own->place, glm::inverse(own->place)});
+        }
+        for (std::size_t i = 0; i < item->vertices.size(); ++i) {
+            SkinnedVertex v = item->vertices[i];
+            bool bound = false;
+            if (own) {
+                const auto& b = own->bones[i];
+                const glm::vec4& w = own->weights[i];
+                for (std::size_t k = 0; k < 4; ++k) {
+                    const float wk = w[static_cast<glm::length_t>(k)];
+                    const std::size_t at = std::min<std::size_t>(b[k], count - 1);
+                    v.bones[k] = static_cast<std::uint16_t>(body_bones + first + at);
+                    v.weights[static_cast<glm::length_t>(k)] = b[k] < count ? wk : 0.0f;
+                    bound = bound || (b[k] < count && wk > 0.0f);
+                }
+            }
+            if (bound) {
+                mesh.vertices.push_back(v); // in the item's space: the bindings take it to the bone's
+                continue;
+            }
             v.position = glm::vec3(to_model * glm::vec4(v.position, 1.0f));
             v.normal = glm::mat3(to_model) * v.normal;
             v.bones = {static_cast<std::uint16_t>(bone), 0, 0, 0};

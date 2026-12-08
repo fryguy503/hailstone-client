@@ -866,6 +866,25 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     CHECK(ui("return hs.LoginScreen().addons.rows[1].enabled") == "true");
     CHECK(ui("return hs.LoginScreen().addons.rows[2].group") == "server");
     CHECK(ui("return hs.LoginScreen().addons.offer") == "nil");
+    CHECK(ui("return hs.LoginDo('addonDismissPending')") == "false");
+    CHECK(ui("return hs.LoginDo('addonReviewPending')") == "false");
+    CHECK(ui("return hs.LoginDo('addonKeep', 'autoloot')") == "false");
+    v.addons.pending_notice = "1 pending add-on update and 1 removal request.";
+    v.addons.rows[0].removal_reason = "Addon integrated into client natively.";
+    CHECK(ui("return hs.LoginScreen().addons.pendingNotice") == v.addons.pending_notice);
+    CHECK(ui("return hs.LoginScreen().addons.rows[1].removalReason") == v.addons.rows[0].removal_reason);
+    CHECK(ui("return hs.LoginDo('addonReviewPending')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonReviewPending));
+    CHECK(ui("return hs.LoginDo('addonDismissPending')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonDismissPending));
+    CHECK(ui("return hs.LoginDo('addonKeep', 'hud')") == "false");
+    CHECK(ui("return hs.LoginDo('addonKeep', 'autoloot')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonKeep));
+    CHECK(v.addons.choice == "autoloot");
+    v.addons.rows[0].removal_kept = true;
+    CHECK(ui("return hs.LoginScreen().addons.rows[1].removalKept") == "true");
+    CHECK(ui("return hs.LoginDo('addonKeep', 'autoloot')") == "false");
+    ui.host.login_action.reset();
 
     // The link and the panel are the client's to keep.
     ui("hs.LoginSet('addonLink', 'https://github.com/owner/autoloot')");

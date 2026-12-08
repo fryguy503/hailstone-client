@@ -231,6 +231,10 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
             const std::string_view r = rest_of(line, f[0]);
             if (!shown_text(r)) return fail(error, where + " has a bad " + std::string(f[0]));
             (f[0] == "author" ? m.author : m.description) = std::string(r);
+        } else if (f[0] == "removal_reason") {
+            const std::string_view reason = rest_of(line, f[0]);
+            if (!shown_text(reason) || !m.removal_reason.empty()) return fail(error, where + " has a bad removal_reason");
+            m.removal_reason = reason;
         } else if (f[0] == "caps") {
             if (have_caps) return fail(error, where + " repeats caps");
             have_caps = true;

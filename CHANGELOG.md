@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+- M2 item models whose parts move (spinning rings, bobbing gems, glow cards that turn to the camera) now move in the hand, lit and shadowed like the rest of the character. Items whose every part moves, among them many raid weapons and shields, used to be not drawn at all; they now draw. Their particles and ribbons play as before.
+- M2 models (docs/m2-models.md "Chunked models"): newer models of the chunked kind (versions 272 and 274) now load, as zone objects, item models, creatures and spell effects, with their skins, textures and animation files named by number. An archive folder of files saved by number serves them, and a pack can name such a model as `fileid\<number>.m2`; creatures whose tables name their models by number (`retail\ethereal\5926159.m2`) work too. Models built on a shared skeleton (the player races' newer models) take their bones and animations from it, and from the skeleton it builds on. `mpqdump model` says when a model is chunked.
+- Fixed: a newer model's animation files holding only its bones' keys were read 8 bytes off, so those animations twisted its bones.
+- Fixed: particle emitters of version 272 models after the first were read from the wrong place, so their effects were wrong or missing.
+- An M2 model whose skin names a few vertices the model does not have (a converted model whose skin was made for another copy of it) now draws without the parts that use them, instead of not drawing at all.
+- An M2 model's animation file made for another model (a model replaced in one archive, its animation files left as an earlier archive's) is now refused, leaving that animation still, instead of flinging the model's vertices to infinity.
+- M2 creatures (docs/m2-models.md "Creature models"): A race's block can name a creature's skin files with `skin1` to `skin3`, in place of its row's (some rows name none, as a modified client composes those skins itself); `/debug_m2_creature_change` takes them as `skin1=<file>` after the row and scale. `m2races` lists the skin files a model's folder offers when some of its rows name none; for a model whose files are named by number, give it a listfile of numbers and names with `--listfile`.
+- Item descriptions show weapon damage divided by delay, matching the equipment comparison. A weapon with 82 damage and 25 delay shows 3.28.
+- First person follows the classic sit and stand animation, lowering the view while seated and raising it when you get up.
+- Hero's Forge armor keeps Luclin necks visible and reduces duplicate shoulder plates when female Dark Elves mix generic Forge plate chests with ordinary plate arms. Item previews show enabled Forge ornaments, and armor material details update as soon as you equip a piece.
+- The login screen now checks all managed add-ons for pending updates and repository removal requests, including add-ons with auto-update off. Choose **Review add-ons** to see the affected add-ons or **Dismiss** to hide the notice. A removal request shows the repository's reason and lets you keep or remove the add-on.
+- **EQ → UI Managers → Nameplate Manager** in Modern configures built-in world nameplates. Preview 26 presets in one searchable gallery, customize each unit type, and compare a draft with the saved layout before applying. Spellwatch highlights observed casts, Aftermath labels corpses, and Crowd Control shows known marks and target effects. Warder Badge has a full-height mint pet badge, Iron Vanguard adds shield-framed NPC health, Beacon highlights group vitals, and Blackglass shows NPC casts and known aggro in a faceted frame.
+- New characters start with **Classic** nameplates. The manager reads previous Crest character settings automatically when the native profile is absent. Custom plates reuse their drawing and layout buffers to reduce per-frame work in crowded scenes.
 - A spawn that dies now plays its race's death sound, as RoF2 does: an NPC's as it falls, and the local player's beside the death music. A corpse that was already dead when first seen stays silent.
 - Ducking on foot lowers the first-person view, so you can get a better angle on ground items and low zone entrances.
 - Background mailbox refreshes update Mail quietly. Opening Mail and switching mailboxes still show the message count in chat.
@@ -413,6 +426,17 @@
 - A hostile server can no longer make the client use hundreds of megabytes with one packet: the chat server's channel list keeps its first 64 names, a mailbox list longer than its count is refused at once, a spell interruption keeps its first nine arguments, and a point merchant's list is read in place and keeps at most 4096 items.
 - A task description for a task slot RoF2 does not have is dropped, and one task keeps at most 256 objectives.
 - The client ends a session on the server's "no such session" reply only when it has the form EQEmu sends (six bytes with a zero connect code, or ours). A spoofed short reply no longer disconnects you.
+
+## 0.7.5-bastion.2
+
+- Modern's **Nameplate Manager** lets you design, arrange, and preview nameplates, use one style or customize each unit type, and set rules for specific names. Open it from **EQ → UI Managers**. Both UI packs can display the saved layouts.
+- Search 26 nameplate presets, compare the preset with your draft and saved layout, and apply the whole preset, just its appearance, or one unit type. Apply or discard changes and save named profiles per character.
+- New characters start with Classic nameplates. Characters without a built-in profile can import existing Crest layouts, profiles, and name rules. Crest's original files are preserved, and an active add-on nameplate provider still takes precedence.
+- The login screen now shows pending add-on updates and removals even with auto-update off. **Review add-ons** opens the pending item, and **Dismiss** hides the notice for the session. A removal notice gives its reason and lets you choose to keep or remove the add-on.
+- **Damage/Delay Ratio** in item details now matches Item Compare. A weapon with 82 damage and 25 delay shows 3.28.
+- The first-person camera follows the sit and stand animation on foot for characters using classic animations.
+- Hero's Forge fixes close neck gaps and prevent duplicate shoulders on female Dark Elves wearing mixed plate pieces. Missing Forge pieces fall back to ordinary armor, enabled ornaments show in item previews, and equipped armor changes appear immediately.
+- Compatible asset packs can animate moving parts on held weapons and shields, including models that previously failed to appear. Support for newer model files and shared skeletons improves creatures, items, and effects. Custom creature skins are supported, and fixes recover missing particles and valid parts of damaged skins.
 
 ## 0.7.5-bastion.1
 

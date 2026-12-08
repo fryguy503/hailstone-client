@@ -190,6 +190,7 @@ TEST_CASE("addon_manifest: a script's manifest reads") {
     CHECK(m->version_text == "1.3.0");
     CHECK(m->author == "Some One");
     CHECK(m->description == "Loots what you tell it to.");
+    CHECK(m->removal_reason.empty());
     CHECK(m->caps == std::vector<std::string>{"read", "events", "actions"});
     CHECK(m->notes == "https://github.com/o/r/releases/tag/v1.3.0");
     CHECK_FALSE(m->required_tlos);
@@ -201,6 +202,36 @@ TEST_CASE("addon_manifest: a script's manifest reads") {
     CHECK_FALSE(m->key);
     CHECK(addon_package_for(*m, "any") == &m->packages[0]);
     CHECK(addon_package_for(*m, "linux-x64") == nullptr);
+}
+
+TEST_CASE("addon_manifest: the removal reason is optional signed manifest text") {
+    const std::string reason = "Addon integrated into client natively.";
+    auto text = Keys().sign(script_manifest("removal_reason  " + reason + "  \n"));
+    std::string why;
+    const auto manifest = parse_addon_manifest(text, &why);
+    REQUIRE_MESSAGE(manifest, why);
+    CHECK(manifest->removal_reason == reason);
+    CHECK(manifest->key);
+
+    text.replace(text.find(reason), reason.size(), "The maintainer retired this addon.");
+    CHECK_FALSE(parse_addon_manifest(text, &why));
+    CHECK(why.find("signature does not match") != std::string::npos);
+
+    const std::string max_reason(200, 'a');
+    CHECK(parse_addon_manifest(script_manifest("removal_reason " + max_reason + "\n")));
+    for (const auto& extra : std::vector<std::string>{
+             "removal_reason\n", "removal_reason \t \n", "removal_reason bad\treason\n",
+             "removal_reason bad\x7f" "reason\n", "removal_reason " + max_reason + "a\n",
+             "removal_reason first\nremoval_reason second\n"}) {
+        CAPTURE(extra);
+        CHECK_FALSE(parse_addon_manifest(script_manifest(extra), &why));
+        CHECK(why.find("removal_reason") != std::string::npos);
+    }
+
+    auto no_package = script_manifest();
+    no_package.erase(no_package.find("package "));
+    CHECK_FALSE(parse_addon_manifest(no_package + "removal_reason " + reason + "\n", &why));
+    CHECK(why.find("no package") != std::string::npos);
 }
 
 TEST_CASE("addon_manifest: a plugin's packages, each for a platform") {

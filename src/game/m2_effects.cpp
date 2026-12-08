@@ -13,6 +13,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/file_ids.h"
 #include "assets/m2/m2_models.h"
 #include "assets/m2/m2_particles.h"
 #include "assets/m2/m2_spells.h"
@@ -67,23 +68,21 @@ struct MeshPlan {
 };
 
 // `m`'s plan with its skin `s` (null: no mesh). A batch is drawn when its texture is a file and it does not modulate
-// (blends 5 and 6, not drawn yet); for `item_parts`, a held item's own model, only the batches its unposed still mesh
-// leaves out (assets::m2_posed_batch), with the effect's own textures.
+// (blends 5 and 6, not drawn yet); for `item_parts`, a held item's own model, none: its mesh, moving parts and all,
+// is the character's (assets::ExtraItemModel::bones), the effect its particles and ribbons.
 MeshPlan mesh_plan(const M2Model& m, const assets::M2Skin* s, bool item_parts) {
     MeshPlan plan;
     plan.names.reserve(m.textures.size());
     for (const assets::M2Texture& t : m.textures) plan.names.push_back(lower(t.file));
-    if (!s) return plan;
+    if (!s || item_parts) return plan;
     plan.batches.assign(s->batches.size(), 0);
     std::vector<std::uint8_t> used(m.vertices.size(), 0);
     for (std::size_t i = 0; i < s->batches.size(); ++i) {
         const assets::M2Skin::Batch& b = s->batches[i];
         if (b.texture_count == 0 || b.texture_combo >= m.texture_lookup.size() || b.section >= s->sections.size())
             continue;
-        if (item_parts && !assets::m2_posed_batch(m, *s, b)) continue;
         const std::uint16_t texture = m.texture_lookup[b.texture_combo];
         if (texture >= m.textures.size() || m.textures[texture].file.empty()) continue;
-        if (item_parts && m.textures[texture].type != 0) continue; // the item's texture: the still mesh's
         const std::uint16_t blend = b.material < m.materials.size() ? m.materials[b.material].blend : 0;
         if (blend >= 5) continue;
         plan.batches[i] = 1;
@@ -637,9 +636,17 @@ Index::Loaded model_of(Index& index, const std::string& name, std::size_t sequen
     if (!bytes && index.folder && (loose = file_in(*index.folder, base_name(name)))) bytes = read_file(*loose);
     std::string why = "not in the archive folder or m2/";
     if (bytes) {
-        if (auto m = assets::read_m2(*bytes, &why)) {
+        const auto skeleton = [&](std::uint32_t id) -> std::optional<std::vector<std::byte>> {
+            const std::string skel = assets::file_id_name(id, "skel");
+            if (archives && !loose)
+                if (auto b = archives->read(skel)) return b;
+            if (index.folder)
+                if (auto p = file_in(*index.folder, base_name(skel))) return read_file(*p);
+            return std::nullopt;
+        };
+        if (auto m = assets::read_m2(*bytes, &why, skeleton)) {
             auto read_anim = [&](std::size_t q) {
-                const std::string anim = assets::m2_anim_name(name, m->sequences[q]);
+                const std::string anim = assets::m2_anim_name(name, m->anim_files, m->sequences[q]);
                 std::optional<std::vector<std::byte>> anim_bytes;
                 if (archives && !loose) anim_bytes = archives->read(anim);
                 if (!anim_bytes && index.folder)
@@ -658,11 +665,13 @@ Index::Loaded model_of(Index& index, const std::string& name, std::size_t sequen
             }
             if (!every && !m->sequences.empty() && !m->sequences[sequence].in_model()) read_anim(sequence);
             if (!m->particle_error.empty()) log::warn("M2 effect {}: its emitters: {}", name, m->particle_error);
-            const std::string skin_name = assets::m2_skin_name(name);
             std::optional<std::vector<std::byte>> skin_bytes;
-            if (archives && !loose) skin_bytes = archives->read(skin_name);
-            if (!skin_bytes && index.folder)
-                if (auto p = file_in(*index.folder, base_name(skin_name))) skin_bytes = read_file(*p);
+            for (const std::string& skin_name : assets::m2_skin_names(name, *bytes)) {
+                if (archives && !loose) skin_bytes = archives->read(skin_name);
+                if (!skin_bytes && index.folder)
+                    if (auto p = file_in(*index.folder, base_name(skin_name))) skin_bytes = read_file(*p);
+                if (skin_bytes) break;
+            }
             std::string skin_why = "no skin file";
             if (skin_bytes)
                 if (auto s = assets::read_m2_skin(*skin_bytes, &skin_why)) {

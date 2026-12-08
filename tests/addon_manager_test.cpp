@@ -539,8 +539,10 @@ TEST_CASE("addon_manager: updates at start") {
         h.publish("1.1.0", "read,ui", "-- v1.1\n", &k);
         h.manager->check_updates(false);
         h.manager->wait_idle();
-        CHECK(h.row("autoloot")->state == AddonState::UpToDate); // not checked: only auto-update add-ons at start
-        CHECK(h.row("autoloot")->new_version.empty());
+        CHECK(h.row("autoloot")->state == AddonState::Available);
+        CHECK(h.row("autoloot")->new_version == "1.1.0");
+        CHECK_FALSE(h.manager->has_ready());
+        CHECK(read_file(h.folder() / "init.lua") == "-- v1\n");
         h.manager->check_updates(true);
         h.manager->wait_idle();
         CHECK(h.row("autoloot")->state == AddonState::Available);
@@ -562,6 +564,86 @@ TEST_CASE("addon_manager: updates at start") {
         CHECK_FALSE(h.row("autoloot"));
         CHECK(read_installed_addons(h.dir.path()).empty());
         CHECK_FALSE(fs::exists(h.folder()));
+    }
+}
+
+TEST_CASE("addon_manager: removal requests need a player's decision") {
+    constexpr std::string_view reason = "Addon integrated into client natively.";
+    const std::string notice = "removal_reason " + std::string(reason) + "\n";
+    const Keys key;
+    Harness h;
+    h.settings.check_hours = 0;
+    h.publish("1.0.0", "read", "-- installed\n", &key);
+    h.start();
+    h.install();
+    h.publish("1.0.0", "read", "-- installed\n", &key, notice);
+
+    SUBCASE("startup finds a same-version request without enabling automatic updates") {
+        h.github.asked.clear();
+        h.manager->check_updates(false);
+        h.manager->wait_idle();
+        REQUIRE(h.row("autoloot")->state == AddonState::RemovalRequested);
+        CHECK(h.row("autoloot")->removal_reason == reason);
+        CHECK_FALSE(h.row("autoloot")->removal_kept());
+        CHECK_FALSE(h.manager->status().checking_updates);
+        CHECK_FALSE(h.manager->has_ready());
+        CHECK(h.github.asked.size() == 1); // just the manifest
+        CHECK(read_file(h.folder() / "init.lua") == "-- installed\n");
+
+        const auto offer = h.inspect(kRepo).offer;
+        REQUIRE(offer);
+        CHECK(offer->blocked.find(reason) != std::string::npos);
+        std::string error;
+        REQUIRE(h.manager->start_remove("autoloot", &error));
+        h.manager->wait_moves();
+        CHECK(read_installed_addons(h.dir.path()).empty());
+    }
+    SUBCASE("Keep persists across restarts and only applies to the reason the player reviewed") {
+        h.manager->set_auto_update("autoloot", true);
+        h.manager->check_updates(false);
+        h.manager->wait_idle();
+        CHECK_FALSE(h.manager->has_ready());
+        h.manager->keep_removal("autoloot", "A previous reason.");
+        h.manager->wait_moves();
+        CHECK_FALSE(h.row("autoloot")->removal_kept());
+        h.manager->keep_removal("autoloot", reason);
+        h.manager->wait_moves();
+        CHECK(h.row("autoloot")->removal_kept());
+        h.manager.reset();
+        h.start();
+        h.manager->check_updates(false);
+        h.manager->wait_idle();
+        CHECK(h.row("autoloot")->removal_kept());
+
+        h.publish("1.0.0", "read", "-- installed\n", &key, "removal_reason This add-on is retired.\n");
+        h.manager->check_updates(true);
+        h.manager->wait_idle();
+        CHECK(h.row("autoloot")->removal_reason == "This add-on is retired.");
+        CHECK_FALSE(h.row("autoloot")->removal_kept());
+        CHECK(h.manager->status().message == "Review removal requests in My add-ons");
+        h.publish("1.0.0", "read", "-- installed\n", &key);
+        h.manager->check_updates(true);
+        h.manager->wait_idle();
+        CHECK(h.row("autoloot")->state == AddonState::UpToDate);
+        CHECK(h.row("autoloot")->removal_reason.empty());
+    }
+    SUBCASE("a request signed with a different key is refused even at the installed version") {
+        const Keys other(77);
+        h.publish("1.0.0", "read", "-- installed\n", &other, notice);
+        h.manager->check_updates(true);
+        h.manager->wait_idle();
+        CHECK(h.row("autoloot")->state == AddonState::Blocked);
+        CHECK(h.row("autoloot")->removal_reason.empty());
+        CHECK(h.manager->status().message_error);
+        CHECK_FALSE(h.manager->has_ready());
+        CHECK(read_file(h.folder() / "init.lua") == "-- installed\n");
+    }
+    SUBCASE("the minimum client version can limit who sees the request") {
+        h.publish("1.0.0", "read", "-- installed\n", &key, "min_client 0.9.0\n" + notice);
+        h.manager->check_updates(false);
+        h.manager->wait_idle();
+        CHECK(h.row("autoloot")->state == AddonState::UpToDate);
+        CHECK(h.row("autoloot")->removal_reason.empty());
     }
 }
 

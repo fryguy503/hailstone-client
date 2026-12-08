@@ -22,7 +22,8 @@ namespace hailstone::app {
 
 enum class DemoScreen { Login, Servers, Characters, NoCharacters, Loading, InGame, Items,
                         ClientChat, ClientChatExpanded, HotbarManager, UnitFrames, BuffSongManager,
-                        BuffSongPresets, BuffSongPositions, BuffSongOverlay, BuffSongHud };
+                        BuffSongPresets, BuffSongPositions, BuffSongOverlay, BuffSongHud, NameplateManager,
+                        NameplatePresets };
 
 // Parses the --ui-demo screen names.
 bool parse_demo_screen(std::string_view name, DemoScreen& out);

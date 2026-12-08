@@ -5,6 +5,7 @@
 
 #include "game/doors.h" // fix_heading
 #include "game/follow.h" // x87_bearing
+#include "game/spawn_animation.h" // stand states
 
 namespace hailstone::game {
 
@@ -174,6 +175,33 @@ void reset_camera_defaults(std::array<GameCamera, 6>& cameras) {
 float on_foot_view_height(float avatar_height, float eye_height, bool ducking_in_first_person) {
     // EQCamera_FirstPerson_UpdateFromActor @0x79795a uses the spawn's Z directly while ducking.
     return ducking_in_first_person ? avatar_height : avatar_height + eye_height;
+}
+
+void SitCameraAnimation::step(std::uint64_t incarnation, std::uint8_t posture, float dt) {
+    if (incarnation != incarnation_) {
+        incarnation_ = incarnation;
+        posture_ = posture;
+        elapsed_.reset();
+    } else if (posture != posture_) {
+        if (posture == kStandStateSitting || (posture == kStandStateStanding && posture_ == kStandStateSitting))
+            elapsed_ = 0.0f;
+        else
+            elapsed_.reset();
+        posture_ = posture;
+    } else if (elapsed_) {
+        *elapsed_ += std::clamp(dt, 0.0f, 0.25f);
+    }
+}
+
+bool SitCameraAnimation::active() const {
+    return incarnation_ != 0 && (posture_ == kStandStateSitting || elapsed_.has_value());
+}
+
+std::optional<float> SitCameraAnimation::sample_time(float duration) {
+    if (!active()) return std::nullopt;
+    if (elapsed_ && *elapsed_ >= duration) elapsed_.reset();
+    if (posture_ == kStandStateSitting) return elapsed_.value_or(duration);
+    return elapsed_ ? std::optional(duration - *elapsed_) : std::nullopt;
 }
 
 glm::vec3 wheel_follow_position(const glm::vec3& eye, const glm::vec3& back, float distance, const CameraSweep& sweep) {

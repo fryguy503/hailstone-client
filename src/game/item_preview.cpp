@@ -4,6 +4,7 @@
 #include <charconv>
 
 #include "game/appearance.h"
+#include "game/augments.h"
 #include "game/mechanics/item_stats.h"
 
 namespace hailstone::game {
@@ -68,8 +69,9 @@ Appearance preview_appearance(Appearance a, const net::Item& item, const net::It
         held(kSlotSecondary, &item);
         held(kSlotPrimary, primary && !two_handed(*primary) ? primary : nullptr);
     } else if (material >= 0) {
-        apply_wear_change(a, static_cast<std::uint8_t>(material), item.material, item.heros_forge_model, item.color,
-                          item.material_unknown1, item.elite_material, item.material_unknown2);
+        const WornLook look = worn_look(item, material);
+        apply_wear_change(a, static_cast<std::uint8_t>(material), look.material, look.hero_forge, look.tint,
+                          look.variation, look.elite_material, look.new_armor_type);
     } else if (slots & 0x800u) {
         held(kSlotPrimary, nullptr);
         held(kSlotSecondary, &item);

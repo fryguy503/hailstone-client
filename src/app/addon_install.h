@@ -46,6 +46,7 @@ struct InstalledAddon {
     std::string version;
     std::uint32_t caps = 0; // the capabilities the player accepted (plugin/policy.h): the ceiling
     std::optional<Ed25519PublicKey> key; // pinned at the first install: later versions must carry the same
+    std::optional<Sha256Digest> kept_removal; // the removal reason the player declined, for this source and key
     bool auto_update = false; // only when the player switches it on: nothing updates unasked
     bool autoload = false, enabled = false; // managed Lua add-on; the player controls activation independently of updates
     std::string author, description, notes;
@@ -113,6 +114,8 @@ bool set_addon_enabled(const std::filesystem::path& data_dir, std::string_view n
 // The add-on's auto-update switch, read and written back in one hold of lock_addons (no other process's change to
 // installed.txt in between is lost). False when it cannot be written.
 bool set_addon_auto_update(const std::filesystem::path& data_dir, std::string_view name, bool on);
+bool set_addon_kept_removal(const std::filesystem::path& data_dir, const InstalledAddon& addon,
+                            const Sha256Digest& reason);
 // Writes installed.txt and its backup, installed.bak.txt; false (written nowhere) when it cannot, or may not be
 // written now (AddonRegistry::writable).
 bool write_installed_addons(const std::filesystem::path& data_dir, const std::vector<InstalledAddon>& addons);

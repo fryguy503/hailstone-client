@@ -8,6 +8,7 @@
 // are then built into the mesh.
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <map>
@@ -75,16 +76,37 @@ struct DagPoint {
     const char* luclin;
     const char* eqg;
 };
+constexpr std::int32_t kTunicDag = 7;
+constexpr std::int32_t kChestDag = 0xb;
+constexpr std::int32_t kLeftShoulderDag = 0x1a;
+constexpr std::int32_t kRightShoulderDag = 0x1b;
+static_assert(kChestDag < kLeftShoulderDag && kChestDag < kRightShoulderDag);
+
+constexpr std::uint32_t dag_mask(std::int32_t dag) {
+    return dag >= 0 && dag <= kRightShoulderDag ? std::uint32_t{1} << dag : 0;
+}
+
+// The Luclin DAGs that can replace each of the seven body slots.
+constexpr std::array<std::uint32_t, game::kSlotFeet + 1> kLuclinArmorSlotDags{
+    dag_mask(1),                                            // head
+    dag_mask(kChestDag) | dag_mask(kTunicDag),              // chest
+    dag_mask(kLeftShoulderDag) | dag_mask(kRightShoulderDag),// arms
+    dag_mask(0xc) | dag_mask(0xd),                          // wrists
+    dag_mask(0x12) | dag_mask(0x13),                        // hands
+    dag_mask(0xe),                                          // legs
+    dag_mask(0x15) | dag_mask(0x16),                        // feet
+};
+
 constexpr DagPoint kDagPoints[] = {
     {0, "HEHEAD", "HEAD_NAME"},          {1, "HEAD_POINT", "CHEST_CHEST02"}, {2, nullptr, "HEAD_GUILD"},
     {3, "R_POINT", "ARMR_WEAP"},         {4, "L_POINT", "ARML_WEAP"},        {5, "SHIELD_POINT", "ARML_SHLD"},
-    {7, "TUNIC_POINT", "ROOT_BODY"},     {8, "HAIR_POINT", "CHEST_CHEST03"}, {9, "BEARD_POINT", "NECK_NECK"},
-    {0xa, nullptr, "HEAD_EBROWS"},       {0xb, "CHEST_POINT", "ROOT_BODY"},  {0xc, "GAUNTL_POINT", "ARML_CLAV"},
+    {kTunicDag, "TUNIC_POINT", "ROOT_BODY"}, {8, "HAIR_POINT", "CHEST_CHEST03"}, {9, "BEARD_POINT", "NECK_NECK"},
+    {0xa, nullptr, "HEAD_EBROWS"}, {kChestDag, "CHEST_POINT", "ROOT_BODY"}, {0xc, "GAUNTL_POINT", "ARML_CLAV"},
     {0xd, "GAUNTR_POINT", "ARMR_CLAV"},  {0xe, "PELVIS_POINT", "CHEST03_MOUNT01"}, {0x10, nullptr, "HEAD_CAM01"},
     {0x11, nullptr, "CHEST_CHEST01"},    {0x12, "FIHANDL", "ARML_BCEP"},     {0x13, "FIHANDR", "ARMR_BCEP"},
     {0x14, nullptr, "PELV"},             {0x15, "LEGL_POINT", "LEGL_THGH"},  {0x16, "LEGR_POINT", "LEGR_THGH"},
     {0x17, nullptr, "CHEST03_TORCH01"},  {0x18, nullptr, "HEAD_HEAD"},       {0x19, nullptr, "ROOT_BONE"},
-    {0x1a, "SHOULDL_POINT", nullptr},    {0x1b, "SHOULDR_POINT", nullptr},
+    {kLeftShoulderDag, "SHOULDL_POINT", nullptr}, {kRightShoulderDag, "SHOULDR_POINT", nullptr},
 };
 
 const DagPoint* dag_point(std::int32_t dag) {
@@ -138,11 +160,18 @@ public:
     bool attach(std::int32_t dag, const std::string& name, const game::NewArmorAdjustment* adjustment) override {
         return attach_part(dag, name, adjustment, false);
     }
+    bool armor_part_available(const std::string& name) override { return exists(name, true); }
     bool attach_armor(std::int32_t dag, const std::string& name, const game::NewArmorAdjustment* adjustment) override {
         return attach_part(dag, name, adjustment, true);
     }
     bool attach_part(std::int32_t dag, const std::string& name, const game::NewArmorAdjustment* adjustment,
                      bool hero_forge) {
+        if (!eqg_) {
+            const auto bit = dag_mask(dag);
+            // Remember missing assets as well as parts that reached the build. A zero in the tag is an empty side.
+            if (hero_forge && !name.empty() && name != "0") requested_forge_dags_ |= bit;
+            else requested_forge_dags_ &= ~bit;
+        }
         if (!has_dag(dag)) return false;
         parts.erase(dag);
         if (name.empty() || name == "0" || !exists(name, hero_forge)) return false;
@@ -275,20 +304,47 @@ public:
         return true;
     }
 
-    // Builds the attached parts and hides the body meshes ApplyArmorTexture hid.
+    // Builds the attached parts before hiding the body meshes they replace.
     void build() {
-        if (!eqg_ && !hidden.empty()) {
-            std::erase_if(mesh_.parts, [&](const MeshPart& p) {
-                int slot = material_slot(model_.code, mesh_.materials[p.material].name);
-                return slot >= 0 && mesh_hidden(slot);
-            });
-        }
+        const auto body_material_count = mesh_.materials.size();
+        std::uint32_t built_forge_dags = 0;
+        // The DAG map orders the chest before the shoulder attachments it can cover.
         for (const auto& [dag, a] : parts) {
+            if (forge_chest_covers_shoulders_ && !a.hero_forge &&
+                ((dag == kLeftShoulderDag && a.name == "IT7217") ||
+                 (dag == kRightShoulderDag && a.name == "IT7216")) && wld_part(a.name))
+                continue;
             int anchor = bone_of(dag);
             if (anchor < 0) continue;
-            if (!(eqg_ ? attach_eqg(a, anchor) : attach_luclin(a, anchor)))
+            if (!(eqg_ ? attach_eqg(a, anchor) : attach_luclin(a, anchor, dag))) {
                 log::debug("{}: part {} on dag {:#x} not built", model_.code, a.name, dag);
+                continue;
+            }
+            if (a.hero_forge) built_forge_dags |= dag_mask(dag);
         }
+        if (eqg_ || hidden.empty()) return;
+        const auto forge_slot_built = [&](int slot) {
+            const auto requested = requested_forge_dags_ & kLuclinArmorSlotDags[static_cast<std::size_t>(slot)];
+            return requested != 0 && (built_forge_dags & requested) == requested;
+        };
+        const bool forge_chest_built = forge_slot_built(game::kSlotChest);
+        std::erase_if(mesh_.parts, [&](const MeshPart& p) {
+            if (p.material >= body_material_count) return false;
+            Material& material = mesh_.materials[p.material];
+            const int slot = material_slot(model_.code, material.name);
+            if (slot < 0) return false;
+            const bool hide_for_slot = hidden.contains({slot, 0}) && forge_slot_built(slot);
+            const bool hide_for_robe = hidden.contains({slot, 1}) && forge_chest_built;
+            if (!hide_for_slot && !hide_for_robe) return false;
+            // On Luclin bodies, chest piece 01 carries the neck's skin. Keep
+            // its geometry and UVs without the underlying armor's layer or tint.
+            if (slot == game::kSlotChest && material.name.compare(7, 2, "01") == 0) {
+                material.tint_layer.clear();
+                mesh_.tints[p.material] = 0;
+                return false;
+            }
+            return true;
+        });
     }
 
 private:
@@ -297,6 +353,8 @@ private:
     CharacterMesh& mesh_;
     const game::AppearanceData* data_;
     bool eqg_;
+    std::uint32_t requested_forge_dags_ = 0;
+    bool forge_chest_covers_shoulders_ = false;
 
     bool wld_part(const std::string& name) const {
         return lib_.luclin_parts().contains(name) || lib_.actors().contains(name);
@@ -346,7 +404,7 @@ private:
     // A WLD part (lgequip, frogequip): skinned parts follow the body bones of
     // the same names, static ones the dag point; or an EQG piece held rigidly
     // on the point. The NewArmorAdjData matrix applies in the point's space.
-    bool attach_luclin(const Attached& a, int anchor) {
+    bool attach_luclin(const Attached& a, int anchor, std::int32_t dag) {
         const glm::mat4 adjust = a.adjust ? glm::make_mat4(a.adjust->data()) : glm::mat4(1.0f);
         CharacterMesh piece;
         if (wld_part(a.name) && !(a.hero_forge && lib_.eqg_ && lib_.eqg_->armor_alias(a.name))) {
@@ -424,6 +482,16 @@ private:
             // EQG triangles wind the other way round from WLD ones (the actor renderer turns the front face for
             // EQG models), so on a WLD body each is reversed, or only its inside faces would be drawn.
             for (std::size_t i = 0; i + 2 < piece.indices.size(); i += 3) std::swap(piece.indices[i + 1], piece.indices[i + 2]);
+            // These Dark Elf female plate chests share a mesh with outer
+            // pauldrons. A missing color layer can resolve to a direct model.
+            static constexpr std::string_view plate_chests[] = {
+                "IT19461", "IT24152", "IT24951", "IT25751", "IT26551", "IT27351",
+            };
+            if (a.hero_forge && dag == kChestDag && model_.code == "DAF" && !piece.indices.empty() &&
+                file->pieces.size() == 1) {
+                const std::string_view name = file->pieces.front().name;
+                forge_chest_covers_shoulders_ = std::ranges::find(plate_chests, name) != std::end(plate_chests);
+            }
         }
         if (piece.indices.empty()) return false;
         append(piece, a.tint);

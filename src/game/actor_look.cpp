@@ -1,6 +1,7 @@
 #include "game/actor_look.h"
 
 #include <cstdio>
+#include <utility>
 
 // Follows the original's ActorClient appearance functions, checked against
 // the recorded vectors; the order of the model calls is the original's (the
@@ -462,18 +463,29 @@ void update_new_armor_slot(ActorLook& look, ActorEnv& env, std::uint32_t slot) {
     auto retexture = [&](std::int32_t which, const std::string& object_name, std::int32_t item,
                          const NewArmorAdjustment* adjustment) {
         std::string name;
-        if (robed && !keep_texture) name = "0";
-        else if (armor && !(robed && slot == 6)) name = format("IT%d", item);
-        else name = format("%s_%02d_%02d_%s", code.c_str(), a, b, object_name.c_str());
-        std::uint32_t tint = armor ? 0xff000000u : look.tint[slot];
-        bool took = attach_tinted(env, which, name, tint, adjustment, armor.has_value());
+        bool use_forge = false;
+        bool missing_forge_piece = false;
+        if (robed && !keep_texture) {
+            name = "0";
+        } else {
+            if (armor && !(robed && slot == 6)) {
+                name = format("IT%d", item);
+                // A zero in the tag deliberately leaves the attachment empty. A tagged model missing from the
+                // game assets instead falls back to the equipped material on this side of the actor.
+                missing_forge_piece = item > 0 && !env.armor_part_available(name);
+                use_forge = !missing_forge_piece;
+            }
+            if (!use_forge) name = format("%s_%02d_%02d_%s", code.c_str(), a, b, object_name.c_str());
+        }
+        const std::uint32_t tint = armor && !missing_forge_piece ? 0xff000000u : look.tint[slot];
+        bool took = attach_tinted(env, which, name, tint, missing_forge_piece ? nullptr : adjustment, use_forge);
         if (c && env.has_part(which)) env.overlay_part(which, format("A_%s_%02d_%02d_S%02d", code.c_str(), a, b, c));
-        return took;
+        return std::pair{took, use_forge};
     };
     if (part_object) {
-        bool took = retexture(part, *part_object, armor ? armor->it_number : 0, part_record);
+        const auto [took, used_forge] = retexture(part, *part_object, armor ? armor->it_number : 0, part_record);
         if (slot == 0) {
-            if (took && !show_hair) {
+            if (took && !(used_forge && show_hair)) {
                 env.attach(8, "", nullptr); // ClearHairAttachment
                 return;
             }

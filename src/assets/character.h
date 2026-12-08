@@ -347,7 +347,7 @@ struct MeshGlow {
     glm::mat4 local{1.0f};
     std::string model;
     float scale = 1.0f;
-    bool own = false; // the item's own model's moving parts (ItemGlow::own)
+    bool own = false; // the item's own model's particles and ribbons (ItemGlow::own)
     // The model's own M2 (an M2 creature's, assets/m2/m2_creatures.h): its emitters and ribbons on the spawn's drawn
     // bones (the model's first bones are the M2's, in order), its tracks on the M2 sequence the spawn's clip was made
     // of (AnimationClip::source_sequence); `scale` is the conversion's, M2 units to the model's. `bone` and `local`
@@ -386,11 +386,30 @@ struct CharacterMesh {
         std::uint16_t host_bone = 0;
         glm::mat4 local{1.0f};
     };
+    // A held item's own moving bones (ItemBones): skin_bindings[first ..] are its bones, one each, all hanging from
+    // the hand's bone through the same `local` (the item's space into the hand bone's vertex space). Posed, each is
+    // that, then `place` (the item's model space to its space), the bone's pose, and `place`'s inverse, so the item's
+    // vertices keep their placed positions; at rest the pose is none and the binding as it stands.
+    struct PosedBones {
+        std::shared_ptr<const BonePoser> poser;
+        std::uint32_t first = 0;
+        glm::mat4 place{1.0f}, place_inverse{1.0f};
+    };
+    // What append_skin_bones poses PosedBones with: the scene clock (ms), the camera (the world to the eye; null:
+    // nothing turns to face it) and the instance (the model's space to the world).
+    struct PoseClock {
+        std::uint64_t time_ms = 0;
+        const glm::mat4* camera_view = nullptr;
+        glm::mat4 instance{1.0f};
+    };
     MeshSerial serial;
     // Attachment palette entries after the model's own bones. A WLD host's
     // raw bone matrix needs a separate inverse bind for each EQG influence.
     std::vector<SkinBinding> skin_bindings;
-    bool append_skin_bones(std::vector<glm::mat4>& bones) const;
+    std::vector<PosedBones> posed;
+    // Appends skin_bindings' entries to `bones` (the model's skinned palette). With `clock`, posed bones are posed at
+    // its time; without, at rest. False when a binding's host is past the palette.
+    bool append_skin_bones(std::vector<glm::mat4>& bones, const PoseClock* clock = nullptr) const;
     std::vector<MeshEmitter> emitters;
     std::vector<MeshGlow> glows; // drawn by app::ActorGlows
     std::vector<SkinnedVertex> vertices;
@@ -464,10 +483,12 @@ struct CharacterModel {
     // An M2 creature's bones on global sequences or billboards, by bone (m2_creature_compose); empty for every other
     // model.
     std::vector<LiveBone> live_bones;
-    // The extension's look this model is (an M2 creature's CreatureDisplayInfo row) and the scale its race's block
-    // gives it: what /debug_m2_creature_change prints for the block. 0: none.
+    // The extension's look this model is (an M2 creature's CreatureDisplayInfo row), and the scale and skins (the
+    // files in place of the look's own; empty: its own) its race's block gives it: what /debug_m2_creature_change
+    // prints for the block. 0: none.
     std::int32_t look = 0;
     float look_scale = 1.0f;
+    std::array<std::string, 3> look_skins;
     // An M2 creature's hand points (kGripRight, kGripLeft, kGripShield): each bone, -1 for none; its place in its
     // bone's frame before its grip; and the grips every clip poses them in (with_grips).
     std::array<std::int32_t, 3> grip_bones{-1, -1, -1};
@@ -870,6 +891,7 @@ public:
         std::vector<ModelPoint> points;
         std::vector<ModelEmitter> emitters;
         std::vector<ItemGlow> glows; // an extension's (extra_item_glows), in the item's own space
+        std::shared_ptr<const ItemBones> bones; // an extension's moving parts (ExtraItemModel::bones), when held
     };
     std::optional<ItemMesh> item_mesh(std::uint32_t number) const;
     // Any WLD actor "<code>_ACTORDEF" of these archives as a static mesh, as item_mesh builds IT<n>, or nullopt

@@ -1401,12 +1401,15 @@ void register_misc_types() {
     // Build is MQ's build target, an int (BuildTarget: 1 Live, 2 Test, 3 Beta, 4 Emu), not a version: Hailstone is an
     // emulator client, so 4. E3 reads it as its MQBuild and takes any other value for live. BuildDate is the day the
     // client was built as yyyymmdd (MQ's is MQ2Main.dll's file date); Version Hailstone's release version
-    // ("0.7.2-beta"), where MQ gives its own file version. Hailstone's members are the same.
+    // ("0.7.2-beta"), where MQ gives its own file version.
     for (const Type* t : {g.macroquest, g.hailstone}) {
         add(t, "Build", [](const Context&, const Value&, std::string_view) { return V::integer(4); });
         add(t, "BuildDate", [](const Context&, const Value&, std::string_view) { return V::integer(build_date()); });
         add(t, "Version", [](const Context&, const Value&, std::string_view) { return V::string(release_version()); });
     }
+    add(g.hailstone, "NativeNameplateManager", [](const Context&, const Value&, std::string_view) {
+        return V::boolean(true);
+    });
 
     // Debuff (MQ2Debuffs' TLO, which E3 reads): i 0 the player, 1 the pet (debuff_counters). Its text is Count.
     Type& deb = const_cast<Type&>(*g.debuff);

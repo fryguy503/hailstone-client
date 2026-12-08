@@ -13,6 +13,7 @@
 // A delete marker hides a file from the archives searched after it.
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -49,9 +50,16 @@ public:
     // The file `name` (folders between '\\' or '/', any case) from the first archive in search order that has it;
     // nullopt when none does, or the first that knows it holds a delete marker. Throws MpqError when that archive's
     // copy is damaged or stored in a way not supported. Safe from several threads at once.
+    // A file named by number (assets/file_ids.h, "fileid\\775194.blp"), or another name whose file name is a number
+    // ("retail\\ethereal\\5926159.m2"), that no archive has by that name (nor hides with a delete marker) is the one
+    // numbered_name gives. Such a name of another kind of file would take that file all the same: the numbered files
+    // carry no kind of their own (775194.bin).
     std::optional<std::vector<std::byte>> read(std::string_view name) const;
     // The archive read() takes `name` from, or null.
     const Archive* source(std::string_view name) const;
+    // A name the archives' listfiles give whose file name before its extension is `id` ("Any\\Folder\\775194.bin"),
+    // or nullopt. Several: the first in listed_names' order. The listfiles are read once, the first time it is asked.
+    std::optional<std::string> numbered_name(std::uint32_t id) const;
     // Every name the archives' own listfiles give, once each, sorted (case kept as the first archive has it).
     std::vector<std::string> listed_names() const;
 
@@ -60,9 +68,13 @@ public:
     const std::string& locale() const { return locale_; }
 
 private:
+    struct Numbered;
+    // The archive holding the file numbered_name gives for `name`'s number (put in `real`), or null.
+    const Archive* numbered_holder(std::string_view name, std::string& real) const;
     std::filesystem::path data_;
     std::string locale_;
     std::vector<Archive> archives_;
+    std::shared_ptr<Numbered> numbered_; // made by open()
 };
 
 // The process's archive folder and its locale (empty: as open() picks): the texture pack's m2/assets.txt, set when

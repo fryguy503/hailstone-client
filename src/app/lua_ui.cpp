@@ -454,6 +454,7 @@ struct UiApi::Impl {
             .buff_manager = host.trusted_ui && replaces("BuffSongBarManagerWindow"),
             .unit_frame_manager = replaces("UnitFrameManagerWindow"),
             .chat_window_manager = replaces("ChatWindowManagerWindow"),
+            .nameplate_manager = host.trusted_ui && replaces("NameplateManagerWindow"),
         };
         cascade.load(*host.game, expansions, host.conn ? host.conn->pvp_rules() : 0, offered, menu_windows);
     }
@@ -1133,7 +1134,8 @@ bool may_replace(std::string_view name, const UiHost& host) {
     static constexpr std::string_view kPackOnly[] = {
         "PluginConsent", "AddonPolicy", "ServerManagement", "ConfirmationDialogBox", "TradeWnd", "GiveWnd", "QuantityWnd",
         "BazaarConfirmationWnd", "GroupInvite", "RespawnWnd", "LargeDialogWindow", "TaskSelectWnd", "LayoutProfilesWindow",
-        "HotbarManagerWindow", "BuffSongBarManagerWindow", "UnitFrameManagerWindow", "ChatWindowManagerWindow"};
+        "HotbarManagerWindow", "BuffSongBarManagerWindow", "UnitFrameManagerWindow", "ChatWindowManagerWindow",
+        "NameplateManagerWindow"};
     if (!host.trusted_ui && (name == "PluginConsent" || name == "AddonPolicy" || name == "ServerManagement")) return false;
     if (ui::lua::LuaUi::caller_tag().empty()) return true;
     return std::find(std::begin(kPackOnly), std::end(kPackOnly), name) == std::end(kPackOnly);
@@ -3089,6 +3091,9 @@ int CascadeClick(lua_State* L) {
         if (StockWindow* w = m.window("UnitFrameManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd == kMenuChatWindowManager) {
         if (StockWindow* w = m.window("ChatWindowManagerWindow")) w->set_shown(m.host, true);
+    } else if (cmd && *cmd == kMenuNameplateManager) {
+        if (m.host.trusted_ui)
+            if (StockWindow* w = m.window("NameplateManagerWindow")) w->set_shown(m.host, true);
     } else if (cmd && *cmd >= kMenuPluginFirst) { // a plugin's entry: its command line, as the plugin
         run_plugin_menu(m.host, static_cast<std::size_t>(*cmd - kMenuPluginFirst));
     } else if (cmd && m.host.run_command) m.host.run_command(*cmd);
@@ -3500,6 +3505,7 @@ void UiApi::begin_frame(bool has_ui_frame) {
     ++m.frame;
     if (has_ui_frame) ++m.ui_frame;
     m.host.hot_range_check = false;
+    m.host.nameplate_settings.poll();
     // Its parts timed on their own (the performance window's Frame sections), within "hs api begin_frame".
     core::frame_sections::Lap lap;
     if (m.reload_layout) { // a copied layout (__CopyLayout's unk_ApplyWindowPositions)
@@ -3618,6 +3624,7 @@ void UiApi::clear_layout_profile_undo() {
     show("BuffSongBarManagerWindow", false);
     show("UnitFrameManagerWindow", false);
     show("ChatWindowManagerWindow", false);
+    show("NameplateManagerWindow", false);
 }
 
 const std::filesystem::path& UiApi::layout_file() const { return impl_->layout_file; }
@@ -3894,6 +3901,7 @@ void UiApi::reset_bags() { reset_containers(); }
 void UiApi::toggle_all_bank_bags() { app::toggle_all_bank_bags(impl_->host); }
 
 void register_chat_api(lua_State* L, UiHost& host); // app/lua_ui_chat.cpp
+void register_nameplate_manager_api(lua_State* L, UiHost& host); // app/lua_ui_nameplate_manager.cpp
 void register_gamepad_api(lua_State* L, UiHost& host); // app/lua_ui_gamepad.cpp
 void register_spellbook_api(lua_State* L, UiHost& host); // app/lua_ui_spellbook.cpp
 void register_abilities_api(lua_State* L, UiHost& host); // app/lua_ui_abilities.cpp
@@ -3967,6 +3975,11 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         return static_cast<Classes>(kGame | kAreaChat | kAreaOther);
     if (binding == "ChatManagerPreview") return static_cast<Classes>(kGame | kAreaChat);
     if (binding == "ChatBubbleSettings") return static_cast<Classes>(kGame | kAreaOther);
+    if (binding == "NameplateManagerRevision" || binding == "NameplateManagerRead" ||
+        binding == "NameplateManagerProfiles" || binding == "NameplateManagerDrawPreview")
+        return static_cast<Classes>(kGame | kAreaOther);
+    if (binding == "NameplateManagerApply" || binding == "NameplateManagerSaveProfile" ||
+        binding == "NameplateManagerDeleteProfile" || binding == "NameplateManagerRenameProfile") return kEffect;
     // Game reads of neither the player's points nor another spawn's hit points (nor the chat): a fight's hit point
     // and mana updates leave the windows reading only these kept. The level, the money, the inventory, the options
     // and the windows' state come with packets that bump every area (GameConnection's bump_for_packet).
@@ -4102,6 +4115,7 @@ void UiApi::register_functions(lua_State* L) {
     lua_pop(L,1);
     lua_pushinteger(L,1);lua_setfield(L,-2,"NameplateCanvasVersion");
     register_chat_api(L, impl_->host);
+    register_nameplate_manager_api(L, impl_->host);
     register_chat_bubble_api(L, impl_->host);
     register_modern_chat_tabs(L, impl_->host);
     register_gamepad_api(L, impl_->host);

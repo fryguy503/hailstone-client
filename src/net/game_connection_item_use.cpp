@@ -499,7 +499,7 @@ void GameConnection::preview_item(const Item* item) {
         return;
     }
     log::debug("item preview: request for {} ({})", item->id, item->name);
-    send_zone(encode_item_preview_request(item->id, item));
+    send_zone(encode_item_preview_request(item->id, game::has_disabled_ornament(*item) ? nullptr : item));
 }
 
 void GameConnection::preview_item_id(std::uint32_t item_id) {

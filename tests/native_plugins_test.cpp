@@ -360,18 +360,29 @@ TEST_CASE("native plugins: placement is advertised without a render frame and re
     h.approve(plugin::kCapAll);
     REQUIRE(h.plugins->load("HostProbe"));
 
+    net::GameConnectionTestAccess::set_server_rules(
+        *h.world.conn, plugin::parse_server_cfg("[tlos]\nblock = Hailstone\n"));
+    CHECK(h.p("${Hailstone.NativeNameplateManager}") == "NULL");
+
+    auto connection = std::move(h.world.conn);
     h.run("/probeworldplacement status");
-    // Only the placement bit: no geometry frame yet.
-    CHECK(h.printed_line("[Probe] placement: 32 0 0 0 0"));
+    CHECK(h.printed_line("[Probe] placement: 0 0 0 0 0"));
+    h.world.conn = std::move(connection);
+    h.printed.clear();
+
+    const auto prefix = "[Probe] placement: " +
+        std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER);
+    h.run("/probeworldplacement status");
+    CHECK(h.printed_line(prefix + " 0 0 0 0"));
     h.placement_scene = plugin::WorldPlacementScene{1, 85, 2};
     h.run("/probeworldplacement status");
-    CHECK(h.printed_line("[Probe] placement: 32 1 0 85 2"));
+    CHECK(h.printed_line(prefix + " 1 0 85 2"));
     h.run("/probeworldplacement start");
     CHECK(h.printed_line("[Probe] placement start: 1"));
     REQUIRE(h.plugins->world_placement_aiming());
     h.plugins->world_placement_update(plugin::WorldPlacementPoint{12, -7, 2}, true, true);
     h.run("/probeworldplacement status");
-    CHECK(h.printed_line("[Probe] placement: 32 1 3 85 2"));
+    CHECK(h.printed_line(prefix + " 1 3 85 2"));
 
     h.run("/probeworldplacement start");
     REQUIRE(h.plugins->world_placement_aiming());
@@ -464,7 +475,8 @@ TEST_CASE("native plugins: placement stays on the actual client thread during a 
     h.run("/probeworldplacement cancel");
     CHECK_FALSE(h.plugins->world_placement_aiming());
     h.run("/probeworldplacement status");
-    CHECK(h.printed_line("[Probe] placement: 32 1 4 85 2"));
+    CHECK(h.printed_line("[Probe] placement: " +
+        std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER) + " 1 4 85 2"));
 }
 
 TEST_CASE("native plugins: nameplate frame lease and canvas ownership") {

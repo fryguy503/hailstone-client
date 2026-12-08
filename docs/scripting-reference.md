@@ -111,6 +111,7 @@ manifest's `caps` (docs/addons.md).
 | `Window` | window name | `window` | a window, to ask whether it is open |
 | `Plugin` | plugin name | `plugin` | a compiled plugin, to ask whether it is loaded |
 | `EverQuest` | | `everquest` | the game state and server name |
+| `Hailstone` | | `hailstone` | client information. `NativeNameplateManager` is true on builds with the built-in manager |
 | `Time` | | `time` | the computer's local time |
 | `GameTime` | | `gametime` | Norrath's time of day; NULL before the server sent it |
 | `Heading` | degrees | `heading` | a heading made from a number (wrapped to 0..360) |
@@ -1697,6 +1698,10 @@ Defined in the header over the global `host`, with MacroQuest's names:
 | `AddCommand(name, fn, user)`, `RemoveCommand(name)` | a command of the plugin's (`commands`); 0 when the name is one of the client's own |
 | `ParseMacroData(text, out, size)` | `${...}` expanded; returns the full length, -1 without `read` |
 | `AddTopLevelObject(name, fn, user)`, `RemoveTopLevelObject(name)` | a TLO of the plugin's; 0 when the name is already a TLO |
+
+Use `ParseMacroData("${Hailstone.NativeNameplateManager}", out, size)` to check for the built-in Nameplate Manager.
+An expansion of `TRUE` indicates support even before login or when custom nameplates are disabled. It uses the
+usual `read` permission and server TLO policy.
 
 A plugin TLO's function is `int fn(void* user, const char* index, const char* member, const char* member_index,
 HailstoneValue* out)`. It is called with `member` NULL for the TLO's own value (`${Name[index]}`) and with the member

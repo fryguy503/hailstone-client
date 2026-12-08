@@ -97,6 +97,10 @@ struct UiDemo::ModernPreview {
             api.show("HotbarManagerWindow", true);
         } else if (screen == DemoScreen::UnitFrames) {
             lua.set_entry_scripts({"unit_frame_manager.lua"});
+        } else if (screen == DemoScreen::NameplateManager || screen == DemoScreen::NameplatePresets) {
+            lua.set_entry_scripts({"nameplate_manager.lua"});
+            if (screen == DemoScreen::NameplatePresets) lua.set_setting("test.nameplateManager.view", "presets");
+            api.show("NameplateManagerWindow", true);
         } else if (has_buff_bars()) {
             lua.set_entry_scripts({"buffmanager.lua", "buffs.lua", "songs.lua"});
             const bool hud = screen == DemoScreen::BuffSongHud;
@@ -142,6 +146,8 @@ struct UiDemo::ModernPreview {
             log::info("ui demo: Modern Unit Frame Manager");
         } else {
             const std::string_view window = screen == DemoScreen::HotbarManager ? "HotbarManagerWindow" :
+                                            (screen == DemoScreen::NameplateManager || screen == DemoScreen::NameplatePresets)
+                                                ? "NameplateManagerWindow" :
                                             screen == DemoScreen::BuffSongHud ? "BuffWindow" :
                                             has_buff_bars() ? "BuffSongBarManagerWindow" : "Chat1";
             if (!api.replaces(window)) throw std::runtime_error(std::format("The Modern preview did not open {}.", window));
@@ -172,6 +178,7 @@ bool parse_demo_screen(std::string_view name, DemoScreen& out) {
         {"buff-song-manager", DemoScreen::BuffSongManager}, {"buff-song-presets", DemoScreen::BuffSongPresets},
         {"buff-song-positions", DemoScreen::BuffSongPositions}, {"buff-song-overlay", DemoScreen::BuffSongOverlay},
         {"buff-song-hud", DemoScreen::BuffSongHud},
+        {"nameplate-manager", DemoScreen::NameplateManager}, {"nameplate-presets", DemoScreen::NameplatePresets},
     };
     for (const auto& e : kNames)
         if (e.name == name) { out = e.screen; return true; }
@@ -262,7 +269,8 @@ UiDemo::UiDemo(DemoScreen start) : screen_(start) {
     } else if (start == DemoScreen::HotbarManager || start == DemoScreen::UnitFrames ||
                start == DemoScreen::BuffSongManager || start == DemoScreen::BuffSongPresets ||
                start == DemoScreen::BuffSongPositions || start == DemoScreen::BuffSongOverlay ||
-               start == DemoScreen::BuffSongHud) {
+               start == DemoScreen::BuffSongHud || start == DemoScreen::NameplateManager ||
+               start == DemoScreen::NameplatePresets) {
         game_.chat.lines.clear();
         modern_preview_ = std::make_unique<ModernPreview>(game_.chat, scratch_, start);
     }
@@ -425,6 +433,13 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::OpenProject:
             login_.status = {"Demo: there are no updates here.", false};
             break;
+        case ui::LoginAction::AddonReviewPending:
+            login_.addons.open = true;
+            login_.addons.pending_notice.clear();
+            break;
+        case ui::LoginAction::AddonDismissPending:
+            login_.addons.pending_notice.clear();
+            break;
         case ui::LoginAction::AddonInspect:
         case ui::LoginAction::AddonInstall:
         case ui::LoginAction::AddonCancel:
@@ -443,6 +458,7 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::AddonSuggestNever:
         case ui::LoginAction::AddonStart:
         case ui::LoginAction::AddonEnabled:
+        case ui::LoginAction::AddonKeep:
             login_.status = {"Demo: add-ons are not installed here.", false};
             break;
         case ui::LoginAction::ServerIndexAdd:
@@ -501,6 +517,8 @@ void UiDemo::draw(const DemoFrameInput& in) {
     case DemoScreen::BuffSongPositions:
     case DemoScreen::BuffSongOverlay:
     case DemoScreen::BuffSongHud:
+    case DemoScreen::NameplateManager:
+    case DemoScreen::NameplatePresets:
         modern_preview_->draw(in.input);
         return;
     case DemoScreen::InGame: {

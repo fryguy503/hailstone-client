@@ -1398,6 +1398,7 @@ int ClientApp::run() {
         // Whatever the scene's branches did, the frame ends on the true camera (also when no picking ran above).
         camera_.position = unshaken_camera;
         lap.mark("scene other");
+        if (draw_hud && in_game && ui_.visible()) draw_nameplate_personal(ui_host_);
         const auto ui_record_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
         ui_.render(*f, cached_hud);
         if (draw_hud && lua_ui_ && ui_.visible()) {

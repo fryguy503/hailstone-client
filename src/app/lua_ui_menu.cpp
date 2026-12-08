@@ -313,6 +313,7 @@ void CascadeMenu::load_text(std::string_view file, std::uint32_t expansions, std
     if (windows.buff_manager) managers.items.push_back({1, icon, "Buff & Song Bar Manager", kMenuBuffSongBarManager, -1});
     if (windows.chat_window_manager) managers.items.push_back({1, icon, "Chat Window Manager", kMenuChatWindowManager, -1});
     if (windows.hotbar_manager) managers.items.push_back({1, icon, "Hotbar Manager", kMenuHotbarManager, -1});
+    if (windows.nameplate_manager) managers.items.push_back({1, icon, "Nameplate Manager", kMenuNameplateManager, -1});
     if (windows.unit_frame_manager) managers.items.push_back({1, icon, "Unit Frame Manager", kMenuUnitFrameManager, -1});
     if (!managers.items.empty()) {
         auto options = at(game::KeyCommand::TOGGLE_OPTIONSWIN);

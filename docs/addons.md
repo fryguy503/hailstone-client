@@ -81,6 +81,7 @@ login left it:
 - downloaded (it is installed at the login screen);
 - it asks to do more (approve to update);
 - you changed files of it (Update anyway replaces them);
+- the repository requests removal (Keep add-on or Remove);
 - not installed (another key, another add-on in the repository, a newer Hailstone needed);
 - failed.
 
@@ -98,15 +99,24 @@ window does, once they have quit.
 **Auto-update is off** for every add-on until the player switches it on in its row. The switch is written as
 `autoupdate`; an old `auto 1` in `installed.txt` (clients up to 0.7.0-beta set it unasked) reads as off.
 
-**Updates at start.** A worker thread looks for a newer version of each add-on with auto-update on, at most every
-`addons.check_hours`. It is installed only when:
+**Checks at start.** A worker thread looks for newer versions and removal requests for every managed add-on when the
+startup check is due (`addons.check_hours`, six hours by default). A login notification shows how many updates await
+the player and how many removal requests are new to them. **Review add-ons** opens the installed list, and **Dismiss**
+puts away those notifications for this run. The entries remain in **My add-ons**. A newer version is installed
+automatically only when:
 
+- the player switched on auto-update;
 - it asks for nothing it was not granted (else it waits for **Approve and update**);
 - the player changed none of its files (else it waits for **Update anyway**);
 - it carries the same signing key (else it is refused: see Signatures).
 
-**Check for updates** looks at every installed add-on now; those with auto-update off show the newer version without
-taking it.
+**Check for updates** runs the same scan immediately. With auto-update off, a newer version waits for the player in
+**My add-ons**.
+
+**Removal requests.** An add-on's configured source can ask the player to remove it and give a reason. The request
+can be on the installed version. **Keep add-on** remembers the choice for that reason and leaves the request on the
+row for review. A different reason can notify the player again. **Remove** asks for confirmation and takes only
+files owned by the add-on. The player's own files in its folder stay.
 
 **The player's word wins over a check under way.** Each add-on is judged by `installed.txt` as it is when its turn
 comes: one removed meanwhile is left alone; one whose auto-update was switched off is offered, not taken, also when
@@ -308,11 +318,18 @@ signature <128 hex digits>
 | `requires <name> [<version>] [<source>]` | optional, once for each: another add-on it needs ("Dependencies" below) |
 | `wants <name> [<version>] [<source>]` | optional, once for each: another add-on it can use, and works without |
 | `notes` | optional: its release notes |
+| `removal_reason` | optional: a nonempty reason of at most 200 bytes asking the player to remove the installed add-on |
 | `package <platform> <size> <sha256> <file>` | a script has one, for `any`; a plugin, a tool or an upscaler one per platform it is built for (`linux-x64`, `windows-x64`, `macos-arm64` ...); see the note below |
 | `key`, `signature` | optional, together: Ed25519 over every byte before the `signature` line, which ends the file |
 
 A `package` file is a name beside the manifest's address (the same release's asset, or the same branch's file) or an
 https address on GitHub. Unknown records are skipped; a known record that does not parse refuses the whole manifest.
+
+For example, `removal_reason Addon integrated into client natively.` asks players who installed from that source to
+review removal. Keep the manifest's ordinary package record so older clients can read it. Clients that recognize the
+request stop offering that manifest for installation. A signed add-on's request must carry its pinned key. For an
+unsigned install, requests from the configured source follow `addons.allow_unsigned`. If the reason depends on a
+feature in a newer Hailstone, set `min_client` to that version. A saved branch or release tag uses its own manifest.
 
 List the root name only. For `${Me.Name}` declare `Me`, and for `${Spawn[123].Name}` declare `Spawn`. Separate roots
 with commas. Names are case-insensitive, and a root in both lists counts as required. Each list can use up to 8,192
@@ -352,6 +369,7 @@ build/hailstone_sign sign <secret-key-file> release/hailstone-addon.txt
     a warning and writes no line, so Server Management shows that list as unknown; give `none` to declare an empty
     list;
   - one `--platform` a platform (a second would overwrite the first's zip and leave two package lines);
+  - `--removal-reason "Addon integrated into client natively."` adds a removal request to the manifest;
   - each `--requires` and `--wants`, `NAME[:VERSION][@SOURCE]`, as the client reads the records ("Dependencies").
 - It leaves out files and folders whose name starts with `.`, stores a link as what it points to only when that lies
   inside the package's folder, and refuses an `--out` inside a package's folder, where old zips would be packed.
@@ -592,9 +610,9 @@ The signature proves each version comes from whoever holds the key, not merely w
 addons/
   installed.txt   each add-on: name, kind, source, version, the caps accepted, its key, auto-update (`autoupdate 0|1`), author,
                   description, notes, its TLO lists, its `requires` and `wants` as the manifest gave them, and every
-                  file it put in with its size and SHA-256
+                  file it put in with its size and SHA-256. `kept_removal` is the hash of a declined reason.
   installed.bak.txt installed.txt's copy, written with it (a lost or damaged record is read from it)
-  checked.txt     when the last check at start ran (addons.check_hours)
+  checked.txt     when the latest completed startup or manual scan started (addons.check_hours)
   index.txt       the add-on index as last fetched (Suggested add-ons); index-checked.txt, when
   download/       packages, by their SHA-256; each goes once it is installed
   new/<name>/     a package unpacked and checked, before anything moves
@@ -657,7 +675,7 @@ ui-addons/<addon>/ an installed interface add-on (its ui/<pack>/ folders, UI pac
 
 | Key | Default | |
 |---|---|---|
-| `addons.check` | 1 | look for newer versions at start |
+| `addons.check` | 1 | check every managed add-on at start for updates and removal requests |
 | `addons.check_hours` | 6 | at most this often (0: every start) |
 | `addons.allow_unsigned` | 1 | install add-ons whose manifest is not signed (the card says so) |
 | `addons.suggest` | 1 | suggest the add-ons of the servers you log in to (Suggested add-ons); the index is still fetched, for the store |
@@ -682,6 +700,7 @@ login screen first appears. In the Modern pack `test.addontab=store` (or `mine`)
 | `core/binary_header.*` | a library's or a program's format and architecture |
 | `core/addon_index.*` | the add-on index and which of its add-ons a login's worlds are for |
 | `app/addon_suggest.*` | which suggestions the player sees, and the ones put away |
+| `app/client_app_addons.cpp` | the login notification for pending updates and removal requests, with `addonReviewPending`, `addonDismissPending` and `addonKeep` actions |
 | `app/addon_install.*` | what a package may hold, the Lua and library checks, `installed.txt`, the journaled install and removal, the ceilings |
 | `app/addon_manager.*` | the worker: fetch, check, download, unpack; `install_ready` on the main thread; the store's manifests (`browse`); the server's and the hand-installed lists |
 | `app/addon_requirements.*`, `app/addon_upscaler_policy.*` | the opted-in server add-on policy's entry check, and its check of the running upscaler (docs/plugins.md "Opt-in add-on policies") |

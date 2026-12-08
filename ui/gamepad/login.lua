@@ -193,7 +193,9 @@ local function drawPick(x0, y0, x1)
   local _, th = ui.CalcTextSize("Ag")
   T.text(x0, y0, p.title, C.dim)
   T.unfont()
-  P.at(x0, y0 + th + px(10))
+  local y = y0 + th + px(10)
+  if p.notice then y = y + P.status(p.notice, false, x0, y, x1, p.notice) + px(10) end
+  P.at(x0, y)
   local items = p.items
   W.list("pick", st.list, #items, math.min(#items, 8), 72, x1 - x0, function(i, rx0, ry0, rx1, ry1, focused)
     local it = items[i]
@@ -1375,9 +1377,52 @@ end
 
 -- ---------------------------------------------------------------- add-ons
 
+local function addonPendingNotice(v, x0, y, x1, w)
+  local gap, pad, h = px(GAP), px(12), px(104)
+  T.panel(x0, y, x1, y + h, 1, px(10), C.raised)
+  T.font(19)
+  T.textIn(x0 + pad, y, x1 - pad, y + px(40), T.fit(v.addons.pendingNotice, w - 2 * pad), C.text, 0)
+  T.unfont()
+  P.at(x0 + pad, y + px(40))
+  local bw = (w - 2 * pad - gap) / 2
+  if P.button(F, "##addonpendingreview", "Review add-ons", bw, px(52), { primary = true, disabled = v.busy }) then
+    if API.pregame.LoginDo("addonReviewPending") then
+      local rows = v.addons.rows
+      for i, r in ipairs(rows) do
+        if (r.removalReason ~= "" and not r.removalKept) or (r.canUpdate and r.newVersion ~= "") then
+          st.addons.offset = math.max(0, math.min(i - 1, #rows - 3))
+          st.addons.focusNext = i - st.addons.offset
+          break
+        end
+      end
+    end
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##addonpendingdismiss", "Dismiss", bw, px(52)) then API.pregame.LoginDo("addonDismissPending") end
+  return y + h + gap
+end
+
 -- What can be done with a row, and what it may do (greyed out, for reading).
 local function addonActions(r, back)
   local items = {}
+  local removal = r.removalReason ~= ""
+  local remove = {
+    label = removal and "Remove add-on" or "Remove",
+    sub = "Its own files go; yours in its folder stay",
+    disabled = not r.canRemove,
+    fn = function()
+      st.confirm = { "Remove " .. r.name .. "? Its own files go; yours in its folder stay.", function()
+        API.pregame.LoginDo("addonRemove", r.name)
+      end }
+    end,
+  }
+  if removal then
+    if not r.removalKept then
+      items[#items + 1] = { label = "Keep add-on", disabled = not r.canRemove,
+        fn = function() API.pregame.LoginDo("addonKeep", r.name) end }
+    end
+    items[#items + 1] = remove
+  end
   if r.canStart then
     items[#items + 1] = { label = "Start", sub = "It opens a window of its own", fn = function() API.pregame.LoginDo("addonStart", r.name) end }
   end
@@ -1398,12 +1443,7 @@ local function addonActions(r, back)
     if r.page ~= "" then
       items[#items + 1] = { label = "Open its repository", sub = r.page, fn = function() API.pregame.LoginDo("addonPage", r.name) end }
     end
-    items[#items + 1] = { label = "Remove", sub = "Its own files go; yours in its folder stay", disabled = not r.canRemove,
-      fn = function()
-        st.confirm = { "Remove " .. r.name .. "? Its own files go; yours in its folder stay.", function()
-          API.pregame.LoginDo("addonRemove", r.name)
-        end }
-      end }
+    if not removal then items[#items + 1] = remove end
   end
   -- the server's compiled plugin: the player's word on it (docs/plugins.md "The server's compiled plugins ask first")
   if r.consent == "allowed" then
@@ -1422,6 +1462,10 @@ local function addonActions(r, back)
     items[#items + 1] = { label = "The new version also asks to " .. c, disabled = true, fn = noop }
   end
   openPick(r.name .. (r.version ~= "" and (" " .. r.version) or ""), items, back)
+  if removal then
+    st.pick.notice = { text = (r.removalKept and "Kept installed. Removal requested by " or "Removal requested by ")
+      .. r.source .. ". " .. r.removalReason, lines = 5 }
+  end
 end
 
 -- An add-on's install card (view.addons.offer): the add-ons page's, and Find servers' for a listing's add-ons.
@@ -1573,7 +1617,8 @@ local function addonsPage(v, x0, y, x1, w)
         .. "  ·  " .. (r.managed and "add-on" or r.kind), right - rx0 - px(18)), C.text, 0)
       T.unfont()
       T.font(17)
-      local sub = r.stateText ~= "" and r.stateText or r.note ~= "" and r.note or r.description
+      local sub = r.removalReason ~= "" and not r.removalKept and "Removal requested"
+        or r.stateText ~= "" and r.stateText or r.note ~= "" and r.note or r.description
       local bad = r.state == "failed" or r.state == "blocked"
       T.textIn(rx0 + px(18), mid, right, mid + th, T.fit(sub, right - rx0 - px(18)), bad and C.bad or C.dim, 0)
       T.unfont()
@@ -1892,6 +1937,9 @@ ui.window(NAME, function()
     local y = y0 + th + px(12)
     ui.DrawLine(x0, y, x1, y, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
     y = y + px(16)
+    if not st.confirm and not st.edit and not st.pick and not v.addons.open and v.addons.pendingNotice ~= "" then
+      y = addonPendingNotice(v, x0, y, x1, w)
+    end
 
     local bottom
     if W.confirm(st) then

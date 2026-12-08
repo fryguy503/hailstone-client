@@ -435,9 +435,31 @@ LoginAction addon_suggestions(const AddonsView& a, std::string& choice) {
     return action;
 }
 
+LoginAction addon_pending_notice(const AddonsView& a, bool busy) {
+    if (a.open || a.pending_notice.empty()) return LoginAction::None;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - em, vp->WorkPos.y + em), ImGuiCond_Always,
+                            ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(24.0f * em, vp->WorkSize.x - 2.0f * em), 0.0f), ImGuiCond_Always);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+    LoginAction action = LoginAction::None;
+    if (ImGui::Begin("##hailstone_addon_notice", nullptr, flags)) {
+        ImGui::TextWrapped("%s", a.pending_notice.c_str());
+        ImGui::BeginDisabled(busy);
+        if (ImGui::Button("Review add-ons")) action = LoginAction::AddonReviewPending;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Dismiss")) action = LoginAction::AddonDismissPending;
+    }
+    ImGui::End();
+    return action;
+}
+
 // The add-on manager's window (docs/addons.md): a GitHub link, the install card of what it names, and every script
 // and plugin with what it can do. The server's own are listed with no button that removes or stops them.
-LoginAction addons_window(AddonsView& a, bool busy, bool* open) {
+LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pending) {
     LoginAction action = LoginAction::None;
     const float em = ImGui::GetFontSize();
     ImGui::SetNextWindowSize(ImVec2(em * 34.0f, em * 30.0f), ImGuiCond_FirstUseEver);
@@ -594,11 +616,26 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open) {
         for (const auto& r : a.rows) {
             if (r.group != group) continue;
             ImGui::PushID((group + ":" + r.name).c_str());
+            const bool removal = !r.removal_reason.empty();
+            const bool pending_removal = removal && !r.removal_kept;
             const std::string label = r.name + (r.version.empty() ? "" : " " + r.version) + "  (" +
-                                      (r.managed ? std::string("add-on") : r.kind) + ")";
-            if (ImGui::TreeNode("##row", "%s", label.c_str())) {
+                                      (r.managed ? std::string("add-on") : r.kind) + ")" +
+                                      (pending_removal ? "   Removal requested" : "");
+            const ImGuiTreeNodeFlags row_flags = pending_removal ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+            const bool expanded = ImGui::TreeNodeEx("##row", row_flags, "%s", label.c_str());
+            if (review_pending && (pending_removal || (r.can_update && !r.new_version.empty()))) {
+                ImGui::SetScrollHereY(0.0f);
+                review_pending = false;
+            }
+            if (expanded) {
                 if (!r.description.empty()) ImGui::TextWrapped("%s", r.description.c_str());
-                if (!r.source.empty()) ImGui::TextDisabled("from %s%s", r.source.c_str(), r.signed_ ? ", signed" : "");
+                if (removal) {
+                    ImGui::TextWrapped("%sRemoval requested by %s", r.removal_kept ? "Kept installed. " : "",
+                                       r.source.c_str());
+                    ImGui::TextWrapped("%s", r.removal_reason.c_str());
+                } else if (!r.source.empty()) {
+                    ImGui::TextDisabled("from %s%s", r.source.c_str(), r.signed_ ? ", signed" : "");
+                }
                 if (!r.state_text.empty()) ImGui::TextWrapped("%s", r.state_text.c_str());
                 if (!r.caps.empty()) {
                     ImGui::TextUnformatted("May:");
@@ -640,16 +677,19 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open) {
                         ImGui::SameLine();
                         if (ImGui::Button("Repository")) choose(r.name, LoginAction::AddonPage);
                     }
-                    ImGui::SameLine();
-                    ImGui::BeginDisabled(!r.can_remove || busy);
-                    if (ImGui::Button("Remove")) ImGui::OpenPopup("##remove");
+                    ImGui::BeginDisabled(!r.can_remove || busy || a.moving);
+                    if (pending_removal && ImGui::Button("Keep add-on")) choose(r.name, LoginAction::AddonKeep);
+                    if (!removal || pending_removal) ImGui::SameLine();
+                    if (ImGui::Button(removal ? "Remove add-on" : "Remove")) ImGui::OpenPopup("##remove");
                     ImGui::EndDisabled();
                     if (ImGui::BeginPopup("##remove")) {
                         ImGui::Text("Remove %s? Its own files go; yours in its folder stay.", r.name.c_str());
+                        ImGui::BeginDisabled(!r.can_remove || busy || a.moving);
                         if (ImGui::Button("Remove")) {
                             choose(r.name, LoginAction::AddonRemove);
                             ImGui::CloseCurrentPopup();
                         }
+                        ImGui::EndDisabled();
                         ImGui::SameLine();
                         if (ImGui::Button("Keep")) ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
@@ -1231,13 +1271,20 @@ LoginAction login_screen(LoginView& view) {
     keyboard_popup();
     ImGui::End();
 
+    const LoginAction notice = addon_pending_notice(view.addons, view.busy);
+    const bool review_addons = notice == LoginAction::AddonReviewPending;
+    if (notice != LoginAction::None) action = notice;
+    if (review_addons) view.addons.open = true;
+
     // Find servers' Install and Add leave the list up; their install cards are in the add-ons window, beside it.
     static bool card_up = false; // (opened as a card comes up, so the player can still close it)
     const bool card = view.addons.offer.has_value() || view.addons.inspecting;
     if (view.server_index.open && card && !card_up) view.addons.open = true;
     card_up = card;
     if (view.addons.open)
-        if (LoginAction a = addons_window(view.addons, view.busy, &view.addons.open); a != LoginAction::None) action = a;
+        if (LoginAction a = addons_window(view.addons, view.busy, &view.addons.open, review_addons);
+            a != LoginAction::None)
+            action = a;
     if (view.server_index.open)
         if (LoginAction a = server_index_window(view.server_index, view.busy, &view.server_index.open);
             a != LoginAction::None)

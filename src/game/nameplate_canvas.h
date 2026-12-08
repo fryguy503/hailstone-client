@@ -1,15 +1,21 @@
 #pragma once
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace hailstone::game {
+
+inline constexpr std::size_t kCanvasMaxCandidates = 1024, kCanvasMaxOwners = 32, kCanvasMaxCommands = 512,
+                             kCanvasMaxFrameCommands = 32768, kCanvasMaxTextBytes = 1024;
+inline constexpr std::size_t kCanvasMaxModelVertices = 65536, kCanvasMaxFrameVertices = 262144;
 
 struct CanvasBounds {
     float x = 0, y = 0, w = 0, h = 0;
@@ -80,6 +86,8 @@ struct NameplateCanvasFrame {
     int font = 0;
     CanvasBounds viewport;
     std::vector<NameplateCanvasCandidate> candidates;
+    // Only fallback callbacks see the claims of earlier providers. Indexes and tokens stay the same.
+    std::bitset<kCanvasMaxCandidates> already_claimed;
 };
 struct NameplateCanvasModel {
     std::string token;
@@ -87,6 +95,13 @@ struct NameplateCanvasModel {
     std::vector<CanvasCommand> commands;
     float offset_x = 0, offset_y = 0;
     bool through_walls = false, clickable = true, hide = false;
+    // Native drawing may lease commands until the canvas for this frame has been painted.
+    // Models retained beyond this frame and all SDK/Lua submissions own their commands.
+    std::span<const CanvasCommand> frame_commands;
+
+    std::span<const CanvasCommand> drawing_commands() const {
+        return frame_commands.empty() ? std::span<const CanvasCommand>(commands) : frame_commands;
+    }
 };
 using NameplateCanvasOwner = std::uint64_t;
 struct NameplateCanvasSubmission {
@@ -96,9 +111,6 @@ struct NameplateCanvasSubmission {
     NameplateCanvasModel model;
 };
 
-inline constexpr std::size_t kCanvasMaxCandidates = 1024, kCanvasMaxOwners = 32, kCanvasMaxCommands = 512,
-                             kCanvasMaxFrameCommands = 32768, kCanvasMaxTextBytes = 1024;
-inline constexpr std::size_t kCanvasMaxModelVertices = 65536, kCanvasMaxFrameVertices = 262144;
 std::size_t canvas_command_vertices(const CanvasCommand &command);
 std::size_t canvas_model_vertices(const NameplateCanvasModel &model);
 bool valid_canvas_command(const CanvasCommand &command);
@@ -114,12 +126,15 @@ class NameplateCanvasRegistry {
     ~NameplateCanvasRegistry();
     NameplateCanvasRegistry(const NameplateCanvasRegistry &) = delete;
     NameplateCanvasRegistry &operator=(const NameplateCanvasRegistry &) = delete;
-    NameplateCanvasOwner add(std::string tag, Callback callback, std::function<bool()> valid = {});
+    // A fallback provider supplies plates after all ordinary providers have claimed theirs.
+    NameplateCanvasOwner add(std::string tag, Callback callback, std::function<bool()> valid = {}, bool fallback = false);
     void remove(NameplateCanvasOwner owner);
     void clear();
     bool owner_valid(NameplateCanvasOwner owner) const;
     bool empty() const;
     std::vector<NameplateCanvasSubmission> frame(NameplateCanvasFrame &frame);
+    // Clear and reuse submissions storage. Reentry through this registry leaves its active output intact.
+    void frame(NameplateCanvasFrame&, std::vector<NameplateCanvasSubmission>&);
     void set_measure(Measure measure);
     std::optional<CanvasTextMetrics> measure(std::string_view text, float size, int font) const;
     void set_icon(Icon icon);

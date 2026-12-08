@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <format>
 #include <map>
 
@@ -803,6 +804,94 @@ TEST_CASE("hero's forge attachment routing is scoped to resolved armor tags on b
         CHECK(normal.armor_attachments == 0);
         CHECK(normal.generic_attachments == 2);
     }
+}
+
+TEST_CASE("Luclin Hero's Forge hides a paired body slot only when the requested meshes are built"
+          * doctest::skip(!std::getenv("EQ_LIVE_DIR"))) {
+    auto library = CharacterLibrary::load(GameDir(std::getenv("EQ_LIVE_DIR")), "", true);
+    auto data = std::make_shared<game::AppearanceData>(*library.appearance_data());
+    data->set_new_armor_filter(game::kNewArmorAllBits);
+    const auto shoulders = data->new_armor.find_tag(10802, "DAF");
+    REQUIRE(shoulders);
+    REQUIRE(shoulders->it_number > 0);
+    REQUIRE(shoulders->it_pair > 0);
+    constexpr std::uint32_t incomplete = 1000000001;
+    constexpr std::uint32_t complete = 1000000002;
+    constexpr std::uint32_t unpaired = 1000000003;
+    constexpr std::int32_t missing_model = 1000000004;
+    const auto add_tag = [&](std::uint32_t id, std::int32_t pair) {
+        data->new_armor.parse_tags(std::format("{}\tDAF\t{}\t{}\t-1\t\t1\n", id, shoulders->it_number, pair));
+    };
+    add_tag(incomplete, missing_model);
+    add_tag(complete, shoulders->it_pair);
+    add_tag(unpaired, 0);
+    library.set_appearance_data(data);
+    const auto model = library.model("DAF");
+    REQUIRE(model);
+    REQUIRE(model->luclin);
+
+    game::Appearance appearance;
+    appearance.material[game::kSlotArms] = 3;
+    for (auto armor : {0u, incomplete, complete, unpaired}) {
+        CAPTURE(armor);
+        appearance.hero_forge[game::kSlotArms] = armor;
+        const auto mesh = library.dress(*model, appearance);
+        REQUIRE(mesh);
+        const bool base_arms = std::ranges::any_of(mesh->parts, [&](const MeshPart& part) {
+            return mesh->materials[part.material].name.starts_with("DAFUA");
+        });
+        CHECK(base_arms == (armor == 0 || armor == incomplete));
+        CHECK(mesh->skin_bindings.empty() == (armor == 0));
+    }
+}
+
+TEST_CASE("new-style armor falls back on the side where a hero's forge model is unavailable") {
+    using namespace hailstone::game;
+    struct MissingPartEnv : ArmorEnv {
+        NewArmorTag tag{101, 102, true, true, false};
+        std::vector<std::string> requested;
+        std::map<std::int32_t, std::uint32_t> tints;
+        bool armor_part_available(const std::string& name) override {
+            requested.push_back(name);
+            return name == "IT102";
+        }
+        std::optional<NewArmorTag> find_new_armor_tag(std::uint32_t, const std::string&) override { return tag; }
+        void tint_part(std::int32_t dag, std::uint32_t color) override { tints[dag] = color; }
+    };
+
+    ActorLook look;
+    look.code = "DRF";
+    look.armor[kSlotWrists].new_armor_id = 9;
+    look.armor[kSlotWrists].material = 2;
+    look.armor[kSlotWrists].variation = 3;
+    look.armor[kSlotWrists].material2 = 5;
+    look.tint[kSlotWrists] = 0xff112233;
+    MissingPartEnv fitted;
+    update_new_armor_slot(look, fitted, kSlotWrists);
+    REQUIRE(fitted.attached.size() == 2);
+    CHECK(fitted.requested == std::vector<std::string>{"IT101", "IT102"});
+    CHECK(fitted.attached[0].first == "DRF_02_03_CH");
+    CHECK(fitted.attached[1].first == "IT102");
+    CHECK(fitted.generic_attachments == 1);
+    CHECK(fitted.armor_attachments == 1);
+    CHECK(fitted.tints.at(13) == 0xff112233);
+    CHECK(fitted.tints.at(12) == 0xff000000);
+    CHECK(fitted.overlays == std::vector<std::string>{"A_DRF_02_03_S05", "A_DRF_02_03_S05"});
+
+    MissingPartEnv unpaired;
+    unpaired.tag.it_pair = 0;
+    update_new_armor_slot(look, unpaired, kSlotWrists);
+    REQUIRE(unpaired.attached.size() == 2);
+    CHECK(unpaired.attached[1].first == "IT0");
+    CHECK(unpaired.requested == std::vector<std::string>{"IT101"});
+
+    look.armor[kSlotHead].new_armor_id = 9;
+    look.armor[kSlotHead].material = 2;
+    MissingPartEnv helm;
+    update_new_armor_slot(look, helm, kSlotHead);
+    REQUIRE(helm.attached.size() == 2);
+    CHECK(helm.attached[0].first == "DRF_02_00_CH");
+    CHECK(helm.attached[1].first.empty()); // the ordinary helm covers the hair
 }
 
 TEST_CASE("a robe-material chest with a hero's forge set still shows the forge arms and legs") {
