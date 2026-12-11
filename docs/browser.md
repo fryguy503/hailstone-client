@@ -256,6 +256,7 @@ Tabs and frames:
   - Address (the on-screen keys), Back, Forward, Reload;
   - Type into the page (the keys' text goes where the page has its cursor);
   - Point at the page (the pad's cursor mode: the left stick moves the pointer, A clicks);
+  - Open in your own browser (the page in the system's browser, http(s) only);
   - Close the tab.
 
   LB / RB go through the tabs.

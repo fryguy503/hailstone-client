@@ -133,6 +133,28 @@ struct WindowChild {
     std::vector<std::vector<std::string>> rows; // each row's column texts
 };
 
+// What the mouse carries (CCursorAttachment), for the CursorAttachment TLO: an item held, money, a spell picked up in
+// the spell book, or a hot button (dragged from a window or a bar). The held item itself is the connection's cursor.
+struct CursorHold {
+    enum class Kind : std::uint8_t { Item, Money, BookSpell, Button };
+    Kind kind = Kind::Item;
+    std::uint32_t coins = 0;       // Money: the count of the coin held
+    std::int32_t book_slot = -1;   // BookSpell
+    // Button: game::HotButton's type, value, item id and GUID (an item link), and the text it shows.
+    std::uint8_t button_type = 0;
+    std::int32_t button_slot = 0;
+    std::int32_t button_item_id = 0;
+    std::string button_guid;
+    std::string button_text;
+};
+
+// A script the client runs, as the Lua TLO (MQ2Lua's) gives it.
+struct LuaScriptInfo {
+    std::string name;
+    std::string status; // "RUNNING", "PAUSED", "EXITED", "ERROR"
+    std::vector<std::string> args;
+};
+
 struct Context {
     const Registry* registry = nullptr;
     const net::GameConnection* conn = nullptr;
@@ -154,6 +176,18 @@ struct Context {
     // The client's own check from the player's eyes to a spawn, the one its abilities use (PlayerBase::CanSee):
     // Spawn.LineOfSight. nullopt: no such spawn, or no collision loaded.
     std::function<std::optional<bool>(std::uint32_t spawn)> can_see;
+    // The methods that act as they are read (MQ's TypeMethods): a command line run as the running code's own (its
+    // capabilities and the server's command rules apply), and the actions with no command of their own: "remove_buff"
+    // (the player's buff slot), "remove_aura" (the aura's spawn id), held to the 'actions' capability. False: nothing
+    // took it.
+    std::function<bool(std::string_view line)> run_command;
+    std::function<bool(std::string_view action, std::int64_t arg)> act;
+    // The Lua TLO: the scripts the client holds (running, paused or ended and not yet cleared; null: none), and the
+    // folders Lua.Dir[lua] and Lua.Dir[modules] give (UTF-8; empty answers nil).
+    std::function<std::vector<LuaScriptInfo>()> lua_scripts;
+    // The CursorAttachment TLO: what the mouse carries; nullopt (or null) for nothing.
+    std::function<std::optional<CursorHold>()> cursor_attachment;
+    std::string lua_dir, lua_modules_dir;
     std::string server_name;
     std::string ui_skin = "default";
     // MacroQuest.Path[config] and Hailstone.Path[config]: the folder the scripts' settings go in (<data folder>/scripts/config, as UTF-8, with no

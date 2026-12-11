@@ -35,6 +35,10 @@ public:
     // already waiting for this reason, so the host tells the player once rather than at every zone-in.
     std::string blocked(std::string_view name, const Running& running, bool* fresh = nullptr);
 
+    // Why `name` may not start now, as blocked(), without putting it among the waiting: a hosted add-on's host asks
+    // again at each load (app/addon_hosted.h), and nothing here starts it.
+    std::string unmet_now(std::string_view name, const Running& running) const;
+
     // Whether a waiting add-on's dependencies all run now: the rules should be run again (once: it stops waiting, and
     // blocked() puts it back if it must). A waiting name that now runs, or whose record is gone, stops waiting too.
     bool ready(const Running& running);

@@ -21,6 +21,13 @@ namespace hailstone::web { class BrowserHost; }
 
 namespace hailstone::ui {
 
+// Whether a browser image of this size can be a texture: no side over the device's maxImageDimension2D. A larger one
+// (a frame size from the helper beyond any screen) is not made: an image past the limit is invalid, and not every
+// driver refuses it cleanly.
+inline bool web_image_fits(std::uint32_t width, std::uint32_t height, std::uint32_t max_side) {
+    return width <= max_side && height <= max_side;
+}
+
 class WebTextures {
 public:
     explicit WebTextures(render::VkContext& vk);
@@ -68,6 +75,7 @@ private:
         void* mapped = nullptr;
     };
     std::vector<Staging> staging_; // one per frame slot, grown as needed
+    bool too_large_logged_ = false;
 };
 
 } // namespace hailstone::ui

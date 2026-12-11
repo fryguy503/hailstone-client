@@ -145,6 +145,77 @@ void remove_required_tlos(const std::vector<std::string>& required, std::vector<
     std::erase_if(suggested, [&](const std::string& root) { return required_roots.contains(root); });
 }
 
+namespace {
+// "managed", "native" or "managed,native", each once.
+bool code_words(std::string_view what, bool& managed, bool& native) {
+    managed = native = false;
+    while (!what.empty()) {
+        const std::size_t comma = what.find(',');
+        const std::string_view w = what.substr(0, comma);
+        what = comma == std::string_view::npos ? std::string_view() : what.substr(comma + 1);
+        if (w == "managed" && !managed) managed = true;
+        else if (w == "native" && !native) native = true;
+        else return false;
+    }
+    return managed || native;
+}
+
+// "runtime/mono": 1 to 3 parts, each a name an add-on could have.
+bool bundle_folder_ok(std::string_view folder) {
+    int parts = 0;
+    while (true) {
+        const std::size_t slash = folder.find('/');
+        if (!addon_name_ok(folder.substr(0, slash)) || ++parts > 3) return false;
+        if (slash == std::string_view::npos) return true;
+        folder.remove_prefix(slash + 1);
+    }
+}
+
+// Whether `path` is `folder` or lies in it, in any case.
+bool within_folder(std::string_view path, std::string_view folder) {
+    return path.size() >= folder.size() && iequals(path.substr(0, folder.size()), folder) &&
+           (path.size() == folder.size() || path[folder.size()] == '/');
+}
+} // namespace
+
+std::optional<AddonHostSlot> parse_addon_host_slot(std::string_view text) {
+    const auto f = fields(text);
+    if (f.size() != 2 || !addon_name_ok(f[0])) return std::nullopt;
+    AddonHostSlot slot;
+    slot.slot = std::string(f[0]);
+    if (!code_words(f[1], slot.managed, slot.native)) return std::nullopt;
+    return slot;
+}
+
+std::optional<AddonBundle> parse_addon_bundle(std::string_view text) {
+    const auto f = fields(text);
+    if (f.size() != 2 || !bundle_folder_ok(f[0])) return std::nullopt;
+    AddonBundle b;
+    b.folder = std::string(f[0]);
+    if (!code_words(f[1], b.managed, b.native)) return std::nullopt;
+    return b;
+}
+
+const AddonBundle* addon_bundle_of(const std::vector<AddonBundle>& bundles, std::string_view path) {
+    for (const auto& b : bundles)
+        if (path.size() > b.folder.size() && within_folder(path, b.folder)) return &b;
+    return nullptr;
+}
+
+std::string addon_host_slot_text(const AddonHostSlot& slot) {
+    std::string out = slot.slot + " ";
+    if (slot.managed) out += "managed";
+    if (slot.managed && slot.native) out += ",";
+    if (slot.native) out += "native";
+    return out;
+}
+
+const AddonHostSlot* addon_host_slot(const std::vector<AddonHostSlot>& hosts, std::string_view slot) {
+    for (const auto& h : hosts)
+        if (iequals(h.slot, slot)) return &h;
+    return nullptr;
+}
+
 std::uint64_t addon_max_unpacked(AddonKind kind) {
     return kind == AddonKind::Script || kind == AddonKind::Ui ? kAddonMaxScriptBytes : kAddonMaxPluginBytes;
 }
@@ -158,6 +229,13 @@ const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string
     for (const auto& p : manifest.packages)
         if (p.platform == platform) return &p;
     return nullptr;
+}
+
+const AddonPackage* addon_package_to_install(const AddonManifest& manifest, std::string_view platform) {
+    if (manifest.kind == AddonKind::Script || manifest.kind == AddonKind::Ui) return addon_package_for(manifest, "any");
+    const AddonPackage* own = platform.empty() ? nullptr : addon_package_for(manifest, platform);
+    if (own || manifest.kind != AddonKind::Hosted) return own;
+    return addon_package_for(manifest, "any");
 }
 
 std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::string* error) {
@@ -177,6 +255,7 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
 
     AddonManifest m;
     bool header = false, have_name = false, have_kind = false, have_version = false, have_caps = false, have_autoload = false;
+    std::vector<AddonDependency> requires_and_wants; // the host goes first, wherever its record is
     std::optional<Ed25519PublicKey> key;
     std::size_t at = 0;
     int line_no = 0;
@@ -201,13 +280,15 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
             have_name = true;
         } else if (f[0] == "kind") {
             if (f.size() != 2 || have_kind ||
-                (f[1] != "script" && f[1] != "plugin" && f[1] != "tool" && f[1] != "upscaler" && f[1] != "ui"))
-                return fail(error, where + ": the kind is script, plugin, tool, upscaler or ui");
+                (f[1] != "script" && f[1] != "plugin" && f[1] != "tool" && f[1] != "upscaler" && f[1] != "ui" &&
+                 f[1] != "hosted"))
+                return fail(error, where + ": the kind is script, plugin, tool, upscaler, ui or hosted");
             m.kind = f[1] == "script"     ? AddonKind::Script
                      : f[1] == "plugin"   ? AddonKind::Plugin
                      : f[1] == "tool"     ? AddonKind::Tool
                      : f[1] == "upscaler" ? AddonKind::Upscaler
-                                           : AddonKind::Ui;
+                     : f[1] == "ui"       ? AddonKind::Ui
+                                           : AddonKind::Hosted;
             have_kind = true;
         } else if (f[0] == "autoload") {
             if (f.size() != 2 || have_autoload || (f[1] != "0" && f[1] != "1"))
@@ -259,11 +340,40 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
         } else if (f[0] == "requires" || f[0] == "wants") {
             auto dep = parse_addon_dependency(rest_of(line, f[0]), f[0] == "requires");
             if (!dep) return fail(error, where + " has a bad " + std::string(f[0]));
-            for (const auto& d : m.dependencies)
+            for (const auto& d : requires_and_wants)
                 if (iequals(d.name, dep->name)) return fail(error, where + " names " + dep->name + " again");
-            if (m.dependencies.size() >= kMaxAddonDependencies)
+            if (m.host && iequals(m.host->name, dep->name))
+                return fail(error, where + " names " + dep->name + " again (it is the host)");
+            if (requires_and_wants.size() + (m.host ? std::size_t{1} : std::size_t{0}) >= kMaxAddonDependencies)
                 return fail(error, "the add-on's manifest names too many other add-ons");
-            m.dependencies.push_back(std::move(*dep));
+            requires_and_wants.push_back(std::move(*dep));
+        } else if (f[0] == "host") {
+            auto dep = parse_addon_dependency(rest_of(line, f[0]), true);
+            if (!dep || m.host) return fail(error, where + " has a bad host");
+            for (const auto& d : requires_and_wants)
+                if (iequals(d.name, dep->name)) return fail(error, where + " names " + dep->name + " again");
+            if (requires_and_wants.size() >= kMaxAddonDependencies)
+                return fail(error, "the add-on's manifest names too many other add-ons");
+            m.host = std::move(*dep);
+        } else if (f[0] == "slot") {
+            if (f.size() != 2 || !addon_name_ok(f[1]) || !m.slot.empty()) return fail(error, where + " has a bad slot");
+            m.slot = std::string(f[1]);
+        } else if (f[0] == "hosts") {
+            auto slot = parse_addon_host_slot(rest_of(line, f[0]));
+            if (!slot) return fail(error, where + " has a bad hosts record (hosts <slot> managed,native)");
+            if (addon_host_slot(m.hosts, slot->slot)) return fail(error, where + " repeats the slot " + slot->slot);
+            if (m.hosts.size() >= kMaxAddonHostSlots) return fail(error, "the add-on's manifest offers too many slots");
+            m.hosts.push_back(std::move(*slot));
+        } else if (f[0] == "bundles") {
+            auto b = parse_addon_bundle(rest_of(line, f[0]));
+            if (!b) return fail(error, where + " has a bad bundles record (bundles <folder> managed,native)");
+            // Folders apart: a file is in one bundle or none.
+            for (const auto& o : m.bundles)
+                if (within_folder(b->folder, o.folder) || within_folder(o.folder, b->folder))
+                    return fail(error, where + " bundles " + b->folder + ", which overlaps " + o.folder);
+            if (m.bundles.size() >= kMaxAddonBundles)
+                return fail(error, "the add-on's manifest bundles too many folders");
+            m.bundles.push_back(std::move(*b));
         } else if (f[0] == "notes") {
             if (f.size() != 2 || !web_address(f[1])) return fail(error, where + " has a bad notes address");
             m.notes = std::string(f[1]);
@@ -305,6 +415,7 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
             return fail(error, "a tool's packages are each for one platform (package linux-x64 ...)");
         if (m.kind == AddonKind::Upscaler && p.platform == "any")
             return fail(error, "an upscaler's packages are each for one platform (package windows-x64 ...)");
+        // (A hosted add-on's may be either: its platform's is taken before "any", addon_package_to_install.)
         if (p.size > addon_max_package(m.kind)) return fail(error, "the add-on's package is too large");
     }
     // A tool is a program of its own, and an upscaler sees only the frames it upscales: the client grants neither
@@ -313,8 +424,29 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
     if (m.kind == AddonKind::Upscaler && !m.caps.empty())
         return fail(error, "an upscaler asks for no capabilities (caps none)");
     if (m.kind == AddonKind::Ui && !m.caps.empty()) return fail(error, "a UI pack asks for no capabilities (caps none)");
-    if (!m.dependencies.empty() && m.kind != AddonKind::Script && m.kind != AddonKind::Plugin)
-        return fail(error, "only a script or a plugin names other add-ons (requires, wants)");
+    // A hosted add-on runs with what its host may do: it has nothing of its own to ask for.
+    if (m.kind == AddonKind::Hosted && !m.caps.empty())
+        return fail(error, "a hosted add-on asks for no capabilities (caps none): it has its host's");
+    if (m.kind == AddonKind::Hosted && (!m.host || m.slot.empty()))
+        return fail(error, "a hosted add-on names its host and the host's slot it goes in (host, slot)");
+    if (m.kind != AddonKind::Hosted && (m.host || !m.slot.empty()))
+        return fail(error, "only a hosted add-on names a host and a slot");
+    if (!m.hosts.empty() && m.kind != AddonKind::Plugin) return fail(error, "only a plugin hosts other add-ons (hosts)");
+    if (!m.bundles.empty() && m.kind != AddonKind::Plugin)
+        return fail(error, "only a plugin bundles libraries of its own (bundles)");
+    for (const auto& b : m.bundles) {
+        // ui/ holds its windows, and a slot hosted add-ons of their own: neither may be the plugin's libraries.
+        if (within_folder(b.folder, "ui")) return fail(error, "bundles " + b.folder + ": ui/ holds the plugin's windows");
+        for (const auto& h : m.hosts)
+            if (within_folder(b.folder, h.slot))
+                return fail(error, "bundles " + b.folder + ": " + h.slot + " is a slot for hosted add-ons");
+    }
+    if (m.host && have_name && iequals(m.host->name, m.name)) return fail(error, "the add-on's manifest names itself as its host");
+    if (m.host) m.dependencies.push_back(*m.host);
+    for (auto& d : requires_and_wants) m.dependencies.push_back(std::move(d));
+    if (!m.dependencies.empty() && m.kind != AddonKind::Script && m.kind != AddonKind::Plugin &&
+        m.kind != AddonKind::Hosted)
+        return fail(error, "only a script, a plugin or a hosted add-on names other add-ons (requires, wants)");
     for (const auto& d : m.dependencies)
         if (have_name && iequals(d.name, m.name)) return fail(error, "the add-on's manifest names itself in " +
                                                                          std::string(d.required ? "requires" : "wants"));

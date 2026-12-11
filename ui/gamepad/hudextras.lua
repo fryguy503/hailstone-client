@@ -4,6 +4,8 @@
 --                               turning from cyan to red as it runs out and pulsing in its last quarter
 --   Aggro (AggroMeterWnd)       under the target: your share of the target's hate (gauge 149, label 305) and the
 --                               most hated besides you (labels 303 / 307), while the meter is on your target
+--   Objectives (no stock window)  on the right under the buffs, while a quest or achievement is tracked:
+--                               each one's title, progress and first unfinished objectives; time left for quests
 --   Potion Belt (PotionBeltWnd) five tiles at the bottom right with how many of each item you carry; the game's
 --                               slots: a click with an item on the cursor puts it on the belt, a right click uses it,
 --                               the right button held shows it (the mouse, or the pad in cursor mode)
@@ -18,6 +20,7 @@ local CH = dofile("lib/child.lua") -- (testing: CH.testOpen)
 local C = T.C
 
 -- A HUD window at x, y (design px; negative: from the right / bottom), w x h; inputs: the mouse may click in it.
+-- Drawn at the Options window's Window Transparency and the HUD's fades (lib/theme.lua T.hudAlpha).
 local function hud(name, x, y, w, h, inputs, draw)
   T.frame()
   T.resetFonts()
@@ -31,13 +34,17 @@ local function hud(name, x, y, w, h, inputs, draw)
   local flags = ui.WindowFlags.NoDecoration | ui.WindowFlags.NoBackground | ui.WindowFlags.NoSavedSettings
       | ui.WindowFlags.NoMove | ui.WindowFlags.NoFocusOnAppearing | ui.WindowFlags.NoBringToFrontOnFocus | W.NoNav
   if not inputs then flags = flags | ui.WindowFlags.NoInputs end
+  -- the Options window's Window Transparency and the HUD's fades (lib/theme.lua T.hudAlpha)
+  local alpha = T.hudAlpha(name, px, py, px + pw, py + ph)
+  if alpha < 1 then ui.PushStyleVar(ui.StyleVar.Alpha, alpha) end
   if ui.Begin(name, nil, flags) then
     T.font(T.BASE)
     draw(px, py, px + pw, py + ph)
     T.unfont()
   end
   ui.End()
-  ui.PopStyleVar(2)
+  ui.PopStyleVar(alpha < 1 and 3 or 2)
+  return alpha
 end
 
 -- ---------------------------------------------------------------- breath
@@ -88,6 +95,191 @@ ui.window("HUD Aggro", function()
   aggro.other = API.character.Label(303) or ""
   aggro.otherPct = tonumber((API.character.Label(307))) or 0
   hud("HUD Aggro", 660, 232, 600, aggro.other ~= "" and 92 or 58, false, drawAggro)
+end)
+
+-- ---------------------------------------------------------------- objectives
+-- Task and achievement progress are separate views. Quests rebuild on the task or settings revision; the
+-- achievement tracker supplies a new snapshot only when its pins or progress change. A timed task counts down
+-- from the time left when its snapshot was read.
+local TQ = dofile("lib/tracked_tasks.lua")
+local TA = dofile("lib/achievement_tracker.lua")
+local MAX_TRACKED, MAX_OBJECTIVES = 4, 3
+local TRACKER_W, TRACKER_MAX_H = 300, 590
+local EMPTY = {}
+local quests = { heading = "QUESTS", journal = "the Quest Journal", rows = {} }
+local achievements = { heading = "ACHIEVEMENTS", journal = "Achievements", rows = {} }
+local tracker = {} -- task revision, settings revision, task list, readAt, timed, achievement snapshot, height
+
+local function buildQuests()
+  local shown = quests.rows
+  local total, timed = 0, false
+  for _, t in ipairs(tracker.list or EMPTY) do
+    if TQ.isTracked(t.id) then
+      total = total + 1
+      if total <= MAX_TRACKED then
+        local e = { title = t.title or "", count = (t.done or 0) .. "/" .. (t.total or 0), objectives = {} }
+        if (t.duration or 0) > 0 then e.left, timed = t.left or 0, true end
+        for _, o in ipairs(t.objectives or e.objectives) do
+          if not o.separator and not o.hidden and not o.done then
+            local goal = tonumber(o.goal) or 0
+            e.objectives[#e.objectives + 1] = { text = o.text or "", status = goal > 0 and ((o.count or 0) .. "/" .. goal) or "" }
+            if #e.objectives == MAX_OBJECTIVES then break end
+          end
+        end
+        shown[total] = e
+      end
+    end
+  end
+  for i = #shown, math.min(total, MAX_TRACKED) + 1, -1 do shown[i] = nil end
+  quests.total = total
+  tracker.timed = timed
+end
+
+local function buildAchievements(snapshot)
+  local shown = achievements.rows
+  local n = math.min(#snapshot, MAX_TRACKED)
+  for i = 1, n do
+    local entry = snapshot[i]
+    local row = { title = entry.name, count = entry.tracker_count, objectives = {} }
+    for j, objective in ipairs(entry.objectives) do
+      local status = objective.count ~= nil and objective.goal ~= nil and (objective.count .. "/" .. objective.goal) or ""
+      -- A large counter can need an entire line in the narrow controller panel.
+      row.objectives[j] = { text = objective.text, status = status, wideCount = #status > 18 }
+    end
+    shown[i] = row
+  end
+  for i = #shown, n + 1, -1 do shown[i] = nil end
+  achievements.total = #snapshot
+end
+
+local function sizeSection(group, limit)
+  group.limit = limit
+  if limit == 0 then return 0 end
+  local h = 26
+  for i = 1, limit do
+    local entry = group.rows[i]
+    h = h + 44 + (entry.left and 24 or 0) + #entry.objectives * 28
+    for _, objective in ipairs(entry.objectives) do
+      if objective.wideCount then h = h + 18 end
+    end
+  end
+  local more = group.total - limit
+  group.moreText = more > 0 and ("+" .. more .. " more in " .. group.journal) or nil
+  return h + (group.moreText and 28 or 0)
+end
+
+local function sizeTracker()
+  local questCount = math.min(#quests.rows, math.max(MAX_TRACKED // 2, MAX_TRACKED - #achievements.rows))
+  local achievementCount = math.min(#achievements.rows, MAX_TRACKED - questCount)
+  local questHeight = sizeSection(quests, questCount)
+  local achievementHeight = sizeSection(achievements, achievementCount)
+  -- Keep a row of each kind when both are tracked: even with three long counts and a timer, those two rows fit.
+  while 46 + questHeight + achievementHeight > TRACKER_MAX_H do
+    if questCount > achievementCount then
+      questCount = questCount - 1
+      questHeight = sizeSection(quests, questCount)
+    else
+      achievementCount = achievementCount - 1
+      achievementHeight = sizeSection(achievements, achievementCount)
+    end
+  end
+  tracker.h = 46 + questHeight + achievementHeight
+end
+
+-- `text` cut to `w` px in the current font, kept in `o` until the width changes (a row's text does not).
+local function fitted(o, w)
+  if o.fitW ~= w then o.fitW, o.fit = w, T.fit(o.text or o.title, w) end
+  return o.fit
+end
+
+local function drawSection(group, x0, x1, y, p, now)
+  if group.limit == 0 then return y end
+  T.font(17)
+  T.draw(x0 + p, y, group.heading, C.dim)
+  T.unfont()
+  y = y + T.px(26)
+  for i = 1, group.limit do
+    local e = group.rows[i]
+    T.font(21)
+    local countWidth = e.count ~= "" and ui.CalcTextSize(e.count) + T.px(8) or 0
+    local nameWidth = x1 - x0 - 2 * p - countWidth
+    T.textIn(x0 + p, y, x1 - p - countWidth, y + T.px(30), fitted(e, nameWidth), C.text, 0)
+    if countWidth > 0 then T.textIn(x1 - p - countWidth, y, x1 - p, y + T.px(30), e.count, C.dim, 1) end
+    T.unfont()
+    y = y + T.px(34)
+    T.font(17)
+    if e.left then
+      local left = math.max(0, e.left - (now - (tracker.readAt or now)))
+      if left ~= e.shownLeft then e.shownLeft, e.leftText = left, TQ.time(left) .. " left" end
+      T.draw(x0 + p + T.px(12), y, e.leftText, left <= 120 and C.bad or C.endurance)
+      y = y + T.px(24)
+    end
+    for _, o in ipairs(e.objectives) do
+      local sw = not o.wideCount and o.status ~= "" and ui.CalcTextSize(o.status) + T.px(8) or 0
+      ui.DrawCircleFilled(x0 + p + T.px(16), y + T.px(12), T.px(3), C.faint[1], C.faint[2], C.faint[3], 1)
+      T.textIn(x0 + p + T.px(26), y, x1 - p - sw, y + T.px(24), fitted(o, x1 - x0 - 2 * p - T.px(26) - sw), C.text, 0)
+      if sw > 0 then T.textIn(x1 - p - sw, y, x1 - p, y + T.px(24), o.status, C.dim, 1) end
+      y = y + T.px(28)
+      if o.wideCount then
+        T.font(14)
+        local width, countWidth = x1 - x0 - 2 * p - T.px(2), ui.CalcTextSize(o.status)
+        if countWidth > width then T.unfont(); T.font(14 * width / countWidth) end
+        T.textIn(x0 + p, y, x1 - p, y + T.px(16), o.status, C.dim, 1)
+        T.unfont()
+        y = y + T.px(18)
+      end
+    end
+    T.unfont()
+    y = y + T.px(10)
+  end
+  if group.moreText then
+    T.font(16)
+    T.draw(x0 + p, y, group.moreText, C.faint)
+    T.unfont()
+    y = y + T.px(28)
+  end
+  return y
+end
+
+local function drawTracker(x0, y0, x1, y1)
+  T.panel(x0, y0, x1, y1, 0.85, T.px(14))
+  local p = T.px(14)
+  T.font(17)
+  T.draw(x0 + p, y0 + T.px(12), "OBJECTIVES", C.accent)
+  T.unfont()
+  local now = tracker.timed and ui.Seconds() or 0
+  local y = drawSection(quests, x0, x1, y0 + T.px(40), p, now)
+  drawSection(achievements, x0, x1, y, p, now)
+end
+
+ui.window("HUD Quest Tracker", function()
+  if not API.session.InGame() then
+    tracker.list, tracker.revision = nil, nil -- (a new connection starts the revision over: nothing is pruned)
+    tracker.achievementSnapshot = nil
+    return
+  end
+  local revision = API.tasks.Revision()
+  if revision ~= tracker.revision then
+    local old = tracker.list
+    tracker.list, tracker.readAt, tracker.revision = API.tasks.List() or {}, ui.Seconds(), revision
+    TQ.prune(old, tracker.list)
+    tracker.settings = nil
+  end
+  local snapshot = TA.rows()
+  local settings = ui.StateRevision()
+  local rebuild = false
+  if settings ~= tracker.settings then
+    buildQuests()
+    tracker.settings, rebuild = settings, true
+  end
+  if snapshot ~= tracker.achievementSnapshot then
+    buildAchievements(snapshot)
+    tracker.achievementSnapshot, rebuild = snapshot, true
+  end
+  if rebuild then sizeTracker() end
+  if quests.limit == 0 and achievements.limit == 0 then return end
+  -- right of the screen, under the buffs (HUD Buffs: -344, 24, 420 tall) and left of the extended target
+  hud("HUD Quest Tracker", -344, 460, TRACKER_W, tracker.h, false, drawTracker)
 end)
 
 -- ---------------------------------------------------------------- potion belt

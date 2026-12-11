@@ -75,14 +75,14 @@ private:
 // Hailstone additions, not in the original:
 // - LC_CopyChatCheckBox and LC_CopyOptionsCheckBox copy the chat settings and the game options, which this client
 //   keeps per character (UiHost::LayoutCopyParts); they are off for defaults.ini, which has neither.
-// - LC_CopyKeysCheckBox copies the keyboard bindings from another character with saved client settings.
+// - LC_CopyKeysCheckBox and LC_CopyNameplatesCheckBox copy another character's saved keyboard bindings
+//   and nameplate settings, respectively.
 // - activate(0) is the offer at a character's first entry into the world (ClientApp's zone-in, when it has no UI.ini
 //   and the game folder no UI_<name>_<server>.ini): shown only when the option offer_layout_copy is on (hailstone.ini
 //   ui.offer_layout_copy, on by default) and another character of this server has a layout. The original only opens
 //   the window from the Options window and /copylayout (pinstCLayoutCopyWnd's only Activate callers are
 //   COptionsWnd's OGP_LayoutCopyButton and Cmd_copylayout). The offer selects the character played last and checks
-//   every box it can (Key Bindings only when the source has a hailstone.ini), since a new character has nothing of
-//   its own to lose; LC_FirstVisitText says why the window came up and LC_OfferCheckBox turns the offer off.
+//   every available box. LC_FirstVisitText says why the window came up and LC_OfferCheckBox turns the offer off.
 class LayoutCopyWindow : public StockWindow {
 public:
     LayoutCopyWindow() : StockWindow("LayoutCopyWindow", false) {}
@@ -90,7 +90,7 @@ public:
     void set_shown(UiHost& host, bool show) override {
         if (show && !open_) {
             fill(host);
-            if (offered_) hot_ = loadouts_ = socials_ = chat_ = options_ = keys_ = false; // the offer's boxes
+            if (offered_) hot_ = loadouts_ = socials_ = chat_ = options_ = keys_ = nameplates_ = false;
             offered_ = false;
         }
         open_ = show;
@@ -103,7 +103,7 @@ public:
             if (!sources_[i].character_dir.empty()) row = static_cast<int>(i);
         if (row < 0) return false; // only defaults.ini: nothing better than what the character has
         list_.selected = row;
-        hot_ = loadouts_ = socials_ = chat_ = options_ = keys_ = true;
+        hot_ = loadouts_ = socials_ = chat_ = options_ = keys_ = nameplates_ = true;
         offered_ = open_ = true;
         return true;
     }
@@ -118,6 +118,9 @@ public:
         else if (id == "LC_CopyKeysCheckBox") {
             out.enabled = source && source->has_key_bindings;
             out.checked = keys_ && out.enabled;
+        } else if (id == "LC_CopyNameplatesCheckBox") {
+            out.enabled = source && source->has_nameplates;
+            out.checked = nameplates_ && out.enabled;
         } else if (id == "LC_OfferCheckBox") out.checked = offer_on(host), out.shown = offered_;
         else if (id == "LC_FirstVisitText") {
             out.shown = offered_;
@@ -141,13 +144,16 @@ public:
         else if (id == "LC_CopyOptionsCheckBox") options_ = !options_;
         else if (id == "LC_CopyKeysCheckBox") {
             if (source && source->has_key_bindings) keys_ = !keys_;
+        } else if (id == "LC_CopyNameplatesCheckBox") {
+            if (source && source->has_nameplates) nameplates_ = !nameplates_;
         } else if (id == "LC_OfferCheckBox") {
             if (host.set_option) host.set_option("offer_layout_copy", offer_on(host) ? 0 : 1);
         } else if (id == "LC_CopyButton") {
             if (!source || !host.conn) return true;
             const bool character = !source->character_dir.empty();
             UiHost::LayoutCopyParts parts{hot_, loadouts_, socials_, chat_ && character,
-                                          options_ && character, keys_ && source->has_key_bindings};
+                                          options_ && character, keys_ && source->has_key_bindings,
+                                          nameplates_ && source->has_nameplates};
             UiHost::Confirm c;
             c.text = host.conn->strings().format(6332, {});
             c.timeout_ms = 60000;
@@ -182,7 +188,7 @@ private:
     std::vector<UiHost::LayoutSource> sources_;
     ListData list_;
     bool hot_ = false, loadouts_ = false, socials_ = false, chat_ = false, options_ = false, keys_ = false;
-    bool offered_ = false;
+    bool nameplates_ = false, offered_ = false;
 };
 
 } // namespace

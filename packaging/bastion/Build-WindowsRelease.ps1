@@ -212,6 +212,11 @@ $legacyBulkHashes = @(
     'bca8ac75ca21b02a46b4b1173b3c58c5c3a34388bdd7233ac4e151ddffff0aeb'
     '3c9c9ccda90c0baf8c345b2e206faa1628385984ee858291a2501dd92b0e170a'
     'a53f0d60bc812ed398bfbf9df93f5f431a49c32f5acdff87bb3f8147e89abb4d'
+    '290abccef073591349fa19e99af0a7daaeea1f31779ccfe5b3381e77e897dc1f' # Preview 22.1
+    '3a8e7d63285d48eb48c5795d5efc695fbb0582e1c9f8488f5318fc7ec3aff358' # Preview 23
+    '21ec04a4bc3bbcdbc5536a4cd1d216562dd0f79ef09a6232b050258d50689ef7' # Preview 24
+    'c4d85c7ea329f8fa9ef8340c9c9a609b03a59f0feeb28682702206002f355f75' # Preview 26
+    '192d05628ea6879693cad11cadb3ddedc44598fcaa8de7a1662c0afc61d62ffa' # Previews 28 and 29
 )
 $cacheOptions = @(Get-DependencyCacheOptions)
 $buildLock = $null

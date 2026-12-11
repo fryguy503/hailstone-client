@@ -91,18 +91,18 @@ void GameConnection::run_augment_request(const game::AugmentRequest& r) {
     case game::AugmentRequest::Nothing:
         break;
     case game::AugmentRequest::Refuse:
-        log::info("augment: refused, eqstr {}", r.eqstr);
+        log::debug("augment: refused, eqstr {}", r.eqstr);
         system(r.eqstr, r.args, game::kAugmentChatColor);
         break;
     case game::AugmentRequest::Send:
-        log::info("augment: send action {} socket {} host {}/{}/{}", static_cast<std::uint32_t>(r.packet.action), r.packet.socket,
+        log::debug("augment: send action {} socket {} host {}/{}/{}", static_cast<std::uint32_t>(r.packet.action), r.packet.socket,
                    r.packet.host.type, r.packet.host.slot, r.packet.host.sub);
         send_zone(encode(r.packet));
         break;
     case game::AugmentRequest::Confirm: {
         // The block goes to a heap copy the dialog keeps; IsItemPending + 1 and PendingRequestLog_PushPendingReason
         // (0x13) until ConfirmationDialog_HandleResponse answers (0x4232f0 takes both back).
-        log::info("augment: confirmation {:#x}, eqstr {}", r.dialog, r.eqstr);
+        log::debug("augment: confirmation {:#x}, eqstr {}", r.dialog, r.eqstr);
         Confirmation c;
         c.id = r.dialog;
         c.text = strings_.format(r.eqstr, r.args);
@@ -191,7 +191,7 @@ void GameConnection::handle_augment_info(const AppPacket& p) {
     auto window = augment_info_.find(v->window);
     if (window == augment_info_.end()) return; // no item display asked with that index
     window->second = "<BR>" + text;
-    log::info("augment info for window {}: {}", v->window, text);
+    log::debug("augment info for window {}: {}", v->window, text);
 }
 
 std::optional<Item> GameConnection::take_item_refresh() {

@@ -120,7 +120,7 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
             s.greed = g->greed;
             training_ = std::move(s);
             training_->rows = game::training_rows(trainee(), training_->skill_caps, training_->language_caps);
-            log::info("training with {} ({} rows)", training_->trainer_name, training_->rows.size());
+            log::debug("training with {} ({} rows)", training_->trainer_name, training_->rows.size());
         }
         break;
     case Op::GMTrainSkillConfirm:
@@ -189,7 +189,7 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
             ++tasks_.revision;
             task_compass_dirty_ = true;
             if (open) window_toggle_ = "show:TaskWnd";
-            log::info("task {} '{}' (type {}, slot {})", task.task_id, task.title, task.type, task.sequence);
+            log::debug("task {} '{}' (type {}, slot {})", task.task_id, task.title, task.type, task.sequence);
         } else {
             log::warn("could not decode OP_TaskDescription ({} bytes)", p.data.size());
         }
@@ -216,7 +216,7 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
     case Op::TaskSelectWindow:
     case Op::SharedTaskSelectWindow:
         if (auto o = decode_task_select(p)) {
-            log::info("{} task offer(s) from {}", o->offers.size(), o->giver_id);
+            log::debug("{} task offer(s) from {}", o->offers.size(), o->giver_id);
             tasks_.offers = std::move(*o);
         } else {
             log::warn("could not decode the task select window ({} bytes)", p.data.size());
@@ -450,13 +450,13 @@ void GameConnection::recalculate_profile_skills() {
     skills.resize(std::max(skills.size(), static_cast<std::size_t>(game::mechanics::kSkillCount)));
     with_character([&](game::mechanics::Character& live) {
         game::mechanics::Character character(live.sheet(), tables(), live.spells());
+        const auto cls = rules_class(); // a new class (game/eq_names.h): its stock class's caps
         for (std::uint32_t skill = 0; skill < game::mechanics::kSkillCount; ++skill) {
             if (profile.shroud_type == 0 && std::ranges::find(preserve, skill) != std::end(preserve)) continue;
-            if (caps.cap(profile.class_, skill, 100) <= 0) continue;
-            skills[skill] = level < caps.min_level(skill, profile.class_) ? 0 :
-                static_cast<std::uint32_t>(std::max(0, character.skill_cap(level, profile.class_, skill)));
+            if (caps.cap(cls, skill, 100) <= 0) continue;
+            skills[skill] = level < caps.min_level(skill, cls) ? 0 :
+                static_cast<std::uint32_t>(std::max(0, character.skill_cap(level, cls, skill)));
         }
-        const auto cls = profile.class_;
         const bool specialized = ((cls == 2 || cls == 6 || cls == 10) && level >= 30) ||
                                  (cls >= 11 && cls <= 14 && level >= 20);
         std::fill_n(skills.begin() + 43, 5, specialized ? 49u : 0u);
@@ -547,7 +547,7 @@ bool GameConnection::aa_can_train(std::uint32_t rank_id) const {
     const game::AltAbility* a = alt_adv_.get(rank_id);
     if (!a || !profile_) return false;
     game::AATrainer who;
-    who.class_id = profile_->class_;
+    who.class_id = rules_class();
     who.level = pstatus_.level ? pstatus_.level : profile_->level;
     who.expansions = profile_->expansions;
     who.monster_profile = shrouded();
@@ -558,7 +558,7 @@ bool GameConnection::aa_can_train(std::uint32_t rank_id) const {
 std::vector<const game::AltAbility*> GameConnection::aa_list(std::int32_t type, const game::AAFilter& filter) const {
     if (!profile_) return {};
     game::AATrainer who;
-    who.class_id = profile_->class_;
+    who.class_id = rules_class();
     who.level = pstatus_.level ? pstatus_.level : profile_->level;
     who.expansions = profile_->expansions;
     who.monster_profile = shrouded();
@@ -704,7 +704,7 @@ game::TraineeView GameConnection::trainee() const {
     game::TraineeView v;
     if (!profile_) return v;
     v.race = profile_->race;
-    v.class_id = profile_->class_;
+    v.class_id = rules_class();
     // NMS multiclass characters are Bard in the profile: the rules use the guildmaster's class when it
     // is one of the player's (the server's OPGMTraining does the same with the class bits).
     if (training_ || training_requested_) {
@@ -766,7 +766,7 @@ bool GameConnection::open_trainer(std::uint32_t npc_id) {
     // RightClickedOnPlayer @0x537462: only the player's own class guild: profile class + 19 (NMS: also any of
     // the multiclass classes; EQEmu with AllowCrossClassTrainers shows every guildmaster as the viewer's).
     std::uint32_t cls = npc_class - 19u;
-    if (profile_->class_ + 19u != npc_class && !(player_class_mask() & (1u << (cls - 1)))) {
+    if (rules_class() + 19u != npc_class && !(player_class_mask() & (1u << (cls - 1)))) {
         system(1467, {game::class_name(cls)});
         return false;
     }
@@ -874,7 +874,7 @@ bool GameConnection::combine_container(std::int16_t bag_slot) {
     for (const BagItem& b : bag->contents) contents.push_back(&b.item);
     if (!combine_checks(bag->bag_type, contents)) return false;
     send_combine(ItemSlot::possessions(bag_slot), bag->bag_type);
-    log::info("combine in {} ({}, type {})", possessions_slot_name(bag_slot), bag->name, bag->bag_type);
+    log::debug("combine in {} ({}, type {})", possessions_slot_name(bag_slot), bag->name, bag->bag_type);
     return true;
 }
 
@@ -925,7 +925,7 @@ bool GameConnection::container_opens_tradeskill(const ItemSlot& bag_slot, bool c
     return game::opens_in_tradeskill_window(in, [&] {
         // PcZoneClient_GetContainerTradeskill (its refusal said in colour 0xd), then HasSkill: the skill above 0.
         game::ContainerUser u;
-        u.class_id = profile_->class_;
+        u.class_id = rules_class();
         u.race = static_cast<std::int32_t>(profile_->race);
         u.deity = static_cast<std::int32_t>(profile_->deity);
         u.research_classes = research_class_mask();
@@ -1066,7 +1066,7 @@ std::string GameConnection::tradeskill_start_batch(std::uint32_t count) {
     b.recipe_id = tradeskill_.selected;
     b.wanted = count;
     tradeskill_.batch = b;
-    log::info("combine batch: recipe {} x {}", b.recipe_id, count ? std::to_string(count) : std::string("all"));
+    log::debug("combine batch: recipe {} x {}", b.recipe_id, count ? std::to_string(count) : std::string("all"));
     return {};
 }
 
@@ -1257,7 +1257,7 @@ bool GameConnection::progress_command(std::string_view h, const std::string& arg
         }
         if (starts(13271, 4)) { // list: the abilities below id 0xc34f our class may have
             for (const auto& [id, a] : alt_adv_.table) {
-                if (id >= 0xc34f || !profile_ || !a.class_allowed(profile_->class_)) continue;
+                if (id >= 0xc34f || !profile_ || !a.class_allowed(rules_class())) continue;
                 system(13274, {std::to_string(a.group), aa_name(a)});
                 system(13275, {aa_description(a)});
                 system(13276, {std::to_string(a.cost)});

@@ -114,6 +114,34 @@ TEST_CASE("depth pre-pass: zone.frag and zone_depth.frag write the same sample m
     }
 }
 
+// Fixed-function alpha-to-coverage with discard lost zone geometry on Radeon RX 9070 XT, so no scene pipeline turns it
+// on: the opaque shaders write their alpha test's coverage as gl_SampleMask themselves, in every variant.
+TEST_CASE("sample coverage: no pipeline uses fixed-function alpha-to-coverage") {
+    for (const char* name : {"zone_renderer.cpp", "actor_renderer.cpp", "object_renderer.cpp", "flora_renderer.cpp",
+                             "vk_context.cpp"}) {
+        INFO(name);
+        std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/src/render/") + name, std::ios::binary);
+        REQUIRE(in);
+        const std::string code = strip_comments({std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
+        const std::regex set(R"(alphaToCoverageEnable\s*=\s*([^;]*);)");
+        for (auto it = std::sregex_iterator(code.begin(), code.end(), set); it != std::sregex_iterator(); ++it)
+            CHECK((*it)[1].str() == "VK_FALSE");
+    }
+    for (const char* name : {"actor.frag", "object.frag"}) {
+        INFO(name);
+        const std::string code = strip_comments(read_shader(name));
+        const auto writes = sample_mask_writes(code);
+        REQUIRE(writes.size() == 1);
+        CHECK(writes[0].find("alpha_coverage_samples(out_alpha, gl_FragCoord.xy)") != std::string::npos);
+        const auto write = code.find("gl_SampleMask[0]");
+        CHECK(code.find("alpha_test(") < write);
+        // Not inside a variant's #if: the scene's shader writes it too.
+        const auto opened = code.rfind("#if", write);
+        const auto closed = code.rfind("#endif", write);
+        CHECK((opened == std::string::npos || (closed != std::string::npos && closed > opened)));
+    }
+}
+
 TEST_CASE("sample coverage: an alpha covers its share of the samples") {
     using sample_coverage_test::coverage_sample_mask;
     for (int count : {2, 4, 8}) {

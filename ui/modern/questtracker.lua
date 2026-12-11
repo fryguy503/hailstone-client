@@ -1,13 +1,14 @@
--- A HUD frame of this UI's own: watch flags and its visibility are independent of TaskWnd. The task snapshot is
--- read directly from the game's state, so closing the journal or selecting another task never changes this list.
+-- The floating HUD is independent of the Quest Journal and Achievements windows, and keeps its original layout key.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local Q = dofile("lib/task_journal.lua")
+local A = dofile("lib/achievement_tracker.lua")
 local T = hud.T
 local C = T.color
 local KEY = "Quest Tracker"
 local HEAD, FOOT, PAD = 28, 25, 9
-local watched = {}
+local EMPTY = {}
+local watched, achievements = EMPTY, EMPTY
 
 local function openJournal(task)
   if not task then API.windows.Show("TaskWnd", true); return end
@@ -30,26 +31,26 @@ local function link(id, x, y, w, h, s, label, tooltip)
   return clicked
 end
 
-local function title(task, x, y, w, s)
-  local done, total = Q.stats(task)
-  local count = tostring(done) .. "/" .. tostring(total)
-  local cw = T.TextSize(count, T.font.tiny) + 7 * s
-  local collapsed = ui.GetSetting(collapseKey(task)) == "1"
-  local clicked = T.Hit("##collapse" .. task.id, x, y, x + 17 * s, y + 23 * s)
+local function openAchievements()
+  API.windows.Show("AchievementsWnd", true)
+end
+
+local function title(collapseId, linkId, fullName, count, key, x, y, w, s)
+  local cw = count ~= "" and (T.TextSize(count, T.font.tiny) + 7 * s) or 0
+  local collapsed = ui.GetSetting(key) == "1"
+  local clicked = T.Hit(collapseId, x, y, x + 17 * s, y + 23 * s)
   local over = ui.IsItemHovered()
   T.Text(x + 6 * s, y + 4 * s, collapsed and ">" or "v", over and C.text or C.muted, T.font.small)
   if over then ui.SetTooltip(collapsed and "Expand objectives" or "Collapse objectives") end
   if clicked then
     collapsed = not collapsed
-    ui.SetSetting(collapseKey(task), collapsed and "1" or "0")
+    ui.SetSetting(key, collapsed and "1" or "0")
   end
   local available = math.max(1, w - 18 * s - cw)
-  local name = T.Fit(task.title or "Quest", available, T.font.small)
-  if link("##quest" .. task.id, x + 18 * s, y, available, 23 * s, s, name, task.title or "Open quest") then
-    openJournal(task)
-  end
-  T.Text(x + w, y + 5 * s, count, C.muted, T.font.tiny, "right")
-  return collapsed
+  local name = T.Fit(fullName, available, T.font.small)
+  local opened = link(linkId, x + 18 * s, y, available, 23 * s, s, name, fullName)
+  if cw > 0 then T.Text(x + w, y + 5 * s, count, C.muted, T.font.tiny, "right") end
+  return collapsed, opened
 end
 
 local function objective(e, x, w, s)
@@ -57,13 +58,21 @@ local function objective(e, x, w, s)
   local count = ""
   if (tonumber(e.goal) or 0) > 0 then count = tostring(e.count or 0) .. "/" .. tostring(e.goal) end
   local cw = count ~= "" and (T.TextSize(count, T.font.tiny) + 8 * s) or 0
+  local wideCount = cw > w / 2
   ui.SetCursorScreenPos(x + 8 * s, y)
-  ui.PushTextWrapPos(ui.GetCursorPos() + math.max(1, w - 8 * s - cw))
+  ui.PushTextWrapPos(ui.GetCursorPos() + math.max(1, w - 8 * s - (wideCount and 0 or cw)))
   ui.TextColored(C.text[1], C.text[2], C.text[3], 1, e.text or "")
   ui.PopTextWrapPos()
   ui.DrawCircleFilled(x + 2 * s, y + 7 * s, 1.5 * s, C.faint[1], C.faint[2], C.faint[3], 1)
-  if count ~= "" then T.Text(x + w, y + 1 * s, count, C.muted, T.font.tiny, "right") end
   local _, after = ui.GetCursorScreenPos()
+  if cw > 0 then
+    T.Text(x + w, wideCount and after or (y + 1 * s), count, C.muted, T.font.tiny, "right")
+    if wideCount then
+      local _, th = T.TextSize(count, T.font.tiny)
+      after = after + th + 2 * s
+      ui.SetCursorScreenPos(x + 8 * s, after)
+    end
+  end
   if e.zone and e.zone ~= "" then
     ui.SetCursorScreenPos(x + 8 * s, after)
     ui.PushFont(T.font.tiny)
@@ -76,10 +85,20 @@ local function objective(e, x, w, s)
   ui.SetCursorScreenPos(x, bottom + 3 * s)
 end
 
+local function allObjectives(id, label, tooltip, x, w, s)
+  local _, bottom = ui.GetCursorScreenPos()
+  local opened = link(id, x + 18 * s, bottom, w - 18 * s, 21 * s, s, label, tooltip)
+  ui.SetCursorScreenPos(x, bottom + 25 * s)
+  return opened
+end
+
 local function quest(task, s)
   local x, y = ui.GetCursorScreenPos()
   local w = ui.GetContentRegionAvail()
-  local collapsed = title(task, x, y, w, s)
+  local done, total = Q.stats(task)
+  local collapsed, opened = title("##collapse" .. task.id, "##quest" .. task.id, task.title or "Quest",
+    done .. "/" .. total, collapseKey(task), x, y, w, s)
+  if opened then openJournal(task) end
   ui.SetCursorScreenPos(x, y + 24 * s)
   if collapsed then return end
 
@@ -104,18 +123,31 @@ local function quest(task, s)
     ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1, "Open the journal for quest details.")
     ui.PopTextWrapPos()
   end
-  local _, bottom = ui.GetCursorScreenPos()
-  local _, total = Q.stats(task)
-  local label = "All objectives (" .. total .. ")"
-  if link("##all" .. task.id, x + 18 * s, bottom, w - 18 * s, 21 * s, s, label, "Open this quest in the journal") then
+  if allObjectives("##all" .. task.id, "All objectives (" .. total .. ")", "Open this quest in the journal", x, w, s) then
     openJournal(task)
   end
-  ui.SetCursorScreenPos(x, bottom + 25 * s)
+end
+
+local function achievement(entry, s)
+  local x, y = ui.GetCursorScreenPos()
+  local w = ui.GetContentRegionAvail()
+  local collapsed, opened = title("##collapseachievement" .. entry.id, "##achievement" .. entry.id,
+    entry.name, entry.tracker_count, entry.collapse_key, x, y, w, s)
+  if opened then A.open(entry) end
+  ui.SetCursorScreenPos(x, y + 24 * s)
+  if collapsed then return end
+  for _, e in ipairs(entry.objectives) do
+    objective(e, x + 18 * s, math.max(1, w - 18 * s), s)
+  end
+  if allObjectives("##allachievement" .. entry.id, entry.all_objectives,
+      "Open this achievement", x, w, s) then
+    A.open(entry)
+  end
 end
 
 local OPTS = {
   shown = function()
-    return Q.trackerVisible() and (#watched > 0 or ui.GetSetting("tasks.tracker.visible") == "1")
+    return Q.trackerVisible() and (#watched + #achievements > 0 or ui.GetSetting("tasks.tracker.visible") == "1")
   end,
   size = function() return 300, 350 end,
   place = function(W, H, w, h, s)
@@ -127,12 +159,13 @@ local OPTS = {
   onClose = function() Q.setTrackerVisible(false) end,
   menu = function()
     if ui.MenuItem("Quest Journal") then openJournal() end
+    if ui.MenuItem("Achievements") then openAchievements() end
     if ui.MenuItem("Hide tracker") then Q.setTrackerVisible(false) end
   end,
 }
 
 local function draw(x, y, w, h, s)
-  local count = #watched
+  local count = #watched + #achievements
   local label = T.Fit("Objectives (" .. count .. ")", w - 104 * s, T.font.small)
   T.Text(x + PAD * s, y + 6 * s, label, C.heading, T.font.small)
   local ownLock = ui.GetSetting("hud.lock." .. KEY) == "1"
@@ -161,12 +194,24 @@ local function draw(x, y, w, h, s)
   ui.PushFont(T.font.small)
   if count == 0 then
     ui.PushTextWrapPos(0)
-    ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1, "No tracked quests. Use Track in the Quest Journal to add one.")
+    ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1,
+      "No tracked objectives. Use Track in the Quest Journal or Achievements to add one.")
     ui.PopTextWrapPos()
   else
-    for i, task in ipairs(watched) do
-      if i > 1 then ui.Separator() end
-      quest(task, s)
+    if #watched > 0 then
+      ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1, "Quests")
+      for i, task in ipairs(watched) do
+        if i > 1 then ui.Separator() end
+        quest(task, s)
+      end
+    end
+    if #achievements > 0 then
+      if #watched > 0 then ui.Separator() end
+      ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, "Achievements")
+      for i, entry in ipairs(achievements) do
+        if i > 1 then ui.Separator() end
+        achievement(entry, s)
+      end
     end
   end
   -- Include the last quest's trailing cursor spacing in the child's content extent.
@@ -177,14 +222,18 @@ local function draw(x, y, w, h, s)
 
   local fy = y + h - FOOT * s
   ui.DrawLine(x + PAD * s, fy - 3 * s, x + w - PAD * s, fy - 3 * s, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
-  if link("##managequests", x + PAD * s, fy, w - 30 * s, 21 * s, s, "Quest Journal", "Manage tracked quests") then
+  local half = (w - PAD * 2 * s) / 2
+  if link("##managequests", x + PAD * s, fy, half, 21 * s, s, "Quest Journal", "Manage tracked quests") then
     openJournal()
   end
+  if link("##manageachievements", x + PAD * s + half, fy, half, 21 * s, s,
+      "Achievements", "Manage tracked achievements") then openAchievements() end
 end
 
 ui.window("Quest Tracker", function()
   if not API.session.InGame() then return end
-  -- A hidden tracker reads no quests at all.
-  watched = Q.trackerVisible() and Q.getTracked(Q.tasks()) or {}
+  -- A hidden tracker reads no quest or achievement progress.
+  watched = Q.trackerVisible() and Q.getTracked(Q.tasks()) or EMPTY
+  achievements = A.rows()
   hud.Window(nil, KEY, OPTS, draw)
 end)

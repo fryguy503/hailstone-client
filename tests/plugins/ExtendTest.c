@@ -1,6 +1,7 @@
 /* A test plugin for the server extension interface (sdk/hailstone_plugin.h, ABI 2; tests/native_extension_test.cpp):
  * it sets class masks, pets, switches and vitals from InitializePlugin and answers a few hooks. /exton and /extoff
- * switch it active and inactive; /extclass <id> [name [short]] names a class (set_class_name; no name: NULL).
+ * switch it active and inactive; /extclass <id> [name [short]] names a class (set_class_name; no name: NULL);
+ * /extnewclass <id> <like> [name [short]] registers a new class (register_class; it says the result).
  *
  * Built three times: ExtendTest (ABI 2); with HAILSTONE_TEST_ABI1, ExtendTestV1, a plugin as an ABI 1 client built
  * it (no hook table, the old host table, only the old export names), which must still load; and with
@@ -64,6 +65,17 @@ static void ext_class(void* user, const char* args) {
     if (!NMSC_HOST_HAS(nmsc, set_class_name)) return;
     n = sscanf(args ? args : "", "%u %63s %15s", &id, name, short_name);
     nmsc->set_class_name(nmsc->host, id, n >= 2 ? name : NULL, n >= 3 ? short_name : NULL);
+}
+
+static void ext_new_class(void* user, const char* args) {
+    unsigned id = 0, like = 0;
+    char name[64] = "", short_name[16] = "";
+    int n;
+    (void)user;
+    if (!NMSC_HOST_HAS(nmsc, register_class)) return;
+    n = sscanf(args ? args : "", "%u %u %63s %15s", &id, &like, name, short_name);
+    WriteChatf("register_class %d", nmsc->register_class(nmsc->host, id, n >= 3 ? name : NULL,
+                                                         n >= 4 ? short_name : NULL, like));
 }
 
 static int is_spellcaster(int* out) {
@@ -306,6 +318,7 @@ NMSC_EXPORT void InitializePlugin(void) {
     AddCommand("/extread", ext_read, 0);
     AddCommand("/extmore", ext_more, 0);
     AddCommand("/extclass", ext_class, 0);
+    AddCommand("/extnewclass", ext_new_class, 0);
     AddCommand("/extnext", ext_next, 0);
     nmsc->add_ui_function(nmsc->host, "info", ui_info, 0);
     nmsc->add_option(nmsc->host, "mode", "Mode", 0, 3, get_mode, set_mode, 0);
@@ -319,6 +332,7 @@ NMSC_EXPORT void ShutdownPlugin(void) {
     RemoveCommand("/extread");
     RemoveCommand("/extmore");
     RemoveCommand("/extclass");
+    RemoveCommand("/extnewclass");
     RemoveCommand("/extnext");
 }
 #endif

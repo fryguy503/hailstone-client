@@ -249,18 +249,27 @@ std::string redact_lan_addresses(std::string_view text) {
 }
 
 std::string redact_chat(std::string_view text) {
-    // GameConnection::chat logs each line as "[info] chat: <the line>" (core/log.h), the crash report's last lines
-    // the same way: tells, guild and group chat are other players' words, and the report is posted in public. A
+    // Clients up to 0.7.5 logged each chat line as "[info] chat: <the line>" (core/log.h), and the earlier runs'
+    // logs (hailstone.1.log ...) a report takes may be theirs: tells, guild and group chat are other players' words, and the report is posted in public. A
     // chat text with a newline in it (a server's or a plugin's can have one) goes on over lines with no level's tag:
     // those go too, up to the next tagged line.
     static constexpr std::string_view kMark = "] chat: ";
     static constexpr std::string_view kWith = "(chat taken out of the report)";
-    // Where a line's level tag ("[info]") ends, npos when it does not start with one.
+    // Where a line's level tag ("[info]") ends, npos when it does not start with one. The time may go before it
+    // ("[2026-12-09 14:03:22.123] [info] ...").
     auto tag_end = [](std::string_view line) {
-        const std::size_t close = line.starts_with('[') ? line.find("] ") : std::string_view::npos;
-        if (close == std::string_view::npos || line.substr(1, close - 1).find_first_of("[] ") != std::string_view::npos)
+        std::size_t at = 0;
+        if (line.starts_with('[')) {
+            const std::size_t close = line.find("] ");
+            if (close != std::string_view::npos && close > 1 &&
+                line.substr(1, close - 1).find_first_not_of("0123456789-:. ") == std::string_view::npos)
+                at = close + 2;
+        }
+        const std::string_view rest = line.substr(at);
+        const std::size_t close = rest.starts_with('[') ? rest.find("] ") : std::string_view::npos;
+        if (close == std::string_view::npos || rest.substr(1, close - 1).find_first_of("[] ") != std::string_view::npos)
             return std::string_view::npos;
-        return close;
+        return at + close;
     };
     std::string out;
     out.reserve(text.size());

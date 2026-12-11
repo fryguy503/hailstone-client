@@ -510,6 +510,11 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s",
                                "A plugin is a program: the permissions limit what it does through Hailstone, not what "
                                "it can do on your computer. Install only plugins you trust.");
+        else if (o.kind == "hosted")
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s",
+                               "A hosted add-on is code its host plugin runs: it does what that plugin may do "
+                               "through Hailstone, and can do anything on your computer the plugin can. Install only "
+                               "add-ons you trust.");
         else if (o.kind == "tool")
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s",
                                "A tool is a program of its own: it runs on your computer with your rights, outside "
@@ -520,13 +525,17 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
                                "upscales through Hailstone, but it is a program and can do anything on your computer. "
                                "Install only upscalers you trust. Pick it under Options, Graphics, Upscaler; it starts "
                                "the next time the game does.");
+        if (!o.bundled.empty()) ImGui::TextWrapped("%s", o.bundled.c_str());
         if (o.older)
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "This is an older version than the one installed (%s): "
                                "installing it goes back to %s.", o.installed_version.c_str(), o.version.c_str());
         if (!o.blocked.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", o.blocked.c_str());
         ImGui::BeginDisabled(!o.blocked.empty());
-        if (ImGui::Button(o.older ? "Install the older version" : o.installed_version.empty() ? "Install"
-                                                                                               : "Install this version")) {
+        const std::string host_first = "Install " + o.host_first + " first";
+        if (ImGui::Button(!o.host_first.empty()         ? host_first.c_str()
+                          : o.older                     ? "Install the older version"
+                          : o.installed_version.empty() ? "Install"
+                                                        : "Install this version")) {
             action = LoginAction::AddonInstall;
             a.choice_on = o.older;
         }
@@ -619,7 +628,7 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
             const bool removal = !r.removal_reason.empty();
             const bool pending_removal = removal && !r.removal_kept;
             const std::string label = r.name + (r.version.empty() ? "" : " " + r.version) + "  (" +
-                                      (r.managed ? std::string("add-on") : r.kind) + ")" +
+                                      (r.managed && r.kind != "hosted" ? std::string("add-on") : r.kind) + ")" +
                                       (pending_removal ? "   Removal requested" : "");
             const ImGuiTreeNodeFlags row_flags = pending_removal ? ImGuiTreeNodeFlags_DefaultOpen : 0;
             const bool expanded = ImGui::TreeNodeEx("##row", row_flags, "%s", label.c_str());
@@ -657,7 +666,9 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
                             action = LoginAction::AddonEnabled;
                         }
                         ImGui::EndDisabled();
-                        ImGui::TextDisabled("Starts automatically when this server allows it.");
+                        ImGui::TextDisabled("%s", r.kind == "hosted"
+                                                      ? "Its plugin may load it when this server allows it."
+                                                      : "Starts automatically when this server allows it.");
                     }
                     bool on = r.auto_update;
                     if (ImGui::Checkbox("Update by itself", &on)) {

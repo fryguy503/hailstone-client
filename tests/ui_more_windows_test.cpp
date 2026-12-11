@@ -18,6 +18,7 @@
 #include "app/lua_ui_windows.h"
 #include "core/build_info.h"
 #include "core/config.h"
+#include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "game_files.h"
@@ -431,6 +432,89 @@ TEST_CASE("Layout copy: key bindings are optional, apply immediately, and save t
     CHECK_FALSE(actions->keymap().binding(left, 0).bound());
 }
 
+TEST_CASE("Layout copy: selected nameplates take effect immediately and persist for this character") {
+    GameDir game;
+    Harness t(game);
+    const auto world = t.dir / "characters" / "World";
+    const auto own = world / "Me";
+    const auto source_dir = world / "Other";
+    const auto empty_dir = world / "Unconfigured";
+    const auto defaults = t.dir / "defaults.ini";
+    const auto load = [](app::nameplates::Store& store, const fs::path& dir) {
+        store.open(dir);
+        core::file_writer().read([] {}).get();
+        store.poll();
+        REQUIRE(store.ready());
+    };
+    auto& destination = t.host.nameplate_settings;
+    load(destination, own);
+    REQUIRE(destination.apply("NAMEPLATES1\nenabled=false\nwidth=150"));
+    REQUIRE(destination.save_profile("Old profile", destination.profile_text()));
+    app::nameplates::Store source;
+    load(source, source_dir);
+    REQUIRE(source.apply("NAMEPLATES1\nenabled=true\nwidth=220"));
+    REQUIRE(source.save_profile("Copied profile", source.profile_text()));
+
+    fs::create_directories(empty_dir);
+    std::ofstream(own / "UI.ini") << "[InventoryWindow]\nXPos1024x768=10\n";
+    std::ofstream(source_dir / "UI.ini") << "[InventoryWindow]\nXPosWindowed=30\n";
+    std::ofstream(empty_dir / "UI.ini") << "[InventoryWindow]\nXPosWindowed=15\n";
+    std::ofstream(defaults) << "[InventoryWindow]\nXPos1024x768=4\n";
+    t.api->load_layout(defaults, own / "UI.ini", {});
+    // Loading the current layout can update its write time.
+    const auto now = fs::file_time_type::clock::now();
+    fs::last_write_time(own / "UI.ini", now - std::chrono::hours(2));
+    fs::last_write_time(empty_dir / "UI.ini", now - std::chrono::hours(1));
+
+    constexpr auto window = "LayoutCopyWindow";
+    constexpr auto box = "LC_CopyNameplatesCheckBox";
+    constexpr auto rows = "LC_LayoutsList";
+    const auto confirm = [&](bool yes) {
+        REQUIRE(t.api->click_child(window, "LC_CopyButton"));
+        REQUIRE(t.host.confirm);
+        auto done = std::move(t.host.confirm->done);
+        t.host.confirm.reset();
+        done(yes);
+    };
+
+    REQUIRE(t.api->activate_window(window, 0));
+    CHECK(t.api->child_state(window, box) == true);
+    CHECK(t.api->child_checked(window, box) == true);
+    t.api->show(window, false);
+    t.api->show(window, true);
+    CHECK(t.api->list_texts(window, rows) == std::vector<std::string>{"Other", "Unconfigured", "Me", "Defaults.ini"});
+    for (int row : {1, 2, 3}) {
+        REQUIRE(t.api->click_list(window, rows, row, 0));
+        CHECK(t.api->child_state(window, box) == false);
+        CHECK(t.api->child_checked(window, box) == false);
+    }
+    REQUIRE(t.api->click_list(window, rows, 0, 0));
+    CHECK(t.api->child_state(window, box) == true);
+    CHECK(t.api->child_checked(window, box) == false);
+    confirm(true);
+    CHECK_FALSE(destination.enabled());
+    REQUIRE(t.api->click_child(window, box));
+    confirm(false);
+    CHECK_FALSE(destination.enabled());
+    confirm(true);
+    CHECK(destination.enabled());
+    CHECK(destination.settings().number("width") == 220);
+    CHECK(destination.profiles().contains("Copied profile"));
+    CHECK_FALSE(destination.profiles().contains("Old profile"));
+    app::nameplates::Store reloaded;
+    load(reloaded, own);
+    CHECK(reloaded.enabled());
+    CHECK(reloaded.profile_text() == destination.profile_text());
+    CHECK(reloaded.profiles().contains("Copied profile"));
+
+    REQUIRE(core::file_writer().replace_now(source_dir / "nameplates.txt", "invalid"));
+    confirm(true);
+    const auto message = t.conn.poll_chat();
+    REQUIRE(message);
+    CHECK(message->text == "Could not copy saved nameplates from Other.");
+    CHECK(destination.profile_text() == reloaded.profile_text());
+}
+
 TEST_CASE("Load skin window: the user interfaces, the running one selected; Load runs /loadskin") {
     const GameDir* game = test::game_dir();
     if (!game) return;
@@ -536,6 +620,20 @@ TEST_CASE("Story window: a page's href links are followed, web links are not") {
     CHECK_FALSE(t.api->stml_link("StoryWnd", "Display", 27, "x")); // a WndNotify link: no handler
     CHECK(t.api->click_list("StoryWnd", "StoryList", 0, 0)); // the story again
     CHECK(t.api->child_text("StoryWnd", "Display") == guide);
+}
+
+// CStmlWnd (@0x884340) lays out a run of whitespace as one blank and none at a row's start: a page written with
+// blanks after its <br>s (a server's guide index) lines up behind its &nbsp;s.
+TEST_CASE("STML pages: whitespace collapsed as CStmlWnd lays it out") {
+    using app::collapse_stml_whitespace;
+    CHECK(collapse_stml_whitespace("Guides\r\n<br>\r\nAll   info.<br>    \r\n&nbsp;&nbsp;<a href=\"x.txt\">Bard</a><br>   \r\n"
+                                   "&nbsp;&nbsp;<a href=\"y.txt\">Monk</a><br>") ==
+          "Guides <br>All info.<br>&nbsp;&nbsp;<a href=\"x.txt\">Bard</a><br>&nbsp;&nbsp;<a href=\"y.txt\">Monk</a><br>");
+    CHECK(collapse_stml_whitespace("  \t lead") == "lead");                 // none at the text's start
+    CHECK(collapse_stml_whitespace("a <c \"#FF0000\"> b</c>") == "a <c \"#FF0000\">b</c>"); // a tag between: still one run
+    CHECK(collapse_stml_whitespace("<P>  x <BR/> y</p>  z") == "<P>x <BR/>y</p>z");
+    CHECK(collapse_stml_whitespace("<c\n\"#FF0000\">x</c>") == "<c \"#FF0000\">x</c>"); // new lines in a tag: blanks
+    CHECK(collapse_stml_whitespace("1 <  3   x") == "1 < 3 x");               // a "<" with no ">" is text
 }
 
 TEST_CASE("Server select (stock page): the worlds, Play, the last world's quick connect, Logout") {

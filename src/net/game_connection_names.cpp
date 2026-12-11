@@ -292,11 +292,17 @@ bool GameConnection::handle_race_change_packet(const AppPacket& p) {
             if (!result->race || result->race > std::numeric_limits<std::uint16_t>::max()) return true;
             race_change_.pending = false;
             close_race_change();
+            // Handle_RaceChangeResult @0x4ba750: race, deity and heritage go to the profile and the spawn, and
+            // bind point 0's zone becomes 202 (SetBindZoneID(0, 202); its coordinates are left). The starting
+            // city (+8) goes to a character field the client does not model yet (docs/unknowns.md).
             profile_->race = result->race;
             profile_->deity = result->deity;
+            profile_->drakkin_heritage = result->heritage;
+            if (!profile_->binds.empty()) profile_->binds[0].zone_id = 202;
             if (auto me = world_.spawns.find(world_.player_id); me != world_.spawns.end()) {
                 me->second.race = static_cast<std::uint16_t>(result->race);
                 me->second.deity = result->deity;
+                me->second.appearance.drakkin_heritage = result->heritage;
                 me->second.heights.height = -1.0f;
                 world_.set_heights(me->second, 0.0f, 1.0f);
                 me->second.actor_made = false;

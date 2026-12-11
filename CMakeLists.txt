@@ -157,6 +157,7 @@ add_library(hailstone_engine STATIC
   src/net/zone_guide_packets.cpp
   src/net/server_files_packets.cpp
   src/net/server_files.cpp
+  src/mq/buff_search.cpp
   src/mq/calc.cpp
   src/mq/tlo.cpp
   src/mq/tlo_game.cpp
@@ -404,6 +405,7 @@ add_library(hailstone_engine STATIC
   src/app/updater.cpp
   src/app/update_install.cpp
   src/app/addon_dependency_gate.cpp
+  src/app/addon_hosted.cpp
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
   src/app/addon_suggest.cpp
@@ -805,6 +807,10 @@ if(MSVC)
 else()
   set_source_files_properties(src/audio/codec_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
 endif()
+# The MQ TLO members outgrow MSVC's default object file (C1128, too many sections).
+if(MSVC)
+  set_source_files_properties(src/mq/tlo_game.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
 # The character rules reproduce the original's x87 rounding step by step (src/game/mechanics/fpu.h): no fused
 # multiply-adds there.
 if(NOT MSVC)
@@ -910,11 +916,13 @@ set(HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with popup slots after bulk buffer services")
 set(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with popup slots after spell ID services")
+set(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 "" CACHE STRING
+    "SHA-256 digests of released Windows x64 Bastion plugins with popup slots after UI refresh")
 set(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with the earlier world placement API")
 foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
-                                 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+                                 HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
   if("${${legacy_sdk_option}}" STREQUAL "")
     continue()
   endif()
@@ -1178,6 +1186,7 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the logi
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.txt)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md DESTINATION .)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/nameplate-manager.txt DESTINATION licenses)
+install(FILES "${dr_libs_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME dr_libs.txt)
 install(FILES "${ogg_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libogg.txt)
 install(FILES "${vorbis_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libvorbis.txt)
 if(HAILSTONE_MOLTENVK_DYLIB)
@@ -1465,6 +1474,12 @@ if(HAILSTONE_BUILD_TESTS)
     tests/ui_pack_windows2_test.cpp
     tests/ui_pack_windows3_test.cpp
     tests/ui_pack_windows4_test.cpp
+    tests/gamepad_buffs_test.cpp
+    tests/gamepad_books_test.cpp
+    tests/gamepad_quests_test.cpp
+    tests/gamepad_xt_hotbar_test.cpp
+    tests/gamepad_guild_misc_test.cpp
+    tests/gamepad_markets_test.cpp
     tests/aa_columns_ui_test.cpp
     tests/ui_pack_stale_state_test.cpp
     tests/net_session_test.cpp
@@ -1764,7 +1779,11 @@ if(HAILSTONE_BUILD_TESTS)
     tests/frame_gen_test.cpp
     tests/click_intent_test.cpp
     tests/iso_occlusion_test.cpp
+    tests/gamepad_advinv_test.cpp
     tests/gamepad_bindings_test.cpp
+    tests/gamepad_chat_test.cpp
+    tests/gamepad_options_test.cpp
+    tests/gamepad_alpha_test.cpp
     tests/anim_vectors_test.cpp
     tests/anim_layers_test.cpp
     tests/hit_by_spell_vectors_test.cpp
@@ -1800,6 +1819,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zoning_vectors_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
+    tests/gpu_limits_test.cpp
     tests/player_placement_test.cpp
     tests/step_landing_test.cpp
     tests/jump_hang_test.cpp
@@ -1851,6 +1871,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zone_models_test.cpp
     tests/addon_tool_test.cpp
     tests/addon_upscaler_test.cpp
+    tests/addon_hosted_test.cpp
   )
   target_include_directories(hailstone_tests PRIVATE tests sdk)
   add_dependencies(hailstone_tests hailstone_shared_cache_probe)

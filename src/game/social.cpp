@@ -95,7 +95,7 @@ WhoParse parse_who_args(const std::string& args, const WhoContext& ctx, const Eq
                         class_set = matched = true;
                     }
                 }
-                for (std::uint32_t c = 1; c <= 16 && !matched; ++c) {
+                for (std::uint32_t c = 1; c <= kExtraClassLast && !matched; ++c) { // and a server's new classes
                     if (auto n = class_name_override(c); n && iprefix(*n, w)) {
                         out.class_ = c;
                         class_set = matched = true;
@@ -279,8 +279,8 @@ std::vector<std::string> format_who_response(const net::WhoResponse& r, const Eq
             std::string klass;
             if (multiclass_masks && e.class_ != 0) {
                 std::vector<std::uint32_t> ids;
-                for (std::uint32_t c = 1; c <= 16; ++c)
-                    if (e.class_ & (1u << (c - 1))) ids.push_back(c);
+                for (std::uint32_t c = 1; c <= kExtraClassLast; ++c)
+                    if ((e.class_ & (1u << (c - 1))) && is_player_class(c)) ids.push_back(c);
                 klass = class_list_name(ids, ids.size() > 1);
             } else if (e.class_ != 0) {
                 klass = who_class_text(strings, static_cast<std::int32_t>(e.class_), static_cast<std::int32_t>(e.level));
@@ -289,7 +289,7 @@ std::vector<std::string> format_who_response(const net::WhoResponse& r, const Eq
                                   who_race_name(strings, e.race), e.guild, std::move(zone), std::move(pid),
                                   std::move(extra)};
             EqStrings::ArgumentSpan class_text{3};
-            const bool track_class = class_spans && !multiclass_masks && e.class_ >= 1 && e.class_ <= 16;
+            const bool track_class = class_spans && !multiclass_masks && is_player_class(e.class_);
             auto line = strings.format(e.format, args, track_class ? &class_text : nullptr);
             if (class_text.offset != std::string::npos)
                 add_line(std::move(line), WhoClassSpan{e.class_, class_text.offset, class_text.length});

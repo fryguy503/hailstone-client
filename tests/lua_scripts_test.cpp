@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==20)
+assert(API.version.major==1 and API.version.minor==22)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -1703,9 +1703,9 @@ return true
     }
 }
 
-// The tracker reads the same task snapshot as the journal without consulting TaskWnd's visibility or selection.
+// The tracker reads tasks and achievements independently of either browser's visibility or selection.
 // Keep its interaction checks separate from the shared HUD's placement, lock and resize checks above.
-TEST_CASE("UI quest tracker: independent tracked objectives and journal links") {
+TEST_CASE("UI objectives tracker: tracked quests and achievements with independent browser links") {
     if (!fs::exists(ui_dir() / "modern" / "questtracker.lua")) return;
     auto fails = run_modern(R"lua(
 local base = ...
@@ -1715,6 +1715,15 @@ local real_dofile = dofile
 local texts, buttons, window, opts, pending = {}, {}, nil, nil, nil
 local cx, cy, calls, opened, journal = 0, 0, 0, nil, nil
 local inGame, openAllowed = true, true
+local achievementReads, achievementRevision, openedAchievement = 0, "10", nil
+local achievementRow = {
+  id = 20, catalog_token = "18446744073709551615", definition_index = 3,
+  name = "Explorer", status = "Open", done = 2, total = 5, objective_total = 6,
+  objectives = {
+    { text = "Explore the ruins", count = "2", goal = "7" },
+    { text = "Explore the caves" },
+  },
+}
 local snapshot = {
   { id = 10, type = 2, title = "First quest", duration = 600, left = 128, done = 1, total = 6, objectives = {
     { hidden = true, text = "Hidden secret" },
@@ -1733,6 +1742,12 @@ hs.TasksRevision = function() return frame, 0 end -- a new revision every frame:
 hs.WindowShown = function() error("the tracker must not inspect TaskWnd") end
 hs.ReplaceWindow = hs.WindowShown
 hs.OpenTask = function(id) opened = id return openAllowed end
+hs.AchievementTracked = function(ids, revision)
+  achievementReads = achievementReads + 1
+  assert(#ids == 1 and ids[1] == 20, "the tracker requests pinned achievement IDs only")
+  return achievementRevision, revision ~= achievementRevision and {achievementRow} or nil
+end
+hs.AchievementOpen = function(token, index) openedAchievement = {token, index} return true end
 hs.ShowWindow = function(name, shown) journal = { name, shown } end
 ui.window = function(name, fn) assert(name == "Quest Tracker") window = fn end
 ui.GetWindowPos = function() return 0, 0 end
@@ -1770,10 +1785,11 @@ local function draw(click)
   return texts
 end
 draw()
-assert(next(texts) == nil, "an empty tracker is not shown by default")
+assert(next(texts) == nil and achievementReads == 0, "an empty tracker is not shown or polled by default")
 Q.setTrackerVisible(true)
 draw()
-assert(texts["No tracked quests. Use Track in the Quest Journal to add one."], "explicitly showing an empty tracker offers help")
+local emptyHelp = "No tracked objectives. Use Track in the Quest Journal or Achievements to add one."
+assert(texts[emptyHelp], "explicitly showing an empty tracker offers help")
 Q.setTrackerVisible(false)
 Q.setTracked(10, true)
 Q.setTracked(20, true)
@@ -1834,13 +1850,47 @@ assert(not texts["First known"] and texts["Fourth known"], "progress changes ref
 Q.setTracked(10, false)
 draw()
 assert(not texts["First quest"] and texts["Another quest"], "untracking removes only that quest")
+local quests = snapshot
 snapshot = {}
 draw()
-assert(texts["No tracked quests. Use Track in the Quest Journal to add one."], "stale watch flags do not create stale tasks")
+assert(texts[emptyHelp] and achievementReads == 0, "stale quest flags do not create stale tasks or read achievements")
+ui.SetSetting("achievements.tracked", "20")
+draw()
+assert(texts["Objectives (1)"] and texts.Achievements and texts.Explorer and not texts.Quests,
+  "tracking an achievement alone opens the Objectives HUD")
+assert(texts["Explore the ruins"] and texts["2/7"] and texts["Explore the caves"] and texts["2/5"],
+  "achievement progress contains only the received counts and objectives")
+snapshot = quests
+draw()
+assert(texts["Objectives (2)"] and texts.Quests and texts.Achievements and texts["Another quest"] and texts.Explorer,
+  "one HUD groups both kinds of objectives even when they share an ID")
+draw("##achievement20")
+assert(openedAchievement[1] == achievementRow.catalog_token and openedAchievement[2] == 3 and opened == 10,
+  "the title opens that achievement by current catalog token and definition index")
+openedAchievement = nil
+draw("##allachievement20")
+assert(openedAchievement[1] == achievementRow.catalog_token and openedAchievement[2] == 3,
+  "the All objectives link opens the same achievement")
+draw("##manageachievements")
+assert(journal[1] == "AchievementsWnd" and journal[2] == true, "the HUD can restore the Achievements window")
+draw("##collapseachievement20")
+draw()
+assert(not texts["Explore the ruins"] and texts["Other objective"], "collapsing an achievement does not collapse a quest")
+draw("##collapseachievement20")
+achievementRevision = "11"
+achievementRow.objectives = {{ text = "Explore the ruins", count = "4", goal = "7" }}
+draw()
+assert(texts["4/7"] and not texts["2/7"], "server progress refreshes the achievement's count")
+achievementRevision = "12"
+achievementRow.status = "Completed"
+draw()
+assert(not texts.Explorer and texts["Another quest"] and (settings["achievements.tracked"] or "") == "",
+  "server-confirmed completion drops the achievement pin without affecting quests")
 local prior = calls
+local priorAchievement = achievementReads
 inGame = false
 draw()
-assert(calls == prior and next(texts) == nil, "no tracker outside the game")
+assert(calls == prior and achievementReads == priorAchievement and next(texts) == nil, "no tracker outside the game")
 return {}
 )lua");
     CHECK_MESSAGE(fails.empty(), (fails.empty() ? "" : fails.front()));

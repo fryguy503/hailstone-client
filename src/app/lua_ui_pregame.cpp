@@ -298,6 +298,8 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         emit_strings(o, "caps", of.caps);
         emit_strings(o, "needs", of.needs);
         o.str("neededBy", of.needed_by);
+        o.str("hostFirst", of.host_first);
+        o.str("bundled", of.bundled);
         o.boolean("neededByServer", of.needed_by_server);
         o.close("offer");
     }
@@ -617,7 +619,9 @@ void emit_login(Out& o, const ui::LoginView& v) {
 //     offer {name, kind, version, author, description, source, page, notes, key
 //     (the signing key's start, "" unsigned), installedVersion, blocked (why not, "" it can), caps (in words),
 //     needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none;
-//     with neededByServer, the server Find servers added, which requires it)},
+//     with neededByServer, the server Find servers added, which requires it), hostFirst (a hosted add-on's host,
+//     whose card addonInstall opens first and then this one again; "" none), bundled (a plugin's code of its own
+//     besides its library, a sentence; "" none)},
 //     rows {name, kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
 //     description, state, stateText, newVersion, removalReason ("" when absent), removalKept (the player kept this
 //     add-on on this request), caps, newCaps, modified, note, autoUpdate, signed, canUpdate,

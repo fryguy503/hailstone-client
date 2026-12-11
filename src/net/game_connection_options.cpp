@@ -105,7 +105,7 @@ bool GameConnection::option_command(std::string_view h, const std::string& args)
     if (h == "Cmd_trackfilter" || h == "Cmd_tracksort") {
         // Rangers only (13155); nothing without the character (no local PcClient).
         if (!profile_) return true;
-        if (profile_->class_ != 4) return system(game::kStrRangersOnly), true;
+        if (rules_class() != 4) return system(game::kStrRangersOnly), true;
         auto eqstr = [this](std::uint32_t id) { return word(strings_, id); };
         if (h == "Cmd_trackfilter") {
             // Cmd_trackfilter @0x4f4cd0: one con colour's bit toggled (not saved), "You will (NOT) see %1 NPCs when

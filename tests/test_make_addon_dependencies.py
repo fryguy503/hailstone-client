@@ -44,7 +44,7 @@ class DependencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result, _ = make(tmp, "--requires", "x", kind="tool")
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("only for scripts and plugins", result.stderr)
+            self.assertIn("only for scripts, plugins and hosted add-ons", result.stderr)
 
 
 if __name__ == "__main__":

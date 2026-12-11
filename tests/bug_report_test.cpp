@@ -298,6 +298,13 @@ TEST_CASE("bug report: chat lines' words taken out of the logs and the crash rep
           "[info] chat: (chat taken out of the report)\n[info] zone in\nfour\n");
     CHECK(app::redact_chat("what: signal 11\nlast log lines:\n[info] chat: a\nb") ==
           "what: signal 11\nlast log lines:\n[info] chat: (chat taken out of the report)\n");
+    // The time before the level's tag (core/log.h).
+    CHECK(app::redact_chat("[2026-12-09 14:03:22.123] [info] chat: Soandso tells you, 'secret'\nmore\n"
+                           "[2026-12-09 14:03:22.124] [info] zone in\n") ==
+          "[2026-12-09 14:03:22.123] [info] chat: (chat taken out of the report)\n"
+          "[2026-12-09 14:03:22.124] [info] zone in\n");
+    CHECK(app::redact_chat("[2026-12-09 14:03:22.123] [info] loaded [x] chat: y\n") ==
+          "[2026-12-09 14:03:22.123] [info] loaded [x] chat: y\n");
 
     // A crash report's stack after its last log lines is never a chat line's continuation, even when the newest
     // log line was chat (redact_crash_report).

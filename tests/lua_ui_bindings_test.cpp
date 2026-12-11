@@ -101,7 +101,7 @@ TEST_CASE("EQ menu: only the rows this client runs") {
         "0^2\n"
         "0^1^2^Options^TOGGLE_OPTIONSWIN\n"
         "0^1^0^Camp & Quit^CAMP\n";
-    // The pack draws these windows (the classic pack draws them all; the gamepad pack has no aura window).
+    // The pack draws these windows (a pack that draws them all; below, one without the aura window).
     std::set<std::string, std::less<>> drawn = {"AlarmWnd", "AuraWindow", "TaskWnd", "MailWindow", "AlertHistoryWnd"};
     auto replaces = [&](std::string_view screen) { return drawn.count(screen) > 0; };
     auto offered = [&](int c) { return app::menu_command_offered(c, replaces); };
@@ -115,7 +115,7 @@ TEST_CASE("EQ menu: only the rows this client runs") {
     CHECK(menu.row_texts(3) == std::vector<std::string>{"Auras"});
     CHECK(menu.row_texts(4) == std::vector<std::string>{"Quest Journal"});
 
-    // Without the aura window (the gamepad pack) its row goes; the actions, options, skills ... keys always work.
+    // Without the aura window (a pack that lacks it) its row goes; the actions, options, skills ... keys always work.
     drawn.erase("AuraWindow");
     app::CascadeMenu pad;
     pad.load_text(text, 0xffffffffu, 0, offered);

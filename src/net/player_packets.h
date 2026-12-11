@@ -67,8 +67,10 @@ inline constexpr std::uint16_t kOpRaceChangeOpen = 0x2105;
 inline constexpr std::uint16_t kOpRaceChangeReminder = 0x19e9;
 inline constexpr std::uint16_t kOpRaceChangeConfirm = 0x6995;
 
+// Handle_RaceChangeResult @0x4ba750 reads 16 bytes: race (0xffffffff = refused), deity, starting city, Drakkin
+// heritage.
 struct RaceChangeResult {
-    std::uint32_t race = 0, deity = 0, city = 0;
+    std::uint32_t race = 0, deity = 0, city = 0, heritage = 0;
     bool refused = false;
 };
 std::optional<RaceChangeResult> decode_race_change_result(const AppPacket& p);

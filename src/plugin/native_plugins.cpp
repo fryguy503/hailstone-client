@@ -94,7 +94,7 @@ static_assert(sizeof(void*) != 8 || (sizeof(HailstoneUiContribution) == 56 && of
 
 #if defined(HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256) || \
     defined(HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256) || \
-    defined(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+    defined(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256)
 // Published preview binaries appended different extensions to canonical SDK prefixes.
 // Matched binaries read the frozen view using their own C ABI table type.
 template <typename Legacy>
@@ -122,6 +122,7 @@ using LegacyPopupBeforeNameplates = LegacyPopupHostApi<offsetof(PluginHostApi, n
 using LegacyPopupAfterUi = LegacyPopupHostApi<offsetof(PluginHostApi, get_spells_by_name_data_bulk)>;
 using LegacyPopupAfterBulk = LegacyPopupHostApi<offsetof(PluginHostApi, spell_id_limit)>;
 using LegacyPopupAfterSpellIds = LegacyPopupHostApi<offsetof(PluginHostApi, command_exists)>;
+using LegacyPopupAfterRefresh = LegacyPopupHostApi<offsetof(PluginHostApi, register_class)>;
 
 struct LegacyPlacementAfterSpellIds {
     alignas(PluginHostApi) std::array<std::byte, offsetof(PluginHostApi, command_exists)> prefix;
@@ -152,6 +153,12 @@ static_assert(offsetof(LegacyPopupAfterBulk, get_large_dialog) == 944 &&
               offsetof(LegacyPopupAfterBulk, answer_large_dialog) == 952 && sizeof(LegacyPopupAfterBulk) == 960);
 static_assert(offsetof(LegacyPopupAfterSpellIds, get_large_dialog) == 960 &&
               offsetof(LegacyPopupAfterSpellIds, answer_large_dialog) == 968 && sizeof(LegacyPopupAfterSpellIds) == 976);
+static_assert(offsetof(PluginHostApi, register_class) == 1056 &&
+              offsetof(PluginHostApi, hosted_addon_status) == 1064 &&
+              offsetof(PluginHostApi, hosted_addon_running) == 1072);
+static_assert(offsetof(LegacyPopupAfterRefresh, get_large_dialog) == 1056 &&
+              offsetof(LegacyPopupAfterRefresh, answer_large_dialog) == 1064 &&
+              sizeof(LegacyPopupAfterRefresh) == 1072);
 static_assert(offsetof(LegacyPlacementAfterSpellIds, world_placement_start) == 960 &&
               offsetof(LegacyPlacementAfterSpellIds, world_placement_get) == 968 &&
               offsetof(LegacyPlacementAfterSpellIds, world_placement_cancel) == 976 &&
@@ -365,9 +372,10 @@ struct Loaded {
     PluginHostApi table{};
 #if defined(HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256) || \
     defined(HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256) || \
-    defined(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+    defined(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256)
     std::variant<std::monostate, LegacyPopupBeforeNameplates, LegacyPopupAfterUi, LegacyPopupAfterBulk,
-                 LegacyPopupAfterSpellIds, LegacyPlacementAfterSpellIds> legacy_table;
+                 LegacyPopupAfterSpellIds, LegacyPopupAfterRefresh,
+                 LegacyPlacementAfterSpellIds> legacy_table;
 #endif
     Hooks::Owner owner = 0;
     const char* imgui_section = nullptr; // "Plugin <name> imgui" (core/frame_sections.h), with its imgui hooks' time
@@ -446,9 +454,11 @@ struct Loaded {
     bool map_policy_running = false; // get_map_policy cannot recursively invoke its caller's policy hook
     std::uint64_t policy_generation = core::next_process_identity(), map_content_revision = 0;
     std::uint64_t lifecycle_generation = core::next_process_identity();
-    // Owns the class names it set (set_class_name; game/eq_names.h), taken back with its `extend` or its unload.
+    // Owns the class names and new classes it set (set_class_name, register_class; game/eq_names.h), taken back with
+    // its `extend` or its unload.
     std::uint64_t class_names_owner = core::next_process_identity();
     bool class_name_refused = false; // said once that set_class_name was refused
+    bool class_refused = false;      // said once that register_class was refused
 
     // Its TCP connections (tcp_open ...), closed with it.
     struct Tcp {
@@ -1087,6 +1097,37 @@ int h_request_ui_refresh(void* h, std::uint32_t delay_ms) {
     return 1;
 }
 
+// A hosted add-on's slot or name from a plugin: 1 to 32 bytes (addon_name_ok), else empty.
+std::string_view hosted_word(const char* s) {
+    if (!s) return {};
+    std::size_t len = 0;
+    while (len <= 32 && s[len] != '\0') ++len;
+    return len == 0 || len > 32 ? std::string_view{} : std::string_view(s, len);
+}
+
+int h_hosted_addon_status(void* h, const char* slot, const char* name, char* why, std::size_t why_size) {
+    const Loaded& l = Loaded::of(h);
+    const std::string_view s = hosted_word(slot), n = hosted_word(name);
+    if (s.empty() || n.empty()) return -1;
+    if (why && why_size > 0) why[0] = '\0';
+    if (!l.host->env.hosted_status) return HAILSTONE_HOSTED_NOT_MANAGED;
+    std::string reason;
+    const int state = l.host->env.hosted_status(l.name, s, n, reason);
+    if (state == HAILSTONE_HOSTED_MUST_NOT_LOAD && why && why_size > 0) {
+        const std::size_t len = std::min(reason.size(), why_size - 1);
+        std::memcpy(why, reason.data(), len);
+        why[len] = '\0';
+    }
+    return state;
+}
+
+int h_hosted_addon_running(void* h, const char* slot, const char* name, int running) {
+    const Loaded& l = Loaded::of(h);
+    const std::string_view s = hosted_word(slot), n = hosted_word(name);
+    if (s.empty() || n.empty() || !l.host->env.hosted_running) return 0;
+    return l.host->env.hosted_running(l.name, s, n, running != 0) ? 1 : 0;
+}
+
 int h_addon_version(void* h, const char* name, char* out, std::size_t out_size) {
     const Loaded& l = Loaded::of(h);
     if (!name || !l.host->env.addon_version) return 0;
@@ -1337,6 +1378,20 @@ void h_set_class_name(void* h, std::uint32_t class_id, const char* name, const c
         log::warn("plugin {}: set_class_name({}) refused: a player class is 1-16, a name at most {} bytes and a short "
                   "name at most {}, without control characters", l.name, class_id, game::kClassNameMax,
                   game::kClassShortNameMax);
+}
+
+int h_register_class(void* h, std::uint32_t class_id, const char* name, const char* short_name,
+                     std::uint32_t like_class) {
+    Loaded& l = Loaded::of(h);
+    if (!may_extend(l, "register_class")) return 0;
+    const std::string_view n = name ? name : "", s = short_name ? short_name : "";
+    if (game::register_extra_class(l.class_names_owner, class_id, n, s, like_class)) return 1;
+    if (!std::exchange(l.class_refused, true))
+        log::warn("plugin {}: register_class({}) refused: a new class is {}-{} and like a stock class 1-{}, its name 1 "
+                  "to {} bytes and its short name at most {}, without control characters", l.name, class_id,
+                  game::kExtraClassFirst, game::kExtraClassLast, game::kStockPlayerClasses, game::kClassNameMax,
+                  game::kClassShortNameMax);
+    return 0;
 }
 
 void h_set_character_classes(void* h, const char* name, std::uint32_t mask) {
@@ -3848,6 +3903,7 @@ void discard(NativePlugins::Impl& m, std::unique_ptr<Loaded> l, bool shutdown) {
     m.world_placement.retire(l->owner);
     std::erase(m.world_owners, l->owner);
     if (shutdown && l->shutdown) guarded(*l, "ShutdownPlugin", [&] { l->shutdown(); });
+    if (m.env.unloaded) m.env.unloaded(l->name);
     if (l->tlo_caller) l->tlo_caller->revoke();
     m.env.hooks->remove(l->owner);
     if (m.env.web) m.env.web->close_owner(web_owner(*l));
@@ -4086,6 +4142,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.measure_binary = main_only<h_measure_binary>;
     p.table.get_map_policy = main_only<h_get_map_policy>;
     p.table.set_class_name = main_only<h_set_class_name>;
+    p.table.register_class = main_only<h_register_class>;
     p.table.nameplate_register = main_only<h_nameplate_register>;
     p.table.nameplate_unregister = main_only<h_nameplate_unregister>;
     p.table.nameplate_submit = main_only<h_nameplate_submit>;
@@ -4111,6 +4168,8 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.addon_version = main_only<h_addon_version>;
     p.table.frame_section = main_only<h_frame_section>;
     p.table.request_ui_refresh = main_only<h_request_ui_refresh>;
+    p.table.hosted_addon_status = main_only_or<h_hosted_addon_status, -1>; // off the thread "bad call", not "by hand"
+    p.table.hosted_addon_running = main_only<h_hosted_addon_running>;
     p.table.get_large_dialog = main_only<h_get_large_dialog>;
     p.table.answer_large_dialog = main_only<h_answer_large_dialog>;
     Hooks& hooks = *m.env.hooks;
@@ -4212,6 +4271,11 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
 #ifdef HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
     if (got == 4 && contains_legacy_digest(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256, hash)) {
         host_table = p.legacy_table.emplace<LegacyPopupAfterSpellIds>().populate(p.table, got);
+    }
+#endif
+#ifdef HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256
+    if (got == 4 && contains_legacy_digest(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256, hash)) {
+        host_table = p.legacy_table.emplace<LegacyPopupAfterRefresh>().populate(p.table, got);
     }
 #endif
 #ifdef HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256

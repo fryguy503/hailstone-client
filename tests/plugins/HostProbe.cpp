@@ -32,6 +32,8 @@
 //   /probecommand <name>  command_exists with the rest of the line as it is, when the host table has it
 //   /probescriptsdir  get_scripts_config_dir, when the host table has it
 //   /probeaddon <name>  addon_version for that name into 4 bytes and into 64, when the host table has it
+//   /probehosted <slot> <name>  hosted_addon_status into a 64-byte reason, and with a null slot
+//   /probehostedrun <slot> <name> <0|1>  hosted_addon_running
 //   /probespellsbyname [n] name  get_spells_by_name_data_bulk for that name the same way, printed as /probespells
 //   does
 //   /probedecal  what its world_frame hook saw (frames, the DECALS bit, the submit_decal callback, the decal it
@@ -110,8 +112,14 @@ static_assert(offsetof(PluginHostApi, frame_section) ==
               offsetof(PluginHostApi, addon_version) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, request_ui_refresh) ==
               offsetof(PluginHostApi, frame_section) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+static_assert(offsetof(PluginHostApi, register_class) ==
               offsetof(PluginHostApi, request_ui_refresh) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, hosted_addon_status) ==
+              offsetof(PluginHostApi, register_class) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, hosted_addon_running) ==
+              offsetof(PluginHostApi, hosted_addon_status) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+              offsetof(PluginHostApi, hosted_addon_running) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
               offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);
@@ -1080,6 +1088,45 @@ void probe_addon(void*, const char* line) {
     WriteChatf("[Probe] addon %d '%s' %d '%s' null %d", a, a ? small : "", b, b ? big : "", null_name);
 }
 
+// The words of a command line, split at spaces.
+std::vector<std::string> probe_words(const char* line) {
+    std::vector<std::string> out;
+    std::string word;
+    for (const char* c = line ? line : ""; ; ++c) {
+        if (*c == ' ' || *c == '\0') {
+            if (!word.empty()) out.push_back(word);
+            word.clear();
+            if (*c == '\0') break;
+        } else {
+            word += *c;
+        }
+    }
+    return out;
+}
+
+void probe_hosted(void*, const char* line) {
+    if (!HAILSTONE_HOST_HAS(host, hosted_addon_status)) {
+        WriteChatf("[Probe] hosted: not in this client");
+        return;
+    }
+    const std::vector<std::string> w = probe_words(line);
+    if (w.size() != 2) return;
+    char why[64] = "x";
+    const int state = host->hosted_addon_status(host->host, w[0].c_str(), w[1].c_str(), why, sizeof why);
+    const int null_slot = host->hosted_addon_status(host->host, nullptr, w[1].c_str(), nullptr, 0);
+    WriteChatf("[Probe] hosted %d '%s' null %d", state, why, null_slot);
+}
+
+void probe_hosted_run(void*, const char* line) {
+    if (!HAILSTONE_HOST_HAS(host, hosted_addon_running)) {
+        WriteChatf("[Probe] hosted run: not in this client");
+        return;
+    }
+    const std::vector<std::string> w = probe_words(line);
+    if (w.size() != 3) return;
+    WriteChatf("[Probe] hosted run %d", host->hosted_addon_running(host->host, w[0].c_str(), w[1].c_str(), w[2] == "1"));
+}
+
 // /probelendinner: run by /probelend nested through do_command, a callback inside a host call the client's thread
 // makes while this plugin lends: lend_thread refuses there (a lent thread could not call the host until it returns).
 int g_inner_lend = -1;
@@ -1484,6 +1531,8 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probecommand", probe_command, nullptr);
     AddCommand("/probescriptsdir", probe_scripts_dir, nullptr);
     AddCommand("/probeaddon", probe_addon, nullptr);
+    AddCommand("/probehosted", probe_hosted, nullptr);
+    AddCommand("/probehostedrun", probe_hosted_run, nullptr);
     AddCommand("/probelend", probe_lend, nullptr);
     AddCommand("/probelendafter", probe_lend_after, nullptr);
     AddCommand("/probelendinner", probe_lend_inner, nullptr);

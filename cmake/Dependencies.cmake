@@ -151,7 +151,7 @@ target_link_libraries(imgui PUBLIC SDL3::SDL3 Vulkan::Headers volk::volk_headers
 # Single headers: populated only, never added as subprojects.
 FetchContent_Declare(dr_libs
   GIT_REPOSITORY https://github.com/mackron/dr_libs.git
-  GIT_TAG fa931f3285ced10ace628f7f1ac951e1951e7ea6 # wav-0.14.5
+  GIT_TAG 35b5c392cc15456736c440a68dbe073178bbffe0 # wav-0.14.6 (with mp3-0.7.4)
   SOURCE_SUBDIR hailstone-headers-only
   SYSTEM)
 FetchContent_MakeAvailable(dr_libs)
@@ -217,6 +217,12 @@ set_target_properties(hailstone_vorbis PROPERTIES LINKER_LANGUAGE C POSITION_IND
 target_compile_options(hailstone_vorbis PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
 if(NOT WIN32)
   target_link_libraries(hailstone_vorbis PRIVATE m)
+endif()
+# sharedbook.c builds its lookup hints with an int shifted into the sign bit (16 << 27 in vorbis_book_init_decode), which
+# is undefined in C but gives the intended bits on every target we build; the sanitizer build stops on the first
+# report, so that check is off for the vorbis sources only.
+if(HAILSTONE_SANITIZE AND NOT MSVC)
+  target_compile_options(hailstone_vorbis PRIVATE -fno-sanitize=shift-base)
 endif()
 
 # cgltf (MIT): binary glTF reading for replacement models (src/assets/gltf_mesh.cpp, docs/graphics.md "Model

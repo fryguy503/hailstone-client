@@ -10,8 +10,9 @@ namespace hailstone::app {
 void AddonDependencyGate::set_installed(const std::vector<InstalledAddon>& addons) {
     entries_.clear();
     for (const auto& a : addons) {
-        // Tools, upscalers and UI packs neither run as scripts or plugins nor name dependencies.
-        if (a.kind != AddonKind::Script && a.kind != AddonKind::Plugin) continue;
+        // Tools, upscalers and UI packs neither run as scripts or plugins nor name dependencies. A hosted add-on runs in
+        // its host (app/addon_hosted.h), which asks unmet_now before loading it; it never waits here.
+        if (a.kind != AddonKind::Script && a.kind != AddonKind::Plugin && a.kind != AddonKind::Hosted) continue;
         Entry e;
         e.name = a.name;
         e.version_text = a.version;
@@ -66,6 +67,12 @@ std::string AddonDependencyGate::blocked(std::string_view name, const Running& r
         if (fresh) *fresh = true;
     }
     return why;
+}
+
+std::string AddonDependencyGate::unmet_now(std::string_view name, const Running& running) const {
+    const Entry* e = find(name);
+    const auto problem = e ? unmet(*e, running) : std::nullopt;
+    return problem ? addon_unmet_text(problem->dependency, problem->problem) : std::string();
 }
 
 bool AddonDependencyGate::ready(const Running& running) {

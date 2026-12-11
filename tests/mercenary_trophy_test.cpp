@@ -103,7 +103,34 @@ TEST_CASE("mercenary notices and transfers use the current recipient and echo an
     auto result = offer;
     result.opcode = net::kOpMercOfferReply;
     rig.server.zone.send_reliable(result);
-    REQUIRE(rig.until([&] { return has_line(rig.chat(), "Mercenary ownership transferred."); }));
+    REQUIRE(rig.until([&] { return has_line(rig.chat(), "Your mercenary has been transferred to Gennro!"); }));
+
+    // Merc_HandleTransferResult's order (the jump table at 0x565718); the recipient by name, "your target" when
+    // its spawn is unknown, and result 7 with no name.
+    auto outcome = [&](std::uint32_t code, std::uint32_t recipient) {
+        net::AppPacket r = merc_offer(me, recipient);
+        r.opcode = net::kOpMercOfferReply;
+        r.data[24] = static_cast<std::byte>(code);
+        rig.server.zone.send_reliable(r);
+    };
+    outcome(2, sender);
+    REQUIRE(rig.until([&] {
+        return has_line(rig.chat(), "MercenaryOwner must be in your group to perform a mercenary transfer!");
+    }));
+    outcome(3, sender);
+    REQUIRE(rig.until([&] {
+        return has_line(rig.chat(),
+                        "You can not transfer a mercenary to MercenaryOwner, because they already have the maximum number!");
+    }));
+    outcome(5, 9999);
+    REQUIRE(rig.until([&] {
+        return has_line(rig.chat(),
+                        "You can not transfer a mercenary to your target, because they do not meet the requirements!");
+    }));
+    outcome(7, sender);
+    REQUIRE(rig.until([&] {
+        return has_line(rig.chat(), "You can not transfer a mercenary until both parties are in fast regeneration mode.");
+    }));
 
     rig.server.zone.send_reliable(offer);
     REQUIRE(rig.until([&] { return c.confirmation().has_value(); }));

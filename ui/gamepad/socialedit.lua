@@ -6,7 +6,10 @@
 -- line's field holds its command, its caption says what the command is, and "Wait after" picks its /pause; More
 -- picks the cooldown (/timer), copies or pastes share text (a pasted Lua social goes to the Lua editor unsaved) and
 -- edits the social as Lua (saved first, its lines as mq.cmd calls); Test saves and presses it (Stop while it runs);
--- Hot bar saves it and picks the slot to put it on (lib/assign.lua).
+-- Hot bar saves it and picks the slot to put it on (lib/assign.lua). X / Y move the focused line up / down. While a
+-- line is typed, the game's slash commands that start with the word typed are keys under the keyboard (A types the
+-- rest of the command; hs.SlashCommands, as Modern's Tab completion and list). More also has the Examples (a
+-- ready-made social: the name and lines replaced).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -22,6 +25,44 @@ local wasShown = false
 local message, messageAt = "", -100
 local function say(text) message, messageAt = text, ui.GetTime() end
 local function setLine(i, text) API.windows.SetText(WIN, "SEW_Line" .. (i - 1) .. "Input", text:sub(1, 255)) end
+local LINE_IDS = {}
+for i = 1, 5 do LINE_IDS[i] = "SEW_Line" .. (i - 1) .. "Input" end
+
+-- Ready-made socials (as the Modern pack's Examples): the label, the name, the lines.
+local EXAMPLES = {
+  { "Assist and attack", "Assist", { "/assist", "/attack on" } },
+  { "Pet attack (my target)", "Pet Attack", { "/pet attack" } },
+  { "Assist, pet and me", "Engage", { "/assist", "/pause 5, /pet attack", "/attack on" } },
+  { "Sit and tell the group", "Med", { "/sit", "/g Medding, back soon" } },
+  { "Stop fighting", "Back Off", { "/attack off", "/pet back off" } },
+  { "Camp out", "Camp", { "/sit", "/camp" } },
+}
+local EXAMPLE_NAMES = {}
+for i, e in ipairs(EXAMPLES) do EXAMPLE_NAMES[i] = e[1] end
+
+-- The slash commands the word being typed on the keys may become, as the keyboard's extra keys: { command, the rest
+-- to type }. Asked again only when the word changes (at most SUGGESTED).
+local SUGGESTED = 6
+local suggest = { word = nil, keys = {} }
+local function suggestions(text)
+  local word = text:match("^%s*(/%S*)$")
+  if not word or word == "/" then return nil end
+  if suggest.word ~= word then
+    suggest.word = word
+    local keys, n = suggest.keys, 0
+    for k = #keys, 1, -1 do keys[k] = nil end
+    for _, cmd in ipairs(API.socials.SlashCommands(word) or {}) do
+      if #cmd > #word and cmd:sub(1, #word):lower() == word:lower() then
+        n = n + 1
+        keys[n] = { cmd, cmd:sub(#word + 1) .. " " }
+        if n == SUGGESTED then break end
+      end
+    end
+  end
+  return #suggest.keys > 0 and suggest.keys or nil
+end
+local lineEdit = false -- whether the keyboard is up for a line (its keys are the suggestions)
+local focusedLine = nil -- the line whose field had the pad's focus last frame (X / Y move it)
 
 -- The waits a line may have (/pause, in tenths of a second) and the cooldowns (/timer), as pickers.
 local WAITS = { 0, 5, 10, 15, 20, 30, 50, 100, 200, 300, 600 }
@@ -67,8 +108,12 @@ ui.window("Edit Social", function()
   T.frame()
   local appearing = not wasShown
   wasShown = true
+  if st.kb.open and st.edit and lineEdit then st.edit.keys = suggestions(st.kb.text) end
+  if not st.kb.open then lineEdit = false end
+  local hints = focusedLine and { { "a", "Edit" }, { "x", "Move up" }, { "y", "Move down" }, { "b", "Close" } }
+    or { { "a", "Edit" }, { "b", "Close" } }
   if W.begin("Edit Social", { w = 1400, h = 1000, title = "Edit Social", subtitle = "A hot button that types its lines",
-        hints = CH.hints(st, { { "a", "Edit" }, { "b", "Close" } }) }) then
+        hints = CH.hints(st, hints) }) then
     local x0, y0, x1, y1, cw = W.area()
     local wx, wy = ui.GetWindowPos()
     if not CH.modal(st, x0, y0, x1, y1) then
@@ -111,15 +156,28 @@ ui.window("Edit Social", function()
       ly = ly + th + T.px(6)
       local lh = T.px(70)
       local waitW = T.px(210)
+      local nowFocused = nil
       for i = 1, 5 do
         local id = "SEW_Line" .. (i - 1) .. "Input"
         local p = SL.Parts(lines[i])
         local rowY = ly + (i - 1) * (lh + T.px(8))
         ui.SetCursorPos(x0 - wx, rowY - wy)
         local prefixLen = #SL.Compose(p.timer, p.pause, "x") - 1
-        CH.edit(st, WIN .. id, "Line " .. i .. what(p), p.command,
+        if CH.edit(st, WIN .. id, "Line " .. i .. what(p), p.command,
           function(t) setLine(i, SL.Compose(p.timer, p.pause, t)) end, cw - waitW - T.px(12), lh,
-          { max = 255 - prefixLen, keep = true, prompt = "Line " .. i .. " (a chat line or a /command)" })
+          { max = 255 - prefixLen, keep = true, prompt = "Line " .. i .. " (a chat line or a /command)" }) then
+          lineEdit = true
+        end
+        if ui.IsItemFocused() then
+          nowFocused = i
+          -- X / Y: the line swapped with the one above / below, the focus going with it
+          local to = (W.pressed("x") and i > 1 and i - 1) or (W.pressed("y") and i < 5 and i + 1) or nil
+          if to and (lines[i] ~= "" or lines[to] ~= "") then
+            setLine(i, lines[to])
+            setLine(to, lines[i])
+            st.refocus = "edit" .. WIN .. LINE_IDS[to]
+          end
+        end
         ui.SetCursorPos(x0 + cw - waitW - wx, rowY - wy)
         CH.refocus(st, "sewwait" .. i)
         if T.button("##sewwait" .. i, "Wait after", waitW, lh, { sub = waitText(p.pause), align = 0 }, pad) then
@@ -130,7 +188,8 @@ ui.window("Edit Social", function()
           end, "sewwait" .. i)
         end
       end
-      -- Clear, More (cooldown, share text, Lua), Test, Put on a hot bar, Accept
+      focusedLine = nowFocused
+      -- Clear, More (cooldown, share text, Lua, examples), Test, Put on a hot bar, Accept
       local saved = social and API.luasocials.Get(social) or nil
       local dirty = not saved and (name ~= "" or anyLine)
       if saved then
@@ -163,7 +222,8 @@ ui.window("Edit Social", function()
         local ci = nil
         for i = 1, 5 do if not ci and SL.Parts(lines[i]).timer then ci = i end end
         local cool = ci and SL.Parts(lines[ci]).timer or nil
-        CH.choose(st, "More", { "Cooldown: " .. coolText(cool), "Copy share text", "Paste share text", "Edit as Lua" }, 1,
+        CH.choose(st, "More", { "Cooldown: " .. coolText(cool), "Copy share text", "Paste share text", "Edit as Lua",
+          "Examples" }, 1,
           function(k)
             if k == 1 then
               local sel = 1
@@ -196,6 +256,12 @@ ui.window("Edit Social", function()
                 for i = 1, 5 do setLine(i, t.lines[i] or "") end
                 say("Pasted: Accept to keep it.")
               end
+            elseif k == 5 then
+              CH.choose(st, "Examples (replace the name and the lines)", EXAMPLE_NAMES, 1, function(j)
+                API.windows.SetText(WIN, "SEW_NameInput", EXAMPLES[j][2])
+                for i = 1, 5 do setLine(i, EXAMPLES[j][3][i] or "") end
+                say("Filled in: Accept to keep it.")
+              end, "sewmore")
             else
               if anyLine and name == "" then API.windows.SetText(WIN, "SEW_NameInput", "Lua") end
               if CH.text(WIN, "SEW_NameInput") ~= "" and (dirty or name == "") then

@@ -2,10 +2,17 @@
 --   Gamepad       the pad's settings (hs.gamepad.setting / set_setting: dead zone, thresholds, camera, rumble)
 --   Buttons       what each button does in game mode (hs.gamepad.binding / set_binding), A picks a new action
 --   Cross Hotbar  which hot button each cross hotbar slot fires (hs.gamepad.cross_slot / set_cross_slot)
+--   Hot Bars      a bar's paging rules (hs.UI.hotbars.Paging / SetPaging, the rules Modern's Hotbar Manager edits),
+--                 the out-of-range cue and the keys bound to the bar's buttons (hs.UI.hotbars.Bindings "read")
 --   Interface, Game, Display, Audio   the client options (hs.Option / hs.SetOption), as the classic Options window
 --   Sounds        the Individual Sounds volumes: left / right steps one, A plays the sound (Test), the last row resets
 --   Colors        the character's class colors: A opens the picker or resets the defaults
+--   Chat Filters  what the chat shows of each kind of message (the stock window's FilterList)
+--   Chat Colors   the chat's user colours: A opens the picker on one, or resets the defaults
 --   Camera        the isometric camera's (the iso_* options, docs/isometric.md)
+--   Advanced      this computer's: the shared asset cache, the asset folder (read only; the login screen picks another)
+--   Controls      the mouse's settings, then the key bindings: A waits for the keyboard's next key for a command, X
+--                 for its alternate key; the Show filter and Default Keys
 -- Every row is changed with the D-pad left / right (or A); the mouse clicks a row (right click: back).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
@@ -30,6 +37,7 @@ local TEST_LABEL = "Test"
 
 local function contributedRows(rows, targets)
   local groups, result = {}, {}
+  local ringHeld = false
   local activate = API.Supports("contributions", "Activate") and API.contributions.Activate or nil
   if API.Supports("contributions", "List") then
     for _, item in ipairs(API.contributions.List(OW)) do
@@ -59,7 +67,9 @@ local function contributedRows(rows, targets)
       local group = r.option and groups["setting:" .. r.option]
       if group and group.disabled then
         r.disabled, r[3] = true, nil
+        if r.option:find("^target_ring_color_") then ringHeld = true end
       end
+      if r.ringDefault then r.disabled = ringHeld end -- (puts every colour back: not while one is held)
       result[#result + 1] = r
       addNotices(group)
     end
@@ -127,6 +137,34 @@ local function optionRow(label, name, choices, values)
   end
 end
 
+-- A row over the option's own values lo..hi in steps (Modern's sliders), text(v) what it shows.
+local function rangeRow(label, name, lo, hi, step, text)
+  local v = API.settings.Option(name)
+  if v == nil then return nil end
+  return { label, text(v), function(dir)
+    API.settings.SetOption(name, math.max(lo, math.min(hi, v + dir * step)))
+  end, option = name }
+end
+local function pctText(v) return v .. " %" end
+
+-- A switch shown inverted: On while the option is 0 (SyncGeneralPage's TradeskillWnd CtrlBypass box, as Modern's).
+local function invertedRow(label, name)
+  local v = API.settings.Option(name)
+  if v == nil then return nil end
+  return { label, v == 0 and "On" or "Off", function() API.settings.SetOption(name, v == 0 and 1 or 0) end,
+    option = name }
+end
+
+-- One bit of an option as a switch (the click-through mask).
+local function bitRow(label, name, mask)
+  local v = API.settings.Option(name)
+  if v == nil then return nil end
+  local on = v & mask ~= 0
+  return { label, on and "On" or "Off", function()
+    API.settings.SetOption(name, on and (v & ~mask) or (v | mask))
+  end, option = name, key = "setting:" .. name .. ":" .. mask }
+end
+
 -- Hailstone's Light Tweaks presets (option_choices "light_tweaks": the presets, then Custom). Custom shows while the
 -- sliders match no preset but is never stepped onto, so left and right always land on a preset.
 local function lightTweaksRow()
@@ -171,6 +209,137 @@ local function detectGraphicsRow()
     option = "detect_graphics" }
 end
 
+-- The frame caps (Modern's Frame Rate Limit and Background Frame Rate): -1 is auto, just under the display's refresh
+-- rate (app/frame_pace.h kMaxFpsAuto); in the background -1 draws nothing and 0 is the same as the cap above.
+local FPS = { 0, -1, 30, 60, 75, 90, 120, 144, 165, 240 }
+local FPS_NAMES = { "Unlimited", "Auto (under the refresh rate)", "30", "60", "75", "90", "120", "144", "165", "240" }
+local BG_FPS = { 0, -1, 1, 5, 10, 15, 30, 60 }
+local BG_FPS_NAMES = { "Same as above", "0 (draw nothing)", "1", "5", "10", "15", "30", "60" }
+local DENSITIES = { "Off", "Low", "Medium", "High" }
+
+-- The window's size or the fullscreen mode (option_choices "resolution"): left / right steps through them, A opens
+-- Video Modes (system.lua) for the refresh rates too. Borderless always uses the desktop's, so nothing to step.
+local function resolutionRow()
+  local res = API.settings.Option("resolution")
+  if res == nil then return nil end
+  local choices = API.settings.OptionChoices("resolution") or {}
+  local borderless = API.settings.Option("window_mode") == 1
+  local r = { "Resolution", borderless and "The desktop's (borderless)" or (choices[res + 1] or "Custom"), nil,
+    option = "resolution", press = function() API.windows.Show("VideoModesWindow", true) end }
+  if not borderless and #choices > 0 then
+    r[3] = function(dir)
+      local n = res < 0 and (dir > 0 and 0 or #choices - 1) or (res + dir) % #choices
+      API.settings.SetOption("resolution", n)
+    end
+  end
+  return r
+end
+
+-- The original's General page font list (the system's faces; /fontface): 0 the default, -1 a face not in the list.
+local function fontRow()
+  local v = API.settings.Option("font_face")
+  local fonts = v ~= nil and API.settings.OptionChoices("font_face")
+  if not fonts or #fonts == 0 then return nil end
+  return { "Current font", fonts[v + 1] or "Another face", function(dir)
+    API.settings.SetOption("font_face", (math.max(0, v) + dir) % #fonts)
+  end, option = "font_face" }
+end
+
+-- Field of view, 45..120 degrees; A puts back the original's (below 0: its 90 units, 63 degrees).
+local function fovRow()
+  local v = API.settings.Option("fov")
+  if v == nil then return nil end
+  return { "Field of view", v .. "°  (A: default)", function(dir)
+    API.settings.SetOption("fov", math.max(45, math.min(120, v + dir)))
+  end, option = "fov", press = function() API.settings.SetOption("fov", -1) end }
+end
+
+-- The graphics sliders of 21 ticks (0..20) over each setting's range (app/client_app_zone.cpp kSliders).
+local function tickRow(label, name, text) return rangeRow(label, name, 0, 20, 1, text) end
+
+-- Puts brightness, contrast and gamma back to the middle (Modern's Reset Picture).
+local PICTURE = { "brightness", "contrast", "gamma" }
+local function pictureResetRow()
+  if API.settings.Option("brightness") == nil then return nil end
+  return { "Reset picture", "Press A", key = "picture_reset", press = function()
+    for _, o in ipairs(PICTURE) do if API.settings.Option(o) ~= nil then API.settings.SetOption(o, 10) end end
+  end }
+end
+
+-- Upscale Sharpening shows where something is upscaled: below a render scale of 100, or with a temporal upscaler.
+local function sharpeningRow()
+  local upscaler = API.settings.Option("upscaler")
+  if upscaler == 0 then return nil end
+  if (API.settings.Option("render_scale") or 100) >= 100 and (upscaler or 0) < 2 then return nil end
+  return tickRow("Upscale sharpening", "sharpness", function(t) return pctText(t * 5) end)
+end
+
+-- Hailstone Texture Studio (a tool add-on) builds HD texture packs; A starts it where it is installed.
+local function textureStudioRow()
+  local v = API.settings.Option("texture_studio")
+  if v == nil then return nil end
+  if v ~= 1 then return { "Texture Studio", "Install it from Add-ons on the login screen", ext = true } end
+  return { "Texture Studio", "Press A to start it", ext = true, key = "texture_studio",
+    press = function() API.settings.SetOption("texture_studio", 1) end }
+end
+
+-- The target ring's con sections (game::kTargetIndicatorSections 0..6), each with its colour: A opens this pack's
+-- colour picker on it (the window's TargetRingColor<n> children, app/lua_ui_dialogs.cpp), the last row puts all
+-- seven back.
+local RING_CONS = { "Gray con", "Green con", "Light blue con", "Dark blue con", "White con", "Yellow con", "Red con" }
+local function addRingColorRows(rows)
+  local any = false
+  for i, con in ipairs(RING_CONS) do
+    local name = "target_ring_color_" .. (i - 1)
+    local rgb = API.settings.Option(name)
+    if rgb then
+      any = true
+      rows[#rows + 1] = { "Target ring colour: " .. con, ("#%06X"):format(rgb), ext = true, option = name,
+        valueColor = { (rgb >> 16 & 0xff) / 255, (rgb >> 8 & 0xff) / 255, (rgb & 0xff) / 255, 1 },
+        press = function() API.windows.ClickChild(OW, "TargetRingColor" .. (i - 1)) end }
+    end
+  end
+  if any then
+    rows[#rows + 1] = { "Target ring default colours", "Press A", ext = true, key = "target_ring_color_default",
+      ringDefault = true, press = function() API.windows.ClickChild(OW, "TargetRingColorDefault") end }
+  end
+end
+
+-- The original's window fade sliders, as Modern's Options > Display > Windows sets them (COptionsWnd::WndNotification,
+-- CXWndManager::SetGlobal*: every window's value at once, kept in the UI ini's [Main]); this pack's windows read them
+-- in lib/theme.lua (T.hudAlpha, T.menuAlpha). Which windows fade is this pack's own pair of switches (Modern ticks
+-- Fades per window in its right-click menu). The steps are Modern's sliders': the transparencies in 5 %, the times
+-- in half seconds.
+local function pct(a) return a * 100 // 255 end
+local function alphaRow(label, key, default, lo)
+  local a = math.max(lo, math.min(255, tonumber(API.settings.UiIni("Main", key) or "") or default))
+  return { label, pct(a) .. " %", function(dir)
+    local p = math.max(0, math.min(100, (pct(a) + 2) // 5 * 5 + dir * 5))
+    API.settings.SetUiIni("Main", key, tostring(math.max(lo, math.min(255, (p * 255 + 50) // 100))))
+  end, key = "fade:" .. key }
+end
+local function secondsRow(label, key, default, lo, hi)
+  local ms = tonumber(API.settings.UiIni("Main", key) or "") or default
+  local v = math.max(lo, math.min(hi, ms // 500))
+  return { label, string.format("%.1f s", v * 0.5), function(dir)
+    API.settings.SetUiIni("Main", key, tostring(math.max(lo, math.min(hi, v + dir)) * 500))
+  end, key = "fade:" .. key }
+end
+local function fadeSwitch(label, setting)
+  local on = ui.GetSetting(setting) == "1"
+  return { label, on and "On" or "Off", function() ui.SetSetting(setting, on and "0" or "1") end,
+    key = "fade:" .. setting, ext = true }
+end
+local function addWindowFadeRows(rows)
+  if not (API.settings.UiIni and API.settings.SetUiIni) then return end
+  rows[#rows + 1] = alphaRow("Window transparency", "GlobalAlpha", 255, 26)
+  rows[#rows + 1] = fadeSwitch("Fade HUD panels", "fades.hud")
+  rows[#rows + 1] = fadeSwitch("Fade menu windows", "fades.menus")
+  rows[#rows + 1] = alphaRow("Fade-to transparency", "GlobalFadeToAlpha", 128, 0)
+  rows[#rows + 1] = secondsRow("Fade delay", "GlobalFadeDelay", 2000, 0, 20)
+  rows[#rows + 1] = secondsRow("Fade duration", "GlobalFadeDuration", 500, 1, 20)
+end
+
 -- What a binding can be (docs/gamepad.md section 4), with friendly names.
 local ACTIONS = {
   { "interact", "Interact / use" }, { "cancel", "Cancel" }, { "AUTOPRIM", "Auto attack" }, { "JUMP", "Jump" },
@@ -184,8 +353,10 @@ local ACTIONS = {
   { "STOP_CAST", "Stop casting" }, { "INVENTORY", "Inventory" }, { "SPELLBOOK", "Spell book" },
   { "menu", "Main menu" }, { "cursor", "Cursor mode" }, { "camera_toggle", "First person / behind" },
   { "camera_iso", "Isometric camera" },
-  { "chat", "Chat keyboard" }, { "none", "Nothing" },
+  { "chat", "Chat keyboard" }, { "CYCLE_XTARGET", "Cycle extended targets" }, { "none", "Nothing" },
 }
+-- the extended target slots' keys (TARGET_XTARGET_n: the 5 slots every character has), before Nothing
+for n = 1, 5 do table.insert(ACTIONS, #ACTIONS, { "TARGET_XTARGET_" .. n, "Target extended target " .. n }) end
 local ACTION_NAME = {}
 for _, a in ipairs(ACTIONS) do ACTION_NAME[a[1]] = a[2] end
 local function actionName(a)
@@ -230,6 +401,60 @@ local function inputLabel(input)
   return table.concat(parts, " + ")
 end
 
+-- ---------------------------------------------------------------- the Hot Bars page
+-- A bar's paging rules (a Hailstone extension, docs/layout.md), saved at once to the character's UI.ini as Modern's
+-- Hotbar Manager saves them on Apply: the starting page, then the overrides in the order the host tries them.
+local PAGING_ROWS = {
+  { "defaultPage", "Starting page", 1 }, { "shiftPage", "Shift held", 0 }, { "ctrlPage", "Ctrl held", 0 },
+  { "altPage", "Alt held", 0 }, { "combatPage", "In combat", 0 }, { "petPage", "Pet present", 0 },
+}
+local RANGE_CUES = { "Tint button", "None" }
+local hotBar, hotBarMessage = 1, nil -- the bar the page edits; why the last change was not saved
+local pagingRecord = {}
+
+local function hotBarRows()
+  local rows = {}
+  rows[#rows + 1] = { "Hot bar", "Hot bar " .. hotBar, function(dir)
+    hotBar, hotBarMessage = (hotBar - 1 + dir) % 10 + 1, nil
+  end }
+  local paging = API.hotbars.Paging and API.hotbars.Paging(hotBar, pagingRecord)
+  if paging and API.hotbars.SetPaging then
+    for _, f in ipairs(PAGING_ROWS) do
+      local v = paging[f[1]] or f[3]
+      rows[#rows + 1] = { f[2], v == 0 and "Off" or ("Page " .. v), function(dir)
+        local lo = f[3]
+        local rules = {}
+        for _, g in ipairs(PAGING_ROWS) do rules[g[1]] = paging[g[1]] or g[3] end
+        rules[f[1]] = (v - lo + dir) % (11 - lo) + lo -- (Off and 1..10 for an override, 1..10 for the start)
+        hotBarMessage = API.hotbars.SetPaging(hotBar, rules)
+      end, ext = true }
+    end
+    if paging.effectivePage and paging.basePage and paging.effectivePage ~= paging.basePage then
+      rows[#rows + 1] = { "Showing now", "Page " .. paging.effectivePage .. " (a rule holds; your page is "
+        .. paging.basePage .. ")" }
+    end
+  else
+    rows[#rows + 1] = { "Paging rules", "Not available here" }
+  end
+  if hotBarMessage then rows[#rows + 1] = { "Not saved", hotBarMessage, valueColor = C.bad } end
+  local cue = ui.GetSetting("hotbar.rangeCue", RANGE_CUES[1])
+  rows[#rows + 1] = { "Out-of-range cue", cue, function()
+    ui.SetSetting("hotbar.rangeCue", cue == "None" and RANGE_CUES[1] or "None")
+  end, ext = true }
+  -- the keys bound to the bar's buttons (Options > Controls, or Modern's Hotbar Manager, change them); nothing to show
+  -- where the interface may not read them
+  local read = API.hotbars.Bindings
+  if read and read("read", 1, 1) ~= nil then
+    for b = 1, 12 do
+      local primary, alternate = read("read", hotBar, b)
+      local text = (primary ~= nil and primary ~= "") and primary or "-"
+      if alternate and alternate ~= "" then text = text .. "  or  " .. alternate end
+      rows[#rows + 1] = { "Button " .. b .. " key", text }
+    end
+  end
+  return rows
+end
+
 local classColors, classNamesRevision = {}, nil
 local function classColorRows()
   if not API.Supports("settings", "ClassColor") then return classColors end
@@ -242,6 +467,105 @@ local function classColorRows()
     classNamesRevision = revision
   end
   return classColors
+end
+
+-- The chat's message filters and user colours: the stock window's FilterList (each kind of message, and what the
+-- chat shows of it: left / right picks the next setting, through its FilterComboBox as the drop-down does) and its
+-- ColorChooseList (A opens the colour picker on one: UserColorChange, the pack's Color Picker; the last row puts the
+-- defaults back: UserColorDefault).
+local CHAT_FILTERS, CHAT_FILTER_SETTING, CHAT_COLORS = "FilterList", "FilterComboBox", "ColorChooseList"
+local function chatFilterRows()
+  local rows = {}
+  local count = API.windows.ListInfo(OW, CHAT_FILTERS)
+  for r = 0, (count or 0) - 1 do
+    local texts = API.windows.ListRow(OW, CHAT_FILTERS, r)
+    if texts then
+      rows[#rows + 1] = { texts[1] or "", texts[2] or "", function(dir)
+        API.windows.ListClick(OW, CHAT_FILTERS, r)
+        local choices, selected = API.windows.ComboInfo(OW, CHAT_FILTER_SETTING)
+        if choices and #choices > 0 then
+          API.windows.ComboSelect(OW, CHAT_FILTER_SETTING, ((selected or 0) + dir) % #choices)
+        end
+      end, key = "chat-filter:" .. r }
+    end
+  end
+  if #rows == 0 then rows[1] = { "No chat filters to show", "" } end
+  return rows
+end
+local function chatColorRows()
+  local rows = {}
+  local count = API.windows.ListInfo(OW, CHAT_COLORS)
+  for r = 0, (count or 0) - 1 do
+    local texts = API.windows.ListRow(OW, CHAT_COLORS, r)
+    if texts then
+      local c = texts.colors and texts.colors[2]
+      rows[#rows + 1] = { texts[1] or "", texts[2] or "", press = function()
+        API.windows.ListClick(OW, CHAT_COLORS, r)
+        API.windows.ClickChild(OW, "UserColorChange")
+      end, key = "chat-color:" .. r, valueColor = c and { c[1], c[2], c[3], 1 } or nil }
+    end
+  end
+  if count then
+    rows[#rows + 1] = { "Reset Default Colors", "", press = function() API.windows.ClickChild(OW, "UserColorDefault") end,
+      key = "chat-color-default" }
+  else
+    rows[1] = { "No chat colours to show", "" }
+  end
+  return rows
+end
+
+-- The Controls page: the original's Mouse page, then its Keys page (the window's OKP_* children, as Modern's Controls
+-- tab): the Show filter (left / right), Default Keys (A; the game's own Yes / No asks first), then a row for each
+-- command. A on one waits for the keyboard's next key for it, X for its alternate key (Escape clears it); a key bound
+-- to another command too shows red. The rows' texts are read for the rows in view only, as they are drawn.
+local KEYS_LIST, KEYS_FILTER = "OKP_KeyboardAssignmentList", "OKP_KeyboardFilterCombobox"
+local keyRows = { count = nil, filter = nil }
+
+local function fillKeyRow(r)
+  local texts = API.windows.ListRow(OW, KEYS_LIST, r.keyRow)
+  if not texts then return end
+  local primary = (texts[2] and texts[2] ~= "") and texts[2] or "-"
+  local alternate = (texts[3] and texts[3] ~= "") and texts[3] or "-"
+  r[1], r[2] = texts[1] or "", primary .. "   /   " .. alternate
+  local c = texts.colors and (texts.colors[2] or texts.colors[3])
+  r.valueColor = c and { c[1], c[2], c[3], 1 } or C.text
+end
+
+local function controlRows()
+  local rows = {}
+  local list = table.pack(
+    optionRow("Invert mouse Y", "mouse_invert_y", "bool"),
+    optionRow("Mouse wheel zoom", "mouse_wheel_zoom", "bool"),
+    optionRow("Mouse look", "mouse_look", "bool"),
+    optionRow("Look spring", "look_spring", "bool"),
+    optionRow("Turn zoom camera", "mouse_turn_zoom", "bool"),
+    optionRow("Right-handed mouse", "mouse_right_handed", "bool"),
+    optionRow("Mouse sensitivity", "mouse_sensitivity", { 0, 20, 1 })
+  )
+  -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
+  for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
+  local choices, selected = API.windows.ComboInfo(OW, KEYS_FILTER)
+  if choices and #choices > 0 then
+    rows[#rows + 1] = { "Keys shown", choices[(selected or 0) + 1] or "", function(dir)
+      API.windows.ComboSelect(OW, KEYS_FILTER, ((selected or 0) + dir) % #choices)
+    end, key = "keys-filter" }
+  end
+  local count = API.windows.ListInfo(OW, KEYS_LIST)
+  if count then
+    rows[#rows + 1] = { "Default keys", "Press A", key = "keys-default",
+      press = function() API.windows.Button(OW, "OKP_DefaultKeysButton") end }
+    -- the command rows, made again only when the filter or the number of rows changes (a rebind changes keys alone)
+    if keyRows.count ~= count or keyRows.filter ~= selected then
+      for r = 0, math.max(count, keyRows.count or 0) - 1 do
+        keyRows[r + 1] = r < count and { "", "", keyRow = r, key = "key:" .. r,
+          press = function() API.windows.ListClick(OW, KEYS_LIST, r, "left", 1) end } or nil
+      end
+      keyRows.count, keyRows.filter = count, selected
+    end
+    for i = 1, count do rows[#rows + 1] = keyRows[i] end
+  end
+  if #rows == 0 then rows[1] = { "This client has no control options", "" } end
+  return rows
 end
 
 local PAGES = {
@@ -407,6 +731,7 @@ local PAGES = {
     sizeNames[#sizeNames + 1] = "Off"; sizeValues[#sizeValues + 1] = 0
     local x = optionRow("Target ring max size", "target_ring_max_size", sizeNames, sizeValues)
     if x then rows[#rows + 1] = x end
+    addRingColorRows(rows)
     vitals.addOptions(rows)
     local modes = API.chat.HitModes()
     local function addHitMode(h)
@@ -430,6 +755,7 @@ local PAGES = {
         end
       end
     end
+    addWindowFadeRows(rows)
     return rows
   end },
   { "Game", function()
@@ -461,29 +787,84 @@ local PAGES = {
     end
     local x = optionRow("Loot No Drop items", "loot_no_drop", { "Always", "Not usable", "Never" })
     if x then rows[#rows + 1] = x end
+    -- The rest of the original's General page and its Mail page (Modern's General tab).
+    local list = table.pack(
+      optionRow("Allow trading with", "trade_with", { "Everyone", "Party members only", "No one" }, { 2, 1, 0 }),
+      optionRow("Confirm raid invites", "raid_invite_confirm", "bool"),
+      optionRow("Auto consent group", "auto_consent_group", "bool"),
+      optionRow("Auto consent raid", "auto_consent_raid", "bool"),
+      optionRow("Auto consent guild", "auto_consent_guild", "bool"),
+      optionRow("Join general channels", "autojoin_help", "bool"),
+      optionRow("Accept kick requests", "accept_kick_requests", "bool"),
+      optionRow("Fast drop", "fast_drop", { "With confirmation", "Without confirmation", "Never" }, { 0, 1, -1 }),
+      -- CtrlBypass 1 (the default, Off here): a right click opens a tradeskill container in the tradeskill window,
+      -- ctrl+right click in its own; 0 swaps them.
+      invertedRow("Open tradeskill list with Ctrl right click", "tradeskill_ctrl_click"),
+      optionRow("Fast AA purchase", "aa_no_confirm", "bool"),
+      optionRow("Fast Adv purchase", "point_merchant_no_confirm", "bool"),
+      optionRow("Fast LA purchase", "leadership_no_confirm", "bool"),
+      optionRow("Confirm dismiss mercenary", "dismiss_merc_confirm", "bool"),
+      optionRow("Confirm Offline Mode", "offline_mode_confirm", "bool"),
+      optionRow("Target click shows help", "target_click_help", "bool"),
+      optionRow("Server buff stacking", "emu_stacking", "bool"),
+      bitRow("Click through self", "click_through", 1),
+      bitRow("Click through pets", "click_through", 2),
+      bitRow("Click through mercs", "click_through", 4),
+      optionRow("Mail forwarding", "mail_forwarding", "bool"),
+      optionRow("New mail in chat", "new_mail_notify", "bool"),
+      optionRow("New mail sound", "new_mail_sound", "bool"),
+      optionRow("Confirm address book deletion", "address_book_confirm_delete", "bool")
+    )
+    -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
+    for i = 1, list.n do
+      local r = list[i]
+      if r then
+        r.ext = r.option == "emu_stacking" -- (Hailstone's own: EQEmu's stacking over the original's)
+        rows[#rows + 1] = r
+      end
+    end
     return rows
   end },
   { "Display", function()
     local rows = {}
     local list = table.pack(
       optionRow("Display mode", "window_mode", { "Windowed", "Borderless", "Fullscreen" }),
+      resolutionRow(),
       optionRow("Vertical sync", "vsync", { "Off", "On", "Adaptive" }),
+      optionRow("Frame rate limit", "max_fps", FPS_NAMES, FPS),
+      optionRow("Background frame rate", "background_fps", BG_FPS_NAMES, BG_FPS),
+      -- below 0 the original's field of view (63 degrees): A puts it back
+      fovRow(),
+      fontRow(),
       detectGraphicsRow(),
       optionRow("Shadows", "shadows", { "Off", "Low", "Medium", "High" }),
       optionRow("Keep far shadows", "shadow_keep", "bool"),
+      rangeRow("Shadow clip plane", "shadow_clip_plane", 0, 100, 5,
+        function(v) return string.format("%d (%d units)", v, v * 5 + 10) end),
       optionRow("Anti-aliasing", "msaa", { "Off", "2x", "4x" }),
       upscaleQualityRow(),
       optionRow("Render scale", "render_scale", { 33, 100, 1, " %" }),
+      sharpeningRow(),
       optionRow("Upscaler (next start)", "upscaler", upscalerChoices()),
       optionRow("Frame generation (Temporal, FSR 3.1)", "frame_gen", "bool"),
       optionRow("Ambient occlusion", "ao", "bool"),
       optionRow("Depth pre-pass", "depth_prepass", "bool"),
       optionRow("Ground relief", "relief", "bool"),
+      optionRow("Distance blur", "distance_blur", "bool"),
+      optionRow("Horizon hills", "horizon_hills", "bool"),
+      optionRow("Zone edge fog", "zone_fog", "bool"),
+      optionRow("Volumetric clouds", "volumetric_clouds", "bool"),
+      tickRow("Bloom", "bloom", function(t) return pctText(t * 5) end),
+      tickRow("View distance", "view_distance", function(t) return string.format("%.2fx", 1 + t * 0.25) end),
+      tickRow("Far clip plane", "clip_plane", function(t) return pctText(t * 100 // 20) end),
       optionRow("Grass", "grass", "bool"),
       optionRow("Grass distance", "flora_distance", { 400, 1200, 100, " units" }),
       optionRow("Grass density", "grass_density", { 25, 300, 25, " %" }),
       optionRow("Tree detail distance", "tree_detail", { 50, 200, 10, " %" }),
       optionRow("Lighting", "lighting", { "Classic (Low)", "Smooth Classic (Medium)", "Modern (High)" }),
+      optionRow("Tone map", "tonemap", { "Automatic", "None", "AgX", "ACES" }),
+      tickRow("Exposure", "exposure", function(t) return string.format("%+.1f EV", -2 + t * 0.2) end),
+      optionRow("Colour grade", "color_grade", "bool"),
       lightTweaksRow(),
       optionRow("Ambient light", "ambient_light", { 0, 100, 10, " %" }),
       optionRow("Baked lamp light", "baked_lamp_light", { 0, 300, 10, " %" }),
@@ -498,8 +879,22 @@ local PAGES = {
       optionRow("Hero's Forge armor", "hero_forge_armor",
         { "None", "Me", "My Group", "My Raid", "All PCs", "Me + NPCs", "Group + NPCs", "Raid + NPCs", "All" }),
       optionRow("Ground floating NPCs", "ground_npcs", "bool"),
+      -- the original's Particles tabs (Spell, Environment, Actor); Hailstone's own: whose spells, on top of the spell
+      -- density
+      optionRow("Spell particle density", "spell_particle_density", DENSITIES),
+      optionRow("Your spell particles", "spell_particles_self", DENSITIES),
+      optionRow("Other players' spell particles", "spell_particles_players", DENSITIES),
+      optionRow("NPC spell particles", "spell_particles_npcs", DENSITIES),
+      optionRow("Environment particle density", "environment_particle_density", DENSITIES),
+      optionRow("Actor particle density", "actor_particle_density", DENSITIES),
+      -- the picture (not the UI): 21 ticks each, 10 the middle
+      tickRow("Brightness", "brightness", function(t) return string.format("%+d %%", (t - 10) * 10) end),
+      tickRow("Contrast", "contrast", function(t) return pctText(50 + t * 5) end),
+      tickRow("Gamma", "gamma", function(t) return string.format("%.2f", 0.5 + t * 0.05) end),
+      pictureResetRow(),
       -- the texture pack (display.texture_folder, from the next start): Off, then each folder of textures/
-      optionRow("Texture pack (next start)", "texture_pack", API.settings.OptionChoices("texture_pack"))
+      optionRow("Texture pack (next start)", "texture_pack", API.settings.OptionChoices("texture_pack")),
+      textureStudioRow()
     )
     -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
     for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
@@ -575,7 +970,9 @@ local PAGES = {
       optionRow("Sound effects", "effects", { 0, 100, 5, " %" }),
       optionRow("NPC hit sounds", "npc_hits", { 0, 100, 5, " %" }),
       optionRow("Environment sounds", "environment", "bool"),
-      optionRow("Combat music", "combat_music", "bool")
+      optionRow("Combat music", "combat_music", "bool"),
+      optionRow("Reverb", "reverb", "bool"),
+      optionRow("Reverb amount", "realism", { 0, 100, 5, " %" })
     )
     -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
     for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
@@ -615,6 +1012,8 @@ local PAGES = {
     return rows
   end },
   { "Colors", classColorRows },
+  { "Chat Filters", chatFilterRows },
+  { "Chat Colors", chatColorRows },
   -- Hailstone's settings for this computer, every character's (hailstone.ini): the shared asset cache (docs/layout.md
   -- "Shared archive memory", app/shared_memory_options.h), read at start.
   { "Advanced", function()
@@ -632,6 +1031,20 @@ local PAGES = {
     for i = 1, list.n do if list[i] then list[i].ext = true; rows[#rows + 1] = list[i] end end
     local used = API.settings.Option("shared_memory_disk_mb")
     if used ~= nil then rows[#rows + 1] = { "Cache on disk", used < 0 and "Unknown" or size(used), ext = true } end
+    -- The RoF2 asset folder the game reads (hailstone.ini assets.path), read only: the switch shows the folder picker
+    -- on the login screen (after camping out) or at the next start, as the login screen's Game files > Browse does.
+    local pick = API.settings.Option("asset_folder_pick")
+    if pick ~= nil then
+      rows[#rows + 1] = { "Asset folder", (API.settings.OptionChoices("asset_folder") or {})[1] or "?", ext = true }
+      rows[#rows + 1] = { "Choose another asset folder", pick ~= 0 and "At the login screen" or "Off", function()
+        API.settings.SetOption("asset_folder_pick", pick ~= 0 and 0 or 1)
+      end, option = "asset_folder_pick", ext = true }
+      if pick ~= 0 then
+        rows[#rows + 1] = { note = API.settings.Option("asset_folder_override") == 1
+          and "Started with --game-dir or EQ_GAME_DIR: that folder is used while it is given."
+          or "The folder picker shows on the login screen: camp out to choose another asset folder." }
+      end
+    end
     if #rows == 0 then rows[1] = { "This client has no advanced options", "" } end
     return rows
   end },
@@ -653,6 +1066,8 @@ local PAGES = {
     if #rows == 0 then rows[1] = { "No plugin has options", "", function() end } end
     return rows
   end },
+  { "Controls", controlRows },
+  { "Hot Bars", hotBarRows }, -- (last: the pages before Controls keep their places, which tests use)
 }
 
 local restoreSection = ui.GetSetting("options.section")
@@ -690,7 +1105,8 @@ ui.window("Options", function()
   local hints = picking and { { "a", "Choose" }, { "b", "Back" } }
       or page == 2 and { { "a", "Choose action" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or PAGES[page][1] == "Sounds" and { { "left", "Less" }, { "right", "More" }, { "a", "Test / reset" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
-      or PAGES[page][1] == "Colors" and { { "a", "Select" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
+      or (PAGES[page][1] == "Colors" or PAGES[page][1] == "Chat Colors") and { { "a", "Select" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
+      or PAGES[page][1] == "Controls" and { { "a", "Change key" }, { "x", "Alternate key" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or { { "left", "Less" }, { "right", "More" }, { "a", "Change" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
   local back = false
   if W.begin("Options", { w = 1300, h = 940, title = picking and ("Button " .. inputLabel(picking)) or "Options", hints = hints }) then
@@ -739,6 +1155,7 @@ ui.window("Options", function()
       local focusedRow = W.list("page" .. page, lists[page], #rows, visible, 56, cw, function(i, rx0, ry0, rx1, ry1, focused)
         local r = rows[i]
         if r.note then drawNoticeRow(r, rx0, ry0, rx1, ry1, focused) return end
+        if r.keyRow then fillKeyRow(r) end
         local lw = T.textIn(rx0 + T.px(18), ry0, rx0 + cw * 0.5, ry1, r[1], r.disabled and C.dim or C.text, 0)
         if r.ext then -- a Hailstone extension, not an original setting
           T.font(18)
@@ -767,7 +1184,7 @@ ui.window("Options", function()
           T.triangle("right", geo.rightX, midY, T.px(7), focused and C.accent or C.dim, 1)
           vx1 = vx1 - T.px(26)
         end
-        local tw = T.textIn(rx0 + cw * 0.5, ry0, vx1, ry1, T.fit(r[2], vx1 - rx0 - cw * 0.5), r[3] and C.text or C.dim, 1)
+        local tw = T.textIn(rx0 + cw * 0.5, ry0, vx1, ry1, T.fit(r[2], vx1 - rx0 - cw * 0.5), r.valueColor or (r[3] and C.text or C.dim), 1)
         if r[3] then
           geo.leftX = vx1 - tw - T.px(16)
           T.triangle("left", geo.leftX, midY, T.px(7), focused and C.accent or C.dim, 1)
@@ -780,6 +1197,7 @@ ui.window("Options", function()
       end, function(i)
         local r = rows[i]
         if r.action then API.contributions.Activate(OW, r.contribution.owner, r.contribution.id) return end
+        if r.disabled then return end -- (a plugin's contribution holds the setting)
         if r.pick then picking = r.pick lists.pick = { offset = 0, want = true } return end
         if r.classId then API.settings.ClassColorPick(r.classId) return end
         -- W.list calls this once per click of the row's button: ImGui's press and release over it (the mouse; so
@@ -795,6 +1213,10 @@ ui.window("Options", function()
         return r.key or (r.option and "setting:" .. r.option)
       end)
       if focusedRow then lists[page].last = focusedRow end
+      -- X on a command of the Controls page: the keyboard's next key becomes its alternate key
+      if focusedRow and rows[focusedRow].keyRow and W.pressed("x") then
+        API.windows.ListClick(OW, KEYS_LIST, rows[focusedRow].keyRow, "left", 2)
+      end
     end
   end
   local closed = W.finish()
@@ -802,6 +1224,10 @@ ui.window("Options", function()
     picking = nil
     lists[page].want = lists[page].last -- back on the button's row
   elseif closed then
+    -- a key still waited for is not taken from the game once the window is gone (column 0: no capture)
+    if PAGES[page][1] == "Controls" and (API.windows.ListInfo(OW, KEYS_LIST) or 0) > 0 then
+      API.windows.ListClick(OW, KEYS_LIST, 0, "left", 0)
+    end
     API.windows.Show(OW, false)
   end
 end)

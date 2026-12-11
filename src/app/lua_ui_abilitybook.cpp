@@ -112,7 +112,7 @@ void sync(UiHost& h) {
     // autoskill, without saving that.
     st.on = h.actions->char_ini_int(kSection, "AutoskillOn", 0) != 0;
     if (st.on) {
-        log::info("autoskill on from the last session ({} on the list)", st.rules.size());
+        log::debug("autoskill on from the last session ({} on the list)", st.rules.size());
         if (h.conn) h.conn->show_chat("Autoskill is on.", 15);
     }
 }
@@ -375,7 +375,7 @@ void set_enabled(UiHost& h, bool on, bool remember = true) {
         h.actions->write_char_ini(kSection, "AutoskillOn", on ? "1" : "0");
     if (st.on == on) return;
     st.on = on;
-    log::info("autoskill {} ({} on the list)", on ? "on" : "off", st.rules.size());
+    log::debug("autoskill {} ({} on the list)", on ? "on" : "off", st.rules.size());
     st.autoskill.reset();
     if (h.conn)
         h.conn->show_chat(on ? (st.rules.empty() ? "Autoskill is on, but its list is empty: add abilities in the "
@@ -423,7 +423,7 @@ public:
         };
         if (auto i = st.autoskill.next(st.rules, query, w))
             if (auto chosen = find(h, st.rules[*i].key)) {
-                log::info("autoskill: {} ({})", chosen->name, chosen->key);
+                log::debug("autoskill: {} ({})", chosen->name, chosen->key);
                 use(h, *chosen);
                 st.autoskill.used(chosen->key, w.now_ms);
             }
@@ -576,7 +576,7 @@ int AbilityBookAutoskill(lua_State* L) {
         auto e = find(h, key);
         if (e && e->autoable()) rules.push_back({key});
     }
-    log::info("autoskill list: {} {} ({} on it)", key, on ? "added" : "removed", rules.size());
+    log::debug("autoskill list: {} {} ({} on it)", key, on ? "added" : "removed", rules.size());
     if (had || on) save(h);
     return 0;
 }
@@ -696,7 +696,7 @@ std::optional<mq::AbilityState> ability_state(UiHost& h, mq::AbilityKind kind, s
 bool use_ability(UiHost& h, mq::AbilityKind kind, std::string_view name) {
     const std::optional<Entry> e = by_name(h, kind, name);
     if (!e || e->passive) return false;
-    log::info("script uses {} ({})", e->name, e->key);
+    log::debug("script uses {} ({})", e->name, e->key);
     return use(h, *e);
 }
 
@@ -706,7 +706,7 @@ std::optional<bool> use_ability_named(UiHost& h, std::string_view name) {
     for (const K kind : {K::Skill, K::Discipline, K::AltAbility})
         if (const std::optional<Entry> e = by_name(h, kind, name)) {
             if (e->passive) return false;
-            log::info("/doability uses {} ({})", e->name, e->key);
+            log::debug("/doability uses {} ({})", e->name, e->key);
             return use(h, *e);
         }
     return std::nullopt;

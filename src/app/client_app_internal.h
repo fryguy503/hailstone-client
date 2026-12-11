@@ -315,7 +315,11 @@ public:
     ClientApp& operator=(const ClientApp&) = delete;
     explicit ClientApp(ClientOptions& options)
         : opts_(options), window_(window_desc(options)),
-          vk_(window_, options.validation, start_upscaler_provider(options)),
+          vk_(render::make_with_provider_fallback(start_upscaler_provider(options),
+                                                  [&](std::unique_ptr<render::UpscalerProvider> p) {
+                                                      return render::VkContext(window_, options.validation,
+                                                                               std::move(p));
+                                                  })),
           ui_(window_, vk_,
               ui::ImGuiLayerDesc{.scale_override = ui_scale_setting(options),
                                  .ini_path = platform::imgui_ini(),
@@ -560,12 +564,43 @@ public:
         aenv.window_act = [this](std::string_view w, std::string_view c, std::string_view action) {
             return window_act(w, c, action);
         };
+        // What the mouse carries, in hs.CursorAttachment's order (app/lua_ui.cpp): a held item, a hot button, a spell
+        // from the book, then money.
+        aenv.cursor_attachment = [this]() -> std::optional<mq::CursorHold> {
+            net::GameConnection* c = ui_host_.conn;
+            if (!c || !ui_host_.in_game) return std::nullopt;
+            mq::CursorHold h;
+            if (c->inventory().cursor()) return h; // Kind::Item
+            if (const auto& b = ui_host_.cursor_button) {
+                h.kind = mq::CursorHold::Kind::Button;
+                h.button_type = static_cast<std::uint8_t>(b->type);
+                h.button_slot = b->slot;
+                h.button_item_id = b->item_id;
+                h.button_guid = b->guid;
+                h.button_text = ui_host_.button_label ? ui_host_.button_label(*b) : b->label;
+                return h;
+            }
+            if (const auto& slot = ui_host_.cursor_spell; slot && *slot >= 0 && *slot < game::kSpellBookSize &&
+                                                          c->spell_state().book[static_cast<std::size_t>(*slot)] != game::kNoSpell) {
+                h.kind = mq::CursorHold::Kind::BookSpell;
+                h.book_slot = *slot;
+                return h;
+            }
+            for (int t = 3; t >= 0; --t) // by wire type, 0 copper .. 3 platinum: the first held from platinum
+                if (std::uint32_t n = c->cursor_coins()[static_cast<std::size_t>(t)]) {
+                    h.kind = mq::CursorHold::Kind::Money;
+                    h.coins = n;
+                    return h;
+                }
+            return std::nullopt;
+        };
         aenv.world_placement_scene = [this] { return world_placement_scene(); };
         aenv.world_placement_input_allowed = [this] { return world_placement_input_allowed(); };
         aenv.face = [this](double degrees, bool) { face_degrees(degrees); };
         // CameraAngle's units are 256 to a half turn; the look keys and LookSpring take it from there.
         aenv.look = [this](float angle) {
             pitch_ = std::clamp(angle * std::numbers::pi_v<float> / 256.0f, -1.5f, 1.5f);
+            wheel_follow_pitch_offset_ = 0.0f;
         };
         aenv.keypress = [this](std::string_view command, int mode) { return script_keypress(command, mode); };
         aenv.max_camera_distance = [this] { return max_camera_distance_; };
@@ -1519,6 +1554,7 @@ private:
     // The world's mouse presses and releases (__ProcessMouseEvents): the mouse look (game/mouse_look.h), the left
     // click to act on (left_click_) and whether the right release clicks (right_click_).
     void update_mouse_look();
+    void tilt_view(float delta);
     // A movement key command (game/mechanics/controls.h execute_movement_command) to the controls; CENTERVIEW's
     // CameraAngle = 0 in the first person camera is here, as the pitch is pitch_.
     void movement_command(int command, bool down, bool accept);
@@ -2247,6 +2283,7 @@ private:
     std::optional<glm::vec2> left_click_;
     bool right_click_ = false;
     float chase_heading_ = 0.0f;
+    float wheel_follow_pitch_offset_ = 0.0f;
     Clock::time_point in_zone_since_{};
     Clock::time_point chat_saved_{}; // the chat history's last save (save_chat_history, every 10 s)
     bool auto_cast_done_ = false, auto_shot_ = false;
@@ -2550,6 +2587,7 @@ private:
     std::optional<PlayerMovement> local_body_movement_; // the passive body while an Eye has the controls
     std::uint32_t driven_eye_ = 0;
     float local_body_height_ = 0.0f, local_body_yaw_ = 0.0f, local_body_pitch_ = 0.0f;
+    float local_body_wheel_pitch_offset_ = 0.0f;
     // Riding (game/mounts.h): the link's questions answered from the models and the movement's room test
     // (client_app_player.cpp), and the mount the controls moved last frame (0: the player itself).
     struct MountAnswers final : game::MountQueries {

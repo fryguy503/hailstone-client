@@ -282,17 +282,15 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
         event.rgb = line.color;
     }
     if (group_member && !valid_chat_group_text(event.text, kChatGroupMaxRowBytes)) return false;
-    // Hit modes change presentation only: logs and incoming-chat parsers retain the complete sentence.
+    // Hit modes change presentation only: the chat log and incoming-chat parsers retain the complete sentence.
     // Hailstone: a plugin's or a script's own line (print, /echo, WriteChatf) stays out of the chat log, which holds
-    // what the game said, as a log parser expects; the client's own log still has it.
-    const bool chat_log = chat_logging() && !event.from_code;
-    if (event.text.find(game::kMqColorCode) == std::string::npos) {
-        log::info("chat: {}", event.text);
-        if (chat_log) write_chat_log(event.text); // dsp_chat's OutputTextToLog (Log on)
-    } else {
-        const std::string plain = game::strip_mq_colors(event.text); // the logs are plain text
-        log::info("chat: {}", plain);
-        if (chat_log) write_chat_log(plain);
+    // what the game said, as a log parser expects. Chat is not written to the client's own log (logs/hailstone.log):
+    // other players' words have no place there, and the player's chat log (/log) is where it is kept.
+    if (chat_logging() && !event.from_code) {
+        if (event.text.find(game::kMqColorCode) == std::string::npos)
+            write_chat_log(event.text); // dsp_chat's OutputTextToLog (Log on)
+        else
+            write_chat_log(game::strip_mq_colors(event.text)); // the log is plain text
     }
     if (display_text) event.text = std::move(*display_text);
     return true;
@@ -1421,10 +1419,10 @@ void GameConnection::create_character(const std::string& name, const CharCreate&
     a.class_ = request.class_;
     a.deity = request.deity;
     send_world(encode(a));
-    log::info("character creation: {} race {} class {} gender {}, face {} hair {} / {} beard {} / {} eyes {} / {} "
-              "heritage {} tattoo {} details {}", name, request.race, request.class_, request.gender, request.face,
-              request.hair_style, request.hair_color, request.beard, request.beard_color, request.eye_color1,
-              request.eye_color2, request.drakkin_heritage, request.drakkin_tattoo, request.drakkin_details);
+    log::debug("character creation: {} race {} class {} gender {}, face {} hair {} / {} beard {} / {} eyes {} / {} "
+               "heritage {} tattoo {} details {}", name, request.race, request.class_, request.gender, request.face,
+               request.hair_style, request.hair_color, request.beard, request.beard_color, request.eye_color1,
+               request.eye_color2, request.drakkin_heritage, request.drakkin_tattoo, request.drakkin_details);
     pending_create_ = request;
     pending_create_name_ = name;
     error_.clear();
@@ -2930,6 +2928,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::GroupAcknowledge:
     case Op::GroupDisbandYou:
     case Op::GroupDisbandOther:
+    case Op::GroupRename:
     case Op::GroupLeaderChange:
     case Op::GroupDelete:
     case Op::GroupLeadershipAAUpdate:
@@ -4128,7 +4127,7 @@ bool GameConnection::set_stand_state(std::uint32_t state, bool room_to_stand) {
     a.type = kAppearanceAnimation;
     a.parameter = want;
     send_zone(encode(a));
-    log::info("stand state {} -> {}: OP_SpawnAppearance {{{}, 14, {}}}", current, want, a.spawn_id, want);
+    log::debug("stand state {} -> {}: OP_SpawnAppearance {{{}, 14, {}}}", current, want, a.spawn_id, want);
     // Then the new state's animation: lying down ('s', 0x73) gets off the mount and ends the summon mount effect.
     if (want == 0x73 && mount_id()) {
         game::MountEvents ev;
@@ -4590,8 +4589,8 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 if (hover_rez_choice_ && (!rez || *hover_rez_choice_ != *rez)) clear_hover_rez();
                 respawn_shown_ms_ = respawn_now_ms();
                 respawn_chosen_ = chosen;
-                log::info("hover respawn window: {} options, {} ms left, default {}", respawn_->options.size(),
-                          respawn_->time_remaining_ms, respawn_->selected);
+                log::debug("hover respawn window: {} options, {} ms left, default {}", respawn_->options.size(),
+                           respawn_->time_remaining_ms, respawn_->selected);
             }
         break;
     default:

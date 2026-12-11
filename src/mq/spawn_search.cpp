@@ -99,8 +99,9 @@ std::optional<std::string> class_word(std::string_view w) {
     for (std::uint32_t c = 1; c <= 16; ++c)
         if (iequals(w, game::stock_class_name(c)) || iequals(w, game::stock_class_short_name(c)))
             return game::stock_class_name(c);
-    for (std::uint32_t c = 1; c <= 16; ++c)
-        if (iequals(w, game::class_name(c)) || iequals(w, game::class_short_name(c))) return game::stock_class_name(c);
+    for (std::uint32_t c = 1; c <= game::kExtraClassLast; ++c) // a server's new classes (17-19) too
+        if (game::is_player_class(c) && (iequals(w, game::class_name(c)) || iequals(w, game::class_short_name(c))))
+            return game::stock_class_name(c);
     if (iequals(w, "Shadowknight")) return game::stock_class_name(5);
     if (iequals(w, "Mage")) return game::stock_class_name(13);
     return std::nullopt;
@@ -269,11 +270,12 @@ bool matches_impl(const SpawnSearch& q, const game::Spawn& s, const game::Spawn*
     // Warrior 1, Cleric 2, Paladin 3, Ranger 4, Shadow Knight 5, Druid 6, Bard 8, Rogue 9, Shaman 10, Wizard 12,
     // Enchanter 14, Beastlord 15, Berserker 16. These ask nothing of an "npc" search.
     if (q.kind != K::Npc) {
-        if (q.knight && !class_in(s.class_id, {3, 5})) return false;
-        if (q.tank && !class_in(s.class_id, {3, 5, 1})) return false;
-        if (q.healer && !class_in(s.class_id, {2, 6, 10})) return false;
-        if (q.dps && !class_in(s.class_id, {4, 9, 12, 16})) return false;
-        if (q.slower && !class_in(s.class_id, {10, 14, 15, 8})) return false;
+        const auto role_class = static_cast<std::uint8_t>(game::rules_class(s.class_id)); // a new class: its stock's
+        if (q.knight && !class_in(role_class, {3, 5})) return false;
+        if (q.tank && !class_in(role_class, {3, 5, 1})) return false;
+        if (q.healer && !class_in(role_class, {2, 6, 10})) return false;
+        if (q.dps && !class_in(role_class, {4, 9, 12, 16})) return false;
+        if (q.slower && !class_in(role_class, {10, 14, 15, 8})) return false;
     }
     if (q.lfg && !s.lfg) return false;
     if (q.trader && !s.trader) return false;
@@ -358,8 +360,8 @@ SpawnSearch parse_spawn_search(std::string_view text, const game::GuildState* gu
     SpawnSearch s;
     // A class's long name may hold a space ("Shadow Knight", and "knight" is a keyword): the whole text one is a class.
     if (const std::string whole(trim(text)); !whole.empty()) {
-        for (std::uint32_t c = 1; c <= 16; ++c)
-            if (class_matches(whole, c)) {
+        for (std::uint32_t c = 1; c <= game::kExtraClassLast; ++c)
+            if (game::is_player_class(c) && class_matches(whole, c)) {
                 s.class_name = game::stock_class_name(c);
                 return s;
             }

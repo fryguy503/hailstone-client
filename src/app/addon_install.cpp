@@ -309,7 +309,19 @@ std::string_view kind_folder(AddonKind kind) {
            : kind == AddonKind::Plugin   ? "plugins"
            : kind == AddonKind::Tool     ? "tools"
            : kind == AddonKind::Upscaler ? "upscalers"
+           : kind == AddonKind::Hosted   ? "plugins" // and the host's folder: hosted_folder_text
                                          : "ui-addons";
+}
+
+// A hosted add-on's folder, relative to the data folder: plugins/<host>/<slot>/<name>.
+std::string hosted_folder_text(std::string_view host, std::string_view slot, std::string_view name) {
+    return "plugins/" + std::string(host) + "/" + std::string(slot) + "/" + std::string(name);
+}
+
+// The add-on's folder relative to the data folder ("plugins/x", "plugins/hsmono/apps/e3").
+std::string folder_text(const InstalledAddon& a) {
+    if (a.kind == AddonKind::Hosted) return hosted_folder_text(a.host, a.slot, a.name);
+    return std::string(kind_folder(a.kind)) + "/" + a.name;
 }
 } // namespace
 
@@ -317,11 +329,21 @@ fs::path addon_folder(const fs::path& data_dir, AddonKind kind, std::string_view
     return data_dir / rel(kind_folder(kind)) / rel(name);
 }
 
+fs::path hosted_addon_folder(const fs::path& data_dir, std::string_view host, std::string_view slot,
+                             std::string_view name) {
+    return data_dir / rel(hosted_folder_text(host, slot, name));
+}
+
+fs::path addon_folder(const fs::path& data_dir, const InstalledAddon& addon) {
+    return data_dir / rel(folder_text(addon));
+}
+
 std::string_view addon_kind_word(AddonKind kind) {
     return kind == AddonKind::Script     ? "script"
            : kind == AddonKind::Plugin   ? "plugin"
            : kind == AddonKind::Tool     ? "tool"
            : kind == AddonKind::Upscaler ? "upscaler"
+           : kind == AddonKind::Hosted   ? "hosted"
                                          : "ui";
 }
 
@@ -354,6 +376,7 @@ std::optional<AddonKind> kind_of_word(std::string_view w) {
     if (w == "tool") return AddonKind::Tool;
     if (w == "upscaler") return AddonKind::Upscaler;
     if (w == "ui") return AddonKind::Ui;
+    if (w == "hosted") return AddonKind::Hosted;
     return std::nullopt;
 }
 
@@ -433,6 +456,14 @@ ParsedRegistry parse_registry(const fs::path& file) {
             auto dep = parse_addon_dependency(rest, what == "requires");
             if (!dep) bad = true;
             else a.dependencies.push_back(std::move(*dep));
+        } else if (what == "hosts") {
+            auto slot = parse_addon_host_slot(rest);
+            if (!slot || a.kind != AddonKind::Plugin) bad = true;
+            else a.hosts.push_back(std::move(*slot));
+        } else if (what == "host" || what == "slot") {
+            // A hosted add-on's place: a name that is not one would put its folder somewhere else.
+            if (!addon_name_ok(rest) || a.kind != AddonKind::Hosted) bad = true;
+            else (what == "host" ? a.host : a.slot) = std::string(rest);
         }
         else if (what == "file") {
             auto [hash, rest2] = split(rest);
@@ -450,6 +481,15 @@ ParsedRegistry parse_registry(const fs::path& file) {
         }
     }
     close();
+    // A hosted add-on's record without its place does not read: its folder is not known.
+    for (auto it = r.good.begin(); it != r.good.end();) {
+        if (it->kind == AddonKind::Hosted && (it->host.empty() || it->slot.empty())) {
+            add_unreadable(r.bad, it->name, it->kind);
+            it = r.good.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (auto& a : r.good) {
         if (a.required_tlos && a.suggested_tlos) remove_required_tlos(*a.required_tlos, *a.suggested_tlos);
     }
@@ -515,7 +555,7 @@ std::vector<mq::ManagedScript> managed_addon_scripts(const fs::path& data_dir) {
         if (addon.kind != AddonKind::Script || !addon.autoload) continue;
         mq::ManagedScript script;
         script.name = lower(addon.name);
-        script.entry = addon_folder(data_dir, addon.kind, addon.name) / "init.lua";
+        script.entry = addon_folder(data_dir, addon) / "init.lua";
         script.enabled = addon.enabled;
         bool have_entry = false;
         std::string revision = addon.version + "\n" + std::to_string(addon.caps) + "\n";
@@ -530,6 +570,10 @@ std::vector<mq::ManagedScript> managed_addon_scripts(const fs::path& data_dir) {
     return out;
 }
 
+bool addon_switchable(const InstalledAddon& addon) {
+    return (addon.kind == AddonKind::Script && addon.autoload) || addon.kind == AddonKind::Hosted;
+}
+
 bool set_addon_enabled(const fs::path& data_dir, std::string_view name, bool enabled) {
     const auto lock = lock_addons(data_dir);
     if (!lock) {
@@ -539,7 +583,7 @@ bool set_addon_enabled(const fs::path& data_dir, std::string_view name, bool ena
     auto registry = read_addon_registry(data_dir);
     if (!registry.writable()) return false;
     for (auto& addon : registry.addons) {
-        if (!iequal(addon.name, name) || addon.kind != AddonKind::Script || !addon.autoload) continue;
+        if (!iequal(addon.name, name) || !addon_switchable(addon)) continue;
         addon.enabled = enabled;
         return write_installed_addons(data_dir, registry.addons);
     }
@@ -579,6 +623,8 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
         append_roots("suggested_tlos", a.suggested_tlos);
         for (const auto& d : a.dependencies)
             text += std::string(d.required ? "requires " : "wants ") + addon_dependency_text(d) + "\n";
+        for (const auto& h : a.hosts) text += "hosts " + addon_host_slot_text(h) + "\n";
+        if (a.kind == AddonKind::Hosted) text += "host " + a.host + "\nslot " + a.slot + "\n";
         for (const auto& f : a.files) text += "file " + to_hex(f.sha256) + " " + std::to_string(f.size) + " " + f.path + "\n";
     }
     return text;
@@ -716,7 +762,7 @@ bool addon_file_matches(const fs::path& file, std::uint64_t size, const Sha256Di
 
 std::vector<std::string> modified_addon_files(const fs::path& data_dir, const InstalledAddon& addon) {
     std::vector<std::string> out;
-    const fs::path folder = addon_folder(data_dir, addon.kind, addon.name);
+    const fs::path folder = addon_folder(data_dir, addon);
     for (const auto& f : addon.files)
         if (!addon_file_matches(folder / rel(f.path), f.size, f.sha256)) out.push_back(f.path);
     return out;
@@ -771,6 +817,8 @@ std::string addon_name_taken(const fs::path& data_dir, const std::vector<Install
     if (!addon_name_ok(name)) return "\"" + std::string(name) + "\" is not a name an add-on can have";
     if (const InstalledAddon* a = find_addon(addons, name))
         return "the add-on \"" + a->name + "\" is installed already";
+    // A hosted add-on's folder is its host's: hosted_addon_problem looks there.
+    if (kind == AddonKind::Hosted) return {};
     if (std::string why = taken_on_disk(data_dir, kind, name); !why.empty()) return why;
     if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui) return {};
     // Nor a script and a compiled plugin of one name: their windows are told apart by kind
@@ -781,12 +829,69 @@ std::string addon_name_taken(const fs::path& data_dir, const std::vector<Install
     return {};
 }
 
+namespace {
+// Why the hosted add-on `name` cannot go in the slot `slot` of the installed add-on `host_name` ("" it can).
+std::string host_problem(const std::vector<InstalledAddon>& addons, std::string_view name, std::string_view host_name,
+                         std::string_view slot) {
+    const InstalledAddon* host = find_addon(addons, host_name);
+    if (!host || host->kind != AddonKind::Plugin)
+        return std::string(name) + " runs inside " + std::string(host_name) + ": install " + std::string(host_name) +
+               " from Add-ons first";
+    if (!addon_host_slot(host->hosts, slot))
+        return host->name + " " + host->version + " does not take add-ons in " + std::string(slot) +
+               " (its manifest's hosts): " + std::string(name) + " needs another version of it";
+    return {};
+}
+} // namespace
+
+std::string hosted_host_problem(const std::vector<InstalledAddon>& addons, const AddonManifest& m) {
+    if (m.kind != AddonKind::Hosted || !m.host) return {};
+    if (std::string why = host_problem(addons, m.name, m.host->name, m.slot); !why.empty()) return why;
+    const InstalledAddon* host = find_addon(addons, m.host->name);
+    if (m.host->min_version) {
+        const auto v = parse_version(host->version);
+        if (!v || compare_versions(*v, *m.host->min_version) < 0)
+            return m.name + " needs " + host->name + " " + m.host->min_version_text + " or later: update " +
+                   host->name + " first";
+    }
+    return {};
+}
+
+std::vector<InstalledAddon> addons_with_staged(std::vector<InstalledAddon> installed,
+                                               const std::vector<InstalledAddon>& staged) {
+    for (const InstalledAddon& s : staged) {
+        auto at = std::find_if(installed.begin(), installed.end(),
+                               [&](const InstalledAddon& a) { return iequal(a.name, s.name); });
+        if (at != installed.end()) *at = s;
+        else installed.push_back(s);
+    }
+    return installed;
+}
+
+std::string hosted_addon_problem(const fs::path& data_dir, const std::vector<InstalledAddon>& addons,
+                                 const AddonManifest& m) {
+    if (m.kind != AddonKind::Hosted || !m.host) return {};
+    if (std::string why = hosted_host_problem(addons, m); !why.empty()) return why;
+    const InstalledAddon* host = find_addon(addons, m.host->name);
+    if (const InstalledAddon* a = find_addon(addons, m.name)) {
+        if (a->kind == AddonKind::Hosted && (!iequal(a->host, host->name) || !iequal(a->slot, m.slot)))
+            return a->name + " is installed in " + folder_text(*a) + ": remove it first to move it";
+        return {};
+    }
+    // A folder of its name in the slot that no add-on put there (a hand install, or a script's own copies).
+    std::error_code ec;
+    const fs::path folder = hosted_addon_folder(data_dir, host->name, m.slot, m.name);
+    for (const auto& e : fs::directory_iterator(folder.parent_path(), ec))
+        if (iequal(path_utf8(e.path().filename()), m.name) && !(e.is_directory(ec) && fs::is_empty(e.path(), ec)))
+            return hosted_folder_text(host->name, m.slot, path_utf8(e.path().filename())) +
+                   " is there already (installed by hand): move it out first";
+    return {};
+}
+
 bool addon_owns_folder(const fs::path& data_dir, std::string_view folder) {
     const AddonRegistry reg = read_addon_registry(data_dir);
-    for (const auto& a : reg.addons) {
-        const std::string mine = std::string(kind_folder(a.kind)) + "/" + a.name;
-        if (iequal(mine, folder)) return true;
-    }
+    for (const auto& a : reg.addons)
+        if (iequal(folder_text(a), folder)) return true;
     // One whose record does not read is still taken for an add-on's: the updater leaves it alone.
     for (const auto& u : reg.unreadable)
         for (AddonKind k : {AddonKind::Script, AddonKind::Plugin, AddonKind::Tool, AddonKind::Upscaler, AddonKind::Ui})
@@ -1075,11 +1180,81 @@ std::optional<std::vector<AddonFile>> unpack_ui(const fs::path& data_dir, const 
     return write_unpacked(data_dir, m.name, zip, files, {}, error);
 }
 
+// Why the library `name`, of header `h`, may not go in a folder that takes `managed` and/or `native` code ("" it may):
+// a hosted add-on's slot, a plugin's bundled folder. `where` names the folder ("hsmono's apps"). Native code comes only
+// in a package for one platform, and only for that platform.
+std::string library_fit_problem(std::string_view name, const BinaryHeader& h, bool managed, bool native,
+                                bool platform_package, std::string_view platform, std::string_view where) {
+    const std::string n(name);
+    if (h.managed && h.library)
+        return managed ? std::string() : n + " is a .NET assembly, and " + std::string(where) + " takes none";
+    if (!native) return n + " is native code, and " + std::string(where) + " takes none";
+    if (!platform_package) return n + " is native code: it goes in a package for one platform, not \"any\"";
+    if (!binary_fits_platform(h, platform)) return n + " is not a library for " + std::string(platform);
+    return {};
+}
+
+// A hosted add-on's package (docs/addons.md "Hosted add-ons"), checked against its host's slot: .NET assemblies of IL
+// alone where the slot allows managed code; libraries for this platform, in this platform's own package, where it
+// allows native code; data anywhere. Each library is sorted by its header, not its name or folder. No programs and no
+// Lua (the client runs nothing of it). How the host lays out the folder inside is its own business.
+std::optional<std::vector<AddonFile>> unpack_hosted(const fs::path& data_dir, const AddonManifest& m, ZipReader& zip,
+                                                    std::string_view platform, std::string* error,
+                                                    const std::vector<InstalledAddon>& staged) {
+    auto fail = [&](std::string why) -> std::optional<std::vector<AddonFile>> {
+        if (error) *error = std::move(why);
+        return std::nullopt;
+    };
+    if (!m.host) return fail("a hosted add-on names its host");
+    // Its host as it will be: one downloaded with it (its card came first) is installed before it.
+    const auto hosts = addons_with_staged(read_addon_registry(data_dir).addons, staged);
+    if (std::string why = host_problem(hosts, m.name, m.host->name, m.slot); !why.empty()) return fail(why);
+    const AddonHostSlot slot = *addon_host_slot(find_addon(hosts, m.host->name)->hosts, m.slot);
+    // Native code only from a package for this platform: an "any" package runs everywhere, so it holds none.
+    const bool platform_package = !platform.empty() && addon_package_for(m, platform) != nullptr;
+
+    std::vector<const ZipEntry*> files, libraries;
+    std::map<std::string, std::string> seen;
+    std::uint64_t total = 0;
+    for (const auto& e : zip.entries()) {
+        if (e.is_directory()) continue;
+        if (files.size() >= kMaxFiles) return fail("the package holds too many files");
+        total += e.size;
+        if (total > kMaxPluginBytes) return fail("the package is too large");
+        if (!net::is_safe_file_path_shape(e.name)) return fail(e.name + " is not a name a hosted add-on may hold");
+        if (!seen.emplace(lower(e.name), e.name).second) return fail(e.name + " is in the package twice");
+        const std::string name = lower(file_of(e.name));
+        if (library_name(name, "linux-x64") || library_name(name, "windows-x64") || library_name(name, "macos-x64")) {
+            libraries.push_back(&e);
+        } else if (extension_of(e.name) == ".lua") {
+            return fail(e.name + ": a hosted add-on holds no Lua (its host runs it, not the client)");
+        } else {
+            for (std::string_view ext : kToolRefused)
+                if (name.size() > ext.size() && name.ends_with(ext))
+                    return fail(e.name + " is not something a hosted add-on may hold (no programs)");
+        }
+        files.push_back(&e);
+    }
+    if (files.empty()) return fail("the package is empty");
+
+    // The checks that read a library's contents: what it is decides whether the slot takes it here.
+    for (const ZipEntry* e : libraries) {
+        auto bytes = read_entry(zip, *e, kMaxLibrary, error);
+        if (!bytes) return std::nullopt;
+        const BinaryHeader h = read_binary_header(std::as_bytes(std::span(bytes->data(), bytes->size())));
+        if (std::string why = library_fit_problem(e->name, h, slot.managed, slot.native, platform_package, platform,
+                                                  m.host->name + "'s " + slot.slot);
+            !why.empty())
+            return fail(why);
+    }
+    return write_unpacked(data_dir, m.name, zip, files, {}, error);
+}
+
 } // namespace
 
 std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, const AddonManifest& m,
                                                    const fs::path& zip_path, std::string_view platform,
-                                                   std::string* error) {
+                                                   std::string* error, const std::vector<InstalledAddon>& staged) {
     auto fail = [&](std::string why) -> std::optional<std::vector<AddonFile>> {
         if (error) *error = std::move(why);
         return std::nullopt;
@@ -1092,6 +1267,7 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     if (m.kind == AddonKind::Tool) return unpack_tool(data_dir, m, zip, platform, error);
     if (m.kind == AddonKind::Upscaler) return unpack_upscaler(data_dir, m, zip, platform, error);
     if (m.kind == AddonKind::Ui) return unpack_ui(data_dir, m, zip, error);
+    if (m.kind == AddonKind::Hosted) return unpack_hosted(data_dir, m, zip, platform, error, staged);
     const bool script = m.kind == AddonKind::Script;
     const std::string top = std::string(script ? "scripts/" : "plugins/") + m.name + "/";
     const std::string_view lib_ext = plugin_extension(platform);
@@ -1104,11 +1280,29 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     std::uint64_t total = 0;
     const ZipEntry* library = nullptr;
     bool init = false;
+    // A plugin's bundled folders (its manifest's `bundles`): libraries besides its own, each checked by its header.
+    std::vector<std::pair<const ZipEntry*, const AddonBundle*>> bundled;
     for (const auto& e : zip.entries()) {
         if (e.is_directory()) continue;
         if (files.size() >= kMaxFiles) return fail("the package holds too many files");
         total += e.size;
         if (total > max_bytes) return fail("the package is too large");
+        if (const AddonBundle* b = script ? nullptr : addon_bundle_of(m.bundles, e.name)) {
+            if (!net::is_safe_file_path_shape(e.name)) return fail(e.name + " is not a name a plugin may hold");
+            if (!seen.emplace(lower(e.name), e.name).second) return fail(e.name + " is in the package twice");
+            const std::string name = lower(file_of(e.name));
+            if (library_name(name, "linux-x64") || library_name(name, "windows-x64") || library_name(name, "macos-x64")) {
+                bundled.emplace_back(&e, b);
+            } else if (extension_of(e.name) == ".lua") {
+                return fail(e.name + ": " + b->folder + " holds libraries and data, no Lua (Lua goes in ui/<pack>/)");
+            } else {
+                for (std::string_view ext : kToolRefused)
+                    if (name.size() > ext.size() && name.ends_with(ext))
+                        return fail(e.name + " is not something a plugin may hold (no programs)");
+            }
+            files.push_back(&e);
+            continue;
+        }
         const std::string full = top + e.name;
         bool other_platform = false;
         const auto dest = net::server_file_destination(full, &other_platform);
@@ -1132,6 +1326,15 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     }
     if (script && !init) return fail("a script's package has init.lua at its top");
     if (!script && !library) return fail("the package has no library for " + std::string(platform));
+    for (const auto& [e, b] : bundled) {
+        auto bytes = read_entry(zip, *e, kMaxLibrary, error);
+        if (!bytes) return std::nullopt;
+        const BinaryHeader h = read_binary_header(std::as_bytes(std::span(bytes->data(), bytes->size())));
+        if (std::string why = library_fit_problem(e->name, h, b->managed, b->native, true, platform,
+                                                  m.name + "'s " + b->folder);
+            !why.empty())
+            return fail(why);
+    }
 
     // The checks that read a file's contents: each Lua file compiles, and the library is one this platform loads.
     for (const ZipEntry* e : files) {
@@ -1185,7 +1388,7 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     const fs::path dir = addons_dir(data_dir);
     const fs::path src = dir / "new" / rel(addon.name);
     const fs::path prev = dir / "previous" / rel(addon.name);
-    const fs::path target = addon_folder(data_dir, addon.kind, addon.name);
+    const fs::path target = addon_folder(data_dir, addon);
     const auto lock = lock_addons(data_dir);
     if (!lock) {
         if (error) *error = std::string(kAddonsBusy);
@@ -1203,6 +1406,24 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
                             std::string(addon_kind_word(addon.kind)) + ")";
         return false;
     }
+    // A hosted add-on goes only in a slot its installed host offers, and stays where it is; a host's update keeps
+    // every slot one is installed in.
+    if (addon.kind == AddonKind::Hosted) {
+        std::string why = host_problem(all, addon.name, addon.host, addon.slot);
+        if (why.empty() && old && (!iequal(old->host, addon.host) || !iequal(old->slot, addon.slot)))
+            why = old->name + " is installed in " + folder_text(*old) + ": remove it first to move it";
+        if (!why.empty()) {
+            if (error) *error = why;
+            return false;
+        }
+    }
+    for (const auto& h : all)
+        if (h.kind == AddonKind::Hosted && iequal(h.host, addon.name) && !addon_host_slot(addon.hosts, h.slot)) {
+            if (error)
+                *error = addon.name + " " + addon.version + " no longer takes add-ons in " + h.slot + ", where " +
+                         h.name + " is: remove " + h.name + " first";
+            return false;
+        }
     std::error_code ec;
     for (const auto& f : addon.files)
         if (!fs::is_regular_file(src / rel(f.path), ec)) {
@@ -1260,6 +1481,9 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     for (const auto& f : addon.files) batch.emplace_back(src / rel(f.path), target / rel(f.path));
     if (!journal.moves(batch, &why)) return undo(why);
     InstalledAddon entry = addon;
+    // A hosted add-on starts enabled: its host loads it only when the player asks (/mono load), and the switch is there
+    // to stop that. An update keeps the player's switch.
+    if (entry.kind == AddonKind::Hosted) entry.enabled = !old || old->kind != AddonKind::Hosted || old->enabled;
     // An update keeps the player's auto-update switch as installed.txt has it now (they may have changed it while
     // the update downloaded).
     if (old) {
@@ -1269,7 +1493,7 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
         // Dropping a manifest flag must not turn a disabled addon into an ordinary autorun script.
         entry.autoload = entry.autoload || old->autoload;
         // An update cannot silently activate a formerly ordinary script or undo the player's disabled switch.
-        entry.enabled = entry.autoload && old->autoload && old->enabled;
+        if (entry.kind != AddonKind::Hosted) entry.enabled = entry.autoload && old->autoload && old->enabled;
     }
     std::erase_if(all, [&](const InstalledAddon& a) { return iequal(a.name, addon.name); });
     all.push_back(std::move(entry));
@@ -1308,8 +1532,13 @@ bool remove_addon(const fs::path& data_dir, std::string_view name, std::string* 
         return false;
     }
     const InstalledAddon addon = *found;
+    for (const auto& h : all)
+        if (h.kind == AddonKind::Hosted && iequal(h.host, addon.name)) {
+            if (error) *error = h.name + " is installed in " + addon.name + ": remove " + h.name + " first";
+            return false;
+        }
     const fs::path prev = dir / "previous" / rel(addon.name);
-    const fs::path target = addon_folder(data_dir, addon.kind, addon.name);
+    const fs::path target = addon_folder(data_dir, addon);
     remove_quietly(prev);
     Journal journal(data_dir);
     if (!journal.ok()) {
@@ -1427,7 +1656,7 @@ std::vector<plugin::Ceiling> addon_ceilings(const std::vector<InstalledAddon>& a
     for (const auto& a : addons)
         for (const auto& f : a.files) {
             const std::string ext = extension_of(f.path);
-            const fs::path file = data_dir.empty() ? fs::path{} : addon_folder(data_dir, a.kind, a.name) / rel(f.path);
+            const fs::path file = data_dir.empty() ? fs::path{} : addon_folder(data_dir, a) / rel(f.path);
             if (a.kind == AddonKind::Script && ext == ".lua")
                 out.push_back({plugin::FileKind::Script, f.sha256, a.caps, a.name, a.source, true,
                                iequal(f.path, "init.lua"), file});

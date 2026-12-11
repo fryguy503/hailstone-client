@@ -52,6 +52,7 @@ struct MovementKeys {
     game::mechanics::ControlCamera camera;
     bool camera_active = false;
     std::optional<game::mechanics::SwimSteering> follow_swim;
+    float wheel_follow_pitch_offset = 0.0f; // radians added by the wheel-follow camera's look
 };
 
 // The zone's collision as the original's DoCollisionMovement asks it

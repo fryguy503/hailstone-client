@@ -294,12 +294,12 @@ public:
         }
         return &d;
     }
-    // Not in the stock layout: the four tabs' lists as one, for the Modern UI's AA window (ui/modern/lib/aa.lua),
-    // each tab's rows in the stock order. The columns are the stock lists' (title, cur/max, cost, category) and then
-    // the tab (the ability's type, 1..4), the expansion it came with (dbstr 0x14, "" none), "1" for an activated
-    // ability ("0" passive) and the expansion's number (0 none: the era column sorts by it, in release order). The
-    // category here is dbstr 0x13 alone: the stock column's fallback to the expansion is the expansion column of its
-    // own.
+    // Not in the stock layout: the four tabs' lists as one, for the UI packs' AA windows (ui/modern/lib/aa.lua,
+    // ui/gamepad/aa.lua), each tab's rows in the stock order. The columns are the stock lists' (title, cur/max, cost,
+    // category) and then the tab (the ability's type, 1..4), the expansion it came with (dbstr 0x14, "" none), "1" for
+    // an activated ability ("0" passive) and the expansion's number (0 none: the era column sorts by it, in release
+    // order). The category here is dbstr 0x13 alone: the stock column's fallback to the expansion is the expansion
+    // column of its own.
     const ListData& modern_list(UiHost& host) {
         const auto& c = *host.conn;
         const auto& aa = c.alt_adv();
@@ -394,11 +394,11 @@ public:
         else if (id == "MoreExpButton") out.enabled = aa.percent < 100;
         else if (id.starts_with("Modern")) modern_info(host, id, out);
     }
-    // Not in the stock layout: the selected rank's requirements for the Modern UI's AA window (ui/modern/aa.lua),
-    // from the rank CanTrainAbility tests. ModernLevel: the level it needs ("" none; checked: reached);
-    // ModernPrereqs: a line per required ability, "name<TAB>rank<TAB>1|0" (held); ModernReuse: "" passive, else
-    // "<reuse s><TAB><s left>" (aa_readiness); ModernSelected: "id<TAB>name<TAB>cur<TAB>max<TAB>cost" as the list's
-    // row ("" none: the selection may be on another tab).
+    // Not in the stock layout: the selected rank's requirements for the UI packs' AA windows (ui/modern/lib/aa.lua,
+    // ui/gamepad/aa.lua), from the rank CanTrainAbility tests. ModernLevel: the level it needs ("" none; checked:
+    // reached); ModernPrereqs: a line per required ability, "name<TAB>rank<TAB>1|0" (held); ModernReuse: "" passive,
+    // else "<reuse s><TAB><s left>" (aa_readiness); ModernSelected: "id<TAB>name<TAB>cur<TAB>max<TAB>cost" as the
+    // list's row ("" none: the selection may be on another tab).
     void modern_info(UiHost& host, std::string_view id, Child& out) {
         const auto& c = *host.conn;
         const auto& aa = c.alt_adv();

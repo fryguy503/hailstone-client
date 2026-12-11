@@ -13,13 +13,16 @@
 --   PvP Stats (PvPStatsWnd)                  points, kills, deaths, infamy, vitality, the streaks, the last kill and
 --                                            death, the kills of the last day; Refresh, Leaderboard, Done
 --   PvP Leaderboard (PvpLeaderboardWnd)      what to rank by, your standing, the board; Refresh, Done
--- X refreshes where the window has Refresh. B closes (B with a choice list up takes it down).
+-- X refreshes where the window has Refresh. B closes (B with a choice list up takes it down). The leaderboards have
+-- the pack's Search (a name typed on the keys) and Sort over the board shown (lib/markets.lua's M.view: the server
+-- is not asked again).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local M = dofile("lib/model.lua")
 local P = dofile("lib/textpanel.lua")
+local MK = dofile("lib/markets.lua")
 local C = T.C
 
 -- A pad shortcut of the current window, not in its first frames: the press that opened it is not one for it.
@@ -122,16 +125,29 @@ end)
 
 -- ---------------------------------------------------------------- a leaderboard (adventure, PvP)
 -- o: win, list, combos { { child, caption } }, you { { caption, child [, colour] } }, refresh, done, nameCol, me
+-- A number in a board's cell ("12", "45.5%"), for the sorts.
+local function number(t) return tonumber(((t or ""):gsub("[%%,%s]", ""))) or 0 end
+local function sortBy(col) return function(r) return number(r.texts[col]) end end
+local boardForm = MK.form() -- (one board's keyboard at a time)
 local function board(name, o, pick, state)
   if not W.shown(o.win) then return end
   T.frame()
+  if not o.view then
+    local sorts = { { "Name", function(r) return r.texts[o.nameCol] end } }
+    for _, c in ipairs(o.sorts) do sorts[#sorts + 1] = { c[1], sortBy(c[2]), desc = true } end
+    o.view = MK.view({ key = o.win, text = function(r) return r.texts[o.nameCol] end, sorts = sorts,
+      listOrder = "Rank", prompt = "Show only the names with" })
+    o.idx = {}
+  end
   local hints = pick.open and { { "a", "Choose" }, { "b", "Back" } }
     or { { "a", "Select" }, { "x", "Refresh" }, { "b", "Close" } }
   if o.details and not pick.open then table.insert(hints, 3, { "y", "Details" }) end
-  if W.begin(name, { w = 1400, h = 940, title = name, hints = hints }) then
+  if W.begin(name, { w = 1400, h = 940, title = name, hints = MK.hints(boardForm, hints) }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
-    if not M.picker(pick, x0, y0, x1, y1) then
+    if MK.modal(boardForm, x0, y0, x1, y1) then
+      -- (the Search's keyboard)
+    elseif not M.picker(pick, x0, y0, x1, y1) then
       if pressed(name, "x") then API.windows.ClickChild(o.win, o.refresh, "left") end
       -- the choices, then Refresh and Done, along the top
       local bh = T.px(76)
@@ -151,9 +167,20 @@ local function board(name, o, pick, state)
       for _, f in ipairs(o.you) do facts[#facts + 1] = { f[1], M.text(o.win, f[2]), f[3] or C.endurance } end
       local fy = y0 + bh + T.px(18)
       local by = M.facts(facts, x0, x1, fy) + T.px(18)
+      by = MK.viewBar(boardForm, o.view, x0, x1, by, { h = 56, list = state })
+      -- the rows the Search and Sort show (the board's own order while neither is set)
+      local order = nil
+      if o.view.needle ~= "" or o.view.sort > 0 then
+        local rows, _, version = MK.rows(o.win, o.list)
+        local shown = MK.order(o.view, rows, version)
+        order = o.idx
+        for k, r in ipairs(shown) do order[k] = r.index end
+        for k = #order, #shown + 1, -1 do order[k] = nil end
+      end
       local me = M.text(o.win, o.me)
       local status = o.status and M.text(o.win, o.status) or ""
       M.list(o.win, o.list, state, x0, by, x1, y1, {
+        order = order, emptyOrder = "No one on this board matches the search.",
         empty = status ~= "" and status or o.empty,
         activate = o.details and function(i)
           API.windows.ListClick(o.win, o.list, i - 1, "right")
@@ -169,7 +196,9 @@ local function board(name, o, pick, state)
       })
     end
   end
-  if M.back(W.finish(), pick, nil, nil, state) then API.windows.Show(o.win, false) end
+  local close = W.finish()
+  if not MK.back(boardForm, close) then close = false end -- (B takes the keyboard down first)
+  if M.back(close, pick, nil, nil, state) then API.windows.Show(o.win, false) end
 end
 
 local ALB = { win = "AdventureLeaderboardWnd", list = "AdvLeaderboard_LeaderList", nameCol = 2,
@@ -180,6 +209,7 @@ local ALB = { win = "AdventureLeaderboardWnd", list = "AdvLeaderboard_LeaderList
     { "Win rate", "AdvLeaderboard_YourPercentLabel" } },
   refresh = "AdvLeaderboard_RefreshButton", done = "AdvLeaderboard_DoneButton",
   status = "AdvLeaderboard_StatusLabel",
+  sorts = { { "Successes", 3 }, { "Failures", 4 }, { "Win rate", 5 } },
   empty = "No adventurers on this board yet." }
 local albPick, albList = {}, {}
 ui.window("Adventure Leaderboard", function() board("Adventure Leaderboard", ALB, albPick, albList) end)
@@ -192,6 +222,7 @@ local PLB = { win = "PvpLeaderboardWnd", list = "PvpLeaderboard_LeaderList", nam
     { "Points", "PvpLeaderboard_YourPointsLabel" }, { "Infamy", "PvpLeaderboard_YourInfamyLabel", C.danger } },
   refresh = "PvpLeaderboard_RefreshButton", done = "PvpLeaderboard_DoneButton",
   details = true,
+  sorts = { { "Kills", 3 }, { "Deaths", 4 }, { "Points", 5 }, { "Infamy", 6 } },
   empty = "No one on this board yet." }
 local plbPick, plbList = {}, {}
 ui.window("PvP Leaderboard", function() board("PvP Leaderboard", PLB, plbPick, plbList) end)

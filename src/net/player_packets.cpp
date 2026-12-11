@@ -87,8 +87,8 @@ std::optional<RaceChangeResult> decode_race_change_result(const AppPacket& p) {
         result.refused = result.race == 0xffffffffu;
         if (!result.refused) {
             result.deity = r.le<std::uint32_t>();
-            r.skip(4);
             result.city = r.le<std::uint32_t>();
+            result.heritage = r.le<std::uint32_t>();
         }
         return result;
     });

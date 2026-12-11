@@ -214,13 +214,14 @@ TEST_CASE("Lua UI: item marks kept per server and character, and a layout copy l
     ImGui::DestroyContext(ctx);
 }
 
-TEST_CASE("Lua UI: tracked quests and journal sections are per character and not copied with a layout") {
+TEST_CASE("Lua UI: tracked objectives and journal sections are per character and not copied with a layout") {
     using hailstone::ui::lua::LuaUi;
     hailstone::test::ScratchDir scratch("lua_character_tasks_test");
     const auto pack = scratch.path() / "pack", shared = scratch.path() / "shared.txt";
     const auto first = scratch.path() / "first.txt", second = scratch.path() / "second.txt";
     fs::create_directories(pack);
-    std::ofstream(shared) << "tasks.tracked.999=1\ntasks.tracker.visible=0\n";
+    std::ofstream(shared) << "tasks.tracked.999=1\ntasks.tracker.visible=0\n"
+                            "achievements.tracked=999\nachievements.collapsed.101=1\n";
     ImGuiContext* context = ImGui::CreateContext();
     {
         LuaUi lua(pack, shared);
@@ -228,14 +229,29 @@ TEST_CASE("Lua UI: tracked quests and journal sections are per character and not
         lua.set_character_settings(first);
         CHECK(run(L, "return ui.GetSetting('tasks.tracked.999')") == "nil");
         CHECK(run(L, "return ui.GetSetting('tasks.tracker.visible')") == "nil");
-        run(L, "ui.SetSetting('tasks.tracked.101','1'); ui.SetSetting('tasks.tracker.visible','1'); ui.SetSetting('tasks.tracker.collapsed.101','1'); ui.SetSetting('tasks.section.101','rewards'); ui.SetSetting('tasks.category','shared'); ui.SetSetting('hud.pos.QuestTracker','20,30')");
+        CHECK(run(L, "return ui.GetSetting('achievements.tracked')") == "nil");
+        CHECK(run(L, "return ui.GetSetting('achievements.collapsed.101')") == "nil");
+        run(L, R"lua(
+            ui.SetSetting('tasks.tracked.101', '1')
+            ui.SetSetting('tasks.tracker.visible', '1')
+            ui.SetSetting('tasks.tracker.collapsed.101', '1')
+            ui.SetSetting('tasks.section.101', 'rewards')
+            ui.SetSetting('tasks.category', 'shared')
+            ui.SetSetting('achievements.tracked', '101,4294967295')
+            ui.SetSetting('achievements.collapsed.101', '1')
+            ui.SetSetting('hud.pos.QuestTracker', '20,30')
+        )lua");
         lua.set_character_settings(second);
         CHECK(run(L, "return ui.GetSetting('tasks.tracked.101')") == "nil");
         CHECK(run(L, "return ui.GetSetting('tasks.category')") == "nil");
-        run(L, "ui.SetSetting('tasks.tracked.201','1')");
+        CHECK(run(L, "return ui.GetSetting('achievements.tracked')") == "nil");
+        CHECK(run(L, "return ui.GetSetting('achievements.collapsed.101')") == "nil");
+        run(L, "ui.SetSetting('tasks.tracked.201', '1'); ui.SetSetting('achievements.tracked', '201')");
         lua.copy_character_layout(first);
         CHECK(run(L, "return ui.GetSetting('hud.pos.QuestTracker')") == "20,30");
         CHECK(run(L, "return ui.GetSetting('tasks.tracked.201')") == "1");
+        CHECK(run(L, "return ui.GetSetting('achievements.tracked')") == "201");
+        CHECK(run(L, "return ui.GetSetting('achievements.collapsed.101')") == "nil");
         CHECK(run(L, "return ui.GetSetting('tasks.tracked.101')") == "nil");
         CHECK(run(L, "return ui.GetSetting('tasks.section.101')") == "nil");
         lua.set_character_settings(first);
@@ -243,10 +259,21 @@ TEST_CASE("Lua UI: tracked quests and journal sections are per character and not
         CHECK(run(L, "return ui.GetSetting('tasks.tracker.collapsed.101')") == "1");
         CHECK(run(L, "return ui.GetSetting('tasks.section.101')") == "rewards");
         CHECK(run(L, "return ui.GetSetting('tasks.category')") == "shared");
-        // Back at their defaults, a quest's keys leave the file rather than stay as one more line per quest.
-        run(L, "ui.SetSetting('tasks.tracked.101','0'); ui.SetSetting('tasks.tracker.collapsed.101','0'); ui.SetSetting('tasks.section.101','objectives'); ui.SetSetting('tasks.tracker.visible','0')");
+        CHECK(run(L, "return ui.GetSetting('achievements.tracked')") == "101,4294967295");
+        CHECK(run(L, "return ui.GetSetting('achievements.collapsed.101')") == "1");
+        // Returning tracked objectives to their defaults removes their stored keys.
+        run(L, R"lua(
+            ui.SetSetting('tasks.tracked.101', '0')
+            ui.SetSetting('tasks.tracker.collapsed.101', '0')
+            ui.SetSetting('tasks.section.101', 'objectives')
+            ui.SetSetting('tasks.tracker.visible', '0')
+            ui.SetSetting('achievements.tracked', '')
+            ui.SetSetting('achievements.collapsed.101', '0')
+        )lua");
         CHECK(run(L, "return ui.GetSetting('tasks.tracked.101')") == "nil");
         CHECK(run(L, "return ui.GetSetting('tasks.section.101')") == "nil");
+        CHECK(run(L, "return ui.GetSetting('achievements.tracked')") == "nil");
+        CHECK(run(L, "return ui.GetSetting('achievements.collapsed.101')") == "nil");
         lua.set_character_settings(second);
     }
     ImGui::DestroyContext(context);
@@ -257,4 +284,6 @@ TEST_CASE("Lua UI: tracked quests and journal sections are per character and not
     CHECK(text.find("tasks.section.101") == std::string::npos);
     CHECK(text.find("tasks.tracker.visible=0") != std::string::npos);
     CHECK(text.find("tasks.category=shared") != std::string::npos);
+    CHECK(text.find("achievements.tracked") == std::string::npos);
+    CHECK(text.find("achievements.collapsed.101") == std::string::npos);
 }

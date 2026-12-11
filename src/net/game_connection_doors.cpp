@@ -454,7 +454,7 @@ void GameConnection::handle_door(Op op, const AppPacket& p) {
             }
             world_container_requested_.reset();
             world_container_ = game::WorldContainer{a->drop_id, a->type, a->icon, a->name};
-            log::info("tradeskill container {} '{}' type {} opened", a->drop_id, a->name, a->type);
+            log::debug("tradeskill container {} '{}' type {} opened", a->drop_id, a->name, a->type);
             open_tradeskill_world();
             world_container_->window = !(tradeskill_.open && tradeskill_.world);
             context_tip(0x1b); // CContainerMgr::OpenWorldContainer's last step: the world container's context tip
@@ -545,8 +545,8 @@ bool GameConnection::use_switch(std::uint8_t door_id, std::uint32_t user, float 
     c.pick_skill = skill;
     c.player_id = eye ? eye->id : user;
     send_zone(encode(c));
-    log::info("clicked door {} ({}, type {}, state {}, key {}, skill {}, user {})", d->id, d->name, d->type, d->state,
-              key, skill, c.player_id);
+    log::debug("clicked door {} ({}, type {}, state {}, key {}, skill {}, user {})", d->id, d->name, d->type, d->state,
+               key, skill, c.player_id);
     return true;
 }
 
@@ -576,7 +576,7 @@ bool GameConnection::click_object(std::uint32_t drop_id) {
         world_container_requested_ = drop_id;
     }
     send_zone(encode(c));
-    log::info("clicked object {} ({})", drop_id, name);
+    log::debug("clicked object {} ({})", drop_id, name);
     return true;
 }
 

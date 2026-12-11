@@ -62,8 +62,8 @@ void GameConnection::mount_events(const game::MountEvents& ev) {
     if (ev.remove_mount_affect) remove_mount_affect();
     // The dismount's CSpellBookWnd Deactivate when the book is active.
     if (ev.close_spell_book && spell_book_open_) spell_book_closed_by_game(false);
-    if (ev.took_control) log::info("riding: the controls move the mount {}", world_.controlled_id);
-    if (ev.released_control) log::info("riding: the controls move the player again");
+    if (ev.took_control) log::debug("riding: the controls move the mount {}", world_.controlled_id);
+    if (ev.released_control) log::debug("riding: the controls move the player again");
 }
 
 void GameConnection::mount_up(const std::vector<std::uint32_t>& made) {

@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include <fstream>
+#include <stdexcept>
 
 #include "platform/shared_library.h"
 #include "render/temporal.h"
@@ -257,4 +258,46 @@ TEST_CASE("shared library: the raw loader, and loading after the DLL search is r
     hailstone::platform::unload_library(lib);
     auto p = UpscalerProvider::load(kFixtures, "example", error);
     CHECK_MESSAGE(p, error);
+}
+
+namespace {
+struct FakeProvider {
+    std::string name_ = "fake";
+    const std::string& name() const { return name_; }
+};
+// Like VkContext: neither copied nor moved, so it is made in place through every return.
+struct Pinned {
+    explicit Pinned(bool with) : with_provider(with) {}
+    Pinned(const Pinned&) = delete;
+    Pinned& operator=(const Pinned&) = delete;
+    bool with_provider;
+};
+} // namespace
+
+TEST_CASE("upscaler provider fallback: a start that throws with the provider starts again without it") {
+    int calls = 0;
+    auto make = [&calls](bool refuse) {
+        return [&calls, refuse](std::unique_ptr<FakeProvider> p) {
+            ++calls;
+            if (p && refuse) throw std::runtime_error("vkCreateDevice: VK_ERROR_FEATURE_NOT_PRESENT");
+            return Pinned(p != nullptr);
+        };
+    };
+    SUBCASE("refused: made again with none") {
+        const Pinned made = make_with_provider_fallback(std::make_unique<FakeProvider>(), make(true));
+        CHECK_FALSE(made.with_provider);
+        CHECK(calls == 2);
+    }
+    SUBCASE("accepted: made once with it") {
+        const Pinned made = make_with_provider_fallback(std::make_unique<FakeProvider>(), make(false));
+        CHECK(made.with_provider);
+        CHECK(calls == 1);
+    }
+    SUBCASE("no provider: made once, and its own error is the caller's") {
+        const Pinned made = make_with_provider_fallback(std::unique_ptr<FakeProvider>{}, make(true));
+        CHECK_FALSE(made.with_provider);
+        CHECK(calls == 1);
+        auto failing = [](std::unique_ptr<FakeProvider>) -> Pinned { throw std::runtime_error("no GPU"); };
+        CHECK_THROWS_AS(make_with_provider_fallback(std::unique_ptr<FakeProvider>{}, failing), std::runtime_error);
+    }
 }

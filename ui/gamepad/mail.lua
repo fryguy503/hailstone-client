@@ -3,7 +3,9 @@
 --                  click: a new message becomes read), shown on the right with the stock window's header lines.
 --                  X deletes it (to the trash; in the trash: undeletes it), Y replies; the buttons under the
 --                  message do the rest (Compose, Reply All, Forward, Empty Trash, the Address Book). Back picks the next mailbox when
---                  the account has several (the stock mailbox drop-down).
+--                  the account has several (the stock mailbox drop-down). Search (over the list) shows only the
+--                  messages whose sender or subject has the text typed on the keys (lib/markets.lua's M.view: the
+--                  game is not asked).
 --   Compose Mail   To, Subject and the message as rows; A on one opens the on-screen keyboard on it (a keyboard
 --                  types into it too), RB sends (the stock Send button), B cancels (the stock Cancel); Address Book
 --                  opens the book (mailbook.lua), whose X adds the focused name to To.
@@ -14,6 +16,7 @@ local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local P = dofile("lib/textpanel.lua")
 local K = dofile("lib/keyfield.lua")
+local M = dofile("lib/markets.lua")
 local C = T.C
 
 -- Keeps the D-pad's up / down in a W.list column: ImGui's navigation may jump to a nearer item of the next column
@@ -62,6 +65,10 @@ local lists = { { offset = 0 }, { offset = 0 } }
 local bodies = { { scroll = 0 }, { scroll = 0 } }
 
 local mailShown = false
+local F = M.form() -- the Search's keyboard
+local function senderSubject(r) return (r.texts[1] or "") .. " " .. (r.texts[2] or "") end
+local views = { M.view({ key = "mailinbox", text = senderSubject, prompt = "Show only the messages whose sender or subject has" }),
+  M.view({ key = "mailtrash", text = senderSubject, prompt = "Show only the messages whose sender or subject has" }) }
 
 -- The inbox's unread messages (the rows in the stock list's new / unread colour, 0xffc896), counted again every
 -- 0.25 s, when the inbox's row count changes and when the window opens: it is a row at a time.
@@ -100,7 +107,7 @@ ui.window("Mail", function()
   hints[#hints + 1] = { "b", "Close" }
   local box = boxes and boxSel and boxes[boxSel + 1] or ""
   local sub = (box ~= "" and (box .. "   ") or "") .. (unread == 1 and "1 unread message" or (unread .. " unread messages"))
-  if W.begin("Mail", { w = 1680, h = 960, title = "Mail", subtitle = sub, hints = hints }) then
+  if W.begin("Mail", { w = 1680, h = 960, title = "Mail", subtitle = sub, hints = M.hints(F, hints) }) then
     -- the pad's focus on the first message when the window opens or the page changes
     if not mailShown then lists[page].focusNext, mailShown = 1, true end
     if pressed("Mail", "lb") and page ~= 1 then page, lists[1].focusNext = 1, 1 end
@@ -108,17 +115,28 @@ ui.window("Mail", function()
     if boxes and #boxes > 1 and pressed("Mail", "back") then API.windows.ComboSelect(MW, "CharacterBoxSelector", ((boxSel or 0) + 1) % #boxes) end
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
+    if M.modal(F, x0, y0, x1, y1) then
+      M.back(F, W.finish()) -- (B takes the keyboard down)
+      return
+    end
     local top = tabs({ "Inbox", "Trash" }, page, x0, y0, function(i) page = i end)
     local leftX1 = x0 + (x1 - x0) * 0.42
     local rowH = 78
-    ui.SetCursorPos(x0 - wx, top - wy)
     local st = lists[page]
-    local shownRows = math.max(1, math.floor((y1 - top + T.px(10)) / T.px(rowH + 10)))
-    local focusedRow = W.list(list, st, rows, shownRows, rowH, leftX1 - x0,
+    local all, _, version = M.rows(MW, list)
+    local order = M.order(views[page], all, version)
+    local count = #order
+    local listTop = M.viewBar(F, views[page], x0, leftX1 - T.px(14), top, { h = 56, list = st })
+    ui.SetCursorPos(x0 - wx, listTop - wy)
+    local shownRows = math.max(1, math.floor((y1 - listTop + T.px(10)) / T.px(rowH + 10)))
+    local focusedRow = W.list(list, st, count, shownRows, rowH, leftX1 - x0,
       function(i, rx0, ry0, rx1, ry1, focused)
-        if focused then stayInColumn(st, i, rows, shownRows) end
-        local texts, r, g, b = API.windows.ListRow(MW, list, i - 1)
+        if focused then stayInColumn(st, i, count, shownRows) end
+        local row = order[i]
+        local texts = row and row.texts
         if not texts then return end
+        local c = row.color
+        local r, g, b = c and c[1], c and c[2], c and c[3]
         local new = b and b < 0.7
         local p = T.px(16)
         T.font(22)
@@ -133,8 +151,10 @@ ui.window("Mail", function()
         T.textIn(nx, ry1 - sh - T.px(10), rx1 - p, ry1 - T.px(10), texts[3] or "", C.faint, 1)
         T.unfont()
       end,
-      function(i) API.windows.ListClick(MW, list, i - 1, "left") bodies[page].scroll = 0 end)
-    if rows == 0 then T.draw(x0, top, trash and "The trash is empty." or "No mail.", C.faint) end
+      function(i) API.windows.ListClick(MW, list, order[i].index, "left") bodies[page].scroll = 0 end)
+    if rows == 0 then T.draw(x0, listTop, trash and "The trash is empty." or "No mail.", C.faint)
+    elseif count == 0 then T.draw(x0, listTop, "No message matches the search.", C.faint) end
+    if focusedRow then focusedRow = order[focusedRow].index + 1 end -- (the stock list's row, 1-based)
     -- X and Y act on the focused message (selected first, as a click on it does)
     if focusedRow and pressed("Mail", "x") then
       API.windows.ListClick(MW, list, focusedRow - 1, "left")
@@ -166,7 +186,7 @@ ui.window("Mail", function()
     end
     T.unfont()
   end
-  if W.finish() then API.windows.Show(MW, false) end
+  if M.back(F, W.finish()) then API.windows.Show(MW, false) end
 end)
 
 -- ---------------------------------------------------------------- composing (MailCompositionWindow)

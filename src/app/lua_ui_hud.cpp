@@ -590,7 +590,7 @@ public:
         // CBuffWindow::OnProcessFrame: the fade under 19 s, except a bard's own short song (the profile's class).
         bool short_song = false;
         if (info.ms_left > 0 && info.ms_left / 1000 < 19 && host.character) {
-            std::uint8_t cls = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
+            std::uint8_t cls = c.rules_class();
             short_song = c.bard_cast_bard(*s, cls) && host.character->spell_duration(*s, b.level, true) < 4;
         }
         info.fade = game::buff_fade(info.ms_left, now_ms(), short_song);

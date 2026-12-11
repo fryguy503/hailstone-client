@@ -405,7 +405,7 @@ int GameConnection::trader_start() {
         return blocked(0, "Could not send Begin Trader to the server.");
     }
     trader_.start_pending = true;
-    log::info("Queued Bazaar Trader start with {} priced wares", n);
+    log::debug("Queued Bazaar Trader start with {} priced wares", n);
     return 1;
 }
 
@@ -1194,7 +1194,7 @@ bool GameConnection::open_buyer(std::uint32_t spawn_id) {
     auto it = world_.spawns.find(spawn_id);
     if (state_ != ConnectionState::InZone || it == world_.spawns.end() || merchant_ || barter_merchant_.buyer_id) return false;
     if (distance_to(spawn_id) > kInteractRange) {
-        log::info("barter: buyer {} is {:.1f} away", spawn_id, distance_to(spawn_id));
+        log::debug("barter: buyer {} is {:.1f} away", spawn_id, distance_to(spawn_id));
         return false;
     }
     if (auto_attack_) {
@@ -1205,7 +1205,7 @@ bool GameConnection::open_buyer(std::uint32_t spawn_id) {
         system(1469);
         return false;
     }
-    log::info("barter: inspecting buyer {}", spawn_id);
+    log::debug("barter: inspecting buyer {}", spawn_id);
     send_zone(encode_barter_inspect(kBuyerInspectBegin, spawn_id));
     return true;
 }
@@ -1522,7 +1522,7 @@ void GameConnection::handle_barter(const AppPacket& p) {
     case kBuyerInspectBegin:
         // The answer to our inspect: approval 0 closes the merchant window; else it opens for that buyer.
         if (auto r = decode_barter_inspect_reply(p)) {
-            log::info("barter: buyer {} answered {}", r->spawn_id, r->approval);
+            log::debug("barter: buyer {} answered {}", r->spawn_id, r->approval);
             if (r->approval == 0) {
                 barter_merchant_ = game::BarterMerchantState{};
             } else if (barter_merchant_.buyer_id == 0 && world_.spawns.contains(r->spawn_id)) {

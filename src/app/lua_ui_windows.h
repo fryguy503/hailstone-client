@@ -458,9 +458,12 @@ struct ScreenReplacements {
 void register_pregame_api(lua_State* L, UiHost& host, ScreenReplacements& screens);
 // CHelpWnd::SetFile on the help window (help\\<file>).
 void help_window_set_file(StockWindow& help, UiHost& host, const std::string& file);
-// CStmlWnd::LoadPage of a game file (help\\..., help\\tips\\...): the page's body with its new lines as spaces, and
-// its <TITLE> in `title` (empty when it has none).
+// CStmlWnd::LoadPage of a game file (help\\..., help\\tips\\..., storyline\\...): the page's body with its whitespace
+// collapsed (collapse_stml_whitespace), and its <TITLE> in `title` (empty when it has none).
 std::string load_stml_page(const GameDir* game, const std::string& path, std::string* title);
+// Whitespace in an STML page as CStmlWnd lays it out: a run of it is one blank, none at a row's start (the text's
+// start, after <br>, <p> or </p>, where stml.lua also starts a row); new lines inside tags become blanks; entities such as &nbsp; are kept.
+std::string collapse_stml_whitespace(std::string_view text);
 // An href link's page in the game folder, as CStmlWnd follows it from `page` (the page shown): file:///x is x from the
 // game folder, a bare name is beside the page; none for a web link (not followed).
 std::optional<std::string> stml_href_path(const std::string& page, std::string_view href);

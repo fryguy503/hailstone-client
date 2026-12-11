@@ -36,6 +36,8 @@ LINE = re.compile(r"^OP_([A-Za-z0-9_]+)\s*=\s*0x([0-9A-Fa-f]{1,4})\b")
 # 0x54e340 (plant), 0x683870 (remove). Receive routes: 0x4d19ab and 0x4d1970.
 # Shrouding and Shroud Bank use the stock manager routes, also mapped in the EQEmu draft.
 # The stock task manager at 0x482080 uses separate Monster Mission messages.
+# GroupRename: HandleWorldMessage sends 0x5c24 to HandleWorldMessage_Group @0x578000 with the other group
+# packets (148 B GroupGeneric: old name, new name).
 STOCK_ROF2_ADDITIONS = (
     ("AchievementReward", 0x6411), ("RewardSelection", 0x6471),
     ("AchievementDefinitions", 0xDAB0), ("AchievementUpdate", 0x618F),
@@ -65,6 +67,7 @@ STOCK_ROF2_ADDITIONS = (
     ("GuildCreationResult", 0x6F22), ("GuildNeighborhoodCreated", 0x1D3C),
     ("GuildPeaceResult", 0x2F3E), ("GuildWarResult", 0x6718),
     ("GuildBannerPulledUp", 0x3651), ("GuildBannerPlanted", 0x72D3),
+    ("GroupRename", 0x5C24),
 )
 
 

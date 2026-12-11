@@ -951,7 +951,7 @@ public:
     }
 
 private:
-    static bool ranger_(const UiHost& host) { return host.conn->profile() && host.conn->profile()->class_ == 4; }
+    static bool ranger_(const UiHost& host) { return host.conn->profile() && host.conn->rules_class() == 4; }
     // The con filter buttons, their colour bit and the letters the window passes to /trackfilter.
     struct Filter {
         std::string_view name;

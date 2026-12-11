@@ -274,6 +274,7 @@ struct UiApi::Impl {
             bool current = !layout_file.empty() && std::filesystem::equivalent(file, layout_file, ec);
             bool has_key_bindings = !current && !dir.empty() &&
                                     std::filesystem::is_regular_file(CharacterFiles{dir}.settings(), ec);
+            bool has_nameplates = !current && host.nameplate_settings.has_saved_layout(dir);
             for (const std::string& section : ini.sections())
                 for (const std::string& key : ini.keys(section)) {
                     if (key.size() < 4 || !game::same_no_case(std::string_view(key).substr(0, 4), "XPos")) continue;
@@ -281,7 +282,7 @@ struct UiApi::Impl {
                     if (current && game::same_no_case(mode, "Windowed")) continue;
                     bool listed = false;
                     for (const auto& o : out) listed = listed || (o.file == file && o.mode == mode);
-                    if (!listed) out.push_back({file, label, mode, dir, world, has_key_bindings});
+                    if (!listed) out.push_back({file, label, mode, dir, world, has_key_bindings, has_nameplates});
                 }
         };
         if (!layout_file.empty() && layout_file.filename() == "UI.ini") {
@@ -375,6 +376,8 @@ struct UiApi::Impl {
             host.conn->copy_character_settings(from.character_dir, parts.chat, parts.options);
         if (host.actions && parts.key_bindings && !from.character_dir.empty())
             host.actions->copy_key_bindings(CharacterFiles{from.character_dir}.settings());
+        if (parts.nameplates && !host.nameplate_settings.copy_from(from.character_dir) && host.conn)
+            host.conn->show_chat_unfiltered(std::format("Could not copy saved nameplates from {}.", from.label));
         if (host.copy_ui_layout) host.copy_ui_layout(from.character_dir);
         reload_layout = true;
         return std::nullopt;
@@ -736,6 +739,16 @@ namespace {
 // hs.InGame() -> true when a character is loaded
 int InGame(lua_State* L) {
     lua_pushboolean(L, Impl::of(L).host.in_game);
+    return 1;
+}
+
+// hs.TargetDistance() -> the distance to the target in world units (feet) as the range checks measure it
+// (GameConnection::target_distance), nil with no target or out of game
+int TargetDistance(lua_State* L) {
+    auto& h = Impl::of(L).host;
+    const auto d = h.conn && h.in_game ? h.conn->target_distance() : std::nullopt;
+    if (d) lua_pushnumber(L, static_cast<lua_Number>(*d));
+    else lua_pushnil(L);
     return 1;
 }
 
@@ -3998,6 +4011,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "ItemsRevision", "ItemIcon", "UiTexture", "UiImage", "UiInterfaceImage", "UiInterfaceImageByHash",
         "SpellIcon", "Option", "OptionChoices", "UiIni", "ClassColor", "TasksRevision", "HotBarSettingsRevision",
         "LayoutProfilesGeneration", "Achievement", "Achievements", "ItemExpTransfer", "PluginConsent", "AddonPolicy",
+        "AchievementTracked",
         "TakeCloseTopWindow", "TakeWindowMenu", "CursorCoin", "Parcels", "ItemPreview", "RewardSelection",
         "CascadeMenus", "GameMenus", "HotBarPaging", "BoxLaunch", "LuaSocialEditRequest",
         // Whether the game has a window up, and its title and page: opened and closed by input, a command, an hs
@@ -4044,6 +4058,8 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     // (the target's distance, a spell's range on a hot button): Source::Motion, which other spawns' steps leave.
     static constexpr std::string_view kMotionReads[] = {
         "Label", "WindowText", "ChildState", "ChildColor", "ChildTooltip", "ComboInfo", "ChildRect", "WindowClient",
+        // The distance to the target (hs.TargetDistance): moves with the player and the target alone.
+        "TargetDistance",
         // Volatile when it is an animation the UI draws (push_art).
         "ChildArt",
         // A hot button: a spell's range to the target moves with either; Volatile while its cool-down runs or for a
@@ -4164,7 +4180,7 @@ void UiApi::register_functions(lua_State* L) {
     register_scripts_api(L, impl_->host);
     register_pregame_api(L, impl_->host, impl_->screens);
     static const luaL_Reg fns[] = {
-        {"InGame", InGame}, {"UiReady", UiReady}, {"GameState", GameState}, {"Name", Name}, {"SlotName", SlotName},
+        {"InGame", InGame}, {"UiReady", UiReady}, {"GameState", GameState}, {"TargetDistance", TargetDistance}, {"Name", Name}, {"SlotName", SlotName},
         {"ClassName", ClassName}, {"ClassNamesRevision", ClassNamesRevision},
         {"ClassColor", ClassColor}, {"ClassColorPick", ClassColorPick}, {"ClassColorReset", ClassColorReset},
         {"Item", Item}, {"CanReuseItemRecord", CanReuseItemRecord}, {"ItemIcon", ItemIcon}, {"Money", Money}, {"Label", Label}, {"Gauge", Gauge},
@@ -4208,7 +4224,7 @@ void UiApi::register_functions(lua_State* L) {
     // this frame (Impl::list) before it runs. A function missing here costs only a list built again.
     static constexpr std::string_view kReads[] = {
         "InGame", "UiReady", "GameState", "Name", "SlotName", "Item", "CanReuseItemRecord", "ItemIcon", "Money", "Label", "Gauge", "GaugeValues",
-        "PulsingSong", "HasSlot",
+        "PulsingSong", "HasSlot", "TargetDistance",
         "AltCurrencies", "UiTexture", "UiImage", "UiInterfaceImage", "UiInterfaceImageByHash", "UiAnimation", "ReplaceWindow", "WindowShown", "WindowPlaced", "WindowText", "ChildShown",
         "WindowList", "ChildArt", "GemTint", "GemOverlay", "ButtonCoolDown", "CoolDownColor", "ItemPreviewImage",
         "BuffSlot", "BuffOverlay", "HotButton", "HotButtonFace", "HotButtonChecked", "HotButtonState", "HotButtonInfo", "HotButtonPageInfo",

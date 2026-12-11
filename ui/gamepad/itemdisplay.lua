@@ -1,6 +1,8 @@
 -- Item details (gamepad pack): stands in for ItemDisplayWindow (Y on an item, or the held right button). The text
 -- is the stock window's, as the game builds it (CItemDisplayWnd: the info lines, the stat grid, the description),
--- laid out in one readable column. X links the item into chat (the stock icon button); B closes it.
+-- laid out in one readable column. X links the item into chat (the stock icon button); B closes it. Under the stats
+-- the window's Modified switch (IDW_ModButton: the item's own values or as they apply to you), and an appearance
+-- socket's Buy Now when the game offers one.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -89,6 +91,10 @@ end
 addSocket("IDW_Appearance_Socket")
 for n = 1, 6 do addSocket("IDW_Socket_Slot_" .. n) end
 local SOCKET_BUTTON = { align = 0 }
+local BUY_NOW = { primary = true }
+local MOD_ON = { align = 0, primary = true,
+  sub = "On: the values as they apply to you (a level below the item's recommended level lowers them)" }
+local MOD_OFF = { align = 0, sub = "Off: the item's own values" }
 local socketLabels = {}
 
 local function drawSockets(x, y, width)
@@ -116,6 +122,14 @@ local function drawSockets(x, y, width)
         y = select(2, ui.GetCursorScreenPos())
       else
         y = wrap(socket.desc, label.text, x + T.px(16), y, width - T.px(16), C.dim) + T.px(6)
+      end
+      -- the appearance socket's Buy Now (the game shows it when one can be bought for it)
+      if socket == SOCKETS[1] and API.windows.ChildShown(IDW, "IDW_Appearance_Socket_Buy_Button") == true then
+        ui.SetCursorScreenPos(x, y)
+        if T.button("##appearance-buy", "Buy Now", math.min(width, T.px(320)), T.px(48), BUY_NOW, pad) then
+          API.windows.ClickChild(IDW, "IDW_Appearance_Socket_Buy_Button", "left")
+        end
+        y = select(2, ui.GetCursorScreenPos())
       end
     end
   end
@@ -245,6 +259,16 @@ ui.window("Item Details", function()
     if compare then
       ui.DrawLine(x0, y, x1, y, C.ink[1], C.ink[2], C.ink[3], 0.08, 1)
       y = I.comparison(compare, x0, y + T.px(6), x1, math.huge, shownKeys) + T.px(6)
+    end
+    -- the window's Modified switch: its label says which values the grid shows
+    local mod = textOf("IDW_ModButtonLabel"):match("^%s*(.-)%s*$") or ""
+    if mod ~= "" and shown("IDW_ModButton") then
+      local on = mod:lower() == "modified"
+      ui.SetCursorScreenPos(x0, y)
+      if T.button("##idwmod", "Modified values", w, T.px(64), on and MOD_ON or MOD_OFF, pad) then
+        API.windows.ClickChild(IDW, "IDW_ModButton", "left")
+      end
+      y = select(2, ui.GetCursorScreenPos()) + T.px(8)
     end
     y = drawSockets(x0, y, w)
     -- the description

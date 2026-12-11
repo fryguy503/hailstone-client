@@ -42,6 +42,7 @@ local function rig(pack)
   AutoZ=function(value)if value~=nil then s.autoZ=value;mapAction("AutoZ",value)end;return s.autoZ end,
   FindPathShown=function()return s.pathShown end,
   Vanilla=function()return false end,
+  ZoneExits=function()return{}end, -- (the gamepad map draws them)
   ClickTarget=function(...)return mapAction("ClickTarget",...)end,
   WalkTo=function(...)return mapAction("WalkTo",...)end,
   DrawZone=function(x0,y0,x1,y1,zoom,cx,cy,labels,_,selectLabel)
@@ -187,7 +188,8 @@ local function rig(pack)
   return clicked
  end
  ui.SetItemDefaultFocus=function()
-  if s.comboPopup and s.popupAppearing then s.focusQueued=s.last end
+  if s.comboPopup and s.popupAppearing then s.focusQueued=s.last
+  elseif s.focus==nil and s.popupDepth==0 then s.focus=s.last end -- (ImGui: the default when nothing has the focus)
  end
  ui.BeginChild=function()draw();s.depth=s.depth+1;return true end
  ui.EndChild=function()s.depth=s.depth-1 end
@@ -206,6 +208,7 @@ local function rig(pack)
  local theme={color=strict(color,"theme.color"),C=strict(color,"theme.C"),S=1,px=function(value)return value end,
   TextSize=ui.CalcTextSize,Text=function(_,_,value)ui.Text(value)end,Fit=function(value)return value end,Hit=function(id)return item(id,id)end,
   Button=function(id,_,_,_,_,_,label)return item(id,label)end,TakeRightClick=nop,
+  button=function(id,label)return item(id,label)end, -- (the gamepad map's bottom row)
   rect=draw,outline=draw,draw=draw,unfont=nop,font=pack=="modern"and{small=1,tiny=1,normal=1}or nop}
  local pad={connected=function()return true end,axis=function(key)return s.axes and s.axes[key]or 0 end,
   menuPressed=function(key)return s.pad[key]or false end,navVisible=function()return true end,
@@ -225,13 +228,17 @@ local function rig(pack)
   policy=function()return s.policy.stock_npcs~=false,s.policy.npc_find~=false end,
   current=function()return nil end,selected=function()return nil end}
  local E,MC
+ -- the gamepad map's pickers and keys (lib/child.lua): never open here
+ local childStub={new=function()return{kb={}}end,choose=nop,type=nop,refocus=nop,
+  hints=function(_,h)return h end,modal=function()return false end,back=function(_,closed)return closed end}
  GPSTATE={drawn={},closeAsked={},padSettleUntil=0}
  local frameShared=originalDofile(CLIENT_ROOT.."/ui/modern/lib/frame_shared.lua")
  dofile=function(path)
   if path=="lib/extensions.lua"then E=E or originalDofile(CLIENT_ROOT.."/ui/"..pack.."/"..path);return E end
   if path=="lib/map_controls.lua"then MC=MC or originalDofile(CLIENT_ROOT.."/ui/"..pack.."/"..path);return MC end
   local helpers={["lib/theme.lua"]=theme,["lib/hud.lua"]=hud,["lib/window.lua"]=window,["lib/pad.lua"]=pad,
-    ["lib/atlas.lua"]=atlas,["lib/find.lua"]=FL,["lib/frame_shared.lua"]=frameShared,["lib/widgets.lua"]={}}
+    ["lib/atlas.lua"]=atlas,["lib/find.lua"]=FL,["lib/frame_shared.lua"]=frameShared,["lib/widgets.lua"]={},
+    ["lib/child.lua"]=childStub}
   return assert(helpers[path],"Unexpected helper "..path)
  end
  s.api=api;s.extensions=dofile("lib/extensions.lua");s.controls=dofile("lib/map_controls.lua")
@@ -251,6 +258,11 @@ local function rig(pack)
   end
   assert(s.windows.Map,"Map presenter registered")()
   if s.focusQueued then s.focus=s.focusQueued;s.focusQueued=nil end
+  if s.focus then -- (ImGui: the focus is lost with an item no longer drawn, a closed popup's)
+   local kept=false
+   for _,row in ipairs(s.buttons)do if row.id==s.focus then kept=true;break end end
+   if not kept then s.focus=nil end
+  end
   s.previousPopupButtons=s.popupButtons;s.popupAppearing=false
   equal(s.depth,0,"Window/popup/child scopes balance");equal(s.popupDepth,0);equal(#s.disabled,0);equal(#s.ids,0);equal(s.styles,0)
  end

@@ -49,6 +49,7 @@ struct DeviceCaps {
     // colour need it (VkContext::scene_motion).
     bool independent_blend = false;
     float max_anisotropy = 0.0f; // 0 when sampler anisotropy is unsupported
+    std::uint32_t max_image_2d = 4096; // maxImageDimension2D: the widest or tallest 2D image (4096 the spec's least)
     // The textures one bindless array may hold (render/descriptor_limits.h), under the update-after-bind limits when
     // update_after_bind is set.
     std::uint32_t max_sampled_images = 0;

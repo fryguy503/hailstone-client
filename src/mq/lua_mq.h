@@ -169,6 +169,7 @@ public:
         std::uint32_t caps = 0;
         std::string sha256;
         std::string error;
+        std::vector<std::string> args; // what it was started with (the Lua TLO's Script[name].Arguments)
         bool kept = false; // the server's own under its hailstone.cfg: the player cannot stop or pause it
     };
     std::vector<Info> list() const;

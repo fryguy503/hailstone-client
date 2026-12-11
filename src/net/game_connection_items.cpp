@@ -1663,7 +1663,7 @@ void GameConnection::exchange_command(const std::string& args) {
         say("Exchange: Your mouse pointer must be clear to move an item.");
         return;
     }
-    if (spells_.casting.spell != game::kNoSpell && !(profile_ && profile_->class_ == 8)) { // 8: Bard
+    if (spells_.casting.spell != game::kNoSpell && !(profile_ && rules_class() == 8)) { // 8: Bard
         say("Exchange: Cannot /exchange while casting");
         return;
     }
@@ -1750,7 +1750,7 @@ void GameConnection::unequip_command(const std::string& args) {
         say("Unequip: Your mouse pointer must be clear to move an item.");
         return;
     }
-    if (spells_.casting.spell != game::kNoSpell && !(profile_ && profile_->class_ == 8)) { // 8: Bard
+    if (spells_.casting.spell != game::kNoSpell && !(profile_ && rules_class() == 8)) { // 8: Bard
         say("Unequip: Cannot /unequip while casting");
         return;
     }

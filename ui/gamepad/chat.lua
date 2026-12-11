@@ -1,8 +1,12 @@
 -- Chat (gamepad pack): stands in for the chat windows (Chat1: the C++ chat stays off).
 --   Chat ticker    the newest lines of the main chat window, bottom left of the HUD (read only, fades when quiet)
---   Chat Log       from the main menu (or Back + Start, or the chat keys: Enter, / ...): the chat windows' lines,
---                  read only, and ways to talk without a keyboard: quick-chat phrases and an on-screen keyboard.
---                  LB / RB pick the chat window, D-pad up / down scroll the log (on the log), X changes the channel.
+--   Chat Log       from the main menu (or Back + Start, or the chat keys: Enter, / ...): the chat windows' lines and
+--                  ways to talk without a keyboard: quick-chat phrases and an on-screen keyboard.
+--                  LB / RB step through every tab of every chat window (hs.UI.chat.SelectTab, Activate), D-pad up /
+--                  down scroll the log and LT / RT page it (on the log; Page Up / Down too), A on the log lists the
+--                  links on screen (an item's display, a player's tell / target / invite, a group opened or closed),
+--                  X picks where plain text goes (the tab's Channel menu, Shout, or a reply to the last tell).
+--                  The keyboard has the lines sent before (Older / Newer) and Reply; Settings opens Chat Settings.
 -- What is sent goes through the stock chat window (hs.ChatSubmit): its history and the game's command interpreter.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
@@ -17,30 +21,55 @@ local CHAT_GROUP_LINK = 1003
 local CHAT_GROUP_TAG = '^<c "#%x+"><a WndNotify="' .. CHAT_GROUP_LINK .. ',(%d+)">'
 local CHAT_TIMESTAMP = '^<c "#%x+">%b[] </c>()'
 
+-- The links in a raw line a player can act on (an item, a player's name, an achievement): { message, data, label }.
+local LINK_PATTERN = '<a WndNotify="(%d+),([^"]*)"[^>]*>(.-)</a>'
+local ACTED = { [27] = true, [1001] = true, [1002] = true }
+local function lineLinks(raw)
+  if not raw:find("WndNotify", 1, true) then return nil end
+  local out
+  for kind, data, label in raw:gmatch(LINK_PATTERN) do
+    local message = tonumber(kind)
+    if ACTED[message] then
+      out = out or {}
+      out[#out + 1] = { message, data, S.plain(S.parse(label)) }
+    end
+  end
+  return out
+end
+
 local function parsed(raw)
   local start = raw:byte(14) == 91 and raw:match(CHAT_TIMESTAMP) or 1 -- '[' after the first colour tag
   local group = raw:match(CHAT_GROUP_TAG, start)
-  if not group then return S.parse(raw, C.chatText) end
+  if not group then
+    local line = S.parse(raw, C.chatText)
+    line.links = lineLinks(raw)
+    return line
+  end
   local summary, notices = raw:match("^([^\n]*)\n?(.*)$")
   local line = S.parse(summary, C.chatText, true)
   line.group = group
+  line.label = S.plain(line)
   line.messages = {}
   for message in notices:gmatch("[^\n]+") do
-    line.messages[#line.messages + 1] = S.parse(message, C.chatText)
+    local m = S.parse(message, C.chatText)
+    m.links = lineLinks(message)
+    line.messages[#line.messages + 1] = m
   end
   return line
 end
 
-local cache = {} -- by slot: { version, lines = { segments }, display = { segments } }
+local cache = {} -- by window slot: { version, tab, lines = { segments }, display = { segments } }
 -- The window's lines, parsed; only the lines that came since the last look are asked for and parsed (hs.ChatText's
--- incremental form), unless the window's lines changed otherwise.
-local function lines(slot)
+-- incremental form), unless the window's lines changed otherwise. Players' names come as links (A acts on them).
+-- `tab`: the logical slot of the tab that is up; another tab starts the lines afresh.
+local function lines(slot, tab)
   local c = cache[slot]
   if not c then
     c = { version = -1, lines = {}, display = {} }
     cache[slot] = c
   end
-  local version, raw, reset, count = API.chat.Text(slot, c.version, false, nil, true, true, true)
+  if tab and c.tab ~= tab then c.version, c.tab = -1, tab end
+  local version, raw, reset, count = API.chat.Text(slot, c.version, true, nil, true, true, true)
   if version and raw and version ~= c.version then
     c.version, c.changed = version, ui.GetTime()
     if reset then c.lines = {} end
@@ -117,10 +146,14 @@ end
 ui.window("Chat Ticker", function()
   if not API.session.InGame() then input, inputLinks, inputError, typed = "", {}, nil, nil; return end
   local shown = W.shown("Chat1")
-  local main = 1
+  local main, mainTab = 1, nil
   local windows = chatWindows()
   for _, window in ipairs(windows) do
-    if window.main then main = window.slot; break end
+    if window.main then
+      main = window.slot
+      mainTab = window.tabs[window.tab] and window.tabs[window.tab].slot
+      break
+    end
   end
   if main ~= 1 then shown = W.shown("Chat" .. main) end
   if not shown then return end
@@ -138,7 +171,7 @@ ui.window("Chat Ticker", function()
     GPSTATE.chatOpenedFrame = ui.GetFrameCount()
   end
   if GPSTATE.chatOpen then return end
-  local c = lines(main)
+  local c = lines(main, mainTab)
   local n = #c.display
   if n == 0 then return end
   T.frame()
@@ -155,6 +188,9 @@ ui.window("Chat Ticker", function()
   end
   ui.SetNextWindowPos(T.px(24), bottom - h, ui.Cond.Always)
   ui.SetNextWindowSize(w, h, ui.Cond.Always)
+  -- the Options window's Window Transparency and the HUD's fades (lib/theme.lua T.hudAlpha)
+  local fade = T.hudAlpha("Chat Ticker", T.px(24), bottom - h, T.px(24) + w, bottom)
+  if fade < 1 then ui.PushStyleVar(ui.StyleVar.Alpha, fade) end
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
   ui.PushStyleVar(ui.StyleVar.WindowBorderSize, 0)
   -- a click on it opens the chat with the keyboard on its input (the pad's navigation passes it by)
@@ -194,26 +230,35 @@ ui.window("Chat Ticker", function()
     T.unfont()
   end
   ui.End()
-  ui.PopStyleVar(2)
+  ui.PopStyleVar(fade < 1 and 3 or 2)
 end)
 
 -- ---------------------------------------------------------------- the log, quick chat and keyboard
-local CHANNELS = { { "Say", "/say " }, { "Group", "/gsay " }, { "Guild", "/guildsay " }, { "Raid", "/rsay " },
-  { "OOC", "/ooc " }, { "Shout", "/shout " }, { "Auction", "/auction " } }
 local PHRASES = { "Hail", "Hello!", "Thanks!", "Ready", "Not ready", "Incoming!", "Help!", "Follow me", "On my way",
   "Need a break", "Back", "Looking for group", "Yes", "No", "Good fight!", "Bye!" }
 -- Commands that need the rest typed: the keyboard opens with the text (/safelock: the locked interface leaves the pad
 -- only this window, so its password is typed here).
 local STARTS = { { "/safelock ...", "/safelock " } }
-local channel = 1
+-- Plain text goes to the tab's outgoing channel (its Channel menu: Say, Group, Raid, Guild, OOC, Auction and the
+-- chat channels joined, set with hs.UI.chat.ManagerAction as the menu does), or, picked for the pad alone, a
+-- channel that menu does not have: its command goes before the text.
+local ONE_OFF = { { "Shout", "/shout " } }
+local prefix, prefixName = nil, nil
 local scroll = 0 -- lines up from the newest
-local mode = "quick" -- "quick" or "keys"
+local mode = "quick" -- "quick", "keys", or a list on the right: "channel", "links", "player"
+local backMode = "quick" -- where B goes from a list
 local shift = false
 -- The pad's focus goes to the first phrase or key: when the chat opens with the pad, and when Y switches between
 -- the two (the focused button is gone then).
 local focusFirst = false
 local chatDrawn = -10
-local groupHint = false -- last frame: the focused log showed a group, which A opens or closes
+local shownLinks, shownCount = {}, 0 -- the links in the lines on screen (newest first), filled as they are drawn
+local linkHint = false -- last frame: the focused log showed links, which A lists
+local picked = {} -- the links listed, as A found them
+local player = nil -- the name whose actions are listed
+local sideList = { offset = 0 }
+local manager, managerRev = {}, -1 -- (-1: none read yet)
+local channelRows = {}
 local function focusHere()
   if focusFirst then
     ui.SetKeyboardFocusHere()
@@ -222,17 +267,168 @@ local function focusHere()
   end
 end
 
+-- The window the log shows (LB / RB step through every tab of every window) and the list of windows.
+local function currentWindow()
+  local windows = chatWindows()
+  if slotIdx > #windows then slotIdx = 1 end
+  return windows[slotIdx], windows
+end
+
+local function stepTab(dir)
+  local win, windows = currentWindow()
+  if not win then return end
+  local wi, t = slotIdx, win.tab + dir
+  if t < 1 or t > #win.tabs then
+    if #windows == 1 then t = (t - 1) % #win.tabs + 1
+    else
+      wi = (wi - 1 + dir) % #windows + 1
+      win = windows[wi]
+      t = dir > 0 and 1 or #win.tabs
+    end
+  end
+  slotIdx = wi
+  if t ~= win.tab then API.chat.SelectTab(win.slot, t) end
+  API.chat.Activate(win.slot) -- (where Enter and the chat keys go, as a click on a chat window)
+  scroll, windowsFrame = 0, nil
+end
+
+-- The outgoing channel's name, read once a frame.
+local infoFrame, infoName = nil, ""
+local function channelName(slot)
+  if prefix then return prefixName end
+  local f = ui.GetFrameCount()
+  if f ~= infoFrame then
+    infoFrame = f
+    local _, _, name = API.chat.Info(slot)
+    infoName = name or ""
+  end
+  return infoName
+end
+
 local function send(text, composed)
   if text == "" then return true end
-  local windows = chatWindows()
-  local slot = windows[slotIdx] and windows[slotIdx].slot or 1
-  local prefix = text:sub(1, 1) == "/" and "" or CHANNELS[channel][2]
-  local expanded, reason = chatlinks.ForSubmit(composed and inputLinks or {}, text, prefix)
+  local win = currentWindow()
+  local slot = win and win.slot or 1
+  local p = (text:sub(1, 1) == "/" or not prefix) and "" or prefix
+  local expanded, reason = chatlinks.ForSubmit(composed and inputLinks or {}, text, p)
   if not expanded then inputError = reason; return false end
   API.chat.Submit(slot, expanded)
   inputError = nil
   return true
 end
+
+-- Reply: "/tell <the player who told you last> " in the input; again steps to the one before (hs.UI.chat.CycleReply,
+-- the Tab key on a /tell line).
+local function reply()
+  local current = expandedInput()
+  local tellLine = current:match("^/[Tt][Ee][Ll][Ll]") or current:match("^/[Rr][Tt][Aa][Rr][Gg][Ee][Tt]")
+  local line = API.chat.CycleReply(tellLine and current or "/tell ", false)
+  if line then input, inputLinks, inputError = line, {}, nil end
+  mode, focusFirst = "keys", true
+end
+
+-- The lines sent before (hs.UI.chat.History), into the input.
+local function history(older)
+  local win = currentWindow()
+  local line = API.chat.History(win and win.slot or 1, older)
+  if line then
+    inputLinks = {}
+    input, inputError = chatlinks.Collapse(inputLinks, line), nil
+  end
+end
+
+local function openList(which)
+  if mode == "quick" or mode == "keys" then backMode = mode end
+  mode = which
+  sideList.offset, sideList.focusNext = 0, 1
+end
+
+local function openChannels(win)
+  local rev, fresh = API.chat.ManagerState(managerRev, manager)
+  if fresh then managerRev, manager = rev, fresh end
+  for i = #channelRows, 1, -1 do channelRows[i] = nil end
+  local up = win and win.tabs[win.tab]
+  local rec = up and manager.tabs and manager.tabs[up.slot]
+  if rec and not rec.tell then
+    for _, c in ipairs(manager.channels or {}) do
+      channelRows[#channelRows + 1] = { c.name, id = c.id, index = c.index, tab = rec,
+        current = not prefix and c.id == rec.channel and (c.id ~= 20 or c.index == rec.channelIndex) }
+    end
+  end
+  for _, o in ipairs(ONE_OFF) do channelRows[#channelRows + 1] = { o[1], prefix = o[2], current = prefix == o[2] } end
+  channelRows[#channelRows + 1] = { "Reply to the last tell", reply = true }
+  openList("channel")
+end
+
+local function chooseChannel(row)
+  if row.reply then reply() return end
+  if row.prefix then prefix, prefixName = row.prefix, row[1]
+  else
+    API.chat.ManagerAction("channel", row.tab.slot, row.tab.serial, row.id, row.index)
+    prefix, prefixName, infoFrame = nil, nil, nil
+  end
+  mode, focusFirst = backMode, true
+end
+
+-- A name as one word of a command (a newline or space in it would put more on the line).
+local function commandWord(s) return ((s or ""):gsub("%c", ""):match("^%s*(%S+)")) or "" end
+
+local LINK_KIND = { [27] = "Item", [1001] = "Player", [1002] = "Achievement", [CHAT_GROUP_LINK] = "Group" }
+local PLAYER_ACTIONS = { "Send a tell", "Target", "Invite to group" }
+
+local function chooseLink(slot, link)
+  if link[1] == 1001 then
+    player = link[2]
+    openList("player")
+  else
+    API.chat.Link(slot, link[1], link[2]) -- an item's or achievement's display, a group opened or closed
+  end
+end
+
+local function playerAction(slot, i)
+  local name = commandWord(player)
+  if name == "" then return end
+  if i == 1 then API.chat.Link(slot, 1001, name) -- a tell: its tell window, or "/tell name " in the input
+  elseif i == 2 then API.chat.Submit(slot, "/target " .. name)
+  else API.chat.Submit(slot, "/invite " .. name) end
+  mode = "links"
+  sideList.focusNext = 1
+end
+
+-- The current window's tabs along the top of the log: the one up highlighted, others with new lines marked.
+local function tabStrip(win, x0, y0, x1)
+  T.font(18)
+  local _, th = ui.CalcTextSize("Ag")
+  local h = th + T.px(12)
+  local x = x0
+  for i, tab in ipairs(win.tabs) do
+    local label = tab.title or ""
+    local w = math.min(ui.CalcTextSize(label) + T.px(28), T.px(260))
+    if x + w > x1 then break end
+    local up = i == win.tab
+    T.rect(x, y0, x + w, y0 + h, up and C.accent or C.raised, up and 0.9 or 1, T.px(8))
+    T.textIn(x + T.px(10), y0, x + w - T.px(10), y0 + h, T.fit(label, w - T.px(20)), up and C.onAccent or C.text, 0.5)
+    if not up and (tab.unread or tab.highlighted) then
+      ui.DrawCircleFilled(x + w - T.px(8), y0 + T.px(8), T.px(4), C.accent[1], C.accent[2], C.accent[3], 1)
+    end
+    x = x + w + T.px(6)
+  end
+  T.unfont()
+  return y0 + h + T.px(8)
+end
+
+-- A list on the right (channels, links, a player's actions): A chooses.
+local function sideRows(id, count, x0, y0, x1, y1, label, choose)
+  local wx, wy = ui.GetWindowPos()
+  ui.SetCursorPos(x0 - wx, y0 - wy)
+  local visible = math.max(1, math.floor((y1 - y0 + T.px(10)) / T.px(62)))
+  W.list(id, sideList, count, visible, 52, x1 - x0, function(i, rx0, ry0, rx1, ry1, focused)
+    local text, colour = label(i)
+    T.textIn(rx0 + T.px(16), ry0, rx1 - T.px(16), ry1, T.fit(text, rx1 - rx0 - T.px(32)), colour or C.text, 0)
+  end, choose)
+end
+
+local SIDE_TITLES = { channel = "Talk in", links = "Links on screen", player = "" }
 
 ui.window("Chat Log", function()
   if not API.session.InGame() then input, inputLinks, inputError, typed = "", {}, nil, nil; return end
@@ -255,7 +451,10 @@ ui.window("Chat Log", function()
   if not GPSTATE.chatOpen then return end
   -- opened (from the menu, Back + Start, ...) for the pad: its focus on the first phrase or key, not the log
   local f = ui.GetFrameCount()
-  if f - chatDrawn > 1 and not GPSTATE.chatByKeyboard then focusFirst = true end
+  if f - chatDrawn > 1 then
+    if not GPSTATE.chatByKeyboard then focusFirst = true end
+    if mode ~= "keys" then mode = "quick" end
+  end
   chatDrawn = f
   if typed then
     if typed.replace then input, inputLinks = "", {} end
@@ -263,30 +462,40 @@ ui.window("Chat Log", function()
     mode, typed, inputError = "keys", nil, nil
     GPSTATE.chatFocusInput = GPSTATE.chatByKeyboard -- (the pad uses the on-screen keys)
   end
-  local hints = { { "lb", "Window" }, { "rb", "Window" }, { "x", "Channel: " .. CHANNELS[channel][1] },
-    { "y", mode == "quick" and "Keyboard" or "Quick chat" }, { "b", "Close" } }
-  if groupHint then table.insert(hints, 1, { "a", "Open / close group" }) end
-  local windows = chatWindows()
-  if slotIdx > #windows then slotIdx = 1 end
-  local win = windows[slotIdx]
+  local win, windows = currentWindow()
   local slot = win and win.slot or 1
-  if W.begin("Chat Log", { w = 1600, h = 960, title = "Chat", subtitle = win and win.title or "",
-        hints = hints }) then
-    if #windows > 1 then
-      if W.pressed("lb") then slotIdx = (slotIdx - 2) % #windows + 1 scroll = 0 end
-      if W.pressed("rb") then slotIdx = slotIdx % #windows + 1 scroll = 0 end
-    end
-    if W.pressed("x") then channel = channel % #CHANNELS + 1 end
-    if W.pressed("y") then
-      mode = mode == "quick" and "keys" or "quick"
-      focusFirst = true
+  local up = win and win.tabs[win.tab]
+  local listing = mode == "channel" or mode == "links" or mode == "player"
+  local hints
+  if listing then hints = { { "a", "Choose" }, { "b", "Back" } }
+  else
+    hints = { { "lb", "Tab" }, { "rb", "Tab" }, { "x", "Channel" }, { "y", mode == "quick" and "Keyboard" or "Quick chat" },
+      { "b", "Close" } }
+    if linkHint then table.insert(hints, 1, { "a", "Links" }) end
+  end
+  local subtitle = win and (win.windowTitle and win.windowTitle ~= "" and win.windowTitle ~= win.title
+    and (win.windowTitle .. " · " .. (win.title or "")) or (win.title or "")) or ""
+  if W.begin("Chat Log", { w = 1600, h = 960, title = "Chat", subtitle = subtitle, hints = hints }) then
+    if not listing then
+      if W.pressed("lb") then stepTab(-1) end
+      if W.pressed("rb") then stepTab(1) end
+      win, windows = currentWindow()
+      slot = win and win.slot or 1
+      up = win and win.tabs[win.tab]
+      if W.pressed("x") then openChannels(win) end
+      if W.pressed("y") then
+        mode = mode == "quick" and "keys" or "quick"
+        focusFirst = true
+      end
     end
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     local logX1 = x0 + (x1 - x0) * 0.55
-    -- the log: a focusable panel (D-pad up / down scrolls while it has the focus)
+    if win then y0 = tabStrip(win, x0, y0, logX1) end
+    -- the log: a focusable panel (D-pad up / down scrolls while it has the focus, LT / RT a page)
     ui.SetCursorPos(x0 - wx, y0 - wy)
-    ui.InvisibleButton("##log", logX1 - x0, y1 - y0, ui.ButtonFlags.EnableNav)
+    local logActivated = ui.InvisibleButton("##log", logX1 - x0, y1 - y0, ui.ButtonFlags.EnableNav)
+    logActivated = logActivated and not listing and not pad.yActivated(logActivated) -- (A or a click; Y is the mode's)
     local logFocused = pad.focused()
     if logFocused then
       if pad.menuPressed("up") then scroll = scroll + 3 end
@@ -300,9 +509,15 @@ ui.window("Chat Log", function()
     T.rect(x0, y0, logX1, y1, C.sunken, 1, T.px(14))
     T.rect(x0, y0, logX1, y1, C.chatBg, 1, T.px(14)) -- (the chat's page: its user colours are made for a dark one)
     if logFocused then T.focusRing(x0, y0, logX1, y1, T.px(14)) end
-    local c = lines(slot)
+    local c = lines(slot, up and up.slot)
     T.font(21)
     local _, lh = ui.CalcTextSize("Ag")
+    -- a page: the PAGEUP / PAGEDOWN keys for this window (hs.UI.chat.Page), or LT / RT on the log
+    local pageDir = API.chat.Page(slot)
+    if logFocused then
+      if pad.menuPressed("lt") then pageDir = -1 elseif pad.menuPressed("rt") then pageDir = 1 end
+    end
+    if pageDir then scroll = math.max(0, scroll - pageDir * math.max(1, math.floor((y1 - y0) / lh) - 2)) end
     ui.PushClipRect(x0 + T.px(8), y0 + T.px(8), logX1 - T.px(8), y1 - T.px(8), true)
     local y = y1 - T.px(14)
     local n = #c.display
@@ -310,17 +525,19 @@ ui.window("Chat Log", function()
     local font = S.fontKey()
     local left, top, bottom = x0 + T.px(16), y0 + T.px(8), y1 - T.px(8)
     local mx, my = ui.GetMousePos()
-    local visibleGroup, clickedGroup
+    local clickedGroup
+    local links = 0
     for i = n - scroll, 1, -1 do
       local line = c.display[i]
       local rows = S.rows(line, logX1 - x0 - T.px(32), font)
+      local lineShown = false
       for r = #rows, 1, -1 do
         y = y - lh
         local row = rows[r]
         S.drawRow(row, left, y)
+        if y >= top and y + lh <= bottom then lineShown = true end
         local last = row[#row]
         if line.group and last and y >= top and y + lh <= bottom then
-          visibleGroup = visibleGroup or line.group
           local right = left + last[3] + ui.CalcTextSize(last[1])
           if logHovered and mx >= left and mx <= right and my >= y and my < y + lh then
             local col = last[2]
@@ -329,41 +546,90 @@ ui.window("Chat Log", function()
           end
         end
       end
+      if lineShown then
+        if line.group then
+          line.groupLink = line.groupLink or { CHAT_GROUP_LINK, line.group, line.label or "" }
+          links = links + 1
+          shownLinks[links] = line.groupLink
+        end
+        if line.links then
+          for _, link in ipairs(line.links) do
+            links = links + 1
+            shownLinks[links] = link
+          end
+        end
+      end
       if y < y0 then break end
     end
+    for k = shownCount, links + 1, -1 do shownLinks[k] = nil end
+    shownCount = links
     ui.PopClipRect()
-    groupHint = visibleGroup ~= nil and logFocused
-    if not clickedGroup and groupHint and W.pressed("a") then clickedGroup = visibleGroup end
+    linkHint = links > 0 and logFocused and not listing
     if clickedGroup then API.chat.Link(slot, CHAT_GROUP_LINK, clickedGroup) end
+    if logActivated and not clickedGroup and links > 0 then
+      for k = #picked, 1, -1 do picked[k] = nil end
+      table.move(shownLinks, 1, links, 1, picked)
+      openList("links")
+    end
     if scroll > 0 then T.textIn(x0, y0 + T.px(8), logX1 - T.px(16), y0 + T.px(8) + lh, scroll .. " lines up", C.dim, 1) end
     T.unfont()
     -- the right side: what to say
     local rx0 = logX1 + T.px(24)
     local rw = x1 - rx0
-    ui.SetCursorPos(rx0 - wx, y0 - wy)
+    local ry0 = select(2, W.area())
+    ui.SetCursorPos(rx0 - wx, ry0 - wy)
     T.font(20)
-    T.draw(rx0, y0, "To: " .. CHANNELS[channel][1], C.accent)
+    if listing then
+      T.draw(rx0, ry0, mode == "player" and (player or "") or SIDE_TITLES[mode], C.accent)
+    else
+      T.draw(rx0, ry0, "To: " .. channelName(slot), C.accent)
+    end
     T.unfont()
-    ui.SetCursorPos(rx0 - wx, y0 + T.px(40) - wy)
-    if mode == "quick" then
+    local listTop = ry0 + T.px(40)
+    if mode == "channel" then
+      sideRows("##channels", #channelRows, rx0, listTop, x1, y1, function(i)
+        local row = channelRows[i]
+        return row[1], row.current and C.accent or nil
+      end, function(i) chooseChannel(channelRows[i]) end)
+    elseif mode == "links" then
+      sideRows("##links", #picked, rx0, listTop, x1, y1, function(i)
+        local link = picked[i]
+        return (LINK_KIND[link[1]] or "Link") .. ": " .. link[3]
+      end, function(i) chooseLink(slot, picked[i]) end)
+    elseif mode == "player" then
+      sideRows("##player", #PLAYER_ACTIONS, rx0, listTop, x1, y1, function(i) return PLAYER_ACTIONS[i] end,
+        function(i) playerAction(slot, i) end)
+    elseif mode == "quick" then
+      ui.SetCursorPos(rx0 - wx, listTop - wy)
       local cols = 2
       local bw = (rw - T.px(10)) / cols
       for i, p in ipairs(PHRASES) do
         if (i - 1) % cols ~= 0 then ui.SameLine(0, T.px(10)) else ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) - wy) end
         if i == 1 then focusHere() end
-        if T.button("##q" .. i, p, bw, T.px(56), {}, pad) then
+        if T.button("##q" .. i, p, bw, T.px(56), NO_OPTS, pad) then
           send(p)
         end
       end
-      for i, c in ipairs(STARTS) do
+      for i, st in ipairs(STARTS) do
         if (#PHRASES + i - 1) % cols ~= 0 then ui.SameLine(0, T.px(10)) else ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) - wy) end
-        if T.button("##qs" .. i, c[1], bw, T.px(56), {}, pad) then
-          input, mode, focusFirst = c[2], "keys", true
+        if T.button("##qs" .. i, st[1], bw, T.px(56), NO_OPTS, pad) then
+          input, mode, focusFirst = st[2], "keys", true
           inputLinks, inputError = {}, nil
         end
       end
+      ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(10) - wy)
+      local third = (rw - 2 * T.px(10)) / 3
+      if T.button("##reply", "Reply", third, T.px(56), NO_OPTS, pad) then reply() end
+      ui.SameLine(0, T.px(10))
+      if T.button("##channel", "Channel", third, T.px(56), NO_OPTS, pad) then openChannels(win) end
+      ui.SameLine(0, T.px(10))
+      if T.button("##settings", "Settings", third, T.px(56), NO_OPTS, pad) then
+        GPSTATE.chatSettingsTab = up and up.slot or nil
+        API.windows.Show("ChatWindowManagerWindow", true)
+      end
     else
       -- the typed line (a keyboard types into it too)
+      ui.SetCursorPos(rx0 - wx, listTop - wy)
       ui.SetNextItemWidth(rw)
       if GPSTATE.chatFocusInput then
         ui.SetKeyboardFocusHere()
@@ -399,17 +665,30 @@ ui.window("Chat Log", function()
       local third = (rw - 3 * T.px(8)) / 4
       if T.button("##shift", "Shift", third, T.px(60), { primary = shift }, pad) then shift = not shift end
       ui.SameLine(0, T.px(8))
-      if T.button("##space", "Space", third, T.px(60), {}, pad) then append(" ") end
+      if T.button("##space", "Space", third, T.px(60), NO_OPTS, pad) then append(" ") end
       ui.SameLine(0, T.px(8))
-      if T.button("##back", "Delete", third, T.px(60), {}, pad) then input = T.dropChar(input) end
+      if T.button("##back", "Delete", third, T.px(60), NO_OPTS, pad) then input = T.dropChar(input) end
       ui.SameLine(0, T.px(8))
       if T.button("##send", "Send", third, T.px(60), { primary = true }, pad) then
         if send(input, true) then input, inputLinks = "", {} end
       end
+      ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) - wy)
+      if T.button("##older", "Older", third, T.px(60), NO_OPTS, pad) then history(true) end
+      ui.SameLine(0, T.px(8))
+      if T.button("##newer", "Newer", third, T.px(60), NO_OPTS, pad) then history(false) end
+      ui.SameLine(0, T.px(8))
+      if T.button("##kreply", "Reply", third, T.px(60), NO_OPTS, pad) then reply() end
+      ui.SameLine(0, T.px(8))
+      if T.button("##kchannel", "Channel", third, T.px(60), NO_OPTS, pad) then openChannels(win) end
     end
   end
   -- Escape closes it too while its input has the keyboard (the game does not see that key then)
   if GPSTATE.chatOpen and ui.IsKeyPressed(ui.Key.Escape) then GPSTATE.chatOpen = false end
-  if W.finish() then GPSTATE.chatOpen = false end
+  if W.finish() then
+    -- B in a list goes back (a player's actions to the links, a list to what was on the right); else it closes
+    if mode == "player" then mode, sideList.focusNext = "links", 1
+    elseif listing then mode, focusFirst = backMode, true
+    else GPSTATE.chatOpen = false end
+  end
   if not GPSTATE.chatOpen then GPSTATE.chatByKeyboard = false end
 end)

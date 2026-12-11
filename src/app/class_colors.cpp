@@ -51,6 +51,7 @@ void ClassColors::load(ui::UiIni* ini) {
 }
 
 std::optional<std::uint32_t> ClassColors::color(std::uint32_t class_id) const {
+    class_id = game::rules_class(class_id); // a new class (game/eq_names.h) takes its stock class's colour
     if (class_id == 0 || class_id > colors_.size()) return std::nullopt;
     return colors_[class_id - 1].value_or(game::chat_class_color(class_id));
 }

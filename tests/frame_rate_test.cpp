@@ -13,13 +13,17 @@
 #include <vector>
 
 #include "app/player_movement.h"
+#include "assets/regions.h"
 #include "core/game_dir.h"
 #include "core/step_clock.h"
+#include "game/cameras.h"
 #include "game/collision.h"
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "game/mechanics/collision_movement.h"
+#include "mock_server/harness.h"
 #include "net/game_connection.h"
+#include "net/zone_packets.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -141,6 +145,62 @@ Outcome play(Scenario what, std::uint64_t frame_us, bool fixed) {
 constexpr std::uint64_t kRates[] = {66'667, 16'667, 6'944, 4'167, 1'000};
 
 } // namespace
+
+TEST_CASE("Movement: wheel-follow tilt keeps dry levitation level while moving") {
+    using game::mechanics::FlyMode;
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    const game::CollisionMesh mesh = flat_floor();
+    const FloorWorld world(mesh);
+    constexpr float kDown = -0.75f;
+
+    auto advance = [&](FlyMode mode, float actor_pitch, float orbit_pitch, bool move_down,
+                       const assets::ZoneRegions* regions = nullptr) {
+        CAPTURE(static_cast<int>(mode));
+        CAPTURE(actor_pitch);
+        CAPTURE(orbit_pitch);
+        app::PlayerMovement mover;
+        mover.set_collision_radius(game::mechanics::sweep_radius(game::mechanics::SweepRadiusSpawn{kAvatarHeight, 1}));
+        mover.set_race(1);
+        mover.reset({0.0f, 0.0f, 8.0f}, 0.0f);
+        mover.update({}, 0.0f, 0.0f, 17.0f, 10000, rig.conn, nullptr, kAvatarHeight, &world);
+        net::SpawnAppearance appearance;
+        appearance.spawn_id = static_cast<std::uint16_t>(rig.conn.world().player_id);
+        appearance.type = 19;
+        appearance.parameter = static_cast<std::uint32_t>(mode);
+        rig.conn.receive_zone_packet_for_test(net::encode(appearance));
+
+        app::MovementKeys keys;
+        keys.forward = true;
+        keys.camera_index = actor_pitch != 0.0f ? game::kCameraFirstPerson : game::kCameraWheelFollow;
+        keys.wheel_follow_pitch_offset = orbit_pitch;
+        keys.move_down = move_down;
+        app::PlayerMovement::Frame frame;
+        for (std::uint32_t now = 10017; now <= 10204; now += 17) {
+            keys.mouse_look = now < 10100;
+            frame = mover.update(keys, 0.0f, actor_pitch, 17.0f, now, rig.conn, regions, kAvatarHeight, &world);
+        }
+
+        REQUIRE(frame.fly_mode == static_cast<std::uint8_t>(mode));
+        REQUIRE(frame.body_wet == (regions ? 5 : 0));
+        REQUIRE(frame.feet.x != 0.0f);
+        CHECK(frame.pitch == doctest::Approx(actor_pitch));
+        return frame.feet.z;
+    };
+
+    for (FlyMode mode : {FlyMode::Levitate, FlyMode::LevitateRun}) {
+        const float level = advance(mode, 0.0f, 0.0f, false);
+        CHECK(advance(mode, 0.0f, kDown, false) == doctest::Approx(level));
+        CHECK(advance(mode, kDown, 0.0f, false) < level);
+        CHECK(advance(mode, 0.0f, kDown, true) < level);
+    }
+    const float flight_level = advance(FlyMode::Flying, 0.0f, 0.0f, false);
+    CHECK(advance(FlyMode::Flying, 0.0f, kDown, false) < flight_level);
+
+    const auto water = assets::ZoneRegions::from_boxes({{"AWT_pool", {0, 0, 10}, {0, 0, 0}, {100, 100, 80}}});
+    const float swim_level = advance(FlyMode::Levitate, 0.0f, 0.0f, false, &water);
+    CHECK(advance(FlyMode::Levitate, 0.0f, kDown, false, &water) < swim_level);
+}
 
 TEST_CASE("Frame rate: on the game clock a fall lands the same at any drawn frame rate") {
     const Outcome base = play(Scenario::Fall, 16'667, true);

@@ -190,7 +190,7 @@ void GameConnection::handle_mail_event(const ChatServerEvent& e) {
         mail_.expected = -1;
         mail_.unread = false;
         mail_.max_id = 0;
-        log::info("mail: {} mailbox(es){}{}", f.size(), f.empty() ? "" : ", the first ", f.empty() ? "" : f[0]);
+        log::debug("mail: {} mailbox(es){}{}", f.size(), f.empty() ? "" : ", the first ", f.empty() ? "" : f[0]);
         mail_set_forwarding(client_option(game::ClientOption::MailForwarding));
         break;
     case K::MailboxChange: {

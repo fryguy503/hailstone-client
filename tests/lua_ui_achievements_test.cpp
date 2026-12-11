@@ -428,3 +428,85 @@ TEST_CASE("hs achievement bridge: a kept record is refilled in place, with no ga
       return s.catalog==nil and s.states==nil
     )lua");
 }
+
+TEST_CASE("hs achievement tracker reads only own progress by stable ID and reuses an unchanged revision") {
+    AchievementGui gui;
+    mq_test::World world("lua_ui_achievement_tracker");
+    AchievementLua lua(*world.conn);
+    auto& model = achievements(*world.conn);
+    auto definitions = catalog();
+    auto& first = definitions.definitions[0];
+    first.components[0] = {{201, 0, 5, "", "Description-only objective", 3},
+                           {202, 0, 10, "Wide counter", "", 1},
+                           {203, 0, 10, "Known zero", "", 1}};
+    first.components[1].push_back({102, 1, 1, "Fourth unfinished objective", "", 3});
+    auto own = own_state();
+    own.satisfied[0] = {0, 0, 0};
+    own.counts[0] = {std::nullopt, std::numeric_limits<std::uint64_t>::max(), 0};
+    own.satisfied[1] = {1, 0};
+    own.counts[1] = {std::nullopt, std::nullopt};
+    net::AchievementState hidden;
+    hidden.status = net::AchievementStatus::Hidden;
+
+    model.receive_catalog(definitions);
+    lua.check(R"lua(
+      ids={900, 42, 12345, "42", -1}
+      local revision, rows=hs.UI.achievements.Tracked(ids)
+      return type(revision)=='string' and #rows==0
+    )lua");
+    REQUIRE(model.receive_primary({1, true, {{0, own}, {1, hidden}}}));
+    lua.check(R"lua(
+      revision, tracked=hs.UI.achievements.Tracked(ids)
+      local row=tracked[1]
+      local a,b,c=table.unpack(row.objectives)
+      return hs.Achievement()==nil and #tracked==1 and row.id==42 and row.definition_index==0
+        and row.status=='Open' and row.done==1 and row.total==5 and row.objective_total==5
+        and #row.objectives==3 and a.text=='Wide counter' and a.count=='18446744073709551615' and a.goal=='10'
+        and b.text=='Known zero' and b.count=='0' and b.goal=='10'
+        and c.text=='Description-only objective' and c.count==nil and c.goal==nil
+    )lua");
+    lua.check(R"lua(
+      local read=hs.UI.achievements.Tracked
+      read(ids, revision)
+      collectgarbage('stop')
+      local before=collectgarbage('count')
+      for i=1,1000 do
+        local nextRevision, rows=read(ids, revision)
+        if nextRevision~=revision or rows~=nil then collectgarbage('restart'); return false end
+      end
+      local after=collectgarbage('count')
+      collectgarbage('restart')
+      return before==after
+    )lua");
+
+    auto completed = own;
+    completed.status = net::AchievementStatus::Completed;
+    completed.completed_at = 1;
+    net::AchievementLink link;
+    link.achievement_id = 42;
+    link.player_name = "Other";
+    link.state = completed;
+    REQUIRE(model.open_link(std::move(link)));
+    lua.check(R"lua(
+      local current, rows=hs.UI.achievements.Tracked(ids, revision)
+      return hs.Achievement().own.status=='Completed' and current~=revision and rows[1].status=='Open'
+    )lua");
+    REQUIRE(model.receive_primary({2, false, {{0, completed}}}));
+    lua.check(R"lua(
+      local _, rows=hs.UI.achievements.Tracked(ids, revision)
+      return #rows==1 and rows[1].id==42 and rows[1].status=='Completed' and rows[1].objectives==nil
+    )lua");
+
+    std::swap(definitions.definitions[0], definitions.definitions[1]);
+    definitions.definition_indices[42] = 1;
+    definitions.definition_indices[900] = 0;
+    model.receive_catalog(std::move(definitions));
+    REQUIRE(model.receive_primary({3, true, {{0, hidden}, {1, own}}}));
+    lua.check(R"lua(
+      local _, rows=hs.UI.achievements.Tracked(ids, revision)
+      return #rows==1 and rows[1].id==42 and rows[1].definition_index==1
+        and rows[1].catalog_token~=tracked[1].catalog_token
+    )lua");
+    lua.host.in_game = false;
+    lua.check("return hs.UI.achievements.Tracked(ids)==nil");
+}

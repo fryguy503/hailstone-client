@@ -792,6 +792,18 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
         body.fly_mode = local_fly_mode(conn, me, facts, in(kNoLevitateZones, zone), body.fly_mode);
     }
 
+    // RoF2's wheel-follow look tilts the camera independently of a dry levitating actor. In the other
+    // movement modes, Hailstone's existing view-based steering also feeds controls such as the swim jump.
+    const bool dry_levitation = body.body_wet == 0 &&
+        (body.fly_mode == mech::FlyMode::Levitate || body.fly_mode == mech::FlyMode::LevitateRun);
+    if (!dry_levitation && keys.wheel_follow_pitch_offset != 0.0f) {
+        constexpr float kAngleUnits = 256.0f / glm::pi<float>();
+        constexpr float kLookLimit = 1.5f * kAngleUnits;
+        body.camera_angle = std::clamp(camera_angle_in + keys.wheel_follow_pitch_offset * kAngleUnits,
+                                       -kLookLimit, kLookLimit);
+    }
+    const float control_angle_in = body.camera_angle;
+
     // ProcessControls and the jump.
     mech::ControlInput ci;
     ci.forward = keys.forward;
@@ -1091,6 +1103,9 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
 
     out.feet = body.feet;
     out.yaw = game::heading_to_yaw(body.heading);
+    // Carry forward the actor's pitch change from controls without folding the camera tilt into it.
+    if (control_angle_in != camera_angle_in)
+        body.camera_angle = camera_angle_in + (body.camera_angle - control_angle_in);
     out.pitch = body.camera_angle == camera_angle_in ? pitch : body.camera_angle * glm::pi<float>() / 256.0f;
     out.velocity = body.velocity;
     out.moving = body.speed_run != 0.0f || ctl_.strafe_mode() != 0 || body.velocity != glm::vec3(0.0f);

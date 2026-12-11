@@ -1,6 +1,7 @@
 // Alpha-to-coverage for the opaque pass (render/vk_context.h SceneOptions msaa): the pipeline sets constant_id 0
-// when the scene is multisampled, and the alpha test then becomes the coverage of the pixel's samples. Actors and
-// objects use fixed-function coverage; the zone shaders combine it with their LOD sample mask themselves.
+// when the scene is multisampled, and the alpha test then becomes the coverage of the pixel's samples, written as
+// gl_SampleMask (alpha_coverage_samples) by the zone, actor and object shaders: no pipeline uses fixed-function
+// alpha-to-coverage. The zone shaders combine it with their LOD sample mask.
 
 #include "sample_coverage.glsl"
 

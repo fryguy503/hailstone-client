@@ -6,7 +6,8 @@
 --   P.status(x0, width, name) -> y         the pet's HP, its target and the other pets, from the cursor down
 --   P.commands(x0, y, width, name, settled) -> y   the stock command buttons under a "Commands" heading
 --   P.buffs(rx0, y0, x1, y1)      the pet's buffs: icon, name, time left
---   P.window()                    the pack's window: status and commands on the left, buffs on the right
+--   P.window()                    the pack's window: status and commands on the left, buffs on the right; RB
+--                                 opens the Buffs window (buffs.lua) on the pet's page, B there comes back here
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -23,6 +24,9 @@ local BUFFS = 85   -- PetBuff0 .. PetBuff84
 local BUFF_IDS = {}
 for i = 0, BUFFS - 1 do BUFF_IDS[i] = "PetBuff" .. i end
 P.HINTS = { { "a", "Command" }, { "x", "Assign" }, { "y", "Choose command" }, { "b", "Close" } }
+-- The pack's own window adds RB: the Buffs window (buffs.lua) on the pet's page, to show, remove or block a buff.
+local WINDOW_HINTS = { { "a", "Command" }, { "x", "Assign" }, { "y", "Choose command" }, { "rb", "Pet buffs" },
+  { "b", "Close" } }
 
 -- The main menu's Pet tile: shows the stock window if it is hidden (the pet window key's toggle), and opens this.
 -- Set once, by the pack's own copy of this file: a plugin's Pet window that runs this file too would otherwise put its
@@ -172,13 +176,18 @@ end
 function P.window()
   local open, name = P.visible()
   if not open then return end
-  if W.begin("Pet", { w = 1240, h = 860, title = "Pet", subtitle = name or "You have no pet.", hints = P.HINTS }) then
+  if W.begin("Pet", { w = 1240, h = 860, title = "Pet", subtitle = name or "You have no pet.",
+        hints = GPSTATE.openBuffs and WINDOW_HINTS or P.HINTS }) then
     local settled = AS.settled("Pet") -- (no A press just after the slot picker closed)
     local x0, y0, x1, y1 = W.area()
     local leftW = T.px(720)
     local oy = P.status(x0, leftW, name)
     P.commands(x0, oy + T.px(24), leftW, name, settled)
     P.buffs(x0 + leftW + T.px(40), y0, x1, y1)
+    if W.pressed("rb") and GPSTATE.openBuffs then
+      GPSTATE.petOpen = false -- (folded to the HUD bar while the Buffs window has the pad; its B reopens this)
+      GPSTATE.openBuffs("pet", "pet")
+    end
   end
   if W.finish() then GPSTATE.petOpen = false end
 end

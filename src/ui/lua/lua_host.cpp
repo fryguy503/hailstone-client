@@ -454,17 +454,20 @@ struct LuaUi::Impl {
         if (per_character(key)) {
             if (auto it = character_settings.find(key); it != character_settings.end()) return &it->second;
             const auto rest = plugin_key_rest(key);
-            // Quest identities and open sections belong to this character, never to a shared layout or another
+            // Tracked objectives and open sections belong to this character, never to a shared layout or another
             // character's old global settings. Window geometry still inherits the shared layout as before.
             if (rest.starts_with("tasks.tracked.") || rest.starts_with("tasks.tracker.") ||
-                rest.starts_with("tasks.section.") || rest == "tasks.category" ||
+                rest.starts_with("tasks.section.") || rest == "tasks.category" || rest == "achievements.tracked" ||
+                rest.starts_with("achievements.collapsed.") ||
                 rest.starts_with("hotbarManager.profile.")) return nullptr;
         }
         auto it = settings.find(key);
         return it == settings.end() ? nullptr : &it->second;
     }
-    static bool task_default(std::string_view key, std::string_view value) {
-        return ((key.starts_with("tasks.tracked.") || key.starts_with("tasks.tracker.collapsed.")) && value == "0") ||
+    static bool objective_default(std::string_view key, std::string_view value) {
+        return ((key.starts_with("tasks.tracked.") || key.starts_with("tasks.tracker.collapsed.") ||
+                 key.starts_with("achievements.collapsed.")) && value == "0") ||
+               (key == "achievements.tracked" && value.empty()) ||
                (key.starts_with("tasks.section.") && value == "objectives");
     }
     // The file is one key=value a line: a key with '=' or a line break, or a value with a line break, would be read
@@ -522,10 +525,10 @@ struct LuaUi::Impl {
         if (now && *now == value) return true;
         core::ui_revision::bump(core::ui_revision::Source::Ui); // the windows reading it draw again (window_replay.h)
         if (per_character(key)) {
-            // A quest's flag at its default (not tracked, expanded, on Objectives) is dropped, not written: these
+            // An objective setting at its default (not tracked, expanded, on Objectives) is dropped: these
             // keys never fall back to the shared file, so a missing one reads as the default, and the file does
-            // not gain a line for every quest ever opened.
-            if (task_default(plugin_key_rest(key), value)) {
+            // not gain a line for every objective ever opened.
+            if (objective_default(plugin_key_rest(key), value)) {
                 if (character_settings.find(key) != character_settings.end()) {
                     erase(character_settings, key);
                     character_dirty = true;
@@ -2483,7 +2486,8 @@ bool LuaUi::set_setting(std::string_view key, std::string_view value) {
 bool LuaUi::character_setting(std::string_view key) {
     return layout_setting(key) || layout_profile_setting(key) || key.starts_with("items.") ||
            key.starts_with("tasks.tracked.") || key.starts_with("tasks.tracker.") ||
-           key.starts_with("tasks.section.") || key == "tasks.category" || key.starts_with("hotbarManager.profile.");
+           key.starts_with("tasks.section.") || key == "tasks.category" || key == "achievements.tracked" ||
+           key.starts_with("achievements.collapsed.") || key.starts_with("hotbarManager.profile.");
 }
 
 void LuaUi::set_character_settings(const fs::path& file) {

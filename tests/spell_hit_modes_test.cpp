@@ -117,7 +117,7 @@ TEST_CASE("Spell hit modes: decoded packets change display while logs and hooks 
             CHECK(read_hit_log(conn).ends_with("] " + sample.full + "\n"));
             char recent[4096]{};
             log::copy_recent_lines(recent, sizeof recent);
-            CHECK(std::string(recent).find("chat: " + sample.full) != std::string::npos);
+            CHECK(std::string(recent).find(sample.full) == std::string::npos); // chat stays out of the client's log
         }
     }
     game::SpellHitModes modes;
@@ -191,7 +191,7 @@ TEST_CASE("Spell hit modes: raw and generic combat packets shorten display and p
                 CHECK(added.find(fixture.full, first + fixture.full.size()) == std::string::npos);
                 char recent[4096]{};
                 log::copy_recent_lines(recent, sizeof recent);
-                CHECK(std::string(recent).find("chat: " + fixture.full) != std::string::npos);
+                CHECK(std::string(recent).find(fixture.full) == std::string::npos); // not in the client's log
             }
         }
     }

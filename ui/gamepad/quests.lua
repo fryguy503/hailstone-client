@@ -2,8 +2,12 @@
 --   Quest Journal  three pages, LB / RB to switch:
 --                  Tasks    the active tasks (title, time left); focusing one selects it, as a click on the stock
 --                           list does: its objectives (instructions, progress, zones; done ones dimmed) and its
---                           description. Preview asks for the selected task's rewards; X abandons it (asked first).
---                  Shared   the shared task's members.
+--                           description. Preview asks for the selected task's rewards; X abandons it (asked first);
+--                           Y tracks it (or stops): the HUD's quest tracker shows the tracked tasks (hudextras.lua).
+--                  Shared   the shared task's members; focusing one selects it. Beside them the stock page's buttons
+--                           (the leader's): Add Target, Add by Name (the on-screen keyboard, then /taskaddplayer),
+--                           Remove Member, Make Leader (asked first), Invite Raid, Invite Expedition and End Shared
+--                           Task.
 --                  History  the completed tasks; A asks for one's objectives (the stock list's click).
 --   Task Offers    the offers (title, duration) and the focused one's description and objectives. Preview Reward
 --                  asks for that offer's rewards; A accepts the focused offer, X declines them all (as does
@@ -16,6 +20,8 @@ local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local M = dofile("lib/model.lua")
 local P = dofile("lib/textpanel.lua")
+local K = dofile("lib/keyboard.lua")
+local TQ = dofile("lib/tracked_tasks.lua")
 local C = T.C
 
 -- Keeps the D-pad's up / down in a W.list column: ImGui's navigation may jump to a nearer item of the next column
@@ -125,12 +131,45 @@ local TW = "TaskWnd"
 local page = 1 -- 1 tasks, 2 shared, 3 history
 local taskList, elemList, memberList, histList, histElems = { offset = 0 }, { offset = 0 }, { offset = 0 }, { offset = 0 }, { offset = 0 }
 local desc = { scroll = 0 }
+local kb = K.new() -- Add by Name
+local ask = {} -- the question (W.confirm): Make Leader
+local side = {} -- W.toSide: the shared page's buttons beside the members
 
 local journalShown = false
 
+-- The target's name, when there is one.
+local function targetName()
+  local _, name, raw = API.character.Gauge(6)
+  if raw == -1 or not name or name == "" then return nil end
+  return name
+end
+
+-- A name as one word of a command: control characters (a newline would start another command) dropped, and only
+-- its first word kept.
+local function commandWord(s)
+  return ((s or ""):gsub("%c", ""):match("^%s*(%S+)")) or ""
+end
+
+-- A line typed into the main chat window (the game's command interpreter).
+local function say(line)
+  local windows = API.chat.Windows()
+  API.chat.Submit(windows[1] and windows[1].slot or 1, line)
+end
+
+-- The shared task page's buttons (the stock page's STASK_ children, CTaskWnd::WndNotification; enabled for the
+-- task's leader): { id, label, sub, needs a member }.
+local SHARED_BUTTONS = {
+  { "STASK_AddPlayerButton", "Add Target", nil },
+  { "##addname", "Add by Name", "Type the name on the keyboard" },
+  { "STASK_RemovePlayerButton", "Remove Member", nil, true },
+  { "STASK_MakeLeaderButton", "Make Leader", nil, true },
+  { "STASK_InviteRaidButton", "Invite Raid", "Your raid's members" },
+  { "STASK_InviteExpedButton", "Invite Expedition", "Your expedition's members" },
+}
+
 ui.window("Quest Journal", function()
   if not W.shown(TW) then
-    journalShown = false
+    journalShown, kb.open, ask.confirm = false, false, nil
     if next(rowCache) then forgetRows() end
     return
   end
@@ -141,19 +180,27 @@ ui.window("Quest Journal", function()
   local count = #taskIdx
   local _, _, sel = API.windows.ListInfo(TW, "TASK_TaskList")
   local selTexts = sel and sel >= 0 and API.windows.ListRow(TW, "TASK_TaskList", sel) or nil
+  local _, selId = API.tasks.Revision() -- the selected task's id (0 for none), for its tracked flag
+  local tracked = selTexts and TQ.isTracked(selId) or false
   local hints = { { "lb", "Page" }, { "rb", "Page" } }
   if page == 1 and selTexts and taskList.hasFocus then hints[#hints + 1] = { "x", "Abandon" } end
+  if page == 1 and selTexts and selId ~= 0 then hints[#hints + 1] = { "y", tracked and "Untrack" or "Track" } end
   if page == 3 then hints[#hints + 1] = { "a", "Show objectives" } end
-  hints[#hints + 1] = { "b", "Close" }
+  hints[#hints + 1] = { "b", (kb.open or ask.confirm) and "Cancel" or "Close" }
+  if kb.open then hints = K.HINTS end
   local sub = count == 1 and "1 active task" or (count .. " active tasks")
   local pointChanges = API.windows.Text(TW, "TASK_PointChanges") or ""
   if pointChanges ~= "" then sub = sub .. "  /  " .. pointChanges end
   if W.begin("Quest Journal", { w = 1640, h = 960, title = "Quest Journal", subtitle = sub, hints = hints }) then
-    if pressed("Quest Journal", "lb") then page = (page + 1) % 3 + 1 end
-    if pressed("Quest Journal", "rb") then page = page % 3 + 1 end
+    if not kb.open and not ask.confirm then
+      if pressed("Quest Journal", "lb") then page = (page + 1) % 3 + 1 end
+      if pressed("Quest Journal", "rb") then page = page % 3 + 1 end
+    end
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
-    local top = tabs({ "Tasks", "Shared", "History" }, page, x0, y0, function(i) page = i end)
+    local top = tabs({ "Tasks", "Shared", "History" }, page, x0, y0, function(i)
+      if not kb.open and not ask.confirm then page = i end
+    end)
     local leftX1 = x0 + (x1 - x0) * 0.36
     local rx0 = leftX1 + T.px(24)
     if page == 1 then
@@ -206,9 +253,15 @@ ui.window("Quest Journal", function()
         ui.SetCursorPos(rx0 - wx, y1 - previewH - wy)
         local previewEnabled = API.windows.ChildState(TW, "TASK_PreviewRewardButton") == true
         local canSelectMonster = API.windows.ChildShown(TW, "TASK_MonsterButton") == true
-        local actionWidth = canSelectMonster and (x1 - rx0 - T.px(10)) / 2 or x1 - rx0
+        local actions = canSelectMonster and 3 or 2
+        local actionWidth = (x1 - rx0 - T.px(10) * (actions - 1)) / actions
         if T.button("##taskpreview", "Preview Reward", actionWidth, previewH, { disabled = not previewEnabled }, pad) then
           API.windows.ClickChild(TW, "TASK_PreviewRewardButton", "left")
+        end
+        ui.SameLine(0, T.px(10))
+        if T.button("##tasktrack", tracked and "Untrack" or "Track", actionWidth, previewH,
+              { primary = tracked, glyph = "y", disabled = selId == 0 }, pad) then
+          TQ.setTracked(selId, not tracked)
         end
         if canSelectMonster then
           ui.SameLine(0, T.px(10))
@@ -216,28 +269,95 @@ ui.window("Quest Journal", function()
             API.windows.ClickChild(TW, "TASK_MonsterButton", "left")
           end
         end
+        -- Y tracks the selected task, or stops (the HUD's quest tracker shows it)
+        if selId ~= 0 and pressed("Quest Journal", "y") then TQ.setTracked(selId, not tracked) end
         -- X abandons the focused task (the list's row, which is the selected one) through the stock Remove, which
         -- asks first
         if focusedTask and pressed("Quest Journal", "x") then API.windows.ClickChild(TW, "TASK_AbandonButton", "left") end
       end
     elseif page == 2 then
       local n = API.windows.ListInfo(TW, "STASK_MemberList") or 0
-      ui.SetCursorPos(x0 - wx, top - wy)
-      T.heading("Shared task members")
-      if API.windows.ChildShown(TW, "STASK_RemoveEveryoneButton") == true then
-        M.button(TW, "STASK_RemoveEveryoneButton", "End Shared Task...", T.px(360), T.px(64))
+      local _, _, msel = API.windows.ListInfo(TW, "STASK_MemberList")
+      local member = msel and msel >= 0 and (API.windows.ListRow(TW, "STASK_MemberList", msel) or {})[1] or nil
+      if member == "" then member = nil end
+      if ask.confirm then
+        W.confirm(ask)
+      else
+        local listW = (x1 - x0) * 0.5
+        ui.SetCursorPos(x0 - wx, top - wy)
+        T.heading("Shared task members")
+        local memberTop = select(2, ui.GetCursorScreenPos())
+        local memberRows = fits(y1 - memberTop, 60)
+        memberList.selected, memberList.shown = msel and msel >= 0 and msel + 1 or nil, memberRows
+        local focusedMember = W.list("members", memberList, n, memberRows, 60, listW, function(i, rx0_, ry0, rx1, ry1, focused)
+          if focused then stayInColumn(memberList, i, n, memberRows) end
+          local texts = API.windows.ListRow(TW, "STASK_MemberList", i - 1)
+          if not texts then return end
+          T.textIn(rx0_ + T.px(16), ry0, rx1 - T.px(16), ry1, texts[1] or "", C.text, 0)
+          local role = texts[2] or ""
+          local monster = texts[3] or ""
+          if monster ~= "" then role = role ~= "" and (role .. "  /  " .. monster) or monster end
+          if role ~= "" then T.textIn(rx0_, ry0, rx1 - T.px(16), ry1, role, C.dim, 1) end
+          -- focusing a member selects it in the stock list: Remove Member and Make Leader act on it
+          if focused and (msel or -1) ~= i - 1 then API.windows.ListClick(TW, "STASK_MemberList", i - 1, "left") end
+        end, function(i) API.windows.ListClick(TW, "STASK_MemberList", i - 1, "left") end)
+        if n == 0 then T.draw(x0, memberTop, "You are not in a shared task.", C.faint) end
+        W.toSide(side, focusedMember)
+        -- the buttons, or the keyboard for Add by Name
+        local bx0 = x0 + listW + T.px(24)
+        local bw = x1 - bx0
+        if kb.open then
+          local r = K.draw(kb, pad, bx0, top, bw)
+          if r == "ok" then
+            local name = commandWord(kb.text)
+            if name ~= "" then say("/taskaddplayer " .. name) end
+          end
+        else
+          local leader = API.windows.ChildState(TW, "STASK_AddPlayerButton") == true
+          local canEnd = API.windows.ChildShown(TW, "STASK_RemoveEveryoneButton") == true
+          local nb = #SHARED_BUTTONS + (canEnd and 1 or 0)
+          local bh = T.px(68)
+          local gap = T.px(10)
+          if not leader then
+            T.font(18)
+            T.draw(bx0, top, "Only the shared task's leader can manage its members.", C.faint)
+            T.unfont()
+          end
+          local by = top + T.px(36)
+          for k, b in ipairs(SHARED_BUTTONS) do
+            ui.SetCursorPos(bx0 - wx, by - wy)
+            local sub = b[3]
+            if b[1] == "STASK_AddPlayerButton" then sub = targetName() or "No target" end
+            if b[4] then sub = member or "Pick a member on the left" end
+            W.sideBefore(side, k)
+            local enabled = leader and (not b[4] or member ~= nil) and API.windows.ChildState(TW, b[1]) ~= false
+            if b[1] == "##addname" then enabled = leader end
+            if T.button("##stask" .. k, b[2], bw, bh, { sub = sub, align = 0, disabled = not enabled }, pad) then
+              if b[1] == "##addname" then
+                K.open(kb, "Add a player to the shared task", "", 64, true)
+              elseif b[1] == "STASK_MakeLeaderButton" then
+                local who = member
+                ask.confirm = { "Make " .. who .. " the shared task leader?", function()
+                  -- (the member asked about, not whoever the list has selected by then)
+                  local _, _, now = API.windows.ListInfo(TW, "STASK_MemberList")
+                  local texts = now and now >= 0 and API.windows.ListRow(TW, "STASK_MemberList", now) or nil
+                  if texts and texts[1] == who then API.windows.ClickChild(TW, "STASK_MakeLeaderButton", "left") end
+                end }
+              else
+                API.windows.ClickChild(TW, b[1], "left")
+              end
+            end
+            W.sideAfter(side, k, nb, memberList)
+            by = by + bh + gap
+          end
+          if canEnd then
+            ui.SetCursorPos(bx0 - wx, by + T.px(8) - wy)
+            W.sideBefore(side, nb)
+            M.button(TW, "STASK_RemoveEveryoneButton", "End Shared Task...", bw, bh)
+            W.sideAfter(side, nb, nb, memberList)
+          end
+        end
       end
-      local memberTop = select(2, ui.GetCursorScreenPos())
-      W.list("members", memberList, n, fits(y1 - memberTop, 60), 60, (x1 - x0) * 0.5, function(i, rx0_, ry0, rx1, ry1)
-        local texts = API.windows.ListRow(TW, "STASK_MemberList", i - 1)
-        if not texts then return end
-        T.textIn(rx0_ + T.px(16), ry0, rx1 - T.px(16), ry1, texts[1] or "", C.text, 0)
-        local role = texts[2] or ""
-        local monster = texts[3] or ""
-        if monster ~= "" then role = role ~= "" and (role .. "  /  " .. monster) or monster end
-        if role ~= "" then T.textIn(rx0_, ry0, rx1 - T.px(16), ry1, role, C.dim, 1) end
-      end)
-      if n == 0 then T.draw(x0, memberTop, "You are not in a shared task.", C.faint) end
     else
       local n = API.windows.ListInfo(TW, "QUEST_TaskList") or 0
       local _, _, hsel = API.windows.ListInfo(TW, "QUEST_TaskList")
@@ -267,7 +387,7 @@ ui.window("Quest Journal", function()
       end
     end
   end
-  if W.finish() then API.windows.Show(TW, false) end
+  if W.back(W.finish(), ask, kb, page == 2 and memberList or taskList) then API.windows.Show(TW, false) end
 end)
 
 -- ---------------------------------------------------------------- a task giver's offers (TaskSelectWnd)

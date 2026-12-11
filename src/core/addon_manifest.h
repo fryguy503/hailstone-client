@@ -1,12 +1,12 @@
 #pragma once
 
 // An add-on's manifest (docs/addons.md): hailstone-addon.txt in a GitHub repository or as an asset of its releases,
-// which the add-on manager fetches to install scripts, plugins, tools, upscalers or UI packs and keep them up to date. A Hailstone
+// which the add-on manager fetches to install scripts, plugins, tools, upscalers, UI packs or hosted add-ons and keep them up to date. A Hailstone
 // feature with no original counterpart. Text, one record a line, like the update manifest (core/update_manifest.h):
 //
 //   hailstone-addon 1
 //   name autoloot
-//   kind script                      script | plugin | tool | upscaler | ui
+//   kind script                      script | plugin | tool | upscaler | ui | hosted
 //   version 1.3.0
 //   min_client 0.2.0                 optional: the oldest Hailstone it works with
 //   author Someone                   optional
@@ -18,13 +18,19 @@
 //   suggested_tlos Spawn             roots used by optional features, or none
 //   requires buffcore 1.2.0          another add-on it needs (core/addon_dependency.h), repeated for each; optional
 //   wants mapmarks owner/mapmarks    another add-on it can use; optional
+//   hosts apps managed,native        a plugin's: a folder of its own it takes hosted add-ons into, and what they may
+//                                    hold; optional, at most 4
+//   bundles runtime/mono managed,native  a plugin's: a folder of its own package that holds libraries besides its
+//                                    own (a runtime it loads itself), and which; optional, at most 4
+//   host hsmono 10.2.0 owner/hsmono  a hosted add-on's: the plugin it runs inside (as a requires), once
+//   slot apps                        a hosted add-on's: the host's folder it goes in, plugins/<host>/<slot>/<name>/
 //   notes https://...                optional: its release notes
 //   package any 41233 <sha256> autoloot-1.3.0.zip
 //   key <Ed25519 public key, 64 hex digits>          optional
 //   signature <Ed25519 signature, 128 hex digits>    with a key: over every byte before this line, which ends the file
 //
 // A script or UI pack has one package, for "any" platform; a plugin, tool or upscaler one for each platform it is built for
-// (update_platform()'s names). A package's file is a name beside the manifest's address (the same release's asset, or the same branch's
+// (update_platform()'s names); a hosted add-on either or both, its platform's taken before "any". A package's file is a name beside the manifest's address (the same release's asset, or the same branch's
 // file) or an https address on GitHub (core/addon_source.h). Unknown records are skipped, for later versions; a
 // record this knows that does not parse refuses the whole manifest. Nothing here is trusted: the manifest comes from
 // whoever controls the repository.
@@ -45,8 +51,28 @@ namespace hailstone {
 // A tool is a program of its own with its files (Hailstone Texture Studio), in tools/<name>/: the client starts it
 // when the player asks, and never loads or runs anything of it itself. An upscaler is an upscaler provider
 // (sdk/hailstone_upscaler.h) with the runtime it needs, in upscalers/<name>/: the client loads it at the start when
-// display.upscaler names it. A UI pack is a trusted interface replacement in ui-addons/<name>/.
-enum class AddonKind : std::uint8_t { Script, Plugin, Tool, Upscaler, Ui };
+// display.upscaler names it. A UI pack is a trusted interface replacement in ui-addons/<name>/. A hosted add-on runs
+// inside a plugin add-on, its host, which loads it (HSMono's .NET scripts): it goes in a folder the host's manifest
+// offers (`hosts`), plugins/<host>/<slot>/<name>/, and the client never loads anything of it itself
+// (docs/addons.md "Hosted add-ons").
+enum class AddonKind : std::uint8_t { Script, Plugin, Tool, Upscaler, Ui, Hosted };
+
+// A folder a plugin takes hosted add-ons into (its manifest's `hosts` record), and what they may hold there.
+struct AddonHostSlot {
+    std::string slot;     // addon_name_ok: plugins/<host>/<slot>/
+    bool managed = false; // .NET assemblies of IL alone (core/binary_header.h BinaryHeader::managed)
+    bool native = false;  // libraries for the platform, in a platform's own package
+};
+inline constexpr std::size_t kMaxAddonHostSlots = 4;
+
+// A folder of a plugin's own package that holds libraries besides the plugin's (its manifest's `bundles` record): a
+// runtime the plugin loads itself, as HSMono loads Mono. Its files are checked as a hosted add-on's are, by header.
+struct AddonBundle {
+    std::string folder;   // 1 to 3 addon_name_ok parts joined by '/', inside plugins/<name>/
+    bool managed = false; // .NET assemblies of IL alone
+    bool native = false;  // libraries for the package's platform
+};
+inline constexpr std::size_t kMaxAddonBundles = 4;
 
 struct AddonPackage {
     std::string platform; // "any" (a script or UI pack), or "linux-x64", "windows-x64" ... (plugin/tool/upscaler)
@@ -56,7 +82,8 @@ struct AddonPackage {
 };
 
 struct AddonManifest {
-    std::string name;      // addon_name_ok: its folder under scripts/, plugins/, tools/, upscalers/ or ui-addons/
+    std::string name;      // addon_name_ok: its folder under scripts/, plugins/, tools/, upscalers/, ui-addons/ or
+                           // plugins/<host>/<slot>/
     AddonKind kind = AddonKind::Script;
     bool autoload = false; // managed Lua addon: installed activation is controlled by the player
     Version version;
@@ -73,7 +100,12 @@ struct AddonManifest {
     std::optional<Ed25519PublicKey> key; // set only when the signature checked against it
     // Missing declarations are unknown. An explicit "none" is a known empty list.
     std::optional<std::vector<std::string>> required_tlos, suggested_tlos;
-    std::vector<AddonDependency> dependencies; // requires and wants, in the manifest's order (a script or plugin's)
+    std::vector<AddonDependency> dependencies; // requires and wants, in the manifest's order (a script, plugin or
+                                               // hosted add-on's); a hosted add-on's host is first, as a requires
+    std::vector<AddonHostSlot> hosts;          // a plugin's: the folders it takes hosted add-ons into
+    std::vector<AddonBundle> bundles;          // a plugin's: the folders of its package that hold other libraries
+    std::optional<AddonDependency> host;       // a hosted add-on's: the plugin it runs inside
+    std::string slot;                          // a hosted add-on's: the host's folder it goes in
 };
 
 // The manifest in `text`; nullopt with *error why not. A manifest with a key must carry a signature that matches it,
@@ -89,8 +121,22 @@ void remove_required_tlos(const std::vector<std::string>& required, std::vector<
 
 // The package for `platform` ("any" for a script or UI pack), or null.
 const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string_view platform);
+// The package to install on `platform` (update_platform()'s name), or null when there is none for it: a script's or
+// UI pack's "any", a plugin's, tool's or upscaler's own, a hosted add-on's own or else its "any".
+const AddonPackage* addon_package_to_install(const AddonManifest& manifest, std::string_view platform);
+// The slot named `slot` (any case) of a plugin's `hosts`, or null.
+const AddonHostSlot* addon_host_slot(const std::vector<AddonHostSlot>& hosts, std::string_view slot);
+// A `hosts` record's words back ("apps managed,native"), as installed.txt keeps them.
+std::string addon_host_slot_text(const AddonHostSlot& slot);
+// The words after `hosts`: "<slot> <what>", nullopt when they do not read.
+std::optional<AddonHostSlot> parse_addon_host_slot(std::string_view text);
+// The words after `bundles`: "<folder> <what>", nullopt when they do not read.
+std::optional<AddonBundle> parse_addon_bundle(std::string_view text);
+// The bundle `path` (a file of the package, '/'-separated) lies in, by its folder in any case, or null.
+const AddonBundle* addon_bundle_of(const std::vector<AddonBundle>& bundles, std::string_view path);
 
-// All of an add-on's files, unpacked, at most: a script's or UI pack's, and a plugin's, tool's or upscaler's.
+// All of an add-on's files, unpacked, at most: a script's or UI pack's, and a plugin's, tool's, upscaler's or hosted
+// add-on's.
 inline constexpr std::uint64_t kAddonMaxScriptBytes = 64ull * 1024 * 1024;
 inline constexpr std::uint64_t kAddonMaxPluginBytes = 512ull * 1024 * 1024;
 std::uint64_t addon_max_unpacked(AddonKind kind);

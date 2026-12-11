@@ -333,7 +333,7 @@ bool ActionsUi::close_top_window() {
 
 void ActionsUi::message(net::GameConnection& conn, const mech::SkillMessage& m) {
     messages_.push_back({mech::format_skill_message(conn.strings(), m), m.color});
-    log::info("skill: {}", messages_.back().first);
+    log::debug("skill: {}", messages_.back().first);
 }
 
 std::string ActionsUi::skill_name(net::GameConnection& conn, std::uint32_t skill) const {
@@ -529,11 +529,11 @@ void ActionsUi::use_skill(net::GameConnection& conn, const mech::Character* ch, 
     if (r.compass_reset) compass_.sense_heading();
     if (r.open_tracking_window) conn.open_tracking(true);  // the skill's admission was checked above
     else if (r.track_request) conn.send_track();
-    log::info("UseSkill {} (value {}, adjusted {}): {} sends, {} messages; target {} at {:.2f} (melee range {:.2f})", skill,
-              skill < 100 ? ch->sheet().skills[skill] : 0, skill < 100 ? ch->adjusted_skill(skill) : 0, r.sends.size(),
-              r.messages.size(), ctx.target ? ctx.target->name : std::string("none"),
-              ctx.target ? std::hypot(ctx.target->x - ctx.me.x, ctx.target->y - ctx.me.y) : 0.0f,
-              ctx.target ? mech::melee_range(&ctx.me, &*ctx.target) : 0.0f);
+    log::debug("UseSkill {} (value {}, adjusted {}): {} sends, {} messages; target {} at {:.2f} (melee range {:.2f})", skill,
+               skill < 100 ? ch->sheet().skills[skill] : 0, skill < 100 ? ch->adjusted_skill(skill) : 0, r.sends.size(),
+               r.messages.size(), ctx.target ? ctx.target->name : std::string("none"),
+               ctx.target ? std::hypot(ctx.target->x - ctx.me.x, ctx.target->y - ctx.me.y) : 0.0f,
+               ctx.target ? mech::melee_range(&ctx.me, &*ctx.target) : 0.0f);
 }
 
 namespace {
@@ -913,8 +913,8 @@ void ActionsUi::melee_attack(net::GameConnection& conn, const mech::Character* c
     // drops it (@0x4fb627); the server's OP_Animation, which EQEmu sends to the attacker too, plays it.
     const std::uint32_t after = slot == 14 ? state_.attack.last_secondary : state_.attack.last_primary;
     if (!r.swings.empty() || !r.messages.empty() || !r.sends.empty())
-        log::info("melee: DoAttack({}) at {}: {} swing(s), {} send(s), {} message(s), returned {}, timer {} -> {}", slot,
-                  ctx.now, r.swings.size(), r.sends.size(), r.messages.size(), done ? 1 : 0, before, after);
+        log::debug("melee: DoAttack({}) at {}: {} swing(s), {} send(s), {} message(s), returned {}, timer {} -> {}", slot,
+                   ctx.now, r.swings.size(), r.sends.size(), r.messages.size(), done ? 1 : 0, before, after);
 }
 
 void ActionsUi::setup_test_buttons(const std::vector<std::uint32_t>& skills) {

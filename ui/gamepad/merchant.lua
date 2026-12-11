@@ -8,8 +8,15 @@
 --            quantity dialog asks how much) picks it, and Send money sends what is picked, else asks the platinum
 --            on the keyboard (hs.SendParcelMoney). Each send is asked first (Yes / No, Hailstone), and an item's
 --            "sent" shows only once it has left the bags
--- Y inspects the focused item. On Buy, X switches "Usable only" (the stock MW_UsableButton, on to start). The price
--- and the merchant's rules are the stock window's.
+--   Recover  the stock window's buy back page (its Recover button; the client has no buy back list yet, so the page
+--            says there is nothing to buy back, as the modern pack's does)
+-- Hailstone, as the modern pack's merchant has it: on Sell, X sells every carried item marked Sell (hs.SellJunk, one
+-- after the other; X again stops it), RT steps the focused item's mark (Keep, Sell, none: lib/itemmarks.lua, shown on
+-- every slot).
+-- Y inspects the focused item. On Buy, X switches "Usable only" (the stock MW_UsableButton, on to start); the bar
+-- over the goods searches them by name (the on-screen keyboard), sorts them (name, price, level, how many) and
+-- switches "Affordable only" (the pack's own, as the modern pack's: the game is not asked). The price and the
+-- merchant's rules are the stock window's.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -17,10 +24,13 @@ local W = dofile("lib/window.lua")
 local I = dofile("lib/items.lua")
 local K = dofile("lib/keyboard.lua")
 local X = dofile("lib/exchange.lua")
+local Marks = dofile("lib/itemmarks.lua")
+local M = dofile("lib/markets.lua")
 local C = T.C
 
 local MW = "MerchantWnd"
-local page = 1 -- 1 buy, 2 sell
+local page = 1 -- 1 buy, 2 sell, 3 parcels, 4 recover
+local markHint = nil -- last frame's RT hint on Sell (the focused item's next mark)
 local buyList = { offset = 0 }
 local pendingBuy, pendingSell = nil, nil -- a row / slot selected this frame, its button pressed next frame
 local parcelList = { offset = 0 }
@@ -36,6 +46,17 @@ local kb, kbFor = K.new(), nil -- the keyboard, and what it types ("to", "note",
 -- The pad's focus: on the first row or slot when a page shows (the other page's item is gone), and on the slot now in
 -- the sold item's place when it leaves the bags.
 local sellFocus, sellRefocus, lastPage
+local recoverFocus = false -- the Recover page's button takes the pad's focus when the page shows
+local RECOVER_OPTS = { disabled = true }
+
+-- The goods' search, sort and Affordable only (lib/markets.lua's view; F the search's keyboard).
+local F = M.form()
+local function priceOf(r) return M.coinsOf(r.texts, 4) end
+local goods = M.view({ key = "merchant", text = function(r) return r.texts[2] end, prompt = "Show only the goods named",
+  sorts = { { "Name", function(r) return r.texts[2] end }, { "Price: lowest", priceOf },
+    { "Price: highest", priceOf, desc = true }, { "Level", function(r) return tonumber(r.texts[8] or "") or 0 end },
+    { "Most in stock", function(r) return tonumber(r.texts[3] or "") or math.huge end, desc = true } },
+  toggles = { { "Affordable only", function(r, purse) return priceOf(r) <= (purse or 0) end } } })
 
 local UNITS = { { 4, "pp" }, { 5, "gp" }, { 6, "sp" }, { 7, "cp" } }
 local function coins(texts)
@@ -90,14 +111,25 @@ local function watchSend(sending)
   end
 end
 
-local TABS2, TABS3 = { "Buy", "Sell" }, { "Buy", "Sell", "Parcels" }
+-- The pages in the tabs' order (the stock window's: Purchase, Recover, Parcels), with Parcels at a parcel merchant only.
+local PAGE_NAMES = { "Buy", "Sell", "Parcels", "Recover" }
+local TABS2, TABS3 = { 1, 2, 4 }, { 1, 2, 4, 3 }
+-- The stock tab box's page for each of these (MW_MerchantSubwindows: 0 Purchase, 1 Recover, 2 Parcels).
+local STOCK_PAGE = { 0, 0, 2, 1 }
+local function stepPage(order, step)
+  for i, id in ipairs(order) do
+    if id == page then return order[math.max(1, math.min(#order, i + step))] end
+  end
+  return order[1]
+end
 local bagSlots = {} -- the bag slots' items, read once a frame (I.readBagSlots)
 
 local function tabs(x0, y0, parcelsHere)
-  local labels = parcelsHere and TABS3 or TABS2
+  local order = parcelsHere and TABS3 or TABS2
   local x = x0
   T.font(22)
-  for i, l in ipairs(labels) do
+  for _, i in ipairs(order) do
+    local l = PAGE_NAMES[i]
     local tw, th = ui.CalcTextSize(l)
     local w = tw + T.px(40)
     T.rect(x, y0, x + w, y0 + th + T.px(16), page == i and C.accent or C.raised, page == i and 0.9 or 1, T.px(10))
@@ -116,6 +148,7 @@ ui.window("Merchant", function()
     sendQ.confirm, awaitSend = nil, nil
     pendingBuy, pendingSell, pendingSend = nil, nil, nil
     shownFrame = nil
+    F.kb.open = false
     return
   end
   local frame = ui.GetFrameCount()
@@ -145,7 +178,15 @@ ui.window("Merchant", function()
   local hints = { { "a", page == 1 and "Buy" or "Sell" }, { "y", "Inspect" }, { "lb", "Previous page" }, { "rb", "Next page" }, { "b", "Close" } }
   local _, usableOnly = API.windows.ChildState(MW, "MW_UsableButton")
   if page == 1 then table.insert(hints, 3, { "x", usableOnly and "Show everything" or "Usable only" }) end
-  if kb.open then
+  local jobText, jobMode = Marks.JobText()
+  local junk = Marks.JunkCarried()
+  if page == 2 then
+    table.insert(hints, 2, { "x", jobMode == "sell" and "Stop selling" or ("Sell marked (" .. junk .. ")") })
+    if markHint then table.insert(hints, 4, { "rt", markHint }) end
+  elseif page == 4 then
+    hints = { { "a", "Select" }, { "lb", "Previous page" }, { "rb", "Next page" }, { "b", "Close" } }
+  end
+  if kb.open or F.kb.open then
     hints = K.HINTS
   elseif sendQ.confirm then
     hints = { { "a", "Select" }, { "b", "No" } }
@@ -154,60 +195,88 @@ ui.window("Merchant", function()
   elseif page == 3 then
     hints = { { "a", "Retrieve" }, { "x", "Claim all" }, { "y", "Send a parcel" }, { "lb", "Previous page" }, { "b", "Close" } }
   end
+  local sellMark -- (the focused bag item's RT hint, kept for the next frame's hints)
   if W.begin("Merchant", { w = 1500, h = 900, title = title ~= "" and title or "Merchant",
         subtitle = string.format("You have %dpp %dgp %dsp %dcp", pp or 0, gp or 0, sp or 0, cp or 0),
         hints = hints }) then
-    if not kb.open and not sendQ.confirm and W.pressed("lb") then page = math.max(1, page - 1) end
-    if not kb.open and not sendQ.confirm and W.pressed("rb") then page = math.min(parcelsHere and 3 or 2, page + 1) end
+    local order = parcelsHere and TABS3 or TABS2
+    if not kb.open and not F.kb.open and not sendQ.confirm and W.pressed("lb") then page = stepPage(order, -1) end
+    if not kb.open and not F.kb.open and not sendQ.confirm and W.pressed("rb") then page = stepPage(order, 1) end
+    if page ~= 1 then F.kb.open = false end
     if page ~= 3 then sendQ.confirm = nil end
     if page ~= lastPage then
-      if page == 1 then buyList.focusNext = 1 else sellRefocus = 1 end
+      if page == 1 then buyList.focusNext = 1 elseif page == 4 then recoverFocus = true else sellRefocus = 1 end
       buyList.lastFocus = nil
       lastPage = page
     end
-    -- the stock window's page: Purchase (Buy and Sell) or Parcels, where the purse's coins pick money to send
-    API.windows.SetTabPage(MW, "MW_MerchantSubwindows", page == 3 and 2 or 0)
+    -- the stock window's page: Purchase (Buy and Sell), Recover or Parcels, where the purse's coins pick money to send
+    API.windows.SetTabPage(MW, "MW_MerchantSubwindows", STOCK_PAGE[page])
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     local listX1 = x1 - T.px(420)
     local top = tabs(x0, y0, parcelsHere)
     ui.SetCursorPos(x0 - wx, top - wy)
     local focusedItem, focusedWhere, focusedRow, focusedCompare
-    if page == 1 then
+    if page == 1 and M.modal(F, x0, top, listX1, y1) then
+      ui.Dummy(1, 1) -- (the search's keyboard in the goods' place)
+    elseif page == 1 then
       if not kb.open and W.pressed("x") then
         API.windows.ClickChild(MW, "MW_UsableButton", "left")
         buyList.focusNext, buyList.lastFocus = 1, nil
       end
-      local rows = API.windows.ListInfo(MW, "ItemList") or 0
-      if rows == 0 then
-        T.draw(x0, top, usableOnly and "Nothing here you can use. X shows everything." or "Nothing for sale.", C.dim)
+      local pp, gp, sp, cp = API.character.Money()
+      goods.extra = (pp or 0) * 1000 + (gp or 0) * 100 + (sp or 0) * 10 + (cp or 0)
+      local listTop = M.viewBar(F, goods, x0, listX1 - T.px(14), top, { list = buyList })
+      local all, _, version = M.rows(MW, "ItemList")
+      local order = M.order(goods, all, version)
+      local rows = #order
+      ui.SetCursorPos(x0 - wx, listTop - wy)
+      if #all == 0 then
+        T.draw(x0, listTop, usableOnly and "Nothing here you can use. X shows everything." or "Nothing for sale.", C.dim)
+      elseif rows == 0 then
+        T.draw(x0, listTop, "No good matches the search or Affordable only.", C.dim)
       end
       local rowH = 64
-      local visible = math.max(1, math.floor((y1 - top) / T.px(rowH + 10)))
+      local visible = math.max(1, math.floor((y1 - listTop) / T.px(rowH + 10)))
       W.list("buy", buyList, rows, visible, rowH, listX1 - x0, function(i, rx0, ry0, rx1, ry1, focused)
-        local texts, _, _, _, tex, u0, v0, u1, v1 = API.windows.ListRow(MW, "ItemList", i - 1)
-        if not texts then return end
+        local r = order[i]
+        if not r then return end
+        local texts, tex, uv = r.texts, r.tex, r.uv
         local s = ry1 - ry0 - T.px(12)
-        if tex then T.icon(tex, u0, v0, u1, v1, rx0 + T.px(8), ry0 + T.px(6), rx0 + T.px(8) + s, ry0 + T.px(6) + s) end
+        if tex then T.icon(tex, uv[1], uv[2], uv[3], uv[4], rx0 + T.px(8), ry0 + T.px(6), rx0 + T.px(8) + s, ry0 + T.px(6) + s) end
         local qty = (texts[3] or "") ~= "" and (" x" .. texts[3]) or ""
         T.textIn(rx0 + s + T.px(24), ry0, rx1 - T.px(260), ry1, T.fit((texts[2] or "") .. qty, rx1 - rx0 - s - T.px(300)), C.text, 0)
         local lvl = (texts[8] or "") ~= "" and ("Lvl " .. texts[8] .. "   ") or ""
         local price = coins(texts)
-        T.textIn(rx1 - T.px(300), ry0, rx1 - T.px(14), ry1, lvl .. price, C.endurance, 1)
+        T.textIn(rx1 - T.px(300), ry0, rx1 - T.px(14), ry1, lvl .. price, priceOf(r) > goods.extra and C.faint or C.endurance, 1)
         if focused then
           focusedWhere = "Price: " .. price
-          focusedRow = { name = texts[2] or "", qty = texts[3] or "", price = price, tex = tex, uv = { u0, v0, u1, v1 } }
-          focusedCompare = API.compare.SlotItem(MW, "ItemList:" .. (i - 1)) -- Hailstone: against what you wear
-          if buyList.lastFocus ~= i then -- select it in the stock window: the price and the item to inspect
-            buyList.lastFocus = i
-            API.windows.ListClick(MW, "ItemList", i - 1, "left")
+          focusedRow = { name = texts[2] or "", qty = texts[3] or "", price = price, tex = tex, uv = uv }
+          focusedCompare = API.compare.SlotItem(MW, "ItemList:" .. r.index) -- Hailstone: against what you wear
+          if buyList.lastFocus ~= r.index then -- select it in the stock window: the price and the item to inspect
+            buyList.lastFocus = r.index
+            API.windows.ListClick(MW, "ItemList", r.index, "left")
           end
-          if W.pressed("y") then API.windows.ListClick(MW, "ItemList", i - 1, "right") end
+          if W.pressed("y") then API.windows.ListClick(MW, "ItemList", r.index, "right") end
         end
       end, function(i)
-        API.windows.ListClick(MW, "ItemList", i - 1, "left")
+        local r = order[i]
+        if not r then return end
+        API.windows.ListClick(MW, "ItemList", r.index, "left")
         pendingBuy = true
       end)
+    elseif page == 4 then
+      -- Recover: the stock page's Recover button (no buy back list yet: it stays disabled, as the modern pack's)
+      T.draw(x0, top, "Nothing to buy back.", C.dim)
+      ui.SetCursorPos(x0 - wx, top + T.px(44) - wy)
+      if recoverFocus then
+        ui.SetKeyboardFocusHere()
+        recoverFocus = false
+      end
+      RECOVER_OPTS.disabled = API.windows.ChildState(MW, "MW_Recover_Button") ~= true
+      if T.button("##recover", "Recover", T.px(260), T.px(64), RECOVER_OPTS, pad) then
+        API.windows.ClickChild(MW, "MW_Recover_Button", "left")
+      end
     elseif page == 3 and kb.open then
       local r = K.draw(kb, pad, x0, top, math.min(listX1 - x0, T.px(1100)))
       if r == "ok" then
@@ -346,6 +415,10 @@ ui.window("Merchant", function()
       if not kb.open and W.pressed("y") then sendMode = false parcelList.focusNext = 1 end
     else
       -- your bags: the ten bag slots, then each bag's contents
+      -- X: Sell marked (Hailstone: every carried item marked Sell, one sale after the other), or stop the sales
+      if not kb.open and W.pressed("x") then
+        if jobMode == "sell" then API.inventory.StopItemJob() else Marks.SellJunk() end
+      end
       local size, gap = T.px(76), T.px(8)
       local per = math.max(1, math.floor((listX1 - x0 + gap) / (size + gap)))
       local n = 0
@@ -354,9 +427,14 @@ ui.window("Merchant", function()
         if n % per ~= 0 then ui.SameLine(0, gap) end
         n = n + 1
         if sellRefocus == n then ui.SetKeyboardFocusHere() sellRefocus = nil end
-        local clicked, focused = T.slot(I.cellId("sell", slot, bag), item, size, {}, pad)
+        local clicked, focused, sx0, sy0, sx1, sy1 = T.slot(I.cellId("sell", slot, bag), item, size, T.NO_OPTS, pad)
+        Marks.Draw(sx0, sy0, sx1, sy1, item)
         if focused then
           focusedItem, focusedWhere, focusedAt = item, where, n
+          if item then
+            if W.pressed("rt") then Marks.Cycle(item) end -- Hailstone: the item's mark (Keep, Sell, none)
+            sellMark = Marks.CycleHint(item)
+          end
           if item then focusedCompare = API.compare.Item(slot, bag) end -- Hailstone: against what you wear
           if W.pressed("y") and item then API.inventory.ClickSlot(slot, bag, "rightheld") end
         end
@@ -434,6 +512,8 @@ ui.window("Merchant", function()
       W.confirm(sendQ) -- (over everything: drawn last)
     else
       T.draw(listX1 + T.px(42), sy + T.px(16), "SELECTED", C.dim)
+      local line = jobText or Marks.Note() -- (Sell marked: its progress, or why it did not start)
+      if line then T.textIn(listX1 + T.px(150), sy + T.px(6), x1 - T.px(18), sy + T.px(40), T.fit(line, x1 - listX1 - T.px(170)), jobText and C.dim or C.bad, 1) end
       T.unfont()
       T.font(22)
       local selName = API.windows.Text(MW, "MW_SelectedItemLabel") or ""
@@ -442,7 +522,8 @@ ui.window("Merchant", function()
       T.unfont()
     end
   end
-  local close = W.back(W.finish(), sendQ, kb)
+  markHint = page == 2 and sellMark or nil
+  local close = W.back(M.back(F, W.finish()), sendQ, kb)
   if close and page == 3 and sendMode then
     sendMode, close = false, false
     parcelList.focusNext = 1

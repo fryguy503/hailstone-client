@@ -81,7 +81,7 @@ DescriptionPlayer description_player(const net::GameConnection& conn, const game
     p.character = character;
     const auto& st = conn.player_status();
     p.level = st.level ? st.level : (conn.profile() ? conn.profile()->level : 1);
-    p.class_id = conn.profile() ? conn.profile()->class_ : 0;
+    p.class_id = conn.rules_class(); // a new class (game/eq_names.h): its stock class
     return p;
 }
 
@@ -93,7 +93,7 @@ game::SpellDisplay spell_display(const game::SpellData& spell, const net::GameCo
     ctx.strings = &conn.strings();
     ctx.character = character;
     ctx.player_level = conn.player_status().level;
-    ctx.player_class = conn.profile() ? static_cast<std::uint8_t>(conn.profile()->class_) : 0;
+    ctx.player_class = conn.rules_class();
     ctx.db_string = [&conn](std::uint32_t id, std::uint32_t type) { return conn.strings().db_string(id, type); };
     ctx.show_extended_spell_data = extended;
     ctx.spells = &conn.spell_table();

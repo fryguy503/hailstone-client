@@ -1,6 +1,6 @@
--- Hot bar paging rules (a Hailstone extension, docs/layout.md): the Modern pack's Hotbar Manager sets them per
--- character, and they turn a bar in every pack. The Gamepad pack cannot edit them, so it says when one has turned a
--- bar away from the page picked by hand (the pad's page keys and the arrows turn that page, not the one shown).
+-- Hot bar paging rules (a Hailstone extension, docs/layout.md): set per character in this pack's Options > Hot Bars
+-- (options.lua) or the Modern pack's Hotbar Manager, and they turn a bar in every pack. This says when one has turned
+-- a bar away from the page picked by hand (the pad's page keys and the arrows turn that page, not the one shown).
 local API = hs.UI
 local P = {}
 
@@ -16,7 +16,7 @@ local function note(bar, rule, page, base)
   local key = bar * 1000000 + rule * 10000 + page * 100 + base
   local text = notes[key]
   if not text then
-    text = string.format("Hot bar %d: page %d %s (a paging rule from the Modern Hotbar Manager); your page is %d",
+    text = string.format("Hot bar %d: page %d %s (a paging rule, Options > Hot Bars); your page is %d",
       bar, page, RULES[rule][3], base)
     notes[key] = text
   end

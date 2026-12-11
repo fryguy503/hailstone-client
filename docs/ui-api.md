@@ -934,6 +934,28 @@ and an active character layout. It returns false for unknown keys, out-of-range 
   `class`), `longMode` (`expand`, `wrap`, `clip`), `stack` (`replace`, `stack`), and `overlap` (`shift`, `hide`).
   Applying a preset changes its appearance fields together. Editing one of those fields selects Custom.
 
+## Target distance
+
+UI API 1.21 adds `hs.UI.session.TargetDistance()` (flat `hs.TargetDistance`): the distance from the player to the
+current target in world units (feet), as the client's own range and interaction checks measure it (the original's
+`CDisplay::PlayerDistance`, 3D, from the player's own position). It returns nil with no target, before the
+player's spawn exists and out of game. A cached HUD draws a window that reads it again when the player or the
+target moves (it is a motion read), not when other spawns move.
+
+## Achievement tracking
+
+UI API 1.22 adds the passive `hs.UI.achievements.Tracked(ids[, revision])` (flat `hs.AchievementTracked`).
+Pass an array of stable unsigned 32-bit achievement IDs. It returns an opaque revision string and rows in the input
+order, with hidden or unavailable IDs omitted. For unchanged IDs, pass back the revision to reuse the last rows
+when the second result is nil. A new list of IDs must request fresh rows. Outside a character session it returns nil.
+
+Each row has `id`, `name`, `status`, `catalog_token` and the current zero-based `definition_index`. The token
+and index can open the detail with `achievements.Open`. A completed row carries only those fields so the client
+can retire the pin. Other rows include `done` and `total` for known objective satisfaction, `objective_total` for
+all counted objectives, and up to three unfinished `objectives` in browser order. Each preview objective has
+`text` and, when the count and goal are available, exact decimal strings `count` and `goal`. The read uses the
+player's own state even when a chat link or comparison is open.
+
 ## Adding a new client feature
 
 1. Implement its authoritative model and public Lua binding in the client, with tests. Server-specific

@@ -1762,8 +1762,11 @@ wide, capped at 0.05 of alpha so far minified textures leave no specks against t
 - **Zone colour and depth shaders** turn the ramp into a sample mask, intersected with the LOD fade's mask, and leave
   fixed-function alpha-to-coverage off: combined with shader sample-mask output and discard it made terrain vanish on
   a Radeon RX 9070 XT. Both passes share the coverage helper, so cut-out edges match with the depth pre-pass on.
-- **Actor and object world pipelines** keep hardware alpha-to-coverage (no sample-mask output).
-- **Item previews** use a separate actor shader with the explicit coverage mask (no squared coverage on resolve).
+- **Actor and object shaders** write the ramp as a sample mask too (`actor.frag`, `object.frag`), with
+  fixed-function alpha-to-coverage off, for the same reason: their shaders discard, the other half of what failed on
+  the RX 9070 XT. No pipeline turns the fixed-function state on (`tests/depth_prepass_test.cpp`).
+- **Item previews** use a separate actor shader with the same mask, and store alpha 1 in the covered samples (no
+  squared coverage on resolve).
 
 ## Modern lighting
 

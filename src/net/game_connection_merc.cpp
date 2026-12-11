@@ -172,14 +172,26 @@ bool GameConnection::handle_merc(const AppPacket& p) {
         if (in_zone_before_exit()) {
             const auto v = decode_merc_offer(p);
             if (!v || !world_.player_id || (v->sender != world_.player_id && v->recipient != world_.player_id)) return true;
+            // Merc_HandleTransferResult @0x565560: results 0..8 (the jump table at 0x565718) in colour 15, naming
+            // the recipient (the spawn id at +4) by its trimmed name, else "your target"; result 7 names no one.
+            // The original's lines 1, 4 and 8 end in a newline, dropped here.
             static constexpr std::array<std::string_view, 9> results{
-                "Mercenary ownership transferred.", "The mercenary transfer was declined.",
-                "The mercenary cannot be transferred until it has recovered.",
-                "Mercenary transfers require both players to be in the same group.",
-                "The recipient already has a mercenary offer pending.", "The recipient has no open mercenary slots.",
-                "The recipient does not meet the requirements for this mercenary.",
-                "The recipient's membership does not allow this mercenary.", "The mercenary transfer failed."};
-            if (v->result < results.size()) link.chat(std::string(results[v->result]), 15);
+                "Your mercenary has been transferred to {}!",
+                "Your request to transfer your mercenary to {} was denied!",
+                "{} must be in your group to perform a mercenary transfer!",
+                "You can not transfer a mercenary to {}, because they already have the maximum number!",
+                "{} already has a mercenary transfer pending!",
+                "You can not transfer a mercenary to {}, because they do not meet the requirements!",
+                "You can not transfer a mercenary to {}, because they do not have the required membership level for "
+                "that mercenary!",
+                "You can not transfer a mercenary until both parties are in fast regeneration mode.",
+                "You cannot transfer a mercenary to {}!"};
+            if (v->result < results.size()) {
+                const auto target = world_.spawns.find(v->recipient);
+                const std::string name =
+                    target != world_.spawns.end() ? game::display_name(target->second.name) : "your target";
+                link.chat(std::vformat(results[v->result], std::make_format_args(name)), 15);
+            }
         }
         return true;
     default:

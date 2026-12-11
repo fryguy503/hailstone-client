@@ -69,7 +69,8 @@ while (window.poll_events()) {
 ### Modern chat tabs
 
 Open **EQ → UI Managers → Chat Window Manager**, choose it by right-clicking a chat tab or the chat output, or enter
-`/chatmanager`.
+`/chatmanager`. In the Gamepad pack `/chatmanager` opens its Chat Settings window, which edits the same settings
+([gamepad.md, Gamepad windows](gamepad.md#gamepad-windows)).
 The cards show the open frames and the tabs in each frame. Select a frame to manage its name, tab-label size,
 position lock, and tabs. Select a tab to edit its incoming filters, formatting, appearance, and placement.
 **Filters** shows what the selected tab receives and what is available to move into it. Adding a message type
@@ -198,10 +199,16 @@ The header's Shared members control shows the roster count and opens a managemen
 
 #### The tracker
 
-Track puts a quest in `questtracker.lua`, a `hud.Window` independent of `TaskWnd`: a Hailstone presentation feature, with no extra server requests or rules.
+Track puts a quest in `questtracker.lua`, a `hud.Window` independent of `TaskWnd`. The same floating Objectives panel
+also shows pinned achievements in their own section. Gamepad shows both groups in its HUD tracker below the buffs.
+Tracking is local Hailstone presentation and sends no server requests.
 
 - Each tracked quest shows up to three revealed, unfinished objectives in native order, with counts and locations.
 - Its title and All objectives open that quest in the journal.
+- In Achievements, **Track** / **Tracked** toggles your own Open or Locked achievement. Pins use stable achievement
+  IDs and follow the character across catalog refreshes and logins. The tracker shows up to three known unfinished
+  objectives and their available counts. Only received own completion clears a pin automatically.
+- In Modern, a tracked achievement's title and All objectives open its details, and either type can be collapsed.
 - It has the ordinary HUD move, resize, lock, fade and roll-up.
 - Hiding it keeps the tracking flags; the journal's Show tracker brings it back. With nothing tracked it starts hidden unless shown.
 
@@ -990,7 +997,7 @@ to a spawn from a list) and server-specific parts (the named tracker, item versi
 | NPC Level | `qol_npc_level` | `hailstone.ini` `qol.npc_level`, on by default | A living NPC's level after its name: name plates, the target window's caption and the map's labels (`" [12]"`). |
 | NPC Class | `qol_npc_class` | `hailstone.ini` `qol.npc_class`, on by default | A living NPC's class short name after its name: name plates and the target window's caption (`" [12 WAR]"`, `" [WAR]"` with NPC Level off). |
 | Spell Slot Details | `show_extended_spell_data` | the character's options (game/client_options.h), on by default | The Spell Info window's and the books' extra lines: recovery and recast times, range, the resist type, an instant spell's damage per mana, each effect slot, landing and wear-off messages. In the item window: each item and augment spell's effect slots (under its written description, or in its place), a proc's rate and required level, a weapon's damage/delay ratio (docs/mechanics.md). The lines are coloured (game/spell_slot_colors.h): teal labels (the original's "Effect:", "Recast Time:", "Spell Effect:", "Bane:" too, with the switch off as well), gold slot numbers, a green duration, pale yellow landing and wear-off messages; each colour is its own row below. It was on the Display tab before. |
-| Buff Slot Details | `qol_buff_slot_details` | `hailstone.ini` `qol.buff_slot_details`, on by default | The modern pack's buff and song trays (lib/bufftray.lua) list a hovered buff's effect slots under its tooltip, coloured as Spell Info's, values at the player's level (`hs.UI.spells.SlotLines`, UI API 1.15). The text is built once per spell, level and colours (an 8-entry cache in C++), handed to Lua only when it changed and parsed once there, so a frame on the same buff builds and allocates nothing. The gamepad pack's buffs have no tooltips, so the row is the modern pack's only. `[qol] buff_slot_details` turns it off. |
+| Buff Slot Details | `qol_buff_slot_details` | `hailstone.ini` `qol.buff_slot_details`, on by default | The modern pack's buff and song trays (lib/bufftray.lua) list a hovered buff's effect slots under its tooltip, coloured as Spell Info's, values at the player's level (`hs.UI.spells.SlotLines`, UI API 1.15). The text is built once per spell, level and colours (an 8-entry cache in C++), handed to Lua only when it changed and parsed once there, so a frame on the same buff builds and allocates nothing. The gamepad pack's Buffs window (ui/gamepad/buffs.lua) lists them under the focused buff's details, from the same call and the same kind of cache (its HUD icons have no tooltips). `[qol] buff_slot_details` turns it off. |
 | NPCs in Consider Colours | `qol_map_npcs` | `/mapfilter`'s own `All`, `NPC` and `NPCConColor` (mq/map_filter.h `set_map_npcs_con`) | Living NPCs on the map and minimap, in their consider colours. Off turns NPC and NPCConColor off. |
 | Click an NPC to Target It | `qol_map_click_target` | `hailstone.ini` `qol.map_click_target`, on by default | A click (not a drag) on a living NPC's mark on the zone map or minimap targets it (`hs.MapClickTarget`); elsewhere the minimap still opens the map. Needs `/target` allowed by the server's `[commands]`. |
 | Shift-Click to Walk There | `qol_map_shift_nav` | `hailstone.ini` `qol.map_shift_nav`, on by default | Shift + click walks there with the navigator (`hs.MapWalkTo`): to the NPC whose mark it is on, as the Find window's Walk there, else to that spot at the player's height (docs/unknowns.md). Needs `/nav` allowed by the server's `[commands]`. |
@@ -1279,6 +1286,7 @@ AchievementsWnd and AchievementWnd (`achievements.lua`, both packs; `lib/achieve
 - The browser: a collapsible category tree (parent/child order, local expansion), name/description search, All / Open / Completed / Locked filters, completion and points totals, explicit Refresh / Compare target / Clear comparison. Hidden and unknown states are left out, and category totals deduplicate descendant associations.
 - Wide windows put list and detail side by side; small ones stack them. Objective bars show known counts only and never decide completion. Reward and Link are explicit actions.
 - The detail window shows objectives and comparison columns, or a linked snapshot labelled with its player. Closing the browser hides its own detail; linked snapshots stay independent.
+- Track / Tracked acts on your own progress in the selected detail, including during a comparison.
 - Category badges: a category's `icon` is a stock XML animation name, drawn through `hs.UiAnimation` (base, Hover or Selected, falling back to base, then the name). They are wide badges with baked lettering: aspect kept, no name drawn over them, counts in a right-aligned column, full name in the tooltip.
 - The gamepad pack adds its search keyboard and B-close.
 
@@ -1297,6 +1305,9 @@ AchievementsWnd and AchievementWnd (`achievements.lua`, both packs; `lib/achieve
 - `count_text` is the exact unsigned decimal, beyond signed Lua integers too: display it rather than `count`.
 - Missing counts stay unavailable; a known zero is real. Satisfaction never implies counts or completion. Type 3 is descriptive only.
 - Comparison rows match by bucket and component ID. Received text is plain.
+
+**Tracker API.** `hs.UI.achievements.Tracked(ids[, revision])` reads the compact own-progress view for the Objectives HUD
+independently of the selected detail. See [Achievement tracking](ui-api.md#achievement-tracking).
 
 **Achievement actions** return `(accepted, reason)`; indices are unsigned 32-bit integers, tokens exact decimal strings, and the connection rechecks both.
 
@@ -1350,7 +1361,7 @@ InspectWnd, ConfirmationDialogBox (the ground drop's, the connection's and windo
 
 #### `lua_ui_help.cpp`
 
-HelpWindow (help\\help.html, href links with Back history (the last 64 pages), Contents, the Tips button's tip of the day, Customer Service's /petition) and `load_stml_page`. An STML link goes to its window: `hs.StmlLink(window, child, message, data)`, `StockWindow::stml_link` (message -1 for an href; `lib/stml.lua`).
+HelpWindow (help\\help.html, href links with Back history (the last 64 pages), Contents, the Tips button's tip of the day, Customer Service's /petition) and `load_stml_page`, which collapses a page's whitespace as CStmlWnd @0x884340 does (a run is one blank, none at a row's start or after `<br>` / `<p>`; `&nbsp;` kept). An STML link goes to its window: `hs.StmlLink(window, child, message, data)`, `StockWindow::stml_link` (message -1 for an href; `lib/stml.lua`).
 
 #### `lua_ui_login.cpp`
 
@@ -1449,6 +1460,7 @@ LoadskinWnd (/loadskin) and LayoutCopyWindow (/copylayout).
 - LayoutCopyWindow copies another character's UI.ini or defaults.ini, for a screen size its keys keep, over this character's windowed places; characters played last come first.
 - Hailstone adds LC_CopyChatCheckBox / LC_CopyOptionsCheckBox (chat.ini, options.ini) and a first-entry offer: activate(0) at the zone-in of a character with no UI.ini, when hailstone.ini ui.offer_layout_copy (option offer_layout_copy, on by default) is on and another character has a layout. LC_FirstVisitText and LC_OfferCheckBox show only then.
 - **Key Bindings** (`LC_CopyKeysCheckBox`) replaces the character's primary and alternate keyboard mappings with those from the selected character's `hailstone.ini`. The mappings include the source's default movement scheme and any keys it cleared. The copy takes effect immediately. The first-entry offer preselects this option when the source has saved client settings.
+- **Nameplates** in Modern and Gamepad replaces the current character's saved custom nameplate layout and named profiles with the selected character's. The layout includes the enabled setting and the order of the name rules. The copy takes effect immediately. This option is unchecked the first time you open Copy Layout manually. The first-entry offer preselects it when the selected character has saved nameplate settings. It is disabled for defaults, layouts from the current character, and characters without saved nameplates.
 
 #### `lua_ui_names.cpp`
 

@@ -338,6 +338,14 @@ void ClientApp::apply_camera_selection(const game::CameraSelection& s) {
         camera_.fov_units = iso_saved_fov_;
         iso_focus_distance_ = 0.0f;
     }
+    if (s.type != camera_type_) {
+        // Zooming into first person carries the viewed angle over to the actor (RoF2 MouseWheelHandler).
+        if (camera_type_ == game::kCameraWheelFollow && s.type == game::kCameraFirstPerson) {
+            pitch_ = std::clamp(pitch_ + wheel_follow_pitch_offset_, -1.5f, 1.5f);
+            step_pitch_ = 0.0f;
+        }
+        wheel_follow_pitch_offset_ = 0.0f;
+    }
     camera_type_ = s.type;
     camera_distance_ = s.distance;
     pad_camera_distance_ = s.pad_distance;

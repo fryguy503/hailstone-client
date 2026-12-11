@@ -67,8 +67,9 @@ x-msvc: &msvc
     args:
       BASE: hailstone-compose-linux:24.04
   environment:
-    # Wine refuses a home folder it does not own: one per checkout, under .docker/.
-    HOME: "${SRC_DIR}/.docker/wine-home"
+    # Wine refuses a home folder it does not own: one per checkout, under .docker/ (or on the local disk when the
+    # checkout cannot hold symlinks: build.sh picks it).
+    HOME: "${WINE_HOME:?start the containers with tools/docker/build.sh}"
     MSVC_DIR: "${MSVC_DIR}"
     WINEDEBUG: -all
     # Wine turns Windows file names into Linux ones through the locale: in the image's C locale a name such as
@@ -94,6 +95,7 @@ services:
     volumes:
       - "${SRC_DIR}:${SRC_DIR}"
       - "${MSVC_DIR}:${MSVC_DIR}"
+      - "${WINE_HOME}:${WINE_HOME}"
     profiles: [setup]
     command: tools/docker/msvc_setup.sh
 
@@ -104,3 +106,4 @@ services:
       - "${SRC_DIR}:${SRC_DIR}"
       - "${GIT_COMMON_DIR}:${GIT_COMMON_DIR}:ro"
       - "${MSVC_DIR}:${MSVC_DIR}:ro"
+      - "${WINE_HOME}:${WINE_HOME}"

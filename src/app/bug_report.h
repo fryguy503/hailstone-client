@@ -90,7 +90,8 @@ std::string redact_private(std::string_view text, const std::vector<std::string>
 // `text` with each private IPv4 address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16) written <lan>: a LAN
 // server's zone and chat servers are not in the saved list.
 std::string redact_lan_addresses(std::string_view text);
-// `text` (a log) with the words of each chat line ("[info] chat: ...") taken out, the line itself kept.
+// `text` (a log) with the words of each chat line ("[info] chat: ...") taken out, the line itself kept. The client
+// no longer logs chat; this is for a log written by an earlier version.
 std::string redact_chat(std::string_view text);
 // A crash report (platform/crash_log.cpp) with redact_chat() on its last log lines only: the stack written after
 // them ("\nstack:\n" and the frames, no level's tag) is never taken for a chat line's continuation.

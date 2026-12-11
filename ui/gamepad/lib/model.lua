@@ -203,7 +203,10 @@ end
 --   activate(i)   Y on a row / a double click (i 1-based), e.g. the original's double click
 --   empty         the text shown without rows
 --   rowText(i, texts) -> texts   change what a row shows
--- Returns the focused row (1-based) or nil, and the row count.
+--   order         the rows to show, in this order ({ 0-based row, ... }; a sort and filter of the pack's own, e.g.
+--                 lib/markets.lua's M.order); i above is then the shown row's place, its row being order[i]
+--   emptyOrder    the text shown when `order` leaves every row out
+-- Returns the focused row (1-based, the original's row + 1) or nil, and the row count.
 local rowColor = {} -- (a row's colour, used while the row is drawn)
 function M.list(win, id, state, x0, y0, x1, y1, opts)
   opts = opts or {}
@@ -232,21 +235,30 @@ function M.list(win, id, state, x0, y0, x1, y1, opts)
     top = y0 + th + T.px(8)
   end
   ui.SetCursorPos(x0 - wx, top - wy)
-  if rows == 0 then
-    T.draw(x0, top + T.px(6), opts.empty or "Nothing here.", C.faint)
+  local order = opts.order
+  if rows == 0 or (order and #order == 0) then
+    T.draw(x0, top + T.px(6), rows > 0 and opts.emptyOrder or opts.empty or "Nothing here.", C.faint)
     ui.Dummy(1, 1)
     return nil, 0
   end
+  local count = order and #order or rows
+  local function rowOf(i) return order and order[i] or i - 1 end
   local rowH = opts.rowH or 54
   local visible = math.max(1, math.floor((y1 - top + T.px(10)) / T.px(rowH + 10)))
   state.shown = visible
   state.selected = (selected and selected >= 0) and selected + 1 or nil
+  if order and state.selected then
+    local at = nil
+    for k, r in ipairs(order) do if r == selected then at = k break end end
+    state.selected = at
+  end
   ui.BeginGroup() -- (the rows start at this x)
-  local focusedRow = W.list(win .. id, state, rows, visible, rowH, x1 - x0, function(i, rx0, ry0, rx1, ry1, focused)
-    local texts, cr, cg, cb = API.windows.ListRow(win, id, i - 1)
+  local focusedRow = W.list(win .. id, state, count, visible, rowH, x1 - x0, function(i, rx0, ry0, rx1, ry1, focused)
+    local row = rowOf(i)
+    local texts, cr, cg, cb = API.windows.ListRow(win, id, row)
     if not texts then return end
-    if opts.rowText then texts = opts.rowText(i, texts) or texts end
-    if multi and multi[i - 1] then T.rect(rx0, ry0, rx1, ry1, C.accent, 0.22, T.px(10)) end
+    if opts.rowText then texts = opts.rowText(row + 1, texts) or texts end
+    if multi and multi[row] then T.rect(rx0, ry0, rx1, ry1, C.accent, 0.22, T.px(10)) end
     local base = C.text
     if cr then
       rowColor[1], rowColor[2], rowColor[3], rowColor[4] = cr, cg, cb, 1
@@ -263,18 +275,19 @@ function M.list(win, id, state, x0, y0, x1, y1, opts)
     end
     T.unfont()
     if focused then
-      if opts.focusSelects and state.lastFocus ~= i then
-        state.lastFocus = i
-        if state.selected ~= i then API.windows.ListClick(win, id, i - 1, "left") end
+      if opts.focusSelects and state.lastFocus ~= row + 1 then
+        state.lastFocus = row + 1
+        if state.selected ~= i then API.windows.ListClick(win, id, row, "left") end
       end
-      if opts.multi and pad.menuPressed("x") then API.windows.ListClick(win, id, i - 1, "left", nil, 2) end
-      if opts.activate and pad.menuPressed("y") then opts.activate(i) end
+      if opts.multi and pad.menuPressed("x") then API.windows.ListClick(win, id, row, "left", nil, 2) end
+      if opts.activate and pad.menuPressed("y") then opts.activate(row + 1) end
     end
     if opts.activate and T.mouseOver(rx0, ry0, rx1, ry1) and ui.IsMouseDoubleClicked(ui.Mouse.Left) then
-      opts.activate(i)
+      opts.activate(row + 1)
     end
-  end, function(i) API.windows.ListClick(win, id, i - 1, "left") end)
+  end, function(i) API.windows.ListClick(win, id, rowOf(i), "left") end)
   ui.EndGroup()
+  if focusedRow then focusedRow = rowOf(focusedRow) + 1 end
   return focusedRow, rows
 end
 

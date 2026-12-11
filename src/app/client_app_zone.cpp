@@ -17,6 +17,7 @@
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
 #include "core/server_profile.h"
+#include "game/eq_names.h"
 #include "mq/lua_mq.h"
 #include "game/mechanics/abilities.h"
 #include "game/option_commands.h"
@@ -695,7 +696,7 @@ void ClientApp::enter_zone() {
     special_room_ = false;
     stun_room_ = false;
     yaw_ = game::heading_to_yaw(me->heading);
-    pitch_ = 0.0f;
+    pitch_ = wheel_follow_pitch_offset_ = 0.0f;
     movement_.reset(feet_, yaw_);
     target_manager_ = {};
     zone_entered_ = Clock::now();
@@ -1308,7 +1309,7 @@ void ClientApp::update_missiles() {
             const bool new_style = rm && (rm->flags & game::kNewStyleModel);
             const std::uint8_t body_wet = s.id == world.player_id ? motion_body_wet_ : s.body_wet;
             std::uint8_t anim =
-                game::missile_launch_animation(p.skill, p.item_type, p.range, s.race, s.class_id, body_wet, new_style);
+                game::missile_launch_animation(p.skill, p.item_type, p.range, s.race, static_cast<std::uint8_t>(game::rules_class(s.class_id)), body_wet, new_style);
             if (anim != 0xfe && anim != 0x4f) conn_->play_animation(s.id, anim);
             const assets::AnimationClip* anim_clip = nullptr;
             if (actor_renderer_) {

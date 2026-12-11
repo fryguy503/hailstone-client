@@ -1,13 +1,15 @@
 -- Bazaar (gamepad pack): stands in for the bazaar's three windows.
 --   Bazaar Trader   BazaarWnd (/trader): your wares (the Trader's Satchels' items) as slots, A selects one (Y
 --                   inspects it); on the right the selected ware, its price as four coin buttons (the game's amount
---                   dialog), Set Price (X) and Clear, Begin / End Trader, Add, Remove and List Items, with the
---                   trading state as a chip; the window's activity text under the wares.
+--                   dialog), Set Price (X) and Clear, Begin / End Trader, Add, Remove, List Items and Offline Mode
+--                   (when the game offers it), with the trading state as a chip; the window's activity text under
+--                   the wares.
 --   Bazaar Search   BazaarSearchWnd (/bazaar, the EQ menu's Bazaar Search): the filters on the left (the name typed
---                   on the keyboard, the drop-downs as pickers, levels, prices, results a trader), Find Items (X)
---                   and Reset; the results on the right (item, how many, the price each, the trader, the stat's
---                   value when a stat is picked): focusing one selects it, A buys it (the quantity dialog, then the
---                   confirmation), Y inspects it; Buy, Inspect, Preview and Welcome under them.
+--                   on the keyboard, the drop-downs as pickers, levels, prices, results a trader), Find Items (X),
+--                   Reset and Hide other traders; the results on the right (item, how many, the price each, the
+--                   trader, the stat's value when a stat is picked), narrowed by a search of their own and sorted
+--                   (the bar over them, the pack's own): focusing one selects it, A buys it (the quantity dialog,
+--                   then the confirmation), Y inspects it; Buy, Inspect, Find Trader, Preview and Welcome under them.
 --   Confirm         BazaarConfirmationWnd: the item and the total, To Me (Expedient Delivery Vouchers), To Parcels
 --                   (the platinum fee) or Cancel (B).
 -- Every slot, field, drop-down, list and button is the stock window's (hs.ClickChild, hs.SetWindowText,
@@ -141,7 +143,7 @@ ui.window("Bazaar Trader", function()
       M.buttons(BW, { { "BZW_Start_Button", "Begin Trader", { primary = true } } }, rx0, x1, bh)
     end
     M.buttons(BW, { { "BZW_Add_Button", "Add" }, { "BZW_Remove_Button", "Remove" } }, rx0, x1, bh)
-    M.buttons(BW, { { "BZW_List_Button", "List Items" } }, rx0, x1, bh)
+    M.buttons(BW, { { "BZW_List_Button", "List Items" }, { "BZW_OfflineMode_Button", "Offline Mode" } }, rx0, x1, bh)
   end
   if W.finish() then API.windows.Show(BW, false) end
 end)
@@ -185,6 +187,14 @@ local FILTERS = {
 }
 
 local function price(t) return M.coinsOf(t, 4) end
+local function rowPrice(r) return price(r.texts) end
+-- the results' own search and sort (the pack's: the game's search is the filters on the left)
+local resultView = M.view({ key = "bazaar", prompt = "Show only the results whose item or trader has",
+  text = function(r) return (r.texts[2] or "") .. "\n" .. (r.texts[8] or "") end,
+  listOrder = "As found",
+  sorts = { { "Price: lowest", rowPrice }, { "Price: highest", rowPrice, desc = true },
+    { "Name", function(r) return r.texts[2] end }, { "Trader", function(r) return r.texts[8] end },
+    { "Most for sale", function(r) return tonumber(r.texts[3] or "") or 1 end, desc = true } } })
 
 local function find()
   if M.enabled(SW, "BZR_QueryButton") then
@@ -244,6 +254,10 @@ ui.window("Bazaar Search", function()
       ui.SetCursorPos(x0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(8) - wy)
       M.buttons(SW, { { "BZR_QueryButton", searching and "Searching..." or "Find Items", { primary = true, glyph = "x" } },
         { "BZR_Default", "Reset" } }, x0, fx1, T.px(64))
+      if M.shown(SW, "BZR_HideTradersButton") then
+        ui.SetCursorPos(x0 - wx, select(2, ui.GetCursorScreenPos()) - wy)
+        M.toggle(SW, "BZR_HideTradersButton", "Hide other traders", fx1 - x0, T.px(64))
+      end
 
       -- the results
       local rx0 = fx1 + T.px(28)
@@ -252,8 +266,9 @@ ui.window("Bazaar Search", function()
       local hasStat = stat ~= "" and stat ~= "Stat"
       local bh = T.px(64)
       local selY = y1 - bh - T.px(70)
-      local _, sel = M.list(SW, LIST, results, rx0, y0, x1, selY - T.px(14), {
-        rowH = 60, select = "focus", inspect = true,
+      local ly0 = M.viewBar(F, resultView, rx0, x1 - T.px(14), y0, { list = results })
+      local _, sel = M.list(SW, LIST, results, rx0, ly0, x1, selY - T.px(14), {
+        rowH = 60, select = "focus", inspect = true, view = resultView,
         empty = searching and "Searching..." or
           ((searched or lookup ~= "") and "Nothing matches these filters." or "Set the filters, then Find Items (X)."),
         draw = function(r, rx, ry, rx1, ry1)

@@ -312,6 +312,22 @@ TEST_CASE("mock server: expedition commands and invitation answers work until ca
     CHECK(sent(server, Op::DzAddPlayer).size() == 1);
 }
 
+TEST_CASE("mock server: OP_GroupRename renames the member it names") {
+    // HandleWorldMessage sends 0x5c24 to HandleWorldMessage_Group: GroupGeneric {old name, new name}.
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    group_up(server, "Gennro", {"Member", "Friend"});
+    REQUIRE(rig.until([&] { return conn.group().count() == 3; }));
+    CHECK(to_wire(Op::GroupRename) == 0x5c24);
+    server.zone.send_reliable(encode_group_generic(Op::GroupRename, {"Member", "Renamed"}));
+    REQUIRE(rig.until([&] { return conn.group().has_member("Renamed"); }));
+    CHECK_FALSE(conn.group().has_member("Member"));
+    CHECK(conn.group().has_member("Friend"));
+    CHECK(conn.group().count() == 3);
+}
+
 TEST_CASE("mock server: the group Disband button works until camp sends Logout") {
     Rig rig;
     auto& conn = rig.conn;

@@ -90,8 +90,8 @@ Button names use Xbox labels. The UI shows each pad's own glyphs (`hs.gamepad.gl
 | Back | cursor mode toggle | |
 | Back + Start | toggle the chat input (an on-screen keyboard in the gamepad pack) | |
 
-A hot bar paging rule (a Hailstone extension set in the Modern pack's Hotbar Manager, docs/layout.md) holds in this
-pack too. While one holds, the bar's page shows in the accent colour with the reason on hover, and a line above the
+A hot bar paging rule (a Hailstone extension, docs/layout.md) holds in this pack too; Options > Hot Bars sets a bar's
+rules with the pad, as the Modern pack's Hotbar Manager does. While one holds, the bar's page shows in the accent colour with the reason on hover, and a line above the
 cross hotbar names each of its bars the rule has turned. D-pad left / right still change the page picked by hand,
 which shows again once the rule stops holding.
 
@@ -165,10 +165,14 @@ The Gamepad UI draws its own pre-game screens (`ui/gamepad/login.lua`, `serverse
   opens the keys on the first empty field); on the Box set page it plays the set. B goes back from a page.
   A first start opens on Setup's three steps (game files, server, account). An error that has a fix (no server
   answered, a refused password) shows its button under the status.
-- **Box set** (More options): the Set field picks a set from a list; its accounts show five a page with Previous and
-  Next (a toggle turns each on or off, its Plays field picks what it plays), Start spacing (Wait until ready or a delay), "This window plays too",
-  the accounts still missing a saved password, and Play. While a set plays, its windows' states show on the Launch page
-  and in the System page's Box Set row in the world. Copying settings, tags and import / export are Modern's.
+- **Box set** (More options): the Set field picks a set from a list, which also makes a new set (named on the keys),
+  renames, copies or deletes (asked first) the picked one; its accounts show four a page with Previous and Next (a
+  toggle turns each on or off; its Plays field picks what it plays and ends with Move up, Move to the top, Move down
+  and Take out of the set). Add an account offers the saved accounts not in the set (all at once first), beside New
+  account. Start spacing (Wait until ready or a delay), Background (the frame rate of a window without the focus),
+  "Start again after a crash", "This window plays too", the accounts still missing a saved password, and Play. While a
+  set plays, its windows' states show on the Launch page and in the System page's Box Set row in the world. Copying
+  settings, tags, import / export and one password for several accounts are Modern's.
 - **Server select**: A plays the focused world, Y marks it a favourite (or unmarks it), B goes back.
 - **Character select**: the focused character is the one the scene shows. A or Start enters the world, X creates,
   Y deletes (asked first), B goes back.
@@ -246,10 +250,15 @@ Windows the pack lacks fall back to the C++ windows (`lua::replaces`), used in c
 
 Always on, with no focus:
 
-- player HP, mana and endurance, pulsing red while auto attack is on. No mouse input, except in a group its name
-  row: a click targets the player, a right click opens the group role menu;
-- the target with its con colour and distance;
-- the group, the pet, the casting bar, short buff rows, the zone and the compass.
+- player HP, mana and endurance, pulsing red while auto attack is on, and a bard's song while it pulses
+  (`hs.UI.character.PulsingSong`). No mouse input, except in a group its name row: a click targets the player, a
+  right click opens the group role menu;
+- the target with its con colour and distance (`hs.UI.session.TargetDistance`, the distance the client's range
+  checks use);
+- the group, the pet, the casting bar, short buff rows, the zone and the compass, with the compass marks
+  (expedition, adventure, the `/find` path's end and the task NPC, `hs.UI.compass.Markers`) as small triangles;
+- the extended target slots that hold a spawn, with their role, aggro and health and, while the slot menu shows them,
+  their mana and endurance bars (the main menu's Targets uses them with the pad).
 
 ### Minimap and map
 
@@ -261,7 +270,11 @@ the map.
 group, the /find path and the player. It follows the player until panned (stick or drag). LB / RB zoom, Y recentres,
 X toggles labels, RT toggles Auto Z (`hs.MapAutoZ`). Use the D-pad to focus **Map Pack**, A to open it or select a
 pack, and B to dismiss the dropdown.
-Reopening the map keeps its zoom and centre until zoning or logging out.
+Reopening the map keeps its zoom and centre until zoning or logging out. A row under the map (D-pad down) has Mark
+the centre and Markers (your own markers, per zone, as Modern's: centre on one, a find path to it, rename, remove),
+Exits (your zone's exits on the map, `hs.ZoneExits`), Route (find a zone by name on the keys and follow the fewest
+zone changes to it: a banner names the next zone) and Walk (through the next zone line, `hs.ZoneExitWalk`). The
+atlas' World view is Modern's only.
 
 Both draw the map window's map (same files, layers, height filter and Auto Z) with dark line colours lightened.
 Neither shows other players or NPCs, as the game's map does not.
@@ -269,7 +282,10 @@ Neither shows other players or NPCs, as the game's map does not.
 ### Cross hotbar
 
 Bottom centre: each set as two diamonds (D-pad, face buttons) in the pad's glyphs, the held set enlarged and the
-others dimmed. Each slot shows its icon, cooldown and usability.
+others dimmed. Each slot shows its icon, cooldown and usability. A spell gem whose known recipient is nearer than its
+minimum or farther than its maximum range is tinted red (`outOfRange` with `hs.UI.hotbars.CheckRange`, Modern's
+"Tint button" cue), on the extra hot bars too; Options > Hot Bars > Out-of-range cue turns it off
+(`hotbar.rangeCue` in `ui/settings/gamepad.txt`).
 
 ### Group roles
 
@@ -285,8 +301,8 @@ for the roles the server confirmed.
 Start opens `mainmenu.lua`, a tiled menu. Each tile opens the gamepad window, or the C++ window in cursor mode where
 there is none:
 
-- Inventory, Spells, Abilities, AA, Skills, Map, Group, Pet, Raid, Guild, Friends, Who, Bazaar, Quests, Mail, Chat,
-  Options;
+- Inventory, Find Items (the Advanced Inventory), Spells, Buffs, Abilities, AA, Skills, Map, Group, Targets, Pet,
+  Potion Belt, Raid, Guild, Friends, Who, Bazaar, Quests, Mail, Chat, Options;
 - All Windows: every window of the EQ menu;
 - More (`system.lua`), the game's other windows: help, a bug report, the storyline, the NPC journal, adventures,
   expeditions, PvP, the zone guide, alerts, trophies, the display and the user interface, the notes, the Lua
@@ -303,46 +319,193 @@ there is none:
 - With nothing held, LB puts the focused item on a hot button through the slot picker, as a link that follows it.
 - Alternate currencies under the coins: A claims one onto the cursor; A holding its item, or X on a currency, reclaims
   every item of it you carry (worn, packs and bags, cursor). All are listed while something is held.
+- Item marks (Hailstone, `lib/itemmarks.lua`, as the modern pack's): every slot shows a Keep shield or a Sell tint, and RT
+  steps the focused item's mark: Keep, then Sell (for an item a merchant buys), then none. Keep is the client's
+  (`kept_items.txt`, both packs); Sell marks are kept in this pack's settings per character.
+- **Stack** and **Sort** under the open bag run on all your bags (`hs.SortItems("inventory")`).
+- **Stats** shows every number the game gives in place of the slots: each attribute and resist as total, base, heroic and
+  cap, the item bonuses with their caps, regeneration, the pools with and without buffs (`hs.CharacterStats`). B goes
+  back to the slots. **Advanced** opens the Advanced Inventory.
 
-**Spell gems and the spell book**: Y in the book opens the spell sets; A loads one and X edits it.
+**Advanced Inventory** (`inventorymanager.lua`, Hailstone's `InventoryManagerWnd`; `/finditem`, `/advi`, the main menu's
+Find Items tile, the inventory's Advanced button): everything worn, carried, banked and in the shared bank in one list.
+
+- Filters along the top: Search (the on-screen keyboard), Place, Kind, Mark and Sort step on A; Stat and Flags open a
+  list with each choice's count; Order reverses the sort; Clear resets them. LB / RB step the Place.
+- In the list: A selects a row, X opens its actions (Keep, Sell, pick up, use or open, open its bag, show only that
+  name), Y its details, RT its mark. Banked items move only while the bank is open.
+- The right column: with a selection, Sell, Tribute, Withdraw and Destroy (each asked first, and only if the same items
+  are still there: `hs.BulkItems`); else Sell marked at an open merchant, Stack and Sort of your bags, Select all shown
+  and Keep all shown. While a job runs, its progress and Stop.
+- `/finditem <text>` opens it searching for that, its filters cleared.
+
+**Spell gems and the spell book**: A on a spell takes it (sitting or mounted), then A on a gem memorizes it there.
+X on a gem forgets its spell; X on a spell picks it up to move in the book (the stock right click,
+`hs.UI.spells.BookSwap`), X on another slot (an empty one too) swaps the two, and X on the same one puts it back.
+Y on a spell or a gem opens its Spell Info (`hs.UI.spells.Show`). LB / RB turn the pages. RT opens the spell sets
+(RT again goes back); A loads one and X edits it. LT opens Find (LT again goes back).
+
+- Find lists the whole book. Filters along the top: Search (the on-screen keys; a name or category), Category (a list
+  of the categories and subcategories with their counts), Level (all, up to your level, above it), Kind (beneficial
+  or detrimental), Gems (memorized or not), Sort (level, name, category, mana, cast time, book order), Order and
+  Clear. The focused spell's details are at the right: its level, skill, category, mana, cast and recast time, range
+  and the game's spell display text (`hs.UI.spells.Details`; the right stick scrolls it).
+- In Find, A memorizes the spell into a gem picked from a list (an empty one, unless Drop Replaces a Memorized Spell is on;
+  `hs.UI.spells.BookMemorize`), X moves it in the book as on the pages, Y opens its Spell Info. B steps back.
 
 - The editor fills a set's twelve slots from the whole book, LB / RB its pages, without memorizing anything.
 - A on a spell then A on a slot, or A on an empty slot then the spell. X empties a slot, Y saves.
-- Testing: `test.book.view=sets|edit<n>|editnew`.
+- Testing: `test.book.view=sets|find|edit<n>|editnew`.
+
+**Buffs** (`buffs.lua`, the main menu's Buffs tile): the HUD's buff icons take no focus, so this window lists the
+effects with their names, time left, cure counters and hits left. LB / RB turn the pages:
+
+- Buffs and Songs (BuffWindow, ShortDurationBuffWindow): A opens Spell Info, X removes the buff (the stock button's
+  click-off), Y adds it to the Blocked Buffs list (that window's own field and Add).
+- Pet: the same, with the Blocked Pet Spells list; X removes only the buffs the server lets you remove. The Pet
+  window's RB opens this page, and B comes back to the Pet window.
+- Target: names and time left; A opens Spell Info.
+- Auras: it stands in for AuraWindow, so the EQ menu's Auras and its key open this page. X removes an aura (the
+  list's right click); B closes the stock window too.
+
+The focused buff's details are on the right, with the same actions as buttons, and its effect slot lines while the
+Buff Slot Details option is on (docs/dev-ui.md).
 
 **Loot**: A loots the item, X takes it, Y its details, LB Loot All, RB Link All (every item's link in the chat input).
 
-**Item details**: X links the item in the chat input, as a click on its icon does; B closes.
+**Item details**: X links the item in the chat input, as a click on its icon does; B closes. Under the stats, Modified
+values switches the grid between the item's own values and those that apply to you (the stock IDW_ModButton), and an
+appearance socket shows Buy Now when the game offers one.
 
-**Merchant**.
+**Merchant**: Buy, Sell, Recover and (at a parcel merchant) Parcels pages (LB / RB). On Buy, X switches Usable only
+(the game's), and a bar over the goods searches them by name (on the keys), sorts them (name, price, level, how many)
+and switches Affordable only. The search, sort and Affordable only are the pack's own, as in the modern pack: the game
+is not asked, and A still buys the game's row. Recover is the stock buy back page; the client has no buy back list
+yet, so it says there is nothing to buy back. On Sell, X sells every carried item marked Sell, one sale after another
+(X again stops), and RT steps the focused item's mark.
 
-**The chat log**: read only, with a quick-chat list and an on-screen keyboard.
+**Bank**: the bank, your bags and the coin (LB / RB between them). Search (the on-screen keyboard) dims the bank's items
+that do not match and rings the ones that do and the bags holding them (`hs.FindItems("bank")`); Stack and Sort run on
+the bank's bags; Auto-Inventory puts the held item in your bags. Slots show their marks and RT steps the focused item's.
 
+**Potion Belt** (`potionbelt.lua`, the main menu's Potion Belt tile): the HUD's belt takes no focus, so this window
+shows its five slots over your bags. A on a slot uses its item, or puts the held item there (the game then puts the
+held item away); Y holds the right button on it (the game's hold). A in the bags picks an item up, X puts it away.
+
+**The chat log** (chat.lua): the chat windows' lines, with a quick-chat list and an on-screen keyboard.
+
+- LB / RB step through every tab of every chat window (the tabs show above the log, new lines marked); the tab picked
+  becomes the active chat window, as a click on it does.
+- On the log, the D-pad scrolls three lines and LT / RT a page; the Page Up / Down keys page it too.
+- A on the log lists the links on screen, newest first: an item or achievement opens its display, a group opens or
+  closes, and a player's name offers Send a tell (their tell window with Use Tell Windows on), Target and Invite to
+  group.
+- X lists where plain text goes: the tab's Channel menu (Say, Group, Raid, Guild, OOC, Auction and the chat channels
+  joined; picking one sets the tab's outgoing channel, as the menu does), Shout (for the pad only: `/shout` goes
+  before the text), and Reply to the last tell.
+- Reply puts `/tell <the last player who told you> ` in the input; again steps back through the players, as Tab does
+  on a `/tell` line. Older and Newer under the keys recall the lines sent before.
+- Settings opens Chat Settings for the tab shown.
 - Keys: digits, letters, `' , . ?` and a row of `/ # @ % : - ! ( ) +`. Shift gives capitals and
   `! @ # $ % ^ & * ( )` over the digits. The windows' smaller keyboards (lib/keyboard.lua) match.
 
+**Chat Settings** (chatsettings.lua): stands in for the Chat Window Manager, so `/chatmanager` opens it, and for the
+chat window's menu, which the pad cannot open. LB / RB change the page; left / right change a row, A presses it.
+
+- Tab: the first row picks the tab edited. Its name (on the keys), outgoing channel, language, Always Chat Here,
+  timestamps, font size and face, highlight, the formatting switches (level, class, class colours, mentions, channel
+  tags), its position, moving it to another window, detaching it, a new tab beside it, clearing and closing it.
+- Filters: a category row, then each kind of message with where it goes now; A sends it to the tab, or back to the
+  main tab.
+- Windows: each window's name, tab label size, a new tab and closing it; a new window.
+- Chat-wide: Use tell windows, melee and spell hit reports, the text filters (`/filter name`: on or off, remove one,
+  add one on the keys).
+- Bubbles: the overhead chat bubbles, Modern's Chat bubbles settings as rows. A colour is set by its red, green and
+  blue (16 a step).
+
+Testing: `test.chatsettings.page = <page>` in `ui/settings/gamepad.txt` opens it on that page.
+
 **Confirmation dialogs**: A / B; the focus starts on No.
 
+**Extended Target** (xtarget.lua, the main menu's Targets): the HUD's panel takes no focus, so this window lists
+every extended target slot the game shows, empty ones too ("(empty)", or the name the slot keeps), with the slot's
+number, its name in its con colour, its role when it is not an auto hater, its aggro, health, and mana and endurance
+bars while the slot menu shows them (as Modern's rows). A targets the slot's spawn; X (or a right click) opens the
+game's menu for that slot (slot type, Current Target, auto-add haters, the mana and endurance bars, target sets),
+drawn by menus.lua, so an empty slot can be given a type; Y shows or hides the HUD's panel. Options > Buttons can
+bind a pad button to Cycle extended targets (CYCLE_XTARGET) or Target extended target 1 to 5 (TARGET_XTARGET_n).
+
 **Options > Gamepad**: the bindings, dead zone, camera speed and inversion.
+
+**Options > Hot Bars**: the first row picks the bar (1 to 10); then its paging rules (starting page, and the page
+while Shift, Ctrl or Alt is held, in combat or with a pet, Off or 1 to 10; tried in that order), each saved to the
+character's UI.ini at once (`hs.UI.hotbars.SetPaging`, the rules Modern's Hotbar Manager saves on Apply), a line
+when a rule holds now, the out-of-range cue, and the keys bound to the bar's twelve buttons, read only
+(`hs.UI.hotbars.Bindings("read")`; Options > Controls or Modern's manager change them).
+
+**Options > Chat Filters and Chat Colors**: what the chat shows of each kind of message (left / right picks the next
+setting) and the chat's user colours (A opens the colour picker on one; the last row restores the defaults), as
+Modern's Options > Chat and Colors.
+
+**Options > Game, Display, Interface, Audio and Advanced** also carry the rest of Modern's Options rows, as pad rows
+(left / right steps, A changes or presses): on Game, the original's General page's other switches (trading, raid
+invites, consent, general channels, kick requests, fast drop, the tradeskill Ctrl right click, the fast purchases,
+the mercenary and Offline Mode questions, target click help, Hailstone's server buff stacking, click through self,
+pets and mercs) and its Mail page; on Display, the resolution (left / right steps it, A opens Video Modes), the frame
+rate caps, the field of view (A puts back the original's), the font, the graphics rows (shadow clip plane,
+sharpening, distance blur, horizon hills, zone edge fog, volumetric clouds, bloom, view distance, far clip plane, tone
+map, exposure, colour grade), the particle densities, brightness, contrast and gamma with Reset picture, and Texture
+Studio (A starts it where installed); on Interface, the target ring's colour per con (A opens the colour picker) and
+its default colours; on Audio, reverb and its amount; on Advanced, the asset folder (read only) and the switch that
+shows the folder picker on the login screen. Interface also has the window fade rows (see "Window transparency and
+fades" below).
+
+**Options > Controls**: the mouse's settings (invert Y, wheel zoom, mouse look, look spring, turn zoom, right-handed,
+sensitivity), then the key bindings (the window's `OKP_*` children, as Modern's Controls tab): the Show filter, Default
+Keys (the game's question first), and a row per command with its key and alternate key (red: bound to another
+command too). A on a command waits for the keyboard's next key for it, X for its alternate (Escape clears it);
+closing the window stops the wait. Only the rows in view are read.
+
+**Login > Account > Saved accounts**: the last entry, Forget an account, lists the saved accounts; the one picked is
+forgotten after a question (`LoginDo("forget")`: its saved password leaves the keyring, and it leaves every box set).
 
 ### Raid
 
 raid.lua. Right-click a member, press Y on the row, or use Member actions for the shared member menu (Main Assist,
-Mark NPC delegation, Find PC, leadership and looter actions); A chooses, B closes. Group picker, tell and note
+Mark NPC delegation, Find PC, leadership and looter actions); A chooses, B closes. X searches the members by name on
+the on-screen keys (any part of the name, any case); Done on an empty search shows them all again. Group picker, tell and note
 controls sit beside the roster, raid-wide controls (Invite Expedition, Invite Task among them) above.
 
 ### Abilities, skills and AAs
 
-abilities.lua, skills.lua, aa.lua.
+abilities.lua, abilitybook.lua, skills.lua, aa.lua.
 
 - **Active discipline**: above the list, remaining seconds and a draining bar. Its icon or LB ends it; the icon is
   out of pad navigation, so A never ends it.
 - **Cooldowns**: a faded red reuse fill and countdown, on every entry sharing the timer.
 - **The Actions window's four pages** (LB / RB). Y chooses an ability button's skill.
-- **The combat abilities** (disciplines): icon, level, reuse time left and the spell's description.
-- **The skills**: value / cap, the usable ones used with A, and their reuse time.
-- **The AA window**: its tabs, Train with the game's confirmation, Use for an owned ability with a reuse time, the
-  "Can purchase" filter and the AA experience percentage.
+- **The combat abilities** (disciplines): icon, level, reuse time left and the spell's description. RT here and in
+  the Actions window opens the Ability Book.
+- **The Ability Book** (`AbilityBookWnd`: RT in Actions or Combat Abilities, the EQ menu's Ability Book,
+  `/abilitybook`): the activated AAs, combat abilities and activated skills in one list (`hs.UI.abilities.Book`).
+  LB / RB turn its two pages.
+  - Abilities: filters along the top (Search on the on-screen keys, by name or description; Kind; Ready;
+    Favorites; On autoskill; Class with more than one; Sort; Order; Clear), and the focused ability's costs, reuse,
+    timer group (with what shares it) and description at the right. A uses it, X assigns it to a slot, Y makes it a
+    favourite or not, RT puts it on the autoskill list or takes it off.
+  - Autoskill: the switch (A on it), then the list in order with each entry's conditions. X moves an entry earlier,
+    Y later, RT takes it off; A sets its conditions on a page of rows (when to use it, only when its buff has worn
+    off, endurance, mana, your and the target's health; left / right change one, saved at once). B steps back.
+  - Testing: `test.abilitybook.page=autoskill` opens it on that page.
+- **The skills**: value / cap, the usable ones used with A, and their reuse time. Search (on the on-screen keys)
+  narrows the list to the names holding what is typed.
+- **The AA window**: one list of every tab's abilities (the window's `ModernList`, as Modern reads it) with the rank,
+  cost, category and era. Filters along the top: Search (the on-screen keys), Tab (LB / RB step it too), Category (a
+  list with each one's count), Show (owned, not owned, not maxed), the game's "Can purchase" and Clear, then the AA
+  experience percentage (- / +). The details at the right give the rank, the next rank's cost, the level and the
+  abilities it needs (met or not), its reuse time and the description. A trains with the game's confirmation, RT
+  turns Train all ranks on or off (Train then buys every rank it can), Y uses an owned ability with a reuse time and
+  X assigns it to a slot.
 
 **The slot picker** (slotpicker.lua): X on an entry assigns it. LB / RB step through the three cross sets and ten hot
 bars; A drops the hotbutton there, as a drag does.
@@ -357,12 +520,17 @@ The main menu's **Hot Bars** opens the picker holding nothing:
 ### Quests, mail, tradeskills, tribute
 
 - **The quest journal**: tasks, objectives with progress, time left, shared task members, history. X twice abandons
-  the focused task.
+  the focused task; Y (or the Track button) tracks the selected task or stops, for the HUD's quest tracker. The
+  Shared page's buttons beside the members (the leader's): Add Target, Add by Name (the on-screen keyboard, then
+  `/taskaddplayer`), Remove Member and Make Leader (on the focused member; Make Leader asks first), Invite Raid,
+  Invite Expedition and End Shared Task.
 - **A task giver's offers**: A accepts, X declines.
-- **The mailbox**: inbox and trash, read, delete, reply, mailbox switch, and composing with the on-screen keyboard
-  (`lib/keyfield.lua`).
-- **The tradeskill window**: recipes, search, favourites, components carried, how many you can make, Combine and
-  Combine All / Stop; a container's slots beside the bags.
+- **The mailbox**: inbox and trash, a Search over sender and subject, read, delete, reply, mailbox switch, and
+  composing with the on-screen keyboard (`lib/keyfield.lua`).
+- **The tradeskill window**: recipes (Sort orders them by name or trivial, the pack's own order), the search (X: the
+  keys type the name or the trivial range, A on a field picks which), favourites, components carried, how many you
+  can make, Combine, Combine All / Stop and a count to combine (A on Count types it); a container's slots beside the
+  bags.
 - **The tribute master** (benefits, modify / upgrade / downgrade / save, donations) and the tribute benefits window.
 
 ### Dialogs, readers and pickers
@@ -373,10 +541,12 @@ through `lib/stock.lua`'s `G.edit` on the on-screen keys.
 - The text prompt, the name changes (character, pet, mercenary), the map label and the alarm.
 - The context tip, notes, books (LB / RB turn the pages) and spell displays (the right stick scrolls them).
 - The bug report, feedback, veteran reward claims and the respawn choices.
+- The server's large dialog (largedialog.lua): with a voice file, Replay (X), Mute (Y) and the volume (LB / RB).
 - The colour picker and armour dye: the D-pad picks a channel and changes it.
 - Set appearance: the D-pad steps the features.
 - The item preview: the right stick turns it, LB / RB zoom.
-- Titles: LB / RB titles or suffixes, X uses, Y removes.
+- Titles: LB / RB titles or suffixes, X uses, Y removes. Search beside the list (on the on-screen keys) narrows
+  both lists to the names holding what is typed.
 - The hot button icon picker: the D-pad moves through the icons, LB / RB pages, LT the type, RT the page size, X
   types the number.
 
@@ -389,9 +559,10 @@ adventure.lua, expedition.lua.
 
 - **An adventure recruiter's window**: text, the current adventure's time and progress, kind and risk, Request,
   Accept / Decline, Leave (asked first), View Stats.
-- The adventure record and leaderboard, and the PvP record and leaderboard (X refreshes).
+- The adventure record and leaderboard, and the PvP record and leaderboard (X refreshes; the boards have a name
+  Search and Sort).
 - **The expedition**: members, Quit (asked first), the leader's Add / Remove / Make Leader / Invite Raid / Invite
-  Task, the lockouts.
+  Task, the lockouts (with a Search).
 - The choice of expeditions a door leads into.
 
 ### Help, story, journal, the zone guide
@@ -402,8 +573,8 @@ help.lua, journal.lua, navigation.lua, trophy.lua.
 - The storyline and the alert history.
 - **The NPC journal**: NPCs and their lines, X adds to the selection, Search, category filter and entry category
   (typed on the keys), Delete (asked first), Save.
-- Find and Zone Path.
-- **The tribute trophies**: LB / RB Personal / Guild, X / Y upgrade / downgrade.
+- Find, the zone guide (a Search over the zones) and Zone Path.
+- **The tribute trophies**: LB / RB Personal / Guild, X / Y upgrade / downgrade, Opted in for the guild's trophies.
 
 ### Display, layout
 
@@ -419,7 +590,11 @@ hudextras.lua, hotbars.lua. None takes the pad's focus, and B leaves them up.
 
 - The air meter while short of air.
 - The aggro meter under the target.
-- The potion belt (bottom right).
+- The quest tracker (right side, under the buffs) while a task is tracked: each tracked task's title, objectives
+  done, time left and its first three unfinished objectives, up to four tasks (`lib/tracked_tasks.lua`; the flags
+  are the pack's `tasks.tracked.<task id>` settings, the keys the Modern pack uses). It reads `hs.UI.tasks.List`
+  only when `hs.UI.tasks.Revision` changes, and a task that leaves the list drops its flag.
+- The potion belt (bottom right); the main menu's Potion Belt window puts items on it and uses them with the pad.
 - The cursor's item: at the pointer, or in menu mode a "Holding ..." card.
 - Hot bars 2..10 when opened, as rows above the cross hotbar, for the mouse or cursor mode; the main menu's Hot Bars
   edits them with the pad.
@@ -433,11 +608,18 @@ These stand in for their stock windows child by child (lib/child.lua): check box
 edit boxes on the on-screen keys, lists as W.list.
 
 - Inspect, leadership and group mentoring, Looking for Guild (LB / RB pages).
-- **The social editor**: each line shows its command's kind; Wait after picks its /pause. More has the cooldown,
-  Copy / Paste share text and Edit as Lua. Test saves and presses it (Stop while running); Hot bar uses the slot
-  picker.
+- **The guild** (LB / RB: Roster, Information, Ranks, Banner): the roster's Search (name, class, rank, zone or note)
+  and Sort, Invite and Dump on the page row, and the picked member's actions (promote, demote, rank, Alt flag, public
+  and personal notes, guild and trophy tribute opt-outs). Information sets the guild's channel (Join) and web page
+  (View) on the keys; Ranks lists each rank with its member count (A renames) and the focused rank's permissions (A
+  changes one the game lets you change).
+- **The social editor**: each line shows its command's kind; Wait after picks its /pause; X / Y move the focused
+  line up / down. While a line is typed, the slash commands that start with the word typed are keys under the
+  keyboard (A types the rest). More has the cooldown, Copy / Paste share text, Edit as Lua and the Examples. Test
+  saves and presses it (Stop while running); Hot bar uses the slot picker.
 - **Hailstone's Lua social editor**: the code as lines (A types one with a row of code keys, X adds, Y deletes), or
   the text editor for a real keyboard.
+- Friends and ignore have a Search beside the page tabs; the Lua Scripts window has one over its list.
 - **The address book and the ignore list** (from the mail windows' Address Book): X adds a name to an open message's
   To.
 - Raid options, the combat abilities list (Make Hotkey goes through the slot picker), group search and its filters,
@@ -448,17 +630,28 @@ Testing: `test.show = <ScreenID>,...` in ui/settings/gamepad.txt shows those sto
 
 ### Markets and services
 
-bazaar.lua, barter.lua, pointmerchant.lua, mercenary.lua, guildbank.lua, train.lua, tracking.lua; shared pieces in
-`lib/markets.lua`.
+bazaar.lua, barter.lua, pointmerchant.lua, mercenary.lua, guildbank.lua, train.lua, tracking.lua, marketplace.lua;
+shared pieces in `lib/markets.lua`.
 
-- **The bazaar trader**: wares as slots, the price as coin buttons, begin / end trading, add / remove, the activity
-  text.
-- **The bazaar search** (the main menu's **Bazaar** tile): filters as keyboard fields and pickers; A buys, Y inspects;
-  the purchase confirmation's focus starts on Cancel.
+The goods lists have a bar of the pack's own over them (`M.view` / `M.viewBar`, as the modern pack's sortable,
+searchable tables): Search types a filter on the keys (Done with nothing typed shows everything), Sort steps through
+the orders with A (the list's own order first), and toggles such as Affordable only leave rows out. The game is not
+asked; A and Y still act on the game's row. It is on the merchant's goods, the bazaar search's results, a buyer's
+and the barter search's buy lines, the point merchants' goods (with Affordable only), the guild bank's two lists
+and the tribute master's available benefits. Outside the markets it is on the guild roster, the mailbox, the Lua
+Scripts window, the zone guide, the expedition's lockouts and the adventure and PvP leaderboards.
+
+- **The bazaar trader**: wares as slots, the price as coin buttons, begin / end trading, add / remove, Offline Mode
+  (when the game offers it), the activity text.
+- **The bazaar search** (the main menu's **Bazaar** tile): filters as keyboard fields and pickers, Hide other
+  traders; A buys, Y inspects, Find Trader shows the way to the trader; the purchase confirmation's focus starts on
+  Cancel.
 - **The barter buyer** (item, offer and buy-line pages), a buyer's window and the barter search.
 - **The point and adventure merchants**: buy, Y inspects a good, and a sell page with your bags.
 - The mercenary merchant, manager and info.
 - **The guild bank**: bank and deposits pages, with your bags to deposit from.
+- **The marketplace**: categories, the shelf with its search and sort, the selected item and its purchase pages; the
+  landing shows the item of the week (Show me goes to it) over the new and featured items.
 - **A guildmaster's training**: X trains, Y changes the order.
 - **Tracking**: con filters, options; A tracks.
 
@@ -479,7 +672,30 @@ Gamepad rows have no tooltips, so an option that is Hailstone's own rather than 
 it starts "Hailstone:") shows a dim **Hailstone** tag after its label: on the Interface page, the name plate,
 targeting, spell, item comparison, context menu, hot button and layout options; on the Game page, riding while
 illusioned, proc cast animations, the auto-inventory and casting switches, the XTarget and facing options and fast
-camp; and every row of the Advanced page (the shared asset cache).
+camp, and server buff stacking; on the Display page, Texture Studio; the target ring colours; and every row of the
+Advanced page (the shared asset cache, the asset folder).
+
+### Window transparency and fades
+
+Options > Interface: **Window transparency**, **Fade-to transparency**, **Fade delay** and **Fade duration** are
+Modern's Options > Display > Windows sliders, kept in the same place (the character's UI ini, `[Main]`
+`GlobalAlpha`, `GlobalFadeToAlpha`, `GlobalFadeDelay`, `GlobalFadeDuration`), so either pack's change holds in both;
+left / right steps 5 % or half a second, over Modern's ranges (10 to 100 %, 0 to 100 %, 0 to 10 s, 0.5 to 10 s).
+Modern ticks Fades per window in its right-click menu; this pack's windows have none, so two switches (Hailstone's
+own, the settings `fades.hud` and `fades.menus`, both off at first) pick which windows fade:
+
+- every HUD panel (the HUD, More of the HUD, the cross hotbar, the hot bars, the chat ticker) and every menu-mode
+  window is drawn at the Window transparency;
+- **Fade HUD panels**: a panel eases to the Fade-to transparency once the mouse has been off it for the Fade delay,
+  and back when the mouse comes over it, each over the Fade duration (Modern's rule). The cross hotbar stays in full
+  view while a set is held;
+- **Fade menu windows**: a window fades the same way while it has neither the pad's focus nor the mouse (the pad back
+  in the game, or another window on top).
+
+`lib/theme.lua` (`T.hudAlpha`, `T.menuAlpha`) works the alpha out and the window pushes it as ImGui's style alpha,
+which every draw call takes. At the defaults (fully opaque, no fades) it costs a revision check and reads no clock; a
+fade reads `ui.Clock` and says when it next changes with `ui.RedrawIn`, so a settled window stays keepable by the
+cached HUD. The HUD's fades read the mouse's position, which draws those panels on every refresh while they are on.
 
 ### Colour palettes
 

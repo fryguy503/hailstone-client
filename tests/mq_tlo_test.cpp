@@ -9,8 +9,10 @@
 #include "core/build_info.h"
 #include "manual_clock.h"
 #include "game/doors.h"
+#include "game/hotbuttons.h"
 #include "game/spells.h"
 #include "game/window_notify.h"
+#include "mq/buff_search.h"
 #include "mq/commands.h"
 #include "mq/parse.h"
 #include "plugin/hooks.h"
@@ -683,6 +685,8 @@ TEST_CASE("TLO: Group, items, Zone and the rest") {
     CHECK(f.p("${MacroQuest.Server.Equal[testserver]} ${MacroQuest.GameState}") == "TRUE INGAME");
     // Build is MQ's build target (4, Emu), a number E3 casts; BuildDate the build's yyyymmdd, Version Hailstone's.
     CHECK(f.p("${MacroQuest.Build} ${Hailstone.Build}") == "4 4");
+    // BuildName is the build target's name (GetBuildTargetName): scripts compare it with "Emu".
+    CHECK(f.p("${MacroQuest.BuildName} ${Hailstone.BuildName}") == "Emu Emu");
     const std::string date = std::to_string(build_date());
     CHECK(date.size() == 8);
     CHECK(build_date() >= 20260101);
@@ -1842,4 +1846,654 @@ TEST_CASE("TLO: Me.TargetOfTarget and Instance, EverQuest.Foreground and Ping, M
     CHECK(f.p("${Mercenary.Name} ${Mercenary.CleanName} ${Mercenary.ID}") == "Tanker Tanker 15");
     merc.state = game::kMercSuspended;
     CHECK(f.p("${Mercenary.State}") == "SUSPENDED");
+}
+
+TEST_CASE("The Lua TLO finds the client's scripts by name, as MQ2Lua's does") {
+    Fixture f;
+    CHECK(f.p("${Lua} ${Lua.Script[buttonmaster]} ${Lua.Dir}") == "Lua NULL NULL");
+    f.ctx.lua_dir = "/data/scripts/lua";
+    f.ctx.lua_modules_dir = "/data/scripts/lua_modules";
+    f.ctx.lua_scripts = [] {
+        return std::vector<mq::LuaScriptInfo>{{"buttonmaster", "RUNNING", {}},
+                                              {"lootnscoot", "PAUSED", {"directed", "rgmercs"}}};
+    };
+    CHECK(f.p("${Lua.Dir} ${Lua.Dir[LUA]} ${Lua.Dir[modules]} ${Lua.Dir[macros]}") ==
+          "/data/scripts/lua /data/scripts/lua /data/scripts/lua_modules NULL");
+    CHECK(f.p("${Lua.Script[ButtonMaster].Status} ${Lua.Script[lootnscoot].Status}") == "RUNNING PAUSED");
+    CHECK(f.p("${Lua.Script[lootnscoot].Name} ${Lua.Script[lootnscoot].Arguments}") == "lootnscoot directed,rgmercs");
+    CHECK(f.p("${Lua.Script[buttonmaster].Arguments.Length} ${Lua.Script[buttonmaster].ReturnCount}") == "0 0");
+    // No process ids and no kept return values: an unknown name, a number, a bare Script and PID are NULL.
+    CHECK(f.p("${Lua.Script[rgmercs].Status} ${Lua.Script[1]} ${Lua.Script} ${Lua.Script[buttonmaster].PID}") ==
+          "NULL NULL NULL NULL");
+    CHECK(f.p("${Lua.Script[buttonmaster]}") == "NULL");
+}
+
+TEST_CASE("Nav is MQ2Nav's second name for the Navigation TLO") {
+    Fixture f;
+    CHECK(f.p("${Nav} ${Navigation}") == "NULL NULL"); // no navigation in the test world
+    CHECK(f.reg.has_tlo("Nav"));
+}
+
+TEST_CASE("TLO: a spell's ranks, effect slots, trigger and reagents, as MQ2SpellType reads them") {
+    Fixture f;
+    std::string text;
+    {
+        std::ifstream in(f.world.dir / "spells_us.txt");
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    using P = std::pair<int, std::string>;
+    auto line = [](std::vector<P> set) {
+        std::vector<P> cols;
+        for (int k = 0; k < 12; ++k) cols.push_back({86 + k, "254"}); // unused effect slots
+        cols.insert(cols.end(), set.begin(), set.end());
+        std::vector<std::string> v(237, "0");
+        for (int i = 1; i <= 8; ++i) v[static_cast<std::size_t>(i)].clear();
+        for (const auto& [c, s] : cols) v[static_cast<std::size_t>(c)] = s;
+        std::string out;
+        for (std::size_t i = 0; i < v.size(); ++i) out += (i ? "^" : "") + v[i];
+        return out + "\n";
+    };
+    // Three ranks of one spell group (207), the record's rank (208) 1, 5 and 10.
+    text += line({{0, "6001"}, {1, "Test Bolt"}, {207, "900"}, {208, "1"}, {156, "20"}, {157, "21"}});
+    text += line({{0, "6002"}, {1, "Test Bolt Rk. II"}, {207, "900"}, {208, "5"}, {156, "20"}, {157, "21"}});
+    text += line({{0, "6003"}, {1, "Test Bolt Rk. III"}, {207, "900"}, {208, "10"}, {156, "20"}, {157, "21"}});
+    // No record rank: the rank from the name's numeral; no '.' to cut at, so BaseName keeps it (MQ's quirk).
+    text += line({{0, "6004"}, {1, "Test Ancient XIV"}});
+    // A trigger of the best rank of group 900 in slot 2 (SPA 470), an autocast (recourse, 150) of Holy Armor.
+    text += line({{0, "6010"}, {1, "Test Proc"}, {87, "470"}, {33, "900"}, {150, "11"}, {44, "7"}, {70, "100"},
+                  {3, "a_pet_name"}, {58, "13073"}, {62, "2"}, {66, "10000"}});
+    // A plain trigger (SPA 374) of Minor Healing in slot 1, no autocast.
+    text += line({{0, "6011"}, {1, "Test Echo"}, {86, "374"}, {32, "200"}});
+    // Two ranks of a discipline, both in the player's combat abilities.
+    text += line({{0, "6021"}, {1, "Test Rally"}, {207, "901"}, {208, "1"}});
+    text += line({{0, "6022"}, {1, "Test Rally Rk. II"}, {207, "901"}, {208, "5"}});
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(text) > 10);
+    f.world.conn->set_spell_table_for_test(table);
+    using A = net::GameConnectionTestAccess;
+    A::spells(*f.world.conn).book[0] = 6002;
+    A::profile(*f.world.conn)->disciplines = {6021, 6022};
+
+    CHECK(f.p("${Spell[6001].Rank} ${Spell[6002].Rank} ${Spell[6003].Rank} ${Spell[6004].Rank} ${Spell[200].Rank}") ==
+          "1 2 3 14 0");
+    CHECK(f.p("${Spell[6002].BaseName}|${Spell[6001].BaseName}|${Spell[6004].BaseName}") ==
+          "Test Bolt|Test Bolt|Test Ancient XIV");
+    // RankName: the rank in the book; a spell the player has no rank of is itself.
+    CHECK(f.p("${Spell[Test Bolt].RankName} ${Spell[Test Bolt].RankName.ID}") == "Test Bolt Rk. II 6002");
+    CHECK(f.p("${Spell[6003].RankName.ID} ${Spell[Holy Armor].RankName}") == "6003 Holy Armor");
+    // The combat abilities the window lists: the lower rank is hidden behind the higher one.
+    CHECK(f.p("${Spell[Test Rally].RankName.ID}") == "6022");
+    // An AA whose name starts with the spell's, casting a spell of its group, category and subcategory.
+    auto& aa = A::alt_adv(*f.world.conn);
+    game::AltAbility r1;
+    r1.id = 2001;
+    r1.group = 6;
+    r1.rank = 1;
+    r1.title_sid = 9002; // Mystical Shielding
+    r1.spell = 6003;
+    aa.add(r1);
+    text += line({{0, "6031"}, {1, "Mystical"}, {207, "900"}, {156, "20"}, {157, "21"}});
+    auto table2 = std::make_shared<game::SpellTable>();
+    REQUIRE(table2->parse(text) > 10);
+    f.world.conn->set_spell_table_for_test(table2);
+    CHECK(f.p("${Spell[Mystical].RankName.ID}") == "6003");
+
+    // Effect slots by 1-based number: NULL with none or below 1, 0 past the twelfth.
+    CHECK(f.p("${Spell[Test Proc].NumEffects} ${Spell[Test Proc].Attrib[2]} ${Spell[Test Proc].Base2[2]}") ==
+          "12 470 900");
+    CHECK(f.p("${Spell[Test Proc].Max[1]} ${Spell[Test Proc].Calc[1]} ${Spell[Test Proc].Attrib[13]}") == "7 100 0");
+    CHECK(f.p("${Spell[Test Proc].Attrib} ${Spell[Test Proc].Attrib[0]} ${Spell[Test Proc].Base2[x]}") ==
+          "NULL NULL NULL");
+    CHECK(f.p("${Spell[Test Proc].HasSPA[470]} ${Spell[Test Proc].HasSPA[31]} ${Spell[Test Proc].HasSPA}") ==
+          "TRUE FALSE NULL");
+    CHECK(f.p("${Spell[Test Proc].HasSPA[-1]}") == "NULL");
+    // Trigger: SPA 470 gives the group's best rank in the book; a slot whose base2 is 0 none; no slot the autocast.
+    CHECK(f.p("${Spell[Test Proc].Trigger[2].ID} ${Spell[Test Proc].Trigger[1]} ${Spell[Test Proc].Trigger}") ==
+          "6002 NULL Holy Armor");
+    CHECK(f.p("${Spell[Test Echo].Trigger[1]} ${Spell[Test Echo].Trigger}") == "Minor Healing NULL");
+    CHECK(f.p("${Spell[Holy Armor].Trigger} ${Spell[Test Proc].AutoCast}") == "NULL 11");
+    CHECK(f.p("${Spell[Test Proc].Extra} ${Spell[Test Echo].Extra.Length}") == "a_pet_name 0");
+    CHECK(f.p("${Spell[Test Proc].ReagentID[1]} ${Spell[Test Proc].ReagentCount[1]} "
+              "${Spell[Test Proc].NoExpendReagentID[1]} ${Spell[Test Proc].ReagentID[5]}") == "13073 2 10000 NULL");
+    CHECK(f.p("${Spell[Test Bolt].SpellGroup} ${Spell[Test Bolt].SubSpellGroup}") == "900 0");
+}
+
+TEST_CASE("TLO: Spell.Stacks and StacksPet, with and without a tick count") {
+    Fixture f;
+    // Holy Armor is on the player (10 ticks left) and lands over itself.
+    CHECK(f.p("${Spell[Holy Armor].Stacks} ${Spell[Holy Armor].NewStacks}") == "TRUE TRUE");
+    CHECK(f.p("${Spell[Holy Armor].Stacks[-1]}") == "FALSE");
+    CHECK(f.p("${Spell[Holy Armor].Stacks[5]}") == "FALSE"); // 10 ticks left is not under 5
+    // No pet buffs: nothing blocks it.
+    CHECK(f.p("${Spell[Holy Armor].StacksPet} ${Spell[Holy Armor].StacksPet[3]}") == "TRUE TRUE");
+}
+
+TEST_CASE("TLO: FindBuff takes MacroQuest's buff search on the player and a spawn") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    auto& sp = A::spells(*f.world.conn);
+    sp.buffs[0].caster_name = "Groupie";
+    sp.buffs[5].spell = 3002; // Test Slow: SPA 11 at 70, a decrease
+    sp.buffs[5].tics = 5;
+    sp.buffs[5].received_ms = net::GameConnection::now_ms();
+    CHECK(f.p("${Me.FindBuff[id 11]} ${Me.FindBuff[ID 717]}") == "Holy Armor Selo's Accelerando");
+    CHECK(f.p("${Me.FindBuff[name holy]}|${Me.FindBuff[name =holy]}|${Me.FindBuff[name =holy armor]}") ==
+          "Holy Armor|NULL|Holy Armor");
+    CHECK(f.p("${Me.FindBuff[name \"Selo's Accelerando\"]}") == "Selo's Accelerando");
+    // An SPA by number or MQ's name; detspa asks for a decrease of the effects that go either way.
+    CHECK(f.p("${Me.FindBuff[detspa 11]} ${Me.FindBuff[detspa haste]} ${Me.FindBuff[spa 11]}") ==
+          "Test Slow Test Slow NULL");
+    CHECK(f.p("${Me.FindBuff[detspa hp and spa mana and spa ultravision]}") == "NULL");
+    // Classes that can cast it (Holy Armor: clerics), the caster by name or spawn id.
+    CHECK(f.p("${Me.FindBuff[class clr and id 11]} ${Me.FindBuff[class Warrior and id 11]}") == "Holy Armor NULL");
+    CHECK(f.p("${Me.FindBuff[caster =groupie]} ${Me.FindBuff[caster 12]} ${Me.FindBuff[caster 999]}") ==
+          "Holy Armor Holy Armor NULL");
+    // and / or left to right, not, groups.
+    CHECK(f.p("${Me.FindBuff[(id 5 or id 717) and not caster bob]}") == "Selo's Accelerando");
+    CHECK(f.p("${Me.FindBuff[not (id 11)]}") == "NULL"); // the first slot that is not 11 is empty
+    // Text MQ cannot parse matches nothing; no search is NULL.
+    CHECK(f.p("${Me.FindBuff[id]} ${Me.FindBuff[holy]} ${Me.FindBuff[(id 11]} ${Me.FindBuff[id 11 and]}") ==
+          "NULL NULL NULL NULL");
+    CHECK(f.p("${Me.FindBuff}") == "NULL");
+    // A spawn's known buffs: the target's from OP_TargetBuffs.
+    game::BuffSlot b;
+    b.spell = 3002;
+    b.caster_id = 1;
+    b.caster_name = "Tester";
+    b.tics = 10;
+    b.received_ms = net::GameConnection::now_ms();
+    sp.target_buffs_entity = 10;
+    sp.target_buffs = {{0, b}};
+    CHECK(f.p("${Target.FindBuff[detspa 11]} ${Target.FindBuff[caster =tester]} ${Target.FindBuff[id 11]}") ==
+          "Test Slow Test Slow NULL");
+    CHECK(f.p("${Spawn[id 10].FindBuff[cat 0 and id 3002]}") == "Test Slow");
+}
+
+TEST_CASE("TLO: the methods that act run the command or action they stand for") {
+    Fixture f;
+    std::vector<std::string> lines;
+    std::vector<std::pair<std::string, std::int64_t>> acts;
+    // Without a runner they do nothing.
+    CHECK(f.p("${Me.Sit} ${Target.DoTarget} ${Me.Buff[1].Remove}") == "NULL NULL NULL");
+    f.ctx.run_command = [&](std::string_view line) {
+        lines.emplace_back(line);
+        return true;
+    };
+    f.ctx.act = [&](std::string_view action, std::int64_t arg) {
+        acts.emplace_back(std::string(action), arg);
+        return true;
+    };
+    CHECK(f.p("${Me.Stand} ${Me.Sit} ${Me.StopCast} ${Me.Dismount}") == "TRUE TRUE TRUE TRUE");
+    CHECK(f.p("${Spawn[id 12].DoTarget} ${Target.DoFace}") == "TRUE TRUE");
+    CHECK(lines == std::vector<std::string>{"/stand on", "/sit on", "/stopcast", "/dismount", "/target id 12",
+                                             "/face id 10"});
+    // The player's buff by its slot; an empty slot, or another spawn's buff, is NULL.
+    CHECK(f.p("${Me.Buff[Holy Armor].Remove} ${Me.Buff[2].Remove}") == "TRUE NULL");
+    REQUIRE(acts.size() == 1);
+    CHECK(acts[0] == std::pair<std::string, std::int64_t>{"remove_buff", 0});
+}
+
+TEST_CASE("TLO: MQ's buff shortcuts on the player and the target, by category, class and effect") {
+    Fixture f;
+    std::string text;
+    {
+        std::ifstream in(f.world.dir / "spells_us.txt");
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    // A resist debuff only enchanters cast (class 14's level, column 104 + 13), a haste, a damage over time.
+    text += mq_test::spell_line({{0, "6101"}, {1, "Test Tash"}, {83, "0"}, {157, "81"}, {117, "20"}, {86, "254"}}) + "\n";
+    text += mq_test::spell_line({{0, "6102"}, {1, "Test Haste"}, {83, "1"}, {86, "11"}, {20, "130"}}) + "\n";
+    text += mq_test::spell_line({{0, "6103"}, {1, "Test DoT"}, {83, "0"}, {86, "0"}, {20, "-50"}}) + "\n";
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(text) > 3);
+    f.world.conn->set_spell_table_for_test(table);
+    using A = net::GameConnectionTestAccess;
+    auto& sp = A::spells(*f.world.conn);
+    sp.buffs[6].spell = 6102;
+    sp.buffs[6].tics = 5;
+    sp.buffs[6].received_ms = net::GameConnection::now_ms();
+    CHECK(f.p("${Me.Hasted} ${Me.Beneficial} ${Me.Tashed} ${Me.Dotted}") == "Test Haste Holy Armor NULL NULL");
+    game::BuffSlot b;
+    b.tics = 10;
+    b.received_ms = net::GameConnection::now_ms();
+    sp.target_buffs_entity = 10;
+    b.spell = 6101;
+    sp.target_buffs = {{0, b}};
+    b.spell = 6103;
+    sp.target_buffs.push_back({1, b});
+    CHECK(f.p("${Target.Tashed} ${Target.Maloed} ${Target.Dotted} ${Target.Hasted} ${Target.Beneficial}") ==
+          "Test Tash NULL Test DoT NULL NULL");
+    CHECK(f.p("${Target.Tashed.Duration.TotalSeconds}") != "NULL");
+}
+
+TEST_CASE("TLO: spawn and player state members: positions, blocked buffs, leadership targets, xtarget roles") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    CHECK(f.p("${Spawn[id 10].LocYXZ}|${Spawn[id 10].MQLoc}|${Spawn[id 10].EQLoc}") ==
+          "40.00, 30.00, 0.00|40.00, 30.00, 0.00|30.00, 40.00, 0.00");
+    A::world(*f.world.conn).spawns[10].player_state = 4;
+    CHECK(f.p("${Spawn[id 10].PlayerState} ${Me.PlayerState}") == "4 0");
+    A::blocked_buffs(*f.world.conn)[0] = {200, 0, 11};
+    A::blocked_buffs(*f.world.conn)[1] = {717};
+    CHECK(f.p("${Me.BlockedBuff[1]} ${Me.BlockedBuff[0]} ${Me.BlockedBuff[2]} ${Me.BlockedBuff[3]}") ==
+          "Minor Healing Minor Healing NULL Holy Armor");
+    CHECK(f.p("${Me.BlockedBuff[holy]} ${Me.BlockedBuff[x]} ${Me.BlockedBuff} ${Me.BlockedPetBuff[sel]}") ==
+          "Holy Armor NULL NULL Selo's Accelerando");
+    auto& l = A::leadership(*f.world.conn);
+    l.assist_targets = {10, 0, 11, 0};
+    l.group_marks = {11, 0, 0};
+    CHECK(f.p("${Me.GroupAssistTarget} ${Me.RaidAssistTarget[2]} ${Me.RaidAssistTarget[1]} ${Me.RaidAssistTarget}") ==
+          "a rat Fippy Darkpaw NULL NULL");
+    CHECK(f.p("${Me.GroupMarkNPC[1].ID} ${Me.GroupMarkNPC[4]} ${Me.RaidMarkNPC[1]}") == "11 NULL NULL");
+    auto& x = A::xtargets(*f.world.conn);
+    x.slots.resize(3);
+    x.slots[0] = {1, 0, 10, "a rat"};
+    x.slots[1] = {5, 0, 12, "Groupie"};
+    x.slots[2] = {99, 0, 11, "Fippy"};
+    CHECK(f.p("${Me.XTarget[1].TargetType}|${Me.XTarget[2].TargetType}|${Me.XTarget[3].TargetType}") ==
+          "Auto Hater|Group Tank|UNKNOWN");
+}
+
+TEST_CASE("TLO: a song's ID is its slot in the song window, as MQ2BuffType numbers it") {
+    Fixture f;
+    auto& sp = net::GameConnectionTestAccess::spells(*f.world.conn);
+    // Selo's Accelerando (a short buff) moved to the song window's second slot.
+    sp.buffs[game::kLongBuffSlots + 1] = sp.buffs[3];
+    sp.buffs[3] = game::BuffSlot{};
+    CHECK(f.p("${Me.Song[Selo's Accelerando].ID} ${Me.Buff[Holy Armor].ID} ${Me.Buff[Holy Armor].Spell.ID}") == "2 1 11");
+}
+
+TEST_CASE("TLO: the Skill TLO and Me.Skill, by number or the game's names") {
+    Fixture f;
+    // The skills' names (eqstr: 0 1H Blunt, 10 Bash, 30 Kick) and a cleric's Bash from level 5.
+    std::ofstream(f.world.dir / "eqstr_us.txt", std::ios::app) << "13855 1H Blunt\n13867 Bash\n13893 Kick\n";
+    std::filesystem::create_directories(f.world.dir / "Resources");
+    std::ofstream(f.world.dir / "Resources/SkillCaps.txt") << "2^10^5^20^0\n2^10^50^60^0\n2^10^100^100^0\n";
+    f.world.game->rescan();
+    f.world.conn->reload_game_files();
+    using A = net::GameConnectionTestAccess;
+    A::profile(*f.world.conn)->skills.assign(100, 0);
+    A::profile(*f.world.conn)->skills[10] = 12;
+    CHECK(f.p("${Skill[Kick]} ${Skill[kick].ID} ${Skill[31].Name} ${Skill[1]} ${Skill[0]}") == "Kick 30 Kick 1H Blunt 1H Blunt");
+    CHECK(f.p("${Skill[Bash].Activated} ${Skill[1H Blunt].Activated} ${Skill[Bash].Auto}") == "TRUE FALSE FALSE");
+    CHECK(f.p("${Skill[Bash].MinLevel} ${Skill[Bash].MinLevel[Cleric]} ${Skill[Bash].MinLevel[clr]} ${Skill[Bash].MinLevel[2]}") ==
+          "5 5 5 5");
+    CHECK(f.p("${Skill[Bash].SkillCap}") != "NULL");
+    CHECK(f.p("${Skill[No Such Skill]} ${Skill[200]} ${Skill}") == "NULL NULL NULL");
+    // Me.Skill: 0 for a skill the profile holds at 0.
+    CHECK(f.p("${Me.Skill[Kick]} ${Me.Skill[kick]} ${Me.Skill[No Such Skill]} ${Me.Skill[0]}") == "0 0 NULL NULL");
+    // (The value itself is GetAdjustedSkill's, mechanics_test's to check: this table gives it no cap.)
+    CHECK(f.p("${Me.Skill[Bash]}") == f.p("${Me.Skill[11]}"));
+}
+
+TEST_CASE("TLO: Target.AggroHolder is the target's current target, from the aggro meter") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    CHECK(f.p("${Target.AggroHolder}") == "NULL"); // no meter yet
+    auto& ag = A::aggro(*f.world.conn);
+    ag.target_id = 10; // the rat, the target
+    ag.secondary_id = 12;
+    ag.pct[net::kAggroPlayer] = 100;
+    ag.received[net::kAggroPlayer] = true;
+    ag.pct[net::kAggroSecondary] = 80; // the next on the list
+    ag.received[net::kAggroSecondary] = true;
+    // The NPC is on the player: the player at exactly 100 (MQ's label would name Groupie here).
+    CHECK(f.p("${Target.AggroHolder.Name}") == "Tester");
+    ag.pct[net::kAggroSecondary] = 130; // more hate behind, but the NPC has not turned
+    CHECK(f.p("${Target.AggroHolder.Name}") == "Tester");
+    // The NPC is on Groupie (the secondary at 100): even with the player's hate past theirs, Groupie holds it.
+    ag.pct[net::kAggroSecondary] = 100;
+    ag.pct[net::kAggroPlayer] = 120;
+    CHECK(f.p("${Target.AggroHolder.Name}") == "Groupie");
+    ag.pct[net::kAggroPlayer] = 60;
+    CHECK(f.p("${Target.AggroHolder.Name}") == "Groupie");
+    // Equal hate (both 100): the target's target decides when it is one of the two, else NULL.
+    ag.pct[net::kAggroPlayer] = 100;
+    CHECK(f.p("${Target.AggroHolder}") == "NULL");
+    A::target_of_target(*f.world.conn) = 12;
+    CHECK(f.p("${Target.AggroHolder.Name}") == "Groupie");
+    A::target_of_target(*f.world.conn) = 1;
+    CHECK(f.p("${Target.AggroHolder.Name}") == "Tester");
+    A::target_of_target(*f.world.conn) = 11; // a stale one, of another target
+    CHECK(f.p("${Target.AggroHolder}") == "NULL");
+    // No secondary and the player below 100: nobody the meter names.
+    ag.secondary_id = 0;
+    ag.pct[net::kAggroPlayer] = 60;
+    CHECK(f.p("${Target.AggroHolder}") == "NULL");
+    // The meter locked on another spawn says nothing about the target.
+    ag.secondary_id = 12;
+    ag.lock_id = 11;
+    CHECK(f.p("${Target.AggroHolder}") == "NULL");
+}
+
+TEST_CASE("TLO: Me.HaveExpansion reads the profile's expansion flags, by number or MQ's name") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    A::profile(*f.world.conn)->expansions = 0x00040001; // Kunark (bit 0) and Rain of Fear (bit 18), as EQEmu's mask
+    CHECK(f.p("${Me.HaveExpansion[1]} ${Me.HaveExpansion[2]} ${Me.HaveExpansion[19]}") == "TRUE FALSE TRUE");
+    CHECK(f.p("${Me.HaveExpansion[the ruins of kunark]} ${Me.HaveExpansion[Rain of Fear]} "
+              "${Me.HaveExpansion[The Scars of Velious]}") == "TRUE TRUE FALSE");
+    CHECK(f.p("${Me.HaveExpansion[20]} ${Me.HaveExpansion[0]} ${Me.HaveExpansion[Call of the Forsaken]}") ==
+          "FALSE FALSE FALSE");
+    CHECK(f.p("${Me.HaveExpansion}") == "NULL");
+}
+
+TEST_CASE("TLO: CursorAttachment names what the mouse carries, as MQ's types") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    std::optional<mq::CursorHold> hold;
+    // Nothing on the mouse: the members are NULL, the plain value the type's name.
+    CHECK(f.p("${CursorAttachment} ${CursorAttachment.Type} ${CursorAttachment.Item}") == "cursorattachment NULL NULL");
+    f.ctx.cursor_attachment = [&] { return hold; };
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Index}") == "NULL NULL");
+    // A held item: the cursor's item.
+    net::Item gem;
+    gem.name = "Ruby";
+    gem.id = 10035;
+    gem.stack_count = 3;
+    gem.max_stack = 20;
+    A::inventory(*f.world.conn).put(net::ItemSlot::possessions(net::kSlotCursor), gem);
+    hold = mq::CursorHold{};
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Item} ${CursorAttachment.ItemID} ${CursorAttachment.Quantity}") ==
+          "ITEM Ruby 10035 3");
+    CHECK(f.p("${CursorAttachment.IconID} ${CursorAttachment.ButtonText.Length}") == "-1 0");
+    // Money: its count.
+    hold->kind = mq::CursorHold::Kind::Money;
+    hold->coins = 25;
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Quantity} ${CursorAttachment.Item}") == "MONEY 25 NULL");
+    // A spell picked up in the book: its slot and spell.
+    A::spells(*f.world.conn).book[4] = 200;
+    hold->kind = mq::CursorHold::Kind::BookSpell;
+    hold->book_slot = 4;
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Index} ${CursorAttachment.Spell}") ==
+          "MEMORIZE_SPELL 4 Minor Healing");
+    // Hot buttons: a spell gem (gem 2 holds Holy Armor), an inventory slot, a social, an item link.
+    hold->kind = mq::CursorHold::Kind::Button;
+    hold->button_type = static_cast<std::uint8_t>(game::HotButtonType::SpellGem);
+    hold->button_slot = 1;
+    hold->button_text = "Holy Armor";
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Index} ${CursorAttachment.Spell} ${CursorAttachment.ButtonText}") ==
+          "SPELL_GEM 1 Holy Armor Holy Armor");
+    hold->button_type = static_cast<std::uint8_t>(game::HotButtonType::InventorySlot);
+    hold->button_slot = net::kSlotGeneral1;
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Item}") == "INVSLOT Healing Potion");
+    hold->button_type = static_cast<std::uint8_t>(game::HotButtonType::Social);
+    hold->button_slot = 3;
+    hold->button_text = "Camp";
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Index} ${CursorAttachment.ButtonText} ${CursorAttachment.Spell}") ==
+          "SOCIAL 3 Camp NULL");
+    hold->button_type = static_cast<std::uint8_t>(game::HotButtonType::ItemLink);
+    hold->button_item_id = 5001;
+    CHECK(f.p("${CursorAttachment.Type} ${CursorAttachment.Index} ${CursorAttachment.ItemID} ${CursorAttachment.Item}") ==
+          "ITEM_LINK -1 5001 Healing Potion");
+    // The rest of the button types by MQ's names.
+    const std::pair<game::HotButtonType, const char*> kinds[] = {
+        {game::HotButtonType::WeaponSlot, "COMBAT"},       {game::HotButtonType::CombatSkill, "COMBAT"},
+        {game::HotButtonType::Ability, "ABILITY"},         {game::HotButtonType::MenuButton, "MENU_BUTTON"},
+        {game::HotButtonType::PetCommand, "PET_COMMAND"},  {game::HotButtonType::Skill, "SKILL"},
+        {game::HotButtonType::CombatAbility, "MELEE_ABILITY"}, {game::HotButtonType::Leadership, "LEADERSHIP_ABILITY"},
+        {game::HotButtonType::KronoSlot, "KRONO_SLOT"},
+    };
+    for (const auto& [type, name] : kinds) {
+        hold->button_type = static_cast<std::uint8_t>(type);
+        CHECK(f.p("${CursorAttachment.Type}") == name);
+    }
+    hold.reset();
+    CHECK(f.p("${CursorAttachment.Type}") == "NULL");
+}
+
+TEST_CASE("TLO: raid.MainAssist and Me.Haste") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    CHECK(f.p("${Raid.MainAssist}") == "NULL");
+    auto& raid = A::raid(*f.world.conn);
+    raid.active = true;
+    raid.members.resize(3);
+    raid.members[0].name = "Tester";
+    raid.members[1].name = "Groupie";
+    raid.members[1].main_assist = true;
+    raid.members[2].name = "Other";
+    raid.members[2].main_assist = true;
+    CHECK(f.p("${Raid.MainAssist} ${Raid.MainAssist[1]} ${Raid.MainAssist[3]} ${Raid.MainAssist[Other]}") ==
+          "Groupie Groupie Groupie Other");
+    CHECK(f.p("${Raid.MainAssist[4]} ${Raid.MainAssist[0]} ${Raid.MainAssist[Tester]}") == "NULL NULL Groupie");
+    CHECK(f.p("${Me.Haste}") == "0");
+}
+
+TEST_CASE("TLO: an item's stats, 0 for a container as in MQ") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    net::Item ring;
+    ring.name = "Test Ring";
+    ring.id = 7001;
+    ring.ac = 5;
+    ring.hp = -3;
+    ring.astr = 4;
+    ring.cr = 2;
+    ring.heroic_sta = 6;
+    ring.haste = 21;
+    ring.damage = 9;
+    ring.delay = 30;
+    ring.size = 1;
+    ring.favor = 40;
+    ring.quest_item = 1;
+    A::inventory(*f.world.conn).put(net::ItemSlot::possessions(net::kSlotGeneral1 + 2), ring);
+    CHECK(f.p("${FindItem[=Test Ring].AC} ${FindItem[=Test Ring].HP} ${FindItem[=Test Ring].STR} "
+              "${FindItem[=Test Ring].svCold} ${FindItem[=Test Ring].HeroicSTA} ${FindItem[=Test Ring].Haste}") ==
+          "5 -3 4 2 6 21");
+    CHECK(f.p("${FindItem[=Test Ring].Damage} ${FindItem[=Test Ring].ItemDelay} ${FindItem[=Test Ring].Size} "
+              "${FindItem[=Test Ring].Tribute} ${FindItem[=Test Ring].Quest} ${FindItem[=Test Ring].Attuneable}") ==
+          "9 30 1 40 TRUE FALSE");
+    // A container's stats are 0 (MQ reads them only for a common item).
+    CHECK(f.p("${FindItem[=Small Bag].AC} ${FindItem[=Small Bag].Size}") == "0 0");
+}
+
+TEST_CASE("Buff search: MQ's SPA and category names, and the lexer's tokens") {
+    CHECK(mq::spa_from_name("hp") == 0);
+    CHECK(mq::spa_from_name("ULTRAVISION") == 66);
+    CHECK(mq::spa_from_name("Mana") == 15);
+    CHECK(mq::spa_from_name("nothing") == -1);
+    CHECK(mq::spell_category_from_name("serpent's spine") == 134);
+    CHECK(mq::spell_category_from_name("Armor Class") > 0);
+    CHECK(mq::spell_category_from_name("armor_class") == 0);
+    mq::BuffSearchEnv env;
+    game::SpellData s;
+    s.id = 7;
+    s.name = "Spirit of Wolf";
+    s.effect.fill(254);
+    s.effect[0] = 3; // movement
+    s.base[0] = 40;
+    const mq::BuffFacts facts{7, &s, "Bob"};
+    std::string error;
+    CHECK(mq::parse_buff_search("spa movement_rate", env)(facts));
+    CHECK_FALSE(mq::parse_buff_search("detspa 3", env)(facts));
+    CHECK(mq::parse_buff_search("name 'spirit of wolf' and caster bob", env)(facts));
+    CHECK(mq::parse_buff_search("NOT id 8 AND (id 7 OR id 9)", env)(facts));
+    CHECK_FALSE(mq::parse_buff_search("id 7 or", env, &error)(facts));
+    CHECK(error == "Parse error: dangling keyword.");
+}
+
+TEST_CASE("TLO: item restrictions, sockets and stats MQ reads for any item") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    net::Item ring;
+    ring.name = "Test Ring";
+    ring.id = 7001;
+    ring.heroic_mr = 3;
+    ring.accuracy = 7;
+    ring.ds_mitigation = 2;
+    ring.req_level = 45;
+    ring.rec_level = 50;
+    ring.aug_sockets[0] = {7, 1, 0};
+    ring.aug_sockets[5] = {20, 1, 0};
+    ring.classes = 0b11;                // Warrior, Cleric
+    ring.races = 1u | (1u << 12);       // Human, Iksar
+    ring.deity = (1u << 1) | (1u << 4); // 201, 204
+    ring.equip_slots = (1u << net::kSlotFinger1) | (1u << net::kSlotFinger2);
+    ring.expendable_arrow = 1;
+    ring.heirloom = 1;
+    ring.id_file = "IT63";
+    A::inventory(*f.world.conn).put(net::ItemSlot::possessions(net::kSlotGeneral1 + 2), ring);
+    CHECK(f.p("${FindItem[=Test Ring].HeroicSvMagic} ${FindItem[=Test Ring].Accuracy} "
+              "${FindItem[=Test Ring].DamageShieldMitigation} ${FindItem[=Test Ring].RequiredLevel} "
+              "${FindItem[=Test Ring].RecommendedLevel}") == "3 7 2 45 50");
+    CHECK(f.p("${FindItem[=Test Ring].AugSlot1} ${FindItem[=Test Ring].AugSlot2} ${FindItem[=Test Ring].AugSlot6}") == "7 0 20");
+    CHECK(f.p("${FindItem[=Test Ring].Classes} ${FindItem[=Test Ring].Class[2]} ${FindItem[=Test Ring].Class[2].ID} "
+              "${FindItem[=Test Ring].Class[3]} ${FindItem[=Test Ring].Class[war].ID} ${FindItem[=Test Ring].Class[Wizard]}") ==
+          "2 Cleric 2 NULL 1 NULL");
+    CHECK(f.p("${FindItem[=Test Ring].Races} ${FindItem[=Test Ring].Race[2].ID} ${FindItem[=Test Ring].Race[1].ID}") ==
+          "2 128 1");
+    CHECK(f.p("${FindItem[=Test Ring].Deities} ${FindItem[=Test Ring].Deity[1].ID} ${FindItem[=Test Ring].Deity[1].Team} "
+              "${FindItem[=Test Ring].Deity[2].Team} ${FindItem[=Test Ring].Deity[3]}") == "2 201 evil good NULL");
+    CHECK(f.p("${FindItem[=Test Ring].WornSlots} ${FindItem[=Test Ring].Expendable} ${FindItem[=Test Ring].Heirloom} "
+              "${FindItem[=Test Ring].IDFile} ${FindItem[=Test Ring].Magic}") == "2 TRUE TRUE IT63 FALSE");
+    // A bag: its first empty place, its places, and the places holding an item of a name.
+    CHECK(f.p("${FindItem[=Small Bag].FirstFreeSlot} ${FindItem[=Small Bag].ContentSize} "
+              "${FindItem[=Small Bag].SlotsUsedByItem[Healing Potion]} ${FindItem[=Test Ring].FirstFreeSlot}") == "1 4 1 -1");
+    // The merchant's prices: NULL with none open; its stock's price and count, and what it pays for anything.
+    CHECK(f.p("${FindItem[=Test Ring].SellPrice} ${FindItem[=Test Ring].BuyPrice}") == "NULL NULL");
+    auto& m = A::merchant(*f.world.conn);
+    m.emplace();
+    m->npc_id = 11;
+    m->open = true;
+    m->rate = 2.0f;
+    net::Item bread;
+    bread.name = "Loaf of Bread";
+    bread.price = 25;
+    bread.merchant_slot = 12;
+    bread.value = 10;
+    m->items[3] = bread;
+    A::inventory(*f.world.conn).at(net::ItemSlot::possessions(net::kSlotGeneral1 + 2))->value = 100;
+    CHECK(f.p("${FindItem[=Test Ring].SellPrice} ${FindItem[=Test Ring].BuyPrice} ${FindItem[=Test Ring].MerchQuantity}") ==
+          "50 NULL NULL");
+    CHECK(f.p("${Merchant.Item[1].BuyPrice} ${Merchant.Item[1].MerchQuantity} ${Merchant.Item[1].SellPrice}") == "25 12 5");
+}
+
+TEST_CASE("TLO: an item's spell blocks are MQ's itemspell type") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    net::Item wand;
+    wand.name = "Wand of Testing";
+    wand.id = 6001;
+    auto& click = wand.effects[net::kEffectClick];
+    click.effect = 200;
+    click.level2 = 5;
+    click.type = 4;
+    click.level = 30;
+    click.extra = {3, 1500, 60, 7, 0};
+    auto& proc = wand.effects[net::kEffectProc];
+    proc.effect = 3002;
+    proc.extra = {0, 0, 0, 0, 25};
+    proc.name = "Override";
+    A::inventory(*f.world.conn).put(net::ItemSlot::possessions(net::kSlotGeneral1 + 2), wand);
+    CHECK(f.p("${FindItem[Wand].Clicky} ${FindItem[Wand].Clicky.SpellID} ${FindItem[Wand].Clicky.RequiredLevel} "
+              "${FindItem[Wand].Clicky.EffectType} ${FindItem[Wand].Clicky.EffectiveCasterLevel}") ==
+          "Minor Healing 200 5 4 30");
+    CHECK(f.p("${FindItem[Wand].Clicky.MaxCharges} ${FindItem[Wand].Clicky.CastTime} ${FindItem[Wand].Clicky.TimerID} "
+              "${FindItem[Wand].Clicky.RecastType} ${FindItem[Wand].Clicky.Spell.ID}") == "3 1500 60 7 200");
+    CHECK(f.p("${FindItem[Wand].Proc} ${FindItem[Wand].Proc.ProcRate} ${FindItem[Wand].Proc.OverrideName}") ==
+          "Test Slow 25 Override");
+    // MQ's RoF2 Mount, Illusion and Familiar are the click block.
+    CHECK(f.p("${FindItem[Wand].Mount.SpellID} ${FindItem[Wand].Illusion} ${FindItem[Wand].Familiar.SpellID}") ==
+          "200 Minor Healing 200");
+    // An empty block is still an itemspell: NULL as a value, its numbers 0.
+    CHECK(f.p("${FindItem[Wand].Worn} ${FindItem[Wand].Worn.SpellID} ${FindItem[Wand].Worn.Spell}") == "NULL 0 NULL");
+    // Hailstone: the spell's own members through the block (as Clicky answered before).
+    CHECK(f.p("${FindItem[Wand].Clicky.Name} ${FindItem[Wand].Clicky.ID} ${FindItem[Wand].Worn.Name}") ==
+          "Minor Healing 200 NULL");
+}
+
+TEST_CASE("TLO: spell texts, MQ's spell aliases and the newer spell reads") {
+    Fixture f;
+    CHECK(f.p("${Spell[Test Slow].CastOnYou}") == "You feel bogus as an unknown spell accosts you.");
+    CHECK(f.p("${Spell[Test Slow].WearOff}") == "An unknown spell is gone.");
+    CHECK(f.p("${Spell[Test Slow].DurationValue1} ${Spell[Test Slow].SlowPct} ${Spell[Test Slow].HastePct}") == "30 30 0");
+    CHECK(f.p("${Spell[Test Slow].PreventsRegen} ${Spell[Minor Healing].PreventsRegen}") == "TRUE FALSE");
+    CHECK(f.p("${Spell[Test Slow].IsSwarmSpell} ${Spell[Test Slow].MaxLevel}") == "FALSE 0");
+    CHECK(f.p("${Spell[Holy Armor].EQSpellDuration} ${Spell[Holy Armor].BookIcon}") ==
+          f.p("${Spell[Holy Armor].Duration} ${Spell[Holy Armor].SpellIcon}"));
+    CHECK(f.p("${Spell[Holy Armor].WillStack[Minor Healing]} ${Spell[Holy Armor].NewStacksWith[Minor Healing]}") ==
+          f.p("${Spell[Holy Armor].StacksWith[Minor Healing]} ${Spell[Holy Armor].StacksWith[Minor Healing]}"));
+    CHECK(f.p("${Spell[Test Slow].StacksSpawn[nobody]}") == "NULL");
+    // The same answer StacksTarget gives with that spawn targeted.
+    net::GameConnectionTestAccess::world(*f.world.conn).target_id = 1;
+    CHECK(f.p("${Spell[Holy Armor].StacksSpawn[1]} ${Spell[Holy Armor].StacksSpawn[Tester]}") ==
+          f.p("${Spell[Holy Armor].StacksTarget} ${Spell[Holy Armor].StacksTarget}"));
+}
+
+TEST_CASE("TLO: Me's stats and bonuses from the character sheet, and its state reads") {
+    Fixture f;
+    using A = net::GameConnectionTestAccess;
+    auto& c = *f.world.conn;
+    A::profile(c)->str = 75;
+    A::profile(c)->wis = 90;
+    A::profile(c)->deity = 201;
+    CHECK(f.p("${Me.BaseSTR} ${Me.BaseWIS} ${Me.Deity.ID} ${Me.Deity.Team}") == "75 90 201 evil");
+    const int str = std::stoi(f.p("${Me.STR}"));
+    net::Item robe;
+    robe.name = "Strong Robe";
+    robe.id = 7001;
+    robe.equip_slots = 1u << net::kSlotChest;
+    robe.races = 0xffffffffu;
+    robe.classes = 0xffff;
+    robe.astr = 10;
+    robe.hp = 20;
+    robe.shielding = 5;
+    robe.ds_mitigation = 4;
+    robe.heroic_str = 3;
+    A::inventory(c).put(net::ItemSlot::possessions(net::kSlotChest), robe);
+    CHECK(std::stoi(f.p("${Me.STR}")) > str);
+    CHECK(f.p("${Me.HPBonus} ${Me.ShieldingBonus} ${Me.DamageShieldMitigationBonus} ${Me.HeroicSTRBonus}") == "20 5 4 3");
+    // Past RoF2's caps (35 for shielding): the whole total, as the server decides the caps.
+    net::Item legs = robe;
+    legs.name = "Shielding Leggings";
+    legs.id = 7002;
+    legs.equip_slots = 1u << net::kSlotLegs;
+    legs.astr = 0;
+    legs.hp = 0;
+    legs.heroic_str = 0;
+    legs.shielding = 40;
+    legs.ds_mitigation = 0;
+    legs.avoidance = 120;
+    A::inventory(c).put(net::ItemSlot::possessions(net::kSlotLegs), legs);
+    CHECK(f.p("${Me.ShieldingBonus} ${Me.AvoidanceBonus}") == "45 120");
+    // The saves' sums, and the regens and caps as numbers.
+    const int magic = std::stoi(f.p("${Me.svMagic}"));
+    CHECK(std::stoi(f.p("${Me.svChromatic}")) <= magic);
+    CHECK(f.p("${Me.HPRegen} ${Me.ManaRegen} ${Me.MaxAirSupply}").find("NULL") == std::string::npos);
+    // Without a profile, NULL.
+    auto saved = A::profile(c);
+    A::profile(c).reset();
+    CHECK(f.p("${Me.STR} ${Me.BaseSTR}") == "NULL NULL");
+    A::profile(c) = saved;
+
+    A::drunkenness(c) = 20;
+    A::cursor_coins(c) = {4, 3, 2, 1};
+    CHECK(f.p("${Me.Drunk} ${Me.CursorPlatinum} ${Me.CursorGold} ${Me.CursorSilver} ${Me.CursorCopper}") == "20 1 2 3 4");
+    CHECK(f.p("${Me.InInstance} ${Me.Spawn.Name} ${Me.AmIGroupLeader}") == "FALSE Tester FALSE");
+    A::group(c).leader = "Tester";
+    CHECK(f.p("${Me.AmIGroupLeader}") == "TRUE");
+    auto& ag = A::aggro(c);
+    ag.lock_id = 10;
+    ag.secondary_id = 12;
+    CHECK(f.p("${Me.AggroLock.ID} ${Me.SecondaryAggroPlayer.Name}") == "10 Groupie");
+    A::profile(c)->binds = {net::Bind{2, 10.5f, -20.0f, 3.0f, 0}};
+    CHECK(f.p("${Me.ZoneBound.ID} ${Me.ZoneBoundX} ${Me.ZoneBoundY} ${Me.ZoneBoundZ}") == "2 10.50 -20.00 3.00");
+    CHECK(f.p("${Me.ZoneBound.ShortName}") == "qeynos2"); // the client's zone table: 2 is North Qeynos
+    CHECK(f.p("${Zone.ShortName}") == "qeynos2");
+    A::profile(c)->languages.assign(32, 0);
+    A::profile(c)->languages[0] = 100;
+    A::profile(c)->languages[24] = 40;
+    CHECK(f.p("${Me.Language[Common]} ${Me.Language[vah shir]} ${Me.Language[Hadal]} ${Me.Language[0]}") == "1 25 NULL NULL");
+    CHECK(f.p("${Me.LanguageSkill[1]} ${Me.LanguageSkill[Vah Shir]} ${Me.LanguageSkill[28]}") == "100 40 NULL");
+    net::GameConnection::AltCurrency doubloons;
+    doubloons.amount = 7;
+    A::alt_currencies(c)[10] = doubloons;
+    CHECK(f.p("${Me.Doubloons} ${Me.AltCurrency[10]} ${Me.Orux} ${Me.AltCurrency[x]}") == "7 7 0 NULL");
+    // The detrimental buffs' counters: Test Venom's 3 poison and 2 curse.
+    auto& sp = A::spells(c);
+    sp.buffs[7].spell = 3006;
+    sp.buffs[7].tics = 10;
+    sp.buffs[7].received_ms = net::GameConnection::now_ms();
+    CHECK(f.p("${Me.TotalCounters} ${Me.CountersPoison} ${Me.CountersCurse} ${Me.CountersDisease}") == "5 3 2 0");
 }

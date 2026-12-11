@@ -1252,3 +1252,55 @@ hs.set_class_name(12, nil)
     CHECK(game::class_name(1) == "Warrior");
     CHECK(game::class_name(6) == "Druid");
 }
+
+TEST_CASE("Lua plugin: hailstone.register_class adds a class 17-19 for the script's life, with extend") {
+    game::clear_class_name_overrides();
+    Host h;
+    h.write("classes/init.lua", R"lua(
+local hs = require('hailstone')
+hs.register_class(17, 'Spellblade', 'SPB', 1)
+hs.register_class(18, 'Warden', nil, 6)
+hs.register_class(19, 'Gone', 'GON', 2)
+hs.register_class(19, nil, nil, 0)
+)lua");
+    REQUIRE(h.scripts->run("classes", {}));
+    h.scripts->pulse();
+    REQUIRE(h.scripts->running("classes")); // it stays for the classes it gave
+    CHECK(game::class_name(17) == "Spellblade");
+    CHECK(game::class_short_name(17) == "SPB");
+    CHECK(game::rules_class(17) == 1);
+    CHECK(game::class_short_name(18) == "Warden"); // no short name: the name
+    CHECK(game::rules_class(18) == 6);
+    CHECK_FALSE(game::is_player_class(19)); // like 0: taken back
+
+    // Refused input is an error and changes nothing.
+    for (const char* bad : {"require('hailstone').register_class(16, 'Nobody', 'NOB', 1)",
+                            "require('hailstone').register_class(19, 'Nobody', 'NOB', 17)",
+                            "require('hailstone').register_class(19, '', 'NOB', 1)"}) {
+        h.write("bad/init.lua", bad);
+        REQUIRE(h.scripts->run("bad", {}));
+        h.scripts->pulse();
+        CHECK_FALSE(h.scripts->running("bad"));
+    }
+    CHECK(h.printed_part("hailstone.register_class"));
+    CHECK_FALSE(game::is_player_class(19));
+
+    // The rules take `extend` away: the classes go, the script runs on.
+    h.allow(plugin::kCapAll & ~plugin::kCapExtend);
+    h.scripts->policy_changed();
+    CHECK(h.scripts->running("classes"));
+    CHECK(game::rules_class(17) == 17);
+    CHECK(game::class_name(17) == "Class 17");
+
+    // Stopped: its classes go.
+    h.allow(plugin::kCapAll);
+    h.scripts->policy_changed();
+    CHECK(h.scripts->stop("classes"));
+    h.scripts->pulse();
+    REQUIRE(h.scripts->run("classes", {}));
+    h.scripts->pulse();
+    CHECK(game::rules_class(18) == 6);
+    CHECK(h.scripts->stop("classes"));
+    h.scripts->pulse();
+    CHECK_FALSE(game::is_player_class(18));
+}

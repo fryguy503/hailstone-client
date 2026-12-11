@@ -76,6 +76,39 @@ inline std::string program_for(std::string_view platform) {
     return b;
 }
 
+// A .NET assembly of IL alone (header only): a PE32 DLL whose one section holds the CLI header, with
+// COMIMAGE_FLAGS_ILONLY set unless `il_only` is false (a mixed-mode assembly, native code).
+inline std::string managed_assembly(bool il_only = true) {
+    std::string b(0x400, '\0');
+    auto put16 = [&](std::size_t at, unsigned v) {
+        b[at] = static_cast<char>(v & 0xff);
+        b[at + 1] = static_cast<char>((v >> 8) & 0xff);
+    };
+    auto put32 = [&](std::size_t at, unsigned v) {
+        for (std::size_t i = 0; i < 4; ++i) b[at + i] = static_cast<char>((v >> (8 * i)) & 0xff);
+    };
+    b[0] = 'M', b[1] = 'Z';
+    put32(0x3c, 0x80);
+    put32(0x80, 0x00004550);   // "PE\0\0"
+    put16(0x84, 0x014c);       // Machine: i386, as an AnyCPU assembly is marked
+    put16(0x86, 1);            // NumberOfSections
+    put16(0x94, 0xe0);         // SizeOfOptionalHeader (PE32)
+    put16(0x96, 0x2102);       // IMAGE_FILE_DLL | IMAGE_FILE_32BIT_MACHINE | IMAGE_FILE_EXECUTABLE_IMAGE
+    put16(0x98, 0x10b);        // PE32
+    put32(0x98 + 92, 16);      // NumberOfRvaAndSizes
+    put32(0x98 + 96 + 14 * 8, 0x2008); // COM descriptor: RVA
+    put32(0x98 + 100 + 14 * 8, 72);    // ... and size
+    const std::size_t section = 0x98 + 0xe0;
+    b.replace(section, 5, ".text");
+    put32(section + 8, 0x1000);  // VirtualSize
+    put32(section + 12, 0x2000); // VirtualAddress
+    put32(section + 16, 0x200);  // SizeOfRawData
+    put32(section + 20, 0x200);  // PointerToRawData
+    put32(0x208, 72);            // the CLI header's cb
+    put32(0x208 + 16, il_only ? 1u : 0u); // Flags
+    return b;
+}
+
 inline std::string this_platform() { return std::string(update_platform()); }
 inline std::string lib_ext() { return std::string(plugin_extension(update_platform())); }
 

@@ -1,8 +1,9 @@
 -- Marketplace (gamepad pack): stands in for MarketplaceWnd (/marketplace, the EQ menu's Marketplace), the store a
 -- server runs through the original client's marketplace packets. Three columns:
 --   Categories   the game's tree as a list (A shows that shelf, X opens or closes a branch)
---   Items        the shelf: focusing an item selects it; on New and Featured the new and the featured items; the
---                search (A types it, then it searches) and the sort head the column
+--   Items        the shelf: focusing an item selects it; on the landing the item of the week (Show me goes to it,
+--                its description under it), then the new and the featured items; the search (A types it, then it
+--                searches) and the sort head the column
 --   Item         the selected item: price, quantity (- / +), total and Buy, then the game's pages in turn: the zip
 --                code, the confirmation, the result; Y inspects the item
 -- Your funds head the window. The lists and buttons are the stock window's (app/lua_ui_marketplace.cpp).
@@ -11,15 +12,57 @@ local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local M = dofile("lib/markets.lua")
+local P = dofile("lib/textpanel.lua")
 local C = T.C
 local WIN = "MarketplaceWnd"
 local F = M.form()
 local cats, items, news, feats = {}, {}, {}, {}
-
 local function text(id) return API.windows.Text(WIN, id) or "" end
 local function shown(id) return API.windows.ChildShown(WIN, id) ~= false end
 
 local function find() API.windows.ClickChild(WIN, "MKPW_FindBtn", "left") end
+
+local weekDesc = { scroll = 0 }
+
+-- The item of the week from x0 to x1 at y0 (the landing's head): its icon, name, price, Show me and its description;
+-- returns the y under it.
+local function itemOfWeek(x0, y0, x1)
+  M.caption(x0, y0, "Item of the week")
+  local y = y0 + T.px(32)
+  if not shown("MKPW_ItemOfWeekIcon") then
+    local name = text("MKPW_ItemOfWeekName")
+    if name == "" then return y end
+    T.font(20)
+    T.draw(x0, y, T.fit(name, x1 - x0), C.faint)
+    T.unfont()
+    return y + T.px(40)
+  end
+  local s = T.px(72)
+  T.rect(x0, y, x0 + s, y + s, C.raised, 1, T.px(10))
+  local tex, u0, v0, u1, v1 = API.windows.ChildArt(WIN, "MKPW_ItemOfWeekIcon", "decal")
+  if type(tex) == "userdata" then T.icon(tex, u0, v0, u1, v1, x0 + T.px(6), y + T.px(6), x0 + s - T.px(6), y + s - T.px(6)) end
+  local tx = x0 + s + T.px(16)
+  local bw = T.px(180)
+  T.font(22)
+  local _, lh = ui.CalcTextSize("Ag")
+  local nw = T.text(tx, y, T.fit(text("MKPW_ItemOfWeekName"), x1 - tx - bw - T.px(100)), C.text)
+  T.unfont()
+  if shown("MKPW_ItemOfWeekNew") then M.chip(tx + nw + T.px(12), y, "New", C.accent) end
+  T.font(19)
+  local pw = T.text(tx, y + lh + T.px(6), text("MKPW_ItemOfWeekPrice"), C.endurance)
+  if shown("MKPW_ItemOfWeekWas") then T.draw(tx + pw + T.px(12), y + lh + T.px(6), text("MKPW_ItemOfWeekWas"), C.faint) end
+  T.unfont()
+  local wx, wy = ui.GetWindowPos()
+  ui.SetCursorPos(x1 - bw - wx, y + (s - T.px(56)) / 2 - wy)
+  M.button(WIN, "MKPW_ItemOfWeekBuyNowBtn", "Show me", bw, T.px(56), { primary = true })
+  y = y + s + T.px(10)
+  local desc = text("MKPW_ItemOfWeekDescription")
+  if desc ~= "" then
+    P.draw("##mkpwweek", weekDesc, desc, x0, y, x1, y + T.px(110), { size = 18 })
+    y = y + T.px(120)
+  end
+  return y
+end
 
 local function itemRow(r, a, b, c, d, nameCol, priceCol)
   M.row(r, a, b, c, d, r.texts[nameCol], r.texts[priceCol], { rightColor = C.endurance, rightW = T.px(140) })
@@ -126,9 +169,10 @@ ui.window("Marketplace", function()
           draw = function(r, a, b, c, d) itemRow(r, a, b, c, d, 3, 5) end,
           onA = function() API.windows.ClickChild(WIN, "MKPW_BuyBtn", "left") end })
       else
-        local mid = (y0 + y1) / 2
-        M.caption(sx0, y0, "New")
-        M.list(WIN, "MKPW_NewItems", news, sx0, y0 + T.px(36), sx1, mid - T.px(8), {
+        local ny0 = itemOfWeek(sx0, y0, sx1 - T.px(14)) + T.px(6)
+        local mid = (ny0 + y1) / 2
+        M.caption(sx0, ny0, "New")
+        M.list(WIN, "MKPW_NewItems", news, sx0, ny0 + T.px(36), sx1, mid - T.px(8), {
           rowH = 60, select = "focus", inspect = false, empty = "Nothing new right now.",
           draw = function(r, a, b, c, d) itemRow(r, a, b, c, d, 1, 2) end })
         M.caption(sx0, mid, "Featured")

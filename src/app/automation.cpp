@@ -1,10 +1,12 @@
 #include "app/automation.h"
 #include "app/addon_dependency_gate.h"
+#include "app/addon_hosted.h"
 
 #include <chrono>
 #include <set>
 #include <format>
 #include <future>
+#include <limits>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -20,6 +22,7 @@
 #include "game/eq_names.h"
 #include "game/mq_colors.h"
 #include "game/nameplate_canvas.h"
+#include "game/spells.h"
 #include "mq/commands.h"
 #include "mq/lua_mq.h"
 #include "mq/chat_text_filter.h"
@@ -74,9 +77,28 @@ struct Automation::Impl {
     std::unique_ptr<plugin::NativePlugins> plugins;
     // The installed add-ons' dependencies (app/addon_dependency_gate.h): what waits for another to run.
     AddonDependencyGate dependencies;
+    // The hosted add-ons (app/addon_hosted.h): what their hosts may load, and what they say they loaded.
+    HostedAddons hosted;
     std::set<std::string> kept_orphans; // running without a dependency, but not stopped (the server requires them)
     bool running(std::string_view name) const {
-        return (plugins && plugins->loaded(name)) || (scripts && scripts->running(name));
+        if ((plugins && plugins->loaded(name)) || (scripts && scripts->running(name))) return true;
+        return hosted.running(name, [this](std::string_view host) { return plugins && plugins->loaded(host); });
+    }
+    // installed.txt changed: the dependencies and the hosted add-ons are the new records'.
+    void installed_changed() {
+        const AddonRegistry installed = read_addon_registry(env.data_dir);
+        dependencies.set_installed(installed.addons);
+        hosted.set_installed(installed);
+    }
+    int hosted_status(std::string_view host, std::string_view slot, std::string_view name, std::string& why) const {
+        HostedAddons::Checks checks;
+        const auto is_running = [this](std::string_view n) { return running(n); };
+        checks.unmet = [&](std::string_view n) { return dependencies.unmet_now(n, is_running); };
+        checks.server_allows = [this](std::string_view source) {
+            const auto& rules = policy.current();
+            return !rules || !rules->addons.enabled || plugin::addon_allowed(rules->addons, source);
+        };
+        return static_cast<int>(hosted.status(host, slot, name, checks, why));
     }
     std::string start_blocked(std::string_view name, bool& fresh) {
         return dependencies.blocked(name, [this](std::string_view n) { return running(n); }, &fresh);
@@ -92,6 +114,12 @@ struct Automation::Impl {
             bool stopped = false;
             for (const auto& [name, why] : dependencies.orphaned(is_running)) {
                 if (kept_orphans.contains(name)) continue;
+                // Its host loaded it and alone can stop it: told once, and left while it runs.
+                if (!plugins->loaded(name) && !scripts->running(name) && hosted.reported(name)) {
+                    print("[Add-ons] " + name + " should stop: it " + why + "; unload it in the plugin that runs it", 0);
+                    kept_orphans.insert(name);
+                    continue;
+                }
                 print("[Add-ons] " + name + " stops: it " + why, 0);
                 if (plugins->loaded(name)) plugins->unload(name);
                 else scripts->stop(name);
@@ -303,12 +331,44 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     m.ctx.window_open = [&m](std::string_view w) { return m.env.window_open && m.env.window_open(w); };
     m.ctx.window_child = m.env.window_child;
     m.ctx.window_act = m.env.window_act;
+    m.ctx.cursor_attachment = m.env.cursor_attachment;
     m.ctx.plugin_loaded = [&m](std::string_view p) { return m.plugins && m.plugins->loaded(p); };
     m.ctx.ability = m.env.ability;
     m.ctx.foreground = m.env.foreground;
     m.ctx.can_see = m.env.can_see;
     m.ctx.line_of_sight = m.env.line_of_sight;
-    m.ctx.config_path = path_utf8(m.env.data_dir / "scripts" / "config"); // the scripts' config_dir below
+    m.ctx.config_path = path_utf8(m.env.data_dir / "scripts" / "config");
+    m.ctx.run_command = [&m](std::string_view line) {
+        m.run(std::string(line));
+        return true;
+    };
+    m.ctx.act = [&m](std::string_view action, std::int64_t arg) {
+        net::GameConnection* c = m.conn();
+        if (!c) return false;
+        // A read that acts, held to what /removebuff and /removeaura need (as the window methods are).
+        if ((plugin::caller_caps() & plugin::kCapActions) == 0) {
+            c->ui_message(std::format("{}: the {} method needs the server's 'actions' permission", plugin::caller_name(),
+                                      action == "remove_aura" ? "aura's Remove" : "buff's Remove"));
+            return false;
+        }
+        if (action == "remove_buff" && arg >= 0 && arg < game::kBuffSlots) {
+            c->remove_buff(static_cast<int>(arg));
+            return true;
+        }
+        if (action == "remove_aura" && arg > 0 && arg <= std::numeric_limits<std::uint32_t>::max()) {
+            c->remove_aura(static_cast<std::uint32_t>(arg));
+            return true;
+        }
+        return false;
+    };
+    m.ctx.lua_dir = path_utf8(m.env.data_dir / "scripts" / "lua");
+    m.ctx.lua_modules_dir = path_utf8(m.env.data_dir / "scripts" / "lua_modules");
+    m.ctx.lua_scripts = [&m]() {
+        std::vector<mq::LuaScriptInfo> out;
+        if (!m.scripts) return out;
+        for (auto& i : m.scripts->list()) out.push_back({std::move(i.name), std::move(i.status), std::move(i.args)});
+        return out;
+    }; // the scripts' config_dir below
     // A script's own folder in it (plugin::caller_name() is the running script's or plugin's name; a plugin of a
     // running script's name would get that folder, which it may write anyway).
     m.ctx.caller_config_path = [&m]() -> std::optional<std::string> {
@@ -460,6 +520,13 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     ne.config_dir = m.env.data_dir / "plugins";
     ne.scripts_config_dir = se.config_dir; // the scripts' settings folder, as MacroQuest.Path[config]
     ne.loaded = [&m](const std::string& name) { m.cfg_now.push_back(name + "-AutoExec"); };
+    ne.unloaded = [&m](const std::string& name) { m.hosted.host_gone(name); };
+    ne.hosted_status = [&m](std::string_view host, std::string_view slot, std::string_view name, std::string& why) {
+        return m.hosted_status(host, slot, name, why);
+    };
+    ne.hosted_running = [&m](std::string_view host, std::string_view slot, std::string_view name, bool running) {
+        return m.hosted.set_running(host, slot, name, running);
+    };
     ne.start_blocked = se.start_blocked;
     ne.addon_version = se.addon_version;
     fs::create_directories(ne.dirs.front(), ec);
@@ -478,7 +545,7 @@ void Automation::set_addon_ceilings(std::vector<plugin::Ceiling> ceilings) {
     m.registry_ceilings = std::move(ceilings);
     m.enforcement_identities_ready = false;
     // installed.txt changed with them: the dependencies are the new records' before anything starts again.
-    m.dependencies.set_installed(read_installed_addons(m.env.data_dir));
+    m.installed_changed();
     if (!m.policy.current() || !m.policy.current()->addons.enabled)
         m.policy.set_ceilings(m.registry_ceilings);
     m.recheck();
@@ -497,7 +564,7 @@ bool Automation::required_addons_ready(std::string* problem) const {
 
 void Automation::refresh_managed_addons() {
     impl_->scripts->set_managed_addons(managed_addon_scripts(impl_->env.data_dir));
-    impl_->dependencies.set_installed(read_installed_addons(impl_->env.data_dir));
+    impl_->installed_changed();
 }
 
 plugin::Hooks& Automation::hooks() { return impl_->hooks; }

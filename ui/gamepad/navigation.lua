@@ -4,12 +4,15 @@
 --                                the zone's merchants, bankers, guildmasters, other services and points of interest,
 --                                nearest first, one kind or all: A on one targets it and starts the path to it (the
 --                                window then closes, as the game's find window did); X walks there (the navigator)
+--   Zone Guide (ZoneGuideWnd)    the destinations, with a Search typed on the keys (lib/markets.lua's M.view): A or Y
+--                                shows the route to one
 --   Zone Path (ZonePathWnd)      the steps of the zone guide's active path (the game refuses to show it without one)
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local M = dofile("lib/model.lua")
+local MK = dofile("lib/markets.lua")
 local C = T.C
 
 -- ---------------------------------------------------------------- find (Hailstone's Find window, hs.FindNpcs)
@@ -151,27 +154,42 @@ local steps = {}
 
 local guide, guideList = "ZoneGuideWnd", "ZGW_Zones_ListBox"
 local destinations = {}
+local guideForm = MK.form()
+local guideView = MK.view({ key = "zoneguide", text = function(r) return r.texts[1] end,
+  prompt = "Show only the zones named with" })
+local GUIDE_HINTS = { { "a", "Show route" }, { "y", "Show route" }, { "b", "Close" } }
+local function showRoute(r)
+  API.windows.ListClick(guide, guideList, r.index, "left")
+  API.windows.ClickChild(guide, "ZGW_FindPath_Btn", "left")
+end
+local function destinationRow(r, rx0, ry0, rx1, ry1, focused, selected)
+  if focused and W.pressed("y") then showRoute(r) end
+  T.font(21)
+  T.textIn(rx0 + T.px(18), ry0, rx1 - T.px(18), ry1, T.fit(r.texts[1] or "", rx1 - rx0 - T.px(36)),
+    selected and C.accent or C.text, 0)
+  T.unfont()
+end
+local GUIDE_LIST = { empty = "No zone guide data from this server.", emptyFiltered = "No zone matches the search.",
+  view = guideView, inspect = false, onA = showRoute, draw = destinationRow, rowH = 56 }
 ui.window("Zone Guide", function()
   if not W.shown(guide) then return end
   T.frame()
-  if W.begin("Zone Guide", { w = 1000, h = 850, title = "Zone Guide",
-        hints = { { "a", "Select" }, { "y", "Show route" }, { "b", "Close" } } }) then
+  if W.begin("Zone Guide", { w = 1000, h = 850, title = "Zone Guide", hints = MK.hints(guideForm, GUIDE_HINTS) }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
+    if MK.modal(guideForm, x0, y0, x1, y1) then
+      MK.back(guideForm, W.finish()) -- (B takes the keyboard down)
+      return
+    end
     local bh = T.px(72)
     local status = M.text(guide, "ZGW_RouteStatus")
-    M.list(guide, guideList, destinations, x0, y0, x1, y1 - bh - T.px(54), {
-      empty = "No zone guide data from this server.",
-      activate = function(i)
-        API.windows.ListClick(guide, guideList, i - 1, "left")
-        API.windows.ClickChild(guide, "ZGW_FindPath_Btn", "left")
-      end,
-    })
+    local ly = MK.viewBar(guideForm, guideView, x0, x1, y0, { h = 56, list = destinations })
+    MK.list(guide, guideList, destinations, x0, ly, x1, y1 - bh - T.px(54), GUIDE_LIST)
     if status ~= "" then T.draw(x0, y1 - bh - T.px(40), status, C.dim) end
     ui.SetCursorPos(x0 - wx, y1 - bh - wy)
     M.buttons(guide, { { "ZGW_FindPath_Btn", "Show Route" }, { "ZGW_ClearPath_Btn", "Clear Route" } }, x0, x1, bh)
   end
-  if W.finish() then API.windows.Show(guide, false) end
+  if MK.back(guideForm, W.finish()) then API.windows.Show(guide, false) end
 end)
 
 ui.window("Zone Path", function()

@@ -633,7 +633,7 @@ private:
         ctx.character_property_sets = &c.character_property_sets();
         ctx.character = host.character;
         ctx.player_level = c.player_status().level;
-        ctx.player_class = c.profile() ? static_cast<std::uint8_t>(c.profile()->class_) : 0;
+        ctx.player_class = c.rules_class(); // a new class (game/eq_names.h): its stock class
         ctx.player_classes = c.player_class_mask();
         ctx.class_color = [&host](std::uint32_t id) { return host.class_colors.color(id); };
         ctx.modified = modified_;
@@ -784,15 +784,7 @@ private:
 } // namespace
 
 std::string deity_desc(const net::GameConnection& c, std::uint32_t deity) {
-    // CEverQuest::GetDeityDesc: the eqstr id of each deity (the same table as the inventory's deity label).
-    static constexpr std::pair<std::uint32_t, std::uint32_t> kDeity[] = {
-        {0xc9, 0xcb3}, {0xca, 0xcbe}, {0xcb, 0xcb5}, {0xcc, 0xcb8}, {0xcd, 0xcb4}, {0xce, 0xcb6}, {0xcf, 0xcb7},
-        {0xd0, 0xcb9}, {0xd1, 0xcbb}, {0xd2, 0xcbc}, {0xd3, 0xcc2}, {0xd4, 0xcba}, {0xd5, 0xcbd}, {0xd6, 0xcbf},
-        {0xd7, 0xcc0}, {0xd8, 0xcc1}};
-    std::uint32_t id = 0xcb2;
-    for (auto [d, s] : kDeity)
-        if (d == deity) id = s;
-    return c.strings().format(id, {});
+    return c.strings().format(game::deity_eqstr(deity), {}); // CEverQuest::GetDeityDesc
 }
 
 // ---------------------------------------------------------------- ObjectPreviewWnd (CObjectPreviewWnd)

@@ -503,10 +503,15 @@ TEST_CASE("mock server: race change options, reminder and authoritative results"
     REQUIRE(rig.until([&] { return sent(0x6995) == 2; }));
     server.zone.send_reliable(AppPacket(0x6995, std::vector<std::byte>(3)));
     ByteWriter applied;
-    for (auto word : {128u, 396u, 0u, 24u}) applied.le(word);
+    for (auto word : {128u, 396u, 24u, 3u}) applied.le(word);
     server.zone.send_reliable(AppPacket(0x6995, applied.take()));
     REQUIRE(rig.until([&] { return conn.profile()->race == 128; }));
     CHECK(conn.profile()->deity == 396);
+    // Handle_RaceChangeResult @0x4ba750: the heritage (+12) and SetBindZoneID(0, 202).
+    CHECK(conn.profile()->drakkin_heritage == 3);
+    REQUIRE_FALSE(conn.profile()->binds.empty());
+    CHECK(conn.profile()->binds[0].zone_id == 202);
+    CHECK(conn.world().player()->appearance.drakkin_heritage == 3);
     REQUIRE(conn.world().player());
     CHECK(conn.world().player()->race == 128);
     CHECK(conn.characters()[0].race == 128);

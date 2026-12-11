@@ -140,8 +140,9 @@ fi
 
 # 2. The fuzz targets, side by side.
 if [ "$fuzz" = 1 ]; then
-  if { [ -f build-fuzz/CMakeCache.txt ] ||
-       cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHAILSTONE_LIBFUZZER=ON \
+  # Configured every night, not only the first: the target list below is read from build.ninja, which a new fuzz
+  # target joins only when CMake runs again.
+  if { cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHAILSTONE_LIBFUZZER=ON \
          -DHAILSTONE_BUILD_TESTS=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++; } \
        > "$logs/fuzz-configure.log" 2>&1; then
     targets=$(ninja -C build-fuzz -t targets all 2>/dev/null | grep -o '^fuzz_[a-z_]*:' | tr -d : | sort -u)
@@ -239,8 +240,9 @@ if [ "$gpu_fallbacks" = 1 ] && [ -n "${EQ_GAME_DIR:-}" ]; then
       if grep -q 'validation requested but' "$log"; then
         note "GPU fallbacks: not checked (no Vulkan validation layer installed)"; bad=(); drawn=-1; break
       fi
-      errors=$(grep -c '^\[error\] vulkan:' "$log")
-      warnings=$((warnings + $(grep -c '^\[warn\] vulkan:' "$log")))
+      # A line starts with its time ("[2026-12-09 14:03:22.123] [error] vulkan: ..."), core/log.h.
+      errors=$(grep -cE '^(\[[0-9: .-]+\] )?\[error\] vulkan:' "$log")
+      warnings=$((warnings + $(grep -cE '^(\[[0-9: .-]+\] )?\[warn\] vulkan:' "$log")))
       grep -q 'cannot be forced' "$log" && unforced+=("$word")
       if [ "$rc" != 0 ] || [ "$errors" -gt 0 ]; then
         bad+=("$word ($([ "$rc" != 0 ] && echo "exit $rc, ")$errors validation errors)")
@@ -311,7 +313,7 @@ windows_start() {
   [ "$rc" = 0 ] && rc=$(cat "$cache/windows-start.rc" 2> /dev/null || echo "none")
   rm -f "$cache/windows-start.sh" "$cache/windows-start.rc"
   unset WINEPREFIX WINEDEBUG
-  if [ "$rc" = 0 ] && grep -q 'chat: You have entered' "$logs/windows.log" && [ -s "$logs/windows.png" ]; then
+  if [ "$rc" = 0 ] && grep -q 'zone-in: loading screen up' "$logs/windows.log" && [ -s "$logs/windows.png" ]; then
     note "Windows package: started under Wine, logged in and entered the world"
   else
     fail "Windows package: did not reach the world under Wine (exit $rc; windows.log)"

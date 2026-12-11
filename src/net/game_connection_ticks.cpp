@@ -173,7 +173,7 @@ void GameConnection::passage_of_time(std::int64_t now) {
     // Without the game folder's BaseData.txt row for the character the regen and the maxima the pools are clamped
     // to have nothing to work with: the ticks wait rather than clamp the server's values to nothing.
     const std::int32_t level = pstatus_.level ? pstatus_.level : profile_->level;
-    if (!tables().class_levels.row(level, profile_->class_)) {
+    if (!tables().class_levels.row(level, rules_class())) {
         if (buff_tick_due) spells_.last_buff_tick_ms = now;
         return;
     }

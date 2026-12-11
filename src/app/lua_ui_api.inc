@@ -33,6 +33,7 @@ UI_METHOD("Achievements", "achievements", "List", 0)
 UI_METHOD("AchievementOpen", "achievements", "Open", kCapCommands)
 UI_METHOD("AchievementRefresh", "achievements", "Refresh", kCapActions)
 UI_METHOD("AchievementReward", "achievements", "Reward", kCapActions)
+UI_METHOD("AchievementTracked", "achievements", "Tracked", 0)
 
 // addons
 UI_METHOD("AddonPolicy", "addons", "Policy", 0)
@@ -408,6 +409,7 @@ UI_METHOD("ServerManagementView", "serverManagement", "View", 0)
 UI_METHOD("GameState", "session", "GameState", 0)
 UI_METHOD("GameTime", "session", "GameTime", 0)
 UI_METHOD("InGame", "session", "InGame", 0)
+UI_METHOD("TargetDistance", "session", "TargetDistance", 0)
 UI_METHOD("UiReady", "session", "UiReady", 0)
 UI_METHOD("VoiceChat", "session", "VoiceChat", 0)
 

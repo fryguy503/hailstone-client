@@ -26,7 +26,7 @@ void GameConnection::handle_control_boat(const AppPacket& p) {
     controlled_boat_ = world_.driven_id = id;
     helm_ = {};
     chat(ChatEvent::Kind::System, strings_.format(kStrHaveTheHelm, {}));
-    log::info("controlling boat {}", id);
+    log::debug("controlling boat {}", id);
 }
 
 void GameConnection::set_standing_on(std::uint32_t vehicle_id) {
@@ -96,7 +96,7 @@ bool GameConnection::right_click_boat(std::uint32_t id) {
         w.le<std::uint8_t>(1);
         w.zeros(kControlBoatSize - 5);
         send_zone(AppPacket(to_wire(Op::ControlBoat), w.take()));
-        log::info("boat: asking for the helm of {}", id);
+        log::debug("boat: asking for the helm of {}", id);
     }
     return true;
 }
@@ -108,7 +108,7 @@ void GameConnection::release_boat() {
     w.le<std::uint32_t>(controlled_boat_);
     w.zeros(kControlBoatSize - 4);
     send_zone(AppPacket(to_wire(Op::ControlBoat), w.take()));
-    log::info("boat: letting go of {}", controlled_boat_);
+    log::debug("boat: letting go of {}", controlled_boat_);
     if (helm_moving_) {
         // Stopped where it is: the last update says so (EQEmu keeps the boat where the helm left it).
         helm_ = {};

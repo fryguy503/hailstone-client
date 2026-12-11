@@ -1090,6 +1090,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
+- **The race change result's starting city.** `server` Handle_RaceChangeResult @0x4ba750 stores the reply's +8 at
+  the character's +0x295c; the client decodes it but keeps it nowhere. Settle: what reads +0x295c in the original.
 - **A material name in both the Luclin and the classic archives.** `trace` (docs/formats/characters.md "Tints").
   - Now: a Luclin body variant resolves to its Luclin definition, and only on a miss to a classic one of the same
     name (`CharacterTables::other_materials`).
@@ -1206,6 +1208,13 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Unknown: how the original's ActorAnimation finds a borrowed track by name across the loaded WLDs, and whether it
     would lend the classic ELF's few shared bones. The "most bones" threshold is this client's.
   - Settle: tracing that lookup, or watching a Luclin human throw in the original.
+- **A Luclin model whose donor's Luclin model is off.** `trace` (docs/research/animation-packs.md).
+  - Now: only the Luclin archives eqclient.ini turns on load. With `UseLuclinDarkElfMale=TRUE` and
+    `UseLuclinWoodElfMale=FALSE`, the Luclin dark elf male finds no clips from its donor (the Luclin ELM): 28
+    one-frame clips, and a T-pose (seen 2026-12-07 with a Project Lazarus eqclient.ini). DAF, HIF and HAF the same.
+  - Unknown: whether `ConfigureLuclinModels` loads a donor's `global<code>_chr` anyway, or the original shows the same
+    T-pose.
+  - Settle: `ConfigureLuclinModels` traced, or the original seen with that eqclient.ini.
 - **Race 127's IVM** `player` (the enchanter pet, docs/formats/characters.md).
   - Now: a world click takes it through the spawn-size sphere a spawn without a model gets. In the nameplate depth test
     only its posed held items hide a plate.
@@ -1268,6 +1277,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     dependency clears grass flicker).
   - Unverified: generated-tree LOD transitions, other GPUs' live sessions, Linux/macOS GPU rendering. The
     driver-internal cause of the grass artifact is not established.
+  - Actors and placed objects moved to the same shader sample mask (no fixed-function alpha-to-coverage) without a
+    failure seen on them: their shaders discard with that state on, close to the zone's failing combination. Not yet
+    checked on an RX 9070 XT: cut-out characters (Iksar skeletons, Chroma) and objects (fences, plants) at 2x and 4x.
   - The AO memory barrier in `VkContext::begin_overlay` repeats the depth image barrier before it (`frame_sync.h`), so
     by the spec it does nothing. The same change stopped zero-height lawn blades sending NaN (`shaders/lawn.vert`),
     the more likely cure. The client keeps the barrier.
@@ -1451,7 +1463,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Now: `/import` loads the compatible window and chat layout through `UI.ini`. Pack-specific windows use their own placement.
   - Settle: confirm the equivalent windows and placement rules in each pack.
 
-- **Quest Journal and Quest Tracker** `player` (modern).
+- **Quest Journal and Quest Tracker** `player` (modern; the gamepad pack's HUD tracker and Shared page too).
   - Not checked live: quest updates across zoning, timed quest expiry, shared roster updates and membership actions,
     mouse move/resize.
   - The journal keeps the server's objective group boundaries as separators; a quest's groups are not labelled as numbered stages.
@@ -1640,10 +1652,30 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
 - **`Spell.WillLandPet` past the pet's buffs.** `player` When the pet's buffs fill every slot from the first with no
   gap, the answer is the next slot + 1: the pet window's slot count (MQ's `GetMaxBuffs`) is not known, so a full pet bar
   is not noticed. Settle: the RoF2 pet window's buff count.
-- **`AltAbility[name]`'s rank.** `player` MQ asks the game for the ability's "level appropriate" rank
+- **`AltAbility[name]`'s rank, and `Spell.RankName`'s AAs.** `player` MQ asks the game for the ability's "level appropriate" rank
   (AltAdvManager::GetAAById with the player's level), which is not decoded. Now: the player's owned rank when they have
   one (the rank they cast), else the first rank the AA table holds. Settle: GetAAById's use of the level argument.
 
+- **`CursorAttachment` for the Actions window's attack and combat skill buttons, and an item's `Index`.** `player`
+  (`mq/tlo_game.cpp`) Hot buttons of types 1 (Melee / Range Attack) and 2 (a combat skill) give `Type` `COMBAT`, the
+  one attachment type no other button takes; the original's 0x54ee90, which turns an attachment type into a hot button
+  type, is not read for them. A held item's and money's `Index` is -1, and a non-stackable item's `Quantity` 1, where
+  MQ reads CCursorAttachment's own fields. Settle: 0x54ee90's table, and CCursorAttachment::AttachToCursor's index
+  and count for an item and for money.
+- **An item's spell blocks (`itemspell`) field by field.** `player` (`mq/tlo_game.cpp`) Each block's numbers are given
+  in eqlib's ItemSpellData::SpellData order, which is the wire's (EQEmu's ClickEffectStruct): spell, required level
+  (the second byte), effect type, caster level, charges, cast time, recast time (MQ's `TimerID`), recast type, the
+  last dword as `ProcRate` for every block, then the name and its trailing dword (`OtherID`). That
+  ItemClient_UnSerializeItem copies them in that order is not checked. Settle: the unserializer's spell-block reads.
+- **A bag's `FirstFreeSlot`, `ContentSize` and `SlotsUsedByItem` for an item that is not a bag.** `player`
+  (`mq/tlo_game.cpp`) MQ reads the item's held items, which for a common item may be its augment sockets; Hailstone
+  answers as for no places (-1, 0, 0). Settle: what ItemBase::GetHeldItems holds for a common item in RoF2.
+- **`Item.MerchQuantity`.** `player` (`mq/tlo_game.cpp`) The merchant's count is the item header's dword EQEmu calls
+  merchant_slot (its merchant count, 1 otherwise), as the merchant window reads it; which of ItemBase's MerchantSlot
+  and MerchantQuantity the original fills from it is not checked. Settle: the header's reads in the unserializer.
+- **`Me.Skill[name]`'s names.** `player` (`mq/tlo_game.cpp`) MQ matches a skill's name against its own `szSkills`
+  list; Hailstone against the game's names (eqstr, `GameConnection::skill_name`). Where the two spell a skill
+  differently, a name MQ takes may find nothing here. Settle: comparing MQ's `szSkills` with RoF2's eqstr skill names.
 - **`lfs.currentdir()` and lfs's file times** `player` (docs/plugins.md "Databases and files").
   - Unknown: what MacroQuest's `lfs.currentdir()` answers in a script (the process's working folder, which is not
     checked), and whether scripts rely on `access` and `change` differing from `modification`.

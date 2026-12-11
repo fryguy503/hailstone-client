@@ -435,12 +435,12 @@ struct UiHost {
         std::filesystem::path character_dir; // the character's folder (core/character_files.h); empty: defaults.ini
         std::string world;                   // its world's folder, when this server has characters on several
         bool has_key_bindings = false;       // another character with a saved hailstone.ini
+        bool has_nameplates = false;         // another character with saved native or Crest nameplates
     };
-    // What is copied with the window places: the original's three boxes, and Hailstone's three for what this client
-    // keeps outside the UI ini (chat.ini's filters and colours, options.ini's game options, hailstone.ini's keys).
+    // What is copied with the window places: the original's three boxes and Hailstone's per-character settings.
     struct LayoutCopyParts {
         bool hot_buttons = false, loadouts = false, socials = false;
-        bool chat = false, options = false, key_bindings = false;
+        bool chat = false, options = false, key_bindings = false, nameplates = false;
     };
     std::function<std::vector<LayoutSource>()> layout_sources;
     // Hailstone: the copy also brings the UI's window layout (the character's ui-<pack>.txt keys, LuaUi::

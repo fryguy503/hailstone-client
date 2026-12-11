@@ -21,6 +21,10 @@ struct BinaryHeader {
     bool library = false;           // a shared library (ELF ET_DYN, a PE DLL, a Mach-O dylib or bundle)
     bool program = false;           // a program (ELF ET_EXEC or ET_DYN, as a position-independent one is; a PE
                                     // executable image that is not a DLL; a Mach-O MH_EXECUTE)
+    bool managed = false;           // a .NET assembly of IL alone (a PE image whose CLI header has
+                                    // COMIMAGE_FLAGS_ILONLY): it runs wherever its runtime does, whatever `archs`
+                                    // says (an AnyCPU assembly is marked x86). A hosted add-on's managed code
+                                    // (docs/addons.md "Hosted add-ons")
 };
 
 BinaryHeader read_binary_header(std::span<const std::byte> bytes);

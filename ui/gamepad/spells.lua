@@ -4,8 +4,14 @@
 --                               hotbar or the CAST keys)
 --   Spell book (SpellBookWnd)   the book's two pages and the gems side by side. A on a spell takes it (the book's
 --                               own click: sitting or mounted), then A on a gem memorizes it there;
---                               X on a gem forgets its spell; LB / RB turn the pages. B closes the book.
---   Spell sets (Y in the book)  the character's sets as cards: A loads one onto the gems, X edits it; New set and
+--                               X on a gem forgets its spell, X on a spell picks it up to move in the book and
+--                               X on another slot swaps the two (the stock book's right click); Y on a spell or a
+--                               gem opens its Spell Info (hs.ShowSpell, as the book's Alt + click and a gem's held
+--                               right button do); LB / RB turn the pages. B closes the book.
+--   Find (LT in the book)       the whole book as one list: search (the on-screen keys), category, level, kind,
+--                               memorized, sort; the focused spell's details (hs.SpellDetails) at the right. A
+--                               memorizes it into a gem picked from a list, X moves it, Y opens its Spell Info.
+--   Spell sets (RT in the book) the character's sets as cards: A loads one onto the gems, X edits it; New set and
 --                               From gems make one. The editor puts spells from the whole book into the set's
 --                               twelve slots without memorizing anything; Y saves, B steps back.
 -- The book and gems are clicks on the stock windows' children, so memorizing, scribing and casting follow the game;
@@ -15,6 +21,8 @@ local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local K = dofile("lib/keyboard.lua")
+local F = dofile("lib/finder.lua")
+local TB = dofile("lib/textbox.lua")
 local C = T.C
 
 local GEMS = "CastSpellWnd"
@@ -127,6 +135,7 @@ end)
 -- does not cross from the gems to the pages. { gem = g } or { spell = m } (and the sets' { card = k }, { new = 1 },
 -- the editor's { slot = k }, { espell = i }): focused next frame.
 local jump = nil
+local bookFocus = nil -- the page row focused last frame: { name, slot } (the hints), nil on a gem
 local function jumpHere(kind, i)
   if jump and jump[kind] == i then
     ui.SetKeyboardFocusHere()
@@ -136,7 +145,7 @@ local function jumpHere(kind, i)
 end
 
 -- ---------------------------------------------------------------- spell sets
--- The book's Y page: the game's spell sets (hotbuttons.ini [SpellLoadouts], /memspellset) as cards, A loads one, X
+-- The book's RT page: the game's spell sets (hotbuttons.ini [SpellLoadouts], /memspellset) as cards, A loads one, X
 -- edits it. The editor (Hailstone's own: hs.SaveSpellSet(name, spells) / hs.EditSpellSet) puts spells into a set's
 -- twelve slots without memorizing them: A on a spell then A on a slot (or A on an empty slot, then the spell),
 -- X empties a slot, A on a full slot then on another swaps the two; Y saves.
@@ -145,6 +154,7 @@ local view = "book"     -- "book", "sets" or "edit"
 local ed = nil          -- the set being edited: { n (nil: new), name, spells, saved, held = { id } / { slot }, target }
 local state = {}        -- the question (W.confirm)
 local kb = K.new()
+local kbFor = nil       -- what the keys are typing: "search" (the Find page) or nil (a set's name)
 local flash = nil       -- { text, until }: the sets page's last word
 local book, bookRead = {}, -1
 local byId = {}
@@ -152,14 +162,34 @@ local edPage = 0
 local lastDrawn = -1
 local testView = nil    -- the last test.book.view applied
 
-local function refreshBook()
-  if ui.GetTime() - bookRead < 0.25 then return end
+local bookStamp = 0 -- counts the reads that changed the book: the Find page's list is kept until it (or a filter) changes
+
+-- Whether a read of the book holds what the last one did (the same spells in the same slots and gems).
+local function sameBook(a, b)
+  if #a ~= #b then return false end
+  local bySlot = {}
+  for _, e in ipairs(b) do bySlot[e.slot] = e end
+  for _, x in ipairs(a) do
+    local y = bySlot[x.slot]
+    if not y or y.id ~= x.id or y.gem ~= x.gem or y.level ~= x.level or y.name ~= x.name then return false end
+  end
+  return true
+end
+
+local function refreshBook(force)
+  if not force and ui.GetTime() - bookRead < 0.25 then return end
   bookRead = ui.GetTime()
-  book, byId = API.spells.Book() or {}, {}
-  for _, e in ipairs(book) do byId[e.id] = e end
+  local read = API.spells.Book() or {}
+  if sameBook(read, book) then return end -- nothing changed: the sorted book and the lists made from it are kept
+  book, byId = read, {}
+  bookStamp = bookStamp + 1
+  for _, e in ipairs(book) do
+    byId[e.id] = e
+    e._lname = (e.name or ""):lower()
+  end
   table.sort(book, function(a, b)
     if a.level ~= b.level then return a.level < b.level end
-    return a.name:lower() < b.name:lower()
+    return a._lname < b._lname
   end)
 end
 
@@ -194,6 +224,7 @@ local function openEditor(n, set, fromGems)
   ed = { n = n, name = set and set.name or "", spells = spells }
   ed.saved = { name = ed.name, spells = copySpells(spells) }
   view, edPage = "edit", 0
+  kbFor = nil
   if n == nil then K.open(kb, "Name the new spell set", "", 24, true) else jump = { slot = 1 } end
 end
 
@@ -249,6 +280,7 @@ local function setIcons(spells, x0, y0, size, gap)
 end
 
 local function drawSets(x0, y0, x1, y1, wx, wy)
+  if W.pressed("rt") then view = "book" end -- (back to the pages, as RT came here)
   local sets = API.spells.Sets() or {}
   local used = {}
   for n, set in ipairs(sets) do
@@ -321,6 +353,7 @@ local function drawEditor(x0, y0, x1, y1, wx, wy)
   ui.SetCursorPos(x0 - wx, y0 - wy)
   local shown = trim(ed.name) ~= "" and ed.name or "(no name yet)"
   if T.button("##edname", shown, L, T.px(76), { sub = "Set name: A to type it", align = 0 }, pad) then
+    kbFor = nil
     K.open(kb, "Spell set name", ed.name, 24, true)
   end
   -- the twelve slots, four by three
@@ -516,7 +549,400 @@ local function drawEditor(x0, y0, x1, y1, wx, wy)
   if W.pressed("y") then save(sets) end
 end
 
+-- ---------------------------------------------------------------- the Find page (LT in the book)
+-- The whole book as one list, as the modern pack's book has it: a search (the on-screen keys), the category (a list
+-- with each one's count), the level, beneficial or detrimental, memorized or not, and the sort; the focused spell's
+-- details at the right (hs.SpellDetails, the game's spell display text). A memorizes it (a gem from a list:
+-- hs.SpellBookMemorize, the game's rules), X moves it in the book (hs.SpellBookSwap: X on another swaps the two),
+-- Y opens its Spell Info.
+local FIND_LEVELS = { { "all", "All levels" }, { "usable", "Up to my level" }, { "above", "Above my level" } }
+local FIND_KINDS = { { "all", "All" }, { "beneficial", "Beneficial" }, { "detrimental", "Detrimental" } }
+local FIND_MEM = { { "any", "Any" }, { "yes", "Memorized" }, { "no", "Not memorized" } }
+local FIND_SORTS = { { "level", "Level" }, { "name", "Name" }, { "category", "Category" }, { "mana", "Mana" },
+  { "cast", "Cast time" }, { "slot", "Book order" } }
+local function newFind()
+  return { search = "", cat = nil, sub = nil, level = "all", kind = "all", mem = "any", sort = "level", desc = false,
+    list = { offset = 0 }, pick = { offset = 0 }, picker = nil, gemFor = nil, info = {}, details = nil }
+end
+local find = newFind()
+
+local function myLevel() return tonumber((API.character.Label(2))) or 1 end
+
+local function seconds(ms)
+  if not ms or ms <= 0 then return "Instant" end
+  local s = ms / 1000
+  if s >= 60 then return string.format("%dm %02ds", math.floor(s / 60), math.floor(s % 60)) end
+  if s == math.floor(s) then return string.format("%ds", math.floor(s)) end
+  return string.format("%.1fs", s)
+end
+
+-- every filter but the category's own (the category list counts with these)
+local function findPasses(e, level, q)
+  if find.level == "usable" and e.level > level then return false end
+  if find.level == "above" and e.level <= level then return false end
+  if find.kind == "beneficial" and not e.beneficial then return false end
+  if find.kind == "detrimental" and e.beneficial then return false end
+  if find.mem == "yes" and not e.gem then return false end
+  if find.mem == "no" and e.gem then return false end
+  if q ~= "" then
+    local lc, ls = (e.categoryName or ""):lower(), (e.subcategoryName or ""):lower()
+    if not (e._lname:find(q, 1, true) or lc:find(q, 1, true) or ls:find(q, 1, true)) then return false end
+  end
+  return true
+end
+
+local FIND_KEY = {
+  level = function(e) return e.level end,
+  name = function(e) return e._lname end,
+  category = function(e) return (e.categoryName or "") .. "\1" .. (e.subcategoryName or "") end,
+  mana = function(e) return e.mana or 0 end,
+  cast = function(e) return e.castTime or 0 end,
+  slot = function(e) return e.slot end,
+}
+
+-- The rows shown and the categories (in order, each with its count and subcategories), kept while the book's read,
+-- the search, the filters and the sort stay the same.
+local findCache = {}
+local function findRows()
+  local c, level = findCache, myLevel()
+  if c.stamp == bookStamp and c.search == find.search and c.cat == find.cat and c.sub == find.sub
+      and c.level == find.level and c.kind == find.kind and c.mem == find.mem and c.sort == find.sort
+      and c.desc == find.desc and c.myLevel == level then
+    return c
+  end
+  c.stamp, c.search, c.cat, c.sub, c.level, c.kind = bookStamp, find.search, find.cat, find.sub, find.level, find.kind
+  c.mem, c.sort, c.desc, c.myLevel = find.mem, find.sort, find.desc, level
+  local q = find.search:lower()
+  local rows, cats, order = {}, {}, {}
+  for _, e in ipairs(book) do
+    if findPasses(e, level, q) then
+      local cn, sn = e.categoryName or "", e.subcategoryName or ""
+      local cat = cats[cn]
+      if not cat then
+        cat = { name = cn, count = 0, subs = {}, subOrder = {} }
+        cats[cn] = cat
+        order[#order + 1] = cn
+      end
+      cat.count = cat.count + 1
+      if sn ~= "" then
+        if not cat.subs[sn] then cat.subs[sn], cat.subOrder[#cat.subOrder + 1] = 0, sn end
+        cat.subs[sn] = cat.subs[sn] + 1
+      end
+      if (not find.cat or cn == find.cat) and (not find.sub or sn == find.sub) then rows[#rows + 1] = e end
+    end
+  end
+  local kf, desc = FIND_KEY[find.sort] or FIND_KEY.level, find.desc
+  table.sort(rows, function(a, b)
+    local ka, kb2 = kf(a), kf(b)
+    if ka ~= kb2 then
+      if desc then return ka > kb2 end
+      return ka < kb2
+    end
+    if a.level ~= b.level then return a.level < b.level end
+    return a._lname < b._lname
+  end)
+  table.sort(order, function(a, b)
+    if a == "" then return false end
+    if b == "" then return true end
+    return a < b
+  end)
+  -- the picker's entries: every spell, then each category and its subcategories
+  local entries = { { label = "All categories", count = 0 } }
+  local total = 0
+  for _, cn in ipairs(order) do
+    local cat = cats[cn]
+    total = total + cat.count
+    entries[#entries + 1] = { cat = cn, label = cn ~= "" and cn or "Other", count = cat.count }
+    table.sort(cat.subOrder)
+    for _, sn in ipairs(cat.subOrder) do
+      entries[#entries + 1] = { cat = cn, sub = sn, label = "    " .. sn, count = cat.subs[sn] }
+    end
+  end
+  entries[1].count = total
+  c.rows, c.entries = rows, entries
+  return c
+end
+
+local function findCategoryLabel()
+  if not find.cat then return "All" end
+  local label = find.cat ~= "" and find.cat or "Other"
+  return find.sub and (label .. " / " .. find.sub) or label
+end
+
+local function findFiltersOn()
+  return find.search ~= "" or find.cat ~= nil or find.level ~= "all" or find.kind ~= "all" or find.mem ~= "any"
+end
+
+local findFlash = nil -- { text, until, colour }: the Find page's last word
+local function say(text, col) findFlash = { text, ui.GetTime() + 3, col } end
+
+-- Whether a gem that holds a spell takes another (Hailstone's replace_gem_spell); the game memorizes only into an
+-- empty one.
+local function gemTakes(st, g)
+  return (st.gems and (st.gems[g + 1] or -1) == -1) or (API.settings.Option("replace_gem_spell") or 0) ~= 0
+end
+
+local FIND_TILES = { "Mana", "Cast", "Recast", "Range" }
+local findTileValues = {}
+local function findDetails(e, x0, y0, x1, y1, st)
+  T.rect(x0, y0, x1, y1, C.sunken, 1, T.px(14))
+  local px, py = x0 + T.px(18), y0 + T.px(16)
+  local w = x1 - x0 - T.px(36)
+  if not e then
+    T.font(20)
+    T.draw(px, py, "Choose a spell to see its details.", C.dim)
+    T.unfont()
+    return
+  end
+  local is = T.px(64)
+  local tex, u0, v0, u1, v1 = API.spells.Icon(e.icon)
+  if tex then T.icon(tex, u0, v0, u1, v1, px, py, px + is, py + is) end
+  T.font(24)
+  local _, th = ui.CalcTextSize("Ag")
+  T.draw(px + is + T.px(14), py, T.fit(e.name, w - is - T.px(14)), e.beneficial and C.good or C.bad)
+  T.unfont()
+  T.font(18)
+  local _, sh = ui.CalcTextSize("Ag")
+  local sub = "Level " .. e.level .. ((e.skillName and e.skillName ~= "") and ("  -  " .. e.skillName) or "")
+  T.draw(px + is + T.px(14), py + th + T.px(2), T.fit(sub, w - is - T.px(14)), C.dim)
+  local cat = (e.categoryName or "") ~= "" and (e.categoryName .. ((e.subcategoryName or "") ~= "" and (" / " .. e.subcategoryName) or "")) or ""
+  T.draw(px + is + T.px(14), py + th + sh + T.px(4), T.fit(cat, w - is - T.px(14)), C.faint)
+  T.unfont()
+  -- the numbers in tiles
+  local ty = py + math.max(is, th + 2 * sh + T.px(4)) + T.px(14)
+  local v = findTileValues
+  v[1] = (e.mana or 0) > 0 and tostring(e.mana) or ((e.endurance or 0) > 0 and (e.endurance .. " end") or "-")
+  v[2] = seconds(e.castTime)
+  v[3] = (e.recastTime or 0) > 0 and seconds(e.recastTime) or "-"
+  v[4] = (e.range or 0) > 0 and tostring(math.floor(e.range)) or "-"
+  local gap = T.px(8)
+  local tw = (w - 3 * gap) / 4
+  local tileH = T.px(64)
+  for k, label in ipairs(FIND_TILES) do
+    local tx = px + (k - 1) * (tw + gap)
+    T.rect(tx, ty, tx + tw, ty + tileH, C.raised, 1, T.px(8))
+    T.font(15)
+    T.textIn(tx, ty + T.px(4), tx + tw, ty + T.px(26), label, C.faint, 0.5)
+    T.unfont()
+    T.font(20)
+    T.textIn(tx, ty + T.px(26), tx + tw, ty + tileH - T.px(4), v[k], C.text, 0.5)
+    T.unfont()
+  end
+  local dy = ty + tileH + T.px(12)
+  T.font(18)
+  local where = e.gem and ("Memorized in gem " .. (e.gem + 1)) or "Not memorized"
+  if st.swapSlot == e.slot then where = "Picked up to move: X on another spell swaps them" end
+  T.draw(px, dy, T.fit(where, w), st.swapSlot == e.slot and C.gold or (e.gem and C.accent or C.dim))
+  T.unfont()
+  dy = dy + T.px(34)
+  -- the game's spell display text (the right stick scrolls it)
+  local extended = API.settings.Option("show_extended_spell_data")
+  local d = find.details
+  if not d or d.id ~= e.id or d.extended ~= extended then
+    local _, raw = API.spells.Details(e.id)
+    find.details = { id = e.id, extended = extended, text = raw or "" }
+    d = find.details
+  end
+  T.font(18)
+  TB.draw(d.text, px, dy, x1 - T.px(14), y1 - T.px(14), find.info)
+  T.unfont()
+end
+
+-- The Find list's rows (made once: W.list is given the same functions each frame), reading `fv`, filled each frame.
+local fv = {}
+local function findRow(i, rx0, ry0, rx1, ry1)
+  local rows, lvl, st, rowH = fv.rows, fv.lvl, fv.st, fv.rowH
+  local e = rows[i]
+  local dim = e.level > lvl
+  local is = T.px(rowH) - T.px(12)
+  local tex, u0, v0, u1, v1 = API.spells.Icon(e.icon)
+  if tex then T.icon(tex, u0, v0, u1, v1, rx0 + T.px(6), ry0 + T.px(6), rx0 + T.px(6) + is, ry0 + T.px(6) + is, dim and 0.45 or 1) end
+  if st.swapSlot == e.slot then T.outline(rx0, ry0, rx1, ry1, C.gold, 1, T.px(10), T.px(3)) end
+  local w = rx1 - rx0
+  local nx = rx0 + is + T.px(18)
+  T.font(20)
+  T.textIn(nx, ry0, rx0 + w * 0.5, ry1, T.fit(e.name, rx0 + w * 0.5 - nx - T.px(8)), dim and C.faint or C.text, 0)
+  T.unfont()
+  T.font(17)
+  T.textIn(rx0 + w * 0.5, ry0, rx0 + w * 0.6, ry1, "L" .. e.level, dim and C.bad or C.dim, 0)
+  local cost = (e.mana or 0) > 0 and tostring(e.mana) or ((e.endurance or 0) > 0 and (e.endurance .. " end") or "-")
+  T.textIn(rx0 + w * 0.6, ry0, rx0 + w * 0.7, ry1, cost, C.dim, 0)
+  local cat = (e.subcategoryName or "") ~= "" and e.subcategoryName or (e.categoryName or "")
+  T.textIn(rx0 + w * 0.7, ry0, rx1 - T.px(54), ry1, T.fit(cat, rx1 - T.px(54) - rx0 - w * 0.7), C.faint, 0)
+  T.unfont()
+  if e.gem then
+    local bx, byy = rx1 - T.px(30), (ry0 + ry1) / 2
+    ui.DrawCircleFilled(bx, byy, T.px(16), C.accent[1], C.accent[2], C.accent[3], 1)
+    T.font(16)
+    T.textIn(bx - T.px(16), byy - T.px(16), bx + T.px(16), byy + T.px(16), tostring(e.gem + 1), C.onAccent, 0.5)
+    T.unfont()
+  end
+end
+local function findPress(i)
+  local rows = fv.rows
+  local e = rows[i]
+  if not e then return end
+  if e.gem then
+    say(e.name .. " is in gem " .. (e.gem + 1) .. ".", C.dim)
+    return
+  end
+  find.picker, find.gemFor, find.pick.offset, find.pick.focusNext = "gem", e, 0, 1
+end
+
+local function drawFind(x0, y0, x1, y1, wx, wy, st)
+  refreshBook()
+  local c = findRows()
+  -- the filters along the top
+  local n = 8
+  local gap = T.px(10)
+  local fw = (x1 - x0 - (n - 1) * gap) / n
+  local fh = T.px(76)
+  ui.SetCursorPos(x0 - wx, y0 - wy)
+  if find.focusSearch then
+    ui.SetKeyboardFocusHere()
+    pad.showCursor()
+    find.focusSearch = nil
+  end
+  local changed = false
+  if F.button("##fsearch", "Search", find.search ~= "" and find.search or "Any name", fw, fh, find.search ~= "") then
+    kbFor = "search"
+    K.open(kb, "Find a spell by name or category", find.search, 48)
+  end
+  if F.button("##fcat", "Category", findCategoryLabel(), fw, fh, find.cat ~= nil) then
+    find.picker, find.pick.offset, find.pick.focusNext = "cat", 0, 1
+  end
+  if F.button("##flevel", "Level", F.labelOf(FIND_LEVELS, find.level), fw, fh, find.level ~= "all") then
+    find.level, changed = F.nextOf(FIND_LEVELS, find.level), true
+  end
+  if F.button("##fkind", "Kind", F.labelOf(FIND_KINDS, find.kind), fw, fh, find.kind ~= "all") then
+    find.kind, changed = F.nextOf(FIND_KINDS, find.kind), true
+  end
+  if F.button("##fmem", "Gems", F.labelOf(FIND_MEM, find.mem), fw, fh, find.mem ~= "any") then
+    find.mem, changed = F.nextOf(FIND_MEM, find.mem), true
+  end
+  if F.button("##fsort", "Sort", F.labelOf(FIND_SORTS, find.sort), fw, fh) then
+    find.sort, changed = F.nextOf(FIND_SORTS, find.sort), true
+  end
+  if F.button("##forder", "Order", find.desc and "Descending" or "Ascending", fw, fh) then
+    find.desc, changed = not find.desc, true
+  end
+  if F.button("##fclear", "Clear", findFiltersOn() and "Every filter" or "None on", fw, fh) and findFiltersOn() then
+    find.search, find.cat, find.sub, find.level, find.kind, find.mem = "", nil, nil, "all", "all", "any"
+    changed = true
+  end
+  if changed then
+    find.list.offset = 0
+    c = findRows()
+  end
+  local ly = y0 + fh + T.px(16)
+  local listW = (x1 - x0) * 0.6
+  local rowH = 60
+  local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(rowH) + T.px(10))))
+  ui.SetCursorPos(x0 - wx, ly - wy)
+  local focused = nil
+  if find.picker == "cat" then
+    local entries = c.entries
+    W.list("findcat", find.pick, #entries, visible, rowH, listW, function(i, rx0, ry0, rx1, ry1)
+      local en = entries[i]
+      local on = en.cat == find.cat and en.sub == find.sub
+      T.font(20)
+      T.textIn(rx0 + T.px(18), ry0, rx1 - T.px(100), ry1, T.fit(en.label, rx1 - rx0 - T.px(120)), on and C.accent or C.text, 0)
+      T.textIn(rx1 - T.px(100), ry0, rx1 - T.px(18), ry1, tostring(en.count), on and C.accent or C.dim, 1)
+      T.unfont()
+    end, function(i)
+      local en = entries[i]
+      find.cat, find.sub, find.picker = en.cat, en.sub, nil
+      find.list.offset, find.list.focusNext = 0, 1
+    end)
+  elseif find.picker == "gem" and find.gemFor then
+    local e = find.gemFor
+    local usable = math.min(st.usableGems or 8, SLOTS)
+    T.font(22)
+    T.draw(x0, ly, T.fit("Memorize " .. e.name .. " into", listW), C.text)
+    T.unfont()
+    ui.SetCursorPos(x0 - wx, ly + T.px(40) - wy)
+    W.list("findgem", find.pick, usable, math.max(1, math.min(usable, visible - 1)), rowH, listW,
+      function(i, rx0, ry0, rx1, ry1)
+        local g = i - 1
+        local cur = st.gems and st.gems[i] or -1
+        local ok = gemTakes(st, g)
+        T.font(20)
+        T.textIn(rx0 + T.px(18), ry0, rx0 + T.px(130), ry1, "Gem " .. i, ok and C.text or C.faint, 0)
+        local what = cur ~= -1 and cur ~= 0 and spellName(cur) or "(empty)"
+        T.textIn(rx0 + T.px(140), ry0, rx1 - T.px(18), ry1, T.fit(what, rx1 - rx0 - T.px(160)), ok and C.dim or C.faint, 0)
+        T.unfont()
+      end, function(i)
+        local g = i - 1
+        if not gemTakes(st, g) then
+          say("Gem " .. i .. " holds a spell: forget it first (X on the gem in the book).", C.bad)
+          return
+        end
+        API.spells.BookMemorize(e.slot, g)
+        say("Memorizing " .. e.name .. " into gem " .. i, C.good)
+        find.picker, find.gemFor = nil, nil
+        find.list.focusNext = 1
+        bookRead = -1
+      end)
+  else
+    local rows = c.rows
+    if #rows == 0 then
+      T.font(20)
+      T.draw(x0, ly + T.px(10), #book == 0 and "Your spell book is empty." or "No spells match. Clear shows them all.", C.dim)
+      T.unfont()
+      ui.Dummy(1, 1)
+    end
+    find.list.shown = visible
+    local lvl = c.myLevel
+    fv.rows, fv.lvl, fv.st, fv.rowH = rows, lvl, st, rowH
+    focused = W.list("findspells", find.list, #rows, visible, rowH, listW, findRow, findPress)
+    local e = focused and rows[focused]
+    if e then
+      find.list.selected = focused
+      if W.pressed("y") then API.spells.Show(e.id) end
+      if W.pressed("x") then
+        API.spells.BookSwap(e.slot)
+        bookRead = -1
+      end
+    end
+    find.focused = e
+  end
+  -- the focused spell, at the right
+  local rx0 = x0 + listW + T.px(24)
+  local e = (find.picker == "gem" and find.gemFor) or (not find.picker and find.focused) or nil
+  local noteH = T.px(40)
+  findDetails(e, rx0, y0 + fh + T.px(16), x1, y1 - noteH, st)
+  -- a word: what was just done, or why nothing will be
+  local note, col = nil, C.dim
+  if findFlash and ui.GetTime() < findFlash[2] then note, col = findFlash[1], findFlash[3] or C.good
+  elseif not st.sittingOrMounted then note = "Sit down to memorize spells or move them in the book."
+  else note = string.format("%d of %d spells shown", #c.rows, #book) end
+  T.font(18)
+  T.textIn(rx0, y1 - noteH, x1, y1, T.fit(note, x1 - rx0), col, 0)
+  T.unfont()
+  if W.pressed("lt") then view = "book" end
+end
+
+-- Y: Spell Info for the gem's spell (hs.SpellBookState's gems, -1 for an empty gem) or the page slot's (the book
+-- shows slots (left page - 1) * 8 + 0..15; hs.SpellBook gives each slot's spell). Read only on the press.
+local function gemInfoShown(g)
+  local st = API.spells.BookState()
+  local id = st and st.gems and st.gems[g + 1]
+  if id and id ~= -1 and id ~= 0 then API.spells.Show(id) end
+end
+local function bookInfoShown(m)
+  local left = tonumber(API.windows.Text(BOOK, "SBW_LeftPageNum") or "")
+  if not left then return end
+  local slot = (left - 1) * 8 + m
+  for _, e in ipairs(API.spells.Book() or {}) do
+    if e.slot == slot then
+      API.spells.Show(e.id)
+      return
+    end
+  end
+end
+
 local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
+  bookFocus = nil
   -- the gems on the left, two columns of six
   local gsize, ggap = T.px(76), T.px(12)
   T.heading("Gems")
@@ -537,6 +963,7 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
     if focused then
       T.focusRing(gx0, gy0, gx0 + gsize, gy0 + gsize, T.px(10))
       if W.pressed("x") then API.spells.GemClick("CSPW_Spell" .. g, "right") end
+      if W.pressed("y") then gemInfoShown(g) end
       if col == 1 and W.pressed("right") then jump = { spell = row } end
     end
     if clicked then API.spells.GemClick("CSPW_Spell" .. g, "left") end
@@ -554,7 +981,9 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
     T.bar(x0, by, gx1, by + T.px(28), frac, C.cast, scribing and "Scribing" or "Memorizing")
     T.unfont()
   end
-  -- the two pages: eight spells each
+  -- the two pages: eight spells each (the left page's first book slot: (left page - 1) * 8)
+  local left = tonumber(API.windows.Text(BOOK, "SBW_LeftPageNum") or "")
+  local swapSlot = (API.spells.BookState() or {}).swapSlot
   local px0 = gx1 + T.px(40)
   local pageW = (x1 - px0 - T.px(30)) / 2
   local rowH = (y1 - y0 - T.px(10)) / 8 - T.px(10)
@@ -576,11 +1005,18 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
       local is = rowH - T.px(12)
       if type(tex) == "userdata" then T.icon(tex, u0, v0, u1, v1, rx0 + T.px(6), ry0 + T.px(6), rx0 + T.px(6) + is, ry0 + T.px(6) + is) end
       T.textIn(rx0 + is + T.px(20), ry0, rx1 - T.px(10), ry1, name ~= "" and T.fit(name, pageW - is - T.px(30)) or "", C.text, 0)
+      local slot = left and (left - 1) * 8 + m
+      if slot and swapSlot == slot then T.outline(rx0, ry0, rx1, ry1, C.gold, 1, T.px(10), T.px(3)) end
       if focused then
         T.focusRing(rx0, ry0, rx1, ry1, T.px(10))
         if page == 0 and W.pressed("left") then jump = { gem = 6 + math.min(i, 5) } end
         if page == 0 and W.pressed("right") then jump = { spell = m + 8 } end
         if page == 1 and W.pressed("left") then jump = { spell = m - 8 } end
+        if W.pressed("y") and name ~= "" then bookInfoShown(m) end
+        -- X: the stock book's right click (hs.SpellBookSwap): picks the spell up to move, and X on another slot
+        -- (an empty one too) swaps the two; on the same one, puts it back
+        if W.pressed("x") and slot and (name ~= "" or swapSlot) then API.spells.BookSwap(slot) end
+        bookFocus = { name = name, slot = slot }
       end
       if clicked and name ~= "" then API.windows.ClickChild(BOOK, "SBW_Spell" .. m, "left") end
     end
@@ -596,9 +1032,15 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
     T.draw(x0, ty + lh, T.fit(holding.spell, px0 - x0 - T.px(10)), C.text)
     T.unfont()
   end
-  if W.pressed("y") then
+  if W.pressed("rt") then
     view = "sets"
     jump = { new = 1 }
+  end
+  if W.pressed("lt") then
+    view = "find"
+    find.list.focusNext, find.picker = 1, nil
+    refreshBook(true)
+    if #findRows().rows == 0 then find.focusSearch = true end
   end
 end
 
@@ -610,22 +1052,28 @@ local function forCharacter()
   if who == edWho then return end
   edWho = who
   ed, view, state.confirm, flash, jump, edPage = nil, "book", nil, nil, nil, 0
-  kb = K.new()
+  kb, kbFor, find, findFlash, bookFocus = K.new(), nil, newFind(), nil, nil
   book, byId, bookRead = {}, {}, -1
 end
+
+-- (made once: the window's options and the Find page's hints are filled in, not made, each frame)
+local BOOK_OPTS = { w = 1500, h = 900 }
+local FIND_HINTS_CAT = { { "a", "Choose" }, { "b", "Back" } }
+local FIND_HINTS_GEM = { { "a", "Memorize here" }, { "b", "Back" } }
+local FIND_HINTS = { { "a", "Memorize" }, { "x", "Move" }, { "y", "Spell info" }, { "lt", "Spell book" }, { "b", "Back" } }
 
 ui.window("Spell Book", function()
   forCharacter()
   if not W.shown(BOOK) then return end
   -- shown again: back at the pages, unless a set was being edited
   local frame = ui.GetFrameCount()
-  if frame - lastDrawn > 1 and view == "sets" then view = "book" end
+  if frame - lastDrawn > 1 and (view == "sets" or view == "find") then view = "book" end
   lastDrawn = frame
-  -- testing: test.book.view=book|sets|edit<set number>|editnew in ui/settings/gamepad.txt
+  -- testing: test.book.view=book|sets|find|edit<set number>|editnew in ui/settings/gamepad.txt
   local tv = ui.GetSetting("test.book.view")
   if tv and tv ~= testView then
     testView = tv
-    if tv == "book" or tv == "sets" then
+    if tv == "book" or tv == "sets" or tv == "find" then
       view = tv
     elseif tv:match("^edit") then
       local n = tonumber(tv:match("%d+"))
@@ -635,15 +1083,30 @@ ui.window("Spell Book", function()
   if view == "edit" and not ed then view = "sets" end
   local holding = API.cursor.Attachment and API.cursor.Attachment()
   local holdingSpell = holding and holding.spell ~= nil
+  local st = API.spells.BookState() or {}
   local title, subtitle, hints
   if view == "book" then
     title = "Spell Book"
     subtitle = "Pages " .. (API.windows.Text(BOOK, "SBW_LeftPageNum") or "") .. " - " .. (API.windows.Text(BOOK, "SBW_RightPageNum") or "")
-    hints = { { "a", holdingSpell and "Memorize here" or "Take spell" }, { "x", "Forget" }, { "lb", "Page" },
-      { "rb", "Page" }, { "y", "Spell sets" }, { "b", "Close" } }
+    local x = "Forget"
+    if bookFocus then x = st.swapSlot and (st.swapSlot == bookFocus.slot and "Put back" or "Move here") or "Move" end
+    hints = { { "a", holdingSpell and "Memorize here" or "Take spell" }, { "x", x }, { "y", "Spell info" },
+      { "lb", "Page" }, { "rb", "Page" }, { "lt", "Find" }, { "rt", "Spell sets" }, { "b", "Close" } }
+  elseif view == "find" then
+    title, subtitle = "Find Spells", "Every spell in your book: search, filter, memorize, move"
+    if find.picker == "cat" then
+      hints = FIND_HINTS_CAT
+    elseif find.picker == "gem" then
+      hints = FIND_HINTS_GEM
+    else
+      local x = "Move"
+      if st.swapSlot then x = (find.focused and find.focused.slot == st.swapSlot) and "Put back" or "Move here" end
+      FIND_HINTS[2][2] = x
+      hints = FIND_HINTS
+    end
   elseif view == "sets" then
     title, subtitle = "Spell Sets", "Load a set onto your gems, or edit one without memorizing it"
-    hints = { { "a", "Load" }, { "x", "Edit" }, { "y", "Spell book" }, { "b", "Back" } }
+    hints = { { "a", "Load" }, { "x", "Edit" }, { "rt", "Spell book" }, { "b", "Back" } }
   else
     refreshBook()
     title = ed.n and "Edit Spell Set" or "New Spell Set"
@@ -653,7 +1116,9 @@ ui.window("Spell Book", function()
       { "y", "Save" }, { "b", busy and "Cancel" or "Back" } }
   end
   if kb.open then hints = K.HINTS end
-  if W.begin("Spell Book", { w = 1500, h = 900, title = title, subtitle = subtitle, hints = hints }) then
+  local opts = BOOK_OPTS
+  opts.title, opts.subtitle, opts.hints = title, subtitle, hints
+  if W.begin("Spell Book", opts) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     if state.confirm then
@@ -661,13 +1126,26 @@ ui.window("Spell Book", function()
     elseif kb.open then
       local w = math.min(x1 - x0, T.px(900))
       local r = K.draw(kb, pad, x0 + (x1 - x0 - w) / 2, y0 + T.px(40), w)
-      if r == "ok" and ed then ed.name = T.cutBytes(kb.text, 24) end
-      if r then jump = { slot = 1 } end
-      if r == "cancel" and ed and ed.n == nil and trim(ed.name) == "" and not dirty() then ed, view = nil, "sets" end
+      if kbFor == "search" then
+        if r == "ok" then
+          find.search = F.trim(kb.text)
+          find.list.offset = 0
+        end
+        if r then
+          kbFor = nil
+          find.focusSearch = true
+        end
+      else
+        if r == "ok" and ed then ed.name = T.cutBytes(kb.text, 24) end
+        if r then jump = { slot = 1 } end
+        if r == "cancel" and ed and ed.n == nil and trim(ed.name) == "" and not dirty() then ed, view = nil, "sets" end
+      end
     elseif view == "book" then
       drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
     elseif view == "sets" then
       drawSets(x0, y0, x1, y1, wx, wy)
+    elseif view == "find" then
+      drawFind(x0, y0, x1, y1, wx, wy, st)
     elseif ed then
       drawEditor(x0, y0, x1, y1, wx, wy)
     end
@@ -683,6 +1161,9 @@ ui.window("Spell Book", function()
         ed, view = nil, "sets"
         jump = { new = 1 }
       end
+    elseif view == "find" and find.picker then
+      find.picker, find.gemFor = nil, nil
+      find.list.focusNext = 1
     elseif view ~= "book" then
       view = "book"
     else

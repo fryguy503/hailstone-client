@@ -99,6 +99,11 @@ struct AddonOffer {
     std::vector<AddonOfferNeed> needs; // its requires and wants
     std::string needed_by;     // opened because this add-on, just installed, needs or wants it ("" the player's own)
     bool for_server = false;   // needed_by is a server of the server index that requires it (inspect_for)
+    std::optional<AddonExpect> expect; // the add-on index's name and key it is held to (a suggestion, a dependency)
+    // A hosted add-on whose host is not installed, too old or without its slot, where the host's card can be had and
+    // was not offered in this chain yet: install_offer opens the host's card, then this one again (after_host).
+    std::optional<AddonOfferNeed> host_first;
+    bool after_host = false;   // opened again after its host's card: still the chain it began
 };
 
 enum class AddonState : std::uint8_t {
@@ -285,7 +290,10 @@ private:
     int check_one(const InstalledAddon& a, const std::optional<Approval>& approved);
     void reload_rows();
     void inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by,
-                      bool for_server = false);
+                      bool for_server = false, bool after_host = false);
+    // The add-ons downloaded and not yet installed (staged_, and those install_ready is installing): a hosted add-on's
+    // host may be one. Takes mutex_.
+    std::vector<InstalledAddon> staged_addons() const;
     // The offer's needs against what is installed, being installed or put in by hand, and where each can be found.
     std::vector<AddonOfferNeed> offer_needs(const AddonManifest& m);
     // Opens the next dependency's card waiting (false: none; the chain's errors are said then).
@@ -294,6 +302,7 @@ private:
         std::string needed_by, name, link;
         std::optional<AddonExpect> expect;
         bool for_server = false;
+        bool after_host = false; // a hosted add-on's card again, after its host's (AddonOffer::after_host)
     };
 
     AddonsEnv env_;
@@ -307,6 +316,7 @@ private:
     std::map<std::string, ServerManagementAddonTlos, std::less<>> tlo_reviews_;
     std::atomic<std::uint32_t> changes_{0};
     std::vector<Staged> staged_;
+    std::vector<InstalledAddon> installing_; // staged_ taken by install_ready, until each is installed (or not)
     // Lower-case names of the add-ons removed this run: a check that read installed.txt before the removal does not
     // bring them back. A new install of the same name (install_offer) takes its name out.
     std::set<std::string> removed_;

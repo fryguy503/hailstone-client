@@ -137,6 +137,7 @@ Each fix left behaviour unchanged; they explain rules in AGENTS.md.
 | MSVC under Wine (the release containers) | Now and then a large build stops with an internal compiler error (C1001, in `p0io.c`) and LNK1104 on an object, at a different file each time; the same build carried on passes | not a client fault; it came with 20 jobs, not with build.sh's default 8, and still comes at 8 (LNK1104 on 2026-12-06, on objects an earlier run built). `tools/docker/msvc_launcher.sh`, which runs every compile, link and static library (`msvc_lib.sh`) of `msvc_build.sh`, runs a command that stopped so up to 3 times in all; `tools/nightly.sh` also builds Windows with 8 and tries a failed package build once more |
 | MSVC under Wine | Now and then a compile stops with C1083, "Cannot open include file", on a header that is there (`game/swept_sphere.h`, `nav/nav_control.h`), a different one each time; the same build carried on passes | Wine bug [55200](https://bugs.winehq.org/show_bug.cgi?id=55200): cl.exe can miss a header in a folder named `-I/path` but not `-Iz:/path`. msvc-wine's wrapper writes `z:` into the command line only; `tools/docker/msvc_launcher.sh`, the compiler launcher `msvc_build.sh` sets, writes it into the response files too. It came again on an STL header (`format`, 2026-12-06), which cl.exe finds through `INCLUDE`, already `z:` paths, so `z:` is not the whole story: the launcher also runs a compile that stopped with C1083 up to 3 times in all |
 | MSVC under Wine (the release containers) | Once, compiles hung for good: the 2026-12-02 nightly waited 40 hours on three cl.exe, and the next night's never started | not a client fault. `msvc_build.sh` stops a build still going after `BUILD_TIMEOUT` (default 2h; a clean build takes 10 to 25 minutes); its container goes with it, and the nightly tries once more |
+| The release containers (`tools/docker/build.sh`) | The image build reinstalls Wine although nothing in its Dockerfiles changed, and fails when Ubuntu's snapshot server is down (502/503 on `snapshot.ubuntu.com`; the 2026-12-10 nightly, twice) | Docker's build cache had dropped the Wine layer, so the build had to fetch the packages again; the image itself was still there. A good image build stamps the image's ID and a hash of both Dockerfiles in `.docker/images/<service>`; `build.sh` builds an image only when it is missing or its stamp no longer matches (a Dockerfile changed; `REBUILD_IMAGES=1` builds anyway), so a night needs no packages from the network. When such a build fails, an image whose stamp still matches is used, and it says so |
 | MSVC under Wine | 33 shared-cache, mapped-archive and animation tests: the cache never mapped (note 4) | `platform/shared_file.cpp` accepts a LocalSystem entry beside the user's (note 4) |
 | Linux, Windows | CI set-up only (SDL3 dev packages; the glslang asset name and executable name) | see the workflow |
 
@@ -478,6 +479,9 @@ tools/docker/build.sh all            # the three; --no-test after the platform s
 
 - The images are tagged `hailstone-compose-linux:24.04` (`-arm64`) and `hailstone-compose-msvc:24.04`, apart from
   the ones built by hand above.
+- An image is built only when it is missing or a Dockerfile changed since it was built (its stamp,
+  `.docker/images/<service>`), so a run needs nothing from Ubuntu's servers. `REBUILD_IMAGES=1` builds it anyway; a
+  newer apt snapshot (`APT_SNAPSHOT` in `linux.Dockerfile`) is a Dockerfile change, so it rebuilds both.
 - The Linux image has ccache, kept per platform in `.docker/ccache/<platform>` (ignored by git).
 - The MSVC image adds `wine32`. Without it `wineboot` can stop before Wine has a `TEMP` folder, and `cl` fails with
   D8037.
@@ -509,11 +513,13 @@ needs git, rsync and rootless podman, nothing else.
 #### Windows and other platforms
 
 - Windows uses an existing msvc-wine install, read-only: `MSVC_DIR`. By default that is `~/opt/msvc` when it has
-  `bin/x64/cl` (the install above), else `.docker/msvc`.
+  `bin/x64/cl` (the install above), else `.docker/msvc`, or `~/opt/msvc` when the checkout cannot hold symlinks (a
+  network share, such as a CIFS folder shared with Windows): MSVC's unpack is full of them.
   - With none there, `MSVC_ACCEPT_LICENSE=1` accepts Microsoft's license and downloads one into `MSVC_DIR`
     (`tools/docker/msvc_setup.sh`: msvc-wine pinned to a commit, MSVC to 17.14 and the SDK to 10.0.26100, as the
     release install has them). Without it the script stops.
-  - Wine's home is `.docker/wine-home`, one per checkout.
+  - Wine's home (`WINE_HOME`) is `.docker/wine-home`, one per checkout. When the checkout cannot hold symlinks it is
+    a folder of that checkout's own under `~/.cache/hailstone/wine-home/`.
 - The Windows tests run under Wine with Microsoft's runtime DLLs copied beside them. They leave out the cases that
   fail only under Wine:
   - the browser tests (Chromium does not run under Wine);

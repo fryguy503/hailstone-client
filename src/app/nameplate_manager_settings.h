@@ -74,16 +74,22 @@ public:
     bool save_profile(std::string_view name, std::string_view text);
     bool rename_profile(std::string_view name, std::string_view replacement);
     bool delete_profile(std::string_view name);
+    // The layout picker checks for a source file without decoding it. Copy validates it before saving.
+    bool has_saved_layout(const std::filesystem::path& character_dir) const;
+    bool copy_from(const std::filesystem::path& character_dir);
 
 private:
     SettingsData data_;
     std::string text_ = data_.settings.export_text();
     std::filesystem::path file_;
+    std::filesystem::path legacy_lua_;
     std::future<SettingsData> loading_;
     std::uint64_t revision_ = 1;
     bool enabled_ = false;
 
-    bool save(SettingsData data);
+    bool is_other_character(const std::filesystem::path& character_dir) const;
+    std::filesystem::path legacy_copy_source(const std::filesystem::path& character_dir) const;
+    bool save(SettingsData data, bool replace_pending_load = false);
 };
 
 } // namespace hailstone::app::nameplates

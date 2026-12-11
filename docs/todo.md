@@ -354,6 +354,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Use the gamepad action with a physical controller.
 - [x] **Stock achievements:** bounded compressed catalog, primary state and counters, categories/search/status filters, linked details, nearby-player comparisons, reward views and refresh, both UI packs. Live use reported generally working (2026-11-12); targeted acceptance below.
 - [x] **Achievement browser usability:** collapsible categories with deduplicated totals, compact rows, inline objectives and reward actions, responsive layouts in both packs. No request runs from filtering or drawing.
+- [x] **Achievement tracking:** pin your own achievements in the floating Objectives panel in both packs; reads known progress and retires pins on confirmed completion.
 - [x] **Catalog reloads keep the decoding schema of in-flight comparison/link requests.** Valid retired replies drain without updating newer views; malformed replies and timeouts keep their guards.
 - [x] Reward-window presentation: numbered choices with measured long-name captions, full item details and tile/name inspection, prominent claim/confirmation controls, separate maintenance actions in both packs.
 - [x] **Stock XML category badges:** base/hover/selected variants, native aspect, right-aligned counts; missing art keeps the category name. Reward selection uses full-card choices, grant summaries and a fixed claim/confirmation footer in both packs.
@@ -515,6 +516,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] UseLuclinElementals off: whether the original also skips those archives when `GlobalLoad.txt` names them (docs/unknowns.md); they still load here.
 - [ ] **Hero's forge pieces without bones on Luclin models.** Bracers' UVs land on the mail fill; gloves beside the hands. Needs the DLL's rigid attach traced (ChangeBoneAttachment @0x10042c60).
 - [x] Head items: the head's armour colour on helms (110650f); "keep head" has no effect in the original; the Velious helms beyond the table don't exist in the RoF2 files.
+- [ ] **Animation packs** (docs/research/animation-packs.md): pack-supplied clips replacing a model's own or borrowed ones, stacked with precedence; the Luclin Dark Elf's model-only archives (globaldam/globaldaf_chr hold no clips; their whole set is borrowed from the wood-elf donor, and gating that donor off leaves a T-pose) are the first case. Not built.
 Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-feel pass, not ports (user, 2026-10-29: "make it look good"). Branches: `look-atmosphere` and `look-surfaces`.
 
 - [x] Fog and haze: eased between places, the sky's colour, a storm band, lightning (e069ae2). The original's area fog has no data in either install.
@@ -601,7 +603,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **The login screen's corner:** this build, whether it is up to date, What's new (this version's part of the shipped CHANGELOG.md) and the GitHub page, in both packs and the client's own. Open: seen with a real update check.
 - [x] **The login screen laid out again** (both packs): characters first, the account form a click away, a top bar (Modern) or pages (Gamepad) for the servers, settings, box set and add-ons, a first-start setup (`login.first_login_done`), and each error's fix beside it (`status.kind`). Unit and UI pack tests, screenshots in the dev client. Open: a live login and box set against the test server with the new screens; a first start from a truly fresh install; the client's own ImGui screen (`ui/dev_screens.cpp`) keeps its old layout.
 - [x] **Box sets for big boxes** (both packs): named sets per server (`boxsets.ini`), start spacing (a fixed delay, or wait until fewer than N load), grid arranging, background frame rate, relaunch after a crash, retries on connect errors, a launch view (`hs.BoxLaunch`, BoxLaunchWnd), tags, bulk edits, export / import, one password for several accounts, and copying a character's settings to others with Undo (`core/character_copy.h`). Unit, Lua bridge and UI pack tests. Live on the stock PEQ test server: a three-account set with an 8-second delay and the grid (two characters reached the world, a characterless account stopped at character select, `quit` through the command file closed a window). Again live: Copy settings from Hailtest to Hsprobe (files, backup and Hsprobe's layout in the world) and Undo after a restart (Hsprobe's files back byte for byte); Wait until ready with one loading at a time; a window killed with SIGSEGV started again and re-entered the world; `focus` taken; Close all camping every window.
-  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the gamepad pack has no copy settings, tags or import / export; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
+  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the gamepad pack makes, copies and deletes sets and edits their accounts and options but has no copy settings, tags, import / export or one password for several accounts; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
 - [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
@@ -707,46 +709,59 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 Measured against MacroQuest's emulator branch (`src/main/datatypes/`, `MQDataAPI.cpp`) for the RoF2 build: its member lists per type against `mq/tlo.cpp` and `mq/tlo_game.cpp`. Each item follows MQ's member names and NULL rules, with unit tests; check MQ's getter before guessing a value, and add a row to docs/unknowns.md where it cannot be confirmed.
 
-Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount` / `Illusion` / `Familiar` / `TeleportationItem` / `ActivatedItem` / `EquipmentItem`, `TradeskillDepot`), members it answers NULL for in that build (leadership experience pieces, personas, subscription, most post-RoF2 alt currencies), and MQ's own internals (`AutoLogin`, `FrameLimiter`, `MacroQuest.Parser` / `MQ2DataError` / `SyntaxError`).
+Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount` / `Illusion` / `Familiar` / `TeleportationItem` / `ActivatedItem` / `EquipmentItem`, `TradeskillDepot`), members it answers NULL for in that build (leadership experience pieces, personas, subscription, most post-RoF2 alt currencies), and MQ's own internals (`MacroQuest.Parser` / `MQ2DataError` / `SyntaxError`).
+
+Not ported, by decision:
+- The macro engine's TLOs: `Macro`, `Defined`, `SubDefined`, `Alias`, `Type` (and MQ's `timer` type with them).
+- `AutoLogin` and `FrameLimiter`.
+- Probably not, unless a script gives a good reason: `Alert` (`alert`, `alertlist`), `LastSpawn`, `NamingSpawn`.
+
+**First, in this order** (what rgmercs, a large MQ Lua script, reads and Hailstone lacks; calls / files in its tree):
+1. [x] `MacroQuest.BuildName` (`Emu`), the `Lua` TLO (`Script[name]`, `Dir`; no process ids or kept return values), `Nav` (MQ2Nav registers both names). Unit tests only.
+2. [x] Spell ranks and effects: `Rank`, `RankName`, `BaseName`, `Trigger`, `AutoCast`, `Stacks` / `NewStacks` / `StacksPet`, `HasSPA`, `NumEffects`, `Attrib`, `Base2`, `Max`, `Calc`, `Extra`, the reagents, `SpellGroup`. Unit tests only.
+3. [x] `FindBuff` on `Me`, `Target`, `Pet` and spawns, with MQ's buff search (`mq/buff_search.h`). Unit tests only.
+4. [x] Actions: `auratype.Remove`, `buff.Remove`, `Me.Stand` / `Sit` / `StopCast` / `Dismount`, `Spawn.DoTarget` / `DoFace`. Unit tests with a stand-in runner; not tried in game.
+5. [x] State, done (unit tests only): `Me.HaveExpansion`, `Target.AggroHolder` (the target's current target, from the aggro meter), `Me.Haste`, `raid.MainAssist`, a song's `ID` numbered in the song window, `LocYXZ` / `MQLoc` / `EQLoc`, `PlayerState`, `Me.BlockedBuff` / `BlockedPetBuff`, `AbilityTimerTotal`, `GroupAssistTarget` / `RaidAssistTarget` / `GroupMarkNPC` / `RaidMarkNPC`, `xtarget.TargetType`, `Beneficial` and the buff shortcuts on `Me` and `Target`. What is left of it is in the lists below.
+6. [x] `Me.Skill`, the `Skill` TLO, `CursorAttachment` (unit tests with a stand-in hook; not tried in game), and the common `item` stats (unit tests only). What is left of it is in the lists below.
+
+The lists below name only what is still missing (checked against the registered members 2026-12-08).
+
+**Open questions from the work above:**
+- [ ] `Hovering`, `HeadWet`, `AARank`, `Animation`, `FloorZ`, `CanEngage`, `Fleeing`: their data is not decoded, or MQ's test is not read yet.
+- [ ] `Me.SkillBase` and `Me.SkillCap`: which of the client's functions MQ's `GetBaseSkill` and `GetPcSkillLimit` are in RoF2 is not settled.
+- [ ] `Me.XTarget[n]` is NULL for an empty slot, where MQ gives an xtarget, so its `TargetType` cannot be read there.
+- [ ] `Me.Zoning`: MQ's read has a side effect.
 
 **Small, self-contained members:**
-- [ ] `xtarget.TargetType` (the slot's kind: auto hater, target of target, group member ...).
-- [ ] `Me.TotalCounters` and `Me.CountersPoison` / `CountersDisease` / `CountersCurse` / `CountersCorruption`, and the same on `buff` (the numbers `Debuff` already has).
-- [ ] `Target.Beneficial` and `Me.Beneficial` (the first beneficial buff), `Target.AggroHolder`.
-- [ ] The buff shortcuts on `character` and `target`: `Haste`/`Hasted`, `Aego`, `Skin`, `Clarity`, `Regen`, `Focus`, `Symbol`, `Brells`, `SV`, `SE`, `HybridHP`, `Growth`, `Shining`, `Pred`, `Strength`, `DSed`, `RevDSed`, `Tashed`, `Maloed`, `Crippled`, `Dotted` (MQ matches them by spell effect and name; read its getters first).
+- [ ] The spell counters on `buff`: `TotalCounters`, `CountersPoison` / `CountersDisease` / `CountersCurse` / `CountersCorruption` (`Me`'s are done).
 - [ ] `class`: `CanCast`, `PureCaster`, `PetClass`, `HealerType`, `ClericType`, `DruidType`, `ShamanType`, `NecromancerType`, `MercType`.
 - [ ] `time`: `Format`, `Hour12`, `Time12`, `Millisecond`, `MillisecondsSinceEpoch`, `MillisecondsSinceMidnight`; `timestamp`: `Days`, `TimeDHM`, `Float`.
 - [ ] `altability`: `ShortName`, `ShortName2`, `Category`, `Index`, `NextIndex`, `CanTrain`, `PointsSpent`, `MyReuseTime`, `AARankRequired`, `RequiresAbility`, `RequiresAbilityPoints`, `Expansion`, `Flags`.
-- [ ] `raid`: `MainAssist`, `MasterLooter`, `Looter`, `Looters`, `MarkNPC`, `Invited`.
-- [ ] `mercenary`: `Stance`, `AAPoints`. `pet`: `Stance`, `Taunt`, `Hold`, `GHold`, `SpellHold`, `ProcHold`, `Stop`, `ReGroup`, `Resume`, `Focus`, `FindBuff`.
-- [ ] `switch`: `Toggle`, `Use`, `LineOfSight`, `DefaultHeading`, `Target`. `zone.ZoneFlags`, `plugin.Version`, `auratype.Remove`, `bandolier.Activate`, `augtype.Infusable` / `Solvent`.
+- [ ] `raid`: `MasterLooter`, `Looter`, `Looters`, `MarkNPC`, `Invited`.
+- [ ] `mercenary`: `Stance`, `AAPoints`. `pet`: `Stance`, `Taunt`, `Hold`, `GHold`, `SpellHold`, `ProcHold`, `Stop`, `ReGroup`, `Resume`, `Focus`.
+- [ ] `switch`: `Toggle`, `Use`, `LineOfSight`, `DefaultHeading`, `Target`. `zone.ZoneFlags`, `plugin.Version`, `bandolier.Activate`, `augtype.Infusable` / `Solvent`.
 - [ ] `merchant`: `Buy`, `Sell`, `SelectItem`, `SelectedItem`, `OpenWindow`, `CloseWindow`, `Full`.
 
 **Larger member sets on existing types:**
-- [ ] **`item` stats** (32 of MQ's 169): `AC`, `HP`, `Mana`, `Endurance`, `Damage`, `Delay`, `ItemDelay`, the stats and `Heroic*`, the resists and `HeroicSv*`, `Haste`, `Attack`, `Accuracy`, `Avoidance`, the regens, `SpellShield`, `DamShield`, `Shielding`, `StrikeThrough`, `StunResist`, `CombatEffects`, `DoTShielding`, `HealAmount`, `SpellDamage`, `Clairvoyance`, `BaneDMG`, `DMGBonus`, `Range`, `Size`, `SizeCapacity`, `Light`.
-- [ ] **`item` restrictions and slots:** `Class`/`Classes`, `Race`/`Races`, `Deity`/`Deities`, `RequiredLevel`, `RecommendedLevel`, `Level`, `CanUse`, `WornSlots`, `InvSlot`, `AugSlot1`..`AugSlot6`, `AugType`, `AugRestrictions`, `FirstFreeSlot`, `SlotsUsedByItem`, `SellPrice`, `BuyPrice`, `MerchQuantity`, flags (`Artifact`, `Summoned`, `Quest`, `Expendable`, `Attuneable`, `Heirloom`, `Collectible`, `NoDestroy`, `Combinable`), `LoreText`, `IDFile`, `Inspect`.
-- [ ] **MQ's `itemspell` type** and `item.Clicky` / `Proc` / `Focus` / `Focus2` / `Worn` / `Scroll` / `Familiar` / `Illusion` / `Mount` returning it (`Spell`, `SpellID`, `CastTime`, `EffectType`, `RequiredLevel`, `ProcRate`, `MaxCharges`, `TimerID`, `RecastType`); settles the `Item.Spell` order row in docs/unknowns.md.
-- [ ] **`character` stats:** `STR`..`CHA`, `Base*`, `Heroic*Bonus`, `sv*` saves, `HPBonus`, `ManaBonus`, `EnduranceBonus`, the `*Regen` and `*RegenBonus`, `AttackBonus`, `AttackSpeed`, `AccuracyBonus`, `AvoidanceBonus`, `ShieldingBonus`, `StrikeThroughBonus`, `StunResistBonus`, `DoTShieldBonus`, `DamageShieldBonus`, `HealAmountBonus`, `ClairvoyanceBonus`, `CombatEffectsBonus`, `CurrentWeight`.
-- [ ] **`character` skills and state:** `Skill`, `SkillBase`, `SkillCap`, `Language`, `LanguageSkill`, `BoundLocation`, `ZoneBound*`, `AirSupply`/`MaxAirSupply`/`PctAirSupply`, `Drunk`, `Zoning`, `LastZoned`, `InInstance`, `Running`, `XTHaterCount`, `XTAggroCount`, `SecondaryAggroPlayer`, `AggroLock`, `BardSongPlaying`, `SpellInCooldown`, `RangedReady`, `AltTimerReady`, `AmIGroupLeader`, `Invited`/`Inviter`, `GroupAssistTarget`, `RaidAssistTarget`, `GroupMarkNPC`, `RaidMarkNPC`, `BlockedBuff`, `BlockedPetBuff`, `NumBagSlots`, `LargestFreeInventory`, the `Cursor*` coins, `Vitality` / `AAVitality` and their percents, `PctExpToAA`, `GroupLeaderExp` / `RaidLeaderExp` and the `LA*` leadership abilities, `AltCurrency` and the RoF2-era named currencies (`LDoNPoints`, `Doubloons`, `Orux`, `Phosphenes`, `Phosphites`, `Faycites`, `Chronobines`, `SilverTokens`, `GoldTokens`, `McKenzie`, `Bayle`, `Reclamation`, `Brellium`, `Motes`, `RebellionChits`, `DiamondCoins`, `BronzeFiats`, `Voucher`, `VeliumShards`, `CrystallizedFear`, `ShadowStones`, `DreadStones`, `MarksOfValor`, `MedalsOfHeroism`, `RadiantCrystals`, `EbonCrystals`, `Commemoratives`, `Nobles`, `Fists`, `EnergyCrystals`, `PiecesofEight` ...).
-- [ ] **`character` methods:** `Sit`, `Stand`, `StopCast`, `Dismount`, `Spell` (a book spell), `Spawn`, `FindBuff`, `Fellowship`.
-- [ ] **`spawn` for any spawn:** `CurrentMana`, `MaxMana`, `CurrentEndurance`, `MaxEndurance` (where the server sends them), `Invis`, `SeeInvis`, `Sneaking`, `Stunned`, `State`, `Following`, `Fleeing`, `Holding`, `Binding`, `Blind`, `Hovering`, `Underwater`, `GroupLeader`, `GuildStatus`, `GMRank`, `AARank`, `AATitle`, `Mark`, `Assist`/`AssistName`, `MercID`, `ContractorID`, `TemporaryPet`, `IsSummoned`, `TimeBeenDead`, `Speed`, `PlayerState`, `Light`, `Animation`, `FloorZ`, `MaxRange`, `MaxRangeTo`, `TargetOfTarget`, `EncounterLock*`, `CanSplashLand`.
-- [ ] **`spawn` positions and walks:** `N`/`S`/`E`/`W`/`U`/`D`, `DistanceX`/`Y`/`N`/`W`/`U`, `DistancePredict`, `HeadingToLoc`, `LocYXZ`, `MQLoc`, `EQLoc`, `Next`, `Prev`, `NearestSpawn[...]`.
-- [ ] **`spawn` methods:** `DoTarget`, `DoFace`, `DoAssist`, `LeftClick`, `RightClick`, `Look`.
-- [ ] **`spawn` cached buffs:** MQ's `cachedbuff` type, `CachedBuff`, `CachedBuffCount`, `MyBuffCount`, `FindBuff`.
-- [ ] **`spell`:** `Stacks`, `StacksPet`, `StacksSpawn`, `WillStack`, `NewStacks`/`NewStacksWith`, `Rank`, `RankName`, `BaseName`, `HasSPA`, `NumEffects`, `Attrib`, `Base2`, `Max`, `Calc`, `CalcIndex`, `Extra`, `Trigger`, `ReagentID`/`ReagentCount`, `NoExpendReagentID`, `MyDuration`, `DurationValue1`, `EQSpellDuration`, `CastByMe`/`CastByOther`/`CastOnYou`/`CastOnAnother`/`WearOff`, `Link`, `Inspect`, `SpellGroup`, `SubSpellGroup`, `RecastTimerID`, `MinCasterLevel`, `MaxLevel`, `PushBack`, `Location`, `TimeOfDay`, `IsSkill`, `IsSwarmSpell`, `IsActiveAA`, `CanMGB`, `Deletable`, `BookIcon`, `CategoryID`, `HastePct`, `SongCap`, `PreventsRegen`, `IllusionOkWhenMounted`, `AutoCast`.
+- [ ] **`item`:** `CanUse` (which of the client's CanUseItem variants MQ's `CanUseItem(item, false, false)` is, is not settled), `InvSlot` (MQ's comes from the UI's slot windows, so a closed bag's item has none), `Inspect`, `Evolving`, `LDoNTheme`, `DMGBonusType`, `PctPower` / `Power` / `MaxPower`, `LoreEquipped`. MQ's RoF2 build answers NULL for `Delay`, `Light`, `BaneDMG`, `DMGBonus`, `Summoned`, `Artifact`, `Combinable`, `LoreText` and `Level`, so they stay NULL.
+- [ ] **`character` skills and state:** `SkillBase`, `SkillCap`, `BoundLocation` (MQ's `worldlocation` type), `Zoning`, `LastZoned`, `Running`, `XTHaterCount`, `XTAggroCount`, `BardSongPlaying`, `SpellInCooldown`, `SpellRankCap`, `CanMount`, `RangedReady`, `AltTimerReady`, `Invited`/`Inviter`, `NumBagSlots`, `LargestFreeInventory`, `Vitality` / `AAVitality` and their caps and percents, `PctExpToAA`, `GroupLeaderExp` / `RaidLeaderExp` and the `LA*` leadership abilities (MQ's RoF2 build gives 0 for the experience), `AltCurrency[name]` (needs the currency names from dbstr), the named currencies past `PiecesofEight` (38 on, after RoF2), `Shrouded`, `Downtime`, `TributeTimer`, `GukEarned` and the other LDoN themes' points, `Dar`, `LCK`.
+- [ ] **`character` methods:** `Spell` (a book spell), `Fellowship` (with `Campfire`).
+- [ ] **`spawn` for any spawn:** `CurrentMana`, `MaxMana`, `CurrentEndurance`, `MaxEndurance` (where the server sends them), `Invis`, `SeeInvis`, `Sneaking`, `Stunned`, `State`, `Following`, `Fleeing`, `Holding`, `Binding`, `Blind`, `Hovering`, `Underwater`, `GroupLeader`, `GuildStatus`, `GMRank`, `AARank`, `AATitle`, `Mark`, `Assist`/`AssistName`, `MercID`, `ContractorID`, `TemporaryPet`, `IsSummoned`, `TimeBeenDead`, `Speed`, `Light`, `Animation`, `FloorZ`, `MaxRange`, `TargetOfTarget`, `EncounterLock*`, `CanSplashLand`.
+- [ ] **`spawn` positions and walks:** `N`/`S`/`E`/`W`/`U`/`D`, `DistanceX`/`Y`/`N`/`W`/`U`, `DistancePredict`, `HeadingToLoc`, `Next`, `Prev`, `NearestSpawn[...]`.
+- [ ] **`spawn` methods:** `DoAssist`, `LeftClick`, `RightClick`, `Look`.
+- [ ] **`spawn` cached buffs:** MQ's `cachedbuff` type, `CachedBuff`, `CachedBuffCount`, `MyBuffCount`.
+- [ ] **`spell`:** `MyDuration` (needs the client's duration focus, GetFocusDurationMod, not ported), `Link` (no spell link builder yet), `Inspect`, `CalcIndex` (not read from the spell file), `CanMGB`, `IsActiveAA`, `SongCap`, `IllusionOkWhenMounted`.
 - [ ] **`window`:** `X`, `Y`, `Width`, `Height`, `Size`, `Minimized`, `MouseOver`, `Style`, `BGColor`, `Type`, `ScreenID`, `Tooltip`, `Checked`, `Highlighted`, `Items`, `Select`, `SelectedIndex`, `GetCurSel`, `Tab`, `TabCount`, `CurrentTab`, `CurrentTabIndex`, `SetCurrentTab`, `SetText`, `SetAlpha`, `SetFadeAlpha`, `SetBGColor`, `Move`, `Parent`, `FirstChild`, `Next`, `Children`, `Siblings`, the scroll members, `LeftMouseDown`/`Held`/`HeldUp` and the right-button ones, `HisTradeReady`, `MyTradeReady`, `InvSlot`, `HotButton` (MQ's `hotbuttonwindow` and `invslotwindow` types).
 - [ ] **`everquest`:** `LastTell`, `LastCommand`, `MouseX`, `MouseY`, `LastMouseOver`, `LClickedObject`, the `Viewport*` members, `ScreenMode`, `Path`, `LoginName`, `CurrentUI`, `IsDefaultUILoaded`, `ChatChannel`/`ChatChannels`, `ConnectionStrength`, `CharSelectList` (MQ's `charselectlist`), `ValidLoc`, `Running`, `WinTitle`, `PID`, `MaxFPS`, `MaxBGFPS`.
 
 **Missing TLOs and their types:**
-- [ ] `Switch` and `SwitchTarget` (the `DoorTarget` type, by search or the targeted door), `SelectedItem`, `LastSpawn`, `NamingSpawn`.
+- [ ] `Switch` and `SwitchTarget` (the `DoorTarget` type, by search or the targeted door), `SelectedItem`.
 - [ ] `Ground`, `ItemTarget`, `GroundItemCount` and MQ's `ground` type (ground items by search, `DoTarget`, `Grab`, `DoFace`, `Next`/`Prev`).
-- [ ] `Skill` (MQ's `skill` type: `ID`, `Name`, `ReuseTime`, `MinLevel`, `SkillCap`, `Activated`, `Auto`, `AltTimer`).
 - [ ] `Task` (`task`, `taskobjective`, `taskmember`), from the quest journal's state.
 - [ ] `DynamicZone` (`dynamiczone`, `dzmember`, `dztimer`), from the expedition state.
 - [ ] `Me.Fellowship` (`fellowship`, `fellowshipmember`), from the fellowship roster.
-- [ ] `Friends`, `Social` (the social buttons), `Menu`, `CursorAttachment`, `Inventory` (`Inventory.Bank`: MQ's `bank` type), `PointMerchant` (`pointmerchantitem`), `Achievement` (the four achievement types).
-- [ ] `Defined`, `SubDefined`, `Macro`, `Alias`, `Ini` (MQ's `iniadv` types), `Type`, MQ's `timer` type: they belong with a macro engine, if one comes.
-- [ ] `Alert` (`alert`, `alertlist`), with MacroQuest's alert lists above.
+- [ ] `Friends`, `Social` (the social buttons), `Menu`, `Inventory` (`Inventory.Bank`: MQ's `bank` type), `PointMerchant` (`pointmerchantitem`), `Achievement` (the four achievement types).
+- [ ] **Undecided: `Ini`** (MQ's `iniadv` types). Only with sandbox limits: reads held to the caller's own `scripts/config/<name>/` folder (as `mq.pickle` and lsqlite3 are), no paths outside it, and a size limit. Decide whether that is still worth having before starting.
 
 ## 3. UI
 
@@ -789,6 +804,10 @@ Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount`
   - Objectives/Description/Rewards sections, individual hidden objective rows with native group separators, per-character tracking flags.
   - The tracker reads authoritative active tasks while the journal is closed and uses the shared HUD move/resize/lock/roll-up behaviour.
   - Open: live quest updates across zoning, shared roster updates and membership actions, mouse interaction.
+- [x] **Gamepad quest tracker, Track toggle and Shared page buttons; compass marks; target distance** (`hs.UI.session.TargetDistance`, UI API 1.21). UI pack tests only.
+  - Open: a live session with a physical pad (tracking across zoning, shared task membership actions, the marks).
+- [x] **Gamepad Extended Target window, Options > Hot Bars (paging rules, key bindings view), out-of-range tint on the cross hotbar and hot bars, raid member search.** UI pack tests only.
+  - Open: a live session with a physical pad (the slot menu's actions, a paging rule saved and holding, the range tint).
 
 - [x] **Labels: combat timer, breath, respawn gauge, aggro meter, title, ATK, regeneration, and more EQTypes**, in the modern and gamepad packs (90aa43f; checked live). ATK leaves out profile +0x3468. Untracked label and gauge types are in unknowns.md.
 - [x] Buff icon fading below 19 s; gauge colours for special values (not seen live).
@@ -828,7 +847,8 @@ Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount`
   - Keep and Sell marks per item (in bulk too); Sell marked at a merchant; Stack / Sort / Tidy.
   - The EQ menu row after Inventory, and a button in the inventory window, whose search, Stack / Sort and ... menu moved here.
   - Keep (`game/kept_items.h`, `kept_items.txt` per character) blocks destroying, dropping, trading, giving, selling, parcels, barter sales, bazaar offers, buyer compensation and tribute (docs/mechanics.md "Kept items"). Bulk Keep marks write kept_items.txt once.
-  - Open: not checked live (bulk tribute, withdraw and destroy against a real EQEmu especially); the gamepad pack's page; a key binding.
+  - The gamepad pack's window (`ui/gamepad/inventorymanager.lua`): the same filters, marks and bulk actions with the pad; marks, Stack / Sort and Sell marked in its inventory, bank and merchant.
+  - Open: not checked live (bulk tribute, withdraw and destroy against a real EQEmu especially; the gamepad window with a physical pad); a key binding; the gamepad pack keeps Sell marks in its own settings, not the modern pack's.
 - [x] **The bank as last seen** (`game/bank_snapshot.h`, `bank.dat` per character; docs/mechanics.md "The bank as last seen"). EQEmu's `Inventory:LazyLoadBank` sends the bank only near a banker, so the Advanced Inventory and `/finditem` list the last copy until then, marked stale and out of reach (`hs.BankSeen`). Seen live (playprobe `--bank-file`).
   - Open: a server with the rule off, the real client's window live (docs/unknowns.md); socketed augments are not listed or searched yet.
 - [x] **Modern UI item marks are kept per server and character** (junk, locked slots, bag filters; `ui/modern/lib/itemtools.lua`). `items.` keys are the character's settings (`LuaUi::character_setting`), in `servers/<profile>/.../ui-modern.txt`. Marks from the shared file are read until the character changes them; a layout copy leaves them.
@@ -861,7 +881,7 @@ Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount`
 - [x] **The map's World view and zone finder** (docs/navigation.md "Zone atlas"; modern pack). Atlas pages zoomed and panned; zones searched by name; another zone's map; routes over the server script's zone links or the zone points learned per server; the exits on the map and "Walk there" through the next zone line. Not tried live.
 - [ ] **Zone atlas, open.**
   - Live against a server with the script and a stock one.
-  - The World view in the gamepad pack.
+  - The World view in the gamepad pack (its map has the markers, exits, the route and a zone search by name).
   - The route going on by itself after each zone (with `/travel`).
   - While another zone's map is shown the minimap draws it too (they share the map state).
 - [x] `/stick` (distance, behind, id; the `Stick` TLO), the `LineOfSight` TLO and `Spawn.LineOfSight` (the abilities' own check). Not tried live.
@@ -1015,6 +1035,11 @@ Not wanted: what MQ's RoF2 build leaves out (`AdvLoot`, the keyring TLOs `Mount`
   - Open: trace the original opening the bank window with sound on; if it plays one, give it that volume (`app::wave_cue_group`).
   - Until then a bag in a slot that is not a bank slot opens at the ordinary bag volume (`in_bank_slot`, app/lua_ui_items.cpp).
 - [x] **Augment appearance-slot gating.** With game feature 0x15 on (the client's setting for EQEmu accounts) a type-21 ornament into a type-21 socket is not refused; seen live 2026-10-31 (stored in `inventory.augment_six`). The refusal with the feature off is unit-tested only (docs/unknowns.md).
+- [ ] **New classes 17-19 in a live session** (`register_class`, docs/plugins.md "New classes"). Unit, mock-world, plugin and script tests only; stock EQEmu has no class past 16, so it needs a server changed to add one.
+  - Creating a class-17 character in both UI packs from the server's combinations; the stock layout's character creation has no button for it.
+  - The stats, inventory, group, raid and guild windows, `/who`, nameplates and chat colours with the new class's name and its stock class's colour.
+  - Spell levels for the new class from the plugin's `spell_level_needed`; skills, HP and mana against the server's numbers.
+  - Spell descriptions list only the 16 stock classes' levels (spell_description.cpp), and the party finder's class list stays the stock 16.
 - [ ] **A server's class names in a live session** (`set_class_name`, docs/plugins.md "Class names"). Unit, plugin and script tests only.
   - A plugin that names classes on its server's hello, then every window that names a class (both UI packs).
   - `/who`; camping to character select and back.

@@ -1,7 +1,8 @@
 -- Point merchants (gamepad pack): stand in for PointMerchantWnd (a merchant who sells for an alternate currency)
 -- and NewPointMerchantWnd (adventure points, PvP points or crystals). Two pages, LB / RB:
 --   Buy   the merchant's goods (the cost, a cost above what you hold in red, an adventure good's theme): focusing
---         one selects it, A buys it (the stock Purchase button)
+--         one selects it, A buys it (the stock Purchase button); the bar over them searches them by name, sorts them
+--         (name, cost) and switches "Affordable only" (the pack's own, as the modern pack's)
 --   Sell  your bags: A picks an item up (the game's slot logic), then Sell offers the held item to the merchant
 --         (what it is worth is the Sell button's own text)
 -- How much of the currency you hold heads the window; Done (or B) closes it as the stock Done button does.
@@ -28,8 +29,15 @@ local function merchant(cfg)
   local page = 1
   local goods = {}
   local nav, bags = {}, {}
+  local F = M.form()
+  local view = M.view({ key = cfg.name, text = function(r) return r.texts[1] end, prompt = "Show only the goods named",
+    sorts = { { "Name", function(r) return r.texts[1] end }, { "Cost: lowest", cost }, { "Cost: highest", cost, desc = true } },
+    toggles = { { "Affordable only", function(r, have) return have == nil or cost(r) <= have end } } })
   ui.window(cfg.name, function()
-    if not M.visible(win) then return end
+    if not M.visible(win) then
+      F.kb.open = false
+      return
+    end
     M.frame()
     local ctx = X.frame(nav, {})
     local have = tonumber(((API.windows.Text(win, pre .. "PointsAvailableValue") or ""):gsub(",", "")))
@@ -39,18 +47,22 @@ local function merchant(cfg)
     local hints = page == 1 and { { "a", "Buy" }, { "y", "Inspect" }, { "lb", "Buy" }, { "rb", "Sell" }, { "b", "Done" } }
       or { { "a", "Pick up / put down" }, { "x", "Put away" }, { "lb", "Buy" }, { "rb", "Sell" }, { "b", "Done" } }
     if W.begin(cfg.name, { w = 1500, h = 920, title = name ~= "" and name or "Merchant",
-          subtitle = "You hold " .. (have and thousands(have) or "?") .. " " .. label, hints = hints }) then
-      if M.pressed(cfg.name, "lb") then page = 1 end
-      if M.pressed(cfg.name, "rb") then page = 2 end
+          subtitle = "You hold " .. (have and thousands(have) or "?") .. " " .. label, hints = M.hints(F, hints) }) then
+      if not F.kb.open and M.pressed(cfg.name, "lb") then page = 1 end
+      if not F.kb.open and M.pressed(cfg.name, "rb") then page = 2 end
       local x0, y0, x1, y1 = W.area()
       local wx, wy = ui.GetWindowPos()
       local top = M.tabs({ "Buy", "Sell" }, page, x0, y0, function(i) page = i end)
       local rx0 = x1 - T.px(440)
       local bh = T.px(64)
-      if page == 1 then
+      if page == 1 and M.modal(F, x0, top, x1, y1) then
+        ui.Dummy(1, 1) -- (the search's keyboard in the page's place)
+      elseif page == 1 then
         local function short(r) return have and cost(r) > have end
-        local _, sel = M.list(win, pre .. "ItemList", goods, x0, top, rx0 - T.px(24), y1, {
-          rowH = 60, select = "focus", empty = "This merchant has nothing for sale.",
+        view.extra = have
+        local ly0 = M.viewBar(F, view, x0, rx0 - T.px(38), top, { list = goods })
+        local _, sel = M.list(win, pre .. "ItemList", goods, x0, ly0, rx0 - T.px(24), y1, {
+          rowH = 60, select = "focus", empty = "This merchant has nothing for sale.", view = view,
           draw = function(r, a, b, c, d)
             M.row(r, a, b, c, d, r.texts[1], thousands(cost(r)) .. " " .. label,
               { rightColor = short(r) and C.bad or C.endurance, sub = cfg.theme and r.texts[3] or nil, rightW = T.px(300) })
@@ -94,7 +106,7 @@ local function merchant(cfg)
         M.buttons(win, { { pre .. "DoneButton", "Done" } }, rx0, x1, bh)
       end
     end
-    if W.finish() then API.windows.ClickChild(win, pre .. "DoneButton", "left") end
+    if M.back(F, W.finish()) then API.windows.ClickChild(win, pre .. "DoneButton", "left") end
   end)
 end
 

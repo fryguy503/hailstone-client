@@ -205,7 +205,7 @@ public:
     std::int32_t fast_time() override { return static_cast<std::int32_t>(std::time(nullptr)); }
     void create_target_indicator(std::uint8_t, const cast::Spell& s, std::int32_t) override {
         // CEverQuest::CreateTargetIndicator: the client has no free-target tracker yet (docs/unknowns.md).
-        log::info("cast: spell {} needs a free target (target type 45), which the client cannot place yet", s.id);
+        log::debug("cast: spell {} needs a free target (target type 45), which the client cannot place yet", s.id);
     }
     std::uint8_t max_effects() override {
         int n = ch_ ? ch_->max_effects() : game::kBuffSlots;
@@ -585,9 +585,9 @@ void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* 
     spells_.recovery_ready = me.cooldown_eta;
     spells_.pending += st.item_pending; // IsItemPending: the server's OP_ManaChange answers it
     if (sent)
-        log::info("cast {} from {} {} on {} ({} ms, spell crc {:#010x})", id, item_slot ? "item slot" : "gem",
-                  item_slot ? item_slot->slot : gem + 1, sent->target_id,
-                  spells_.casting.casting() ? spells_.casting.cast_time : 0, sent->crc);
+        log::debug("cast {} from {} {} on {} ({} ms, spell crc {:#010x})", id, item_slot ? "item slot" : "gem",
+                   item_slot ? item_slot->slot : gem + 1, sent->target_id,
+                   spells_.casting.casting() ? spells_.casting.cast_time : 0, sent->crc);
     else
         log::debug("cast {}: started, nothing sent", id);
 }

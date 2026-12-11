@@ -66,7 +66,16 @@ So a loss never unwinds through game logic: `unload_zone` and `load_zone` call `
 world-state changes, and renderers upload in the middle of a frame.
 
 Fence waits are made in slices of a second. A wait still going after two seconds logs "GPU not responding" once, and a
-line when the GPU answers again. Only success or `VK_ERROR_DEVICE_LOST` ends the wait.
+line when the GPU answers again. Only success or `VK_ERROR_DEVICE_LOST` ends the wait. It does not give up on a timer
+of its own: the work may still be running past any timeout, and the teardown that follows would destroy what it uses,
+which can fault inside the driver. A hung GPU is ended by the driver's reset (above), which the wait then reports.
+
+The swapchain's image is waited for at most a second (`vkAcquireNextImageKHR`). A present engine that keeps every
+image (a hidden window on some drivers) skips the frame instead of stopping the client, so its window keeps answering.
+
+A window that is minimised when the device is made (a box set's `--minimized`, or a recovery while minimised) has a
+surface of size 0 on Windows, and no swapchain can be made for it: the context starts without one, its scene targets at
+the window's size, and the first frame the window has a size makes it.
 
 ## Recovery: `ClientApp::recover_device`
 

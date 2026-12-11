@@ -4,6 +4,7 @@
 
 #include "core/atomic_file.h"
 #include "core/file_writer.h"
+#include "core/path_utf8.h"
 #include "core/ui_revision.h"
 
 #include <algorithm>
@@ -104,6 +105,11 @@ std::optional<Rule> parse_rule(std::string_view line) {
 
 constexpr std::size_t max_store_bytes = (max_profiles + 1) * (max_profile_bytes + 128);
 constexpr std::size_t max_legacy_lua_bytes = 1u << 20;
+constexpr char native_store_name[] = "nameplates.txt";
+
+std::filesystem::path compiled_crest_file(const std::filesystem::path& character_dir) {
+    return character_dir / "plugin-config" / "crest" / "crest-settings.txt";
+}
 
 std::optional<SettingsData> read_store(std::string_view bytes, std::string_view magic) {
     if (take(bytes, '\n') != magic) return {};
@@ -297,24 +303,33 @@ std::optional<SettingsData> read_crest_pickle(std::string_view text) {
     return result;
 }
 
+bool store_absent(const std::filesystem::path& path, std::error_code& error) {
+    if (path.empty()) return true;
+    const auto status = std::filesystem::symlink_status(path, error);
+    return status.type() == std::filesystem::file_type::not_found || error == std::errc::no_such_file_or_directory;
+}
+
+struct StoreRead {
+    bool present = false;
+    std::optional<SettingsData> data;
+};
+
 // An absent path permits migration. An existing but unreadable or unrecognized store retains precedence.
 template<typename Parse>
-std::optional<SettingsData> load_if_present(const std::filesystem::path& path, std::size_t limit, const Parse& parse) {
+StoreRead load_if_present(const std::filesystem::path& path, std::size_t limit, const Parse& parse) {
     if (path.empty()) return {};
-    const auto decode = [&](const std::string& bytes) {
-        if (bytes.size() <= limit)
-            if (auto data = parse(bytes)) return std::move(*data);
-        return SettingsData{};
+    const auto decode = [&](const std::string& bytes) -> std::optional<SettingsData> {
+        if (bytes.size() <= limit) return parse(bytes);
+        return {};
     };
-    if (const auto queued = core::file_writer().queued_text(path)) return decode(*queued);
+    if (const auto queued = core::file_writer().queued_text(path)) return {true, decode(*queued)};
     std::error_code error;
-    const auto status = std::filesystem::symlink_status(path, error);
-    if (status.type() == std::filesystem::file_type::not_found || error == std::errc::no_such_file_or_directory) return {};
-    if (error) return SettingsData{};
+    if (store_absent(path, error)) return {};
+    if (error) return {true, std::nullopt};
     const auto size = std::filesystem::file_size(path, error);
-    if (error || size > limit) return SettingsData{};
+    if (error || size > limit) return {true, std::nullopt};
     const auto bytes = read_text_file(path);
-    return bytes ? decode(*bytes) : SettingsData{};
+    return {true, bytes ? decode(*bytes) : std::nullopt};
 }
 
 } // namespace
@@ -324,6 +339,22 @@ std::optional<SettingsData> decode_legacy_crest_lua(std::string_view text) {
     if (text.size() > max_legacy_lua_bytes) return {};
     return read_crest_pickle(text);
 }
+
+namespace {
+
+std::optional<SettingsData> read_settings(const std::filesystem::path& file, const std::filesystem::path& legacy_lua) {
+    auto native = load_if_present(file, max_store_bytes, [](std::string_view bytes) {
+        return read_store(bytes, "NAMEPLATESTORE1");
+    });
+    if (native.present) return std::move(native.data);
+    auto compiled = load_if_present(compiled_crest_file(file.parent_path()), max_store_bytes, [](std::string_view bytes) {
+        return read_store(bytes, "CRESTSTORE1");
+    });
+    if (compiled.present) return std::move(compiled.data);
+    return load_if_present(legacy_lua, max_legacy_lua_bytes, decode_legacy_crest_lua).data;
+}
+
+} // namespace
 
 std::optional<double> parse_profile_number(std::string_view text) {
     // Older Apple libc++ toolchains provide only integral from_chars.
@@ -486,22 +517,18 @@ std::filesystem::path legacy_crest_lua_path(const std::filesystem::path& data_di
 }
 
 void Store::open(const std::filesystem::path& character_dir, const std::filesystem::path& legacy_lua) {
-    const auto file = character_dir.empty() ? std::filesystem::path{} : character_dir / "nameplates.txt";
+    const auto file = character_dir.empty() ? std::filesystem::path{} : character_dir / native_store_name;
     if (file == file_) return;
     file_ = file;
+    legacy_lua_ = legacy_lua;
     loading_ = {};
     data_ = {};
     enabled_ = false;
     text_ = data_.settings.export_text();
     ++revision_;
     if (file.empty()) return;
-    const auto compiled_crest = character_dir / "plugin-config" / "crest" / "crest-settings.txt";
-    loading_ = core::file_writer().read([file, compiled_crest, legacy_lua] {
-        if (auto native = load_if_present(file, max_store_bytes, [](std::string_view bytes) {
-                return read_store(bytes, "NAMEPLATESTORE1"); })) return std::move(*native);
-        if (auto compiled = load_if_present(compiled_crest, max_store_bytes, [](std::string_view bytes) {
-                return read_store(bytes, "CRESTSTORE1"); })) return std::move(*compiled);
-        if (auto lua = load_if_present(legacy_lua, max_legacy_lua_bytes, decode_legacy_crest_lua)) return std::move(*lua);
+    loading_ = core::file_writer().read([file, legacy_lua] {
+        if (auto data = read_settings(file, legacy_lua)) return std::move(*data);
         return SettingsData{};
     });
 }
@@ -516,8 +543,38 @@ void Store::poll() {
     core::ui_revision::bump(core::ui_revision::Source::Ui);
 }
 
-bool Store::save(SettingsData data) {
-    if (!ready()) return false;
+bool Store::is_other_character(const std::filesystem::path& character_dir) const {
+    if (file_.empty() || character_dir.empty() || character_dir == file_.parent_path()) return false;
+    std::error_code error;
+    return !std::filesystem::equivalent(character_dir, file_.parent_path(), error);
+}
+
+std::filesystem::path Store::legacy_copy_source(const std::filesystem::path& character_dir) const {
+    // The archive directory encodes the raw world host and name, which are only known for this world.
+    if (legacy_lua_.empty() || character_dir.parent_path() != file_.parent_path().parent_path()) return {};
+    return legacy_lua_.parent_path() / (hex_encode(path_utf8(character_dir.filename())) + ".lua");
+}
+
+bool Store::has_saved_layout(const std::filesystem::path& character_dir) const {
+    const auto store_exists = [](const std::filesystem::path& path) {
+        std::error_code error;
+        return !store_absent(path, error);
+    };
+    return is_other_character(character_dir) &&
+           (store_exists(character_dir / native_store_name) || store_exists(compiled_crest_file(character_dir)) ||
+            store_exists(legacy_copy_source(character_dir)));
+}
+
+bool Store::copy_from(const std::filesystem::path& character_dir) {
+    if (!is_other_character(character_dir)) return false;
+    auto data = read_settings(character_dir / native_store_name, legacy_copy_source(character_dir));
+    if (!data || !save(std::move(*data), true)) return false;
+    core::ui_revision::bump(core::ui_revision::Source::Ui);
+    return true;
+}
+
+bool Store::save(SettingsData data, bool replace_pending_load) {
+    if (!replace_pending_load && !ready()) return false;
     auto text = data.settings.export_text();
     if (!file_.empty()) {
         std::string bytes = "NAMEPLATESTORE1\n";
@@ -530,6 +587,8 @@ bool Store::save(SettingsData data) {
         // Apply and profile actions report a failed write while leaving the last saved layout active.
         if (!core::file_writer().replace_now(file_, std::move(bytes))) return false;
     }
+    // A full copy can supersede first-entry loading. Discard its result only after the copy is saved.
+    loading_ = {};
     data_ = std::move(data);
     enabled_ = data_.settings.boolean("enabled");
     text_ = std::move(text);

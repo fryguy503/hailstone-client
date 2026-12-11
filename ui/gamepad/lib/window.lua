@@ -50,7 +50,8 @@ local current
 -- Begins the window `name` (also its ImGui name, which hs.gamepad.request_focus is given). opts: w, h (design px),
 -- x, y (design px from the top left; default centred), title, subtitle, subtitleColor, hints ({ { button, text } }), close
 -- (false: no close button / B), noFocus (does not take the pad's focus when it appears), alwaysFocus (takes it even
--- just after zoning in), noNav (no ImGui navigation: the window reads the pad's buttons itself), alpha.
+-- just after zoning in), noNav (no ImGui navigation: the window reads the pad's buttons itself), alpha (the panel's;
+-- the Options window's Window Transparency and fades come on top, lib/theme.lua T.menuAlpha).
 function W.begin(name, opts)
   T.frame()
   T.resetFonts()
@@ -104,7 +105,13 @@ function W.begin(name, opts)
   local hasFocus = ui.IsWindowFocused(3)
   if hasFocus and (appearing or not S.wasFocused[name]) then S.padSettleUntil = now + 0.25 end
   S.wasFocused[name] = hasFocus
-  current = { name = name, opts = opts, x = x, y = y, w = w, h = h, visible = visible, close = false, pd = pd }
+  -- the Options window's Window Transparency, and with menu fades on the Fade-to Transparency while the window has
+  -- neither the pad's focus nor the mouse (lib/theme.lua T.menuAlpha); every draw call below takes ImGui's style alpha
+  local alpha = T.menuAlpha(name, hasFocus or ui.IsWindowHovered(ui.HoveredFlags.ChildWindows))
+  local alphaPushed = alpha < 1
+  if alphaPushed then ui.PushStyleVar(ui.StyleVar.Alpha, alpha) end
+  current = { name = name, opts = opts, x = x, y = y, w = w, h = h, visible = visible, close = false, pd = pd,
+    alphaPushed = alphaPushed }
   -- (windows the game restores at zoning in stay as they were: the pad starts out playing)
   -- (opts.alwaysFocus: a window the server opens, never one restored)
   if appearing and not opts.noFocus and (opts.alwaysFocus or ui.GetTime() - (S.inGameAt or 0) > 3) then pad.focus(name) end
@@ -187,6 +194,7 @@ function W.finish()
     ui.Dummy(0, 0)
     T.unfont()
   end
+  if c and c.alphaPushed then ui.PopStyleVar() end -- (inside the window: ImGui checks its stacks at End)
   ui.End()
   ui.PopStyleColor(11)
   ui.PopStyleVar(6)

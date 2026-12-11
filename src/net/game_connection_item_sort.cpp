@@ -79,7 +79,7 @@ std::string GameConnection::start_item_job(ItemJobScope scope, const ItemSlot& b
     ItemJob job;
     job.clicks = std::move(clicks);
     job.status = {0, job.clicks.size(), mode, scope};
-    log::info("item job (mode {}): {} clicks", static_cast<int>(mode), job.clicks.size());
+    log::debug("item job (mode {}): {} clicks", static_cast<int>(mode), job.clicks.size());
     item_job_ = std::move(job);
     return {};
 }
@@ -198,7 +198,7 @@ std::string GameConnection::start_bulk_job(ItemJobMode mode, const std::vector<I
     job.status = {0, job.clicks.size(), mode, banked ? ItemJobScope::Bank : ItemJobScope::Inventory};
     job.guild_tribute = mode == ItemJobMode::Tribute && guild_tribute_.master_id != 0;
     job.tribute_master = job.guild_tribute ? guild_tribute_.master_id : tribute_.master_id;
-    log::info("bulk item job (mode {}): {} items", static_cast<int>(mode), job.clicks.size());
+    log::debug("bulk item job (mode {}): {} items", static_cast<int>(mode), job.clicks.size());
     item_job_ = std::move(job);
     return {};
 }
@@ -221,7 +221,7 @@ void GameConnection::update_bulk_job(std::int64_t now) {
         job.status.done = job.next;
     };
     auto stop = [&] {
-        log::info("bulk item job stopped at item {} of {}", job.next, job.clicks.size());
+        log::debug("bulk item job stopped at item {} of {}", job.next, job.clicks.size());
         // The job's own item goes back whole to the slot it came from while that is free, so its serial is still there
         // for a late tribute answer (auto_inventory could merge it into another stack of the same item); anything else
         // on the cursor, or one whose slot was taken, is put away.
@@ -333,7 +333,7 @@ void GameConnection::update_item_job() {
                    trade_ || (job.status.scope == ItemJobScope::Bank && !bank_) ||
                    (c.slot.type == kInvBank && !bank_);
     if (blocked || (held ? held->id : 0u) != c.cursor_id) {
-        log::info("item job stopped at click {} of {}", job.next, job.clicks.size());
+        log::debug("item job stopped at click {} of {}", job.next, job.clicks.size());
         item_job_.reset();
         if (inventory_.cursor()) auto_inventory();
         chat(ChatEvent::Kind::System, "Sorting stopped: your items changed while it ran.");

@@ -2,7 +2,8 @@
 -- raid's buttons along the top (accept or decline an invitation, invite the target, leave, lock, the loot options,
 -- the message of the day), the members by group on the left, and the leader's actions for the picked member on the
 -- right: open their member menu, send a tell, move them to a group, or set their note (shown in their row).
--- Right-clicking a member or pressing Y on one opens that same menu. Each is the stock window's own button, shown
+-- Right-clicking a member or pressing Y on one opens that same menu. X searches the members by name on the keys (a
+-- part of the name is enough; Done on an empty search shows them all). Each is the stock window's own button, shown
 -- and enabled as the game
 -- has it (hs.ChildShown, hs.ChildState); a note goes through the window's note list, note input and Update.
 local API = hs.UI
@@ -22,6 +23,22 @@ local side = {} -- W.toSide
 local pickFocused, pickAt = nil, 0
 local picking = nil -- the member "Move to a group" picks a group for (a 12-button picker over the window)
 local kbNote = nil -- the member the keyboard types a note for (nil: the message of the day)
+local kbSearch = false -- the keyboard types the member search
+local search = "" -- the member search: the members whose name holds it (any case)
+local found, foundFrom, foundFor = {}, nil, nil -- the members it finds, kept while the list and the search are
+
+-- The members whose name holds the search (all of them with no search).
+local function filtered(list)
+  if search == "" then return list end
+  if foundFrom ~= list or foundFor ~= search then
+    found, foundFrom, foundFor = {}, list, search
+    local want = search:lower()
+    for _, m in ipairs(list) do
+      if m.name:lower():find(want, 1, true) then found[#found + 1] = m end
+    end
+  end
+  return found
+end
 
 local function shown(child) return API.windows.ChildShown(RW, child) ~= false end
 local function enabled(child) return API.windows.ChildState(RW, child) ~= false end
@@ -135,6 +152,7 @@ ui.window("Raid", function()
     E.Reset()
     kb.open, state.confirm = false, nil
     picking, pickFocused = nil, nil -- (the picker is for the member picked while it was open)
+    search, kbSearch = "", false -- (each opening shows every member)
     wasShown = false
     membersAt = nil -- (read afresh when it opens)
     return
@@ -145,7 +163,8 @@ ui.window("Raid", function()
   wasShown = true
   local rowsIn, _, selIn = API.windows.ListInfo(RW, "RAID_PlayerList")
   local rowsOut, _, selOut = API.windows.ListInfo(RW, "RAID_NotInGroupPlayerList")
-  local list = members(rowsIn, rowsOut)
+  local all = members(rowsIn, rowsOut)
+  local list = filtered(all)
   local selected
   for i, m in ipairs(list) do
     local sel = m.list == "RAID_PlayerList" and selIn or selOut
@@ -153,12 +172,15 @@ ui.window("Raid", function()
   end
   local count = API.windows.Text(RW, "RAID_PlayerCountLabel") or "0"
   local avg = API.windows.Text(RW, "RAID_LevelAverageLabel") or "0"
-  local inRaid = #list > 0
+  local inRaid = #all > 0
   local contextMenus = API.menus.Contexts() ~= false
   local hints = { { "a", "Select" }, { "b", (state.confirm or picking or E.HasReview()) and "Cancel" or "Close" } }
   if contextMenus and inRaid and not state.confirm and not picking then table.insert(hints, 2, { "y", "Member actions" }) end
+  if inRaid and not state.confirm and not picking then table.insert(hints, 2, { "x", "Search" }) end
+  local subtitle = inRaid and (count .. " players, average level " .. avg) or "Not in a raid"
+  if inRaid and search ~= "" then subtitle = subtitle .. "  ·  \"" .. search .. "\": " .. #list .. " found" end
   if W.begin("Raid", { w = 1720, h = 960, title = "Raid",
-        subtitle = inRaid and (count .. " players, average level " .. avg) or "Not in a raid",
+        subtitle = subtitle,
         hints = kb.open and K.HINTS or hints }) then
     local x0, y0, x1, y1, cw = W.area()
     local wx, wy = ui.GetWindowPos()
@@ -215,7 +237,7 @@ ui.window("Raid", function()
         if T.button("##top" .. i, b[2], bw, bh, { sub = b[3], align = 0, disabled = not on, primary = b[4] == true }, pad) then
           if child == "##motd" then
             local motd = (API.windows.Text(RW, "MOTDViewer") or ""):gsub("<[^>]*>", "")
-            kbNote = nil
+            kbNote, kbSearch = nil, false
             K.open(kb, "The raid's message of the day", motd, 255)
           elseif b[5] then
             state.confirm = { b[5], function() API.windows.ClickChild(RW, child, "left") end }
@@ -238,7 +260,10 @@ ui.window("Raid", function()
       ui.SetCursorPos(x0 - wx, ly - wy)
       if kb.open then
         local r = K.draw(kb, pad, x0, ly, math.min(cw, T.px(1100)))
-        if r == "ok" and kbNote then
+        if r == "ok" and kbSearch then
+          search = (kb.text:gsub("^%s+", ""):gsub("%s+$", ""))
+          listState.offset, listState.focusNext = 0, 1
+        elseif r == "ok" and kbNote then
           -- the member's note row selected, its text in the note input, then Update
           for _, m in ipairs(list) do
             if m.name == kbNote and m.noteRow then
@@ -256,6 +281,11 @@ ui.window("Raid", function()
         T.draw(x0, ly + T.px(10), "You are not in a raid. Target a player and Invite to start one.", C.dim)
         ui.Dummy(1, 1)
       else
+        if W.pressed("x") then
+          kbNote, kbSearch = nil, true
+          K.open(kb, "Find a raid member", search, 64, true)
+        end
+        if #list == 0 then T.draw(x0, ly + T.px(10), "No member's name holds \"" .. search .. "\". X searches again.", C.dim) end
         listState.selected = selected
         local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(56) + T.px(10))))
         listState.shown = visible
@@ -315,7 +345,7 @@ ui.window("Raid", function()
           { "##note", "Set note", m and m.note ~= "" and m.note or "Seen by the whole raid",
             m ~= nil and m.noteRow ~= nil and shown("UpdateMOTDButton"),
             function()
-              kbNote = who
+              kbNote, kbSearch = who, false
               K.open(kb, "Note for " .. who, m.note, 63)
             end },
         }

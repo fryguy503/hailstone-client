@@ -1,0 +1,8 @@
+# Files that Linux (the release containers, CI, bash) runs or reads keep LF on every checkout, a Windows one or one
+# with core.autocrlf too: with CRLF, bash reads "#!/bin/bash\r" and stops ("bad interpreter"), and the release
+# images fail to build.
+*.sh text eol=lf
+*Dockerfile text eol=lf
+compose.yaml text eol=lf
+# The updater's public key: the release containers read it (CMakeLists.txt, release_options.sh, make_update.py).
+update-key.pub text eol=lf

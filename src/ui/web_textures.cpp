@@ -4,6 +4,7 @@
 
 #include <imgui_impl_vulkan.h>
 
+#include "core/log.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
 #include "ui/imgui_vk_textures.h"
@@ -113,6 +114,13 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
             const web::Image& img = layer == web::Layer::Popup ? t->popup : t->view;
             std::vector<web::Image::Rect> dirty = host.take_dirty(id, layer);
             if (img.width == 0 || img.height == 0) continue;
+            if (!web_image_fits(img.width, img.height, vk_.caps().max_image_2d)) {
+                if (!too_large_logged_)
+                    log::warn("browser: a {}x{} page is larger than this GPU's textures ({}); not shown", img.width,
+                              img.height, vk_.caps().max_image_2d);
+                too_large_logged_ = true;
+                continue;
+            }
             Entry& e = entries_[{id, layer}];
             if (e.width != img.width || e.height != img.height) {
                 if (e.image) retire(e);

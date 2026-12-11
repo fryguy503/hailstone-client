@@ -367,11 +367,11 @@ std::string ask_bulk_destroy(UiHost& h, net::GameConnection& c, const std::vecto
         net::GameConnection& now = *h.conn;
         const auto plan_now = now.bulk_items_plan(net::GameConnection::ItemJobMode::Destroy, slots);
         if (planned_items(now, plan_now) != before) {
-            log::info("bulk destroy: the items changed before the confirmation's Yes; nothing destroyed");
+            log::debug("bulk destroy: the items changed before the confirmation's Yes; nothing destroyed");
             return;
         }
         if (auto why = now.start_bulk_job(net::GameConnection::ItemJobMode::Destroy, slots); !why.empty())
-            log::info("bulk destroy: {}", why);
+            log::debug("bulk destroy: {}", why);
     };
     ask_client_confirm(h, std::move(q)); // the client's own window: no script can answer it
     return {};

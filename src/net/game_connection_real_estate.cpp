@@ -528,7 +528,7 @@ void GameConnection::re_transfer(std::uint32_t target, const std::string& name) 
     // Hailstone: only to the player the question named. The original reads the target at the Yes, so a target
     // changed while the question was up (10 s) would get the plot instead.
     if (world_.target_id != target || t->second.name != name) {
-        log::info("real estate: the target changed while the transfer was asked; nothing sent");
+        log::debug("real estate: the target changed while the transfer was asked; nothing sent");
         return;
     }
     send_zone(encode_re_transfer(real_estate_.occupancy().current, t->second.name));

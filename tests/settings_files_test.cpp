@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -408,6 +409,18 @@ TEST_CASE("Settings files: the log keeps the earlier runs' files") {
     CHECK(read(tmp.path / "logs" / "test.2.log").find("run 3") != std::string::npos);
     CHECK(read(tmp.path / "logs" / "test.3.log").find("run 2") != std::string::npos);
     CHECK_FALSE(fs::exists(tmp.path / "logs" / "test.4.log"));
+}
+
+TEST_CASE("Settings files: each line of the log file starts with its time") {
+    TempDir tmp("log_time");
+    const fs::path file = tmp.path / "logs" / "test.log";
+    REQUIRE(log::open_file(file));
+    log::info("timed line");
+    log::close_file();
+    const std::string text = read(file);
+    CAPTURE(text);
+    CHECK(std::regex_search(text, std::regex(R"((^|\n)\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\] )"
+                                             R"(\[info\] timed line\n)")));
 }
 
 TEST_CASE("Settings files: a second client's old logs go, the newest and the recent ones stay") {

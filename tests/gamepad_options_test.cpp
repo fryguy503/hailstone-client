@@ -1,0 +1,333 @@
+// The gamepad pack's Options window (ui/gamepad/options.lua) and login screen (login.lua) over Dear ImGui with no
+// renderer: the rows Modern's Options has that the pad's pages gained (the General page's switches and its Mail page,
+// the frame caps, resolution, field of view, particles, picture, graphics, the target ring's colours, reverb, the asset
+// folder, the mouse and the key bindings), and Forget an account on the login screen.
+#include <doctest/doctest.h>
+
+#include "ui_pack_session.h"
+
+namespace {
+
+// forcedKey: the W.list row under that ID (its rowKey, or "<list id>:<n>") reports one click; forcedId: the button
+// with that ID does. padPress: the pad button that went down this frame (a connected pad in menu mode).
+constexpr const char* kHooks = R"lua(
+forcedKey, forcedId, idStack, padPress, drawn = nil, nil, {}, nil, {}
+local push, pop, button, drawText = ui.PushID, ui.PopID, ui.InvisibleButton, ui.DrawText
+ui.PushID = function(id, ...) idStack[#idStack + 1] = id return push(id, ...) end
+ui.PopID = function(...) idStack[#idStack] = nil return pop(...) end
+ui.InvisibleButton = function(id, ...)
+  local hit = button(id, ...)
+  if forcedId == id then forcedId = nil return true end
+  if id == "##row" and forcedKey ~= nil and idStack[#idStack] == forcedKey then forcedKey = nil return true end
+  return hit
+end
+ui.DrawText = function(x, y, r, g, b, a, text, ...)
+  if type(text) == "string" then drawn[text] = ui.GetFrameCount() end
+  return drawText(x, y, r, g, b, a, text, ...)
+end
+hs.gamepad = {
+  connected = function() return true end,
+  type = function() return 'xbox' end,
+  mode = function() return 'menu' end,
+  set_mode = function() return 'menu' end,
+  pressed = function(b) return b == padPress end,
+  down = function(b) return b == padPress end,
+  released = function() return false end,
+  axis = function() return 0 end,
+  glyph = function(b) return string.upper(b) end,
+  takes_b = function() end,
+  request_focus = function(window) ui.SetWindowFocus(window) end,
+}
+function drewRecently(text) return drawn[text] ~= nil and ui.GetFrameCount() - drawn[text] <= 2 end
+)lua";
+
+struct PackFixture {
+    test::ScratchDir scratch{"gamepad_options_test"};
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx{nullptr, ImGui::DestroyContext};
+    std::unique_ptr<Session> s;
+    Config config;
+    std::unique_ptr<app::ActionsUi> actions;
+    // The client options the rows read and set (hs.Option / hs.SetOption), and the lists some of them choose from.
+    std::map<std::string, int, std::less<>> options;
+    std::map<std::string, std::vector<std::string>, std::less<>> choices;
+
+    explicit PackFixture(std::initializer_list<std::pair<const char*, const char*>> settings = {}) {
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "gamepad", dir / "gamepad",
+                 fs::copy_options::recursive);
+        ctx.reset(ImGui::CreateContext());
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+        s = std::make_unique<Session>(dir, "gamepad");
+        actions = std::make_unique<app::ActionsUi>(config, dir / "hailstone.ini");
+        s->host.actions = actions.get();
+        s->host.layout_setting = [this](std::string_view key) { return s->lua.setting(key); };
+        s->host.set_layout_setting = [this](std::string_view key, std::string_view value) {
+            s->lua.set_setting(key, value);
+        };
+        s->host.find_option = [this](std::string_view name) -> std::optional<int> {
+            auto it = options.find(name);
+            if (it == options.end()) return std::nullopt;
+            return it->second;
+        };
+        s->host.set_option = [this](std::string_view name, int value) {
+            if (auto it = options.find(name); it != options.end()) it->second = value;
+        };
+        s->host.option_choices = [this](std::string_view name) {
+            auto it = choices.find(name);
+            return it == choices.end() ? std::vector<std::string>{} : it->second;
+        };
+        for (const auto& [key, value] : settings) REQUIRE(s->lua.set_setting(key, value));
+        s->frames(2); // (the pack's state exists)
+        run(kHooks);
+    }
+    ~PackFixture() {
+        s.reset();
+        actions.reset();
+    }
+
+    std::string run(const std::string& code) {
+        lua_State* L = s->lua.state();
+        const int rc = luaL_dostring(L, code.c_str());
+        INFO((rc == LUA_OK ? "" : lua_tostring(L, -1)));
+        REQUIRE(rc == LUA_OK);
+        const std::string result = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+        lua_settop(L, 0);
+        return result;
+    }
+    void press(const char* button) {
+        run(std::string("padPress = '") + button + "'");
+        s->frames(1);
+        run("padPress = nil");
+        s->frames(2);
+    }
+    void click_row(const std::string& key) {
+        run("forcedKey = '" + key + "'");
+        s->frames(2);
+    }
+    void click(const std::string& id) {
+        run("forcedId = '" + id + "'");
+        s->frames(2);
+    }
+    // The mouse wheel over the middle of the screen (the centred window's list): its rows scroll by three a notch.
+    void wheel(float notches) {
+        ImGui::GetIO().AddMousePosEvent(s->display_size.x / 2, s->display_size.y / 2);
+        s->frames(1);
+        ImGui::GetIO().AddMouseWheelEvent(0, notches);
+        s->frames(2);
+    }
+    // ImGui's own navigation one row down (the pad's D-pad down, as the backend sends it).
+    void nav_down() {
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_GamepadDpadDown, true);
+        s->frames(1);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_GamepadDpadDown, false);
+        s->frames(1);
+    }
+    bool drew(const std::string& text) { return run("return tostring(drewRecently('" + text + "'))") == "true"; }
+    bool no_errors() const { return ImGui::FindWindowByName("UI errors") == nullptr; }
+};
+
+} // namespace
+
+TEST_CASE("UI packs (gamepad): Options > Game has the General page's switches and the Mail page") {
+    PackFixture f({{"options.section", "Game"}});
+    f.options = {{"trade_with", 2}, {"raid_invite_confirm", 1}, {"auto_consent_group", 0}, {"fast_drop", 0},
+                 {"tradeskill_ctrl_click", 1}, {"aa_no_confirm", 0}, {"emu_stacking", 1}, {"click_through", 0},
+                 {"mail_forwarding", 0}, {"address_book_confirm_delete", 1}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    CHECK(f.drew("Allow trading with"));
+    CHECK(f.drew("Everyone"));
+    f.click_row("setting:trade_with"); // A steps to the next: Party members only (1)
+    CHECK(f.options["trade_with"] == 1);
+    f.click_row("setting:fast_drop");
+    CHECK(f.options["fast_drop"] == 1); // Without confirmation
+    f.click_row("setting:fast_drop");
+    CHECK(f.options["fast_drop"] == -1); // Never
+    // Ctrl right click is On while the option is 0 (the original's inverted box)
+    f.click_row("setting:tradeskill_ctrl_click");
+    CHECK(f.options["tradeskill_ctrl_click"] == 0);
+    // each click-through bit on its own row
+    f.click_row("setting:click_through:2");
+    CHECK(f.options["click_through"] == 2);
+    f.click_row("setting:click_through:4");
+    CHECK(f.options["click_through"] == 6);
+    f.click_row("setting:click_through:2");
+    CHECK(f.options["click_through"] == 4);
+    f.click_row("setting:raid_invite_confirm");
+    CHECK(f.options["raid_invite_confirm"] == 0);
+    f.wheel(-20); // (the last rows)
+    f.click_row("setting:address_book_confirm_delete");
+    CHECK(f.options["address_book_confirm_delete"] == 0);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Display has the frame caps, resolution, field of view, picture and graphics") {
+    PackFixture f({{"options.section", "Display"}});
+    f.options = {{"window_mode", 0}, {"resolution", 0}, {"max_fps", 0}, {"background_fps", 0}, {"fov", 63},
+                 {"font_face", 0}, {"spell_particles_self", 3}, {"brightness", 14}, {"contrast", 10}, {"gamma", 8},
+                 {"distance_blur", 1}, {"bloom", 10}, {"tonemap", 0}, {"exposure", 10}, {"upscaler", 0},
+                 {"texture_studio", 1}};
+    f.choices = {{"resolution", {"1280x720", "1920x1080"}}, {"font_face", {"Default", "Sans"}}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    CHECK(f.drew("1280x720"));
+    // left / right steps the resolution; A opens Video Modes (system.lua) for the refresh rates too
+    f.click_row("setting:resolution");
+    CHECK(s.api.shown("VideoModesWindow"));
+    CHECK(f.options["resolution"] == 0);
+    s.api.show("VideoModesWindow", false);
+    s.frames(2);
+    f.click_row("setting:max_fps");
+    CHECK(f.options["max_fps"] == -1); // Auto
+    f.click_row("setting:background_fps");
+    CHECK(f.options["background_fps"] == -1); // draw nothing
+    f.click_row("setting:fov"); // A puts back the original's
+    CHECK(f.options["fov"] == -1);
+    f.click_row("setting:font_face");
+    CHECK(f.options["font_face"] == 1);
+    f.wheel(-20); // (the last rows)
+    f.click_row("setting:spell_particles_self");
+    CHECK(f.options["spell_particles_self"] == 0); // (High wraps to Off)
+    f.click_row("setting:bloom");
+    CHECK(f.options["bloom"] == 11);
+    f.click_row("setting:tonemap");
+    CHECK(f.options["tonemap"] == 1);
+    // the picture's reset puts the three back to the middle
+    f.click_row("picture_reset");
+    CHECK(f.options["brightness"] == 10);
+    CHECK(f.options["gamma"] == 10);
+    // no upscaler: no sharpening row
+    CHECK_FALSE(f.drew("Upscale sharpening"));
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Interface opens the colour picker on a target ring colour") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"target_ring_color_0", 0x808080}, {"target_ring_color_6", 0xff0000}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    f.click_row("setting:target_ring_color_6");
+    CHECK(s.api.shown("ColorPickerWnd"));
+    s.api.show("ColorPickerWnd", false);
+    s.frames(2);
+    f.click_row("target_ring_color_default"); // every section back to the ini's (-1)
+    CHECK(f.options["target_ring_color_0"] == -1);
+    CHECK(f.options["target_ring_color_6"] == -1);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Audio has reverb, Advanced the asset folder") {
+    PackFixture f({{"options.section", "Audio"}});
+    f.options = {{"reverb", 1}, {"realism", 50}, {"asset_folder_pick", 0}};
+    f.choices = {{"asset_folder", {"/games/rof2"}}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    f.click_row("setting:reverb");
+    CHECK(f.options["reverb"] == 0);
+    f.click_row("setting:realism");
+    CHECK(f.options["realism"] == 55);
+    f.run("ui.SetSetting('options.section', 'Advanced')");
+    // (the page saved is read as the pack loads: go there with the pages' buttons instead)
+    for (int i = 0; i < 20 && !f.drew("Asset folder"); ++i) f.press("rb");
+    REQUIRE(f.drew("Asset folder"));
+    CHECK(f.drew("/games/rof2"));
+    f.click_row("setting:asset_folder_pick");
+    CHECK(f.options["asset_folder_pick"] == 1);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Controls has the mouse and rebinds keys from the keyboard") {
+    PackFixture f({{"options.section", "Controls"}});
+    f.options = {{"mouse_invert_y", 0}, {"mouse_sensitivity", 4}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    f.click_row("setting:mouse_invert_y");
+    CHECK(f.options["mouse_invert_y"] == 1);
+    f.click_row("setting:mouse_sensitivity");
+    CHECK(f.options["mouse_sensitivity"] == 5);
+    // the Show filter steps the commands shown (the window's combo box)
+    const auto filter = [&] { return f.run("return tostring(select(2, hs.UI.windows.ComboInfo('OptionsWindow', 'OKP_KeyboardFilterCombobox')))"); };
+    CHECK(filter() == "0");
+    f.click_row("keys-filter");
+    CHECK(filter() == "1");
+    // A on a command waits for the keyboard's next key for its first key
+    CHECK(s.host.actions->key_capture().first == -1);
+    f.click_row("key:0");
+    CHECK(s.host.actions->key_capture().first >= 0);
+    CHECK(s.host.actions->key_capture().second == 0);
+    // X on the focused command: its alternate key (the focus walked down to the first command's row)
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad; // (ImGui reads the pad's D-pad from here on)
+    for (int i = 0; i < 6; ++i) f.nav_down();
+    f.press("x");
+    CHECK(s.host.actions->key_capture().first >= 0);
+    CHECK(s.host.actions->key_capture().second == 1);
+    // closing the window lets the key go back to the game
+    f.press("b");
+    CHECK_FALSE(s.api.shown("OptionsWindow"));
+    CHECK(s.host.actions->key_capture().first == -1);
+    // Default Keys asks first (the game's own question)
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    f.click_row("keys-default");
+    CHECK(s.host.confirm.has_value());
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): the login screen forgets a saved account after a question") {
+    hailstone::test::ScratchDir scratch("gamepad_options_login");
+    const fs::path dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "gamepad", dir / "gamepad",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx{ImGui::CreateContext(), ImGui::DestroyContext};
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        Session s(dir, "gamepad");
+        s.host.in_game = s.host.ui_ready = false;
+        REQUIRE(luaL_dostring(s.lua.state(), "hs.InGame = function() return false end; hs.UI.session.InGame = hs.InGame") == LUA_OK);
+        ui::LoginView login;
+        login.servers_dir = dir / "servers";
+        login.ui_packs = {{"gamepad", "Gamepad", "", "gamepad", false, {}}};
+        login.ui = login.default_ui = "gamepad";
+        ServerProfile p;
+        p.id = "alpha";
+        p.name = "Alpha";
+        p.host = "127.0.0.1";
+        p.username = "first";
+        p.accounts = {{"first", "Bob", "World One", {{"Bob", "World One", 12, "WAR"}}, false, false},
+                      {"second", "", "", {{"Cid", "World Two", 50, "SHD/CLR"}}, false, false}};
+        login.profiles = {p};
+        ui::select_profile(login, 0);
+        login.game_folders = {{"/games/rof2", false, true}};
+        s.host.login = &login;
+        REQUIRE(luaL_dostring(s.lua.state(), "ui.SetSetting('test.login', 'account')") == LUA_OK);
+        s.frames(3);
+        REQUIRE(luaL_dostring(s.lua.state(), kHooks) == LUA_OK);
+        auto run = [&](const std::string& code) {
+            REQUIRE(luaL_dostring(s.lua.state(), code.c_str()) == LUA_OK);
+            s.frames(2);
+        };
+        run("forcedId = '##accounts'"); // Saved accounts
+        run("forcedKey = 'pick:3'");    // (first, second, then) Forget an account
+        run("forcedKey = 'pick:2'");    // second
+        CHECK_FALSE(s.host.login_action.has_value());
+        run("forcedId = '##confirmyes'");
+        REQUIRE(s.host.login_action.has_value());
+        CHECK(*s.host.login_action == static_cast<int>(ui::LoginAction::ForgetAccount));
+        CHECK(login.account_choice == "second");
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+}

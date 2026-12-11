@@ -2,16 +2,20 @@
 -- MacroQuest Lua scripts found in the script folders (hs.Scripts), one row each with its state: A runs or stops it
 -- (/lua run, /lua stop), X pauses or resumes it, Y puts it on this character's autorun list or takes it off (started
 -- at each login once the server's rules allow it). A script the rules do not allow is greyed with the reason; the
--- server's own scripts under its hailstone.cfg cannot be stopped.
+-- server's own scripts under its hailstone.cfg cannot be stopped. Search (over the list) shows only the scripts whose
+-- name has the text typed on the keys (lib/markets.lua's M.view).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local W = dofile("lib/window.lua")
+local M = dofile("lib/markets.lua")
 local C = T.C
 local WIN = "ScriptsWnd"
 
 local listState = {}
 local wasShown = false
 local note = nil -- the last Run's refusal
+local F = M.form()
+local view = M.view({ key = "scripts", text = function(r) return r.name end, prompt = "Show only the scripts named with" })
 
 local STATUS = { running = "Running", paused = "Paused", exited = "Ended", error = "Error" }
 
@@ -40,16 +44,24 @@ ui.window("Lua Scripts", function()
   local hints = { { "a", "Run / stop" }, { "x", "Pause" }, { "b", "Close" } }
   if info.autorun then table.insert(hints, 3, { "y", "Autorun" }) end
   if W.begin("Lua Scripts", { w = 1300, h = 900, title = "Lua Scripts",
-        subtitle = string.format("%d found, %d running", #list, running), hints = hints }) then
+        subtitle = string.format("%d found, %d running", #list, running), hints = M.hints(F, hints) }) then
     local x0, y0, x1, y1, cw = W.area()
     local wx, wy = ui.GetWindowPos()
+    if M.modal(F, x0, y0, x1, y1) then
+      M.back(F, W.finish()) -- (B takes the keyboard down)
+      return
+    end
+    local all = list
+    list = M.order(view, all, ui.GetFrameCount()) -- (a short list: filtered again each frame)
     local foot = T.px(40)
+    y0 = M.viewBar(F, view, x0, x0 + math.min(cw, T.px(600)), y0, { h = 56, list = listState })
     ui.SetCursorPos(x0 - wx, y0 - wy)
     local rowH = 70
     local visible = math.max(1, math.floor((y1 - y0 - foot + T.px(10)) / (T.px(rowH) + T.px(10))))
     if #list == 0 then
       T.font(20)
-      T.draw(x0, y0 + T.px(10), "No scripts found. Install one with the add-on manager on the login screen.", C.faint)
+      T.draw(x0, y0 + T.px(10), #all > 0 and "No script matches the search." or
+        "No scripts found. Install one with the add-on manager on the login screen.", C.faint)
       T.unfont()
       ui.Dummy(0, 0)
     else
@@ -85,5 +97,5 @@ ui.window("Lua Scripts", function()
       note and C.bad or C.faint)
     T.unfont()
   end
-  if W.finish() then API.windows.Show(WIN, false) end
+  if M.back(F, W.finish()) then API.windows.Show(WIN, false) end
 end)

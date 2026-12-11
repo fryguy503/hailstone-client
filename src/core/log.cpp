@@ -4,11 +4,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <system_error>
 #include <vector>
 
+#include "platform/local_time.h"
 #include "platform/process.h"
 
 namespace hailstone::log {
@@ -30,10 +32,36 @@ constexpr std::size_t kRecentLength = 200;
 char g_recent[kRecentLines][kRecentLength] = {};
 std::atomic<std::size_t> g_recent_next{0}; // the slot the next line goes to (counts up; modulo kRecentLines)
 
-void remember_line(const char* tag, std::string_view message) {
+// Each line starts with the time it was written, in the player's time zone, to the millisecond:
+// "[2026-12-09 14:03:22.123] [info] ...". The date and second are broken down once a second, not once a line.
+constexpr std::size_t kStampSize = 32;
+std::time_t g_stamp_second = -1;    // guarded by g_mutex: the second g_stamp_text holds
+char g_stamp_text[kStampSize] = {}; // guarded by g_mutex: "2026-12-09 14:03:22"
+
+// The time now, as a line's stamp ("[2026-12-09 14:03:22.123] "), into `out`. Called under g_mutex, so the lines in
+// the file stay in the order of their times.
+void stamp(char (&out)[kStampSize]) {
+    using namespace std::chrono;
+    const auto now = system_clock::now();
+    const auto second = floor<seconds>(now);
+    const auto ms = static_cast<unsigned>(duration_cast<milliseconds>(now - second).count());
+    const std::time_t t = system_clock::to_time_t(second);
+    if (t != g_stamp_second) {
+        auto tm = platform::local_time(t);
+        if (!tm) tm = platform::utc_time(t);
+        const std::tm when = tm.value_or(std::tm{});
+        std::snprintf(g_stamp_text, sizeof g_stamp_text, "%04d-%02d-%02d %02d:%02d:%02d",
+                      (when.tm_year + 1900) % 10000, (when.tm_mon + 1) % 100, when.tm_mday % 100, when.tm_hour % 100,
+                      when.tm_min % 100, when.tm_sec % 100);
+        g_stamp_second = t;
+    }
+    std::snprintf(out, kStampSize, "[%.19s.%03u] ", g_stamp_text, ms % 1000); // 19: "2026-12-09 14:03:22"
+}
+
+void remember_line(const char* when, const char* tag, std::string_view message) {
     std::size_t n = g_recent_next.load(std::memory_order_relaxed);
     char* line = g_recent[n % kRecentLines];
-    std::snprintf(line, kRecentLength, "[%s] %.*s", tag, static_cast<int>(message.size()), message.data());
+    std::snprintf(line, kRecentLength, "%s[%s] %.*s", when, tag, static_cast<int>(message.size()), message.data());
     g_recent_next.store(n + 1, std::memory_order_release);
 }
 
@@ -199,20 +227,23 @@ void write(Level level, std::string_view message) {
     std::string escaped; // empty, so no allocation, unless the message has a control character
     message = escape_controls(message, escaped);
     std::lock_guard lock(g_mutex);
-    remember_line(tag(level), message);
+    char when[kStampSize];
+    stamp(when);
+    remember_line(when, tag(level), message);
     if (g_console.load())
-        std::fprintf(level >= Level::Warn ? stderr : stdout, "[%s] %.*s\n", tag(level),
+        std::fprintf(level >= Level::Warn ? stderr : stdout, "%s[%s] %.*s\n", when, tag(level),
                      static_cast<int>(message.size()), message.data());
     if (g_file && !g_file_full) {
         // Flushed at once, so the file holds everything up to a crash.
-        const int n = std::fprintf(g_file, "[%s] %.*s\n", tag(level), static_cast<int>(message.size()), message.data());
+        const int n = std::fprintf(g_file, "%s[%s] %.*s\n", when, tag(level), static_cast<int>(message.size()),
+                                   message.data());
         if (n > 0) g_file_written += static_cast<std::uint64_t>(n);
         if (g_file_written >= g_file_limit) {
             // A run that logs without end (a message every frame) must not fill the disk: the file stops here, with
             // a line saying so, and the rest goes to stdout and stderr only.
-            std::fprintf(g_file, "[warn] the log reached its limit of %llu bytes: nothing more is written to it in "
+            std::fprintf(g_file, "%s[warn] the log reached its limit of %llu bytes: nothing more is written to it in "
                                  "this run\n",
-                         static_cast<unsigned long long>(g_file_limit));
+                         when, static_cast<unsigned long long>(g_file_limit));
             g_file_full = true;
         }
         std::fflush(g_file);

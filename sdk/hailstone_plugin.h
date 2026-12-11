@@ -1320,6 +1320,36 @@ typedef struct PluginHostApi {
      * Returns 1, or 0 without the 'ui' capability. Needs 'ui'. Added later in ABI 4: test
      * HAILSTONE_HOST_HAS(host, request_ui_refresh) first. */
     int (*request_ui_refresh)(void* host, uint32_t delay_ms);
+    /* EXTEND: a new player class, an extension past RoF2 for a server with more classes than RoF2's 16. `class_id`
+     * is 17, 18 or 19 (20-35 are the guildmasters). `like_class` is the stock class (1-16) whose rules the client
+     * applies to it wherever this plugin's hooks do not answer: spell levels, skills and their caps, HP / mana /
+     * endurance, songs, items, AAs and the rest. The hooks are asked with the class the rules see (`like_class`),
+     * except spell_level_needed, which is asked with the class itself. `name` (1 to 32 bytes) and `short_name` (0 to
+     * 4; empty shows the name), without control characters, are shown wherever the client names the class, as
+     * set_class_name's are. Everything sent to and read from the server keeps the class's own id. `like_class` 0 takes
+     * this plugin's class back. Returns 1, or 0 when refused (nothing changes; the first refusal writes a line in the
+     * log). The class goes when the plugin unloads, when the server's rules take `extend` away, and when the session
+     * leaves the server; when two plugins or scripts register one id, the latest call wins. Added later in ABI 4: test
+     * HAILSTONE_HOST_HAS(host, register_class) first. */
+    int (*register_class)(void* host, uint32_t class_id, const char* name, const char* short_name,
+                          uint32_t like_class);
+    /* Hosted add-ons (docs/addons.md "Hosted add-ons"): code this plugin runs itself, from a folder its manifest
+     * offers (`hosts <slot> ...`), that the add-on manager installed there. Ask before loading one: the state of the
+     * hosted add-on `name` in this plugin's `slot` (both any case). HAILSTONE_HOSTED_NOT_MANAGED: the manager did not
+     * install it there (a copy put in by hand; this plugin decides, as before). HAILSTONE_HOSTED_MAY_LOAD: load it.
+     * HAILSTONE_HOSTED_MUST_NOT_LOAD: do not, and `why` (may be NULL) gets the reason, NUL-terminated and cut to fit:
+     * the player switched it off in Add-ons, an add-on it requires does not run, the server's add-on policy blocks it,
+     * or its record in installed.txt does not read. The answer can change between calls (a switch, a zone-in): ask at
+     * each load. -1 for a NULL or bad slot or name, or off the client's thread. Needs no capability. Call on the client's thread or on a thread
+     * using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, hosted_addon_status) first. */
+    int (*hosted_addon_status)(void* host, const char* slot, const char* name, char* why, size_t why_size);
+    /* Tells the client this plugin loaded (`running` 1) or unloaded (0) the hosted add-on `name` from its `slot`, so
+     * it counts as running for another add-on's `requires` and for addon_version while it runs. Everything this
+     * plugin reported stops running when it unloads. Returns 1, or 0 when refused: a bad slot or name, or a name the
+     * manager installed as another kind, or into another plugin or slot. Needs no capability. Call on the client's
+     * thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host,
+     * hosted_addon_running) first. */
+    int (*hosted_addon_running)(void* host, const char* slot, const char* name, int running);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and
@@ -1329,6 +1359,10 @@ typedef struct PluginHostApi {
      * asserts server acceptance. A rejected offer keeps the ordinary camp running. Other flags are refused. */
     int (*answer_large_dialog)(void* host, uint64_t token, uint64_t camp_token, int32_t button, uint32_t flags);
 } PluginHostApi;
+/* What hosted_addon_status answers. The values are stable. */
+#define HAILSTONE_HOSTED_NOT_MANAGED 0
+#define HAILSTONE_HOSTED_MAY_LOAD 1
+#define HAILSTONE_HOSTED_MUST_NOT_LOAD 2
 /* What use_ability and ability_state take: the kinds of ability the Ability Book lists. The values are stable. */
 enum HS_AbilityKinds {
     HS_ABILITY_SKILL = 0,      /* a skill (Bash, Kick, ...) */

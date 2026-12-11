@@ -121,6 +121,13 @@ function P.paw(x, y, s, c, t)
     ui.DrawCircle(x + math.cos(a) * s * 0.72, y + s * 0.2 + math.sin(a) * s * 0.72, s * 0.17, c[1], c[2], c[3], 1, t)
   end
 end
+function P.flask(x, y, s, c, t) -- a potion: a round bottle with a neck and a stopper
+  ui.DrawCircle(x, y + s * 0.3, s * 0.52, c[1], c[2], c[3], 1, t)
+  line(x - s * 0.18, y - s * 0.22, x - s * 0.18, y - s * 0.62, c, t)
+  line(x + s * 0.18, y - s * 0.22, x + s * 0.18, y - s * 0.62, c, t)
+  ui.DrawRect(x - s * 0.28, y - s * 0.85, x + s * 0.28, y - s * 0.62, c[1], c[2], c[3], 1, s * 0.06, t)
+  line(x - s * 0.4, y + s * 0.3, x + s * 0.4, y + s * 0.3, c, t * 0.6)
+end
 function P.crowd(x, y, s, c, t)
   for i = -1, 1 do
     local cx, top = x + i * s * 0.55, i == 0 and -0.15 or 0
@@ -134,6 +141,33 @@ end
 function P.search(x, y, s, c, t)
   ui.DrawCircle(x - s * 0.15, y - s * 0.15, s * 0.5, c[1], c[2], c[3], 1, t)
   line(x + s * 0.22, y + s * 0.22, x + s * 0.75, y + s * 0.75, c, t * 1.4)
+end
+function P.findbag(x, y, s, c, t) -- a bag with a magnifier: everything you have, searched
+  P.bag(x - s * 0.2, y, s * 0.8, c, t)
+  ui.DrawCircle(x + s * 0.45, y + s * 0.3, s * 0.3, c[1], c[2], c[3], 1, t)
+  line(x + s * 0.66, y + s * 0.52, x + s * 0.9, y + s * 0.78, c, t * 1.3)
+end
+
+function P.crosshair(x, y, s, c, t) -- extended targets: a reticle
+  ui.DrawCircle(x, y, s * 0.55, c[1], c[2], c[3], 1, t)
+  line(x - s * 0.85, y, x - s * 0.3, y, c, t)
+  line(x + s * 0.3, y, x + s * 0.85, y, c, t)
+  line(x, y - s * 0.85, x, y - s * 0.3, c, t)
+  line(x, y + s * 0.3, x, y + s * 0.85, c, t)
+end
+
+function P.spark(x, y, s, c, t) -- a buff: a four-pointed glint and a small one
+  local pts = {}
+  for i = 0, 7 do
+    local a = -math.pi / 2 + i * math.pi / 4
+    local r = (i % 2 == 0) and s * 0.8 or s * 0.22
+    pts[#pts + 1] = { x - s * 0.15 + math.cos(a) * r, y + s * 0.1 + math.sin(a) * r }
+  end
+  for i = 1, 8 do
+    local p, q = pts[i], pts[i % 8 + 1]
+    line(p[1], p[2], q[1], q[2], c, t)
+  end
+  ui.DrawCircle(x + s * 0.6, y - s * 0.6, s * 0.16, c[1], c[2], c[3], 1, t)
 end
 
 function P.scales(x, y, s, c, t)
@@ -158,7 +192,9 @@ end
 -- { title, pictogram, description, action }; action returns true when it did something.
 local TILES = {
   { "Inventory", "bag", "Equipment and bags", function() return A.open("Inventory", "InventoryWindow") end },
+  { "Find Items", "findbag", "Search all you have, marks", function() A.toggle("InventoryManagerWnd") return true end },
   { "Spells", "book", "Spell book and gems", function() return A.open("Spell Book", "SpellBookWnd") end },
+  { "Buffs", "spark", "Buffs, songs, pet, auras", function() return GPSTATE.openBuffs and GPSTATE.openBuffs("buffs") end },
   { "Abilities", "sword", "Disciplines, skills, actions", function() -- (abilities.lua) the disciplines where the class has them, else the ABILITIES key's page
     if #API.abilities.Disciplines() > 0 then return A.open("Combat Abilities", "CombatAbilityWnd") end
     API.windows.SetTabPage("ActionsWindow", "ACTW_ActionsSubwindows", 1) API.windows.Show("ActionsWindow", true) return true end },
@@ -166,7 +202,10 @@ local TILES = {
   { "Skills", "bars", "Skill levels", function() return A.open("Skills", "SkillsWindow") end },
   { "Map", "map", "The zone map", function() A.toggle("MapViewWnd") return true end },
   { "Group", "people", "Invite, follow, disband", function() GPSTATE.groupOpen = true return true end },
+  { "Targets", "crosshair", "Extended target slots", function() GPSTATE.xtOpen = true return true end }, -- (xtarget.lua)
   { "Pet", "paw", "Pet commands and buffs", function() return GPSTATE.openPet and GPSTATE.openPet() end },
+  { "Potion Belt", "flask", "Put potions on the belt, use them", function() -- (potionbelt.lua)
+    return GPSTATE.openPotionBelt and GPSTATE.openPotionBelt() end },
   { "Raid", "crowd", "Raid groups and invites", function() return A.open("Raid", "RaidWindow") end },
   { "Guild", "shield", "Guild management", function() return A.open("Guild", "GuildManagementWnd") end },
   { "Friends", "heart", "Friends and ignore list", function() return A.open("Friends/Ignore", "FriendsWindow") end },
@@ -193,6 +232,7 @@ ui.window("Main Menu", function()
   if not API.session.InGame() then
     if GPSTATE.wasInGame then -- left the world (camped): the pad's own windows close
       GPSTATE.menuOpen, GPSTATE.chatOpen, GPSTATE.groupOpen, GPSTATE.eqMenuOpen = false, false, false, false
+      GPSTATE.xtOpen = false
     end
     GPSTATE.wasInGame = false
     return

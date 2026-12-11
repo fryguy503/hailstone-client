@@ -29,12 +29,14 @@ namespace {
 std::vector<std::string> addon_access(AddonKind kind, std::uint32_t caps) {
     // An interface acts in the game as the player does; the login password, add-on installs and the compiled-plugin
     // question stay with the built-in interfaces (UiHost::trusted_ui).
-    return kind == AddonKind::Ui
-               ? std::vector<std::string>{"Draw the game's windows and act in the game as you do (cast, move items, "
-                                          "speak, target)",
-                                          "Not your login password, your add-ons or the server's compiled-plugin "
-                                          "question: the built-in interface handles those"}
-               : plugin::caps_described(caps);
+    if (kind == AddonKind::Ui)
+        return {"Draw the game's windows and act in the game as you do (cast, move items, speak, target)",
+                "Not your login password, your add-ons or the server's compiled-plugin question: the built-in "
+                "interface handles those"};
+    // A hosted add-on asks for nothing of its own (caps none): it runs inside its host plugin, as the plugin's code.
+    if (kind == AddonKind::Hosted)
+        return {"Run inside the plugin that hosts it, with what that plugin may do"};
+    return plugin::caps_described(caps);
 }
 
 std::string state_text(const AddonStatus& s) {
@@ -409,6 +411,17 @@ void ClientApp::update_addons() {
         for (const auto& need : o.needs) ov.needs.push_back(need.text);
         ov.needed_by = o.needed_by;
         ov.needed_by_server = o.for_server;
+        if (o.host_first) ov.host_first = o.host_first->dependency.name;
+        // Code it brings besides its own library, which it loads itself (docs/addons.md "A plugin's own runtime").
+        for (const AddonBundle& b : o.manifest.bundles) {
+            ov.bundled += ov.bundled.empty() ? "It brings code of its own, which it loads itself: " : "; ";
+            ov.bundled += b.folder + " (" +
+                          (b.managed && b.native ? ".NET assemblies and native libraries"
+                           : b.managed           ? ".NET assemblies"
+                                                 : "native libraries") +
+                          ")";
+        }
+        if (!ov.bundled.empty()) ov.bundled += ".";
         v.offer = std::move(ov);
     }
 
@@ -465,7 +478,9 @@ void ClientApp::update_addons() {
         }
         // Repository requirements/blocks apply to all installed kinds. Local interfaces, tools and upscalers do
         // not run as scripts or plugins and do not borrow those capabilities or autorun rules.
-        if (profile.empty() || kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui) return {};
+        if (profile.empty() || kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui ||
+            kind == AddonKind::Hosted)
+            return {};
         for (const auto& s : server_addons_)
             if (s.kind == kind && s.name == name) return "This server has its own " + name + ": that one runs there.";
         if (!rules.configured) return {};
@@ -544,14 +559,14 @@ void ClientApp::update_addons() {
         if (s.installed) r.note += dependency_note(a);
         if (r.note.starts_with(' ')) r.note.erase(0, 1);
         r.auto_update = a.auto_update;
-        r.managed = a.kind == AddonKind::Script && a.autoload;
+        r.managed = addon_switchable(a);
         r.enabled = r.managed && a.enabled;
         r.signed_ = a.key.has_value();
         r.can_update = addons_ != nullptr && s.installed &&
                        (s.state == AddonState::Available || s.state == AddonState::NeedsApproval ||
                         s.state == AddonState::Modified || s.state == AddonState::Failed);
         r.can_remove = s.installed && s.state != AddonState::Downloading && s.state != AddonState::Checking;
-        r.folder = path_text(addon_folder(data, a.kind, a.name));
+        r.folder = path_text(addon_folder(data, a));
         r.can_start = s.installed && tool_program_there(data, a);
         v.rows.push_back(std::move(r));
     }
@@ -603,11 +618,11 @@ void ClientApp::update_addons() {
             r.note += dependency_note(a);
             if (r.note.starts_with(' ')) r.note.erase(0, 1);
             r.auto_update = a.auto_update;
-            r.managed = a.kind == AddonKind::Script && a.autoload;
+            r.managed = addon_switchable(a);
             r.enabled = r.managed && a.enabled;
             r.signed_ = a.key.has_value();
             r.can_remove = true;
-            r.folder = path_text(addon_folder(data, a.kind, a.name));
+            r.folder = path_text(addon_folder(data, a));
             r.can_start = tool_program_there(data, a);
             v.rows.push_back(std::move(r));
         }

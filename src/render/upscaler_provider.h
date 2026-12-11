@@ -7,11 +7,13 @@
 // and the client goes on without it.
 
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <volk.h>
@@ -135,5 +137,27 @@ private:
     std::uint32_t flags_ = 0;
     bool created_ = false;
 };
+
+// Logs that the renderer did not start with provider `name` (`why`) and is started again without it.
+void log_start_without_provider(const std::string& name, const char* why);
+
+// What `make(provider)` returns: made with `provider`, else, when that throws, made again with no provider. A provider
+// adds instance and device extensions and its own feature structs, which the driver may refuse (vkCreateDevice's
+// VK_ERROR_FEATURE_NOT_PRESENT): that keeps the provider out, not the client, as a device made again after a loss
+// does (app/client_app_device.cpp). `make` returns its object by value (guaranteed elision: VkContext cannot move).
+// An error with no provider loaded is the caller's.
+template <class Provider, class Make>
+auto make_with_provider_fallback(std::unique_ptr<Provider> provider, Make&& make)
+    -> decltype(make(std::unique_ptr<Provider>{})) {
+    if (provider) {
+        const std::string name = provider->name();
+        try {
+            return make(std::move(provider));
+        } catch (const std::exception& e) {
+            log_start_without_provider(name, e.what());
+        }
+    }
+    return make(std::unique_ptr<Provider>{});
+}
 
 } // namespace hailstone::render

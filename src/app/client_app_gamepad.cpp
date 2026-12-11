@@ -274,7 +274,7 @@ void ClientApp::pad_camera(const platform::GamepadState& pad, float dt) {
     } else {
         chase_heading_ -= rx * k;
     }
-    pitch_ = std::clamp(pitch_ - (s.invert_y ? -ry : ry) * k, -1.5f, 1.5f);
+    tilt_view(-(s.invert_y ? -ry : ry) * k);
 }
 
 // Cursor mode: the left stick moves the pointer, the right stick scrolls, A is the left button and X the right one;

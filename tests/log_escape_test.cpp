@@ -1,6 +1,7 @@
 // core/log.h escape_controls: a message's control characters cannot make a log entry of their own or cut one short.
 #include <doctest/doctest.h>
 
+#include <regex>
 #include <string>
 #include <string_view>
 
@@ -45,4 +46,14 @@ TEST_CASE("log: with the console off a line still reaches the crash report's rec
     const std::size_t n = hailstone::log::copy_recent_lines(buf, sizeof buf);
     hailstone::log::set_console(hailstone::core::env("TEST_LOG") != nullptr); // as tests/test_main.cpp left it
     CHECK(std::string_view(buf, n).find("[warn] log_escape_test: kept while quiet\n") != std::string_view::npos);
+}
+
+TEST_CASE("log: each line starts with its time, then the level") {
+    hailstone::log::write(hailstone::log::Level::Warn, "log_escape_test: stamped");
+    char buf[16 * 200 + 1];
+    const std::size_t n = hailstone::log::copy_recent_lines(buf, sizeof buf);
+    const std::string lines(buf, n);
+    CAPTURE(lines);
+    CHECK(std::regex_search(lines, std::regex(R"((^|\n)\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\] )"
+                                              R"(\[warn\] log_escape_test: stamped\n)")));
 }

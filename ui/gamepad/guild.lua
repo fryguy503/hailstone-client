@@ -7,6 +7,13 @@
 -- permissions (hs.ChildState), so the game decides what is allowed. The Tribute page is the picked member's tribute
 -- line (state, donations, last donation, from the stock TributeList, whose rows are MemberList's) and its opt-out
 -- (yourself, or others with the guild permission). The Banner page shows the active banner, kits and appearance.
+-- The roster has the pack's Search (name, class, rank, zone or note, on the keys) and Sort (M.view / M.viewBar: the
+-- game is not asked), and each member's Alt flag, public note (with the guild permission) and trophy tribute
+-- opt-out; Invite and Dump (the roster to a file, /outputfile guild) are on the page row. The Information page is the
+-- guild's chat channel (Join) and web page (View), each set on the keys where the rank may (UpdateChannel,
+-- UpdateURL). The Ranks page lists the ranks with how many members hold each (GT_Rank_List; A renames one through
+-- the stock text entry where the game allows) and the focused rank's permissions (GT_Permissions_List's column for
+-- that rank: A changes one the game lets you change, the others are greyed).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -14,6 +21,7 @@ local W = dofile("lib/window.lua")
 local K = dofile("lib/keyboard.lua")
 local CH = dofile("lib/child.lua")
 local TB = dofile("lib/textbox.lua")
+local M = dofile("lib/markets.lua")
 local C = T.C
 
 local GW = "GuildManagementWnd"
@@ -22,7 +30,16 @@ local wasShown = false
 local state = {} -- the question (W.confirm)
 local kb = K.new()
 local side = {} -- W.toSide
+-- The pages (the stock tab box's): Roster (its Notes and Tribute pages are the roster's actions), Information,
+-- Ranks (Access's) and Banner. LB / RB step through them.
+local PAGES = { { "Roster", 0 }, { "Information", 3 }, { "Ranks", 5 }, { "Banner", 4 } }
+local PAGE_OF_TAB = { [0] = 1, [1] = 1, [2] = 1, [3] = 2, [4] = 4, [5] = 3 }
+local page = 1
 local bannerPage = false
+local infoControls = CH.new() -- the Information page's keyboard
+local rankList, permList, permSide = {}, {}, {}
+local permRank = 1 -- the rank (1..8) whose permissions the Ranks page shows: the rank row focused last
+local F = { kb = kb } -- the roster's Search and Sort (M.viewBar) type on the window's keyboard
 local bannerControls, bannerList, bannerDescription, bannerSide = CH.new(), {}, {}, {}
 local bannerWasEditing = false
 -- The window's ShowOffline / HideAlts toggles (its list shows only the members they let through; kept in UI.ini).
@@ -45,7 +62,7 @@ local function members(showOffline, hideAlts)
     for i = 0, rows - 1 do
       local r = API.windows.ListRow(GW, "MemberList", i)
       if r then
-        local m = { row = i, name = r[1] or "", level = r[2] or "", class = r[3] or "", rank = r[4] or "",
+        local m = { row = i, index = i, name = r[1] or "", level = r[2] or "", class = r[3] or "", rank = r[4] or "",
           classColor = r.colors and r.colors[3], alt = (r[5] or "") ~= "", lastOn = r[6] or "", zone = r[7] or "",
           note = r[8] or "", online = (r[7] or "") ~= "" }
         all[#all + 1], byRow[i] = m, m
@@ -58,6 +75,15 @@ local function members(showOffline, hideAlts)
   end
   return c.all, c.view, selected and c.byRow[selected] or nil, c.online
 end
+
+-- The roster's Search and Sort (the pack's own, as the modern pack's sortable table and search).
+local function memberText(m) return m.name .. " " .. m.class .. " " .. m.rank .. " " .. m.zone .. " " .. m.note end
+local function levelOf(m) return tonumber(m.level) or 0 end
+local rosterView = M.view({ key = "guildroster", text = memberText, prompt = "Show only the members with",
+  listOrder = "Roster order", sorts = { { "Name", function(m) return m.name end },
+    { "Level: highest", levelOf, desc = true }, { "Class", function(m) return m.class end },
+    { "Rank", function(m) return m.rank end },
+    { "Zone", function(m) return m.online and m.zone or "~" end } } }) -- (the offline members last)
 
 local function targetName()
   local _, name, raw = API.character.Gauge(6)
@@ -211,57 +237,185 @@ local function banners(x0, y0, x1, y1, wx, wy)
   end
 end
 
+-- The Information page: the guild's chat channel and web page, each typed on the keys and sent at once (Update)
+-- where the rank may set it, with Join / View beside it.
+local function information(x0, y0, x1, wx, wy)
+  local fw = math.min(x1 - x0, T.px(1200))
+  local bw, fh, gap = T.px(240), T.px(84), T.px(14)
+  local ew = fw - bw - gap
+  local function row(y, caption, key, child, update, prompt, max, other, otherLabel, otherSub)
+    y = y + CH.caption(x0, y, caption) + T.px(10)
+    ui.SetCursorPos(x0 - wx, y - wy)
+    local text = CH.text(GW, child)
+    CH.edit(infoControls, key, prompt, text, function(t)
+      API.windows.SetText(GW, child, t)
+      API.windows.ClickChild(GW, update, "left")
+    end, ew, fh, { max = max }, not CH.enabled(GW, child))
+    ui.SameLine(0, gap)
+    CH.button(GW, other, otherLabel, bw, fh, { keep = true, sub = otherSub, align = 0, disabled = text == "" })
+    return y + fh + T.px(30)
+  end
+  local y = row(y0, "Guild channel", "guildchannel", "ChannelInput", "UpdateChannel",
+    "The guild's chat channel (the leader sets it)", 255, "JoinChannel", "Join", "The channel")
+  row(y, "Guild web page", "guildurl", "URLInput", "UpdateURL", "The guild's web address", 512, "GotoURL", "View",
+    "In the browser")
+end
+
+-- The Ranks page's permissions (30 rows: the name, then "X" in each rank's column that has it; a cell the game does
+-- not let you change is coloured grey), read again every 0.25 s and after a change is asked.
+local permCache = { at = nil, rows = {} }
+local function permissions()
+  local c, now = permCache, ui.GetTime()
+  if not c.at or now - c.at >= ROSTER_REFRESH or now < c.at then
+    c.at = now
+    local n = API.windows.ListInfo(GW, "GT_Permissions_List") or 0
+    local rows = c.rows
+    for i = 0, n - 1 do rows[i + 1] = API.windows.ListRow(GW, "GT_Permissions_List", i) or {} end
+    for k = #rows, n + 1, -1 do rows[k] = nil end
+  end
+  return c.rows
+end
+
+local permRankName = ""
+local function ranksPage(x0, y0, x1, y1, wx, wy)
+  local leftW = (x1 - x0) * 0.4
+  CH.caption(x0, y0, "Ranks (A renames one where your rank may)")
+  local ly = y0 + T.px(34)
+  ui.SetCursorPos(x0 - wx, ly - wy)
+  local row, texts = CH.list(GW, "GT_Rank_List", rankList, leftW, y1 - ly, { rowH = 56,
+    draw = function(_, t, rx0, ry0, rx1, ry1, focused)
+      T.font(22)
+      T.textIn(rx0 + T.px(18), ry0, rx0 + T.px(60), ry1, t[1] or "", C.dim, 0)
+      T.textIn(rx0 + T.px(60), ry0, rx1 - T.px(170), ry1, t[2] or "", focused and C.accent or C.text, 0)
+      local n = tonumber(t[3]) or 0
+      T.textIn(rx1 - T.px(170), ry0, rx1 - T.px(18), ry1, n == 1 and "1 member" or (n .. " members"), C.dim, 1)
+      T.unfont()
+    end,
+    onA = function(r)
+      -- the rank list's double click: the stock text entry asks for the name (where the game allows it)
+      API.windows.ListClick(GW, "GT_Rank_List", r, "double")
+      if pad.navVisible() then pad.set_mode("cursor") end
+    end })
+  if row and row + 1 ~= permRank or (row and texts and texts[2] ~= permRankName) then
+    permRank, permRankName = row + 1, texts and texts[2] or ""
+  end
+  -- the focused rank's permissions
+  local rx0 = x0 + leftW + T.px(30)
+  local rw = x1 - rx0
+  CH.caption(rx0, y0, "Permissions of rank " .. permRank .. (permRankName ~= "" and ("  " .. permRankName) or ""))
+  local rows = permissions()
+  local col = permRank + 1
+  ui.SetCursorPos(rx0 - wx, ly - wy)
+  local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(52) + T.px(10))))
+  permList.shown = visible
+  W.list("guildperms", permList, #rows, visible, 52, rw, function(i, ax0, ay0, ax1, ay1)
+    local r = rows[i]
+    local fixed = r.colors and r.colors[col] ~= nil
+    local has = r[col] == "X"
+    local a = fixed and 0.5 or 1
+    T.font(21)
+    T.textIn(ax0 + T.px(18), ay0, ax1 - T.px(150), ay1, r[1] or "", C.text, 0, a)
+    T.textIn(ax1 - T.px(150), ay0, ax1 - T.px(18), ay1, has and "Yes" or "No", has and C.accent or C.faint, 1, a)
+    T.unfont()
+  end, function(i)
+    local r = rows[i]
+    if r and not (r.colors and r.colors[col] ~= nil) then
+      API.windows.ListClick(GW, "GT_Permissions_List", i - 1, "left", permRank)
+      permCache.at = nil
+    end
+  end)
+end
+
+-- Goes to page k (PAGES): the stock tab box's page, the pad's focus on the page's first control.
+local function setPage(k)
+  page = k
+  bannerPage = k == 4
+  API.windows.SetTabPage(GW, "Subwindows", PAGES[k][2])
+  if k == 1 then listState.focusNext = 1
+  elseif k == 2 then infoControls.refocus = "editguildchannel"
+  elseif k == 3 then rankList.focusNext = 1; permCache.at = nil
+  else bannerList.focusNext = 1 end
+end
+
+-- The keyboard for the roster's own texts (not the Search's).
+local function typeFor(purpose, prompt, text)
+  F.target = nil
+  K.open(kb, prompt, text, 255)
+  kb.purpose = purpose
+end
+
 ui.window("Guild", function()
   testOpen()
   if not W.shown(GW) then
     kb.open, state.confirm = false, nil
     ranking, rankFocused = nil, nil -- (the picker is for the member picked while it was open)
     bannerControls.pick, bannerWasEditing = nil, false
+    infoControls.kb.open, infoControls.edit = false, nil
+    F.target = nil
     wasShown = false
-    roster.at, rankCache.at = nil, nil -- (read afresh when it opens again)
+    roster.at, rankCache.at, permCache.at = nil, nil, nil -- (read afresh when it opens again)
     return
   end
   T.frame()
-  -- the pad's focus starts on the list
-  local selectedPage = API.windows.TabPage(GW, "Subwindows") == 4
-  if not wasShown or selectedPage ~= bannerPage then
-    bannerPage = selectedPage
-    if bannerPage then bannerList.focusNext = 1 else listState.focusNext = 1 end
-  end
+  M.frame()
+  -- the pad's focus starts on the page's first control
+  local tabPage = PAGE_OF_TAB[API.windows.TabPage(GW, "Subwindows") or 0] or 1
+  if not wasShown or tabPage ~= page then setPage(tabPage) end
   wasShown = true
   local name = API.windows.Text(GW, "GuildName")
   local inGuild = name ~= nil and name ~= ""
   local showOffline, hideAlts = toggle("ShowOfflineButton"), toggle("HideAltButton")
   local all, view, selected, online = members(showOffline, hideAlts)
+  local shownMembers = M.order(rosterView, view, roster.at)
   local hints = { { "b", "Close" } }
+  local pageHints, nextHint = { "lb", "Previous" }, { "rb", "Next" }
   if inGuild then
     local bannerBack = API.windows.ChildShown(GW, "SaveBannerSettings") == true and "Cancel" or "Close"
-    hints = bannerPage and CH.hints(bannerControls, { { "lb", "Roster" }, { "a", "Select" }, { "b", bannerBack } })
-      or { { "rb", "Banner" }, { "x", showOffline and "Hide offline" or "Show offline" },
+    if page == 4 then
+      hints = CH.hints(bannerControls, { pageHints, nextHint, { "a", "Select" }, { "b", bannerBack } })
+    elseif page == 2 then
+      hints = CH.hints(infoControls, { pageHints, nextHint, { "a", "Select" }, { "b", "Close" } })
+    elseif page == 3 then
+      hints = { pageHints, nextHint, { "a", "Select" }, { "b", "Close" } }
+    else
+      hints = { pageHints, nextHint, { "x", showOffline and "Hide offline" or "Show offline" },
         { "y", hideAlts and "Show alts" or "Hide alts" }, { "a", "Select" },
         { "b", (kb.open or state.confirm) and "Cancel" or "Close" } }
+    end
   end
   if W.begin("Guild", { w = 1720, h = 960, title = inGuild and name or "Guild",
-        subtitle = inGuild and (bannerPage and "Banner" or #all .. " members, " .. online .. " online") or "",
+        subtitle = inGuild and (page == 1 and #all .. " members, " .. online .. " online" or PAGES[page][1]) or "",
         hints = kb.open and K.HINTS or hints }) then
     local x0, y0, x1, y1, cw = W.area()
     local wx, wy = ui.GetWindowPos()
-    if inGuild and not kb.open and not state.confirm and not ranking and not CH.busy(bannerControls) then
-      ui.SetCursorPos(x0 - wx, y0 - wy)
-      local rosterButton = T.button("##guildRosterPage", "Roster", T.px(150), T.px(50), { primary = not bannerPage }, pad)
-      ui.SameLine()
-      local bannerButton = T.button("##guildBannerPage", "Banner", T.px(150), T.px(50), { primary = bannerPage }, pad)
-      if bannerPage and (rosterButton or W.pressed("lb")) then
-        bannerPage = false
-        API.windows.SetTabPage(GW, "Subwindows", 0)
-        listState.focusNext = 1
-      elseif not bannerPage and (bannerButton or W.pressed("rb")) then
-        bannerPage = true
-        API.windows.SetTabPage(GW, "Subwindows", 4)
-        bannerList.focusNext = 1
+    if inGuild and not kb.open and not state.confirm and not ranking and not CH.busy(bannerControls)
+        and not CH.busy(infoControls) then
+      local go
+      for k, p in ipairs(PAGES) do
+        if k == 1 then ui.SetCursorPos(x0 - wx, y0 - wy) else ui.SameLine() end
+        if T.button("##guildPage" .. k, p[1], T.px(180), T.px(50), { primary = page == k }, pad) and k ~= page then
+          go = k
+        end
       end
+      if W.pressed("lb") then go = page > 1 and page - 1 or #PAGES
+      elseif W.pressed("rb") then go = page < #PAGES and page + 1 or 1 end
+      if page == 1 then
+        -- Invite and Dump: not about the picked member
+        local target = targetName()
+        ui.SameLine(0, T.px(40))
+        if T.button("##invite", "Invite " .. (target or "your target"), T.px(380), T.px(50),
+              { disabled = not enabled("InviteButton") }, pad) then
+          local who = target
+          state.confirm = { "Invite " .. (who or "your target") .. " into the guild?", function()
+            API.windows.ClickChild(GW, "InviteButton", "left")
+          end }
+        end
+        ui.SameLine()
+        CH.button(GW, "DumpButton", "Dump roster", T.px(220), T.px(50), { keep = true })
+      end
+      if go then setPage(go) end
       y0 = y0 + T.px(64)
-      if not bannerPage then
+      if page == 1 then
         if W.pressed("x") then API.windows.ClickChild(GW, "ShowOfflineButton", "left") end
         if W.pressed("y") then API.windows.ClickChild(GW, "HideAltButton", "left") end
       end
@@ -299,8 +453,12 @@ ui.window("Guild", function()
     elseif not inGuild then
       T.draw(x0, y0, "You are not in a guild.", C.dim)
       ui.Dummy(1, 1)
-    elseif bannerPage then
+    elseif page == 4 then
       if not CH.modal(bannerControls, x0, y0, x1, y1) then banners(x0, y0, x1, y1, wx, wy) end
+    elseif page == 2 then
+      if not CH.modal(infoControls, x0, y0, x1, y1) then information(x0, y0, x1, wx, wy) end
+    elseif page == 3 then
+      ranksPage(x0, y0, x1, y1, wx, wy)
     else
       -- the message of the day
       local motd = API.windows.Text(GW, "MOTDViewer") or ""
@@ -317,12 +475,12 @@ ui.window("Guild", function()
       T.unfont()
       ui.SetCursorPos(x1 - bw - wx, y0 - wy)
       if T.button("##motd", "Set MOTD", bw, mh, { disabled = not enabled("UpdateMOTDButton") or kb.open }, pad) then
-        K.open(kb, "The guild's message of the day", plain, 255)
-        kb.purpose = "motd"
+        typeFor("motd", "The guild's message of the day", plain)
       end
-      -- the members
+      -- the members: Search and Sort, then the list
       local ly = y0 + mh + T.px(18)
       local listW = cw * 0.6
+      if not kb.open then ly = M.viewBar(F, rosterView, x0, x0 + listW, ly, { h = 56, list = listState }) end
       T.font(17)
       local cols = { 0.02, 0.33, 0.58, 0.75 }
       local labels = { "NAME", "LEVEL / CLASS", "RANK", "ZONE / LAST ON" }
@@ -330,16 +488,17 @@ ui.window("Guild", function()
       T.unfont()
       ly = ly + T.px(32)
       ui.SetCursorPos(x0 - wx, ly - wy)
-      if #view == 0 then
-        T.draw(x0, ly + T.px(10), showOffline and "No members." or "No members online (X shows the offline ones).", C.dim)
+      if #shownMembers == 0 then
+        T.draw(x0, ly + T.px(10), #view > 0 and "No members match the search."
+          or (showOffline and "No members." or "No members online (X shows the offline ones)."), C.dim)
         ui.Dummy(1, 1)
       else
         listState.selected = nil
-        for i, m in ipairs(view) do if m == selected then listState.selected = i end end
+        for i, m in ipairs(shownMembers) do if m == selected then listState.selected = i end end
         local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(56) + T.px(10))))
         listState.shown = visible
-        local focusedRow = W.list("members", listState, #view, visible, 56, listW, function(i, rx0, ry0, rx1, ry1)
-          local m = view[i]
+        local focusedRow = W.list("members", listState, #shownMembers, visible, 56, listW, function(i, rx0, ry0, rx1, ry1)
+          local m = shownMembers[i]
           local col = m.online and C.text or C.faint
           if i == listState.selected then col = C.accent end
           local w = rx1 - rx0
@@ -349,7 +508,7 @@ ui.window("Guild", function()
           T.textIn(rx0 + w * cols[3], ry0, rx0 + w * cols[4] - T.px(8), ry1, m.rank, col, 0)
           T.textIn(rx0 + w * cols[4], ry0, rx1 - T.px(12), ry1, m.online and m.zone or m.lastOn, col, 0)
           T.unfont()
-        end, function(i) API.windows.ListClick(GW, "MemberList", view[i].row, "left") end)
+        end, function(i) API.windows.ListClick(GW, "MemberList", shownMembers[i].row, "left") end)
         W.toSide(side, focusedRow)
       end
       -- the right side: the keyboard, or the actions
@@ -359,37 +518,37 @@ ui.window("Guild", function()
       local function at(y) ui.SetCursorPos(rx0 - wx, y - wy) end
       if kb.open then
         local r = K.draw(kb, pad, rx0, ry, rw)
-        if r == "ok" and kb.purpose == "motd" then
+        if r == "ok" and F.target then
+          F.target.set(kb.text)
+        elseif r == "ok" and kb.purpose == "motd" then
           API.windows.SetText(GW, "MOTDInput", kb.text)
           API.windows.ClickChild(GW, "UpdateMOTDButton", "left")
         elseif r == "ok" and kb.purpose == "personal" then
           API.windows.SetText(GW, "PersonalInput", kb.text)
           API.windows.ClickChild(GW, "UpdatePersonalButton", "left")
+        elseif r == "ok" and kb.purpose == "public" then
+          API.windows.SetText(GW, "PublicInput", kb.text)
+          API.windows.ClickChild(GW, "UpdatePublicButton", "left")
+        end
+        if r then
+          F.refocus = F.target and F.target.id
+          F.target = nil
         end
       else
-        local bh = T.px(54) -- (ten actions under the invite)
-        local target = targetName()
-        at(ry)
-        if T.button("##invite", "Invite your target", rw, bh, { sub = target or "No target",
-              disabled = not enabled("InviteButton"), align = 0 }, pad) then
-          local who = target
-          state.confirm = { "Invite " .. (who or "your target") .. " into the guild?", function()
-            API.windows.ClickChild(GW, "InviteButton", "left")
-          end }
-        end
-        ry = ry + bh + T.px(20)
+        local bh = T.px(50) -- (eleven actions)
         T.font(18)
         T.draw(rx0, ry, selected and (selected.name:upper() .. "  " .. selected.rank:upper()) or "SELECT A MEMBER ON THE LEFT", C.dim)
         T.unfont()
         ry = ry + T.px(34)
         local who = selected and selected.name or ""
-        local boxChild, boxChoices, renameRow
-        if selected then boxChild, boxChoices, renameRow = memberRanks(who, selected.rank) end
+        local boxChild, boxChoices
+        if selected then boxChild, boxChoices = memberRanks(who, selected.rank) end
         local personal = selected and (API.windows.ListRow(GW, "NoteList", selected.row) or {})[3] or ""
         -- the Tribute page's row of the member: name, tribute state, trophy state, donations, last donation
         local trib = selected and API.windows.ListRow(GW, "TributeList", selected.row) or {}
         local tribSub = selected and ("Tribute " .. (trib[2] or "") .. ", donated " .. (trib[4] or "0") ..
           ((trib[5] or "") ~= "" and (", last " .. trib[5]) or "")) or "Select a member"
+        local isAlt = select(2, API.windows.ChildState(GW, "AltFlagButton")) == true
         local actions = {
           { "##tell", "Send a tell", "Opens the chat with /tell", selected ~= nil and selected.online, function()
             W.chat("/tell " .. who .. " ")
@@ -412,28 +571,35 @@ ui.window("Guild", function()
               local child, choices, chosen = rankBox(who)
               if child then ranking = { name = who, child = child, choices = choices, chosen = chosen, at = ui.GetTime() } end
             end },
+          { "##alt", "Alt flag", selected and (isAlt and "Marked as an alt" or "Not marked as an alt") or "",
+            selected ~= nil and enabled("AltFlagButton"), function()
+              API.windows.ClickChild(GW, "AltFlagButton", "left")
+            end },
+          { "##public", "Public note", selected and selected.note ~= "" and selected.note or "The guild sees it",
+            selected ~= nil and enabled("PublicInput"), function()
+              typeFor("public", "Public note on " .. who, selected.note)
+            end },
           { "##personal", "Personal note", personal ~= "" and personal or "Only you see it", selected ~= nil, function()
-            K.open(kb, "Your note on " .. who, personal, 255)
-            kb.purpose = "personal"
+            typeFor("personal", "Your note on " .. who, personal)
           end },
           { "##tribute", "Tribute opt out", tribSub, enabled("TributeOptOutButton"), function()
             state.confirm = { "Opt " .. who .. " out of the guild tribute?", function()
               API.windows.ClickChild(GW, "TributeOptOutButton", "left")
             end }
           end },
-          { "##renamerank", "Rename rank", selected and selected.rank or "", renameRow ~= nil, function()
-            -- the rank list's double click: the stock text entry asks for the name (where the game allows it)
-            local row = rankRow(selected.rank) -- (afresh, as Set rank's box)
-            if row then API.windows.ListClick(GW, "GT_Rank_List", row, "double") end
-            if pad.navVisible() then pad.set_mode("cursor") end
-          end },
+          { "##trophy", "Trophy opt out", selected and ("Trophy tribute " .. (trib[3] or "")) or "",
+            enabled("TrophyTributeOptOutButton"), function()
+              state.confirm = { "Opt " .. who .. " out of the trophy tribute?", function()
+                API.windows.ClickChild(GW, "TrophyTributeOptOutButton", "left")
+              end }
+            end },
         }
         for k, a in ipairs(actions) do
           at(ry)
           W.sideBefore(side, k)
           if T.button(a[1], a[2], rw, bh, { sub = a[3], disabled = not a[4], align = 0 }, pad) then a[5]() end
           W.sideAfter(side, k, #actions, listState)
-          ry = ry + bh + T.px(8)
+          ry = ry + bh + T.px(6)
         end
       end
     end
@@ -443,12 +609,15 @@ ui.window("Guild", function()
     close, ranking, rankFocused = false, nil, nil
     listState.focusNext = 1
   end -- B leaves the rank picker
-  if bannerPage then
+  if page == 4 then
     if not CH.back(bannerControls, close) then return end
     if API.windows.ChildShown(GW, "SaveBannerSettings") == true then
       API.windows.ClickChild(GW, "CancelEditBanner", "left")
       return
     end
+  elseif page == 2 then
+    if not CH.back(infoControls, close) then return end
   end
+  if close and kb.open and F.target then F.refocus, F.target = F.target.id, nil end
   if W.back(close, state, kb, listState) then API.windows.Show(GW, false) end
 end)

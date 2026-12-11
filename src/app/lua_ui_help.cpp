@@ -29,9 +29,46 @@ std::string load_stml_page(const GameDir* game, const std::string& path, std::st
     }
     if (auto b0 = lower.find("<body"); b0 != std::string::npos)
         if (auto b1 = lower.find('>', b0); b1 != std::string::npos) html.erase(b0, b1 - b0 + 1);
-    for (char& c : html)
-        if (c == '\n' || c == '\r') c = ' ';
-    return html;
+    return collapse_stml_whitespace(html);
+}
+
+std::string collapse_stml_whitespace(std::string_view text) {
+    // CStmlWnd's parser (@0x884340) adds a space for whitespace (blank, tab, new line) only when the character before
+    // was not whitespace and the row already holds text; <BR> and <P> end the row and count as whitespace, so what
+    // follows them is dropped. Entities (&nbsp;) are characters, not whitespace, and stay. Inside a tag only the new
+    // lines become blanks.
+    auto is_space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
+    std::string out;
+    out.reserve(text.size());
+    bool row_has_text = false, after_space = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (is_space(c)) {
+            if (row_has_text && !after_space) out += ' ';
+            after_space = true;
+            continue;
+        }
+        if (c == '<') {
+            if (auto gt = text.find('>', i); gt != std::string_view::npos) {
+                std::string_view tag = text.substr(i + 1, gt - i - 1);
+                std::size_t n = tag.empty() || tag[0] != '/' ? 0 : 1;
+                std::string name;
+                for (; n < tag.size() && std::isalpha(static_cast<unsigned char>(tag[n])); ++n)
+                    name += static_cast<char>(std::tolower(static_cast<unsigned char>(tag[n])));
+                for (std::size_t k = i; k <= gt; ++k) out += is_space(text[k]) ? ' ' : text[k];
+                if (name == "br" || name == "p") {
+                    row_has_text = false;
+                    after_space = true;
+                }
+                i = gt;
+                continue;
+            } // (a "<" that opens no tag is text, as stml.lua reads it)
+        }
+        out += c;
+        row_has_text = true;
+        after_space = false;
+    }
+    return out;
 }
 
 std::optional<std::string> stml_href_path(const std::string& page, std::string_view href) {

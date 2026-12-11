@@ -106,6 +106,21 @@ struct Harness {
     }
 
     fs::path folder() const { return addon_folder(dir.path(), AddonKind::Script, "autoloot"); }
+
+    // A host plugin, owner/hsmono, taking .NET assemblies in apps, and e3, hosted there (docs/addons.md "Hosted
+    // add-ons").
+    void publish_host_and_hosted() {
+        const std::string host = zip_of({{"hsmono" + lib_ext(), library_for(this_platform())}});
+        github.release("owner/hsmono",
+                       manifest_for("hsmono", "plugin", "1.0.0", "read", this_platform(), host, "hsmono.zip",
+                                    "hosts apps managed\n"),
+                       "hsmono.zip", host);
+        const std::string e3 = zip_of({{"E3.dll", managed_assembly()}});
+        github.release("owner/e3",
+                       manifest_for("e3", "hosted", "1.0.0", "none", "any", e3, "e3.zip",
+                                    "host hsmono 1.0.0 owner/hsmono\nslot apps\n"),
+                       "e3.zip", e3);
+    }
 };
 
 } // namespace
@@ -921,6 +936,78 @@ TEST_CASE("addon_manager: a declined dependency leaves the add-on installed; ano
     h.manager->cancel_offer();
     h.manager->wait_idle();
     CHECK_FALSE(h.manager->status().offer); // owner/other is not offered
+}
+
+TEST_CASE("addon_manager: a hosted add-on's card offers its host first, then itself again") {
+    if (this_platform().empty()) return;
+    Harness h;
+    h.publish_host_and_hosted();
+    h.start();
+
+    AddonsStatus s = h.inspect("https://github.com/owner/e3");
+    REQUIRE_MESSAGE(s.offer, s.message);
+    CHECK(s.offer->blocked.empty());
+    REQUIRE(s.offer->host_first);
+    CHECK(s.offer->host_first->dependency.name == "hsmono");
+    REQUIRE_FALSE(s.offer->needs.empty());
+    CHECK(s.offer->needs[0].text == "Runs inside hsmono: its card comes first, from owner/hsmono, then this one again.");
+
+    // Yes: nothing of e3 is downloaded; hsmono's card comes up, on its own yes.
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    s = h.manager->status();
+    REQUIRE_MESSAGE(s.offer, s.message);
+    CHECK(s.offer->manifest.name == "hsmono");
+    CHECK(s.offer->needed_by == "e3");
+    CHECK_FALSE(h.manager->has_ready());
+    CHECK_FALSE(h.row("e3"));
+
+    // Yes to hsmono: downloaded, not yet installed, and e3's card again, which hsmono as it will be can take.
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    s = h.manager->status();
+    REQUIRE_MESSAGE(s.offer, s.message);
+    CHECK(s.offer->manifest.name == "e3");
+    CHECK(s.offer->after_host);
+    CHECK(s.offer->needed_by.empty());
+    CHECK_MESSAGE(s.offer->blocked.empty(), s.offer->blocked);
+    CHECK_FALSE(s.offer->host_first);
+    CHECK(s.offer->needs[0].met);
+
+    // Yes to e3: both install, the host first, and e3 goes into its folder.
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    CHECK_FALSE(h.manager->status().offer);
+    CHECK(h.manager->install_ready() == std::vector<std::string>{"hsmono", "e3"});
+    CHECK(fs::exists(hosted_addon_folder(h.dir.path(), "hsmono", "apps", "e3") / "E3.dll"));
+}
+
+TEST_CASE("addon_manager: a host's card declined, e3's card again says why and offers it no more") {
+    if (this_platform().empty()) return;
+    Harness h;
+    h.publish_host_and_hosted();
+    h.start();
+    REQUIRE(h.inspect("https://github.com/owner/e3").offer);
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    REQUIRE(h.manager->status().offer);
+    CHECK(h.manager->status().offer->manifest.name == "hsmono");
+    h.manager->cancel_offer(); // no to hsmono: the chain goes on to e3's card
+    h.manager->wait_idle();
+    AddonsStatus s = h.manager->status();
+    REQUIRE_MESSAGE(s.offer, s.message);
+    CHECK(s.offer->manifest.name == "e3");
+    CHECK_FALSE(s.offer->host_first);
+    CHECK(s.offer->blocked.find("install hsmono from Add-ons first") != std::string::npos);
+    h.manager->cancel_offer();
+    h.manager->wait_idle();
+    CHECK_FALSE(h.manager->status().offer);
+    CHECK_FALSE(h.manager->has_ready());
+
+    // Its card looked at afresh (another chain) offers the host again.
+    s = h.inspect("https://github.com/owner/e3");
+    REQUIRE(s.offer);
+    CHECK(s.offer->host_first);
 }
 
 // The files move on the mover thread (start_install, start_remove), never the caller's: meanwhile the status says

@@ -206,7 +206,8 @@ is not the model's (live's `wol_v2_chr` WOL shares the root and point names with
 
 A borrowed clip is lent only when at least one of its tracks is in a WLD whose own donor skeleton has an equivalent of
 at least half of the model's bones (or that does not define the donor). Otherwise a Luclin model borrowing from the
-classic ELF (which shares only the root, PE, CH, NE and HE) would throw or kick in a T-pose.
+classic ELF (which shares only the root and the HEAD, L, R and SHIELD points by name; the Luclin rig's pelvis,
+chest, neck and head are PEBIP01, CHCHEST, NENECK and HEHEAD) would throw or kick in a T-pose.
 
 #### Frame time
 

@@ -146,7 +146,8 @@ for _,pack in ipairs({"modern","gamepad"})do
   check(seenTyped=="/gsay Prefix "..tag,"Host insertion did not receive expanded typed prefix")
   enter=true;frame();check(#sent==1 and sent[1][1]==1 and sent[1][2]==expected,"Explicit Send did not preserve exact mixed tags and typed prefix")
   edit="Hero's <reward> & title";enter=true;frame()
-  local ordinary=pack=="gamepad" and "/say Hero's <reward> & title" or "Hero's <reward> & title"
+  -- (plain text goes to the tab's outgoing channel in both packs: the stock window's Submit picks it)
+  local ordinary="Hero's <reward> & title"
   check(sent[2][2]==ordinary,"Sent draft retained an old hidden link")
   local long=achievement("Compact label",string.rep("4294967295^",27))
   pending={text="/gsay "..long,replace=true};frame()
@@ -157,7 +158,7 @@ for _,pack in ipairs({"modern","gamepad"})do
   check(#sent==3 and errorText and not lastShown:find("Peer^",1,true),"Oversized tag was partly sent or its metadata was shown")
   frame();check(lastShown=="/gsay Do not truncate","Rejected tagged draft was discarded")
   edit=string.rep("p",1000);enter=true;frame()
-  local plain=pack=="gamepad" and "/say "..string.rep("p",1000) or string.rep("p",1000)
+  local plain=string.rep("p",1000)
   check(#sent==4 and sent[4][2]==plain,"Expanded-link protection changed ordinary long chat behavior")
   pending={text=tag,replace=true};frame()
   edit="";frame();edit="Hero's <reward> & title";enter=true;frame()

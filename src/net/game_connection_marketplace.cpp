@@ -44,7 +44,7 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
             return true;
         }
         m.catalog = std::move(*v);
-        log::info("marketplace: {} entries", m.catalog.size());
+        log::debug("marketplace: {} entries", m.catalog.size());
         w.pre_populate();
         if (m.open) {
             w.populate(m.catalog, kInGame);
@@ -63,8 +63,8 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
         // HWM case 0x77a7: ignored while a catalog waits for the next show.
         auto v = decode_marketplace_states(p);
         if (w.stale) {
-            log::info("marketplace: states for {} entries ignored (the window has not shown this catalog yet)",
-                      v ? v->size() : 0);
+            log::debug("marketplace: states for {} entries ignored (the window has not shown this catalog yet)",
+                       v ? v->size() : 0);
             return true;
         }
         if (!v) return true;
@@ -82,8 +82,8 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
         for (const auto& r : w.rows)
             if (r.state != game::kMarketplaceUncounted) ++counted;
         // Rows stay hidden until this feed: the log says what it reached (the first store server tried showed none).
-        log::info("marketplace: states for {} entries ({} not in the catalog); {} of {} rows can be shown", v->size(),
-                  unknown, counted, w.rows.size());
+        log::debug("marketplace: states for {} entries ({} not in the catalog); {} of {} rows can be shown", v->size(),
+                   unknown, counted, w.rows.size());
         if (categories) w.rebuild_tree(kInGame);
         // 0x6d2180: the selected entry's id (0 none or stale).
         if (changed || !w.selected_entry(m.catalog)) {
@@ -182,7 +182,7 @@ void GameConnection::set_marketplace_open(bool open) {
     }
     w.reset_view(m.catalog, kInGame);
     send_zone(encode_marketplace_request(kOpMarketplaceReady));
-    log::info("marketplace: opened with {} catalog entries, Ready sent", m.catalog.size());
+    log::debug("marketplace: opened with {} catalog entries, Ready sent", m.catalog.size());
     m.ping_ms = 0;
     m.processing_ms = 0;
     w.last_find_ms = 0;

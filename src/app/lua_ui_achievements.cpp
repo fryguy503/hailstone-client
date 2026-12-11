@@ -1,5 +1,7 @@
 #include "app/lua_ui_windows.h"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <limits>
 #include <string_view>
@@ -201,6 +203,97 @@ int Achievement(lua_State* L) {
     }
     return 1;
 }
+
+struct TrackedStep {
+    const net::AchievementComponent* component = nullptr;
+    std::size_t type = 0, index = 0;
+};
+
+void push_tracked_progress(lua_State* L, const net::AchievementDefinition& definition,
+                           const net::AchievementState& state) {
+    std::array<TrackedStep, 3> preview{};
+    std::size_t done = 0, known = 0, total = 0;
+    for (std::size_t type = 0; type < 3; ++type) {
+        const auto& bucket = definition.components[type];
+        const auto& satisfied = state.satisfied[type];
+        total += bucket.size();
+        for (std::size_t i = 0; i < std::min(bucket.size(), satisfied.size()); ++i) {
+            ++known;
+            if (satisfied[i] != 0) { ++done; continue; }
+
+            // Keep only the first few unfinished steps in the same stable order as the browser.
+            const auto& item = bucket[i];
+            const auto pos = std::find_if(preview.begin(), preview.end(), [&](const TrackedStep& step) {
+                return !step.component || (step.type == type && step.component->display_order > item.display_order);
+            });
+            if (pos == preview.end()) continue;
+            std::move_backward(pos, preview.end() - 1, preview.end());
+            *pos = {&item, type, i};
+        }
+    }
+    integer(L, "done", done);
+    integer(L, "total", known);
+    integer(L, "objective_total", total);
+    lua_createtable(L, static_cast<int>(preview.size()), 0);
+    lua_Integer row = 0;
+    for (const auto& step : preview) {
+        if (!step.component) break;
+        const auto& item = *step.component;
+        lua_createtable(L, 0, 3);
+        text(L, "text", item.name.empty() ? std::string_view(item.description) : std::string_view(item.name));
+        const auto& counts = state.counts[step.type];
+        if (item.required_count > 0 && step.index < counts.size() && counts[step.index]) {
+            text(L, "count", Decimal(*counts[step.index]).view());
+            text(L, "goal", Decimal(item.required_count).view());
+        }
+        lua_rawseti(L, -2, ++row);
+    }
+    lua_setfield(L, -2, "objectives");
+}
+
+// revision, rows = hs.AchievementTracked(ids [, revision])   -- own HUD progress for stable IDs, in input order.
+// Nil outside a character session. Reuse rows for the same IDs while the revision matches (second result nil).
+// Hidden or unavailable IDs are omitted; completed rows carry identity and status for retiring a pin.
+int AchievementTracked(lua_State* L) {
+    auto* c = connection(L);
+    if (!c || !lua_istable(L, 1)) { lua_pushnil(L); return 1; }
+    const auto& model = c->achievements();
+    lua_settop(L, 2);
+    const Decimal revision(model.revision());
+    lua_pushlstring(L, revision.buf, revision.n);
+    std::uint64_t cached = 0;
+    if (token(L, 2, cached) && cached == model.revision()) { lua_pushnil(L); return 2; }
+    lua_newtable(L);
+    if (!model.catalog()) return 2;
+    const auto& catalog = *model.catalog();
+    const auto& states = model.states();
+    const Decimal epoch(model.catalog_token());
+    const auto n = static_cast<std::size_t>(std::min<lua_Unsigned>(lua_rawlen(L, 1), net::kMaxAchievementDefinitions));
+    lua_Integer row = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        std::uint32_t id = 0;
+        lua_rawgeti(L, 1, static_cast<lua_Integer>(i + 1));
+        const bool valid = index(L, -1, id);
+        lua_pop(L, 1);
+        if (!valid) continue;
+        const auto at = catalog.definition_indices.find(id);
+        if (at == catalog.definition_indices.end() || at->second >= states.size()) continue;
+        const auto& state = states[at->second];
+        if (!state || state->status == net::AchievementStatus::Hidden) continue;
+
+        lua_createtable(L, 0, 9);
+        integer(L, "id", id);
+        integer(L, "definition_index", at->second);
+        text(L, "catalog_token", epoch.view());
+        text(L, "name", catalog.definitions[at->second].name);
+        text(L, "status", status(state->status));
+        if (state->status != net::AchievementStatus::Completed)
+            push_tracked_progress(L, catalog.definitions[at->second], *state);
+        lua_rawseti(L, -2, ++row);
+    }
+    return 2;
+}
+
 bool arguments(lua_State* L, std::uint64_t& epoch, std::uint32_t& definition) {
     return token(L, 1, epoch) && index(L, 2, definition);
 }
@@ -259,6 +352,7 @@ void add_achievement_windows(std::vector<std::unique_ptr<StockWindow>>& out) {
 }
 void register_achievement_api(lua_State* L, UiHost& h) {
     static const luaL_Reg functions[] = {{"Achievements", Achievements}, {"Achievement", Achievement},
+        {"AchievementTracked", AchievementTracked},
         {"AchievementOpen", AchievementOpen}, {"AchievementRefresh", AchievementRefresh},
         {"AchievementCompare", AchievementCompare}, {"AchievementClearCompare", AchievementClearCompare},
         {"AchievementReward", AchievementReward}, {"AchievementLink", AchievementLink}, {nullptr, nullptr}};

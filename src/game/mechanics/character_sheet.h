@@ -67,7 +67,9 @@ enum class SpawnType : std::uint8_t { PC = 0, NPC = 1, Corpse = 2, Other = 3 }; 
 struct CharacterSheet {
     // ---- identity (profile) ----
     std::uint32_t race = 1;           // +0x3370
-    std::uint8_t class_id = 1;        // +0x3374 (the profile class; multiclass servers: see class_mask)
+    std::uint8_t class_id = 1;        // +0x3374 (the profile class; multiclass servers: see class_mask). A new
+                                      // class (17-19, game/eq_names.h): the stock class it is like
+    std::uint8_t shown_class = 0;     // the profile's class as the player reads it (a new class's id); 0 = class_id
     std::uint32_t class_mask = 0;     // the server extension's classes, bit c-1 = class c (0 = class_id only)
     // A server extension's (game/server_ext.h focus_classes): the focus class tests take any of these classes (bit
     // c-1) and drop the Bard / pure melee filter (a server patch's; the projecttriune plugin switches it on). 0 stock.

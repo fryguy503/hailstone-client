@@ -4,10 +4,11 @@
 --   Tradeskill  the container's recipes (the stock list: the search's or the favourites'); focusing one selects it
 --               (its components show, each with what you carry of it: green with enough, red without, and how
 --               many you can make), A combines it once (the server takes the components from the bags; the result
---               is put away). X searches by name (the on-screen keyboard), Y shows the favourites, LB experiments
---               (the container's own window); the buttons under the components also Combine All (until the
---               components run out or the inventory is full; Stop while it runs), add or remove the favourite and
---               Auto-Inventory.
+--               is put away). X searches (the on-screen keyboard types the name, or the trivial range: A on a
+--               field picks which), Y shows the favourites, LB experiments (the container's own window); Sort over
+--               the recipes orders them (the list's own, by name or trivial: the pack's). The buttons under the
+--               components also Combine All (until the components run out or the inventory is full; Stop while it
+--               runs), combine a count (A on Count types it), add or remove the favourite and Auto-Inventory.
 --   Combine     the container's slots and your bags side by side: A picks up or puts down the focused item (the
 --               game's slot logic), Y shows its details, X combines (the stock Combine button).
 -- Everything acts through the stock windows (hs.ListClick, hs.ClickChild, hs.ClickSlot, hs.BagSlotClick).
@@ -17,6 +18,7 @@ local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local I = dofile("lib/items.lua")
 local K = dofile("lib/keyfield.lua")
+local M = dofile("lib/markets.lua")
 local C = T.C
 local bagSlots = {} -- the bag slots' items, read once a frame (I.readBagSlots)
 
@@ -39,19 +41,32 @@ end
 -- ---------------------------------------------------------------- the recipe window (TradeskillWnd)
 local TW = "TradeskillWnd"
 local recipes = { offset = 0 }
-local searching = false
+-- What the keys type into: nil (none shown), the search's fields (SearchTextEdit, MinTrivialEdit, MaxTrivialEdit)
+-- or the combine count (CombineCountEdit).
+local typing = nil
 local kb = K.new()
 local wasShown = false
+local SEARCH_FIELDS = { { "SearchTextEdit", "Name", "Any recipe" }, { "MinTrivialEdit", "Trivial from", "any" },
+  { "MaxTrivialEdit", "Trivial to", "any" } }
+local FIELD_IDS = { SearchTextEdit = "##tsname", MinTrivialEdit = "##tsmin", MaxTrivialEdit = "##tsmax" }
+-- the recipes' order (the pack's own; the game's list keeps its order and takes the clicks)
+local function trivial(r) return tonumber(r.texts[2] or "") or 0 end
+local recipeView = M.view({ key = "recipes", listOrder = "As listed",
+  sorts = { { "Name", function(r) return r.texts[1] end }, { "Trivial: lowest", trivial },
+    { "Trivial: highest", trivial, desc = true } } })
+local viewForm = M.form() -- (the view's bar has no search here: its keyboard is never shown)
+local function getTyped() return API.windows.Text(TW, typing) end
+local function setTyped(v) API.windows.SetText(TW, typing, v) end
 
--- Search Recipes with the name typed; the pad's focus goes to the first recipe found.
+-- Search Recipes with the name and range typed; the pad's focus goes to the first recipe found.
 local function search()
   API.windows.ClickChild(TW, "SearchButton", "left")
-  searching, recipes.offset, recipes.lastFocus, recipes.focusNext = false, 0, nil, 1
+  typing, recipes.offset, recipes.lastFocus, recipes.focusNext = nil, 0, nil, 1
 end
 
 ui.window("Tradeskill", function()
   if not W.shown(TW) then
-    searching, wasShown, recipes.lastFocus = false, false, nil
+    typing, wasShown, recipes.lastFocus = nil, false, nil
     return
   end
   if not wasShown then -- opened: the list from the top (the game asks for the favourites)
@@ -59,7 +74,8 @@ ui.window("Tradeskill", function()
     recipes.offset = 0
   end
   local name = API.windows.Text(TW, "ContainerName") or ""
-  local hints = searching and { K.hints[1], K.hints[2], K.hints[3], K.hints[4], { "b", "Search" } }
+  local searching = typing ~= nil and typing ~= "CombineCountEdit"
+  local hints = typing and { K.hints[1], K.hints[2], K.hints[3], K.hints[4], { "b", searching and "Search" or "Done" } }
     or { { "a", "Combine" }, { "x", "Search" }, { "y", "Favorites" }, { "lb", "Experiment" }, { "b", "Close" } }
   if W.begin("Tradeskill", { w = 1640, h = 960, title = name ~= "" and name or "Tradeskill",
         subtitle = API.windows.Text(TW, "SkillLabel") or "", hints = hints }) then
@@ -68,31 +84,39 @@ ui.window("Tradeskill", function()
     local leftX1 = x0 + (x1 - x0) * 0.46
     local count, _, sel = API.windows.ListInfo(TW, "RecipeList")
     count = count or 0
-    -- the recipes
-    ui.SetCursorPos(x0 - wx, y0 - wy)
-    T.heading(count == 1 and "1 recipe" or (count .. " recipes"))
-    local top = select(2, ui.GetCursorScreenPos())
+    -- the recipes, in the order picked with Sort
+    local all, _, version = M.rows(TW, "RecipeList")
+    local order = M.order(recipeView, all, version)
+    T.font(18)
+    local _, hh = ui.CalcTextSize("Ag")
+    T.draw(x0, y0 + (T.px(52) - hh) / 2, (count == 1 and "1 RECIPE" or (count .. " RECIPES")), C.dim)
+    T.unfont()
+    local top = M.viewBar(viewForm, recipeView, leftX1 - T.px(330), leftX1 - T.px(14), y0, { h = 52, list = recipes })
     local rowH = 60
     local shownRows = math.max(1, math.floor((y1 - top + T.px(10)) / T.px(rowH + 10)))
-    W.list("recipes", recipes, count, shownRows, rowH, leftX1 - x0,
+    ui.SetCursorPos(x0 - wx, top - wy)
+    W.list("recipes", recipes, #order, shownRows, rowH, leftX1 - x0,
       function(i, rx0, ry0, rx1, ry1, focused)
-        if focused then stayInColumn(recipes, i, count, shownRows) end
-        local texts, r, g, b = API.windows.ListRow(TW, "RecipeList", i - 1)
-        if not texts then return end
-        local fav = b and b < 0.7 -- the stock list's favourite colour
+        if focused then stayInColumn(recipes, i, #order, shownRows) end
+        local row = order[i]
+        if not row then return end
+        local texts, color = row.texts, row.color
+        local fav = color and color[3] < 0.7 -- the stock list's favourite colour
         T.font(21)
-        T.textIn(rx0 + T.px(16), ry0, rx1 - T.px(130), ry1, T.fit(texts[1] or "", rx1 - rx0 - T.px(150)), fav and { r, g, b, 1 } or C.text, 0)
+        T.textIn(rx0 + T.px(16), ry0, rx1 - T.px(130), ry1, T.fit(texts[1] or "", rx1 - rx0 - T.px(150)), fav and color or C.text, 0)
         T.unfont()
         T.font(18)
         T.textIn(rx1 - T.px(130), ry0, rx1 - T.px(16), ry1, "Trivial " .. (texts[2] or ""), C.dim, 1)
         T.unfont()
-        if focused and recipes.lastFocus ~= i then -- select it: the stock window asks for its components
-          recipes.lastFocus = i
-          API.windows.ListClick(TW, "RecipeList", i - 1, "left")
+        if focused and recipes.lastFocus ~= row.index then -- select it: the stock window asks for its components
+          recipes.lastFocus = row.index
+          API.windows.ListClick(TW, "RecipeList", row.index, "left")
         end
       end,
       function(i)
-        API.windows.ListClick(TW, "RecipeList", i - 1, "left")
+        local row = order[i]
+        if not row then return end
+        API.windows.ListClick(TW, "RecipeList", row.index, "left")
         API.windows.ClickChild(TW, "CombineOneButton", "left")
       end)
     if count == 0 then
@@ -101,20 +125,50 @@ ui.window("Tradeskill", function()
       T.unfont()
     end
     local rx0 = leftX1 + T.px(24)
-    if searching then
-      -- the search: a name (part of it), then Search Recipes
+    if typing then
+      -- the search: the name (part of it) and the trivial range, A on a field picks which the keys type into; then
+      -- Search Recipes. Or the count to combine.
       T.font(20)
-      T.draw(rx0, y0, "SEARCH RECIPES", C.dim)
+      T.draw(rx0, y0, searching and "SEARCH RECIPES" or "HOW MANY TO COMBINE", C.dim)
       T.unfont()
       ui.SetCursorPos(rx0 - wx, y0 + T.px(36) - wy)
-      ui.SetNextItemWidth(x1 - rx0)
-      local text = API.windows.Text(TW, "SearchTextEdit") or ""
-      local t, entered = ui.InputText("##tsearch", text, 64, ui.InputTextFlags.EnterReturnsTrue, { moveToEnd = true })
-      if t ~= text then API.windows.SetText(TW, "SearchTextEdit", t) end
+      local entered = false
+      if searching then
+        local gap = T.px(10)
+        local fw = (x1 - rx0 - 2 * gap) / 3
+        T.font(20)
+        for i, f in ipairs(SEARCH_FIELDS) do
+          if i > 1 then ui.SameLine(0, gap) end
+          local v = API.windows.Text(TW, f[1]) or ""
+          if T.button(FIELD_IDS[f[1]], f[2], fw, T.px(64), { sub = v ~= "" and v or f[3], align = 0, primary = typing == f[1] }, pad) then
+            typing = f[1]
+            K.focus(kb)
+          end
+        end
+        T.unfont()
+        -- (the keyboard types it too: a field of the window's own for the name)
+        if typing == "SearchTextEdit" then
+          ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(4) - wy)
+          ui.SetNextItemWidth(x1 - rx0)
+          local text = API.windows.Text(TW, "SearchTextEdit") or ""
+          local t, e = ui.InputText("##tsearch", text, 64, ui.InputTextFlags.EnterReturnsTrue, { moveToEnd = true })
+          if t ~= text then API.windows.SetText(TW, "SearchTextEdit", t) end
+          entered = e
+        end
+      else
+        local v = API.windows.Text(TW, "CombineCountEdit") or ""
+        T.font(24)
+        local _, th = ui.CalcTextSize("Ag")
+        T.rect(rx0, y0 + T.px(36), x1, y0 + T.px(36) + th + T.px(20), C.sunken, 1, T.px(10))
+        T.draw(rx0 + T.px(16), y0 + T.px(46), v ~= "" and v or "1", v ~= "" and C.text or C.faint)
+        T.unfont()
+        ui.SetCursorPos(rx0 - wx, y0 + T.px(36) + th + T.px(30) - wy)
+      end
       ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(10) - wy)
-      local done = K.draw(kb, function() return API.windows.Text(TW, "SearchTextEdit") end,
-        function(v) API.windows.SetText(TW, "SearchTextEdit", v) end, rx0, x1)
-      if done == "done" or entered then search() end
+      local done = K.draw(kb, getTyped, setTyped, rx0, x1)
+      if (done == "done" or entered) then
+        if searching then search() else typing = nil end
+      end
     else
       -- the selected recipe and its components
       local texts = sel and sel >= 0 and API.windows.ListRow(TW, "RecipeList", sel) or nil
@@ -164,21 +218,32 @@ ui.window("Tradeskill", function()
       -- the buttons
       local progress = API.windows.Text(TW, "CombineProgressLabel") or ""
       local all = progress ~= "" and { "Stop (" .. progress .. ")", "CombineStopButton" } or { "Combine All", "CombineAllButton", true }
-      local buttons = { { "Combine", "CombineOneButton", true }, all, { "Add Favorite", "AddFavoriteButton" },
-        { "Remove Favorite", "RemoveFavoriteButton" }, { "Experiment", "ExperimentButton" }, { "Auto-Inventory", "AutoInvButton" } }
+      local countText = API.windows.Text(TW, "CombineCountEdit") or ""
+      local buttons = { { "Combine", "CombineOneButton", true }, all,
+        { "Count: " .. (countText ~= "" and countText or "1"), "CombineCountEdit", count = true },
+        { "Combine " .. (tonumber(countText) and countText or "?"), "CombineCountButton" },
+        { "Add Favorite", "AddFavoriteButton" }, { "Remove Favorite", "RemoveFavoriteButton" },
+        { "Experiment", "ExperimentButton" }, { "Auto-Inventory", "AutoInvButton" } }
       local bh = T.px(60)
       local bw = (x1 - rx0 - T.px(10)) / 2
-      local by = y1 - 3 * bh - 2 * T.px(10)
+      local by = y1 - 4 * bh - 3 * T.px(10)
       ui.SetCursorPos(rx0 - wx, by - wy)
       T.font(20)
       for i, b in ipairs(buttons) do
         if i % 2 == 0 then ui.SameLine(0, T.px(10)) else ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) - wy) end
         local on = API.windows.ChildState(TW, b[2]) ~= false
-        if T.button("##tb" .. b[2], b[1], bw, bh, { primary = b[3], disabled = not on }, pad) then API.windows.ClickChild(TW, b[2], "left") end
+        if T.button("##tb" .. b[2], b[1], bw, bh, { primary = b[3], disabled = not on }, pad) then
+          if b.count then -- (the count is typed on the keys)
+            typing = "CombineCountEdit"
+            K.focus(kb)
+          else
+            API.windows.ClickChild(TW, b[2], "left")
+          end
+        end
       end
       T.unfont()
       if pressed("Tradeskill", "x") then
-        searching = true
+        typing = "SearchTextEdit"
         K.focus(kb)
       end
       if pressed("Tradeskill", "lb") then API.windows.ClickChild(TW, "ExperimentButton", "left") end
@@ -189,7 +254,9 @@ ui.window("Tradeskill", function()
     end
   end
   if W.finish() then
-    if searching then search() else API.windows.Show(TW, false) end
+    if typing == "CombineCountEdit" then typing = nil
+    elseif typing then search()
+    else API.windows.Show(TW, false) end
   end
 end)
 

@@ -1,7 +1,7 @@
 -- Copy a layout: replaces the game's LayoutCopyWindow (/copylayout with no arguments). The layouts that can be
 -- copied over the current one (another character's, or the default; File and Mode), what to copy with the windows
 -- (Hot Buttons, Loadouts, Socials) and Copy, which asks first. The list, the check boxes and Copy are the
--- original's (app/lua_ui_layout.cpp), so the copy is the game's. Hailstone adds Chat, Options and Key Bindings
+-- original's (app/lua_ui_layout.cpp), so the copy is the game's. Hailstone adds Chat, Options, Key Bindings and Nameplates
 -- (this client keeps them per character) and opens the window at a character's first entry into the world, with a
 -- line saying why and a box to stop offering it.
 local API = hs.UI
@@ -43,6 +43,9 @@ local function drawWindow(x, y, w, h, s)
     { tooltip = "Hailstone: the Options window's game settings (not Anonymous or Roleplaying)" })
   W.Check(WINDOW, "LC_CopyKeysCheckBox", "Key Bindings",
     { tooltip = "Hailstone: the selected character's primary and alternate keyboard bindings" })
+  ui.SameLine(0, 16 * s)
+  W.Check(WINDOW, "LC_CopyNameplatesCheckBox", "Nameplates",
+    { tooltip = "Replace your applied nameplate settings, rules, and saved profiles with this character's" })
   if first then
     W.Check(WINDOW, "LC_OfferCheckBox", "Offer this for new characters",
       { tooltip = "Hailstone: also in Options, General" })

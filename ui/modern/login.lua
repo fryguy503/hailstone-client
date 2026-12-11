@@ -69,6 +69,8 @@ local TOOL_WARNING = "A tool is a program of its own: it runs on your computer w
 local UPSCALER_WARNING = "An upscaler runs inside Hailstone with your rights: it sees only the frames it upscales "
   .. "through Hailstone, but it is a program and can do anything on your computer. Install only upscalers you trust. "
   .. "Pick it under Options, Graphics, Upscaler; it starts the next time the game does."
+local HOSTED_WARNING = "A hosted add-on is code its host plugin runs: it does what that plugin may do through "
+  .. "Hailstone, and can do anything on your computer the plugin can. Install only add-ons you trust."
 local UI_TIP = "The look and layout of the game's windows on this server, kept with it. The screen changes to it now."
 local DELETE_NOTE = "Its folder (the server's files, maps and the characters' files) moves to servers/.deleted/, from "
   .. "where it can be brought back by hand."
@@ -1623,10 +1625,11 @@ function offerCard(o, s, bh)
   if o.kind == "ui" then
     ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, "Full client interface access")
     ui.TextWrapped("A UI pack can call host interface, account and game actions. Install only interfaces you trust.")
-  elseif o.kind == "plugin" or o.kind == "tool" or o.kind == "upscaler" then
+  elseif o.kind == "plugin" or o.kind == "tool" or o.kind == "upscaler" or o.kind == "hosted" then
     ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, o.kind == "tool" and TOOL_WARNING
-      or o.kind == "upscaler" and UPSCALER_WARNING or PLUGIN_WARNING)
+      or o.kind == "upscaler" and UPSCALER_WARNING or o.kind == "hosted" and HOSTED_WARNING or PLUGIN_WARNING)
   end
+  if (o.bundled or "") ~= "" then ui.TextWrapped(o.bundled) end
   if o.older then
     ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, string.format(
       "This is an older version than the one installed (%s): installing it goes back to %s.",
@@ -1635,7 +1638,8 @@ function offerCard(o, s, bh)
   if o.blocked ~= "" then ui.TextColored(C.danger[1], C.danger[2], C.danger[3], 1, o.blocked) end
   ui.PopTextWrapPos()
   ui.Dummy(0, 2 * s)
-  local label = o.older and "Install the older version" or (o.installedVersion == "" and "Install" or "Install this version")
+  local label = o.hostFirst ~= "" and ("Install " .. o.hostFirst .. " first")
+    or o.older and "Install the older version" or (o.installedVersion == "" and "Install" or "Install this version")
   if P.Primary(label, 0, bh, o.blocked == "") then
     API.pregame.LoginDo("addonInstall", o.older and "older" or nil)
     addonTab = "mine" -- (where it shows up, with its progress)
@@ -1651,7 +1655,7 @@ local function addonRow(a, r, s, busy)
   ui.PushID(r.group .. ":" .. r.name)
   local removal = r.removalReason ~= ""
   local pendingRemoval = removal and not r.removalKept
-  local label = r.name .. (r.version ~= "" and (" " .. r.version) or "") .. "  \194\183  " .. (r.managed and "add-on" or r.kind)
+  local label = r.name .. (r.version ~= "" and (" " .. r.version) or "") .. "  \194\183  " .. ((r.managed and r.kind ~= "hosted") and "add-on" or r.kind)
   if pendingRemoval then label = label .. "  \194\183  Removal requested"
   elseif r.state ~= "" and r.state ~= "uptodate" and r.state ~= "idle" then label = label .. "  \194\183  " .. r.state end
   local expanded = ui.TreeNode(label .. "###row", pendingRemoval and ui.TreeNodeFlags.DefaultOpen or 0)
@@ -1694,7 +1698,8 @@ local function addonRow(a, r, s, busy)
         local enabled, changedEnabled = ui.Checkbox("Enabled", r.enabled)
         if changedEnabled then API.pregame.LoginDo("addonEnabled", r.name, enabled) end
         ui.EndDisabled()
-        ui.TextDisabled("Starts automatically when this server allows it.")
+        ui.TextDisabled(r.kind == "hosted" and "Its plugin may load it when this server allows it."
+          or "Starts automatically when this server allows it.")
       end
       local v, changed = ui.Checkbox("Update by itself", r.autoUpdate)
       if changed then API.pregame.LoginDo("addonAuto", r.name, v) end
@@ -1773,7 +1778,7 @@ local function storeItem(a, it, s, lh)
   ui.TextColored(C.text[1], C.text[2], C.text[3], 1, it.name)
   ui.PopFont()
   local kind = (it.kind == "plugin" or it.kind == "script" or it.kind == "tool" or it.kind == "upscaler"
-    or it.kind == "ui") and it.kind or nil
+    or it.kind == "ui" or it.kind == "hosted") and it.kind or nil
   if kind or it.worlds ~= "" then
     ui.SameLine()
     local px, py = ui.GetCursorScreenPos()

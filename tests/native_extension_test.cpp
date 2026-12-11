@@ -641,3 +641,43 @@ TEST_CASE("plugin server extension: set_class_name names classes while the plugi
     h.plugins->unload("ExtendTest");
     CHECK(game::class_name(1) == "Warrior");
 }
+
+TEST_CASE("plugin server extension: register_class adds a class 17-19 like a stock one, while the plugin may extend") {
+    game::clear_class_name_overrides();
+    Host h;
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("ExtendTest"));
+    h.run("/extnewclass 17 1 Spellblade SPB");
+    CHECK(h.printed_part("register_class 1"));
+    CHECK(game::class_name(17) == "Spellblade");
+    CHECK(game::class_short_name(17) == "SPB");
+    CHECK(game::rules_class(17) == 1);
+    CHECK(game::is_player_class(17));
+    // Refused: not 17-19, no stock class, no name; nothing changes.
+    h.run("/extnewclass 20 1 Nobody NOB");
+    h.run("/extnewclass 18 17 Nobody NOB");
+    h.run("/extnewclass 18 2");
+    CHECK(h.printed_part("register_class 0"));
+    CHECK_FALSE(game::is_player_class(18));
+    // Like 0 takes it back.
+    h.run("/extnewclass 17 0");
+    CHECK_FALSE(game::is_player_class(17));
+    CHECK(game::class_name(17) == "Class 17");
+
+    // The server's rules take `extend` away: its class goes, and it cannot register another.
+    h.run("/extnewclass 17 1 Spellblade SPB");
+    h.approve(plugin::kCapAll & ~plugin::kCapExtend);
+    h.plugins->policy_changed({});
+    CHECK(game::rules_class(17) == 17);
+    h.run("/extnewclass 17 1 Spellblade SPB");
+    CHECK_FALSE(game::is_player_class(17));
+
+    // Unloaded: its class goes.
+    h.approve(plugin::kCapAll);
+    h.plugins->policy_changed({});
+    h.run("/extnewclass 19 6 Warden WRD");
+    CHECK(game::rules_class(19) == 6);
+    h.plugins->unload("ExtendTest");
+    CHECK(game::rules_class(19) == 19);
+    CHECK(game::class_name(19) == "Class 19");
+}

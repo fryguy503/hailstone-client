@@ -647,6 +647,7 @@ void VkContext::pick_physical_device() {
         caps_.srgb_mip_blit = (fp.optimalTilingFeatures & need) == need && !fallbacks_.no_mip_blit;
     }
     caps_.max_anisotropy = features.samplerAnisotropy ? props.limits.maxSamplerAnisotropy : 0.0f;
+    caps_.max_image_2d = props.limits.maxImageDimension2D;
     // Frame generation's GPU time (the performance window): every graphics queue can time where this is set.
     timestamp_period_ns_ = props.limits.timestampComputeAndGraphics ? props.limits.timestampPeriod : 0.0f;
     {
@@ -921,6 +922,19 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
     }
 
     min_image_count_ = std::max(caps.minImageCount, 2u);
+    // A surface with no size (Windows: a window started minimised, or minimised when the device is made again after
+    // a loss) cannot have a swapchain: imageExtent may not be zero, and AMD's Windows driver is not safe to give one.
+    // The scene targets are made at the window's size so everything that names them has something to hold, and the
+    // swapchain is made by the first frame the surface has a size again (begin_frame_commands, recreate_swapchain).
+    // recreate_swapchain asks the surface first, so only the constructor's call gets here.
+    if (surface_extent_empty(Extent{caps.currentExtent.width, caps.currentExtent.height})) {
+        extent_ = {std::max(made_for_.width, 1u), std::max(made_for_.height, 1u)};
+        surface_watch_ = 0;
+        resize_pending_ = true;
+        log::info("swapchain: the window has no size yet (minimised); made when it has one");
+        create_scene_targets();
+        return;
+    }
     // One more image under frame generation, which holds two per real frame (render/frame_gen_logic.h).
     const std::uint32_t image_count =
         swapchain_image_count(caps.minImageCount, caps.maxImageCount, scene_options_.frame_gen);
@@ -1164,6 +1178,9 @@ void VkContext::destroy_scene_targets() {
 }
 
 void VkContext::set_scene_options(const SceneOptions& options, const std::filesystem::path& shader_dir) {
+    // A lost device is made again with the settings applied anew (ClientApp::recover_device): nothing here is worth
+    // rebuilding on this one.
+    if (device_lost_) return;
     const VkExtent2D scaled = scaled_extent(view_extent_, options.render_scale);
     const bool rescaled = scaled.width != scene_extent_.width || scaled.height != scene_extent_.height;
     SceneOptions chosen = options;
@@ -1199,7 +1216,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         if (caps_.msaa_counts & n) samples = static_cast<VkSampleCountFlagBits>(n);
     if (!post_pipeline_) create_post_pipeline(shader_dir);
     if (frame_gen_changed) { // after the post pipelines: its RCAS uses their layout
-        vkDeviceWaitIdle(device_);
+        wait_idle();
         if (scene_options_.frame_gen)
             create_frame_gen(shader_dir);
         else
@@ -1207,24 +1224,24 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         resize_pending_ = true; // the swapchain's image count and present mode
     }
     if (scene_options_.upscaler == Upscaler::Fsr3 && !fsr3_) {
-        vkDeviceWaitIdle(device_);
+        wait_idle();
         fsr3_ = std::make_unique<Fsr3Upscaler>(device_, allocator_, pipeline_cache_, shader_dir);
         // HAILSTONE_FSR3_TIMING: each pass's GPU time (Fsr3Upscaler::timing_summary, logged by the viewer's --frames).
         if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_);
     }
     std::uint32_t shadow = options.shadow_size > 0 ? std::clamp(options.shadow_size, 256u, 8192u) : 1u;
     if (shadow != shadow_size_) {
-        vkDeviceWaitIdle(device_);
+        wait_idle();
         create_shadow_map(shadow);
     }
     std::uint32_t point_slots = std::min(options.light_shadows, kMaxPointShadows);
     std::uint32_t point_size = point_slots ? std::clamp(options.light_shadow_size, 128u, 1024u) : 1u;
     if (point_slots != point_slots_ || point_size != point_size_) {
-        vkDeviceWaitIdle(device_);
+        wait_idle();
         create_point_shadow_map(point_size, point_slots);
     }
     if (samples != scene_samples_ || rescaled || upscaler_changed || frame_gen_changed) {
-        vkDeviceWaitIdle(device_);
+        wait_idle();
         destroy_scene_targets();
         scene_samples_ = samples;
         create_scene_targets();
@@ -1760,6 +1777,10 @@ void VkContext::note_device_lost(std::string_view where) {
 
 void VkContext::simulate_device_lost() { simulate_lost_pending_ = true; }
 
+// Waits for as long as the GPU takes. It does not give up on its own: past a timeout the work may still be running,
+// and destroying what it uses (the recovery's teardown) could fault in the driver. A hung GPU is ended by the
+// driver's own reset (Windows' TDR, amdgpu's lockup timeout), which reports VK_ERROR_DEVICE_LOST here
+// (docs/research/device-loss.md).
 void VkContext::wait_fence(VkFence fence, const char* what) {
     constexpr std::uint64_t kSlice = 1'000'000'000; // 1 s
     int waited_s = 0;
@@ -1997,9 +2018,18 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     collect_retired();
 
     std::uint32_t image_index = 0;
-    VkResult r = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.image_available, VK_NULL_HANDLE, &image_index);
+    // Bounded: a present engine that holds every image (a hidden or occluded window on some drivers) skips the frame
+    // instead of stopping the client, whose window would stop answering. Nothing is signalled on a timeout, and the
+    // fence is not reset yet, so the next frame starts the same way.
+    constexpr std::uint64_t kAcquireTimeout = 1'000'000'000; // 1 s
+    VkResult r = vkAcquireNextImageKHR(device_, swapchain_, kAcquireTimeout, f.image_available, VK_NULL_HANDLE,
+                                       &image_index);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         resize_pending_ = true;
+        return std::nullopt;
+    }
+    if (r == VK_TIMEOUT || r == VK_NOT_READY) {
+        log::debug("swapchain: no image within 1 s; the frame is skipped");
         return std::nullopt;
     }
     // Suboptimal still gives an image to draw this frame; the swapchain is made again before the next, as present and

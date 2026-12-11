@@ -219,6 +219,11 @@ std::unique_ptr<UpscalerProvider> load_upscaler_setting(std::string_view name,
     return p;
 }
 
+void log_start_without_provider(const std::string& name, const char* why) {
+    log::warn("upscaler {}: the renderer did not start with it ({}); started again with the client's own upscaler",
+              name, why);
+}
+
 std::unique_ptr<UpscalerProvider> UpscalerProvider::load(const std::filesystem::path& upscalers_dir,
                                                          std::string_view name, std::string& error,
                                                          const std::filesystem::path& load_from) {

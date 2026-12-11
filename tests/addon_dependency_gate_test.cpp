@@ -123,3 +123,18 @@ TEST_CASE("addon_dependency_gate: tools, upscalers and UI packs are not in it") 
     Running run;
     CHECK(gate.blocked("pack", run.fn()).empty());
 }
+
+TEST_CASE("addon_dependency_gate: a hosted add-on's host and requires, asked without waiting") {
+    AddonDependencyGate gate;
+    InstalledAddon e3 = addon("e3", "1.0.0", {"hsmono", "buffcore"}, {}, AddonKind::Hosted);
+    gate.set_installed({e3, addon("hsmono", "10.0.0", {}, {}, AddonKind::Plugin)});
+    Running run;
+    run.names.insert("hsmono");
+    CHECK(gate.unmet_now("E3", run.fn()) == "needs buffcore, which is not running");
+    CHECK(gate.waiting().empty()); // its host asks again at each load: nothing here waits for it
+    run.names.insert("buffcore");
+    CHECK(gate.unmet_now("e3", run.fn()).empty());
+    // Running, it counts for another add-on's requires and version, as any.
+    run.names.insert("e3");
+    CHECK(gate.running_version("e3", run.fn()) == "1.0.0");
+}

@@ -45,6 +45,48 @@ BinaryHeader elf(std::span<const std::byte> b) {
     return h;
 }
 
+// Whether the PE image whose COFF header starts at `coff` (just after "PE\0\0") is a .NET assembly of IL alone: the
+// optional header's COM descriptor directory (entry 14) leads, through the section that holds it, to the CLI header,
+// whose Flags has COMIMAGE_FLAGS_ILONLY (ECMA-335 II.25.3.3). Anything that does not read is not.
+bool pe_il_only(std::span<const std::byte> b, std::size_t coff) {
+    ByteReader r(b);
+    r.seek(coff + 2);
+    const auto sections = r.le<std::uint16_t>();
+    r.skip(12);
+    const auto optional_size = r.le<std::uint16_t>();
+    r.skip(2); // Characteristics
+    const std::size_t optional = coff + 20;
+    const auto magic = r.le<std::uint16_t>();
+    // NumberOfRvaAndSizes, then the directories: PE32 at 92 and 96, PE32+ at 108 and 112.
+    std::size_t count_at = 0;
+    if (magic == 0x10b) count_at = 92;
+    else if (magic == 0x20b) count_at = 108;
+    else return false;
+    r.seek(optional + count_at);
+    const auto directories = r.le<std::uint32_t>();
+    if (directories < 15 || std::size_t{optional_size} < count_at + 4 + 15 * 8) return false;
+    r.seek(optional + count_at + 4 + 14 * 8);
+    const auto cli_rva = r.le<std::uint32_t>();
+    const auto cli_size = r.le<std::uint32_t>();
+    if (cli_rva == 0 || cli_size < 20) return false;
+    // The section table follows the optional header, 40 bytes a section.
+    const std::size_t table = optional + optional_size;
+    for (std::uint32_t i = 0; i < std::uint32_t{sections} && i < 96; ++i) {
+        r.seek(table + i * 40 + 8);
+        const auto virtual_size = r.le<std::uint32_t>();
+        const auto virtual_address = r.le<std::uint32_t>();
+        const auto raw_size = r.le<std::uint32_t>();
+        const auto raw_at = r.le<std::uint32_t>();
+        const std::uint32_t extent = std::max(virtual_size, raw_size);
+        if (cli_rva < virtual_address || cli_rva - virtual_address >= extent) continue;
+        const std::uint64_t at = std::uint64_t{raw_at} + (cli_rva - virtual_address);
+        if (cli_rva - virtual_address + 20u > raw_size || at + 20 > b.size()) return false;
+        r.seek(static_cast<std::size_t>(at) + 16); // cb, the runtime version and the metadata directory before it
+        return (r.le<std::uint32_t>() & 0x1u) != 0; // COMIMAGE_FLAGS_ILONLY
+    }
+    return false;
+}
+
 // PE: the DOS header's e_lfanew leads to "PE\0\0" and the COFF header's Machine and Characteristics.
 BinaryHeader pe(std::span<const std::byte> b) {
     BinaryHeader h;
@@ -60,6 +102,11 @@ BinaryHeader pe(std::span<const std::byte> b) {
     h.format = BinaryFormat::Pe;
     h.library = (characteristics & 0x2000u) != 0; // IMAGE_FILE_DLL
     h.program = !h.library && (characteristics & 0x0002u) != 0; // IMAGE_FILE_EXECUTABLE_IMAGE
+    try {
+        h.managed = pe_il_only(b, at + 4);
+    } catch (const std::out_of_range&) {
+        h.managed = false;
+    }
     switch (machine) {
     case 0x8664: h.archs = {"x64"}; break;   // IMAGE_FILE_MACHINE_AMD64
     case 0xaa64: h.archs = {"arm64"}; break; // IMAGE_FILE_MACHINE_ARM64

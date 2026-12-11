@@ -17,12 +17,12 @@ end
 
 -- line -> { { text, colour } }; color: the colour outside any <c> (the palette's text)
 function S.parse(line, color, explicitLinkColor)
-  local out, colors, link = {}, { color or T.C.text }, false
+  local out, colors, link, linkColor = {}, { color or T.C.text }, false, nil
   local pos = 1
   while pos <= #line do
     local lt = line:find("<", pos, true)
     local text = line:sub(pos, (lt or #line + 1) - 1)
-    local col = link and not explicitLinkColor and S.LINK or colors[#colors]
+    local col = (link and linkColor) or (link and not explicitLinkColor and S.LINK) or colors[#colors]
     if text ~= "" then out[#out + 1] = { entities(text), col } end
     if not lt then break end
     local gt = line:find(">", lt, true)
@@ -34,7 +34,11 @@ function S.parse(line, color, explicitLinkColor)
     local name = (tag:match("^/?(%a+)") or ""):lower()
     if name == "c" and tag:sub(1, 1) ~= "/" then table.insert(colors, hex(tag:match("#(%x+)") or "") or colors[#colors])
     elseif name == "c" then if #colors > 1 then table.remove(colors) end
-    elseif name == "a" then link = tag:sub(1, 1) ~= "/" end
+    elseif name == "a" then
+      link = tag:sub(1, 1) ~= "/"
+      -- a chat name link's own colour (the tab's class colours: <a WndNotify="1001,name" Color="#rrggbb">)
+      linkColor = link and #tag > 11 and hex(tag:match(' Color="#(%x%x%x%x%x%x)"') or "") or nil
+    end
     pos = gt + 1
   end
   return out

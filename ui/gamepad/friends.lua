@@ -2,7 +2,8 @@
 -- between the friends and the ignore list; A picks a name, and the buttons on the right act on it: a tell (the chat
 -- window's keyboard with "/tell name "), /who, remove (asked first). Names are added from the target or typed on an
 -- on-screen keyboard. Every action is the stock window's own: its name box and buttons (hs.SetWindowText,
--- hs.ClickChild), so /friends and /ignore run as they do from the classic window.
+-- hs.ClickChild), so /friends and /ignore run as they do from the classic window. Search (beside the page tabs)
+-- shows only the names with the text typed on the keys.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -22,6 +23,8 @@ local lists = { {}, {} } -- W.list states
 local state = {}         -- the question (W.confirm)
 local kb = K.new()
 local side = {} -- W.toSide
+local needle = "" -- the Search's text (both lists)
+local kbFor = nil -- what the keyboard types: "search", or a name to add
 
 -- The target's name, when there is one.
 local function targetName()
@@ -77,6 +80,16 @@ ui.window("Friends", function()
   local p = PAGES[page]
   local list, selected = names(p)
   local sel = selected and list[selected]
+  -- the names the Search lets through (their rows, 1-based)
+  local function filtered()
+    local out = {}
+    local n = needle:lower()
+    for i, name in ipairs(list) do
+      if n == "" or name:lower():find(n, 1, true) then out[#out + 1] = i end
+    end
+    return out
+  end
+  local shown = filtered()
   if W.begin("Friends", { w = 1400, h = 860, title = "Friends and Ignore",
         subtitle = p.title .. " (" .. #list .. ")",
         hints = kb.open and K.HINTS or { { "lb", "Friends" }, { "rb", "Ignore" }, { "a", "Select" }, { "b", "Close" } } }) then
@@ -86,6 +99,7 @@ ui.window("Friends", function()
       p = PAGES[page]
       list, selected = names(p)
       sel = selected and list[selected]
+      shown = filtered()
       -- (the pad's focus to the new page: its first name, else Add a name)
       if #list > 0 then lists[page].focusNext = 1 else side.want, side.at = 2, ui.GetTime() end
     end
@@ -109,22 +123,34 @@ ui.window("Friends", function()
           switchTo(i)
         end
       end
+      if not kb.open then
+        ui.SetCursorPos(x0 + 2 * (tw + T.px(10)) + T.px(20) - wx, y0 - wy)
+        T.font(18)
+        if T.button("##frsearch", "Search", T.px(320), T.px(44), { sub = needle ~= "" and needle or nil,
+              primary = needle ~= "", align = 0 }, pad) then
+          K.open(kb, "Show only the names with", needle, 32)
+          kbFor = "search"
+        end
+        T.unfont()
+      end
       local listW = cw * 0.42
       local ly = y0 + T.px(60)
       ui.SetCursorPos(x0 - wx, ly - wy)
-      if #list == 0 then
-        T.draw(x0, ly + T.px(10), p.empty, C.dim)
+      if #shown == 0 then
+        T.draw(x0, ly + T.px(10), #list == 0 and p.empty or "No name matches the search.", C.dim)
         ui.Dummy(1, 1)
       else
         local ls = lists[page]
-        ls.selected = selected
+        ls.selected = nil
+        for k, i in ipairs(shown) do if i == selected then ls.selected = k end end
         local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(60) + T.px(10))))
         ls.shown = visible
-        local focusedRow = W.list("fr" .. page, ls, #list, visible, 60, listW, function(i, rx0, ry0, rx1, ry1)
+        local focusedRow = W.list("fr" .. page, ls, #shown, visible, 60, listW, function(k, rx0, ry0, rx1, ry1)
+          local i = shown[k]
           T.font(24)
           T.textIn(rx0 + T.px(18), ry0, rx1 - T.px(18), ry1, list[i], i == selected and C.accent or C.text, 0)
           T.unfont()
-        end, function(i) API.windows.ListClick(FW, p.list, i - 1, "left") end)
+        end, function(k) API.windows.ListClick(FW, p.list, shown[k] - 1, "left") end)
         W.toSide(side, focusedRow)
       end
       -- the right side: the actions, or the keyboard
@@ -132,7 +158,12 @@ ui.window("Friends", function()
       local rw = x1 - rx0
       if kb.open then
         local r = K.draw(kb, pad, rx0, y0 + T.px(60), rw)
-        if r == "ok" then add(p, kb.text) end
+        if r == "ok" and kbFor == "search" then
+          needle = kb.text:match("^%s*(.-)%s*$") or ""
+          lists[page].offset = 0
+        elseif r == "ok" then
+          add(p, kb.text)
+        end
       else
         local bh = T.px(84)
         local function at(y) ui.SetCursorPos(rx0 - wx, y - wy) end
@@ -149,6 +180,7 @@ ui.window("Friends", function()
         if T.button("##addname", page == 1 and "Add a name" or "Ignore a name", rw, bh,
               { sub = "Type it on the keyboard", align = 0 }, pad) then
           K.open(kb, page == 1 and "Add a friend" or "Ignore a player", "", 64, true)
+          kbFor = "add"
         end
         W.sideAfter(side, 2, page == 1 and 5 or 3, lists[page])
         y = y + bh + T.px(24)

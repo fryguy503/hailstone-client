@@ -5,7 +5,8 @@
 --                                      selects one for the leader's buttons), Quit (asked first), the leader's tools
 --                                      while you lead it (the target, Add, Remove, Make Leader, Invite Raid, Invite
 --                                      Task: shown only to the leader, as the game shows DZLeaderSection), and your
---                                      lockouts on the right
+--                                      lockouts on the right (Search: the expedition and event names with the
+--                                      text typed on the keys, lib/markets.lua's M.view)
 --   Choose an Expedition               a door or switch that leads into more than one of your expeditions: A picks
 --   (DynamicZoneSwitchListWnd)         one, Y (or Enter) goes in as OK does; B is Cancel
 local API = hs.UI
@@ -13,21 +14,34 @@ local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local M = dofile("lib/model.lua")
+local MK = dofile("lib/markets.lua")
 local C = T.C
 
 -- ---------------------------------------------------------------- the expedition (DynamicZoneWnd)
 local DZ = "DynamicZoneWnd"
 local members, timers, state = {}, {}, {}
+local F = MK.form() -- the lockouts' Search
+-- the lockouts' rows: 1 the time left, 2 the expedition, 3 the event
+local timerView = MK.view({ key = "dzlockouts", text = function(r) return (r.texts[2] or "") .. " " .. (r.texts[3] or "") end,
+  prompt = "Show only the lockouts whose expedition or event has" })
+local function timerRow(r, rx0, ry0, rx1, ry1)
+  MK.row(r, rx0, ry0, rx1, ry1, r.texts[2], r.texts[1], { sub = r.texts[3], rightW = T.px(200), size = 20 })
+end
+local TIMER_LIST = { view = timerView, draw = timerRow, inspect = false, rowH = 66,
+  empty = "No lockouts: expeditions you cannot enter again yet are listed here.",
+  emptyFiltered = "No lockout matches the search." }
 
 ui.window("Expedition", function()
   if not W.shown(DZ) then return end
   T.frame()
   local name = M.text(DZ, "DZ_CurrentDZValue")
   if W.begin("Expedition", { w = 1640, h = 960, title = "Expedition", subtitle = name ~= "" and name or "Not in an expedition",
-        hints = { { "a", "Select" }, { "b", "Close" } } }) then
+        hints = MK.hints(F, { { "a", "Select" }, { "b", "Close" } }) }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
-    if not W.confirm(state) then
+    if MK.modal(F, x0, y0, x1, y1) then
+      -- (the keyboard for the lockouts' Search)
+    elseif not W.confirm(state) then
       local midX = x0 + (x1 - x0) * 0.52
       local lx1 = midX - T.px(24)
       local leader = M.shown(DZ, "DZLeaderSection") and API.windows.ChildShown(DZ, "DZLeaderSection") == true
@@ -70,11 +84,13 @@ ui.window("Expedition", function()
       ui.SetCursorPos(midX - wx, y0 - wy)
       T.heading("Lockouts")
       local ty = select(2, ui.GetCursorScreenPos())
-      M.list(DZ, "DZ_TimerList", timers, midX, ty, x1, y1,
-        { empty = "No lockouts: expeditions you cannot enter again yet are listed here." })
+      ty = MK.viewBar(F, timerView, midX, x1, ty, { h = 56, list = timers })
+      MK.list(DZ, "DZ_TimerList", timers, midX, ty, x1, y1, TIMER_LIST)
     end
   end
-  if W.back(W.finish(), state, nil, members) then API.windows.Show(DZ, false) end
+  local close = W.finish()
+  if not MK.back(F, close) then close = false end -- (B takes the keyboard down first)
+  if W.back(close, state, nil, members) then API.windows.Show(DZ, false) end
 end)
 
 -- ---------------------------------------------------------------- the expedition choice (DynamicZoneSwitchListWnd)

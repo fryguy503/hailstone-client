@@ -135,7 +135,7 @@ void ProgressUi::draw_panel(net::GameConnection& conn) {
         ImGui::SliderInt("AA exp %", &percent, 0, 100);
         if (ImGui::IsItemDeactivatedAfterEdit()) conn.set_aa_percent(static_cast<std::uint32_t>(percent));
         ImGui::SliderInt("Tab", &aa_tab_, 0, 6);
-        std::uint8_t cls = conn.profile() ? conn.profile()->class_ : 0;
+        std::uint8_t cls = conn.rules_class();
         for (const game::AltAbility* a : aa.visible(aa_tab_, cls)) {
             ImGui::PushID(static_cast<int>(a->id));
             auto ready = conn.aa_readiness(a->id);
@@ -246,7 +246,7 @@ void ProgressUi::drive_test(net::GameConnection& conn) {
             const auto& aa = conn.alt_adv();
             log::info("progress test: {} AA ranks, {} owned, {} points, {} spent, exp {} percent {}", aa.table.size(),
                       aa.owned.size(), aa.points, aa.spent, aa.exp, aa.percent);
-            std::uint8_t cls = conn.profile() ? conn.profile()->class_ : 0;
+            std::uint8_t cls = conn.rules_class();
             int trainable = 0;
             for (const game::AltAbility* a : aa.visible(0, cls))
                 if (conn.aa_can_train(a->id)) ++trainable;

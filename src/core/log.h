@@ -14,6 +14,9 @@ enum class Level { Debug, Info, Warn, Error };
 void set_level(Level level);
 // Whether a line at `level` is written at the level set now.
 bool enabled(Level level);
+// Writes "[2026-12-09 14:03:22.123] [info] message": the time (the player's time zone, to the millisecond), the
+// level's tag and the message, escaped (escape_controls). The file, the console and the recent lines all have the
+// time.
 void write(Level level, std::string_view message);
 // Whether write() also prints each line to stdout (debug, info) and stderr (warn, error); on by default. The file,
 // and the recent lines a crash report copies, are written either way. hailstone_tests turns it off, so a run's

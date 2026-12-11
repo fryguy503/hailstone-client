@@ -57,6 +57,9 @@ hailstone/
   textures/<pack>/           texture packs; display.texture_folder names one (empty: textures/default/). A pack built
                              by Hailstone Texture Studio or tools/texpack holds by-hash/<hash>[.m|.k|.n|.r].dds and
                              pack.ini (what it was built with)
+  plugins/<host>/<slot>/<name>/  hosted add-ons, in a folder their host plugin offers (docs/addons.md "Hosted
+                             add-ons"), the add-on manager's; what the host writes there (HSMono's per-character
+                             copies) is the player's
   tools/<name>/              tool add-ons, each a program of its own with its files (docs/addons.md "Tools"): the
                              add-on manager's alone, as nothing else is put there
   upscalers/<name>/          upscaler add-ons, each a temporal upscaler (docs/addons.md "Upscalers"): <name>.so (.dll,
@@ -112,7 +115,13 @@ hailstone/
   logs/hailstone.log         the log of this run, also on stdout; the earlier runs' are hailstone.1.log to .3.log;
                              the viewers write viewer.log, a second client hailstone.<pid>.log (removed at a later
                              start, but for the newest 5 and those written in the last day). A run's file stops at
-                             100 MiB with a last line saying so; stdout and stderr still get every line
+                             100 MiB with a last line saying so; stdout and stderr still get every line. Each line
+                             starts with its time in the player's time zone, to the millisecond, then the level:
+                             "[2026-12-09 14:03:22.123] [info] ...". It holds technical lines only (loading,
+                             connection, zoning, assets, GPU, settings, plugins, problems). Chat and the player's
+                             own actions in play (an item used, a spell cast, a door clicked, a trade, nav's walking)
+                             are not in it: the player's chat log (/log, eqlog_*.txt) keeps what the game said, and
+                             --verbose adds the actions as debug lines
   logs/hailstone.lock        held while a client writes hailstone.log, so a second one writes its own (left behind
                              on Linux and macOS, where it is only locked; Windows deletes it at exit)
   logs/crash-<time>.txt      a crash's report (crash-<time>.reported.txt once bundled into bug-reports/)
@@ -379,8 +388,8 @@ its position and size. Assigned abilities, skills and socials stay in their slot
 
 The paging rules are a Hailstone extension: RoF2 bars change page only by hand. They are saved per character in the
 bar's UI.ini section (`HotbarStartPage`, `HotbarShiftPage`, `HotbarCtrlPage`, `HotbarAltPage`, `HotbarCombatPage`,
-`HotbarPetPage`), so they apply in every interface pack, the Gamepad pack included, although only the Modern manager
-edits them. The Gamepad pack shows a bar's page in the accent colour while a rule holds, with the reason on hover,
+`HotbarPetPage`), so they apply in every interface pack, the Gamepad pack included. The Modern manager edits them,
+and so does the Gamepad pack's Options > Hot Bars (each change saved at once). The Gamepad pack shows a bar's page in the accent colour while a rule holds, with the reason on hover,
 and a line above the cross hotbar names each of its bars a rule has turned, since the pad's page keys and the arrows
 change the page picked by hand, not the one shown. A bar with no rules behaves as RoF2's.
 
@@ -389,12 +398,16 @@ copies in this manager store the bars' appearance, visibility, paging and positi
 Layout Profiles, Hotbutton Sets and key assignments. Loading a layout keeps the current locks. Copies are kept
 in the character's `ui-modern.txt` file.
 
-#### Quest preferences
+#### Quest and achievement preferences
 
 The modern UI's quest state (tracked IDs, tracker visibility, collapsed quests, journal category and section:
 `tasks.tracked.*`, `tasks.tracker.*`, `tasks.category`, `tasks.section.*`) is per character in `ui-modern.txt`, with
 no shared fallback; Copy layout does not copy it. The tracker's position, size and lock are ordinary `hud.*` layout
 keys.
+
+Achievement pins (`achievements.tracked`, an ordered list of stable IDs) are also per character and per UI pack.
+Modern's `achievements.collapsed.*` settings keep each pinned achievement's expanded state. Neither setting falls
+back to the shared layout or gets copied with it.
 
 #### Scripts and plugins in the install
 
@@ -823,6 +836,10 @@ character's `plugin-config/crest/crest-settings.txt`, then the archived Lua Cres
 encode the exact character name and login world's host and name as hex. Hailstone reads the Lua file as saved table
 data. Applying or editing named profiles saves `nameplates.txt` and leaves both Crest files intact.
 
+Copy Layout's **Nameplates** option uses the same source order. It can look up an archived Lua Crest file for another
+character on the current world. A successful copy replaces the destination's `nameplates.txt` and applies the
+layout immediately. A missing or invalid source leaves the destination's saved nameplates intact.
+
 #### Character settings import
 
 Use `/import` while playing the character that should receive the settings. Select the source character and world
@@ -995,7 +1012,9 @@ The report is posted in public, so every text in it is scrubbed:
 - every saved server's address, and this login's, becomes `<server>` (the whole name, any case); `report.txt` names
   the server by its saved name, not its address;
 - every LAN address (10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16) becomes `<lan>`, a zone or chat server's too;
-- in the logs and the crash report, the words of every chat line (`[info] chat: ...`) are taken out; the line stays.
+- the client no longer writes chat to its log; in a log from an earlier version (`hailstone.1.log` to `.3.log`) and
+  the crash report, the words of every chat line (`[info] chat: ...`, with or without the time before it) are taken
+  out; the line stays.
 
 A Windows `.dmp` goes in unchanged (see above); screenshots are not touched.
 

@@ -8,10 +8,12 @@
 --                           Remove, Turn On / Off, the status text with List Lines and Clear, the welcome message
 --                    Start / Stop Buyer (X) and the buying state head every page.
 --   Barter Merchant  BarterMerchantWnd (a buyer's window, in the barter hall): the buyer's buy lines (focusing one
---                    selects it), what it gives besides coins, Sell (A: the game's amount dialog).
+--                    selects it; a search and a sort of the pack's own over them), what it gives besides coins, Sell
+--                    (A: the game's amount dialog).
 --   Barter Search    BarterSearchWnd (/barter: buyers for your items): your items (A puts the name in the search),
 --                    the name typed, the buyers to ask (all or this zone's), Search (X), the matching buy lines
---                    (focusing one selects it, A sells to it), what it gives besides coins, Find Buyer, Greeting,
+--                    (focusing one selects it, A sells to it; searched and sorted as the buyer's), what it gives
+--                    besides coins, Find Buyer, Greeting,
 --                    Welcome and the inspect buttons the game shows.
 -- Every list, field and button is the stock window's (hs.ListClick, hs.SetWindowText, hs.ComboSelect,
 -- hs.ClickChild): the rules and messages are the game's.
@@ -32,6 +34,10 @@ local function itemRow(n, q)
     M.row(r, x0, y0, x1, y1, r.texts[n], qty and ("x" .. qty) or nil, { rightW = T.px(110) })
   end
 end
+
+-- A buy line's price each and how many it wants (both lists: the price in texts[4], the count in texts[3]).
+local function pays(r) return M.parse(r.texts[4]) or 0 end
+local function wants(r) return tonumber(((r.texts[3] or ""):match("%d+"))) or 0 end
 
 -- ---------------------------------------------------------------- the buyer (BarterWnd)
 local BW = "BarterWnd"
@@ -144,44 +150,58 @@ end)
 -- ---------------------------------------------------------------- a buyer's window (BarterMerchantWnd)
 local MW = "BarterMerchantWnd"
 local mlines, mdetail = {}, {}
+local MF = M.form()
+local mview = M.view({ key = "bartermerchant", text = function(r) return r.texts[2] end,
+  prompt = "Show only the buy lines for", sorts = { { "Pays most", pays, desc = true }, { "Name", function(r) return r.texts[2] end },
+    { "Wants most", wants, desc = true } } })
 
 ui.window("Barter Merchant", function()
-  if not M.visible(MW) then return end
+  if not M.visible(MW) then
+    MF.kb.open = false
+    return
+  end
   M.frame()
   local name = API.windows.Text(MW, "MerchantNameLabel") or ""
   if W.begin("Barter Merchant", { w = 1500, h = 900, title = name ~= "" and name or "Buyer", subtitle = "is buying",
-        hints = { { "a", "Sell" }, { "y", "Inspect" }, { "b", "Close" } } }) then
+        hints = M.hints(MF, { { "a", "Sell" }, { "y", "Inspect" }, { "b", "Close" } }) }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     local mid = x0 + (x1 - x0) * 0.58
-    local _, sel = M.list(MW, "BuyLineList", mlines, x0, y0, mid - T.px(24), y1, {
-      rowH = 64, select = "focus", empty = "This buyer has no buy lines.",
-      draw = function(r, rx0, ry0, rx1, ry1)
-        M.row(r, rx0, ry0, rx1, ry1, r.texts[2], function(xr, a, b)
-          local cp = M.parse(r.texts[4])
-          if cp then M.price(cp, xr, a, b, 1) end
-        end, { sub = "wants " .. (r.texts[3] or "?") })
-      end,
-      onA = function() M.afterA(function() API.windows.ClickChild(MW, "SellButton", "left") end) end })
-    local rx0 = mid + T.px(24)
-    M.caption(rx0, y0, sel and "Also gives, for each sale" or "Focus a buy line")
-    local bh = T.px(72)
-    M.list(MW, "DetailList", mdetail, rx0, y0 + T.px(30), x1, y1 - bh - T.px(60),
-      { rowH = 56, draw = itemRow(2, 3), empty = sel and "Coins only." or "" })
-    local can = M.enabled(MW, "SellButton")
-    T.font(18)
-    T.draw(rx0, y1 - bh - T.px(40), can and "Sell asks how many." or (sel and "You do not carry this item." or ""), C.dim)
-    T.unfont()
-    ui.SetCursorPos(rx0 - wx, y1 - bh - wy)
-    M.button(MW, "SellButton", "Sell", x1 - rx0, bh, { primary = true, afterA = true, glyph = "a" })
+    if not M.modal(MF, x0, y0, x1, y1) then
+      local ly0 = M.viewBar(MF, mview, x0, mid - T.px(38), y0, { list = mlines })
+      local _, sel = M.list(MW, "BuyLineList", mlines, x0, ly0, mid - T.px(24), y1, {
+        rowH = 64, select = "focus", empty = "This buyer has no buy lines.", view = mview,
+        draw = function(r, rx0, ry0, rx1, ry1)
+          M.row(r, rx0, ry0, rx1, ry1, r.texts[2], function(xr, a, b)
+            local cp = M.parse(r.texts[4])
+            if cp then M.price(cp, xr, a, b, 1) end
+          end, { sub = "wants " .. (r.texts[3] or "?") })
+        end,
+        onA = function() M.afterA(function() API.windows.ClickChild(MW, "SellButton", "left") end) end })
+      local rx0 = mid + T.px(24)
+      M.caption(rx0, y0, sel and "Also gives, for each sale" or "Focus a buy line")
+      local bh = T.px(72)
+      M.list(MW, "DetailList", mdetail, rx0, y0 + T.px(30), x1, y1 - bh - T.px(60),
+        { rowH = 56, draw = itemRow(2, 3), empty = sel and "Coins only." or "" })
+      local can = M.enabled(MW, "SellButton")
+      T.font(18)
+      T.draw(rx0, y1 - bh - T.px(40), can and "Sell asks how many." or (sel and "You do not carry this item." or ""), C.dim)
+      T.unfont()
+      ui.SetCursorPos(rx0 - wx, y1 - bh - wy)
+      M.button(MW, "SellButton", "Sell", x1 - rx0, bh, { primary = true, afterA = true, glyph = "a" })
+    end
   end
-  if W.finish() then API.windows.Show(MW, false) end
+  if M.back(MF, W.finish()) then API.windows.Show(MW, false) end
 end)
 
 -- ---------------------------------------------------------------- the search for buyers (BarterSearchWnd)
 local SW = "BarterSearchWnd"
 local SF = M.form()
 local sinv, slines, sdetail = {}, {}, {}
+local sview = M.view({ key = "bartersearch", prompt = "Show only the buy lines whose item or buyer has",
+  text = function(r) return (r.texts[2] or "") .. "\n" .. (r.texts[5] or "") end,
+  sorts = { { "Pays most", pays, desc = true }, { "Name", function(r) return r.texts[2] end },
+    { "Buyer", function(r) return r.texts[5] end }, { "Wants most", wants, desc = true } } })
 local searched, lastDrawn = false, -10
 
 local function find()
@@ -224,8 +244,9 @@ ui.window("Barter Search", function()
       M.combo(SF, SW, "PlayerCombo", "Buyers", sw * 0.33, bh)
       ui.SameLine(0, T.px(10))
       M.button(SW, "SearchButton", "Search", sw * 0.22 - T.px(20), bh, { primary = true, glyph = "x" })
-      local _, sel = M.list(SW, "BuyLineList", slines, c2x0, y0 + bh + T.px(16), c2x1, y1, {
-        rowH = 64, select = "focus",
+      local ly0 = M.viewBar(SF, sview, c2x0, c2x1 - T.px(14), y0 + bh + T.px(16), { list = slines })
+      local _, sel = M.list(SW, "BuyLineList", slines, c2x0, ly0, c2x1, y1, {
+        rowH = 64, select = "focus", view = sview,
         empty = searched and "No buyer wants that." or "Search for an item to see who is buying it.",
         draw = function(r, rx0, ry0, rx1, ry1)
           M.row(r, rx0, ry0, rx1, ry1, r.texts[2], function(xr, a, b)

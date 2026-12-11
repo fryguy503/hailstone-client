@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "game/distance.h"
+#include "game/eq_names.h"
 #include "game/inventory.h"
 #include "game/spells.h"
 #include "game/world_state.h"
@@ -57,7 +58,9 @@ void build_sheet_into(CharacterSheet& s, const net::PlayerProfile& p, const Inve
     if (fill_abilities) fill_abilities(s.abilities);
     else s.abilities.clear();
     s.race = p.race;
-    s.class_id = p.class_;
+    // A new class (17-19, game/eq_names.h register_extra_class): the rules see the stock class it is like.
+    s.class_id = static_cast<std::uint8_t>(rules_class(p.class_));
+    s.shown_class = p.class_;
     s.class_mask = live.class_mask;
     s.focus_classes = live.focus_classes;
     s.skill_rules = live.skill_rules;
@@ -242,6 +245,7 @@ std::uint64_t sheet_inputs_fingerprint(const net::PlayerProfile& p, const Invent
     // The profile's fields the sheet takes.
     f.add(p.race);
     f.add(p.class_);
+    f.add(rules_class(p.class_)); // a new class registered, or taken back, after the profile came
     f.add(p.level);
     f.add(p.deity);
     f.add(p.drakkin_heritage);

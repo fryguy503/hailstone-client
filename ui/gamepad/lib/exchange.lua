@@ -5,6 +5,7 @@ local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
+local M = dofile("lib/itemmarks.lua")
 local C = T.C
 local X = {}
 
@@ -56,16 +57,26 @@ end
 
 -- An item slot at the cursor: A click("left"), X with an item held puts it away (/autoinventory) or calls
 -- opts.put (a trade: into the offer), else uses the item (click("rightup"), not for a bag), Y click("rightheld").
--- Returns whether it has the focus.
+-- Every cell shows its item's Keep / Sell mark (lib/itemmarks.lua); with ctx.marks, RT steps the focused item's mark
+-- (ctx.markHint: what RT would do, for the window's hints). X.rect holds the cell's screen rectangle after the call
+-- (x0, y0, x1, y1: the window's own overlays, a search's dimming). Returns whether it has the focus.
+X.rect = { 0, 0, 0, 0 }
 local acted = false -- a cell clicked or put something away (X.bags reads its slots again)
 local slotOpts = {}
 function X.cell(ctx, id, item, where, click, opts)
   opts = opts or T.NO_OPTS
   slotOpts.label, slotOpts.selected = opts.label, opts.selected
-  local clicked, focused, sx0, sy0, sx1 = T.slot(id, item, T.px(X.SIZE), slotOpts, pad)
+  local clicked, focused, sx0, sy0, sx1, sy1 = T.slot(id, item, T.px(X.SIZE), slotOpts, pad)
+  local r = X.rect
+  r[1], r[2], r[3], r[4] = sx0, sy0, sx1, sy1
+  M.Draw(sx0, sy0, sx1, sy1, item)
   if focused then
     focusedIn(ctx)
     ctx.focusedItem, ctx.focusedWhere = item, where
+    if ctx.marks and item and not ctx.held then
+      if W.pressed("rt") then M.Cycle(item) end
+      ctx.markHint = M.CycleHint(item)
+    end
     if W.pressed("x") then
       acted = true
       if ctx.held then

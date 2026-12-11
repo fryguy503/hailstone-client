@@ -1,6 +1,7 @@
 -- Achievement browser presentation. All progress is received state; drawing,
 -- filtering and expanding categories never requests data or awards anything.
 local API = hs.UI
+local tracker = dofile("lib/achievement_tracker.lua")
 local M = {}
 function M.new(look)
   local B = {}
@@ -311,6 +312,13 @@ function M.new(look)
       ui.SameLine()
       button("Link###achievementlink", own.known == true,
         function() result(API.achievements.Link(detail.catalog_token, detail.definition_index)) end)
+      if own.known and (own.status == "Open" or own.status == "Locked") then
+        ui.SameLine()
+        local tracked = tracker.isTracked(detail.id)
+        if look.button(tracked and "Tracked###achievementtrack" or "Track###achievementtrack", true) then
+          tracker.setTracked(detail.id, not tracked)
+        end
+      end
       if actionMessage then colored(actionMessage, colors.warning)
       elseif detail.has_reward then muted("Preview the reward before choosing it.")
       else muted("No reward is listed for this achievement.") end
@@ -426,6 +434,13 @@ function M.new(look)
     ui.EndChild()
   end
   function B.main(state, scale)
+    if tracker.takeFocus(state) then
+      local visible = false
+      for _, row in ipairs(matching(state)) do
+        if row.definition.index == state.selected_index then visible = true; break end
+      end
+      if not visible then category, search, statusFilter = nil, "", "All" end
+    end
     local stats = statsFor(state)
     title(state.ready and (number(stats.points) .. " achievement points") or "Achievements")
     if state.ready then progress(stats, scale) end

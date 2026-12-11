@@ -9,6 +9,7 @@
 
 #include "game/coords.h"
 #include "game/distance.h"
+#include "game/eq_names.h"
 #include "game/eq_strings.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/find_affect_slot.h"
@@ -384,7 +385,7 @@ private:
         h.x = bits(s.position.y);
         h.z = bits(s.position.z);
         h.heading = bits(s.heading);
-        h.class_id = s.class_id;
+        h.class_id = static_cast<std::uint8_t>(rules_class(s.class_id)); // a new class: its stock class
         h.character = s.is_npc ? nullptr : &other_character_;
         copy_text(h.name, s.name);
         levels_[&h] = s.level;

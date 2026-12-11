@@ -182,10 +182,11 @@ void main() {
     // shape as it fades.
     float alpha_ref = animated ? pc.fog.z * surface.tint.a : pc.fog.z;
     if (!alpha_test(test_alpha, alpha_ref, pc.fog.w, out_alpha)) discard;
-#ifdef HAILSTONE_PREVIEW
-    // Alpha-to-coverage accepts some samples; their stored alpha must be 1 so resolving does not square coverage.
-    // This separate shader variant never combines SampleMask with fixed-function alpha-to-coverage.
+    // Multisampled, the alpha test's coverage is written as samples, never by fixed-function alpha-to-coverage: that
+    // state with discard is what lost zone geometry on Radeon RX 9070 XT (coverage.glsl alpha_coverage_samples).
     gl_SampleMask[0] = kAlphaToCoverage ? alpha_coverage_samples(out_alpha, gl_FragCoord.xy) : -1;
+#ifdef HAILSTONE_PREVIEW
+    // The preview's accepted samples store alpha 1, so resolving does not square coverage.
     if (kAlphaToCoverage) out_alpha = 1.0;
 #endif
     vec3 tint = material_tint(pc.tint);

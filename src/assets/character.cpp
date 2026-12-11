@@ -1496,14 +1496,14 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
             }
         return it->second;
     };
-    // The donor's tracks likewise, by clip: global_chr's classic ELF shares a few bone names (the root, PE, CH, NE,
-    // HE and the points) with the Luclin ELF a Luclin model borrows from, and its C10, C11 and T07..T09, which the
-    // Luclin ELF has not, lent those few bones and left the rest of the body in the rest pose: a Luclin human, high
-    // elf or erudite threw or kicked in a T-pose. A WLD whose own <donor>_ACTORDEF has an equivalent of fewer than
-    // half of this model's bones holds another skeleton, and a borrowed clip all of whose tracks are in such WLDs is
-    // not lent. Not "all of them": a model and its donor differ by a bone or two (HUF's HAIR_POINT01). A name the
-    // two skeletons share is one track, in whichever WLD the name table kept, so a clip with any track of the right
-    // skeleton keeps all its tracks, as before.
+    // The donor's tracks likewise, by clip: global_chr's classic ELF shares a few bone names (the root and the HEAD, L,
+    // R and SHIELD points) with the Luclin ELF a Luclin model borrows from, and its C10, C11 and T07..T09, which the
+    // Luclin ELF has not, lent those few bones and left the rest of the body in the rest pose: a Luclin human, high elf
+    // or erudite threw or kicked in a T-pose. A WLD whose own <donor>_ACTORDEF has an equivalent of fewer than half of
+    // this model's bones holds another skeleton, and a borrowed clip all of whose tracks are in such WLDs is not lent.
+    // Not "all of them": a model and its donor differ by a bone or two (HUF's HAIR_POINT01). A name the two skeletons
+    // share is one track, in whichever WLD the name table kept, so a clip with any track of the right skeleton keeps
+    // all its tracks, as before.
     std::set<std::string> suffixes;
     for (const auto& b : m.bone_names)
         if (auto suffix = bone_suffix(b); !suffix.empty()) suffixes.insert(std::move(suffix));

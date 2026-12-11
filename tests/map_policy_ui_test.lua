@@ -121,6 +121,8 @@ local function rig(pack)
   if path=="lib/window.lua"then return window end
   if path=="lib/pad.lua"then return{}end
   if path=="lib/model.lua"then return{list=nop}end
+  -- (the Zone Guide's search: navigation.lua makes its form and view as it loads; that window is not drawn here)
+  if path=="lib/markets.lua"then return{form=function()return{kb={}}end,view=function()return{needle=""}end}end
   if path=="lib/frame_shared.lua"then return assert(loadfile(CLIENT_ROOT.."/ui/modern/"..path))()end
   if path=="lib/extensions.lua"or path=="lib/map_controls.lua"then
    return assert(loadfile(CLIENT_ROOT.."/ui/"..pack.."/"..path))()

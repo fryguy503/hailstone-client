@@ -67,6 +67,8 @@ struct AutomationEnv {
     // Window.Child's reads and MQ's window methods (mq::Context::window_child, window_act); null: none.
     std::function<std::optional<mq::WindowChild>(std::string_view, std::string_view, bool)> window_child;
     std::function<bool(std::string_view, std::string_view, std::string_view)> window_act;
+    // What the mouse carries (mq::Context::cursor_attachment); null: nothing.
+    std::function<std::optional<mq::CursorHold>()> cursor_attachment;
     std::function<void(double degrees, bool fast)> face;       // MQ degrees, clockwise from north
     std::function<void(float camera_angle)> look;              // /look: MQ's CameraAngle (-128..128)
     std::function<bool(std::string_view command, int mode)> keypress; // /keypress (0 tap, 1 hold, 2 release)

@@ -4061,7 +4061,7 @@ check(asked == 4, "the bar asked")
 paging.effectivePage = 3
 local page, why = P.override(4, { combat = true })
 check(page == 3, "the rule's page")
-check(why == "Hot bar 4: page 3 in combat (a paging rule from the Modern Hotbar Manager); your page is 2", why)
+check(why == "Hot bar 4: page 3 in combat (a paging rule, Options > Hot Bars); your page is 2", why)
 check(rawequal(why, select(2, P.override(4, { combat = true }))), "the note is kept")
 check(select(2, P.override(4)) == why, "the context asked for when not given")
 paging.shiftPage, paging.effectivePage = 5, 5

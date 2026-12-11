@@ -13,6 +13,7 @@ local function key(label) return label:match("^.*###(.*)$") or label:match("^##(
 
 for _, pack in ipairs({ "modern", "gamepad" }) do
   local windows, clicks, labels, labelOrder, lines, actions, edits = {}, {}, {}, {}, {}, {}, {}
+  local settings = {}
   local lineScopes, labelScopes, children, tables, dialogs = {}, {}, {}, {}, {}
   local rowDraws, imageRequests, clips, imageSerial = {}, {}, {}, 0
   local artAvailable, variantsAvailable = true, true
@@ -122,6 +123,8 @@ for _, pack in ipairs({ "modern", "gamepad" }) do
   end
   ui = {
     window=function(name,fn) windows[name]=fn end,
+    GetSetting=function(name) return settings[name] end,
+    SetSetting=function(name,value) settings[name]=value end,
     BeginDisabled=function() end,EndDisabled=function() end,
     Button=function(label,width,height) return click(label,nil,width,height) end,SmallButton=function(label) return click(label) end,
     Selectable=function(label,_,_,width,height) return click(label,nil,width,height) end,
@@ -349,6 +352,22 @@ for _, pack in ipairs({ "modern", "gamepad" }) do
   detail.comparison.components[1].id=999;frame()
   check(saw("Progress unavailable"),"Comparison matched a different component by row position")
   detail.comparison.components[1].id=8
+  check(not labels.achievementtrack,"Completed achievements offered Track")
+  detail.own.status="Open"
+  settings["tasks.tracker.visible"]="0"
+  frame()
+  check(labelSizes.achievementtrack and labelSizes.achievementtrack.caption=="Track",
+    "The inline detail did not offer Track for the character's open achievement")
+  activate("achievementtrack")
+  check(settings["achievements.tracked"]=="4294967295" and settings["tasks.tracker.visible"]=="1" and #actions==before,
+    "Track must save the achievement's stable ID, show Objectives and send no server action")
+  frame()
+  check(labelSizes.achievementtrack and labelSizes.achievementtrack.caption=="Tracked","The Track button did not reflect the pin")
+  activate("achievementtrack")
+  check((settings["achievements.tracked"] or "")=="" and #actions==before,"Toggling Tracked did not remove the pin locally")
+  detail.own.known=false;frame()
+  check(not labels.achievementtrack,"An achievement without known own state offered Track")
+  detail.own.known=true;detail.own.status="Completed"
   activate("achievementreward");action=actions[#actions]
   check(action[1]=="reward" and action[2]==token and action[3]==1,"Reward request used achievement ID or filtered position")
   activate("achievementlink");action=actions[#actions]
@@ -359,6 +378,8 @@ for _, pack in ipairs({ "modern", "gamepad" }) do
   check(saw("Linked by Linked <player>") and not saw("Your progress") and not saw("Other player"),"Linked detail leaked own comparison or required the main window")
   detail.has_reward=true;before=#actions;activate("achievementlink","Achievement");activate("achievementreward","Achievement")
   check(#actions==before,"Linked detail exposed own reward/share actions")
+  detail.own.status="Open";activate("achievementtrack","Achievement")
+  check(not labels.achievementtrack and (settings["achievements.tracked"] or "")=="", "Someone else's open achievement could be pinned")
   state.shown=true;before=#actions;closeWindow="AchievementsWnd";frame()
   check(state.shown==false and detail.shown==true and #actions==before+1 and actions[#actions][2]=="AchievementsWnd",
     "Closing the main view hid or changed the independent linked snapshot")
@@ -472,5 +493,15 @@ for _, pack in ipairs({ "modern", "gamepad" }) do
   inGame=false;local previousCalls=getterCalls;before=#actions;frame();frame("Achievement")
   check(getterCalls==previousCalls and #actions==before,"Out-of-game draw queried or sent actions")
   inGame=true;state.shown=true;frame();check(catalogReads==3 and stateReads==5 and listed(0),"Logout retained catalog, state or search filters")
+  availableWidth=pack=="modern" and 720 or 1000
+  edits.achievementsearch="unmatched search"
+  frame();check(not listed(0),"The narrow browser's search failed to filter the selected achievement")
+  hs.UI.achievements.Open(state.catalog_token,0)
+  frame();check(not listed(0),"An ordinary achievement open cleared the user's search")
+  local tracker=original(CLIENT_ROOT.."/ui/"..pack.."/lib/achievement_tracker.lua")
+  tracker.open({catalog_token=state.catalog_token,definition_index=0})
+  frame()
+  check(listed(0) and sawIn("Known objective","AchievementsWnd") and not hasChild("##achievementlistpane"),
+    "An Objectives HUD selection did not reveal the filtered achievement in the narrow browser")
 end
 print("Achievements two-pack UI: "..checks.." checks passed")

@@ -183,3 +183,143 @@ TEST_CASE("nameplate manager settings: malformed higher priority stores do not r
     CHECK(read_text_file(native) == "invalid native store");
     CHECK(read_text_file(compiled) == legacy);
 }
+
+TEST_CASE("nameplate manager settings: copying replaces the live layout and named profiles") {
+    test::ScratchDir scratch("nameplate-copy");
+    const auto alice = scratch.path() / "World" / "Alice";
+    const auto bob = scratch.path() / "World" / "Bob";
+    app::nameplates::Store source;
+    source.open(alice);
+    finish_load(source);
+    REQUIRE(source.apply("NAMEPLATES1\nenabled=true\nplate_layout=blackglass\n"
+                         "rule|4775617264|1|npc|1|1|16744448|1.25\n"
+                         "rule|416c6c79|0|player|0|0|127|0.85"));
+    REQUIRE(source.save_profile("Raid", "NAMEPLATES1\nwidth=175\nframe_style=glass"));
+    const auto saved = read_text_file(alice / "nameplates.txt");
+    REQUIRE(saved);
+
+    app::nameplates::Store target;
+    CHECK_FALSE(target.has_saved_layout(alice));
+    CHECK_FALSE(target.copy_from(alice));
+    target.open(bob);
+    finish_load(target);
+    REQUIRE(target.save_profile("Solo", "NAMEPLATES1\nplate_layout=vanguard"));
+    CHECK_FALSE(target.has_saved_layout(bob));
+    CHECK_FALSE(target.copy_from(bob));
+    const auto revision = target.revision();
+
+    REQUIRE(target.has_saved_layout(alice));
+    REQUIRE(target.copy_from(alice));
+    CHECK(target.revision() == revision + 1);
+    CHECK(target.enabled());
+    CHECK(target.profile_text() == source.profile_text());
+    REQUIRE(target.settings().rules().size() == 2);
+    CHECK(target.settings().rules()[0].name == "Guard");
+    CHECK(target.settings().rules()[1].name == "Ally");
+    CHECK_FALSE(target.profiles().contains("Solo"));
+    REQUIRE(target.profiles().contains("Raid"));
+    CHECK(target.profiles().at("Raid").number("width") == 175);
+    CHECK(read_text_file(alice / "nameplates.txt") == saved);
+    CHECK(read_text_file(bob / "nameplates.txt") == saved);
+
+    target.open({});
+    target.open(bob);
+    finish_load(target);
+    CHECK(target.enabled());
+    CHECK(target.profile_text() == source.profile_text());
+    REQUIRE(target.profiles().contains("Raid"));
+    CHECK(target.profiles().at("Raid").number("width") == 175);
+
+    REQUIRE(source.apply("NAMEPLATES1\nenabled=false\nwidth=190"));
+    app::nameplates::Store pending;
+    pending.open(bob);
+    CHECK_FALSE(pending.ready());
+    REQUIRE(pending.copy_from(alice));
+    CHECK(pending.ready());
+    finish_load(pending);
+    CHECK_FALSE(pending.enabled());
+    CHECK(pending.settings().number("width") == 190);
+}
+
+TEST_CASE("nameplate manager settings: copying checks the source's native and Crest stores in order") {
+    test::ScratchDir scratch("nameplate-copy-legacy");
+    const auto alice = scratch.path() / "World" / "Alice";
+    const auto bob = scratch.path() / "World" / "Bob";
+    const auto other_world = scratch.path() / "Other World" / "Alice";
+    const auto native = alice / "nameplates.txt";
+    const auto compiled = alice / "plugin-config" / "crest" / "crest-settings.txt";
+    const auto archived = [&](std::string_view character) {
+        return app::nameplates::legacy_crest_lua_path(scratch.path(), "realm.example", "World", character);
+    };
+    const auto lua = archived("Alice");
+    const std::string old_lua = R"pickle(return { ["settings"] = { ["enabled"] = true, ["width"] = 220, }, })pickle";
+    REQUIRE(core::file_writer().replace_now(lua, old_lua));
+
+    app::nameplates::Store target;
+    target.open(bob, archived("Bob"));
+    finish_load(target);
+    CHECK_FALSE(target.has_saved_layout(other_world));
+    CHECK_FALSE(target.copy_from(other_world));
+    REQUIRE(target.has_saved_layout(alice));
+    REQUIRE(target.copy_from(alice));
+    CHECK(target.enabled());
+    CHECK(target.settings().number("width") == 220);
+
+    std::string old_compiled = "CRESTSTORE1\n";
+    append_crest_record(old_compiled, "current", "CREST1\nenabled=false\nwidth=191");
+    REQUIRE(core::file_writer().replace_now(compiled, old_compiled));
+    REQUIRE(target.copy_from(alice));
+    CHECK_FALSE(target.enabled());
+    CHECK(target.settings().number("width") == 191);
+
+    app::nameplates::Store source;
+    source.open(alice, lua);
+    finish_load(source);
+    REQUIRE(source.apply("NAMEPLATES1\nenabled=true\nwidth=166"));
+    REQUIRE(target.copy_from(alice));
+    CHECK(target.enabled());
+    CHECK(target.settings().number("width") == 166);
+    CHECK(read_text_file(compiled) == old_compiled);
+    CHECK(read_text_file(lua) == old_lua);
+
+    const auto revision = target.revision();
+    const auto saved = read_text_file(bob / "nameplates.txt");
+    REQUIRE(saved);
+    REQUIRE(core::file_writer().replace_now(native, "broken native store"));
+    CHECK(target.has_saved_layout(alice));
+    CHECK_FALSE(target.copy_from(alice));
+    CHECK(target.revision() == revision);
+    CHECK(target.settings().number("width") == 166);
+    CHECK(read_text_file(bob / "nameplates.txt") == saved);
+}
+
+TEST_CASE("nameplate manager settings: a missing source or failed write keeps the destination active") {
+    test::ScratchDir scratch("nameplate-copy-failure");
+    const auto alice = scratch.path() / "Alice";
+    const auto bob = scratch.path() / "Bob";
+    app::nameplates::Store source;
+    source.open(alice);
+    finish_load(source);
+    REQUIRE(source.apply("NAMEPLATES1\nenabled=true\nwidth=180"));
+
+    app::nameplates::Store target;
+    target.open(bob);
+    finish_load(target);
+    REQUIRE(target.save_profile("Solo", "NAMEPLATES1\nwidth=120"));
+    const auto revision = target.revision();
+    const auto file = bob / "nameplates.txt";
+    const auto saved = read_text_file(file);
+    REQUIRE(saved);
+    CHECK_FALSE(target.has_saved_layout(scratch.path() / "Missing"));
+    CHECK_FALSE(target.copy_from(scratch.path() / "Missing"));
+    CHECK(read_text_file(file) == saved);
+
+    // A directory in place of the destination file forces the atomic replacement to fail.
+    REQUIRE(std::filesystem::remove(file));
+    REQUIRE(std::filesystem::create_directory(file));
+    CHECK_FALSE(target.copy_from(alice));
+    CHECK(target.revision() == revision);
+    CHECK_FALSE(target.enabled());
+    REQUIRE(target.profiles().contains("Solo"));
+    CHECK(target.profiles().at("Solo").number("width") == 120);
+}

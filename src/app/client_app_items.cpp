@@ -69,7 +69,7 @@ void ClientApp::auto_scribe(Clock::time_point now) {
         for (std::int16_t s = net::kSlotGeneral1; s <= net::kSlotGeneral10; ++s)
             if (const auto* it = inv.at(net::ItemSlot::possessions(s)); it && it->name.rfind("Spell: ", 0) == 0) {
                 if (!conn_->sitting()) conn_->set_sitting(true);
-                log::info("auto-scribe: picking up {} from general slot {}", it->name, s);
+                log::debug("auto-scribe: picking up {} from general slot {}", it->name, s);
                 conn_->click_slot(net::ItemSlot::possessions(s));
                 scribe_step_ = 1;
                 break;
@@ -81,7 +81,7 @@ void ClientApp::auto_scribe(Clock::time_point now) {
         break;
     case 1:
         if (!inv.cursor()) break;
-        log::info("auto-scribe: scribing {}", inv.cursor()->name);
+        log::debug("auto-scribe: scribing {}", inv.cursor()->name);
         conn_->scribe_cursor(-1);
         scribe_step_ = 2;
         break;
@@ -89,7 +89,7 @@ void ClientApp::auto_scribe(Clock::time_point now) {
         if (spells.scribing) break;
         for (int i = 0; i < game::kSpellBookSize; ++i)
             if (std::uint32_t id = spells.book[static_cast<std::size_t>(i)]; id != game::kNoSpell && id != 0) {
-                log::info("auto-scribe: book slot {} holds spell {}; memorizing it into gem 1", i, id);
+                log::debug("auto-scribe: book slot {} holds spell {}; memorizing it into gem 1", i, id);
                 conn_->memorize(i, 0);
                 scribe_step_ = 3;
                 break;
@@ -99,7 +99,7 @@ void ClientApp::auto_scribe(Clock::time_point now) {
         if (spells.memorizing || spells.memorize_sent_gem != -1 || spells.gems[0].spell == game::kNoSpell ||
             !spells.gem_castable(0, net::GameConnection::eq_time()))
             break;
-        log::info("auto-scribe: gem 1 holds spell {} and is ready", spells.gems[0].spell);
+        log::debug("auto-scribe: gem 1 holds spell {} and is ready", spells.gems[0].spell);
         scribe_step_ = 4;
         break;
     default: break;

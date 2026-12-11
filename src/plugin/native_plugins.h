@@ -46,6 +46,13 @@ struct NativeEnv {
     // An add-on that runs now, by name: its installed version, "" for one put in by hand; nullopt when none of that
     // name runs (app/addon_dependency_gate.h; addon_version, mq.addon). Empty: none known.
     std::function<std::optional<std::string>(std::string_view name)> addon_version;
+    // A hosted add-on's state for the plugin that hosts it (app/addon_hosted.h; hosted_addon_status): 0 the manager did
+    // not install it there, 1 it may load, 2 it must not (`why` says why). Empty: none is the manager's.
+    std::function<int(std::string_view host, std::string_view slot, std::string_view name, std::string& why)>
+        hosted_status;
+    // The host loaded (`running`) or unloaded a hosted add-on (hosted_addon_running); false when refused. Empty: refused.
+    std::function<bool(std::string_view host, std::string_view slot, std::string_view name, bool running)>
+        hosted_running;
     const Policy* policy = nullptr;
     mq::Registry* registry = nullptr;
     std::function<const mq::Context&()> context;
@@ -97,6 +104,8 @@ struct NativeEnv {
     // A plugin has loaded (InitializePlugin returned): the client runs its <name>-AutoExec.cfg, as MacroQuest's
     // LoadMQ2Plugin does (app/autoexec.h). Null: nothing.
     std::function<void(const std::string& name)> loaded;
+    // A plugin is gone (after its ShutdownPlugin): nothing it reported running (hosted_addon_running) runs. Null: nothing.
+    std::function<void(const std::string& name)> unloaded;
     std::vector<std::filesystem::path> dirs; // where plugins are looked for, and one level down (plugins/<name>/)
     std::filesystem::path cache_dir;         // the approved copies
     std::filesystem::path config_dir;        // each plugin's own directory is config_dir / name

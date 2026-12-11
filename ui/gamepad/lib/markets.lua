@@ -9,6 +9,7 @@
 --   M.frame()                                -- once a frame, first (runs clicks waiting for A to be released)
 --   if not M.modal(F, x0, y0, x1, y1) then ... M.field(F, win, child, ...) ... end
 --   if M.back(F, W.finish()) then close end
+--   M.view / M.viewBar / M.order: a list's own sort and filter (below).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -119,11 +120,39 @@ local function pack(c)
   c.list = list
 end
 
--- The rows ({ texts, color, tex, uv, index (0-based) }) and the selected row (0-based, -1 none).
+-- Row r read again: the row kept (brought up to date in place) when its texts and colour read the same, so a list
+-- read a few rows a frame makes no row tables and its version (the sort and filter's cue) does not move; true when
+-- it changed (a new row, or none, now in its place).
+local function reread(c, win, id, r)
+  local texts, cr, cg, cb, tex, u0, v0, u1, v1 = API.windows.ListRow(win, id, r)
+  local old = c.rows[r + 1]
+  if old and texts and (old.color and old.color[1]) == cr and #old.texts == #texts then
+    local ot, same = old.texts, true
+    for i = 1, #texts do
+      if ot[i] ~= texts[i] then
+        same = false
+        break
+      end
+    end
+    if same then
+      old.texts, old.tex = texts, tex
+      local uv = old.uv
+      uv[1], uv[2], uv[3], uv[4] = u0, v0, u1, v1
+      if old.color then old.color[2], old.color[3] = cg, cb end
+      return false
+    end
+  end
+  c.rows[r + 1] = texts and
+    { texts = texts, color = cr and { cr, cg, cb, 1 } or nil, tex = tex, uv = { u0, v0, u1, v1 }, index = r } or nil
+  return not (old == nil and texts == nil)
+end
+
+-- The rows ({ texts, color, tex, uv, index (0-based) }), the selected row (0-based, -1 none) and a version that
+-- changes whenever a row does (M.order sorts again only then).
 function M.rows(win, id)
   local key = win .. "." .. id
   local n, _, selected = API.windows.ListInfo(win, id)
-  if not n then return {}, -1 end
+  if not n then return {}, -1, 0 end
   local c = cache[key]
   local whole = not c or c.n ~= n or c.dirty
   -- a short list is read whole each frame below anyway: its first and last rows need no check
@@ -132,7 +161,7 @@ function M.rows(win, id)
     whole = not sameAt(c.rows[1], win, id, 0) or not sameAt(c.rows[n], win, id, n - 1)
   end
   if whole then
-    c = { n = n, rows = {}, next = 0, holes = 0 }
+    c = { n = n, rows = {}, next = 0, holes = 0, version = ((c and c.version) or 0) + 1 }
     for r = 0, n - 1 do
       local row = readRow(win, id, r)
       c.rows[r + 1] = row
@@ -144,29 +173,35 @@ function M.rows(win, id)
     local repack = false
     for _ = 1, per do
       local r = c.next
-      local old, row = c.rows[r + 1], readRow(win, id, r)
-      c.rows[r + 1] = row
-      if not old then c.holes = c.holes - 1 end
-      if not row then c.holes = c.holes + 1 end
-      -- (a packed copy holds the old row tables: it is made again; without a hole c.list is c.rows itself)
-      if c.holes > 0 or not old then repack = true end
+      local old = c.rows[r + 1]
+      if reread(c, win, id, r) then
+        local row = c.rows[r + 1]
+        if not old then c.holes = c.holes - 1 end
+        if not row then c.holes = c.holes + 1 end
+        -- (a packed copy holds the old row tables: it is made again; without a hole c.list is c.rows itself)
+        if c.holes > 0 or not old then repack = true end
+        c.version = c.version + 1
+      end
       c.next = (r + 1) % n
     end
     if repack then pack(c) end
   end
-  return c.list, selected or -1
+  return c.list, selected or -1, c.version
 end
 function M.refresh(win, id) local c = cache[win .. "." .. id]; if c then c.dirty = true end end
 
 -- A stock list as W.list rows in x0, y0 .. x1, y1. opts: rowH (design px, 60), draw(row, x0, y0, x1, y1, focused,
--- selected), filter(row), select = "focus" (focusing a row selects it in the game's list) or "a" (default: A does),
--- onA(row) (after the selection; e.g. Buy), inspect (false: Y does not right-click the row), empty (text).
+-- selected), filter(row), view (an M.view: its filter and sort), select = "focus" (focusing a row selects it in the
+-- game's list) or "a" (default: A does), onA(row) (after the selection; e.g. Buy), inspect (false: Y does not
+-- right-click the row), empty (text; emptyFiltered when the view's filter hides every row).
 -- state = {} kept by the caller. Returns the focused row, the selected row and the rows shown.
 function M.list(win, id, state, x0, y0, x1, y1, opts)
   opts = opts or {}
-  local rows, selected = M.rows(win, id)
+  local rows, selected, version = M.rows(win, id)
   local order = rows
-  if opts.filter then
+  if opts.view then
+    order = M.order(opts.view, rows, version)
+  elseif opts.filter then
     order = {}
     for _, r in ipairs(rows) do if opts.filter(r) then order[#order + 1] = r end end
   end
@@ -198,9 +233,11 @@ function M.list(win, id, state, x0, y0, x1, y1, opts)
     if opts.onA then opts.onA(r) end
   end)
   ui.EndGroup()
-  if #order == 0 and opts.empty then
+  local empty = opts.empty
+  if #order == 0 and #rows > 0 and opts.view then empty = opts.emptyFiltered or "Nothing matches the filter." end
+  if #order == 0 and empty then
     T.font(20)
-    T.draw(x0 + T.px(14), y0 + T.px(16), opts.empty, C.faint)
+    T.draw(x0 + T.px(14), y0 + T.px(16), empty, C.faint)
     T.unfont()
   end
   -- (by position while the rows have no hole, else looked up: M.rows leaves a hole out)
@@ -476,7 +513,7 @@ function M.modal(F, x0, y0, x1, y1)
     local w = math.min(x1 - x0, T.px(1200))
     local r = K.draw(F.kb, pad, x0 + (x1 - x0 - w) / 2, y0, w)
     if r == "ok" and t then
-      API.windows.SetText(t.win, t.child, F.kb.text)
+      if t.set then t.set(F.kb.text) else API.windows.SetText(t.win, t.child, F.kb.text) end
       if t.done then t.done(F.kb.text) end
     end
     if r and t then F.refocus = t.id end
@@ -560,6 +597,140 @@ function M.back(F, close)
     return false
   end
   return true
+end
+
+-- ---------------------------------------------------------------- sort and filter
+-- A list's own sort and filter, the pack's (as the modern pack's M.Table and M.Search): the game is not asked, and a
+-- row's click still goes to the game's row. A text filter typed on the on-screen keyboard (the window's form), the
+-- order picked by cycling a button through `sorts`, and toggles that leave rows out (Affordable only).
+--
+--   local V = M.view({ key = "goods", text = function(r) return r.texts[2] end,
+--     sorts = { { "Name", function(r) return r.texts[2] end }, { "Price: highest", price, desc = true } },
+--     toggles = { { "Affordable only", function(r, extra) return price(r) <= extra end } } })
+--   V.extra = purse                                -- what the toggles read, each frame
+--   y = M.viewBar(F, V, x0, x1, y)                 -- the bar's buttons at y; returns the y under them
+--   M.list(win, id, state, x0, y, x1, y1, { view = V, ... })   -- or M.order(V, rows, version)
+--
+-- spec: key (unique: the buttons' ids), text(row) (nil: no search), sorts ({ label, key(row) -> number | string,
+-- desc = true }; a string key sorts without case; the list's own order comes first, labelled spec.listOrder or
+-- "List order"), toggles ({ label, keep(row, extra) }), prompt (the keyboard's). The order is made again only when
+-- the rows (their version), the text, the sort, a toggle or V.extra changes.
+function M.view(spec)
+  local V = { spec = spec, needle = "", sort = 0, on = {}, flips = 0, order = {}, extra = nil,
+    ids = { search = "##vsearch" .. spec.key, sort = "##vsort" .. spec.key, toggles = {} } }
+  for i in ipairs(spec.toggles or {}) do V.ids.toggles[i] = "##vtoggle" .. spec.key .. i end
+  return V
+end
+
+-- The view's sort label now ("List order", or the sort's label).
+function M.sortLabel(V)
+  local s = V.sort > 0 and V.spec.sorts[V.sort]
+  return s and s[1] or (V.spec.listOrder or "List order")
+end
+
+-- The rows (M.rows') as the view shows them: filtered and sorted (a tie keeps the list's order).
+local sortKeys = {}
+local function byKey(a, b)
+  local x, y = sortKeys[a], sortKeys[b]
+  if x ~= y then
+    if type(x) ~= type(y) then return type(x) == "number" end -- (numbers before text)
+    if sortKeys.desc then return x > y end
+    return x < y
+  end
+  return a.index < b.index
+end
+function M.order(V, rows, version)
+  if V.src == rows and V.version == version and V.n == #rows and V.made and V.made[1] == V.needle
+      and V.made[2] == V.sort and V.made[3] == V.flips and V.made[4] == V.extra then
+    return V.order
+  end
+  V.src, V.version, V.n = rows, version, #rows
+  V.made = V.made or {}
+  V.made[1], V.made[2], V.made[3], V.made[4] = V.needle, V.sort, V.flips, V.extra
+  local spec, order = V.spec, V.order
+  local needle = V.needle:lower()
+  local toggles = spec.toggles
+  local n = 0
+  for _, r in ipairs(rows) do
+    local keep = needle == "" or not spec.text or (spec.text(r) or ""):lower():find(needle, 1, true) ~= nil
+    if keep and toggles then
+      for i, t in ipairs(toggles) do
+        if V.on[i] and not t[2](r, V.extra) then
+          keep = false
+          break
+        end
+      end
+    end
+    if keep then
+      n = n + 1
+      order[n] = r
+    end
+  end
+  for k = #order, n + 1, -1 do order[k] = nil end
+  local s = V.sort > 0 and spec.sorts[V.sort]
+  if s then
+    sortKeys = { desc = s.desc == true }
+    for _, r in ipairs(order) do
+      local k = s[2](r)
+      if type(k) == "string" then k = k:lower() elseif type(k) ~= "number" then k = "" end
+      sortKeys[r] = k
+    end
+    table.sort(order, byKey)
+    sortKeys = {}
+  end
+  return order
+end
+
+-- The view's buttons from x0 to x1 at y, h tall (design px, 60): Search (A types the text on the keyboard; Done
+-- with nothing typed shows everything), Sort (A the next order) and each toggle (A switches it). Returns the y under
+-- them. A change puts the list's state (opts.list: a W.list state) back at its top.
+function M.viewBar(F, V, x0, x1, y, opts)
+  opts = opts or {}
+  local spec = V.spec
+  local h = T.px(opts.h or 60)
+  local wx, wy = ui.GetWindowPos()
+  local n = (spec.text and 1 or 0) + (spec.sorts and 1 or 0) + #(spec.toggles or {})
+  if n == 0 then return y end
+  local gap = T.px(10)
+  local bw = (x1 - x0 - gap * (n - 1)) / n
+  local k = 0
+  local list = opts.list
+  local function place()
+    if k == 0 then ui.SetCursorPos(x0 - wx, y - wy) else ui.SameLine(0, gap) end
+    k = k + 1
+  end
+  T.font(20)
+  if spec.text then
+    place()
+    focusBack(F, V.ids.search)
+    if T.button(V.ids.search, spec.searchLabel or "Search", bw, h,
+          { sub = V.needle ~= "" and V.needle or "Everything", align = 0, primary = V.needle ~= "" }, pad) then
+      K.open(F.kb, spec.prompt or "Show only the names with", V.needle, 32)
+      F.target = { id = V.ids.search, set = function(t)
+        V.needle = t:match("^%s*(.-)%s*$") or ""
+        if list then list.offset, list.focusNext = 0, nil end
+      end }
+    end
+  end
+  if spec.sorts then
+    place()
+    focusBack(F, V.ids.sort)
+    if T.button(V.ids.sort, "Sort", bw, h, { sub = M.sortLabel(V), align = 0 }, pad) then
+      V.sort = (V.sort + 1) % (#spec.sorts + 1)
+      if list then list.offset = 0 end
+    end
+  end
+  for i, t in ipairs(spec.toggles or {}) do
+    place()
+    local on = V.on[i] == true
+    if T.button(V.ids.toggles[i], t[1], bw, h, { sub = on and "On" or "Off", align = 0, primary = on }, pad) then
+      V.on[i] = not on
+      V.flips = V.flips + 1
+      if list then list.offset = 0 end
+    end
+  end
+  T.unfont()
+  return y + h + T.px(14)
 end
 
 -- ---------------------------------------------------------------- testing

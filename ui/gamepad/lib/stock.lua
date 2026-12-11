@@ -141,20 +141,33 @@ end
 -- A list child as a W.list: rows 1..count from hs.ListInfo / hs.ListRow, the window's selection marked, A or a
 -- click selects the row in the original (hs.ListClick). drawRow(i, texts, x0, y0, x1, y1, focused) draws a row
 -- (texts: the row's columns, plus color = { r, g, b } and icon = { tex, u0, v0, u1, v1 }). opts.onClick(i) after
--- the click. Returns the row count and the focused row.
+-- the click. opts.map: the rows to show, by their numbers in the list (1-based; a search's matches), in place of
+-- every row (drawRow and onClick are given the list's row number). Returns the row count and the focused row (its
+-- place in the rows shown).
 function G.list(win, id, state, visible, rowH, width, drawRow, opts)
   opts = opts or {}
+  local map = opts.map
   local rows, _, sel = API.windows.ListInfo(win, id)
   rows = rows or 0
   state.selected = (sel and sel >= 0) and sel + 1 or nil
+  state.selectedRow = state.selected -- (the list's row number, whatever the map)
+  if map and state.selected then
+    local at = nil
+    for v, i in ipairs(map) do
+      if i == state.selected then at = v end
+    end
+    state.selected = at
+  end
   state.shown = visible
-  local focusedRow = W.list(win .. id, state, rows, visible, rowH, width, function(i, x0, y0, x1, y1, focused)
+  local focusedRow = W.list(win .. id, state, map and #map or rows, visible, rowH, width, function(v, x0, y0, x1, y1, focused)
+    local i = map and map[v] or v
     local texts, r, g, b, tex, u0, v0, u1, v1 = API.windows.ListRow(win, id, i - 1)
     texts = texts or {}
     if r then texts.color = { r, g, b, 1 } end
     if type(tex) == "userdata" then texts.icon = { tex, u0, v0, u1, v1 } end
     drawRow(i, texts, x0, y0, x1, y1, focused)
-  end, function(i)
+  end, function(v)
+    local i = map and map[v] or v
     API.windows.ListClick(win, id, i - 1, "left")
     if opts.onClick then opts.onClick(i) end
   end)

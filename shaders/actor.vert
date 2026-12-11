@@ -43,11 +43,17 @@ layout(location = 8) out vec4 v_tangent; // world space (lighting.glsl tangent_f
 // The last frame's bones sit kPrevBones after this frame's (render/actor_renderer.h kMaxBones).
 const uint kPrevBones = 65536u;
 
+// A bone, its index held inside the buffer: the device has no robustBufferAccess, so a model whose bone index ran past
+// its palette (the loaders check them) would read past the buffer's end, which some drivers fault on.
+mat4 bone_at(uint i) {
+    return bones[min(i, uint(bones.length()) - 1u)];
+}
+
 mat4 skin(uint base) {
-    mat4 bone = bones[base + in_bones.x] * in_weights.x;
-    if (in_weights.y > 0.0) bone += bones[base + in_bones.y] * in_weights.y;
-    if (in_weights.z > 0.0) bone += bones[base + in_bones.z] * in_weights.z;
-    if (in_weights.w > 0.0) bone += bones[base + in_bones.w] * in_weights.w;
+    mat4 bone = bone_at(base + in_bones.x) * in_weights.x;
+    if (in_weights.y > 0.0) bone += bone_at(base + in_bones.y) * in_weights.y;
+    if (in_weights.z > 0.0) bone += bone_at(base + in_bones.z) * in_weights.z;
+    if (in_weights.w > 0.0) bone += bone_at(base + in_bones.w) * in_weights.w;
     return bone;
 }
 

@@ -277,6 +277,9 @@ sweep a 0.25 sphere from the player's eye toward the camera's intended position 
 - TOGGLECAM cycles 0 -> 1 -> .. -> 5 -> 0, and from camera 6 or 7 to overhead. FIRST_PERSON_CAMERA .. TETHER_CAMERA
   pick one.
 - The mouse wheel zooms only between first person and camera 6; any other camera puts that camera's distance to 0.
+- In wheel-follow, tilting the camera does not steer a dry levitating character down. First-person pitch and the
+  Move Down command still steer descent. Zooming from wheel-follow into first person carries the view angle over
+  to the character. Wheel-follow pitch still steers swimming and true flight in Hailstone.
 - Zoom and camera turn keys act only in the chase and user cameras; pan and pitch in any but first person. Camera 6
   takes neither (it is this client's).
 - CENTERVIEW levels the pitch in first person, resets the overhead's to -100 and points the others at the player; a
@@ -1248,8 +1251,9 @@ pack's Buy page switches it with X.
 ## Kept items: Hailstone's Keep mark
 
 A deliberate difference with no counterpart in the original: the Advanced Inventory window (`InventoryManagerWnd`,
-`ui/modern/inventorymanager.lua`, opened from the EQ menu and the inventory window) marks items Keep or Sell by item
-id, so every copy has the mark; one clears the other.
+`ui/modern/inventorymanager.lua` and the gamepad pack's `ui/gamepad/inventorymanager.lua`, opened from the EQ menu
+and the inventory window) marks items Keep or Sell by item id, so every copy has the mark; one clears the other. Each
+pack keeps its Sell marks in its own settings; Keep is the client's, so both packs share it.
 
 - Sell is what the merchant's Sell marked sells (`hs.SellJunk`; "junk" in the code and settings).
 - Keep is client-side (`game/kept_items.h`, `GameConnection::set_item_kept`), saved per character in `kept_items.txt`.

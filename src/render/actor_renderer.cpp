@@ -24,6 +24,7 @@
 #include "game/appearance_data.h"
 #include "game/combat.h"
 #include "game/coords.h"
+#include "game/eq_names.h"
 #include "game/mechanics/anim_select.h"
 #include "game/race_models.h"
 #include "game/spawn_animation.h"
@@ -1995,7 +1996,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
             st.action_seq_known = true;
         } else if (s.action_seq != st.action_seq) {
             st.action_seq = s.action_seq;
-            game::ActionGate gate{s.class_id, in.stand_state, game::holds_instrument(s)};
+            game::ActionGate gate{static_cast<std::uint8_t>(game::rules_class(s.class_id)), in.stand_state, game::holds_instrument(s)};
             game::NewStyleTrackInput track_in{s.player_state, st.anim.anim, in.weapon_animation_column, mount != nullptr};
             std::uint8_t playing = s.action;
             std::uint8_t normalized = s.action;
@@ -2192,8 +2193,9 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     ds.pDynamicStates = dyn;
     VkPipelineRenderingCreateInfo ri = vk_.scene_rendering(scene_);
 
-    // Multisampled, the opaque pass turns the alpha test into coverage: alpha-to-coverage, and the fragment
-    // shader's constant_id 0 makes its alpha the coverage (shaders/zone.frag, actor.frag, object.frag).
+    // Multisampled, the opaque pass turns the alpha test into coverage: the fragment shader's constant_id 0 makes
+    // its alpha the coverage and writes it as gl_SampleMask (shaders/actor.frag). Not fixed-function
+    // alpha-to-coverage, which with discard lost zone geometry on Radeon RX 9070 XT (zone_renderer.cpp).
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
     // constant_id 2: the additive pass (actor.frag kAdditive).
     const VkSpecializationMapEntry spec_entries[4] = {{0, 0, sizeof(VkBool32)}, {2, sizeof(VkBool32), sizeof(VkBool32)},
@@ -2207,7 +2209,7 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     for (int pass = 0; pass < 3; ++pass) {
         spec_values[0] = pass == 0 ? (scene_ ? coverage : VK_TRUE) : VK_FALSE;
         spec_values[1] = pass == 2 ? VK_TRUE : VK_FALSE;
-        ms.alphaToCoverageEnable = scene_ ? spec_values[0] : VK_FALSE;
+        ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         dss.depthTestEnable = VK_TRUE;
         dss.depthWriteEnable = pass == 0 ? VK_TRUE : VK_FALSE;

@@ -198,7 +198,8 @@ void StatsUi::draw(net::GameConnection& conn, const ClassColors& class_colors) {
     }
     ImGui::Text("%s  level %d %s", profile->name.c_str(), sheet.level, game::race_name(sheet.race).c_str());
     ImGui::SameLine();
-    ui::text_with_rgb(game::class_name(sheet.class_id).c_str(), class_colors.color(sheet.class_id));
+    const std::uint8_t own_class = sheet.shown_class ? sheet.shown_class : sheet.class_id; // a new class's own
+    ui::text_with_rgb(game::class_name(own_class).c_str(), class_colors.color(own_class));
     if (sheet.class_mask) {
         ImGui::TextDisabled("classes:");
         bool shown_class = false;

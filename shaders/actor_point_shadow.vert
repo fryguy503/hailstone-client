@@ -30,11 +30,17 @@ layout(location = 4) in vec4 in_weights;
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_from_light;
 
+// A bone, its index held inside the buffer: the device has no robustBufferAccess, so a model whose bone index ran past
+// its palette (the loaders check them) would read past the buffer's end, which some drivers fault on.
+mat4 bone_at(uint i) {
+    return bones[min(i, uint(bones.length()) - 1u)];
+}
+
 void main() {
-    mat4 bone = bones[pc.bone_offset + in_bones.x] * in_weights.x;
-    if (in_weights.y > 0.0) bone += bones[pc.bone_offset + in_bones.y] * in_weights.y;
-    if (in_weights.z > 0.0) bone += bones[pc.bone_offset + in_bones.z] * in_weights.z;
-    if (in_weights.w > 0.0) bone += bones[pc.bone_offset + in_bones.w] * in_weights.w;
+    mat4 bone = bone_at(pc.bone_offset + in_bones.x) * in_weights.x;
+    if (in_weights.y > 0.0) bone += bone_at(pc.bone_offset + in_bones.y) * in_weights.y;
+    if (in_weights.z > 0.0) bone += bone_at(pc.bone_offset + in_bones.z) * in_weights.z;
+    if (in_weights.w > 0.0) bone += bone_at(pc.bone_offset + in_bones.w) * in_weights.w;
     v_uv = in_uv;
     v_from_light = (bone * vec4(in_position, 1.0)).xyz - pc.fog_color.xyz;
     gl_Position = point_shadow_clip(v_from_light, pc.tint, pc.camera_pos.x, pc.fog_color.w);

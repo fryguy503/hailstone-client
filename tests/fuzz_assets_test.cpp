@@ -562,6 +562,17 @@ TEST_CASE("fuzz: sounds: WAV, MP3 and Ogg Vorbis files") {
           });
 }
 
+TEST_CASE("fuzz: sounds: an MP3 frame header cut short before its Xing tag") {
+    // fuzz_sound's find: dr_mp3 before mp3-0.7.4 read the Xing/Info tag past the end of the file here (the sanitizer
+    // build reports it).
+    const unsigned char raw[] = {0xff, 0xf2, 0x15, 0x10, 0xcc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff,
+                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0x49};
+    Bytes b(sizeof raw);
+    for (std::size_t i = 0; i < sizeof raw; ++i) b[i] = std::byte{raw[i]};
+    if (const auto pcm = audio::decode_sound(b))
+        for (const float x : pcm->samples) CHECK(std::isfinite(x));
+}
+
 TEST_CASE("fuzz: model side files (EQGL layers, PTS, PRT), texture animations and radial flora") {
     fuzz::QuietLog quiet;
     Rng rng(0x51de);

@@ -70,6 +70,10 @@ struct Host {
     // What the app's dependency gate answers (app/addon_dependency_gate.h): why a name waits, and who runs.
     std::function<std::string(std::string_view, bool&)> blocked;
     std::function<std::optional<std::string>(std::string_view)> addon_version;
+    // What the app's hosted add-ons answer (app/addon_hosted.h), and what the plugins reported running.
+    std::function<int(std::string_view, std::string_view, std::string_view, std::string&)> hosted_status;
+    std::vector<std::string> hosted_reports; // "<host> <slot> <name> <0|1>"
+    std::vector<std::string> unloaded;       // NativeEnv::unloaded's names
 
     // own_folder: the binary in the plugin's own folder, plugins/MQ2Example/, not directly in plugins/.
     // `built`: the plugin to put in the folder (the example; tests/plugins/HostProbe.cpp ...).
@@ -139,6 +143,14 @@ struct Host {
         ne.addon_version = [this](std::string_view name) {
             return addon_version ? addon_version(name) : std::optional<std::string>();
         };
+        ne.hosted_status = [this](std::string_view host, std::string_view slot, std::string_view name, std::string& why) {
+            return hosted_status ? hosted_status(host, slot, name, why) : 0;
+        };
+        ne.hosted_running = [this](std::string_view host, std::string_view slot, std::string_view name, bool on) {
+            hosted_reports.push_back(std::string(host) + ' ' + std::string(slot) + ' ' + std::string(name) + (on ? " 1" : " 0"));
+            return name != "taken";
+        };
+        ne.unloaded = [this](const std::string& name) { unloaded.push_back(name); };
         // The client's own filled-in description, as client_app_internal.h gives it (no character sheet here).
         ne.spell_description = [this](const game::SpellData& s) {
             if (!world.conn) return std::string();
@@ -241,8 +253,11 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, addon_version) == 1032 &&
                offsetof(PluginHostApi, frame_section) == 1040 &&
                offsetof(PluginHostApi, request_ui_refresh) == 1048 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1056 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1064));
+               offsetof(PluginHostApi, register_class) == 1056 &&
+               offsetof(PluginHostApi, hosted_addon_status) == 1064 &&
+               offsetof(PluginHostApi, hosted_addon_running) == 1072 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1080 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1088));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -3286,6 +3301,44 @@ TEST_CASE("native plugins: one whose dependency does not run waits, told once un
     waiting = false;
     h.plugins->policy_changed({"*"});
     CHECK(h.plugins->loaded("MQ2Example"));
+}
+
+TEST_CASE("native plugins: a host asks about its hosted add-ons and reports them running") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands);
+    std::vector<std::string> asked;
+    h.hosted_status = [&](std::string_view host, std::string_view slot, std::string_view name, std::string& why) {
+        asked.push_back(std::string(host) + ' ' + std::string(slot) + ' ' + std::string(name));
+        if (name == "e3") return 1;
+        if (name == "off") {
+            why = "it is switched off in Add-ons, and this reason is longer than the plugin's buffer of 64";
+            return 2;
+        }
+        return 0;
+    };
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probehosted apps e3");
+    CHECK(h.printed_line("[Probe] hosted 1 '' null -1"));
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0] == "HostProbe apps e3"); // the host is the calling plugin, by its own name
+    h.run("/probehosted apps off");
+    // The reason is cut to the buffer, NUL-terminated.
+    CHECK(h.printed_line("[Probe] hosted 2 'it is switched off in Add-ons, and this reason is longer than t' null -1"));
+    h.run("/probehosted apps byhand");
+    CHECK(h.printed_line("[Probe] hosted 0 '' null -1"));
+    h.run("/probehosted apps " + std::string(40, 'a')); // longer than any add-on's name: not asked
+    CHECK(h.printed_line("[Probe] hosted -1 'x' null -1"));
+    CHECK(asked.size() == 3);
+
+    h.run("/probehostedrun apps e3 1");
+    CHECK(h.printed_line("[Probe] hosted run 1"));
+    h.run("/probehostedrun apps taken 1");
+    CHECK(h.printed_line("[Probe] hosted run 0"));
+    h.run("/probehostedrun apps e3 0");
+    CHECK(h.hosted_reports == std::vector<std::string>{"HostProbe apps e3 1", "HostProbe apps taken 1", "HostProbe apps e3 0"});
+    // Unloading it tells the app, so nothing it reported runs on.
+    REQUIRE(h.plugins->unload("HostProbe"));
+    CHECK(std::find(h.unloaded.begin(), h.unloaded.end(), "HostProbe") != h.unloaded.end());
 }
 
 TEST_CASE("native plugins: addon_version says which add-on runs, and its version") {

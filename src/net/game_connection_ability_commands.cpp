@@ -23,7 +23,7 @@ constexpr std::int32_t kSpaSilence = 96;       // StopSpellCast's twist restart:
 bool GameConnection::bard_song(const game::SpellData& s) const {
     // CharacterZoneClient::BardCastBard @0x432960 for the profile's class (the server extension may refuse the song
     // by the record's own Bard byte), as StopSpellCast's own song test.
-    if (!profile_ || profile_->class_ != kBard || s.is_skill) return false;
+    if (!profile_ || rules_class() != kBard || s.is_skill) return false;
     if (server_ext().song_blocked(*this, s.class_level[kBard - 1])) return false;
     const std::uint8_t level = spell_level_needed(s, kBard);
     return level != 0 && level < 0xff;
@@ -87,7 +87,7 @@ void GameConnection::stop_current_spell_cast(std::uint8_t reason) {
     // A bard's non-song (stop_spell_cast.cpp:84-101) ends at the launch data reset: no interrupt packet and no
     // twist restart, whatever the reason. A spell with recovery at most 100 ms that is not an item cast (the
     // +0x450/+0x454 test) is kept without the reset.
-    if (profile_ && profile_->class_ == kBard && !song) {
+    if (profile_ && rules_class() == kBard && !song) {
         if (!(s && !spells_.casting.is_item_cast() && s->recovery_time <= 100)) spells_.casting = {};
         return;
     }
@@ -114,7 +114,7 @@ void GameConnection::bard_song_stopped(std::uint32_t reason) {
 void GameConnection::restart_bard_twist(std::uint8_t reason) {
     // Then, for the local bard and a reason other than 0, the twist's current gem 1..9 plays again (the cast
     // stopped first), unless a buff has SPA 96.
-    if (reason == 0 || !profile_ || profile_->class_ != kBard) return;
+    if (reason == 0 || !profile_ || rules_class() != kBard) return;
     const std::int32_t gem = current_bard_twist_gem() - 1;
     if (static_cast<std::uint32_t>(gem) > 8) return;
     stop_current_spell_cast();
@@ -127,7 +127,7 @@ void GameConnection::restart_bard_twist(std::uint8_t reason) {
 
 void GameConnection::melody_command(const std::string& args) {
     // Cmd_melody @0x4f5bf0.
-    if (!in_zone_before_exit() || !profile_ || profile_->class_ != kBard) return;
+    if (!in_zone_before_exit() || !profile_ || rules_class() != kBard) return;
     clear_bard_twist();
     // While a valid spell is cast: a bard song (BardCastBard with the character's class) stops, nothing else.
     if (const game::SpellData* s = spells_.casting.casting() ? spell_table_->get(spells_.casting.spell) : nullptr) {

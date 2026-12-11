@@ -158,6 +158,7 @@ void ClientApp::climb_ladder(const game::mechanics::LadderSwitch& ladder) {
     if (movement_.mount_ladder(ladder, &world, floor_offset_, too_far)) {
         yaw_ = game::heading_to_yaw(movement_.controller().body.heading);
         pitch_ = game::heading_to_yaw(movement_.controller().body.camera_angle);
+        wheel_follow_pitch_offset_ = 0.0f;
         feet_ = movement_.controller().body.feet;
     }
     if (too_far) game_view_.chat.add(ui::ChatChannel::System, conn_->strings().format(game::mechanics::kStrLadderTooFar, {}));
@@ -307,8 +308,8 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
     std::string name;
     if (out.kind == PickTarget::Kind::Spawn)
         if (auto it = world.spawns.find(out.id); it != world.spawns.end()) name = " " + it->second.name;
-    log::info("pick ({}) at ({:.0f}, {:.0f}): {} {}{} t {:.4f}, world t {:.4f}, {} passes, {} actors tested", why, x, y,
-              kKinds[static_cast<int>(out.kind)], out.id, name, hit.t, hit.world_t, hit.passes, actors.size());
+    log::debug("pick ({}) at ({:.0f}, {:.0f}): {} {}{} t {:.4f}, world t {:.4f}, {} passes, {} actors tested", why, x, y,
+               kKinds[static_cast<int>(out.kind)], out.id, name, hit.t, hit.world_t, hit.passes, actors.size());
     return out;
 }
 
@@ -562,6 +563,7 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
         glm::vec3 to = p - pick_camera_.position;
         yaw_ = std::atan2(to.y, to.x);
         pitch_ = std::atan2(to.z, glm::length(glm::vec2(to)));
+        wheel_follow_pitch_offset_ = 0.0f;
     };
     if (pick_test_step_ == 0) {
         if (now - zone_entered_ < std::chrono::seconds(6)) return;

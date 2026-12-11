@@ -114,6 +114,97 @@ function T.frame()
 end
 function T.px(n) return math.floor(n * T.S + 0.5) end
 
+-- ---------------------------------------------------------------- window transparency and fades
+-- The Options window's window sliders, as the Modern pack reads them (its lib/hud.lua fadeSettings: the UI ini's
+-- [Main] GlobalAlpha, GlobalFadeToAlpha, GlobalFadeDelay, GlobalFadeDuration, CXWndManager::SetGlobal*), and which of
+-- this pack's windows fade: the pack's settings fades.hud (the HUD panels) and fades.menus (the menu-mode windows),
+-- in place of Modern's per-window Fades box (no window here has a right-click menu). Read again once something may
+-- have changed them (ui.StateRevision: a UI ini write or a setting is a script action): alphas 0..1, times in seconds.
+local fadeCfg = { revision = -1 }
+local function uiIni(key, default)
+  local read = API and API.settings and API.settings.UiIni
+  return read and tonumber(read("Main", key) or "") or default
+end
+local function fadeSettings()
+  local revision = ui.StateRevision()
+  if fadeCfg.revision ~= revision then
+    fadeCfg.revision = revision
+    fadeCfg.alpha = math.max(0, math.min(255, uiIni("GlobalAlpha", 255))) / 255
+    fadeCfg.to = math.max(0, math.min(255, uiIni("GlobalFadeToAlpha", 128))) / 255
+    fadeCfg.delay = math.max(0, uiIni("GlobalFadeDelay", 2000)) / 1000
+    fadeCfg.duration = math.max(0, uiIni("GlobalFadeDuration", 500)) / 1000
+    fadeCfg.hud = ui.GetSetting("fades.hud") == "1"
+    fadeCfg.menus = ui.GetSetting("fades.menus") == "1"
+  end
+  return fadeCfg
+end
+T.fadeSettings = fadeSettings
+
+-- window -> its fade: the alpha it eases from and to, since when (nil: settled), the last time it had the mouse or
+-- the focus (nil: starts afresh)
+local fades = {}
+
+-- A window's alpha this frame, as Modern's windowAlpha: the Window Transparency, or with fades on the Fade-to
+-- Transparency once the window has been without the mouse (or the focus) for the Fade Delay, eased over the Fade
+-- Duration either way. The clock is read only while fades are on or the window eases, through ui.Clock with
+-- ui.RedrawIn saying when it next changes, so a settled window stays keepable by the cached HUD (docs/dev-ui.md
+-- "Writing a window a cached HUD can keep"); at the defaults (fully opaque, no fades) it is 1 at the cost of a
+-- revision check.
+local function fadeAlpha(key, g, fade, over)
+  local f = fades[key]
+  if not f then
+    if not fade and g.alpha >= 1 then return 1 end -- (the defaults: nothing to keep)
+    f = { from = g.alpha, to = g.alpha }
+    fades[key] = f
+  end
+  local target, now = g.alpha, nil
+  if fade then
+    now = ui.Clock()
+    if over or not f.over then
+      f.over = now
+      if not over then ui.RedrawIn(g.delay) end
+    else
+      local left = g.delay - (now - f.over)
+      if left < 0 then target = g.to else ui.RedrawIn(left) end
+    end
+  else
+    f.over = nil -- the delay starts afresh when fades are turned on
+  end
+  if target == f.to and not f.since then return f.to end
+  now = now or ui.Clock()
+  local t = (f.since and g.duration > 0) and math.min(1, (now - f.since) / g.duration) or 1
+  local current = f.from + (f.to - f.from) * t
+  if target ~= f.to then
+    f.from, f.to, f.since = current, target, now
+    t = g.duration > 0 and 0 or 1
+  end
+  if t >= 1 then
+    f.since = nil -- eased all the way: settled
+    return f.to
+  end
+  ui.RedrawIn(0) -- easing: every refresh until it settles
+  return current
+end
+
+-- A HUD panel's alpha (it never takes the pad's focus): fades with the mouse away from x0, y0 .. x1, y1, Modern's rule.
+-- The mouse's position is read only with the HUD's fades on (it is Volatile: the window draws on every refresh then).
+-- active: in full view as with the mouse over it (the cross hotbar while a set is held).
+function T.hudAlpha(key, x0, y0, x1, y1, active)
+  local g = fadeSettings()
+  local over = active == true
+  if g.hud and not over then
+    local mx, my = ui.GetMousePos()
+    over = mx >= x0 and mx < x1 and my >= y0 and my < y1
+  end
+  return fadeAlpha(key, g, g.hud, over)
+end
+
+-- A menu-mode window's alpha: with fades on, faded while it has neither the pad's focus nor the mouse (focused).
+function T.menuAlpha(key, focused)
+  local g = fadeSettings()
+  return fadeAlpha(key, g, g.menus, focused)
+end
+
 -- ---------------------------------------------------------------- fonts
 local fontStack = {}
 -- Text of `size` design pixels from here on (in the current window), until T.unfont().

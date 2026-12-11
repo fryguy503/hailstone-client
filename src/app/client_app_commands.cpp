@@ -342,14 +342,20 @@ bool ClientApp::client_command(std::string_view h, const std::string& args) {
             c.show_eqstr(3192, {}, 0xf);
             return true;
         }
-        if (game::same_no_case(args, "usage") || game::same_no_case(args, "help")) return c.show_eqstr(6335), true;
+        if (game::same_no_case(args, "usage") || game::same_no_case(args, "help")) {
+            c.show_eqstr(6335);
+            c.show_chat_unfiltered("To include saved nameplates, use /copylayout <mode> <character> nameplates.");
+            return true;
+        }
         std::string resolution, ini;
+        UiHost::LayoutCopyParts parts;
         if (game::same_no_case(args, "restore")) {
             resolution = std::format("{}x{}", static_cast<int>(ImGui::GetIO().DisplaySize.x), static_cast<int>(ImGui::GetIO().DisplaySize.y));
         } else {
             std::string_view rest = args;
             resolution = game::next_cmd_arg(rest);
             ini = game::next_cmd_arg(rest);
+            parts.nameplates = game::same_no_case(game::next_cmd_arg(rest), "nameplates");
         }
         if (resolution.empty()) return c.show_eqstr(6335), true;
         std::vector<UiHost::LayoutSource> sources = ui_host_.layout_sources ? ui_host_.layout_sources() : std::vector<UiHost::LayoutSource>{};
@@ -361,12 +367,20 @@ bool ClientApp::client_command(std::string_view h, const std::string& args) {
         UiHost::LayoutSource from;
         from.mode = game::same_no_case(resolution, "windowed") ? "Windowed" : resolution;
         from.label = ini.empty() ? "UI.ini" : ini;
-        for (const auto& s : sources)
-            if (names(s)) {
-                from.file = s.file;
-                from.label = s.label;
-                break;
+        for (const auto& source : sources) {
+            if (!names(source)) continue;
+            if (!from.file.empty()) {
+                if (from.character_dir != source.character_dir) {
+                    c.show_chat_unfiltered("More than one character matches. Open /copylayout to select the source's world.");
+                    return true;
+                }
+                continue;
             }
+            from.file = source.file;
+            from.label = source.label;
+            if (!parts.nameplates) break;
+            from.character_dir = source.character_dir;
+        }
         // An ini no source names is looked for beside the current layout file, by its bare name only: a path (a
         // folder, "..", a drive) is no layout, and copy_layout gives 6338 for the empty file as for a missing one.
         if (from.file.empty()) {
@@ -376,7 +390,7 @@ bool ClientApp::client_command(std::string_view h, const std::string& args) {
         }
         c.show_eqstr(6336, {from.label, resolution});
         if (ui_host_.copy_layout)
-            if (auto refused = ui_host_.copy_layout(from, {})) c.show_eqstr(refused->first, refused->second);
+            if (auto refused = ui_host_.copy_layout(from, parts)) c.show_eqstr(refused->first, refused->second);
         return true;
     }
 

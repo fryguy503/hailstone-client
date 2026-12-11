@@ -350,7 +350,7 @@ void GameConnection::choose_respawn(std::uint32_t option_id) {
         ~SendGuard() { sending = false; }
     } guard{respawn_selection_sending_};
     if (!send_zone(encode_respawn_selection(option_id), true, current)) return;
-    log::info("hover respawn selection sent: option {}", option_id);
+    log::debug("hover respawn selection sent: option {}", option_id);
     respawn_chosen_ = true;
     clear_hover_rez();
     discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });

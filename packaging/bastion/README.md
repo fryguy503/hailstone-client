@@ -16,6 +16,11 @@ For the portable signing kit, run `./Sign-Stable.ps1` in PowerShell 7 from the e
 
 Launcher 2.9.27 and later using this Production feed check for each new signed version from the same GitHub branch. Routine Hailstone updates require only a client release and feed promotion.
 
+Published Windows Bastion add-on binaries with the earlier dialog layout receive a compatibility table selected by their
+verified SHA-256. The default table retains the upstream ABI 4 offsets for class registration and hosted add-ons, followed by
+the Bastion dialog services. Rebuild a custom add-on that used the older Bastion ABI 4 dialog offsets against the current SDK,
+or configure its verified digest with HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 in a local Windows x64 build.
+
 ## Configure the fork
 
 1. Push the `bastion-release` branch to `fryguy503/hailstone-client`. Tags must point to reviewed commits reachable from that branch. GitHub branch and tag rules can restrict who can publish or move release references.

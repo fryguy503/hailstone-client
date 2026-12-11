@@ -1,7 +1,8 @@
 -- Web Browser (gamepad pack): Hailstone's in-game browser (docs/browser.md), the BrowserWnd screen; /web and a
 -- server's web links (OP_Weblink) open it, as in the Modern pack. The buttons down the right: back, forward, reload,
 -- an address (typed with the on-screen keys), text typed into the page where it has its cursor, the pad's pointer
--- for the page (cursor mode: the left stick moves it, A clicks, B leaves), closing the tab. LB / RB go through the
+-- for the page (cursor mode: the left stick moves it, A clicks, B leaves), the page in your own browser
+-- (hs.WebOpenExternal: http(s) only, as Modern's "Your browser"), closing the tab. LB / RB go through the
 -- tabs. The mouse and keyboard work on the page as they do in the Modern pack.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
@@ -95,7 +96,12 @@ ui.window("Web Browser", function()
         if button(6, "point", "Point at the page", { align = 0, sub = "Stick moves, A clicks, B ends" }) then
           pad.set_mode("cursor")
         end
-        if button(7, "close", "Close the tab", { align = 0 }) then API.web.Close(current) end
+        local url = s.url ~= "about:blank" and s.url or ""
+        if button(7, "external", "Open in your own browser", { align = 0, sub = "The system's browser",
+              disabled = url == "" }) and url ~= "" then
+          problem = not API.web.OpenExternal(url) and "Only an http or https page opens in your own browser." or nil
+        end
+        if button(8, "close", "Close the tab", { align = 0 }) then API.web.Close(current) end
       elseif button(2, "new", "New tab", { align = 0 }) then
         local id, why = API.web.Open("about:blank")
         if id then current = id end

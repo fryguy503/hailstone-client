@@ -648,6 +648,7 @@ void GameConnection::handle_group(Op op, const AppPacket& p) {
     case Op::GroupLeaderChange:
     case Op::GroupDisbandYou:
     case Op::GroupDisbandOther:
+    case Op::GroupRename:
     case Op::GroupRoles:
     case Op::GroupDelete: {
         // HandleWorldMessage_Group @0x578000 (game/group_rules.h): the member list and its chat lines, colour 0x111.

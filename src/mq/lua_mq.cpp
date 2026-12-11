@@ -2514,6 +2514,7 @@ std::vector<ScriptHost::Info> ScriptHost::list() const {
         i.caps = s->caps;
         i.sha256 = to_hex(s->hash);
         i.error = s->error;
+        i.args = s->args;
         i.kept = impl_->kept(*s);
         out.push_back(std::move(i));
     }

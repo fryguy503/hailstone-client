@@ -61,6 +61,18 @@
 //                       character camps at once on EQEmu: say #gm off first)
 //   uncamp              /camp again, which ends the countdown: checks that we stay in the zone
 //   expect-state STATE  the connection's state is STATE (InZone, Camping)
+//
+// Fellowship, real estate and marketplace steps (tools/quest_probe_features.inc) call what the windows' buttons call:
+//   fs-create, fs-invite NAME (a spawn in the zone), fs-wait-invite, fs-answer yes|no, fs-expire-invite (left
+//   unanswered until the client's 100 s limit drops it), fs-expect-member NAME, fs-expect-no-member NAME,
+//   fs-expect-leader NAME, fs-expect-none, fs-expect-camp 0|1, fs-expect-sharing NAME 0|1, fs-motd TEXT, fs-promote NAME, fs-remove NAME,
+//   fs-share NAME, fs-leave, fs-end, fs-kits, fs-camp KITID, fs-uncamp, fs-print
+//   re-door ID (#goto a lot square and click it: the plot window), re-buy, re-sell, re-expect-refused-sell,
+//   re-expect-on-plot, re-escrow addday|addweek|withdrawall, re-access-edits N, re-place ITEMID (from the inventory),
+//   re-place-row ITEMID (a stored one), re-store ITEMID, re-to-inventory ITEMID, re-store-all,
+//   re-destroy-cursor ITEMID (/destroycursor: refused for a housing item or a bag, else destroyed), re-print
+//   mk-open, mk-close, mk-expect-wallet N, mk-quantity ENTRY N, mk-buy ENTRY [N [ITEMID]], mk-buy-refused ENTRY [N],
+//   mk-preview ENTRY, mk-inspect ENTRY (ENTRY: a catalog entry id, or a one-word name)
 
 #include <algorithm>
 #include <cctype>
@@ -78,6 +90,8 @@
 
 #include "game/combat.h"
 #include "game/coords.h"
+#include "game/marketplace.h"
+#include "game/real_estate.h"
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "game/zoning.h"
@@ -222,7 +236,7 @@ public:
             started_ = now;
         }
         if (now - started_ > std::chrono::seconds(step_seconds(cmd, rest))) {
-            check(false, "timed out");
+            check(false, detail_.empty() ? "timed out" : "timed out: " + detail_);
             if (cmd == "melee") {
                 // Kill it all the same: an NPC still hitting us would stand us up from every camp.
                 conn.set_auto_attack(false);
@@ -651,7 +665,7 @@ private:
             std::erase(want, ' ');
             check(state == want, std::string("state ") + net::to_string(conn.state()));
             next();
-        } else {
+        } else if (!feature(conn, cmd, rest, now)) {
             check(false, "unknown step \"" + cmd + "\"");
             next();
         }
@@ -1046,6 +1060,10 @@ private:
         if (cmd == "cast") return 60;  // room for a fizzle's recasts
         if (cmd == "fade") return count_arg(rest) + 5;
         if (cmd == "camp") return 10;
+        if (cmd == "fs-expire-invite") return 130;
+        if (cmd == "fs-wait-invite" || cmd == "fs-expect-camp") return 150;
+        if (cmd.rfind("fs-expect", 0) == 0) return 60;
+        if (cmd == "mk-buy" || cmd == "mk-buy-refused" || cmd.rfind("re-place", 0) == 0) return 60;
         return 20;
     }
 
@@ -1176,6 +1194,7 @@ private:
         phase_ = 0;
         reapproached_ = false;
         give_tries_ = 0;
+        detail_.clear();
     }
 
     void finish_run() {
@@ -1198,6 +1217,8 @@ private:
     static bool contains(const std::string& hay, const std::string& needle) {
         return lower(hay).find(lower(needle)) != std::string::npos;
     }
+
+#include "quest_probe_features.inc"
 
     std::vector<std::string> lines_;
     std::vector<std::string> chat_;
@@ -1227,6 +1248,15 @@ private:
     int dye_slot_ = -1;                            // dye: the material slot whose OP_WearChange we watch for
     bool dye_wear_ = false;
     std::uint64_t purse_before_ = 0;               // parcel-money: the purse in copper before the send
+    std::string detail_;                           // the last state a polling step saw (printed if it times out)
+    std::uint32_t re_plot_ = game::kReNone;        // re-door: the plot whose window opened
+    std::string escrow_before_;                    // re-escrow
+    std::string step_note_;                        // what a step did before it began to poll
+    bool re_item_ = false, bag_ = false;           // re-destroy-cursor: the held item is a housing item, a bag
+    int access_edits_ = 0, access_sent_ = 0;       // re-access-edits
+    Clock::time_point last_edit_{};
+    std::uint32_t mk_entry_ = 0, wallet_before_ = 0, preview_serial_ = 0; // mk-buy, mk-preview
+    std::uint32_t item_count_ = 0;
     glm::vec3 pos_{0.0f};
     Clock::time_point wait_until_{}, started_{}, since_{};
 };

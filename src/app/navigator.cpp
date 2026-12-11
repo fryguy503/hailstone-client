@@ -319,7 +319,7 @@ std::string Navigator::begin(Goal g) {
         }
     }
     if (env_.started) env_.started();
-    log::info("nav: walking to {}", goal_.label);
+    log::debug("nav: walking to {}", goal_.label);
     return {};
 }
 
@@ -420,7 +420,7 @@ void Navigator::finish(const std::string& message) {
     ++goal_revision_;
     last_finish_ = message;
     if (!message.empty() && env_.chat) env_.chat(message);
-    log::info("nav: {}", message.empty() ? std::string("stopped") : message);
+    log::debug("nav: {}", message.empty() ? std::string("stopped") : message);
     follower_.stop();
     goal_ = {};
     paused_ = false;
@@ -452,7 +452,7 @@ std::string Navigator::stick(std::uint32_t id, const nav::StickOptions& options)
     stick_ = std::move(chosen);
     const auto name = stick_->label;
     if (env_.started) env_.started();
-    log::info("nav: sticking to {} ({:.1f})", name, stick_distance());
+    log::debug("nav: sticking to {} ({:.1f})", name, stick_distance());
     return {};
 }
 
@@ -467,7 +467,7 @@ void Navigator::unstick(std::string_view why) {
     goal_ = {};
     paused_ = false;
     if (!why.empty() && env_.chat) env_.chat(std::string(why));
-    log::info("nav: stick off{}{}", why.empty() ? "" : ": ", why);
+    log::debug("nav: stick off{}{}", why.empty() ? "" : ": ", why);
 }
 
 std::string Navigator::afollow(std::uint32_t id, const nav::AFollowOptions& options) {
@@ -493,8 +493,8 @@ std::string Navigator::afollow(std::uint32_t id, const nav::AFollowOptions& opti
     stick_.reset();
     afollow_ = std::move(chosen);
     if (env_.started) env_.started();
-    log::info("nav: following {} ({:.1f}{})", afollow_->label, afollow_->options.distance,
-              afollow_->options.doors ? "" : ", no doors");
+    log::debug("nav: following {} ({:.1f}{})", afollow_->label, afollow_->options.distance,
+               afollow_->options.doors ? "" : ", no doors");
     return {};
 }
 
@@ -508,7 +508,7 @@ void Navigator::afollow_off(std::string_view why) {
     goal_ = {};
     paused_ = false;
     if (!why.empty() && env_.chat) env_.chat(std::string(why));
-    log::info("nav: afollow off{}{}", why.empty() ? "" : ": ", why);
+    log::debug("nav: afollow off{}{}", why.empty() ? "" : ": ", why);
 }
 
 bool Navigator::afollow_current() const {
@@ -1493,18 +1493,18 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
             // On another floor than the goal's, with no way there over the mesh (a lift, a jump, a drop it lacks).
             finish(std::format("[Nav] Stopped {:.0f} {} {}: the mesh has no way {} there.", std::abs(rise),
                                rise > 0 ? "below" : "above", done.label, rise > 0 ? "up" : "down"));
-            log::info("nav: ended {:.1f} {} {}", std::abs(rise), rise > 0 ? "below" : "above", done.label);
+            log::debug("nav: ended {:.1f} {} {}", std::abs(rise), rise > 0 ? "below" : "above", done.label);
             return {};
         }
         if (partial_ && short_by > done.distance) {
             finish(std::format("[Nav] Stopped {:.0f} short of {}: as near as the mesh goes.", short_by, done.label));
-            log::info("nav: ended {:.1f} short of {}", short_by, done.label);
+            log::debug("nav: ended {:.1f} short of {}", short_by, done.label);
             return {};
         }
         finish("");
         if (done.moveto) moveto_arrived_ = true;
         if (done.kind == GoalKind::Door && done.click && env_.use_door) env_.use_door(done.door);
-        log::info("nav: arrived at {}", done.label);
+        log::debug("nav: arrived at {}", done.label);
         return {};
     }
     case nav::FollowState::NeedsPath: {
@@ -1592,7 +1592,7 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
     if (out.active && f.swimming != swim_logged_ && f.now - swim_changed_at_ >= 1.0) {
         swim_logged_ = f.swimming;
         swim_changed_at_ = -1.0;
-        log::info("nav: {} (air {:.0f}%)", f.swimming ? "swimming" : "out of the water", f.air * 100.0f);
+        log::debug("nav: {} (air {:.0f}%)", f.swimming ? "swimming" : "out of the water", f.air * 100.0f);
     }
     return out;
 }

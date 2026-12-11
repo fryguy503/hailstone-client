@@ -112,7 +112,7 @@ void GameConnection::update_merchant() {
         in_range = !(game::player_distance(&at, &it->second.position) > kInteractRange);
     }
     if (!in_range && merchant_->pending < 1) {
-        log::info("merchant: {} is out of reach, closing", merchant_->name);
+        log::debug("merchant: {} is out of reach, closing", merchant_->name);
         close_merchant();
     }
 }
@@ -181,9 +181,9 @@ void GameConnection::update_npc_interactions() {
                                : 1e9f;
         if (it == world_.spawns.end() || it->second.is_corpse || away > reach) {
             // Which close it was, in the log (a Give window seen closing by itself: docs/unknowns.md).
-            log::info("trade with {}: cancelled, {}", trade_->partner_name,
-                      it == world_.spawns.end() ? std::string("the partner is gone")
-                      : it->second.is_corpse    ? std::string("the partner died")
+            log::debug("trade with {}: cancelled, {}", trade_->partner_name,
+                       it == world_.spawns.end() ? std::string("the partner is gone")
+                       : it->second.is_corpse    ? std::string("the partner died")
                                                 : std::format("out of reach ({:.1f} > {:.1f})", away, reach));
             trade_cancel();
         }
@@ -651,7 +651,7 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
             merchant_->open = true;
             merchant_->rate = m->rate;
             merchant_->tabs = m->tab_display;
-            log::info("merchant {} open: rate {}, tabs {}", merchant_->name, m->rate, m->tab_display);
+            log::debug("merchant {} open: rate {}, tabs {}", merchant_->name, m->rate, m->tab_display);
         }
         break;
     case Op::ShopPlayerBuy:
@@ -751,7 +751,7 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
             in.attacking = auto_attack_;
             game::TradeRequestResult res = game::handle_trade_request(in);
             if (res.refusal) {
-                log::info("trade: {}'s request refused (reason {})", name, res.refusal->reason);
+                log::debug("trade: {}'s request refused (reason {})", name, res.refusal->reason);
                 send_zone(encode(TradeBusy{r->from_id, world_.player_id, res.refusal->reason, 0, 0, 0}));
                 say_str(game::kStrTradeRefused, {name});
                 break;
@@ -807,7 +807,7 @@ void GameConnection::handle_commerce(Op op, const AppPacket& p) {
             // once the window is open (update_npc_interactions), so the offer goes in first and the server returns it.
             if (it == world_.spawns.end()) break;
             if (!ok_to_transact()) {
-                log::info("trade: the answer from {} came while busy", it->second.name);
+                log::debug("trade: the answer from {} came while busy", it->second.name);
                 refuse_busy(it->second);
                 send_zone(encode(CancelTrade{r->from_id, world_.player_id}));
                 trade_.reset();

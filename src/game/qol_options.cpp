@@ -109,9 +109,8 @@ bool set_qol_option(QolOptions& o, std::string_view name, int value) {
 
 void append_npc_tag(std::string& out, const Spawn& s, bool level, bool cls) {
     if (!s.is_npc || s.is_corpse || (!level && !cls)) return;
-    constexpr std::uint8_t kLastPlayableClass = 16; // Berserker
-    const bool playable = s.class_id >= 1 && s.class_id <= kLastPlayableClass;
-    const bool service = s.class_id > kLastPlayableClass;
+    const bool playable = is_player_class(s.class_id); // 1-16, or a server's new class (game/eq_names.h)
+    const bool service = !playable && s.class_id > kStockPlayerClasses;
     const bool show_level = level && !service && s.level > 0;
     const bool show_class = cls && playable;
     if (!show_level && !show_class) return;

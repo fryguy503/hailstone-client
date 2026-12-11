@@ -169,7 +169,7 @@ bool GameConnection::use_item(const ItemSlot& slot) {
     // IsItemPending + 1 (PendingRequestLog_PushPendingReason(0x1c)); the reply takes it back.
     ++spells_.pending;
     send_zone(encode_item_verify_request(slot, world_.target_id));
-    log::info("use item {} at {}/{}/{}", item->name, slot.type, slot.slot, slot.sub);
+    log::debug("use item {} at {}/{}/{}", item->name, slot.type, slot.slot, slot.sub);
     return true;
 }
 
@@ -304,7 +304,7 @@ void GameConnection::apply_poison_tick() {
     ApplyPoison a;
     a.slot = poison_slot_;
     send_zone(encode(a));
-    log::info("apply poison: OP_ApplyPoison slot {}", a.slot);
+    log::debug("apply poison: OP_ApplyPoison slot {}", a.slot);
     poison_started_ms_ = 0;
     poison_slot_ = 0;
 }
@@ -528,9 +528,9 @@ void GameConnection::handle_item_preview(const AppPacket& p) {
     if (s.show) item_preview_.item = std::move(r->item);
     else item_preview_.item.reset();
     ++item_preview_.serial;
-    log::info("item preview: {} ({}), {}", item_preview_.item ? item_preview_.item->name : std::string("nothing"),
-              item_preview_.item ? item_preview_.item->id_file : std::string(),
-              !s.show ? "no preview" : s.on_player ? "on the player" : "alone");
+    log::debug("item preview: {} ({}), {}", item_preview_.item ? item_preview_.item->name : std::string("nothing"),
+               item_preview_.item ? item_preview_.item->id_file : std::string(),
+               !s.show ? "no preview" : s.on_player ? "on the player" : "alone");
 }
 
 // ---------------------------------------------------------------- stats-disabled bytes

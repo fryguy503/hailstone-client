@@ -8,6 +8,7 @@
 --   Combat Abilities (CombatAbilityWnd)   the disciplines (hs.Disciplines: icon, level, endurance, reuse time left)
 --                                  with the focused one's description; A uses it as its hot button does
 --                                  (doCombatAbility), X assigns it to a slot.
+-- RT in the Actions and Combat Abilities windows opens the Ability Book (abilitybook.lua).
 -- Everything goes through the stock windows' models, so the game's rules apply.
 local API = hs.UI
 local W = dofile("lib/window.lua")
@@ -18,6 +19,7 @@ local TB = dofile("lib/textbox.lua")
 local C = T.C
 
 local AW = "ActionsWindow"
+local BOOK = "AbilityBookWnd" -- the Ability Book (abilitybook.lua), RT in both windows
 local PAGES = { "Main", "Abilities", "Combat", "Socials" }
 local ORD = { "First", "Second", "Third", "Fourth", "Fifth", "Sixth" }
 local message, messageAt
@@ -154,8 +156,10 @@ ui.window("Actions", function()
   if actionsHidden then discsAt, actionsHidden = nil, false end
   local page = API.windows.TabPage(AW, "ACTW_ActionsSubwindows") or 0
   if W.begin("Actions", { w = 1200, h = 800, title = "Actions", subtitle = PAGES[page + 1],
-        hints = { { "a", "Use" }, { "y", "Choose skill" }, { "x", "Assign to slot" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } } }) then
+        hints = { { "a", "Use" }, { "y", "Choose skill" }, { "x", "Assign to slot" }, { "lb", "Page" }, { "rb", "Page" },
+          { "rt", "Ability Book" }, { "b", "Close" } } }) then
     settled = AS.settled("Actions")
+    if W.pressed("rt") then API.windows.Show(BOOK, true) end
     local function setPage(p)
       API.windows.SetTabPage(AW, "ACTW_ActionsSubwindows", p)
       focusFirst = true
@@ -252,11 +256,13 @@ ui.window("Combat Abilities", function()
   -- first focus, and A on opening the window would end the discipline. LB ends it instead (a click still does).
   local discActive = API.windows.ChildShown(CW, "CAW_CombatEffectButton") == true
   local hints = discActive
-      and { { "a", "Use" }, { "x", "Assign to slot" }, { "y", "Actions" }, { "lb", "End discipline" }, { "b", "Close" } }
-      or { { "a", "Use" }, { "x", "Assign to slot" }, { "y", "Actions" }, { "b", "Close" } }
+      and { { "a", "Use" }, { "x", "Assign to slot" }, { "y", "Actions" }, { "lb", "End discipline" }, { "rt", "Ability Book" },
+        { "b", "Close" } }
+      or { { "a", "Use" }, { "x", "Assign to slot" }, { "y", "Actions" }, { "rt", "Ability Book" }, { "b", "Close" } }
   if W.begin("Combat Abilities", { w = 1600, h = 900, title = "Combat Abilities", subtitle = #discs .. " disciplines",
         hints = hints }) then
     local discSettled = AS.settled("Combat Abilities")
+    if W.pressed("rt") then API.windows.Show(BOOK, true) end -- (abilitybook.lua: every ability, and Autoskill)
     if W.pressed("y") then -- the Actions window's combat page (the COMBAT key)
       API.windows.SetTabPage(AW, "ACTW_ActionsSubwindows", 2)
       API.windows.Show(AW, true)

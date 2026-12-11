@@ -1097,7 +1097,7 @@ ChatPresentation GameConnection::chat_presentation(int channel, std::string_view
     }
     if (!local_identity || identity.empty()) return result;
     const auto known = [&](std::uint32_t class_id, std::uint32_t level) {
-        if (class_id >= 1 && class_id <= 16) result.class_id = static_cast<std::uint8_t>(class_id);
+        if (game::is_player_class(class_id)) result.class_id = static_cast<std::uint8_t>(class_id); // a new class too
         if (level <= 255) result.level = static_cast<std::uint8_t>(level);
     };
     if (own && profile_) {
@@ -1390,7 +1390,7 @@ void GameConnection::update_afk() {
         social_.afk = false;
         system(13200);
         set_own_afk(false);
-        log::info("afk: input after the zone's auto AFK; cleared");
+        log::debug("afk: input after the zone's auto AFK; cleared");
         break;
     }
 }

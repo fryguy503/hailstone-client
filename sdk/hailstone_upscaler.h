@@ -93,7 +93,11 @@ typedef struct HailstoneUpscalerDevice {
     void* instance;         /* VkInstance */
     void* physical_device;  /* VkPhysicalDevice */
     void* device;           /* VkDevice */
-    void* queue;            /* VkQueue: the one queue the client draws, computes and presents on */
+    /* VkQueue: the one queue the client draws, computes and presents on. Vulkan requires a queue's use to be
+     * externally synchronized, and the client takes no lock on it: a provider may use it (vkQueueSubmit*,
+     * vkQueueWaitIdle) only inside its own calls, on the render thread, and never from a thread of its own or its
+     * runtime's. A provider whose runtime submits by itself gives that runtime a queue of its own making. */
+    void* queue;
     uint32_t queue_family;
     uint32_t flags;         /* HAILSTONE_UPSCALER_DEVICE_* */
     void* get_instance_proc_addr; /* PFN_vkGetInstanceProcAddr */
@@ -191,7 +195,8 @@ typedef struct HailstoneUpscaler {
      * push constants (the client binds its own again after it) and change an image's layout within the call, as
      * long as each is back in the layout given when it returns. 0: it failed. */
     int (*evaluate)(void* host, const HailstoneUpscalerFrame* frame);
-    /* Frees everything; the device is idle. Called once create succeeded, before the device is destroyed. */
+    /* Frees everything; the device is idle. Called once create succeeded, before the device is destroyed. The
+     * library is unloaded right after: every thread the provider or its runtime started has ended when it returns. */
     void (*destroy)(void* host);
 
     /* Optional ABI 1 tail. While the provider is active, the UI can ask for a snapshot of notices and disabled

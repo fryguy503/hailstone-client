@@ -76,7 +76,7 @@ bool GameConnection::activate_bank(std::uint32_t banker_id) {
     // listed. A plugin's bank with no banker near (the NMS vault) counts too: what the window shows is the bank then,
     // and the player's moves into it must be listed.
     set_bank_live(true);
-    log::info("bank: {} open, {} slots", bank_->name, bank_->slots);
+    log::debug("bank: {} open, {} slots", bank_->name, bank_->slots);
     return true;
 }
 
@@ -145,7 +145,7 @@ void GameConnection::update_bank() {
         in_range = !(game::player_distance(&at, &it->second.position) > kInteractRange);
     }
     if (!in_range) {
-        log::info("bank: {} is out of reach, closing", bank_->name);
+        log::debug("bank: {} is out of reach, closing", bank_->name);
         close_bank();
     }
 }

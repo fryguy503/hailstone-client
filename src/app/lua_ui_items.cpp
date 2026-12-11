@@ -1244,7 +1244,7 @@ public:
     bool shown(UiHost& host) override { return session(host) != nullptr; }
     void set_shown(UiHost& host, bool show) override {
         if (!show && host.conn && session(host)) {
-            log::info("trade: the {} window was closed, cancelling", npc_ ? "give" : "trade");
+            log::debug("trade: the {} window was closed, cancelling", npc_ ? "give" : "trade");
             host.conn->trade_cancel();
         }
     }

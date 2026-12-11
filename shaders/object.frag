@@ -52,6 +52,9 @@ void main() {
     vec4 tex = texture(textures[pc.texture_index], v_uv);
     float out_alpha;
     if (!alpha_test(tex.a, pc.fog.z, pc.fog.w, out_alpha)) discard;
+    // Multisampled, the alpha test's coverage is written as samples, never by fixed-function alpha-to-coverage
+    // (coverage.glsl alpha_coverage_samples; actor.frag).
+    gl_SampleMask[0] = alpha_coverage_samples(out_alpha, gl_FragCoord.xy);
     vec3 color;
     if ((pc.flags & 1u) != 0u) {
         color = to_linear(tex.rgb);

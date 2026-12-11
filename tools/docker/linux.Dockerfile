@@ -11,16 +11,25 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
                /etc/apt/sources.list.d/ubuntu.sources; \
        else echo "APT::Snapshot \"${APT_SNAPSHOT}\";" > /etc/apt/apt.conf.d/50snapshot; fi \
     && rm -rf /var/lib/apt/lists/*
+# The snapshot service answers with 503 now and then, and apt gives up on the first: each file is tried again instead.
+# A connection it stops answering on is dropped after 30 s and tried again, rather than waited on (an index fetch once
+# hung for an hour). Here, after the step above, so that step stays cached; every later apt-get, the MSVC image's too
+# (built on this one), reads it.
+RUN printf '%s\n' 'Acquire::Retries "10";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' \
+        > /etc/apt/apt.conf.d/80retries
+# And when a file's tries run out, the next round fetches it, keeping what came (apt-get-rounds.sh): the installs below
+# use it, the MSVC image's too.
+COPY apt-get-rounds.sh /usr/local/bin/apt-get-rounds
 # SDL finds Wayland only through pkg-config, needing egl.pc (libegl-dev) as well; without it SDL was built X11-only up
 # to 0.7.0-beta, without a word (cmake/Dependencies.cmake now stops instead). pkg-config is listed rather than left to
 # arrive with another package.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get-rounds \
     build-essential cmake git ca-certificates python3 file ccache pkg-config \
     ninja-build glslang-tools zlib1g-dev clang libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
     libxfixes-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libdecor-0-dev libdrm-dev \
-    libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev && rm -rf /var/lib/apt/lists/*
+    libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
 # CEF's libcef.so links against these (GitHub's ubuntu-24.04 runners have them preinstalled).
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get-rounds \
     libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libxcomposite1 libxdamage1 libcairo2 \
     libpango-1.0-0 libxrandr2 libxkbcommon0 libgbm1 libdrm2 libasound2t64 libdbus-1-3 libexpat1 libxshmfence1 \
-    libglib2.0-0t64 libx11-xcb1 && rm -rf /var/lib/apt/lists/*
+    libglib2.0-0t64 libx11-xcb1

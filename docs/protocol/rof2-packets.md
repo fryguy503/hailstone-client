@@ -232,7 +232,7 @@ Allocation 58: base STR 85, DEX 75, AGI 80, STA 85, INT 75, WIS 75, CHA 75, defa
 | Race change options | Z→C | 0x4f2b | Same allocation and combination records as the character creation table. The window lists choices for the current class and owned expansions |
 | Open race change / remind | Z→C | 0x2105 / 0x19e9 | No fields. Immediate open re-enables reminders. A reminder honors the character's saved setting |
 | Confirm race change | C→Z | 0x6995 | 16 B: u32 race, deity, starting city, zero |
-| Race change result | Z→C | 0x6995 | u32 race (-1 means refusal), deity, 4 B, starting city. A successful reply updates the local race and deity |
+| Race change result | Z→C | 0x6995 | 16 B: u32 race (-1 means refusal), deity, starting city, Drakkin heritage. A successful reply updates the local race, deity and heritage and sets bind point 0's zone to 202 (Handle_RaceChangeResult @0x4ba750) |
 
 ## 4. Zone packets
 
@@ -628,6 +628,7 @@ Server side: zone `Handle_OP_Group*` (client_packet.cpp), `Group::*` (groups.cpp
 | GroupDisband | C→Z | 0x4c10 | 148 B GroupGeneric: `char[64]` name1, `char[64]` name2, 20 B. A member leaving: {me, me}; a leader removing a member: {member, leader}. EQEmu decides from the sender's target: a leader with no target disbands the group, with a member targeted removes it |
 | GroupDisbandYou | Z→C | 0x1ae5 | 148 B GroupGeneric {you, member}: you left or the group was disbanded. "You have been removed from the group." (12001); the group is deleted |
 | GroupDisbandOther | Z→C | 0x74da | 148 B GroupGeneric: name2 left |
+| GroupRename | Z→C | 0x5c24 | 148 B GroupGeneric: the member named name1 is renamed name2. Not in EQEmu's RoF2 table |
 | GroupUpdate | Z→C | 0x3abb | 148 B (RoF2 GroupJoin_Struct): `char[64]` owner (mercenaries), `char[64]` member, u8 merc, 3 B, u32 level, 12 B. EQEmu fills only the member name (note 4) |
 | GroupUpdateB | Z→C | 0x6194 | u32 group id (0), u32 count, cstr leader; count × {u32 slot, cstr name, u16 merc, cstr owner, u32 level, u8 tank, u8 assist, u8 puller, u32 offline, u32 timestamp}. The client rebuilds every slot (note 5) |
 | GroupLeaderChange | Z→C | 0x21b4 | 148 B: 64 B, `char[64]` leader, 20 B |
@@ -1763,7 +1764,7 @@ The record holds 10 pairs; this client skips any further ones (stance count kept
 1. MercenaryDataResponse: no types gives "You do not meet the requirements to purchase any mercenaries." (with a liaison open) and hides the merchant window. A leftover length logs "ERROR: Corrupt MSG_MERCENARIES.". Event 0xd fills the window. Type lists and stance pairs stop where the bytes do.
 2. MercenaryTimer: EQEmu puts the entity id at +0, so an id with low byte 0 reads as none. A data update request goes out when the flag goes 0 → set, or an active state meets a packet state other than 5. A set flag, a clear packet flag and state 5 dismiss locally.
 
-Not built: the ownership transfer offer and its answer (0x5df8 from the server, 0x4333) and the upgrade prompt (0x69ca, 0x6e9f).
+Ownership transfer: the server's offer (0x5df8, 28 B: sender, recipient, cost, alternate currency, 8 B, result) asks the recipient, whose answer goes back as 0x4333 with the result at +0x18 (0 accepted, 1 declined). The server's 0x4333 is the outcome: `Merc_HandleTransferResult` @0x565560 prints result 0..8 in colour 15, naming the recipient (+4): transferred, denied, not in your group, already at the maximum, transfer pending, requirements not met, membership level, both must be in fast regeneration mode, cannot transfer. The upgrade prompt is 0x69ca, answered with 0x6e9f.
 
 ### Real estate: housing, guild halls, placed objects (`net/real_estate_packets.h`, `GameConnection` in `net/game_connection_real_estate.cpp`, state in `game/real_estate.{h,cpp}`)
 
