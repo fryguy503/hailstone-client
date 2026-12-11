@@ -20,6 +20,7 @@
 #include "net/group_packets.h"
 #include "net/guild_bank_packets.h"
 #include "net/guild_banner_packets.h"
+#include "net/handshake_packets.h"
 #include "net/inventory_reconcile_packets.h"
 #include "net/item_packets.h"
 #include "net/item_transaction_packets.h"

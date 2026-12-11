@@ -408,6 +408,69 @@ TEST_CASE("mock login: the ticket gets a GameConnection through world authentica
     CHECK(conn.characters_serial() != rig.client.servers_serial());
 }
 
+namespace {
+
+// From the login screen through the world's character list (or the failure before it), on a mock world.
+void world_login(LoginRig& rig, GameConnection& conn) {
+    rig.start("tester", "secret");
+    REQUIRE(rig.until_state(LoginState::LoggedIn));
+    rig.client.request_server_list();
+    REQUIRE(rig.until_state(LoginState::ServerList));
+    rig.client.request_play(1);
+    REQUIRE(rig.until_state(LoginState::PlayAccepted));
+    WorldTicket ticket = *rig.client.ticket();
+    ticket.world_port = rig.server.world.port();
+    rig.client.close();
+    conn.start(ticket);
+    REQUIRE(pump([&] { conn.update(); rig.server.poll(); }, [&] {
+        return conn.state() == ConnectionState::CharacterSelect || conn.state() == ConnectionState::Disconnected;
+    }));
+}
+
+} // namespace
+
+TEST_CASE("mock login: the world login carries the Hailstone hello; a stock world answers nothing") {
+    LoginRig rig;
+    EmptyGameDir dir;
+    GameDir game(dir.path());
+    GameConnection conn(game);
+    world_login(rig, conn);
+    REQUIRE(conn.state() == ConnectionState::CharacterSelect);
+    REQUIRE(rig.server.login_infos.size() == 1);
+    REQUIRE(rig.server.login_infos[0].hello);
+    CHECK(rig.server.login_infos[0].hello->protocol == kHailstoneProtocolVersion);
+    CHECK_FALSE(rig.server.login_infos[0].hello->build.empty());
+    CHECK_FALSE(conn.server_hello());
+}
+
+TEST_CASE("mock login: a Hailstone world's handshake is kept for the session") {
+    auto config = MockConfig::standard();
+    config.hailstone_hello = ServerHello{.protocol = 1, .min_client_protocol = 1, .caps = 0x2};
+    LoginRig rig(std::move(config));
+    EmptyGameDir dir;
+    GameDir game(dir.path());
+    GameConnection conn(game);
+    world_login(rig, conn);
+    REQUIRE(conn.state() == ConnectionState::CharacterSelect);
+    REQUIRE(conn.server_hello());
+    CHECK(conn.server_hello()->protocol == 1);
+    CHECK(conn.server_hello()->caps == 0x2);
+    CHECK(conn.characters().size() == 1);
+}
+
+TEST_CASE("mock login: a world that needs a newer client protocol ends the login with the reason") {
+    auto config = MockConfig::standard();
+    config.hailstone_hello = ServerHello{.protocol = kHailstoneProtocolVersion + 1,
+                                         .min_client_protocol = static_cast<std::uint16_t>(kHailstoneProtocolVersion + 1)};
+    LoginRig rig(std::move(config));
+    EmptyGameDir dir;
+    GameDir game(dir.path());
+    GameConnection conn(game);
+    world_login(rig, conn);
+    CHECK(conn.state() == ConnectionState::Disconnected);
+    CHECK(conn.error().find("newer Hailstone") != std::string::npos);
+}
+
 TEST_CASE("mock login: a refused password keeps the server's error id") {
     LoginRig rig;
     rig.start("tester", "wrong");

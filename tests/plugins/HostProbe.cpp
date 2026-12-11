@@ -12,6 +12,9 @@
 //   /probestate n  web_state(tab 1) with a struct whose size says n bytes, as a plugin built with a shorter one
 //   /probemessage n  web_message(tab 1) into a buffer of n bytes (0: no buffer)
 //   /probetcp port    tcp_open("127.0.0.1", port); /probetcpsend h  tcp_send(h, "hello") and tcp_state(h)
+//   /probews url      ws_open(url) ("ws missing" when the host table lacks it); /probewssend h  ws_send(h, "hello")
+//   and ws_state(h); /probewsstate h  ws_state(h); /probewsrecv h  ws_recv(h) into 64 bytes; /probewserror h
+//   ws_error(h); /probewsclose h; /probewsnull h  ws_send(h, NULL, 5)
 //   /probebuffs [n], /probepetbuffs [n], /probespawns [n]  get_buff_data_bulk / get_pet_buff_data_bulk /
 //   get_spawns_data_bulk into n bytes of the plugin's bulk buffer (acquire_bulk_buffer; all of it without n), read
 //   through the SDK's HS_Bulk_* structs cast onto it; with n, also how many bytes past the first n the host changed
@@ -118,8 +121,15 @@ static_assert(offsetof(PluginHostApi, hosted_addon_status) ==
               offsetof(PluginHostApi, register_class) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, hosted_addon_running) ==
               offsetof(PluginHostApi, hosted_addon_status) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+static_assert(offsetof(PluginHostApi, ws_open) ==
               offsetof(PluginHostApi, hosted_addon_running) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ws_state) == offsetof(PluginHostApi, ws_open) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ws_send) == offsetof(PluginHostApi, ws_state) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ws_recv) == offsetof(PluginHostApi, ws_send) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ws_close) == offsetof(PluginHostApi, ws_recv) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ws_error) == offsetof(PluginHostApi, ws_close) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+              offsetof(PluginHostApi, ws_error) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
               offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);
@@ -281,6 +291,56 @@ void probe_tcp_send(void*, const char* args) {
     const auto handle = static_cast<std::int32_t>(std::strtol(args, nullptr, 10));
     const long long sent = host->tcp_send(host->host, handle, "hello", 5);
     WriteChatf("[Probe] tcp send %lld state %d", sent, static_cast<int>(host->tcp_state(host->host, handle)));
+}
+
+bool has_ws() {
+    if (HAILSTONE_HOST_HAS(host, ws_open) && HAILSTONE_HOST_HAS(host, ws_error)) return true;
+    WriteChatf("[Probe] ws missing");
+    return false;
+}
+
+std::int32_t handle_arg(const char* args) { return static_cast<std::int32_t>(std::strtol(args, nullptr, 10)); }
+
+void probe_ws(void*, const char* args) {
+    if (!has_ws()) return;
+    while (args && *args == ' ') ++args;
+    WriteChatf("[Probe] ws open %d", static_cast<int>(host->ws_open(host->host, args ? args : "")));
+}
+
+void probe_ws_send(void*, const char* args) {
+    if (!has_ws()) return;
+    const std::int32_t handle = handle_arg(args);
+    const long long sent = host->ws_send(host->host, handle, "hello", 5);
+    WriteChatf("[Probe] ws send %lld state %d", sent, static_cast<int>(host->ws_state(host->host, handle)));
+}
+
+void probe_ws_state(void*, const char* args) {
+    if (has_ws()) WriteChatf("[Probe] ws state %d", static_cast<int>(host->ws_state(host->host, handle_arg(args))));
+}
+
+void probe_ws_null(void*, const char* args) {
+    if (has_ws()) WriteChatf("[Probe] ws null send %lld", static_cast<long long>(host->ws_send(host->host, handle_arg(args), nullptr, 5)));
+}
+
+void probe_ws_recv(void*, const char* args) {
+    if (!has_ws()) return;
+    char buf[65] = {};
+    const long long got = host->ws_recv(host->host, handle_arg(args), buf, sizeof(buf) - 1);
+    WriteChatf("[Probe] ws recv %lld '%s'", got, got > 0 ? buf : "");
+}
+
+void probe_ws_error(void*, const char* args) {
+    if (!has_ws()) return;
+    char buf[256] = {};
+    const int r = host->ws_error(host->host, handle_arg(args), buf, sizeof(buf));
+    WriteChatf("[Probe] ws error %d '%s'", r, r >= 0 ? buf : "");
+}
+
+void probe_ws_close(void*, const char* args) {
+    if (!has_ws()) return;
+    const std::int32_t handle = handle_arg(args);
+    host->ws_close(host->host, handle);
+    WriteChatf("[Probe] ws closed, state %d", static_cast<int>(host->ws_state(host->host, handle)));
 }
 
 // A bulk read's buffer size: the command's number, or -1 (the whole buffer) without one (no argument, only spaces, or
@@ -1501,6 +1561,13 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probemessage", probe_message, nullptr);
     AddCommand("/probetcp", probe_tcp, nullptr);
     AddCommand("/probetcpsend", probe_tcp_send, nullptr);
+    AddCommand("/probews", probe_ws, nullptr);
+    AddCommand("/probewssend", probe_ws_send, nullptr);
+    AddCommand("/probewsstate", probe_ws_state, nullptr);
+    AddCommand("/probewsnull", probe_ws_null, nullptr);
+    AddCommand("/probewsrecv", probe_ws_recv, nullptr);
+    AddCommand("/probewserror", probe_ws_error, nullptr);
+    AddCommand("/probewsclose", probe_ws_close, nullptr);
     AddCommand("/probebuffs", probe_buffs, nullptr);
     AddCommand("/probebuffnames", probe_buff_names, nullptr);
     AddCommand("/probepetbuffs", probe_pet_buffs, nullptr);
@@ -1559,6 +1626,13 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probemessage");
     RemoveCommand("/probetcp");
     RemoveCommand("/probetcpsend");
+    RemoveCommand("/probews");
+    RemoveCommand("/probewssend");
+    RemoveCommand("/probewsstate");
+    RemoveCommand("/probewsnull");
+    RemoveCommand("/probewsrecv");
+    RemoveCommand("/probewserror");
+    RemoveCommand("/probewsclose");
     RemoveCommand("/probebuffs");
     RemoveCommand("/probebuffnames");
     RemoveCommand("/probepetbuffs");

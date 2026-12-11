@@ -15,8 +15,7 @@
 #include <thread>
 #include <vector>
 #else
-#include <SDL3/SDL_loadso.h>
-#include <mutex>
+#include "platform/curl_dl.h"
 #endif
 
 namespace hailstone::platform {
@@ -356,9 +355,12 @@ HttpGetResult http_get(const std::string& url, const HttpGetOptions& options,
 
 namespace {
 
-// libcurl's API, declared here as the library is loaded at run time. Every value is from curl/curl.h (libcurl
-// 8.23.0): an option is its type base (CURLOPTTYPE_LONG 0, OBJECTPOINT 10000, FUNCTIONPOINT 20000) plus its number.
-using CurlHandle = void;
+// libcurl's options (platform/curl_dl.h loads the library). Every value is from curl/curl.h (libcurl 8.23.0): an
+// option is its type base (CURLOPTTYPE_LONG 0, OBJECTPOINT 10000, FUNCTIONPOINT 20000) plus its number.
+using curl_dl::Curl;
+using curl_dl::CurlHandle;
+using curl_dl::curl;
+using curl_dl::kOk;
 constexpr int kOptWriteData = 10001;         // CURLOPT_WRITEDATA (CBPOINT, 1)
 constexpr int kOptUrl = 10002;               // CURLOPT_URL (STRINGPOINT, 2)
 constexpr int kOptWriteFunction = 20011;     // CURLOPT_WRITEFUNCTION (FUNCTIONPOINT, 11)
@@ -381,66 +383,11 @@ constexpr int kInfoEffectiveUrl = 0x100001;  // CURLINFO_EFFECTIVE_URL (CURLINFO
 constexpr int kInfoRedirectUrl = 0x10001f;   // CURLINFO_REDIRECT_URL (CURLINFO_STRING 0x100000 + 31)
 constexpr long kProtoHttp = 1L << 0;         // CURLPROTO_HTTP
 constexpr long kProtoHttps = 1L << 1;        // CURLPROTO_HTTPS
-constexpr long kGlobalDefault = 3;           // CURL_GLOBAL_DEFAULT (CURL_GLOBAL_SSL | CURL_GLOBAL_WINSOCK)
-constexpr int kOk = 0;                       // CURLE_OK
 constexpr int kWriteError = 23;              // CURLE_WRITE_ERROR
 constexpr int kAbortedByCallback = 42;       // CURLE_ABORTED_BY_CALLBACK
 
 using WriteFn = std::size_t (*)(char*, std::size_t, std::size_t, void*);
 using XferInfoFn = int (*)(void*, std::int64_t, std::int64_t, std::int64_t, std::int64_t); // curl_off_t
-
-struct Curl {
-    SDL_SharedObject* lib = nullptr;
-    std::string why;
-    int (*global_init)(long) = nullptr;
-    CurlHandle* (*easy_init)() = nullptr;
-    int (*easy_setopt)(CurlHandle*, int, ...) = nullptr;
-    int (*easy_perform)(CurlHandle*) = nullptr;
-    int (*easy_getinfo)(CurlHandle*, int, ...) = nullptr;
-    void (*easy_cleanup)(CurlHandle*) = nullptr;
-    const char* (*easy_strerror)(int) = nullptr;
-};
-
-template <typename F> bool load(SDL_SharedObject* lib, const char* name, F& out) {
-    out = reinterpret_cast<F>(SDL_LoadFunction(lib, name));
-    return out != nullptr;
-}
-
-const Curl& curl() {
-    static Curl c;
-    static std::once_flag once;
-    std::call_once(once, [] {
-#ifdef __APPLE__
-        const char* names[] = {"/usr/lib/libcurl.4.dylib", "libcurl.4.dylib"};
-#else
-        const char* names[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"};
-#endif
-        for (const char* name : names) {
-            c.lib = SDL_LoadObject(name);
-            if (c.lib) break;
-        }
-        if (!c.lib) {
-            c.why = "libcurl is not installed (looked for " + std::string(names[0]) + ")";
-            return;
-        }
-        if (!load(c.lib, "curl_global_init", c.global_init) || !load(c.lib, "curl_easy_init", c.easy_init) ||
-            !load(c.lib, "curl_easy_setopt", c.easy_setopt) || !load(c.lib, "curl_easy_perform", c.easy_perform) ||
-            !load(c.lib, "curl_easy_getinfo", c.easy_getinfo) ||
-            !load(c.lib, "curl_easy_cleanup", c.easy_cleanup) ||
-            !load(c.lib, "curl_easy_strerror", c.easy_strerror)) {
-            c.why = "the system's libcurl lacks a function Hailstone needs";
-            SDL_UnloadObject(c.lib);
-            c.lib = nullptr;
-            return;
-        }
-        if (c.global_init(kGlobalDefault) != kOk) {
-            c.why = "libcurl could not start";
-            SDL_UnloadObject(c.lib);
-            c.lib = nullptr;
-        }
-    });
-    return c;
-}
 
 struct Transfer {
     const Curl* c = nullptr;

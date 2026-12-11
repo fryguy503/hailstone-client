@@ -88,6 +88,7 @@ struct Sample {
     std::string_view cast = {};
     std::uint32_t mark = 0;
     bool target = false;
+    std::string_view caption = {};
 };
 
 constexpr Sample samples[] = {
@@ -109,9 +110,13 @@ constexpr Sample samples[] = {
     {"Ironbound Guard", "npc", 24, -1, 18, 68, 1, {}, 0, true},
     {"Obsidian Keeper", "npc", 68, -1, 18, 69, 12, "Cinder Wave", 0, true},
     {"Glass Sentinel", "npc", 44, -1, 24, 64, 11, "Stone Shards"},
+    {"Aelwyn the Ember Warden", "npc", 68, -1, 18, 70, 1, {}, 0, true, "<Ember Watch>"},
+    {"Mira", "group", 84, 47, 7, 65, 2, {}, 0, false, "<Dawn Watch>"},
+    {"Brynn", "player", 100, -1, 31, 64, 8, {}, 0, false, "<Dawn Watch>"},
 };
 
 std::array<int, 6> scenario(std::string_view scene) {
+    if (scene == "standard") return {18, 19, 20, -1, -1, -1};
     if (scene == "boss") return {0, 2, -1, -1, -1, -1};
     if (scene == "crowd") return {0, 1, 2, 3, 6, 8};
     if (scene == "wounded") return {3, 5, 4, 0, -1, -1};
@@ -142,9 +147,15 @@ game::NameplateCanvasCandidate candidate(std::size_t index, bool limited) {
     result.spawn.mercenary = sample.kind == "mercenary";
     result.depth = static_cast<float>(std::max(1.0, sample.distance));
     result.context.name = sample.name;
+    result.context.secondary_caption = sample.caption;
     result.context.self = sample.kind == "self";
     result.context.in_group = sample.kind == "group";
     result.context.target = sample.target;
+    result.standard_highlight = sample.target;
+    if (sample.target) result.standard_color = game::con_rgb(game::standard_con(static_cast<int>(sample.level), 65));
+    else if (result.spawn.corpse) result.standard_color = 0xaaaaaa;
+    else if (result.spawn.mercenary) result.standard_color = 0xe1b511;
+    else result.standard_color = result.spawn.npc ? 0xffdc78 : 0x8cbeff;
     result.context.distance = sample.distance;
     if (sample.hp >= 0) result.context.hp_percent = sample.hp;
     if (!limited && sample.mana >= 0) result.context.mana_percent = sample.mana;
@@ -160,6 +171,7 @@ struct PreviewEntry {
     float font_size = 0, w = 0, h = 0;
     bool miniature = false;
     bool arranged = false;
+    bool full_names = false;
     std::vector<game::NameplateCanvasModel> plates;
     std::vector<glm::vec2> anchors;
 };
@@ -168,11 +180,12 @@ class PreviewCache {
 public:
     const PreviewEntry* get(std::string_view profile, std::string_view scene, std::string_view type,
                             ImFont* font, std::uint32_t font_revision, float size, float w, float h,
-                            bool miniature, bool arranged) {
+                            bool miniature, bool arranged, bool full_names) {
         for (const auto& entry : entries_)
             if (entry.font_revision == font_revision && entry.font == font &&
                 entry.font_size == size && entry.w == w && entry.h == h &&
-                entry.miniature == miniature && entry.arranged == arranged && entry.scene == scene &&
+                entry.miniature == miniature && entry.arranged == arranged &&
+                entry.full_names == full_names && entry.scene == scene &&
                 entry.type == type && entry.profile == profile)
                 return &entry;
 
@@ -229,6 +242,7 @@ public:
         entry.h = h;
         entry.miniature = miniature;
         entry.arranged = arranged;
+        entry.full_names = full_names;
         renderer_.reset();
         auto result = renderer_.draw(registry_, frame, *parsed, combat, [&](const auto& actor) {
             nameplates::PlateObservations observation;
@@ -239,7 +253,7 @@ public:
                 observation.aura_count = 1;
             }
             return observation;
-        });
+        }, full_names);
         registry_.set_measure({});
         entry.plates = result ? std::move(*result) : std::vector<game::NameplateCanvasModel>{};
         std::erase_if(entry.plates, [](const auto& plate) { return plate.hide; });
@@ -268,15 +282,17 @@ int preview(lua_State* L) {
     const auto h = static_cast<float>(lua_tonumber(L, 7));
     const bool miniature = lua_toboolean(L, 8) != 0;
     const bool arranged = lua_toboolean(L, 9) != 0;
-    if (!host(L) || profile.size() > nameplates::max_profile_bytes || scene.size() > 20 || type.size() > 20 ||
+    const auto* ui_host = host(L);
+    if (!ui_host || profile.size() > nameplates::max_profile_bytes || scene.size() > 20 || type.size() > 20 ||
         !ImGui::GetCurrentContext() || !std::isfinite(x) || !std::isfinite(y) || !(w >= 30 && w <= 4096 && h >= 20 && h <= 4096)) {
         lua_pushboolean(L, false);
         return 1;
     }
     auto& cache = *static_cast<PreviewCache*>(lua_touserdata(L, lua_upvalueindex(2)));
     auto* font = ImGui::GetFont();
+    const bool full_names = ui_host->find_option && ui_host->find_option("plate_full_names").value_or(0) != 0;
     const auto* entry = cache.get(profile, scene, type, font, ui::ui_font_revision(),
-                                  ImGui::GetFontSize(), w, h, miniature, arranged);
+                                  ImGui::GetFontSize(), w, h, miniature, arranged, full_names);
     if (!entry || entry->plates.empty()) {
         lua_pushboolean(L, false);
         return 1;

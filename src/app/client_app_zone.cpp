@@ -207,7 +207,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         // --load-stall: a slow disk or a busy machine; the network must ride it out.
         if (opts_.load_stall_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(opts_.load_stall_ms));
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
-        log::info("zone {} loaded in {} ms ({} triangles)", short_name, ms, zone_renderer_->stats().triangles);
+        log::info("zone {} loaded from {}.{} in {} ms ({} triangles)", short_name, zone_->name,
+                  zone_->from_eqg ? "eqg" : "s3d", ms, zone_renderer_->stats().triangles);
     } catch (const std::exception& e) {
         // Missing or malformed zone files: stay connected without scenery.
         log::warn("cannot load zone {}: {}", short_name, e.what());

@@ -4,6 +4,10 @@
 # cast it on ourselves and click it off; memorize a short buff, cast it and let it wear off; memorize a nuke and cast
 # it on a spawned NPC. Gem 8 is used and keeps the last spell. Stock PEQ's Qeynos Hills.
 zone qeytoqrg
+# The GM flag on, so nothing in the hills attacks the caster on sight (stock EQEmu's aggro check passes over a GM):
+# a gnoll that did on 2026-12-11 broke the memorization and knocked out the low-level caster. Full health too.
+say #set gm on
+say #heal
 # Level 1 cleric spells, scribed if the book lacks them (otherwise the server says it cannot, harmlessly).
 say #scribespell 202
 say #scribespell 210
@@ -29,3 +33,6 @@ wait 2
 memorize 14 8
 cast 8 Smoke_Target
 kill Smoke_Target
+# The GM flag off again: the character as it was, and a camp as a player has it (a GM camps at once on servers
+# with EnableHackedFastCampForGM).
+say #set gm off

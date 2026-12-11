@@ -31,7 +31,8 @@ struct PlateStyle {
     float stack_gap = 4, max_stack = 96;
     std::string_view layout, frame_style, texture, target_style, name_position, level_position, badge_position;
     std::string_view text_align, health_text_align, cast_text_align;
-    bool show_name = true, show_marker = false, low_health = false, stack = false, through_walls = false, clickable = true;
+    bool show_name = true, full_names = false, show_marker = false, low_health = false;
+    bool stack = false, through_walls = false, clickable = true;
     std::optional<Bar> health, resource, cast;
     std::array<Badge, 8> badges;
     std::size_t badge_count = 0;

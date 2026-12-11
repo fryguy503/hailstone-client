@@ -778,7 +778,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     if (o == "plate_font_face" || game::set_plate_style_option(plate_style_, o, v)) {
         game::store_plate_style(plate_style_, config_);
         save_config_soon();
-        apply_plate_font();
+        if (o != "plate_full_names") apply_plate_font();
         return;
     }
     if (game::set_qol_option(qol_, o, v)) {

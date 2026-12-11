@@ -123,7 +123,8 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         native_nameplate_owner_ = canvas_registry->add("client:nameplates", [this, canvas_registry](const auto& candidates) {
             const auto& settings = ui_host_.nameplate_settings.settings();
             return native_nameplates_.draw_frame(*canvas_registry, candidates, settings, conn_->in_combat(), ui::ui_font_revision(),
-                [&](const auto& plate) { return nameplates::observe(*conn_, target_plate_through_walls_, settings, plate); });
+                [&](const auto& plate) { return nameplates::observe(*conn_, target_plate_through_walls_, settings, plate); },
+                plate_style_.full_names);
         }, enabled, true);
     }
     const bool canvas_active = canvas_registry && !canvas_registry->empty() && plate_layer_->supports_canvas();
@@ -301,6 +302,12 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
             auto& candidate = canvas_frame.candidates[frame_entries.size()];
             candidate.x = entry.plate.pos.x; candidate.y = entry.plate.pos.y;
             candidate.depth = entry.plate.depth; candidate.native_scale = entry.plate.scale;
+            const auto tint = entry.plate.color;
+            candidate.standard_color = (((tint >> IM_COL32_R_SHIFT) & 0xffu) << 16) |
+                                       (((tint >> IM_COL32_G_SHIFT) & 0xffu) << 8) |
+                                        ((tint >> IM_COL32_B_SHIFT) & 0xffu);
+            candidate.standard_highlight = entry.plate.highlight;
+            candidate.standard_tag_scale = static_cast<float>(plate_style_.tag_scale) / 100.0f;
             fill_nameplate_canvas_candidate(candidate, *conn_, spawn->second, entry.plate.name, entry.distance, now_ms);
             // The stock guild tag and NPC description/owner are mutually exclusive second lines.
             if (!entry.plate.lines.empty()) candidate.context.secondary_caption = entry.plate.lines.front();

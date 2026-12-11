@@ -664,6 +664,20 @@ Handle_OP_Damage reports a hit between two others only within 75 units of the vi
 blow and death text only within 50 (`game::report_death`). Damage by or on the player always reports. Checked:
 @0x4b5a8a.
 
+A melee hit (type below 231) that lands on the player (damage above 0) pushes it: ReportSuccessfulHit hands the
+packet's force, hit heading and hit pitch to PlayerZoneClient::IWasHit (@0x5a07b0), which adds cos(heading) x force
+to the world x speed, sin(heading) x force to the world y speed and sin(pitch) x force to the vertical speed (the
+sine table, not interpolated), and records a position sample (reason 7). A player lying down (stand state 115) or in
+state 120 is not pushed; neither is anyone else (the server moves NPCs it pushes), nor a mounted player (IWasHit
+pushes the rider, never the mount; see docs/unknowns.md). The sample is recorded only while the player itself is
+controlled (not at a boat's helm or behind an Eye). The push goes through the same per-frame path as a spell's push,
+so friction then slows it.
+
+The same landed melee hit ends hiding quietly: IWasHit clears the hide flag, HideMode and Sneak, and removes the first
+SPA 12, 28, 29, 314, 315 and 316 effects (each removal sends its OP_Buff, as any local removal does). Unlike a cast's
+MakeMeVisible it sends no appearance and no OP_Hide and prints nothing. Stock EQEmu fills in the force under `Combat:MeleePush`
+(on by default) for about half the hits. Code: `game::melee_push` (game/combat.h).
+
 **Extension** (hailstone.ini `combat.report_range`, unset by default): one player-to-victim distance replaces both,
 for others' melee lines, hit sounds, killing blows and "X has been slain by Y". Unset, not a number or not above 0
 keeps 75 and 50. Spell and server text are not affected. Stock EQEmu sends OP_Damage only within
@@ -900,6 +914,10 @@ SyncShelfToSelection (@0x6d8030). NavigateToEntry (@0x6dca60) has no such fallba
 category, or "New and Featured" for a new or featured entry in game, as this client does.
 
 ## Tradeskill window: Hailstone's combine batch
+
+For a carried tradeskill container, RoF2's `HasSkill` checks adjusted skill when choosing the recipe
+window. An untrained skill available at level 1 can count as 1, so a Mixing Bowl can open its recipe
+window with zero trained Baking. The container's class, race and deity requirements still apply.
 
 A deliberate difference: the original combines once per click. Hailstone's window adds what the character carries of
 each component, how many combines that makes, and Combine / Combine N / Combine All (`game/tradeskill.h`,

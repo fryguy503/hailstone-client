@@ -53,7 +53,7 @@ M.schema = {
   {"layout", "non_target_alpha", "Other plates while targeting", "number", 0.7, 0.15, 1},
   {"layout", "distance_fade", "Fade at maximum distance", "bool", true},
   {"layout", "smoothing_ms", "Bar smoothing (milliseconds)", "number", 120, 0, 500},
-  {"appearance", "plate_layout", "Plate layout", "enum", "classic", {"classic", "clock", "lifeline", "warder", "trails", "vanguard", "beacon", "blackglass"}},
+  {"appearance", "plate_layout", "Plate layout", "enum", "classic", {"classic", "classic_health", "clock", "lifeline", "warder", "trails", "vanguard", "beacon", "blackglass"}},
   {"appearance", "frame_style", "Frame design", "enum", "solid", {"minimal", "solid", "bevel", "glass", "runic"}},
   {"appearance", "texture", "Bar texture", "enum", "gradient", {"flat", "gradient", "gloss", "segments"}},
   {"appearance", "target_style", "Target decoration", "enum", "arrow", {"arrow", "chevrons", "brackets", "glow", "none"}},
@@ -145,7 +145,7 @@ M.unit_fields={
   {'alpha','Unit opacity','number',1,0.15,1}, {'offset_y','Vertical offset','number',0,-100,100},
   {'custom_color','Unit health color','color',-1,-1}, {'names_only','Names only','bool',false},
   {'resource','Show resource bar','bool',true}, {'cast','Show cast bar','bool',true},
-  {'plate_layout','Plate layout','enum','classic',{'classic','clock','lifeline','warder','trails','vanguard','beacon','blackglass'}},
+  {'plate_layout','Plate layout','enum','classic',{'classic','classic_health','clock','lifeline','warder','trails','vanguard','beacon','blackglass'}},
   {'frame_style','Frame design','enum','solid',{'minimal','solid','bevel','glass','runic'}},
   {'texture','Bar texture','enum','gradient',{'flat','gradient','gloss','segments'}},
   {'name_position','Name position','enum','above',{'above','inside','below'}},
@@ -208,7 +208,13 @@ function M.preset(name)
   for _, newPreset in ipairs(M.new_presets) do
     if name == newPreset then s.stock_marks = false; break end
   end
-  if name == "Bare" or name == "Minimal" then
+  if name == "Classic + Health" then
+    s.plate_layout = 'classic_health'; s.frame_style = 'minimal'; s.texture = 'flat'; s.width = 40; s.height = 3
+    s.target_scale = 1; s.non_target_alpha = 1; s.distance_fade = false; s.stack = false
+    s.max_distance = 250; s.show_corpses = true; s.show_self = true; s.stock_marks = true
+    s.short_names = false; s.show_level = false; s.health_text = 'none'; s.low_health_color = false
+    s.resource = 'off'; s.show_cast = false; s.concealment_display = 'Parentheses only'
+  elseif name == "Bare" or name == "Minimal" then
     s.width=110; s.height=8; s.font_scale=0.85; s.show_level=false; s.resource="off"
     s.frame_style='minimal'; s.texture='flat'; s.border_width=0; s.rounding=0
     s.name_position='below'; s.target_style='brackets'; s.badge_position='right'; s.badge_scale=0.8
@@ -391,15 +397,17 @@ function M.import(text)
   return M.repair(s)
 end
 M.presets = {M.DEFAULT_PRESET, "Bare", "Inset", "Forged", "Glass", "Runic", "Split", "Tactical", "Tank", "Healer", "Large", "Cast Focus", "Raid", "Classic Names"}
-M.new_presets = {"Iron Vanguard", "Beacon", "Blackglass", "Spellwatch", "Aftermath", "Crowd Control", "Boss Clock",
+M.new_presets = {"Classic + Health", "Iron Vanguard", "Beacon", "Blackglass", "Spellwatch", "Aftermath", "Crowd Control", "Boss Clock",
   "Lifeline", "Warder Badge", "Trail Signs", "Quiet Travel", "High Contrast"}
 M.preview_scenario = {
+  ['Classic + Health'] = 'standard',
   ['Iron Vanguard'] = 'vanguard', Beacon = 'beacon', Blackglass = 'blackglass',
   ['Boss Clock'] = 'boss', Lifeline = 'wounded', ['Warder Badge'] = 'pet', ['Trail Signs'] = 'crowd',
   ['Quiet Travel'] = 'travel', Spellwatch = 'casters', Aftermath = 'recovery', ['Crowd Control'] = 'control',
 }
 M.fields = index
 M.descriptions = {
+  ['Classic + Health'] = 'Keeps the standard nameplate look with full names and a matching health strip.',
   ['Iron Vanguard'] = 'Armored NPC plates frame difficulty in an iron shield and give low health its own prominent rail.',
   Beacon = 'Gold compass diamonds mark group members, with a bright health rail and a separate strip for known mana.',
   Blackglass = 'Angular violet NPC banners put health and known aggro in view, with compact casts when observed.',

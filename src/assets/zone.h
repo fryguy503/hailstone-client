@@ -100,8 +100,10 @@ Zone load_eqg_zone(const GameDir& game, std::string_view name, const ZoneLoadCan
 
 // True when the zone loads as EQG: the original tries <name>.EQG first and
 // falls back to <name>.s3d (CDisplay::StartWorldDisplay @0x49b200). A change:
-// arena, bazaar, highpasshold, lavastorm and nektulos load as S3D when there
-// is one, since a live asset folder's .eqg of that name is a revamped zone.
+// in a live asset folder, arena, bazaar, highpasshold, lavastorm and nektulos
+// load as S3D when there is one, since the live .eqg of that name is a
+// revamped zone. In a RoF2 folder they keep the original's rule unless the
+// .s3d comes from the server's assets or the classic folder.
 bool is_eqg_zone(const GameDir& game, std::string_view name);
 // arena, bazaar, highpasshold, lavastorm, nektulos: zones the live client revamped under the RoF2 name. With a live
 // asset folder and no .s3d of theirs, load_zone refuses the live .eqg unless the server's own files have it or the

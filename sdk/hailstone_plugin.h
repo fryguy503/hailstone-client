@@ -83,7 +83,7 @@ extern "C" {
 #define HAILSTONE_CAP_PACKETS 0x100u
 #define HAILSTONE_CAP_EXTEND 0x200u /* change the client's rules as its server's client does: hooks, set_flag, ... */
 #define HAILSTONE_CAP_LOGIN 0x400u  /* load before the zone-in: at the world login and character select */
-#define HAILSTONE_CAP_NET 0x800u    /* open the plugin's own TCP connections (tcp_open ...) */
+#define HAILSTONE_CAP_NET 0x800u    /* open the plugin's own TCP and WebSocket connections (tcp_open, ws_open ...) */
 #define HAILSTONE_CAP_WEB 0x1000u   /* web pages: /url, /www, the web_* tabs (ABI 3); http(s), within the server's [web] allow */
 
 /* MQ's game states (SetGameState) */
@@ -1350,6 +1350,27 @@ typedef struct PluginHostApi {
      * thread or on a thread using lend_thread. Added later in ABI 4: test HAILSTONE_HOST_HAS(host,
      * hosted_addon_running) first. */
     int (*hosted_addon_running)(void* host, const char* slot, const char* name, int running);
+    /* NET. The plugin's own WebSocket connections (docs/plugins.md "WebSocket connections"), shaped like tcp_*:
+     * ws:// and wss:// through the system's own HTTP and TLS (on Linux and macOS the system's libcurl, 8.14.0 or later
+     * with WebSocket support; on Windows WinHTTP), the certificate and host name always checked for wss://.
+     * The request carries no Origin header, no cookies and no subprotocol; a redirect is not followed. Nothing waits
+     * for the network. ws_open starts connecting: a handle above 0, or 0 when refused (no permission,
+     * HAILSTONE_WS_MAX handles not yet given to ws_close, closed ones included; not a ws:// or wss:// address; no
+     * WebSocket support on this system; the log says which). ws_state: 1 connected, 0 still connecting, -1 closed.
+     * ws_send sends the bytes as one binary message (size 0: an empty message; a NULL data pointer sends nothing and
+     * returns 0) and returns the count, or -1 once closed: what the system cannot take yet, and what is sent while
+     * connecting, waits in the client, up to HAILSTONE_WS_SEND_MAX bytes; past that the call returns -1 and the
+     * connection closes. ws_recv gives the bytes of the binary messages that arrived, as one stream (message
+     * boundaries are not kept): the count, 0 for nothing yet, -1 once closed with nothing left. A text message from
+     * the peer closes the connection; pings are answered by the client. ws_error writes why it closed (the HTTP status
+     * of a refused upgrade, a certificate failure, the peer's close code) as eqstr does. ws_close ends one; unloading
+     * the plugin and losing `net` close them all. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, ws_open) first. */
+    int32_t (*ws_open)(void* host, const char* url);
+    int32_t (*ws_state)(void* host, int32_t handle);
+    int64_t (*ws_send)(void* host, int32_t handle, const void* data, size_t size);
+    int64_t (*ws_recv)(void* host, int32_t handle, void* out, size_t out_size);
+    void (*ws_close)(void* host, int32_t handle);
+    int (*ws_error)(void* host, int32_t handle, char* out, size_t out_size);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and
@@ -1399,6 +1420,8 @@ enum HS_AbilityKinds {
 #define HAILSTONE_HOST_HAS(h, field)                                                                                   \
     ((h) && (h)->size >= offsetof(PluginHostApi, field) + sizeof((h)->field) && (h)->field)
 #define HAILSTONE_TCP_MAX 8
+#define HAILSTONE_WS_MAX 4                /* ws_open: handles per plugin not yet given to ws_close */
+#define HAILSTONE_WS_SEND_MAX 16777216    /* ws_send: bytes waiting to be sent per connection (16 MiB) */
 
 /* ---- what a plugin exports (all optional but the first two, which HAILSTONE_PLUGIN defines; declare each with
  * HAILSTONE_API so a C++ plugin exports it under its C name) ----

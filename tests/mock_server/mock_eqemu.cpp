@@ -355,7 +355,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
 
 // ---------------------------------------------------------------- world server
 
-void MockEqServer::send_world_hello(bool zoning) {
+void MockEqServer::send_world_hello(bool zoning, bool client_hello) {
     // world/client.cpp: OP_GuildsList (not when zoning), OP_LogServer, OP_ApproveWorld, OP_EnterWorld (the name
     // when zoning), OP_PostEnterWorld.
     if (!zoning) {
@@ -377,6 +377,8 @@ void MockEqServer::send_world_hello(bool zoning) {
     cstr(e, zoning ? zone_char_ : std::string());
     world.send_reliable(make_packet(Op::EnterWorld, std::move(e)));
     world.send_reliable(empty(Op::PostEnterWorld));
+    // The Hailstone server's handshake reply, to a login that carried the client's hello (hailstorm world/client.cpp).
+    if (client_hello && config.hailstone_hello) world.send_reliable(encode(*config.hailstone_hello));
     if (!zoning) {
         ByteWriter x;
         x.zeros(64);
@@ -455,7 +457,7 @@ void MockEqServer::on_world_packet(const AppPacket& p) {
             break;
         }
         zoning_ = info->zoning;
-        send_world_hello(info->zoning);
+        send_world_hello(info->zoning, info->hello.has_value());
         break;
     }
     case Op::EnterWorld: {

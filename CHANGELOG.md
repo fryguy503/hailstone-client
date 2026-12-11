@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Plugins with the `net` permission can open WebSocket connections, `ws://` and `wss://` (`ws_open` and the rest in `sdk/hailstone_plugin.h`; docs/plugins.md "WebSocket connections"), for a service a server offers only that way. They use the system's own TLS and certificates; on Linux and macOS that needs the system's libcurl 8.14.0 or later with WebSocket support. The client answers the server's pings. On Windows they go through WinHTTP (Windows 8 and later); that has been tested under Wine but not yet on Windows itself.
+- Melee hits now push you back as the server asks (stock EQEmu's melee push): a hit's force moves you along the attacker's heading, as in the original client. Lying down or mounted, you are not pushed. A melee hit that lands on you also ends hiding, sneaking and invisibility, as the original client does.
+- Servers built for Hailstone can tell it from other clients: the world login carries a protocol handshake (docs/protocol/login.md "The Hailstone handshake"), and a server that needs a newer Hailstone says so at login. A stock EQEmu server ignores it.
+- Fixed: in a RoF2 game folder that has both a revamped zone's `.eqg` and its classic `.s3d` (Project Lazarus adds lavastorm.s3d beside RoF2's lavastorm.eqg), the zone loads the `.eqg` as the original client does, so the character no longer zones in under the world. The log's "zone ... loaded" line now names the file it loaded.
+- Fixed: carried tradeskill containers such as Mixing Bowls can open their recipe window at zero trained skill when the character can use the tradeskill.
+- Nameplate Manager adds **Classic + Health**, a preset with standard caption colors and a matching health bar. Turn on **Show full names** to keep the complete name and guild or owner line across custom layouts.
 - Track an achievement from its details to see its next objectives and progress alongside quests in the floating Objectives panel in Modern and Gamepad.
 - Add-ons (docs/addons.md "Hosted add-ons"): a new kind, the hosted add-on, is code a plugin add-on runs, installed into a folder that plugin offers. HSMono's .NET scripts, such as E3Next, can be installed and updated from Add-ons this way, with HSMono installed first: a hosted add-on's card offers its plugin's card first when it is missing, then itself again. `tools/make_addon.py` makes them (`--kind hosted --host --slot`, and `--hosts` for the plugin). A hosted add-on has an Enabled switch in My add-ons, and its plugin asks before loading it, so the switch, a server's add-on policy and its `requires` hold for it; while loaded it counts as running for other add-ons. Plugins get `hosted_addon_status` and `hosted_addon_running` in the SDK. A plugin can also bring a runtime of its own that it loads itself (`bundles`, `make_addon.py --bundles`), as HSMono brings Mono for Windows: its libraries are checked by their header, and the install card says so.
 - Fixed: when a group member's name changes (OP_GroupRename 0x5c24, from a server that sends it), the group window shows the new name instead of keeping the old one.
@@ -479,6 +485,15 @@
 - A hostile server can no longer make the client use hundreds of megabytes with one packet: the chat server's channel list keeps its first 64 names, a mailbox list longer than its count is refused at once, a spell interruption keeps its first nine arguments, and a point merchant's list is read in place and keeps at most 4096 items.
 - A task description for a task slot RoF2 does not have is dropped, and one task keeps at most 256 objectives.
 - The client ends a session on the server's "no such session" reply only when it has the form EQEmu sends (six bytes with a zero connect code, or ours). A spoofed short reply no longer disconnects you.
+
+## 0.7.5-bastion.5
+
+- Nameplate Manager adds **Classic + Health** for standard caption colors and a matching health bar, plus **Show full names** for complete names, titles, guilds, and owner captions.
+- Eligible characters can open carried tradeskill containers and browse recipes at zero trained skill.
+- Melee hits push along the attacker's heading. Melee knockback leaves mounted and lying-down players in place. Hits that land also break hide, sneak, or invisibility.
+- Revamped zones such as Lavastorm load the matching newer assets when the game folder contains both versions.
+- Worlds that require a newer Hailstone protocol can report that an update is needed during login.
+- Approved add-ons can connect to services that use WebSockets.
 
 ## 0.7.5-bastion.4
 

@@ -542,7 +542,12 @@ sample world anchors. Name rules are evaluated in order and match literal names.
 **Standard Names** contains the regular nameplate visibility, highlighting, font and sizing controls. These settings
 apply immediately and use the character's existing preferences. Gamepad presents its nameplate controls in Options → Interface.
 
-**Presets & Copy** puts all 26 graphical presets in one searchable gallery. **Preset**, **Draft**, and **Saved**
+**Show full names** applies immediately across custom presets and layouts and is saved per character. It lifts the
+character limit and widens the plate to fit the name and its guild or owner line. **Use short names** still selects
+which NPC caption appears. The scene viewport still clips world drawing at its edges. Gamepad exposes the same
+setting under **Options → Interface**.
+
+**Presets & Copy** puts all 27 graphical presets in one searchable gallery. **Preset**, **Draft**, and **Saved**
 show the same sample scene. Use **Load preset into draft** to stage all settings, only the appearance, or one
 type's appearance. Name rules stay in the draft unless you choose to replace them. Use **Apply draft** to save
 the character's layout or **Discard draft** to return to the saved layout. You can save, load, rename, and delete
@@ -555,7 +560,9 @@ archived Lua Crest settings if the compiled store is absent. The import keeps th
 profiles, and name-rule order. Saving an applied draft or a named profile creates the native file and leaves the
 Crest source intact.
 
-Spellwatch displays observed NPC casts. Aftermath shows nearby corpse names and distances. Crowd Control displays
+**Classic + Health** keeps the standard caption colors and target highlight and adds a thin, matching health bar
+when health is known. The preset always displays full names. Spellwatch displays observed NPC casts.
+Aftermath shows nearby corpse names and distances. Crowd Control displays
 observed casts, stock group and raid marks, and known target effects. Warder Badge places pet health and a mint
 nameplate badge side by side. Iron Vanguard gives NPCs a shield and segmented health, Beacon gives group members a
 compass and their known health and mana, and Blackglass gives NPCs a faceted frame that highlights known aggro

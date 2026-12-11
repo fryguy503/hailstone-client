@@ -71,8 +71,12 @@ AppPacket encode(const LoginInfo& v) {
     login += v.session_key;
     // The last byte stays a NUL, so world never reads the key on into the next field.
     w.fixed_string(std::string_view(login).substr(0, 63), 64);
-    // unknown064[124], NUL-terminated (world reads it as a C string): at most 123 characters.
-    w.fixed_string(std::string_view(v.custom_files_key).substr(0, 123), 124);
+    // unknown064[124]: a stock world reads +64 as a C string (World:CustomFilesKey), so the key keeps 64 bytes with a
+    // NUL at +127 and the Hailstone hello takes +128 to +175.
+    w.fixed_string(std::string_view(v.custom_files_key).substr(0, 63), 64);
+    if (v.hello) write_client_hello(w, *v.hello);
+    else w.zeros(kClientHelloSize);
+    w.zeros(188 - kClientHelloOffset - kClientHelloSize);
     w.le<std::uint8_t>(v.zoning ? 1 : 0);   // +188
     w.zeros(3);
     w.le<std::uint8_t>(0xcc); // +192, as the original client
@@ -92,7 +96,11 @@ std::optional<LoginInfo> decode_login_info(const AppPacket& p) {
             std::size_t k = std::find(s + a + 1, s + 64, '\0') - (s + a + 1);
             v.session_key.assign(s + a + 1, k);
         }
-        v.custom_files_key = r.fixed_string(124);
+        v.custom_files_key = r.fixed_string(64);
+        auto hello = r.bytes(kClientHelloSize);
+        ByteReader hr(hello);
+        v.hello = read_client_hello(hr);
+        r.skip(188 - kClientHelloOffset - kClientHelloSize);
         v.zoning = r.le<std::uint8_t>() == 1;
         return v;
     });

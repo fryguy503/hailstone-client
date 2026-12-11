@@ -803,6 +803,41 @@ TEST_CASE("Zones the live client revamped under the RoF2 name load as S3D, or no
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("A RoF2 folder with both of a revamped zone's files loads the .eqg, as RoF2 does") {
+    // Project Lazarus adds the classic lavastorm.s3d beside RoF2's lavastorm.eqg (the revamp) and runs the revamp.
+    hailstone::test::ScratchDir dir("eqg_revamped_rof2");
+    std::ofstream(dir.path() / "lavastorm.s3d") << "x";
+    std::ofstream(dir.path() / "lavastorm.eqg") << "x";
+    std::ofstream(dir.path() / "nektulos.s3d") << "x";
+    std::ofstream(dir.path() / "bazaar.eqg") << "x";
+    GameDir game(dir.path());
+    CHECK(is_eqg_zone(game, "Lavastorm"));
+    CHECK_FALSE(is_eqg_zone(game, "nektulos"));
+    CHECK(is_eqg_zone(game, "bazaar"));
+    // An .s3d the server's assets bring wins over the folder's .eqg; an .eqg they bring wins over both.
+    {
+        hailstone::test::ScratchDir overlay("eqg_revamped_rof2_s3d");
+        std::ofstream(overlay.path() / "lavastorm.s3d") << "x";
+        CHECK_FALSE(is_eqg_zone(GameDir(dir.path(), overlay.path()), "lavastorm"));
+    }
+    {
+        hailstone::test::ScratchDir overlay("eqg_revamped_rof2_eqg");
+        std::ofstream(overlay.path() / "lavastorm.eqg") << "x";
+        std::ofstream(overlay.path() / "lavastorm.s3d") << "x";
+        CHECK(is_eqg_zone(GameDir(dir.path(), overlay.path()), "lavastorm"));
+    }
+    // An .s3d from the classic folder wins too: the player added it for the old zone.
+    {
+        hailstone::test::ScratchDir base("eqg_revamped_rof2_base");
+        hailstone::test::ScratchDir classic("eqg_revamped_rof2_classic");
+        std::ofstream(base.path() / "lavastorm.eqg") << "x";
+        std::ofstream(classic.path() / "lavastorm.s3d") << "x";
+        GameDir with_classic(base.path());
+        with_classic.set_classic(classic.path());
+        CHECK_FALSE(is_eqg_zone(with_classic, "lavastorm"));
+    }
+}
+
 TEST_CASE("A revamped zone's safe-point test: a floor at most 10 units under the point, or a step up over it") {
     // A floor at z 0 over x, y 0..100.
     std::vector<game::CollisionTriangle> tris;

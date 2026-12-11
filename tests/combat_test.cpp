@@ -16,6 +16,7 @@
 #include "game/eq_strings.h"
 #include "game/world_state.h"
 #include "mock_server/harness.h"
+#include "mq_test_world.h"
 #include "net/ability_packets.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
@@ -1015,4 +1016,152 @@ TEST_CASE("mercenary_name_colour: the tint bytes 11 b5 e1 read blue first, an am
     game::Spawn corpse = merc;
     corpse.is_corpse = true;
     CHECK_FALSE(game::mercenary_name_colour(corpse).has_value());
+}
+
+TEST_CASE("IWasHit: a landed melee hit's force pushes the player") {
+    using hailstone::game::melee_push;
+    // SpeedY (world x) += cos(heading) * force, SpeedX (world y) += sin(heading) * force, SpeedZ += sin(pitch) * force.
+    auto p = melee_push(1, 5, 2.0f, 0.0f, 0.0f, 100);
+    REQUIRE(p);
+    CHECK(*p == glm::vec3(2.0f, 0.0f, 0.0f));
+    p = melee_push(1, 5, 2.0f, 128.0f, 0.0f, 100);
+    REQUIRE(p);
+    CHECK(*p == glm::vec3(0.0f, 2.0f, 0.0f));
+    p = melee_push(1, 5, 2.0f, 256.0f, 128.0f, 110); // sitting is pushed too
+    REQUIRE(p);
+    CHECK(*p == glm::vec3(-2.0f, 0.0f, 2.0f));
+    // The table is not interpolated: 128.9 reads entry 128.
+    p = melee_push(1, 5, 2.0f, 128.9f, 0.0f, 100);
+    REQUIRE(p);
+    CHECK(*p == glm::vec3(0.0f, 2.0f, 0.0f));
+
+    CHECK_FALSE(melee_push(1, 0, 2.0f, 0.0f, 0.0f, 100));    // a miss
+    CHECK_FALSE(melee_push(1, -2, 2.0f, 0.0f, 0.0f, 100));   // a parry
+    CHECK_FALSE(melee_push(231, 5, 2.0f, 0.0f, 0.0f, 100));  // a spell: HitBySpell's push, not this one
+    CHECK_FALSE(melee_push(0xfc, 5, 2.0f, 0.0f, 0.0f, 100)); // falling
+    CHECK_FALSE(melee_push(1, 5, 0.0f, 0.0f, 0.0f, 100));    // no force
+    CHECK_FALSE(melee_push(1, 5, 2.0f, 0.0f, 0.0f, 115));    // lying down
+    CHECK_FALSE(melee_push(1, 5, 2.0f, 0.0f, 0.0f, 120));
+    CHECK(melee_push(230, 5, 2.0f, 0.0f, 0.0f, 100));
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(melee_push(1, 5, nan, 0.0f, 0.0f, 100));
+    CHECK_FALSE(melee_push(1, 5, 2.0f, nan, 0.0f, 100));
+    CHECK_FALSE(melee_push(1, 5, 2.0f, 0.0f, std::numeric_limits<float>::infinity(), 100));
+}
+
+TEST_CASE("OP_Damage: a melee hit with force on the player reaches the movement") {
+    using namespace hailstone;
+    mq_test::World w("hailstone_melee_push_test");
+    auto& c = *w.conn;
+    c.take_landing_effects();
+    net::CombatDamage d;
+    d.target = 1;
+    d.source = 11;
+    d.type = 1;
+    d.damage = 5;
+    d.force = 0.5f;
+    d.hit_heading = 128.0f;
+    c.receive_zone_packet_for_test(net::encode(d));
+    c.update();
+    CHECK(c.take_landing_effects().velocity_change == glm::vec3(0.0f, 0.5f, 0.0f));
+    CHECK(c.take_landing_effects().velocity_change == glm::vec3(0.0f)); // taken once
+
+    // Two hits before the frame add up.
+    c.receive_zone_packet_for_test(net::encode(d));
+    c.receive_zone_packet_for_test(net::encode(d));
+    c.update();
+    CHECK(c.take_landing_effects().velocity_change == glm::vec3(0.0f, 1.0f, 0.0f));
+
+    // A hit on somebody else, a miss and a forceless hit push nothing.
+    net::CombatDamage other = d;
+    other.target = 12;
+    c.receive_zone_packet_for_test(net::encode(other));
+    net::CombatDamage miss = d;
+    miss.damage = 0;
+    c.receive_zone_packet_for_test(net::encode(miss));
+    net::CombatDamage soft = d;
+    soft.force = 0.0f;
+    c.receive_zone_packet_for_test(net::encode(soft));
+    c.update();
+    CHECK(c.take_landing_effects().velocity_change == glm::vec3(0.0f));
+}
+
+TEST_CASE("OP_Damage: a mounted player is not pushed") {
+    mq_test::World w("hailstone_melee_push_mounted_test");
+    auto& c = *w.conn;
+    net::GameConnectionTestAccess::world(c).spawns.at(1).mount_id = 13;
+    c.take_landing_effects();
+    net::CombatDamage d;
+    d.target = 1;
+    d.source = 11;
+    d.type = 1;
+    d.damage = 5;
+    d.force = 0.5f;
+    c.receive_zone_packet_for_test(net::encode(d));
+    c.update();
+    CHECK(c.take_landing_effects().velocity_change == glm::vec3(0.0f));
+}
+
+TEST_CASE("IWasHit: a landed melee hit on the player ends hiding, sneaking and invisibility quietly") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto spells = std::make_shared<game::SpellTable>();
+    REQUIRE(spells->parse(mq_test::spell_line({{0, "4200"}, {1, "Test Invisibility"}, {17, "10"}, {20, "1"}, {83, "1"},
+                                               {86, "12"}}) + "\n" +
+                          mq_test::spell_line({{0, "4201"}, {1, "Test Shroud"}, {17, "10"}, {20, "1"}, {83, "1"},
+                                               {86, "315"}}) + "\n" +
+                          mq_test::spell_line({{0, "4202"}, {1, "Test Ward"}, {17, "10"}, {20, "1"}, {83, "1"},
+                                               {86, "40"}})) == 3);
+    c.set_spell_table_for_test(spells);
+    auto& st = net::GameConnectionTestAccess::spells(c);
+    st.buffs[0].spell = 4200;
+    st.buffs[0].tics = 10;
+    st.buffs[1].spell = 4202;
+    st.buffs[1].tics = 10;
+    st.buffs[2].spell = 4201;
+    st.buffs[2].tics = 10;
+    c.note_hide_state(true, true);
+    REQUIRE(c.invisible());
+    c.take_visibility_cleared();
+
+    const auto me = static_cast<std::uint16_t>(c.world().player_id);
+    net::CombatDamage d;
+    d.target = me;
+    d.source = 0;
+    d.type = 1;
+    // A miss, a spell and a hit on another change nothing.
+    d.damage = 0;
+    c.receive_zone_packet_for_test(net::encode(d));
+    net::CombatDamage spell = d;
+    spell.type = 231;
+    spell.damage = 5;
+    c.receive_zone_packet_for_test(net::encode(spell));
+    net::CombatDamage other = d;
+    other.target = static_cast<std::uint16_t>(me + 1);
+    other.damage = 5;
+    c.receive_zone_packet_for_test(net::encode(other));
+    CHECK(c.invisible());
+    CHECK(c.sneaking());
+    CHECK(st.buffs[0].spell == 4200);
+
+    const int buffs = test::MockEqServer::count(rig.server.zone_log, Op::Buff);
+    const int appearances = test::MockEqServer::count(rig.server.zone_log, Op::SpawnAppearance);
+    const int hides = test::MockEqServer::count(rig.server.zone_log, Op::Hide);
+    d.damage = 5;
+    c.receive_zone_packet_for_test(net::encode(d));
+    CHECK_FALSE(c.invisible());
+    CHECK_FALSE(c.sneaking());
+    auto cleared = c.take_visibility_cleared();
+    CHECK(cleared.hide);
+    CHECK(cleared.sneak);
+    CHECK(st.buffs[0].empty());
+    CHECK(st.buffs[1].spell == 4202); // not an invisibility
+    CHECK(st.buffs[2].empty());
+    // Each removal tells the server; no appearance and no OP_Hide.
+    REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, Op::Buff) == buffs + 2; }));
+    rig.run_for(std::chrono::milliseconds(50));
+    CHECK(test::MockEqServer::count(rig.server.zone_log, Op::Buff) == buffs + 2);
+    CHECK(test::MockEqServer::count(rig.server.zone_log, Op::SpawnAppearance) == appearances);
+    CHECK(test::MockEqServer::count(rig.server.zone_log, Op::Hide) == hides);
 }

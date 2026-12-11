@@ -1074,11 +1074,26 @@ bool is_revamped_zone_name(std::string_view name_view) {
     return false;
 }
 
+namespace {
+
+// Whether a revamped zone's .s3d loads ahead of its .eqg (is_eqg_zone).
+bool revamped_s3d_first(const GameDir& game, const std::string& name) {
+    if (!is_revamped_zone_name(name) || !game.exists(name + ".s3d")) return false;
+    // A live folder: its <zone>.eqg is the live client's new zone, while a RoF2 server places its spawns on the
+    // RoF2 client's <zone>.s3d.
+    if (is_live_asset_folder(game)) return true;
+    // A RoF2 folder: the original's rule, the .eqg first. RoF2's own lavastorm.eqg is the Dragons of Norrath
+    // revamp; a server that adds the classic lavastorm.s3d beside it (Project Lazarus) still runs the revamp, and
+    // RoF2 loads it there. Only an .s3d the server's assets or the classic folder bring wins over the folder's .eqg.
+    if (game.from_overlay(name + ".eqg")) return false;
+    return game.from_overlay(name + ".s3d") || game.from_classic(name + ".s3d");
+}
+
+} // namespace
+
 bool is_eqg_zone(const GameDir& game, std::string_view name_view) {
     std::string name = lower(std::string(name_view));
-    // Zones the live client revamped under the same name: its <zone>.eqg is the new zone, while a RoF2 server
-    // places its spawns on the RoF2 client's <zone>.s3d, which wins when there is one.
-    if (is_revamped_zone_name(name) && game.exists(name + ".s3d")) return false;
+    if (revamped_s3d_first(game, name)) return false;
     return game.exists(name + ".eqg");
 }
 

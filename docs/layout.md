@@ -518,9 +518,12 @@ geometry. A **classic folder** fills them in: another install with the old files
 - bazaar.s3d, highpasshold.s3d, barter.eqg and freeporttemple.eqg are RoF2's alone, so a server's `assets/` brings
   them.
 
-Live also has new `.eqg` zones under the RoF2 names arena, bazaar, highpasshold, lavastorm and nektulos. Those load as
-`.s3d` when there is one. With a live base and none, the `.eqg` loads only when the server's own files bring it or the
-safe point sent at zone-in (OP_NewZone) has its floor at most 10 units under it (`is_revamped_zone_name`,
+Live also has new `.eqg` zones under the RoF2 names arena, bazaar, highpasshold, lavastorm and nektulos. In a live
+folder those load as `.s3d` when there is one. A RoF2 folder keeps the original's rule, the `.eqg` first: RoF2's own
+lavastorm.eqg is the Dragons of Norrath revamp, and a server that adds the classic lavastorm.s3d beside it (Project
+Lazarus) runs the revamp, which RoF2 loads there. Only a `.s3d` the server's assets or the classic folder bring wins
+over a RoF2 folder's `.eqg` (`is_eqg_zone`). With a live base and no `.s3d`, the `.eqg` loads only when the server's
+own files bring it or the safe point sent at zone-in (OP_NewZone) has its floor at most 10 units under it (`is_revamped_zone_name`,
 `game/revamped_zone.h`); otherwise the zone is refused rather than loaded as the revamp. With both files (arena and
 nektulos in a live folder), the same test picks: the `.eqg` when the safe point stands on its floor, the `.s3d` when it
 does not or when no safe point has come (`Zone::from_eqg` records which). A file the server's own assets bring decides

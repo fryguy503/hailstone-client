@@ -268,7 +268,7 @@ bool PresentationEngine::visible(const game::NameplateCanvasCandidate& actor, co
 
 std::optional<PlateModel> PresentationEngine::prepare_visible(const game::NameplateCanvasFrame& frame,
     const game::NameplateCanvasCandidate& actor, const Settings& settings, const PlateObservations& extra,
-    const game::NameplateCanvasRegistry& registry, FrameDrawing& drawing, detail::PlateStyle& plate)
+    const game::NameplateCanvasRegistry& registry, FrameDrawing& drawing, detail::PlateStyle& plate, bool full_names)
 {
     const auto now = std::isfinite(frame.now_ms) ? frame.now_ms : 0.0;
     const auto kind = category(actor);
@@ -299,14 +299,6 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
     plate.cast.reset();
     plate.badge_count = 0;
     plate.name_fallback_badge.reset();
-    const bool blank_npc_name = npc && name.find_first_not_of(' ') == std::string::npos;
-    if (player || name.empty() || blank_npc_name || !settings.boolean("short_names"))
-        detail::clean_text(plate.name, context.name, 256);
-    if (plate.name.empty() || (npc && plate.name.find_first_not_of(' ') == std::string::npos)) {
-        if (blank_npc_name) return detail::hidden_plate();
-        plate.name = name;
-    }
-
     std::array<char, 48> unit_key_buffer;
     std::copy(kind.name.begin(), kind.name.end(), unit_key_buffer.begin());
     unit_key_buffer[kind.name.size()] = '_';
@@ -322,6 +314,26 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
     const auto unit_text = [&](std::string_view key) {
         return settings.text(custom_unit ? unit_key(key) : key);
     };
+    plate.layout = unit_text("plate_layout");
+    if (plate.layout == "warder" && kind.name != "pet") plate.layout = "classic";
+    const bool classic_health = plate.layout == "classic_health";
+    plate.full_names = full_names || classic_health;
+    plate.show_name = settings.boolean("show_name");
+    const bool blank_npc_name = npc && name.find_first_not_of(' ') == std::string::npos;
+    const auto caption_limit = plate.full_names ? game::kCanvasMaxTextBytes : std::size_t{256};
+    const bool stock_caption = classic_health || player || name.empty() || blank_npc_name ||
+        !settings.boolean("short_names");
+    if (stock_caption) {
+        // A caption beyond the canvas limits can still use the standard world drawing path.
+        if (plate.full_names && plate.show_name && context.name.size() > caption_limit) return std::nullopt;
+        detail::clean_text(plate.name, context.name, caption_limit);
+    }
+    if (plate.name.empty() || (npc && plate.name.find_first_not_of(' ') == std::string::npos)) {
+        if (blank_npc_name) return detail::hidden_plate();
+        if (plate.full_names && plate.show_name && actor.spawn.name.size() > 128) return std::nullopt;
+        plate.name = name;
+    }
+
     const auto num = [&](std::string_view key) { return static_cast<float>(settings.number(key)); };
     const auto color = [&](std::string_view key) { return static_cast<std::uint32_t>(settings.number(key)); };
     const auto setting_style = settings.text("color_mode");
@@ -342,9 +354,9 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
         if (override_color >= 0) fill = static_cast<std::uint32_t>(override_color);
     }
 
-    if (player && context.concealed) strip_stock_concealment(plate.name, name);
+    if (!classic_health && player && context.concealed) strip_stock_concealment(plate.name, name);
     const auto maximum_name = static_cast<std::size_t>(settings.number("max_name"));
-    if (plate.name.size() > maximum_name) {
+    if (!plate.full_names && plate.name.size() > maximum_name) {
         auto& offsets = drawing.clipping_offsets;
         detail::utf8_offsets(plate.name, offsets);
         if (maximum_name + 1 < offsets.size()) {
@@ -352,16 +364,20 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
             plate.name = detail::clean_text(plate.name + "...", 256);
         }
     }
-    plate.show_name = settings.boolean("show_name");
-    if (plate.show_name) detail::clean_text(plate.secondary_caption, context.secondary_caption, 256);
+    if (plate.show_name) {
+        if (plate.full_names && context.secondary_caption.size() > caption_limit) return std::nullopt;
+        detail::clean_text(plate.secondary_caption, context.secondary_caption, caption_limit);
+    }
     plate.text_color = color("text_color");
     plate.name_color = con_name && extra.con_color ? *extra.con_color : plate.text_color;
+    if (classic_health) {
+        plate.name_color = actor.standard_color.value_or(plate.name_color);
+        plate.text_color = fill = plate.name_color;
+    }
     plate.level_color = plate.name_color;
     const auto level = actor.spawn.level;
     if (level && settings.boolean("show_level")) plate.level = "Lv " + std::to_string(level);
     if (settings.boolean("show_class") && class_index < classes.size()) add_joined(plate.subtitle, classes[class_index]);
-    plate.layout = unit_text("plate_layout");
-    if (plate.layout == "warder" && kind.name != "pet") plate.layout = "classic";
     if (settings.boolean("show_distance")) {
         auto distance_text = decimal(distance) + "u";
         if (plate.layout == "trails") plate.head_detail = std::move(distance_text);
@@ -409,7 +425,7 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
     plate.border_width = num("border_width");
     plate.rounding = num("rounding");
     plate.badge_scale = num("badge_scale");
-    plate.show_marker = target && settings.boolean("target_marker");
+    plate.show_marker = target && settings.boolean("target_marker") && (!classic_health || actor.standard_highlight);
     plate.stack = settings.boolean("stack");
     plate.stack_gap = num("stack_gap");
     plate.max_stack = num("max_stack");
@@ -474,7 +490,7 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
     }
 
     const auto concealment = settings.text("concealment_display");
-    if (concealment != "Off" && !corpse) {
+    if (!classic_health && concealment != "Off" && !corpse) {
         constexpr std::array<std::string_view, 4> tags{"INV", "IVU", "INV+IVU", "HID"};
         constexpr std::array<std::uint32_t, 4> colors{0x79def3, 0xc4a6ff, 0xffd989, 0xaebccc};
         auto state = (context.invisible ? 1u : 0u) | (context.invisible_undead ? 2u : 0u);
@@ -491,7 +507,7 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
             } else if (concealment != "Parentheses only") add_badge(plate, badge);
         }
     }
-    if (settings.boolean("stock_marks")) {
+    if (!classic_health && settings.boolean("stock_marks")) {
         if (context.raid_mark) add_badge(plate, {"circle", "R" + std::to_string(context.raid_mark), 0xffb974, {}, false, {}});
         if (context.group_mark) add_badge(plate, {"circle", "G" + std::to_string(context.group_mark), 0xffe073, {}, false, {}});
     }

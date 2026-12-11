@@ -82,6 +82,9 @@ struct MockConfig {
     bool send_chat_server = false; // OP_SetChatServer and OP_SetChatServer2 point at the `ucs` socket
     std::uint32_t log_server_spell_scribe = 0; // OP_LogServer +0x18 (EQEmu sends 0)
     std::string world_short_name = "mock";     // OP_LogServer +36 (__ServerName), at most 31 characters
+    // A Hailstone server's OP_HailstoneHandshake, sent after OP_PostEnterWorld to a login carrying the client's hello;
+    // unset, the world is stock EQEmu and sends none.
+    std::optional<net::ServerHello> hailstone_hello;
     // zone server
     std::map<std::uint16_t, MockZone> zones;
     soe::SessionParams zone_params = SoeEndpoint::default_params();
@@ -164,7 +167,7 @@ private:
     void on_world_packet(const net::AppPacket& p);
     void on_zone_packet(const net::AppPacket& p);
     void send_login_reply(std::uint16_t opcode, std::vector<std::byte> data);
-    void send_world_hello(bool zoning);
+    void send_world_hello(bool zoning, bool client_hello);
     void send_char_list();
     void enter_world(const std::string& name);
 

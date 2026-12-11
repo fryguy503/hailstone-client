@@ -167,6 +167,20 @@ std::optional<std::uint8_t> hit_animation(const HitAnimInput& in);
 // Hit1..4 sound plays (one picked 1..4).
 bool hit_landed(const HitAnimInput& in);
 
+// The melee push. CEverQuest::ReportSuccessfulHit @0x52ee40 hands a melee hit (type below
+// 231) that landed (damage above 0) to the victim's PlayerZoneClient::IWasHit
+// @0x5a07b0, with the packet's force, hit heading and hit pitch; the force is
+// 0 when the victim's stand state is 115 (lying) or 120. IWasHit pushes only a
+// spawn with a character (the local player), and only when the force is not 0:
+// SpeedY += cos(heading) * force, SpeedX += sin(heading) * force and
+// SpeedZ += sin(pitch) * force (the CMath table's +0xc and +8 slots, not
+// interpolated). Returns that change in world axes (x the original's SpeedY,
+// y its SpeedX), units per tick, or nullopt when nothing is pushed.
+// Hailstone: a force, heading or pitch that is not finite pushes nothing (the
+// original would add it to the speeds).
+std::optional<glm::vec3> melee_push(std::uint8_t type, std::int32_t damage, float force, float heading, float pitch,
+                                    std::uint8_t victim_stand_state);
+
 // The environmental hit types: 0xf3 mind burns, 0xf4 rotting, 0xf5 chilled,
 // 0xf6 freezing, 0xf7 tormented, 0xf8 burned, 0xf9 thorns, 0xfa burning
 // (lava), 0xfb drowning, 0xfc falling, 0xfd a trap.

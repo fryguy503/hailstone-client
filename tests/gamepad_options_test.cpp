@@ -225,6 +225,19 @@ TEST_CASE("UI packs (gamepad): Options > Interface opens the colour picker on a 
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Options > Interface toggles full nameplates") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"plate_full_names", 0}};
+    f.s->api.show("OptionsWindow", true);
+    f.s->frames(3);
+    REQUIRE(f.no_errors());
+    CHECK(f.drew("Show full names"));
+    f.click_row("setting:plate_full_names");
+    CHECK(f.options["plate_full_names"] == 1);
+    f.click_row("setting:plate_full_names");
+    CHECK(f.options["plate_full_names"] == 0);
+}
+
 TEST_CASE("UI packs (gamepad): Options > Audio has reverb, Advanced the asset folder") {
     PackFixture f({{"options.section", "Audio"}});
     f.options = {{"reverb", 1}, {"realism", 50}, {"asset_folder_pick", 0}};

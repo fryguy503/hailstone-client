@@ -714,6 +714,7 @@ local PAGES = {
       if x then rows[#rows + 1] = x end
     end
     for _, o in ipairs({ { "Name size", "plate_font_size", { 8, 48, 1, " pt" } }, { "Bold names", "plate_font_bold", "bool" },
+        { "Show full names", "plate_full_names", "bool" },
         { "Name edge", "plate_edge", { "Shadow", "Outline", "None" } },
         { "Name size at distance", "plate_far_scale", { 25, 100, 5, " %" } },
         { "Guild and owner lines", "plate_tag_scale", { 50, 100, 5, " %" } } }) do

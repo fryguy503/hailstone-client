@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "core/ascii_case.h"
+#include "core/build_info.h"
 #include "core/ui_revision.h"
 #include "core/game_dir.h"
 #include "core/byte_io.h"
@@ -155,6 +156,8 @@ void GameConnection::set_own_hp_items(std::int64_t cur, std::int64_t max) {
 void GameConnection::reload_game_files() {
     strings_.load(game_);
     tables_.reset();
+    // Load skill caps before inventory clicks can need them.
+    if (game_.exists("Resources/SkillCaps.txt")) (void)tables();
     auto table = std::make_shared<game::SpellTable>();
     if (!table->load(game_)) log::warn("spells_us.txt not found; spell names and rules are unavailable");
     invalidate_character();
@@ -478,6 +481,8 @@ void GameConnection::update() {
             info.account_id = std::to_string(ticket_.account_id);
             info.session_key = ticket_.session_key;
             info.zoning = zoning_;
+            info.hello = ClientHello{.build = build_version()};
+            server_hello_.reset();
             if (!login_info_fits(info)) {
                 // EQEmu's login server sends a 10-character key; a longer one cannot be sent whole.
                 const std::size_t room = info.account_id.size() < 62 ? 62 - info.account_id.size() : 0;
@@ -938,6 +943,22 @@ void GameConnection::reject_zone_admission(std::string message) {
     }
 }
 
+void GameConnection::handle_server_hello(const AppPacket& p) {
+    auto v = decode_server_hello(p);
+    if (!v) {
+        log::warn("world: a bad OP_HailstoneHandshake ({} bytes) ignored", p.data.size());
+        return;
+    }
+    server_hello_ = *v;
+    log::info("world: Hailstone protocol {} (accepts clients from {}), capabilities {:#x}", v->protocol,
+              v->min_client_protocol, v->caps);
+    // The server also puts its refusal in the character list; this says why in the client's own words.
+    if (v->min_client_protocol > kHailstoneProtocolVersion)
+        fail(std::format("This server needs a newer Hailstone (protocol {} or later; this build has {}). Update Hailstone "
+                         "to play here.",
+                         v->min_client_protocol, kHailstoneProtocolVersion));
+}
+
 bool GameConnection::handle_world_admission(const AppPacket& p) {
     switch (p.opcode) {
     case kOpCharacterStillInZone:
@@ -1097,6 +1118,10 @@ void GameConnection::session_control_tick() {
 }
 
 void GameConnection::handle_world(const AppPacket& p) {
+    if (p.opcode == kOpHailstoneHandshake) {
+        handle_server_hello(p);
+        return;
+    }
     if (handle_world_admission(p)) return;
     Op op = from_wire(p.opcode);
     if (handle_identity_packet(p, true)) return;
@@ -3501,6 +3526,21 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
             last_hit_ = {d.target, d.source, d.damage, Clock::now()};
         }
         melee_sound(d.target, d.source, d.damage);
+        // ReportSuccessfulHit hands a landed melee hit to the victim's PlayerZoneClient::IWasHit @0x5a07b0, which
+        // acts only on a spawn with a character: the local player.
+        if (const game::Spawn* t = d.target == me && d.type < 231 && d.damage > 0 ? spawn(me) : nullptr) {
+            melee_hit_ends_hiding();
+            // The push (game/combat.h melee_push) goes on the player's own speeds; the movement takes it as it takes
+            // a spell's push. Riding, the movement's body is the mount, which IWasHit never pushes, and nothing
+            // shows the rider's own speeds moving it while seated (docs/unknowns.md): nothing is pushed.
+            if (!mount_id())
+                if (auto push = game::melee_push(d.type, d.damage, d.force, d.hit_heading, d.hit_pitch, t->stand_state)) {
+                    landing_.velocity_change += *push;
+                    // The position sample (reason 7) only while the player is pinstControlledPlayer: not at a
+                    // boat's helm or behind an Eye.
+                    if (!controlled_boat_ && !world_.eye_id) record_position_sample(7);
+                }
+        }
     }
     // ReportSuccessfulHit's animation on the target (game/combat.h hit_animation).
     if (auto* t = spawn(d.target)) {

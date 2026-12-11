@@ -26,6 +26,7 @@ PlateStyle load_plate_style(const Config& config) {
     s.edge = to_edge(config.get_int("display.plate_edge", 0));
     s.far_scale = clamp_far(config.get_int("display.plate_far_scale", kPlateFarScaleMax));
     s.tag_scale = clamp_tag(config.get_int("display.plate_tag_scale", kPlateTagScaleMax));
+    s.full_names = config.get_bool("display.plate_full_names", false);
     return s;
 }
 
@@ -36,6 +37,7 @@ void store_plate_style(const PlateStyle& s, Config& config) {
     config.set_int("display.plate_edge", static_cast<int>(s.edge));
     config.set_int("display.plate_far_scale", s.far_scale);
     config.set_int("display.plate_tag_scale", s.tag_scale);
+    config.set_bool("display.plate_full_names", s.full_names);
 }
 
 std::optional<int> plate_style_option(const PlateStyle& s, std::string_view name) {
@@ -44,6 +46,7 @@ std::optional<int> plate_style_option(const PlateStyle& s, std::string_view name
     if (name == "plate_edge") return static_cast<int>(s.edge);
     if (name == "plate_far_scale") return s.far_scale;
     if (name == "plate_tag_scale") return s.tag_scale;
+    if (name == "plate_full_names") return s.full_names ? 1 : 0;
     return std::nullopt;
 }
 
@@ -53,6 +56,7 @@ bool set_plate_style_option(PlateStyle& s, std::string_view name, int v) {
     else if (name == "plate_edge") s.edge = to_edge(v);
     else if (name == "plate_far_scale") s.far_scale = clamp_far(v);
     else if (name == "plate_tag_scale") s.tag_scale = clamp_tag(v);
+    else if (name == "plate_full_names") s.full_names = v != 0;
     else return false;
     return true;
 }

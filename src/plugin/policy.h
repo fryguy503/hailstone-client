@@ -40,7 +40,7 @@ enum Cap : std::uint32_t {
     kCapPackets = 1u << 8,  // see, change, drop and send raw packets (compiled plugins)
     kCapExtend = 1u << 9,   // change the client's rules as a server's client does (server extension hooks)
     kCapLogin = 1u << 10,   // run before the zone-in: from the world login, at character select (provisional rules)
-    kCapNet = 1u << 11,     // open the plugin's own TCP connections (a server's service beside the game)
+    kCapNet = 1u << 11,     // open the plugin's own TCP and WebSocket connections (a server's service beside the game)
     kCapWeb = 1u << 12,     // open web pages: /url, /www (core/web_url.h: http(s) only, [web] allow)
     kCapAll = (1u << 13) - 1,
 };

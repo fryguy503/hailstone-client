@@ -15,17 +15,17 @@ public:
 
     std::optional<std::vector<game::NameplateCanvasModel>> draw(
         game::NameplateCanvasRegistry&, const game::NameplateCanvasFrame&, const Settings&, bool combat,
-        const ObservePlate& observe = {});
+        const ObservePlate& observe = {}, bool full_names = false);
     // Consume the returned commands before the next draw on this renderer. Previews use the owning draw above.
     std::optional<std::vector<game::NameplateCanvasModel>> draw_frame(
         game::NameplateCanvasRegistry&, const game::NameplateCanvasFrame&, const Settings&, bool combat,
-        std::uint32_t font_revision, const ObservePlate& observe = {});
+        std::uint32_t font_revision, const ObservePlate& observe = {}, bool full_names = false);
     void reset();
 
 private:
     std::optional<std::vector<game::NameplateCanvasModel>> build(
         game::NameplateCanvasRegistry&, const game::NameplateCanvasFrame&, const Settings&, bool combat,
-        const ObservePlate&, std::optional<std::uint32_t> font_revision);
+        const ObservePlate&, std::optional<std::uint32_t> font_revision, bool full_names);
     PresentationEngine presentation_;
     FrameDrawing drawing_;
     detail::PlateStyle style_;

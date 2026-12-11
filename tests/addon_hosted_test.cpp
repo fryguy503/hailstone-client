@@ -347,7 +347,9 @@ TEST_CASE("addon_hosted: one installed starts enabled, keeps the player's switch
     auto files = unpack(dir.path(), m, {{"E3.dll", managed_assembly()}}, &why);
     REQUIRE_MESSAGE(files, why);
     REQUIRE_MESSAGE(apply_addon(dir.path(), record(m, *files), &why), why);
-    const InstalledAddon* e3 = find_addon(read_installed_addons(dir.path()), "e3");
+    // The list outlives the pointer find_addon returns into it.
+    const std::vector<InstalledAddon> installed = read_installed_addons(dir.path());
+    const InstalledAddon* e3 = find_addon(installed, "e3");
     REQUIRE(e3);
     CHECK(e3->enabled);
     CHECK(addon_switchable(*e3));

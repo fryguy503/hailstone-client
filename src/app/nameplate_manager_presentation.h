@@ -77,7 +77,8 @@ public:
     // An absent result leaves the ordinary caption eligible to draw.
     std::optional<PlateModel> prepare_visible(const game::NameplateCanvasFrame&, const game::NameplateCanvasCandidate&,
                                              const Settings&, const PlateObservations&,
-                                             const game::NameplateCanvasRegistry&, FrameDrawing&, detail::PlateStyle&);
+                                             const game::NameplateCanvasRegistry&, FrameDrawing&, detail::PlateStyle&,
+                                             bool full_names);
     void reset();
 
 private:

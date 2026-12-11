@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "net/handshake_packets.h"
 #include "net/packet.h"
 
 namespace hailstone::net {
@@ -31,8 +32,9 @@ struct LoginInfo {
     std::string account_id;       // login-server account id, as decimal text
     std::string session_key;      // key from OP_PlayEverquestResponse
     bool zoning = false;          // 1 when re-authenticating during a zone change
-    std::string custom_files_key; // NUL-terminated at +64; world checks it when the
+    std::string custom_files_key; // NUL-terminated at +64, at most 63 characters; world checks it when the
                                   // World:CustomFilesKey rule is set (empty otherwise)
+    std::optional<ClientHello> hello; // at +128 (handshake_packets.h); a stock world ignores it
 };
 // Whether "<account>\0<key>\0" fits login_info[64]. encode() of one that does not keeps the field's last NUL and
 // cuts the key short, which world refuses: GameConnection checks this first and fails the login with a reason.

@@ -18,6 +18,7 @@ struct Nameplates {
     app::nameplates::Renderer renderer;
     game::NameplateCanvasRegistry registry;
     game::NameplateCanvasFrame frame;
+    bool full_names = false;
 
     Nameplates() {
         frame.viewport = {0, 0, 1000, 700};
@@ -29,7 +30,7 @@ struct Nameplates {
             return game::CanvasTextMetrics{width, size, 0, 0, width, size};
         });
         registry.add("managed", [this](const auto& canvas) {
-            return renderer.draw(registry, canvas, settings, true);
+            return renderer.draw(registry, canvas, settings, true, {}, full_names);
         }, {}, true);
     }
 
@@ -52,6 +53,95 @@ bool text_in(const game::NameplateCanvasModel& model, std::string_view text) {
     return std::any_of(model.commands.begin(), model.commands.end(), [&](const auto& command) {
         return command.kind == game::CanvasCommandKind::Text && command.text == text;
     });
+}
+
+TEST_CASE("full names fit configured widths, name limits, and the space reserved for artwork and stats") {
+    Nameplates fixture;
+    constexpr auto name = "Aelwyn the Ember Warden of the Northern Mountains";
+    constexpr auto guild = "<Wardens of the Northern Mountains>";
+    fixture.add(1, "Aelwyn", true);
+    auto& actor = fixture.frame.candidates[0];
+    actor.context.name = name;
+    actor.context.secondary_caption = guild;
+    actor.context.hp_percent = 64;
+    actor.spawn.owner = 30; // Warder is a pet layout.
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set("short_names", false));
+    REQUIRE(fixture.settings.set_text("width", "40"));
+    REQUIRE(fixture.settings.set_text("target_width", "50"));
+    REQUIRE(fixture.settings.set_text("max_name", "8"));
+
+    for (const auto* layout : {"classic", "clock", "lifeline", "warder", "trails", "vanguard", "beacon", "blackglass"}) {
+        CAPTURE(layout);
+        REQUIRE(fixture.settings.set_text("plate_layout", layout));
+        for (const auto* position : {"above", "inside", "below"}) {
+            CAPTURE(position);
+            REQUIRE(fixture.settings.set_text("name_position", position));
+            fixture.full_names = false;
+            const auto clipped = fixture.registry.frame(fixture.frame);
+            REQUIRE(clipped.size() == 1);
+            CHECK_FALSE(text_in(clipped.front().model, name));
+
+            fixture.full_names = true;
+            const auto full = fixture.registry.frame(fixture.frame);
+            REQUIRE(full.size() == 1);
+            const auto& model = full.front().model;
+            CHECK(game::valid_canvas_model(model));
+            CHECK(text_in(model, name));
+            CHECK(text_in(model, guild));
+            CHECK(model.bounds.w >= static_cast<float>(std::string_view(name).size()) * fixture.frame.font_size / 2);
+            CHECK(model.bounds.w > clipped.front().model.bounds.w);
+        }
+    }
+}
+
+TEST_CASE("Classic with health keeps the stock caption colors and draws known health inside the target frame") {
+    Nameplates fixture;
+    constexpr auto name = "Aelwyn the Ember Warden of the Northern Mountains";
+    constexpr std::uint32_t tint = 0xfb2525;
+    fixture.add(1, "Aelwyn", true);
+    auto& actor = fixture.frame.candidates[0];
+    actor.context.name = name;
+    actor.context.secondary_caption = "<Ember Watch>";
+    actor.context.hp_percent = 40;
+    actor.standard_color = tint;
+    actor.standard_highlight = true;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set_text("plate_layout", "classic_health"));
+    REQUIRE(fixture.settings.set_text("max_name", "8"));
+    REQUIRE(fixture.settings.set_text("health_text", "none"));
+
+    const auto models = fixture.registry.frame(fixture.frame);
+    REQUIRE(models.size() == 1);
+    const auto& commands = models.front().model.commands;
+    const auto border = std::ranges::find_if(commands, [](const auto& c) {
+        return c.kind == game::CanvasCommandKind::Rect && c.color == tint;
+    });
+    const auto track = std::ranges::find_if(commands, [](const auto& c) {
+        return c.kind == game::CanvasCommandKind::RectFilled && c.color == tint && c.alpha < 1;
+    });
+    const auto health = std::ranges::find_if(commands, [](const auto& c) {
+        return c.kind == game::CanvasCommandKind::RectFilled && c.color == tint && c.alpha == 1;
+    });
+    const auto text = std::ranges::find_if(commands, [](const auto& c) { return c.text == name && c.color == tint; });
+    REQUIRE(border != commands.end());
+    REQUIRE(track != commands.end());
+    REQUIRE(health != commands.end());
+    REQUIRE(text != commands.end());
+    CHECK(health->x0 == track->x0);
+    CHECK((health->x1 - health->x0) == doctest::Approx(0.4f * (track->x1 - track->x0)));
+    CHECK(health->y0 > text->y + text->size);
+    CHECK(health->y1 < border->y1);
+    CHECK(std::ranges::any_of(commands, [](const auto& c) { return c.text == "<Ember Watch>" && c.color == tint; }));
+
+    actor.context.hp_percent.reset();
+    actor.standard_highlight = false;
+    const auto unknown = fixture.registry.frame(fixture.frame);
+    REQUIRE(unknown.size() == 1);
+    CHECK(text_in(unknown.front().model, name));
+    CHECK(std::ranges::all_of(unknown.front().model.commands, [](const auto& c) {
+        return c.kind == game::CanvasCommandKind::Text;
+    }));
 }
 
 TEST_CASE("managed nameplates fill unclaimed plates after an add-on registered later") {

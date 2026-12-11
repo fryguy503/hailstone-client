@@ -139,6 +139,9 @@ Each fix left behaviour unchanged; they explain rules in AGENTS.md.
 | MSVC under Wine (the release containers) | Once, compiles hung for good: the 2026-12-02 nightly waited 40 hours on three cl.exe, and the next night's never started | not a client fault. `msvc_build.sh` stops a build still going after `BUILD_TIMEOUT` (default 2h; a clean build takes 10 to 25 minutes); its container goes with it, and the nightly tries once more |
 | The release containers (`tools/docker/build.sh`) | The image build reinstalls Wine although nothing in its Dockerfiles changed, and fails when Ubuntu's snapshot server is down (502/503 on `snapshot.ubuntu.com`; the 2026-12-10 nightly, twice) | Docker's build cache had dropped the Wine layer, so the build had to fetch the packages again; the image itself was still there. A good image build stamps the image's ID and a hash of both Dockerfiles in `.docker/images/<service>`; `build.sh` builds an image only when it is missing or its stamp no longer matches (a Dockerfile changed; `REBUILD_IMAGES=1` builds anyway), so a night needs no packages from the network. When such a build fails, an image whose stamp still matches is used, and it says so |
 | MSVC under Wine | 33 shared-cache, mapped-archive and animation tests: the cache never mapped (note 4) | `platform/shared_file.cpp` accepts a LocalSystem entry beside the user's (note 4) |
+| MSVC and clang-cl under Wine | The WebSocket cases with a ping that carries a payload: data cut short, the connection closed, no pong (note 5) | not a client fault (note 5) |
+| MSVC and clang-cl under Wine | "an upgrade that is never answered ends at the handshake timeout" took 21 s, not 1 s, and failed with WinHTTP error 10060; in "closing while connecting..." the closed connection's worker went on waiting for the answer until the case's server went away | the wait for the upgrade's answer is bounded by `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT` as well (Wine's WinHTTP uses only that one there), and 10060 (`WSAETIMEDOUT`, which Wine passes on instead of `ERROR_WINHTTP_TIMEOUT`) reads as a timeout. A close while connecting takes effect only when that wait times out, on Windows too (docs/plugins.md), so on Windows the case uses a 2 s handshake timeout and waits past it |
+| Windows and Wine | The loopback socket can accept the full WebSocket test payload while the client receive queue is full | The test checks that the unread application queue stays at its limit, then drains it and verifies every byte in order |
 | Linux, Windows | CI set-up only (SDL3 dev packages; the glslang asset name and executable name) | see the workflow |
 
 Notes:
@@ -154,6 +157,15 @@ Notes:
    saw its own user-only folder as shared. SYSTEM passes file ACLs anyway; a Windows case in `shared_file_test.cpp`
    checks that a leaf granting Everyone is still refused. Wine also reports a DACL set on an existing folder from
    its Unix mode, so a test that needs one sets it when it creates the folder.
+5. Wine's WinHTTP (11.23, `dlls/winhttp/socket.c`, a synchronous WebSocket handle) answers a ping with an empty pong,
+   not the ping's payload, and leaves that payload unread: the next frame header is read from it, and with printable
+   text its reserved bits are set, so the receive fails with `ERROR_WINHTTP_INVALID_SERVER_RESPONSE` and the stream
+   is lost. A ping without payload works. It also sends that pong from the receiving thread without the lock its
+   asynchronous paths take, so a pong during a large send on another thread can cut into it. RFC 6455 5.5.3 asks
+   for the payload; Microsoft's pages say WinHTTP answers pings itself but not with what. Under Wine the case with a
+   ping between two messages sends an empty one, the idle-ping case checks only an empty one, and the cases with a
+   ping in a large upload or between a download's fragments check nothing (and `tools/docker/build.sh` leaves them
+   out). Only a run on Windows checks them there (docs/unknowns.md).
 
 ## Self-hosted build
 
@@ -524,7 +536,10 @@ needs git, rsync and rootless podman, nothing else.
   fail only under Wine:
   - the browser tests (Chromium does not run under Wine);
   - "cancelled ends a transfer stalled waiting for the answer" (above);
-  - "allow_url refuses an empty..." (Wine's WinHTTP reports another address to the check).
+  - "allow_url refuses an empty..." (Wine's WinHTTP reports another address to the check);
+  - the WebSocket cases with a ping in the middle of a large upload or between a download's fragments, which check
+    nothing under Wine (its WinHTTP breaks the connection on a ping with a payload, "Problems the first runs showed"
+    note 5).
 
   Run them on Windows by hand when a change touches the browser or `web/`, and for a release.
 - A file's time is turned into calendar time without MSVC's `clock_cast` (`core/file_time.h`): it goes through

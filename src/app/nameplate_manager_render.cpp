@@ -24,21 +24,21 @@ constexpr auto kStackingBudget = 18ms;
 
 std::optional<std::vector<game::NameplateCanvasModel>> Renderer::draw(
     game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame, const Settings& settings,
-    bool combat, const ObservePlate& observe)
+    bool combat, const ObservePlate& observe, bool full_names)
 {
-    return build(registry, frame, settings, combat, observe, std::nullopt);
+    return build(registry, frame, settings, combat, observe, std::nullopt, full_names);
 }
 
 std::optional<std::vector<game::NameplateCanvasModel>> Renderer::draw_frame(
     game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame, const Settings& settings,
-    bool combat, std::uint32_t font_revision, const ObservePlate& observe)
+    bool combat, std::uint32_t font_revision, const ObservePlate& observe, bool full_names)
 {
-    return build(registry, frame, settings, combat, observe, font_revision);
+    return build(registry, frame, settings, combat, observe, font_revision, full_names);
 }
 
 std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
     game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame, const Settings& settings,
-    bool combat, const ObservePlate& observe, std::optional<std::uint32_t> font_revision)
+    bool combat, const ObservePlate& observe, std::optional<std::uint32_t> font_revision, bool full_names)
 {
     if (!settings.boolean("enabled") || frame.candidates.empty() ||
         frame.candidates.size() > game::kCanvasMaxCandidates) return std::nullopt;
@@ -87,7 +87,7 @@ std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
         auto observation = observe ? observe(actor) : PlateObservations{};
         observation.combat = combat;
         observation.has_target = observation.has_target || has_target;
-        plate = presentation_.prepare_visible(frame, actor, settings, observation, registry, drawing_, style_);
+        plate = presentation_.prepare_visible(frame, actor, settings, observation, registry, drawing_, style_, full_names);
         if (!plate || plate->hide) {
             item.hide = true;
             continue;

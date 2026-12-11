@@ -200,7 +200,7 @@ close.
 | 256 | `packets` | see, change, drop and send raw packets (compiled plugins: `OnPacket`, `send_packet`) |
 | 512 | `extend` | change the client's rules as a server's own client does (compiled plugins: the server extension below) |
 | 1024 | `login` | run before the zone-in: from the world login and at character select (above) |
-| 2048 | `net` | open the plugin's own TCP connections (compiled plugins: `tcp_open`, below), for a service the server runs beside the game |
+| 2048 | `net` | open the plugin's own TCP and WebSocket connections (compiled plugins: `tcp_open` and `ws_open`, below), for a service the server runs beside the game |
 | 4096 | `web` | web pages: `/url`, `/www`, tabs of its own in the in-game browser (`mq.web`, `hs.Web*` in its windows, `web_*`); http and https only, on the hosts `[web] allow` names ("Web pages" below) |
 
 Every command (`mq.cmd`, `/docommand`, `/squelch`, a bind, `DoCommand`) is checked against the running code's
@@ -2126,6 +2126,68 @@ Call `tcp_recv` each pulse; that also sends what was waiting.
 - A server's `hailstone.cfg` grants it to the player's plugins only when it says so.
 - When the plugin loses `net` (a narrower policy, a lowered ceiling) its connections close; later `tcp_*` calls see
   -1.
+
+### WebSocket connections
+
+A plugin with the `net` permission also reaches a service that is only offered as a WebSocket (`ws://`, or
+`wss://` over TLS), through the system's own HTTP and TLS: the system's libcurl on Linux and macOS, WinHTTP on Windows,
+with the system's certificates. The client ships no TLS library for it. Added later in ABI 4: test
+`HAILSTONE_HOST_HAS(host, ws_open)` first. Shaped like the TCP calls, and nothing waits on the network:
+
+| Function | What |
+|---|---|
+| `ws_open(url)` | starts connecting without waiting: a handle above 0, or 0 when refused (no `net`, already `HAILSTONE_WS_MAX` = 4 handles not given to `ws_close`, closed ones included, not a `ws://` or `wss://` address, no WebSocket support on this system; the log says which) |
+| `ws_state(handle)` | 1 connected, 0 still connecting, -1 closed |
+| `ws_send(handle, data, size)` | sends the bytes as one binary message (size 0: an empty message; a NULL `data` sends nothing and returns 0) and returns the count, or -1 once closed. What the system cannot take yet (and what is sent while still connecting) waits in the client, up to `HAILSTONE_WS_SEND_MAX` (16 MiB) per connection; past that the call returns -1 and the connection closes ("the peer stopped reading"). One message is at most that size |
+| `ws_recv(handle, out, size)` | the bytes of the binary messages that arrived, as one stream: the count, 0 for nothing yet, -1 once closed with nothing left |
+| `ws_error(handle, out, size)` | why it closed, as text: the HTTP status of a refused upgrade, a certificate failure, the server's close code and reason, a dropped connection |
+| `ws_close(handle)` | ends it, with a normal close (1000) when it was open; unloading a plugin closes its others |
+
+- **Addresses.** `ws://` or `wss://`, a host name, IPv4 address or `[IPv6]` address, an optional port (80 and 443
+  without one) and an optional path and query. A user name or password in the address, a fragment (`#`), spaces and
+  other characters outside printable ASCII are refused, as is an address longer than 2048 bytes.
+- **The request.** A plain upgrade with a generic User-Agent, `Hailstone/<version>`: no `Origin` header, no cookies,
+  no subprotocol, nothing that identifies the player or the computer. A redirect is not followed: its status refuses
+  the upgrade like any other. For `wss://` the certificate and the host name are always checked against the system's
+  certificates; nothing turns that off. The connect, with the name's lookup, may take 10 s, and the lookup, connect,
+  TLS and upgrade together 20 s; the client enforces that itself, also against a server that accepts the connection
+  and never answers. On Windows WinHTTP bounds each phase rather than the whole: the lookup 10 s, each address's
+  connect 10 s, each send and receive of TLS and of the request 20 s. A handshake that has used up the 20 s by the
+  time its request is out fails then; otherwise the wait for the server's answer gets what is left of the 20 s.
+- **A handle that closed** still counts against `HAILSTONE_WS_MAX` until the plugin gives it to `ws_close`, as for
+  TCP: a plugin that drops a failed handle without closing it cannot open a fifth.
+- **Messages.** The plugin sends binary messages, one per `ws_send`. What arrives is read as a byte stream: message
+  boundaries are not kept, so a protocol that needs them frames its own (a length before each message, say). A text
+  message from the server closes the connection with an error (close code 1003), and none of its bytes are passed on.
+  The client answers the server's pings itself, with the ping's payload, as soon as no message of the plugin's is
+  half sent (a ping never cuts into one); pongs are ignored. So one large message delays the answer for as long as it
+  takes to send: 16 MiB over a 1 Mbit/s uplink is two minutes, longer than many servers wait for a pong. Cut a long
+  upload into smaller messages. A ping is read only while there is room to read
+  (below). On Windows WinHTTP answers pings itself; whether with the payload, and how its answer fits around a
+  message being sent, is not documented and not yet checked there (docs/unknowns.md).
+- **Holding back.** At most 4 MiB that arrived and the plugin has not read waits per connection. Then the client stops
+  reading from the network until `ws_recv` makes room, so a server that sends faster than the plugin reads is held
+  back by TCP itself; nothing is dropped.
+- **Threads.** Each connection runs on a thread of its own (three on Windows), so every call returns at once; the
+  calls themselves are for the client's thread, as all host functions. The first `ws_open` of a session loads the
+  system's libcurl, once, unless the updater or the add-on manager already did. Closing never waits, and the
+  connection ends at once, also while it connects, except during a name lookup when the system's libcurl was built
+  with a blocking resolver, and on Windows: there a close while connecting takes effect when the WinHTTP call it
+  lands in times out (the handshake's bounds above), and a message still being sent gets 1 s to finish before the
+  connection is cut (if WinHTTP ends the call when its handle is closed; docs/unknowns.md). `ws_close` returns at
+  once all the same, and the handle is free. At exit the client waits at most 1.5 s for connections still ending,
+  and leaves the rest behind.
+- **Where it is unavailable.** On Linux and macOS the system's libcurl must be 8.14.0 or later and list `ws` and
+  `wss` among its protocols (`curl --version`): 8.11 corrupts a large message under load, and 8.14.0 is the first
+  that lets the client answer pings itself. Without it `ws_open` returns 0 and the log says why. macOS's own libcurl
+  is older than that today. On Windows the connections use WinHTTP's WebSocket calls (Windows 8 and later). That
+  back end is built with MSVC and clang-cl and its tests run under Wine, but it has not yet run on Windows itself
+  (docs/unknowns.md lists what such a run must show). A build with the CMake option
+  `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off; `ws_open` then returns 0 on Windows.
+- **Rules.** As for TCP: `net` reaches any address, the server's `hailstone.cfg` grants it to the player's plugins only
+  when it says so, and when the plugin loses `net` its connections close and later `ws_*` calls see -1.
+
+Lua scripts (`mq`, `hs`) have no WebSocket calls.
 
 ### Plugin windows (ABI 2)
 

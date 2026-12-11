@@ -145,11 +145,12 @@ windows() {
         # Left out here because they fail only under Wine; this script does not run them, so run them on Windows by
         # hand (docs/ci.md "Builds in containers"): the browser tests (Chromium does not run under Wine), "cancelled
         # ends a transfer stalled..." (Wine's WinHTTP never ends the call), allow_url (Wine's WinHTTP reports another
-        # address to the check).
+        # address to the check), the two WebSocket cases with a ping mid-transfer (Wine's WinHTTP answers a ping with
+        # an empty pong and reads its payload as the next frame, which breaks the connection).
         dc run --rm --no-deps -e EQ_GAME_DIR= \
             -e WINEDLLOVERRIDES="msvcp140,msvcp140_1,msvcp140_2,msvcp140_atomic_wait,msvcp140_codecvt_ids,vcruntime140,vcruntime140_1,concrt140=n,b" \
             windows-x64 wine build-windows-x64/hailstone_tests.exe '-sfe=*browser_host_test*' \
-            '-tce=*stalled?waiting?for?the?answer*,*allow_url?refuses?an?empty*'
+            '-tce=*stalled?waiting?for?the?answer*,*allow_url?refuses?an?empty*,*ping?in?the?middle?of?a?large?upload*,*ping?between?the?fragments*'
     fi
     if [ -n "$targets" ]; then return; fi
     install_tree windows-x64 windows-x64

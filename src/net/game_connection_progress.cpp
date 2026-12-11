@@ -931,7 +931,19 @@ bool GameConnection::container_opens_tradeskill(const ItemSlot& bag_slot, bool c
         u.research_classes = research_class_mask();
         game::ContainerSkill s = game::container_tradeskill(bag->bag_type, bag->classes, bag->deity, bag->races, u);
         if (s.message) system(s.message, {}, 0xd);
-        return s.skill >= 0 && s.skill != 0xff && skill_value(static_cast<std::uint32_t>(s.skill)) > 0;
+        if (s.skill < 0 || s.skill == 0xff) return false;
+        const auto skill = static_cast<std::uint32_t>(s.skill);
+        const auto trained = skill_value(skill);
+        // Keep trained skills granted by a server even when the stock skill caps lack them.
+        if (trained != 0) return trained > 0;
+        if (!tables_ || tables_->skill_caps.empty()) return false;
+
+        bool has_skill = false;
+        with_character([&](game::mechanics::Character& character) {
+            game::mechanics::Character with_caps(character.sheet(), *tables_, character.spells());
+            has_skill = with_caps.adjusted_skill(skill) > 0;
+        });
+        return has_skill;
     });
 }
 

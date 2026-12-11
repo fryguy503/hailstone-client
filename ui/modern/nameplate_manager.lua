@@ -18,6 +18,7 @@ local librarySources = {"Preset", "Draft", "Saved"}
 local collections = {"Presets", "My profiles"}
 local scopes = {"All plate settings", "Appearance only", "One type's appearance"}
 local scenarios = {
+  {"standard", "Long names", "Full names and guild tags with matching health bars"},
   {"vanguard", "Enemy health", "Current target, relative difficulty and low health"},
   {"beacon", "Party status", "Group health and known mana"},
   {"blackglass", "Boss threat", "Known aggro, health and observed casts"},
@@ -52,7 +53,8 @@ for _, unit in ipairs(Config.units) do
 end
 
 local valueLabels = {
-  classic = "Classic", clock = "Boss Clock", lifeline = "Lifeline", warder = "Warder Badge", trails = "Trail Signs",
+  classic = "Classic", classic_health = "Classic + Health", clock = "Boss Clock", lifeline = "Lifeline",
+  warder = "Warder Badge", trails = "Trail Signs",
   vanguard = "Iron Vanguard", beacon = "Beacon", blackglass = "Blackglass",
   minimal = "Minimal", solid = "Solid", bevel = "Bevel", glass = "Glass", runic = "Runic",
   flat = "Flat", gradient = "Gradient", gloss = "Gloss", segments = "Segments",
@@ -834,6 +836,14 @@ local function draw(s)
   if not standard then
     if width >= 630 * s then ui.SameLine(math.max(1, width - 190 * s)) end
     field("enabled")
+  end
+  local fullNames = API.settings.Option("plate_full_names")
+  if fullNames ~= nil then
+    local checked, changed = ui.Checkbox("Show full names##plate_full_names", fullNames ~= 0)
+    if changed then API.settings.SetOption("plate_full_names", checked and 1 or 0) end
+    if ui.IsItemHovered(ui.HoveredFlags.DelayShort) then
+      ui.SetTooltip("Shows the full caption and guild or owner line across all custom layouts. Plates widen to fit.")
+    end
   end
   ui.Separator()
   local _, room = ui.GetContentRegionAvail()

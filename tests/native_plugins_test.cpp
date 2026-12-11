@@ -24,11 +24,13 @@
 #include "mq/lua_mq.h"
 #include "mq/parse.h"
 #include "platform/tcp_socket.h"
+#include "platform/websocket.h"
 #include "plugin/native_nameplates.h"
 #include "plugin/native_plugins.h"
 #include "plugin/policy.h"
 #include "mq_test_world.h"
 #include "plugin_consent_helper.h"
+#include "ws_test_server.h"
 #include "app/addon_requirements.h"
 #include "app/spell_ui.h"
 #include "app/web_service.h"
@@ -256,8 +258,14 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, register_class) == 1056 &&
                offsetof(PluginHostApi, hosted_addon_status) == 1064 &&
                offsetof(PluginHostApi, hosted_addon_running) == 1072 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1080 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1088));
+               offsetof(PluginHostApi, ws_open) == 1080 &&
+               offsetof(PluginHostApi, ws_state) == 1088 &&
+               offsetof(PluginHostApi, ws_send) == 1096 &&
+               offsetof(PluginHostApi, ws_recv) == 1104 &&
+               offsetof(PluginHostApi, ws_close) == 1112 &&
+               offsetof(PluginHostApi, ws_error) == 1120 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1128 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1136));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -1969,6 +1977,157 @@ TEST_CASE("native plugins: a connection opened with 'net' closes when the policy
     CHECK(h.printed_line("[Probe] tcp send -1 state -1"));
     h.run("/probetcp " + std::to_string(listener.local_endpoint()->port));
     CHECK(h.printed_line("[Probe] tcp open 0"));
+}
+
+namespace {
+
+// Polls `ready` for up to 30 seconds; this only bounds a broken run.
+template <typename F> bool ws_eventually(F&& ready) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now() < until) {
+        if (ready()) return true;
+        std::this_thread::yield();
+    }
+    return ready();
+}
+
+bool ws_unsupported() {
+    std::string why;
+    if (platform::websocket_available(&why)) return false;
+    MESSAGE("no WebSocket support on this system, the connection is not checked: " << why);
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("native plugins: ws_open needs 'net'; a connection carries binary data both ways") {
+    {
+        Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+        h.approve(plugin::kCapAll & ~plugin::kCapNet);
+        REQUIRE(h.plugins->load("HostProbe"));
+        h.run("/probews ws://127.0.0.1:1/");
+        CHECK(h.printed_line("[Probe] ws open 0"));
+        h.run("/probewssend 1");
+        CHECK(h.printed_line("[Probe] ws send -1 state -1"));
+    }
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probews http://127.0.0.1:1/");
+    CHECK(h.printed_line("[Probe] ws open 0")); // not a ws:// address
+    if (ws_unsupported()) return;
+    ws_test::Server server;
+    std::string error;
+    REQUIRE(server.listen(error));
+    h.run("/probews " + server.url());
+    REQUIRE(h.printed_line("[Probe] ws open 1"));
+    REQUIRE(ws_eventually([&] {
+        server.pump();
+        h.run("/probewsstate 1");
+        return h.printed_line("[Probe] ws state 1");
+    }));
+    h.run("/probewsnull 1"); // a null pointer sends nothing
+    CHECK(h.printed_line("[Probe] ws null send 0"));
+    h.run("/probewssend 1");
+    CHECK(h.printed_line("[Probe] ws send 5 state 1"));
+    server.send_binary("world");
+    REQUIRE(ws_eventually([&] {
+        server.pump();
+        h.run("/probewsrecv 1");
+        return h.printed_line("[Probe] ws recv 5 'world'");
+    }));
+    REQUIRE(ws_eventually([&] {
+        server.pump();
+        return server.binary.size() >= 5;
+    }));
+    // Exactly one message: the null send added none.
+    CHECK(std::string(reinterpret_cast<const char*>(server.binary.data()), server.binary.size()) == "hello");
+    CHECK(server.binary_messages == 1);
+    CHECK_FALSE(server.header("origin"));
+    // The peer's close: state -1, and ws_error says its code.
+    server.send_close(1000, "");
+    REQUIRE(ws_eventually([&] {
+        server.pump();
+        h.run("/probewsrecv 1");
+        return h.printed_line("[Probe] ws recv -1 ''");
+    }));
+    h.run("/probewserror 1");
+    CHECK(h.printed_line("[Probe] ws error 44 'the server closed the connection (code 1000)'"));
+}
+
+TEST_CASE("native plugins: at most HAILSTONE_WS_MAX connections at once; closing one makes room") {
+    if (ws_unsupported()) return;
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    // Accepted by the system but never answered: they stay connecting.
+    platform::TcpListener listener;
+    std::string error;
+    REQUIRE(listener.listen(platform::Endpoint::v4(127, 0, 0, 1, 0), error));
+    const std::string url = "ws://127.0.0.1:" + std::to_string(listener.local_endpoint()->port) + "/";
+    for (int i = 1; i <= HAILSTONE_WS_MAX; ++i) {
+        h.run("/probews " + url);
+        CHECK(h.printed_line("[Probe] ws open " + std::to_string(i)));
+    }
+    h.printed.clear();
+    h.run("/probews " + url);
+    CHECK(h.printed_line("[Probe] ws open 0"));
+    h.run("/probewsclose 2"); // closing while connecting
+    CHECK(h.printed_line("[Probe] ws closed, state -1"));
+    h.run("/probews " + url);
+    CHECK(h.printed_line("[Probe] ws open " + std::to_string(HAILSTONE_WS_MAX + 1)));
+}
+
+TEST_CASE("native plugins: unloading a plugin and taking 'net' away close its WebSocket connections") {
+    if (ws_unsupported()) return;
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    ws_test::Server server;
+    std::string error;
+    REQUIRE(server.listen(error));
+    h.run("/probews " + server.url());
+    REQUIRE(h.printed_line("[Probe] ws open 1"));
+    // Open on the client's side, not only answered on the server's: a close before the client has read the 101 ends
+    // the connect, and nobody is owed a close frame.
+    REQUIRE(ws_eventually([&] {
+        server.pump();
+        h.run("/probewsstate 1");
+        return h.printed_line("[Probe] ws state 1");
+    }));
+    // Everything but 'net': it stays loaded, and its connection is closed (cleanly: the server sees 1000).
+    h.approve(plugin::kCapAll & ~plugin::kCapNet);
+    h.plugins->policy_changed({"*"});
+    REQUIRE(h.plugins->loaded("HostProbe"));
+    h.run("/probewssend 1");
+    CHECK(h.printed_line("[Probe] ws send -1 state -1"));
+    REQUIRE(ws_eventually([&] {
+        server.pump();
+        return server.close_code != -1;
+    }));
+    CHECK(server.close_code == 1000);
+
+    // Unloaded with a connection open.
+    h.approve(plugin::kCapAll);
+    h.plugins->policy_changed({"*"});
+    REQUIRE(h.plugins->loaded("HostProbe"));
+    ws_test::Server second;
+    REQUIRE(second.listen(error));
+    h.printed.clear();
+    h.run("/probews " + second.url());
+    REQUIRE(h.printed_line("[Probe] ws open 2"));
+    REQUIRE(ws_eventually([&] {
+        second.pump();
+        h.run("/probewsstate 2");
+        return h.printed_line("[Probe] ws state 1"); // printed was cleared above: this is handle 2's
+    }));
+    REQUIRE(h.plugins->unload("HostProbe"));
+    REQUIRE(ws_eventually([&] {
+        second.pump();
+        return second.close_code != -1;
+    }));
+    CHECK(second.close_code == 1000);
+    CHECK(platform::websocket_wait_stopped(std::chrono::seconds(5)));
 }
 
 TEST_CASE("native plugins: has_plugin knows a plugin on disk or loaded, in any case") {

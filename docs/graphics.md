@@ -2695,6 +2695,7 @@ Set the text style in Modern under **EQ → UI Managers → Nameplate Manager �
 | `plate_edge` | `display.plate_edge` | 0 | 0 drop shadow one pixel down and right, 1 dark outline all round, 2 none. |
 | `plate_far_scale` | `display.plate_far_scale` | 100 | A name's size at the plates' range (250 units), in %, 25 to 100. |
 | `plate_tag_scale` | `display.plate_tag_scale` | 100 | The lines under the name (a guild, an NPC's owner line) in % of the name's size, 50 to 100. |
+| `plate_full_names` | `display.plate_full_names` | 0 | Widen built-in custom nameplates to display the complete name and its guild or owner line. |
 
 - `plate_font_size`: the names get a font of their own in the atlas at this size, so a large name is not an enlarged
   small one.

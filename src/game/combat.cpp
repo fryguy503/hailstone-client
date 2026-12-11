@@ -11,6 +11,7 @@
 #include "game/appearance.h"
 #include "game/coords.h"
 #include "game/mechanics/anim_select.h"
+#include "game/sine_table.h"
 
 namespace hailstone::game {
 
@@ -408,6 +409,14 @@ bool hit_landed(const HitAnimInput& in) {
     if (!in.target_alive || in.damage <= 0) return false; // @0x5311ee: Type 2 and above return; 0 < the landed damage
     if (in.type == 231) return in.spell_detrimental;      // @0x530ddb: set only for a detrimental spell
     return true;
+}
+
+std::optional<glm::vec3> melee_push(std::uint8_t type, std::int32_t damage, float force, float heading, float pitch,
+                                    std::uint8_t victim_stand_state) {
+    if (type >= 231 || damage <= 0) return std::nullopt;                      // the melee branch, a landed hit
+    if (victim_stand_state == 115 || victim_stand_state == 120) return std::nullopt; // ReportSuccessfulHit: force 0
+    if (force == 0.0f || !std::isfinite(force) || !std::isfinite(heading) || !std::isfinite(pitch)) return std::nullopt;
+    return glm::vec3(cmath_cos(heading) * force, cmath_sin(heading) * force, cmath_sin(pitch) * force);
 }
 
 EnvHit environment_hit(const EqStrings& strings, const EnvHitInput& in) {

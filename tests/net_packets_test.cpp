@@ -32,6 +32,12 @@ std::uint32_t u32_at(const AppPacket& p, std::size_t i) {
     return r.le<std::uint32_t>();
 }
 
+std::uint16_t u16_at(const AppPacket& p, std::size_t i) {
+    ByteReader r(p.data);
+    r.seek(i);
+    return r.le<std::uint16_t>();
+}
+
 float f32_at(const AppPacket& p, std::size_t i) {
     ByteReader r(p.data);
     r.seek(i);
@@ -128,10 +134,68 @@ TEST_CASE("OP_SendLoginInfo is 464 bytes with account\\0key and the zoning flag 
     CHECK(byte_at(p, 188) == 0);
     CHECK(decode_login_info(p)->custom_files_key == "key1");
     // A key as long as the field keeps its last byte a NUL.
+    // A key as long as its 64 bytes keeps the last a NUL, so a stock world's C-string read stops before the hello.
     li.custom_files_key = std::string(130, 'F');
     p = encode(li);
-    CHECK(byte_at(p, 64 + 123) == 0);
-    CHECK(decode_login_info(p)->custom_files_key == std::string(123, 'F'));
+    CHECK(byte_at(p, 127) == 0);
+    CHECK(decode_login_info(p)->custom_files_key == std::string(63, 'F'));
+    CHECK_FALSE(decode_login_info(p)->hello);
+}
+
+TEST_CASE("OP_SendLoginInfo carries the Hailstone hello at 128, after the custom-files key") {
+    LoginInfo li{"12345", "ABCDEFGHIJ", false, "key1"};
+    li.hello = ClientHello{.caps = 0x5, .content_version = 42, .build = std::string(40, 'B')};
+    AppPacket p = encode(li);
+    REQUIRE(p.data.size() == 464);
+    CHECK(u32_at(p, 128) == 0x4b485348);
+    CHECK(std::memcmp(p.data.data() + 128, "HSHK", 4) == 0);
+    CHECK(u16_at(p, 132) == kHailstoneProtocolVersion);
+    CHECK(u16_at(p, 134) == 0);
+    CHECK(u32_at(p, 136) == 0x5);
+    CHECK(u32_at(p, 140) == 42);
+    CHECK(byte_at(p, 144) == 'B');
+    CHECK(byte_at(p, 144 + 31) == 0); // the build keeps its last byte a NUL
+    CHECK(byte_at(p, 176) == 0);
+    CHECK(byte_at(p, 188) == 0);
+    CHECK(byte_at(p, 192) == 0xcc);
+    auto d = decode_login_info(p);
+    REQUIRE(d);
+    CHECK(d->custom_files_key == "key1");
+    REQUIRE(d->hello);
+    CHECK(d->hello->protocol == kHailstoneProtocolVersion);
+    CHECK(d->hello->caps == 0x5);
+    CHECK(d->hello->content_version == 42);
+    CHECK(d->hello->build == std::string(31, 'B'));
+    // A stock client's zeros, or protocol 0, are no hello.
+    p.data[132] = std::byte{0};
+    CHECK_FALSE(decode_login_info(p)->hello);
+}
+
+TEST_CASE("OP_HailstoneHandshake: magic, the server's protocol, the oldest client it accepts, capabilities") {
+    AppPacket p = encode(ServerHello{.protocol = 3, .min_client_protocol = 2, .caps = 0x10});
+    CHECK(p.opcode == 0x143f);
+    REQUIRE(p.data.size() == 12);
+    CHECK(u32_at(p, 0) == 0x4b485348);
+    auto d = decode_server_hello(p);
+    REQUIRE(d);
+    CHECK(d->protocol == 3);
+    CHECK(d->min_client_protocol == 2);
+    CHECK(d->caps == 0x10);
+    // Later versions append; a reader ignores what it does not know.
+    p.data.resize(20, std::byte{0x7f});
+    CHECK(decode_server_hello(p));
+    AppPacket bad = p;
+    bad.data[0] = std::byte{0};
+    CHECK_FALSE(decode_server_hello(bad)); // magic
+    bad = p;
+    bad.data[4] = bad.data[5] = std::byte{0};
+    CHECK_FALSE(decode_server_hello(bad)); // protocol 0
+    bad = p;
+    bad.data.resize(11);
+    CHECK_FALSE(decode_server_hello(bad)); // short
+    bad = p;
+    bad.opcode = 0x1433;
+    CHECK_FALSE(decode_server_hello(bad));
 }
 
 TEST_CASE("OP_SendLoginInfo: a key that does not fit keeps the field's last NUL") {

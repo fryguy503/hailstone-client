@@ -78,6 +78,10 @@ struct NameplateCanvasCandidate {
     float x = 0, y = 0, depth = 0, native_scale = 1;
     CanvasSpawn spawn;
     CanvasContext context;
+    // The client's regular caption styling, for its built-in Classic + Health layout.
+    std::optional<std::uint32_t> standard_color;
+    bool standard_highlight = false;
+    float standard_tag_scale = 1;
 };
 struct NameplateCanvasFrame {
     std::uint64_t serial = 0;

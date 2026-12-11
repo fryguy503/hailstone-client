@@ -150,6 +150,7 @@ add_library(hailstone_engine STATIC
   src/plugin/consent.cpp
   src/plugin/policy.cpp
   src/plugin/command_policy.cpp
+  src/net/handshake_packets.cpp
   src/net/settings_packets.cpp
   src/net/server_management_packets.cpp
   src/net/quest_npc_packets.cpp
@@ -483,6 +484,8 @@ add_library(hailstone_engine STATIC
   src/platform/folder_dialog.cpp
   src/platform/open_folder_dialog.cpp
   src/platform/http_get.cpp
+  src/platform/curl_dl.cpp
+  src/platform/websocket.cpp
   src/platform/credentials.cpp
   src/platform/child_processes.cpp
   src/platform/helper_process.cpp
@@ -918,11 +921,14 @@ set(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with popup slots after spell ID services")
 set(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of released Windows x64 Bastion plugins with popup slots after UI refresh")
+set(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256 "" CACHE STRING
+    "SHA-256 digests of Windows x64 Bastion plugins with popup slots after hosted add-on services")
 set(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with the earlier world placement API")
 foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
-                                 HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+                                 HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256
+                                 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
   if("${${legacy_sdk_option}}" STREQUAL "")
     continue()
   endif()
@@ -937,6 +943,12 @@ foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTON
   set_property(SOURCE src/plugin/native_plugins.cpp APPEND PROPERTY COMPILE_DEFINITIONS
                ${legacy_sdk_option}="${legacy_sdk_digests}")
 endforeach()
+# The plugins' WebSocket connections on Windows (platform/websocket.cpp's WinHTTP back end). Built with MSVC and
+# clang-cl and its tests run under Wine, but not yet run on Windows itself (docs/unknowns.md). Off, ws_open returns 0
+# on Windows: a way out if it misbehaves there. Compiled either way.
+option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end; not yet run on Windows itself)" ON)
+set_property(SOURCE src/platform/websocket.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             HAILSTONE_WINHTTP_WEBSOCKET=$<BOOL:${HAILSTONE_WINHTTP_WEBSOCKET}>)
 set(HAILSTONE_UPDATE_KEY_DEFAULT "")
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/update-key.pub)
   file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/update-key.pub HAILSTONE_UPDATE_KEY_DEFAULT REGEX "^[0-9a-fA-F]+$" LIMIT_COUNT 1)
@@ -1464,6 +1476,7 @@ if(HAILSTONE_BUILD_TESTS)
     ${HAILSTONE_TRIUNE_LOGIC}
     tests/tcp_socket_test.cpp
     tests/plugin_tcp_test.cpp
+    tests/websocket_test.cpp
     tests/merchant_buy_test.cpp
     tests/npc_interaction_distance_test.cpp
     tests/player_trade_distance_test.cpp

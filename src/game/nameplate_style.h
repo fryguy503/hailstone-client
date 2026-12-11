@@ -27,16 +27,17 @@ struct PlateStyle {
     PlateEdge edge = PlateEdge::Shadow;
     int far_scale = kPlateFarScaleMax;     // a name at the plates' range is drawn at this % of its size; 100: no shrink
     int tag_scale = kPlateTagScaleMax;     // the lines under the name (guild, owner) at this % of the name's size
+    bool full_names = false;              // let custom nameplates grow to fit the name
 };
 
 // hailstone.ini display.plate_font_face, display.plate_font_size, display.plate_font_bold, display.plate_edge,
-// display.plate_far_scale, display.plate_tag_scale; a value out of range is brought into it.
+// display.plate_far_scale, display.plate_tag_scale, display.plate_full_names.
 PlateStyle load_plate_style(const Config& config);
 void store_plate_style(const PlateStyle& style, Config& config);
 
 // The numeric options (hs.Option / hs.SetOption): plate_font_size, plate_font_bold, plate_edge, plate_far_scale,
-// plate_tag_scale. nullopt / false for another name; a value set out of range is clamped. The face is the client's
-// (its list of families is the system's).
+// plate_tag_scale, plate_full_names. nullopt / false for another name; a value set out of range is clamped.
+// The face is the client's (its list of families is the system's).
 std::optional<int> plate_style_option(const PlateStyle& style, std::string_view name);
 bool set_plate_style_option(PlateStyle& style, std::string_view name, int value);
 

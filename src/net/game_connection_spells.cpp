@@ -1088,6 +1088,22 @@ void GameConnection::make_me_visible(bool appearance) {
     }
 }
 
+void GameConnection::melee_hit_ends_hiding() {
+    // PlayerZoneClient::IWasHit @0x5a07b0, a melee hit: the spawn's hide flag (+0x3b8), its HideMode
+    // (SetHideMode(0), +0x338) and Sneak (+0x264) go to 0, a player's PcBase sneak and hide flags too, then the
+    // first SPA 12, 28, 29, 314, 315 and 316 effects are removed (RemovePCAffectex). Unlike MakeMeVisible, it sends
+    // no appearance and no OP_Hide and prints nothing; only the removals tell the server (remove_own_effect).
+    if (!in_zone_before_exit()) return;
+    invis_state_ = 0;
+    if (auto player = world_.spawns.find(world_.player_id); player != world_.spawns.end()) player->second.invis_rank = 0;
+    if (hidden_) visibility_cleared_.hide = true;
+    if (sneaking_) visibility_cleared_.sneak = true;
+    hidden_ = sneaking_ = false;
+    if (!spell_table_) return;
+    for (std::int32_t spa : {12, 28, 29, 314, 315, 316})
+        if (int slot = own_effect_with(spa); slot >= 0) remove_own_effect(slot);
+}
+
 void GameConnection::stop_cast() {
     if (!in_zone_before_exit()) return;
     // Cmd_stopcast @0x4e8970: non-bards ask the server and wait for its OP_ManaChange.

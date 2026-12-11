@@ -76,7 +76,7 @@ Each function below names the capability it needs. docs/plugins.md "Capabilities
 | 0x100 | `packets` | `on_packet`, `send_packet`, `OnPacket` |
 | 0x200 | `extend` | hooks, `set_flag`, `set_*` server knowledge |
 | 0x400 | `login` | running before the zone-in |
-| 0x800 | `net` | `tcp_*` |
+| 0x800 | `net` | `tcp_*`, `ws_*` |
 | 0x1000 | `web` | `mq.web`, `hs.Web*`, `web_*`, `/url`, `/www` |
 
 The C names are `HAILSTONE_CAP_READ` ... `HAILSTONE_CAP_WEB`. A script asks for the bits it needs in its add-on
@@ -1882,6 +1882,7 @@ or -1 and say so in the chat window. Only call these on the client's thread, fro
 | `add_option(name, label, min, max, get, set, user)` | `ui` | an option in the Options window |
 | `add_menu(label, command)` | `ui` | an entry in the EQ menu's Plugins submenu |
 | `tcp_open(address, port)`, `tcp_state`, `tcp_send`, `tcp_recv`, `tcp_error`, `tcp_close` | `net` | the plugin's own TCP connections (docs/plugins.md "Connections (ABI 2)") |
+| `ws_open(url)`, `ws_state`, `ws_send`, `ws_recv`, `ws_error`, `ws_close` | `net` | the plugin's own WebSocket connections, `ws://` and `wss://`, binary messages (docs/plugins.md "WebSocket connections"; on Windows through WinHTTP, not yet run on Windows itself). Added later in ABI 4: test `HAILSTONE_HOST_HAS(host, ws_open)` first |
 | `web_open(url, w, h)`, `web_navigate`, `web_nav`, `web_close`, `web_eval`, `web_post`, `web_text`, `web_message`, `web_state`, `web_view` | `web` | browser tabs (docs/plugins.md "Web pages") |
 | `use_ability(kind, name)`, `ability_state(kind, name, remaining_ms, reuse_ms)`, `get_ability_data_bulk(out, size)` | `actions` (the other two `read`) | use an Ability Book entry (as its row or hot button), its readiness, every entry at once. Added later in ABI 3: test `HAILSTONE_HOST_HAS` first |
 | `select_raid_member(spawn_id, incarnation)`, `raid_action(name, action, group)` | `read` and `target` / `actions` | targets a raid member; asks the server to move one, as the raid leader does. Added later in ABI 3 |
@@ -1991,6 +1992,7 @@ so a plugin built against an older SDK keeps working. Names are copied in, cut t
 | `HAILSTONE_VITAL_*` | `MAX_HP` 0x01, `CUR_HP` 0x02, `MAX_MANA` 0x04, `CUR_MANA` 0x08, `MAX_ENDURANCE` 0x10, `CUR_ENDURANCE` 0x20 |
 | `HAILSTONE_SLOT_CURSOR` | 33 |
 | `HAILSTONE_TCP_MAX` | 8 |
+| `HAILSTONE_WS_MAX`, `HAILSTONE_WS_SEND_MAX` | 4; 16777216 (16 MiB) |
 | `HS_BULK_RAID_*` | `LEADER` 0x001, `GROUP_LEADER` 0x002, `MAIN_ASSIST` 0x004, `MARKER` 0x008 (the member holds the raid Marker role), `WAYPOINTER` 0x010, `LOOTER` 0x020, `PRESENT` 0x080, `ME` 0x100; 0x040 is reserved (no offline flag is kept) |
 
 docs/plugins.md "Server extensions (ABI 2)" explains what each flag does. "The names up to 0.6" there covers the old

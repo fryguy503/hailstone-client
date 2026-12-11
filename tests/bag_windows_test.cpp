@@ -5,6 +5,8 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,6 +18,7 @@
 #include "game/spells.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
+#include "net/ability_packets.h"
 #include "net/item_packets.h"
 
 using namespace hailstone;
@@ -140,6 +143,48 @@ TEST_CASE("bag windows: each bag slot has its own window, whatever else opens or
     // No other names: the old pool's, past a family's end, or with a leading zero.
     for (const char* name : {"Bag1", "Pack0", "Pack11", "Pack03", "BankPack25", "SharedBankPack3", "pack3"})
         CHECK(lua(std::string("return hs.BagInfo('") + name + "')") == "nil");
+}
+
+TEST_CASE("bag windows: a mixing bowl opens the recipe window at zero Baking") {
+    constexpr std::uint32_t baking = 60;
+    constexpr std::uint32_t alchemy = 59;
+    ImGuiScope imgui;
+    MockConfig config = MockConfig::standard();
+    config.characters[0].level = 1;
+    config.characters[0].inventory.push_back(bag(1001, "Mixing Bowl", 23, "0000000000000011", 14));
+    config.characters[0].inventory.push_back(bag(1002, "Medicine Bag", 24, "0000000000000012", 9));
+    Rig rig(std::move(config));
+    // Baking is available to this warrior at level 1. The fixture gives no Alchemy cap.
+    std::filesystem::create_directories(rig.dir.path() / "Resources");
+    std::ofstream(rig.dir.path() / "Resources/SkillCaps.txt") << "1^60^1^5^0\n1^60^100^250^0\n";
+    rig.game.rescan();
+    rig.conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    Lua lua(conn);
+
+    conn.receive_zone_packet_for_test(net::encode_skill_update({baking, 0, 0}));
+    REQUIRE(conn.skill_value(baking) == 0);
+    CHECK(lua("return hs.ClickSlot(23, nil, 'right')") == "true");
+    REQUIRE(conn.tradeskill().open);
+    CHECK(conn.tradeskill().container_id == 1001);
+    CHECK(lua("return hs.WindowShown('Pack1')") == "false");
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::RecipesFavorite) == 1; }));
+    lua("hs.ShowWindow('TradeskillWnd', false)");
+    REQUIRE_FALSE(conn.tradeskill().open);
+
+    conn.receive_zone_packet_for_test(net::encode_skill_update({baking, 1, 0}));
+    REQUIRE(conn.skill_value(baking) == 1);
+    CHECK(lua("return hs.ClickSlot(23, nil, 'right')") == "true");
+    REQUIRE(conn.tradeskill().open);
+    CHECK(conn.tradeskill().container_id == 1001);
+    lua("hs.ShowWindow('TradeskillWnd', false)");
+    REQUIRE_FALSE(conn.tradeskill().open);
+
+    conn.receive_zone_packet_for_test(net::encode_skill_update({alchemy, 0, 0}));
+    CHECK(lua("return hs.ClickSlot(24, nil, 'right')") == "true");
+    CHECK_FALSE(conn.tradeskill().open);
+    CHECK(lua("return hs.WindowShown('Pack2')") == "true");
 }
 
 TEST_CASE("bag windows: a bag swapped into an open bag's slot closes its window and tradeskill window") {

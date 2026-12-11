@@ -37,7 +37,7 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
     plugin::UiBridge bridge;
     std::map<std::string_view, int> settings{
         {"show_invis_undead", 0}, {"plate_font_face", 0}, {"plate_font_size", 15}, {"plate_font_bold", 0},
-        {"plate_edge", 0}, {"plate_far_scale", 100}, {"plate_tag_scale", 100},
+        {"plate_edge", 0}, {"plate_far_scale", 100}, {"plate_tag_scale", 100}, {"plate_full_names", 0},
         {"pet_owner_names", 0}, {"pc_names", 1}, {"own_name", 0}, {"npc_names", 1}, {"con_name_colour", 1},
         {"target_plate_highlight", 1}, {"target_plate_through_walls", 0}, {"plate_overlap_fade", 1},
     };
@@ -179,6 +179,8 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
     };
     frame();
     const auto draft_revision = host.nameplate_settings.revision();
+    click("plate_full_names");
+    CHECK(settings.at("plate_full_names") == 1);
     click("Standard Names");
     run(R"lua(
         assert(widgets.show_invis_undead and widgets.plate_font_bold)
@@ -191,6 +193,8 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
         assert(ranges["##plate_far_scale"][1] == 25 and ranges["##plate_far_scale"][2] == 100)
         assert(ranges["##plate_tag_scale"][1] == 50 and ranges["##plate_tag_scale"][2] == 100)
     )lua");
+    click("plate_full_names");
+    CHECK(settings.at("plate_full_names") == 0);
     click("show_invis_undead");
     CHECK(settings.at("show_invis_undead") == 1);
     click("plate_font_bold");
@@ -235,7 +239,18 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
         assert(c.DEFAULT_PRESET == 'Classic' and c.presets[1] == c.DEFAULT_PRESET)
         local classic = c.preset(c.DEFAULT_PRESET)
         assert(classic.enabled and classic.plate_layout == 'classic' and classic.frame_style == 'solid')
-        assert(#c.presets == 14 and #c.new_presets == 12)
+        assert(#c.presets == 14 and #c.new_presets == 13)
+        assert(c.new_presets[1] == 'Classic + Health')
+        assert(c.preview_scenario['Classic + Health'] == 'standard')
+        local classicHealth = c.preset('Classic + Health')
+        assert(classicHealth.enabled and classicHealth.plate_layout == 'classic_health' and classicHealth.show_health)
+        assert(not classicHealth.short_names and classicHealth.stock_marks and classicHealth.health_text == 'none')
+        assert(classicHealth.resource == 'off' and not classicHealth.show_cast)
+        classicHealth.npc_override, classicHealth.npc_plate_layout = true, classicHealth.plate_layout
+        assert(plates.SaveProfile('Classic Health NPC', c.export(classicHealth)))
+        local healthProfile = assert(c.import(plates.Profiles()['Classic Health NPC']))
+        assert(healthProfile.npc_override and healthProfile.npc_plate_layout == 'classic_health')
+        assert(plates.DeleteProfile('Classic Health NPC'))
         local iron = c.preset('Iron Vanguard')
         assert(iron.npc_override and iron.npc_plate_layout == 'vanguard' and iron.plate_layout == 'classic')
         assert(iron.con_name_color and iron.low_health == 30 and not iron.npc_cast)
@@ -265,7 +280,7 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
     api.show("NameplateManagerWindow", false);
     frame();
     lua.set_setting("test.nameplateManager.view", "presets");
-    lua.set_setting("test.nameplateManager.preset", "Spellwatch");
+    lua.set_setting("test.nameplateManager.preset", "Classic + Health");
     api.show("NameplateManagerWindow", true);
     for (int i = 0; i < 5; ++i) frame();
     const auto& children = manager->DC.ChildWindows;

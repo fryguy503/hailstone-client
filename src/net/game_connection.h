@@ -468,6 +468,9 @@ public:
     // The camp countdown is still in the zone. Actions that can run while seated stop when logout starts.
     bool in_zone_before_exit() const { return in_zone() && zone_exit_ == ZoneExit::None; }
     const std::string& error() const { return error_; }
+    // The world's answer to the Hailstone handshake (net/handshake_packets.h) on this login; nullopt from a stock EQEmu
+    // world, which never sends one.
+    const std::optional<ServerHello>& server_hello() const { return server_hello_; }
     // Where a finished camp goes (the camp kind at 0xdd2664: 0 character select, 1 the desktop, 2 the server list), once the
     // zone has dropped the link after OP_Logout (state Disconnected, error "Camped out."); nullopt otherwise.
     std::optional<std::uint32_t> camped_out() const { return camped_out_; }
@@ -675,8 +678,8 @@ public:
     // (game/sound_rules.h container_sound). The windows and the bag keys call it; nothing is sent.
     // `in_bank`: the bag sits in a bank slot (Hailstone: its opening has its own volume).
     void container_sound(std::uint32_t bag_type, bool open, bool in_bank = false);
-    // What spells landing on the player changed that the movement owns
-    // (EQ_Character::HitBySpell, game/hit_landing.h): taken once a frame.
+    // What spells landing on the player (EQ_Character::HitBySpell, game/hit_landing.h) and melee hits on it
+    // (PlayerZoneClient::IWasHit, game/combat.h melee_push) changed that the movement owns: taken once a frame.
     struct LandingEffects {
         glm::vec3 velocity_change{0.0f}; // units per tick, world axes
         std::optional<float> heading;    // EQ heading units
@@ -3425,6 +3428,7 @@ public:
 private:
     void fail(std::string message);
     void handle_world(const AppPacket& p);
+    void handle_server_hello(const AppPacket& p);
     bool handle_world_admission(const AppPacket& p);
     bool handle_zone_session_control(const AppPacket& p);
     bool handle_petitions(const AppPacket& p);
@@ -3568,6 +3572,8 @@ private:
     // CEverQuest::ReportSuccessfulHit @0x52ee40 for a hit (OP_Damage, or the player's own environmental damage):
     // its chat line, sounds and the target's animation.
     void report_successful_hit(const CombatDamage& d, bool reported);
+    // PlayerZoneClient::IWasHit's melee half on the local player: hiding, sneaking and invisibility end quietly.
+    void melee_hit_ends_hiding();
     void update_doors();
     bool switch_in_reach(const game::Door& door, const game::Spawn* eye, float actor_radius,
                          std::optional<glm::vec3> hit) const;
@@ -4551,7 +4557,7 @@ private:
     game::CameraShake camera_shake_{[] { return std::rand() & game::kCameraShakeRandMax; }};
     bool aa_requested_ = false;
     std::uint32_t aa_buy_all_ = 0; // the rank a client-side "buy all ranks" is waiting on (0: none)
-    mutable std::unique_ptr<game::mechanics::GameTables> tables_; // SkillCaps / BaseData, loaded when first needed
+    mutable std::unique_ptr<game::mechanics::GameTables> tables_; // SkillCaps / BaseData, shared by character rules
     std::int64_t sat_down_ms_ = 0;  // the spawn's +0x374: when the player sat down (0 standing)
     bool was_sitting_ = false;
     std::uint32_t tick_rand_ = 0;   // the buff tick's rand() state
@@ -4687,6 +4693,7 @@ private:
     std::unordered_map<std::string, std::uint8_t> quest_npcs_;
     bool quest_npcs_asked_ = false;
     bool hailstone_script_ = false;   // a zone answered OP_HailstoneSettingsRequest
+    std::optional<ServerHello> server_hello_; // the world's OP_HailstoneHandshake, reset at each world login
     std::optional<int> command_account_status_;
     std::chrono::steady_clock::time_point settings_requested_at_{};
     std::chrono::steady_clock::time_point command_account_status_received_at_{};

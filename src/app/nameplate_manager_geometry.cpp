@@ -51,33 +51,39 @@ public:
         unit_ = std::clamp(style.scale * clamped(actor.native_scale, 0.1f, 4.0f, 1), 0.1f, 4.0f);
         fs_ = std::clamp(clamped(frame.font_size, 4, 256, 14) * unit_ *
                          clamped(style.font_scale, 0.5f, 2, 1), 4.0f, 256.0f);
-        tag_font_ = std::max(4.0f, fs_ * 0.8f);
+        const auto tag_scale = style.layout == "classic_health" ?
+            clamped(actor.standard_tag_scale, 0.5f, 1, 1) : 0.8f;
+        tag_font_ = std::max(4.0f, fs_ * tag_scale);
         bar_font_ = std::max(4.0f, fs_ * 0.72f);
         width_ = std::clamp(style.width, 24.0f, 600.0f) * unit_;
         gap_ = 2 * unit_;
         if (style.frame_style == "runic") ornament_ = 4 * unit_;
         else if (style.frame_style == "bevel" || style.frame_style == "glass") ornament_ = 3 * unit_;
         row_gap_ = gap_ + ornament_ * 2;
-        cast_width_ = style.cast_width > 0 ? std::clamp(style.cast_width, 24.0f, 600.0f) * unit_ : width_;
-        body_width_ = style.cast ? std::max(width_, cast_width_) : width_;
         target_ = actor.context.target && style.show_marker && style.target_style != "none";
-        if (target_ && style.target_style == "chevrons") {
+    }
+
+    std::optional<PlateModel> build();
+
+private:
+    void set_body_width()
+    {
+        cast_width_ = style_.cast_width > 0 ? std::clamp(style_.cast_width, 24.0f, 600.0f) * unit_ : width_;
+        body_width_ = style_.cast ? std::max(width_, cast_width_) : width_;
+        if (target_ && style_.target_style == "chevrons") {
             // Clear the widest bar, including its frame art and stroke fringe.
-            const auto bar_width = style.health || style.resource || !style.cast ? body_width_ : cast_width_;
+            const auto bar_width = style_.health || style_.resource || !style_.cast ? body_width_ : cast_width_;
             auto frame_fringe = 1 + ornament_;
-            if (style.frame_style == "runic") frame_fringe = 1 + 15 * unit_;
-            else if (style.frame_style == "glass") frame_fringe += unit_ / 2;
-            else if (style.frame_style == "bevel") frame_fringe += 0.75f * unit_;
-            else if (style.frame_style == "minimal") frame_fringe = 1 + std::max(0.25f, 2 * unit_);
+            if (style_.frame_style == "runic") frame_fringe = 1 + 15 * unit_;
+            else if (style_.frame_style == "glass") frame_fringe += unit_ / 2;
+            else if (style_.frame_style == "bevel") frame_fringe += 0.75f * unit_;
+            else if (style_.frame_style == "minimal") frame_fringe = 1 + std::max(0.25f, 2 * unit_);
             const auto stroke_fringe = 1 + unit_;
             chevron_tip_ = bar_width / 2 + std::max(5 * unit_, frame_fringe + stroke_fringe + gap_);
             chevron_right_ = chevron_tip_ + 12 * unit_ + stroke_fringe;
         }
     }
 
-    std::optional<PlateModel> build();
-
-private:
     const PlateStyle& style_;
     const game::NameplateCanvasRegistry& registry_;
     FrameDrawing& drawing_;
@@ -109,6 +115,9 @@ private:
     bool image_icon(std::uint32_t spell, Point center, float radius);
     void fill(float x0, float y0, float x1, float y1, std::uint32_t color, float rounding);
     void target_trim(float x0, float y0, float x1, float y1, float rounding);
+    float warder_badge_width(std::string_view stat, float stat_size);
+    float classic_health_width(bool show_name, std::string_view stat, float stat_size);
+    void classic_health(float y, float height, bool show_name, std::string_view stat, float stat_size);
     void headline(float y, float height, bool show_name, std::string_view stat, float stat_size);
     void warder_shell(float y, float height, bool show_name, std::string_view stat, float stat_size);
     void rich_headline(float y, float height, bool show_name, std::string_view stat, float stat_size);
@@ -390,6 +399,48 @@ void Geometry::target_trim(float x0, float y0, float x1, float y1, float roundin
     }
 }
 
+float Geometry::classic_health_width(bool show_name, std::string_view stat, float stat_size)
+{
+    const auto name_width = show_name ? extent(name_, fs_) : 0.0f;
+    const auto stat_width = stat.empty() ? 0.0f : extent(stat, stat_size) + gap_;
+    return std::max(std::clamp(style_.width, 24.0f, 600.0f) * unit_, name_width + stat_width + unit_ + fs_ * 0.9f);
+}
+
+void Geometry::classic_health(float y, float height, bool show_name, std::string_view stat, float stat_size)
+{
+    const auto width = classic_health_width(show_name, stat, stat_size);
+    const auto color = style_.name_color;
+    const auto pad_x = fs_ * 0.45f;
+    const auto pad_y = fs_ * 0.12f;
+    const auto left = -width / 2;
+    const auto content_left = left + pad_x;
+    const auto content_width = width - 2 * pad_x;
+    const auto rail_height = style_.health ? std::clamp(style_.height, 2.0f, 10.0f) * unit_ : 0.0f;
+    const auto rail_y = y + height - pad_y - rail_height;
+    const auto text_middle = (y + pad_y + rail_y - (rail_height > 0 ? gap_ : 0.0f)) / 2;
+    if (target_) {
+        rect(left, y, -left, y + height, 0, fs_ * 0.35f, 0, 150.0f / 255);
+        rect(left, y, -left, y + height, color, fs_ * 0.35f, std::max(1.5f, fs_ * 0.1f));
+    }
+    if (style_.health) {
+        const auto radius = rail_height / 2;
+        rect(content_left, rail_y, -content_left, rail_y + rail_height, color, radius, 0, 0.25f);
+        const auto filled = content_left + content_width * static_cast<float>(style_.health->value / 100);
+        rect(content_left, rail_y, filled, rail_y + rail_height, color, radius);
+    }
+    const auto stat_width = extent(stat, stat_size);
+    if (show_name) {
+        const auto [row, top] = text_height(name_, fs_);
+        const auto available = content_width - (stat.empty() ? 0 : stat_width + gap_);
+        label(name_, content_left, text_middle - row / 2 - top, fs_, available, "center", color, true);
+    }
+    if (!stat.empty()) {
+        const auto [row, top] = text_height(stat, stat_size);
+        label(stat, -content_left - stat_width, text_middle - row / 2 - top, stat_size,
+              stat_width, "right", color, true);
+    }
+}
+
 void Geometry::headline(float y, float height, bool show_name, std::string_view stat, float stat_size)
 {
     const auto left = -width_ / 2;
@@ -440,13 +491,17 @@ void Geometry::headline(float y, float height, bool show_name, std::string_view 
     if (target_ && !clock_name && style_.target_style != "arrow") target_trim(left, y, -left, y + height, radius);
 }
 
+float Geometry::warder_badge_width(std::string_view stat, float stat_size)
+{
+    return std::max(44 * unit_, std::max(extent("PET", tag_font_), extent(stat, stat_size)) + 4 * gap_);
+}
+
 void Geometry::warder_shell(float y, float height, bool show_name, std::string_view stat, float stat_size)
 {
     constexpr std::uint32_t mint = 0x9bdec9;
     constexpr std::uint32_t mint_ink = 0x14332e;
     const auto left = -width_ / 2, right = width_ / 2;
-    const auto badge_width = std::min(width_ * 0.46f, std::max(44 * unit_,
-        std::max(extent("PET", tag_font_), extent(stat, stat_size)) + 4 * gap_));
+    const auto badge_width = std::min(width_ * 0.46f, warder_badge_width(stat, stat_size));
     const auto split = left + badge_width;
     const auto radius = std::min(8 * unit_, badge_width / 2);
     const auto bottom = y + height;
@@ -704,7 +759,8 @@ std::optional<PlateModel> Geometry::build()
     const auto warder = style_.layout == "warder";
     const auto trails = style_.layout == "trails";
     const auto rich = style_.layout == "vanguard" || style_.layout == "beacon" || style_.layout == "blackglass";
-    const auto integrated_health = warder || rich;
+    const auto classic_health_layout = style_.layout == "classic_health";
+    const auto integrated_health = warder || rich || classic_health_layout;
     const auto headline_layout = clock_layout || lifeline || integrated_health || trails;
     auto& subtitle = drawing_.subtitle;
     subtitle = style_.subtitle;
@@ -722,13 +778,46 @@ std::optional<PlateModel> Geometry::build()
     name_ = style_.name;
     const bool show_name = style_.show_name && !name_.empty();
     inside_ = show_name && !headline_layout && style_.name_position == "inside" && style_.health;
+    const auto stat = trails ? std::string_view(style_.head_detail) :
+        style_.health ? std::string_view(style_.health->text) : std::string_view{};
+    const auto stat_size = classic_health_layout ? bar_font_ :
+        std::min(256.0f, fs_ * (lifeline || integrated_health ? 1.2f : 0.85f));
+    const bool show_caption = show_name && !style_.secondary_caption.empty();
+    if (style_.full_names) {
+        if (show_name) {
+            name_.insert(0, style_.name_prefix);
+            name_.append(style_.name_suffix);
+            // The standard caption remains eligible if the canvas cannot hold the complete line.
+            if (name_.size() > game::kCanvasMaxTextBytes) return std::nullopt;
+            auto required = extent(name_, fs_) + unit_;
+            // Allow for the adjacent stat and artwork before sizing the rest of the plate.
+            if (inside_) {
+                required += 2 * gap_;
+                if (!stat.empty()) required += extent(stat, bar_font_) + 2 * gap_;
+            } else if (warder) {
+                required += warder_badge_width(stat, stat_size) + 6 * unit_;
+            } else if (rich) {
+                required += (style_.layout == "beacon" ? 58 : 54) * unit_;
+                if (!stat.empty()) required += extent(stat, stat_size) + 5 * unit_;
+            } else if (headline_layout && !classic_health_layout) {
+                required += 3 * gap_ + (trails ? unit_ : 0);
+                if (!stat.empty()) required += extent(stat, stat_size) + 2 * gap_;
+            }
+            width_ = std::max(width_, required);
+        }
+        if (classic_health_layout)
+            width_ = std::max(width_, classic_health_width(show_name, stat, stat_size));
+        if (show_caption) width_ = std::max(width_, extent(style_.secondary_caption, tag_font_) + unit_);
+        if (width_ >= 4096) return std::nullopt;
+    }
+    set_body_width();
     if (inside_ && !style_.health->text.empty()) {
         reserved_ = std::min(width_ / 2, extent(style_.health->text, bar_font_) + gap_ * 2);
     }
     name_width_ = inside_ ? std::max(0.0f, width_ - reserved_ - gap_ * 2) : width_;
     const Badge* fallback = nullptr;
-    if (show_name && (!style_.name_prefix.empty() || !style_.name_suffix.empty())) {
-        auto decorated = fit(name_, fs_, name_width_, style_.name_prefix, style_.name_suffix);
+    if (!style_.full_names && show_name && (!style_.name_prefix.empty() || !style_.name_suffix.empty())) {
+        const auto decorated = fit(name_, fs_, name_width_, style_.name_prefix, style_.name_suffix);
         if (!decorated.empty()) name_.assign(decorated);
         else if (style_.name_fallback_badge) fallback = &*style_.name_fallback_badge;
     }
@@ -764,7 +853,8 @@ std::optional<PlateModel> Geometry::build()
         return plate_;
     }
 
-    const auto marker = target_ && style_.target_style == "arrow" ? 10 * unit_ : 0.0f;
+    const auto marker = target_ && (classic_health_layout || style_.target_style == "arrow") ?
+        (classic_health_layout ? fs_ * 0.9f : 10 * unit_) : 0.0f;
     auto y = marker;
     const auto rows = [&](float at) {
         auto row = at;
@@ -785,14 +875,15 @@ std::optional<PlateModel> Geometry::build()
         y += height + unit_ + row_gap_;
         return at;
     };
-    const auto stat = trails ? std::string_view(style_.head_detail) :
-        style_.health ? std::string_view(style_.health->text) : std::string_view{};
     const auto show_headline = headline_layout && (show_name || !stat.empty() || (integrated_health && style_.health));
-    const auto stat_size = std::min(256.0f, fs_ * (lifeline || integrated_health ? 1.2f : 0.85f));
     auto head_height = 0.0f;
     if (show_headline) {
         head_height = std::max(text_height(name_, fs_).first, text_height(stat, stat_size).first) + 3 * gap_;
-        if (warder) {
+        if (classic_health_layout) {
+            const auto rail = style_.health ? std::clamp(style_.height, 2.0f, 10.0f) * unit_ + gap_ : 0.0f;
+            head_height = std::max(text_height(name_, fs_).first, text_height(stat, stat_size).first) +
+                fs_ * 0.24f + rail;
+        } else if (warder) {
             auto badge_height = text_height("PET", tag_font_).first + 2 * gap_;
             if (!stat.empty()) badge_height += text_height(stat, stat_size).first + unit_;
             const auto body_height = fs_ + (style_.health ? std::clamp(style_.height, 3.0f, 10.0f) * unit_ : 0) +
@@ -806,9 +897,8 @@ std::optional<PlateModel> Geometry::build()
     if (show_headline) y += head_height + gap_;
     auto name_y = y;
     auto caption_y = y;
-    const auto show_caption = show_name && !style_.secondary_caption.empty();
     auto caption_font = tag_font_;
-    if (show_caption) {
+    if (show_caption && !style_.full_names) {
         const auto caption_width = extent(style_.secondary_caption, caption_font);
         if (caption_width > width_) caption_font = std::clamp(caption_font * width_ / caption_width,
                                                               std::min(8.0f * unit_, tag_font_), tag_font_);
@@ -884,7 +974,14 @@ std::optional<PlateModel> Geometry::build()
         }
     } else if (style_.badge_position == "below" && !badge_layout.empty()) rows(y + row_gap_);
 
-    if (marker > 0) triangle({-3.5f * unit_, unit_}, {3.5f * unit_, unit_}, {0, 7.3f * unit_}, style_.border);
+    if (marker > 0) {
+        if (classic_health_layout) {
+            const auto half = fs_ * 0.4f;
+            triangle({-half, 0}, {half, 0}, {0, half * 1.2f}, style_.name_color);
+        } else {
+            triangle({-3.5f * unit_, unit_}, {3.5f * unit_, unit_}, {0, 7.3f * unit_}, style_.border);
+        }
+    }
     for (const auto& b : badge_layout) {
         const auto& data = *b.data;
         const auto bx = b.x, by = b.y;
@@ -901,7 +998,8 @@ std::optional<PlateModel> Geometry::build()
               std::max(0.0f, bx + b.width - badge_gap - text_x), "left", data.color, false);
     }
     if (show_headline) {
-        if (warder) warder_shell(heading_y, head_height, show_name, stat, stat_size);
+        if (classic_health_layout) classic_health(heading_y, head_height, show_name, stat, stat_size);
+        else if (warder) warder_shell(heading_y, head_height, show_name, stat, stat_size);
         else if (rich) rich_headline(heading_y, head_height, show_name, stat, stat_size);
         else headline(heading_y, head_height, show_name, stat, stat_size);
     }

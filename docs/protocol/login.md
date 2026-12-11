@@ -175,6 +175,23 @@ The `LoginClient` state machine:
 
 The world connection's first packet is OP_SendLoginInfo (0x7a09, 464 bytes): the account id as **decimal text**, `00`, the session key, `00`, …. EQEmu checks the pair with `ClientList::CheckAuth(id, key)`. The login session can be closed once the ticket is in hand.
 
+#### The Hailstone handshake
+
+An extension past RoF2 (`src/net/handshake_packets.h`). Hailstone puts a hello into OP_SendLoginInfo; a world built for Hailstone answers it, and a stock EQEmu world ignores it, so nothing changes there.
+
+| OP_SendLoginInfo bytes | Contents |
+|---|---|
+| 0-63 | account id, `00`, session key, `00` |
+| 64-127 | EQEmu's `World:CustomFilesKey` string, at most 63 characters and a NUL (empty unless set) |
+| 128-175 | the hello: `u32` magic `HSHK`, `u16` protocol (1), `u16` 0, `u32` capability bits, `u32` content version (0 for now), `char[32]` the build (`build_version()`, NUL-terminated) |
+| 188 | 1 while zoning |
+
+The world answers with OP_HailstoneHandshake (**0x143f**, 12 bytes, after OP_PostEnterWorld and before the character list): `u32` magic, `u16` the server's protocol, `u16` the oldest client protocol it accepts, `u32` capability bits. A reader ignores bytes past these. `GameConnection::server_hello()` keeps it for the session; from a stock world it stays empty.
+
+- A server that needs a newer protocol than this build's ends the login with a message saying to update Hailstone.
+- A Hailstone world turns a client without the hello (a stock RoF2 client) away: its character list is one entry whose name says a Hailstone client is required, and world ignores entering, creating or deleting characters.
+- No capability bits are defined yet. A feature one side may lack gets a bit; the protocol version changes only when older messages stop working.
+
 ## Launcher tickets
 
 The playable client accepts a ticket supplied by a launcher:
