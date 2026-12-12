@@ -889,11 +889,11 @@ std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
         const auto start = std::chrono::steady_clock::now();
         const std::string_view human = gender == 1 ? "HUF" : "HUM";
         const auto* rm = game::find_race_model(race, gender);
-        std::string code(rm ? rm->code : human);
+        std::string code(rm ? rm->code : std::string_view{});
         // A live asset folder renamed many models (Kael's frost giants are FSG there, GAM in RoF2): when the
         // client's code has no model, the live racedata.txt's codes for the race are tried, the spawn's gender first
         // (race 233's male GSM has no model in live; its GSN, for both genders, has).
-        if (tables && !library->has_model(code)) {
+        if (tables && (code.empty() || !library->has_model(code))) {
             for (int g : {static_cast<int>(gender), 2, 0, 1}) {
                 std::string_view live = tables->racedata_code(race, static_cast<std::uint8_t>(g));
                 if (!live.empty() && library->has_model(live)) {
@@ -903,8 +903,10 @@ std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
             }
         }
         Choice c;
-        c.model = library->model(code);
-        c.actor = c.model || library->has_model(code);
+        if (!code.empty()) {
+            c.model = library->model(code);
+            c.actor = c.model || library->has_model(code);
+        }
         if (!c.actor) {
             c.human_fallback = true;
             c.model = library->model(human);

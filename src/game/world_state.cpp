@@ -469,8 +469,9 @@ std::vector<std::uint32_t> WorldState::make_actors(const ActorModelFn& actor_mod
         s.human_actor = m->human_fallback;
         made.push_back(id);
         // BuildActorForSpawn (0x48f837 / 0x48f85e): HUF_ACTORDEF / HUM_ACTORDEF, then SetRace(1) unless a mount
-        // race; the gender is kept.
-        if (m->human_fallback && !is_mount_race(s.race)) s.race = 1;
+        // race; the gender is kept. A race with no row already selected HUM / HUF in NpcManager_GetModelCode:
+        // reporting that visual fallback must not turn an unmapped race into a different race.
+        if (m->human_fallback && !is_mount_race(s.race) && find_race_model(s.race, s.gender)) s.race = 1;
         // The player's and their pets' looks, for reports of models drawn wrong.
         if (id == player_id || (player_id != 0 && s.pet_owner_id == player_id)) {
             const Appearance& a = s.appearance;

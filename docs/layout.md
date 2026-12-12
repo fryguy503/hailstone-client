@@ -551,11 +551,12 @@ Still open:
 - Live dropped the zones' own `<zone>_chr.s3d`; its `<zone>_chr.txt` names each model's own archive (`kob,kob_chr` for
   `kob_chr.s3d`). RoF2's rule would take such a line for an EQG; `chr_txt_entry_is_s3d` takes it for an S3D when that
   file exists.
-- Live renamed models (Kael's frost giants are `FSG`, `GAM` in RoF2). When the client's code for a race has no model,
-  `ActorRenderer::choose_model` tries the live `racedata.txt`'s code for the spawn's gender, then 2 (both), 0 and 1.
-  Heights, dressing and animations still go by the client's code.
+- Live renamed models (Kael's frost giants are `FSG`, `GAM` in RoF2). If the RoF2 table has no row or the model
+  is missing, `ActorRenderer::choose_model` tries the live `racedata.txt` code for the spawn's gender, then 2
+  (both), 0 and 1. A race without a row keeps its number even if it must be drawn as a human.
 - A model no global, zone or EQG archive has is read from `<code>_chr.s3d` on first use (`ModelArchiveStore`), since
-  live's `GlobalLoad.txt` loads few of them.
+  live's `GlobalLoad.txt` loads few of them. That archive shares the global animation donors, equipment and
+  appearance settings. The active zone's own model still takes precedence over a remembered standalone model.
 - With live and a classic folder, only these race codes have no model: HSN (race 216, RoF2's `ponightmare_chr`), MCR
   (race 656, `mcr_chr`) and race 72's PRE (live's boats are SHIP in `ship1`-`ship3_chr`). A server ships those
   archives.

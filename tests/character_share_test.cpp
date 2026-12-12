@@ -507,6 +507,98 @@ TEST_CASE("character libraries: one zone's dressed on a worker thread while the 
     CHECK(zone->dress(*zone->model("AAA"), look) == first); // the library's own cache, not another zone's
 }
 
+TEST_CASE("standalone actors keep global equipment without retaining a zone's model override") {
+    test::ScratchDir dir("chr-standalone");
+    auto write = [&](const std::string& name, const std::vector<std::byte>& bytes) {
+        std::ofstream(dir.path() / name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    write("global_chr.s3d", archive_bytes("global_chr.s3d", {"IT5"}, {"a.bmp"}, std::byte{1}));
+    write("aaa_chr.s3d", archive_bytes("aaa_chr.s3d", {"AAA"}, {"own.bmp"}, std::byte{2}));
+    write("tst_chr.s3d", archive_bytes("tst_chr.s3d", {"AAA"}, {"zone.bmp"}, std::byte{3}));
+    GameDir game(dir.path());
+    auto check = [](const CharacterLibrary& lib) {
+        auto model = lib.model("AAA");
+        REQUIRE(model);
+        CHECK(model->source.starts_with("aaa_chr.s3d"));
+        CHECK(lib.has_file("own.bmp"));
+        CHECK_FALSE(lib.has_file("zone.bmp"));
+        // Give the static fixture's single bone a grip to test the same dressing path as a skeletal NPC.
+        auto body = *model;
+        body.bone_names.at(0) = "AAAR_POINT_DAG";
+        game::Appearance look;
+        auto bare = lib.dress(body, look);
+        REQUIRE(bare);
+        look.material[game::kSlotPrimary] = 5;
+        auto equipped = lib.dress(body, look);
+        REQUIRE(equipped);
+        CHECK(equipped->indices.size() == bare->indices.size() + body.indices.size());
+    };
+    check(CharacterLibrary::load(game, "other"));
+    CharacterArchiveCache cache;
+    auto first = cache.library_for_zone(game, "other");
+    check(*first);
+    auto zone = cache.library_for_zone(game, "tst");
+    auto local = zone->model("AAA");
+    REQUIRE(local);
+    CHECK(local->source.starts_with("tst_chr.s3d"));
+    auto again = cache.library_for_zone(game, "other");
+    check(*again);
+    CHECK(first->model("AAA") == again->model("AAA"));
+    cache.clear();
+    check(*first);
+}
+
+TEST_CASE("standalone actor: a siren outside the zone manifest keeps shared animation tracks and held effects" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    const auto& game = *hailstone::test::game_dir();
+    if (!game.exists("sir_chr.s3d") || !game.exists("chardokb_chr.txt")) return;
+    CharacterArchiveCache cache(true);
+    auto declared = cache.library_for_zone(game, "chardokb");
+    auto reference = declared->model("SIR");
+    if (!reference || !reference->source.starts_with("sir_chr.s3d") || !reference->clips.contains("L01")) return;
+    auto outside = cache.library_for_zone(game, "qeynos2");
+    auto model = outside->model("SIR");
+    REQUIRE(model);
+    if (model->source != reference->source) return; // a zone-specific replacement
+    CHECK(model->clips.contains("L01"));
+    CHECK(model->clips.contains("C01") == reference->clips.contains("C01"));
+    game::Appearance look;
+    look.material[game::kSlotPrimary] = 62;
+    auto equipped = outside->dress(*model, look);
+    auto expected = declared->dress(*reference, look);
+    REQUIRE(equipped);
+    REQUIRE(expected);
+    CHECK(equipped->indices.size() == expected->indices.size());
+    CHECK(equipped->emitters.size() == expected->emitters.size());
+}
+
+TEST_CASE("actor model queue: unmapped races try live codes before the human fallback") {
+    auto library = std::make_shared<CharacterLibrary>(
+        std::vector{actor_archive("global_chr.s3d", {"HUM", "HUF", "AAA", "BBB"}, {}, std::byte{1})});
+    auto tables = std::make_shared<game::HeightTables>();
+    tables->racedata_codes[900 * 4] = "AAA";
+    tables->racedata_codes[900 * 4 + 2] = "BBB";
+    tables->racedata_codes[1 * 4] = "BBB";
+    render::ActorModelQueue queue;
+    auto check = [&](std::uint16_t race, std::uint8_t gender, const char* code, bool fallback) {
+        auto picked = queue.lookup(library, tables, race, gender, false);
+        REQUIRE(picked);
+        REQUIRE(picked->model);
+        CHECK(picked->model->code == code);
+        CHECK(picked->human_fallback == fallback);
+    };
+    check(900, 0, "AAA", false);
+    check(900, 1, "BBB", false);
+    check(1, 0, "HUM", false);
+    check(901, 1, "HUF", true);
+    auto world = std::make_unique<game::WorldState>();
+    world->spawns[1].race = 901;
+    world->make_actors([](const game::Spawn&) { return std::optional(game::WorldState::ActorModel{false, true}); });
+    CHECK(world->spawns[1].human_actor);
+    CHECK(world->spawns[1].race == 901);
+}
+
 TEST_CASE("actor model queue: first sightings coalesce, then supply world updates and hidden poses without a GPU") {
     test::ScratchDir dir("chr-model-queue");
     auto bytes = archive_bytes("global_chr.s3d", {"HUM", "HUF", "AAA"}, {"a.bmp"}, std::byte{1});

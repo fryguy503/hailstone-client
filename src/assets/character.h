@@ -1027,10 +1027,18 @@ private:
 // A live asset folder keeps most models in their own <code>_chr.s3d and loads few of them up front: its
 // Resources/GlobalLoad.txt has bea_chr where RoF2's has pbr_chr, so East Commonlands' black bears (PBR) are in no
 // archive the zone opens. A model no global, zone or EQG archive has is read from <code>_chr.s3d when the asset
-// folder has one, on first use, as a library of that archive alone (its own textures and animations).
+// folder has one, on first use. The library needs global animation donors, equipment and appearance rules,
+// but must never retain one zone's archives or a reference back to this store.
 class ModelArchiveStore {
 public:
-    explicit ModelArchiveStore(GameDir game) : game_(std::move(game)) {}
+    struct Sources {
+        std::shared_ptr<const CharacterArchiveIndex> globals;
+        std::shared_ptr<EqgCharacterStore> eqg;
+        std::shared_ptr<const game::AppearanceData> appearance;
+        std::shared_ptr<std::recursive_mutex> mutex;
+    };
+    explicit ModelArchiveStore(GameDir game, Sources sources = {})
+        : game_(std::move(game)), sources_(std::move(sources)) {}
     // The library of <code>_chr.s3d when it exists and has the model; nullptr otherwise. Cached.
     std::shared_ptr<const CharacterLibrary> library(std::string_view code);
     // A library library() has already opened for the code, or nullptr.
@@ -1042,6 +1050,7 @@ public:
 private:
     friend class CharacterLibrary; // cache diagnostics traverse the persistent standalone libraries
     GameDir game_;
+    Sources sources_;
     std::unordered_map<std::string, std::shared_ptr<const CharacterLibrary>> libraries_; // "PBR" -> library or null
 };
 

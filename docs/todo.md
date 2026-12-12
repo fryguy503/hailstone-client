@@ -465,6 +465,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 ## 2. Looks and sound
 
+- [x] Standalone character archives use global animations and equipment. Races without a RoF2 model row can use a live model ([Live models](layout.md#live-models)).
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
 - [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
   upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.

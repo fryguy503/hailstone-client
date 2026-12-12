@@ -167,9 +167,9 @@ public:
     ActorRenderer(const ActorRenderer&) = delete;
     ActorRenderer& operator=(const ActorRenderer&) = delete;
 
-    // The actor BuildActorForSpawn makes for a spawn's race and gender. A race without a row uses HUM / HUF
-    // (NpcManager_GetModelCode); a row whose actor is not loaded gets HUM / HUF too (`human_fallback`: the
-    // spawn becomes a Human, WorldState::make_actors). `model` is null when the actor exists but its build failed
+    // The actor BuildActorForSpawn makes for a spawn's race and gender. Live racedata may supply a missing
+    // model or race. Otherwise both a race without a row and a missing actor use HUM / HUF (human_fallback).
+    // Only the latter can change race in WorldState::make_actors. `model` is null if the actor's build failed
     // (a static actor without a mesh), or when not even HUM / HUF is loaded (draw a box instead). A skeletal actor
     // with no mesh of its own (race 127's IVM) is a model with empty geometry: its held items still dress onto its
     // bones, and a bare one draws nothing.
