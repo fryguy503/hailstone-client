@@ -1292,6 +1292,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_metadata_loot_test.cpp
     tests/world_geometry_host_test.cpp
     tests/world_geometry_render_test.cpp
+    tests/vulkan_render_test.cpp
     tests/world_geometry_queries_test.cpp
     tests/visual_surface_patch_test.cpp
     tests/bag_move_test.cpp

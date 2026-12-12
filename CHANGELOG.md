@@ -28,6 +28,7 @@
 - Sell marks (what a merchant's Sell marked sells) are now kept by the client per character, as Keep marks are, so the Modern and Gamepad interfaces share them. Each interface's own marks from before are added the first time it opens with the character.
 - Destroy, Attune, stack and loot questions now ignore answers after the item or coin changes. Single-item destruction respects No Destroy. A second raid invite gets its own question, and a canceled purchase or sale no longer blocks the next try.
 - Delayed item clicks and transformation mold confirmations no longer act on replacement items. Canceled item requests and combines can be retried.
+- Changing zones now reuses the graphics pipelines for objects and their shadows.
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.
 - Login and zoning return you to login if a required reply takes three minutes. A message names the missing step. Time choosing a character, reviewing add-on permissions and syncing server files is excluded.
 - A failed login after camping preserves the previous character's chat history. Chat handles larger bursts and tells you how many messages it had to skip.

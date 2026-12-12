@@ -190,6 +190,13 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
+### Object pipelines across zones
+
+Doors, ground objects and missiles use the same three scene pipelines and two shadow pipelines across zones.
+Between zones, `WorldObjects` waits for outstanding GPU work, releases the old models and textures, and clears
+prepared draws and motion history. Each frame's texture array keeps the white fallback at slot zero and fills
+the other slots from the new zone. A new Vulkan device gets a new renderer and all five pipelines.
+
 ### Device loss
 
 A lost GPU device (a Windows TDR, a Linux GPU recovery, a driver crash or update) does not end the game. The frame

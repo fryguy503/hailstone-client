@@ -43,8 +43,8 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     }
     log::info("GPU recovery: tearing down the renderer{}", zone_name.empty() ? "" : " (zone " + zone_name + ")");
 
-    // 1. Everything holding the lost device's objects, before the context. WorldObjects first: unload_zone would give
-    // it a new renderer on the lost device.
+    // 1. Everything holding the lost device's objects, before the context. An ordinary zone unload keeps
+    // the object renderer and its pipelines, so drop them here too.
     world_objects_.reset();
     unload_zone(true); // the zone's renderers, the actor renderer, the previews; character select's scene too
     actor_kept_.reset();

@@ -249,9 +249,7 @@ private:
     // Records `p`'s bounds in flora_changes_ when it is drawn with a model.
     void note_flora(const Placed& p);
 
-    render::VkContext& vk_;
     const GameDir& game_;
-    std::filesystem::path shader_dir_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> on_demand_; // actor -> archive, member
     bool on_demand_loaded_ = false;
     std::vector<std::shared_ptr<const assets::PfsArchive>> zone_assets_;

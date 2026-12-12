@@ -68,6 +68,9 @@ public:
     ObjectRenderer(const ObjectRenderer&) = delete;
     ObjectRenderer& operator=(const ObjectRenderer&) = delete;
 
+    // Between frames on a zone change. The pipelines and the white fallback texture belong to the device.
+    void clear_models();
+
     // Uploads a model; returns its handle. BMP textures get the WLD meshes' bottom-origin rows (TextureOptions::
     // wld_bmp_rows) whichever archive the model is from: zone objects and the equipment archives' items alike.
     int add_model(const assets::Mesh& mesh, const FileReader& read);

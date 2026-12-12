@@ -102,7 +102,7 @@ Everything holding an object of the old device goes, before the context:
 
 | Holder | After recovery |
 |---|---|
-| `world_objects_` (first: `unload_zone` would give it a new renderer on the lost device) | Made again |
+| `world_objects_` (including the object and shadow pipelines kept across zone changes) | Made again |
 | The zone: `unload_zone(true)` takes the zone, flora, sky, decal and geometry renderers, the actor renderer, the zone's particles and the item previews | Loaded again (step 4) |
 | `actor_kept_` (models kept across zone changes) | Dropped; built again on demand |
 | `ui_textures_`, `retired_ui_textures_`, `spell_ui_`, `item_ui_` | Made again |

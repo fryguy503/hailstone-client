@@ -168,7 +168,7 @@ ObjectRenderer::ObjectRenderer(VkContext& vk) : vk_(vk) {}
 
 ObjectRenderer::~ObjectRenderer() {
     VkDevice d = vk_.device();
-    vk_.wait_idle();
+    clear_models();
     for (VkPipeline p : pipelines_)
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (shadow_pipeline_) vkDestroyPipeline(d, shadow_pipeline_, nullptr);
@@ -177,12 +177,29 @@ ObjectRenderer::~ObjectRenderer() {
     if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
     if (set_layout_) vkDestroyDescriptorSetLayout(d, set_layout_, nullptr);
     if (sampler_) vkDestroySampler(d, sampler_, nullptr);
-    for (auto& t : textures_) t.destroy(d, vk_.allocator());
+    textures_.front().destroy(d, vk_.allocator());
+    for (auto& b : instances_) b.destroy(vk_.allocator());
+}
+
+void ObjectRenderer::clear_models() {
+    vk_.wait_idle();
+    prepared_.clear(); // points into models_
+    transforms_now_.clear();
+    transforms_before_.clear();
+    frame_transforms_ = 0;
     for (auto& g : models_) {
         g.vertices.destroy(vk_.allocator());
         g.indices.destroy(vk_.allocator());
     }
-    for (auto& b : instances_) b.destroy(vk_.allocator());
+    models_.clear();
+    texture_slots_.clear();
+    while (textures_.size() > 1) {
+        textures_.back().destroy(vk_.device(), vk_.allocator());
+        textures_.pop_back();
+    }
+    // Binding 2 is partially bound. Only slot zero stays in use. Rewrite each frame's other slots as the
+    // next zone fills them, even when both zones have the same number of textures.
+    descriptor_textures_.fill(1);
 }
 
 std::uint32_t ObjectRenderer::frame_texture(const Part& part) const {

@@ -94,16 +94,15 @@ std::optional<assets::Mesh> mds_mesh(std::span<const std::byte> data, const std:
 } // namespace
 
 WorldObjects::WorldObjects(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir)
-    : vk_(vk), game_(game), shader_dir_(shader_dir), renderer_(std::make_unique<render::ObjectRenderer>(vk, shader_dir)) {}
+    : game_(game), renderer_(std::make_unique<render::ObjectRenderer>(vk, shader_dir)) {}
 
 WorldObjects::~WorldObjects() = default;
 
 void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const assets::CharacterLibrary> items) {
     zone_ = zone;
     items_ = std::move(items);
-    // The renderer's models read this zone's textures: start a new one.
-    vk_.wait_idle();
-    renderer_.reset();
+    // Models read the old zone's archives. The object and shadow pipelines stay valid across zones.
+    renderer_->clear_models();
     models_.clear();
     zone_assets_.clear();
     zone_assets_loaded_ = false;
@@ -121,10 +120,6 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     object_actors_.clear();
     object_transforms_.clear();
     prepared_ = false;
-    // set_zone also runs during teardown. A wait or the previous zone's upload may have lost this device.
-    if (!render::build_for_device(vk_, "ObjectRenderer zone change", [&] {
-            renderer_ = std::make_unique<render::ObjectRenderer>(vk_, shader_dir_);
-        })) return;
     if (zone_) {
         // The archives <zone>_assets.txt names and Resources/OnDemandResources.txt, read now, during the zone's load,
         // rather than by the first model_for that misses the zone's own objects: a door, a dropped container or a
