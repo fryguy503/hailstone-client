@@ -259,11 +259,7 @@ void update_stats_disabled(net::Item& item, std::int32_t use_item, std::int32_t 
     if (top_level) item.aug_texture_disabled = false;
 }
 
-bool is_augmented(const net::Item& item) {
-    for (int i = 0; i < kAugSockets; ++i)
-        if (aug_socket_valid(item, i) && aug_socket_visible(item, i) && augment_in(item, i)) return true;
-    return false;
-}
+bool is_augmented(const net::Item& item) { return item.has_visible_augment(); }
 
 // ---------------------------------------------------------------- the fit test
 

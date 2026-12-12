@@ -22,7 +22,6 @@
 #include "core/log.h"
 #include "core/saturate.h"
 #include "core/sha256.h"
-#include "game/augments.h"
 #include "game/item_links.h"
 #include "game/item_options.h"
 #include "game/merchant.h"
@@ -556,7 +555,7 @@ void GameConnection::trade_accept() {
             std::any_of(confirm_queue_.begin(), confirm_queue_.end(), pending)) return;
         for (std::int16_t n = 0; n < trade_->slots(); ++n) {
             const auto* item = inventory_.at(trade_slot(n));
-            if (!item || !game::is_augmented(*item)) continue;
+            if (!item || !item->has_visible_augment()) continue;
             // CGiveWnd warns before Send_OP_TradeAcceptClick. Hailstone wording until traced (docs/unknowns.md).
             Confirmation c;
             c.id = kConfirmAugmentedGive;
