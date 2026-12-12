@@ -16,6 +16,8 @@
 #include "assets/flora.h"
 #include "assets/zone.h"
 #include "assets/zone_flora.h"
+#include "core/game_dir.h"
+#include "render/culling.h"
 #include "render/flora_renderer.h"
 #include "game_files.h"
 #include "scratch_dir.h"
@@ -1029,6 +1031,81 @@ TEST_CASE("lawn: levels of detail and the far patches' stride") {
     CHECK(render::lawn_patch_stride({-1.5f * c, -3.5f * c}) == 2); // -2 and -4
     CHECK(render::lawn_patch_stride({-0.5f * c, 0.5f * c}) == 1);  // -1
     CHECK(render::lawn_stride(std::numeric_limits<float>::infinity()) >= 1);
+}
+
+TEST_CASE("zone flora: cull whole lawn patches but keep blades that reach into the view") {
+    // Orthographic Vulkan clip space: x and y in [-1,1], z in [0,1].
+    const auto view = render::frustum_from(glm::mat4(1.0f));
+    FloraInstance patch;
+    patch.height = 1.5f;
+    patch.slope = {0.25f, -0.5f};
+    for (float density : {0.25f, 1.0f, 3.0f}) {
+        const float width = render::lawn_blade_width(render::kLawnMid, density);
+        for (float d : {0.0f, 90.0f, 250.0f, 400.0f, 800.0f, 1200.0f}) {
+            const float side = render::lawn_patch_side(4, d);
+            auto visible = [&](glm::vec3 centre) {
+                patch.position = centre;
+                return render::box_in_frustum(view, render::lawn_patch_bounds(patch, side, width));
+            };
+            CHECK(visible({0, 0, 0.5f}));
+            // The edge of a blade can still enter from the side, or its tip rise from below.
+            const float bent = 0.5f * side + patch.height * 1.1f * 0.9f +
+                               0.5f * render::lawn_blade_width(d, density) * side / kLawnCell;
+            CHECK(visible({1.0f + bent, 0, 0.5f}));
+            CHECK(visible({0, -1.0f - bent, 0.5f}));
+            CHECK(visible({0, 0, -0.5f * side * 0.75f - patch.height * 1.1f}));
+            for (float sign : {-1.0f, 1.0f}) {
+                CHECK_FALSE(visible({sign * 25.0f, 0, 0.5f}));
+                CHECK_FALSE(visible({0, sign * 25.0f, 0.5f}));
+                CHECK_FALSE(visible({0, 0, sign * 25.0f}));
+            }
+        }
+    }
+}
+
+TEST_CASE("zone flora: a single load supplies the zone and the land as Horizon hills changes") {
+    test::ScratchDir dir("zone_flora_land");
+    std::ofstream(dir.path() / "default.txt") << "donor absent.eqg\nground grass* 0 lawn\n";
+    const GameDir game(dir.path());
+    Zone zone;
+    zone.name = "test";
+    zone.terrain.push_back(square("grass.bmp", 128.0f));
+    FloraExtraGround land;
+    land.texture = "grass.bmp";
+    land.density = 0.01f;
+    land.triangles = {{128, 0, 0}, {256, 0, 0}, {256, 128, 0}, {128, 0, 0}, {128, 128, 0}, {256, 128, 0}};
+    REQUIRE(add_zone_flora(game, zone, dir.path(), true, &land) > 0);
+    const auto grower = zone.flora.grower;
+    REQUIRE(grower);
+    CHECK(add_zone_flora(game, zone, dir.path(), true, &land) == 0);
+    CHECK(zone.flora.grower == grower);
+    CHECK_FALSE(grower->has_land(grower->tiles().size()));
+    std::size_t inside = 0, past = 0;
+    for (std::size_t t = 0; t < grower->tiles().size(); ++t) {
+        std::vector<FloraInstance> bare, extended, hidden;
+        grower->grow(t, bare, nullptr, {}, false);
+        grower->grow(t, extended);
+        grower->grow(t, hidden, nullptr, {}, false);
+        CHECK(hidden.size() == bare.size());
+        for (const auto& p : bare) CHECK(p.position.x < 128.0f);
+        for (const auto& p : extended)
+            if (p.position.x >= 128.0f) {
+                CHECK(grower->has_land(t));
+                ++past;
+            }
+        inside += bare.size();
+    }
+    CHECK(inside == 1600);
+    CHECK(past > 1200);
+    // Native flora survives the land build. The land alone cannot give a bare zone a lawn.
+    Zone native;
+    native.name = "test";
+    native.flora.instances.emplace_back();
+    CHECK(add_zone_flora(game, native, dir.path(), true, &land) == 0);
+    CHECK(native.flora.instances.size() == 1);
+    native.flora = {};
+    CHECK(add_zone_flora(game, native, dir.path(), true, &land) == 0);
+    CHECK(native.flora.empty());
 }
 
 TEST_CASE("zone flora: extra ground past the zone (the land by its edge) grows as the zone's of its texture") {

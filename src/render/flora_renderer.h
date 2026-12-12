@@ -31,6 +31,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/flora.h"
+#include "render/culling.h"
 #include "render/flora_growth.h"
 #include "render/gpu.h"
 #include "render/scene_lighting.h"
@@ -92,6 +93,10 @@ float lawn_patch_fade(std::uint32_t patch_stride, float d);
 // patches round it fade, so the cover stays whole.
 float lawn_patch_side(std::uint32_t patch_stride, float d);
 
+// Bounds of all blades a patch can draw, including wind and footsteps (shaders/lawn.vert).
+// `width` is the widest level's lawn_blade_width, before scaling by the patch's side.
+Box lawn_patch_bounds(const assets::FloraInstance& patch, float side, float width);
+
 class FloraRenderer {
 public:
     static constexpr std::uint32_t kMaxPlants = 262144; // a frame's, nearest first (10 MB of instances a frame)
@@ -108,12 +113,8 @@ public:
     // How far the plants are drawn: kFloraReach .. kMaxFloraReach (display.flora_distance).
     void set_reach(float reach);
     float reach() const { return reach_; }
-    // Lets go of every grown tile, so they grow again from the zone's flora as it is now (it was set up again:
-    // assets::add_zone_flora_ground). On the frame's thread, before the frame's draws are recorded.
-    void restart() {
-        growth_.restart(); // the tiles growing were grown from the flora as it was
-        near_tiles_.clear();
-    }
+    // Grow plants on the extra ground only while the land round the zone is drawn.
+    void set_distant(bool show);
     // How thick the lawn is: kMinGrassDensity .. kMaxGrassDensity (display.grass_density).
     void set_density(float density);
     float density() const { return density_; }
@@ -158,6 +159,7 @@ private:
     std::uint64_t seconds_frame_ = 0;
     float reach_ = kFloraReach;
     float density_ = 1.0f;
+    bool distant_ = false;
     // A grown tile's plants: the lawn first, the patches that stride 4 keeps, then those stride 2 keeps, then the rest
     // (lawn_end: where each part ends), then the other plants.
     struct Grown {
@@ -166,7 +168,7 @@ private:
         bool stale = false; // drawn until grown again (regrow)
     };
     // A tile's plants, on growth_'s thread: touches only the grower (read-only, shared) and the cover test (its own).
-    static Grown grow_tile(const assets::ZoneFloraGrower& grower, std::uint32_t t, const CoverTest& extra);
+    static Grown grow_tile(const assets::ZoneFloraGrower& grower, std::uint32_t t, const CoverTest& extra, bool distant);
     std::vector<std::pair<float, std::uint32_t>> near_tiles_; // per draw: tiles in reach by distance
     std::uint32_t max_textures_ = 0; // kMaxTextures, within DeviceCaps::max_sampled_images
     const assets::Zone& zone_;

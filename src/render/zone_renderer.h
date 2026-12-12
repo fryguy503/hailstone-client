@@ -59,7 +59,7 @@ struct HorizonLook {
 struct HorizonBuild {
     HorizonField field;
     // Its ground near the zone's edge that grows the zone's grass (render::horizon_lawn_ground), drawn with `ground`.
-    std::vector<glm::vec3> lawn;
+    assets::FloraExtraGround lawn;
     HorizonLook ground, rock;
 };
 

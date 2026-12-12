@@ -975,9 +975,10 @@ In the modern lighting the land round an outdoor zone (Horizon hills) grows the 
 past the zone's terrain (`render::horizon_lawn_ground`: its ground there, not rock, sand or the sea), so the lawn does
 not stop in a line at the zone's edge; the fog past it takes over.
 
-The land is built after the zone loads; when it is ready the zone's flora is set up again with it
-(`assets::add_zone_flora_ground`, some 25 ms on the frame's thread once a zone). Only for a zone whose flora
-Hailstone's rules grow, not an EQG zone's own.
+During zone load, the zone renderer supplies that extra ground before `assets::add_zone_flora` bins both
+surfaces in one pass. This keeps rules, donor archives and terrain setup off the first frame. The extra
+ground extends only a zone that already grows plants by Hailstone's rules. An EQG zone keeps its own flora.
+Changing Horizon hills or lighting regrows just the tiles touching the land on the background thread.
 
 #### Zone flora: growing tiles
 
@@ -987,7 +988,10 @@ lets go of those well past it. A tile keeps its old plants while it grows again;
 once and not retried until the cover there changes or it leaves reach.
 
 Plants are seeded per piece, so a tile grows the same plants every time and memory scales with the reach, not the
-zone. Setting a zone up takes 10 to 30 ms at load.
+zone. Tiles grow in every direction so turning the camera can reveal them immediately. Before submitting a lawn
+patch, the renderer tests its bounds against the view. The bounds allow for the ground slope, the spread of the
+roots, the widest blades and their full bend in the wind or under a foot. Patches entirely outside the view use
+no draw instances.
 
 A damaged mesh is bounded:
 
@@ -1146,8 +1150,8 @@ later: no undressed spawns, missing objects or empty HUD.
 The zone build logs its cost as it goes, so a heavy zone shows in the log.
 
 - **Debug level**: `memory checkpoint: zone load: <phase>: resident <N> MiB` (plus private commit on Windows, and the
-  GPU heaps) after the zone data, the flora, the zone renderer, the flora renderer, the collision, the navigation and
-  the ambient probe; and `zone build: <phase>: <N> MB resident (+<T>s)` through the zone renderer's own build.
+  GPU heaps) after the zone data, the zone renderer, the collision, the navigation, the ambient probe, the flora and
+  the flora renderer; and `zone build: <phase>: <N> MB resident (+<T>s)` through the zone renderer's own build.
 - **Info level**, once per zone: `zone renderer prepared: N textures (X MB), N vertices (X MB), N indices (X MB)`,
   and the settled zone-in's `memory checkpoint: zone-in: settled appearances` lines.
 

@@ -252,11 +252,15 @@ public:
     // The tiles that may grow plants, by their corner (kZoneFloraTile on a side).
     const std::vector<glm::vec2>& tiles() const;
     std::size_t triangles() const;
+    // Whether a tile includes any of the extra ground past the zone's edge. Turning off the land
+    // only changes the growth of those tiles (grow with `with_land` false).
+    bool has_land(std::size_t tile) const;
     // Tile `tile`'s plants (an index into tiles()), appended to `out`, at most kMaxTileFlora. `by_texture`
     // (tools/florascan) counts them by ground texture (lower case). `extra`: more cover, as the zone's own is tested.
     // Reads the grower only (render::FloraRenderer calls it on a thread of its own).
     void grow(std::size_t tile, std::vector<FloraInstance>& out,
-              std::unordered_map<std::string, std::size_t>* by_texture = nullptr, const FloraCover& extra = {}) const;
+              std::unordered_map<std::string, std::size_t>* by_texture = nullptr, const FloraCover& extra = {},
+              bool with_land = true) const;
 
     // A ground triangle that may grow plants (or a piece of a large one).
     struct Piece {
@@ -309,10 +313,5 @@ bool flora_kind_matches(std::string_view kind, std::string_view definition);
 // lawn needs no donor.
 std::size_t add_zone_flora(const GameDir& game, Zone& zone, const std::filesystem::path& rules_dir, bool outdoor,
                            const FloraExtraGround* extra = nullptr);
-// The zone's flora set up again with `extra` ground too (the land near its edge, once the zone renderer has built
-// it): only a zone whose flora Hailstone's rules grow (ZoneFlora::grower), not an EQG zone's own. Returns whether it
-// was; the plants a renderer has grown are then out of date (render::FloraRenderer::restart).
-bool add_zone_flora_ground(const GameDir& game, Zone& zone, const std::filesystem::path& rules_dir, bool outdoor,
-                           const FloraExtraGround& extra);
 
 } // namespace hailstone::assets
