@@ -21,6 +21,7 @@
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -408,6 +409,113 @@ TEST_CASE("spell book: a stopped rider can memorize spells and sets, and scribe 
     CHECK_FALSE(conn.sitting());
     CHECK(conn.mount_id() == kTestMount);
     CHECK(MockEqServer::count(rig.server.zone_log, Op::SpawnAppearance) == 0);
+}
+
+TEST_CASE("spell book: only a queued scribe of the original scroll waits for a reply") {
+    plugin::Hooks hooks;
+    ManualClock clock;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    mount_cleric(c);
+    for (int i = 0; i < 4; ++i) c.drop_on_doll();
+    auto& inventory = GameConnectionTestAccess::inventory(c);
+    const auto cursor = ItemSlot::possessions(kSlotCursor);
+    auto scroll = make_item(8081, "Scroll", kSlotCursor);
+    scroll.equip_slots = 0;
+    scroll.item_type = kItemTypeScroll;
+    scroll.effects[kEffectScroll].effect = 200;
+    REQUIRE(inventory.put(cursor, scroll));
+    REQUIRE(c.open_spell_book());
+    c.scribe_cursor(0);
+    REQUIRE(c.spell_state().scribing);
+    clock.hold();
+    auto finish_gauge = [&] {
+        std::vector<std::int64_t> steps;
+        const auto start = GameConnection::now_ms();
+        for (int i = 1; i <= 32; ++i) steps.push_back(start + i * 10);
+        c.set_game_steps(steps);
+        c.update();
+        c.set_game_steps(std::nullopt);
+        const auto before = MockEqServer::count(rig.server.zone_log, Op::RandomReq);
+        c.send_zone_packet(encode_random_request(1, 2));
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) > before; }));
+        return MockEqServer::count(rig.server.zone_log, Op::MemorizeSpell);
+    };
+    SUBCASE("put away") {
+        REQUIRE(c.auto_inventory());
+        CHECK(finish_gauge() == 0);
+    }
+    SUBCASE("an identical scroll put back is another placement") {
+        REQUIRE(inventory.take(cursor));
+        REQUIRE(inventory.put(cursor, scroll));
+        CHECK(finish_gauge() == 0);
+    }
+    SUBCASE("canceled send then successful retry") {
+        int attempts = 0;
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::MemorizeSpell),
+                        [&](AppPacket&) { return ++attempts == 1 ? plugin::Flow::Drop : plugin::Flow::Continue; });
+        CHECK(finish_gauge() == 0);
+        CHECK(c.spell_state().pending == 0);
+        CHECK_FALSE(c.spell_state().scribing);
+        c.scribe_cursor(0);
+        REQUIRE(finish_gauge() == 1);
+        CHECK(c.spell_state().pending == 1);
+        c.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+        CHECK(c.spell_state().book[0] == 200);
+    }
+    SUBCASE("a hook moves the scroll before queueing") {
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::MemorizeSpell),
+                        [&](AppPacket&) {
+                            inventory.take(cursor);
+                            return plugin::Flow::Continue;
+                        });
+        CHECK(finish_gauge() == 0);
+        CHECK_FALSE(inventory.cursor());
+    }
+    SUBCASE("a missing acknowledgement expires even after closing the book") {
+        REQUIRE(finish_gauge() == 1);
+        c.close_spell_book();
+        c.receive_zone_packet_for_test(encode(ManaChange{100, 100, 0, 1, -1}));
+        REQUIRE(c.spell_state().pending == 1);
+        clock.advance(29s);
+        c.update();
+        REQUIRE(c.spell_state().pending == 1);
+        clock.advance(1s);
+        c.update();
+        CHECK(c.spell_state().pending == 0);
+        CHECK_FALSE(c.spell_state().scribing);
+        CHECK(c.spell_state().book[0] == game::kNoSpell);
+        REQUIRE(inventory.take(cursor));
+        scroll.effects[kEffectScroll].effect = 201;
+        REQUIRE(inventory.put(cursor, scroll));
+        REQUIRE(c.open_spell_book());
+        c.scribe_cursor(1);
+        REQUIRE(finish_gauge() == 2);
+        c.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+        CHECK(c.spell_state().book[0] == 200);
+        CHECK(c.spell_state().pending == 1);
+        REQUIRE(c.spell_state().scribing);
+        CHECK(c.spell_state().scribing->spell == 201);
+        c.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
+    }
+    SUBCASE("timeout leaves another request pending") {
+        REQUIRE(finish_gauge() == 1);
+        auto& state = GameConnectionTestAccess::spells(c);
+        ++state.pending;
+        clock.advance(30s);
+        c.update();
+        CHECK_FALSE(state.scribing);
+        CHECK(state.pending == 1);
+        c.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+        CHECK(state.pending == 1);
+        c.receive_zone_packet_for_test(encode(ManaChange{100, 100, 0, 1, -1}));
+    }
+    CHECK_FALSE(c.spell_state().scribing);
+    CHECK(c.spell_state().pending == 0);
 }
 
 TEST_CASE("spell book: dismounting cancels a queued spell set") {

@@ -367,6 +367,8 @@ struct Scribing {
     std::uint32_t spell = kNoSpell;
     int ticks_left = kMemorizeTicks;
     bool sent = false;
+    std::uint64_t cursor_placement = 0;
+    std::int64_t reply_deadline_ms = 0;
 };
 
 // Somebody else's cast (OP_BeginCast), for the target window.
@@ -386,6 +388,11 @@ struct SpellState {
     std::uint32_t memorize_last_tick = 0;        // 0xf749a8: the last memorise tick (0 after a memorise ends)
     int memorize_sent_gem = -1;                  // the gem of the OP_MemorizeSpell the server has not answered
     std::optional<Scribing> scribing;
+    // Passive mana and item updates can arrive while a scroll is awaiting its own reply.
+    int pending_scribe() const { return scribing && scribing->sent ? 1 : 0; }
+    void answer_other_request() {
+        if (pending > pending_scribe()) --pending;
+    }
     std::uint32_t scribe_last_tick = 0;          // 0xf749ac: the last scribe tick (0 after a scribe is sent)
     std::array<BuffSlot, kBuffSlots> buffs{};
     std::int64_t last_buff_tick_ms = 0;          // the character's 6 s tick timer (spawn +0x24c)

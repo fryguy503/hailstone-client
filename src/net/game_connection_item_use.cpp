@@ -178,7 +178,7 @@ bool GameConnection::cast_item(const ItemSlot& slot) { return use_item(slot); }
 void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
     // The dispatch (@0x4c579a): every reply but the timer slot's takes back IsItemPending; a negative spell
     // stops there. pinstTarget is kept around the handler (any retarget of CastSpell's is undone).
-    if (r.slot.slot != kTimerSlot) spells_.pending = std::max(0, spells_.pending - 1);
+    if (r.slot.slot != kTimerSlot) spells_.answer_other_request();
     log::debug("item verify reply: slot {}/{}/{} spell {}, casting {}", r.slot.type, r.slot.slot, r.slot.sub, r.spell,
                spells_.casting.casting() ? static_cast<std::int64_t>(spells_.casting.spell) : -1);
     if (r.spell < 0 || r.slot.slot == kTimerSlot) return;
@@ -313,7 +313,7 @@ void GameConnection::handle_apply_poison(const ApplyPoison& r) {
     // Handle_OP_ApplyPoison @0x4b5c20: the interaction ends (IsItemPending and __CurrentlyInteracting 0, the reason
     // lists cleared), then 12905 / 12906 by success. EQEmu has already removed the poison (DeleteItemInInventory
     // with its client update) and added the proc to the primary weapon.
-    spells_.pending = 0;
+    spells_.pending = spells_.pending_scribe();
     poison_interacting_ = false;
     system(r.success ? 12905 : 12906, {}, kChatPoisonResult);
 }

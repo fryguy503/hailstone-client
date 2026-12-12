@@ -188,6 +188,8 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
     spells_.casting = {};
     spells_.pending = 0;
     spells_.memorizing.reset();
+    spells_.scribing.reset();
+    spells_.scribe_last_tick = 0;
     spells_.memorize_sent_gem = -1;
     counter_action_ = {};
     faded_counter_spas_ = 0;
@@ -244,15 +246,44 @@ void GameConnection::update_spells_at(std::int64_t now) {
     update_usable_gems();
     // Scribing: 92 ticks, 3 per frame at most every 2 ms (GetSpellScribeTicksLeft @0x75e620, the book's EQType 10
     // gauge).
-    if (auto& sc = spells_.scribing; sc && !sc->sent && spell_book_open_ && in_zone_before_exit()) {
-        if (game::scribe_countdown(*sc, spells_.scribe_last_tick, static_cast<std::uint32_t>(now))) {
-            MemorizeSpell req;
-            req.slot = static_cast<std::uint32_t>(sc->book_slot);
-            req.spell_id = sc->spell;
-            req.scribing = kMemScribe;
-            send_zone(encode(req));
-            ++spells_.pending;
-            sc->sent = true;
+    if (auto& sc = spells_.scribing; sc && sc->sent) {
+        // Hailstone: EQEmu may answer a rejected scroll with chat alone. Release only this
+        // request, even if the player has closed the book. Never infer success or retry.
+        if (session_now_ms() >= sc->reply_deadline_ms) {
+            sc.reset();
+            if (spells_.pending > 0) --spells_.pending;
+            chat(ChatEvent::Kind::System, "Scribing timed out. Check your spell book and inventory before trying again.");
+        }
+    } else if (sc && sc->ticks_left > 0 && spell_book_open_ && in_zone_before_exit()) {
+        const auto placement = sc->cursor_placement;
+        const auto spell = sc->spell;
+        const auto slot = static_cast<std::uint32_t>(sc->book_slot);
+        auto current = [&] {
+            if (!sc || sc->sent || sc->cursor_placement != placement || sc->spell != spell ||
+                sc->book_slot != static_cast<int>(slot) || !spell_book_open_ || !in_zone_before_exit() ||
+                !sitting_or_mounted() || pstatus_.dead || inventory_.cursor_placement() != placement ||
+                cursor_scroll_spell() != spell) return false;
+            const auto* scroll = inventory_.cursor();
+            return scroll && !(scroll->stackable() && scroll->charges >= 2) &&
+                   (spells_.book[slot] == game::kNoSpell || spells_.book[slot] == 0);
+        };
+        if (!current()) {
+            sc.reset();
+            spell_message(12044);
+        } else if (game::scribe_countdown(*sc, spells_.scribe_last_tick, static_cast<std::uint32_t>(now))) {
+            // An outgoing hook can move the scroll, close the book, or start another gauge.
+            const bool queued = send_zone(encode(MemorizeSpell{slot, spell, kMemScribe, 0}), true,
+                                          [&] { return current() && sc->ticks_left == 0; });
+            if (sc && !sc->sent && sc->ticks_left == 0) {
+                if (queued) {
+                    ++spells_.pending;
+                    sc->sent = true;
+                    sc->reply_deadline_ms = session_now_ms() + 30000;
+                } else {
+                    sc.reset();
+                    spell_message(12044);
+                }
+            }
         }
     }
     // A rider keeps a standing posture, but can still memorize and scribe.
@@ -905,10 +936,12 @@ private:
 void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     namespace gems = game::mechanics::gems;
     const std::uint32_t now = eq_time();
+    const auto& sc = spells_.scribing;
+    const bool matching = sc && m.slot == static_cast<std::uint32_t>(sc->book_slot) && m.spell_id == sc->spell;
     auto scribed = [&](std::int32_t slot, std::int32_t spell) {
         // CSpellBookWnd::FinishScribing.
         if (slot >= 0 && slot < game::kSpellBookSize) spells_.book[static_cast<std::size_t>(slot)] = static_cast<std::uint32_t>(spell);
-        spells_.scribing.reset();
+        if (matching) spells_.scribing.reset();
         spell_message(12006, {spell_name(*spell_table_, static_cast<std::uint32_t>(spell))}); // You have finished scribing %1.
     };
     auto memorized = [&](std::int32_t gem, std::int32_t spell) {
@@ -948,8 +981,13 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     if (m.scribing == kMemSpellBar && cast.song_pulse_start_ms && m.slot == cast.slot && m.spell_id == cast.spell)
         cast.song_pulse_start_ms = now_ms();
     const auto scribing = static_cast<std::int32_t>(m.scribing);
+    // A late book update still writes the server's spell. It cannot answer a newer, unrelated request.
+    int untracked = 0;
+    const bool unrelated = m.scribing == kMemScribe ? !(matching && sc->sent)
+                         : scribing != -1 && spells_.pending <= spells_.pending_scribe();
+    auto& pending = unrelated ? untracked : spells_.pending;
     gems::handle_op_memorize_spell(scribing, static_cast<std::int32_t>(m.slot), static_cast<std::int32_t>(m.spell_id),
-                                   static_cast<std::int32_t>(m.reduction), now, spells_.pending, q);
+                                   static_cast<std::int32_t>(m.reduction), now, pending, q);
     if (scribing == -1) { // refused
         spells_.memorize_sent_gem = -1;
         spells_.scribing.reset();
@@ -972,7 +1010,7 @@ void GameConnection::stop_spell_cast(std::uint32_t spell) {
     // StopSpellCast @0x4348a0 for reason 3 (the server ended the cast), on the packet's spell (else the one cast);
     // a bard's song ends as game_connection_ability_commands.cpp has it (the twist goes on).
     const game::SpellData* s = spell_table_->get(spell != game::kNoSpell ? spell : spells_.casting.spell);
-    spells_.pending = std::max(0, spells_.pending - 1);
+    spells_.answer_other_request();
     spells_.casting = {};
     if (s && bard_song(*s)) bard_song_stopped(3);
 }
@@ -1208,6 +1246,7 @@ void GameConnection::scribe_cursor(int book_slot) {
     game::Scribing sc;
     sc.book_slot = book_slot;
     sc.spell = id;
+    sc.cursor_placement = inventory_.cursor_placement();
     spells_.scribing = sc;
     spell_message(12049, {spell->name}); // Beginning to scribe %1...
 }
@@ -1399,6 +1438,7 @@ bool GameConnection::handle_spell_updates(const AppPacket& p) {
         if (i < profile_->mem_spells.size()) profile_->mem_spells[i] = game::kNoSpell;
     }
     spells_.memorizing.reset();
+    if (spells_.scribing && spells_.scribing->sent && spells_.pending > 0) --spells_.pending;
     spells_.scribing.reset();
     spells_.memorize_last_tick = 0;
     spells_.scribe_last_tick = 0;
@@ -1449,7 +1489,7 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
             spells_.recovery_ready = eq_time();
         }
         if (m->keep_casting) {
-            spells_.pending = std::max(0, spells_.pending - 1);
+            spells_.answer_other_request();
             break;
         }
         stop_spell_cast(m->spell_id); // StopSpellCast(3, spell), or StopCurrentSpellCast(3) for -1
