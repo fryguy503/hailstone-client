@@ -50,6 +50,7 @@
 - Large guilds: the Guild window keeps unchanged roster rows between frames, and opening Information no longer prepares every member's details.
 - Modern Options has a category sidebar and searches editable settings across the entire window, including key bindings, chat filters, colours and add-on options. Graphics presets and frame-rate controls are up front. Use **Undo Preset** to reverse a preset change or open **Advanced rendering** to adjust individual settings.
 - Zone maps and the minimap load their lines and labels in the background to reduce pauses when entering a zone or switching map packs. Newly learned routes stay with their server even if you log out while the map loads. If a map file cannot be read, you can view the other layers and reopen the map to retry.
+- Zone sound files load in the background so preparing ambient sounds no longer delays the start of a zone load.
 
 ## 0.7.6-beta (2026-12-11)
 - Plugins with the `net` permission can open WebSocket connections, `ws://` and `wss://` (`ws_open` and the rest in `sdk/hailstone_plugin.h`; docs/plugins.md "WebSocket connections"), for a service a server offers only that way. They use the system's own TLS and certificates; on Linux and macOS that needs the system's libcurl 8.14.0 or later with WebSocket support. The client answers the server's pings. On Windows they go through WinHTTP (Windows 8 and later); that has been tested under Wine but not yet on Windows itself.

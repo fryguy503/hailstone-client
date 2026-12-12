@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
     }
     if (args[0] == "emitters" && args.size() == 2) {
         sys.set_zone(args[1]);
+        sys.wait_for_zone();
         for (const auto& e : sys.zone().emitters())
             std::printf("%-28s %-22s pos %.0f %.0f %.0f range %.0f dist %.0f..%.0f gain %.3f loops %d delay %d..%d period %d env %d%s\n",
                         e.source.c_str(), e.music >= 0 ? "(music)" : e.wave.c_str(), e.position.x, e.position.y,
@@ -116,6 +117,7 @@ int main(int argc, char** argv) {
     }
     if (args[0] == "zone" && args.size() == 8) {
         sys.set_zone(args[1]);
+        sys.wait_for_zone();
         sys.set_hour(std::atoi(args[5].c_str()));
         glm::vec3 at(std::strtof(args[2].c_str(), nullptr), std::strtof(args[3].c_str(), nullptr),
                      std::strtof(args[4].c_str(), nullptr));
