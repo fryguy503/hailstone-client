@@ -282,6 +282,55 @@ TEST_CASE("mock server: /dz, /task commands, the task window's shared task page 
     REQUIRE(rig.until([&] { return conn.group_role_sets().find("Raiders") == -1; }));
 }
 
+TEST_CASE("mock server: only the replacement expedition invitation can be answered") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    const DzInvite first{"Alfa", "First", false, "", 1, 11};
+    const DzInvite second{"Beta", "Second", true, "Prior", 2, 22};
+    bool accept = true;
+    SUBCASE("replace the visible invitation and accept the swap") {}
+    SUBCASE("replace a queued invitation without disturbing the visible question") {
+        conn.send_command("/surname Example");
+        REQUIRE(conn.confirmation());
+        REQUIRE(conn.confirmation()->id == kConfirmSurname);
+        accept = false;
+    }
+    conn.receive_zone_packet_for_test(encode(first));
+    conn.receive_zone_packet_for_test(encode(second));
+    if (!accept) {
+        REQUIRE(conn.confirmation());
+        REQUIRE(conn.confirmation()->id == kConfirmSurname);
+        conn.answer_confirmation(false);
+    }
+    REQUIRE(conn.confirmation());
+    CHECK(conn.confirmation()->id == kConfirmDzInvite);
+    CHECK(conn.confirmation()->text.find("Beta") != std::string::npos);
+    CHECK(conn.confirmation()->text.find("Second") != std::string::npos);
+    CHECK(conn.confirmation()->text.find("replacing Prior") != std::string::npos);
+    conn.answer_confirmation(accept);
+    CHECK_FALSE(conn.confirmation());
+    CHECK_FALSE(conn.expedition().invite);
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return !sent(rig.server, Op::RandomReq).empty(); }));
+    const auto replies = sent(rig.server, Op::DzExpeditionInviteResponse);
+    REQUIRE(replies.size() == 2);
+    CHECK(replies[0].data == encode_dz_invite_response(first, false).data);
+    CHECK(replies[1].data == encode_dz_invite_response(second, accept).data);
+}
+
+TEST_CASE("mock server: zoning discards the expedition invitation with its question") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.receive_zone_packet_for_test(encode(DzInvite{"Alfa", "First", false, "", 1, 11}));
+    REQUIRE(conn.expedition().invite);
+    REQUIRE(conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return rig.server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+    CHECK_FALSE(conn.confirmation());
+    CHECK_FALSE(conn.expedition().invite);
+}
+
 TEST_CASE("mock server: expedition commands and invitation answers work until camp sends Logout") {
     Rig rig;
     auto& conn = rig.conn;
