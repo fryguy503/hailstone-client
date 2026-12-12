@@ -425,6 +425,8 @@ struct ConnectionOptions {
     bool bank_snapshot_file = false;
     // Read the current settings when entering a zone with the graphical client.
     std::function<ZoneAudioSettings()> zone_audio_settings;
+    // Leave a player's add-on permission question out of the admission deadline.
+    std::function<bool()> waiting_for_consent;
 };
 
 // The modifier keys of a click on an item slot (CXWndManager::GetKeyboardFlags: Shift, Ctrl, Alt).
@@ -3473,6 +3475,7 @@ private:
     void reject_zone_admission(std::string message);
     void answer_account_session_kick(bool yes);
     void session_control_tick();
+    std::string_view admission_wait() const;
     void handle_zone(const AppPacket& p);
     // Through the plugins' outgoing packet hooks (ConnectionOptions::hooks).
     void send_world(const AppPacket& p);
@@ -3982,6 +3985,8 @@ private:
     // the character stays in the world, so the server's rules and the game state the plugins see stay as they were.
     bool zone_reentry_ = false;
     bool world_login_sent_ = false;
+    std::string_view admission_wait_; // a literal naming the outstanding step, empty outside admission
+    std::int64_t admission_deadline_ms_ = 0;
     std::optional<EnterWorld> world_entry_request_;
     struct PendingZoneAssignment {
         std::uint16_t zone = 0, instance = 0;
@@ -4053,6 +4058,8 @@ private:
     bool server_files_changed_ = false;
     void finish_server_files();
     std::deque<ChatEvent> chat_;
+    std::size_t queued_chat_bytes_ = 0;
+    std::uint64_t skipped_chat_events_ = 0;
     bool chat_speech_enabled_ = false;
     struct ZoneClientNotice {
         std::string text, subject;

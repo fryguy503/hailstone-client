@@ -30,15 +30,28 @@ While zoning (`LoginInfo::zoning = true`), world skips the guild list and charac
 
 1. C→Z `OP_ZoneEntry` (76 B; the RoF2 zone signature).
 2. Z→C (`Handle_Connect_OP_ZoneEntry`): `OP_PlayerProfile`, then the player's own spawn as `OP_ZoneEntry`, then every other spawn and corpse as one `OP_ZoneEntry` each, `OP_TimeOfDay`, tributes, inventory (`OP_CharInventory`), `OP_XTargetResponse`, `OP_Weather`, and, for RoF and later, `OP_NewZone` without being asked.
-3. The client waits for its own spawn and `OP_Weather` (`OP_Weather` is ignored until its own spawn arrived), then sends `OP_ReqClientSpawn` (empty).
+3. Hailstone waits for its own spawn and `OP_Weather` in either order, plus any server file sync, then sends `OP_ReqClientSpawn` (empty).
    - First come `OP_SendAATable` / `OP_UpdateAA` (empty; the server answers with AA data).
    - On the **first zone-in of the session only**: `OP_SendTributes` then `OP_RequestGuildTributes` (4 bytes each, unused; the guild list is asked for in a guild or not). Later zone-ins keep the lists. EQEmu answers both only while the client is connecting (`ConnectingOpcodes`).
    - The stock opcode table omits zone entry variants `0x2B8E`, `0x3A02` (8-byte payload), `0x4F05` and `0x7273`.
    - **`OP_ReqNewZone` is never sent by the RoF2 client.**
 4. Z→C (`Handle_Connect_OP_ReqClientSpawn`): doors, objects, zone points, `OP_SendAAStats`, `OP_SendExpZonein`, `OP_ClientReady`, `OP_WorldObjectsSent` (all empty). `OP_ZoneServerReady` has no RoF2 opcode and is dropped.
 5. C→Z echo `OP_SendExpZonein` (empty) on receiving it, and echo `OP_WorldObjectsSent` (empty) on receiving it. The second echo makes the server send the zone-in packets (`SendZoneInPackets`: appearance, HP, mana, etc.).
-6. C→Z `OP_ClientReady` (empty), once `OP_SendExpZonein` was seen; the server finishes the connect (`CompleteConnect`) and sends an HP update. The client then waits for the server's `OP_ClientReady` (sent in step 4). Neither wait has a timeout.
+6. Hailstone sends C→Z `OP_ClientReady` (empty) with the first `OP_WorldObjectsSent` echo and enters the zone. The server finishes the connect (`CompleteConnect`) and sends an HP update.
 7. In zone: `OP_ClientUpdate` (46 B) when moving.
+
+#### Admission progress
+
+Hailstone gives each required step 180 seconds on the session clock. This is a client policy. World waits for the
+character list, name approval and the refreshed list during creation, the re-entry instruction on a transfer, or the
+zone address. The zone waits for the player's spawn and weather, then `OP_WorldObjectsSent`. Receiving the first of
+the spawn and weather starts a fresh wait for the other. Keepalives, duplicate weather and unrelated packets do
+not extend a step. A timeout returns to login with the missing step named. A new login uses a fresh connection.
+
+Time choosing a character, answering an add-on permission question or syncing server files is excluded. Connecting,
+dropping the previous link, server file sync and pending zone assignment retain their own limits. An unavailable
+destination returns an initial entry to character select. During a transfer it ends the previous character session
+and returns to login, since the transfer's world link skipped the character list.
 
 ### Zone compatibility and optional windows
 

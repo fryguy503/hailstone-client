@@ -196,6 +196,11 @@ Checked: `UniversalChatProxy_Connect` @0x7f0040, `Params::Params(0)` @0x426e70, 
 
 The transport connection does not authenticate UCS. Commands wait for a successful MailLogin reply; friend/ignore events stock EQEmu sends before it are held until it arrives. Pending commands and events are bounded (128 commands / 256 KiB, 256 events / 1 MiB). After the login, events waiting for the owner are bounded too (4096 / 4 MiB, Hailstone's): at the limit the chat owner stops taking packets from the session until the events are polled, so nothing is dropped and the session's own receive limit still ends a flood.
 
+Once processed, UCS, zone and local messages share the queue to the chat windows. It holds up to 4096 events or
+4 MiB counting the event objects, text, presentation data and group rows. Older events make room for a burst.
+A single event larger than the limit is skipped on its own. The next poll reports the number skipped once, ahead
+of the retained messages. Chat hooks and an enabled chat log see the original lines before this queue.
+
 DNS and the transport handshake share a 30 s deadline; the MailLogin reply has its own 30 s deadline (Hailstone's).
 
 The original never reconnects by itself (it deletes a disconnected proxy and waits for the next OP_SetChatServer2). Hailstone deliberately retries transient failures:

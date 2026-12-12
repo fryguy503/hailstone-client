@@ -422,6 +422,9 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **The world and zone link-death timeout is the original's 180 s of silence** (Params 0x12, UdpConnection +0x15c), not 15 s.
   - 15 s is the keepalive delay (Params 0xe) and /offlinemode's exit window (0x3a98 @0x53ddc3).
   - Login (14.8 s) and chat (44 s) keep the client's limits (docs/unknowns.md). Checked live 2026-10-31.
+- [x] Bound stalled world and zone admission on an active link. Mock tests cover missing replies, slow progress,
+  character selection, add-on consent and server file sync.
+- [ ] Check the original's response to a missing admission reply while keepalives continue (docs/unknowns.md).
 - [x] **Session limits against a hostile or broken server.**
   - Early packets bounded in bytes (4 MiB) as well as count; the delivered-but-unread queue bounded (64 MiB, then the session ends).
   - An ack for a packet not yet sent ignored.

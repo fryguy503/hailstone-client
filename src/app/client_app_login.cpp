@@ -641,6 +641,9 @@ void ClientApp::make_effect_renderers() {
 
 void ClientApp::back_to_login(std::string message, bool is_error) {
     if (!is_error && screen_ == Screen::Characters && conn_) conn_->quit_character_select();
+    // A new login's character list cannot confirm a creation that timed out on the previous connection.
+    creating_ = false;
+    create_view_.busy = false;
     const bool was_token = token_login_active_;
     token_login_active_ = false;
     core::wipe(opts_.login_launch.ticket);
@@ -916,6 +919,7 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     };
     if (automation_) {
         copts.hooks = &automation_->hooks();
+        copts.waiting_for_consent = [this] { return automation_ && automation_->plugin_consent().has_value(); };
         copts.plugins = automation_->extensions(); // the plugins' server extensions (sdk/hailstone_plugin.h, ABI 2)
     }
     // The character's files: the saved profile's folder, or for a test login one made from the world's name.
