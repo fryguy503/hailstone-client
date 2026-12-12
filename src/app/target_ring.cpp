@@ -38,7 +38,7 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
     const auto& world = conn_->world();
     auto ring_at = [&](const game::Spawn& spawn) {
         render::TargetRing ring;
-        const bool has_actor = actor_renderer_ && actor_renderer_->model_for(spawn);
+        const bool has_actor = actor_renderer_ && actor_renderer_->ready_model(spawn);
         ring.radius = game::cap_ring_radius(
             game::target_ring_radius(spawn.heights.avatar_height, spawn.heights.model_scale, has_actor), ring_max_size_);
         const glm::vec3 base = spawn.display_valid ? spawn.display_position : spawn.position;

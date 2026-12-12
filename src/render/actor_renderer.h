@@ -87,7 +87,39 @@ struct ActorDraw {
     std::uint64_t motion_key = 0;
 };
 
+// A race/gender is resolved once per renderer. No spawn or renderer references cross to the worker.
+class ActorModelQueue {
+public:
+    struct Choice {
+        std::shared_ptr<const assets::CharacterModel> model;
+        bool actor = false;
+        bool human_fallback = false;
+    };
+    struct Stats {
+        std::size_t resolved = 0, synchronous = 0, pending = 0;
+        double worker_ms = 0.0, synchronous_ms = 0.0;
+    };
+    // nullopt means not ready. A completed lookup (even a missing model) always has a Choice.
+    std::optional<Choice> lookup(const std::shared_ptr<const assets::CharacterLibrary>& library,
+                                 const std::shared_ptr<const game::HeightTables>& tables,
+                                 std::uint16_t race, std::uint8_t gender, bool defer);
+    void poll();
+    Stats stats() const;
+    void stop();
+    void wait_idle() { if (jobs_) jobs_->wait_idle(); } // tests
+
+private:
+    struct Result {
+        Choice choice;
+        double ms = 0.0;
+    };
+    Stats stats_;
+    std::unordered_map<std::uint32_t, Choice> choices_;
+    std::unique_ptr<core::LatestJobs<std::uint32_t, Result>> jobs_;
+};
+
 struct ActorRenderStats {
+    ActorModelQueue::Stats model_lookups;
     std::size_t instances = 0;
     std::size_t unposed = 0;  // instances in neither the view nor a shadow's reach: not posed (actor_needs_pose)
     std::size_t draws = 0;
@@ -95,7 +127,7 @@ struct ActorRenderStats {
     std::size_t own_surface_tables = 0;
     std::size_t models = 0;   // meshes (models and appearances) uploaded so far
     std::size_t dressed = 0;  // appearances applied this frame
-    std::size_t undressed = 0; // spawns drawn this frame still waiting for theirs (being built, or past the budget)
+    std::size_t undressed = 0; // in-range spawns still waiting for their model or appearance
     double dress_ms = 0.0;    // main-thread time applying them (their meshes and textures put up for the GPU), and
                               // making the default meshes of new models
     double upload_ms = 0.0;   // the frame's one upload submission of new meshes and textures (its fence wait)
@@ -141,12 +173,16 @@ public:
     // (a static actor without a mesh), or when not even HUM / HUF is loaded (draw a box instead). A skeletal actor
     // with no mesh of its own (race 127's IVM) is a model with empty geometry: its held items still dress onto its
     // bones, and a bare one draws nothing.
-    struct ModelChoice {
-        std::shared_ptr<const assets::CharacterModel> model;
-        bool actor = false;
-        bool human_fallback = false;
-    };
-    ModelChoice choose_model(const game::Spawn& spawn);
+    using ModelChoice = ActorModelQueue::Choice;
+    // Immediate for a caller that needs an answer now (mount linking, animation lengths, previews).
+    ModelChoice choose_model(const game::Spawn& spawn) { return *lookup_model(spawn, false); }
+    // Ordinary world updates, draws and picking retry on a later frame while the model is built.
+    void poll_models(const std::shared_ptr<const game::HeightTables>& tables);
+    std::optional<ModelChoice> request_model(const game::Spawn& spawn) { return lookup_model(spawn, true); }
+    std::shared_ptr<const assets::CharacterModel> ready_model(const game::Spawn& spawn) {
+        auto choice = request_model(spawn);
+        return choice ? choice->model : nullptr;
+    }
     // A model drawn for one spawn in place of what choose_model would give (/debug_m2_creature_change), until the zone
     // changes; null puts the spawn's own back.
     void set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model);
@@ -304,6 +340,7 @@ public:
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     // This render attempt's model pose, also for intentionally hidden/clipped actors; not visibility evidence.
     bool current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const;
+    bool pending_render_transform(std::uint32_t id, std::uint64_t frame) const;
     // current_render_transform's answer from one render attempt's poses: none unless `frame` is the attempt's
     // (prepared_frame) and the device's current frame (frames_begun); then a spawn's drawn pose (`drawn`, the
     // attempt's last_draws_), else the pose kept for a modeled spawn it did not draw (`undrawn`: hidden on purpose,
@@ -627,7 +664,7 @@ private:
     bool surface_capacity_reported_ = false;
     std::unordered_map<const GpuModel*, std::uint32_t> surface_offsets_; // prepare()'s per-mesh tables, reused
     std::shared_ptr<const assets::CharacterLibrary> library_;
-    // The world's racedata tables, kept from prepare_spawns for choose_model's live model codes.
+    // The world's racedata tables, kept from poll_models or prepare_spawns for live model codes.
     std::shared_ptr<const game::HeightTables> height_tables_;
     ActorRenderStats stats_;
 
@@ -636,7 +673,8 @@ private:
     std::unordered_map<const assets::CharacterMesh*, std::shared_ptr<const assets::CharacterMesh>> mesh_refs_;
     std::unordered_map<const assets::CharacterModel*, std::shared_ptr<const assets::CharacterMesh>> default_meshes_;
     double build_budget_ms_ = kBuildBudgetMs;
-    std::unordered_map<std::string, ModelChoice> by_code_;
+    ActorModelQueue model_queue_;
+    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer);
     // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
     // no model: the game's.
     std::unordered_map<std::uint32_t, ModelChoice> by_look_;
@@ -651,6 +689,7 @@ private:
     std::unordered_set<std::uint32_t> drawn_;
     std::unordered_map<std::uint32_t, ActorDraw> last_draws_; // the spawns drawn last frame, for spawn_pose
     std::unordered_map<std::uint32_t, glm::mat4> undrawn_transforms_; // current poses absent from last_draws_
+    std::unordered_set<std::uint32_t> pending_transforms_; // known spawns still waiting on their model this frame
     std::uint64_t current_render_frame_ = 0;
     // drawn_bone's poses of last_draws_, by spawn. An entry is marked stale when its spawn's last_draws_ entry is
     // written, and keeps its storage for the next pose.

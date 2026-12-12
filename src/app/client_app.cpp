@@ -414,12 +414,15 @@ int ClientApp::run() {
             // CreatePlayerActor once a spawn's actor can be made (the zone is in): whether its model is the
             // Human fallback, and whether it has a tunic point (InitAnimationTracks' +0x34) for the height fix-up.
             game::WorldState::ActorModelFn actor_model;
-            if (actor_renderer_ && screen_ == Screen::InGame)
+            if (actor_renderer_ && screen_ == Screen::InGame) {
+                actor_renderer_->poll_models(conn_->world().height_tables);
                 actor_model = [this](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
-                    auto choice = actor_renderer_->choose_model(s);
+                    auto choice = actor_renderer_->request_model(s);
+                    if (!choice) return std::nullopt; // make_actors retries without changing race or heights
                     return game::WorldState::ActorModel{
-                        choice.model && choice.model->find_bone("TUNIC_POINT_TRACK") >= 0, choice.human_fallback};
+                        choice->model && choice->model->find_bone("TUNIC_POINT_TRACK") >= 0, choice->human_fallback};
                 };
+            }
             game::WorldState::RegionFn region;
             if (zone_ && !zone_->regions.empty())
                 region = [this](const glm::vec3& p) {
@@ -1507,7 +1510,9 @@ int ClientApp::world_geometry_anchor(std::uint32_t id, HailstoneWorldAnchor& anc
         return HAILSTONE_WORLD_RESOLVED;
     }
     glm::mat4 transform;
-    if (!actor_renderer_->current_render_transform(id, vk_.frames_begun(), transform)) return HAILSTONE_WORLD_MISSING;
+    if (!actor_renderer_->current_render_transform(id, vk_.frames_begun(), transform))
+        return actor_renderer_->pending_render_transform(id, vk_.frames_begun()) ? HAILSTONE_WORLD_DEFERRED
+                                                                               : HAILSTONE_WORLD_MISSING;
     const glm::vec3 origin(transform[3]);
     const auto heading = drawn_world_heading(transform);
     if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||

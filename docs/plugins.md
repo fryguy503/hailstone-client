@@ -3368,6 +3368,8 @@ SHA-256, and FNV-1a64 with bit 63 cleared.
 - The client supplies acquired scene frames, terrain queries and drawn actor anchors; an add-on converts its private
   protocol to these generic coordinates.
 - Query results tell unavailable/deferred from a completed query with no surface.
+- A known spawn whose model is still loading returns `DEFERRED` from `world_anchor`. Retry in a later frame.
+  A hidden or clipped spawn with a model still supplies its pose. An anchor does not imply visibility.
 - Frame and epoch tokens expire, query/vertex/batch budgets are bounded, and a complete submission is copied before
   admission. Owners come from the host, never the add-on.
 - Resubmit every batch each frame. Unloading, deactivation and permission loss retire owned geometry.

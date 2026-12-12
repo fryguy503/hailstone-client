@@ -1099,7 +1099,9 @@ The lists below name only what is still missing (checked against the registered 
     - move the shared pieces down: the position unpacking, race and appearance tables, zone names and the sine table into `core/` or the layer that reads them, and the packet structs out of `game::` types;
     - or write the real order into docs/plan.md and AGENTS.md: GameConnection above `game`; the tables `assets` reads as a lower part of `game`.
 - [ ] Far shadow cascades are redrawn every frame; reusing them needs per-cascade tracking of moving casters first.
-- [ ] Session-long caches (`ModelArchiveStore` libraries' dress and model caches, `EqgCharacterStore`) never evict.
+- [x] Queue first-seen world race models and sweep unused appearance meshes from the zone and shared caches together.
+- [ ] Measure first-encounter frame times and settled memory in a busy zone with the race model worker and shared look sweep.
+- [ ] Session-long model caches (`ModelArchiveStore` libraries' models, `EqgCharacterStore`) never evict.
 - [ ] `tlo_index` makes a finalized userdata holding a `std::string` and a `Value` for every `.Member` step; it could keep the name as a Lua string.
 - [ ] Other `hs.*` functions still build `std::string` temporaries inside push expressions; move them to `plugin/lua_keep.h` as they are touched.
 - [ ] **The pack's consent window is guarded from its first draw only:** a script drawing before it on that first frame can still add to it once. Pre-register it as guarded.

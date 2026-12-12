@@ -8,6 +8,7 @@
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
 - Gamepad interface: LB on a Potion Belt slot puts its item on a hot button or a cross hotbar slot.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.
+- Characters load new race models in the background as you encounter them. Busy zones release unused outfit meshes even when the next zone could reuse them.
 - Gamepad interface: the Chat log's Tell lists your friends and the raid's members (as the chat window's menu does) and starts a tell to the one picked; X's channel list reaches it too. Chat Settings' Windows page combines a chat window into another, or every other window into one; a tab detaches to a window of its own again from the Tab page.
 - Gamepad interface: the login screen's Box set page gains what the Modern interface's had: tags, Start minimized, Several at once (one edit for many entries: play or leave out, minimized, a tag, take out), Copy settings (one character's settings to others, with Undo), export and import of a set through the clipboard, and one password saved for every account that lacks one.
 - Gamepad interface: the map's World button opens the atlas, as the Modern map's World view: a stick pans, LB / RB zoom, A opens the region under the cross or offers a zone's map and the route to it, and Find a zone finds one by name on the on-screen keys.

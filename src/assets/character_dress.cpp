@@ -209,6 +209,7 @@ void CharacterLibrary::check_item_pack() const {
     if (item_pack_ && *item_pack_ != pack) {
         item_cache_.clear();
         dress_cache_.clear();
+        dress_sweep_at_ = kDressSweep;
     }
     item_pack_ = pack;
     if (shared_) shared_->item_pack(pack);
@@ -324,8 +325,9 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
         if (auto it = shared_->dresses.find({&model, key}); it != shared_->dresses.end() && unaffected(it->second.lookups)) {
             it->second.used = shared_->generation();
             CharacterLookups::note(it->second.lookups);
-            remember_dress(key, Cached<std::shared_ptr<const CharacterMesh>>{it->second.value, it->second.lookups});
-            return it->second.value;
+            auto mesh = it->second.value; // remember_dress may sweep the shared map too
+            remember_dress(key, Cached<std::shared_ptr<const CharacterMesh>>{mesh, it->second.lookups});
+            return mesh;
         }
     std::optional<CharacterLookups> rec;
     if (share || CharacterLookups::active()) rec.emplace();
@@ -366,11 +368,26 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
 
 void CharacterLibrary::remember_dress(std::string key, Cached<std::shared_ptr<const CharacterMesh>> entry) const {
     // (with the mutex held)
-    if (dress_cache_.size() >= dress_sweep_at_) {
-        // A mesh nobody else holds is made again if a look asks for it later; one an actor wears stays, so the same
-        // look still hands out the same mesh while it is shown.
-        std::erase_if(dress_cache_, [](const auto& kv) { return kv.second.value.use_count() <= 1; });
-        dress_sweep_at_ = std::max(kDressSweep, 2 * dress_cache_.size());
+    // The new look is already in the shared map if it belongs there, but not yet in the local one.
+    if (dress_cache_.size() >= dress_sweep_at_ || (shared_ && shared_->dresses.size() > dress_sweep_at_)) {
+        // A shared look has *two* cache references. Release the local one first, then the shared one if
+        // nobody else still holds it. A mesh in use by an actor, upload or another library stays reusable.
+        std::erase_if(dress_cache_, [this](const auto& kv) {
+            const auto& mesh = kv.second.value;
+            const auto refs = mesh.use_count();
+            return refs <= 1 || (refs == 2 && shared_ && shared_->owners.contains(mesh.get()));
+        });
+        std::size_t kept = dress_cache_.size();
+        if (shared_) {
+            std::erase_if(shared_->dresses, [this](const auto& kv) {
+                const auto& mesh = kv.second.value;
+                if (mesh.use_count() > 1) return false;
+                shared_->owners.erase(mesh.get());
+                return true;
+            });
+            kept = std::max(kept, shared_->dresses.size());
+        }
+        dress_sweep_at_ = std::max(kDressSweep, 2 * kept);
     }
     dress_cache_.emplace(std::move(key), std::move(entry));
 }

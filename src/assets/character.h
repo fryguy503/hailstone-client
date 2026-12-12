@@ -944,8 +944,8 @@ private:
     mutable std::unordered_map<std::string, Cached<std::shared_ptr<const CharacterModel>>> cache_;
     mutable std::unordered_map<std::string, Cached<std::shared_ptr<const CharacterMesh>>> dress_cache_;
     // Each distinct look holds a whole dressed mesh, and a zone can show many (NPC tints, armour sets): once the
-    // cache reaches this many, the meshes only it still holds (no actor wears them, no shared cache keeps them)
-    // are dropped, and the next sweep waits until it has twice as many as were left (remember_dress).
+    // zone or shared cache reaches this many, both drop meshes held only by the caches. The next sweep
+    // waits until the larger cache has twice as many as were left (remember_dress).
     static constexpr std::size_t kDressSweep = 512;
     mutable std::size_t dress_sweep_at_ = kDressSweep;
     void remember_dress(std::string key, Cached<std::shared_ptr<const CharacterMesh>> entry) const;

@@ -10,8 +10,9 @@ SpawnPickSource ClientApp::spawn_pick_source(std::uint32_t id, const game::Spawn
     source.size = spawn.size;
     if (!actor_renderer_) return source;
     // A body-less skeleton (race 127's IVM): its model, drawn or past the actor clip.
-    const auto model = actor_renderer_->model_for(spawn);
-    source.bodiless = model && assets::bodiless_skeleton(*model);
+    const auto choice = actor_renderer_->request_model(spawn);
+    // Until the model is known, don't turn a potentially meshless actor into a clickable box.
+    source.bodiless = !choice || (choice->model && assets::bodiless_skeleton(*choice->model));
     source.bounds = [this, id](glm::vec3& origin, float& radius) { return actor_renderer_->spawn_bounds(id, origin, radius); };
     return source;
 }

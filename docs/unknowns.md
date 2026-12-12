@@ -1138,6 +1138,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
+- **First encounters and appearance churn in a live crowd.** `player` The renderer queues world race models and drops
+  unused looks from both caches. Measure frame times, direct and worker model times, and settled memory across
+  repeated visits. Check how much time first uploads still spend on default textures and the shared library lock.
 - **The race change result's starting city.** `server` Handle_RaceChangeResult @0x4ba750 stores the reply's +8 at
   the character's +0x295c; the client decodes it but keeps it nowhere. Settle: what reads +0x295c in the original.
 - **A material name in both the Luclin and the classic archives.** `trace` (docs/formats/characters.md "Tints").
