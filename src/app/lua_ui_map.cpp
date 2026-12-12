@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -36,7 +37,6 @@
 #include <memory>
 #include <set>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -151,9 +151,14 @@ struct LayerRequest {
     bool current_zone;
 };
 
+struct LayerResult {
+    std::unique_ptr<game::MapView> parsed;
+    bool complete;
+};
+
 std::optional<std::string> read_layer(const fs::path& path) {
     auto text = read_text_file(path); // the queued save, or settle it on the reader
-    if (!text) throw std::runtime_error("could not read a map layer");
+    if (!text) return std::nullopt;
     // "rt": CR LF reads as LF.
     std::size_t n = 0;
     for (std::size_t i = 0; i < text->size(); ++i)
@@ -163,7 +168,7 @@ std::optional<std::string> read_layer(const fs::path& path) {
 }
 
 // Called only by the reader. No ImGui or font access here.
-void read_layers(const LayerRequest& request, game::MapView& out) {
+bool read_layers(const LayerRequest& request, game::MapView& out) {
     const auto& roots = request.roots;
     const auto& zone = request.zone;
     const auto& skin = request.skin;
@@ -177,9 +182,17 @@ void read_layers(const LayerRequest& request, game::MapView& out) {
         }
     }
     const auto files = game::find_map_files(roots.folders(), zone, skin);
-    out.load([&files](int layer) {
+    bool complete = true;
+    out.load([&](int layer) -> std::optional<std::string> {
         const auto& f = files.layers[static_cast<std::size_t>(layer)];
-        return f ? read_layer(*f) : std::nullopt;
+        if (!f) return std::nullopt; // optional layer absent in this pack
+        auto text = read_layer(*f);
+        if (!text) {
+            // An indexed file may have disappeared. Show the rest without saving over missing data.
+            complete = false;
+            log::warn("map: could not read layer {} for {} from the {} maps", layer, zone, game::map_source_name(files.source));
+        }
+        return text;
     }, {});
     if (files.source != game::MapSource::None)
         log::debug("map: {} from the {} maps ({})", zone, game::map_source_name(files.source),
@@ -194,6 +207,7 @@ void read_layers(const LayerRequest& request, game::MapView& out) {
             }
         out.set_zone_extents(static_cast<int>(lo.x), static_cast<int>(hi.x), static_cast<int>(lo.y), static_cast<int>(hi.y));
     }
+    return complete;
 }
 
 template <class T> bool ready(const std::future<T>& job) {
@@ -273,9 +287,9 @@ struct MapState {
     struct SkinList { std::vector<std::string> maps, atlas; };
     std::future<SkinList> skin_scan;
     std::shared_ptr<const LayerRequest> request;
-    std::future<std::unique_ptr<game::MapView>> layers;
+    std::future<LayerResult> layers;
     std::uint64_t layer_generation = 0;
-    bool layers_ready = false; // never save or edit an empty placeholder
+    bool layers_ready = false; // never save or edit a placeholder or an incomplete read
     bool can_edit() const { return layers_ready && !zone.empty(); }
     // The settings file, and where map edits are written: the server's maps folder (UiHost::maps_dir), else maps/
     // in the character's folder.
@@ -492,16 +506,18 @@ struct MapState {
                                            previous = std::move(layers)]() mutable {
             previous = {}; // retire a completed but never displayed result off the frame thread as well
             parsed->clear();
-            if (auto active = weak.lock()) read_layers(*active, *parsed);
-            return std::move(parsed);
+            auto active = weak.lock();
+            const bool complete = active && read_layers(*active, *parsed);
+            return LayerResult{std::move(parsed), complete};
         });
     }
 
-    void poll_layers() {
+    void poll_layers(UiHost& h) {
         if (!ready(layers)) return;
         request.reset();
         try {
-            auto parsed = layers.get();
+            auto result = layers.get();
+            auto& parsed = result.parsed;
             // Keep live view settings, zoom, Find and the latest world box. Only the font metrics need the UI.
             for (auto& label : parsed->labels) game::MapView::measure_label(label, measure_label);
             forget_hover();
@@ -513,13 +529,15 @@ struct MapState {
                 view.set_zone_extents(static_cast<int>(parsed->min_x), static_cast<int>(parsed->max_x),
                                       static_cast<int>(parsed->min_y), static_cast<int>(parsed->max_y));
             view.relayout = true;
-            layers_ready = true;
+            layers_ready = result.complete;
             if (search_shown) run_search();
             core::ui_revision::bump(core::ui_revision::Source::Ui);
             log::info("map: {} ({} lines, {} labels, maps dir \"{}\")", zone, view.lines.size(), view.labels.size(), skin);
         } catch (const std::exception& e) {
             log::warn("map: failed to load {}: {}", zone, e.what());
         }
+        if (!layers_ready)
+            say(h, "Could not read all map layers for " + zone + ". Editing is disabled. Reopen the map to retry.");
     }
 
     // ---- the atlas
@@ -852,14 +870,14 @@ public:
         } else if (s.view.current_zone && h.zone_box_valid && !s.box_valid) {
             s.set_box(h);
         }
-        s.poll_layers();
+        s.poll_layers(h);
         if (!s.atlas_pending.empty()) s.load_atlas(h, std::exchange(s.atlas_pending, std::string()));
         if (open_ && !s.atlas_loaded) s.load_atlas(h, "Default.xml");
         auto& v = s.view;
         if (h.conn)
             if (auto f = h.conn->take_failed_find()) {
                 // 0x6c92e0: the map window shows the failed find's X.
-                open_ = true;
+                set_shown(h, true);
                 v.failed_find = true;
                 v.failed_point = f->point;
                 v.failed_kind = static_cast<int>(f->kind);
@@ -904,7 +922,11 @@ public:
 
     void set_shown(UiHost& h, bool show) override {
         if (!show && open_ && s_->toolbar_open) s_->toolbar_open = false; // CMapViewWnd::OnShow hides the toolbar
-        if (show && !open_) s_->scan_skins(h); // AboutToShow
+        if (show && !open_) { // AboutToShow, including a failed Find
+            s_->scan_skins(h);
+            if (!s_->zone.empty() && !s_->layers_ready && !s_->layers.valid())
+                s_->load_zone(h, s_->zone, s_->view.current_zone);
+        }
         if (!show) s_->panning = s_->lasso = false;                       // AboutToHide
         open_ = show;
     }

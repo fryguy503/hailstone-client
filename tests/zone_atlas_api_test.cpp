@@ -359,6 +359,37 @@ TEST_CASE("Zone atlas: outstanding visits and server lists survive switching pro
     CHECK(b.find("s 4 2\n") == std::string::npos);
 }
 
+TEST_CASE("Zone atlas: a failed Find opens the map with all installed packs") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    const auto replies = rig.conn.find_replies();
+    REQUIRE(rig.conn.find_spawn(101));
+    auto failed = net::encode_find_person_reply({{100, 0, 0}});
+    failed.data.resize(12); // just the destination, without a path
+    rig.server.zone.send_reliable(failed);
+    REQUIRE(rig.until([&] { return rig.conn.find_replies() == replies + 1; }));
+
+    test::ScratchDir scratch("map_failed_find");
+    fs::create_directories(scratch.path() / "maps" / "pack");
+    auto* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    {
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.zone_short_name = "qeynos2";
+        host.global_maps_dir = scratch.path() / "maps";
+        host.conn = &rig.conn;
+        app::UiApi api(host);
+        CHECK_FALSE(api.shown("MapViewWnd"));
+        api.begin_frame();
+        CHECK(api.shown("MapViewWnd"));
+        core::file_writer().read([] {}).get();
+        api.begin_frame();
+        CHECK(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Find location and Zone Guide decoders preserve records and reject malformed replacements") {
     auto catalog = find_catalog();
     auto loc = net::decode_find_location_catalog(catalog);

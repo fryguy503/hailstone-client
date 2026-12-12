@@ -14,6 +14,8 @@
 
 #include "app/lua_ui.h"
 #include "core/file_writer.h"
+#include "core/game_dir.h"
+#include "ui/dev_screens.h"
 #include "game_files.h"
 #include "scratch_dir.h"
 
@@ -274,6 +276,47 @@ TEST_CASE("Map windows: a delayed read publishes only the latest zone and a late
         finish_reads(api);
         CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
         CHECK(labels() == std::vector<std::string>{"New"});
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Map windows: a missing indexed layer keeps the rest read-only until reopening succeeds") {
+    auto* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("map_incomplete_read");
+    const auto assets = scratch.path() / "game";
+    const auto extra = assets / "maps" / "qeynos_1.txt";
+    fs::create_directories(extra.parent_path());
+    std::ofstream(assets / "maps" / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Base\n";
+    std::ofstream(extra) << "P 0, 0, 0, 0, 0, 0, 1, Extra\n";
+    {
+        GameDir game(assets);
+        REQUIRE(game.find("maps/qeynos_1.txt"));
+        ui::ChatView chat;
+        MapLua lua({}, scratch.path() / "character" / "UI.ini");
+        lua.host.game = &game;
+        lua.host.chat = &chat;
+        auto& api = lua.api;
+        std::promise<void> release;
+        core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+        api.begin_frame();
+        fs::rename(extra, assets / "held.txt");
+        release.set_value();
+        finish_reads(api);
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Base"});
+        CHECK_FALSE(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
+        CHECK_FALSE(fs::exists(scratch.path() / "character" / "maps" / "qeynos.txt"));
+        CHECK(std::any_of(chat.lines.begin(), chat.lines.end(), [](const auto& line) {
+            return line.text.find("Reopen the map") != std::string::npos;
+        }));
+
+        fs::rename(assets / "held.txt", extra);
+        CHECK(api.show_window("MapViewWnd", true));
+        finish_reads(api);
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Extra", "Base"});
+        CHECK(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
+        core::file_writer().flush();
+        CHECK(slurp(scratch.path() / "character" / "maps" / "qeynos_1.txt").find("Extra") != std::string::npos);
     }
     ImGui::DestroyContext(ctx);
 }

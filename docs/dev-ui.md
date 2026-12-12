@@ -1358,7 +1358,9 @@ The file reader finds and parses all four layers together on zone entry, even wh
 the minimap can use them. A new zone entry, map pack or atlas selection supersedes the previous request. The zone
 name and player marks are available while the layers load. The frame measures label text with the current fonts,
 publishes the lines and labels together and refreshes an open search. A late world box changes only the view bounds.
-The editing tools and Save wait for a complete map. A Clear question belongs to the map that opened it.
+The editing tools and Save wait for a complete map. If a layer is listed but cannot be read, the other layers stay
+visible. A chat message explains that reopening the map retries the load. A Clear question belongs to the map that
+opened it. Opening the map through a failed Find scans the installed packs just like opening it by hand.
 
 **Drawing**, as MapViewMap::Draw: the 472 × 360 fit; zoom (wheel ×1.5, buttons ×1.1, kept across zones, 1000 at first); pan; layer, label and height filters; label placement (24 places) and search; the maps directory combo (`Main` `MapSkin`); lines, labels, the line being walked, group members, the player's arrow (Sense Heading over 190, else a plus) along the compass heading, and "Range = n". Other players, NPCs and the target are not drawn; the modern map's Find marks are a Hailstone addition.
 
