@@ -259,6 +259,13 @@ TEST_CASE("Group window targets a member or their nearest player corpse") {
 
     REQUIRE(t.api->click_child("GroupWindow", "Gauge2", "left"));
     CHECK(world.target_id == 17);
+    // A mercenary flag on the numbered spawn takes precedence over an ordinary exact-name NPC.
+    world.spawns.at(17).mercenary = true;
+    spawn(18, "Mercenary", 10).is_npc = true;
+    ++world.spawn_set_serial;
+    t.conn.set_target(0);
+    t.conn.target_group_member(2);
+    CHECK(world.target_id == 17);
 }
 
 TEST_CASE("Group gauges, row clicks and F2 resolve the same player and current pet despite NPC name collisions") {

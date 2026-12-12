@@ -867,7 +867,7 @@ void GameConnection::group_disband() {
 }
 
 const game::Spawn* GameConnection::group_member_spawn(const game::GroupMember& member) const {
-    return group_spawns_.find(world_, member.name, true, &member);
+    return group_.member_spawn(world_, member);
 }
 
 const game::Spawn* GameConnection::group_member_pet(const game::GroupMember& member) const {
@@ -876,7 +876,7 @@ const game::Spawn* GameConnection::group_member_pet(const game::GroupMember& mem
 }
 
 const game::Spawn* GameConnection::group_member_pet(std::uint32_t owner_id) const {
-    return group_spawns_.pet_of(world_, owner_id);
+    return group_.pet_of(world_, owner_id);
 }
 
 void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {

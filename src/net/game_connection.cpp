@@ -3122,11 +3122,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (it == world_.spawns.end()) break;
             if (c->on) {
                 it->second.pet_owner_id = c->owner;
-                group_spawns_.owners_changed();
+                group_.pet_owner_changed();
                 note_pet_spawn(it->second);
             } else if (it->second.pet_owner_id == c->owner) {
                 it->second.pet_owner_id = 0;
-                group_spawns_.owners_changed();
+                group_.pet_owner_changed();
                 forget_pet_spawn(c->pet);
             }
         }
@@ -4467,7 +4467,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             if (a->type == kAppearancePet) {
                 if (auto* s = spawn(id); s && s->pet_owner_id != a->parameter) {
                     s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
-                    group_spawns_.owners_changed();
+                    group_.pet_owner_changed();
                 }
             }
             if (a->type == kAppearanceAnimation) {
