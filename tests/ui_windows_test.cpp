@@ -45,12 +45,14 @@
 #include "net/market_packets.h"
 #include "net/notice_packets.h"
 #include "net/opcodes.h"
+#include "net/packet_io.h"
 #include "net/pet_packets.h"
 #include "net/player_packets.h"
 #include "net/settings_packets.h"
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "plugin/hooks.h"
 #include "plugin/policy.h"
 #include "manual_clock.h"
 #include "scratch_dir.h"
@@ -4469,6 +4471,158 @@ TEST_CASE("Bazaar purchase window: the voucher cost by To Me (BZC_TokenLabel) fr
     CHECK(t.api->child_text("BazaarConfirmationWnd", "BZC_TotalPrice") == "Item Price: " + game::coin_compact(900));
     CHECK(t.api->click_child("BazaarConfirmationWnd", "BZC_CancelButton"));
     CHECK_FALSE(t.api->shown("BazaarConfirmationWnd"));
+}
+
+TEST_CASE("Bazaar purchase: both delivery buttons and the stack picker keep the original search quote") {
+    using namespace hailstone::net;
+    bool stacked = false, refresh = false, drop = false, parcel = true;
+    BazaarResult row{789, "0000000000004321", 900, 1, 5023, 592, "Amber", 0};
+    auto next = row;
+    SUBCASE("parcel") {}
+    SUBCASE("inventory after choosing two") { parcel = false; stacked = true; }
+    SUBCASE("cancelled send can be retried") { drop = true; }
+    SUBCASE("different listing before delivery") {
+        refresh = true;
+        next = {790, "0000000000004322", 4900, 1, 5024, 593, "Beryl", 0};
+    }
+    SUBCASE("only the unit price changed") { refresh = true; parcel = false; next.cost = 901; }
+    SUBCASE("same listing in a fresh search") { refresh = true; }
+    SUBCASE("new search during quantity") { refresh = stacked = true; next.quantity = 3; }
+    if (stacked) row.quantity = 5;
+    int drops = 0;
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    Harness t(rig.game);
+    t.host.conn = &c;
+    PlayerProfile profile;
+    profile.expansions = 0x40000;
+    c.set_profile_for_test(profile);
+    constexpr auto search = "BazaarSearchWnd";
+    constexpr auto confirm = "BazaarConfirmationWnd";
+    const char* pay = parcel ? "BZC_UsePlatButton" : "BZC_UseTokenButton";
+    auto& api = *t.api;
+    api.show(search, true);
+    auto query = [&](const BazaarResult& listing) {
+        REQUIRE(api.click_child(search, "BZR_QueryButton"));
+        BazaarResults batch;
+        batch.trader_id = listing.trader_id;
+        batch.results.push_back(listing);
+        c.receive_zone_packet_for_test(encode(batch));
+        c.receive_zone_packet_for_test(encode(BazaarResults{}));
+        REQUIRE_FALSE(c.bazaar_search_state().searching);
+    };
+    auto buy = [&] {
+        REQUIRE(api.click_list(search, "BZR_ItemList", 0, 0));
+        REQUIRE(api.click_child(search, "BZR_BuyButton"));
+    };
+    query(row);
+    buy();
+    if (stacked) {
+        REQUIRE(api.shown("QuantityWnd"));
+        REQUIRE(t.host.quantity);
+        if (refresh) {
+            auto stale = t.host.quantity->done;
+            query(next);
+            api.begin_frame();
+            CHECK_FALSE(api.shown("QuantityWnd"));
+            stale(2);
+        } else {
+            REQUIRE(api.set_child_text("QuantityWnd", "QTYW_SliderInput", "2"));
+            REQUIRE(api.click_child("QuantityWnd", "QTYW_Accept_Button"));
+        }
+    }
+    if (!stacked || !refresh) {
+        REQUIRE(api.shown(confirm));
+        CHECK(api.child_text(confirm, "BZC_ItemLabel") == (stacked ? "Amber x 2" : "Amber"));
+        if (refresh) query(next);
+    }
+    if (refresh) {
+        // Check the click itself before another UI frame has had a chance to hide the dialog.
+        CHECK_FALSE(api.click_child(confirm, pay));
+        CHECK_FALSE(api.shown(confirm));
+    } else {
+        if (drop) {
+            hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::TraderShop),
+                [&](AppPacket& p) {
+                    auto shop = decode_trader_shop(p);
+                    if (shop && shop->buy && drops == 0) {
+                        ++drops;
+                        return plugin::Flow::Drop;
+                    }
+                    return plugin::Flow::Continue;
+                });
+            REQUIRE(api.click_child(confirm, pay));
+            CHECK(drops == 1);
+            REQUIRE(c.bazaar_row_buy_allowed());
+            buy();
+        }
+        REQUIRE(api.click_child(confirm, pay));
+        CHECK_FALSE(c.bazaar_row_buy_allowed());
+    }
+    const auto n = test::MockEqServer::count(rig.server.zone_log, Op::RandomReq);
+    c.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, Op::RandomReq) > n; }));
+    int count = 0;
+    for (const auto& packet : rig.server.zone_log) {
+        if (!is_op(packet, Op::TraderShop)) continue;
+        auto shop = decode_trader_shop(packet);
+        if (!shop || !shop->buy) continue;
+        ++count;
+        const auto& sent = *shop->buy;
+        CHECK(sent.trader_id == row.trader_id);
+        CHECK(sent.item_id == row.item_id);
+        CHECK(sent.serial == row.serial);
+        CHECK(sent.price == row.cost);
+        CHECK(sent.quantity == (stacked ? 2u : 1u));
+        CHECK(sent.method == (parcel ? 1u : 2u));
+    }
+    CHECK(count == (refresh ? 0 : 1));
+}
+
+TEST_CASE("Bazaar purchase: the advertised parcel fee rounds in copper and changes retire a quote") {
+    using namespace hailstone::net;
+    test::ScratchDir scratch("bazaar_delivery");
+    GameDir game(scratch.path());
+    Harness t(game);
+    PlayerProfile pp;
+    pp.expansions = 0x40000;
+    t.conn.set_profile_for_test(pp);
+    BazaarResults batch;
+    batch.zone_id = 151;
+    batch.results.push_back({789, "0000000000004321", 100015, 1, 5023, 592, "Amber", 0});
+    t.conn.receive_zone_packet_for_test(encode(batch));
+    constexpr auto confirm = "BazaarConfirmationWnd";
+    auto check = [&](std::int64_t copper) {
+        REQUIRE(t.api->click_list("BazaarSearchWnd", "BZR_ItemList", 0, 8));
+        REQUIRE(t.api->shown(confirm));
+        CHECK(t.api->child_text(confirm, "BZC_PlatLabel") == game::coin_compact(copper));
+    };
+    check(10000); // no rate: RoF2's FormatConvertedPrice
+    for (bool wide : {false, true}) {
+        // 100015 * 0.7f rounds to 70010.5f in the server's calculation but falls just short in double.
+        for (const auto& price : {std::pair{0.2f, 20003}, std::pair{0.1f, 10002},
+                                  std::pair{0.7f, 70011}, std::pair{0.0f, 0}}) {
+            const float rate = price.first;
+            CAPTURE(wide);
+            CAPTURE(rate);
+            ByteWriter w;
+            w.le<std::uint32_t>(0);
+            w.le<std::uint16_t>(2);
+            if (wide) w.le<std::uint16_t>(0);
+            w.f32(rate);
+            w.le<std::uint32_t>(0);
+            t.conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::BazaarSearch), w.take()));
+            CHECK_FALSE(t.api->shown(confirm));
+            t.conn.receive_zone_packet_for_test(encode(batch)); // another batch cannot overwrite the voucher count
+            check(price.second);
+            CHECK(t.api->child_text(confirm, "BZC_TokenLabel") == "x 2");
+        }
+    }
+    CHECK(t.api->click_child(confirm, "BZC_CancelButton"));
 }
 
 TEST_CASE("Bazaar search: the row's own Buy button, Find Trader and Hide Traders (CBazaarSearchWnd @0x635990)") {

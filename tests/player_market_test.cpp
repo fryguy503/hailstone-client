@@ -467,6 +467,10 @@ TEST_CASE("bazaar inspect, trader list, search results and item removal") {
     CHECK(r->results[0].name == "Fine Steel Sword");
     CHECK(r->results[0].stat == 7);
     CHECK(bytes_of(encode(*r)) == res.b);
+    CHECK_FALSE(decode_bazaar_delivery_costs(packet(Op::BazaarSearch, res.b)));
+    CHECK_FALSE(decode_bazaar_delivery_costs(encode(BazaarResults{})));
+    CHECK_FALSE(decode_bazaar_delivery_costs(packet(Op::BazaarSearch, Buf().u32(0).u16(2).u32(0x7fc00000).u32(0).b)));
+    CHECK_FALSE(decode_bazaar_delivery_costs(packet(Op::BazaarSearch, Buf().u32(12).u16(2).u32(0).u32(0).b)));
     CHECK(decode_bazaar_voucher_cost(packet(Op::BazaarSearch, res.b)) == 151);
     CHECK_FALSE(decode_bazaar_voucher_cost(packet(Op::BazaarSearch, Buf().u32(0).u8(1).b)));
     // The server's "done" (BazaarReturnDone_Struct) carries a count of -1: no results.

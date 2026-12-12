@@ -37,6 +37,7 @@
 #include "game/pet_buttons.h"
 #include "game/spell_slot_colors.h"
 #include "mq/tlo.h"
+#include "net/market_packets.h"
 #include "plugin/consent.h"
 #include "ui/ui_packs.h"
 
@@ -271,6 +272,14 @@ struct UiHost {
         int serial = 0;
     };
     std::optional<UiQuantity> quantity;
+    // Shared by BazaarSearchWnd and BazaarConfirmationWnd on this UI only.
+    struct BazaarPurchase {
+        std::uint64_t generation;
+        std::size_t index;
+        net::BazaarResult listing;
+        std::uint32_t quantity;
+    };
+    std::optional<BazaarPurchase> bazaar_purchase;
     std::int32_t air = -1, max_air = 0; // the air supply (PlayerMovement; -1 not yet counted) and its maximum
     // A search for the Advanced Inventory (/finditem <text>), until its window takes it (hs.TakeItemSearch).
     std::optional<std::string> item_search;

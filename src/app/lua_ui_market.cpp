@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -483,15 +484,15 @@ public:
         return true;
     }
 
-    // The confirmation's purchase (BazaarConfirmationWnd reads it).
-    struct Purchase {
-        std::size_t result = 0;
-        std::uint32_t quantity = 0;
-        std::string name;
-        std::uint32_t icon = 0, price = 0;
-    };
-    static std::optional<Purchase>& purchase() {
-        static std::optional<Purchase> p;
+    // Hailstone: neither the quantity nor the delivery choice may follow a row number to a new listing.
+    static bool current(const UiHost& host, const UiHost::BazaarPurchase& p) {
+        if (!host.conn) return false;
+        const auto& s = host.conn->bazaar_search_state();
+        return p.generation == s.generation && p.index < s.results.size() && p.listing == s.results[p.index];
+    }
+    static std::optional<UiHost::BazaarPurchase>& purchase(UiHost& host) {
+        auto& p = host.bazaar_purchase;
+        if (p && !current(host, *p)) p.reset();
         return p;
     }
 
@@ -553,12 +554,15 @@ private:
             c.ui_message("You cannot purchase an item from yourself!", chat_index_rgb(13));
             return;
         }
-        std::size_t index = static_cast<std::size_t>(selected_);
+        if (!r.quantity || r.quantity >= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) return;
+        host.bazaar_purchase.reset();
+        const std::size_t index = static_cast<std::size_t>(selected_);
         auto confirm = [&host, index](std::int32_t qty) {
             if (!host.conn || qty <= 0) return;
-            const auto& res = host.conn->bazaar_search_state().results;
-            if (index >= res.size()) return;
-            purchase() = Purchase{index, static_cast<std::uint32_t>(qty), res[index].name, res[index].icon, res[index].cost};
+            const auto& state = host.conn->bazaar_search_state();
+            if (index >= state.results.size() || static_cast<std::uint32_t>(qty) > state.results[index].quantity) return;
+            host.bazaar_purchase = UiHost::BazaarPurchase{state.generation, index, state.results[index],
+                                                         static_cast<std::uint32_t>(qty)};
         };
         if (r.quantity < 2) {
             confirm(1);
@@ -568,7 +572,9 @@ private:
         q.max = q.start = static_cast<std::int32_t>(r.quantity);
         const auto& rc = host.click_rect;
         if (rc[0] >= 0) q.x = static_cast<std::int32_t>(rc[0]), q.y = static_cast<std::int32_t>(rc[1]);
-        open_quantity(host, q, confirm);
+        open_quantity(host, q, confirm, [&host, quoted = UiHost::BazaarPurchase{s.generation, index, r, 0}] {
+            return current(host, quoted);
+        });
     }
 
     std::string name_, max_price_, min_price_, max_level_, min_level_, max_results_;
@@ -586,7 +592,7 @@ private:
 // ---------------------------------------------------------------- BazaarConfirmationWnd (CBazaarConfirmationWnd)
 
 // SetPurchaseInfo @0x41d220: the item's icon, "<name> x <n>" for more than one, "Item Price: <compact coin of the
-// total>", and the parcel cost (FormatConvertedPrice: 10% of the total rounded to its leading digit, at least 1c).
+// total>", and the parcel cost (FormatConvertedPrice when the server has not supplied its own rate).
 // The voucher cost "x <n>" (format "x %u") from the search window's u16 by the token icon (item icon 0xb1b, set in the
 // constructor). To Me (BZC_UseTokenButton: method 2, paid in Expedient Delivery Vouchers, straight to the inventory;
 // the reply's "and %hu vouchers") and To Parcels (BZC_UsePlatButton: method 1, the platinum fee, to the parcels)
@@ -597,30 +603,30 @@ public:
     BazaarConfirmationWindow() : StockWindow("BazaarConfirmationWnd", false) {}
 
     bool shown(UiHost& host) override {
-        auto& p = BazaarSearchWindow::purchase();
-        if (p && !host.conn) p.reset();
+        const auto& p = BazaarSearchWindow::purchase(host);
         if (p && !was_) move_ = centred(host);
         was_ = p.has_value();
         return was_;
     }
-    void set_shown(UiHost&, bool show) override {
-        if (!show) BazaarSearchWindow::purchase().reset();
+    void set_shown(UiHost& host, bool show) override {
+        if (!show) host.bazaar_purchase.reset();
     }
     void child(UiHost& host, std::string_view id, Child& out) override {
-        const auto& p = BazaarSearchWindow::purchase();
+        const auto& p = BazaarSearchWindow::purchase(host);
         if (!p) return;
-        std::int64_t total = static_cast<std::int64_t>(p->price) * p->quantity;
+        const auto& item = p->listing;
+        const std::int64_t total = static_cast<std::int64_t>(item.cost) * p->quantity;
         if (id == "BZC_ItemIcon" && host.textures) {
-            if (auto cell = host.textures->item_icon(p->icon)) {
+            if (auto cell = host.textures->item_icon(item.icon)) {
                 out.decal.kind = ChildArt::Image;
                 out.decal.cell = *cell;
             }
         } else if (id == "BZC_ItemLabel") {
-            out.text = p->quantity > 1 ? std::format("{} x {}", p->name, p->quantity) : p->name;
+            out.text = p->quantity > 1 ? std::format("{} x {}", item.name, p->quantity) : item.name;
         } else if (id == "BZC_TotalPrice") {
             out.text = "Item Price: " + game::coin_compact(total);
         } else if (id == "BZC_PlatLabel") {
-            out.text = game::coin_compact(converted(total));
+            out.text = game::coin_compact(parcel_fee(total, host.conn->bazaar_search_state().parcel_rate));
         } else if (id == "BZC_TokenLabel" && host.conn) {
             out.text = std::format("x {}", host.conn->bazaar_search_state().voucher_cost);
         } else if (id == "BZC_TokenIcon" && host.textures) {
@@ -631,12 +637,15 @@ public:
         }
     }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
-        auto& p = BazaarSearchWindow::purchase();
+        auto& p = BazaarSearchWindow::purchase(host);
         if (!p || !host.conn || button != "left") return false;
-        if (id == "BZC_UseTokenButton") host.conn->bazaar_buy(p->result, p->quantity, false);
-        else if (id == "BZC_UsePlatButton") host.conn->bazaar_buy(p->result, p->quantity, true);
-        else if (id != "BZC_CancelButton") return false;
+        const bool parcel = id == "BZC_UsePlatButton";
+        if (!parcel && id != "BZC_UseTokenButton" && id != "BZC_CancelButton") return false;
+        const auto index = p->index;
+        const auto quantity = p->quantity;
         p.reset();
+        if (id != "BZC_CancelButton" && host.conn->bazaar_row_buy_allowed())
+            host.conn->bazaar_buy(index, quantity, parcel);
         return true;
     }
     std::optional<std::array<int, 2>> take_move(UiHost&) override {
@@ -647,8 +656,14 @@ public:
 
 private:
     static constexpr std::uint32_t kVoucherIcon = 0xb1b; // the constructor's IconCache::GetIcon(0xb1b)
-    // FormatConvertedPrice @0x41d0a0 with the window's rate 0.1.
-    static std::int64_t converted(std::int64_t total) {
+    static std::int64_t parcel_fee(std::int64_t total, std::optional<float> rate) {
+        if (rate) {
+            // EQEmu's RuleR returns float. Promoting it before multiplying can move a half-copper tie down.
+            const float fee = static_cast<float>(total) * *rate;
+            if (fee >= static_cast<float>(std::numeric_limits<std::int64_t>::max())) return total;
+            return std::llround(fee);
+        }
+        // FormatConvertedPrice @0x41d0a0 with the window's rate 0.1.
         auto round_half = [](double v) { return static_cast<std::int64_t>(v >= 0 ? std::floor(v + 0.5) : std::ceil(v - 0.5)); };
         std::int64_t v = round_half(static_cast<double>(static_cast<float>(total) * 0.1f));
         if (v > 999) v = round_half(static_cast<double>(static_cast<float>(v) * 0.001f)) * 1000;
