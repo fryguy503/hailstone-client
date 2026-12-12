@@ -62,6 +62,7 @@ struct MerchantSession {
 // 4 slots, no partner side). Our offered items live in the inventory as
 // type 3 (trade) slots, as the original's are in the trade container.
 struct TradeSession {
+    std::uint64_t serial = 0;    // identifies a hand-in even if another opens with the same NPC
     std::uint32_t partner_id = 0;
     std::string partner_name;
     bool with_npc = false;

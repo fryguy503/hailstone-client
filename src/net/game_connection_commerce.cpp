@@ -21,6 +21,7 @@
 
 #include "core/log.h"
 #include "core/saturate.h"
+#include "core/sha256.h"
 #include "game/item_links.h"
 #include "game/item_options.h"
 #include "game/merchant.h"
@@ -471,6 +472,7 @@ void GameConnection::give_to(std::uint32_t spawn_id) {
         }
     }
     trade_ = TradeSession{};
+    trade_->serial = ++npc_session_serial_;
     trade_->partner_id = spawn_id;
     trade_->partner_name = game::display_name(sp.name);
     trade_->with_npc = sp.is_npc;
@@ -532,12 +534,66 @@ void GameConnection::trade_coin(int type, std::uint32_t amount) {
     if (move_coin(kCoinInventory, kCoinCursor, type, type, amount)) trade_drop_cursor_coin();
 }
 
+namespace {
+
+// An NPC accepts the whole offer. The question must cover every occupied slot and coin pile,
+// including a socket change that leaves the host's serial number alone.
+std::string give_offer(const TradeSession& trade, const game::Inventory& inventory) {
+    ByteWriter w;
+    w.le(trade.serial);
+    w.le(trade.partner_id);
+    for (auto coins : trade.my_coins) w.le(coins);
+    for (std::int16_t n = 0; n < trade.slots(); ++n) {
+        const auto* item = inventory.at(trade_slot(n));
+        w.le<std::uint8_t>(item ? 1 : 0);
+        if (item) write_item(w, *item);
+    }
+    return to_hex(sha256(w.data()));
+}
+
+} // namespace
+
 void GameConnection::trade_accept() {
-    // Send_OP_TradeAcceptClick @0x77f490 (the Trade button; CGiveWnd's Give
-    // button sends the same after warning about augmented items).
     if (!in_zone_before_exit() || !trade_ || !trade_->open) return;
-    trade_->my_ready = true;
-    send_zone(encode(TradeAccept{trade_->partner_id, 1, 0, 0, 0}));
+    if (trade_->with_npc) {
+        const auto pending = [](const Confirmation& c) { return c.id == kConfirmAugmentedGive; };
+        if (trade_->my_ready || (confirmation_ && pending(*confirmation_)) ||
+            std::any_of(confirm_queue_.begin(), confirm_queue_.end(), pending)) return;
+        for (std::int16_t n = 0; n < trade_->slots(); ++n) {
+            const auto* item = inventory_.at(trade_slot(n));
+            if (!item || !item->has_visible_augment()) continue;
+            // CGiveWnd warns before Send_OP_TradeAcceptClick. Hailstone wording until traced (docs/unknowns.md).
+            Confirmation c;
+            c.id = kConfirmAugmentedGive;
+            c.plain_text = true;
+            c.text = std::format("{} has an augment. You may lose the item and its augments. Give this offer to {}?",
+                                 item->name, trade_->partner_name);
+            c.value = give_offer(*trade_, inventory_);
+            ask(std::move(c));
+            return;
+        }
+    }
+    send_trade_accept(nullptr);
+}
+
+void GameConnection::send_trade_accept(const Confirmation* approval) {
+    // Send_OP_TradeAcceptClick @0x77f490. Recheck after outgoing hooks as well as when Yes was clicked.
+    if (!in_zone_before_exit() || !trade_ || !trade_->open) return;
+    const auto partner = trade_->partner_id;
+    // A hook can also add a socketed item to an offer that needed no question when Give was clicked.
+    std::string expected;
+    if (approval) expected = approval->value;
+    else if (trade_->with_npc) expected = give_offer(*trade_, inventory_);
+    auto current = [this, &expected, partner, serial = trade_->serial] {
+        if (!trade_ || !trade_->open || trade_->partner_id != partner || trade_->serial != serial) return false;
+        if (expected.empty()) return !trade_->with_npc;
+        const auto npc = world_.spawns.find(partner);
+        return trade_->with_npc && !trade_->my_ready && !zone_change_pending_ && !pstatus_.dead &&
+               npc != world_.spawns.end() && npc->second.is_npc && !npc->second.is_corpse &&
+               game::display_name(npc->second.name) == trade_->partner_name &&
+               give_offer(*trade_, inventory_) == expected;
+    };
+    if (send_zone(encode(TradeAccept{partner, 1, 0, 0, 0}), true, current)) trade_->my_ready = true;
 }
 
 void GameConnection::trade_cancel() {
@@ -548,6 +604,7 @@ void GameConnection::trade_cancel() {
 }
 
 void GameConnection::close_trade(bool completed) {
+    discard_questions([](const Confirmation& c) { return c.id == kConfirmAugmentedGive; });
     // CompleteTrade / the cancel path: the trade window's own items go; the
     // server sends what we keep or receive back as item packets (0x67, or
     // 0x6a onto the cursor) and the coin as OP_MoneyUpdate.

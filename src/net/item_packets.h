@@ -298,6 +298,12 @@ struct Item {
     bool is_bag() const { return item_class == 1; }
     bool is_lore() const { return lore_group != 0; } // ItemBase::IsLore (the item part)
     bool no_trade() const { return no_drop == 0; }
+    // The item display and Give both consider a filled visible socket, including ornaments.
+    bool has_visible_augment() const {
+        for (std::uint32_t i = 0; i < aug_sockets.size(); ++i)
+            if (aug_sockets[i].type != 0 && aug_sockets[i].visible != 0 && content(i)) return true;
+        return false;
+    }
     // Fields ItemDefinition_UnSerialize @0x7f6bf0 reads where EQEmu's RoF2 struct has unknowns:
     // the Placeable byte and the three after it are one int, the placement flags
     // (+0x5ac: 1 open zones, 2 guild halls, 4 houses, 8 yards, 0x80 guild yards; -1 all); unknown30 is the trophy

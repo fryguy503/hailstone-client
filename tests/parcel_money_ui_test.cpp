@@ -3,6 +3,8 @@
 // against the mock server.
 #include <doctest/doctest.h>
 
+#include <memory>
+
 #include <imgui.h>
 #include <lua.hpp>
 
@@ -11,6 +13,7 @@
 #include "net/item_packets.h"
 #include "net/merchant_packets.h"
 #include "net/packet_io.h"
+#include "net/social_packets.h"
 #include "net/trade_packets.h"
 #include "net/tribute_packets.h"
 #include "plugin/hooks.h"
@@ -276,6 +279,104 @@ TEST_CASE("Money parcels close the merchant for a refund when only some coin cou
     rig.server.zone.send_reliable(net::encode_money_update(net::Coins{7, 3, 0, 0}));
     REQUIRE(rig.until([&] { return conn.coins().platinum == 7; }));
     CHECK(purse(conn) == std::array<std::uint32_t, 4>{7, 3, 0, 0});
+}
+
+TEST_CASE("merchant quantity questions cannot follow a changed listing or carried stack") {
+    using namespace hailstone::net;
+    enum class Action { Buy, Sell, Parcel };
+    enum class Change { None, Replace, Price, Instance, Count, Charges, Selection };
+    Action action = Action::Buy;
+    Change change = Change::None;
+    SUBCASE("buy two") {}
+    SUBCASE("sell two") { action = Action::Sell; }
+    SUBCASE("send two") { action = Action::Parcel; }
+    SUBCASE("same merchant row, new listing") { change = Change::Replace; }
+    SUBCASE("same listing, new price") { change = Change::Price; }
+    SUBCASE("less stock") { change = Change::Count; }
+    SUBCASE("same inventory slot, new item") { action = Action::Sell; change = Change::Replace; }
+    SUBCASE("same template, new instance") { action = Action::Sell; change = Change::Instance; }
+    SUBCASE("smaller stack") { action = Action::Sell; change = Change::Count; }
+    SUBCASE("same serial, different charges") { action = Action::Sell; change = Change::Charges; }
+    SUBCASE("changed selection") { action = Action::Sell; change = Change::Selection; }
+    SUBCASE("parcel item replaced") { action = Action::Parcel; change = Change::Replace; }
+
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().DisplaySize = ImVec2(1280, 720);
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    open_parcel_merchant(conn);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    const bool buy = action == Action::Buy;
+    const auto slot = ItemSlot::possessions(23);
+    auto publish = [&](const Item& item) {
+        conn.receive_zone_packet_for_test(encode_item_packet(false, {buy ? kItemPacketMerchant : kItemPacketTrade, item}));
+    };
+    if (buy) {
+        auto item = make_item(8001, "Amber", 1, 5);
+        item.price = 10;
+        item.merchant_slot = 5;
+        publish(item);
+        conn.merchant_consider(1);
+    } else {
+        if (action == Action::Parcel) {
+            Lua lua(api);
+            lua.run("hs.SetTabPage('MerchantWnd', 'MW_MerchantSubwindows', 2)");
+            REQUIRE(api.set_child_text("MerchantWnd", "MW_Send_To_Edit", "Friend"));
+        }
+        conn.merchant_select(slot);
+    }
+    const char* button = buy ? "MW_Buy_Button" : action == Action::Sell ? "MW_Sell_Button" : "MW_Send_Button";
+    REQUIRE(api.click_child("MerchantWnd", button));
+    REQUIRE(host.quantity);
+    auto stale = host.quantity->done;
+    auto next = buy ? conn.merchant()->items.at(1) : *conn.inventory().at(slot);
+    switch (change) {
+    case Change::None: break;
+    case Change::Replace: next = make_item(8002, "Beryl", buy ? 1 : 23, 5); break;
+    case Change::Price: next.price = 100; break;
+    case Change::Instance: ++next.instance_id; break;
+    case Change::Count:
+        if (buy) next.merchant_slot = 2;
+        else next.stack_count = 2;
+        break;
+    case Change::Charges: next.charges = 1; break;
+    case Change::Selection: conn.merchant_unselect(); break;
+    }
+    if (change != Change::Selection) publish(next);
+    api.begin_frame();
+    if (change == Change::None || change == Change::Charges) {
+        REQUIRE(api.shown("QuantityWnd"));
+        REQUIRE(api.set_child_text("QuantityWnd", "QTYW_SliderInput", "2"));
+        REQUIRE(api.click_child("QuantityWnd", "QTYW_Accept_Button"));
+    } else {
+        CHECK_FALSE(api.shown("QuantityWnd"));
+        stale(2);
+    }
+    CHECK_FALSE(api.shown("QuantityWnd"));
+    const auto n = MockEqServer::count(rig.server.zone_log, Op::RandomReq);
+    conn.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) > n; }));
+    const auto expected = change == Change::None ? 1 : 0;
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::ShopPlayerBuy) == (buy ? expected : 0));
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::ShopPlayerSell) == (action == Action::Sell ? expected : 0));
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::ShopSendParcel) == (action == Action::Parcel ? expected : 0));
+    for (const auto& packet : rig.server.zone_log) {
+        if (is_op(packet, Op::ShopPlayerBuy)) {
+            auto request = decode_merchant_buy(packet);
+            REQUIRE(request);
+            CHECK(request->item_slot == 8001);
+            CHECK(request->quantity == 2);
+        } else if (is_op(packet, Op::ShopPlayerSell)) {
+            auto request = decode_merchant_sell(packet);
+            REQUIRE(request);
+            CHECK(request->slot == 23);
+            CHECK(request->quantity == 2);
+        }
+    }
 }
 
 TEST_CASE("merchant quantity questions end with their session, including a reopened merchant") {
