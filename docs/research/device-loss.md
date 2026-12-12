@@ -49,7 +49,8 @@ What the specification allows after a loss (Vulkan spec, "Lost Device"):
 can return it catches that and sets `device_lost()` instead, logging the call that found it:
 
 - `begin_frame_commands` and `end_frame` (the frame's fence, acquire, submit, present, the screenshot's readback);
-- `submit_upload`, `release_finished_uploads`, `immediate_submit` (the uploads' submits and waits);
+- `submit_upload`, `release_finished_uploads`, `immediate_submit` (the uploads' submits and waits), and
+  `collect_retired` (upload fence status, checked from the frame and upload paths);
 - `wait_idle`.
 
 Once set:
@@ -61,6 +62,10 @@ Once set:
   `collect_retired` wait for nothing. `recreate_swapchain` gives up.
 - What waits on the GPU (uploads in flight, retired objects) stays queued and is let go when the context is destroyed,
   after the objects that hold the device's handles. Nothing that a frame being recorded still names goes first.
+
+While staging an upload, a failed flush, image view or later piece can interrupt creation before the renderer
+receives the handle. `UploadBatch` releases those allocations on failure. A target already being filled in pieces
+waits for submitted work first. Staging already handed to the queue remains there until completion or teardown.
 
 Renderer construction is a separate boundary. `build_for_device` checks the latch before and after a build and
 catches a direct `DeviceLost` from a renderer's Vulkan calls, including descriptor creation. Constructors check

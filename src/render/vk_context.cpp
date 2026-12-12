@@ -18,6 +18,7 @@
 #include "platform/paths.h"
 #include "platform/window.h"
 #include "render/descriptor_limits.h"
+#include "render/device_build.h"
 #include "render/frame_gen_logic.h"
 #include "render/frame_sync.h"
 #include "render/gpu_requirements.h"
@@ -1839,7 +1840,7 @@ void VkContext::recycle_upload(const Upload& u) {
 
 void VkContext::collect_retired() {
     if (device_lost_) return;
-    uploads_.poll([this](const Upload& u) { return vkGetFenceStatus(device_, u.fence) == VK_SUCCESS; },
+    uploads_.poll([this](const Upload& u) { return upload_complete(vkGetFenceStatus(device_, u.fence)); },
                   [this](const Upload& u) { recycle_upload(u); });
     retired_.collect({frames_done_, uploads_.completed()});
 }
@@ -1904,11 +1905,10 @@ void VkContext::release_finished_uploads(std::uint64_t budget_bytes) {
                                  [this](const Upload& w) { recycle_upload(w); });
             retired_.collect({frames_done_, uploads_.completed()});
         }
+        collect_retired();
     } catch (const DeviceLost& e) {
         note_device_lost(e.what());
-        return;
     }
-    collect_retired();
 }
 
 void VkContext::immediate_submit(const std::function<void(VkCommandBuffer)>& record) {
@@ -2014,6 +2014,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     if (VkRect2D area = scene_area(); scene_resize_.update(Extent{area.extent.width, area.extent.height},
                                                            Extent{view_extent_.width, view_extent_.height})) {
         wait_idle();
+        if (device_lost_) return std::nullopt;
         destroy_scene_targets();
         create_scene_targets();
     } else if (area.extent.width == view_extent_.width && area.extent.height == view_extent_.height) {
