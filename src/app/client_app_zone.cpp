@@ -389,6 +389,8 @@ void ClientApp::update_zone_settle() {
         log::info("memory model breakdown: animation/skeleton {:.2f} MiB, geometry/materials {:.2f} MiB, other {:.2f} MiB",
                   double(caches.model_animation_bytes) / mib, double(caches.model_geometry_bytes) / mib,
                   double(caches.model_other_bytes) / mib);
+        log::info("memory EQG sources: {} meshes, {} unique geometry sets {:.2f} MiB",
+                  caches.eqg_mesh_files, caches.eqg_geometry_sets, double(caches.eqg_geometry_bytes) / mib);
     }
     loading_since_.reset();
     // The zone-in clocks (the input script's, the test drivers') start as the world shows.

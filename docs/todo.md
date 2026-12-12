@@ -1118,6 +1118,7 @@ Voice macros and audio triggers; the commercial-service windows (the marketplace
 
 ## Memory
 
+- [x] Share layered armour's EQG source geometry, report unique geometry bytes and release unused EQG models and parts on zone changes.
 - [x] **A zone's textures and uploads** (docs/graphics.md). A fully opaque power-of-two image's mip chain is built by the GPU (on an sRGB view, in linear light, as the CPU chain); the zone's uploads are staged to the card in pieces. The PR author measured a peak commit about 115 MB lower in the zone viewer; a live session in a small classic zone showed no change. Not measured again since.
 - [ ] **The character archives: the largest single term in the client's memory.**
   - The 135 global character archives cost about 926 MB (the log's `zone load: start: 345 MB`, then `zone load: start: 1271 MB` after them).

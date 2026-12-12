@@ -1306,6 +1306,28 @@ TEST_CASE("Lava2 textures and slide rates survive loading and dressing an EQG ac
 
     test::ScratchDir dir("lava2_actor");
     write_armor_fixture(dir.path() / "tst.eqg", test::pfs_fixtures::make_pfs({{"tst.mod", mesh.take()}}));
+    // A held model still needs its source when dressing it after another zone. Release both when cold.
+    {
+        GameDir files(dir.path());
+        CharacterArchiveCache cache;
+        auto zone = cache.library_for_zone(files, "first");
+        auto held = zone->model("TST");
+        REQUIRE(held);
+        std::weak_ptr<const CharacterModel> previous = held;
+        zone.reset();
+        cache.library_for_zone(files, "second");
+        zone = cache.library_for_zone(files, "third");
+        CHECK(zone->cache_memory().eqg_geometry_sets == 1);
+        auto look = zone->dress(*held, game::Appearance{});
+        REQUIRE(look);
+        CHECK_FALSE(look->vertices.empty());
+        held.reset();
+        zone.reset();
+        zone = cache.library_for_zone(files, "fourth");
+        CHECK(previous.expired());
+        CHECK(zone->cache_memory().eqg_geometry_bytes == 0);
+        CHECK_FALSE(look->vertices.empty());
+    }
     const auto library = CharacterLibrary::load(GameDir(dir.path()), "");
     const auto model = library.model("TST");
     REQUIRE(model);
@@ -1400,6 +1422,60 @@ TEST_CASE("hero's forge armor aliases precede colliding generic parts without sh
         CHECK_FALSE(store.armor_part_mesh("IT9")); // unrelated direct layout cannot fill in a missing layer
         CHECK(store.part_mesh("IT9"));
     }
+}
+
+TEST_CASE("hero's forge layers share geometry, keep separate materials and release cold aliases") {
+    test::ScratchDir dir("armor_shared_geometry");
+    armor_fixture_folder(dir.path());
+    std::ofstream(dir.path() / "Resources" / "Layers" / "Variants.txt")
+        << "IT10^IT2^SURFACE\nIT11^IT2^SURFACE\n";
+    auto store = std::make_shared<EqgCharacterStore>(GameDir(dir.path()));
+    CharacterLibrary library;
+    library.set_eqg_store(store);
+    auto held = store->armor_part_mesh("IT1");
+    REQUIRE(held);
+    auto base = store->part_mesh("IT2");
+    auto generic = store->part_mesh("IT10"); // diffuse only
+    auto layered = store->armor_part_mesh("IT10"); // surface maps too
+    REQUIRE(base);
+    REQUIRE(generic);
+    REQUIRE(layered);
+    const auto& piece = base->pieces.front();
+    CHECK(generic->pieces.front().vertices.data() == piece.vertices.data());
+    CHECK(held.mesh->pieces.front().triangles.data() == piece.triangles.data());
+    CHECK(layered.mesh->pieces.front().triangle_materials.data() == piece.triangle_materials.data());
+    CHECK(generic->materials.front().effect.normal_map == base->materials.front().effect.normal_map);
+    CHECK(layered.mesh->materials.front().effect.normal_map == "surface_n.dds");
+    CHECK(layered.mesh->materials.front().diffuse != base->materials.front().diffuse);
+    const auto stats = library.cache_memory();
+    CHECK(stats.eqg_mesh_files == 4);
+    CHECK(stats.eqg_geometry_sets == 1);
+    CHECK(stats.eqg_geometry_bytes == piece.vertices.size() * sizeof(piece.vertices[0]) +
+                                     piece.triangles.size() * sizeof(piece.triangles[0]) +
+                                     piece.triangle_materials.size() * sizeof(piece.triangle_materials[0]));
+
+    std::weak_ptr<const eqg_character::MeshFile> cold = layered.mesh;
+    std::weak_ptr<const eqg_character::MeshFile> cold_generic = generic;
+    base.reset();
+    generic.reset();
+    layered = {};
+    store->next_zone();
+    CHECK_FALSE(cold.expired()); // one transition's reuse
+    store->next_zone();
+    CHECK(cold.expired());
+    CHECK(cold_generic.expired());
+    auto next = store->armor_part_mesh("IT11");
+    REQUIRE(next);
+    CHECK(&next.mesh->pieces.front() == &held.mesh->pieces.front());
+    CHECK(held.mesh->materials.front().effect.normal_map == "surface_n.dds");
+    held = {};
+    next = {};
+    // A direct part also cached as armour must not be pinned by the cache's duplicate reference.
+    REQUIRE(store->armor_part_mesh("IT3"));
+    store->next_zone();
+    store->next_zone();
+    CHECK(library.cache_memory().eqg_mesh_files == 0);
+    CHECK(library.cache_memory().eqg_geometry_bytes == 0);
 }
 
 TEST_CASE("hero's forge layers retain omitted surface maps and preserve legacy parts when the layer is unavailable") {

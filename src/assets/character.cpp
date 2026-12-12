@@ -1178,6 +1178,7 @@ std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::library_for_zone(
     {
         std::lock_guard lock(*mutex_); // the last zone's library may still be in use on another thread
         shared_->next_zone();
+        eqg_->next_zone(); // after the shared cache has released its cold model references
     }
     lib->set_mutex(mutex_);
     lib->set_shared_cache(shared_);

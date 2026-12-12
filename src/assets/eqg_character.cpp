@@ -833,8 +833,46 @@ std::vector<std::string> EqgCharacterStore::codes() const {
     return out;
 }
 
+void EqgCharacterStore::next_zone() {
+    // An EQG actor is dressed from its parsed file, so retire the two together. A live library,
+    // renderer or another caller can still own the model even when this store saw no lookup.
+    std::erase_if(models_, [&](const auto& entry) {
+        if (used_models_.contains(entry.first) || entry.second.use_count() > 1) return false;
+        auto file = mesh_files_.find(entry.first);
+        if (file != mesh_files_.end()) {
+            if (file->second.use_count() > 1) return false;
+            mesh_files_.erase(file);
+        }
+        return true;
+    });
+    used_models_.clear();
+
+    // A direct attachment can be cached under both kinds of lookup. Count that second reference
+    // only if it is the same mesh: a same-numbered held item can be an entirely different model.
+    std::erase_if(armor_parts_, [&](const auto& entry) {
+        if (used_armor_.contains(entry.first)) return false;
+        const auto& mesh = entry.second.mesh;
+        auto direct = parts_.find(entry.first);
+        const bool both = direct != parts_.end() && direct->second == mesh;
+        return mesh.use_count() <= (both ? 2 : 1);
+    });
+    used_armor_.clear();
+
+    // Drop unused generic variants before their bases. A held layer keeps its source available to
+    // the next alias even when no one looked up the source by name this zone.
+    const auto cold = [&](const auto& entry) {
+        return !used_parts_.contains(entry.first) && entry.second.use_count() <= 1;
+    };
+    std::erase_if(parts_, [&](const auto& entry) {
+        return entry.second && entry.second->layer_base && cold(entry);
+    });
+    std::erase_if(parts_, cold);
+    used_parts_.clear();
+}
+
 std::shared_ptr<const CharacterModel> EqgCharacterStore::model(std::string_view code_view) {
     std::string code = upper(code_view);
+    used_models_.insert(code);
     if (auto it = models_.find(code); it != models_.end()) return it->second;
     std::shared_ptr<const CharacterModel> result;
     try {
@@ -931,6 +969,7 @@ std::shared_ptr<const eqg_character::MeshFile> EqgCharacterStore::part_mesh(std:
 std::shared_ptr<const eqg_character::MeshFile> EqgCharacterStore::part_mesh(std::string_view name_view,
                                                                          std::uint32_t depth) {
     std::string name = upper(name_view);
+    used_parts_.insert(name);
     if (auto it = parts_.find(name); it != parts_.end()) return it->second;
     std::shared_ptr<const eqg_character::MeshFile> result;
     try {
@@ -959,6 +998,7 @@ std::shared_ptr<const eqg_character::MeshFile> EqgCharacterStore::part_mesh(std:
             }
             if (base && l && !l->diffuse.empty()) {
                 auto mesh = std::make_shared<eqg_character::MeshFile>(*base);
+                mesh->layer_base = base;
                 for (auto& m : mesh->materials) m.diffuse = lower(l->diffuse);
                 result = std::move(mesh);
             } else {
@@ -979,6 +1019,7 @@ bool EqgCharacterStore::armor_alias(std::string_view name) {
 
 eqg_character::ArmorPart EqgCharacterStore::armor_part_mesh(std::string_view name) {
     const std::string key = upper(name);
+    used_armor_.insert(key);
     if (auto it = armor_parts_.find(key); it != armor_parts_.end()) return it->second;
     // Separate from parts_: an armor alias and an unrelated direct resource
     // may have the same IT number. The provisional entry also breaks cycles.
@@ -1000,6 +1041,7 @@ eqg_character::ArmorPart EqgCharacterStore::armor_part_mesh(std::string_view nam
             const bool diffuse_ready = surface && (surface->diffuse.empty() || has_file(surface->diffuse));
             if (recognized && diffuse_ready) {
                 auto mesh = std::make_shared<eqg_character::MeshFile>(*base);
+                mesh->layer_base = base;
                 for (auto& material : mesh->materials) {
                     const auto& properties = material.surface_properties;
                     if (properties.diffuse && !surface->diffuse.empty()) material.diffuse = lower(surface->diffuse);

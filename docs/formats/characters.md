@@ -346,7 +346,10 @@ plain part never takes an armour part's maps.
 
 #### Layered armour
 
-Layered armor applies the layer to every material of a copy of the base mesh.
+Each layered armour variant applies its own materials while sharing the base mesh's bind-space vertices,
+triangles and material indices. The temporary mesh used for an attachment also shares those arrays.
+On a zone change the EQG store drops models, parts and aliases unused in the last zone if no caller holds
+them. A held model keeps its parsed source for dressing, and a held alias keeps its base geometry available.
 
 - The layer's supplied C/N/E textures replace the corresponding base shader properties; omitted textures retain the
   base maps.
@@ -853,6 +856,7 @@ Log lines for tracking memory (`logs/hailstone.log`; MiB):
 | `memory character WLDs:` | after zone settling | materialized/total WLDs, index and payload estimate, retained set against its budget |
 | `memory character WLD activity:` | | cumulative decodes and releases |
 | `memory character caches:` | | unique model and appearance payloads (shared objects once; item cache copies each) |
+| `memory EQG sources:` | | parsed models and parts, unique sets of shared geometry, and their vertex, triangle and material-index bytes, separate from the built models above |
 
 None of these is a full heap census: they exclude allocator overhead, capacities, cache maps and renderer copies, and
 asynchronous loading overlaps checkpoints. Compare a fresh start through a settled zone-in with a second zone load.

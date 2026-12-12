@@ -6,6 +6,7 @@
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.
 - Gamepad interface: the quest journal marks each tracked task's row, as Modern's does.
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
+- Hero's Forge armour styles sharing a base mesh use less memory. Changing zones releases unused EQG character models and armour parts.
 - Gamepad interface: LB on a Potion Belt slot puts its item on a hot button or a cross hotbar slot.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.
 - Gamepad interface: the Chat log's Tell lists your friends and the raid's members (as the chat window's menu does) and starts a tell to the one picked; X's channel list reaches it too. Chat Settings' Windows page combines a chat window into another, or every other window into one; a tab detaches to a window of its own again from the Tab page.
