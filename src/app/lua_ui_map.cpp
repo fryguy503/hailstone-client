@@ -169,9 +169,12 @@ void read_layers(const LayerRequest& request, game::MapView& out) {
     const auto& skin = request.skin;
     // A first save may still be creating the directory. Settle before deciding which source owns all four files.
     if (!roots.own.empty() && !game::map_layer_file_name(zone, 0).empty()) {
-        const auto dir = skin.empty() ? roots.own : roots.own / skin;
-        for (int layer = 0; layer < 4; ++layer)
-            core::file_writer().settle(dir / game::map_layer_file_name(zone, layer));
+        // find_map_files falls back to Default even when a pack is selected.
+        for (int layer = 0; layer < 4; ++layer) {
+            const auto name = game::map_layer_file_name(zone, layer);
+            if (!skin.empty()) core::file_writer().settle(roots.own / skin / name);
+            core::file_writer().settle(roots.own / name);
+        }
     }
     const auto files = game::find_map_files(roots.folders(), zone, skin);
     out.load([&files](int layer) {
@@ -573,7 +576,6 @@ struct MapState {
     game::ZoneRoutes routes;
     fs::path routes_dir;                 // the server folder they were read from
     std::future<game::ZoneRoutes> routes_read;
-    std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>> visits; // zone points seen during the read
     std::uint32_t routes_learned_zone = 0; // the zone whose zone points were last learned
     std::uint32_t routes_serial = 0;       // the connection's zone_links_serial() taken
     std::size_t routes_zones = 0;          // routes.zones().size(), kept as the links change
@@ -592,7 +594,6 @@ struct MapState {
             routes_zones = 0;
             routes_learned_zone = 0;
             routes_serial = 0;
-            visits.clear();
             routes_read = {};
             if (!routes_dir.empty())
                 routes_read = core::file_writer().read([file = routes_dir / "zone_links.txt"] {
@@ -606,36 +607,46 @@ struct MapState {
             } catch (const std::exception& e) {
                 log::warn("map: could not read zone links: {}", e.what());
             }
-            bool changed = false;
-            for (const auto& visit : visits)
-                if (routes.learn(visit.first, visit.second)) changed = true;
-            visits.clear();
-            if (changed) save_routes();
-            else routes_zones = routes.zones().size();
+            routes_zones = routes.zones().size();
             core::ui_revision::bump(core::ui_revision::Source::Ui);
         }
         if (!h.conn) return;
         const std::uint32_t zid = h.conn->zone_id();
-        if (zid != 0 && zid != routes_learned_zone && !h.conn->zone_points().empty()) {
+        const bool visit = zid != 0 && zid != routes_learned_zone && !h.conn->zone_points().empty();
+        const auto serial = h.conn->zone_links_serial();
+        if (!visit && serial == routes_serial) return;
+
+        std::vector<std::uint32_t> to;
+        if (visit) {
             routes_learned_zone = zid;
-            std::vector<std::uint32_t> to;
             for (const auto& p : h.conn->zone_points()) to.push_back(p.zone_id);
-            if (routes_read.valid()) visits.emplace_back(zid, std::move(to));
-            else if (routes.learn(zid, to)) save_routes();
         }
-        // The connection keeps the latest server list. Apply it last so disk data can never replace it.
-        if (routes_read.valid()) return;
-        if (h.conn->zone_links_serial() != routes_serial) {
-            routes_serial = h.conn->zone_links_serial();
-            if (const auto& z = h.conn->zone_links()) {
-                std::vector<game::ZoneRoutes::Link> links;
-                links.reserve(z->links.size());
-                for (const auto& [from, to] : z->links) links.emplace_back(from, to);
-                bool changed = routes.set_server(std::move(links));
-                if (z->has_zones)
-                    changed = routes.set_server_zones(std::vector<std::uint32_t>(z->zones.begin(), z->zones.end()), z->expansion) || changed;
-                if (changed) save_routes();
+        std::optional<net::ZoneLinks> server;
+        if (serial != routes_serial) {
+            routes_serial = serial;
+            server = h.conn->zone_links();
+        }
+        if (!visit && !server) return;
+        auto merge = [zid, to = std::move(to), server = std::move(server)](game::ZoneRoutes& target) {
+            bool changed = target.learn(zid, to);
+            if (server) {
+                changed = target.set_server({server->links.begin(), server->links.end()}) || changed;
+                if (server->has_zones)
+                    changed = target.set_server_zones({server->zones.begin(), server->zones.end()}, server->expansion) || changed;
             }
+            return changed;
+        };
+        if (routes_read.valid()) {
+            // The reader runs in order, so the previous result is ready by the time this job runs. Queue the
+            // save here even if a server switch or UI teardown discards our future. Exit drains reads before saves.
+            routes_read = core::file_writer().read([file = routes_dir / "zone_links.txt", previous = std::move(routes_read),
+                                                    merge = std::move(merge)]() mutable {
+                auto stored = previous.get();
+                if (merge(stored)) core::file_writer().replace(file, stored.serialize());
+                return stored;
+            });
+        } else if (merge(routes)) {
+            save_routes();
         }
     }
     // CMapViewWnd_LoadAtlasPageForZone @0x6c9810 (the map icon button): the page with a link to the zone, and the
@@ -687,10 +698,10 @@ struct MapState {
         put_color("GroupColor", view.group_color);
         put_bool("FindAutoZoom", view.find_auto_zoom);
         put_color("FindPathColor", view.path_color);
-        char layers[8];
-        std::snprintf(layers, sizeof(layers), "%d%d%d%d", view.layer_filter & 1, (view.layer_filter >> 1) & 1,
+        char visible[8];
+        std::snprintf(visible, sizeof(visible), "%d%d%d%d", view.layer_filter & 1, (view.layer_filter >> 1) & 1,
                       (view.layer_filter >> 2) & 1, (view.layer_filter >> 3) & 1);
-        ini->put(s, "LayersVisible", layers);
+        ini->put(s, "LayersVisible", visible);
         put_int("ActiveLayer", view.active_layer);
         put_bool("LabelsActive", view.labels_active);
         put_bool("HeightFilter", view.z_filter);

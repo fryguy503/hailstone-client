@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -316,6 +317,42 @@ TEST_CASE("Map windows: switching packs preserves edits and retires a previous c
         CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
         CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Mine", "Original"});
         core::file_writer().flush();
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Map windows: a pack missing this zone falls back to the first queued Default save") {
+    auto* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("map_default_fallback");
+    const auto maps = scratch.path() / "global";
+    const auto user = scratch.path() / "character";
+    fs::create_directories(maps / "pack");
+    fs::create_directories(user);
+    std::ofstream(maps / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Original\n";
+    {
+        MapLua lua(maps, user / "UI.ini");
+        lua.host.feet_valid = true;
+        auto& api = lua.api;
+        api.begin_frame();
+        REQUIRE(lua.refreshed_packs() == "Default,pack|0");
+        REQUIRE(api.click_child("MapViewWnd", "MVW_ToolbarButton"));
+        REQUIRE(api.click_child("MapToolbarWnd", "MTW_AddLabelButton"));
+        REQUIRE(api.set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", "Mine"));
+        REQUIRE(api.click_child("EditLabelWnd", "ELW_DoneButton"));
+        auto& writer = core::file_writer();
+        std::promise<void> release;
+        writer.post([gate = release.get_future().share()] { gate.wait(); });
+        REQUIRE(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));
+        api.begin_frame();
+        // The reader must still be waiting for Default, without holding up the frame.
+        auto barrier = writer.read([] {});
+        CHECK(barrier.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+        CHECK_FALSE(fs::exists(user / "maps" / "qeynos.txt"));
+        release.set_value();
+        barrier.get();
+        api.begin_frame();
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Mine", "Original"});
     }
     ImGui::DestroyContext(ctx);
 }

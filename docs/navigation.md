@@ -667,8 +667,9 @@ The map window's **World** view draws the game folder's atlas pages (`Atlas\<ski
   never asked.
 - Learned: the targets of each zone's OP_SendZonepoints, as the player enters it.
 
-The file reader loads the saved routes once per server folder. Zone points seen during the read are merged with
-the saved links before writing. The latest server list takes precedence over the saved list.
+The file reader loads the saved routes once per server folder. It merges zone points and new server lists received
+during the read in arrival order. Each update stays with its original server folder, even if you switch servers or
+close the client before the map displays it. The latest server list takes precedence over the saved list.
 
 **Only the server's zones.** The finder lists, and a route passes through, only the zones the server has; the atlas
 dims the others ("Not on this server"). The finder's footer says which rule applies:

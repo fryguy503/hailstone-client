@@ -51,6 +51,7 @@ std::string run(lua_State* L, const std::string& code) {
 }
 
 std::string links_file_text(const fs::path& p) {
+    core::file_writer().settle(p);
     std::ifstream in(p, std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
@@ -297,6 +298,65 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Zone atlas: outstanding visits and server lists survive switching profiles and closing the UI") {
+    test::ScratchDir scratch("map_profile_switch");
+    const auto first = scratch.path() / "one";
+    const auto second = scratch.path() / "two";
+    fs::create_directories(first);
+    std::ofstream(first / "zone_links.txt") << "s 7 9\nl 7 8\n";
+    mq_test::World one("map_first_profile"), two("map_second_profile");
+    using A = net::GameConnectionTestAccess;
+    A::new_zone(*one.conn).emplace().zone_id = 2;
+    A::new_zone(*two.conn).emplace().zone_id = 3;
+    net::ZonePoint point;
+    point.zone_id = 4;
+    A::zone_points(*one.conn) = {point};
+    point.zone_id = 5;
+    A::zone_points(*two.conn) = {point};
+
+    auto* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    std::promise<void> release;
+    core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+    {
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.server_dir = first;
+        host.zone_short_name = "qeynos2";
+        host.conn = one.conn.get();
+        app::UiApi api(host);
+        api.begin_frame();
+        A::zone_points(*one.conn).clear();
+        A::handle_zone(*one.conn, net::encode(net::HailstoneSettings{}));
+        net::ZoneLinks links;
+        links.links = {{4, 2}};
+        links.has_zones = true;
+        links.expansion = 1;
+        links.zones = {2, 4};
+        A::handle_zone(*one.conn, net::encode(links));
+        api.begin_frame();
+        host.server_dir = second;
+        host.zone_short_name = "qrg";
+        host.conn = two.conn.get();
+        ++host.zone_entry;
+        api.begin_frame();
+    }
+    ImGui::DestroyContext(ctx);
+    release.set_value();
+    core::file_writer().read([] {}).get();
+    const auto a = links_file_text(first / "zone_links.txt");
+    const auto b = links_file_text(second / "zone_links.txt");
+    CHECK(a.find("l 7 8\n") != std::string::npos);
+    CHECK(a.find("l 2 4\n") != std::string::npos);
+    CHECK(a.find("s 4 2\n") != std::string::npos);
+    CHECK(a.find("e 1\nz 2\nz 4\n") != std::string::npos);
+    CHECK(a.find("s 7 9\n") == std::string::npos);
+    CHECK(a.find("l 3 5\n") == std::string::npos);
+    CHECK(b.find("l 3 5\n") != std::string::npos);
+    CHECK(b.find("l 2 4\n") == std::string::npos);
+    CHECK(b.find("s 4 2\n") == std::string::npos);
 }
 
 TEST_CASE("Find location and Zone Guide decoders preserve records and reject malformed replacements") {

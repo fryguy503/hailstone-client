@@ -595,6 +595,7 @@ The map looks in the chosen subfolder in all four locations first, then in the p
 the plain folders. The list holds the subfolders of all four. It is read again each time you open the map or
 view the Gamepad Options control, so a pack dropped in shows up without a restart. The last complete list stays
 visible while the file reader scans the folders. Selecting a different pack saves edits to the previous pack first.
+The reader waits for queued edits in both the chosen pack and Default before deciding which files to show.
 
 #### Zone names
 
