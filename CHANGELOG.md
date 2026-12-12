@@ -13,6 +13,7 @@
 - Gamepad interface: the map's World button opens the atlas, as the Modern map's World view: a stick pans, LB / RB zoom, A opens the region under the cross or offers a zone's map and the route to it, and Find a zone finds one by name on the on-screen keys.
 - **Options > Addons** groups settings by add-on and the sections its author supplies in both UI packs. Existing settings appear under **General**.
 - Modern Options has a category sidebar and searches editable settings across the entire window, including key bindings, chat filters, colours and add-on options. Graphics presets and frame-rate controls are up front. Use **Undo Preset** to reverse a preset change or open **Advanced rendering** to adjust individual settings.
+- Zone maps and the minimap load their lines and labels in the background to reduce pauses when entering a zone or switching map packs.
 
 ## 0.7.6-beta (2026-12-11)
 - Plugins with the `net` permission can open WebSocket connections, `ws://` and `wss://` (`ws_open` and the rest in `sdk/hailstone_plugin.h`; docs/plugins.md "WebSocket connections"), for a service a server offers only that way. They use the system's own TLS and certificates; on Linux and macOS that needs the system's libcurl 8.14.0 or later with WebSocket support. The client answers the server's pings. On Windows they go through WinHTTP (Windows 8 and later); that has been tested under Wine but not yet on Windows itself.

@@ -16,6 +16,7 @@
 #include "app/lua_ui.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
+#include "core/file_writer.h"
 #include "game/zone_names.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
@@ -189,7 +190,9 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
         }
 
         SUBCASE("routes: the file, learned zone points, the server's list") {
-            frame(); // the file is read
+            frame();
+            core::file_writer().read([] {}).get();
+            frame(); // the file is published
             CHECK(run(L, "local s, n = hs.ZoneLinks() return tostring(s) .. ' ' .. n") == "false 2");
             CHECK(run(L, "return tostring(hs.ZoneRoute('qrg'))") == "nil"); // nothing leads from North Qeynos yet
             // Zone-in: North Qeynos' zone points lead to the hills.
@@ -218,6 +221,8 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
 
         SUBCASE("only the zones the server has: its list, else the account's expansions") {
             frame();
+            core::file_writer().read([] {}).get();
+            frame();
             // No list, every expansion bit: nothing left out.
             CHECK(run(L, "local s, n, limit = hs.ZoneLinks() return tostring(limit)") == "nil");
             // The account's bits: Kunark only (bit 0). Classic zones stay; a Velious one (expansion 2) goes.
@@ -242,6 +247,21 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
             CHECK(run(L, "return #hs.ZoneRoute('qeytoqrg')") == "2");
             CHECK(run(L, "return tostring(hs.ZoneRoute('qrg'))") == "nil"); // the server lacks it
             CHECK(links_file_text(host.server_dir / "zone_links.txt").find("e 1\n") != std::string::npos);
+        }
+
+        SUBCASE("zone points learned during the file read are combined with the old links") {
+            std::promise<void> release;
+            core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+            net::ZonePoint zp;
+            zp.zone_id = static_cast<std::uint16_t>(hills);
+            A::zone_points(*world.conn) = {zp};
+            frame();
+            A::zone_points(*world.conn).clear();
+            release.set_value();
+            core::file_writer().read([] {}).get();
+            frame();
+            CHECK(run(L, "local r = hs.ZoneRoute('qrg') return #r") == "3");
+            core::file_writer().settle(host.server_dir / "zone_links.txt");
         }
 
         SUBCASE("the exits, and the walk through one") {
