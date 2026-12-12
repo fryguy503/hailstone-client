@@ -197,6 +197,12 @@ Between zones, `WorldObjects` waits for outstanding GPU work, releases the old m
 prepared draws and motion history. Each frame's texture array keeps the white fallback at slot zero and fills
 the other slots from the new zone. A new Vulkan device gets a new renderer and all five pipelines.
 
+### UI upload failures
+
+If a Vulkan map or flush fails during an ImGui upload, the backend releases the mappings it acquired and skips
+the draw. An unfinished font texture stays pending and a failed HUD capture is invalidated so it can be repainted
+on the next frame. A mapping error alone does not trigger device recovery.
+
 ### Device loss
 
 A lost GPU device (a Windows TDR, a Linux GPU recovery, a driver crash or update) does not end the game. The frame

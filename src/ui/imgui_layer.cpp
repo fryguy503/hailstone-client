@@ -27,8 +27,12 @@ namespace hailstone::ui {
 
 namespace {
 
+thread_local bool vulkan_backend_failed = false;
+
 void check_vk(VkResult r) {
-    if (r != VK_SUCCESS) log::error("imgui vulkan backend: VkResult {}", static_cast<int>(r));
+    if (r == VK_SUCCESS) return;
+    vulkan_backend_failed = true;
+    log::error("imgui vulkan backend: VkResult {}", static_cast<int>(r));
 }
 
 // EQ UI fonts 1..6 (the <Font> numbers in the stock XML): Arial at these pixel sizes,
@@ -58,6 +62,14 @@ float g_plate_font_size = 15.0f;
 bool g_plate_faux_bold = false;
 // The minimum text size in ImGui's pixels (ImGuiLayer::set_min_text_size; ui/text_floor.h); 0 none.
 float g_text_floor_px = 0.0f;
+
+// These are borrowed from the current ImGui atlas. A new context may be created after this one goes away.
+void clear_font_handles() {
+    g_ui_fonts.fill(nullptr);
+    g_chat_fonts.fill(nullptr);
+    g_chat_faces.clear();
+    g_plate_font = nullptr;
+}
 
 // Metric-compatible Arial-class fonts first (plan section 2), then common sans fonts.
 // These are plain file paths; a missing file is simply skipped.
@@ -399,6 +411,8 @@ ImGuiLayer::~ImGuiLayer() {
     release_device();
     ImGui_ImplSDL3_Shutdown();
     live_overlays_.reset();
+    clear_font_handles();
+    ++g_ui_font_revision;
     ImGui::DestroyContext();
 }
 
@@ -409,10 +423,7 @@ void ImGuiLayer::build_fonts() {
     // The next frame takes its base size from the new atlas's first font, as the first frame did: ImGui keeps the size
     // it read then, so a font built at another size (the minimum text size) would otherwise not show.
     ImGui::GetStyle().FontSizeBase = 0.0f;
-    g_ui_fonts.fill(nullptr);
-    g_chat_fonts.fill(nullptr);
-    g_chat_faces.clear();
-    g_plate_font = nullptr;
+    clear_font_handles();
     g_text_floor_px = std::round(min_text_points_ * scale_);
     g_plate_font_size = floor_text_px(std::round(plate_size_ * scale_), g_text_floor_px);
     g_plate_faux_bold = false;
@@ -433,9 +444,7 @@ void ImGuiLayer::build_fonts() {
     }
     auto use_default = [&] {
         io.Fonts->Clear();
-        g_ui_fonts.fill(nullptr);
-        g_chat_fonts.fill(nullptr);
-        g_plate_font = nullptr;
+        clear_font_handles();
         g_plate_faux_bold = plate_bold_;
         ImFontConfig def = cfg;
         def.SizePixels = floor_text_px(std::round(13.0f * scale_), g_text_floor_px);
@@ -847,6 +856,10 @@ ImDrawList* ImGuiLayer::foreground_draw_list() {
 }
 
 void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
+    if (vk_.device_lost()) {
+        end_frame_without_render();
+        return;
+    }
     vk_.begin_overlay(frame);
     const bool draw = frame_open_ && visibility_.finish_frame(true);
     frame_open_ = false;
@@ -857,8 +870,13 @@ void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
     }
 
     if (data && vk_.begin_hud_cache(frame)) {
+        vulkan_backend_failed = false;
         ImGui_ImplVulkan_RenderDrawData(data, frame.cmd);
         vk_.end_hud_cache(frame);
+        if (vulkan_backend_failed) {
+            vk_.invalidate_hud_cache(); // the next frame must repaint the HUD instead of reusing the empty capture
+            return;
+        }
         data = nullptr;
     }
     live_overlays_->draw(live_overlays_->world, frame);

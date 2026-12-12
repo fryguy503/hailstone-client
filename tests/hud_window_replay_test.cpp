@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include "game/hotbuttons.h"
 #include "ui/dev_screens.h"
 #include "ui/imgui_draw_texture.h"
+#include "ui/imgui_vulkan_mapping.h"
 #include "scratch_dir.h"
 #include "ui/lua/lua_host.h"
 #include "ui/lua/paint_tracking.h"
@@ -432,6 +434,74 @@ TEST_CASE("ImGui Vulkan draws resolve only live texture descriptors") {
     volatile std::uintptr_t unowned = static_cast<std::uintptr_t>(invalid_descriptor);
     atlas_ref._TexData = reinterpret_cast<ImTextureData*>(static_cast<std::uintptr_t>(unowned));
     CHECK(resolve(atlas_ref) == ImTextureID_Invalid); // unowned pointers are never dereferenced
+}
+
+namespace {
+struct ImGuiMapProbe {
+    std::array<VkResult, 2> results{VK_SUCCESS, VK_SUCCESS};
+    std::array<int, 2> mapped_bytes{};
+    unsigned maps = 0;
+    unsigned unmaps = 0;
+    static inline ImGuiMapProbe* active = nullptr;
+
+    ImGuiMapProbe() { active = this; }
+    ~ImGuiMapProbe() { active = nullptr; }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL map(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkMemoryMapFlags,
+                                             void** data) {
+        const auto index = active->maps++;
+        const VkResult result = active->results.at(index);
+        if (result == VK_SUCCESS) *data = &active->mapped_bytes[index];
+        return result;
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL unmap(VkDevice, VkDeviceMemory) { ++active->unmaps; }
+};
+} // namespace
+
+TEST_CASE("ImGui Vulkan upload mappings unmap only successfully mapped memory") {
+    ImGuiMapProbe probe;
+    SUBCASE("vertex buffer mapping fails") {
+        probe.results[0] = VK_ERROR_MEMORY_MAP_FAILED;
+        {
+            const ui::ImGuiVulkanMapping vertices(VK_NULL_HANDLE, VK_NULL_HANDLE, 20,
+                                                 ImGuiMapProbe::map, ImGuiMapProbe::unmap);
+            CHECK(vertices.result() == VK_ERROR_MEMORY_MAP_FAILED);
+            CHECK(vertices.data() == nullptr);
+        }
+        CHECK(probe.maps == 1);
+        CHECK(probe.unmaps == 0);
+    }
+    SUBCASE("index buffer mapping fails after the vertex buffer maps") {
+        probe.results[1] = VK_ERROR_MEMORY_MAP_FAILED;
+        {
+            const ui::ImGuiVulkanMapping vertices(VK_NULL_HANDLE, VK_NULL_HANDLE, 20,
+                                                 ImGuiMapProbe::map, ImGuiMapProbe::unmap);
+            REQUIRE(vertices.result() == VK_SUCCESS);
+            CHECK(vertices.data() == &probe.mapped_bytes[0]);
+            const ui::ImGuiVulkanMapping indices(VK_NULL_HANDLE, VK_NULL_HANDLE, 2,
+                                                ImGuiMapProbe::map, ImGuiMapProbe::unmap);
+            CHECK(indices.result() == VK_ERROR_MEMORY_MAP_FAILED);
+            CHECK(indices.data() == nullptr);
+            CHECK(probe.unmaps == 0);
+        }
+        CHECK(probe.maps == 2);
+        CHECK(probe.unmaps == 1);
+    }
+    SUBCASE("both buffers map") {
+        {
+            const ui::ImGuiVulkanMapping vertices(VK_NULL_HANDLE, VK_NULL_HANDLE, 20,
+                                                 ImGuiMapProbe::map, ImGuiMapProbe::unmap);
+            const ui::ImGuiVulkanMapping indices(VK_NULL_HANDLE, VK_NULL_HANDLE, 2,
+                                                ImGuiMapProbe::map, ImGuiMapProbe::unmap);
+            CHECK(vertices.result() == VK_SUCCESS);
+            CHECK(indices.result() == VK_SUCCESS);
+            CHECK(vertices.data() == &probe.mapped_bytes[0]);
+            CHECK(indices.data() == &probe.mapped_bytes[1]);
+        }
+        CHECK(probe.maps == 2);
+        CHECK(probe.unmaps == 2);
+    }
 }
 
 TEST_CASE("Kept windows: a key's repaint draws the windows that read the keys, and keeps the others") {
