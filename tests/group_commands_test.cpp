@@ -1447,6 +1447,13 @@ TEST_CASE("mock server: zone entry rebuilds raid membership and lock from the ne
     CHECK(c.raid().members.empty());
     CHECK(c.leadership().raid_assist_names[0].empty());
     CHECK(c.leadership().raid_marker_names[0].empty());
+    SUBCASE("forming a fresh raid cannot restore old roles") {
+        c.raid_invite("Member1");
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RaidInvite) == 1; }));
+        replay(2);
+        REQUIRE(c.raid().find("Member1"));
+        CHECK_FALSE(c.raid().find("Member1")->main_assist);
+    }
     SUBCASE("returning delegates and a free raid slot") {
         replay(71);
         update(kRaidSetLeader, "Gennro");

@@ -2463,6 +2463,7 @@ void GameConnection::raid_invite(const std::string& args) {
     g.action = raid_.active ? kRaidAddMember : kRaidInvite;
     g.player_name = who;
     g.leader_name = character_;
+    if (!raid_.active) raid_replay_ = {}; // forming a new raid, even if both servers use ID zero
     send_zone(encode(g));
     system(5064, {who});
 }
