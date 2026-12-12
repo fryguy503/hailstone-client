@@ -930,6 +930,19 @@ Faces run only when `faces` is on, and always with `read` alone.
 
 ## Compiled plugins
 
+### Compatibility baseline
+
+Keep the published prefix of `PluginHostApi` and `HailstoneHooks` in order. Append new entries at the end and
+check the supplied table size before using them. Preserve each record's field types, offsets, packing and
+meaning. Introduce a separate record and access function for an incompatible layout. Preserve the numeric
+constants and callback signatures a compiled plugin uses. Check older binaries with the host before release.
+
+The baseline in `tools/data/public_api.json` covers the current ABI 4 declarations. An intentional break
+before 1.0 needs explicit review, a migration and a baseline update together. Keep existing `mq` names and
+value kinds when extending the script module. Entries starting with an underscore are implementation details.
+
+### Building a plugin
+
 A plugin is a `.dll`, `.so` or `.dylib` built against `sdk/hailstone_plugin.h`, a plain C interface that works with
 any compiler. It follows MacroQuest's plugin shape: export the callbacks you need and use the MQ-style helpers.
 

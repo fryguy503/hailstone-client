@@ -19,6 +19,13 @@ Use dot calls. Methods are grouped by service (`session`, `character`, `inventor
 `tasks`, `achievements`, `map`, `scripts`, `plugins`, `pregame`, `gamepad`, ...). The full generated mapping is in
 [UI API Reference](ui-api-reference.md).
 
+## Compatibility
+
+Both shipped packs share this catalog. Keep an existing module member's name, function or constant kind,
+arguments, return shape and units when extending it. Put incompatible behavior under a new name, document
+the migration and test the old entry with both packs. The catalog check in `tools/check_public_api.py` catches
+missing names and changes of kind. Behavioral compatibility still needs an executable test.
+
 ## Layout profiles
 
 API 1.12 adds `hs.UI.layoutProfiles`. It is available to interface code during a character session. `List()` returns saved

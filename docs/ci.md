@@ -35,6 +35,12 @@ into `tools/checks.sh`, not into the workflow alone.
     (`tests/lua_ui_api_mock.lua`).
   - `tools/gen_ui_api_docs.py --check` (`docs/ui-api-reference.md`; it links each binding's file, not a line, so
     unrelated edits do not make it stale).
+  - `tools/check_public_api.py` compares the plugin SDK and UI catalog with `tools/data/public_api.json`.
+    New names and table tails are allowed. It checks declarations, including parameter names, and packing
+    directives. It cannot verify compiler-specific offsets, callback behavior or Lua return shapes. Retain the
+    compiled older-plugin tests and both pack tests. The MQ Lua test loads the actual module and checks member
+    kinds. To review a new baseline, compare `python3 tools/check_public_api.py --snapshot` with the saved file.
+    Review the API and any migration before accepting a changed baseline.
   - The Python tests of those tools and of `tools/make_addon.py`'s UI and autoload packages
     (`tests/test_migrate_ui_api.py`, `test_gen_ui_api_docs.py`, `test_make_addon_ui.py`,
     `test_make_addon_autoload.py`).
