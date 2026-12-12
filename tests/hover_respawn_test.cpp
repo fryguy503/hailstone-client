@@ -316,6 +316,50 @@ TEST_CASE("Hover respawn: choices validate availability and remain one-shot acro
     CHECK(chosen->data == std::vector<std::byte>(4));
 }
 
+TEST_CASE("Hover respawn: only the new player ends the same-zone bind wait") {
+    HoverRig h;
+    REQUIRE(h.start());
+    auto& c = h.rig.conn;
+    const auto corpse = c.world().player_id;
+    const auto position = c.world().spawns.at(corpse).position;
+    h.rig.server.zone.send_reliable(bind_packet());
+    REQUIRE(h.rig.until([&] { return !c.respawn_window(); }));
+    auto advance = [&](std::chrono::milliseconds duration) {
+        const auto before = c.zone_session_stats();
+        REQUIRE(before);
+        h.clock.advance(duration);
+        h.rig.server.zone.send_keepalive();
+        REQUIRE(h.rig.until([&] {
+            auto stats = c.zone_session_stats();
+            return !stats || stats->datagrams_received > before->datagrams_received;
+        }));
+        REQUIRE(c.state() == ConnectionState::InZone);
+    };
+    advance(90s);
+    c.receive_zone_packet_for_test(bind_packet());
+    Death repeated;
+    repeated.spawn_id = repeated.corpse_id = corpse;
+    c.receive_zone_packet_for_test(encode(repeated));
+    c.receive_zone_packet_for_test(encode(make_spawn("Other", 55, 0, 1, 1, 2, 3)));
+    advance(89s);
+    REQUIRE(c.player_status().dead);
+    SUBCASE("keepalives cannot extend the wait") {
+        h.clock.advance(1s);
+        c.update();
+        CHECK(c.state() == ConnectionState::Disconnected);
+        CHECK(c.error().find("respawn") != std::string::npos);
+        CHECK_FALSE(c.take_respawn_placement());
+        CHECK(c.world().player_id == corpse);
+    }
+    SUBCASE("a late own spawn cancels the deadline") {
+        h.publish(60);
+        REQUIRE(h.rig.until([&] { return c.world().player_id == 60 && !c.player_status().dead; }));
+        advance(2s);
+        CHECK(c.take_respawn_placement());
+    }
+    CHECK(c.world().spawns.at(corpse).position == position);
+}
+
 TEST_CASE("Hover respawn: same-zone publication replaces player identity and placement while retaining the corpse") {
     HoverRig h;
     REQUIRE(h.start());

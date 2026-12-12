@@ -9,6 +9,7 @@
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.
 - Login and zoning return you to login if a required reply takes three minutes. A message names the missing step. Time choosing a character, reviewing add-on permissions and syncing server files is excluded.
 - A failed login after camping preserves the previous character's chat history. Chat handles larger bursts and tells you how many messages it had to skip.
+- When a same-zone respawn stalls for three minutes, Hailstone returns to login with an explanation.
 - Gamepad interface: the quest journal marks each tracked task's row, as Modern's does.
 - Fixed a client exit when the graphics device resets during a zone load or while the renderer is being rebuilt. The client retries the interrupted scene within the existing recovery limit.
 - Zoning now refreshes raid membership and the raid lock, so freed slots can receive invitations immediately.

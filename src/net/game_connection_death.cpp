@@ -54,6 +54,9 @@ std::string corpse_name(const game::Spawn& s, std::uint32_t corpse_id) {
 void GameConnection::handle_death(const Death& d) {
     // Handle_OP_Death @0x532b50 (game/death_report.h).
     const std::uint32_t me = world_.player_id;
+    // After the bind acknowledgement this ID belongs to the corpse. A repeated death
+    // report must not cancel the wait for the living player or start another death.
+    if (respawn_spawn_deadline_ms_ && d.spawn_id == me) return;
     if (findable_npcs_.erase(d.spawn_id)) ++findable_npcs_revision_;
     auto find = [&](std::uint32_t id) -> game::Spawn* {
         auto it = world_.spawns.find(id);
@@ -191,7 +194,7 @@ void GameConnection::handle_death(const Death& d) {
         release_eye_control(true);
         clear_hover_rez();
         discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
-        respawn_spawn_pending_ = false;
+        respawn_spawn_deadline_ms_.reset();
         respawn_placement_.reset();
         death_tip_pending_ = true; // 0x531730: CEverQuest +0x39580 = 1 (the death tip at the next zone-in)
         reset_server_movement();
@@ -228,11 +231,12 @@ void GameConnection::handle_zone_to_bind(const AppPacket& p) {
     std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(p.data.data()), p.data.size());
     auto packet = game::decode_zone_to_bind(bytes);
     if (!packet) return;
-    const bool hover = respawn_.has_value() || respawn_spawn_pending_;
+    const bool hover = respawn_.has_value() || respawn_spawn_deadline_ms_;
     const bool same_zone_hover = hover && packet->zone == current_zone_dword();
     // RoF2 publishes a new own spawn after a same-zone hover respawn. Until it arrives, our old ID names the
     // corpse: do not permit movement or let another spawn take control. A full zone-in resets this pending state.
-    if (same_zone_hover) respawn_spawn_pending_ = true;
+    // Hailstone: a repeat acknowledgement cannot extend an incomplete handoff.
+    if (same_zone_hover && !respawn_spawn_deadline_ms_) respawn_spawn_deadline_ms_ = respawn_now_ms() + 180000;
     clear_hover_rez();
     discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
     log::info("zone player to bind: zone {:#x} ({}), hp {} mana {} endurance {}", packet->zone, packet->zone_name,
