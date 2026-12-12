@@ -1136,7 +1136,7 @@ struct TestDbc {
                 w.le(max_id);
                 w.le(0xffffffffu); // its locale
                 w.le(0u);          // no copied rows
-                if (max_id != 0) w.zeros((std::size_t{max_id} - min_id + 1) * 6);
+                if (max_id >= min_id && max_id != 0) w.zeros((std::size_t{max_id} - min_id + 1) * 6);
             }
         }
         for (const auto& r : rows) {
