@@ -76,6 +76,14 @@ struct ZoneSoundSet {
     std::vector<MusicEntry> music;
 };
 
+// Prepared together on the sound worker. Nothing in this result owns a voice or touches the mixer.
+struct ZoneAudio {
+    ZoneSoundSet sounds;
+    WaveTable waves;
+    std::string xmi;
+    std::vector<std::string> preload;
+};
+
 // The emitters of a zone's EMT rows (EmitterAdd @0x4aa560). `exists` says
 // whether a file can be loaded (GetAsset); rows whose file is missing make no emitter.
 ZoneSoundSet emitters_from_emt(const std::vector<assets::EmtRow>& rows,

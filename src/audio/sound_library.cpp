@@ -253,10 +253,17 @@ std::shared_ptr<const std::vector<std::byte>> SoundLibrary::file(const std::stri
     return shared;
 }
 
+void SoundLibrary::queue_zone(ZoneJob job) {
+    std::lock_guard lock(mutex_);
+    zone_job_ = std::move(job);
+    cv_.notify_all();
+}
+
 void SoundLibrary::wait_idle() {
     std::unique_lock lock(mutex_);
     cv_.wait(lock, [&] {
-        return stop_ || (index_ready_ && queue_.empty() && file_queue_.empty() && preload_queue_.empty() && !busy_);
+        return stop_ || (index_ready_ && !zone_job_.valid() && queue_.empty() && file_queue_.empty() &&
+                         preload_queue_.empty() && !busy_);
     });
 }
 
@@ -277,14 +284,23 @@ void SoundLibrary::worker() {
     for (;;) {
         std::string key;
         bool file = false;
+        ZoneJob zone;
         {
             std::unique_lock lock(mutex_);
             busy_ = false;
             cv_.notify_all();
             cv_.wait(lock, [&] {
-                return stop_ || (!held_ && (!queue_.empty() || !file_queue_.empty() || !preload_queue_.empty()));
+                return stop_ || (!held_ && (zone_job_.valid() || !queue_.empty() || !file_queue_.empty() ||
+                                           !preload_queue_.empty()));
             });
             if (stop_) return;
+            busy_ = true;
+            if (zone_job_.valid()) {
+                zone = std::move(zone_job_);
+                lock.unlock();
+                zone(*this);
+                continue;
+            }
             // A wave wanted now first, then a music file (one may start on zone entry), then the preloads.
             file = queue_.empty() && !file_queue_.empty();
             std::deque<std::string>& from = file ? file_queue_ : !queue_.empty() ? queue_ : preload_queue_;
@@ -292,7 +308,6 @@ void SoundLibrary::worker() {
             from.pop_front();
             if (file) file_in_flight_ = key;
             if (job_log_) job_log_->push_back(key);
-            busy_ = true;
         }
         if (file) {
             std::optional<std::vector<std::byte>> bytes = read(key);

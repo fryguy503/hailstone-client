@@ -80,6 +80,11 @@ A `.mp3` or `.xmi` file is a music emitter.
 
 ## Runtime
 
+On a zone change, the client immediately stops the old emitters and weather. The sound library's worker
+reads the new EMT or legacy sound files after indexing the archives. The next audio update with a ready
+result installs the wave bank, emitters and music together, using the current listener settings and time
+of day. Another zone change or unloading discards any pending result. Offline audio tools wait for the load.
+
 Each frame, for each enabled emitter:
 
 1. The range is the radius or EMT range, 10,000,000 when not positive, capped at the max distance when set. Outside

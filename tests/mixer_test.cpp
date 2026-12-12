@@ -450,12 +450,50 @@ TEST_CASE("SoundLibrary: a music file is read ahead of a zone's preloads, behind
     CHECK(library.file("theme.mp3") == library.resident_file("theme.mp3"));
 }
 
+TEST_CASE("Audio system publishes only the current zone without waiting on the sound worker") {
+    test::ScratchDir dir("zone_audio");
+    write_weather_waves(dir.path());
+    std::ofstream(dir.path() / "old.emt") << "1,rainloop.wav,0,0,1\n";
+    std::ofstream(dir.path() / "new.emt") << "1,wind_lp1.wav,0,1,1\n";
+    GameDir game(dir.path());
+    AudioSystem audio(game, AudioSettings{}, false);
+    auto& library = audio.library();
+    library.wait_idle();
+    library.hold_worker(true);
+    audio.set_zone("old");
+    audio.update(10);
+    CHECK(audio.zone().emitters().empty());
+    audio.set_zone("new");
+    audio.set_hour(23);
+    audio.update(20);
+    CHECK(audio.zone().emitters().empty());
+    library.hold_worker(false);
+    library.wait_idle();
+    audio.update(30);
+    REQUIRE(audio.zone().emitters().size() == 1);
+    CHECK(audio.zone().emitters().front().wave == "wind_lp1.wav");
+    CHECK_FALSE(audio.zone().enabled(0)); // daytime only, and night fell during the load
+    audio.set_hour(12);
+    CHECK(audio.zone().enabled(0));
+
+    // Even a completed load can become stale between worker completion and the next frame.
+    audio.set_zone("old");
+    CHECK(audio.zone().emitters().empty());
+    library.wait_idle();
+    audio.set_zone("");
+    audio.update(40);
+    CHECK(audio.zone().emitters().empty());
+    library.hold_worker(true);
+    audio.set_zone("new"); // destruction also cancels an outstanding job
+}
+
 TEST_CASE("Audio system without a device: zone emitters and sounds from the game") {
     const GameDir* game = test::game_dir();
     if (!game) return;
     AudioSystem audio(*game, AudioSettings{}, false);
     CHECK_FALSE(audio.has_device());
     audio.set_zone("gfaydark");
+    audio.wait_for_zone();
     CHECK(audio.zone().emitters().size() > 19);
     audio.library().wait_idle();
     CHECK(audio.library().archive_files() > 1000);
