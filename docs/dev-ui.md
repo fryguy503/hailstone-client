@@ -1354,6 +1354,14 @@ MapViewWnd, MapToolbarWnd and EditLabelWnd (`map.lua`, `maptoolbar.lua`, `editla
 
 **Map files.** `maps/<zone>.txt` (layer 0) and `<zone>_1.txt`..`_3.txt`, with `L x1, y1, z1,  x2, y2, z2,  r, g, b` and `P x, y, z,  r, g, b,  size,  text_with_underscores` records, named by the zone's short name (EQG zones alike). Map coordinates are (−X, −Y, Z) of the game's spawn axes, i.e. (−world.y, −world.x, z) here.
 
+The file reader finds and parses all four layers together on zone entry, even when the map window is closed, so
+the minimap can use them. A new zone entry, map pack or atlas selection supersedes the previous request. The zone
+name and player marks are available while the layers load. The frame measures label text with the current fonts,
+publishes the lines and labels together and refreshes an open search. A late world box changes only the view bounds.
+The editing tools and Save wait for a complete map. If a layer is listed but cannot be read, the other layers stay
+visible. A chat message explains that reopening the map retries the load. A Clear question belongs to the map that
+opened it. Opening the map through a failed Find scans the installed packs just like opening it by hand.
+
 **Drawing**, as MapViewMap::Draw: the 472 × 360 fit; zoom (wheel ×1.5, buttons ×1.1, kept across zones, 1000 at first); pan; layer, label and height filters; label placement (24 places) and search; the maps directory combo (`Main` `MapSkin`); lines, labels, the line being walked, group members, the player's arrow (Sense Heading over 190, else a plus) along the compass heading, and "Range = n". Other players, NPCs and the target are not drawn; the modern map's Find marks are a Hailstone addition.
 
 **The toolbar** needs the Planes of Power bit: hover, marks, Ctrl-drag lasso, start / end line, add point, remove line, join at intersect, automap, add / edit / move / remove label, save. Colour buttons use `UiHost::pick_color`; Clear Map / Clear Layer confirm.

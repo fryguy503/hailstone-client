@@ -26,15 +26,17 @@
 #include <charconv>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
-#include <fstream>
 #include <functional>
+#include <future>
 #include <map>
+#include <memory>
 #include <set>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -45,6 +47,7 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "app/lua_ui_map_io.h"
 #include "app/lua_ui_map_overlay.h"
 #include "app/lua_ui_windows.h"
 #include "app/map_pick.h"
@@ -55,6 +58,7 @@
 #include "core/frame_sections.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/ui_revision.h"
 #include "game/eq_names.h"
 #include "game/atlas.h"
 #include "game/combat.h"
@@ -133,19 +137,82 @@ std::pair<int, int> measure_label(std::string_view text, int size) {
     return {static_cast<int>(std::lround(text_width(f, text))), static_cast<int>(std::lround(f.height))};
 }
 
-std::optional<std::string> read_text(const fs::path& p) {
-    core::file_writer().settle(p); // not a layer file from before a save still on its way
-    std::ifstream in(p, std::ios::binary);
-    if (!in) return std::nullopt;
-    std::ostringstream s;
-    s << in.rdbuf();
-    std::string text = s.str();
+// A reader can outlive both the window and the host. GameDir copies share the immutable file index.
+struct MapRoots {
+    fs::path own;
+    std::optional<GameDir> assets;
+    fs::path global;
+
+    game::MapFolders folders() const { return {own, assets ? &*assets : nullptr, global}; }
+};
+
+struct LayerRequest {
+    MapRoots roots;
+    std::string zone, skin;
+    bool current_zone;
+};
+
+struct LayerResult {
+    std::unique_ptr<game::MapView> parsed;
+    bool complete;
+};
+
+std::optional<std::string> read_layer(const fs::path& path) {
+    auto text = read_text_file(path); // the queued save, or settle it on the reader
+    if (!text) return std::nullopt;
     // "rt": CR LF reads as LF.
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i)
-        if (!(text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n')) out += text[i];
-    return out;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < text->size(); ++i)
+        if (!((*text)[i] == '\r' && i + 1 < text->size() && (*text)[i + 1] == '\n')) (*text)[n++] = (*text)[i];
+    text->resize(n);
+    return text;
+}
+
+// Called only by the reader. No ImGui or font access here.
+bool read_layers(core::FileWriter& writer, const LayerRequest& request, game::MapView& out) {
+    const auto& roots = request.roots;
+    const auto& zone = request.zone;
+    const auto& skin = request.skin;
+    // A first save may still be creating the directory. Settle before deciding which source owns all four files.
+    if (!roots.own.empty() && !game::map_layer_file_name(zone, 0).empty()) {
+        // find_map_files falls back to Default even when a pack is selected.
+        for (int layer = 0; layer < 4; ++layer) {
+            const auto name = game::map_layer_file_name(zone, layer);
+            if (!skin.empty()) writer.settle(roots.own / skin / name);
+            writer.settle(roots.own / name);
+        }
+    }
+    const auto files = game::find_map_files(roots.folders(), zone, skin);
+    bool complete = true;
+    out.load([&](int layer) -> std::optional<std::string> {
+        const auto& f = files.layers[static_cast<std::size_t>(layer)];
+        if (!f) return std::nullopt; // optional layer absent in this pack
+        auto text = read_layer(*f);
+        if (!text) {
+            // An indexed file may have disappeared. Show the rest without saving over missing data.
+            complete = false;
+            log::warn("map: could not read layer {} for {} from the {} maps", layer, zone, game::map_source_name(files.source));
+        }
+        return text;
+    }, {});
+    if (files.source != game::MapSource::None)
+        log::debug("map: {} from the {} maps ({})", zone, game::map_source_name(files.source),
+                   files.dir.empty() ? "maps" : files.dir);
+    if (!request.current_zone) {
+        // CMapViewWnd_LoadZoneMap for another zone (0x6c8fc0): the ends' extremes, 0 included.
+        glm::vec2 lo(0.0f), hi(0.0f);
+        for (const auto& line : out.lines)
+            for (const glm::vec3& point : {line.start, line.end}) {
+                lo = glm::min(lo, glm::vec2(point));
+                hi = glm::max(hi, glm::vec2(point));
+            }
+        out.set_zone_extents(static_cast<int>(lo.x), static_cast<int>(hi.x), static_cast<int>(lo.y), static_cast<int>(hi.y));
+    }
+    return complete;
+}
+
+template <class T> bool ready(const std::future<T>& job) {
+    return job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
 ImU32 color(std::uint32_t argb, int alpha = -1) {
@@ -204,12 +271,13 @@ struct MapLineBounds {
 };
 
 struct MapState {
+    core::FileWriter& files = ScopedMapFilesForTest::current();
     game::MapView view;
     std::optional<MapLineBounds> minimap_bounds;
     std::uint64_t minimap_line_revision = 0;
     std::vector<const game::MapLine*> minimap_lines;
     std::string zone;      // the zone whose map is loaded (CMapViewWnd +0x260 szZoneName)
-    bool box_valid = false; // the zone's box was there when it was loaded
+    bool box_valid = false; // the scene's bounds have replaced the fallback
     bool editing = false;  // +0x354: the toolbar was opened from the map (the map is saved when it changes)
     bool automap = false;  // +0x228
     // OnProcessFrame's automap memory (0xb32f00.., 0xb32ee8): the last position and slope.
@@ -217,7 +285,14 @@ struct MapState {
     double last_slope = -5000.0;
     // The maps directory (CEQSuiteTextureLoader skin 3, "Main" "MapSkin"): "" for maps\ itself.
     std::string skin;
-    ComboData skins;
+    ComboData skins{{"Default"}, 0};
+    struct SkinList { std::vector<std::string> maps, atlas; };
+    std::future<SkinList> skin_scan;
+    std::shared_ptr<const LayerRequest> request;
+    std::future<LayerResult> layers;
+    std::uint64_t layer_generation = 0;
+    bool layers_ready = false; // never save or edit a placeholder or an incomplete read
+    bool can_edit() const { return layers_ready && !zone.empty(); }
     // The settings file, and where map edits are written: the server's maps folder (UiHost::maps_dir), else maps/
     // in the character's folder.
     ui::UiIni* ini = nullptr;
@@ -335,92 +410,136 @@ struct MapState {
         return p.empty() || skin.empty() ? p : p / skin;
     }
 
-    // The zone's four layers from one place (game/map_files.h): the player's edits on this server, the server's
-    // assets, the global maps folder, then the game's.
-    game::MapFiles map_files(const UiHost& h, const std::string& name) const {
-        return game::find_map_files({user_root(), h.game, h.global_maps_dir}, name, skin);
-    }
-    void load_layers(const UiHost& h) {
-        label_window_open = false; // label ids belong to the loaded layers
-        game::MapFiles files = map_files(h, zone);
-        view.load(
-            [&](int layer) {
-                const auto& f = files.layers[static_cast<std::size_t>(layer)];
-                return f ? read_text(*f) : std::nullopt;
-            },
-            measure_label);
-        if (files.source != game::MapSource::None)
-            log::debug("map: {} from the {} maps ({})", zone, game::map_source_name(files.source),
-                       files.dir.empty() ? "maps" : files.dir);
+    MapRoots roots(const UiHost& h) const {
+        MapRoots result{user_root(), {}, h.global_maps_dir};
+        if (h.game) result.assets.emplace(*h.game);
+        return result;
     }
 
     // MapViewMap_SaveLayerFile @0x6cc710: the four layer files.
     bool save(UiHost& h) {
         // A zone name that is not a plain file name (from a hostile server) is never written: map_layer_file_name.
-        if (zone.empty() || user_maps().empty() || game::map_layer_file_name(zone, 0).empty()) return false;
+        if (!can_edit() || user_maps().empty() || game::map_layer_file_name(zone, 0).empty()) return false;
         // Hailstone: saved on the file thread (core/file_writer.h), each file whole (a crash never leaves half a
         // layer), a layer that did not change not written again; a failure is logged there.
         for (int layer = 0; layer < 4; ++layer)
-            core::file_writer().replace(user_maps() / game::map_layer_file_name(zone, layer), view.layer_text(layer));
+            files.replace(user_maps() / game::map_layer_file_name(zone, layer), view.layer_text(layer));
         (void)h;
         return true;
     }
 
-    // CMapViewWnd_ScanMapFiles: "Default", then each directory under maps\, here in every source (game/map_files.h).
+    // CMapViewWnd_ScanMapFiles: refresh on demand. Keep the last complete list while the Options page is open.
     void scan_skins(const UiHost& h) {
-        skins.choices = {"Default"};
-        skins.selected = 0;
-        for (auto& d : game::map_skins({user_root(), h.game, h.global_maps_dir})) {
-            skins.choices.push_back(d);
-            if (lower(d) == lower(skin)) skins.selected = static_cast<int>(skins.choices.size()) - 1;
+        if (skin_scan.valid()) return;
+        skin_scan = files.read([source = roots(h)] {
+            SkinList dirs;
+            dirs.maps = game::map_skins(source.folders());
+            if (source.assets) {
+                for (auto& d : source.assets->list_dirs("Atlas"))
+                    if (!d.empty() && d[0] != '.') dirs.atlas.push_back(std::move(d));
+                std::sort(dirs.atlas.begin(), dirs.atlas.end());
+            }
+            return dirs;
+        });
+    }
+    void poll_skins() {
+        if (!ready(skin_scan)) return;
+        try {
+            auto dirs = skin_scan.get();
+            skins = {{"Default"}, 0};
+            for (auto& d : dirs.maps) {
+                if (lower(d) == lower(skin)) skins.selected = static_cast<int>(skins.choices.size());
+                skins.choices.push_back(std::move(d));
+            }
+            atlas_skins = {std::move(dirs.atlas), -1};
+            for (std::size_t i = 0; i < atlas_skins.choices.size(); ++i)
+                if (lower(atlas_skins.choices[i]) == lower(atlas_skin)) atlas_skins.selected = static_cast<int>(i);
+            core::ui_revision::bump(core::ui_revision::Source::Ui);
+        } catch (const std::exception& e) {
+            log::warn("map pack scan failed: {}", e.what());
         }
     }
 
-    // CDisplay_LoadWorldExtents + CMapViewWnd_LoadZoneMap for the current zone.
-    void load_zone(UiHost& h, const std::string& name) {
-        if (editing && !zone.empty()) save(h); // 0x6ccea0
-        if (!toolbar_open) editing = false;
-        if (name != zone) clear_search(); // 0x6c93a0
-        zone = name;
-        view.current_zone = true;
-        forget_hover();
-        view.clear();
-        scan_skins(h);
-        view.pan_x = view.pan_y = 0;
-        load_layers(h);
+    void set_box(const UiHost& h) {
         box_valid = h.zone_box_valid;
-        if (h.zone_box_valid) {
+        if (box_valid) {
             view.set_world_box(glm::vec3(h.zone_box_lo[0], h.zone_box_lo[1], h.zone_box_lo[2]),
                                glm::vec3(h.zone_box_hi[0], h.zone_box_hi[1], h.zone_box_hi[2]));
         } else {
-            // "Failed to Get World Extents, using default values."
             view.set_world_box(glm::vec3(-2000.0f), glm::vec3(2000.0f));
         }
-        log::info("map: {} ({} lines, {} labels, maps dir \"{}\")", zone, view.lines.size(), view.labels.size(), skin);
     }
 
-    // A zone's map that is not the player's (CMapViewWnd_LoadZoneMap for another zone): its layers, the box of its
-    // lines (0x6c8fc0: their ends' extremes, 0 included), no player.
-    void load_other_zone(UiHost& h, const std::string& name) {
-        if (editing && !zone.empty()) save(h); // 0x6ccea0
+    void reload_current(UiHost& h) {
+        if (editing) save(h);
+        zone.clear(); // reload the player's map on the next frame
+        request.reset();
+    }
+
+    void load_zone(UiHost& h, const std::string& name, bool current = true) {
+        if (editing) save(h); // 0x6ccea0
         if (!toolbar_open) editing = false;
         if (name != zone) clear_search();
+        else if (search_shown) {
+            search_rows = {};
+            search_ids.clear();
+        }
         zone = name;
+        view.current_zone = current;
         forget_hover();
+        label_window_open = false;
+        automap = false;
+        minimap_bounds.reset();
+        minimap_lines.clear();
+        for (auto& pick : pick_views) pick.frame = -1;
+        // Retire the old lists on the reader too. Destroying thousands of nodes can itself take a frame.
+        auto parsed = std::make_unique<game::MapView>();
+        parsed->lines.swap(view.lines);
+        parsed->labels.swap(view.labels);
         view.clear();
         view.pan_x = view.pan_y = 0;
-        load_layers(h);
-        view.current_zone = false;
-        glm::vec2 lo(0.0f), hi(0.0f);
-        for (const auto& l : view.lines)
-            for (const glm::vec3& p : {l.start, l.end}) {
-                lo = glm::min(lo, glm::vec2(p));
-                hi = glm::max(hi, glm::vec2(p));
-            }
-        auto ftol = [](float f) { return static_cast<int>(f); }; // __ftol2_sse: truncation
-        view.set_zone_extents(ftol(lo.x), ftol(hi.x), ftol(lo.y), ftol(hi.y));
-        box_valid = true;
-        log::info("map: {} ({} lines, {} labels, another zone)", zone, view.lines.size(), view.labels.size());
+        if (current) set_box(h);
+        ++layer_generation;
+        layers_ready = false;
+        // Only the current future can publish. The weak request skips work queued for a previous zone or pack,
+        // even if the player has already come back to the same short name.
+        request = std::make_shared<LayerRequest>(LayerRequest{roots(h), name, skin, current});
+        layers = files.read([&writer = files, weak = std::weak_ptr(request), parsed = std::move(parsed),
+                             previous = std::move(layers)]() mutable {
+            previous = {}; // retire a completed but never displayed result off the frame thread as well
+            parsed->clear();
+            auto active = weak.lock();
+            const bool complete = active && read_layers(writer, *active, *parsed);
+            return LayerResult{std::move(parsed), complete};
+        });
+    }
+
+    void poll_layers(UiHost& h) {
+        if (!ready(layers)) return;
+        request.reset();
+        try {
+            auto result = layers.get();
+            auto& parsed = result.parsed;
+            // Keep live view settings, zoom, Find and the latest world box. Only the font metrics need the UI.
+            for (auto& label : parsed->labels) game::MapView::measure_label(label, measure_label);
+            forget_hover();
+            view.clear(); // advances the minimap geometry revision even if it drew an empty view while waiting
+            view.lines.swap(parsed->lines);
+            view.labels.swap(parsed->labels);
+            view.next_label_id = parsed->next_label_id;
+            if (!view.current_zone)
+                view.set_zone_extents(static_cast<int>(parsed->min_x), static_cast<int>(parsed->max_x),
+                                      static_cast<int>(parsed->min_y), static_cast<int>(parsed->max_y));
+            view.relayout = true;
+            layers_ready = result.complete;
+            if (search_shown) run_search();
+            core::ui_revision::bump(core::ui_revision::Source::Ui);
+            log::info("map: {} ({} lines, {} labels, maps dir \"{}\")", zone, view.lines.size(), view.labels.size(), skin);
+        } catch (const std::exception& e) {
+            log::warn("map: failed to load {}: {}", zone, e.what());
+        }
+        if (!layers_ready)
+            say(h, "Could not read all map layers for " + zone + ". Editing is disabled. Reopen the map to retry.");
     }
 
     // ---- the atlas
@@ -476,7 +595,7 @@ struct MapState {
     // ---- the zone links (game/zone_routes.h), kept in servers/<profile>/zone_links.txt
     game::ZoneRoutes routes;
     fs::path routes_dir;                 // the server folder they were read from
-    bool routes_read = false;
+    std::future<game::ZoneRoutes> routes_read;
     std::uint32_t routes_learned_zone = 0; // the zone whose zone points were last learned
     std::uint32_t routes_serial = 0;       // the connection's zone_links_serial() taken
     std::size_t routes_zones = 0;          // routes.zones().size(), kept as the links change
@@ -484,46 +603,71 @@ struct MapState {
         routes_zones = routes.zones().size();
         if (routes_dir.empty()) return;
         // On the file thread (core/file_writer.h), which logs a failure; unchanged links are not written.
-        core::file_writer().replace(routes_dir / "zone_links.txt", routes.serialize());
+        files.replace(routes_dir / "zone_links.txt", routes.serialize());
     }
     // Each frame: the server's folder read once, the zone points of each zone entered learned, the server's list
     // taken when it comes.
     void update_routes(const UiHost& h) {
-        if (!routes_read || h.server_dir != routes_dir) {
-            routes_read = true;
+        if (h.server_dir != routes_dir) {
             routes_dir = h.server_dir;
             routes = {};
+            routes_zones = 0;
             routes_learned_zone = 0;
             routes_serial = 0;
-            if (!routes_dir.empty()) {
-                std::ifstream in(routes_dir / "zone_links.txt", std::ios::binary);
-                if (in) {
-                    std::stringstream ss;
-                    ss << in.rdbuf();
-                    routes = game::ZoneRoutes::parse(ss.str());
-                }
+            routes_read = {};
+            if (!routes_dir.empty())
+                routes_read = files.read([&writer = files, file = routes_dir / "zone_links.txt"] {
+                    writer.settle(file);
+                    const auto text = read_text_file(file);
+                    return text ? game::ZoneRoutes::parse(*text) : game::ZoneRoutes{};
+                });
+        }
+        if (ready(routes_read)) {
+            try {
+                routes = routes_read.get();
+            } catch (const std::exception& e) {
+                log::warn("map: could not read zone links: {}", e.what());
             }
             routes_zones = routes.zones().size();
+            core::ui_revision::bump(core::ui_revision::Source::Ui);
         }
         if (!h.conn) return;
         const std::uint32_t zid = h.conn->zone_id();
-        if (zid != 0 && zid != routes_learned_zone && !h.conn->zone_points().empty()) {
+        const bool visit = zid != 0 && zid != routes_learned_zone && !h.conn->zone_points().empty();
+        const auto serial = h.conn->zone_links_serial();
+        if (!visit && serial == routes_serial) return;
+
+        std::vector<std::uint32_t> to;
+        if (visit) {
             routes_learned_zone = zid;
-            std::vector<std::uint32_t> to;
             for (const auto& p : h.conn->zone_points()) to.push_back(p.zone_id);
-            if (routes.learn(zid, to)) save_routes();
         }
-        if (h.conn->zone_links_serial() != routes_serial) {
-            routes_serial = h.conn->zone_links_serial();
-            if (const auto& z = h.conn->zone_links()) {
-                std::vector<game::ZoneRoutes::Link> links;
-                links.reserve(z->links.size());
-                for (const auto& [from, to] : z->links) links.emplace_back(from, to);
-                bool changed = routes.set_server(std::move(links));
-                if (z->has_zones)
-                    changed = routes.set_server_zones(std::vector<std::uint32_t>(z->zones.begin(), z->zones.end()), z->expansion) || changed;
-                if (changed) save_routes();
+        std::optional<net::ZoneLinks> server;
+        if (serial != routes_serial) {
+            routes_serial = serial;
+            server = h.conn->zone_links();
+        }
+        if (!visit && !server) return;
+        auto merge = [zid, to = std::move(to), server = std::move(server)](game::ZoneRoutes& target) {
+            bool changed = target.learn(zid, to);
+            if (server) {
+                changed = target.set_server({server->links.begin(), server->links.end()}) || changed;
+                if (server->has_zones)
+                    changed = target.set_server_zones({server->zones.begin(), server->zones.end()}, server->expansion) || changed;
             }
+            return changed;
+        };
+        if (routes_read.valid()) {
+            // The reader runs in order, so the previous result is ready by the time this job runs. Queue the
+            // save here even if a server switch or UI teardown discards our future. Exit drains reads before saves.
+            routes_read = files.read([&writer = files, file = routes_dir / "zone_links.txt",
+                                      previous = std::move(routes_read), merge = std::move(merge)]() mutable {
+                auto stored = previous.get();
+                if (merge(stored)) writer.replace(file, stored.serialize());
+                return stored;
+            });
+        } else if (merge(routes)) {
+            save_routes();
         }
     }
     // CMapViewWnd_LoadAtlasPageForZone @0x6c9810 (the map icon button): the page with a link to the zone, and the
@@ -537,21 +681,6 @@ struct MapState {
         }
         load_atlas(h, "Default.xml");
     }
-    // The atlas directories (Atlas\*), the chosen one selected.
-    void scan_atlas_skins(const UiHost& h) {
-        atlas_skins.choices.clear();
-        atlas_skins.selected = -1;
-        std::vector<std::string> dirs;
-        if (h.game)
-            for (auto& d : h.game->list_dirs("Atlas"))
-                if (!d.empty() && d[0] != '.') dirs.push_back(std::move(d));
-        std::sort(dirs.begin(), dirs.end());
-        for (auto& d : dirs) {
-            if (lower(d) == lower(atlas_skin)) atlas_skins.selected = static_cast<int>(atlas_skins.choices.size());
-            atlas_skins.choices.push_back(d);
-        }
-    }
-
     void clear_search() {
         search.clear();
         search_shown = false;
@@ -590,10 +719,10 @@ struct MapState {
         put_color("GroupColor", view.group_color);
         put_bool("FindAutoZoom", view.find_auto_zoom);
         put_color("FindPathColor", view.path_color);
-        char layers[8];
-        std::snprintf(layers, sizeof(layers), "%d%d%d%d", view.layer_filter & 1, (view.layer_filter >> 1) & 1,
+        char visible[8];
+        std::snprintf(visible, sizeof(visible), "%d%d%d%d", view.layer_filter & 1, (view.layer_filter >> 1) & 1,
                       (view.layer_filter >> 2) & 1, (view.layer_filter >> 3) & 1);
-        ini->put(s, "LayersVisible", layers);
+        ini->put(s, "LayersVisible", visible);
         put_int("ActiveLayer", view.active_layer);
         put_bool("LabelsActive", view.labels_active);
         put_bool("HeightFilter", view.z_filter);
@@ -731,25 +860,27 @@ public:
     void frame(UiHost& h) override {
         MapState& s = *s_;
         ++frames_;
+        s.poll_skins();
         if (!h.in_game) return;
         const std::string& zone = h.zone_short_name;
         if (zone.empty()) return;
         s.update_routes(h);
-        // The player's zone on zone-in (and when the box comes); an emptied map (Current Zone, the maps directory)
-        // loads the player's zone again. Another zone's map, chosen in the atlas, stays until then.
-        if (zone != s.player_zone || h.zone_entry != s.player_zone_entry || s.zone.empty() ||
-            (zone == s.zone && h.zone_box_valid && !s.box_valid)) {
+        // Choose the request before polling it. A late world box changes only the transform.
+        if (zone != s.player_zone || h.zone_entry != s.player_zone_entry || s.zone.empty()) {
             s.player_zone = zone;
             s.player_zone_entry = h.zone_entry;
             s.load_zone(h, zone);
+        } else if (s.view.current_zone && h.zone_box_valid && !s.box_valid) {
+            s.set_box(h);
         }
+        s.poll_layers(h);
         if (!s.atlas_pending.empty()) s.load_atlas(h, std::exchange(s.atlas_pending, std::string()));
         if (open_ && !s.atlas_loaded) s.load_atlas(h, "Default.xml");
         auto& v = s.view;
         if (h.conn)
             if (auto f = h.conn->take_failed_find()) {
                 // 0x6c92e0: the map window shows the failed find's X.
-                open_ = true;
+                set_shown(h, true);
                 v.failed_find = true;
                 v.failed_point = f->point;
                 v.failed_kind = static_cast<int>(f->kind);
@@ -766,7 +897,7 @@ public:
             v.failed_find = false;
         }
         if (open_) {
-            s.automap_step(h);
+            if (s.can_edit()) s.automap_step(h);
             // 0x6ceec0: while the find holds the map, it is zoomed to the find's box (up to x20 for a failed
             // find's X).
             if (auto b = s.find_box(h); b && s.area_w > 0 && s.area_h > 0) {
@@ -779,18 +910,25 @@ public:
     }
 
     void ini_loaded(UiHost& h, ui::UiIni& ini, const fs::path& user_dir) override {
+        s_->reload_current(h);
+        s_->skin.clear();
+        s_->skin_scan = {};
+        s_->skins = {{"Default"}, 0};
+        s_->atlas_skins = {};
+        asked_.reset();
         s_->ini = &ini;
         s_->user_dir = user_dir;
         s_->maps_dir = h.maps_dir;
         s_->load_ini();
-        s_->zone.clear(); // read again (the player's own map edits may live there)
+        if (open_) s_->scan_skins(h);
     }
 
     void set_shown(UiHost& h, bool show) override {
         if (!show && open_ && s_->toolbar_open) s_->toolbar_open = false; // CMapViewWnd::OnShow hides the toolbar
-        if (show && !open_) {                                              // AboutToShow
+        if (show && !open_) { // AboutToShow, including a failed Find
             s_->scan_skins(h);
-            s_->scan_atlas_skins(h);
+            if (!s_->zone.empty() && !s_->layers_ready && !s_->layers.valid())
+                s_->load_zone(h, s_->zone, s_->view.current_zone);
         }
         if (!show) s_->panning = s_->lasso = false;                       // AboutToHide
         open_ = show;
@@ -832,7 +970,7 @@ public:
             s.say(h, s.str(h, kEqStrManualZoom));
             return true;
         };
-        if (id == "MVW_LoadCurrent") s.zone.clear(); // read again next frame
+        if (id == "MVW_LoadCurrent") s.reload_current(h);
         else if (id == "MVW_ZoomInButton") { if (!held()) v.zoom_in(); }
         else if (id == "MVW_ZoomOutButton") { if (!held()) v.zoom_out(); }
         else if (id == "MVW_PanUpButton") { if (!held()) v.pan_y += 5; }
@@ -949,11 +1087,10 @@ public:
             return true;
         }
         if (id != "MVW_MapsDirCombobox" || index < 0 || index >= static_cast<int>(s.skins.choices.size())) return false;
-        if (s.editing) s.save(h); // 0x6ccea0
+        s.reload_current(h); // save to the previous pack before changing the selection
         s.skins.selected = index;
         s.skin = index == 0 ? std::string() : s.skins.choices[static_cast<std::size_t>(index)];
         if (s.ini) s.ini->put("Main", "MapSkin", s.skin);
-        s.zone.clear(); // CDisplay_LoadWorldExtents(0)
         return true;
     }
 
@@ -984,6 +1121,7 @@ public:
     }
 
     void child(UiHost&, std::string_view id, Child& out) override {
+        if (!s_->can_edit()) out.enabled = false;
         if (id == "MTW_AutoMapButton") out.checked = s_->automap;
     }
 
@@ -991,6 +1129,9 @@ public:
         if (button != "left") return false;
         MapState& s = *s_;
         auto& v = s.view;
+        if (!s.can_edit()) return false;
+        // Modern opens the toolbar through ShowWindow instead of MVW_ToolbarButton.
+        if (s.toolbar_open) s.editing = true;
         auto me = s.player_map(h);
         s.forget_hover(); // a button below may remove, join or clear lines and labels
         if (id == "MTW_StartLineButton") { if (me) v.start_line(*me); }
@@ -1027,8 +1168,8 @@ public:
             UiHost::Confirm q;
             q.text = s.str(h, whole ? 15060u : 15061u);
             auto st = s_;
-            q.done = [st, whole](bool yes) {
-                if (!yes) return;
+            q.done = [st, whole, generation = s.layer_generation](bool yes) {
+                if (!yes || generation != st->layer_generation || !st->can_edit()) return;
                 st->forget_hover();
                 if (whole) st->view.clear();
                 else st->view.clear_active_layer();
@@ -1044,7 +1185,8 @@ public:
             // marked lines (0x6c8bf0) and clears the marks (0x6c8b80(0)).
             if (!v.marked_lines.empty() && v.marked_lines.front()) {
                 auto st = s_;
-                h.pick_color(v.marked_lines.front()->color, [st](std::uint32_t c) {
+                h.pick_color(v.marked_lines.front()->color, [st, generation = s.layer_generation](std::uint32_t c) {
+                    if (generation != st->layer_generation || !st->can_edit()) return;
                     st->view.set_marked_lines_color(c);
                     st->view.mark_line(nullptr);
                 });
@@ -1112,7 +1254,9 @@ public:
         } else if (id == "ELW_ChooseColorButton") {
             // CColorPickerWnd::Open(this window, its colour); its notification 0x25 keeps the colour as given.
             auto st = s_;
-            h.pick_color(s.label_color, [st](std::uint32_t c) { st->label_color = c; });
+            h.pick_color(s.label_color, [st, generation = s.layer_generation](std::uint32_t c) {
+                if (generation == st->layer_generation && st->label_window_open) st->label_color = c;
+            });
         } else {
             return false;
         }
@@ -1123,6 +1267,7 @@ private:
     // CMapToolbarWnd::WndNotification's notification 6 from the edit label window.
     void done(UiHost& h) {
         MapState& s = *s_;
+        if (!s.can_edit() || !s.label_window_open) return;
         if (s.label_new) {
             if (auto me = s.player_map(h)) s.view.add_label(*me, s.label_color, s.label_size, s.label_text, measure_label);
         } else if (auto* l = s.view.label_by_id(s.label_id)) {
@@ -2431,8 +2576,8 @@ int DrawAtlas(lua_State* L) {
                 } else if (it->action == 2) {
                     std::uint32_t id = game::zone_id_by_short_name(it->target);
                     if (id != 0) {
-                        if (lower(it->target) == lower(h.zone_short_name)) s.zone.clear(); // CDisplay_LoadWorldExtents(1)
-                        else s.load_other_zone(h, game::zone_short_name(id));
+                        if (lower(it->target) == lower(h.zone_short_name)) s.reload_current(h); // CDisplay_LoadWorldExtents(1)
+                        else s.load_zone(h, game::zone_short_name(id), false);
                         s.tab = 0; // SetPage(pageMap)
                     }
                 }
@@ -2871,6 +3016,7 @@ std::vector<std::uint32_t> map_command(StockWindow& w, UiHost& h, std::string_vi
     auto* map = dynamic_cast<MapViewWindow*>(&w);
     if (!map || !map->shown(h) || !h.conn) return {};
     MapState& s = map->state();
+    if (!s.can_edit()) return {};
     const auto& strings = h.conn->strings();
     auto str = [&](std::uint32_t id) { return strings.format(id, {}); };
     auto same = [](std::string_view a, std::string_view b) {
@@ -3229,8 +3375,8 @@ int ShowZoneMap(lua_State* L) {
     UiHost& h = *host_of(L);
     if (!h.in_game) return 0;
     const std::uint32_t id = lua_isstring(L, 1) ? game::zone_id_by_short_name(lua_tostring(L, 1)) : 0;
-    if (id == 0 || lower(game::zone_short_name(id)) == lower(h.zone_short_name)) s.zone.clear(); // reloaded next frame
-    else s.load_other_zone(h, game::zone_short_name(id));
+    if (id == 0 || lower(game::zone_short_name(id)) == lower(h.zone_short_name)) s.reload_current(h);
+    else s.load_zone(h, game::zone_short_name(id), false);
     return 0;
 }
 int MapZoneShown(lua_State* L) {
