@@ -2966,11 +2966,12 @@ TEST_CASE("M2 spell looks: the spells a player learns, by their skill line's cat
     CHECK(player_problems.empty());
     CHECK(tables.player_spells(*set, {7, 9}) == std::set<std::int32_t>{10, 20549, 42208});
 
-    // Without the skill tables: none, and why.
-    write_bytes(archives / "spells.MPQ",
+    // Without the skill tables: none, and why. A folder of its own: Windows cannot replace the archive `set` holds.
+    const auto bare_archives = dir.path() / "bare";
+    write_bytes(bare_archives / "spells.MPQ",
                 test::make_mpq({test::MpqTestFile{"DBFilesClient\\Spell.dbc", spells.bytes()},
                                 test::MpqTestFile{"DBFilesClient\\SpellVisual.dbc", visuals.bytes()}}));
-    const auto bare = MpqArchiveSet::open(archives);
+    const auto bare = MpqArchiveSet::open(bare_archives);
     const auto bare_tables = SpellDbcTables::read(*bare, true);
     player_problems.clear();
     CHECK(bare_tables.player_spells(*bare, {7}, &player_problems).empty());
