@@ -111,6 +111,7 @@ int ClientApp::run() {
     // --bench (app/frame_bench.h): frames timed in the settled zone, one log line, then the client leaves as a
     // closed window does (/camp desktop), so the server holds no link-dead character for the next run's login.
     FrameBench bench(opts_.bench_frames, opts_.bench_settle);
+    SoakMeter soak;
     std::optional<double> bench_left_at; // when the bench asked to leave
     UiBenchSample bench_ui_frame;
     UiBenchTotals bench_ui;
@@ -177,6 +178,18 @@ int ClientApp::run() {
         if (config_save_.take_due(now)) config_.save(config_path_); // the Options window's changes, once they stop
         if (dt > 0.0f) fps = fps * 0.95f + (1.0f / dt) * 0.05f;
         double t = std::chrono::duration<double>(now - start).count();
+        if (opts_.soak) {
+            const bool ready = screen_ == Screen::InGame && player_ready_ && conn_ && !zone_settling();
+            if (const auto sample = soak.add(ready, t, frame_ms, !window_.focused() || window_.minimized(),
+                                             bench_ui_frame.reason == HudPaintReason::Cursor)) {
+                const auto& world = conn_->world();
+                // A separate prefix keeps a long session out of the fixed-scene nightly history.
+                const auto line = bench_line(world.zone_short_name, sample->stats, bench_memory(vk_));
+                log::info("soak: elapsed_s={:.3f} visits={} pack={} spawns={} background_frames={} cursor_frames={} {}",
+                          sample->elapsed, sample->visits, ui_name_, world.spawns.size(), sample->background_frames,
+                          sample->cursor_frames, std::string_view(line).substr(std::string_view("bench: ").size()));
+            }
+        }
         const auto before_bench = bench.times().size();
         const bool finished_bench = !bench_left_at &&
             bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, frame_ms);

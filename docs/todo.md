@@ -51,7 +51,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 ### 0.10, live play on stock EQEmu
 
-- [ ] **Write the checklist.**
+- [x] **Write the checklist.** See [Stock client acceptance and soak](stock-acceptance.md).
   - Its own doc, played on the stock PEQ test server, both packs, a physical controller.
   - What a GM character can script goes in `tests/live/*.quest`, run by `tools/live_smoke.sh` (docs/ci.md "Live smoke
     tests"), which the nightly run plays: zoning, items, NPCs, combat and spells so far (spells with
@@ -79,6 +79,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 - [ ] Character archives and the base cost ("Memory").
 - [ ] Session-long caches evicting ("Code health"); freed appearances' texture slots are freed already ("Check live").
+- [x] Minute-by-minute client sampling and a report for overlapping sessions (docs/stock-acceptance.md).
 - [ ] An hour in a busy hub with zoning, and several clients on the shared asset cache.
 - [ ] Golden-image tests for a few zones (docs/plan.md section 5).
 - [x] Nightly performance scenes: a Release client's `--bench` in four zones in the viewer and logged in, each night's

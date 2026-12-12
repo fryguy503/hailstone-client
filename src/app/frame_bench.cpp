@@ -63,6 +63,28 @@ std::string bench_line(std::string_view label, const BenchStats& stats, const Be
     return line;
 }
 
+std::optional<SoakMinute> SoakMeter::add(bool ready, double now, float ms, bool background, bool cursor) {
+    if (!ready) {
+        playing_ = false;
+        return std::nullopt;
+    }
+    if (!playing_) {
+        if (!started_) started_ = interval_ = now;
+        playing_ = true;
+        ++visits_;
+        return std::nullopt;
+    }
+    times_.push_back(ms);
+    if (background) ++background_;
+    if (cursor) ++cursor_;
+    if (now - *interval_ < 60.0) return std::nullopt;
+    SoakMinute sample{bench_stats(times_), background_, cursor_, visits_, now - *started_};
+    interval_ = now;
+    times_.clear();
+    background_ = cursor_ = 0;
+    return sample;
+}
+
 bool FrameBench::add(bool ready, double now_seconds, float frame_ms) {
     if (wanted_ <= 0) return false;
     if (done()) return true;

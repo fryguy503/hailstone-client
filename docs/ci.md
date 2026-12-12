@@ -189,6 +189,10 @@ variable `HAILSTONE_SELF_HOSTED` is `true`, since a job with no runner waits in 
 
 ## Live smoke tests
 
+Use the [stock acceptance checklist](stock-acceptance.md) for the physical controller and manual two-client
+checks. The client option `--soak` logs one minute of frame and memory statistics at a time during play.
+`tools/soak_report.py` summarizes the logs and checks the overlap and logout of the clients.
+
 `tools/live_smoke.sh HOST[:PORT] USER PASS CHARACTER [script ...]` plays each `tests/live/*.quest` with
 `playprobe --quest` (`tools/quest_probe.h`, which lists the steps) against a test server, and prints a PASS or FAIL
 line for each. It exits 1 when any fails. The scripts need a GM character (they use `#zone`, `#goto`, `#summonitem`,
