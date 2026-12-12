@@ -41,7 +41,7 @@ session remained usable. Stop if the system reports driver resets.
    the same spot and camera at the end. Record zoning delays separately. Camp each client to desktop.
 4. Run `python3 tools/soak_report.py --require-zoning first.log second.log` on the two complete local logs.
    The default requires 60 minutes in common. Use `--minutes 2` only for a short rehearsal.
-   A missing logout, reversed clock or gap over two minutes makes the run incomplete. Use distinct logs from one
+   A missing logout, reversed clock or gap of two minutes or more makes the run incomplete. Use distinct logs from one
    invocation each. Do not combine rotated fragments from different runs.
 5. Review per-minute p95, p99, maximum frame time, resident memory, private commit where available and device-local
    allocations. Compare the same scenes at the same caps and focus. Plot or inspect the original `soak:` rows for

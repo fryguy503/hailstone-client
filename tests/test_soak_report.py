@@ -27,7 +27,7 @@ class SoakTests(unittest.TestCase):
 
     def test_incomplete_logout_gap_and_invalid_times(self):
         data = list(lines())
-        for bad in (data[:-1], data * 2, [data[0], data[2].replace("180", "182"), data[3]],
+        for bad in (data[:-1], data * 2, [data[0], data[2], data[3]],
                     [data[0].replace("p95_ms=16", "p95_ms=nan"), data[-1]]):
             with self.assertRaises(ValueError):
                 soak.read_run(bad)

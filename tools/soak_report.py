@@ -36,7 +36,7 @@ def read_run(lines):
             raise ValueError("empty sample")
         previous = samples[-1]["elapsed_s"] if samples else 0
         step = numeric["elapsed_s"] - previous
-        if step < 59.99 or step > 120 or camp or (samples and stamp <= samples[-1]["stamp"]):
+        if step < 59.99 or step >= 120 or camp or (samples and stamp <= samples[-1]["stamp"]):
             raise ValueError("missing interval, long stall or multiple sessions")
         if samples and abs((stamp - samples[-1]["stamp"]).total_seconds() - step) > 2:
             raise ValueError("log timestamps and elapsed time disagree")
