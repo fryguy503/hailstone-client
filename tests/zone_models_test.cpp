@@ -107,6 +107,10 @@ TEST_CASE("static props share large meshes with identical vertex light and keep 
         std::swap(colors[0], colors[1]);
     }
     SUBCASE("incomplete lighting") { zone.placements.front().vertex_colors.pop_back(); }
+    SUBCASE("a missing WLD normal falls back to world up even on a tilted placement") {
+        zone.placements.front().transform = glm::rotate(glm::mat4(1.0f), 0.4f, glm::vec3(1, 0, 0));
+        mesh.vertices.front().normal = glm::vec3(0.0f);
+    }
     SUBCASE("different scaling along each axis") { zone.placements.front().transform[0].x = 2; }
     SUBCASE("blending order matters") { mesh.materials[0].blend = assets::BlendMode::Transparent50; }
     SUBCASE("animated texture") { mesh.materials[0].frames.push_back("next.dds"); }

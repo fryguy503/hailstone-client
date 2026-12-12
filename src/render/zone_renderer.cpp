@@ -131,6 +131,12 @@ bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
     const auto saved = bytes * (placements.size() - 1);
     if (saved < cost + 128 * 1024 || (saved - cost) / placements.size() / mesh.parts.size() < 8192) return false;
     if (is_plant(actor, mesh)) return false;
+    // A missing WLD normal becomes world up in the expanded path. Putting that fallback in the model
+    // would tilt it with the placement.
+    for (const auto& v : mesh.vertices) {
+        const float length2 = glm::dot(v.normal, v.normal);
+        if (!(length2 > 0.0f) || !std::isfinite(length2)) return false;
+    }
     for (const auto& part : mesh.parts) {
         if (part.material >= mesh.materials.size() || part.lod_near != 0 || part.lod_far != 0) return false;
         const auto& m = mesh.materials[part.material];
