@@ -63,8 +63,9 @@ its normal map). An empty or `None` diffuse makes the material invisible.
 - The effect classes read their own properties into `assets::EffectParams` (section "Effects").
 - The opaque, Alpha and Chroma classes' `e_TextureNormal0`, `e_fShininess0`, `e_fGloss0` and `e_fEnvMapStrength0` are
   kept for the modern lighting (`EffectParams::normal_map`, `shininess`, `gloss`, `env_strength`; docs/graphics.md).
-- A held item's MPL `e_TextureCoverage0` / `e_fCoverageScale0` and a Lava material's second layer are used for actors
-  (docs/graphics.md).
+- MPL `e_TextureCoverage0` and `e_fCoverageScale0` apply to actors and the ordinary zone surface path
+  (docs/graphics.md). The zone keeps distinct coverage maps separate even when their diffuse texture matches.
+  Lava on actors uses that slot for the second layer.
 - The other maps are parsed and not used yet.
 
 **Second UV set** (`Vertex::uv2`): in v3 vertices, or at the end of a TER v2 file as a tag word 1 or 2 followed by one

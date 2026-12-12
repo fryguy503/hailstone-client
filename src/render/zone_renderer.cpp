@@ -248,6 +248,7 @@ std::string effect_key(const assets::EffectParams& e) {
                     e.detail_scale.z, e.detail_scale.w})
         k += std::to_string(f) + ",";
     k += e.overlay ? "o" : "";
+    if (!e.coverage_map.empty()) k += "|coverage:" + e.coverage_map;
     k += "|" + e.normal_map + "|" + std::to_string(e.shininess) + "," + std::to_string(e.gloss) + "," +
          std::to_string(e.env_strength) + (e.specular ? "s" : "") + (e.reflective ? "r" : "") +
          (e.packed_normal ? "p" : "") + (e.glow ? "g" : "");
@@ -1623,8 +1624,11 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         MaterialState st = material_state(look);
         for (const auto& name : key.frames) d.frame_slots.push_back(slot_for(name, st.masked_texture, TextureUse::Color, !st.alpha_unused()));
         const auto& e = look.effect;
-        for (std::size_t i = 0; i < e.textures.size() && i < d.extra_slots.size(); ++i)
+        for (std::size_t i = 0; i < e.textures.size() && i < d.extra_slots.size(); ++i) {
+            // Water's second texture is a cube. Only a noswap cube is used, via env_slot_for below.
+            if (i == 1 && mode_of(look.eqg_shader) == kWater) continue;
             d.extra_slots[i] = slot_for(e.textures[i], false);
+        }
         d.mode = mode_of(look.eqg_shader);
         if (d.mode == kClassic && !key.frames.empty() && options.material_maps)
             d.maps = map_slot_for(key.frames.front(), assets::TextureMap::Normal) |
@@ -1637,6 +1641,14 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             if (normal_map) d.extra_slots[0] = slot_for(e.normal_map, false, TextureUse::Data);
             d.surface |= zone_surface::eqg_surface_flags(e, normal_map && d.extra_slots[0] != 0);
             d.extra = {e.shininess, e.gloss, e.env_strength, 0.0f};
+            if (!key.land_splat && !e.coverage_map.empty()) {
+                // As on actors, coverage modulates RGB only. Slot 4 and params.z are free on the classic path.
+                d.extra_slots[3] = slot_for(e.coverage_map, false);
+                if (d.extra_slots[3]) {
+                    d.surface |= zone_surface::kMplCoverage;
+                    d.param_z = std::clamp(e.coverage_scale, 0.0f, 65536.0f);
+                }
+            }
             // A material's own normal map and highlight win over a texture pack's.
             if ((d.surface & (kNormalMap | kSpecular)) != 0u) d.maps = 0;
             // A pack's height map: the relief (zone.frag), on opaque surfaces only. It moves the texture coordinates,

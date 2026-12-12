@@ -1811,6 +1811,13 @@ cubemap is rejected, not read as a sphere map.
 In classic lighting the native surface map is read for glowing parts and the lava effects. These effects use
 the display clock, wrapped at 100 seconds.
 
+#### EQG scenery detail and water maps
+
+Zone surfaces with MPL coverage use the actor color rule on scaled base UVs, keeping diffuse alpha, normal maps
+and the depth pass independent. A missing map or full-bright inspection keeps the original diffuse. RegionTerrain
+and heightmap blends retain their own rules. Water uses the sky unless it has a dedicated noswap cube. Only that
+cube and the water normal need the zone's loose-file and WaterSwap fallback.
+
 #### EQG surface maps: additive zone surfaces
 
 - Modern lighting multiplies every EQG `AddAlpha` zone surface by 2.5 for bloom (Forgotten Halls' crystal beam and

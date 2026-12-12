@@ -1155,7 +1155,15 @@ Zone load_eqg_zone(const GameDir& game, std::string_view name_view, const ZoneLo
     // water textures in Resources/WaterSwap (water_c.bmp for heightmap water).
     std::set<std::string> frames;
     auto collect = [&](const Mesh& m) {
-        for (const auto& mat : m.materials) frames.insert(mat.frames.begin(), mat.frames.end());
+        for (const auto& mat : m.materials) {
+            frames.insert(mat.frames.begin(), mat.frames.end());
+            const auto& e = mat.effect;
+            if (!e.coverage_map.empty()) frames.insert(e.coverage_map);
+            if (mat.eqg_shader != EqgShader::Water && mat.eqg_shader != EqgShader::LavaH) continue;
+            if (!e.textures.empty() && !e.textures[0].empty()) frames.insert(e.textures[0]);
+            if (e.textures.size() > 1 && e.textures[1].find("noswap") != std::string::npos)
+                frames.insert(e.textures[1]);
+        }
     };
     for (const auto& m : zone.terrain) collect(m);
     for (const auto& [key, m] : zone.objects) collect(m);

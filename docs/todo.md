@@ -465,6 +465,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 ## 2. Looks and sound
 
+- [ ] Compare ordinary EQG MPL coverage on Crescent Reach terrain and props against reference images (docs/unknowns.md).
+
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
 - [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
   upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.

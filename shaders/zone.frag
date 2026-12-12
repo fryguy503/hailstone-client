@@ -94,6 +94,7 @@ const uint kFlagLodFade = 4096u; // a level of detail: extra3 its band (coverage
 const uint kPackedNormal = 131072u; // CBGG1/CBSG1: RG normal, B glow, A gloss
 const uint kGlow = 262144u;         // blue channel of slot 1
 const uint kAdditiveGlow = 524288u; // AddAlpha surfaces emit into modern HDR
+const uint kMplCoverage = 4194304u; // classic effect mode only, slot 4
 const uint kLandSplat = 2097152u;   // render/zone_renderer.cpp: the land's rock (slot 1) and sand (slot 2) by v_uv2
 
 vec4 tex(uint i, vec2 uv) { return texture(textures[nonuniformEXT(i)], uv); }
@@ -807,6 +808,8 @@ void main() {
         alpha = v_color2.a;
     } else {
         vec4 t = tex(pc.tex.x, v_uv);
+        if ((flags & kMplCoverage) != 0u)
+            t.rgb = surface_coverage_color(t.rgb, tex(pc.tex2.x, v_uv * pc.params.z).rgb);
         // The land's generated terrain (render/horizon.h): rock on the steep and the high, sand by the water, the edges
         // between broken up by the textures' own light and dark so they do not follow the triangles.
         if ((flags & kLandSplat) != 0u) {

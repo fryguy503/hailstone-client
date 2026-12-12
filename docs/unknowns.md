@@ -1321,6 +1321,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## World rendering
 
+- **EQG zone MPL coverage.** `player` The client uses the actor RGB blend and scaled base UVs for ordinary
+  zone materials. Compare a fixed Crescent Reach prop and terrain patch with reference images to settle
+  whether any material class uses a different UV set or blend.
+
 - **Device resets during scene loading.** `player` An interrupted build retains the zone and retries with a
   replacement device. CPU tests cover the renderer guards and repeated-loss policy.
   - Open: verify the same character resumes in the requested zone after a driver reset during upload or descriptor
