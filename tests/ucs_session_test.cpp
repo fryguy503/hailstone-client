@@ -633,8 +633,30 @@ TEST_CASE("UCS mail integration authenticates, switches boxes, reads and deletes
     // A long run of blanks before TO: is cut in one go (it used to be erased a character at a time).
     std::string padded;
     for (int i = 0; i < 100000; ++i) padded += " \n";
-    rig.server.ucs.send_reliable(strings(0x0f, {"1", "42", "Again", "1", "", padded + "TO:SOE.EQ.test.Other\n"}));
-    REQUIRE(rig.until([&] { return rig.conn.mail().headers.at(42).body == "Again"; }));
+    auto& peer = rig.server.ucs;
+    REQUIRE(rig.until([&] { return peer.unacked() == 0; }));
+    bool drop = false;
+    SUBCASE("ordinary loopback delivery") {}
+    SUBCASE("a missing fragment is resent") {
+        peer.script_outgoing({Fate::Deliver, Fate::Drop});
+        drop = true;
+    }
+    peer.send_reliable(strings(0x0f, {"1", "42", "Again", "1", "", padded + "TO:SOE.EQ.test.Other\n"}));
+    // This burst can exceed the loopback receive queue. The mock has no retransmit timer. When the
+    // client acknowledges progress, give the remaining pieces another turn, as the server would.
+    auto pending = peer.unacked();
+    const auto initial = pending;
+    REQUIRE(rig.until([&] {
+        if (rig.conn.mail().headers.at(42).body == "Again") return true;
+        const auto remaining = peer.unacked();
+        if (remaining && remaining < pending) {
+            pending = remaining;
+            peer.resend_unacked();
+        }
+        return false;
+    }));
+    if (drop) CHECK(pending < initial);
+    CHECK(rig.conn.mail().headers.at(42).body == "Again");
     CHECK(rig.conn.mail().headers.at(42).to == "SOE.EQ.test.Other");
     rig.server.ucs.send_reliable(strings(0x0e, {"oops", "0", "0", "7", "1", "2", "Bad", "Wrong box"}));
     rig.server.ucs.send_reliable(strings(0x0e, {"1", "0", "0", "7oops", "1", "2", "Bad", "Wrong id"}));

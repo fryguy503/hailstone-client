@@ -2,6 +2,8 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("perf_track", ROOT / "tools/perf_track.py")
@@ -33,6 +35,56 @@ class ParseTests(unittest.TestCase):
     def test_runs_are_combined_by_median(self):
         runs = [perf_track.parse_bench(LINE.replace("mean_ms=4.100", f"mean_ms={v}")) for v in ("3", "9", "4")]
         self.assertEqual(perf_track.combine(runs)["mean_ms"], 4.0)
+
+
+class CompletionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = Path(tmp.name) / "scene.log"
+        self.csv = self.log.with_suffix(".csv")
+
+    def run_bench(self, text, status=0, client=False):
+        with patch.object(perf_track.subprocess, "run", return_value=subprocess.CompletedProcess([], status, text)):
+            return perf_track.run_once(["viewer", "--bench", "600"], 10, self.log, {}, client=client)
+
+    def test_exit_after_result_and_timeout_are_failures(self):
+        self.assertIsNone(self.run_bench(LINE, 17))
+        self.assertIn("17", self.log.read_text())
+        error = subprocess.TimeoutExpired(["viewer"], 10, output=LINE.encode())
+        with patch.object(perf_track.subprocess, "run", side_effect=error):
+            self.assertIsNone(perf_track.run_once(["viewer"], 10, self.log, {}))
+        self.assertIn("timed out", self.log.read_text())
+
+    def test_requires_complete_frames_and_finite_measures(self):
+        for before, after in (("600", "599"), ("4.100", "nan"), ("p99_ms", "unknown"), ("800.0", "inf")):
+            with self.subTest(after=after):
+                self.assertIsNone(self.run_bench(LINE.replace(before, after)))
+        self.assertEqual(self.run_bench(LINE)["frames"], 600)
+
+    def test_camp_must_follow_the_result_for_the_logged_in_client(self):
+        camp = "[info] camped out to the desktop: quitting"
+        self.assertIsNone(self.run_bench(LINE, client=True))
+        self.assertIsNone(self.run_bench(camp + "\n" + LINE, client=True))
+        self.assertIsNone(self.run_bench(LINE + "\n[warn] --bench: still in game 60 s after /camp desktop; quitting",
+                                         client=True))
+        self.assertIsNotNone(self.run_bench(LINE + "\n" + camp + "\n[info] bye", client=True))
+
+    def measure(self, zones, runs, repeat=1, warmup=0):
+        with patch.dict(perf_track.os.environ, EQ_GAME_DIR="fixture"), \
+                patch.object(perf_track, "run_once", side_effect=runs):
+            return perf_track.main(["--hailstone", "viewer", "--csv", str(self.csv), "--logs", str(self.log.parent),
+                                    "--zones", zones, "--repeat", str(repeat), "--warmup", str(warmup)])
+
+    def test_a_missing_scene_warmup_or_repeat_leaves_history_untouched(self):
+        result = perf_track.parse_bench(LINE)
+        self.assertEqual(self.measure("qeytoqrg,other", [result, None]), 2)
+        self.assertEqual(self.measure("qeytoqrg", [None], warmup=1), 2)
+        self.assertEqual(self.measure("qeytoqrg", [result, None], repeat=2), 2)
+        self.assertEqual(self.measure("other", [result]), 2)
+        self.assertFalse(self.csv.exists())
+        self.assertEqual(self.measure("qeytoqrg", [result] * 3, repeat=2, warmup=1), 0)
+        self.assertEqual(len(perf_track.read_history(self.csv)), 1)
 
 
 class CompareTests(unittest.TestCase):
