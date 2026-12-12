@@ -15,6 +15,8 @@ local E = dofile("lib/extensions.lua")
 local C = T.C
 
 local RW = "RaidWindow"
+local INVITE_EXPED = { "RAID_InviteExpedButton", "Invite Expedition", "Expedition members to raid" }
+local INVITE_TASK = { "RAID_InviteTaskButton", "Invite Task", "Shared task members to raid" }
 local listState = {}
 local wasShown = false
 local state = {} -- the question (W.confirm)
@@ -241,10 +243,8 @@ ui.window("Raid", function()
       if inRaid and shown("RAID_UnlockButton") then top[#top + 1] = { "RAID_UnlockButton", "Unlock", "Allow invitations" } end
       if inRaid then top[#top + 1] = { "RAID_OptionsButton", "Loot options", "Loot type, looters", false, nil, true } end
       if inRaid then top[#top + 1] = { "##motd", "Set MOTD", "Message of the day" } end
-      if inRaid then
-        top[#top + 1] = { "RAID_InviteExpedButton", "Invite Expedition", "Expedition members to raid" }
-        top[#top + 1] = { "RAID_InviteTaskButton", "Invite Task", "Shared task members to raid" }
-      end
+      if shown(INVITE_EXPED[1]) then top[#top + 1] = INVITE_EXPED end
+      if shown(INVITE_TASK[1]) then top[#top + 1] = INVITE_TASK end
       local cols = 5
       local topRows = math.max(1, math.ceil(#top / cols))
       local bw = (cw - (cols - 1) * T.px(10)) / cols
@@ -291,7 +291,7 @@ ui.window("Raid", function()
         end
       elseif not inRaid then
         E.Reset()
-        T.draw(x0, ly + T.px(10), "You are not in a raid. Target a player and Invite to start one.", C.dim)
+        T.draw(x0, ly + T.px(10), "Invite a target, your expedition or your shared task to start a raid.", C.dim)
         ui.Dummy(1, 1)
       else
         if W.pressed("x") then

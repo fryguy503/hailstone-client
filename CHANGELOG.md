@@ -37,6 +37,7 @@
 - Moving a scroll during scribing cancels the gauge. A failed or unanswered scribe no longer leaves casting and item use blocked.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.
 - Characters load new race models in the background as you encounter them. Busy zones release unused outfit meshes even when the next zone could reuse them.
+- Modern and Gamepad can start a raid with Invite Expedition or Invite Task, even without a target.
 - Gamepad interface: the Chat log's Tell lists your friends and the raid's members (as the chat window's menu does) and starts a tell to the one picked; X's channel list reaches it too. Chat Settings' Windows page combines a chat window into another, or every other window into one; a tab detaches to a window of its own again from the Tab page.
 - The new `--soak` option logs frame times and memory once a minute while playing, including background and cursor repaint counts.
 - Fixed an expedition invitation that could answer a different offer if a second invitation arrived while the first was waiting.

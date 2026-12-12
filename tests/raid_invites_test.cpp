@@ -196,14 +196,32 @@ TEST_CASE("raid roster invitations can form a raid without expedition or task le
     Rig rig;
     REQUIRE(rig.to_zone());
     auto& conn = rig.conn;
-    expedition(conn);
-    conn.raid_invite_expedition();
-    REQUIRE(rig.until([&] { return raid_requests(rig.server).size() == 2; }));
-    auto sent = raid_requests(rig.server);
-    CHECK(sent[0].action == kRaidInvite);
-    CHECK(sent[0].member == "existing");
-    CHECK(sent[1].action == kRaidInvite);
-    CHECK(sent[1].member == "ExpeditionOnly");
+    app::UiHost host;
+    host.conn = &conn;
+    host.in_game = host.ui_ready = true;
+    app::UiApi api(host);
+    REQUIRE_FALSE(conn.raid().active);
+    REQUIRE(conn.world().target_id == 0);
+    CHECK(api.child_state("RaidWindow", "RAID_InviteExpedButton") == false);
+    CHECK(api.child_state("RaidWindow", "RAID_InviteTaskButton") == false);
+    auto invite = [&](const char* button, const char* first, const char* second) {
+        REQUIRE(api.child_state("RaidWindow", button) == true);
+        REQUIRE(api.click_child("RaidWindow", button));
+        REQUIRE(rig.until([&] { return raid_requests(rig.server).size() == 2; }));
+        const auto sent = raid_requests(rig.server);
+        CHECK(sent[0].action == kRaidInvite);
+        CHECK(sent[0].member == first);
+        CHECK(sent[1].action == kRaidInvite);
+        CHECK(sent[1].member == second);
+    };
+    SUBCASE("Invite Expedition") {
+        expedition(conn);
+        invite("RAID_InviteExpedButton", "existing", "ExpeditionOnly");
+    }
+    SUBCASE("Invite Task") {
+        shared_task(conn);
+        invite("RAID_InviteTaskButton", "Existing", "TaskOnly");
+    }
     CHECK_FALSE(conn.raid().active);
 }
 
