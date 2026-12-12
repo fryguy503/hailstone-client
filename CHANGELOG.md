@@ -23,6 +23,7 @@
 - Login and zoning return you to login if a required reply takes three minutes. A message names the missing step. Time choosing a character, reviewing add-on permissions and syncing server files is excluded.
 - A failed login after camping preserves the previous character's chat history. Chat handles larger bursts and tells you how many messages it had to skip.
 - When a same-zone respawn stalls for three minutes, Hailstone returns to login with an explanation.
+- Fixed: clicking a group member or pressing F2–F6 no longer selects a similarly named NPC. Pet bars follow the same member and take less work to update in crowded zones.
 - Gamepad interface: the quest journal marks each tracked task's row, as Modern's does.
 - Fixed a client exit when the graphics device resets during a zone load or while the renderer is being rebuilt. The client retries the interrupted scene within the existing recovery limit.
 - Zoning now refreshes raid membership and the raid lock, so freed slots can receive invitations immediately.

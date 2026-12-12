@@ -785,6 +785,7 @@ public:
     // targeted. A click on the member's row selects the member. The selection /disband reads is
     // the corresponding roster slot (CTargetWnd::OnProcessFrame), -1 none.
     void target_group_member(std::int32_t n, GroupTargetMode mode = GroupTargetMode::CyclePet);
+    const game::Spawn* group_member_spawn(const game::GroupMember& member) const;
     const game::Spawn* group_member_pet(const game::GroupMember& member) const;
     const game::Spawn* group_member_pet(std::uint32_t owner_id) const;
     std::int32_t group_member_targeted() const { return group_member_targeted_; }

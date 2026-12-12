@@ -54,26 +54,6 @@ std::string base_name(std::string n) {
     return n;
 }
 
-const game::Spawn* group_member_spawn(const game::WorldState& world, const std::string& name) {
-    for (const auto& [id, s] : world.spawns) {
-        if (s.is_corpse || (!iequals(s.name, name) && !iequals(base_name_view(s.name), name) &&
-                            !game::display_name_iequals(s.name, name))) continue;
-        if (game::Spawn::GetSpawnType(&s) != game::eSpawnType::MOUNT) return &s;
-    }
-    return nullptr;
-}
-
-const game::Spawn* group_pet_of(const game::WorldState& world, std::uint32_t owner) {
-    if (owner == 0) return nullptr;
-    for (const auto& [id, s] : world.spawns) {
-        // Mercenaries can also carry MasterID. Use the live, targetable pet linked by that ID. RoF2 reads the owner's
-        // PetID (+0x2b4) instead; which spawns it can name is not traced (docs/unknowns.md "Group pet targeting").
-        if (s.pet_owner_id == owner && id != owner && s.targetable && !s.is_corpse && !s.temp_pet && !s.mercenary &&
-            game::Spawn::GetSpawnType(&s) == game::eSpawnType::PET) return &s;
-    }
-    return nullptr;
-}
-
 // CGroupBase's member list and HandleWorldMessage_Group (game/group_rules.h,
 // vector-checked) on GroupState: member handles are slot indices, and 6 is a
 // member HandleWorldMessage_Group just created.
@@ -886,13 +866,17 @@ void GameConnection::group_disband() {
     send_zone(encode_group_generic(Op::GroupDisband, GroupGeneric{me, me}));
 }
 
+const game::Spawn* GameConnection::group_member_spawn(const game::GroupMember& member) const {
+    return group_.member_spawn(world_, member);
+}
+
 const game::Spawn* GameConnection::group_member_pet(const game::GroupMember& member) const {
-    const auto* owner = group_member_spawn(world_, member.name);
-    return owner ? group_member_pet(owner->id) : nullptr;
+    const auto* owner = group_member_spawn(member);
+    return owner && !owner->is_corpse ? group_member_pet(owner->id) : nullptr;
 }
 
 const game::Spawn* GameConnection::group_member_pet(std::uint32_t owner_id) const {
-    return group_pet_of(world_, owner_id);
+    return group_.pet_of(world_, owner_id);
 }
 
 void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
@@ -905,14 +889,14 @@ void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
         const auto& member = group_.slots[k];
         if (member.name.empty()) continue;
         if (row++ == n) slot = k;
-        const auto* spawn = group_member_spawn(world_, member.name);
-        w.members[k] = spawn ? static_cast<int>(spawn->id) : -1;
+        const auto* spawn = group_member_spawn(member);
+        w.members[k] = spawn && !spawn->is_corpse ? static_cast<int>(spawn->id) : -1;
     }
     w.selected = group_member_targeted_;
     w.target = world_.target_id ? static_cast<int>(world_.target_id) : -1;
     w.player = world_.player_id ? static_cast<int>(world_.player_id) : -1;
     w.pet_id_of = [&](int owner) {
-        const auto* pet = group_pet_of(world_, static_cast<std::uint32_t>(owner));
+        const auto* pet = group_member_pet(static_cast<std::uint32_t>(owner));
         return pet ? static_cast<int>(pet->id) : -1;
     };
     w.spawn_by_id = [&](std::int32_t id) { return world_.spawns.count(static_cast<std::uint32_t>(id)) ? id : -1; };
