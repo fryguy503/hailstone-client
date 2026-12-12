@@ -310,6 +310,11 @@ Pass true on a left-button release over the canvas after a click. With the toolb
 the visible saved label under the pointer is selected for the toolbar, or an empty click clears the selection.
 This uses the label's drawn text and dot, respects the canvas clip and map filters, and leaves the return values unchanged.
 
+UI API 1.25 adds an optional eleventh argument, `selectCentre`. Pass true on a controller press to pick at the
+centre of the canvas on the visible active layer. The toolbar must be open on the player's zone. With labels
+on, this picks a saved label by its text or dot. With labels off, this adds the nearest line within reach to
+the selection. An empty press clears the selection. The centre takes precedence over a pointer release.
+
 ## Map overlays
 
 API 1.13 gives `hs.UI.map.DrawZone` (flat `hs.DrawZoneMap`) a ninth argument, `hovered`: true while the pointer

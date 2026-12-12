@@ -285,6 +285,15 @@ the centre and Markers (your own markers, per zone, as Modern's: centre on one, 
 Exits (your zone's exits on the map, `hs.ZoneExits`), Route (find a zone by name on the keys and follow the fewest
 zone changes to it: a banner names the next zone), Walk (through the next zone line, `hs.ZoneExitWalk`) and World.
 
+**Edit** opens the map toolbar on your own zone when editing is available. Choose **Layer** to edit or show
+layers 0–3. Pan with a stick, zoom with LB / RB and press A on the map to select a saved label under the cross.
+X switches between picking labels and marking lines. Mark two lines to join them or pick an empty spot to clear
+the selection. **Labels** adds a label at your feet, edits its text, colour and size, moves it to you or removes
+it. **Lines** starts a line, adds points where you stand, ends it, toggles Auto Map, removes marked lines or joins
+two. **Colours** changes new or marked lines, your dot, the group and the Find path. **Clear** asks before
+clearing a layer or the whole map. **Save map** writes the layers to your server's maps folder. B or **Done**
+leaves editing. Switching map packs or zoning dismisses the tools.
+
 **World** is Modern's World view (`ui/gamepad/lib/atlas.lua`, docs/navigation.md "Zone atlas"): the atlas pages,
 opening on your zone's page. A cross in the middle picks the region or zone under it (or the nearest within a short
 reach), named at the bottom; the page's title is at the top. A stick pans, LB / RB zoom, Y goes to your zone's page

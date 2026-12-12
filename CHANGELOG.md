@@ -48,6 +48,7 @@
 - Bazaar purchases now close an outdated offer when you search again, allow a retry after a cancelled request and show the server's parcel fee when supplied.
 - Gamepad interface: the map's World button opens the atlas, as the Modern map's World view: a stick pans, LB / RB zoom, A opens the region under the cross or offers a zone's map and the route to it, and Find a zone finds one by name on the on-screen keys.
 - Windows add-ons now keep large WebSocket uploads intact when a service sends a ping and allow the service to acknowledge a close.
+- Gamepad's map now has Edit for layers, saved labels, lines and colours. A selects under the cross and X switches between labels and lines. Lua map views can request a centre selection with `hs.UI.map.DrawZone` (UI API 1.25).
 - **Options > Addons** groups settings by add-on and the sections its author supplies in both UI packs. Existing settings appear under **General**.
 - On servers with housing, the Items window in both interfaces can save named layouts of movable objects, restore matching placements one at a time, and undo the last restore.
 - Large guilds: the Guild window keeps unchanged roster rows between frames, and opening Information no longer prepares every member's details.
