@@ -1182,6 +1182,16 @@ recruiter declines an offer that is up (CAdventureRequestWnd::AboutToHide @0x618
 Closing a tribute master leaves benefits, favour and outstanding donation replies alone. The trainer and trades also
 close when their partner dies (Handle_OP_Death @0x532b50).
 
+#### Merchant quantities and NPC hand-ins
+
+- Hailstone keeps Buy, Sell and item parcel quantities with the selected stock row or inventory slot in the
+  current merchant session. It checks the instance, price and count while the question is visible, then compares
+  the complete item at acceptance. A replacement or a changed quote requires a new click.
+- Give asks before handing an augmented item to an NPC. No keeps the offer open. Yes sends TradeAcceptClick
+  only if the NPC, trade session, all four slots (including augments) and offered coin still match. Closing
+  the trade also closes its question. Plain NPC offers and player trades need no extra click. Hailstone uses its
+  own warning text pending confirmation of the original's wording (docs/unknowns.md).
+
 #### Trades out of reach
 
 Starting a trade with a cursor item or coin uses 3D distance from the player to the partner. RoF2 measures to the

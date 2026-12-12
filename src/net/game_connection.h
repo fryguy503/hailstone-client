@@ -209,6 +209,8 @@ inline constexpr std::uint32_t kConfirmAbandonTask = 0x10009;
 inline constexpr std::uint32_t kConfirmDestroy = 0x10101, kConfirmNotice = 0x10102, kConfirmLootAll = 0x10103,
                                kConfirmLootNoDrop = 0x10104, kConfirmAATrain = 0x10105, kConfirmLeadership = 0x10106,
                                kConfirmAdventureBuy = 0x10107, kConfirmPointBuy = 0x10108;
+// Hailstone's ID for the Give window's augmented item warning (docs/unknowns.md).
+inline constexpr std::uint32_t kConfirmAugmentedGive = 0x10109;
 // A raid invitation with Options/RaidInviteConfirm on (Handle_OP_RaidUpdate 0x14 / 0x16: CRaid's own
 // ConfirmationDialog); the answer is CRaid::SendInviteResponse's.
 inline constexpr std::uint32_t kConfirmRaidInvite = 0x10007;
@@ -4370,6 +4372,7 @@ private:
         npc_checks_.recruiter = now_ms();
     }
     std::optional<TradeSession> trade_;
+    void send_trade_accept(const Confirmation* approval);
     std::optional<BankSession> bank_;
     game::BankSnapshot bank_seen_;     // Hailstone: the bank as last seen (bank.dat)
     bool bank_live_ = false;

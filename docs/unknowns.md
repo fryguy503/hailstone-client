@@ -528,6 +528,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     "Trades out of reach"), when the NPC dies or leaves, or when the Give window is hidden.
   - Settle: the log says which close it was (`trade with <name>: cancelled, ...`, `trade: the give window was closed`);
     the next occurrence settles it.
+- **NPC hand-in warning.** `trace` The Give window asks before handing over an item with a filled,
+  visible augment socket. The text is Hailstone's. Check CGiveWnd's warning in RoF2 with a socketed item
+  to settle the exact wording and whether hidden sockets also prompt.
 - **Trade answers nobody asked for.** `player` (docs/mechanics.md "Trade answers nobody asked for"). Hailstone cancels a
   TradeRequestAck that does not answer its own waiting request, closes an open trade with it, and refuses requests while
   its own waits. A deliberate change from the original, against EQEmu re-pointing the trade.

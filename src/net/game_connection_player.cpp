@@ -789,6 +789,8 @@ void GameConnection::answer_confirmation(bool yes) {
         }
     } else if (c.id == kConfirmLeadership) {
         buy_leadership(c.data); // CLeadershipWnd's dialog 0x64: Send_OP_PurchaseLeadershipAA
+    } else if (c.id == kConfirmAugmentedGive) {
+        send_trade_accept(&c);
     } else if (c.id == kConfirmAdventureBuy) {
         adventure_merchant_buy(c.data); // CPointMerchantWnd's dialog 100: Send_OP_AdventureMerchantPurchase
     } else if (c.id == kConfirmPointBuy) {
