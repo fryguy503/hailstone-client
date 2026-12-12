@@ -3180,7 +3180,7 @@ TEST_CASE("housing layouts: both Items windows draw with a bounded warmed Lua al
         s.frames(frames);
         const auto times = sections::take();
         const auto bytes = sections::take_bytes();
-        auto items = [](const auto& row) { return row.first == "Lua window Real Estate Items"; };
+        auto items = [](const auto& row) { return std::string_view(row.first) == "Lua window Real Estate Items"; };
         const auto time = std::ranges::find_if(times, items);
         const auto allocated = std::ranges::find_if(bytes, items);
         REQUIRE(time != times.end());
