@@ -572,6 +572,10 @@ void GameConnection::ask(Confirmation c) {
 
 void GameConnection::unwind_question(const Confirmation& c) {
     // What answer_confirmation's no does to this client's own state, without a packet.
+    if (c.id == kConfirmDzInvite) {
+        expedition_.invite.reset();
+        return;
+    }
     if (c.id == kConfirmLootNoDrop) {
         loot_popup_pending_ = false;
         if (c.data2 & 0x80000000u) { loot_close_on_complete_ = false; continue_extension_loot_all(); }
