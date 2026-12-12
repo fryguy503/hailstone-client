@@ -166,6 +166,21 @@ TEST_CASE("item preview: player filter and race tint rules apply to the newly sh
     CHECK(me.tint[kSlotChest] == 0);
 }
 
+TEST_CASE("item preview: the same reply and spawn look can draw a different player copy") {
+    Appearance me;
+    me.tint[kSlotChest] = 0xff112233;
+    const auto shown = item(1u << 13, "IT10");
+    auto other = item(1u << 14, "IT20");
+    const auto first = drawn_item_preview(me, 1, 1, shown, nullptr, &other);
+    CHECK(first == drawn_item_preview(me, 1, 1, shown, nullptr, &other));
+    CHECK_FALSE(first == drawn_item_preview(me, 68, 1, shown, nullptr, &other));
+    other.ornament_off = "IT121";
+    const auto changed = drawn_item_preview(me, 1, 1, shown, nullptr, &other);
+    CHECK_FALSE(first == changed);
+    CHECK(changed.material[kSlotSecondary] == 121);
+    CHECK(me.material[kSlotSecondary] == 0);
+}
+
 TEST_CASE("item preview: the player's copy wearing it (0x5769a0)") {
     Appearance me;
     me.material[kSlotPrimary] = 10;

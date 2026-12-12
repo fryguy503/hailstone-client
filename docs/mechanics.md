@@ -2406,8 +2406,9 @@ secondary, chest, legs, feet): weapons held, the other hand kept unless a two-ha
 hand; armour by material and tint. Otherwise alone, unless its IDFile is IT63 / IT64 ("No item preview available.").
 Both the previewed item and the other hand use their enabled ornament models. The secondary hand uses its own
 ornament model when present, otherwise the primary ornament. A disabled ornament leaves the item's original model.
-The copy follows the same racial tint rules and Hero's Forge display filter as the player in the world. Hailstone
-uses its own orbit camera.
+The copy follows the same racial tint rules and Hero's Forge display filter as the player in the world. An open
+preview updates when the player's model, scale or displayed equipment changes, including the other hand's
+ornament. Hailstone uses its own orbit camera.
 
 #### Evolving items: Final Result
 

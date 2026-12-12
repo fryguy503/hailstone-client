@@ -461,24 +461,29 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
         return;
     }
     const game::Spawn* me = conn_->world().player();
-    // 0x577700: on a copy of the player (0x5769a0) or the item's own model (0x577440); built again for a
-    // new reply or when the player's own look changed.
-    if (ip->serial == slot.serial && (!ip->on_player || !me || me->appearance == slot.look)) return;
-    slot.serial = ip->serial;
+    // 0x577700: on a copy of the player (0x5769a0) or the item's own model (0x577440).
     if (ip->on_player && me && actor_renderer_) {
-        slot.look = me->appearance;
         auto choice = actor_renderer_->choose_model(*me);
         if (!choice.model) {
-            slot.view->clear_subject();
+            if (slot.view->has_subject()) slot.view->clear_subject();
             return;
         }
         const net::Item* primary = conn_->inventory().at(net::ItemSlot::possessions(net::kSlotPrimary));
         const net::Item* secondary = conn_->inventory().at(net::ItemSlot::possessions(net::kSlotSecondary));
-        const auto look = game::drawn_item_preview(me->appearance, me->race, hero_forge_filter(), *ip->item,
-                                                  primary, secondary);
-        auto mesh = slot.view->library().dress(*choice.model, look);
-        slot.view->set_subject(choice.model, mesh, me->heights.model_scale, 0.0f);
+        auto look = game::drawn_item_preview(me->appearance, me->race, hero_forge_filter(), *ip->item,
+                                             primary, secondary);
+        // An illusion, a size change or an ornament on the other hand can leave the raw spawn appearance intact.
+        const float scale = me->heights.model_scale;
+        if (slot.serial == ip->serial && slot.view->has_subject(*choice.model) && slot.scale == scale && slot.look == look)
+            return;
+        slot.serial = ip->serial;
+        slot.look = std::move(look);
+        slot.scale = scale;
+        auto mesh = slot.view->library().dress(*choice.model, slot.look);
+        slot.view->set_subject(choice.model, std::move(mesh), scale, 0.0f);
     } else {
+        if (ip->serial == slot.serial) return;
+        slot.serial = ip->serial;
         slot.view->set_item_subject(game::item_model_number(ip->item->id_file));
     }
 }
