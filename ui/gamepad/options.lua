@@ -882,6 +882,7 @@ local PAGES = {
       fontRow(),
       detectGraphicsRow(),
       optionRow("Shadows", "shadows", { "Off", "Low", "Medium", "High" }),
+      optionRow("Point light shadows", "light_shadows", { "Off", "1", "2", "3", "4", "5", "6", "7", "8" }),
       optionRow("Keep far shadows", "shadow_keep", "bool"),
       rangeRow("Shadow clip plane", "shadow_clip_plane", 0, 100, 5,
         function(v) return string.format("%d (%d units)", v, v * 5 + 10) end),

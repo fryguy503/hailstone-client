@@ -1529,6 +1529,15 @@ lights (torches, fires) flicker by up to 12 %.
 
 ## Light shadows
 
+**Point Light Shadows** in both Options interfaces controls `display.light_shadows` independently of the sun
+and moon. Modern's Low, Medium, High and Ultra presets choose 0, 4, 8 and 8 slots respectively. Undo Preset
+restores the earlier value. Both Classic modes retain the saved settings and bind minimal shadow maps.
+Switching back to Modern restores the chosen budgets.
+
+Classic modes also use small placeholder targets for the water colour copy, edge fog, ambient occlusion and
+bloom. Modern does the same for disabled AO or bloom. The depth copy stays full size for rings and particles.
+A zone bloom effect can grow the chain before drawing and keep it until the next target rebuild.
+
 Modern scene lighting gives every visible carrier its light (`game::carrier_light_value`):
 
 - **The player's** comes from its own inventory (the brightest worn or general-slot item). Stock EQEmu sets a client's

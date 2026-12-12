@@ -1124,6 +1124,7 @@ int main(int argc, char** argv) {
                                                                                  platform::cache_dir() / "upscalers"));
         std::filesystem::path shader_dir = platform::shaders_dir();
         if (!opts.tonemap_given) opts.scene.tonemap = render::automatic_tonemap(lighting_mode(opts));
+        opts.scene.modern_lighting = opts.modern;
         vk.set_scene_options(opts.scene, shader_dir);
         if (opts.no_vsync) vk.set_vsync(render::VkContext::Vsync::Off);
 

@@ -1066,6 +1066,16 @@ VkRect2D VkContext::scene_area() const {
     return r;
 }
 
+void VkContext::create_bloom_targets(bool full) {
+    bloom_full_ = full;
+    const VkExtent2D extent = full ? scene_extent_ : VkExtent2D{1, 1};
+    for (std::uint32_t i = 0; i < kBloomLevels; ++i) {
+        bloom_extent_[i] = {std::max(1u, extent.width >> (i + 1)), std::max(1u, extent.height >> (i + 1))};
+        bloom_[i] = create_target(kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                  VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, bloom_extent_[i]);
+    }
+}
+
 void VkContext::create_scene_targets() {
     scene_area_ = scene_area();
     view_extent_ = scene_area_.extent;
@@ -1088,22 +1098,20 @@ void VkContext::create_scene_targets() {
                                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                                         VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    const auto use = scene_target_use(scene_options_);
+    constexpr VkExtent2D placeholder{1, 1};
     water_color_ = create_target(kSceneFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, use.modern ? scene_extent_ : placeholder);
     water_depth_ = create_target(depth_format_, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                  VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     write_water_descriptors();
     ao_ = create_target(kAoFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
-                        VK_IMAGE_ASPECT_COLOR_BIT);
+                        VK_IMAGE_ASPECT_COLOR_BIT, use.ao ? scene_extent_ : placeholder);
     const glm::uvec2 fog_half = zone_fog_half_size({scene_extent_.width, scene_extent_.height});
-    fog_half_extent_ = {fog_half.x, fog_half.y};
+    fog_half_extent_ = use.modern ? VkExtent2D{fog_half.x, fog_half.y} : placeholder;
     fog_half_ = create_target(kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                               VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, fog_half_extent_);
-    for (std::uint32_t i = 0; i < kBloomLevels; ++i) {
-        bloom_extent_[i] = {std::max(1u, scene_extent_.width >> (i + 1)), std::max(1u, scene_extent_.height >> (i + 1))};
-        bloom_[i] = create_target(kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                  VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, bloom_extent_[i]);
-    }
+    create_bloom_targets(use.bloom || zone_post_effects_.w != 0);
     constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     // An upscaler provider that failed, or cannot upscale between these sizes, gives way to the client's own
     // temporal upscaler: its targets are made below instead. Every caller has the device idle.
@@ -1186,7 +1194,8 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     if (device_lost_) return;
     const VkExtent2D scaled = scaled_extent(view_extent_, options.render_scale);
     const bool rescaled = scaled.width != scene_extent_.width || scaled.height != scene_extent_.height;
-    SceneOptions chosen = options;
+    SceneOptions chosen = lighting_budgets(options);
+    const bool targets_changed = scene_target_use(chosen) != scene_target_use(scene_options_);
     if (chosen.upscaler == Upscaler::External && (!provider_ || provider_failed_)) {
         if (!provider_fallback_logged_)
             log::warn("upscaler: the chosen upscaler provider is not running; {} is used",
@@ -1234,20 +1243,20 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         // HAILSTONE_FSR3_TIMING: each pass's GPU time (Fsr3Upscaler::timing_summary, logged by the viewer's --frames).
         if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_);
     }
-    std::uint32_t shadow = options.shadow_size > 0 ? std::clamp(options.shadow_size, 256u, 8192u) : 1u;
+    std::uint32_t shadow = chosen.shadow_size > 0 ? std::clamp(chosen.shadow_size, 256u, 8192u) : 1u;
     if (shadow != shadow_size_) {
         wait_idle();
         if (device_lost_) return;
         create_shadow_map(shadow);
     }
-    std::uint32_t point_slots = std::min(options.light_shadows, kMaxPointShadows);
+    std::uint32_t point_slots = std::min(chosen.light_shadows, kMaxPointShadows);
     std::uint32_t point_size = point_slots ? std::clamp(options.light_shadow_size, 128u, 1024u) : 1u;
     if (point_slots != point_slots_ || point_size != point_size_) {
         wait_idle();
         if (device_lost_) return;
         create_point_shadow_map(point_size, point_slots);
     }
-    if (samples != scene_samples_ || rescaled || upscaler_changed || frame_gen_changed) {
+    if (samples != scene_samples_ || rescaled || upscaler_changed || frame_gen_changed || targets_changed) {
         wait_idle();
         if (device_lost_) return;
         destroy_scene_targets();
@@ -1260,7 +1269,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
               scene_options_.frame_gen ? " + frame generation" : "",
               std::clamp(options.render_scale, kMinRenderScale, 1.0f), scene_extent_.width,
               scene_extent_.height, static_cast<int>(options.tonemap), options.exposure,
-              options.shadow_size ? shadow_size_ : 0u, point_slots_, point_slots_ ? point_size_ : 0u,
+              chosen.shadow_size ? shadow_size_ : 0u, point_slots_, point_slots_ ? point_size_ : 0u,
               options.brightness, options.contrast, options.gamma);
 }
 
@@ -2031,6 +2040,17 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
         scene_area_ = area;
     }
 
+    // A zone can request bloom even in Classic or when the slider is off.
+    // Grow once before recording, then keep the chain through the effect's
+    // fades until the next target rebuild.
+    if (zone_post_effects_.w && !bloom_full_) {
+        wait_idle();
+        if (device_lost_) return std::nullopt;
+        for (Image& level : bloom_) destroy_target(level);
+        create_bloom_targets(true);
+        write_post_descriptors();
+    }
+
     Frame& f = frames_[frame_index_];
     wait_fence(f.in_flight, "vkWaitForFences (frame)");
     // That fence was the frame kFramesInFlight before this one's: it and every frame before it are done.
@@ -2263,7 +2283,7 @@ VkCommandBufferInheritanceRenderingInfo VkContext::scene_inheritance() const {
 }
 
 void VkContext::begin_translucent(const FrameInfo& frame, bool copy_color) {
-    copy_opaque_scene(frame, copy_color, "opaque resolve, copies", true);
+    copy_opaque_scene(frame, copy_color && scene_options_.modern_lighting, "opaque resolve, copies", true);
 }
 
 bool VkContext::begin_depth_projectors(const FrameInfo& frame) {
@@ -2354,7 +2374,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     scene_open_ = false;
     scene_secondary_ = false; // the next frame's scene says again (set_scene_secondary)
     // This frame's AO view (set_ao_view), used up here.
-    const std::optional<AoView> taken = ao_view_;
+    const std::optional<AoView> taken = scene_options_.modern_lighting ? ao_view_ : std::nullopt;
     ao_view_.reset();
     const std::optional<SunShafts> shafts = shafts_;
     shafts_.reset();
@@ -2459,7 +2479,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     // The bloom, with the AO's frames; otherwise its first level is only made readable (the post set holds it).
     const float weather_bloom = static_cast<float>(zone_effects.w) / 255.0f;
     const float scene_bloom = taken ? scene_options_.bloom : 0.0f;
-    const bool bloom = (weather_bloom > 0.0f || scene_bloom > 0.0f) && bloom_down_pipeline_;
+    const bool bloom = bloom_full_ && (weather_bloom > 0.0f || scene_bloom > 0.0f) && bloom_down_pipeline_;
     if (bloom) {
         draw_bloom(cmd);
         gpu_mark(frame, "bloom");

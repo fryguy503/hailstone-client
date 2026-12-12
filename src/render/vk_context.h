@@ -115,7 +115,29 @@ struct SceneOptions {
     // temporal upscaler's motion and depth, presented before the real one, the UI drawn sharp over both. Only with a
     // temporal upscaler; the swapchain then keeps vertical sync (FIFO paces the two frames) and one more image.
     bool frame_gen = false;
+    // Classic and Smooth Classic still use depth, including rings and particles.
+    bool modern_lighting = true;
 };
+
+struct SceneTargetUse {
+    bool modern, ao, bloom;
+    bool operator==(const SceneTargetUse&) const = default;
+};
+
+inline SceneTargetUse scene_target_use(const SceneOptions& options) {
+    const bool modern = options.modern_lighting;
+    return {modern, modern && options.ambient_occlusion, modern && options.bloom > 0.0f};
+}
+
+// Keep the saved budgets in the caller. Only the effective device settings
+// use placeholder shadows, so returning to Modern restores both choices.
+inline SceneOptions lighting_budgets(SceneOptions options) {
+    if (!options.modern_lighting) {
+        options.shadow_size = 0;
+        options.light_shadows = 0;
+    }
+    return options;
+}
 
 // The scene targets' size for a 3D view of `view` pixels at `scale` (SceneOptions::render_scale, kept in
 // kMinRenderScale..1):
@@ -558,6 +580,7 @@ private:
     void create_frames();
     void localize_shared_textures();
     void create_scene_targets();
+    void create_bloom_targets(bool full);
     void destroy_scene_targets();
     void create_post_pipeline(const std::filesystem::path& shader_dir);
     void write_post_descriptors();
@@ -756,6 +779,7 @@ private:
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
     bool opaque_copies_initialized_ = false;
+    bool bloom_full_ = false;
     std::array<Image, kBloomLevels> bloom_{};
     std::array<VkExtent2D, kBloomLevels> bloom_extent_{};
     bool scene_open_ = false; // rendering into the scene target is begun

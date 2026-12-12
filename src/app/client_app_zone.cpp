@@ -1062,6 +1062,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "target_ring_cues") return ring_cues_ ? 1 : 0;
     if (name == "target_ring_xray") return ring_xray_ ? 1 : 0;
     if (auto r = ring_option(name)) return r;
+    if (name == "light_shadows")
+        return std::clamp(config_.get_int("display.light_shadows", 8), 0, static_cast<int>(render::kMaxPointShadows));
     if (name == "shadows") {
         int size = config_.get_int("display.shadows", 2048);
         int best = 0;
@@ -1254,6 +1256,8 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         // frame generation apply at once (apply_scene_options).
         config_.set("display.upscaler",
                     render::upscaler_choice_name(value, upscaler_providers()));
+    } else if (name == "light_shadows") {
+        config_.set_int("display.light_shadows", std::clamp(value, 0, static_cast<int>(render::kMaxPointShadows)));
     } else if (name == "shadows") {
         config_.set("display.shadows", std::to_string(kShadowSizes[std::clamp(value, 0, 3)]));
     } else if (name == "msaa") {
