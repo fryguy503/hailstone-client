@@ -439,7 +439,6 @@ public:
     void request_renderer_restart(std::string_view reason, bool disable_sharing = false);
     bool restart_requested() const { return restart_requested_; }
     bool sharing_disabled() const { return disable_sharing_; }
-    void note_device_lost(std::string_view where, bool simulated = false);
 
     // The device was lost (docs/research/device-loss.md): a call of this context's returned VK_ERROR_DEVICE_LOST.
     // From then on nothing waits on the GPU: begin_frame_commands returns nullopt, end_frame submits nothing, uploads

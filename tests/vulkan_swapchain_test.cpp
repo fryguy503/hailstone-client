@@ -19,6 +19,8 @@ namespace {
 struct LoseSurface {
     static inline PFN_vkQueuePresentKHR present;
     static inline PFN_vkAcquireNextImageKHR acquire;
+    static inline unsigned present_calls;
+    static inline unsigned fail_present;
 
     static VKAPI_ATTR VkResult VKAPI_CALL on_acquire(VkDevice, VkSwapchainKHR, std::uint64_t, VkSemaphore,
                                                      VkFence, std::uint32_t*) {
@@ -27,11 +29,15 @@ struct LoseSurface {
     static VKAPI_ATTR VkResult VKAPI_CALL on_present(VkQueue queue, const VkPresentInfoKHR* info) {
         // The real presentation consumes its semaphore. Simulate a surface loss reported on return.
         const VkResult r = present(queue, info);
-        return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR ? VK_ERROR_SURFACE_LOST_KHR : r;
+        ++present_calls;
+        return present_calls == fail_present && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)
+                   ? VK_ERROR_SURFACE_LOST_KHR : r;
     }
-    explicit LoseSurface(bool at_acquire) {
+    explicit LoseSurface(bool at_acquire, unsigned nth_present = 1) {
         acquire = vkAcquireNextImageKHR;
         present = vkQueuePresentKHR;
+        present_calls = 0;
+        fail_present = nth_present;
         if (at_acquire) vkAcquireNextImageKHR = &on_acquire;
         else vkQueuePresentKHR = &on_present;
     }
@@ -106,12 +112,13 @@ TEST_CASE("Vulkan renderer: an external upscaler that writes nothing falls back 
         if (number == 30) REQUIRE(vk.request_screenshot(failed));
         if (number == 31) REQUIRE(vk.request_screenshot(recovered));
         const auto missed = vk.frame_gen_stats().skipped_no_image;
-        REQUIRE(vk.end_frame(*frame).submitted);
+        const auto outcome = vk.end_frame(*frame);
+        REQUIRE(outcome.submitted);
         REQUIRE_FALSE(vk.device_lost());
         if (number == 30) CHECK_FALSE(vk.active_upscaler_provider());
-        if (number == 30 || number == 31) CHECK_FALSE(vk.frame_generated());
+        if (number == 30 || number == 31) CHECK_FALSE(outcome.generated);
         if (options.frame_gen && (number == 29 || number == 32) && missed == vk.frame_gen_stats().skipped_no_image)
-            CHECK(vk.frame_generated());
+            CHECK(outcome.generated);
     }
     REQUIRE(vk.wait_idle());
     core::file_writer().flush();
@@ -220,5 +227,82 @@ TEST_CASE("Vulkan renderer: swapchain replacement, screenshot retirement and sur
         CHECK(vk.restart_requested());
         core::file_writer().flush();
         CHECK(std::filesystem::exists(path));
+    }
+    SUBCASE("A failed real presentation preserves the extra image already accepted") {
+        options.upscaler = render::Upscaler::Taa;
+        options.frame_gen = true;
+        options.dither = options.ambient_occlusion = options.distance_blur = false;
+        options.bloom = options.sharpness = 0.0f;
+        vk.set_scene_options(options, shaders);
+        const render::FlyCamera camera;
+        const auto frame_with_generation = [&]() -> render::FrameOutcome {
+            REQUIRE(window.poll_events());
+            const auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            REQUIRE(vk.frame_gen_active());
+            vk.set_temporal_view(camera.view(), camera.projection(desc.width, desc.height, 1000.0f));
+            vk.begin_scene(*frame, glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+            return vk.end_frame(*frame);
+        };
+        bool synthesized = false;
+        SUBCASE("The first frame repeats its real image") {}
+        SUBCASE("A settled temporal history produces an in-between image") {
+            synthesized = true;
+            REQUIRE(frame_with_generation().images() == 2);
+            REQUIRE(frame_with_generation().generated);
+        }
+        LoseSurface loss(false, 2);
+        const auto outcome = frame_with_generation();
+        REQUIRE(LoseSurface::present_calls == 2);
+        CHECK(outcome.submitted);
+        CHECK_FALSE(outcome.presented);
+        CHECK(outcome.generated == synthesized);
+        CHECK(outcome.repeated == !synthesized);
+        CHECK(outcome.images() == 1);
+        CHECK(vk.restart_requested());
+    }
+    SUBCASE("Frame sinks take the real image while generated screenshots are selected") {
+        options.upscaler = render::Upscaler::Taa;
+        options.frame_gen = true;
+        options.dither = options.ambient_occlusion = options.distance_blur = false;
+        options.bloom = options.sharpness = 0.0f;
+        vk.set_scene_options(options, shaders);
+        vk.screenshot_generated(true);
+        const render::FlyCamera camera;
+        const auto frame_with_color = [&](float value) -> render::FrameOutcome {
+            REQUIRE(window.poll_events());
+            const auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            REQUIRE(vk.frame_gen_active());
+            vk.set_temporal_view(camera.view(), camera.projection(desc.width, desc.height, 1000.0f));
+            vk.begin_scene(*frame, glm::vec4(value, value, value, 1.0f));
+            return vk.end_frame(*frame);
+        };
+        REQUIRE(frame_with_color(0.25f).repeated);
+        bool called = false;
+        bool returned = false;
+        REQUIRE(vk.request_frame([&](std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height) {
+            CHECK_FALSE(returned);
+            CHECK_FALSE(called);
+            called = true;
+            REQUIRE(width == 160);
+            REQUIRE(height == 120);
+            REQUIRE(rgba.size() == std::size_t{width} * height * 4);
+            const auto pixel = 4 * (std::size_t{height / 2} * width + width / 2);
+            // Linear 0.30 encodes to about 149 in sRGB. The generated image blends the preceding
+            // 0.25 frame and is about six levels darker, so accepting that image fails this check.
+            for (std::size_t c = 0; c < 3; ++c) {
+                const auto value = std::to_integer<unsigned>(rgba[pixel + c]);
+                CHECK(value >= 147u);
+                CHECK(value <= 151u);
+            }
+            CHECK(rgba[pixel + 3] == std::byte{0xff});
+        }, 160));
+        const auto outcome = frame_with_color(0.30f);
+        returned = true;
+        REQUIRE(called);
+        CHECK(outcome.generated);
+        CHECK(outcome.presented);
+        CHECK_FALSE(vk.device_lost());
     }
 }
