@@ -1297,6 +1297,7 @@ void GameConnection::reset_group_leadership() {
 }
 
 void GameConnection::reset_raid_leadership() {
+    raid_replay_ = {};
     std::fill(leadership_.active_ranks.begin() + game::kFirstRaidAbility, leadership_.active_ranks.end(), 0u);
     leadership_.raid_assists = {};
     leadership_.raid_assist_names = {};
@@ -1314,7 +1315,7 @@ void GameConnection::reset_raid_leadership_for_zone() {
     // ability ranks again, but the delegates stay the same people. EQEmu re-announces a delegate only when they are
     // already in the new zone (SendRaidAssisterTo needs entity_list.GetMob), and its delegate request is a toggle:
     // with the names forgotten, the member menu would show a later-arriving Main Assist unset and its click would
-    // clear them. So the names and the members' flags are kept; the roster's resend links them again.
+    // clear them. reset_social_for_zone moves the names aside until those members reappear.
     std::fill(leadership_.active_ranks.begin() + game::kFirstRaidAbility, leadership_.active_ranks.end(), 0u);
     leadership_.raid_assists = {};
     leadership_.raid_markers = {};
@@ -1589,6 +1590,12 @@ void GameConnection::handle_leadership_ability(Op op, const AppPacket& p) {
         if (auto d = decode_delegate_ability(p); d && d->action <= 1 && d->ability >= 3 && d->ability <= 5 &&
                                               (!d->name.empty() || d->spawn_id)) {
             const bool removed = d->action == 1;
+            // An explicit role update can precede the member's roster entry.
+            if (d->ability == 3 || d->ability == 4) {
+                auto& hints = d->ability == 3 ? raid_replay_.assists : raid_replay_.markers;
+                for (auto& name : hints)
+                    if (iequals(name, d->name)) name.clear();
+            }
             auto same = [&](std::uint32_t id, const std::string& name) {
                 if (!d->name.empty() && !name.empty()) return iequals(name, d->name);
                 return d->spawn_id && id == d->spawn_id;

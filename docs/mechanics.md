@@ -2169,8 +2169,11 @@ State:
 - Delegation and marks change locally only when the server confirms them.
 - Delegates are reconciled by member name, also against zero-numbered roster snapshots.
 - Departures, disbanding and zoning clear marks and delegate spawn IDs.
-- Zoning keeps the delegates' names and the members' Main Assist and Mark NPC flags: EQEmu re-announces a delegate
-  only when already in the new zone, and its delegate request toggles, so re-choosing a forgotten one would clear it.
+- At a zone handoff the client clears the previous roster and lock. EQEmu sends the current members and sends
+  a lock only when locked. Someone removed while zoning may receive no raid at all.
+- The client keeps Main Assist and Mark NPC names privately during the roster replay. A returning member can
+  regain their role until the leader update ends the replay. Explicit assignments take priority. EQEmu only
+  re-announces delegates already in the zone, and choosing the same delegate again would toggle the role off.
 
 #### Purchase and effects
 

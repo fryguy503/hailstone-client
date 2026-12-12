@@ -5,6 +5,7 @@
 - Sell marks (what a merchant's Sell marked sells) are now kept by the client per character, as Keep marks are, so the Modern and Gamepad interfaces share them. Each interface's own marks from before are added the first time it opens with the character.
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.
 - Gamepad interface: the quest journal marks each tracked task's row, as Modern's does.
+- Zoning now refreshes raid membership and the raid lock, so freed slots can receive invitations immediately.
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
 - Gamepad interface: LB on a Potion Belt slot puts its item on a hot button or a cross hotbar slot.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.

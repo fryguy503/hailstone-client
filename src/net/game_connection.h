@@ -4448,6 +4448,13 @@ private:
     void handle_track_reply(const AppPacket& p);
     void track_filter_all();
     game::RaidState raid_;
+    // Only a returning member can inherit a delegate role from the previous zone.
+    struct RaidReplay {
+        std::uint32_t id = 0;
+        std::array<std::string, 3> assists, markers;
+        std::array<bool, 3> known{};
+    } raid_replay_;
+    void restore_raid_delegate(std::string_view name);
     FellowshipState fellowship_;
     std::uint64_t fellowship_revision_ = 0;
     std::int64_t fellowship_invite_expires_ = 0;
