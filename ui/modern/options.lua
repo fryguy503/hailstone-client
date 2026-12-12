@@ -927,6 +927,8 @@ local function graphicsTab()
     combo("upscaler", "Upscaler", upscalers,
       "Off draws the 3D world at full size with no upscaling and no Frame Generation. FSR 1 sharpens each frame on its own, below a render scale of 100. Temporal and FSR 3.1 build a smooth picture over several frames at every render scale and replace MSAA; FSR 3.1 is AMD's, Temporal is Hailstone's own. Upscalers installed as add-ons follow them, and work as FSR 3.1 does; one the graphics card cannot run falls back to FSR 3.1. Takes effect the next time the game starts.")
     local upscaler = API.settings.Option("upscaler")
+    local active = API.settings.Option("active_upscaler")
+    if active and active ~= upscaler then note("Currently running " .. (upscalers[active + 1] or "an add-on")) end
     -- Off and FSR 1 draw the same way, so a change between them needs no restart.
     if upscaler ~= nil and upscalerAtStart ~= nil and upscaler ~= upscalerAtStart
         and (upscaler >= 2 or upscalerAtStart >= 2) then

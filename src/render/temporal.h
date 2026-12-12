@@ -21,6 +21,18 @@ namespace hailstone::render {
 // upscalers/<name>/ that display.upscaler names) on the same frames, in FSR 3.1's place; Fsr3, then Taa, without it.
 enum class Upscaler : std::uint8_t { Fsr1, Taa, Fsr3, External };
 
+// The target must be ready even when the live sharpness slider starts at zero.
+inline bool needs_sharpen_target(Upscaler mode, bool scaled, bool provider_sharpens) {
+    return scaled || mode == Upscaler::Taa ||
+           (mode == Upscaler::External && !provider_sharpens);
+}
+
+// Missing at startup uses the best built-in provider. A running provider that
+// failed has already switched its targets to TAA. Keep that choice on edits.
+inline Upscaler provider_fallback(bool failed, bool supports_fsr3) {
+    return !failed && supports_fsr3 ? Upscaler::Fsr3 : Upscaler::Taa;
+}
+
 // The render scale's range (display.render_scale, percent): down to a third of the view on each side (Ultra
 // Performance, 3x).
 inline constexpr int kMinRenderScalePercent = 33;

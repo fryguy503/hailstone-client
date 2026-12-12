@@ -720,6 +720,7 @@ int ClientApp::run() {
         glm::vec4 horizon_haze(0.0f); // the sky's blend into the haze (render::SkyFrame)
         std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge this frame (render/zone_fog.h)
         perf_ui_.mark(FramePhase::Prepare);
+        if (scale_edit_.due()) apply_scene_options();
         update_view_area();
         for (auto& slot : previews_)
             if (slot.view) slot.view->prepare(dt);
@@ -748,6 +749,10 @@ int ClientApp::run() {
             for (const auto& section : sections)
                 if (std::string_view(section.name) == "UI") bench_ui_frame.gpu_ms = section.ms;
         }
+        const auto presented_area = vk_.active_scene_rect();
+        const auto surface_size = vk_.swapchain_extent();
+        view_area_ = render::window_view(logical_window_, {surface_size.width, surface_size.height},
+                                         presented_area.offset.x, presented_area.offset.y, {presented_area.extent.width, presented_area.extent.height});
         ui_.start_live_overlays(cached_hud);
         lap = core::frame_sections::Lap();
         const bool in_game = screen_ == Screen::InGame && player_ready_;

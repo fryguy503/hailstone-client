@@ -20,6 +20,34 @@ struct Extent {
     bool operator==(const Extent&) const = default;
 };
 
+// SDL inputs and overlays use logical window units. Only the active, unscaled
+// swapchain rectangle describes the picture while a requested resize settles.
+struct WindowView {
+    float x = 0.0f, y = 0.0f, w = 1.0f, h = 1.0f;
+    bool contains(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
+};
+
+inline WindowView window_view(Extent window, Extent swapchain, std::int32_t x, std::int32_t y, Extent view) {
+    if (!swapchain.width || !swapchain.height) return {0, 0, 0, 0};
+    const float sx = static_cast<float>(window.width) / static_cast<float>(swapchain.width);
+    const float sy = static_cast<float>(window.height) / static_cast<float>(swapchain.height);
+    return {static_cast<float>(x) * sx, static_cast<float>(y) * sy,
+            static_cast<float>(view.width) * sx, static_cast<float>(view.height) * sy};
+}
+
+// The slider may change on every UI tick. Hold its target allocation until
+// the value settles. Presets, unlike drag events, commit immediately.
+class RenderScaleEdit {
+public:
+    void changed() { remaining_ = 4; }
+    void cancel() { remaining_ = 0; }
+    bool pending() const { return remaining_ != 0; }
+    bool due() { return pending() && --remaining_ == 0; }
+
+private:
+    unsigned remaining_ = 0;
+};
+
 // Frames to keep watching the surface after a swapchain was made with its currentExtent not the window's size.
 inline constexpr std::uint32_t kSurfaceWatchFrames = 120;
 

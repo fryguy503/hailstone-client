@@ -938,18 +938,18 @@ void ClientApp::update_view_area() {
     SDL_GetWindowSize(window_.sdl_window(), &ww, &wh);
     std::uint32_t pw = 0, ph = 0;
     window_.framebuffer_size(pw, ph);
-    view_area_ = {0.0f, 0.0f, static_cast<float>(std::max(ww, 1)), static_cast<float>(std::max(wh, 1))};
+    logical_window_ = {static_cast<std::uint32_t>(std::max(ww, 1)), static_cast<std::uint32_t>(std::max(wh, 1))};
     if (!viewport_ || screen_ != Screen::InGame || ww <= 0 || wh <= 0) {
         vk_.set_scene_rect({});
         return;
     }
     game::ViewRect r = game::viewport_rect(*viewport_, ww, wh);
-    view_area_ = {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)};
+    const render::WindowView requested {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)};
     const float sx = static_cast<float>(pw) / static_cast<float>(ww), sy = static_cast<float>(ph) / static_cast<float>(wh);
     VkRect2D px{};
-    px.offset = {static_cast<std::int32_t>(std::lround(view_area_.x * sx)), static_cast<std::int32_t>(std::lround(view_area_.y * sy))};
-    px.extent = {static_cast<std::uint32_t>(std::max(1L, std::lround(view_area_.w * sx))),
-                 static_cast<std::uint32_t>(std::max(1L, std::lround(view_area_.h * sy)))};
+    px.offset = {static_cast<std::int32_t>(std::lround(requested.x * sx)), static_cast<std::int32_t>(std::lround(requested.y * sy))};
+    px.extent = {static_cast<std::uint32_t>(std::max(1L, std::lround(requested.w * sx))),
+                 static_cast<std::uint32_t>(std::max(1L, std::lround(requested.h * sy)))};
     vk_.set_scene_rect(px);
 }
 
@@ -1027,6 +1027,13 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
             std::clamp(config_.get_int("display.render_scale", 100), render::kMinRenderScalePercent, 100)));
     // 0 Off, 1 FSR 1 (spatial), 2 temporal, 3 FSR 3.1, 4 on the installed upscaler providers (render/temporal.h
     // upscaler_choice, option_choices "upscaler_providers"); as saved, which shows at the next start.
+    if (name == "active_upscaler") {
+        if (const auto* provider = vk_.active_upscaler_provider())
+            return render::upscaler_choice(provider->name(), upscaler_providers());
+        const auto mode = vk_.scene_options().upscaler;
+        if (mode == render::Upscaler::Fsr1 && vk_.scene_options().render_scale >= 1.0f) return 0;
+        return mode == render::Upscaler::Fsr3 ? 3 : mode == render::Upscaler::Fsr1 ? 1 : 2;
+    }
     if (name == "upscaler")
         return render::upscaler_choice(config_.get_string("display.upscaler", "off"),
                                        upscaler_providers());
@@ -1246,12 +1253,16 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         config_.set_bool("display." + std::string(name), value != 0);
     } else if (name == "render_scale") {
         config_.set_int("display.render_scale", std::clamp(value, render::kMinRenderScalePercent, 100));
+        scale_edit_.changed();
+        save_config_soon();
+        return true;
     } else if (name == "frame_gen") {
         config_.set_bool("display.frame_gen", value != 0);
     } else if (name == "upscale_quality") {
         // A preset sets the render scale; Custom (or anything else) leaves it to the slider.
         const int percent = render::upscale_quality_percent(static_cast<render::UpscaleQuality>(std::clamp(value, 0, 5)));
         if (percent == 0) return true;
+        scale_edit_.cancel();
         config_.set_int("display.render_scale", percent);
     } else if (name == "upscaler") {
         // Taken at start-up, as display.msaa: the temporal upscaler draws with one sample. Off's full size and no

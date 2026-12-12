@@ -7,6 +7,35 @@
 
 using namespace hailstone::render;
 
+TEST_CASE("Window projection follows the active rectangle while a HiDPI resize settles") {
+    SceneResizeDebounce pending;
+    Extent current{2560, 1440}, requested{1600, 900};
+    for (unsigned frame = 1; frame <= 4; ++frame) {
+        if (pending.update(requested, current)) current = requested;
+        const bool fullscreen = current.width == 2560;
+        auto area = window_view({1280, 720}, {2560, 1440}, fullscreen ? 0 : 480, fullscreen ? 0 : 240, current);
+        CHECK(area.contains(200, 200) == (frame < 4));
+        CHECK(area.contains(640, 360));
+        CHECK(area.w == (frame < 4 ? 1280.0f : 800.0f));
+    }
+    CHECK_FALSE(window_view({1280, 720}, {}, 0, 0, current).contains(0, 0));
+}
+
+TEST_CASE("Continuous render scale edits result in one rebuild and presets cancel the wait") {
+    RenderScaleEdit edit;
+    for (int percent = 100; percent >= 33; --percent) {
+        edit.changed();
+        CHECK_FALSE(edit.due());
+    }
+    CHECK_FALSE(edit.due());
+    CHECK_FALSE(edit.due());
+    CHECK(edit.due());
+    CHECK_FALSE(edit.due());
+    edit.changed();
+    edit.cancel();
+    CHECK_FALSE(edit.pending());
+}
+
 TEST_CASE("Swapchain size: a surface that lags a resize is caught up; one that differs for good is not chased") {
     const Extent old_size{800, 600}, new_size{1024, 768};
     // The window changed: made again.

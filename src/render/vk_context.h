@@ -388,6 +388,7 @@ public:
     // target takes its size (made again when that changes, at the next frame); the post pass draws it into the
     // rectangle and clears the rest of the image to black, under the UI.
     void set_scene_rect(const VkRect2D& rect) { scene_rect_ = rect; }
+    VkRect2D active_scene_rect() const { return scene_area_; }
     const SceneOptions& scene_options() const { return scene_options_; }
 
     // Vertical sync: Off (immediate, else mailbox), On (FIFO) or Adaptive (FIFO relaxed: tears only when a frame is

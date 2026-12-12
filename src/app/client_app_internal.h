@@ -1841,6 +1841,7 @@ private:
         scene.contrast = config_float("display.contrast", 1.0f);
         scene.gamma = config_float("display.gamma", 1.0f);
         scene.render_scale = static_cast<float>(std::clamp(config_.get_int("display.render_scale", 100), render::kMinRenderScalePercent, 100)) / 100.0f;
+        if (scale_edit_.pending()) scene.render_scale = vk_.scene_options().render_scale;
         scene.sharpness = std::clamp(config_float("display.sharpness", 0.5f), 0.0f, 1.0f);
         // Upscaling off (render/temporal.h upscaling_off): full size and no frame generation, at once; a temporal
         // upscaler the client started with stays on as anti-aliasing until the next start.
@@ -1860,6 +1861,7 @@ private:
         if (config_save_.take_pending()) config_.save(config_path_);
     }
     ConfigSaveDebounce config_save_;
+    render::RenderScaleEdit scale_edit_;
     std::uint32_t msaa_at_start_ = 0; // apply_scene_options: display.msaa as the client started, 0 before
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
@@ -2502,12 +2504,9 @@ private:
     // kept as typed, and where it falls this frame in window coordinates (the whole window without one, or out of the
     // game). The scene is drawn there (render::VkContext::set_scene_rect); the windows stay over the whole window.
     std::optional<game::Viewport> viewport_;
-    struct ViewArea {
-        float x = 0.0f, y = 0.0f, w = 1.0f, h = 1.0f;
-        bool contains(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
-    };
-    ViewArea view_area_;
-    void update_view_area(); // before the frame: view_area_ and the scene rectangle
+    render::WindowView view_area_;
+    render::Extent logical_window_;
+    void update_view_area(); // request in pixels, committed only after acquiring a frame
     // The UI font's face (/fontface, the Options window's font list; ui.font_face, the original's Fonts /
     // Font.<set>.0): every UI font is drawn in it (ui::ImGuiLayer::set_font_face); empty or not found, the Arial-class
     // font. The system's faces are read the first time they are needed.
