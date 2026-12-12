@@ -678,6 +678,7 @@ bool GameConnection::open_bazaar_search() {
 
 void GameConnection::close_bazaar_search() {
     bazaar_search_open_ = false;
+    bazaar_.generation = core::next_process_identity();
     bazaar_.trader_lookup_name.clear();
     bazaar_.trader_lookup_revision = 0;
 }
@@ -686,9 +687,11 @@ void GameConnection::bazaar_welcome() { send_zone(encode_trader_shop_action(kBaz
 
 void GameConnection::bazaar_search(const BazaarQuery& q) {
     // CBazaarSearchWnd::doQuery @0x632e40: the result list empties, the query goes out.
+    bazaar_.generation = core::next_process_identity();
     bazaar_.results.clear();
     bazaar_.searching = true;
-    send_zone(encode(q));
+    const auto generation = bazaar_.generation;
+    if (!send_zone(encode(q)) && bazaar_.generation == generation) bazaar_.searching = false;
 }
 
 void GameConnection::bazaar_inspect(std::size_t result, bool shift) {
@@ -701,8 +704,9 @@ void GameConnection::bazaar_inspect(std::size_t result, bool shift) {
 void GameConnection::bazaar_buy(std::size_t result, std::uint32_t quantity, bool parcel) {
     // CBazaarConfirmationWnd::WndNotification @0x41d6a0: method 2 (to the
     // inventory) or 1 (by parcel), the struct filled by SetPurchaseInfo.
-    if (result >= bazaar_.results.size() || quantity == 0) return;
+    if (result >= bazaar_.results.size() || quantity == 0 || search_pending_ > 0) return;
     const auto& r = bazaar_.results[result];
+    if (quantity > r.quantity) return;
     TraderBuy b;
     b.action = kTraderBuyItem;
     b.method = parcel ? 1 : 2;
@@ -715,8 +719,11 @@ void GameConnection::bazaar_buy(std::size_t result, std::uint32_t quantity, bool
     b.item_id = r.item_id;
     b.price = r.cost;
     b.quantity = quantity;
-    ++search_pending_;
-    send_zone(encode(b));
+    // A hook can cancel the purchase or start a different search before the packet is queued.
+    if (send_zone(encode(b), true, [this, generation = bazaar_.generation] {
+            return bazaar_.generation == generation && search_pending_ == 0;
+        }))
+        ++search_pending_;
 }
 
 namespace {
@@ -1713,14 +1720,21 @@ void GameConnection::handle_market(Op op, const AppPacket& p) {
         }
         break;
     case Op::BazaarSearch:
-        // HandleSearchResults reads the u16 before anything else; EQEmu's delivery costs reply is not a valid
-        // result list after it (its float lands in the count), so take it from the raw packet.
-        if (auto cost = decode_bazaar_voucher_cost(p)) bazaar_.voucher_cost = *cost;
+        if (auto costs = decode_bazaar_delivery_costs(p)) {
+            // Do not let the next batch's zone id overwrite the advertised voucher price.
+            if (bazaar_.voucher_cost != costs->vouchers || bazaar_.parcel_rate != costs->parcel_rate)
+                bazaar_.generation = core::next_process_identity();
+            bazaar_.voucher_cost = costs->vouchers;
+            bazaar_.parcel_rate = costs->parcel_rate;
+            bazaar_.searching = false;
+            break;
+        }
         if (auto r = decode_bazaar_results(p)) {
             if (r->results.empty()) {
-                bazaar_.searching = false; // the server's "done" (and the delivery costs)
+                bazaar_.searching = false; // the server's "done"
                 break;
             }
+            if (!bazaar_.parcel_rate) bazaar_.voucher_cost = r->zone_id; // HandleSearchResults' legacy u16
             for (auto& e : r->results)
                 if (bazaar_.results.size() < game::kBazaarResultsKept) bazaar_.results.push_back(std::move(e));
         }

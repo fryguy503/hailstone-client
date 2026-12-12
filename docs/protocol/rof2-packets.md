@@ -1500,7 +1500,8 @@ RoF2 has no OP_TraderBuy. Everything goes through OP_Trader (trader mode) and OP
 | TraderShop 26 / 9 | C→Z | 0x31df | 12 B: 26 the search window's first opening after zoning, 9 its welcome button |
 | TraderShop 9 / 24 / 25 | Z→C | 0x31df | 9 welcome {9, 0, traders, items} (6762, 6763, 6764); 24 a trader joins the search list {u16 zone, u16 instance, character id, spawn id, name[64]}; 25 leaves {trader} |
 | TraderBulkSend | Z→C | 0x6a96 | u32 count, {u16 zone, u16 instance, u32 character id, u32 spawn id, name} |
-| BazaarSearch | Z→C | 0x39d6 | u32 0, u16 zone, u32 trader, u32 count, {u32 trader, GUID string, u32 cost, u32 quantity, u32 item id, u32 icon, name, u32 stat}; EQEmu's "done" (Type 12) and delivery cost packets share the opcode with a count ≤ 0 |
+| BazaarSearch | Z→C | 0x39d6 | u32 0, u16 zone, u32 trader, u32 count, {u32 trader, GUID string, u32 cost, u32 quantity, u32 item id, u32 icon, name, u32 stat}; EQEmu's "done" (Type 12) shares the opcode |
+| BazaarSearch delivery | Z→C | 0x39d6 | 14 or 16 B: u32 0, u16 or u32 voucher cost, f32 parcel rate, u32 0. The 14 B form follows EQEmu's packed BazaarDeliveryCost_Struct, the 16 B form the RoF2 layout (see docs/unknowns.md). |
 | TraderDelItem | Z→C | 0x5829 | 29 B: u32, trader, GUID[17], u32: the item leaves the open shop |
 | (Find) | C→Z | 0x0e44 | 4 B {spawn id}: the bazaar search's Find Trader and the barter search's Find, before the find path to that trader or buyer in this zone (no EQEmu opcode) |
 | (Offline mode) | C→Z | 0x53d3 | empty: /offlinemode (and the trader and buyer windows' Offline Mode) for a trader or buyer (a GM, or with the RoF expansion), after the Options/OfflineModeConfirm question 13345 when that is on (no EQEmu opcode) |
@@ -1534,6 +1535,17 @@ RoF2 has no OP_TraderBuy. Everything goes through OP_Trader (trader mode) and OP
 3. The buy line: u32 slot, u8 enabled, then when enabled u32 item id, name, u32 icon, u32 quantity, u8 active, u32 cost, u32 n, n × {id, quantity, icon, name}, u32 buyer spawn, u32 buyer character, u32 zone, buyer name. EQEmu leaves out the last four (read as 0) and sends removals as {7 / 14, 0, slot, 0}.
 4. BuyerItems 9 / 10 sale record: +0 method, +4 result (0 sold, 1 failed, 3 pending, 4 out of date, 5 buyer full, 6 no item, 7 / 9 Krono, 8 same zone), buyer [64], item [32], seller [64], the line (name, cost, compensation), +0x170, +0x174 the quantity. EQEmu writes its sub action at +0 and its error code at +4, the line's item id as 0xffffff.
 5. BuyerItems 1: read only for the last search with the window open; 6063 at 200 or more, 6064 the count. Lines stop where the data does: a count with nothing behind it makes no empty lines.
+
+#### Bazaar search purchases
+
+- Hailstone keeps the seller, serial, item, unit price and available count with the search that opened the quantity
+  and delivery windows. A new search, closing the search, zoning or a change in advertised delivery charges retires
+  the quote. A cancelled outgoing purchase leaves Buy available. Only a queued purchase waits for its reply.
+- EQEmu's SendBazaarDeliveryCosts supplies the voucher price and the parcel rate. As in its purchase handler the
+  fee is the total price times the rate, rounded once in copper. Hailstone accepts finite rates from 0 to 1
+  (excluding subnormals). A completely zero 14-byte header is also an empty results packet, so it cannot by
+  itself establish free delivery. Without a delivery update the client keeps RoF2's FormatConvertedPrice
+  (10%, rounded by denomination, minimum 1 copper) and HandleSearchResults' voucher field.
 
 #### Bazaar: trader window
 

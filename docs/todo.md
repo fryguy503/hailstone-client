@@ -377,6 +377,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] The tradeskill window: favourites, request waits, combine checks, trivial colours.
 - [x] **Hailstone's tradeskill window:** each component's carried count (green / red), how many can be made, Combine / Combine N / Combine All with each result put away and a stop when the inventory is full (docs/mechanics.md). Not seen live.
 - [x] Trades: the item request counter in IsOkToTransact; a busy answer cancels the trade.
+- [x] Bazaar purchases keep the chosen listing through both questions and allow a retry after a cancelled send.
+- [ ] Verify the Bazaar delivery reply layout and the quoted parcel fee against a live purchase (docs/unknowns.md).
 - [x] Bazaar purchase: EQEmu's TradeRequestFailed reads as a failure (5cf3f63; mock test only).
 - [x] **Seen live (5ba3a3b and before):** partial-stack corpse loot, Link All and Loot All; a two-client trade with coin and busy refusals; Ctrl bag moves and the bag swap; tradeskill search and favourites; the bandolier's Make Hot Button and Auto Swap; the merchant's Qty and Lvl.
 - [x] **The item display's icon links its item into the active chat window's input** (CItemDisplayWnd::WndNotification, IconButton), both packs; X in the gamepad one. Seen live 2026-11-18.

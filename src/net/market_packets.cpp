@@ -1,6 +1,7 @@
 #include "net/market_packets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 
@@ -404,6 +405,20 @@ std::optional<BazaarResults> decode_bazaar_results(const AppPacket& p) {
         }
         return v;
     });
+}
+
+std::optional<BazaarDeliveryCosts> decode_bazaar_delivery_costs(const AppPacket& p) {
+    // EQEmu's RoF2 encoder changes the action to zero. The packed layout also has the size of an
+    // empty result header. A zero-filled header alone cannot establish free delivery.
+    if (p.data.size() != 14 && p.data.size() != 16) return std::nullopt;
+    ByteReader r(p.data);
+    if (r.le<std::uint32_t>() != 0) return std::nullopt;
+    const auto vouchers = p.data.size() == 14 ? r.le<std::uint16_t>() : r.le<std::uint32_t>();
+    const float rate = r.f32();
+    if (r.le<std::uint32_t>() != 0 || !std::isfinite(rate) || rate < 0 || rate > 1 ||
+        (rate != 0 && !std::isnormal(rate)) || (p.data.size() == 14 && vouchers == 0 && rate == 0))
+        return std::nullopt;
+    return BazaarDeliveryCosts{vouchers, rate};
 }
 
 std::optional<std::uint16_t> decode_bazaar_voucher_cost(const AppPacket& p) {

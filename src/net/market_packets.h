@@ -200,8 +200,7 @@ AppPacket encode_trader_bulk(const std::vector<BazaarTrader>& v); // server dire
 // u32 action, u16 zone, u32 trader, u32 count, then per item {u32 trader
 // (character id), GUID string, u32 cost, u32 quantity, u32 item id, u32 icon,
 // name, u32 the searched stat} (BazaarSearchResult_Unserialize @0x636b30). The
-// server's "done" and delivery cost packets share the opcode and carry a
-// non-positive count.
+// server's "done" and delivery cost packets share the opcode.
 struct BazaarResult {
     std::uint32_t trader_id = 0;
     std::string serial;
@@ -211,6 +210,7 @@ struct BazaarResult {
     std::uint32_t icon = 0;
     std::string name;
     std::uint32_t stat = 0;
+    bool operator==(const BazaarResult&) const = default;
 };
 struct BazaarResults {
     std::uint32_t action = 0;
@@ -219,8 +219,13 @@ struct BazaarResults {
     std::vector<BazaarResult> results;
 };
 std::optional<BazaarResults> decode_bazaar_results(const AppPacket& p);
-// The u16 after the action, which HandleSearchResults reads before anything else: EQEmu's delivery costs reply
-// is not a valid result list after it, so this reads it alone.
+// EQEmu SendBazaarDeliveryCosts: a packed 14-byte reply or a 16-byte reply with a wider voucher count.
+struct BazaarDeliveryCosts {
+    std::uint32_t vouchers = 0;
+    float parcel_rate = 0;
+};
+std::optional<BazaarDeliveryCosts> decode_bazaar_delivery_costs(const AppPacket& p);
+// HandleSearchResults' u16 after the action, for servers without the separate delivery update.
 std::optional<std::uint16_t> decode_bazaar_voucher_cost(const AppPacket& p);
 AppPacket encode(const BazaarResults& v); // server direction, for tests
 

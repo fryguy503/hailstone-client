@@ -953,6 +953,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   its item clicks, casts, memorizing, augments and guild bank requests; loot, merchant, bank, book and combine requests
   are not counted.
 - **Bazaar.** `player`
+  - The parcel fee uses EQEmu's packed 14-byte delivery update or the 16-byte RoF2 layout, with the original
+    estimate until one arrives. A live search and purchase with a known delivery rate would settle which layout
+    is sent and whether the displayed fee matches the debit, including a fractional copper result.
   - A failed purchase is recognised by EQEmu's echo (trader id and already-sold 0xffffffff). Not tried live.
   - The trader stall check uses the movement's `pTouchingSwitch` (the floor switch under the player, `game/mechanics/touching_switch.h`).
     When a static floor or decorative mat stops that sweep first, Begin Trader also checks the live stall model's
