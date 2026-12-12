@@ -822,15 +822,15 @@ int ClientApp::run() {
                 }
                 const bool shadows = modern && vk_.shadows_enabled() && zone_renderer_ && sky.light != glm::vec3(0.0f);
                 const bool light_shadows = modern && zone_ && zone_renderer_ && vk_.point_shadow_slots() > 0;
-                // Pose once before the particles read their attachments. Their updated positions also light the
-                // scene and provide the point-shadow origins this frame.
+                // Animate first. Particle attachments can read their current bones on demand even when the
+                // resulting light list leaves an offscreen actor out of the GPU poses.
+                render::UploadBatch actor_upload(vk_);
                 if (actor_renderer_) {
                     // The actor clip uses the original Yon even with the modern lighting's longer view.
                     actor_renderer_->set_actor_clip(game::actor_clip_distance(actor_clip_plane_, view_.far_plane));
                     update_market_hidden(in_game);
                     actor_renderer_->set_hidden_spawns(&market_hidden_);
                     actor_renderer_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_));
-                    actor_renderer_->set_pose_view(plain_vp, shadows || light_shadows);
                     actor_renderer_->set_camera_view(camera_.view());
                     std::optional<render::ActorRenderer::SpawnPreview> housing_preview;
                     if (!pre_game && conn_ && conn_->placement().active()) {
@@ -839,10 +839,10 @@ int ClientApp::run() {
                             housing_preview = render::ActorRenderer::SpawnPreview{
                                 *id, game::placed_world_position(placement.ghost()), placement.ghost().heading};
                     }
-                    actor_renderer_->prepare_spawns(*f, camera_.position, pre_game ? *pre_game_world_ : conn_->world(),
+                    actor_renderer_->animate_spawns(actor_upload, camera_.position, pre_game ? *pre_game_world_ : conn_->world(),
                                                     pre_game ? pre_game_hidden_id() : hidden_spawn(), dt,
-                                                    /*defer_lighting=*/true, housing_preview ? &*housing_preview : nullptr);
-                    lap.mark("actors prepare_spawns");
+                                                    housing_preview ? &*housing_preview : nullptr);
+                    lap.mark("actors animate_spawns");
                 }
                 emitter_view_proj_ = plain_vp;
                 // The emitters see the game camera: the shake is only in the image.
@@ -852,6 +852,19 @@ int ClientApp::run() {
                 // Modern or classic (/lighting, display.lighting): the same scene light for every renderer.
                 render::DynamicShadowLights moving_lights;
                 render::SceneLighting lighting = scene_lighting(scene_light, sky, &moving_lights);
+                std::vector<std::uint32_t> point_builds;
+                if (light_shadows) {
+                    render::sync_point_shadows(point_shadows_, vk_);
+                    point_shadows_.set_dynamic(moving_lights, camera_.position);
+                    point_builds = point_shadows_.update(zone_->lights, camera_.position, dt);
+                }
+                if (actor_renderer_) {
+                    const auto reach = light_shadows && !shadows ? point_shadows_.caster_reach(zone_->lights)
+                                                                 : render::PointShadowReach{};
+                    actor_renderer_->set_pose_view(plain_vp, shadows, reach);
+                    actor_renderer_->pose_spawns(*f, actor_upload, /*defer_lighting=*/true);
+                    lap.mark("actors prepare_spawns");
+                }
                 // The isometric camera's cut through what stands in front of the player (game/iso_occlusion.h).
                 lighting.reveal_origin = reveal.origin;
                 lighting.reveal_axis = reveal.axis;
@@ -930,9 +943,6 @@ int ClientApp::run() {
                         zone_fog = fog;
                     }
                 }
-                // The lights' shadows: which lights have a cube (the zone's, the carried light, the spells'), before the
-                // renderers take the lighting.
-                std::vector<std::uint32_t> point_builds;
                 // The doors and ground objects as they stand this frame (WorldObjects::update ran), so they can
                 // cast shadows: a door swinging in a light's reach keeps its slot live (render/point_shadow_pass.h).
                 if (world_objects_) world_objects_->prepare(*f);
@@ -954,13 +964,9 @@ int ClientApp::run() {
                         frame_fire_list_ = frame_fires_;
                     }
                 }
-                if (light_shadows) {
-                    render::sync_point_shadows(point_shadows_, vk_);
-                    point_shadows_.set_dynamic(moving_lights, camera_.position);
-                }
                 if (light_shadows)
-                    point_builds = render::plan_point_shadows(point_shadows_, vk_, zone_->lights, camera_.position, dt,
-                                                              actor_renderer_.get(), lighting, objects);
+                    render::apply_point_shadows(point_shadows_, vk_, zone_->lights, camera_.position,
+                                                actor_renderer_.get(), lighting, objects);
                 lap.mark("plan point shadows");
                 settle_frame_.shadow_builds = point_builds.size();
                 if (zone_renderer_) {

@@ -64,7 +64,8 @@ struct PointShadowTexel {
 };
 PointShadowTexel point_shadow_face(const glm::vec3& d);
 
-// Whether a box can show on face `face` of a light at `light`: some of it lies on the face's side of the light.
+// Faces whose padded projection can contain a point in the box. Bit n is set for face n.
+std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& box_min, const glm::vec3& box_max);
 bool box_reaches_face(const glm::vec3& light, std::uint32_t face, const glm::vec3& box_min, const glm::vec3& box_max);
 
 // How many of `slots` (display.light_shadows) go to the lights that move: one for the light the player carries from
@@ -83,6 +84,13 @@ struct DynamicShadowLights {
     std::optional<game::LightSource> carried; // the player's torch or lightstone
     std::uint32_t carrier = 0;                // its spawn, left out of its cube (its body surrounds the light); 0 none
     std::vector<game::LightSource> spells;    // the glowing spell effects' (game::particle_lights)
+};
+
+// The light spheres that can actually take casters this frame, known before the actors' GPU poses are built.
+struct PointShadowReach {
+    std::array<glm::vec4, kMaxPointShadows> spheres{};
+    std::size_t count = 0;
+    bool reaches(const glm::vec3& center, float radius) const;
 };
 
 // The slots of the point shadow map from frame to frame.
@@ -122,6 +130,7 @@ public:
     std::vector<std::uint32_t> update(std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt);
     void mark_built(std::uint32_t slot) { slots_[slot].built = true; }
     void set_live(std::uint32_t slot, bool live) { slots_[slot].live = live; }
+    PointShadowReach caster_reach(std::span<const assets::PointLight> lights) const;
 
     std::span<const Slot> slots() const { return slots_; }
     std::span<const DynamicSlot> dynamic_slots() const { return dynamic_; }
@@ -143,6 +152,7 @@ public:
                std::uint32_t size) const;
 
 private:
+    std::vector<float> keys_; // immutable zone lights, dropped at reset
     std::vector<Slot> slots_;
     std::vector<DynamicSlot> dynamic_; // DynamicShadowSlots::carried first, then the spells'
     std::uint32_t carried_slots_ = 0;

@@ -22,6 +22,13 @@ std::vector<std::uint32_t> plan_point_shadows(PointShadows& shadows, const VkCon
                                               const ObjectRenderer* objects) {
     sync_point_shadows(shadows, vk);
     std::vector<std::uint32_t> builds = shadows.update(lights, camera, dt);
+    apply_point_shadows(shadows, vk, lights, camera, actors, lighting, objects);
+    return builds;
+}
+
+void apply_point_shadows(PointShadows& shadows, const VkContext& vk, std::span<const assets::PointLight> lights,
+                         const glm::vec3& camera, const ActorRenderer* actors, SceneLighting& lighting,
+                         const ObjectRenderer* objects) {
     for (std::uint32_t i = 0; i < shadows.slot_count(); ++i) {
         const PointShadows::Slot& s = shadows.slots()[i];
         bool live = false;
@@ -33,7 +40,6 @@ std::vector<std::uint32_t> plan_point_shadows(PointShadows& shadows, const VkCon
         shadows.set_live(i, live);
     }
     shadows.apply(lighting, lights, camera, vk.point_shadow_size());
-    return builds;
 }
 
 void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& shadows,
