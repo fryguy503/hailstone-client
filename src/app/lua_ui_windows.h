@@ -326,6 +326,8 @@ public:
     }
     virtual bool gem_click(UiHost&, std::string_view id, bool right) { (void)id, (void)right; return false; }
     virtual const ListData* list(UiHost&, std::string_view id) { (void)id; return nullptr; }
+    // Allow long lists to format only the rows a caller actually reads, including through bulk reads.
+    virtual const ListRow& list_row(UiHost&, const ListData& data, std::size_t index) { return data.rows[index]; }
     virtual bool list_click(UiHost&, std::string_view id, int row, bool right, int column) {
         (void)id, (void)row, (void)right, (void)column;
         return false;

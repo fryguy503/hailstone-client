@@ -1277,6 +1277,13 @@ ItemDisplayWindow (.. #6) over `game/item_display.h`, pieces placed where the ga
 
 #### `lua_ui_social.cpp`
 
+The GuildManagementWnd child `Hailstone_GuildRoster` returns `visible,online,revision` through
+`hs.UI.windows.Text`. The counts apply the MemberList offline and alt filters. Compare the entire value
+to detect changes, even when a roster refresh, rank name, presence, class colour or public note changes
+without changing the counts. Selection remains the third answer of `ListInfo`. Reading counts or column
+headers leaves the rows unformatted. The window caches requested rows across frames, and bulk reads
+such as `WindowList` and `/outputfile guild` still return every filtered row.
+
 FriendsWindow, GuildManagementWnd, RaidWindow. A raid roster's `hs.ListClick("RaidWindow", list, row, "right")` or `RAID_MemberActionsButton` opens the member's shared menu (`menus.lua`), which rechecks membership and permissions when activated.
 
 #### `lua_ui_socialedit.cpp`

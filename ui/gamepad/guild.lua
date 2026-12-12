@@ -47,17 +47,18 @@ local function toggle(id) local _, c = API.windows.ChildState(GW, id) return c =
 
 -- The members as the stock list has them (MemberList: name, level, class, rank, alt, last on, zone, public note),
 -- with their row (0-based) and whether they are online (the zone is shown only for those); the ones the toggles let
--- through (view), by row (byRow), and how many are online. Read again every 0.25 s (each row is a ListRow and a
--- table: a big guild is hundreds a frame), and at once when the row count or a toggle changes or the window opens.
--- The selected row is read every frame.
+-- through (view), by row (byRow), and how many are online. Refresh on the host's filtered roster revision,
+-- falling back to a timed refresh on hosts without it. Read the selection every frame.
 local ROSTER_REFRESH = 0.25
 local roster = { at = nil }
 local function members(showOffline, hideAlts)
   local rows, _, selected = API.windows.ListInfo(GW, "MemberList")
   rows = rows or 0
-  local c, now = roster, ui.GetTime()
-  if not c.at or now - c.at >= ROSTER_REFRESH or now < c.at or rows ~= c.rows or showOffline ~= c.showOffline
-      or hideAlts ~= c.hideAlts then
+  local revision = API.windows.Text(GW, "Hailstone_GuildRoster") or ""
+  local c, now = roster, revision == "" and ui.GetTime() or 0
+  if not c.at or revision ~= c.revision or (revision == "" and (now - c.at >= ROSTER_REFRESH or now < c.at))
+      or rows ~= c.rows or showOffline ~= c.showOffline or hideAlts ~= c.hideAlts then
+    c.revision = revision
     local all, view, byRow, online = {}, {}, {}, 0
     for i = 0, rows - 1 do
       local r = API.windows.ListRow(GW, "MemberList", i)
@@ -365,8 +366,8 @@ ui.window("Guild", function()
   local name = API.windows.Text(GW, "GuildName")
   local inGuild = name ~= nil and name ~= ""
   local showOffline, hideAlts = toggle("ShowOfflineButton"), toggle("HideAltButton")
-  local all, view, selected, online = members(showOffline, hideAlts)
-  local shownMembers = M.order(rosterView, view, roster.at)
+  local all, view, selected, online
+  if inGuild and page == 1 then all, view, selected, online = members(showOffline, hideAlts) end
   local hints = { { "b", "Close" } }
   local pageHints, nextHint = { "lb", "Previous" }, { "rb", "Next" }
   if inGuild then
@@ -460,6 +461,9 @@ ui.window("Guild", function()
     elseif page == 3 then
       ranksPage(x0, y0, x1, y1, wx, wy)
     else
+      -- Returning to the roster via a shoulder button can change the page after the window title was drawn.
+      if not all then all, view, selected, online = members(showOffline, hideAlts) end
+      local shownMembers = M.order(rosterView, view, roster.at)
       -- the message of the day
       local motd = API.windows.Text(GW, "MOTDViewer") or ""
       local author = API.windows.Text(GW, "MOTDAuthorLabel") or ""

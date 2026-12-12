@@ -26,32 +26,10 @@ local WINDOW = "GuildManagementWnd"
 
 local search = ""
 
--- The roster's columns (the window's): 1 name, 2 level, 3 class, 4 rank, 5 alt, 6 last on, 7 zone, 8 public note.
-local function online(texts) return (texts[7] or "") ~= "" end
-
--- The members listed and how many are on: the rows' texts only (S.Rows would make two more tables a row, every frame).
--- The counts are read again every COUNT_REREAD seconds, at once when the row count changes (the header shows them on
--- every page, and a ListRow a member a frame is hundreds of calls into the game for a big guild).
-local COUNT_REREAD = 0.25
-local countsReadAt, countsReadRows = -math.huge, -1
-local countTotal, countOn = 0, 0
+-- The header is on every page. Count the filtered members without pulling any rows through Lua.
 local function rosterCounts()
-  local rows = API.windows.ListInfo(WINDOW, "MemberList") or 0
-  local now = ui.GetTime()
-  if rows == countsReadRows and now - countsReadAt < COUNT_REREAD and now >= countsReadAt then
-    return countTotal, countOn
-  end
-  countsReadAt, countsReadRows = now, rows
-  local total, on = 0, 0
-  for r = 0, rows - 1 do
-    local texts = API.windows.ListRow(WINDOW, "MemberList", r)
-    if texts then
-      total = total + 1
-      if online(texts) then on = on + 1 end
-    end
-  end
-  countTotal, countOn = total, on
-  return total, on
+  local total, on = W.Text(WINDOW, "Hailstone_GuildRoster"):match("^(%d+),(%d+),")
+  return tonumber(total) or 0, tonumber(on) or 0
 end
 
 -- (the roster list's options and filter are made once; the filter reads this frame's search)

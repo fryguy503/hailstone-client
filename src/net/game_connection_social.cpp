@@ -30,6 +30,7 @@
 #include "net/chat_server.h"
 #include "net/group_packets.h"
 #include "net/game_connection.h"
+#include "core/process_serial.h"
 #include "plugin/hooks.h"
 #include "net/notice_packets.h"
 #include "core/game_dir.h"
@@ -1929,6 +1930,7 @@ void GameConnection::reset_guild_permissions(std::uint32_t next_guild_id) {
     reset_guild_banner();
     guild_.permissions.clear();
     guild_.rank_names = {};
+    guild_.roster_revision = core::next_process_identity();
     if (pending_guild_permissions_ && next_guild_id != 0 && next_guild_id != 0xffffffff &&
         pending_guild_permissions_->guild_id == next_guild_id) {
         guild_.permissions = pending_guild_permissions_->permissions;
@@ -3009,6 +3011,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
         break;
     case Op::GuildMemberList:
         if (auto list = decode_guild_member_list(p)) {
+            guild_.roster_revision = core::next_process_identity();
             guild_.members.clear();
             for (const auto& m : list->members) {
                 game::GuildMemberInfo g;
@@ -3045,6 +3048,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
         auto c = decode_guild_roster_change(p);
         if (!c || !guild_.in_guild() || c->guild_id != guild_.guild_id) break;
         using K = GuildRosterChange;
+        guild_.roster_revision = core::next_process_identity();
         auto it = std::find_if(guild_.members.begin(), guild_.members.end(),
                                [&](const game::GuildMemberInfo& m) { return iequals(m.name, c->name); });
         if (c->kind == K::Delete) {
@@ -3094,6 +3098,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
             for (auto& m : guild_.members)
                 if (iequals(m.name, u->member)) {
                     m.zone_id = u->zone_id;
+                    guild_.roster_revision = core::next_process_identity();
                     m.last_on = u->last_seen;
                     if (u->offline_mode) m.offline_mode = *u->offline_mode;
                 }
@@ -3127,6 +3132,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                         pending_guild_permissions_->rank_names[u->rank] = std::move(u->text);
                 } else if (guild_.in_guild() && u->rank < guild_.rank_names.size()) {
                     guild_.rank_names[u->rank] = std::move(u->text);
+                    guild_.roster_revision = core::next_process_identity();
                 }
             } else if (u->action == 0) {
                 guild_.url = std::move(u->text);

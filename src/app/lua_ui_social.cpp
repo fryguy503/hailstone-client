@@ -24,6 +24,7 @@
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
 #include "core/file_writer.h"
+#include "core/process_serial.h"
 #include "core/web_url.h"
 #include "game/eq_names.h"
 #include "game/fellowship_categories.h"
@@ -155,7 +156,7 @@ class GuildWindow : public StockWindow {
 public:
     GuildWindow() : StockWindow("GuildManagementWnd", false) {}
 
-    // The lists are built once a frame, and again after the window's own state changed (a click, a toggle, a
+    // Except for the retained roster, lists are built once a frame, and again after the window changes (a click, a toggle, a
     // selection): a sorted or filtered list reads every row (hs.ListRow), each read asking for the list again, so
     // building it on every ask cost the roster's size squared a frame.
     void frame(UiHost& host) override {
@@ -198,7 +199,10 @@ public:
         const game::GuildMemberInfo* m = selected_member(host);
         if (id == "GuildName") out.text = g.name_of(g.guild_id);
         else if (id == "PlayerCount") out.text = std::to_string(g.members.size());
-        else if (id == "MOTDViewer") {
+        else if (id == "Hailstone_GuildRoster") {
+            refresh_members(host);
+            out.text = roster_summary_;
+        } else if (id == "MOTDViewer") {
             out.text = g.motd;
             out.shown = !motd_perm; // UpdateButtons: the viewer for those who may not set it
         } else if (id == "MOTDAuthorLabel") out.text = g.motd_set_by;
@@ -254,32 +258,13 @@ public:
             built = generation_;
             return false;
         };
-        if (id == "MemberList" || id == "NoteList") {
-            if (fresh(id == "MemberList" ? members_built_ : notes_built_)) return id == "MemberList" ? &members_ : &notes_;
-            rebuild_names(host);
-        }
         if (id == "MemberList") {
-            // CGuildMgmtWnd::UpdateListMember @0x6842b0: name, level, class, rank, "A" for an alt, last on as
-            // "%02d/%02d/%02d" (month/day/year, local time; empty for 0), the zone for an online member (eqstr 3122
-            // ANONYMOUS for an anonymous one), the public note; online rows white, offline 0xc0c0c0.
-            members_ = make_list({{"Name", 100}, {"Lvl", 45}, {"Class", 60}, {"Rank", 45}, {"Alt", 15}, {"Last On", 80},
-                                  {"Zone", 100}, {"Public Note", 120}, {"", 15}, {"", 10}});
-            for (const auto* m : shown_) {
-                ListRow r;
-                std::string zone = game::guild_member_zone(*m, host.conn->strings());
-                r.texts = {m->name, std::to_string(m->level), host.conn->guild_member_class(m->class_),
-                           g.rank_name(m->rank), m->alt ? "A" : "", last_on(m->last_on), zone, m->public_note, "", ""};
-                r.color = m->online() ? Rgb{1, 1, 1} : argb_to_rgb(0xffc0c0c0);
-                const auto mask = host.conn->server_ext().guild_member_classes(*host.conn, m->class_);
-                const auto class_id = mask ? static_cast<std::uint32_t>(std::countr_zero(mask) + 1) : m->class_;
-                if (const auto color = class_rgb(host, class_id))
-                    r.cell_colors = {std::nullopt, std::nullopt, color};
-                if (m->name == selected_name_) members_.selected = static_cast<int>(members_.rows.size());
-                members_.rows.push_back(std::move(r));
-            }
+            refresh_members(host);
             return &members_;
         }
         if (id == "NoteList") {
+            if (fresh(notes_built_)) return &notes_;
+            rebuild_names(host);
             // CGuildMgmtWnd_UpdateNoteListMember: the name, the public note and the personal note (member +0x2a0,
             // from LoadPersonalNotes' file); both notes grey for an offline member.
             notes_ = make_list({{"Name", 100}, {"Public Note", 240}, {"Personal Note", 200}});
@@ -374,6 +359,26 @@ public:
         }
         return nullptr;
     }
+    const ListRow& list_row(UiHost& host, const ListData& data, std::size_t index) override {
+        if (&data != &members_) return data.rows[index];
+        auto& r = members_.rows[index];
+        if (!r.texts.empty() || !host.conn) return r;
+        const auto& g = host.conn->guild();
+        const auto i = member_indices_[index];
+        if (i >= g.members.size() || g.roster_revision != member_inputs_.revision) return r;
+        // CGuildMgmtWnd::UpdateListMember @0x6842b0: last on in local time, zone for an online member
+        // (eqstr 3122 ANONYMOUS for an anonymous one), offline rows 0xc0c0c0.
+        const auto& m = g.members[i];
+        r.texts = {m.name, std::to_string(m.level), host.conn->guild_member_class(m.class_),
+                   g.rank_name(m.rank), m.alt ? "A" : "", last_on(m.last_on),
+                   game::guild_member_zone(m, host.conn->strings()), m.public_note, "", ""};
+        r.color = m.online() ? Rgb{1, 1, 1} : argb_to_rgb(0xffc0c0c0);
+        const auto mask = host.conn->server_ext().guild_member_classes(*host.conn, m.class_);
+        const auto class_id = mask ? static_cast<std::uint32_t>(std::countr_zero(mask) + 1) : m.class_;
+        if (const auto color = class_rgb(host, class_id))
+            r.cell_colors = {std::nullopt, std::nullopt, color};
+        return r;
+    }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
         ++generation_;
         if (!host.conn) return false;
@@ -383,6 +388,8 @@ public:
             if (row < 0 || row >= static_cast<int>(shown_.size())) return true;
             // The member is selected in all the lists; its public and personal notes go to the Notes page's inputs.
             selected_name_ = shown_[static_cast<std::size_t>(row)]->name;
+            refresh_members(host);
+            members_.selected = row;
             public_ = shown_[static_cast<std::size_t>(row)]->public_note;
             personal_ = personal_note(host, selected_name_);
             return true;
@@ -836,11 +843,47 @@ private:
         return n ? *n : std::string();
     }
 
+    // The Information page needs only counts. Keep indices, never pointers into the packet-owned roster,
+    // and leave the cell strings empty until ListRow, an export or an add-on reads them.
+    struct MemberInputs {
+        const net::GameConnection* conn = nullptr;
+        std::uint32_t guild = 0;
+        std::size_t size = 0;
+        std::uint64_t revision = 0, colors = 0, classes = 0, extensions = 0;
+        bool offline = false, alts = false;
+        bool operator==(const MemberInputs&) const = default;
+    } member_inputs_;
+    std::vector<std::size_t> member_indices_;
+    std::string roster_summary_;
+    void refresh_members(UiHost& host) {
+        const auto& g = host.conn->guild();
+        const MemberInputs inputs{host.conn, g.guild_id, g.members.size(), g.roster_revision,
+                                  host.class_colors.revision(), game::class_names_revision(),
+                                  host.conn->server_ext().lifecycle_revision(*host.conn), show_offline_, hide_alts_};
+        if (inputs == member_inputs_) return;
+        member_inputs_ = inputs;
+        member_indices_.clear();
+        members_ = make_list({{"Name", 100}, {"Lvl", 45}, {"Class", 60}, {"Rank", 45}, {"Alt", 15}, {"Last On", 80},
+                              {"Zone", 100}, {"Public Note", 120}, {"", 15}, {"", 10}});
+        std::size_t online = 0;
+        for (std::size_t i = 0; i < g.members.size(); ++i) {
+            const auto& m = g.members[i];
+            if (!show_member(m)) continue;
+            if (m.name == selected_name_) members_.selected = static_cast<int>(member_indices_.size());
+            member_indices_.push_back(i);
+            if (m.online()) ++online;
+        }
+        members_.rows.resize(member_indices_.size());
+        roster_summary_ = std::format("{},{},{}", member_indices_.size(), online, core::next_process_identity());
+    }
+    bool show_member(const game::GuildMemberInfo& m) const {
+        return (!m.alt || !hide_alts_) && (m.online() || show_offline_);
+    }
     // CleanAndRefillListWnd's filter: alts only without HideAlts, offline members only with ShowOffline.
     void rebuild_names(UiHost& host) {
         shown_.clear();
         for (const auto& m : host.conn->guild().members)
-            if ((!m.alt || !hide_alts_) && (m.online() || show_offline_)) shown_.push_back(&m);
+            if (show_member(m)) shown_.push_back(&m);
     }
     // A permission checkbox's state (RefreshRanksPage): permission 5, a rank below yours, and the permission yours.
     bool can_change(UiHost& host, std::int32_t rank, std::int32_t permission) const {
@@ -874,8 +917,14 @@ private:
     }
     const game::GuildMemberInfo* selected_member(UiHost& host) const {
         if (selected_name_.empty()) return nullptr;
-        for (const auto& m : host.conn->guild().members)
-            if (m.name == selected_name_) return &m;
+        const auto& members = host.conn->guild().members;
+        if (selected_index_ < members.size() && members[selected_index_].name == selected_name_)
+            return &members[selected_index_];
+        for (std::size_t i = 0; i < members.size(); ++i)
+            if (members[i].name == selected_name_) {
+                selected_index_ = i;
+                return &members[i];
+            }
         return nullptr;
     }
     static std::string last_on(std::uint32_t t) {
@@ -888,7 +937,7 @@ private:
     ui::UiIni* ini_ = nullptr;
     ListData members_, notes_, tribute_, ranks_, access_, permissions_, banner_kits_;
     std::uint64_t generation_ = 1; // the lists' generation (frame and changes); each list's when it was built
-    std::uint64_t members_built_ = 0, notes_built_ = 0, tribute_built_ = 0, ranks_built_ = 0, access_built_ = 0,
+    std::uint64_t notes_built_ = 0, tribute_built_ = 0, ranks_built_ = 0, access_built_ = 0,
                   permissions_built_ = 0, banners_built_ = 0;
     ComboData rank_combo_;
     ComboData banner_filter_{{"None - show all"}, 0};
@@ -906,6 +955,7 @@ private:
     bool show_offline_ = true, hide_alts_ = true, view_ranks_ = false;
     bool show_all_banners_ = false, active_banner_selected_ = false, banner_categories_loaded_ = false, banner_open_pending_ = false;
     std::string public_, personal_, selected_name_;
+    mutable std::size_t selected_index_ = 0;
     std::optional<std::string> motd_, url_, channel_; // what is being typed (none: the guild's)
 };
 
