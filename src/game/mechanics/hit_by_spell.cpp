@@ -745,8 +745,9 @@ std::uint8_t hit_by_spell(HitState& state, const Hit& hit, const Launch* launch,
                 q.stop_current_spell_cast();
                 break;
             }
-            case 379: { // shadow step: the farthest valid point along the heading, up to the distance
+            case 379: { // directional shadow step: each accepted step moves the origin of the next
                 q.record_position_sample(me_spawn(), 9);
+                if (state.shadow_step_limit && spell->base[index] > state.shadow_step_limit) break;
                 Spawn* s = me_spawn();
                 // 0x4403a6: from (x, y, z + 2), to (x, y, z - 200).
                 std::array<std::uint32_t, 3> from{Ops::q(s->y), Ops::q(s->x), 0};

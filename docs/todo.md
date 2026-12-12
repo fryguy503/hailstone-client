@@ -62,7 +62,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Live smoke scripts for combat and casting: spawn a mob, melee it, loot it; memorize, cast, buff and fade
   (`tests/live/combat.quest`, `spells.quest`; the `melee`, `memorize`, `cast`, `expect-buff`, `fade` and `click-off`
   steps of `tools/quest_probe.h`).
-- [ ] Shadow step (SPA 379): the zone collision `land_spell` needs ("Combat and spells").
+- [ ] Check directional shadow step (SPA 379) on moving platforms and near zone lines in live play ("Combat and spells").
 - [ ] The collision radius, too wide for doorways ("Movement").
 - [ ] Verify leave and follow-up requests in live play ("Adventures").
 - [ ] UCS reconnection and a wrong chat key ("Items and commerce").
@@ -216,10 +216,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Surplus is not carried to later buffs, as in RoF2. Tests: `tests/cure_counters_test.cpp`.
 - [x] **Single-type counters at zone-in and split cure messages.** Restore the profile total across matching lists and pair the fade with the landing across frames. Tests in `tests/game_connection_buff_test.cpp`.
 - [ ] **Mixed counter types and unpaired cures.** See "Combat, abilities and spells" in docs/unknowns.md.
-- [ ] **Shadow step (SPA 379) does nothing live.**
-  - `land_spell` has no zone collision: point_in_world, collide_sphere, collide_line, floor_height and is_valid_teleport are stubbed in src/game/hit_landing.cpp.
-  - The result has no position for the connection to apply.
-  - Needs collision in HitLandingContext, a port of IsValidTeleport and a teleport result applied with a position update.
+- [x] **Directional shadow step (SPA 379).** Zone collision, IsValidTeleport, floor snap and final position update.
+  - Tests in `tests/hit_by_spell_vectors_test.cpp` and `tests/feign_death_spell_test.cpp`. Check moving actors and zone boundaries live (docs/unknowns.md).
 - [x] **Spell Hit Modes: Normal, Abbreviated and Number Only** for direct damage, DoTs, heals and HoTs; full log lines and incoming-chat hooks kept (docs/mechanics.md "Spell hit modes"). Seen live 2026-11-18 with direct damage and heals; DoTs and HoTs not tried.
 - [x] **Personal and guild tribute.**
   - Received bonus items feed local stats/effects; they retire on deactivation, selection changes, opt-out and context changes.

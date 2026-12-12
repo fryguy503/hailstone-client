@@ -3,6 +3,7 @@
 #include "app/client_app_internal.h"
 
 #include "game/boats.h"
+#include "game/hit_landing.h"
 #include "game/passage_of_time.h"
 
 namespace hailstone::app::client_internal {
@@ -597,6 +598,19 @@ void ClientApp::update_player(float dt) {
     if (!conn_->has_line_of_sight()) {
         conn_->set_line_of_sight([this](const glm::vec3& a, const glm::vec3& b) {
             return world_line_of_sight(a, b);
+        });
+        conn_->set_shadow_step_world([this](game::ShadowStepWorld& world) {
+            if (!zone_ || !collision_ || zone_settling()) return;
+            world.mesh = &*collision_;
+            world.regions = &zone_->regions;
+            world.sweep_actors = [this](game::SphereSweep& sweep) {
+                if (world_objects_) {
+                    if (sweep.floor_only) world_objects_->sweep_floor_switches(sweep);
+                    else world_objects_->sweep_sphere(sweep);
+                }
+                if (!sweep.floor_only && animated_objects_) animated_objects_->sweep_sphere(sweep);
+                game::sweep_hulls(sweep, vehicles_, sweep.radius, conn_->standing_on());
+            };
         });
         // OP_RequestClientZoneChange: DoTeleportB on the player (a #goto in this zone moves without zoning).
         conn_->set_teleport_handler([this](const game::TeleportBArgs& a) { teleport_b(a, "zone change request"); });

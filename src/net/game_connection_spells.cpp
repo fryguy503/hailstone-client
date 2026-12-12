@@ -1746,6 +1746,17 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     ctx.emu_stacking = emu_stacking_;
     ctx.faded_counter_spas = faded_counter_spas_;
     if (new_zone_) ctx.zone_type = new_zone_->time_type;
+    game::ShadowStepWorld step;
+    if (shadow_world_ && in_zone_before_exit() && !zone_change_pending_ && !waiting_for_port_ &&
+        !server_motion_correction_ && !server_frozen_ && !pstatus_.dead) {
+        const auto* spell = spell_table_->get(a.spell_id);
+        if (spell && std::find(spell->effect.begin(), spell->effect.end(), 379) != spell->effect.end()) {
+            shadow_world_(step);
+            if (line_of_sight_) step.line_of_sight = line_of_sight_;
+            if (new_zone_) step.underworld = new_zone_->underworld;
+            ctx.shadow_world = &step;
+        }
+    }
     game::HitLandingResult r = game::land_spell(
         game::hit_record(a.source, a.level, a.instrument_mod, a.hit_heading, a.damage, a.unknown31, a.spell_id,
                          a.spell_level),
@@ -1779,6 +1790,7 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     }
     drunkenness_ = r.drunkenness;
     for (std::uint32_t kind : r.position_samples) record_position_sample(kind);
+    if (r.shadow_step) apply_server_position(*r.shadow_step, std::nullopt, false, true);
     landing_.velocity_change += r.velocity_change;
     if (r.heading_changed) landing_.heading = r.heading;
     if (r.feigned) {

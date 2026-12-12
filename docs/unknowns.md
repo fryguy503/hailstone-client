@@ -664,6 +664,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Now: a mounted player is not pushed (`GameConnection::report_successful_hit`); on foot the push applies.
   - Settle: the rider's per-frame physics while mounted in DoMainLoop, or a mounted player hit with force on a stock
     server under the original client.
+- **Directional shadow step around moving actors.** `player`
+  - Unknown: exact mode 2 sweep actor selection, boundary rounding and the final position report timing on live RoF2.
+  - Now: use Hailstone's zone mesh, switch and vehicle probes, animated obstacles and zone regions. Require a
+    floor and send the final position immediately. See [Directional shadow step](mechanics.md#directional-shadow-step).
+  - Settle: compare a cast on a moving platform and beside a zone line against the original's position updates.
 - **Mixed counter types and unpaired cures.** `player`
   - Unknown: how a single profile total should display across several positive counter types. A success without
     its opening OP_Action also gives no way to identify the cause of a fade from an earlier update.

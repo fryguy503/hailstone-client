@@ -1626,7 +1626,7 @@ void GameConnection::apply_server_heading(float heading) {
 }
 
 void GameConnection::apply_server_position(const glm::vec3& position, std::optional<float> heading,
-                                           bool settle_on_ground) {
+                                           bool settle_on_ground, bool report_to_zone) {
     if (!valid_server_position(position) || pstatus_.dead) return;
     auto me = world_.spawns.find(world_.player_id);
     if (me == world_.spawns.end()) return;
@@ -1645,6 +1645,9 @@ void GameConnection::apply_server_position(const glm::vec3& position, std::optio
     underworld_state_ = UnderworldState::Above;
     ++speed_stops_;
     ++turn_stops_;
+    // SPA 379 supplies its own final floor and the zone needs its position now. Once the correction is
+    // pending, send_position holds any further movement until the app has placed the body.
+    if (report_to_zone) send_position_now();
     if (!server_motion_correction_) server_motion_correction_.emplace();
     server_motion_correction_->position = position;
     if (heading) server_motion_correction_->heading = heading_;
