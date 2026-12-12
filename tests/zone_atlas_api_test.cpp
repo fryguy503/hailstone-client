@@ -14,6 +14,7 @@
 #include <zlib.h>
 
 #include "app/lua_ui.h"
+#include "app/lua_ui_map_io.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/file_writer.h"
@@ -51,7 +52,7 @@ std::string run(lua_State* L, const std::string& code) {
 }
 
 std::string links_file_text(const fs::path& p) {
-    core::file_writer().settle(p);
+    app::ScopedMapFilesForTest::current().settle(p);
     std::ifstream in(p, std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
@@ -125,6 +126,7 @@ net::AppPacket fixture_guide() {
 TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through hs.*") {
     mq_test::World world("hailstone_zone_atlas_test");
     test::ScratchDir scratch("zone_atlas_api_test");
+    app::ScopedMapFilesForTest map_files;
     // A two-page atlas in the game folder.
     const fs::path atlas = world.dir / "Atlas" / "Default";
     fs::create_directories(atlas);
@@ -192,7 +194,7 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
 
         SUBCASE("routes: the file, learned zone points, the server's list") {
             frame();
-            core::file_writer().read([] {}).get();
+            app::ScopedMapFilesForTest::current().read([] {}).get();
             frame(); // the file is published
             CHECK(run(L, "local s, n = hs.ZoneLinks() return tostring(s) .. ' ' .. n") == "false 2");
             CHECK(run(L, "return tostring(hs.ZoneRoute('qrg'))") == "nil"); // nothing leads from North Qeynos yet
@@ -222,7 +224,7 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
 
         SUBCASE("only the zones the server has: its list, else the account's expansions") {
             frame();
-            core::file_writer().read([] {}).get();
+            app::ScopedMapFilesForTest::current().read([] {}).get();
             frame();
             // No list, every expansion bit: nothing left out.
             CHECK(run(L, "local s, n, limit = hs.ZoneLinks() return tostring(limit)") == "nil");
@@ -252,17 +254,17 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
 
         SUBCASE("zone points learned during the file read are combined with the old links") {
             std::promise<void> release;
-            core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+            app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
             net::ZonePoint zp;
             zp.zone_id = static_cast<std::uint16_t>(hills);
             A::zone_points(*world.conn) = {zp};
             frame();
             A::zone_points(*world.conn).clear();
             release.set_value();
-            core::file_writer().read([] {}).get();
+            app::ScopedMapFilesForTest::current().read([] {}).get();
             frame();
             CHECK(run(L, "local r = hs.ZoneRoute('qrg') return #r") == "3");
-            core::file_writer().settle(host.server_dir / "zone_links.txt");
+            app::ScopedMapFilesForTest::current().settle(host.server_dir / "zone_links.txt");
         }
 
         SUBCASE("the exits, and the walk through one") {
@@ -302,6 +304,7 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
 
 TEST_CASE("Zone atlas: outstanding visits and server lists survive switching profiles and closing the UI") {
     test::ScratchDir scratch("map_profile_switch");
+    app::ScopedMapFilesForTest map_files;
     const auto first = scratch.path() / "one";
     const auto second = scratch.path() / "two";
     fs::create_directories(first);
@@ -319,7 +322,7 @@ TEST_CASE("Zone atlas: outstanding visits and server lists survive switching pro
     auto* ctx = ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     std::promise<void> release;
-    core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+    app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
     {
         app::UiHost host;
         host.in_game = host.ui_ready = true;
@@ -345,7 +348,7 @@ TEST_CASE("Zone atlas: outstanding visits and server lists survive switching pro
     }
     ImGui::DestroyContext(ctx);
     release.set_value();
-    core::file_writer().read([] {}).get();
+    app::ScopedMapFilesForTest::current().read([] {}).get();
     const auto a = links_file_text(first / "zone_links.txt");
     const auto b = links_file_text(second / "zone_links.txt");
     CHECK(a.find("l 7 8\n") != std::string::npos);
@@ -383,7 +386,7 @@ TEST_CASE("Zone atlas: a failed Find opens the map with all installed packs") {
         CHECK_FALSE(api.shown("MapViewWnd"));
         api.begin_frame();
         CHECK(api.shown("MapViewWnd"));
-        core::file_writer().read([] {}).get();
+        app::ScopedMapFilesForTest::current().read([] {}).get();
         api.begin_frame();
         CHECK(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));
     }

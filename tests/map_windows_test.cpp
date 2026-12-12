@@ -13,6 +13,7 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "app/lua_ui_map_io.h"
 #include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "ui/dev_screens.h"
@@ -44,7 +45,7 @@ std::string run(lua_State* L, const std::string& code) {
 
 // Let the reader finish work already queued, then publish its result on the next frame.
 void finish_reads(app::UiApi& api) {
-    core::file_writer().read([] {}).get();
+    app::ScopedMapFilesForTest::current().read([] {}).get();
     api.begin_frame();
 }
 
@@ -240,6 +241,7 @@ TEST_CASE("Map windows: the maps directory is listed with the map closed and kep
 TEST_CASE("Map windows: a delayed read publishes only the latest zone and a late box keeps those layers") {
     ImGuiContext* ctx = ImGui::CreateContext();
     test::ScratchDir scratch("map_delayed_zone");
+    app::ScopedMapFilesForTest map_files;
     const auto maps = scratch.path() / "maps";
     fs::create_directories(maps);
     std::ofstream(maps / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Old\n";
@@ -249,7 +251,7 @@ TEST_CASE("Map windows: a delayed read publishes only the latest zone and a late
         auto& api = lua.api;
         auto labels = [&] { return api.list_texts("MapViewWnd", "MVW_SearchList"); };
         std::promise<void> release;
-        core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+        app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
         api.begin_frame();
         CHECK_FALSE(api.shown("MapViewWnd"));
         lua("hs.ShowZoneMap('freporte')");
@@ -283,6 +285,7 @@ TEST_CASE("Map windows: a delayed read publishes only the latest zone and a late
 TEST_CASE("Map windows: a missing indexed layer keeps the rest read-only until reopening succeeds") {
     auto* ctx = ImGui::CreateContext();
     test::ScratchDir scratch("map_incomplete_read");
+    app::ScopedMapFilesForTest map_files;
     const auto assets = scratch.path() / "game";
     const auto extra = assets / "maps" / "qeynos_1.txt";
     fs::create_directories(extra.parent_path());
@@ -297,7 +300,7 @@ TEST_CASE("Map windows: a missing indexed layer keeps the rest read-only until r
         lua.host.chat = &chat;
         auto& api = lua.api;
         std::promise<void> release;
-        core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+        app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
         api.begin_frame();
         fs::rename(extra, assets / "held.txt");
         release.set_value();
@@ -315,7 +318,7 @@ TEST_CASE("Map windows: a missing indexed layer keeps the rest read-only until r
         finish_reads(api);
         CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Extra", "Base"});
         CHECK(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
-        core::file_writer().flush();
+        app::ScopedMapFilesForTest::current().flush();
         CHECK(slurp(scratch.path() / "character" / "maps" / "qeynos_1.txt").find("Extra") != std::string::npos);
     }
     ImGui::DestroyContext(ctx);
@@ -324,6 +327,7 @@ TEST_CASE("Map windows: a missing indexed layer keeps the rest read-only until r
 TEST_CASE("Map windows: switching packs preserves edits and retires a previous clear question") {
     ImGuiContext* ctx = ImGui::CreateContext();
     test::ScratchDir scratch("map_delayed_pack");
+    app::ScopedMapFilesForTest map_files;
     const auto maps = scratch.path() / "global";
     const auto user = scratch.path() / "character";
     fs::create_directories(maps / "pack");
@@ -345,7 +349,7 @@ TEST_CASE("Map windows: switching packs preserves edits and retires a previous c
         auto clear_old_map = std::move(lua.host.confirm->done);
         lua.host.confirm.reset();
         std::promise<void> release;
-        core::file_writer().post_read([gate = release.get_future().share()] { gate.wait(); });
+        app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
         REQUIRE(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));
         api.begin_frame();
         CHECK_FALSE(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
@@ -359,7 +363,7 @@ TEST_CASE("Map windows: switching packs preserves edits and retires a previous c
         finish_reads(api);
         CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
         CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Mine", "Original"});
-        core::file_writer().flush();
+        app::ScopedMapFilesForTest::current().flush();
     }
     ImGui::DestroyContext(ctx);
 }
@@ -367,6 +371,7 @@ TEST_CASE("Map windows: switching packs preserves edits and retires a previous c
 TEST_CASE("Map windows: a pack missing this zone falls back to the first queued Default save") {
     auto* ctx = ImGui::CreateContext();
     test::ScratchDir scratch("map_default_fallback");
+    app::ScopedMapFilesForTest map_files;
     const auto maps = scratch.path() / "global";
     const auto user = scratch.path() / "character";
     fs::create_directories(maps / "pack");
@@ -382,7 +387,7 @@ TEST_CASE("Map windows: a pack missing this zone falls back to the first queued 
         REQUIRE(api.click_child("MapToolbarWnd", "MTW_AddLabelButton"));
         REQUIRE(api.set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", "Mine"));
         REQUIRE(api.click_child("EditLabelWnd", "ELW_DoneButton"));
-        auto& writer = core::file_writer();
+        auto& writer = app::ScopedMapFilesForTest::current();
         std::promise<void> release;
         writer.post([gate = release.get_future().share()] { gate.wait(); });
         REQUIRE(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));

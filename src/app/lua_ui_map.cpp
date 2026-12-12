@@ -47,6 +47,7 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "app/lua_ui_map_io.h"
 #include "app/lua_ui_map_overlay.h"
 #include "app/lua_ui_windows.h"
 #include "app/map_pick.h"
@@ -168,7 +169,7 @@ std::optional<std::string> read_layer(const fs::path& path) {
 }
 
 // Called only by the reader. No ImGui or font access here.
-bool read_layers(const LayerRequest& request, game::MapView& out) {
+bool read_layers(core::FileWriter& writer, const LayerRequest& request, game::MapView& out) {
     const auto& roots = request.roots;
     const auto& zone = request.zone;
     const auto& skin = request.skin;
@@ -177,8 +178,8 @@ bool read_layers(const LayerRequest& request, game::MapView& out) {
         // find_map_files falls back to Default even when a pack is selected.
         for (int layer = 0; layer < 4; ++layer) {
             const auto name = game::map_layer_file_name(zone, layer);
-            if (!skin.empty()) core::file_writer().settle(roots.own / skin / name);
-            core::file_writer().settle(roots.own / name);
+            if (!skin.empty()) writer.settle(roots.own / skin / name);
+            writer.settle(roots.own / name);
         }
     }
     const auto files = game::find_map_files(roots.folders(), zone, skin);
@@ -270,6 +271,7 @@ struct MapLineBounds {
 };
 
 struct MapState {
+    core::FileWriter& files = ScopedMapFilesForTest::current();
     game::MapView view;
     std::optional<MapLineBounds> minimap_bounds;
     std::uint64_t minimap_line_revision = 0;
@@ -421,7 +423,7 @@ struct MapState {
         // Hailstone: saved on the file thread (core/file_writer.h), each file whole (a crash never leaves half a
         // layer), a layer that did not change not written again; a failure is logged there.
         for (int layer = 0; layer < 4; ++layer)
-            core::file_writer().replace(user_maps() / game::map_layer_file_name(zone, layer), view.layer_text(layer));
+            files.replace(user_maps() / game::map_layer_file_name(zone, layer), view.layer_text(layer));
         (void)h;
         return true;
     }
@@ -429,7 +431,7 @@ struct MapState {
     // CMapViewWnd_ScanMapFiles: refresh on demand. Keep the last complete list while the Options page is open.
     void scan_skins(const UiHost& h) {
         if (skin_scan.valid()) return;
-        skin_scan = core::file_writer().read([source = roots(h)] {
+        skin_scan = files.read([source = roots(h)] {
             SkinList dirs;
             dirs.maps = game::map_skins(source.folders());
             if (source.assets) {
@@ -502,12 +504,12 @@ struct MapState {
         // Only the current future can publish. The weak request skips work queued for a previous zone or pack,
         // even if the player has already come back to the same short name.
         request = std::make_shared<LayerRequest>(LayerRequest{roots(h), name, skin, current});
-        layers = core::file_writer().read([weak = std::weak_ptr(request), parsed = std::move(parsed),
-                                           previous = std::move(layers)]() mutable {
+        layers = files.read([&writer = files, weak = std::weak_ptr(request), parsed = std::move(parsed),
+                             previous = std::move(layers)]() mutable {
             previous = {}; // retire a completed but never displayed result off the frame thread as well
             parsed->clear();
             auto active = weak.lock();
-            const bool complete = active && read_layers(*active, *parsed);
+            const bool complete = active && read_layers(writer, *active, *parsed);
             return LayerResult{std::move(parsed), complete};
         });
     }
@@ -601,7 +603,7 @@ struct MapState {
         routes_zones = routes.zones().size();
         if (routes_dir.empty()) return;
         // On the file thread (core/file_writer.h), which logs a failure; unchanged links are not written.
-        core::file_writer().replace(routes_dir / "zone_links.txt", routes.serialize());
+        files.replace(routes_dir / "zone_links.txt", routes.serialize());
     }
     // Each frame: the server's folder read once, the zone points of each zone entered learned, the server's list
     // taken when it comes.
@@ -614,7 +616,8 @@ struct MapState {
             routes_serial = 0;
             routes_read = {};
             if (!routes_dir.empty())
-                routes_read = core::file_writer().read([file = routes_dir / "zone_links.txt"] {
+                routes_read = files.read([&writer = files, file = routes_dir / "zone_links.txt"] {
+                    writer.settle(file);
                     const auto text = read_text_file(file);
                     return text ? game::ZoneRoutes::parse(*text) : game::ZoneRoutes{};
                 });
@@ -657,10 +660,10 @@ struct MapState {
         if (routes_read.valid()) {
             // The reader runs in order, so the previous result is ready by the time this job runs. Queue the
             // save here even if a server switch or UI teardown discards our future. Exit drains reads before saves.
-            routes_read = core::file_writer().read([file = routes_dir / "zone_links.txt", previous = std::move(routes_read),
-                                                    merge = std::move(merge)]() mutable {
+            routes_read = files.read([&writer = files, file = routes_dir / "zone_links.txt",
+                                      previous = std::move(routes_read), merge = std::move(merge)]() mutable {
                 auto stored = previous.get();
-                if (merge(stored)) core::file_writer().replace(file, stored.serialize());
+                if (merge(stored)) writer.replace(file, stored.serialize());
                 return stored;
             });
         } else if (merge(routes)) {
