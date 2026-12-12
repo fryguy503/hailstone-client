@@ -142,6 +142,8 @@ public:
     void resize(std::uint32_t slots);
     // A new zone: every slot empty.
     void reset();
+    // Keep the cached cubes of unchanged lamps when moving an environmental fire.
+    void refresh_lamps(std::span<const assets::PointLight> lights, std::size_t first_changed);
 
     // This frame's moving lights into their slots: the carried light into its own, the brightest spells round
     // `camera` (as update scores the zone's) into theirs; each within kPointShadowRange and large enough to shadow.

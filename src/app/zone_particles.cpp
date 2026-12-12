@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <map>
 #include <tuple>
 
@@ -98,9 +97,8 @@ ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const s
 void ZoneParticles::restore(const Replacements& changes) {
     for (const auto& [key, change] : changes) {
         (void)key;
-        const double ms = std::clamp(std::round(change.seconds * 1000.0), change.seconds > 0.0 ? 1.0 : -1.0,
-                                     static_cast<double>(std::numeric_limits<std::int32_t>::max()));
-        update_named_emitter(change.name, change.position, static_cast<std::int32_t>(ms));
+        update_named_emitter(change.name, change.position, change.seconds < 0.0 ? -1 : 0,
+                             static_cast<float>(change.seconds));
     }
 }
 
@@ -118,7 +116,7 @@ std::vector<assets::ZoneFire> ZoneParticles::light_sources(const std::vector<ass
 }
 
 bool ZoneParticles::update_named_emitter(std::string_view name, const glm::vec3& position,
-                                         std::int32_t lifetime_ms) {
+                                         std::int32_t lifetime_ms, float remaining_seconds) {
     const auto& fixtures = zone_.particle_fixtures;
     const auto fixture = std::find_if(fixtures.begin(), fixtures.end(),
                                       [&](const auto& item) { return iequals(item.name, name); });
@@ -132,7 +130,7 @@ bool ZoneParticles::update_named_emitter(std::string_view name, const glm::vec3&
         for (int axis = 0; axis < 3; ++axis)
             if (position[axis] != 0.0f) transform[3][axis] = position[axis];
         const auto lifetime = lifetime_ms > 0 ? lifetime_ms : fixture->lifetime_ms;
-        if (particles_.add_fixture(fixture->definition, transform, key, lifetime, density_)) {
+        if (particles_.add_fixture(fixture->definition, transform, key, lifetime, density_, remaining_seconds)) {
             change.position = glm::vec3(transform[3]);
             const auto& e = particles_.emitters().back();
             change.seconds = e.persistent ? 0.0 : e.duration;

@@ -650,6 +650,31 @@ hailstone::assets::EmitterDefinition rising_flame(float lifetime, float accel) {
 
 } // namespace
 
+TEST_CASE("a timed zone fire retains its remaining EDD lifetime through a device reset") {
+    using namespace hailstone;
+    auto def = rising_flame(1.0f, 0.0f);
+    def.duration = -2.0f;
+    assets::Zone zone;
+    zone.particle_definitions = {{}, def};
+    zone.particle_fixtures = {{1, glm::mat4(1.0f), "Torch", 0}};
+    app::ZoneParticles first(zone);
+    CHECK(first.update_named_emitter("Torch", {}, 500));
+    CHECK_FALSE(first.update(1.25f, {}));
+    app::ZoneParticles restored(zone);
+    restored.restore(first.replacements());
+    CHECK_FALSE(restored.update(0.5f, {}));
+    CHECK(restored.update(0.3f, {}));
+    CHECK(restored.light_sources({}).empty());
+
+    game::ParticleSystem sim(zone.particle_definitions);
+    REQUIRE(sim.add_fixture(1, glm::mat4(1.0f), 1, 500, 0.0f, 0.75f));
+    sim.set_fixture_density(1.0f);
+    CHECK(sim.emitters().front().density == 1.0f);
+    CHECK(sim.emitters().front().duration == 0.75f);
+    sim.set_fixture_density(0.0f);
+    CHECK(sim.emitters().front().density == 0.0f);
+}
+
 TEST_CASE("named fires keep shared lamps, move, expire and survive a device rebuild") {
     using namespace hailstone;
     assets::Zone zone;

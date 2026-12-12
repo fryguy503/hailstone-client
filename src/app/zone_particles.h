@@ -61,7 +61,7 @@ public:
     // EnvironmentParticleDensity: what the clouds emit from now on scales with it (0 nothing).
     void set_density(float density) {
         density_ = density;
-        particles_.set_persistent_density(density);
+        particles_.set_fixture_density(density);
     }
     // Named replacements keep their particle sprites. Their light follows the measured flame.
     struct Replacement {
@@ -73,7 +73,8 @@ public:
     const Replacements& replacements() const { return replaced_; }
     void restore(const Replacements& changes);
     std::vector<assets::ZoneFire> light_sources(const std::vector<assets::ZoneFire>& meshes) const;
-    bool update_named_emitter(std::string_view name, const glm::vec3& position, std::int32_t lifetime_ms);
+    bool update_named_emitter(std::string_view name, const glm::vec3& position, std::int32_t lifetime_ms,
+                              float remaining_seconds = 0.0f);
     // The flame clouds as flames: where each stands and how big it burns.
     const std::vector<assets::ZoneFire>& fires() const { return fires_; }
 

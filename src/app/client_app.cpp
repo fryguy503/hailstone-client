@@ -675,11 +675,12 @@ int ClientApp::run() {
                 zone_fires_.clear();
                 for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
                     render::add_fire_sources(fire, zone_fires_);
-                zone_->lights.resize(authored_lights_);
-                assets::add_fire_lights(*zone_, zone_particles_->light_sources(meshes));
-                point_shadows_.reset();
-                if (!render::build_for_device(vk_, "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
-                    continue;
+                const auto lamps = zone_particles_->light_sources(meshes);
+                if (auto first = assets::refresh_fire_lights(*zone_, authored_lights_, lamps)) {
+                    point_shadows_.refresh_lamps(zone_->lights, *first);
+                    if (!render::build_for_device(vk_, "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
+                        continue;
+                }
                 fire_lights_dirty_ = false;
             }
         }

@@ -67,6 +67,8 @@ std::vector<ZoneFire> merge_fires(std::vector<ZoneFire> a, const std::vector<Zon
 // A light for each fire with none of the zone's lights within `reach` (EQG zones with flames and no lights: argath,
 // commonlands...), added to Zone::lights in its hue. Returns how many were added.
 std::size_t add_fire_lights(Zone& zone, const std::vector<ZoneFire>& fires, float reach = 30.0f);
+// Replace only the generated suffix. The first changed index, if any, invalidates its cached shadows.
+std::optional<std::size_t> refresh_fire_lights(Zone& zone, std::size_t authored, const std::vector<ZoneFire>& fires);
 
 // One line of <zone>_EnvironmentEmitters.txt: Name^EmitterDefIdx^X^Y^Z^[AlwaysVisible^]Lifespan, the position in
 // the zone's own frame.

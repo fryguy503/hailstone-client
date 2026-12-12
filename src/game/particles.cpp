@@ -240,7 +240,7 @@ std::int32_t ParticleSystem::create(const SpellEmitterRequest& r) {
 }
 
 bool ParticleSystem::add_fixture(std::size_t definition, const glm::mat4& node, std::uint32_t key,
-                                 std::int32_t lifetime_ms, float density) {
+                                 std::int32_t lifetime_ms, float density, float remaining_seconds) {
     if (definition < 1 || definition >= definitions_.size()) return false;
     const auto& d = definitions_[definition];
     Emitter e;
@@ -252,17 +252,19 @@ bool ParticleSystem::add_fixture(std::size_t definition, const glm::mat4& node, 
     // The owner scale getter: the first row's length.
     float s = glm::length(rot[0]);
     e.scale = std::isfinite(s) && s > 0.0f ? s : 1.0f;
-    e.duration = emitter_duration_seconds(d.duration, lifetime_ms > 0 ? lifetime_ms : kFixtureDurationMs);
+    // Restoring a timed fixture uses its time left, even if the EDD fixed its original duration.
+    e.duration = remaining_seconds > 0.0f ? remaining_seconds
+                                         : emitter_duration_seconds(d.duration, lifetime_ms > 0 ? lifetime_ms : kFixtureDurationMs);
     e.density = density;
     e.counts = emitter_counts(d, density, e.duration);
-    e.persistent = lifetime_ms <= 0;
+    e.persistent = lifetime_ms <= 0 && remaining_seconds <= 0.0f;
     emitters_.push_back(std::move(e));
     return true;
 }
 
-void ParticleSystem::set_persistent_density(float density) {
+void ParticleSystem::set_density(float density, bool include_timed) {
     for (auto& e : emitters_)
-        if (e.persistent && !e.still && e.density != density) {
+        if ((e.persistent || include_timed) && !e.still && e.density != density) {
             // The DLL's density acts when an emitter is made; one made again keeps its particles.
             e.density = density;
             e.counts = emitter_counts(definitions_[e.definition], density * e.shape_scale, e.duration);

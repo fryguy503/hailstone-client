@@ -104,6 +104,12 @@ void PointShadows::reset() {
     for (DynamicSlot& s : dynamic_) s = DynamicSlot{};
 }
 
+void PointShadows::refresh_lamps(std::span<const assets::PointLight> lights, std::size_t first_changed) {
+    keys_ = point_shadow_keys(lights);
+    for (Slot& s : slots_)
+        if (s.light >= 0 && static_cast<std::size_t>(s.light) >= first_changed) s = Slot{};
+}
+
 void PointShadows::set_dynamic(const DynamicShadowLights& lights, const glm::vec3& camera) {
     for (DynamicSlot& s : dynamic_) s = DynamicSlot{};
     auto take = [&](DynamicSlot& s, const game::LightSource& l) {

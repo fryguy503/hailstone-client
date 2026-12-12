@@ -209,6 +209,18 @@ TEST_CASE("merged fires: a non-finite or absurdly scaled flame is dropped, not s
     CHECK(add_fire_lights(zone, all) == 2); // the fire at 10 lights the one at 20
 }
 
+TEST_CASE("fire light refresh changes only the generated suffix and skips shared lamps") {
+    Zone zone;
+    zone.lights.push_back({{200, 0, 1}, {1, 1, 1}, 60});
+    const ZoneFire a{{0, 0, 0}}, b{{10, 0, 0}};
+    CHECK(refresh_fire_lights(zone, 1, {a, b}) == 1);
+    CHECK_FALSE(refresh_fire_lights(zone, 1, {a}));
+    CHECK(refresh_fire_lights(zone, 1, {b}) == 1);
+    CHECK(refresh_fire_lights(zone, 1, {}) == 1);
+    REQUIRE(zone.lights.size() == 1);
+    CHECK(zone.lights.front().position.x == 200.0f);
+}
+
 TEST_CASE("fire lights: only for flames with no light near") {
     Zone zone;
     zone.lights.push_back({{0, 0, 1}, {1, 1, 1}, 100.0f});

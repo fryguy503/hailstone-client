@@ -94,6 +94,19 @@ TEST_CASE("point caster lists include seams, guard bands and lights inside a cas
     CHECK(lists[2].empty());
 }
 
+TEST_CASE("moving a fire keeps earlier authored shadow cubes") {
+    std::vector<assets::PointLight> lights{light_at({0, 0, 10}, 60), light_at({100, 0, 10}, 60)};
+    PointShadows shadows(2);
+    const auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    shadows.mark_built(builds.front());
+    REQUIRE(shadows.slots()[builds.front()].light == 0);
+    lights.resize(1);
+    shadows.refresh_lamps(lights, 1);
+    CHECK(shadows.slots()[builds.front()].built);
+    CHECK(shadows.update(lights, {}, 0.016f).empty());
+}
+
 TEST_CASE("point shadows: the brightest lights near the camera get the slots, nearest built first") {
     std::vector<assets::PointLight> lights = {
         light_at({0, 0, 10}, 60),         // at the camera

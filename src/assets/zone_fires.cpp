@@ -227,6 +227,19 @@ std::vector<ZoneFire> merge_fires(std::vector<ZoneFire> a, const std::vector<Zon
     return out;
 }
 
+std::optional<std::size_t> refresh_fire_lights(Zone& zone, std::size_t authored, const std::vector<ZoneFire>& fires) {
+    authored = std::min(authored, zone.lights.size());
+    std::vector<PointLight> old(zone.lights.begin() + authored, zone.lights.end());
+    zone.lights.resize(authored);
+    add_fire_lights(zone, fires);
+    const auto same = [](const PointLight& a, const PointLight& b) {
+        return a.position == b.position && a.color == b.color && a.radius == b.radius;
+    };
+    const auto diff = std::mismatch(old.begin(), old.end(), zone.lights.begin() + authored, zone.lights.end(), same);
+    if (diff.first == old.end() && diff.second == zone.lights.end()) return std::nullopt;
+    return static_cast<std::size_t>(diff.second - zone.lights.begin());
+}
+
 std::size_t add_fire_lights(Zone& zone, const std::vector<ZoneFire>& fires, float reach) {
     FireGrid grid;
     for (std::uint32_t i = 0; i < zone.lights.size(); ++i) grid.add(zone.lights[i].position, i);
