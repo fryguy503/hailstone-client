@@ -1679,6 +1679,10 @@ The respawn window's Select waits for the packet's +8 delay and an available sel
 
 Completion waits for the living own spawn with its new ID before releasing movement.
 
+Hailstone allows three minutes from the first same-zone bind acknowledgement for that spawn.
+After that it returns to login with a respawn error. Other traffic and repeated acknowledgements
+do not extend the wait. A valid player record or a new zone ends it.
+
 - The old corpse stays. The new spawn's position, heading and fresh physics body replace the movement state; pending
   isometric click-to-move is cancelled.
 - Resurrection confirmations take input priority while the respawn window stays drawn.

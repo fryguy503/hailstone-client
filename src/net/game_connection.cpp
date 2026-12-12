@@ -231,7 +231,7 @@ void GameConnection::fail(std::string message) {
     spell_id_limit_ = game::kRof2StockMaxSpellId;
     respawn_.reset();
     clear_hover_rez();
-    respawn_spawn_pending_ = false;
+    respawn_spawn_deadline_ms_.reset();
     respawn_placement_.reset();
     discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz || c.id == kConfirmAccountSessionKick; });
     account_session_kick_.reset();
@@ -654,6 +654,11 @@ void GameConnection::update() {
         }
     }
 
+    // Drain the zone first so a living spawn already on the link can complete the respawn.
+    if (respawn_spawn_deadline_ms_ && in_zone_before_exit() && respawn_now_ms() >= *respawn_spawn_deadline_ms_) {
+        fail("Timed out waiting for your character to respawn. Please log in again.");
+        return;
+    }
     session_control_tick();
     rewards_.update(reward_now_ms());
     update_evolving_transfer();
@@ -1295,7 +1300,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         spell_book_open_ = false; // MoveToZone closes the book
         respawn_.reset();
         clear_hover_rez();
-        respawn_spawn_pending_ = false;
+        respawn_spawn_deadline_ms_.reset();
         respawn_placement_.reset();
         pstatus_.dead = false;
         pstatus_.max_mana = 0;
@@ -2565,11 +2570,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
         auto s = decode_spawn(p);
         if (!s) { log::debug("undecodable spawn ({} bytes)", p.data.size()); break; }
         // The old ID still belongs to our corpse. A stale living record for that ID cannot publish a respawn.
-        if (respawn_spawn_pending_ && s->spawn_id == world_.player_id && s->npc == 0 && s->name == character_)
+        if (respawn_spawn_deadline_ms_ && s->spawn_id == world_.player_id && s->npc == 0 && s->name == character_)
             break;
         apply_spawn(*s);
-        if ((!own_spawn_seen_ || respawn_spawn_pending_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
-            const bool respawning = respawn_spawn_pending_;
+        if ((!own_spawn_seen_ || respawn_spawn_deadline_ms_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
+            const bool respawning = respawn_spawn_deadline_ms_.has_value();
             world_.player_id = s->spawn_id;
             invis_state_ = s->invis;
             own_spawn_seen_ = true;
@@ -2586,7 +2591,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (respawning) {
                 // The corpse keeps the previous ID. Only this living, matching own spawn can release the
                 // same-zone respawn wait, and both network motion and the app's physics must use its placement.
-                respawn_spawn_pending_ = false;
+                respawn_spawn_deadline_ms_.reset();
                 world_.controlled_id = 0;
                 standing_on_ = controlled_boat_ = world_.driven_id = 0;
                 velocity_ = glm::vec3(0.0f);
@@ -3201,7 +3206,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         // Handle_OP_RezzRequest @0x4bead0: an offer for another character (+0x18, compared without case) is ignored.
         const auto offer = decode_rezz_request(p);
         if (!offer || !iequals(offer->your_name, character_)) break;
-        if (respawn_spawn_pending_ || (respawn_ && respawn_chosen_)) break;
+        if (respawn_spawn_deadline_ms_ || (respawn_ && respawn_chosen_)) break;
         clear_hover_rez();
         // A new server resurrection offer replaces the old one; queued dialogs must not answer superseded
         // corpse/spell data after the current offer has been accepted or the hover timeout has completed.
@@ -3792,7 +3797,7 @@ void GameConnection::leave_zone_dropped() {
 
 void GameConnection::start_zone_change(const ZoneChange& request) {
     vehicle_transfer_pending_ = false;
-    if (respawn_ || respawn_spawn_pending_) {
+    if (respawn_ || respawn_spawn_deadline_ms_) {
         clear_hover_rez();
         discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
     }
@@ -3864,7 +3869,7 @@ void GameConnection::disconnect() {
     reset_rewards();
     respawn_.reset();
     clear_hover_rez();
-    respawn_spawn_pending_ = false;
+    respawn_spawn_deadline_ms_.reset();
     respawn_placement_.reset();
     reset_tribute_donations();
     reset_tribute_bonuses();
@@ -4365,7 +4370,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
     case Op::ManaUpdate:
     case Op::EnduranceUpdate:
         if (auto u = decode_points_update(p); u && (u->spawn_id == me ||
-            (u->spawn_id == 0 && pstatus_.dead && (respawn_ || respawn_spawn_pending_)))) {
+            (u->spawn_id == 0 && pstatus_.dead && (respawn_ || respawn_spawn_deadline_ms_)))) {
             if (op == Op::ManaUpdate) {
                 pstatus_.mana = u->current;
                 pstatus_.max_mana = u->maximum;
@@ -4595,7 +4600,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
         // Handle_OP_RespawnWindow: CRespawnWnd filled and shown; Select waits for the delay.
         // A malformed packet must not discard a valid window or unlock a selection already sent. Once the server
         // acknowledged a same-zone respawn, only the new own spawn can complete it, not another window.
-        if (!respawn_spawn_pending_)
+        if (!respawn_spawn_deadline_ms_)
             if (auto window = decode_respawn_window(p)) {
                 const bool chosen = respawn_ && respawn_chosen_;
                 if (!respawn_) {

@@ -4170,7 +4170,7 @@ private:
     bool hover_rez_accepted_ = false;
     const RespawnOption* respawn_resurrection_option() const;
     void clear_hover_rez() { hover_rez_choice_.reset(); hover_rez_accepted_ = false; }
-    bool respawn_spawn_pending_ = false; // same-zone bind acknowledged; still waiting for our living OP_ZoneEntry
+    std::optional<std::int64_t> respawn_spawn_deadline_ms_; // same-zone bind acknowledged; still waiting for our living OP_ZoneEntry
     std::optional<RespawnPlacement> respawn_placement_;
     std::int64_t respawn_now_ms() const;
 

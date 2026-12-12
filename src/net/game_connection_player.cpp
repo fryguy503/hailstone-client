@@ -726,7 +726,7 @@ void GameConnection::answer_confirmation(bool yes) {
         if (!in_zone_before_exit()) return;
         if (c.id == kConfirmTranslocate) send_zone(answer_translocate(c.offer, yes));
         else if (c.id == kConfirmRezz) {
-            if (respawn_spawn_pending_ || (respawn_ && respawn_chosen_)) return;
+            if (respawn_spawn_deadline_ms_ || (respawn_ && respawn_chosen_)) return;
             clear_hover_rez();
             // ConfirmationDialog_HandleResponse @0x52d540 case 0x67 skips OP_RezzAnswer only for a yes while the
             // local player is a corpse and the offer's zone dword (+4, with the instance) is the current zone, and
