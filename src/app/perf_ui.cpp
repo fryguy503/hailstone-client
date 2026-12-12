@@ -707,6 +707,9 @@ void PerfUi::draw(const PerfInputs& in) {
                 in.actors->unposed, in.actors->draws, in.actors->cpu_ms);
             row("  models", "%zu uploaded, %zu textures (%zu missing)", in.actors->models, in.actors->textures,
                 in.actors->missing_textures);
+            const auto& lookups = in.actors->model_lookups;
+            row("  race models", "%zu queued, %zu worker (%.2f ms), %zu direct (%.2f ms) this zone",
+                lookups.pending, lookups.resolved, lookups.worker_ms, lookups.synchronous, lookups.synchronous_ms);
             row("  dressed", "%zu this frame (%.2f ms, upload %.2f ms), %zu waiting", in.actors->dressed,
                 in.actors->dress_ms, in.actors->upload_ms, in.actors->undressed);
         }

@@ -326,7 +326,7 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     spawns_.clear();
     looks_.clear();
     claims_.reset();
-    by_code_.clear();
+    pending_transforms_.clear();
     by_look_.clear();
     by_spawn_.clear();
     item_swaps_.clear();
@@ -722,6 +722,7 @@ void ActorRenderer::request_dress(std::uint32_t id, const std::shared_ptr<const 
 }
 
 void ActorRenderer::stop_dresser() {
+    model_queue_.stop();
     if (dresser_) dresser_->stop();
     dresser_.reset();
     ready_.clear();
@@ -840,7 +841,7 @@ void ActorRenderer::swap_held_items(game::Appearance& look,
         if (const auto it = swaps.find(look.material[slot]); it != swaps.end()) look.material[slot] = it->second;
 }
 
-ActorRenderer::ModelChoice ActorRenderer::choose_model(const game::Spawn& spawn) {
+std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game::Spawn& spawn, bool defer) {
     if (!by_spawn_.empty())
         if (const auto it = by_spawn_.find(spawn.id); it != by_spawn_.end()) return it->second;
     // An extension's model for the race, gender and texture (assets/actor_model_hooks.h: an M2 creature, or a new
@@ -857,35 +858,84 @@ ActorRenderer::ModelChoice ActorRenderer::choose_model(const game::Spawn& spawn)
                                        : std::string("the extension has no model; the game's"));
     }
     if (extra->second.model) return extra->second;
-    const std::string_view human = spawn.gender == 1 ? "HUF" : "HUM";
-    const auto* rm = game::find_race_model(spawn.race, spawn.gender);
-    std::string code(rm ? rm->code : human);
-    // A live asset folder renamed many models (Kael's frost giants are FSG there, GAM in RoF2): when the
-    // client's code has no model, the live racedata.txt's codes for the race are tried, the spawn's gender first
-    // (race 233's male GSM has no model in live; its GSN, for both genders, has).
-    if (height_tables_ && !by_code_.contains(code) && !library_->has_model(code)) {
-        for (int g : {static_cast<int>(spawn.gender), 2, 0, 1}) {
-            std::string_view live = height_tables_->racedata_code(spawn.race, static_cast<std::uint8_t>(g));
-            if (!live.empty() && library_->has_model(live)) {
-                code = live;
-                break;
+    return model_queue_.lookup(library_, height_tables_, spawn.race, spawn.gender, defer);
+}
+
+void ActorRenderer::poll_models(const std::shared_ptr<const game::HeightTables>& tables) {
+    height_tables_ = tables;
+    model_queue_.poll();
+}
+
+std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
+    const std::shared_ptr<const assets::CharacterLibrary>& library,
+    const std::shared_ptr<const game::HeightTables>& tables, std::uint16_t race, std::uint8_t gender, bool defer) {
+    const std::uint32_t key = (std::uint32_t{race} << 8) | gender;
+    if (auto it = choices_.find(key); it != choices_.end()) return it->second;
+    if (defer && jobs_ && jobs_->pending(key)) return std::nullopt;
+    auto build = [library, tables, race, gender] {
+        const auto start = std::chrono::steady_clock::now();
+        const std::string_view human = gender == 1 ? "HUF" : "HUM";
+        const auto* rm = game::find_race_model(race, gender);
+        std::string code(rm ? rm->code : human);
+        // A live asset folder renamed many models (Kael's frost giants are FSG there, GAM in RoF2): when the
+        // client's code has no model, the live racedata.txt's codes for the race are tried, the spawn's gender first
+        // (race 233's male GSM has no model in live; its GSN, for both genders, has).
+        if (tables && !library->has_model(code)) {
+            for (int g : {static_cast<int>(gender), 2, 0, 1}) {
+                std::string_view live = tables->racedata_code(race, static_cast<std::uint8_t>(g));
+                if (!live.empty() && library->has_model(live)) {
+                    code = live;
+                    break;
+                }
             }
         }
+        Choice c;
+        c.model = library->model(code);
+        c.actor = c.model || library->has_model(code);
+        if (!c.actor) {
+            c.human_fallback = true;
+            c.model = library->model(human);
+            c.actor = c.model != nullptr;
+        }
+        log::debug("race {} gender {}: model {} {}", race, gender, code,
+                   c.human_fallback ? (c.model ? "not loaded, drawn as " + std::string(human) : std::string("not loaded"))
+                                    : (c.model ? "loaded" : "has nothing to draw"));
+        using Ms = std::chrono::duration<double, std::milli>;
+        return Result{std::move(c), Ms(std::chrono::steady_clock::now() - start).count()};
+    };
+    if (defer) {
+        if (!jobs_) jobs_ = std::make_unique<core::LatestJobs<std::uint32_t, Result>>();
+        jobs_->submit(key, std::move(build));
+        return std::nullopt;
     }
-    if (auto it = by_code_.find(code); it != by_code_.end()) return it->second;
-    ModelChoice c;
-    c.model = library_->model(code);
-    c.actor = c.model || library_->has_model(code);
-    if (!c.actor) {
-        c.human_fallback = true;
-        c.model = library_->model(human);
-        c.actor = c.model != nullptr;
+    // An immediate request may overtake a queued one. The library serializes builds and caches the result.
+    if (jobs_) jobs_->cancel(key);
+    auto result = build();
+    ++stats_.synchronous;
+    stats_.synchronous_ms += result.ms;
+    choices_.emplace(key, result.choice);
+    return result.choice;
+}
+
+void ActorModelQueue::poll() {
+    if (!jobs_) return;
+    for (auto& [key, result] : jobs_->take()) {
+        ++stats_.resolved;
+        stats_.worker_ms += result.ms;
+        choices_.emplace(key, std::move(result.choice));
     }
-    log::debug("race {} gender {}: model {} {}", spawn.race, spawn.gender, code,
-               c.human_fallback ? (c.model ? "not loaded, drawn as " + std::string(human) : std::string("not loaded"))
-                                : (c.model ? "loaded" : "has nothing to draw"));
-    by_code_.emplace(code, c);
-    return c;
+}
+
+ActorModelQueue::Stats ActorModelQueue::stats() const {
+    Stats out = stats_;
+    if (jobs_) out.pending = jobs_->pending_count();
+    return out;
+}
+
+void ActorModelQueue::stop() {
+    jobs_.reset(); // discard queued work and join before the library changes
+    choices_.clear();
+    stats_ = {};
 }
 
 void ActorRenderer::pose_bones(const ActorDraw& a, std::vector<assets::BonePose>& local,
@@ -1119,6 +1169,10 @@ bool ActorRenderer::drawn_transform(std::uint32_t id, glm::mat4& world) const {
 bool ActorRenderer::current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const {
     return render_attempt_transform(last_draws_, undrawn_transforms_, current_render_frame_, vk_.frames_begun(), id,
                                     frame, world);
+}
+
+bool ActorRenderer::pending_render_transform(std::uint32_t id, std::uint64_t frame) const {
+    return frame && frame == current_render_frame_ && frame == vk_.frames_begun() && pending_transforms_.contains(id);
 }
 
 bool ActorRenderer::render_attempt_transform(const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
@@ -1720,6 +1774,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     drawn_.clear();
     last_draws_.clear();
     undrawn_transforms_.clear();
+    pending_transforms_.clear();
     current_render_frame_ = vk_.frames_begun();
     last_spawn_poses_.clear();
     empty_ids_.clear();
@@ -1751,12 +1806,14 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     spawn_order_.insert(spawn_order_.end(), rider_order_.begin(), rider_order_.end());
     for (const auto* entry : spawn_order_) {
         const auto& [id, s] = *entry;
-        auto actor = choose_model(s);
+        // Request even a hidden or clipped actor: its geometry can still be queried for this frame.
+        const auto model_choice = request_model(s);
+        if (!model_choice) pending_transforms_.insert(id);
         // Visible models already have their final pose in last_draws_. Keep a separate pose only
         // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
         const auto remember_undrawn = [&] {
             glm::mat4 kept;
-            if (undrawn_transform(s, actor.model.get(), last_draws_, world.height_tables.get(), kept))
+            if (model_choice && undrawn_transform(s, model_choice->model.get(), last_draws_, world.height_tables.get(), kept))
                 undrawn_transforms_[id] = kept;
         };
         // A spawn hidden on purpose (the player in first person, a market-hidden one) keeps its state, and so the
@@ -1781,6 +1838,15 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         }
         const bool previewing = preview && preview->id == id;
         const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
+        if (!model_choice) {
+            // A pending model is neither a missing actor (box) nor an empty one. Only in-range spawns
+            // keep the loading screen waiting, just as for appearances.
+            empty_ids_.push_back(id);
+            if (game::spawn_draw(true, true, glm::distance(pos, camera_pos), actor_clip_) == game::SpawnDraw::Model)
+                ++stats_.undressed;
+            continue;
+        }
+        const auto& actor = *model_choice;
         // The camera's actor clip (game::actor_clip_distance): a spawn past it is not drawn, and is not handed to
         // the placeholder boxes either.
         const game::SpawnDraw what =
@@ -2112,6 +2178,8 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         return true;
     });
     evict_idle_looks();
+    model_queue_.poll(); // also serves draw_spawns callers without a world update
+    stats_.model_lookups = model_queue_.stats();
     prepare(frame, spawn_draws_, upload, defer_lighting);
     spawn_draws_.clear();
     if (stats_.dressed)

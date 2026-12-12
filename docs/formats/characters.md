@@ -723,9 +723,24 @@ positive Number), so a forged file in a server's asset folder cannot make it fil
 
 #### Building appearances off the main thread
 
+In the world, the first request for a race and gender queues its model on a worker (`ActorModelQueue`). World
+updates, rendering, picking and nameplates share the answer. Until it arrives the world retries actor creation
+without committing a Human fallback or a height change. The renderer skips the model and placeholder box. A
+visible spawn waiting on its model counts towards zone settling. Hidden and clipped spawns also request models
+so their poses remain available to geometry queries once ready. The renderer joins the worker before handing
+meshes to the next zone.
+
+Extension model hooks still run on the client thread. Callers needing an immediate answer (including mount
+linking, animation lengths and explicit previews) can resolve a model there. The performance window's **race
+models** row counts pending lookups, completed worker lookups and direct lookups, with separate cumulative
+times for the latter two since the renderer was created. A lookup can hit the library cache. Its elapsed time
+includes any wait for that library and is separate from the frame's appearance and upload times.
+
 Appearances are cached per model and appearance key in the library (geometry) and per mesh on the GPU. The
-library's cache keeps what an actor still wears: once it holds 512 looks, the meshes only it holds are dropped (and
-dressed again if asked for), and the next sweep waits until it holds twice what was left. A new one is
+zone and shared caches sweep together when either grows past 512 looks. A mesh held only by those two caches
+can be dropped from both and dressed again later. Actors, pending uploads and other users keep their meshes.
+The next sweep waits until the larger cache exceeds 512 or twice its retained count, whichever is greater.
+A new appearance is
 built on the renderer's worker thread (`core::LatestJobs`: the dress, vertices, textures decoded, Luclin layers
 composited, mips), and applied on the main thread in `prepare_spawns` within a frame budget (`set_build_budget_ms`:
 4 ms in the open, 100 ms behind the loading screen; the first of a frame is always applied).

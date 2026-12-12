@@ -78,7 +78,7 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
     std::optional<float> body_top;
     std::optional<glm::vec3> seat;
     if (actor_renderer_) {
-        if (auto model = actor_renderer_->model_for(spawn); model && model->bounds_max.z > model->bounds_min.z)
+        if (auto model = actor_renderer_->ready_model(spawn); model && model->bounds_max.z > model->bounds_min.z)
             body_top = model->bounds_max.z * spawn.heights.model_scale +
                        render::ActorRenderer::model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
         if (glm::vec3 seated; actor_renderer_->drawn_rider_top(spawn.id, seated)) seat = seated;
@@ -677,7 +677,7 @@ void ClientApp::update_ui_host() {
     h.char_library = actor_renderer_ ? &actor_renderer_->library() : nullptr;
     h.player_model.reset();
     if (actor_renderer_ && h.in_game)
-        if (const game::Spawn* me = conn_->world().player()) h.player_model = actor_renderer_->model_for(*me);
+        if (const game::Spawn* me = conn_->world().player()) h.player_model = actor_renderer_->ready_model(*me);
     h.hot_buttons = actions_ui_ ? &actions_ui_->hot_buttons() : nullptr;
     h.actions = actions_ui_.get();
     h.layout_setting = [this](std::string_view key) { return lua_ui_ ? lua_ui_->setting(key) : std::string(); };
