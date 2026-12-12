@@ -118,6 +118,17 @@ float lawn_patch_side(std::uint32_t patch_stride, float d) {
     return side * assets::kLawnCell;
 }
 
+Box lawn_patch_bounds(const assets::FloraInstance& patch, float side, float width) {
+    // lawn.vert spreads roots over the square on the ground's plane. A blade grows to 110% of its
+    // height and bends by at most that far. Allow its full width at the widest random scale and a
+    // little slack for rounding at the edge of the view. Neither distance fade can enlarge a blade.
+    const float height = 1.1f * patch.height;
+    const float xy = 0.5f * side + height + 1.2f * width * (side / assets::kLawnCell) + 0.1f;
+    const float z = 0.5f * side * (std::abs(patch.slope.x) + std::abs(patch.slope.y)) + height + 0.1f;
+    const glm::vec3 extent(xy, xy, z);
+    return {patch.position - extent, patch.position + extent};
+}
+
 std::uint32_t lawn_stride(float d) {
     if (!(d > kFloraReach)) return 1;
     return d > kFloraReach * 2.0f ? 4 : 2;
@@ -280,6 +291,13 @@ FloraRenderer::~FloraRenderer() {
     for (auto& b : instances_) b.destroy(vk_.allocator());
 }
 
+void FloraRenderer::set_distant(bool show) {
+    if (distant_ == show) return;
+    distant_ = show;
+    if (const auto& grower = zone_.flora.grower)
+        growth_.regrow([&](std::uint32_t tile) { return grower->has_land(tile); });
+}
+
 void FloraRenderer::grow_tiles(const glm::vec3& camera) {
     const auto& flora = zone_.flora;
     // Let go of the tiles well out of reach (a tile's width past it), so the memory follows the reach.
@@ -298,14 +316,16 @@ void FloraRenderer::grow_tiles(const glm::vec3& camera) {
         const glm::vec2 lo = flora.tiles[tile].min, hi = lo + glm::vec2(flora.tile_size);
         CoverTest extra = cover_ ? cover_(lo - assets::kFloraCoverMargin, hi + assets::kFloraCoverMargin)
                                  : CoverTest{};
-        return [grower = flora.grower, tile, extra = std::move(extra)] { return grow_tile(*grower, tile, extra); };
+        return [grower = flora.grower, tile, extra = std::move(extra), distant = distant_] {
+            return grow_tile(*grower, tile, extra, distant);
+        };
     });
 }
 
 FloraRenderer::Grown FloraRenderer::grow_tile(const assets::ZoneFloraGrower& grower, std::uint32_t t,
-                                              const CoverTest& extra) {
+                                              const CoverTest& extra, bool distant) {
     Grown g;
-    grower.grow(t, g.plants, nullptr, extra);
+    grower.grow(t, g.plants, nullptr, extra, distant);
     // The lawn first, by the coarsest stride that keeps each patch; the order within each part kept.
     auto lawn_at = [](std::uint32_t at_least) {
         return [at_least](const assets::FloraInstance& p) {
@@ -347,6 +367,8 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
     std::uint32_t count = 0;
     const float reach = reach_;
     const float reach2 = reach * reach;
+    const Frustum frustum = frustum_from(view_proj);
+    const float widest_blade = lawn_blade_width(kLawnMid, density_);
     // The tiles within reach of the camera (in the plane), nearest first, so the plants near the camera are never the
     // ones kMaxPlants leaves out.
     near_tiles_.clear();
@@ -395,8 +417,9 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
                 const float thin = lawn_patch_fade(own, dist);
                 if (thin <= 0.0f) continue;
                 const float side = lawn_patch_side(own, dist) * (p.width / assets::kLawnCell);
-                glm::vec4 clip = view_proj * glm::vec4(p.position + glm::vec3(0.0f, 0.0f, p.height * 0.5f), 1.0f);
-                if (clip.w < -side) continue;
+                // Grow tiles in all directions for camera turns. Only visible patches need the draw's
+                // instance budget and up to 735 vertices each at the default density.
+                if (!box_in_frustum(frustum, lawn_patch_bounds(p, side, widest_blade))) continue;
                 float fade = std::clamp((reach - dist) / (reach * 0.2f), 0.0f, 1.0f);
                 if (fade <= 0.0f) continue;
                 GpuPlant g;

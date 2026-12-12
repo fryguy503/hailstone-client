@@ -388,6 +388,7 @@ struct ZoneFloraGrower::Data {
     std::vector<std::string> textures;
     std::vector<Ground> grounds; // by texture
     std::vector<Tri> tris;
+    std::size_t zone_pieces = 0; // the land's pieces follow the zone's, in the bins too
     std::vector<glm::vec2> tiles;
     std::vector<std::uint32_t> tile_start, tile_tris; // tile t's triangles: tile_tris[tile_start[t] .. tile_start[t+1])
     ZoneRegions regions;
@@ -728,6 +729,9 @@ ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
             }
         }
     }
+    // Only extend an existing lawn. A zone with no eligible ground stays bare.
+    if (d.tris.empty()) return;
+    d.zone_pieces = d.tris.size();
     // The extra ground (the land near the zone's edge), as the zone's own of its texture; seeded as a mesh past the
     // zone's last.
     if (extra && !extra->empty())
@@ -752,8 +756,6 @@ ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
                 add_split(d.tris, t, 0);
             }
         }
-    if (d.tris.empty()) return;
-
     // Binned by the tiles their bounds touch (a plant belongs to the tile its foot is in). The pieces' corners are
     // within kMaxFloraCoord, so the tile numbers fit an int32.
     // The split bounds a piece's area, not its extent: a long sliver (a damaged mesh's, kMaxFloraCoord long) would
@@ -791,6 +793,11 @@ ZoneFloraGrower::~ZoneFloraGrower() = default;
 const std::vector<eqg::FloraDefinition>& ZoneFloraGrower::definitions() const { return d_->definitions; }
 const std::vector<glm::vec2>& ZoneFloraGrower::tiles() const { return d_->tiles; }
 std::size_t ZoneFloraGrower::triangles() const { return d_->tris.size(); }
+
+bool ZoneFloraGrower::has_land(std::size_t tile) const {
+    // Bins are nonempty, in piece order. Only the last one need be checked.
+    return tile < d_->tiles.size() && d_->tile_tris[d_->tile_start[tile + 1] - 1] >= d_->zone_pieces;
+}
 
 namespace {
 
@@ -967,11 +974,12 @@ float lawn_edge_cover(float squares, glm::vec2 p) {
 namespace {
 
 void grow_tile(const ZoneFloraGrower::Data& d, std::size_t tile, std::vector<FloraInstance>& out,
-               std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra) {
+               std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra, bool with_land) {
     if (tile >= d.tiles.size()) return;
     const glm::vec2 lo = d.tiles[tile], hi = lo + glm::vec2(kZoneFloraTile);
     const std::size_t first = out.size();
     for (std::uint32_t k = d.tile_start[tile]; k < d.tile_start[tile + 1]; ++k) {
+        if (!with_land && d.tile_tris[k] >= d.zone_pieces) break;
         const ZoneFloraGrower::Piece& t = d.tris[d.tile_tris[k]];
         const auto& ground = d.rules.ground[t.rule];
         const ZoneFloraGrower::Data::Pick& pick = d.picks[t.rule];
@@ -1087,9 +1095,10 @@ void soften_lawn_edges(std::vector<FloraInstance>& out, std::size_t first, glm::
 } // namespace
 
 void ZoneFloraGrower::grow(std::size_t tile, std::vector<FloraInstance>& out,
-                           std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra) const {
+                           std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra,
+                           bool with_land) const {
     const std::size_t first = out.size();
-    grow_tile(*d_, tile, out, by_texture, extra);
+    grow_tile(*d_, tile, out, by_texture, extra, with_land);
     if (tile < d_->tiles.size())
         soften_lawn_edges(out, first, d_->tiles[tile], d_->tiles[tile] + glm::vec2(kZoneFloraTile));
 }
@@ -1205,13 +1214,6 @@ std::optional<FloraDonor> open_flora_donor(const GameDir& game, std::string_view
     }
     out.definitions = eqg::parse_radial_flora(*rfd);
     return out;
-}
-
-bool add_zone_flora_ground(const GameDir& game, Zone& zone, const std::filesystem::path& rules_dir, bool outdoor,
-                           const FloraExtraGround& extra) {
-    if (!zone.flora.grower || extra.empty()) return false;
-    zone.flora = ZoneFlora{};
-    return add_zone_flora(game, zone, rules_dir, outdoor, &extra) > 0;
 }
 
 std::size_t add_zone_flora(const GameDir& game, Zone& zone, const std::filesystem::path& rules_dir, bool outdoor,

@@ -1101,10 +1101,6 @@ int main(int argc, char** argv) {
                 log::info("smoothed ground: {} triangles drawn as {}, {} curved edges, at most {:.2f} units off",
                           r.ground_triangles, r.triangles, r.curved_edges, r.max_offset);
             }
-            if (!opts.no_grass) {
-                const int tt = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as the fog below
-                assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5);
-            }
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
             log::info("loaded {}: {} terrain meshes, {} objects, {} placements, {} lights in {} ms; bounds {:.0f} {:.0f} "
                       "{:.0f} to {:.0f} {:.0f} {:.0f}",
@@ -1144,14 +1140,6 @@ int main(int argc, char** argv) {
 
         std::unique_ptr<render::FloraRenderer> flora_renderer;
         std::uint32_t flora_drawn = 0;
-        if (zone && opts.modern && !opts.no_grass && !zone->flora.empty())
-            flora_renderer = std::make_unique<render::FloraRenderer>(vk, *zone, shader_dir);
-        if (flora_renderer) flora_renderer->set_reach(opts.flora_distance);
-        if (flora_renderer) flora_renderer->set_density(opts.grass_density / 100.0f);
-        if (flora_renderer && opts.flora_push) {
-            const glm::vec4 push(*opts.flora_push, 6.0f);
-            flora_renderer->set_pushers(std::span<const glm::vec4>(&push, 1));
-        }
         std::unique_ptr<render::ZoneRenderer> zone_renderer;
         std::shared_ptr<const render::HorizonBuild> zone_fog_build; // the land its fog field was made from
         render::ZoneFogField zone_fog_field;                        // that field
@@ -1170,6 +1158,21 @@ int main(int argc, char** argv) {
             zone_renderer->set_hide_flames(opts.modern);
             zone_renderer->set_lod_scale(opts.tree_detail);
             zone_renderer->set_relief(!opts.no_relief);
+            if (opts.modern && !opts.no_grass) {
+                const int tt = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as the fog below
+                const auto& land = zone_renderer->horizon_build();
+                assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5,
+                                       land ? &land->lawn : nullptr);
+                if (!zone->flora.empty()) {
+                    flora_renderer = std::make_unique<render::FloraRenderer>(vk, *zone, shader_dir);
+                    flora_renderer->set_reach(opts.flora_distance);
+                    flora_renderer->set_density(opts.grass_density / 100.0f);
+                    if (opts.flora_push) {
+                        const glm::vec4 push(*opts.flora_push, 6.0f);
+                        flora_renderer->set_pushers(std::span<const glm::vec4>(&push, 1));
+                    }
+                }
+            }
             const auto& s = zone_renderer->stats();
             log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                       s.draws, s.chunks, s.textures, s.missing_textures);
@@ -1726,12 +1729,6 @@ int main(int argc, char** argv) {
                                   field.floor_lo + field.floor_range, field.distance_at(glm::vec2(camera.position)),
                                   field.floor_at(glm::vec2(camera.position)));
                     vk.set_zone_fog_field(field);
-                    if (zone_fog_build && !zone_fog_build->lawn.empty() &&
-                        assets::add_zone_flora_ground(zone_fx_game, *zone, platform::flora_dir(), outdoor,
-                                                      {zone_fog_build->lawn, zone_fog_build->ground.frames.front(),
-                                                       zone_fog_build->ground.density}) &&
-                        flora_renderer)
-                        flora_renderer->restart();
                 }
                 if (zone_fog) vk.set_zone_fog(*zone_fog);
                 const render::Daylight day = render::daylight(sky_hour, outdoor, moon_phase, blood_moon);
@@ -1762,8 +1759,10 @@ int main(int argc, char** argv) {
                 const bool background_first = !opts.modern || zone_renderer->opaque_blends_background();
                 if (background_first) draw_background();
                 // The land round an outdoor zone, under an open sky or none (not the planes' painted skies).
-                zone_renderer->set_distant(opts.modern && outdoor && !opts.no_horizon &&
-                                           (!sky_renderer || sky_renderer->has_atmosphere()));
+                const bool distant = opts.modern && outdoor && !opts.no_horizon &&
+                                     (!sky_renderer || sky_renderer->has_atmosphere());
+                zone_renderer->set_distant(distant);
+                if (flora_renderer) flora_renderer->set_distant(distant);
                 if (opts.modern) {
                     // The water reads the opaque world (VkContext::begin_translucent).
                     vk.gpu_mark(*f, "sky");

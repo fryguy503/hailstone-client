@@ -67,16 +67,6 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             log::info("smoothed ground: {} triangles drawn as {}, {} curved edges, at most {:.2f} units off",
                       r.ground_triangles, r.triangles, r.curved_edges, r.max_offset);
         }
-        // Hailstone's own flora for a zone without any (assets/zone_flora.h, display.zone_flora).
-        if (config_.get_bool("display.zone_flora", true)) {
-            // flora/default.txt only where the server calls the zone outdoor (OP_NewZone's time type 1, 2 or 5), so
-            // a dungeon's mossy floor stays bare.
-            bool outdoor = false;
-            if (conn_)
-                if (const auto& z = conn_->zone_info()) outdoor = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
-            assets::add_zone_flora(game_, *zone_, platform::flora_dir(), outdoor);
-        }
-        mark("flora");
         if (!render::build_for_device(vk_, "ZoneParticles", [&] {
                 zone_particles_ = std::make_unique<ZoneParticles>(vk_, game_, shader_dir_, *zone_);
             })) return;
@@ -170,16 +160,6 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             world_decal_renderer_.reset();
             log::warn("world decal rendering unavailable in {}: {}", short_name, e.what());
         }
-        flora_renderer_.reset();
-        if (!zone_->flora.empty() && !render::build_for_device(vk_, "FloraRenderer", [&] {
-                flora_renderer_ = std::make_unique<render::FloraRenderer>(vk_, *zone_, shader_dir_);
-            })) return;
-        // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
-        flora_campfires_.clear();
-        if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
-        if (flora_renderer_)
-            flora_renderer_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
-        mark("flora renderer");
         point_shadows_.reset();
         if (spell_particles_) spell_particles_->clear();
         // /debug_m2_spell_change's tried blocks, list and /debug_m2_spell_play's landings last until the zone changes.
@@ -216,6 +196,28 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         ambient_probe_ = std::move(*built_probe);
         mark("ambient probe");
         probe_blend_.reset();
+        // The workers have finished reading the zone. Bin its ground and the land built by the renderer
+        // together, so the first frame needn't read the rules and donors and set up the whole zone again.
+        if (config_.get_bool("display.zone_flora", true)) {
+            // flora/default.txt only where the server calls the zone outdoor (OP_NewZone's time type 1, 2 or 5), so
+            // a dungeon's mossy floor stays bare.
+            bool outdoor = false;
+            if (conn_)
+                if (const auto& z = conn_->zone_info()) outdoor = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
+            const auto& land = zone_renderer_->horizon_build();
+            assets::add_zone_flora(game_, *zone_, platform::flora_dir(), outdoor, land ? &land->lawn : nullptr);
+        }
+        mark("flora");
+        flora_renderer_.reset();
+        if (!zone_->flora.empty() && !render::build_for_device(vk_, "FloraRenderer", [&] {
+                flora_renderer_ = std::make_unique<render::FloraRenderer>(vk_, *zone_, shader_dir_);
+            })) return;
+        // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
+        flora_campfires_.clear();
+        if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
+        if (flora_renderer_)
+            flora_renderer_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
+        mark("flora renderer");
         // Zone-line boxes under the terrain (a client addition, game/zone_lines.h): walking over them fires them.
         zone_line_.set_buried(game::find_buried_zone_lines(zone_->regions, *collision_));
         for (const auto& b : zone_line_.buried())
