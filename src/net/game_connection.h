@@ -89,6 +89,7 @@
 #include "game/trade_rules.h"
 #include "game/training.h"
 #include "game/boats.h"
+#include "game/spawn_name_lookup.h"
 #include "game/world_state.h"
 #include "game/zoning.h"
 #include "game/position_tracker.h"
@@ -779,6 +780,7 @@ public:
     // targeted. A click on the member's row selects the member. The selection /disband reads is
     // the corresponding roster slot (CTargetWnd::OnProcessFrame), -1 none.
     void target_group_member(std::int32_t n, GroupTargetMode mode = GroupTargetMode::CyclePet);
+    const game::Spawn* group_member_spawn(const game::GroupMember& member) const;
     const game::Spawn* group_member_pet(const game::GroupMember& member) const;
     const game::Spawn* group_member_pet(std::uint32_t owner_id) const;
     std::int32_t group_member_targeted() const { return group_member_targeted_; }
@@ -4033,6 +4035,7 @@ private:
     std::optional<TimeOfDay> time_;
     std::chrono::steady_clock::time_point time_received_{};
     game::WorldState world_;
+    mutable game::SpawnNameLookup group_spawns_;
     bool own_spawn_seen_ = false;
     bool weather_seen_ = false;
     std::vector<Weather> weather_messages_;

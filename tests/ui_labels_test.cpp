@@ -272,7 +272,7 @@ TEST_CASE("Aggro meter labels: percents, their colours and the lock") {
 }
 
 // The group window's labels find each member's spawn by name, ignoring case, by the spawn's name or its display name
-// (app/lua_ui_values.cpp spawn_by_name), and skip the player's own slot whatever its case (nth_other_member). The
+// (GameConnection::group_member_spawn), and skip the player's own slot whatever its case (nth_other_member). The
 // lookup goes through an index kept while the spawn set holds (game::SpawnNameLookup), not a walk each frame.
 TEST_CASE("Group labels: members are found by name or display name, ignoring case") {
     test::ScratchDir dir("ui_labels_group_lookup");

@@ -2077,6 +2077,11 @@ ExecuteCmd self and party cases (0x4d8000 and 0x4d80c0). Hailstone resolves the 
 which also tracks charm changes. Temporary pets, mercenaries, mounts and corpses are skipped (RoF2 reads the
 owner's PetID instead; docs/unknowns.md "Group pet targeting").
 
+The Group window, F2–F6 and pet bars use the same spawn lookup. An exact player name takes precedence over a
+display name. An ordinary NPC with the same name cannot stand in for an absent player. Mercenary rows still
+accept numbered NPC names. The pet index tracks changes to the spawn set, charm and MasterID, and checks
+targetability when used.
+
 Clicking a member's name in the Modern or Gamepad Group window selects the member. Click the green pet bar in
 Modern to select the pet directly. If the client has no living spawn for the member, the member click and group
 key fall back to the nearest player corpse with that member's name in the current zone. A member who has already

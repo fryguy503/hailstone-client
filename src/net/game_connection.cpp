@@ -3122,9 +3122,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (it == world_.spawns.end()) break;
             if (c->on) {
                 it->second.pet_owner_id = c->owner;
+                group_spawns_.owners_changed();
                 note_pet_spawn(it->second);
             } else if (it->second.pet_owner_id == c->owner) {
                 it->second.pet_owner_id = 0;
+                group_spawns_.owners_changed();
                 forget_pet_spawn(c->pet);
             }
         }
@@ -3919,12 +3921,14 @@ bool GameConnection::update_target(std::uint32_t spawn_id) {
     // or there is no group).
     if (spawn_id) {
         group_member_targeted_ = -1;
-        if (group_.active)
-            if (auto it = world_.spawns.find(spawn_id); it != world_.spawns.end()) {
-                std::string n = it->second.name;
-                while (!n.empty() && std::isdigit(static_cast<unsigned char>(n.back()))) n.pop_back();
-                group_member_targeted_ = group_.slot_of(n);
+        if (group_.active) {
+            for (std::size_t i = 0; i < group_.slots.size(); ++i) {
+                const auto* member = group_member_spawn(group_.slots[i]);
+                if (!member || member->id != spawn_id || member->is_corpse) continue;
+                group_member_targeted_ = static_cast<int>(i);
+                break;
             }
+        }
     }
     return true;
 }
@@ -4461,7 +4465,10 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             if (a->type == kAppearancePet || hud_shows_spawn(id)) core::ui_revision::bump_game();
             else core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
             if (a->type == kAppearancePet) {
-                if (auto* s = spawn(id)) s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
+                if (auto* s = spawn(id); s && s->pet_owner_id != a->parameter) {
+                    s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
+                    group_spawns_.owners_changed();
+                }
             }
             if (a->type == kAppearanceAnimation) {
                 auto want = static_cast<std::uint8_t>(a->parameter);

@@ -26,6 +26,7 @@
 #include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_hotbar.h"
+#include "app/lua_ui_values.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
 #include "core/character_files.h"
@@ -258,6 +259,62 @@ TEST_CASE("Group window targets a member or their nearest player corpse") {
 
     REQUIRE(t.api->click_child("GroupWindow", "Gauge2", "left"));
     CHECK(world.target_id == 17);
+}
+
+TEST_CASE("Group gauges, row clicks and F2 resolve the same player and current pet despite NPC name collisions") {
+    test::ScratchDir scratch("group_name_collision");
+    GameDir game(scratch.path());
+    Harness t(game);
+    auto& c = t.conn;
+    net::GameConnectionTestAccess::state(c) = net::ConnectionState::InZone;
+    auto& group = net::GameConnectionTestAccess::group(c);
+    group.active = true;
+    group.slots[0].name = "Local";
+    group.slots[1].name = "Abelia";
+    auto& world = c.world_for_test();
+    world.player_id = 10;
+    auto add = [&](std::uint32_t id, const char* name, bool npc, std::uint8_t hp) {
+        auto& s = world.spawns[id];
+        s.id = id;
+        s.name = name;
+        s.is_npc = npc;
+        s.hp_known = true;
+        s.hp_percent = hp;
+        ++world.spawn_set_serial;
+    };
+    add(10, "Local", false, 90);
+    add(13, "Cloud", true, 74);
+    for (std::uint32_t player : {11u, 12u}) {
+        add(23 - player, "Abelia001", true, 26);
+        add(player, "Abelia", false, 81);
+        c.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{13, net::kAppearancePet, player}));
+        CHECK(app::ui_gauge(t.host, 11).value == 810);
+        CHECK(app::ui_gauge(t.host, 17).value == 740);
+        c.set_target(23 - player);
+        CHECK(c.group_member_targeted() == -1);
+        REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "left"));
+        CHECK(world.target_id == player);
+        c.set_target(0);
+        c.target_group_member(1);
+        CHECK(world.target_id == player);
+        c.target_group_member(1);
+        CHECK(world.target_id == 13);
+        c.set_target(0);
+        REQUIRE(t.api->click_child("GroupWindow", "PetGauge1", "left"));
+        CHECK(world.target_id == 13);
+        world.spawns.at(13).targetable = false;
+        CHECK(app::ui_gauge(t.host, 17).value == -1);
+        world.spawns.at(13).targetable = true;
+        c.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{13, net::kAppearancePet, 10}));
+        CHECK(app::ui_gauge(t.host, 17).value == -1);
+        CHECK(c.group_member_pet(10) == &world.spawns.at(13));
+
+        // Same-id replacement with the player's name but no living player left in the zone.
+        add(player, "Abelia", true, 30);
+        CHECK(app::ui_gauge(t.host, 11).value == -2);
+        c.target_group_member(1);
+        CHECK(world.target_id == 0);
+    }
 }
 
 TEST_CASE("Group role menus: self, member rows, permissions and confirmed role checks") {
