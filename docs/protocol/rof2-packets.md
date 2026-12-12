@@ -857,7 +857,7 @@ The cost of a point is (value − 10)³ / 100 copper.
 - nothing on the cursor (12024);
 - no stack of more than one (8504);
 - something inside (12025);
-- transformation molds (0x37, 0x38) ask first (6328 / 6339, ConfirmationDialog 0x86 with a copy of the request). A yes sends it; a no drops the pending request.
+- transformation molds (0x37, 0x38) ask first (6328 / 6339, ConfirmationDialog 0x86 with a copy of the request). Hailstone rechecks the same mold, ingredient placements, contents and cursor on Yes. Declining, changing the contents or canceling a send releases the reservation. Only a queued combine waits for an acknowledgment.
 
 OP_TradeSkillCombine (above) goes out; the server's empty OP_TradeSkillCombine ends the wait, and the outcome comes as messages and item packets (the result on the cursor). An open world container's slots take items like any other (OP_MoveItem with slot type 4, slots 0..9).
 
@@ -1368,7 +1368,7 @@ replace each list. Find data clears with its zone session. The Zone Guide catalo
 | VetClaimRequest / VetRewardsAvaliable / VetClaimReply | C→Z / Z→C / Z→C | 0x1126 / 0x590e / 0x16d4 | 80 B {`char[68]`, claim id (0xffffffff: the list), u32, action} / {count, × {claim id, available, item count, u8 enabled, × {u32 length, name (not NUL-terminated), item id, charges}}} / 80 B, action 0 claimed, 1 refused |
 | Consume | C→Z | 0x4b70 | 24 B RoF2 Consume_Struct {12 B slot, u32 0xffffffff, u32 1 food / 2 drink, u32 1 (the right click: Handle_OP_ItemVerifyReply; the auto-eat here still sends 0xffffffff, type, 2)}; EQEmu deletes one unannounced and answers OP_Stamina |
 | ItemVerifyRequest | C→Z | 0x189c | 16 B {12 B slot, u32 target spawn id}: a right click on a common item in the possessions, /useitem, the potion belt; IsItemPending + 1 |
-| ItemVerifyReply | Z→C | 0x097b | 20 B {12 B slot, i32 spell (0: the item's click spell; negative: nothing), u32 target}; IsItemPending − 1 (not for slot 0x407) (note 10) |
+| ItemVerifyReply | Z→C | 0x097b | 20 B {12 B slot, i32 spell (0: the item's click spell; negative: nothing), u32 target}; IsItemPending − 1 for a matching request (note 10) |
 | Dye | C→Z / Z→C | 0x23b9 | 36 B: nine tints 0xUURRGGBB (UU 0xff tinted); each changed slot takes a Vial of Prismatic Dye (32557); the server sends the wear changes and an empty OP_Dye |
 | UpdateAura | both | 0x1456 | Z→C 80 B {0 add, type, `char[64]` name, the aura's spawn id, icon}; both 8 B {1 remove, spawn id} (the client asks, the server echoes); Z→C 4 B {2} clears them |
 | GuildBankItemList | Z→C | 0x7850 | while zoning into the guild hall (345): 40 deposit then 200 main entries, each u8 present, then {permission, who for, donator, item id, icon, quantity, u8 can merge, u8 usable, name} |
@@ -1419,7 +1419,7 @@ replace each list. Find data clears with its zone session. The Zone Guide catalo
    - EQEmu echoes the request's command, sends 1 after a donation and 0x2fb at a member's zone-in.
    - The guild window's Tribute Opt Out sends {guild, 0, the selected member} (Send_OP_GuildOptInOut; command and master 0).
    - The tribute benefit window's Opt In / Opt Out sends the opposite of the member's state: a deliberate difference, since the original (CTributeBenefitWnd @0x784f13) always sends 0 and could never opt back in on EQEmu.
-10. ItemVerifyReply: EQEmu sends it first, spell 0, then acts (clicky cast, tome, scroll scribe). The client's cast of the click effect sends no OP_CastSpell (CastSpell send argument 0, @0x4bff60).
+10. ItemVerifyReply: EQEmu sends it first, spell 0, then acts (clicky cast, tome, scroll scribe). Hailstone matches each reply by slot and applies it only to the original placement. The client's cast of the click effect sends no OP_CastSpell (CastSpell send argument 0, @0x4bff60).
 11. GuildBank:
     - Z→C: 0 a slot's update (230 B: slot, area, shown, item id, icon, quantity, permission, merge, usable, `char[64]` name, donator, who for); 9 acknowledgement (12 B); 4 deposit acknowledgement (16 B, failed at +12). Z→C 2 and 4 carry a u16 slot, u16 area at +12 the window selects (EQEmu: its failed flag); on 4 the held item goes.
     - C→Z, each {u32 action, u32 the banker's spawn id, u32}: 2 promote; 3 view (value 1 unless Shift); 6 withdraw, 7 split, 8 merge (24 B: u16 slot, u16 area, u32 item id, u32 value); 4 deposit the cursor item (16 B); 5 permissions (88 B: slot, area, item id, permission, `char[64]` member).

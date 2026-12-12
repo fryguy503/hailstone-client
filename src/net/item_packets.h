@@ -288,6 +288,8 @@ struct Item {
     std::optional<std::uint32_t> current_power;
     std::optional<std::uint32_t> power_drain_rate;
     std::uint32_t instance_script_index = 0;
+    // Local to Inventory. Even moving the same item out and back creates a new placement. Never serialized.
+    std::uint64_t placement = 0;
     bool same_instance(const Item& other) const {
         return id == other.id && instance_id == other.instance_id && parcel_item_id == other.parcel_item_id &&
                (is_evolving != 0) == (other.is_evolving != 0) && serial == other.serial &&

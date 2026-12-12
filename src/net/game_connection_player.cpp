@@ -585,7 +585,7 @@ void GameConnection::unwind_question(const Confirmation& c) {
         fellowship_invite_expires_ = 0;
     } else if (c.id >= game::kConfirmAugInsert && c.id <= game::kConfirmAugDestroy)
         spells_.answer_other_request();
-    else if (c.id == kConfirmMoldCombine) combine_pending_ = false;
+    else if (c.id == kConfirmMoldCombine) finish_combine(c, false);
     else if (c.id == kConfirmMarketplaceResult || c.id == kConfirmMarketplaceNotice) {
         marketplace_.busy = false;
         marketplace_.dialog = false;
@@ -716,10 +716,7 @@ void GameConnection::answer_confirmation(bool yes) {
         return;
     }
     if (c.id == kConfirmMoldCombine) {
-        // ConfirmationDialog_HandleResponse's 0x86: a yes sends the kept OP_TradeSkillCombine (the request stays
-        // pending until the server answers); a no takes the pending request back.
-        if (yes && in_zone_before_exit()) send_zone(c.offer);
-        else combine_pending_ = false;
+        finish_combine(c, yes);
         return;
     }
     if (c.id == kConfirmSharedTask || c.id == kConfirmTranslocate || c.id == kConfirmRezz) {

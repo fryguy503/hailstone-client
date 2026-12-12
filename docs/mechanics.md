@@ -1463,12 +1463,18 @@ buff window (@0x641810, to `CSpellDisplayManager::ShowSpell` through @0x641190),
 
 - An item whose click spell is not CastNotStanding stands a sitting player up when auto-stand is on, else 12441 (300
   for a skill) and, feigning, 12368, and nothing is sent.
-- Then IsItemPending + 1 and OP_ItemVerifyRequest {slot, target}. The client checks no level, recast or charges.
+- Then OP_ItemVerifyRequest {slot, target}. Only queued requests increment IsItemPending.
+  The client checks no level, recast or charges.
 
 #### The verify reply
 
-`handle_item_verify_reply`: every reply but slot 0x407's takes back IsItemPending; a negative spell stops there. By
-item type:
+Hailstone allows one outstanding verification per slot because the reply carries no request ID.
+A matching reply releases that request. Timer replies (slot 0x407), duplicate replies without a request
+and replies for other slots cannot release it. The request records the local inventory placement.
+A negative spell or an item moved, replaced or reloaded before the reply stops there. A canceled
+Consume or DeleteItem does not spend the item locally.
+
+For the original item, `handle_item_verify_reply` checks its type.
 
 - Food and drink (types 14 / 15) at 6000 or more: 12074 / 12077.
 - Other food and drink: 8501/12075 (8502/12078) with the name; hunger or thirst + FoodDuration x 100 / 2, up to 6000;
