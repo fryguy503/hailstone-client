@@ -465,8 +465,6 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 ## 2. Looks and sound
 
-- [ ] Compare ordinary EQG MPL coverage on Crescent Reach terrain and props against reference images (docs/unknowns.md).
-
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
 - [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
   upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.
@@ -476,6 +474,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] **Re-test the RX 9070 XT grass AO flicker with the lawn NaN fix alone**; remove the AO memory barrier in `VkContext::begin_overlay` if it stays clear ([unknowns](unknowns.md#world-rendering)).
 - [x] **Shared actor visibility, texture slots, EQG armour and carried lights:** shared actor/nameplate/pick/target visibility, idle texture-slot reclamation and capacity retry, four-weight EQG armor bindings, server-selected carried lights. Live GPU acceptance pending.
 - [x] **Held-item effects and textures:** WLD clouds and separate bitmap animation frames, animated actor textures, EQG surface maps and authored additive lighting, character selection/item previews, instance cleanup.
+- [ ] Compare ordinary EQG MPL coverage on Crescent Reach terrain and props against reference images (docs/unknowns.md).
 - [ ] **Held-item effects, open** (unknowns.md).
   - Native WLD density setting and small-node suppression.
   - Animation-trigger timing.

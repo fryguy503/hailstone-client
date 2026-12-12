@@ -68,6 +68,28 @@ TEST_CASE("zone models: a replacement mesh is stored once and drawn at each plac
     CHECK(n.chunks == 15);    // a chunk for each level at each placement
 }
 
+TEST_CASE("zone background: WLD detail blends require sky before the opaque group") {
+    assets::Zone zone;
+    zone.terrain.push_back(quad_model(1));
+    auto prepare = [&](bool expected, const render::ZoneRenderOptions& options = {}) {
+        const auto p = render::ZoneRenderer::prepare(zone, options, 16);
+        REQUIRE(p);
+        CHECK(render::ZoneRenderer::prepared_blends_background(*p) == expected);
+    };
+    prepare(false);
+    auto& material = zone.terrain.front().materials.front();
+    material.detail_layers.push_back({"detail.dds", 1.0f});
+    prepare(true);
+    render::ZoneRenderOptions without_details;
+    without_details.details = false;
+    prepare(false, without_details);
+    material.blend = assets::BlendMode::Masked;
+    prepare(true); // the base may leave depth clear, so testing the detail's depth alone is unsafe
+    material.detail_layers.clear();
+    material.blend = assets::BlendMode::Transparent25;
+    prepare(false); // ordinary translucency is already outside the opaque group
+}
+
 TEST_CASE("zone models: coverage maps stay with their own materials and water skips unused cubes") {
     // A 2 by 2 opaque, uncompressed TGA. The prepared size counts uploaded texture levels.
     ByteWriter image;
@@ -107,28 +129,6 @@ TEST_CASE("zone models: coverage maps stay with their own materials and water sk
     const auto water = bytes();
     first.effect.textures[1].clear();
     CHECK(bytes() == water);
-}
-
-TEST_CASE("zone background: WLD detail blends require sky before the opaque group") {
-    assets::Zone zone;
-    zone.terrain.push_back(quad_model(1));
-    auto prepare = [&](bool expected, const render::ZoneRenderOptions& options = {}) {
-        const auto p = render::ZoneRenderer::prepare(zone, options, 16);
-        REQUIRE(p);
-        CHECK(render::ZoneRenderer::prepared_blends_background(*p) == expected);
-    };
-    prepare(false);
-    auto& material = zone.terrain.front().materials.front();
-    material.detail_layers.push_back({"detail.dds", 1.0f});
-    prepare(true);
-    render::ZoneRenderOptions without_details;
-    without_details.details = false;
-    prepare(false, without_details);
-    material.blend = assets::BlendMode::Masked;
-    prepare(true); // the base may leave depth clear, so testing the detail's depth alone is unsafe
-    material.detail_layers.clear();
-    material.blend = assets::BlendMode::Transparent25;
-    prepare(false); // ordinary translucency is already outside the opaque group
 }
 
 TEST_CASE("zone models: a generated tree sways by its branches' heights, or stands still, and never flutters") {
