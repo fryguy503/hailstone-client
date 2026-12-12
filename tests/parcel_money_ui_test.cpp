@@ -493,6 +493,7 @@ TEST_CASE("barter and guild bank questions cannot survive a new service session"
         buyer.serial = serial;
         net::BuyLine line;
         line.item_id = 1002;
+        line.enabled = line.toggle = true;
         line.quantity = 5;
         line.slot = 0;
         buyer.lines = {line};

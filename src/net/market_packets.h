@@ -270,6 +270,7 @@ inline constexpr std::uint32_t kBuyerSearchResults = 0x00, kBarterSearchAction =
 struct BuyLineTrade {
     std::uint32_t item_id = 0, quantity = 0, icon = 0; // +0, +4, +8
     std::string name;                                  // +0xc char[64]
+    bool operator==(const BuyLineTrade&) const = default;
 };
 struct BuyLine {
     std::uint32_t slot = 0;          // +0x00 the buyer's line number (0..199)
@@ -285,6 +286,7 @@ struct BuyLine {
     std::uint32_t buyer_id = 0;       // +0x70 the buyer's character id
     std::uint32_t zone = 0;           // +0x74 the buyer's zone (EQEmu: u16 zone, u16 instance)
     std::string buyer_name;           // +0x78 char[64]
+    bool operator==(const BuyLine&) const = default;
 };
 // The most compensation items a received buy line may list. The window adds at most 10 (kMaxCompensation); this is
 // the bound the decoders keep a server's line to so it cannot claim billions.

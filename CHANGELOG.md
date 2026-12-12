@@ -35,6 +35,7 @@
 - Fixed: Debuff counters return after zoning when the server gives a clear count. A cure that removes one debuff no longer drains the next icon when the two parts of the spell arrive in different frames.
 - Fixed: Directional Shadowstep now moves the player when the path and landing are clear.
 - Moving a scroll during scribing cancels the gauge. A failed or unanswered scribe no longer leaves casting and item use blocked.
+- Barter sales now require a fresh choice when the buyer, price, payment items or quantity changes. You can retry a sale canceled by an add-on.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.
 - Characters load new race models in the background as you encounter them. Busy zones release unused outfit meshes even when the next zone could reuse them.
 - Modern and Gamepad can start a raid with Invite Expedition or Invite Task, even without a target.

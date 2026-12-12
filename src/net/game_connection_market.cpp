@@ -1203,7 +1203,7 @@ void GameConnection::close_buyer() {
 
 void GameConnection::barter_merchant_select(std::uint32_t slot) { barter_merchant_.selected_slot = slot; }
 
-std::optional<std::uint32_t> GameConnection::barter_merchant_sell_start() {
+std::optional<game::BarterOffer> GameConnection::barter_merchant_sell_start() {
     // CBarterMerchantWnd::WndNotification, Sell: while a sale is waiting, "%1 tells you, 'Whoa! ...'" (12063,
     // colour 0x111); else the quantity dialog for up to the line's quantity, at most 20.
     auto& m = barter_merchant_;
@@ -1214,31 +1214,11 @@ std::optional<std::uint32_t> GameConnection::barter_merchant_sell_start() {
         return std::nullopt;
     }
     for (const auto& l : m.lines)
-        if (l.slot == m.selected_slot) {
+        if (l.slot == m.selected_slot && l.enabled && l.toggle && l.quantity) {
             if (refuse_kept_id(l.item_id, "sell")) return std::nullopt;
-            return std::min<std::uint32_t>(l.quantity, game::kMaxSaleQuantity);
+            return game::BarterOffer{m.serial, m.buyer_id, l};
         }
     return std::nullopt;
-}
-
-void GameConnection::barter_merchant_sell(std::uint32_t quantity) {
-    // The dialog's answer (WndNotification 0x24): a pending sale, OP_BuyerItems 9 with method 0, the buyer's spawn id
-    // and the line as the buyer sent it, the quantity at +0x170; Sell is disabled until the next refresh.
-    auto& m = barter_merchant_;
-    if (m.buyer_id == 0 || !in_zone_before_exit()) return;
-    for (const auto& l : m.lines) {
-        if (l.slot != m.selected_slot) continue;
-        if (refuse_kept_id(l.item_id, "sell")) return;
-        ++m.pending;
-        BuyerSale sale;
-        sale.method = kBarterAtBuyer;
-        sale.buyer_spawn_id = m.buyer_id;
-        sale.line = l;
-        sale.quantity = quantity;
-        send_zone(encode(sale));
-        break;
-    }
-    m.sell_enabled = false;
 }
 
 void GameConnection::barter_merchant_inspect(int compensation, bool shift) {
@@ -1298,7 +1278,8 @@ void GameConnection::set_barter_search_open(bool open) {
         s.found_buyer = 0xffffffffu; // AboutToHide @0x62b060
         return;
     }
-    s.selected = s.detail_sel = s.sale_line = -1;
+    s.selected = s.detail_sel = -1;
+    s.serial = ++npc_session_serial_;
     s.lines.clear();
     s.inventory = game::barter_search_inventory(inventory_, 0);
     if (!s.first_open_sent && in_zone_before_exit()) {
@@ -1318,6 +1299,7 @@ void GameConnection::barter_search(const std::string& text) {
     BarterSearch q;
     q.text = s.text;
     q.transaction_id = static_cast<std::uint32_t>(now_ms());
+    s.serial = ++npc_session_serial_;
     s.transaction_id = q.transaction_id;
     s.last_search_ms = q.transaction_id;
     auto choices = s.combo_choices();
@@ -1342,7 +1324,7 @@ void GameConnection::barter_search_refresh_inventory() {
     barter_search_.inventory = game::barter_search_inventory(inventory_, 0);
 }
 
-std::optional<std::uint32_t> GameConnection::barter_search_sell_start(int line) {
+std::optional<game::BarterOffer> GameConnection::barter_search_sell_start(int line) {
     // WndNotification 1 on a line's Sell button: the RoF flag (7728), no pending sale, not our own line, a line with
     // compensation needs its buyer in this zone, the item (or Krono) on hand; then the line is selected and the
     // quantity dialog asks for up to its quantity, at most 20.
@@ -1352,8 +1334,9 @@ std::optional<std::uint32_t> GameConnection::barter_search_sell_start(int line) 
         system(7728, {}, 13);
         return std::nullopt;
     }
-    if (s.pending > 0) return std::nullopt;
+    if (!s.open || s.pending > 0) return std::nullopt;
     const auto& l = s.lines[static_cast<std::size_t>(line)];
+    if (!l.enabled || !l.quantity) return std::nullopt;
     if (refuse_kept_id(l.item_id, "sell")) return std::nullopt;
     if (profile_ && l.buyer_id == profile_->character_id) {
         chat(ChatEvent::Kind::System, "You cannot sell an item to yourself!", 0, 13);
@@ -1372,37 +1355,56 @@ std::optional<std::uint32_t> GameConnection::barter_search_sell_start(int line) 
         chat(ChatEvent::Kind::System, "You cannot sell any Krono because you don't have any in your Krono slot!", 0, 13);
         return std::nullopt;
     }
-    s.sale_line = line;
     barter_search_select(line);
-    return std::min<std::uint32_t>(l.quantity, game::kMaxSaleQuantity);
+    return game::BarterOffer{s.serial, l.buyer_spawn_id, l, line};
 }
 
-void GameConnection::barter_search_sell(std::uint32_t quantity) {
-    // sub_0062cf70: at most 20, the quantity on hand (else the failure text), a pending sale, OP_BuyerItems 9 with
-    // method 1 (the buyer's zone is this one) or 2, the line's buyer spawn and character ids and the whole line.
-    auto& s = barter_search_;
-    if (s.sale_line < 0 || s.sale_line >= static_cast<int>(s.lines.size()) || !in_zone_before_exit()) return;
-    quantity = std::min<std::uint32_t>(quantity, game::kMaxSaleQuantity);
-    const auto& l = s.lines[static_cast<std::size_t>(s.sale_line)];
-    if (refuse_kept_id(l.item_id, "sell")) return;
-    if (l.item_id != kKronoItemId && !game::barter_has_items(inventory_, l.item_id, quantity)) {
+bool GameConnection::barter_offer_current(const game::BarterOffer& offer) const {
+    if (!in_zone_before_exit()) return false;
+    if (offer.search_index >= 0) {
+        const auto& s = barter_search_;
+        const auto i = static_cast<std::size_t>(offer.search_index);
+        return s.open && s.serial == offer.serial && !s.pending && s.selected == offer.search_index &&
+               offer.buyer_spawn == offer.line.buyer_spawn_id && i < s.lines.size() && s.lines[i] == offer.line;
+    }
+    const auto& m = barter_merchant_;
+    return m.buyer_id && m.buyer_id == offer.buyer_spawn && m.serial == offer.serial && !m.pending &&
+           m.selected_slot == offer.line.slot && std::find(m.lines.begin(), m.lines.end(), offer.line) != m.lines.end();
+}
+
+void GameConnection::barter_sell(const game::BarterOffer& offer, std::uint32_t quantity) {
+    // Both quantity replies sell the original line. A search also supplies the character id and zone method.
+    const auto& l = offer.line;
+    if (!barter_offer_current(offer) || !quantity || quantity > l.quantity || quantity > game::kMaxSaleQuantity) return;
+    BuyerSale sale;
+    sale.line = l;
+    sale.buyer_spawn_id = offer.buyer_spawn;
+    sale.quantity = quantity;
+    if (offer.search_index >= 0) {
+        sale.method = l.zone != zone_id() ? kBarterOutsideBazaar : kBarterInBazaar;
+        sale.buyer_id = l.buyer_id;
+    }
+    // send_zone rechecks after outgoing hooks, which can also change Keep, inventory or the offer.
+    const auto current = [&] {
+        if (!barter_offer_current(offer) || refuse_kept_id(l.item_id, "sell")) return false;
+        if (offer.search_index >= 0) {
+            if (!profile_ || !(profile_->expansions & kExpansionRoF) || l.buyer_id == profile_->character_id ||
+                (l.zone != zone_id() && !l.trade_items.empty())) return false;
+        } else if (!world_.spawns.contains(offer.buyer_spawn) || distance_to(offer.buyer_spawn) > kInteractRange) {
+            return false;
+        }
+        if (l.item_id != kKronoItemId && game::barter_has_items(inventory_, l.item_id, quantity)) return true;
         chat(ChatEvent::Kind::System,
              "Your transaction failed because you don't possess the specified quantity of the item you wish to sell.", 0, 13);
-        return;
+        return false;
+    };
+    if (!send_zone(encode(sale), true, current)) return;
+    if (offer.search_index >= 0) {
+        ++barter_search_.pending;
+    } else {
+        ++barter_merchant_.pending;
+        barter_merchant_.sell_enabled = false;
     }
-    if (l.item_id == kKronoItemId) {
-        chat(ChatEvent::Kind::System,
-             "Your transaction failed because you don't possess the specified quantity of Krono in your Krono slot.", 0, 13);
-        return;
-    }
-    ++s.pending;
-    BuyerSale sale;
-    sale.method = l.zone != zone_id() ? kBarterOutsideBazaar : kBarterInBazaar;
-    sale.buyer_spawn_id = l.buyer_spawn_id;
-    sale.buyer_id = l.buyer_id;
-    sale.line = l;
-    sale.quantity = quantity;
-    send_zone(encode(sale));
 }
 
 void GameConnection::barter_search_inspect(int compensation, bool shift) {
@@ -1646,7 +1648,13 @@ void GameConnection::handle_buyer_items(const AppPacket& p) {
     case kBuyerSendBuyLine:
         // CBarterMerchantWnd_UpdateBuyLine, while the merchant window is open.
         if (barter_merchant_.buyer_id != 0)
-            if (auto l = decode_buy_line(p)) game::barter_merchant_update(barter_merchant_, *l);
+            if (auto l = decode_buy_line(p)) {
+                auto& m = barter_merchant_;
+                // Even if the same terms return before the next frame, a removed offer has ended.
+                if (l->slot == m.selected_slot && std::find(m.lines.begin(), m.lines.end(), *l) == m.lines.end())
+                    m.serial = ++npc_session_serial_;
+                game::barter_merchant_update(m, *l);
+            }
         break;
     case kBarterBuyerList:
         if (auto list = decode_barter_buyer_list(p)) {
@@ -1785,6 +1793,7 @@ void GameConnection::reset_market_for_zone() {
     // CBarterSearchWnd::OnZone @0x62b1e0: 0x17 goes out again and the buyers are forgotten; the merchant window and
     // buyer mode end with the zone.
     barter_merchant_ = {};
+    barter_search_.serial = ++npc_session_serial_;
     barter_search_.first_open_sent = false;
     barter_search_.buyers.clear();
     barter_search_.lines.clear();

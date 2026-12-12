@@ -1585,7 +1585,10 @@ Closing it turns buyer mode off and saves them.
 - Out of buyer mode, Create / Modify / Toggle / Remove change the lines locally; in buyer mode they go to the server, whose answers change them.
 - The status text and `btrlog.txt` get 6057..6069, the reports ("You've bought N item from X for <coin> and the following: ..."), "Listing Active Lines:".
 - The barter search's sale needs the RoF expansion bit 0x40000 (7728). It is refused for one's own line, for a line with compensation in another zone, and without the item.
-- The merchant window's Sell waits for the answer to the last sale ("Whoa!", 12063).
+- The merchant window's Sell waits for the answer to the last queued sale ("Whoa!", 12063).
+- Hailstone ties the quantity dialog to the buyer session or search, selected line and complete offer.
+  A change to the price, compensation, remaining quantity or buyer requires a new choice.
+  Both sale paths check Keep and inventory again before sending. A canceled send permits another attempt.
 - Sales and buys give or take the coin locally with sound 0x8a, as EQEmu sends no coin update.
 - Quantities: a sale or compensation item at most 20, a count 0..999, a price 1..1,000,000 per coin button (capped at 1,000,000,000 copper).
 
