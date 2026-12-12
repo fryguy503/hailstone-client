@@ -970,6 +970,12 @@ Whatever closes the book, its hide worker (unk_CSpellBookWnd_HideWorker @0x75b7c
 (12045, "Aborting memorization of spell."), else a scribe whose request is not yet sent (12044, "Aborting scribing of
 spell."), and drops the rest of a spell set.
 
+Hailstone checks that the same scroll still occupies the cursor and the book slot is still empty at the
+end of the gauge, including after outgoing hooks. Only a queued scribe counts as pending. Some EQEmu
+refusals return chat alone, so after 30 seconds without an answer Hailstone releases that request and
+asks the player to check the book and inventory. It never retries automatically. A late scribe reply
+still updates the book without answering a different request.
+
 `get_spell_mem_ticks_left` runs once per draw of the book's memorise gauge:
 
 - A tick when now - last > max(100, (levelNeeded - level + 5) x 100).

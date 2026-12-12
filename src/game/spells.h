@@ -367,6 +367,8 @@ struct Scribing {
     std::uint32_t spell = kNoSpell;
     int ticks_left = kMemorizeTicks;
     bool sent = false;
+    std::uint64_t cursor_placement = 0;
+    std::int64_t reply_deadline_ms = 0;
 };
 
 // Somebody else's cast (OP_BeginCast), for the target window.
