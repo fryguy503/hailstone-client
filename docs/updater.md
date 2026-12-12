@@ -388,8 +388,9 @@ its folder's permissions) and never written over an existing file.
 
 - **Files the first update cannot remove.** A hand-extracted folder has no `installed.txt`, so its first update
   removes nothing. From the second on, files a release drops are removed.
-- **Untested platforms.** The Windows paths (WinHTTP, renaming a running `hailstone.exe`) have only been checked to
-  compile: they have not run.
+- **Windows.** The Windows install test stages a package in a scratch folder. A running copy of the test program
+  named `hailstone.exe` replaces itself and its runtime libraries. Separate starts check acceptance and rollback
+  after two failed starts. An update from a real feed with WinHTTP and the browser files still needs a release test.
 - **macOS.** The release is a plain folder like Linux's (`hailstone` beside `libMoltenVK.dylib`, `libSDL3.0.dylib`
   and the shipped folders), signed ad hoc only: no Developer ID and no notarization, by choice.
   - A download is quarantined, so Gatekeeper refuses it until the player clears that (README.md "Download"). The
