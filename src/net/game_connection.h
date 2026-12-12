@@ -3613,6 +3613,7 @@ private:
     void handle_commerce(Op op, const AppPacket& p);
     void commerce_item(std::uint32_t packet_type, Item item);
     bool commerce_command(const std::string& command, const std::string& args);
+    void send_merchant_transaction(const AppPacket& packet);
     void close_trade(bool completed);
     void reset_commerce_for_zone();
     void handle_group(Op op, const AppPacket& p);
@@ -3715,6 +3716,7 @@ private:
     void update_barter();
     void update_bank();
     void update_loot();
+    void discard_loot_questions();
     void loot_failed(std::uint32_t eqstr);
     void reset_loot_session();
     void auto_bank_cursor(bool stacks);
@@ -3733,6 +3735,8 @@ private:
     void apply_server_move(const MoveItem& m);
     // ConfirmationDialog_HandleResponse case 0x7a, yes: the cursor item goes into `slot` by the ordinary MoveItem,
     // which sets its NoDrop flag (no attune packet).
+    std::string cursor_selection(const ItemSlot& destination) const;
+    bool refuse_destroy_cursor();
     void equip_attuned(const ItemSlot& slot);
     std::uint32_t* coin_pile(int location, int type);
     // `color`: the original's colour index of the line (ChatEvent::color), 0 for the channel's.
@@ -4225,7 +4229,9 @@ private:
     bool extension_loot_all_ = false, extension_loot_dispatch_ = false;
     std::optional<std::string> loot_warning(const Item& item, bool& plain) const;
     void continue_extension_loot_all();
-    void answer_extension_loot_question(const Confirmation& question, bool yes);
+    std::string loot_selection(const Item& item) const;
+    bool current_loot_selection(std::int16_t slot, const std::string& selection) const;
+    void answer_loot_question(const Confirmation& question, bool yes);
     void loot_item_after_warning(std::int16_t slot, bool automatic, bool shift, bool ctrl, bool whole,
                                  bool warning_after_quantity = false);
     void confirm_extension_loot_quantity(std::int16_t slot, bool automatic, std::uint32_t quantity);

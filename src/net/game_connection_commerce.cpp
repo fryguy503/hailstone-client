@@ -190,6 +190,14 @@ void GameConnection::update_npc_interactions() {
     }
 }
 
+void GameConnection::send_merchant_transaction(const AppPacket& packet) {
+    // Outgoing hooks can drop a request, start another one, or close and reopen even the same shop.
+    const auto current = [this, serial = merchant_->serial] {
+        return in_zone_before_exit() && merchant_ && merchant_->open && merchant_->serial == serial && !merchant_->pending;
+    };
+    if (send_zone(packet, true, current)) ++merchant_->pending;
+}
+
 void GameConnection::merchant_buy(std::uint32_t merchant_slot, std::uint32_t quantity) {
     // CMerchantWnd::PurchasePageHandler::RequestGetItem @0x6f5be0.
     if (!in_zone_before_exit() || !merchant_ || !merchant_->open || quantity < 1) return;
@@ -236,8 +244,7 @@ void GameConnection::merchant_buy(std::uint32_t merchant_slot, std::uint32_t qua
     b.item_slot = item.instance_id; // the header's instance id carries the merchant slot
     b.unknown12 = item.parcel_item_id;
     b.quantity = quantity;
-    send_zone(encode(b));
-    ++merchant_->pending;
+    send_merchant_transaction(encode(b));
 }
 
 void GameConnection::merchant_select(const ItemSlot& slot) {
@@ -281,8 +288,7 @@ void GameConnection::merchant_sell(const ItemSlot& slot, std::uint32_t quantity)
     s.sub = slot.sub;
     s.aug = slot.aug;
     s.quantity = item->stackable() ? std::min(quantity, item->stack_count) : 1;
-    send_zone(encode(s));
-    ++merchant_->pending;
+    send_merchant_transaction(encode(s));
 }
 
 void GameConnection::retrieve_parcel(std::uint32_t slot) {

@@ -928,9 +928,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 - **Looting: questions open when the session ends.** `player`
   - When the loot session ends (OP_LootComplete, unk_CLootWnd_ResetLootSession) with a NO DROP or Loot All question
     open, the client drops the question unanswered and clears the window's popup flag (+0x398), so a later yes cannot
-    loot that slot of the next corpse.
-  - Unknown: whether the original's ConfirmationDialog outlives the session.
-  - Settle: reading what ResetLootSession does to an open dialog 100 / 0x65.
+    loot that slot of the next corpse. Hailstone also clears the corpse's quantity slider on close.
+  - Unknown: whether the original's ConfirmationDialog or quantity slider outlives the session.
+  - Settle: reading what ResetLootSession does to an open dialog 100 / 0x65 and CQuantityWnd.
   - A zone change, and a disconnect, drop every open and waiting question the same way (their side state, such as an
     augment's pending request, taken back as a no would).
 - **Shared bank slots** `player` are always usable; the server refuses when the feature is off.

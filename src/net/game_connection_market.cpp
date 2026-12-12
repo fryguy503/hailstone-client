@@ -593,8 +593,7 @@ void GameConnection::trader_buy(const Item& item, std::uint32_t quantity) {
     b.item_id = item.id;
     b.price = item.price;
     b.quantity = quantity;
-    send_zone(encode(b));
-    ++merchant_->pending;
+    send_merchant_transaction(encode(b));
 }
 
 void GameConnection::handle_trader_purchase(const TraderBuy& in) {
