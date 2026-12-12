@@ -1938,6 +1938,19 @@ return {}
     CHECK_MESSAGE(fails.empty(), (fails.empty() ? "" : fails.front()));
 }
 
+TEST_CASE("Gamepad guild and raid actions keep their named recipient across roster updates") {
+    const auto root = ui_dir().parent_path();
+    lua_State* L = luaL_newstate();
+    REQUIRE(L);
+    luaL_openlibs(L);
+    const auto path = root.generic_string();
+    lua_pushlstring(L, path.data(), path.size());
+    lua_setglobal(L, "CLIENT_ROOT");
+    const int rc = luaL_dofile(L, (root / "tests" / "gamepad_roster_ui_test.lua").string().c_str());
+    CHECK_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
+    lua_close(L);
+}
+
 TEST_CASE("UI evolving transfer: confirmation is bound to the approved pair and revision in both packs") {
     const auto root = ui_dir().parent_path();
     lua_State* L = luaL_newstate();

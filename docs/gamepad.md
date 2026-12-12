@@ -511,6 +511,8 @@ raid.lua. Right-click a member, press Y on the row, or use Member actions for th
 Mark NPC delegation, Find PC, leadership and looter actions); A chooses, B closes. X searches the members by name on
 the on-screen keys (any part of the name, any case); Done on an empty search shows them all again. Group picker, tell and note
 controls sit beside the roster, raid-wide controls (Invite Expedition, Invite Task among them) above.
+Submitting a note looks up the named member again. If they left, the note changed or you lost leadership,
+the edit is discarded.
 
 ### Abilities, skills and AAs
 
@@ -653,7 +655,8 @@ edit boxes on the on-screen keys, lists as W.list.
   and Sort, Invite and Dump on the page row, and the picked member's actions (promote, demote, rank, Alt flag, public
   and personal notes, guild and trophy tribute opt-outs). Information sets the guild's channel (Join) and web page
   (View) on the keys; Ranks lists each rank with its member count (A renames) and the focused rank's permissions (A
-  changes one the game lets you change).
+  changes one the game lets you change). Changing targets cancels a pending invitation on confirmation.
+  Member actions and notes check the named selection again when you submit them.
 - **The social editor**: each line shows its command's kind; Wait after picks its /pause; X / Y move the focused
   line up / down. While a line is typed, the slash commands that start with the word typed are keys under the
   keyboard (A types the rest). More has the cooldown, Copy / Paste share text, Edit as Lua and the Examples. Test
