@@ -1840,8 +1840,8 @@ int main(int argc, char** argv) {
                 plate_ui->render(*f);
             }
             if (ui_layer) ui_layer->render(*f);
-            vk.end_frame(*f);
-            if (opts.frames && frame >= timed_from && vk.frame_generated()) ++generated_frames;
+            const auto outcome = vk.end_frame(*f);
+            if (opts.frames && frame >= timed_from && outcome.generated) ++generated_frames;
             // The frames read back since (a frame or two behind), from the timed ones on.
             if (vk.gpu_sections_serial() != gpu_serial) {
                 gpu_serial = vk.gpu_sections_serial();

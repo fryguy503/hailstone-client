@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "app/frame_pace.h"
+#include "manual_clock.h"
 #include "platform/precise_sleep.h"
 
 using namespace hailstone;
@@ -15,51 +16,89 @@ using std::chrono::milliseconds;
 
 TEST_CASE("Frame pace: focused, or a background rate of 0, keeps the frame limit and draws every frame") {
     for (int bg : {0, app::kBackgroundNoDraw, 1, 5, 30}) {
-        auto p = app::frame_pace(144, bg, true, milliseconds(0));
+        auto p = app::frame_pace(144, bg, true);
         CHECK(p.cap == 144);
-        CHECK(p.draw);
+        CHECK(p.draw_fps == 0);
     }
-    auto p = app::frame_pace(0, 0, false, milliseconds(0));
+    auto p = app::frame_pace(0, 0, false);
     CHECK(p.cap == 0);
-    CHECK(p.draw);
+    CHECK(p.draw_fps == 0);
 }
 
 TEST_CASE("Frame pace: a background rate of 30 or more caps the loop and draws every frame") {
     CHECK(app::kBackgroundTickHz == 30);
-    CHECK(app::frame_pace(0, 30, false, milliseconds(0)).cap == 30);
-    CHECK(app::frame_pace(144, 60, false, milliseconds(0)).cap == 60);
-    CHECK(app::frame_pace(30, 60, false, milliseconds(0)).cap == 30); // the lower of the two
-    CHECK(app::frame_pace(0, 30, false, milliseconds(0)).draw);
+    CHECK(app::frame_pace(0, 30, false).cap == 30);
+    CHECK(app::frame_pace(144, 60, false).cap == 60);
+    CHECK(app::frame_pace(30, 60, false).cap == 30); // the lower of the two
+    CHECK(app::frame_pace(0, 30, false).draw_fps == 0);
 }
 
 TEST_CASE("Frame pace: below 30 in the background the loop runs at 30 and draws that many frames a second") {
     for (int bg : {1, 5, 10, 15, app::kBackgroundNoDraw})
-        CHECK(app::frame_pace(0, bg, false, milliseconds(0)).cap == 30);
+        CHECK(app::frame_pace(0, bg, false).cap == 30);
     // A loop capped lower than the floor keeps its own cap.
-    CHECK(app::frame_pace(20, 5, false, milliseconds(0)).cap == 20);
-    // 1: once a second, on the loop's thirtieth tick (not the thirty-first after a late wake).
-    CHECK_FALSE(app::frame_pace(0, 1, false, milliseconds(900)).draw);
-    CHECK(app::frame_pace(0, 1, false, milliseconds(1000)).draw);
-    CHECK(app::frame_pace(0, 1, false, milliseconds(990)).draw);
-    // 5: every sixth tick.
-    CHECK_FALSE(app::frame_pace(0, 5, false, milliseconds(100)).draw);
-    CHECK_FALSE(app::frame_pace(0, 5, false, milliseconds(166)).draw);
-    CHECK(app::frame_pace(0, 5, false, milliseconds(200)).draw);
-    // 15: every second tick.
-    CHECK_FALSE(app::frame_pace(0, 15, false, milliseconds(34)).draw);
-    CHECK(app::frame_pace(0, 15, false, milliseconds(67)).draw);
-    // 0 (kBackgroundNoDraw): never.
-    CHECK_FALSE(app::frame_pace(0, app::kBackgroundNoDraw, false, milliseconds(60000)).draw);
+    CHECK(app::frame_pace(20, 5, false).cap == 20);
+    CHECK(app::frame_pace(20, 24, false).draw_fps == 0); // no skips when the update cap is already lower
+}
+
+TEST_CASE("Frame pace: the loop checks the background deadline after its sleep and carries fractional ticks") {
+    using namespace std::chrono;
+    for (int rate : {app::kBackgroundNoDraw, 1, 5, 10, 15, 24, 29, 30}) {
+        for (const auto work : {milliseconds(2), milliseconds(18)}) {
+            CAPTURE(rate);
+            CAPTURE(work.count());
+            app::DrawCadence cadence;
+            steady_clock::time_point now{}, deadline{};
+            const auto pace = app::frame_pace(0, rate, false);
+            int draws = 0;
+            for (int tick = 0; tick < 1800; ++tick) {
+                now += work;
+                deadline = app::next_frame_deadline(deadline, now, microseconds(1000000 / pace.cap));
+                now = deadline;
+                if (!cadence.due(pace, now)) continue;
+                cadence.acquired(now);
+                ++draws;
+            }
+            CHECK(draws == 60 * std::max(rate, 0));
+        }
+    }
+}
+
+TEST_CASE("Frame pace: after an unavailable image retry on the next tick, dropping stale temporal history") {
+    test::ManualClock clock;
+    clock.hold();
+    const auto now = clock.source();
+    const auto pace = app::frame_pace(0, 5, false);
+    app::DrawCadence cadence;
+    REQUIRE(cadence.due(pace, now()));
+    CHECK_FALSE(cadence.acquired(now()));
+    clock.advance(milliseconds(166));
+    CHECK_FALSE(cadence.due(pace, now()));
+    clock.advance(milliseconds(34));
+    CHECK(cadence.due(pace, now())); // no image, no acquired()
+    clock.advance(milliseconds(33));
+    REQUIRE(cadence.due(pace, now()));
+    CHECK_FALSE(cadence.acquired(now()));
+    clock.advance(milliseconds(167));
+    CHECK(cadence.due(pace, now()));
+    clock.advance(milliseconds(3600));
+    CHECK(cadence.acquired(now()));
+    clock.advance(milliseconds(33));
+    CHECK_FALSE(cadence.due(pace, now())); // no catch-up burst
+    CHECK_FALSE(cadence.due(app::frame_pace(0, 0, true, false, true), now()));
+    clock.advance(milliseconds(1000));
+    CHECK(cadence.due(app::frame_pace(0, 0, true), now()));
+    CHECK(cadence.acquired(now()));
 }
 
 TEST_CASE("Frame pace: the background default is 30 drawn frames a second") {
     CHECK(app::background_fps_setting(app::kBackgroundFpsDefault) == 30);
     // Unfocused with the defaults (max_fps 0, background_fps 30): capped at 30, every frame drawn.
-    const app::FramePace pace = app::frame_pace(0, app::kBackgroundFpsDefault, false, milliseconds(0), false, false);
+    const app::FramePace pace = app::frame_pace(0, app::kBackgroundFpsDefault, false, false, false);
     CHECK(pace.cap == 30);
-    CHECK(pace.draw);
+    CHECK(pace.draw_fps == 0);
     // Focused: the foreground stays unlimited.
-    CHECK(app::frame_pace(0, app::kBackgroundFpsDefault, true, milliseconds(0), false, false).cap == 0);
+    CHECK(app::frame_pace(0, app::kBackgroundFpsDefault, true, false, false).cap == 0);
 }
 
 TEST_CASE("Frame pace: display.background_fps as it is kept") {
@@ -121,38 +160,37 @@ TEST_CASE("Frame pace: the cap's schedule runs from the last deadline, and from 
 }
 
 TEST_CASE("Frame pace: an unlimited cap on a light screen counts as 240") {
-    auto p = app::frame_pace(0, 0, true, milliseconds(0), true);
+    auto p = app::frame_pace(0, 0, true, true);
     CHECK(p.cap == 240);
-    CHECK(p.draw);
+    CHECK(p.draw_fps == 0);
 }
 
 TEST_CASE("Frame pace: a set max_fps on a light screen is followed exactly") {
-    CHECK(app::frame_pace(60, 0, true, milliseconds(0), true).cap == 60);
-    CHECK(app::frame_pace(144, 0, true, milliseconds(0), true).cap == 144);
-    CHECK(app::frame_pace(500, 0, true, milliseconds(0), true).cap == 500); // not capped at 240
+    CHECK(app::frame_pace(60, 0, true, true).cap == 60);
+    CHECK(app::frame_pace(144, 0, true, true).cap == 144);
+    CHECK(app::frame_pace(500, 0, true, true).cap == 500); // not capped at 240
 }
 
 TEST_CASE("Frame pace: outside a light screen max_fps 0 stays unlimited and set caps are followed") {
-    CHECK(app::frame_pace(0, 0, true, milliseconds(0), true).cap == 240); // for contrast
-    CHECK(app::frame_pace(0, 0, true, milliseconds(0), false).cap == 0);
-    CHECK(app::frame_pace(144, 0, true, milliseconds(0), false).cap == 144);
-    CHECK(app::frame_pace(1000, 0, true, milliseconds(0), false).cap == 1000);
+    CHECK(app::frame_pace(0, 0, true, true).cap == 240); // for contrast
+    CHECK(app::frame_pace(0, 0, true, false).cap == 0);
+    CHECK(app::frame_pace(144, 0, true, false).cap == 144);
+    CHECK(app::frame_pace(1000, 0, true, false).cap == 1000);
 }
 
 TEST_CASE("Frame pace: the background limit still works on a light screen") {
-    CHECK(app::frame_pace(0, 30, false, milliseconds(0), true).cap == 30);
-    CHECK(app::frame_pace(0, 5, false, milliseconds(0), true).cap == app::kBackgroundTickHz);
-    CHECK_FALSE(app::frame_pace(0, 5, false, milliseconds(100), true).draw);
-    CHECK(app::frame_pace(0, 5, false, milliseconds(200), true).draw);
-    CHECK_FALSE(app::frame_pace(0, app::kBackgroundNoDraw, false, milliseconds(60000), true).draw);
-    CHECK(app::frame_pace(60, 144, false, milliseconds(0), true).cap == 60); // min of all three
+    CHECK(app::frame_pace(0, 30, false, true).cap == 30);
+    CHECK(app::frame_pace(0, 5, false, true).cap == app::kBackgroundTickHz);
+    CHECK(app::frame_pace(0, 5, false, true).draw_fps == 5);
+    CHECK(app::frame_pace(0, app::kBackgroundNoDraw, false, true).draw_fps == app::kBackgroundNoDraw);
+    CHECK(app::frame_pace(60, 144, false, true).cap == 60); // min of all three
 }
 
 TEST_CASE("Frame pace: an unlimited cap on a light screen stays capped in the background") {
     // background_fps 0 follows max_fps (the 240 light-screen cap); a high background rate cannot raise it.
-    CHECK(app::frame_pace(0, 0, false, milliseconds(0), true).cap == 240);
-    CHECK(app::frame_pace(0, 1000, false, milliseconds(0), true).cap == 240);
-    CHECK(app::frame_pace(500, 1000, false, milliseconds(0), true).cap == 500); // a set max_fps is still followed
+    CHECK(app::frame_pace(0, 0, false, true).cap == 240);
+    CHECK(app::frame_pace(0, 1000, false, true).cap == 240);
+    CHECK(app::frame_pace(500, 1000, false, true).cap == 500); // a set max_fps is still followed
 }
 
 TEST_CASE("Frame pace: the light-screen condition keeps the zone-in settle light") {
@@ -164,14 +202,14 @@ TEST_CASE("Frame pace: the light-screen condition keeps the zone-in settle light
 
 TEST_CASE("Frame pace: the light-screen cap holds through the deadline schedule and the precise wait") {
     // As the loop takes it: display.max_fps through effective_max_fps, then frame_pace on a light screen.
-    CHECK(app::frame_pace(app::effective_max_fps(0, 144.0f), 0, true, milliseconds(0), true).cap == 240);
+    CHECK(app::frame_pace(app::effective_max_fps(0, 144.0f), 0, true, true).cap == 240);
     // Auto with no refresh rate from the system is unlimited, so a light screen holds it at 240 too.
-    CHECK(app::frame_pace(app::effective_max_fps(app::kMaxFpsAuto, 0.0f), 0, true, milliseconds(0), true).cap == 240);
+    CHECK(app::frame_pace(app::effective_max_fps(app::kMaxFpsAuto, 0.0f), 0, true, true).cap == 240);
     // Auto with a refresh rate is a set cap, followed as it is.
-    CHECK(app::frame_pace(app::effective_max_fps(app::kMaxFpsAuto, 144.0f), 0, true, milliseconds(0), true).cap ==
+    CHECK(app::frame_pace(app::effective_max_fps(app::kMaxFpsAuto, 144.0f), 0, true, true).cap ==
           138);
     // A few frames of the loop's wait at that cap take at least their periods: the light screen does not spin.
-    const auto pace = app::frame_pace(app::effective_max_fps(0, 0.0f), 0, true, milliseconds(0), true);
+    const auto pace = app::frame_pace(app::effective_max_fps(0, 0.0f), 0, true, true);
     REQUIRE(pace.cap == app::kLightScreenCap);
     const std::chrono::microseconds period(1000000 / pace.cap);
     const auto start = std::chrono::steady_clock::now();
@@ -187,12 +225,12 @@ TEST_CASE("Frame pace: the light-screen cap holds through the deadline schedule 
 
 TEST_CASE("Frame pace: a minimised window runs at the background tick whatever the settings") {
     // max_fps 0 and background_fps 0 would be unlimited; minimised they are held at 30.
-    CHECK(app::frame_pace(0, 0, false, milliseconds(0), false, true).cap == app::kBackgroundTickHz);
-    CHECK(app::frame_pace(0, 0, true, milliseconds(0), false, true).cap == app::kBackgroundTickHz);
-    CHECK(app::frame_pace(0, 1000, false, milliseconds(0), false, true).cap == app::kBackgroundTickHz);
-    CHECK(app::frame_pace(240, 144, false, milliseconds(0), true, true).cap == app::kBackgroundTickHz);
-    CHECK(app::frame_pace(0, app::kBackgroundNoDraw, false, milliseconds(0), false, true).cap ==
+    CHECK(app::frame_pace(0, 0, false, false, true).cap == app::kBackgroundTickHz);
+    CHECK(app::frame_pace(0, 0, true, false, true).cap == app::kBackgroundTickHz);
+    CHECK(app::frame_pace(0, 1000, false, false, true).cap == app::kBackgroundTickHz);
+    CHECK(app::frame_pace(240, 144, false, true, true).cap == app::kBackgroundTickHz);
+    CHECK(app::frame_pace(0, app::kBackgroundNoDraw, false, false, true).cap ==
           app::kBackgroundTickHz);
     // Not minimised: unchanged.
-    CHECK(app::frame_pace(0, 0, false, milliseconds(0), false, false).cap == 0);
+    CHECK(app::frame_pace(0, 0, false, false, false).cap == 0);
 }

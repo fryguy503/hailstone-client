@@ -36,14 +36,27 @@ constexpr bool frame_gen_ready(const FrameGenState& s) {
 // alone it would break the pace of two images a frame, a hitch on top of the cut.
 constexpr bool frame_gen_repeat(const FrameGenState& s) { return s.enabled && !frame_gen_ready(s); }
 
+// A loop with no submission leaves all fields clear. Each image counts only when the presentation queue
+// accepted it, independently of the other image. This cannot tell which pixels reached the display.
+struct FrameOutcome {
+    bool submitted = false;
+    bool presented = false; // the real frame
+    bool generated = false; // the extra image is an in-between frame
+    bool repeated = false;  // the extra image is another copy of the real frame
+
+    constexpr unsigned images() const {
+        return static_cast<unsigned>(presented) + static_cast<unsigned>(generated || repeated);
+    }
+};
+
 // What frame generation has done, for the performance window (VkContext::frame_gen_stats).
 struct FrameGenStats {
     bool requested = false; // display.frame_gen asks for it
     bool active = false;    // it runs (a temporal upscaler, its images made)
     bool no_motion = false; // asked for under FSR 1, which has no motion to follow: off
-    std::uint64_t real = 0;      // real frames ended while it ran
+    std::uint64_t real = 0;      // real frames presented while it ran
     std::uint64_t generated = 0; // in-between frames presented
-    std::uint64_t skipped_cut = 0;      // real frames with none, shown twice: a cut, a camera snap, the first frame
+    std::uint64_t skipped_cut = 0;      // repeat images presented at cuts, camera snaps or the first frame
     std::uint64_t skipped_no_image = 0; // ready, but no second swapchain image was free (or it was out of date)
     float pacing_wait_ms = 0.0f;        // the last frame's wait for its second image (the vsync pacing)
     float gpu_ms = -1.0f;    // the GPU time of the last measured frame with an in-between frame; < 0 not known

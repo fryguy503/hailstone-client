@@ -122,6 +122,12 @@ std::vector<std::string> describe_pose(const assets::CharacterModel& model, cons
 
 struct ActorLayers {
     GroupTrack group[2]; // game::kUpperBones, game::kLowerBones
+
+    // Advance the old clips before the new frame's actions are selected. Time spent minimised must not
+    // consume a new action on the frame we first learn of it.
+    void advance_skipped(float seconds) {
+        for (auto& track : group) track.advance(seconds);
+    }
     const assets::AnimationClip* action = nullptr; // the OP_Animation action playing on the upper body
     std::uint8_t action_anim = 0;
     bool action_on_legs = false; // the action plays on both groups

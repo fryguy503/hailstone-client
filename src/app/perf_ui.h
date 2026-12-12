@@ -16,6 +16,7 @@
 #include <glm/glm.hpp>
 
 #include "app/hud_refresh.h"
+#include "render/frame_gen_logic.h"
 
 namespace hailstone::net { class GameConnection; struct SessionStats; }
 namespace hailstone::render { struct ZoneRenderStats; struct ActorRenderStats; class VkContext; }
@@ -113,18 +114,16 @@ inline bool refresh_due(std::chrono::steady_clock::time_point last, std::chrono:
     return last == std::chrono::steady_clock::time_point{} || now - last >= every;
 }
 
-// The frame rates over a history of frames: `ms` each real frame's time, `presented` how many images it put on the
-// screen (2 with an in-between frame from frame generation, else 1; same length). Rendered counts real frames,
-// displayed every image; `generated_share` is the share of real frames that had an in-between frame.
+// Keep skipped updates in elapsed time. A submission and its two possible presentations can succeed separately.
 struct FrameRates {
+    std::size_t submitted = 0;
     float rendered_fps = 0.0f;
     float displayed_fps = 0.0f;
     float generated_share = 0.0f;
+    float real_fps = 0.0f;
+    float repeated_fps = 0.0f;
 };
-// `generated`, when given (same length), says which frames' second image was an in-between frame (else the real
-// frame shown again: a cut); without it, every frame with two images had one.
-FrameRates frame_rates(const std::vector<float>& ms, const std::vector<std::uint8_t>& presented,
-                       const std::vector<std::uint8_t>& generated = {});
+FrameRates frame_rates(const std::vector<float>& ms, const std::vector<render::FrameOutcome>& outcomes);
 
 struct PerfInputs {
     const render::ZoneRenderStats* zone = nullptr;
@@ -149,12 +148,7 @@ public:
     void begin_frame();
     // At the end of `phase`: the time since the last mark (or begin_frame) is charged to it.
     void mark(FramePhase phase);
-    // After the frame is presented: how many images it put on the screen (VkContext::frames_presented).
-    void set_presented(std::uint32_t images, bool generated, bool real_presented) {
-        current_presented_ = static_cast<std::uint8_t>(images);
-        current_generated_ = generated ? 1u : 0u;
-        real_presented_ = real_presented;
-    }
+    void set_outcome(const render::FrameOutcome& outcome) { current_outcome_ = outcome; }
     float real_fps() const { return real_fps_; }
     float real_frame_ms() const { return real_frame_ms_; }
     void draw(const PerfInputs& in);
@@ -186,8 +180,7 @@ private:
     Clock::time_point started_ = Clock::now();
     std::array<float, kFrames> frame_ms_{};
     std::array<PhaseTimes, kFrames> phase_ms_{};
-    std::array<std::uint8_t, kFrames> presented_{};
-    std::array<std::uint8_t, kFrames> generated_{};
+    std::array<render::FrameOutcome, kFrames> outcomes_{};
     PhaseTimes current_{};
     SectionAverages sections_;
     SectionAverages::Sections taken_sections_; // the frame's sections, their storage recycled (add_swap)
@@ -203,9 +196,7 @@ private:
     int section_sort_column_ = 1; // the average, longest first, until a header is clicked
     bool section_sort_ascending_ = false;
     Clock::time_point sections_at_{};
-    std::uint8_t current_presented_ = 1;
-    std::uint8_t current_generated_ = 0;
-    bool real_presented_ = false;
+    render::FrameOutcome current_outcome_{};
     Clock::time_point real_presented_at_{}, real_sample_at_{};
     unsigned real_frames_in_sample_ = 0;
     float real_fps_ = 0.0f, real_frame_ms_ = 0.0f;

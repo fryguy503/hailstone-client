@@ -15,6 +15,13 @@ namespace hailstone::render {
 // The most marks a frame keeps (and one more timestamp, the frame's start); later marks in the frame are dropped.
 inline constexpr std::uint32_t kMaxGpuMarks = 31;
 
+// Vulkan only defines the queue family's low timestampValidBits. Subtract in that same ring, including for
+// measurements outside the main GPU pass timer (frame generation and FSR 3).
+constexpr std::uint64_t gpu_tick_delta(std::uint64_t begin, std::uint64_t end, std::uint32_t valid_bits) {
+    const auto delta = end - begin;
+    return valid_bits >= 64 ? delta : delta & ((std::uint64_t{1} << valid_bits) - 1u);
+}
+
 struct GpuSection {
     const char* name; // static storage, compared by address (as core::frame_sections)
     float ms;

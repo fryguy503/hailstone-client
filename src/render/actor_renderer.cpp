@@ -1768,6 +1768,14 @@ bool ActorRenderer::undrawn_transform(const game::Spawn& spawn, const assets::Ch
     return true;
 }
 
+void ActorRenderer::skip_spawn_frame(float dt) {
+    dt = std::clamp(dt, 0.0f, 0.25f);
+    clock_ += dt;
+    // Even at one draw per second retain the entire interval. After a long pause, let existing blends and
+    // one-shots settle without replaying every missed tick or passing an unbounded delta to the tracks.
+    skipped_seconds_ = std::min(1.25f, skipped_seconds_ + dt);
+}
+
 void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
                                    bool defer_lighting, const SpawnPreview* preview) {
@@ -1794,6 +1802,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     prepared_ids_.clear();
     dt = std::clamp(dt, 0.0f, 0.25f);
     clock_ += dt;
+    const float skipped = std::exchange(skipped_seconds_, 0.0f);
     now_ms_ = static_cast<std::uint32_t>(clock_ * 1000.0) + 1;
     // Mounts before their riders: a rider is drawn on its mount's pose of this frame.
     spawn_order_.clear();
@@ -1960,6 +1969,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         // PlayerBase::HasProperty(1): the humanoid body type.
         const bool humanoid = s.has_property(1);
         ActorLayers& layers = st.layers;
+        if (skipped > 0.0f) layers.advance_skipped(skipped);
         GroupTrack& lower = layers.group[game::kLowerBones];
         // Keep one-shot actions and their classic follow-up queue in control during a correction.
         const bool allow_correction = !is_player && !layers.action &&

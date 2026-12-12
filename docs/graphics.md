@@ -2904,8 +2904,13 @@ labels.
 4. `display.background_fps`: 0 as `display.max_fps`; -1 nothing drawn (the Options window's "0"). Below 30 the loop
    runs on at 30 a second (the game clock catches up at most 250 ms a frame) and draws only that many frames, or none
    (`app/frame_pace.h`); a frame not drawn is run as a minimised window's is. A minimised window runs at 30 a second
-   whatever this and `display.max_fps` say. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
-   box set's background windows run theirs at least 30 times a second.
+   or at a lower explicit maximum cap. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
+   box set's background windows run theirs at least 30 times a second unless a lower maximum cap applies.
+   The draw deadline is checked after the update wait. It carries partial ticks across frames, so 24 FPS on a
+   30 Hz loop alternates one and two ticks as needed. A missed acquire leaves the draw due. Weather continues
+   to age on updates. Actors advance existing animation tracks by the skipped time (up to 1.25 seconds) before
+   selecting new actions, with no pose work on skipped updates. After a gap over 250 ms the next frame starts
+   fresh temporal history, including for frame generation, even if the camera stayed still.
 5. `display.texture_folder`: indexed at start, its files read as each zone loads. Set by the Options window's
    Textures section, the login screen's Settings (Modern) or More options (Gamepad; both from the next start) and
    Hailstone Texture Studio.

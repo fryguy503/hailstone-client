@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "render/gpu_timer.h"
 #include "render/vk_util.h"
 
 namespace hailstone::render {
@@ -417,13 +418,14 @@ std::uint32_t groups(std::int32_t size, std::int32_t per) {
 
 } // namespace
 
-void Fsr3Upscaler::enable_timing(float period_ns) {
-    if (period_ns <= 0.0f || timing_) return;
+void Fsr3Upscaler::enable_timing(float period_ns, std::uint32_t valid_bits) {
+    if (period_ns <= 0.0f || valid_bits == 0 || timing_) return;
     VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
     qi.queryCount = kStamps * kFrames;
     vk_check(vkCreateQueryPool(device_, &qi, nullptr, &timing_), "vkCreateQueryPool (FSR 3 timing)");
     period_ns_ = period_ns;
+    timestamp_bits_ = valid_bits;
 }
 
 void Fsr3Upscaler::read_timing(std::uint32_t slot) {
@@ -436,7 +438,8 @@ void Fsr3Upscaler::read_timing(std::uint32_t slot) {
         return;
     for (std::uint32_t i = 1; i < n; ++i) {
         const std::uint32_t pass = stamp_pass_[slot][i];
-        time_ms_[pass] += static_cast<double>(t[i] - t[i - 1]) * period_ns_ / 1e6;
+        const auto ticks = gpu_tick_delta(t[i - 1], t[i], timestamp_bits_);
+        time_ms_[pass] += static_cast<double>(ticks) * period_ns_ / 1e6;
         ++time_n_[pass];
     }
 }

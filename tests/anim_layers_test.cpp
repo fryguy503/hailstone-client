@@ -136,6 +136,26 @@ assets::AnimationClip clip(std::uint32_t frames) {
 constexpr std::uint8_t anim(AnimationType a) { return static_cast<std::uint8_t>(a); }
 } // namespace
 
+TEST_CASE("Actor layers: skipped draws age both tracks before starting a fresh action") {
+    auto run = clip(20), action = clip(8);
+    ActorLayers layers;
+    LayerRequest req;
+    req.base = &run;
+    req.base_anim = 0x12;
+    req.humanoid = true;
+    req.speed_run = 0.7f;
+    layers.step(req, 0.1f);
+    const auto initial = layers.group[kLowerBones].elapsed;
+    layers.advance_skipped(0.9f);
+    CHECK(layers.group[kLowerBones].elapsed == doctest::Approx(initial + 0.9f));
+    CHECK(layers.group[kUpperBones].elapsed == doctest::Approx(initial + 0.9f));
+    const auto code = anim_code(AnimationType::ThrowOrOneHandSlash);
+    REQUIRE(layers.start_action(&action, code, code, 1.0f, req));
+    layers.step(req, 0.1f);
+    CHECK(layers.group[kUpperBones].elapsed == doctest::Approx(0.1f));
+    CHECK(layers.group[kLowerBones].elapsed == doctest::Approx(initial + 1.0f));
+}
+
 TEST_CASE("classic: an attack while running plays over the legs") {
     auto run = clip(10), attack = clip(8), stand = clip(10);
     ActorLayers l;

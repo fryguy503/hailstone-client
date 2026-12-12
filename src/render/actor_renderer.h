@@ -227,6 +227,8 @@ public:
         glm::vec3 position;
         float heading;
     };
+    // Age the animation clock without visiting the spawns or touching GPU resources on a skipped update.
+    void skip_spawn_frame(float dt);
     void prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos, const game::WorldState& world,
                         std::uint32_t hide_id, float dt, bool defer_lighting = false,
                         const SpawnPreview* preview = nullptr);
@@ -706,6 +708,7 @@ private:
     std::uint64_t texture_time_ms_ = 0;
     std::optional<glm::mat4> camera_view_; // set_camera_view's
     double clock_ = 0.0;
+    float skipped_seconds_ = 0.0f;
     std::minstd_rand rng_{0x5eed};
 
     std::uint64_t shared_listener_ = 0; // VkContext::on_shared_textures_moved
