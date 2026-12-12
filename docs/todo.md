@@ -72,7 +72,8 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Placement modes, surface fit, item preview status, and placed NPC preview binding.
 - [x] Item filters, Locate, storage from the cursor, placement from storage, item-specific context actions, and alternate-currency escrow.
 - [x] Neighborhood voting and trophy windows when the server supplies their state.
-- [ ] Saved layouts, bulk restore, and undo.
+- [x] Named housing layouts, restore of matching placed objects and undo through ordinary placement requests.
+- [ ] Verify the original single-request bulk restore and its results with a housing server.
 - [ ] Verify housing interactions live and complete the remaining permission and item-move checks in `docs/unknowns.md`.
 
 ### 0.12, memory and soak
@@ -452,7 +453,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] Placement controls, surface fit and preview feedback in all four modes, including placed NPC previews.
 - [x] Housing item list filters, placement, location, storage, item-specific menu actions, and housing item exports.
 - [x] Alternate-currency escrow, neighborhood voting, and trophy windows.
-- [ ] Saved layouts, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
+- [ ] Native bulk layout exchange, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
 
 ## 2. Looks and sound
 

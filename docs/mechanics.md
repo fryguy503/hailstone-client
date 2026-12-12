@@ -2375,6 +2375,22 @@ The preview and its status show whether the current position passes the area, su
 current guild plot and its descendants when the player can edit that plot's items. Both use the housing state the
 server has sent in this session.
 
+#### Housing layouts
+
+In either Items window, open **Layouts** with context menus enabled. Save a name for the movable items already
+placed where you stand. The yard and house are separate. The character can keep up to 32 names, each up to
+32 letters, numbers, spaces, hyphens or underscores. Delete a saved layout from the same menu.
+
+Restore asks before moving the matching objects. It saves one Undo snapshot, then moves one item at a time.
+Each step waits for the server's success and the matching placed object. Only the same item and serial in the
+same estate qualify. Stored items, NPCs, wall-only pieces and items that disallow free placement stay put.
+You need ownership or Move Item access. The server still checks placement.
+
+Choose **Stop layout restore** or close Items to stop. A move already sent can still finish. Undo works even
+after a partial restore or a restart, and skips any object that has since moved away from the requested position.
+The next restore replaces that snapshot. Hailstone uses individual placement requests because the original bulk
+exchange has no verified fixture (docs/unknowns.md).
+
 #### Real estate: transferring a plot
 
 The packets and the original's checks are in docs/protocol/rof2-packets.md "Real estate". The Transfer button (the

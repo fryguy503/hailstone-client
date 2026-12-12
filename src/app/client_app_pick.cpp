@@ -392,6 +392,13 @@ std::pair<glm::vec3, glm::vec3> ClientApp::housing_placement_bounds() const {
 void ClientApp::update_placement() {
     if (!conn_ || !world_objects_ || !conn_->placement().active() || conn_->real_estate().pending()) return;
     const auto& in = window_.input();
+    if (conn_->restoring_layout()) {
+        // Wait for the actual model. A fallback cube or a stale preview would give the wrong placement box.
+        if (in.focused && player_ready_ && !conn_->interface_locked())
+            if (const auto bounds = world_objects_->ghost_bounds(conn_->placement().ghost().tag))
+                conn_->validate_housing_restore(bounds->lo, bounds->hi, feet_);
+        return;
+    }
     const auto& placement = conn_->placement();
     const auto& ghost = placement.ghost();
     const auto mode = static_cast<game::PlaceMode>(placement.mode());

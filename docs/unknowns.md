@@ -1651,9 +1651,10 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
 - **Placement fidelity.** `server` Collision movement uses a sphere sweep and a ground or ceiling probe. Confirm
   edge contacts, wall rotation and reset defaults, and placement bounds for NPC items in live multi-level housing.
   The preview starts in cursor mode or the next available mode.
-- **Saved layouts.** `server` Saving named layouts, reconciling items for a scoped restore, and undoing a restore
-  are open. Restore sends one bulk operation after creating an undo snapshot. A matching server handler or a
-  request and reply fixture is needed to verify success, rejection, and partial application.
+- **Saved layouts.** `server` Hailstone saves a local layout and Undo snapshot. It restores matching free-mode
+  objects in the current estate through ordinary placement requests. Verify the item serial, transform, area,
+  permission and reply ordering on a housing server. The original sends one bulk operation after creating an undo
+  snapshot. Its request and reply need a handler or fixtures for success, rejection and partial application.
 - **Placement's area check and reply.** `server`
   - Uses the areas in the server's axis order, as occupancy does. The original asks with the actor's position and box;
     the axis order there is not confirmed.

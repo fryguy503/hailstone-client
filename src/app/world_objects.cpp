@@ -684,8 +684,8 @@ std::optional<WorldObjects::PlacedBounds> WorldObjects::placed_bounds(std::uint3
     return PlacedBounds{p.center, p.bound, p.model->shape.lo, p.model->shape.hi};
 }
 
-std::optional<WorldObjects::PlacedBounds> WorldObjects::ghost_bounds() const {
-    if (!ghost_ || !ghost_->model) return std::nullopt;
+std::optional<WorldObjects::PlacedBounds> WorldObjects::ghost_bounds(std::string_view tag) const {
+    if (!ghost_ || !ghost_->model || (!tag.empty() && tag != ghost_tag_)) return std::nullopt;
     return PlacedBounds{ghost_->center, ghost_->bound, ghost_->model->shape.lo, ghost_->model->shape.hi};
 }
 

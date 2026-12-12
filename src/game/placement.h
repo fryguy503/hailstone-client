@@ -64,6 +64,7 @@ std::uint32_t place_query(const std::vector<net::ReArea>& areas,
                           const std::unordered_map<std::uint32_t, std::uint32_t>& codes, std::uint32_t root,
                           const glm::mat4& transform, const glm::vec3& lo, const glm::vec3& hi);
 
+struct HousingPose;
 class Placement {
 public:
     bool active() const { return active_; } // +0x08
@@ -97,6 +98,7 @@ public:
     void reset_scale();
     // Where the ghost is (the app moves it with the mouse, as UpdatePosition places the actor), world coordinates.
     void move_to(const glm::vec3& world);
+    bool apply_saved_pose(const HousingPose& pose);
     // The listener's validation (0x5ae010's area query; its surface and player-overlap tests are the app's):
     // recomputes code() from the areas, the root estate and the ghost's local bounds.
     void validate(const std::vector<net::ReArea>& areas, std::uint32_t root, const glm::vec3& lo, const glm::vec3& hi);

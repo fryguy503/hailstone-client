@@ -10,6 +10,7 @@
 
 #include "core/byte_io.h"
 #include "game/real_estate.h"
+#include "game/housing_layout.h"
 #include "net/real_estate_packets.h"
 
 using namespace hailstone;
@@ -459,4 +460,45 @@ TEST_CASE("real estate: upkeep time left") {
     CHECK(game::re_format_time_left(std::numeric_limits<double>::quiet_NaN()) == "<1d");
     r.upkeep_set = 4;
     CHECK(game::re_upkeep_days(m, r) == -1.0);
+}
+
+TEST_CASE("housing layouts: a saved layout and its undo match only the original instances and scope") {
+    game::HousingLayouts layouts;
+    auto& saved = layouts.named["Study"];
+    saved.scope = {2, 3, 30};
+    saved.poses = {{9, 91, "0000000000000091"}, {10, 92, "0000000000000092"}};
+    auto current = saved;
+    current.poses[0].position.x = 5;
+    current.poses[1].heading = 16;
+    const auto plan = layouts.plan("Study", current);
+    CHECK(plan.before == current);
+    CHECK(plan.after == saved);
+    layouts.undo = plan;
+    const auto file = layouts.serialize();
+    const auto loaded = game::HousingLayouts::parse(file);
+    REQUIRE(loaded);
+    CHECK(loaded->named == layouts.named);
+    CHECK(loaded->undo == layouts.undo);
+
+    auto partial = current;
+    partial.poses[0] = saved.poses[0]; // first move completed
+    partial.poses[1].heading = 32;     // another player moved the second object
+    const auto undo = loaded->plan("", partial);
+    REQUIRE(undo.after.poses.size() == 1);
+    CHECK(undo.after.poses[0] == current.poses[0]);
+    CHECK(undo.skipped == 1);
+
+    current.poses[0].serial = "0000000000000093";
+    current.poses[1].kind = 77;
+    CHECK(loaded->plan("Study", current).after.poses.empty());
+    current = plan.before;
+    current.scope.estate = 4;
+    CHECK(loaded->plan("Study", current).after.poses.empty());
+    CHECK_FALSE(game::HousingLayouts::valid_name("../Study"));
+    CHECK_FALSE(game::HousingLayouts::valid_name(""));
+    CHECK_FALSE(game::HousingLayouts::parse(file + "extra"));
+    for (std::size_t n = 0; n < file.size(); ++n)
+        CHECK_FALSE(game::HousingLayouts::parse(std::string_view(file).substr(0, n)));
+    saved.poses[0].scale = std::numeric_limits<float>::infinity();
+    CHECK_FALSE(game::HousingLayouts::parse(layouts.serialize()));
 }

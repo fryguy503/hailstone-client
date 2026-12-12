@@ -19,6 +19,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iosfwd>
 #include <map>
 #include <unordered_map>
@@ -42,6 +43,7 @@
 #include "game/bank.h"
 #include "game/placement.h"
 #include "game/real_estate.h"
+#include "game/housing_layout.h"
 #include "game/barter.h"
 #include "game/bazaar.h"
 #include "game/chat_text.h"
@@ -1410,6 +1412,18 @@ public:
     std::optional<std::pair<std::uint32_t, std::uint32_t>> re_house_swap_source(std::uint32_t re, std::uint32_t item) const;
     void re_swap_houses(std::pair<std::uint32_t, std::uint32_t> source, std::uint32_t re, std::uint32_t item);
     void re_store_all();
+
+    // Hailstone layouts use the normal one-object placement exchange. An empty name selects the Undo snapshot.
+    const game::HousingLayouts* housing_layouts() const { return re_layouts_ ? &*re_layouts_ : nullptr; }
+    std::optional<game::HousingScope> housing_scope() const;
+    bool housing_busy() const { return re_layout_write_.valid() || restoring_layout(); }
+    bool restoring_layout() const { return re_restore_.has_value(); }
+    void save_housing_layout(const std::string& name, game::HousingScope scope);
+    void delete_housing_layout(const std::string& name, const game::HousingLayout& expected);
+    game::HousingPlan plan_housing_restore(const std::string& name) const;
+    void restore_housing_layout(const std::string& name, const game::HousingPlan& expected);
+    void cancel_housing_restore();
+    void validate_housing_restore(const glm::vec3& lo, const glm::vec3& hi, const glm::vec3& feet);
     void re_pack_crate(bool pack);
     void re_inspect(std::uint32_t re, std::uint32_t item);
     void re_request_menu(std::string_view key, std::uint32_t re, std::uint32_t item, std::int32_t x, std::int32_t y,
@@ -1448,7 +1462,10 @@ public:
     // ItemPlacement_OnLeftMouseUp: the confirm (0x711a) when valid, with the actor's box; the latch set.
     bool placement_click(const glm::vec3& box_a, const glm::vec3& box_b);
     // Escape while placing (this client's: the original's cancel paths are not traced); ItemPlacement_Stop.
-    void placement_cancel() { placement_.stop(); }
+    void placement_cancel() {
+        if (restoring_layout()) cancel_housing_restore();
+        else placement_.stop();
+    }
 
     // ---- LDoN adventures (net/game_connection_adventure.cpp, net/adventure_packets.h): the recruiter's window (a
     // right click on a class-60 NPC: OP_AdventureInfoRequest), the request and the offer to accept, the current
@@ -4732,6 +4749,24 @@ private:
     game::RealEstateManager real_estate_;
     RealEstateUi re_ui_;
     game::Placement placement_;
+    std::optional<game::HousingLayouts> re_layouts_;
+    std::future<std::optional<game::HousingLayouts>> re_layout_read_, re_layout_write_;
+    struct HousingRestore {
+        enum class Step { SaveUndo, Next, Request, Preview, Commit };
+        game::HousingPlan plan;
+        std::uint64_t context = 0;
+        std::size_t index = 0;
+        Step step = Step::Next;
+        std::int64_t deadline = 0;
+        bool result = false, published = false;
+    };
+    std::optional<HousingRestore> re_restore_;
+    void load_housing_layouts();
+    void write_housing_layouts(game::HousingLayouts layouts);
+    void housing_tick();
+    void housing_reply(const RePlaceReply& reply);
+    void stop_housing_restore(std::string_view reason);
+    bool housing_step_current() const;
     std::unordered_map<std::uint32_t, ReNpcItem> re_npc_items_;
     std::set<std::uint32_t> re_access_queue_; // ManageWnd +0x2c4: the estates with access edits to send
     std::int64_t re_access_stamp_ms_ = 0;     // ManageWnd +0x228 (session_now_ms): the last edit or flush

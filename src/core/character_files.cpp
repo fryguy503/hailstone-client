@@ -39,7 +39,7 @@ bool is_kept_character_file(std::string_view name) {
         "UI.ini", "hotbuttons.ini", "BZR.ini", "BART.ini", "btrlog.txt", "AddressBook.txt", "IgnoreList.txt",
         "GuildNotes.txt", "chat.ini", "options.ini", "chat_history.txt", "scripts.ini", "kept_items.txt",
         "sell_items.txt",
-        "bank.dat", "hailstone.ini", "hailstone-windows.ini", "nameplates.txt", "plugin-config",
+        "housing.dat", "bank.dat", "hailstone.ini", "hailstone-windows.ini", "nameplates.txt", "plugin-config",
     };
     for (std::string_view kept : kKept)
         if (iequals(name, kept)) return true;

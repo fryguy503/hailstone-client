@@ -100,6 +100,8 @@ hailstone/
                              "<item id> <name>" a line; game/kept_items.h);
                              sell_items.txt (the items marked Sell, which a merchant's Sell marked sells, in
                              kept_items.txt's format, the name optional; net/sell_items.h; both UI packs share it);
+                             housing.dat (named layouts and the last restore's Undo, shared by both UI packs for
+                             this character, in the client's versioned format in game/housing_layout.cpp);
                              bank.dat (the bank and shared bank as last seen, which the Advanced Inventory lists
                              while the server has not sent the bank; game/bank_snapshot.h);
                              ui-<pack>.txt, the UI's window layout for this character (places, sizes, scales,

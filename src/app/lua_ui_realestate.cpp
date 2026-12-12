@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -626,6 +627,11 @@ public:
             out.checked = (filters_ & *filter) != 0;
             return;
         }
+        if (id == "LayoutsButton") {
+            out.enabled = host.context_menus() && host.conn->housing_layouts() &&
+                          (!host.conn->housing_busy() || host.conn->restoring_layout());
+            return;
+        }
         if (id == "CursorItemLabel") {
             if (const auto* held = host.conn->inventory().cursor()) out.text = "Held item: " + held->name;
             return;
@@ -698,6 +704,10 @@ public:
             return true;
         }
         auto& c = *host.conn;
+        if (id == "LayoutsButton") {
+            if (c.housing_layouts() && c.real_estate_ui().items_open) open_layouts(host);
+            return true;
+        }
         if (id == "HelpButton" || id == "TrophiesButton") {
             c.real_estate_command(id == "HelpButton" ? "overview" : "trophies");
             return true;
@@ -862,6 +872,90 @@ private:
         return {saturate_cast<std::int32_t>(display.x * 0.5f), saturate_cast<std::int32_t>(display.y * 0.5f)};
     }
 
+    // Build the list only on a click. Both packs use the existing menu, text entry and confirmation windows.
+    static void open_layouts(UiHost& host) {
+        auto& c = *host.conn;
+        const auto& layouts = *c.housing_layouts();
+        const auto context = c.zone_action_context();
+        const auto scope = c.housing_scope();
+        const auto current = [&host, context, scope] {
+            return host.conn && host.conn->zone_action_context() == context && host.conn->real_estate_ui().items_open &&
+                   host.conn->housing_scope() == scope;
+        };
+        const auto [x, y] = pointer_position();
+        std::vector<UiHost::MenuRow> rows;
+        auto add = [&rows](std::string label, bool enabled, std::function<void()> act) {
+            auto& row = rows.emplace_back();
+            row.text = std::move(label);
+            row.enabled = enabled;
+            row.act = std::move(act);
+        };
+        if (c.restoring_layout()) {
+            add("Stop layout restore", true, [&host, current] {
+                if (current()) host.conn->cancel_housing_restore();
+            });
+        } else {
+            const bool ready = !c.housing_busy() && !c.real_estate().pending() && !c.placement().active();
+            add(scope ? "Save layout here..." : "Stand on an estate you can edit", ready && scope.has_value(),
+                [&host, current, scope] {
+                    if (!current() || !scope) return;
+                    UiHost::TextEntry entry;
+                    entry.prompt = "Name this layout of movable items";
+                    entry.min_chars = 1;
+                    entry.max_chars = 32;
+                    entry.owner_valid = current;
+                    entry.done = [&host, current, scope](const std::string& name) {
+                        if (current()) host.conn->save_housing_layout(name, *scope);
+                    };
+                    host.text_entry = std::move(entry);
+                });
+            auto restore = [&host, current, &add, ready](const std::string& name) {
+                auto action = name.empty() ? std::string("Undo last restore") : "Restore " + name;
+                add(action, ready, [&host, current, name, action] {
+                    if (!current()) return;
+                    const auto plan = host.conn->plan_housing_restore(name);
+                    const auto count = plan.after.poses.size();
+                    if (!count) {
+                        host.conn->restore_housing_layout(name, plan); // explains why no move applies
+                        return;
+                    }
+                    auto text = std::format("{}? Move {} matching item(s) here, one at a time. Skip {} missing or "
+                                            "changed item(s). Closing Items stops after any move already sent.",
+                                            action, count, plan.skipped);
+                    if (!name.empty()) text += " This replaces the previous Undo.";
+                    ask_confirm(host, std::move(text), 30000, [&host, current, name, plan] {
+                        if (current()) host.conn->restore_housing_layout(name, plan);
+                    });
+                });
+            };
+            if (layouts.undo && scope == layouts.undo->before.scope) restore({});
+            for (const auto& [name, layout] : layouts.named)
+                if (scope == layout.scope) restore(name);
+            if (!layouts.named.empty()) {
+                auto& remove = rows.emplace_back();
+                remove.text = "Delete saved layout...";
+                remove.enabled = ready;
+                remove.submenu = [&host, current] {
+                    std::vector<UiHost::MenuRow> choices;
+                    if (!current() || !host.conn->housing_layouts()) return choices;
+                    for (const auto& entry : host.conn->housing_layouts()->named) {
+                        auto& choice = choices.emplace_back();
+                        choice.text = entry.first;
+                        choice.act = [&host, current, name = entry.first, layout = entry.second] {
+                            if (!current()) return;
+                            ask_confirm(host, "Delete the saved layout " + name + "?", 30000,
+                                        [&host, current, name, layout] {
+                                if (current()) host.conn->delete_housing_layout(name, layout);
+                            });
+                        };
+                    }
+                    return choices;
+                };
+            }
+        }
+        host.open_menu(static_cast<float>(x), static_cast<float>(y), std::move(rows));
+    }
+
     enum ItemFilter : unsigned {
         Yard = 1u << 0, House = 1u << 1, Crate = 1u << 2, Stored = 1u << 3,
         Placed = 1u << 4, Placeable = 1u << 5, Vault = 1u << 6, Owned = 1u << 7, Unowned = 1u << 8,
@@ -981,7 +1075,7 @@ private:
                                                    const net::ReItemRow* row) {
         const auto& estate = c.real_estate();
         const auto& occ = estate.occupancy();
-        const bool ready = !estate.pending() && !c.placement().active();
+        const bool ready = !estate.pending() && !c.placement().active() && !c.restoring_layout();
         const auto* held = c.inventory().cursor();
         if (const auto destination = storage_destination(id); destination != 0) {
             if (held) return ready && c.re_can_store_cursor(destination);

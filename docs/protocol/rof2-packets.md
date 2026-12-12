@@ -1866,6 +1866,11 @@ Placement mode (`game/placement.{h,cpp}`; modes collision, wall, cursor, free, a
 
 A 0x1228 {0} or 0x6213 ends it, and so does a zone change. Escape cancelling it is Hailstone's own.
 
+Hailstone restores a saved layout with successive placements of already placed objects. Each matching 0x626e
+reply supplies its own area codes. The client validates the saved pose using the model bounds before 0x711a.
+It waits for both 0x1228 {0} and the target pose on 0x1045, in either order, before requesting the next object.
+Rejection, cancellation, changed state or a five-second timeout stops the batch. No new opcode is used.
+
 The preview fits a rotated, scaled item box to the support plane. Non-free modes check the surface normal and
 report 0x1d for an unsuitable surface. Collision and free modes use relative mouse movement. The 0x21ea serial
 can bind an active NPC placement to its spawn whether the mark arrived before or after the placement reply.
