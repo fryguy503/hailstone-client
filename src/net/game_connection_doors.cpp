@@ -597,11 +597,7 @@ void GameConnection::show_world_container_window() {
 }
 
 void GameConnection::combine_world_container() {
-    if (!world_container_ || combine_pending_) return;
-    // CContainerWnd::HandleCombine's checks (net/game_connection_progress.cpp).
-    std::vector<const Item*> contents;
-    for (std::int16_t i = 0; i < 10; ++i) contents.push_back(inventory_.at(ItemSlot{kInvWorld, i, -1, -1, 0, 0}));
-    if (!combine_checks(world_container_->type, contents)) return;
+    if (!world_container_) return;
     // A world container combines as type World, slot -1 (EQEmu
     // RoF2ToServerSlot: SLOT_TRADESKILL_EXPERIMENT_COMBINE).
     send_combine(ItemSlot{kInvWorld, -1, -1, -1, 0, 0}, world_container_->type);

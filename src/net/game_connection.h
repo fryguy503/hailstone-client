@@ -2744,7 +2744,7 @@ public:
     // `bag_slot`) with the original's container, cursor and stack checks; OP_TradeSkillCombine.
     bool combine_container(std::int16_t bag_slot);
     // An OP_TradeSkillCombine waits for the server's acknowledgement.
-    bool combine_pending() const { return combine_pending_; }
+    bool combine_pending() const { return combine_offer_ != 0 || combine_pending_; }
     // The tradeskill window (game/tradeskill.h): opened with a tradeskill bag or the world container (its
     // favourites are asked for at once), favourites and searches (OP_RecipesFavorite / OP_RecipesSearch), a
     // recipe's components (OP_RecipeDetails) and the auto combine (OP_RecipeAutoCombine).
@@ -3563,7 +3563,9 @@ private:
     void continue_aa_buy_all();
     bool combine_checks(std::uint32_t container_type, const std::vector<const Item*>& contents);
     bool combine_gates(std::uint32_t container_type); // the race and class containers' refusals
-    void send_combine(const ItemSlot& container_slot, std::uint32_t container_type);
+    std::string combine_selection(const ItemSlot& slot);
+    bool send_combine(const ItemSlot& container_slot, std::uint32_t container_type);
+    bool finish_combine(const Confirmation& q, bool yes);
     game::TraineeView trainee() const;
     const game::mechanics::GameTables& tables() const;
     void melee_sound(std::uint32_t target, std::uint32_t source, std::int32_t damage);
@@ -3765,6 +3767,16 @@ private:
     // dispatch restores pinstTarget). `send`: CastSpell's sixth argument, whether OP_CastSpell goes out.
     void cast_spell_slot(int gem, std::uint32_t spell, const ItemSlot* item_slot = nullptr, bool keep_target = false,
                          bool send = true);
+    // OP_ItemVerifyReply identifies a slot, with no request or instance id.
+    struct ItemVerification {
+        ItemSlot slot;
+        std::uint32_t id;
+        std::uint64_t placement;
+        bool matches(const Item* item) const {
+            return item && item->id == id && item->placement == placement;
+        }
+    };
+    std::vector<ItemVerification> item_verifications_;
     void handle_item_verify_reply(const ItemVerifyReply& r);
     void apply_poison_tick();                          // DoPassageOfTime's poison block
     void handle_apply_poison(const ApplyPoison& r);    // Handle_OP_ApplyPoison
@@ -4506,7 +4518,8 @@ private:
     game::AltAdvState alt_adv_;
     std::optional<game::TrainingSession> training_;
     std::uint32_t training_requested_ = 0; // OP_GMTraining sent to this guildmaster
-    bool combine_pending_ = false;
+    std::uint32_t combine_offer_ = 0; // reserved by a question or an outgoing hook
+    bool combine_pending_ = false;     // waiting for the server's acknowledgment
     game::TradeskillState tradeskill_;
     game::RecipeFavorites recipe_favorites_{}; // CTradeSkillWnd +0x450, from the UI ini once (+0xc20)
     bool recipe_favorites_loaded_ = false;

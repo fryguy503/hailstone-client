@@ -10,6 +10,8 @@
 #include <set>
 
 #include "core/log.h"
+#include "core/process_serial.h"
+#include "core/sha256.h"
 #include "game/eq_names.h"
 #include "game/item_options.h"
 #include "game/merchant.h"
@@ -322,6 +324,7 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
 void GameConnection::reset_progress_for_zone() {
     training_.reset();
     training_requested_ = 0;
+    combine_offer_ = 0;
     combine_pending_ = false;
     tasks_.offers.reset();
     ++tasks_.shared_assignment_revision;
@@ -867,35 +870,71 @@ bool GameConnection::combine_checks(std::uint32_t type, const std::vector<const 
 }
 
 bool GameConnection::combine_container(std::int16_t bag_slot) {
-    if (!in_zone_before_exit() || combine_pending_) return false;
+    if (bag_slot < 0 || bag_slot > kSlotCursor) return false;
     const Item* bag = inventory_.at(ItemSlot::possessions(bag_slot));
-    if (!bag || !bag->is_bag() || bag_slot > kSlotCursor) return false;
-    std::vector<const Item*> contents;
-    for (const BagItem& b : bag->contents) contents.push_back(&b.item);
-    if (!combine_checks(bag->bag_type, contents)) return false;
-    send_combine(ItemSlot::possessions(bag_slot), bag->bag_type);
-    log::debug("combine in {} ({}, type {})", possessions_slot_name(bag_slot), bag->name, bag->bag_type);
-    return true;
+    if (!bag || !bag->is_bag()) return false;
+    return send_combine(ItemSlot::possessions(bag_slot), bag->bag_type);
 }
 
-void GameConnection::send_combine(const ItemSlot& container_slot, std::uint32_t container_type) {
-    // The end of CContainerWnd::HandleCombine @0x65f7b0: the request is pending (IsItemPending, reason 0x13) before
-    // anything is sent. A transformation mold (0x37 / 0x38) first asks 6328 / 6339 (ConfirmationDialog 0x86, Yes /
-    // No, no time limit, with a copy of the request, 0x65da10); ConfirmationDialog_HandleResponse's 0x86 sends
-    // that copy on a yes and takes the pending request back on a no (0x4232f0).
+// A combine packet identifies only the slot. Bind its confirmation to the bag (or station) and
+// all ingredients, including their placements, quantities and augments.
+std::string GameConnection::combine_selection(const ItemSlot& slot) {
+    if (!in_zone_before_exit() || zone_change_pending_ || pstatus_.dead) return {};
+    std::vector<const Item*> contents;
+    ByteWriter selection;
+    if (slot.type == kInvWorld) {
+        if (!world_container_) return {};
+        for (std::int16_t i = 0; i < 10; ++i) contents.push_back(inventory_.at(ItemSlot{kInvWorld, i}));
+        if (!combine_checks(world_container_->type, contents)) return {};
+        selection.le(world_container_->drop_id);
+        selection.le(world_container_->type);
+        for (const Item* item : contents) {
+            if (!item) continue;
+            selection.le(item->placement);
+            write_item(selection, *item);
+        }
+    } else {
+        const auto* bag = inventory_.at(slot);
+        if (!bag || !bag->is_bag()) return {};
+        for (const auto& b : bag->contents) contents.push_back(&b.item);
+        if (!combine_checks(bag->bag_type, contents)) return {};
+        selection.le(bag->placement);
+        for (const auto* item : contents) selection.le(item->placement);
+        write_item(selection, *bag);
+    }
+    return to_hex(sha256(selection.data()));
+}
+
+bool GameConnection::send_combine(const ItemSlot& container_slot, std::uint32_t container_type) {
+    if (combine_pending()) return false;
+    Confirmation q;
+    q.slot = container_slot;
+    q.value = combine_selection(container_slot);
+    if (q.value.empty()) return false;
     TradeSkillCombine c;
     c.container_slot = container_slot;
-    combine_pending_ = true;
+    q.offer = encode(c);
+    q.data = combine_offer_ = core::next_process_serial();
+    // CContainerWnd::HandleCombine @0x65f7b0 reserves the combine while the mold warning is open.
     if (container_type == 0x37 || container_type == 0x38) {
-        Confirmation q;
         q.id = kConfirmMoldCombine;
-        q.slot = container_slot;
         q.text = strings_.format(container_type == 0x37 ? 6328 : 6339, std::vector<std::string>{});
-        q.offer = encode(c);
         ask(std::move(q));
-        return;
+        return true;
     }
-    send_zone(encode(c));
+    return finish_combine(q, true);
+}
+
+bool GameConnection::finish_combine(const Confirmation& q, bool yes) {
+    if (!combine_offer_ || q.data != combine_offer_) return false;
+    const bool queued = yes && send_zone(q.offer, true, [&] {
+        return q.data == combine_offer_ && combine_selection(q.slot) == q.value;
+    });
+    if (q.data == combine_offer_) {
+        combine_offer_ = 0;
+        combine_pending_ = queued;
+    }
+    return queued;
 }
 
 // ---------------------------------------------------------------- the tradeskill window
@@ -1087,7 +1126,7 @@ std::string GameConnection::batch_refusal() const {
     if (tradeskill_.batch) return "Already combining.";
     if (!tradeskill_.selected_recipe()) return "Pick a recipe first.";
     if (!tradeskill_.details) return "The recipe's components have not come yet.";
-    if (tradeskill_.combining || combine_pending_) return "A combine is still waiting for its answer.";
+    if (tradeskill_.combining || combine_pending()) return "A combine is still waiting for its answer.";
     if (item_job_) return "Already busy with your items.";
     if (trade_ || pstatus_.dead) return "You cannot combine now.";
     bool cursor_coin = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
@@ -1145,7 +1184,7 @@ void GameConnection::update_tradeskill_batch() {
         chat(ChatEvent::Kind::System, std::format("Combining done: {} combine{}.", done, done == 1 ? "" : "s"));
         return;
     }
-    if (now <= tradeskill_.combine_ready_ms || combine_pending_ || !tradeskill_.details) return;
+    if (now <= tradeskill_.combine_ready_ms || combine_pending() || !tradeskill_.details) return;
     if (tradeskill_needs().makeable == 0) return tradeskill_stop_batch("you are out of components");
     if (!game::has_room_for_result(inventory_, [&](int s) { return inv_slot_available(s); }, b.result_id))
         return tradeskill_stop_batch("your inventory is full");
