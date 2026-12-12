@@ -27,6 +27,7 @@
 #include "render/ambient_probe.h"
 #include "render/actor_surface.h"
 #include "render/atmosphere.h"
+#include "render/object_renderer.h"
 #include "render/particle_renderer.h"
 #include "render/scene_lighting.h"
 #include "render/vk_context.h"
@@ -34,6 +35,15 @@
 #include "render/zone_surface.h"
 
 using namespace hailstone;
+
+TEST_CASE("Object colour passes split depth writers from glass and glows without drawing a part twice") {
+    using render::ObjectPhase;
+    for (int pass = 0; pass < 3; ++pass) {
+        CHECK(render::object_pass_in_phase(pass, ObjectPhase::All));
+        CHECK(render::object_pass_in_phase(pass, ObjectPhase::Opaque) == (pass == 0));
+        CHECK(render::object_pass_in_phase(pass, ObjectPhase::Translucent) == (pass != 0));
+    }
+}
 
 TEST_CASE("actor packed surface channels require a loaded map and retain authored gloss and glow") {
     assets::EffectParams effect;
@@ -1124,9 +1134,12 @@ TEST_CASE("weather look: rain soaks, then puddles fill and dry slower; the rings
     CHECK(look.rain == 0.0f);
     CHECK(look.wet == 0.0f);      // the ground dried
     CHECK(look.puddles > 0.3f);   // the puddles not yet
+    CHECK(look.needs_cover(0.0f));
     run(120.0);
     CHECK(look.puddles == 0.0f);
 
+    CHECK_FALSE(look.needs_cover(0.0f));
+    CHECK(look.needs_cover(0.1f));
     render::SceneLighting l;
     look.snow = 0.25f;
     look.flash = 0.5f;

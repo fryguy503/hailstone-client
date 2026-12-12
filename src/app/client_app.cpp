@@ -893,8 +893,7 @@ int ClientApp::run() {
                 }
                 // Under the rain or snow, the zone seen from above: what is covered stays dry (render/cover_map.h).
                 const bool covering = modern && outdoor && vk_.shadows_enabled() && zone_renderer_ &&
-                                      (weather_.precipitation() > 0.0f || weather_look_.wet > 0.0f ||
-                                       weather_look_.snow > 0.0f);
+                                      weather_look_.needs_cover(weather_.precipitation());
                 // The water surfaces seen from above: what lies under them (render/cover_map.h, the caustics and the
                 // shafts under water).
                 const bool watering = modern && vk_.shadows_enabled() && zone_renderer_ && zone_renderer_->has_water();
@@ -1221,14 +1220,13 @@ int ClientApp::run() {
             }
             lap.mark(rec.active() ? "zone queued" : "zone draw");
             scene_mark(*f, "zone");
-            // Objects still draw their blended parts in the same call as their opaque parts.
-            // Keep their background first, and the existing object/actor/silhouette order intact.
-            // The water colour copy must also already contain the sky (flora follows that copy).
+            // Keep the sky in the opaque water copy. The objects' glass and glows
+            // wait for the opaque actors and grass, like translucent actor parts.
             if (!background_first) draw_background();
             if (world_objects_) {
                 world_objects_->set_brightness(brightness);
                 rec.add(*f, world_objects_.get(), [&](const render::FrameInfo& fr) {
-                    world_objects_->draw(fr, vp, camera_.position, lit);
+                    world_objects_->draw(fr, vp, camera_.position, lit, render::ObjectPhase::Opaque);
                 });
             }
             lap.mark(rec.active() ? "objects queued" : "objects draw");
@@ -1312,6 +1310,10 @@ int ClientApp::run() {
                 });
             lap.mark(rec.active() ? "flora queued" : "flora draw");
             scene_mark(*f, "depth copy, flora");
+            if (world_objects_)
+                rec.add(*f, world_objects_.get(), [&](const render::FrameInfo& fr) {
+                    world_objects_->draw(fr, vp, camera_.position, lit, render::ObjectPhase::Translucent);
+                });
             if (actor_renderer_)
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     actor_renderer_->draw_prepared(fr, vp, camera_.position, lit, render::ActorPhase::Translucent);

@@ -84,13 +84,13 @@ public:
 
     // This frame's instances to the renderer (render::ObjectRenderer::prepare), before the shadows: the doors and
     // objects then cast into the cascades (draw_shadow) and the lights' cubes (renderer(), for
-    // render::plan_point_shadows and draw_point_shadows). draw records the scene pass; without a prepare this frame
-    // it prepares first.
+    // render::plan_point_shadows and draw_point_shadows). The opaque draw prepares if needed.
+    // The translucent draw follows it, sharing its matrices and lighting.
     void prepare(const render::FrameInfo& frame);
     void draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade);
     render::ObjectRenderer* renderer() { return renderer_.get(); }
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-              const game::ViewDistance& view);
+              const game::ViewDistance& view, render::ObjectPhase phase);
     void set_brightness(float b);
     // The animated textures' clock (render::ObjectRenderer::set_time), before the shadows and the scene.
     void set_time(double seconds);
