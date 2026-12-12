@@ -214,9 +214,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Cure counters over multiple effect slots of one buff.**
   - A cure spends against that buff's whole local counter pool and caps it at zero, leaving removal to the server's fade.
   - Surplus is not carried to later buffs, as in RoF2. Tests: `tests/cure_counters_test.cpp`.
-- [ ] **Counters at zone-in.**
-  - `OP_BuffCreate` all-buffs lists carry no `slot_data`, so curse counters are lost on zone-in.
-  - `ProfileBuff.counters` is decoded but not mapped to `BuffSlot.slot_data` (docs/unknowns.md "Combat, abilities and spells").
+- [x] **Single-type counters at zone-in and split cure messages.** Restore the profile total across matching lists and pair the fade with the landing across frames. Tests in `tests/game_connection_buff_test.cpp`.
+- [ ] **Mixed counter types and unpaired cures.** See "Combat, abilities and spells" in docs/unknowns.md.
 - [ ] **Shadow step (SPA 379) does nothing live.**
   - `land_spell` has no zone collision: point_in_world, collide_sphere, collide_line, floor_height and is_valid_teleport are stubbed in src/game/hit_landing.cpp.
   - The result has no position for the connection to apply.

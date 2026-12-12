@@ -759,9 +759,8 @@ void GameConnection::update() {
     raise_hook_events();
     marketplace_frame(now_ms());
     check_trader_price_reply();
-    // A fade only suppresses the local cure prediction for the network update it arrived in. All of the update's
-    // packets have been handled above, so a fade can no longer affect a cure in a later update.
-    faded_counter_spas_ = 0;
+    // Servers that send only a success have no way to pair it with an earlier update's fades.
+    if (!counter_action_.spell) faded_counter_spas_ = 0;
 }
 
 void GameConnection::refresh_new_armor_bits(game::Spawn& s) const {

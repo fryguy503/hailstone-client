@@ -4184,9 +4184,12 @@ private:
     game::HitModes hit_modes_{};
     game::SpellHitModes spell_hit_modes_{};
     game::SpellState spells_;
-    // Counter SPAs (35/36/116/369, see game/counter_spas.h) whose buff EQEmu faded in the current network update,
-    // before the cure's OP_Action. A 4-bit mask: a fade means the server already cured that type, so the client
-    // skips its local prediction for it. Reset at the end of every update.
+    // EQEmu can fade buffs between the opening OP_Action and its success. Keep that mask across updates only
+    // for the spell and source that opened the pair on us. A new opening replaces a resisted spell.
+    struct CounterAction {
+        std::uint32_t spell = 0;
+        std::uint16_t source = 0;
+    } counter_action_;
     std::uint8_t faded_counter_spas_ = 0;
 
     // Items.

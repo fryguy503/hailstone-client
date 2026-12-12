@@ -1083,9 +1083,13 @@ every gem full and none picked, the status line says how to replace one.
 
 #### Cure counters
 
-Locally placed buffs carry their effect slot data, counters included, into the buff window. The counters are
-client-local: EQEmu's OP_Buff refresh sends `slot_data` as zeros. An all-zero refresh, or a full list that keeps the
-spell in its slot, keeps them; a real value overwrites them.
+Locally placed buffs carry their effect slot data, counters included, into the buff window. At zone-in,
+EQEmu sends the remaining total in OP_PlayerProfile (`Client::Handle_Connect_OP_ZoneEntry`, RoF2 profile encoder).
+For a single counter type, `CalculateCounters` counts the positive bases of its effects. Hailstone assigns that
+remaining total to the last effects first so a partial cure continues in the same order as before zoning.
+Only the total is authoritative. A zero, a total above the spell's bases or multiple positive counter types
+leave prediction unknown. An all-zero OP_Buff refresh, or a full list that keeps the spell in its slot, keeps
+the counters. Nonzero OP_Buff slot data overwrites them.
 
 A cure (SPA 35/36/116/369):
 
@@ -1100,8 +1104,10 @@ it itself below 1, which against EQEmu's zeroed `slot_data` removed debuffs the 
 the original rule (`HitState::rof2_single_slot_cures`). Checked: HitBySpell @0x43e8c0, GetPCSpellAffect @0x433fd0,
 RemovePCAffectex.
 
-EQEmu fades a fully cured buff (OP_Buff fade 1) before the cure's OP_Action (`Mob::SpellOnTarget`), so a fade of a
-counter type in the same network update skips the prediction for that type.
+EQEmu's `Mob::SpellOnTarget` sends an opening OP_Action, runs the effects and then sends success (flag 4).
+An intervening fade or removal from the buff list skips prediction for its counter type on that landing,
+even across frames. An opening on the player replaces any unmatched opening and clears earlier fades. A
+server sending success alone gets only the same-update fallback.
 
 #### Feign death by spell
 

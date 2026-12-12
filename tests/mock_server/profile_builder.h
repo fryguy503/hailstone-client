@@ -37,6 +37,8 @@ struct ProfileSpec {
     std::array<std::uint32_t, 20> combat_ability_timers{}; // EQEmu sends zeros
     std::array<std::uint32_t, 20> linked_timers{};         // EQEmu's recastTimers
     std::array<std::uint32_t, 100> item_recast_timers{};   // EQEmu sends zeros
+    std::uint32_t first_buff_spell = 278;
+    std::uint32_t first_buff_counters = 0;
 };
 
 // Array sizes as the server sends them: AA 300, skills 100, innate 25, disciplines 300, recast 20, spell book 720,
