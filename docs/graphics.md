@@ -169,7 +169,8 @@ rest to black. The UI covers the whole window; nameplates and picking are mapped
 
 A move applies at once. A new size remakes the scene targets (a device wait), so it waits until the size has held for
 4 frames, or at most 30 frames after it first changed (`render::SceneResizeDebounce`, render/swapchain_size.h); the old
-rectangle is drawn meanwhile.
+rectangle is drawn meanwhile. Picking and labels use that active rectangle in logical window units.
+The Render Scale slider waits for four unchanged ticks before rebuilding targets. Quality presets apply immediately.
 
 #### The frame: render scale and FSR 1
 
@@ -389,10 +390,11 @@ or ships any of them.
   `TRANSFER_DST`, for a provider that copies.
 - **Frame generation** follows the same motion as under the other temporal upscalers.
 - **Sharpening:** a provider that sharpens (`HAILSTONE_UPSCALER_SHARPENS`) gets `display.sharpness`; for any other the
-  client's RCAS runs after it.
+  client's RCAS runs after it, including at native resolution. Both Options interfaces show the active selection
+  when it differs from the saved setting (`active_upscaler`, read-only, same choices as `upscaler`).
 - **Falling back:** a provider not installed, not loading, saying no or lacking something on this GPU is dropped with a
   log line; the client runs FSR 3.1, or `taa` where the GPU cannot. One that fails a frame is dropped at the next frame
-  and `taa` runs from then on.
+  and `taa` runs from then on, including after unrelated Options edits. A provider that cannot resize also stays on TAA.
 - **The example** (`plugins/example/upscaler/example.c`, built into `build/hailstone/upscalers/example/`) stretches the
   colour with a linear blit: only the plumbing. `--upscaler example` runs it.
 

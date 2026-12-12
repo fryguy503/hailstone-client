@@ -1113,14 +1113,17 @@ void VkContext::create_scene_targets() {
         else if (provider_ && !provider_->resize(scene_extent_, view_extent_))
             drop_provider(std::format("it cannot upscale {}x{} to {}x{}", scene_extent_.width, scene_extent_.height,
                                       view_extent_.width, view_extent_.height));
-        if (!provider_) scene_options_.upscaler = Upscaler::Taa;
+        if (!provider_) {
+            provider_failed_ = true;
+            scene_options_.upscaler = Upscaler::Taa;
+        }
     }
     const bool taa = scene_options_.upscaler == Upscaler::Taa;
     const bool fsr3 = scene_options_.upscaler == Upscaler::Fsr3 && fsr3_;
     const bool external = scene_options_.upscaler == Upscaler::External && provider_;
     if (upscaling())
         upscale_source_ = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-    if (upscaling() || taa)
+    if (needs_sharpen_target(scene_options_.upscaler, upscaling(), external && provider_->sharpens()))
         upscaled_ = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, view_extent_);
     if (scene_motion()) {
         object_motion_ = create_target(kMotionFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1188,11 +1191,10 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     const bool rescaled = scaled.width != scene_extent_.width || scaled.height != scene_extent_.height;
     SceneOptions chosen = options;
     if (chosen.upscaler == Upscaler::External && (!provider_ || provider_failed_)) {
+        chosen.upscaler = provider_fallback(provider_failed_, caps_.fsr3);
         if (!provider_fallback_logged_)
-            log::warn("upscaler: the chosen upscaler provider is not running; {} is used",
-                      caps_.fsr3 ? "AMD FSR 3.1" : "the temporal upscaler (taa)");
+            log::warn("upscaler: the chosen upscaler provider is not running, using {}", upscaler_name(chosen.upscaler));
         provider_fallback_logged_ = true;
-        chosen.upscaler = Upscaler::Fsr3; // and Taa below where the GPU cannot run it
     }
     if (chosen.upscaler == Upscaler::Fsr3 && !caps_.fsr3) {
         if (!fsr3_fallback_logged_)

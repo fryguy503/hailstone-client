@@ -9,6 +9,19 @@
 
 using namespace hailstone::render;
 
+TEST_CASE("Provider sharpening at native resolution and stable fallback after failure") {
+    for (bool scaled : {false, true}) {
+        CHECK(needs_sharpen_target(Upscaler::External, scaled, false));
+        CHECK(needs_sharpen_target(Upscaler::External, scaled, true) == scaled);
+        CHECK(needs_sharpen_target(Upscaler::Taa, scaled, false));
+        CHECK(needs_sharpen_target(Upscaler::Fsr3, scaled, false) == scaled);
+        CHECK(needs_sharpen_target(Upscaler::Fsr1, scaled, false) == scaled);
+    }
+    CHECK(provider_fallback(false, true) == Upscaler::Fsr3);
+    CHECK(provider_fallback(false, false) == Upscaler::Taa);
+    CHECK(provider_fallback(true, true) == Upscaler::Taa);
+}
+
 namespace {
 
 // `p` through `m`, in NDC.
