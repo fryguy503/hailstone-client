@@ -45,7 +45,7 @@ struct FailUpload {
 using namespace hailstone;
 
 // Opt in with HAILSTONE_TEST_SHADER_DIR pointing at the built client's shaders. No game files or server needed.
-TEST_CASE("Vulkan renderer: zone changes and failed UI uploads"
+TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device loss"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
     const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
     test::ScratchDir data("object_renderer");
@@ -150,5 +150,11 @@ TEST_CASE("Vulkan renderer: zone changes and failed UI uploads"
             CHECK_FALSE(objects->renderer()->any_in_reach(glm::vec3(0.0f), 5.0f));
             REQUIRE_FALSE(vk.device_lost());
         }
+    }
+    SUBCASE("Simulating device loss skips the driver fault query") {
+        vk.simulate_device_lost();
+        CHECK_FALSE(vk.begin_frame_commands());
+        CHECK(vk.device_lost());
+        CHECK(vk.device_lost_reason() == "simulated by /debug_gpulost");
     }
 }

@@ -431,7 +431,7 @@ public:
     // makes the context again.
     bool device_lost() const { return device_lost_; }
     // A renderer can also find the loss while making resources. The first report wins.
-    void note_device_lost(std::string_view where);
+    void note_device_lost(std::string_view where, bool simulated = false);
     // Renderer construction only. Do not unwind game updates or frames being recorded.
     void check_device(std::string_view stage) const;
     // The call that found it, for the log.
@@ -876,6 +876,7 @@ private:
     // ends (TDR switched off) shows in the log. Only success or an error ends it (vk_check), never the time.
     void wait_fence(VkFence fence, const char* what);
     bool device_lost_ = false;
+    PFN_vkGetDeviceFaultInfoEXT fault_query_ = nullptr;
     bool simulate_lost_pending_ = false; // simulate_device_lost, taken at the next begin_frame_commands
     std::string device_lost_reason_;
     bool screenshots_supported_ = false; // the swapchain was made with TRANSFER_SRC

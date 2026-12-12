@@ -21,6 +21,7 @@
 #include "platform/window.h"
 #include "render/descriptor_limits.h"
 #include "render/device_build.h"
+#include "render/device_fault.h"
 #include "render/frame_gen_logic.h"
 #include "render/frame_sync.h"
 #include "render/gpu_requirements.h"
@@ -782,12 +783,39 @@ void VkContext::create_device() {
 
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features.f2;
+    // Keep the provider's feature chain intact. A provider already requesting the extension owns its settings.
+    VkPhysicalDeviceFaultFeaturesEXT fault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (std::find(provider_extensions.begin(), provider_extensions.end(), VK_EXT_DEVICE_FAULT_EXTENSION_NAME) ==
+            provider_extensions.end() &&
+        std::any_of(available.begin(), available.end(), [](const auto& e) {
+            return std::strcmp(e.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME) == 0;
+        })) {
+        VkPhysicalDeviceFeatures2 have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        have.pNext = &fault;
+        vkGetPhysicalDeviceFeatures2(physical_, &have);
+        if (fault.deviceFault) {
+            fault.deviceFaultVendorBinary = VK_FALSE;
+            fault.pNext = &features.f2;
+            info.pNext = &fault;
+            extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        }
+    }
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
     info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
-    vk_check(vkCreateDevice(physical_, &info, nullptr, &device_), "vkCreateDevice");
+    VkResult created = vkCreateDevice(physical_, &info, nullptr, &device_);
+    if (fault.deviceFault && (created == VK_ERROR_FEATURE_NOT_PRESENT || created == VK_ERROR_EXTENSION_NOT_PRESENT)) {
+        log::warn("GPU fault reporting unavailable, retrying device creation without it");
+        info.pNext = &features.f2;
+        --info.enabledExtensionCount; // the optional fault extension was appended last
+        fault.deviceFault = VK_FALSE;
+        created = vkCreateDevice(physical_, &info, nullptr, &device_);
+    }
+    vk_check(created, "vkCreateDevice");
     volkLoadDevice(device_);
+    if (fault.deviceFault) fault_query_ = vkGetDeviceFaultInfoEXT;
+    if (fault_query_) log::info("GPU fault reporting: VK_EXT_device_fault enabled");
     vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
 
     VmaVulkanFunctions fns{};
@@ -1785,13 +1813,15 @@ std::uint64_t VkContext::on_shared_textures_moved(std::function<void()> refresh)
 
 void VkContext::remove_shared_textures_listener(std::uint64_t id) { shared_texture_listeners_.erase(id); }
 
-void VkContext::note_device_lost(std::string_view where) {
+void VkContext::note_device_lost(std::string_view where, bool simulated) {
     if (device_lost_) return;
     device_lost_ = true;
     device_lost_reason_ = std::string(where);
     // What waits on the GPU (uploads, retired objects) stays queued: it is let go when the context is destroyed, after
     // the objects holding the device's handles, so nothing a frame being recorded still names goes first.
     log::error("GPU device lost ({}): the renderer is made again", where);
+    if (fault_query_ && !simulated)
+        log::error("GPU fault at frame {}: {}", frames_begun_, device_fault_summary(device_, fault_query_));
 }
 
 void VkContext::check_device(std::string_view stage) const {
@@ -1995,8 +2025,8 @@ bool VkContext::request_frame(FrameSink sink, std::uint32_t max_width) {
 std::optional<FrameInfo> VkContext::begin_frame_commands() {
     if (simulate_lost_pending_ && !device_lost_) {
         simulate_lost_pending_ = false;
-        vkDeviceWaitIdle(device_); // really idle: the teardown destroys what the frames in flight used
-        note_device_lost("simulated by /debug_gpulost");
+        wait_idle(); // a real loss here takes precedence over the simulation
+        note_device_lost("simulated by /debug_gpulost", true);
     }
     if (device_lost_) return std::nullopt;
     try {

@@ -7,7 +7,7 @@ connection, the game state, plugins, scripts and the UI's windows carry on.
 - Code: `render/vk_context.{h,cpp}` (detection and the context's own rebuild), `app/client_app_device.cpp`
   (`ClientApp::recover_device`), `app/device_loss.h` (when to give up), `ui/imgui_layer.cpp` (the UI backend's
   release and attach), `render/vk_util.h` (`DeviceLost`).
-- Tests: `tests/device_loss_test.cpp` (the give-up policy, the retry timing, `vk_check`). The recovery itself needs a
+- Tests: `tests/device_loss_test.cpp` (the give-up policy, the retry timing, `vk_check`, driver fault summaries). The recovery itself needs a
   GPU and is tried with `/debug_gpulost`.
 
 Before this, every Vulkan result went through `vk_check`, which threw a plain `std::runtime_error`, so a lost device
@@ -52,6 +52,12 @@ can return it catches that and sets `device_lost()` instead, logging the call th
 - `submit_upload`, `release_finished_uploads`, `immediate_submit` (the uploads' submits and waits), and
   `collect_retired` (upload fence status, checked from the frame and upload paths);
 - `wait_idle`.
+
+On a device offering `VK_EXT_device_fault` and its `deviceFault` feature, the client asks the driver for a fault
+description once on the first real loss, before teardown. The log records the frame at detection and up to eight
+GPU address records and four vendor entries. Binary dumps stay disabled. A driver can give no details or an
+incomplete report. Neither the detection frame nor the call reporting a loss identifies which work hung.
+The simulated loss skips the query because it requires a genuinely lost device.
 
 Once set:
 
@@ -201,7 +207,6 @@ a longer delay. The 10-second retry window for making the device remains separat
   (docs/todo.md).
 - A renderer throwing `DeviceLost` outside the guarded load or rebuild stages can still end the client.
   Driver recovery during loading and repeated resets during a rebuild require hardware verification.
-- `VK_EXT_device_fault` is not read: when the client's own work caused the reset, the log does not say which pass hung.
 - The experimental shared GPU textures (docs/graphics.md "Shared GPU textures") are not handled specially: the new
   context joins the broker again as at start.
 - A browser tab whose page does not repaint stays blank until it does.

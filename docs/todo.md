@@ -1093,9 +1093,9 @@ The lists below name only what is still missing (checked against the registered 
 - [ ] Shared GPU textures on Linux (a Unix socket passing opaque FDs) and more than 16 clients (docs/research/shared-gpu-memory.md).
 - [x] **Device loss recovery** (docs/research/device-loss.md). A lost GPU device (Windows TDR, Linux GPU recovery) rebuilds the renderer and loads the zone again while the game keeps running; `/debug_gpulost` simulates one.
   - A reset during a zone load stops further renderer construction. A second reset during recovery retries in safe mode. The stage guards and retry policy have CPU tests. Hardware acceptance of this path remains open.
+- [x] On a GPU that offers `VK_EXT_device_fault`, log its report on a real device loss (docs/research/device-loss.md).
 - [ ] **Device loss recovery, open** (docs/research/device-loss.md "Open").
   - `/debug_gpulost` tried in the client: recovered. Still to do: a real TDR (`dxcap -forcetdr`) and an amdgpu reset, in game, at character select and with a box set.
-  - `VK_EXT_device_fault` read and logged on a loss.
   - A `DeviceLost` thrown by a renderer's own call (outside `VkContext`) still ends the client.
   - Driver restart times per vendor, and whether the external upscaler provider can be started again (its `create` is called once).
 

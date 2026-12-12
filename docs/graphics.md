@@ -212,7 +212,8 @@ again and the zone is loaded again behind the loading screen. The connection, th
 on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
 turns frame generation and the temporal and external upscalers off for the
 session; a third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
-must do to take part: [Device loss recovery](research/device-loss.md).
+must do to take part: [Device loss recovery](research/device-loss.md). On devices supporting `VK_EXT_device_fault`,
+look for `GPU fault at frame` in the client log after a real device loss.
 
 ### Worker threads
 

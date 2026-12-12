@@ -5,11 +5,13 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
 #include "app/device_loss.h"
 #include "render/device_build.h"
+#include "render/device_fault.h"
 #include "render/retire_queue.h"
 #include "render/vk_util.h"
 
@@ -120,6 +122,43 @@ TEST_CASE("Device loss: a slow scene rebuild lost again still enters safe mode a
         CHECK(attempts == 2);
         CHECK(restored == safe_success);
     }
+}
+
+namespace {
+VKAPI_ATTR VkResult VKAPI_CALL partial_fault(VkDevice, VkDeviceFaultCountsEXT* counts, VkDeviceFaultInfoEXT* info) {
+    CHECK(counts->sType == VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT);
+    CHECK(info->sType == VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT);
+    CHECK(counts->vendorBinarySize == 0);
+    CHECK(info->pVendorBinaryData == nullptr);
+    if (!counts->addressInfoCount || !counts->vendorInfoCount) return VK_ERROR_UNKNOWN;
+    counts->addressInfoCount = counts->vendorInfoCount = 1;
+    std::memcpy(info->description, "Page fault", sizeof("Page fault"));
+    info->pAddressInfos[0] = {VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT, 0x1234, 16};
+    auto& vendor = info->pVendorInfos[0];
+    std::memcpy(vendor.description, "Engine", sizeof("Engine"));
+    vendor.vendorFaultCode = 17;
+    vendor.vendorFaultData = 2;
+    return VK_INCOMPLETE;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL empty_fault(VkDevice, VkDeviceFaultCountsEXT* counts, VkDeviceFaultInfoEXT*) {
+    counts->addressInfoCount = counts->vendorInfoCount = 0;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL failed_fault(VkDevice, VkDeviceFaultCountsEXT*, VkDeviceFaultInfoEXT*) {
+    return VK_ERROR_UNKNOWN;
+}
+} // namespace
+
+TEST_CASE("Device loss: bounded Vulkan fault reports preserve details without a binary dump") {
+    const auto text = render::device_fault_summary(VK_NULL_HANDLE, partial_fault);
+    CHECK(text.find("Page fault") != std::string::npos);
+    CHECK(text.find("invalid write at GPU address 0x1234, precision 16") != std::string::npos);
+    CHECK(text.find("Engine code 0x11, data 0x2") != std::string::npos);
+    CHECK(text.find("truncated") != std::string::npos);
+    CHECK(render::device_fault_summary(VK_NULL_HANDLE, empty_fault) == "no details supplied");
+    CHECK(render::device_fault_summary(VK_NULL_HANDLE, failed_fault).starts_with("query failed"));
 }
 
 TEST_CASE("Device loss: the first loss recovers") {
