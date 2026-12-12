@@ -982,6 +982,11 @@ spell."), and drops the rest of a spell set.
   no SkillCaps.txt the client uses the profile's trained value instead: the client's own fallback, as the original
   always has the file.
 
+Hailstone keeps the spell ID while a gem menu choice or spell set waits to begin. It looks the spell up again
+when the gauge starts and when sending. A swap can move the spell. Removing it or changing the destination gem
+cancels that entry and a set continues with the next. Only queued memorization and forget requests count as
+pending. Canceling the initial load request stops the set.
+
 `finish_memorizing`: the gem gets the spell, eqstr 12007 in colour 264, gem timer now + RecastTime + 1000. Mode 1
 hides the book unless it was open before, mode 2 goes on, else the cast window refreshes.
 

@@ -358,6 +358,7 @@ struct Memorizing {
     int book_slot = -1;
     std::uint32_t spell = kNoSpell;
     int ticks_left = kMemorizeTicks;
+    std::uint32_t previous_spell = kNoSpell; // including a requested gem replacement
 };
 
 // A scribe in progress (CSpellBookWnd ScribeBookSlot/SpellId/ScribeTicksLeft):
@@ -407,6 +408,11 @@ struct SpellState {
     bool zone_suspends_buffs = false;
 
     SpellState() { book.fill(kNoSpell); }
+    int book_index(std::uint32_t spell) const {
+        for (int i = 0; i < kSpellBookSize; ++i)
+            if (book[static_cast<std::size_t>(i)] == spell) return i;
+        return -1;
+    }
     // CCastSpellWnd::HandleSpellLeftClick's check: now (__EQGetTime) past the gem's timer and the recovery lock.
     bool gem_castable(int gem, std::uint32_t now) const;
     // RefreshSpellGemButtons' readiness (the tint), without the casting and linked-timer parts: now at or past both.

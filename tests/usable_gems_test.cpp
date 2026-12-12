@@ -165,7 +165,9 @@ TEST_CASE("spell gem menu: a level 60 cleric memorizes at the trained Meditate s
         tick(1ms);
     }
     CHECK_FALSE(c.spell_state().memorizing);
-    CHECK(c.spell_state().memorize_sent_gem == gem);
+    // This timing fixture has no zone session. Finishing the gauge cannot leave a request pending.
+    CHECK(c.spell_state().memorize_sent_gem == -1);
+    CHECK(c.spell_state().pending == 0);
     CHECK(c.spell_state().gems[gem].spell == game::kNoSpell);
 
     c.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{gem, spell_id, net::kMemMemorize, 0}));

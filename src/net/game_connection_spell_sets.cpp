@@ -16,13 +16,13 @@ std::int32_t as_id(std::uint32_t spell) { return spell == game::kNoSpell ? -1 : 
 
 bool GameConnection::memorize_set(const std::array<std::int32_t, game::kLoadoutGems>& spells) {
     if (!in_zone_before_exit()) return false;
-    set_mem_.at = -1;
     // CCursorAttachment::RemoveAttachment(1): something held stays held, and the set is not memorized.
     if (inventory_.cursor()) {
         spell_message(3345, {}, 0xf);
         return false;
     }
     // The book must be shown. AboutToShow seats a player on foot and leaves a rider mounted.
+    set_mem_ = {};
     set_mem_.keep_open = spell_book_open_;
     if (!spell_book_open_ && !open_spell_book()) return false;
     std::array<std::uint8_t, 12> flags{};
@@ -53,7 +53,15 @@ bool GameConnection::memorize_set(const std::array<std::int32_t, game::kLoadoutG
     std::vector<int> forget;
     for (int i = 0; i < 12; ++i)
         if (flags[static_cast<std::size_t>(i)]) forget.push_back(i);
-    send_zone(encode_load_spell_set(forget));
+    if (!send_zone(encode_load_spell_set(forget), true, [this] {
+            return spell_book_open_ && in_zone_before_exit() && set_mem_.mode == 2;
+        })) {
+        if (set_mem_.mode == 2) {
+            if (!set_mem_.keep_open) close_spell_book();
+            set_mem_ = {};
+        }
+        return false;
+    }
     continue_set_mem();
     return true;
 }
@@ -65,18 +73,12 @@ void GameConnection::memorize_from_cursor(std::uint32_t spell, int gem) {
         spell_message(3345, {}, 0xf);
         return;
     }
-    int slot = -1; // 0x75bc00
-    for (int i = 0; i < game::kSpellBookSize; ++i)
-        if (spells_.book[static_cast<std::size_t>(i)] == spell) {
-            slot = i;
-            break;
-        }
-    if (!can_start_memming(slot)) return;
+    if (!can_start_memming(spells_.book_index(spell))) return;
     set_mem_.keep_open = spell_book_open_; // +0x258
     if (!spell_book_open_) open_spell_book(); // vtable +0x90 (Activate)
     if (!spell_book_open_) return;
     set_mem_.mode = 1;
-    set_mem_.book_index = slot;
+    set_mem_.spell = spell;
     set_mem_.target_gem = gem;
     set_mem_.next_time = eq_time() + 500;
 }
@@ -86,15 +88,10 @@ void GameConnection::continue_set_mem() {
     while (set_mem_.at < set_mem_.count) {
         std::int32_t id = set_mem_.spells[static_cast<std::size_t>(set_mem_.at)];
         if (id != -1 && spell_table_->get(static_cast<std::uint32_t>(id))) {
-            int index = -1; // SpellBook_FindSpellIndex
-            for (int i = 0; i < game::kSpellBookSize; ++i)
-                if (as_id(spells_.book[static_cast<std::size_t>(i)]) == id) {
-                    index = i;
-                    break;
-                }
             // CharacterZoneClient::CanUseMemorizedSpellSlot (gems 8.. need SPA 326; update_usable_gems)
-            if (index != -1 && set_mem_.at < usable_gems_) {
-                set_mem_.book_index = index;
+            const auto spell = static_cast<std::uint32_t>(id);
+            if (set_mem_.at < usable_gems_ && spells_.book_index(spell) >= 0) {
+                set_mem_.spell = spell;
                 set_mem_.target_gem = set_mem_.at;
                 set_mem_.next_time = eq_time() + 1000;
                 return;
@@ -111,13 +108,20 @@ void GameConnection::set_mem_frame() {
     // OnProcessFrame @0x75ce2b: a scheduled gem starts once its time has passed and nothing is pending.
     if (set_mem_.target_gem == -1) return;
     if (eq_time() <= set_mem_.next_time || spells_.pending > 0) return;
-    if (can_start_memming(set_mem_.book_index)) {
-        start_spell_memorization(set_mem_.book_index, set_mem_.target_gem, false);
-        set_mem_.target_gem = -1;
-        return;
-    }
+    const int gem = set_mem_.target_gem;
     set_mem_.target_gem = -1;
-    if (set_mem_.mode == 2) continue_set_mem();
+    const int index = spells_.book_index(set_mem_.spell);
+    if (can_start_memming(index) && start_spell_memorization(index, gem, false)) return;
+    skip_memorization();
+}
+
+void GameConnection::skip_memorization() {
+    if (set_mem_.mode == 2) {
+        continue_set_mem();
+    } else if (set_mem_.mode == 1) {
+        if (!set_mem_.keep_open) close_spell_book();
+        set_mem_ = {};
+    }
 }
 
 bool GameConnection::start_spell_memorization(int book_index, int gem, bool replace) {
@@ -141,6 +145,7 @@ bool GameConnection::start_spell_memorization(int book_index, int gem, bool repl
     game::Memorizing m;
     m.gem = gem;
     m.book_slot = book_index;
+    m.previous_spell = current;
     m.spell = id;
     m.ticks_left = game::kMemorizeTicks;
     spells_.memorizing = m;

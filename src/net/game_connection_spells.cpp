@@ -133,6 +133,7 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
     // The profile's food and drink until OP_Stamina updates them (0 is starving / dehydrated, not "unknown").
     spells_.hunger = profile_->hunger;
     spells_.thirst = profile_->thirst;
+    set_mem_ = {};
     spells_.book.fill(game::kNoSpell);
     for (std::size_t i = 0; i < profile_->spell_book.size() && i < spells_.book.size(); ++i)
         spells_.book[i] = profile_->spell_book[i];
@@ -705,29 +706,41 @@ void GameConnection::memorize_tick(std::int64_t now) {
         }
         return (*stats)[static_cast<std::size_t>(which)];
     };
+    MemorizeSpell req;
     MemorizeCallees q(*spell_table_, pstatus_.level, stat, alt_adv_.has(gems::kAaMemorizeBoost),
-                      [this](const gems::MemorizePacket& p) {
-                          MemorizeSpell req;
+                      [&req](const gems::MemorizePacket& p) {
                           req.slot = static_cast<std::uint32_t>(p.slot);
                           req.spell_id = static_cast<std::uint32_t>(p.spell_id);
                           req.scribing = static_cast<std::uint32_t>(p.scribing);
-                          send_zone(encode(req));
                           return true;
                       },
                       [this](const game::SpellData& s, std::uint32_t c) { return spell_level_needed(s, c); });
-    const int gem = m->gem;
     const std::int32_t before = book.ticks_left;
     gems::get_spell_mem_ticks_left(book, w, q);
     if (book.ticks_left != before || book.gem == -1)
         log::debug("memorize tick at {} ms: {} -> {} ticks left", w.now, before, book.gem == -1 ? 0 : book.ticks_left);
     spells_.memorize_last_tick = w.last_tick;
-    spells_.pending = w.item_pending;
-    if (book.gem == -1) { // sent: the book's memorise is over; the server's OP_MemorizeSpell(1) answers it
-        spells_.memorize_sent_gem = gem;
-        m.reset();
-        return;
-    }
     m->ticks_left = book.ticks_left;
+    if (book.gem != -1) return;
+
+    // The gauge counts a request at zero. Only a queued request will receive an answer.
+    // A hook may close the book or start a different gauge during the send.
+    const auto same_gauge = [&] {
+        return m && m->ticks_left == 0 && m->spell == req.spell_id && m->gem == static_cast<int>(req.slot);
+    };
+    const bool queued = send_zone(encode(req), true, [&] {
+        return same_gauge() && in_zone_before_exit() && spell_book_open_ && req.slot < game::kSpellGems &&
+               spells_.gems[req.slot].spell == m->previous_spell && spells_.book_index(req.spell_id) >= 0;
+    });
+    if (!same_gauge()) return;
+    m.reset();
+    if (queued) {
+        ++spells_.pending;
+        spells_.memorize_sent_gem = static_cast<int>(req.slot);
+    } else {
+        spell_message(12045);
+        skip_memorization();
+    }
 }
 
 void GameConnection::update_usable_gems() {
@@ -1128,6 +1141,7 @@ void GameConnection::memorize(int book_slot, int gem) {
     game::Memorizing m;
     m.gem = gem;
     m.book_slot = book_slot;
+    m.previous_spell = spells_.gems[static_cast<std::size_t>(gem)].spell;
     m.spell = id;
     m.ticks_left = game::kMemorizeTicks;
     spells_.memorizing = m;
@@ -1196,8 +1210,9 @@ void GameConnection::forget_gem(int gem) {
     req.slot = static_cast<std::uint32_t>(gem);
     req.spell_id = id;
     req.scribing = kMemForget;
-    send_zone(encode(req));
-    ++spells_.pending;
+    if (send_zone(encode(req), true, [&] {
+            return in_zone_before_exit() && spells_.gems[req.slot].spell == id;
+        })) ++spells_.pending;
 }
 
 void GameConnection::remove_buff(int slot) {

@@ -21,6 +21,7 @@
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -362,6 +363,49 @@ TEST_CASE("spell book: a stopped rider can memorize spells and sets, and scribe 
         round_trip(0, 200, kMemMemorize);
         CHECK(conn.spell_state().gems[0].spell == 200);
     }
+    SUBCASE("a gem menu choice follows the spell through a swap before and during its gauge") {
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
+        conn.memorize_from_cursor(200, 0);
+        conn.receive_zone_packet_for_test(encode(SwapSpell{0, 1}));
+        Access::start_scheduled_memorization(conn);
+        REQUIRE(conn.spell_state().memorizing);
+        CHECK(conn.spell_state().memorizing->book_slot == 1);
+        CHECK(conn.spell_state().memorizing->spell == 200);
+        conn.receive_zone_packet_for_test(encode(SwapSpell{1, 9}));
+        round_trip(0, 200, kMemMemorize);
+        CHECK(conn.spell_state().gems[0].spell == 200);
+    }
+    SUBCASE("a set rechecks both spells and skips a removed spell or newly occupied gem") {
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
+        game::SpellLoadout loadout;
+        loadout.spells[0] = 200;
+        loadout.spells[1] = 201;
+        REQUIRE(conn.memorize_set(loadout.spells));
+        SUBCASE("swapped") {
+            conn.receive_zone_packet_for_test(encode(SwapSpell{0, 1}));
+            Access::start_scheduled_memorization(conn);
+            round_trip(0, 200, kMemMemorize);
+            conn.receive_zone_packet_for_test(encode(SwapSpell{0, 1}));
+        }
+        SUBCASE("removed") {
+            Access::spells(conn).book[0] = game::kNoSpell;
+            Access::start_scheduled_memorization(conn);
+            REQUIRE_FALSE(conn.spell_state().memorizing);
+        }
+        SUBCASE("occupied") {
+            Access::spells(conn).gems[0].spell = 201;
+            Access::start_scheduled_memorization(conn);
+            REQUIRE_FALSE(conn.spell_state().memorizing);
+            Access::spells(conn).gems[0] = {};
+        }
+        Access::start_scheduled_memorization(conn);
+        REQUIRE(conn.spell_state().memorizing);
+        round_trip(1, 201, kMemMemorize);
+        CHECK_FALSE(conn.memorizing_set());
+        CHECK_FALSE(conn.spell_book_open());
+    }
     SUBCASE("a saved set memorizes each gem and closes the book it opened") {
         conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
         conn.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
@@ -589,4 +633,68 @@ TEST_CASE("spell actions: stopping a cast and dropping invisibility leave the ca
     }));
     CHECK(conn.state() == ConnectionState::Camping);
     CHECK(rig.server.logouts == 0);
+}
+
+TEST_CASE("spell book: only queued requests block retries") {
+    using Access = GameConnectionTestAccess;
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    mount_cleric(conn);
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+    conn.set_game_steps(std::vector<std::int64_t>{});
+    int attempts = 0;
+    bool remove_spell = false;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::MemorizeSpell),
+                    [&](AppPacket&) {
+                        if (++attempts > 1) return plugin::Flow::Continue;
+                        if (!remove_spell) return plugin::Flow::Drop;
+                        Access::spells(conn).book[0] = game::kNoSpell;
+                        return plugin::Flow::Continue;
+                    });
+    const auto memorize = [&] {
+        conn.memorize_from_cursor(200, 0);
+        Access::start_scheduled_memorization(conn);
+        REQUIRE(conn.spell_state().memorizing);
+        for (int tick = 1; tick <= 32; ++tick) Access::memorize_tick(conn, tick * 1000);
+        REQUIRE_FALSE(conn.spell_state().memorizing);
+    };
+    SUBCASE("a rejected load does not start any gauges") {
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::LoadSpellSet),
+                        [](AppPacket&) { return plugin::Flow::Drop; });
+        game::SpellLoadout loadout;
+        loadout.spells[0] = 200;
+        CHECK_FALSE(conn.memorize_set(loadout.spells));
+        Access::start_scheduled_memorization(conn);
+        CHECK_FALSE(conn.spell_state().memorizing);
+        CHECK_FALSE(conn.memorizing_set());
+        CHECK_FALSE(conn.spell_book_open());
+        return;
+    }
+    SUBCASE("forget") {
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemMemorize, 0}));
+        conn.forget_gem(0);
+        CHECK(conn.spell_state().pending == 0);
+        CHECK(conn.spell_state().gems[0].spell == 200);
+        conn.forget_gem(0);
+    }
+    SUBCASE("memorize") {
+        SUBCASE("hook canceled") {}
+        SUBCASE("spell removed in the hook") { remove_spell = true; }
+        memorize();
+        CHECK(conn.spell_state().pending == 0);
+        CHECK(conn.spell_state().memorize_sent_gem == -1);
+        CHECK_FALSE(conn.spell_book_open());
+        Access::spells(conn).book[0] = 200;
+        memorize();
+        CHECK(conn.spell_state().memorize_sent_gem == 0);
+    }
+    CHECK(attempts == 2);
+    CHECK(conn.spell_state().pending == 1);
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) == 1; }));
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::MemorizeSpell) == 1);
 }
