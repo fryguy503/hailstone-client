@@ -21,7 +21,7 @@ constexpr bool is_counter_spa(std::int32_t spa) {
     }
 }
 
-// Bit of a counter SPA in the connection's per-update fade mask, or -1 for a non-counter SPA.
+// Bit of a counter SPA in the connection's fade mask, or -1 for a non-counter SPA.
 constexpr int counter_spa_index(std::int32_t spa) {
     switch (spa) {
         case kSpaDiseaseCounter:

@@ -74,15 +74,37 @@ bool is_song_skill(std::uint8_t skill) {
            skill == kSkillWind;
 }
 
-// EQEmu fades a fully cured buff before the cure's OP_Action. Note which counter types the fading buff carried, so
+// EQEmu fades a fully cured buff before the cure's second OP_Action. Note which counter types the fading buff carried, so
 // the cure prediction can leave the still-standing buffs of those types alone: the server already applied the cure.
 void note_counter_spa_fade(std::uint8_t& mask, const game::SpellTable& table, std::uint32_t spell_id) {
     const game::SpellData* spell = table.get(spell_id);
     if (!spell) return;
-    for (std::int32_t effect : spell->effect) {
-        const int index = game::counter_spa_index(effect);
+    for (std::size_t i = 0; i < spell->effect.size(); ++i) {
+        if (spell->base[i] <= 0) continue;
+        const int index = game::counter_spa_index(spell->effect[i]);
         if (index >= 0) mask |= static_cast<std::uint8_t>(1u << index);
     }
+}
+
+// EQEmu's CalculateCounters adds the positive bases of one counter type. The profile carries the remaining
+// total twice, with no effect indices. Reconstruct one type in our cure order (the earlier slots spent first).
+// A mixed spell, an absent count or a count beyond our spell data leaves the prediction unknown.
+void restore_profile_counters(game::BuffSlot& buff, const game::SpellData& spell, std::uint32_t left) {
+    if (!left) return;
+    std::int32_t type = 0;
+    auto data = buff.slot_data;
+    for (std::size_t i = spell.effect.size(); i-- > 0;) {
+        const auto spa = spell.effect[i];
+        if (!game::is_counter_spa(spa) || spell.base[i] <= 0) continue;
+        if (type && type != spa) return;
+        type = spa;
+        const auto count = std::min(left, static_cast<std::uint32_t>(spell.base[i]));
+        data[i] = static_cast<std::int32_t>(count);
+        left -= count;
+    }
+    if (left) return;
+    buff.slot_data = data;
+    buff.counters_known = true;
 }
 
 } // namespace
@@ -167,6 +189,8 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
     spells_.pending = 0;
     spells_.memorizing.reset();
     spells_.memorize_sent_gem = -1;
+    counter_action_ = {};
+    faded_counter_spas_ = 0;
     for (auto& b : spells_.buffs) b = {};
     spells_.last_buff_tick_ms = now;
     spells_.last_upkeep_tick_ms = 0; // set at the next frame (DoPassageOfTime @0x45ee13)
@@ -183,6 +207,8 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
         b.num_hits = pb.num_hits;
         b.modifier = pb.instrument_mod;
         if (pb.effect_type != 0) b.effect_type = pb.effect_type;
+        if (pb.counters && spell_table_)
+            if (const auto* spell = spell_table_->get(b.spell)) restore_profile_counters(b, *spell, pb.counters);
     }
     std::size_t book = std::count_if(spells_.book.begin(), spells_.book.end(),
                                      [](std::uint32_t s) { return s != game::kNoSpell && s != 0; });
@@ -1293,8 +1319,19 @@ void GameConnection::handle_spell_action(const Action& a, std::int64_t now, bool
     effect_cues_.push_back({kImpactStage, a.target, a.target, a.spell_id, 0, a.source});
     // PlayerZoneClient::IWasHit @0x5a07b0: a spell on us with packet flag 4 goes through EQ_Character::HitBySpell
     // (game/hit_landing.h).
-    if (a.target == world_.player_id && (a.effect_flag & kSecondActionFlag) != 0 && profile_ && spell_table_)
-        land_spell_on_me(a, now);
+    if (!from_server || a.target != world_.player_id || !profile_ || !spell_table_) return;
+    // Mob::SpellOnTarget queues an opening action, runs the spell (including fades), then queues success.
+    // Pair by wire order rather than a time window. Discard natural fades before the opening, even this frame.
+    if ((a.effect_flag & kSecondActionFlag) == 0) {
+        counter_action_ = {a.spell_id, a.source};
+        faded_counter_spas_ = 0;
+        return;
+    }
+    if (counter_action_.spell && (counter_action_.spell != a.spell_id || counter_action_.source != a.source))
+        faded_counter_spas_ = 0;
+    land_spell_on_me(a, now);
+    counter_action_ = {};
+    faded_counter_spas_ = 0;
 }
 
 bool GameConnection::play_spell_stage_locally(bool landing, std::uint32_t caster, std::uint32_t target,
@@ -1534,8 +1571,6 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
             log::debug("OP_Buff: slot {} held {}, now spell {} (fade {})", b->slot,
                        slot.empty() ? std::int64_t{-1} : std::int64_t{slot.spell}, b->buff.spell_id, b->fade);
             if (b->fade == 1 || b->buff.spell_id == 0xffffffffu) {
-                // The server fades the cured buff in the same update as the cure's OP_Action, before it. Remember
-                // the type so land_spell_on_me can skip predicting that cure against the next buff of that type.
                 note_counter_spa_fade(faded_counter_spas_, *spell_table_, slot.spell);
                 slot = {};
             } else {
@@ -1575,13 +1610,20 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                         continue;
                     }
                     listed[e.slot] = true;
-                    if (bi->all_buffs && slot.spell != e.spell_id) slot = {};
+                    if (slot.spell != e.spell_id) {
+                        note_counter_spa_fade(faded_counter_spas_, *spell_table_, slot.spell);
+                        if (bi->all_buffs) slot = {};
+                    }
                     set_buff(slot, e.spell_id, e.tics, e.num_hits);
                     slot.caster_name = e.caster;
                 }
                 if (bi->all_buffs)
-                    for (std::size_t i = 0; i < listed.size(); ++i)
-                        if (!listed[i]) spells_.buffs[i] = {};
+                    for (std::size_t i = 0; i < listed.size(); ++i) {
+                        auto& slot = spells_.buffs[i];
+                        if (listed[i] || slot.empty()) continue;
+                        note_counter_spa_fade(faded_counter_spas_, *spell_table_, slot.spell);
+                        slot = {};
+                    }
             } else if (bi->entity_id != me || op == Op::TargetBuffs) {
                 // The target window's buffs (OP_TargetBuffs is OP_BuffCreate's layout).
                 if (spells_.target_buffs_entity != bi->entity_id || bi->all_buffs) spells_.target_buffs.clear();
@@ -1704,6 +1746,17 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     ctx.emu_stacking = emu_stacking_;
     ctx.faded_counter_spas = faded_counter_spas_;
     if (new_zone_) ctx.zone_type = new_zone_->time_type;
+    game::ShadowStepWorld step;
+    if (shadow_world_ && in_zone_before_exit() && !zone_change_pending_ && !waiting_for_port_ &&
+        !server_motion_correction_ && !server_frozen_ && !pstatus_.dead) {
+        const auto* spell = spell_table_->get(a.spell_id);
+        if (spell && std::find(spell->effect.begin(), spell->effect.end(), 379) != spell->effect.end()) {
+            shadow_world_(step);
+            if (line_of_sight_) step.line_of_sight = line_of_sight_;
+            if (new_zone_) step.underworld = new_zone_->underworld;
+            ctx.shadow_world = &step;
+        }
+    }
     game::HitLandingResult r = game::land_spell(
         game::hit_record(a.source, a.level, a.instrument_mod, a.hit_heading, a.damage, a.unknown31, a.spell_id,
                          a.spell_level),
@@ -1737,6 +1790,7 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     }
     drunkenness_ = r.drunkenness;
     for (std::uint32_t kind : r.position_samples) record_position_sample(kind);
+    if (r.shadow_step) apply_server_position(*r.shadow_step, std::nullopt, false, true);
     landing_.velocity_change += r.velocity_change;
     if (r.heading_changed) landing_.heading = r.heading;
     if (r.feigned) {

@@ -65,8 +65,9 @@ AppPacket build_player_profile(const ProfileSpec& spec) {
     u8(0);
     u32(42);
     for (int r = 0; r < 42; ++r) {
-        u8(0); w.f32(r == 0 ? 1.0f : 0.0f); u32(r == 0 ? 0x717fd : 0); u8(0); u32(0); u32(r == 0 ? 60 : 0);
-        u8(r == 0 ? 50 : 0); u32(r == 0 ? 278 : 0); u8(r == 0 ? 2 : 0); u32(0); u32(0); u32(0);
+        const auto counters = r == 0 ? spec.first_buff_counters : 0u;
+        u8(0); w.f32(r == 0 ? 1.0f : 0.0f); u32(r == 0 ? 0x717fd : 0); u8(0); u32(counters); u32(r == 0 ? 60 : 0);
+        u8(r == 0 ? 50 : 0); u32(r == 0 ? spec.first_buff_spell : 0u); u8(r == 0 ? 2 : 0); u32(0); u32(0); u32(counters);
         w.zeros(44);
     }
     u32(1); u32(2); u32(3); u32(4);       // coin

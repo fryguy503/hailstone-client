@@ -325,7 +325,7 @@ struct BuffSlot {
     float modifier = 1.0f;           // bard instrument modifier (EQ_Affect +4)
     std::uint8_t effect_type = 2;    // EQ_Affect +0: 2 buff, 4 inverted
     // EQ_Affect +0x28: the per-slot data (including counters left). An all-zero array without known
-    // counters does not mean the buff has run out; zone-in lists and the profile do not seed this array.
+    // counters does not mean the buff has run out. Only an unambiguous profile total seeds this at zone-in.
     std::array<std::int32_t, 12> slot_data{};
     bool counters_known = false;
     bool empty() const { return spell == kNoSpell || spell == 0; }

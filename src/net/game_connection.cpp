@@ -785,9 +785,8 @@ void GameConnection::update() {
     raise_hook_events();
     marketplace_frame(now_ms());
     check_trader_price_reply();
-    // A fade only suppresses the local cure prediction for the network update it arrived in. All of the update's
-    // packets have been handled above, so a fade can no longer affect a cure in a later update.
-    faded_counter_spas_ = 0;
+    // Servers that send only a success have no way to pair it with an earlier update's fades.
+    if (!counter_action_.spell) faded_counter_spas_ = 0;
 }
 
 void GameConnection::refresh_new_armor_bits(game::Spawn& s) const {
@@ -1685,7 +1684,7 @@ void GameConnection::apply_server_heading(float heading) {
 }
 
 void GameConnection::apply_server_position(const glm::vec3& position, std::optional<float> heading,
-                                           bool settle_on_ground) {
+                                           bool settle_on_ground, bool report_to_zone) {
     if (!valid_server_position(position) || pstatus_.dead) return;
     auto me = world_.spawns.find(world_.player_id);
     if (me == world_.spawns.end()) return;
@@ -1704,6 +1703,9 @@ void GameConnection::apply_server_position(const glm::vec3& position, std::optio
     underworld_state_ = UnderworldState::Above;
     ++speed_stops_;
     ++turn_stops_;
+    // SPA 379 supplies its own final floor and the zone needs its position now. Once the correction is
+    // pending, send_position holds any further movement until the app has placed the body.
+    if (report_to_zone) send_position_now();
     if (!server_motion_correction_) server_motion_correction_.emplace();
     server_motion_correction_->position = position;
     if (heading) server_motion_correction_->heading = heading_;

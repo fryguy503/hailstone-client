@@ -99,8 +99,8 @@ donation receipt when the cursor is empty. That receipt uses the server's reply.
   ARM's own default NaN is positive; a NaN operand passes through as on x86-64 (the first one, quieted).
 - A deliberate difference where the original never ends: shadow step (SPA 379) walks its distance down by 2 as a float
   while above 5; from 2^25 up `distance - 2` can round back to `distance` and the original loops for ever. Hailstone
-  stops at the first step that leaves the distance unchanged; every base that ends in the original ends at the same
-  step.
+  stops at the first step that leaves the distance unchanged in replay. The live collision path has a separate
+  [work bound](#directional-shadow-step).
 
 #### Vector replay by family
 
@@ -1088,9 +1088,13 @@ every gem full and none picked, the status line says how to replace one.
 
 #### Cure counters
 
-Locally placed buffs carry their effect slot data, counters included, into the buff window. The counters are
-client-local: EQEmu's OP_Buff refresh sends `slot_data` as zeros. An all-zero refresh, or a full list that keeps the
-spell in its slot, keeps them; a real value overwrites them.
+Locally placed buffs carry their effect slot data, counters included, into the buff window. At zone-in,
+EQEmu sends the remaining total in OP_PlayerProfile (`Client::Handle_Connect_OP_ZoneEntry`, RoF2 profile encoder).
+For a single counter type, `CalculateCounters` counts the positive bases of its effects. Hailstone assigns that
+remaining total to the last effects first so a partial cure continues in the same order as before zoning.
+Only the total is authoritative. A zero, a total above the spell's bases or multiple positive counter types
+leave prediction unknown. An all-zero OP_Buff refresh, or a full list that keeps the spell in its slot, keeps
+the counters. Nonzero OP_Buff slot data overwrites them.
 
 A cure (SPA 35/36/116/369):
 
@@ -1105,8 +1109,29 @@ it itself below 1, which against EQEmu's zeroed `slot_data` removed debuffs the 
 the original rule (`HitState::rof2_single_slot_cures`). Checked: HitBySpell @0x43e8c0, GetPCSpellAffect @0x433fd0,
 RemovePCAffectex.
 
-EQEmu fades a fully cured buff (OP_Buff fade 1) before the cure's OP_Action (`Mob::SpellOnTarget`), so a fade of a
-counter type in the same network update skips the prediction for that type.
+EQEmu's `Mob::SpellOnTarget` sends an opening OP_Action, runs the effects and then sends success (flag 4).
+An intervening fade or removal from the buff list skips prediction for its counter type on that landing,
+even across frames. An opening on the player replaces any unmatched opening and clears earlier fades. A
+server sending success alone gets only the same-update fallback.
+
+#### Directional shadow step
+
+EQEmu leaves SPA 379 to the client (`SE_ShadowStepDirectional`). On the successful OP_Action the client samples
+the old position (kind 9). HitBySpell @0x4403a6 finds the floor normal with a radius 1 sphere, turns the player's
+heading by the second base in degrees (511 units per turn, truncated) and tries distances above 5, counting down
+by 2. Each accepted step changes the origin of the next one. The sight line still starts two units above the
+original position. A step with base 8 on a flat, clear floor therefore travels 8 and then 6.
+
+PlayerZoneClient::IsValidTeleport @0x506a20 checks the centre-to-centre sweep (CDisplay @0x490f60, mode 2,
+radius 0.25, end within 0.01 on each axis). From the candidate at fixed z it checks the region every two units
+back along the heading, rejecting teleport flags (0x48c890). Each accepted step plays the Teleport sound and
+snaps to GetPlayerFloorHeight plus AvatarHeight. Hailstone applies the final centre once through the movement
+correction path and sends OP_ClientUpdate. Ordinary Shadowstep, Gate and server teleports keep their own paths.
+
+Hailstone requires zone collision, a supporting surface and a destination floor above the underworld boundary.
+It leaves an outstanding server position correction in charge and declines movement while frozen, dead, waiting
+for a port or changing zones. The live path skips a base over 512 to bound the nested region scans. These are
+conservative client limits. Moving actors and region boundaries still need a live comparison (docs/unknowns.md).
 
 #### Feign death by spell
 

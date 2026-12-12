@@ -661,19 +661,19 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Now: a mounted player is not pushed (`GameConnection::report_successful_hit`); on foot the push applies.
   - Settle: the rider's per-frame physics while mounted in DoMainLoop, or a mounted player hit with force on a stock
     server under the original client.
-- **A cure's counters after a fade.** `player` EQEmu fades a fully cured buff before the cure's landing OP_Action.
-  - Now: the client skips its counter prediction for that type only when both arrive in the same network update (one `GameConnection::update`).
-  - In different updates, the next debuff of that type shows fewer counters than the server holds (its icon stays;
-    EQEmu sends no `slot_data` to correct it). A natural fade of the same type in the same update also skips a real
-    partial cure's display.
-  - Settle: EQEmu sending `slot_data` in `ENCODE(OP_Buff)`, or a live capture showing the two never split.
-- **Counters at zone-in.** `player`
-  - Unknown: `OP_BuffCreate` has no `slot_data`, and `ProfileBuff.counters` is decoded but not mapped to `BuffSlot.slot_data`.
-  - Now: when a cure reaches such a buff, the client stops predicting and leaves its removal to the server; it does not
-    empty the icon or guess which other buff the cure removes. Locally placed buffs and buffs with nonzero `OP_Buff`
-    slot data have known counters.
-  - Settle (to predict from zone-in data): confirm how the profile's count maps to per-effect slots (see "Spell gems and
-    buff stacking" in [mechanics.md](mechanics.md)).
+- **Directional shadow step around moving actors.** `player`
+  - Unknown: exact mode 2 sweep actor selection, boundary rounding and the final position report timing on live RoF2.
+  - Now: use Hailstone's zone mesh, switch and vehicle probes, animated obstacles and zone regions. Require a
+    floor and send the final position immediately. See [Directional shadow step](mechanics.md#directional-shadow-step).
+  - Settle: compare a cast on a moving platform and beside a zone line against the original's position updates.
+- **Mixed counter types and unpaired cures.** `player`
+  - Unknown: how a single profile total should display across several positive counter types. A success without
+    its opening OP_Action also gives no way to identify the cause of a fade from an earlier update.
+  - Now: restore single-type totals, keep mixed totals unknown and pair intervening fades with the matching
+    success on the player across updates. A success alone uses only same-update fades. A new opening replaces
+    the previous one, so nested spells on the player can lose the pairing.
+  - Settle: per-effect server data or captures of mixed buffs and nested cures with the remaining counts.
+    See [Cure counters](mechanics.md#cure-counters).
 - **The combat flag across a zone change.** `player`
   - Now: OP_PlayerProfile's rest timer starts the downtime only (PcClient_ApplyPlayerProfileData @0x57a04a), as the
     original does, and the combat flag (+0x31bc) keeps its last OP_RestState value. A new login starts out of combat.

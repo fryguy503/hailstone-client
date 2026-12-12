@@ -379,8 +379,9 @@ struct HitState {
     Globals* globals = nullptr;
     HitFrame* frame = nullptr; // optional: the frame to use (else a local one)
     bool rof2_single_slot_cures = false; // replay the original rather than applying cures to the buff total
-    // Bits of counter SPAs faded by the server earlier in this network update; those cures are already applied.
+    // Bits of counter SPAs faded by the server before this landing. Those cures are already applied.
     std::uint8_t faded_counter_spas = 0;
+    std::int32_t shadow_step_limit = 0; // live collision budget, zero for unrestricted vector replay
 };
 
 // EQ_Character::HitBySpell(hit, launch, duration): 1 when the spell landed,

@@ -140,6 +140,7 @@ namespace hailstone::game::mechanics { struct LiveState; }
 
 namespace hailstone::game::mechanics { class Character; }
 namespace hailstone::game { struct FacialFeatures; }
+namespace hailstone::game { struct ShadowStepWorld; }
 
 namespace hailstone::plugin { class Hooks; }
 
@@ -2018,6 +2019,8 @@ public:
     void with_player_stats(const std::function<void(game::mechanics::Character&)>& fn) const;
     // PlayerBase::CanSee's zone test (the app's collision): true when nothing blocks the segment (world coordinates).
     void set_line_of_sight(std::function<bool(const glm::vec3&, const glm::vec3&)> los) { line_of_sight_ = std::move(los); }
+    // Populate on demand so no zone geometry survives the zone it belongs to.
+    void set_shadow_step_world(std::function<void(game::ShadowStepWorld&)> world) { shadow_world_ = std::move(world); }
     // True once the app has given this connection its hooks (line of sight, teleport, app commands): the app installs
     // them on each new connection, and a fresh one has none.
     bool has_line_of_sight() const { return static_cast<bool>(line_of_sight_); }
@@ -3598,7 +3601,8 @@ private:
     bool handle_movement_packet(const AppPacket& p);
     void reset_server_movement();
     void apply_server_heading(float heading);
-    void apply_server_position(const glm::vec3& position, std::optional<float> heading, bool settle_on_ground);
+    void apply_server_position(const glm::vec3& position, std::optional<float> heading, bool settle_on_ground,
+                               bool report_to_zone = false);
     void set_server_control_frozen(bool frozen);
     void spawn_leaving(std::uint32_t id);
     // PlayerClient_ApplyNewArmorFilter's inputs for one spawn (Appearance::new_armor_bits): its kind, and whether it
@@ -4195,9 +4199,12 @@ private:
     game::HitModes hit_modes_{};
     game::SpellHitModes spell_hit_modes_{};
     game::SpellState spells_;
-    // Counter SPAs (35/36/116/369, see game/counter_spas.h) whose buff EQEmu faded in the current network update,
-    // before the cure's OP_Action. A 4-bit mask: a fade means the server already cured that type, so the client
-    // skips its local prediction for it. Reset at the end of every update.
+    // EQEmu can fade buffs between the opening OP_Action and its success. Keep that mask across updates only
+    // for the spell and source that opened the pair on us. A new opening replaces a resisted spell.
+    struct CounterAction {
+        std::uint32_t spell = 0;
+        std::uint16_t source = 0;
+    } counter_action_;
     std::uint8_t faded_counter_spas_ = 0;
 
     // Items.
@@ -4489,6 +4496,7 @@ private:
 
     // CastSpell's state.
     std::function<bool(const glm::vec3&, const glm::vec3&)> line_of_sight_;
+    std::function<void(game::ShadowStepWorld&)> shadow_world_;
     TeleportHandler teleport_handler_;
     bool in_combat_ = false;          // PcClient +0x31bc
     std::uint32_t rest_downtime_ = 0; // +0x31c0, seconds

@@ -1381,6 +1381,8 @@ TEST_CASE("HitBySpell vectors: buffs") { run_file("HitBySpell_Buff.jsonl", Set::
 
 // ---------------------------------------------------------------- the client's landing (game/hit_landing.h)
 
+#include "assets/regions.h"
+#include "game/collision.h"
 #include "game/hit_landing.h"
 #include "game/sine_table.h"
 #include "game/spells.h"
@@ -1449,4 +1451,86 @@ TEST_CASE("A spell landing on the player: SPA 74 feigns death (StopCastAndFeignD
     CHECK(r.feigned);
     r = hailstone::game::land_spell(hailstone::game::hit_record(1, 0, 1.0f, 0.0f, 0, 0, 401, 10), ctx);
     CHECK_FALSE(r.feigned);
+}
+
+TEST_CASE("Directional shadow step checks the floor, visibility, swept body and teleport regions") {
+    namespace game = hailstone::game;
+    game::SpellTable table;
+    REQUIRE(table.parse(landing_spell_line({{0, "402"}, {20, "8"}, {86, "379"}, {83, "1"}}) + "\n" +
+                        landing_spell_line({{0, "403"}, {20, "2147483647"}, {86, "379"}, {83, "1"}}) + "\n" +
+                        landing_spell_line({{0, "404"}, {20, "6"}, {32, "90"}, {86, "379"}, {83, "1"}})) == 3);
+    game::WorldState world;
+    world.player_id = 1;
+    auto& me = world.spawns[1];
+    me.id = 1;
+    me.level = 10;
+    me.position = {0, 0, 3.75f};
+    me.heading = 0;
+    me.heights.avatar_height = 3.75f;
+    game::SpellState state;
+    game::HitLandingContext ctx;
+    ctx.spells = &table;
+    ctx.world = &world;
+    ctx.spell_state = &state;
+    ctx.level = 10;
+    auto land = [&](std::uint32_t id = 402) {
+        return game::land_spell(game::hit_record(1, 0, 1.0f, 0.0f, 0, 0, id, 10), ctx);
+    };
+    using Tri = game::CollisionTriangle;
+    auto floor = Tri::make({100, -100, 0}, {-100, -100, 0}, {-100, 200, 0}, 0);
+    auto mesh = game::CollisionMesh::from_triangles({floor});
+    hailstone::assets::ZoneRegions regions;
+    game::ShadowStepWorld step;
+    step.mesh = &mesh;
+    step.regions = &regions;
+    ctx.shadow_world = &step;
+    SUBCASE("both candidates pass, the second starts at the first landing") {
+        auto result = land();
+        REQUIRE(result.shadow_step);
+        CHECK(result.shadow_step->x == doctest::Approx(14.0f));
+        CHECK(result.shadow_step->y == doctest::Approx(0.0f));
+        CHECK(result.shadow_step->z == doctest::Approx(3.75f).epsilon(0.002));
+        CHECK(result.sounds == std::vector<std::int32_t>{0x89, 0x89});
+        return;
+    }
+    SUBCASE("the angle in base2 turns the move without turning the player") {
+        auto result = land(404);
+        REQUIRE(result.shadow_step);
+        CHECK(result.shadow_step->x == doctest::Approx(6.0f * game::cmath_cos(127.0f)));
+        CHECK(result.shadow_step->y == doctest::Approx(6.0f * game::cmath_sin(127.0f)));
+        CHECK_FALSE(result.heading_changed);
+        return;
+    }
+    SUBCASE("the wall stops the first candidate, the second fits") {
+        mesh = game::CollisionMesh::from_triangles({floor, Tri::make({7, -100, 100}, {7, -100, -100}, {7, 200, -100}, 0)});
+        auto result = land();
+        REQUIRE(result.shadow_step);
+        CHECK(result.shadow_step->x == doctest::Approx(6.0f));
+        CHECK(result.sounds == std::vector<std::int32_t>{0x89});
+        return;
+    }
+    SUBCASE("no collision loaded") { ctx.shadow_world = nullptr; }
+    SUBCASE("no support at the origin") { mesh = game::CollisionMesh{}; }
+    SUBCASE("no floor under either candidate") {
+        mesh = game::CollisionMesh::from_triangles({Tri::make({2, -20, 0}, {-20, -20, 0}, {2, 20, 0}, 0)});
+    }
+    SUBCASE("blocked sight") { step.line_of_sight = [](const auto&, const auto&) { return false; }; }
+    SUBCASE("a door blocks the sweep even with a clear line") {
+        step.sweep_actors = [](game::SphereSweep& s) {
+            if (s.floor_only) return;
+            s.collided = true;
+            s.t = 0.5f;
+            s.normal = {-1, 0, 0};
+        };
+    }
+    SUBCASE("the path crosses a zone line before the destination") {
+        regions = hailstone::assets::ZoneRegions::from_boxes({{"ATP_12", {4, 0, 4}, {}, {0.5f, 2, 2}}});
+    }
+    SUBCASE("the work limit refuses an extreme spell base") {
+        CHECK_FALSE(land(403).shadow_step);
+        return;
+    }
+    auto result = land();
+    CHECK_FALSE(result.shadow_step);
+    CHECK(result.sounds.empty());
 }

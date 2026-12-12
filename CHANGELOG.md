@@ -11,6 +11,8 @@
 - Fixed a client exit when the graphics device resets during a zone load or while the renderer is being rebuilt. The client retries the interrupted scene within the existing recovery limit.
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
 - Gamepad interface: LB on a Potion Belt slot puts its item on a hot button or a cross hotbar slot.
+- Fixed: Debuff counters return after zoning when the server gives a clear count. A cure that removes one debuff no longer drains the next icon when the two parts of the spell arrive in different frames.
+- Fixed: Directional Shadowstep now moves the player when the path and landing are clear.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.
 - Characters load new race models in the background as you encounter them. Busy zones release unused outfit meshes even when the next zone could reuse them.
 - Gamepad interface: the Chat log's Tell lists your friends and the raid's members (as the chat window's menu does) and starts a tell to the one picked; X's channel list reaches it too. Chat Settings' Windows page combines a chat window into another, or every other window into one; a tab detaches to a window of its own again from the Tab page.
