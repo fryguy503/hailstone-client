@@ -54,6 +54,9 @@ std::string corpse_name(const game::Spawn& s, std::uint32_t corpse_id) {
 void GameConnection::handle_death(const Death& d) {
     // Handle_OP_Death @0x532b50 (game/death_report.h).
     const std::uint32_t me = world_.player_id;
+    // After the bind acknowledgement this ID belongs to the corpse. A repeated death
+    // report must not cancel the wait for the living player or start another death.
+    if (respawn_spawn_deadline_ms_ && d.spawn_id == me) return;
     if (findable_npcs_.erase(d.spawn_id)) ++findable_npcs_revision_;
     auto find = [&](std::uint32_t id) -> game::Spawn* {
         auto it = world_.spawns.find(id);

@@ -337,6 +337,9 @@ TEST_CASE("Hover respawn: only the new player ends the same-zone bind wait") {
     };
     advance(90s);
     c.receive_zone_packet_for_test(bind_packet());
+    Death repeated;
+    repeated.spawn_id = repeated.corpse_id = corpse;
+    c.receive_zone_packet_for_test(encode(repeated));
     c.receive_zone_packet_for_test(encode(make_spawn("Other", 55, 0, 1, 1, 2, 3)));
     advance(89s);
     REQUIRE(c.player_status().dead);
