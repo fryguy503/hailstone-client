@@ -200,6 +200,38 @@ TEST_CASE("Name plates: a crowd's fade (the grid) is every pair's exactly") {
         }
         CHECK(plate_target_alpha(boxes) == reference(boxes));
     }
+    // Dense stacks exercise the direct walk, both alone and with the draw order the renderer already made.
+    // A tie is not cover. A distant target still covers every non-target, including one nearer in depth.
+    auto check = [&](const std::vector<PlateBox>& boxes) {
+        auto expected = reference(boxes);
+        CHECK(plate_target_alpha(boxes) == expected);
+        std::vector<float> reused;
+        auto order = plate_draw_order(boxes);
+        plate_target_alpha(boxes, reused, order);
+        CHECK(reused == expected);
+    };
+    std::vector<PlateBox> stack(1024, box(0, 0, 5));
+    check(stack);
+    for (std::size_t i = 0; i < stack.size(); ++i) stack[i].depth = static_cast<float>(stack.size() - i);
+    check(stack);
+    std::shuffle(stack.begin(), stack.end(), rng);
+    stack[31].front = true;
+    stack[31].depth = 2000.0f;
+    check(stack);
+
+    // Mixed depths and partial coverage in one tight crowd. Include empty boxes and two targets,
+    // then reuse the grid scratch space for a spread-out crowd with a different set of empty boxes.
+    for (std::size_t i = 0; i < stack.size(); ++i) {
+        const auto x = static_cast<float>(i % 3) * 85.0f;
+        stack[i] = box(x, static_cast<float>(i % 5), static_cast<float>(i % 7), i == 15 || i == 39);
+        if (i % 9 == 0) stack[i].x1 = stack[i].x0;
+    }
+    check(stack);
+    for (std::size_t i = 0; i < stack.size(); ++i) {
+        stack[i] = box(static_cast<float>(i % 32) * 85.0f, static_cast<float>(i / 32) * 31.0f, depth(rng));
+        if (i % 11 == 0) stack[i].y1 = stack[i].y0;
+    }
+    check(stack);
     // All in one cell row (no height spread), and a non-finite box among a crowd.
     std::vector<PlateBox> line;
     for (int k = 0; k < 100; ++k)

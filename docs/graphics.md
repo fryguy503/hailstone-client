@@ -2716,6 +2716,9 @@ original's name sprites sort by depth alone).
   nothing under `game::kPlateFadeFrom` (10 %), all of it from `game::kPlateFadeTo` (20 %), smoothstep between
   (`game/nameplate_overlap.h`). The alpha follows its goal smoothly (tau 0.3 s).
 - The target is never faded.
+- Spread-out names use a grid to find overlaps. When a tight crowd would need more than twelve grid entries
+  per name on average, the client checks covers in reverse draw order instead. It stops at the first equal or
+  greater depth, or as soon as a cover reaches the full fade. The target counts as nearer at any depth.
 - Option `plate_overlap_fade` (**Fade Overlapping Names**, `display.plate_overlap_fade`, default on).
   Off, every name is drawn at full alpha, still nearer over farther.
 

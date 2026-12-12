@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Reduced the work needed to fade overlapping names when many characters stand together.
 - Gamepad interface: the Chat log's Tell list now starts with the players who told you last, by name and newest first (as the chat window's Reply to... menu lists them); picking one starts a tell to them without changing where Reply is in the list.
 - Sell marks (what a merchant's Sell marked sells) are now kept by the client per character, as Keep marks are, so the Modern and Gamepad interfaces share them. Each interface's own marks from before are added the first time it opens with the character.
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.
