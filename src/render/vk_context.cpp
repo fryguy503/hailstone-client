@@ -1018,7 +1018,8 @@ void VkContext::save_pipeline_cache_file() try {
     log::warn("Skipping pipeline cache export ({})", e.what());
 }
 
-void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilitiesKHR* known_caps) {
+void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilitiesKHR* known_caps,
+                                 VkExtent2D framebuffer) {
     VkSurfaceCapabilitiesKHR caps;
     if (known_caps)
         caps = *known_caps;
@@ -1036,7 +1037,10 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
     // extent_, which the surface may set to another size (currentExtent) for as long as the window keeps this one;
     // when the two differ the surface is watched for a while (render/swapchain_size.h), in case it was still at the
     // old size of a resize.
-    window_.framebuffer_size(made_for_.width, made_for_.height);
+    // A replacement owns the old handle already. Use the same validated snapshot
+    // even when SDL reports a minimize between the check and this call.
+    if (!known_caps) window_.framebuffer_size(framebuffer.width, framebuffer.height);
+    made_for_ = framebuffer;
     const bool paused = surface_paused(caps, made_for_);
     if (caps.currentExtent.width != UINT32_MAX) {
         extent_ = caps.currentExtent;
@@ -1055,7 +1059,6 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
     // The scene targets are made at the window's size so everything that names them has something to hold, and the
     // swapchain is made by the first frame the surface has a size again (begin_frame_commands, recreate_swapchain).
     if (paused) {
-        if (known_caps) return; // minimised between the two framebuffer queries
         extent_ = {std::max(made_for_.width, 1u), std::max(made_for_.height, 1u)};
         surface_watch_ = 0;
         resize_pending_ = true;
@@ -1902,8 +1905,16 @@ bool VkContext::recreate_swapchain() {
     VkExtent2D framebuffer;
     window_.framebuffer_size(framebuffer.width, framebuffer.height);
     if (surface_paused(caps, framebuffer)) return false;
+    collect_old_swapchains();
+    if (!replacement_gate_.ready(old_swapchains_.size(),
+            {{framebuffer.width, framebuffer.height}, {caps.currentExtent.width, caps.currentExtent.height},
+             static_cast<int>(vsync_), scene_options_.frame_gen})) return false;
     if (!wait_idle()) return false;
     collect_old_swapchains();
+    // A surface that repeatedly becomes unusable before even one reacquire
+    // needs the normal surface restart. Never discard pending presentation waits.
+    if (old_swapchains_.size() >= ReplacementGate::limit)
+        throw SurfaceChanged("swapchain replacements cannot finish presentation");
     // Allocate the retirement record before transferring ownership. A graphics fence alone cannot prove
     // that presentation has released the semaphores (render/swapchain_lifecycle.h).
     if (swapchain_) {
@@ -1919,7 +1930,7 @@ bool VkContext::recreate_swapchain() {
     views_.clear();
     images_.clear();
     presentation_.begin_chain(0);
-    create_swapchain(old, &caps);
+    create_swapchain(old, &caps, framebuffer);
     if (!swapchain_) return false;
     resize_pending_ = false;
     return true;

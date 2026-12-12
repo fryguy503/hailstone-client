@@ -592,7 +592,8 @@ private:
     void create_pipeline_cache();
     void save_pipeline_cache_file();
     // `caps`: the surface's capabilities when the caller has just asked for them (recreate_swapchain), else asked here.
-    void create_swapchain(VkSwapchainKHR old = VK_NULL_HANDLE, const VkSurfaceCapabilitiesKHR* caps = nullptr);
+    void create_swapchain(VkSwapchainKHR old = VK_NULL_HANDLE, const VkSurfaceCapabilitiesKHR* caps = nullptr,
+                          VkExtent2D framebuffer = {});
     void destroy_swapchain();
     // False, with nothing let go and resize_pending_ left set, while the surface has no size to make one at
     // (render/swapchain_size.h surface_extent_empty): the frame is skipped.
@@ -681,6 +682,7 @@ private:
     };
     std::vector<RetiredSwapchain> old_swapchains_;
     PresentationProgress presentation_;
+    ReplacementGate replacement_gate_;
     SuboptimalSurface suboptimal_;
 
     struct Image {

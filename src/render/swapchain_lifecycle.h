@@ -129,4 +129,33 @@ private:
     std::uint64_t proof_ = 0;
 };
 
+// Rebuilding on every pixel of a drag can prevent any replacement from presenting
+// twice. Once several chains are waiting, let the requested configuration settle.
+// There is deliberately no timeout that would release unproven presentations.
+struct ReplacementGate {
+    struct Request {
+        Extent window, surface;
+        int vsync;
+        bool generating;
+        bool operator==(const Request&) const = default;
+    };
+    static constexpr std::size_t pressure = 3;
+    static constexpr std::size_t limit = 12;
+    bool ready(std::size_t retired, Request request) {
+        if (retired >= pressure) {
+            if (!last || !(request == *last)) {
+                last = request;
+                stable = 0;
+            }
+            if (++stable < 4) return false;
+        }
+        last.reset();
+        return true;
+    }
+
+private:
+    std::optional<Request> last;
+    unsigned stable = 0;
+};
+
 } // namespace hailstone::render

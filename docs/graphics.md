@@ -580,8 +580,11 @@ What a frame in flight (or an upload) may still use goes to `VkContext::retire`,
 done (`render/retire_queue.h`); the UI's textures take one more frame. A `ZoneRenderer` is let go this way, so freeing
 it does not stall the frame.
 
-A recreated swapchain is made with `oldSwapchain`; the old one and its present semaphores are retired two frames on,
-as `vkDeviceWaitIdle` does not cover a present's wait.
+A replacement uses the same framebuffer size checked before handing off `oldSwapchain`. Retired chains wait for
+presentation fences or for a replacement's presented image to be acquired again and its submission completed.
+After three pending replacements the window size and presentation options must hold for four polls before another
+rebuild. If twelve chains still cannot retire after waiting for the GPU, the client restarts the renderer through
+the surface recovery path. A graphics queue wait alone cannot prove presentation has finished.
 
 The ImGui textures (`src/ui/imgui_vk_textures.h`: UI art, icon sheets, browser tabs) come from the client's own
 descriptor pools, a new one made when they fill (a full one is not asked again) and one left empty destroyed unless

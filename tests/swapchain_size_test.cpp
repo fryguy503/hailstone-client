@@ -126,6 +126,31 @@ TEST_CASE("Swapchain retirement requires a completed acquire of an already prese
     CHECK_FALSE(progress.completed(5));
 }
 
+TEST_CASE("Swapchain replacements under pressure wait for a stable request and keep the old presentation proof") {
+    ReplacementGate gate;
+    PresentationProgress proof;
+    std::size_t retired = 0;
+    for (unsigned i = 0; i < 300; ++i) {
+        ReplacementGate::Request request{{640 + i % 2, 480}, {640, 480}, static_cast<int>(i % 2), false};
+        if (!gate.ready(retired, request)) continue;
+        ++retired;
+        proof.begin_chain(3);
+        proof.on_submit(i + 1, 0, std::nullopt);
+        proof.on_present(0);
+    }
+    CHECK(retired == ReplacementGate::pressure);
+    CHECK_FALSE(proof.completed(300));
+    ReplacementGate::Request final{{800, 600}, {800, 600}, 0, false};
+    for (int i = 0; i < 3; ++i) CHECK_FALSE(gate.ready(retired, final));
+    CHECK(gate.ready(retired, final));
+    proof.begin_chain(3);
+    proof.on_present(1);
+    proof.on_submit(302, 1, std::nullopt);
+    CHECK_FALSE(proof.completed(301));
+    CHECK(proof.completed(302));
+    CHECK(gate.ready(0, final));
+}
+
 TEST_CASE("Swapchain suboptimal hints from acquire and both presents trigger one rebuild until a clean frame") {
     SuboptimalSurface surface;
     CHECK(surface.observe());

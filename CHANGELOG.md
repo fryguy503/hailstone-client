@@ -32,6 +32,7 @@
 - Changing zones reuses cloud resources and batches more object uploads. Point-light shadows and small previews use less GPU memory.
 - Window resizing keeps presentation resources alive until the display is done with them. A failed upscaler uses the current scene for that frame.
 - After two GPU resets in quick succession, Hailstone also reduces antialiasing and shadows for the session. Saved settings stay unchanged.
+- Resizing or minimizing the window during a resize no longer loses the previous display surface or queues unlimited replacements.
 - Ordinary screenshots can finish saving in the background.
 - Changing zones now reuses the graphics pipelines for objects and their shadows.
 - If the graphics driver cannot map memory for the interface, Hailstone skips the affected draw and retries on the next frame.
