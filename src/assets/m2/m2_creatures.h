@@ -31,6 +31,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -51,10 +52,34 @@ struct CreatureLook {
     std::int32_t display = 0;
     std::string model;                // the .m2, as m2_file_name gives it ("Creature\\Wolf\\Wolf.m2")
     std::array<std::string, 3> skins; // replaceable textures 11, 12 and 13: files in the model's folder, or empty
-    std::uint32_t geosets = 0;        // four bits a geoset group, 100s to 800s
+    std::uint32_t geosets = 0;        // four bits a geoset group, 100s to 800s (a 3.3.5 row's; 0: every variant)
+    // A newer client's row (CreatureDisplayInfoGeosetData): the geoset variants it picks, sorted (geoset_ids_of); its
+    // model's other grouped parts are hidden. Empty: `geosets` says.
+    std::vector<std::uint16_t> geoset_ids;
     float scale = 1.0f;               // the row's scale times its model's (CreatureModelData)
     std::int32_t sound_data = 0;      // its CreatureSoundData row: its own SoundID, else its model's; 0 none
+    // Its CreatureDisplayInfoExtra row (ExtendedDisplayInfoID; 0 none): an NPC of a player race, whose face, hair and
+    // gear that table gives. Its model alone is a bare character model (a retail one draws as no more than its eyes'
+    // glow), so the lists of creatures leave such rows out (character_npc).
+    std::int32_t extended = 0;
 };
+
+// A newer client's geoset choices for a row, CreatureDisplayInfoGeosetData's (index, value) pairs, as the geosets they
+// show: (index + 1) x 100 + value, sorted, each once (index 0 value 3: 103). The groups a row names no pair for are
+// hidden: a retail model's rows pick their pieces so (of fileid\1339502.m2's 159 rows all name 1xx, its legs, 110 name
+// 2xx and 97 name 3xx, its shoulder pads), value 1 is named as often as any, and no pair names 0 (docs/unknowns.md).
+std::vector<std::uint16_t> geoset_ids_of(std::span<const std::pair<std::uint32_t, std::uint32_t>> pairs);
+
+// Whether a row is a player race's NPC, not a creature: it names a CreatureDisplayInfoExtra row, or its model is a
+// player race's (Character\...: a folder of a 3.3.5 archive; a CASC install names its models by number, so the
+// row's ExtendedDisplayInfoID is what tells them there).
+bool character_npc(const CreatureLook& look);
+
+// `rows` without a player race's NPCs, nor, for a model named by number, any other row of a model one of them draws
+// (any case): a CASC install has rows of a player race's model that name no CreatureDisplayInfoExtra row (302, 3319,
+// 23886 on fileid\1000764.m2), drawn bare as its eyes' glow, and no file name to tell such a model by. A named model
+// keeps its other rows: its folder tells (Mists of Pandaria's Creature\LilliansSoul has one row dressed, one not).
+std::vector<CreatureLook> without_character_npcs(std::vector<CreatureLook> rows);
 
 // A CreatureSoundData row's sounds that an EQ kind can take (CreatureSoundDataRec), each a list of files by weight;
 // its five fidgets as one list.
@@ -131,7 +156,13 @@ private:
     std::optional<DbcTable> sound_data_, sound_entries_;          // CreatureSoundData, SoundEntries
     std::optional<Db2NamedTable> sound_data2_, sound_kit_entries2_; // their DB2 ones, with the DB2 pair
     std::optional<DbcTable> displays_, models_;
+    // A pack's cache's CreatureDisplayInfoGeosetData.dbc (m2cache writes it for a CASC install's rows; a 3.3.5
+    // folder has none): each display's (geoset index, value) pairs, as the DB2 table's.
+    std::map<std::int32_t, std::vector<std::pair<std::uint32_t, std::uint32_t>>> dbc_geosets_;
     std::optional<Db2NamedTable> displays2_, models2_; // the DB2 pair, when the DBC pair is not there
+    // A newer client's rows' geosets (CreatureDisplayInfoGeosetData: display, geoset index, value), with the DB2
+    // pair; indexed by display.
+    std::optional<Db2NamedTable> geosets2_;
     AnimationTable animations_;
 };
 
@@ -202,7 +233,9 @@ struct CreatureConversion {
     // (CharacterLibrary::dress), so a model of another size needs another (creature_code).
     std::string code;
     float scale = 1.0f;      // applied to every position (kM2ToEqScale x the look's x the pack's)
+    float held_scale = 1.0f; // applied to EQ's items it holds (the look's x the block's scale x its held_scale)
     std::uint32_t geosets = 0;
+    std::vector<std::uint16_t> geoset_ids; // CreatureLook::geoset_ids: when not empty, the only grouped parts shown
     std::array<std::string, 3> skins; // replaceable textures 11, 12, 13
     // The pack's choices over creature_animations(), by tag (upper case).
     std::map<std::string, AnimationChoice, std::less<>> animations;
@@ -217,9 +250,9 @@ struct CreatureConversion {
 
 // The code of CreatureDisplayInfo row `display`'s model at a race block's `scale`, `grips` and `skins`: "M2C1234",
 // "M2C1234S0.5" at a scale other than 1, "G" and a number for grips other than none, and "K" and a number for skins
-// given (the same skins the same number on every run).
+// given (the same skins the same number on every run), and "H" and the factor for a held_scale other than 1.
 std::string creature_code(std::int32_t display, float scale, const std::array<CreatureGrip, 3>& grips = {},
-                          const std::array<std::string, 3>& skins = {});
+                          const std::array<std::string, 3>& skins = {}, float held_scale = 1.0f);
 
 // `model` with `skin` as a character model (docs/research/m2-characters.md "Where it lives in the code"): vertices in
 // bind space with up to four weights, each bone posed about its pivot (an M2 bone's T(pivot + t) R S T(-pivot) is the
@@ -247,6 +280,9 @@ struct EqRaceModelOverride {
     std::int32_t creaturedisplay = 0; // 0: none
     std::map<std::uint8_t, std::int32_t> textures; // EQ body texture -> CreatureDisplayInfo row
     float scale = 1.0f;
+    // held_scale: EQ's items in its hands this many times the size its scale gives them (CharacterModel::held_scale),
+    // for a model whose hands are out of proportion to EQ's items.
+    float held_scale = 1.0f;
     std::array<std::string, 3> skins; // skin1 to skin3: files over the row's creature skins; empty: the row's
     std::map<std::string, AnimationChoice, std::less<>> animations; // by tag, upper case
     std::array<CreatureGrip, 3> grips{};                            // kGripRight, kGripLeft, kGripShield

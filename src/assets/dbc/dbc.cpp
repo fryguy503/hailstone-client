@@ -50,16 +50,43 @@ std::optional<std::uint32_t> DbcTable::row_of(std::int32_t id) const {
 std::optional<DbcTable> read_dbc(std::span<const std::byte> data, std::string* error) {
     if (data.size() < kHeaderSize) return fail(error, "DBC header cut short");
     ByteReader r(data);
-    if (std::memcmp(r.bytes(4).data(), "WDBC", 4) != 0) return fail(error, "not a DBC table (no WDBC)");
+    const auto magic = r.bytes(4);
+    const bool wdb2 = std::memcmp(magic.data(), "WDB2", 4) == 0;
+    if (!wdb2 && std::memcmp(magic.data(), "WDBC", 4) != 0) return fail(error, "not a DBC table (no WDBC or WDB2)");
     DbcTable t;
     t.rows_ = r.le<std::uint32_t>();
     t.fields_ = r.le<std::uint32_t>();
     t.record_size_ = r.le<std::uint32_t>();
     const std::uint32_t string_size = r.le<std::uint32_t>();
+    std::uint64_t header = kHeaderSize;
+    if (wdb2) {
+        // Cataclysm's and Mists of Pandaria's .db2 (docs/formats/dbc.md "WDB2"): the table's hash and build, then
+        // from build 12881 on the time it was written, its lowest and highest id, its locale and the size of a
+        // table of copied rows; a highest id other than 0 puts an index of the ids (4 bytes each) and of the
+        // strings' lengths (2 bytes each) before the records.
+        if (data.size() < kHeaderSize + 8) return fail(error, "DB2 header cut short");
+        r.skip(4); // the table's hash
+        const std::uint32_t build = r.le<std::uint32_t>();
+        header += 8;
+        if (build > 12880) {
+            if (data.size() < header + 20) return fail(error, "DB2 header cut short");
+            r.skip(4); // when it was written
+            const std::uint32_t min_id = r.le<std::uint32_t>();
+            const std::uint32_t max_id = r.le<std::uint32_t>();
+            r.skip(4); // its locale
+            const std::uint32_t copies = r.le<std::uint32_t>();
+            header += 20;
+            if (copies != 0) return fail(error, "DB2 with copied rows");
+            if (max_id != 0) {
+                if (max_id < min_id) return fail(error, "DB2 ids out of order");
+                header += (std::uint64_t{max_id} - min_id + 1) * 6;
+            }
+        }
+    }
     if (std::uint64_t{t.fields_} * 4 > t.record_size_) return fail(error, "DBC records smaller than their fields");
     const std::uint64_t records = std::uint64_t{t.rows_} * t.record_size_;
-    if (kHeaderSize + records + string_size != data.size()) return fail(error, "DBC sizes do not match the file");
-    const auto body = data.subspan(kHeaderSize);
+    if (header + records + string_size != data.size()) return fail(error, "DBC sizes do not match the file");
+    const auto body = data.subspan(static_cast<std::size_t>(header));
     t.records_.assign(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(records));
     t.strings_.resize(string_size);
     if (string_size) std::memcpy(t.strings_.data(), body.data() + records, string_size);

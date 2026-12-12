@@ -16,6 +16,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -234,12 +235,13 @@ TEST_CASE("M2: a version 264 model and its skin read back") {
     CHECK(m->materials[1].blend == 2);
     CHECK(m->texture_lookup == std::vector<std::uint16_t>{0, 1});
 
-    // A section's starts take the "level" as their high 16 bits.
+    // A section's index start takes the "level" as its high 16 bits; its vertex start does not (a skin's vertices
+    // are counted in 16 bits: a retail skin's level-1 sections start their vertices where the last left off).
     const auto skin = read_m2_skin(make_skin({0}, {0, 0, 0}, {{7, 2, 5, 1, 9, 3}}, {batch(0, 1, 0, 2)}), &why);
     REQUIRE_MESSAGE(skin, why);
     REQUIRE(skin->sections.size() == 1);
     CHECK(skin->sections[0].id == 7);
-    CHECK(skin->sections[0].first_vertex == (2u << 16) + 5u);
+    CHECK(skin->sections[0].first_vertex == 5u);
     CHECK(skin->sections[0].first_index == (2u << 16) + 9u);
     CHECK(skin->sections[0].index_count == 3);
     REQUIRE(skin->batches.size() == 1);
@@ -876,6 +878,56 @@ TEST_CASE("M2: item_visuals.txt: [itemdbc n] looks, and a block's own keys over 
     CHECK(merged.effects[1].scale == 3.0f);
 }
 
+TEST_CASE("M2: an item_visuals.txt row whose model is held nowhere gives way to the archive folder's own row") {
+    ItemLook listed;
+    listed.m2model = "Item\\ObjectComponents\\Shield\\Shield_A.m2"; // a 3.3.5 path a CASC install lacks
+    listed.m2texture = "Item\\ObjectComponents\\Shield\\Shield_A.blp";
+    listed.kind = HeldKind::Shield;
+    ItemDbcEntry row;
+    row.look.m2model = "fileid\\143052.m2";
+    row.look.kind = HeldKind::Shield;
+    int asked = 0;
+    auto tabled = [&]() -> std::optional<ItemDbcEntry> {
+        ++asked;
+        return row;
+    };
+    auto none = []() -> std::optional<ItemDbcEntry> { return std::nullopt; };
+    auto held_all = [](const std::string&) { return true; };
+    auto held_none = [](const std::string&) { return false; };
+
+    bool fell_back = true;
+    // Held: the listed row, and the tables are not read.
+    auto look = itemdbc_base_look(&listed, tabled, held_all, &fell_back);
+    REQUIRE(look);
+    CHECK(look->m2model == listed.m2model);
+    CHECK_FALSE(fell_back);
+    CHECK(asked == 0);
+    // Not held: the tables' row, its texture (none) too.
+    look = itemdbc_base_look(&listed, tabled, held_none, &fell_back);
+    REQUIRE(look);
+    CHECK(look->m2model == "fileid\\143052.m2");
+    CHECK(look->m2texture.empty());
+    CHECK(fell_back);
+    // Not held and not in the tables: the listed row all the same, so the missing model is still named.
+    look = itemdbc_base_look(&listed, none, held_none, &fell_back);
+    REQUIRE(look);
+    CHECK(look->m2model == listed.m2model);
+    CHECK_FALSE(fell_back);
+    // No listed row: the tables', not counted as falling back; neither: none.
+    look = itemdbc_base_look(nullptr, tabled, held_none, &fell_back);
+    REQUIRE(look);
+    CHECK(look->m2model == "fileid\\143052.m2");
+    CHECK_FALSE(fell_back);
+    CHECK_FALSE(itemdbc_base_look(nullptr, none, held_all, &fell_back));
+    // A listed row with no model (glows only) is kept.
+    ItemLook glows;
+    glows.effects[0].m2model = "Spells\\Glow.m2";
+    look = itemdbc_base_look(&glows, tabled, held_none, &fell_back);
+    REQUIRE(look);
+    CHECK(look->effects[0].m2model == "Spells\\Glow.m2");
+    CHECK_FALSE(fell_back);
+}
+
 TEST_CASE("M2: item models from m2/eq_item_model_overrides.txt: the mesh, its textures and how it is held") {
     REQUIRE(register_m2_models());
     test::ScratchDir dir("m2_items");
@@ -1060,14 +1112,33 @@ struct TestDbc {
         strings += '\0';
         return at;
     }
-    std::vector<std::byte> bytes(std::uint32_t record_size = 0) const {
+    std::vector<std::byte> bytes(std::uint32_t record_size = 0) const { return write(record_size, false, 0, 0, 0); }
+    // As a Cataclysm or Mists of Pandaria .db2 (WDB2) of that build; a `max_id` other than 0 puts an index of
+    // (max_id - min_id + 1) ids and string lengths before the records.
+    std::vector<std::byte> wdb2(std::uint32_t build, std::uint32_t min_id = 0, std::uint32_t max_id = 0) const {
+        return write(0, true, build, min_id, max_id);
+    }
+    std::vector<std::byte> write(std::uint32_t record_size, bool db2, std::uint32_t build, std::uint32_t min_id,
+                                 std::uint32_t max_id) const {
         if (record_size == 0) record_size = fields * 4;
         ByteWriter w;
-        w.bytes(std::span(reinterpret_cast<const std::byte*>("WDBC"), 4));
+        w.bytes(std::span(reinterpret_cast<const std::byte*>(db2 ? "WDB2" : "WDBC"), 4));
         w.le(static_cast<std::uint32_t>(rows.size()));
         w.le(fields);
         w.le(record_size);
         w.le(static_cast<std::uint32_t>(strings.size()));
+        if (db2) {
+            w.le(0x12345678u); // the table's hash
+            w.le(build);
+            if (build > 12880) {
+                w.le(0u); // when it was written
+                w.le(min_id);
+                w.le(max_id);
+                w.le(0xffffffffu); // its locale
+                w.le(0u);          // no copied rows
+                if (max_id != 0) w.zeros((std::size_t{max_id} - min_id + 1) * 6);
+            }
+        }
         for (const auto& r : rows) {
             for (std::uint32_t i = 0; i < fields; ++i) w.le(i < r.size() ? r[i] : 0u);
             w.zeros(record_size - fields * 4);
@@ -1145,6 +1216,76 @@ TEST_CASE("DBC: a table's fields, strings and rows by id; damaged files refused,
             for (std::uint32_t r = 0; r < d->rows(); ++r)
                 for (std::uint32_t f = 0; f < d->fields(); ++f) (void)d->string(r, f);
     }
+}
+
+TEST_CASE("DBC: a Cataclysm or Mists of Pandaria .db2 (WDB2) reads as a DBC table, its id index skipped") {
+    TestDbc t;
+    t.fields = 2;
+    t.rows = {{5, t.str("Sword")}, {7, 0}};
+    for (const auto& bytes : {t.wdb2(15890), t.wdb2(15890, 5, 7), t.wdb2(12340)}) {
+        std::string why;
+        const auto table = read_dbc(bytes, &why);
+        REQUIRE_MESSAGE(table, why);
+        CHECK(table->rows() == 2);
+        CHECK(table->string(0, 1) == "Sword");
+        CHECK(table->row_of(7) == 1u);
+    }
+    std::string why;
+    auto bytes = t.wdb2(15890, 5, 7);
+    CHECK_FALSE(read_dbc(std::span(bytes).first(bytes.size() - 1), &why)); // the sizes count the index
+    CHECK(why.find("do not match") != std::string::npos);
+    CHECK_FALSE(read_dbc(std::span(bytes).first(30), &why));
+    CHECK(why.find("cut short") != std::string::npos);
+    CHECK_FALSE(read_dbc(t.wdb2(15890, 7, 5), &why)); // ids out of order
+    for (std::size_t n = 0; n < bytes.size(); ++n) {
+        (void)read_dbc(std::span(bytes).first(n));
+        auto changed = bytes;
+        changed[n] = static_cast<std::byte>(static_cast<unsigned>(changed[n]) ^ 0xffu);
+        if (const auto d = read_dbc(changed))
+            for (std::uint32_t r = 0; r < d->rows(); ++r)
+                for (std::uint32_t f = 0; f < d->fields(); ++f) (void)d->string(r, f);
+    }
+}
+
+TEST_CASE("M2: itemdbc from Mists of Pandaria's archives: Item.db2 for Item.dbc, ItemDisplayInfo's item visual "
+          "at its 26 fields' 24") {
+    test::ScratchDir dir("m2_itemdbc_mop");
+    TestDbc items;
+    items.fields = 8;
+    items.rows = {{100, 2, 7, 0, 0, 500, 13, 0}};
+    TestDbc displays;
+    displays.fields = 26;
+    std::vector<std::uint32_t> display(26, 0);
+    display[0] = 500;
+    display[1] = displays.str("Sword_Test.mdx");
+    display[3] = displays.str("Sword_Test");
+    display[24] = 156;
+    display[25] = 9; // its particle colour
+    displays.rows = {display};
+    TestDbc visuals;
+    visuals.fields = 6;
+    visuals.rows = {{156, 11, 0, 0, 0, 0}};
+    TestDbc effects;
+    effects.fields = 2;
+    effects.rows = {{11, effects.str("Spells\\Glow.mdx")}};
+    const auto archives = dir.path() / "archives";
+    write_bytes(archives / "items.MPQ",
+                test::make_mpq({test::MpqTestFile{"DBFilesClient\\Item.db2", items.wdb2(15890, 100, 100)},
+                                test::MpqTestFile{"DBFilesClient\\ItemDisplayInfo.dbc", displays.bytes()},
+                                test::MpqTestFile{"DBFilesClient\\ItemVisuals.dbc", visuals.bytes()},
+                                test::MpqTestFile{"DBFilesClient\\ItemVisualEffects.dbc", effects.bytes()}}));
+    set_mpq_folder(archives);
+    const auto set = mpq_archives();
+    REQUIRE(set);
+    std::vector<std::string> problems;
+    const auto tables = ItemDbcTables::read(*set, &problems);
+    CHECK(problems.empty());
+    const auto held = tables.held_entries();
+    REQUIRE(held.size() == 1);
+    CHECK(held[0].look.m2model == "Item\\ObjectComponents\\Weapon\\Sword_Test.m2");
+    CHECK(held[0].item_visual == 156);
+    CHECK(held[0].look.effects[0].m2model == "Spells\\Glow.m2");
+    set_mpq_folder({});
 }
 
 TEST_CASE("M2: attachments and their id lookup; a table's .mdx name as the .m2") {
@@ -2788,6 +2929,54 @@ bool any_near(const std::vector<glm::vec3>& points, glm::vec2 xy) {
 }
 
 } // namespace
+
+TEST_CASE("M2 spell looks: the spells a player learns, by their skill line's category, and those they trigger") {
+    // Spell.dbc: 234 fields; m_effectTriggerSpell at 116-118. Blizzard (10) triggers its ticks (42208); a boss's
+    // spell (5000) is in no player's line; a racial (20549) in a secondary line.
+    TestDbc spells;
+    spells.fields = 234;
+    auto row = [&](std::uint32_t id, std::uint32_t trigger = 0) {
+        std::vector<std::uint32_t> r(234, 0);
+        r[0] = id;
+        r[117] = trigger;
+        return r;
+    };
+    spells.rows = {row(10, 42208), row(42208), row(5000, 5001), row(5001), row(20549)};
+    TestDbc visuals; // SpellVisual.dbc, empty: the archive folder's tables are read
+    visuals.fields = 32;
+    TestDbc lines; // SkillLine.dbc: id, category
+    lines.fields = 3;
+    lines.rows = {{6, 7, 0}, {126, 9, 0}, {43, 6, 0}};
+    TestDbc abilities; // SkillLineAbility.dbc: id, skill line, spell
+    abilities.fields = 3;
+    abilities.rows = {{1, 6, 10}, {2, 126, 20549}, {3, 43, 5000}};
+
+    test::ScratchDir dir("m2_player_spells");
+    const auto archives = dir.path() / "archives";
+    write_bytes(archives / "spells.MPQ",
+                test::make_mpq({test::MpqTestFile{"DBFilesClient\\Spell.dbc", spells.bytes()},
+                                test::MpqTestFile{"DBFilesClient\\SpellVisual.dbc", visuals.bytes()},
+                                test::MpqTestFile{"DBFilesClient\\SkillLine.dbc", lines.bytes()},
+                                test::MpqTestFile{"DBFilesClient\\SkillLineAbility.dbc", abilities.bytes()}}));
+    const auto set = MpqArchiveSet::open(archives);
+    std::vector<std::string> problems;
+    const auto tables = SpellDbcTables::read(*set, true, &problems);
+    std::vector<std::string> player_problems;
+    CHECK(tables.player_spells(*set, {7}, &player_problems) == std::set<std::int32_t>{10, 42208});
+    CHECK(player_problems.empty());
+    CHECK(tables.player_spells(*set, {7, 9}) == std::set<std::int32_t>{10, 20549, 42208});
+
+    // Without the skill tables: none, and why.
+    write_bytes(archives / "spells.MPQ",
+                test::make_mpq({test::MpqTestFile{"DBFilesClient\\Spell.dbc", spells.bytes()},
+                                test::MpqTestFile{"DBFilesClient\\SpellVisual.dbc", visuals.bytes()}}));
+    const auto bare = MpqArchiveSet::open(archives);
+    const auto bare_tables = SpellDbcTables::read(*bare, true);
+    player_problems.clear();
+    CHECK(bare_tables.player_spells(*bare, {7}, &player_problems).empty());
+    REQUIRE_FALSE(player_problems.empty());
+    CHECK(player_problems.front().find("SkillLine.dbc") != std::string::npos);
+}
 
 TEST_CASE("M2 spell looks: the archive folder's spell tables, spell_visuals.txt over them, and a look's kits played "
           "on the spawn's points") {

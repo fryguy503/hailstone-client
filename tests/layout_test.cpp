@@ -2,6 +2,7 @@
 // servers), core/game_dir.h (the asset folder with a server's overlay) and core/asset_folder.h (the picker's check).
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/asset_folder.h"
@@ -80,6 +82,21 @@ TEST_CASE("Layout: the data folder and the named parts under it") {
     CHECK(platform::is_writable_dir(tmp.path));
     CHECK_FALSE(platform::is_writable_dir(tmp.path / "nowhere"));
     CHECK(fs::is_empty(tmp.path)); // the probe is gone
+    // Many checks of one folder at once (several Hailstones starting together) each use a probe of their own: none
+    // meets another's (on Windows a removed file stays "delete pending" while another holds it, and one of eight
+    // copies of the viewer's batch found its folder not writable), and none is left.
+    {
+        std::vector<std::thread> threads;
+        std::atomic<int> writable{0};
+        for (int i = 0; i < 16; ++i)
+            threads.emplace_back([&] {
+                for (int k = 0; k < 20; ++k)
+                    if (platform::is_writable_dir(tmp.path)) ++writable;
+            });
+        for (auto& t : threads) t.join();
+        CHECK(writable == 16 * 20);
+        CHECK(fs::is_empty(tmp.path));
+    }
 
     platform::set_data_dir_for_tests({});
     CHECK(platform::data_dir() != tmp.path);

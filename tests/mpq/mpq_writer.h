@@ -46,6 +46,9 @@ struct MpqTestFile {
     bool encrypted = false;
     bool fix_key = false;
     bool sector_crc = false;
+    // The sector table's end offset written twice, without the checksum flag (as the archives of a later client's
+    // Data folder write every compressed file's: docs/formats/mpq.md "Sector size").
+    bool end_twice = false;
     bool delete_marker = false;
     std::uint16_t locale = 0;
     std::uint32_t extra_flags = 0;             // added as they are (implode, patch: refused by the reader)
@@ -145,7 +148,7 @@ inline std::vector<std::byte> make_mpq(std::vector<MpqTestFile> files, const Mpq
                                 key + static_cast<std::uint32_t>(i));
         } else {
             const std::size_t count = (f.data.size() + sector - 1) / sector;
-            const std::size_t entries = count + 1 + (f.sector_crc ? 1 : 0);
+            const std::size_t entries = count + 1 + (f.sector_crc || f.end_twice ? 1 : 0);
             std::vector<std::vector<std::byte>> units;
             for (std::size_t i = 0; i < count; ++i) {
                 const std::size_t at = i * sector;
@@ -161,6 +164,7 @@ inline std::vector<std::byte> make_mpq(std::vector<MpqTestFile> files, const Mpq
             }
             table.le(at);
             if (f.sector_crc) table.le(at + static_cast<std::uint32_t>(count * 4));
+            else if (f.end_twice) table.le(at);
             stored = table.take();
             if (f.encrypted) mpq_encrypt(stored, key - 1);
             for (const auto& u : units) stored.insert(stored.end(), u.begin(), u.end());

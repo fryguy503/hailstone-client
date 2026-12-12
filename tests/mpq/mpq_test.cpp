@@ -162,6 +162,31 @@ TEST_CASE("MPQ: a file stored in smaller sectors than the header says is read by
     }
 }
 
+TEST_CASE("MPQ: a sector table with its end offset written twice keeps the header's sectors") {
+    // As Mists of Pandaria's model.MPQ: 16 KiB sectors, every compressed file's table one word longer, its end again,
+    // without the checksum flag. Two sectors' table (16 bytes) is also three 8 KiB sectors' size, which was taken.
+    MpqTestOptions o;
+    o.sector_shift = 5;
+    MpqTestFile two{"two.anim", compressible(23936), MpqPack::Zlib};
+    two.end_twice = true;
+    MpqTestFile one{"one.skin", compressible(9000), MpqPack::Zlib};
+    one.end_twice = true;
+    MpqTestFile three{"three.m2", compressible(40000), MpqPack::Bzip2};
+    three.end_twice = true;
+    MpqTestFile secret{"secret.anim", compressible(30000), MpqPack::Zlib};
+    secret.end_twice = true;
+    secret.encrypted = secret.fix_key = true;
+    // backup-enUS.MPQ's kind beside them: two 4 KiB sectors, a 12-byte table, which is also one 16 KiB sector's
+    // with an extra word; its last word closes a sector that is not empty, so the table's own size is still taken.
+    MpqTestFile small{"small.bin", compressible(7000), MpqPack::Zlib};
+    small.sector_shift = 3;
+    const MpqArchive a = MpqArchive::from_memory(make_mpq({two, one, three, secret, small}, o));
+    for (const MpqTestFile& f : {two, one, three, secret, small}) {
+        CAPTURE(f.name);
+        CHECK(a.read(f.name) == f.data);
+    }
+}
+
 TEST_CASE("MPQ: version 2 headers, user data and junk before the header") {
     MpqTestFile f{"a.txt", compressible(1200), MpqPack::Bzip2};
     f.encrypted = f.fix_key = true;

@@ -26,6 +26,7 @@
 #include "app/updater.h"
 #include "mq/lua_mq.h"
 #include "core/build_info.h"
+#include "app/model_batch.h"
 #include "app/model_viewer.h"
 #include "app/spell_bolts.h"
 #include "app/startup_error.h"
@@ -39,7 +40,9 @@
 #include "assets/zone_flora.h"
 #include "assets/zone.h"
 #include "audio/audio_system.h"
+#include "core/ascii_case.h"
 #include "core/asset_folder.h"
+#include "core/path_utf8.h"
 #include "core/config.h"
 #include "core/extensions.h"
 #include "core/game_dir.h"
@@ -183,6 +186,7 @@ struct Options {
     glm::vec3 fly{0.0f};   // viewer: the camera moves this many units a second (--fly)
     float pan = 0.0f;      // viewer: the camera turns this many degrees a second to its left (--pan)
     hailstone::app::ModelViewerOptions model; // --model viewer; active when model.codes is not empty
+    hailstone::app::ModelBatchOptions batch;  // --model-batch; active when batch.jobs is not empty
 };
 
 // The viewer's --lighting as the client's lighting mode (none, full-bright, counts as classic).
@@ -273,7 +277,8 @@ void usage() {
         "  --pos X Y Z        start position in EQ world coordinates\n"
         "  --look YAW PITCH   camera direction in degrees (yaw 0 = +X, 90 = +Y)\n"
         "  --clip-plane N     view distance setting 0..20 (default 15)\n"
-        "  --screenshot FILE  save the last frame as PNG (use with --frames); a relative FILE goes to screenshots/\n"
+        "  --screenshot FILE  save the last frame as PNG, or JPEG for a FILE ending in .jpg (use with --frames); a\n"
+        "                     relative FILE goes to screenshots/\n"
         "  --fog START END    override fog distances (default: the client's no-server fallback)\n"
         "  --zone-fog ZTYPE R G B FOGMIN FOGMAX DENSITY MINCLIP MAXCLIP\n"
         "                     viewer: OP_NewZone's fog (ztype 0: fog off; colour bytes; the first fog clips)\n"
@@ -366,6 +371,16 @@ void usage() {
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
         "                     density and opacity; --spell-id N plays it as EQ spell N (an M2 pack's\n"
         "                     [spell N] looks)\n"
+        "  --model-batch FILE pictures of an extension's looks: each job of FILE (m2races --images writes\n"
+        "                     race-images/jobs.txt, m2items item-images/, m2spells spell-images/: a spell\n"
+        "                     look as a WebM video of its cast, missile and landing, and a still) drawn\n"
+        "                     alone, the camera fitted to it, saved as a JPEG beside FILE with the job's\n"
+        "                     comment;\n"
+        "                     pictures already there are kept (--batch-redo draws them again);\n"
+        "                     --batch-size PX (512), --heading H, --batch-fps N (a spell look's video's\n"
+        "                     frames a second, 10); without --textures, the pack whose\n"
+        "                     m2/race-images/, item-images/ or spell-images/ FILE is in; --batch-part K/N:\n"
+        "                     the K-th of N shares of FILE, to run N at once (one CPU core each)\n"
         "  --ui-demo SCREEN   developer UI demo: login, servers, chars, nochars, loading, game, items,\n"
         "                     client-chat, client-chat-expanded, hotbar-manager, unit-frames,\n"
         "                     buff-song-manager, buff-song-presets, buff-song-positions, buff-song-overlay,\n"
@@ -771,6 +786,26 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--character")) {
                 need(1);
                 o.character = argv[++i];
+            } else if (arg("--model-batch")) {
+                need(1);
+                o.batch.jobs = std::filesystem::path{std::u8string(
+                    reinterpret_cast<const char8_t*>(argv[i + 1]),
+                    reinterpret_cast<const char8_t*>(argv[i + 1]) + std::strlen(argv[i + 1]))};
+                ++i;
+            } else if (arg("--batch-size")) {
+                need(1);
+                o.batch.size = std::atoi(argv[++i]);
+            } else if (arg("--batch-redo")) {
+                o.batch.redo = true;
+            } else if (arg("--batch-fps")) {
+                need(1);
+                o.batch.fps = std::clamp(std::atoi(argv[++i]), 5, 30);
+            } else if (arg("--batch-part")) {
+                need(1);
+                const auto part = hailstone::app::parse_batch_part(argv[++i]);
+                if (!part) throw std::runtime_error("--batch-part takes K/N, 1 <= K <= N <= 64 (2/4: the second of four)");
+                o.batch.part = part->first;
+                o.batch.parts = part->second;
             } else if (arg("--model")) {
                 need(1);
                 std::string list = argv[++i];
@@ -834,7 +869,8 @@ Options parse_args(int argc, char** argv) {
         o.character = o.login_launch.character;
     }
     hailstone::app::resolve_login_launch(o.login_launch, o.user, o.password, o.account,
-                                       !o.zone.empty() || o.ui_demo.has_value() || !o.model.codes.empty());
+                                       !o.zone.empty() || o.ui_demo.has_value() || !o.model.codes.empty() ||
+                                           !o.batch.jobs.empty());
     return o;
 }
 
@@ -871,7 +907,7 @@ int main(int argc, char** argv) {
     std::filesystem::path log_written;
     try {
         Options opts = parse_args(argc, argv);
-        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty();
+        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty() && opts.batch.jobs.empty();
         // The data folder (platform/paths.h) is the Hailstone folder itself. One that cannot hold the settings (a
         // read-only folder, an EverQuest folder) stops the start with a message: nothing is ever written elsewhere.
         if (std::string problem = platform::data_dir_problem(); !problem.empty()) {
@@ -881,7 +917,8 @@ int main(int argc, char** argv) {
         }
         // The log goes to logs/hailstone.log too (the viewers' to logs/viewer.log, so a run of one never pushes the
         // client's last logs out).
-        const bool viewer = !opts.zone.empty() || opts.ui_demo || !opts.model.codes.empty();
+        const bool viewer =
+            !opts.zone.empty() || opts.ui_demo || !opts.model.codes.empty() || !opts.batch.jobs.empty();
         const std::filesystem::path log_path = viewer ? platform::logs_dir() / "viewer.log" : platform::log_file();
         if (!log::open_file(log_path)) log::warn("could not create {}", log_path.string());
         log_written = log::file_path();
@@ -915,6 +952,18 @@ int main(int argc, char** argv) {
                 if (opts.classic_dir.empty()) opts.classic_dir = config.get_string("assets.classic", "");
             }
         }
+        if (!opts.batch.jobs.empty() && !opts.textures) {
+            // --model-batch without --textures: the pack whose m2/race-images/, item-images/ or spell-images/ holds
+            // the job list (m2races, m2items or m2spells --images).
+            std::error_code ec;
+            const std::filesystem::path jobs = std::filesystem::absolute(opts.batch.jobs, ec).lexically_normal();
+            const std::filesystem::path images = jobs.parent_path(), m2 = images.parent_path();
+            const std::string folder = path_utf8(images.filename());
+            if ((iequals(folder, "race-images") || iequals(folder, "item-images") ||
+                 iequals(folder, "spell-images")) &&
+                iequals(path_utf8(m2.filename()), "m2"))
+                opts.textures = path_utf8(m2.parent_path());
+        }
         if (viewer) {
             // The viewers' replacement textures: --textures, else hailstone.ini's (assets/texture_overrides.h).
             Config config;
@@ -927,6 +976,14 @@ int main(int argc, char** argv) {
             assets::set_mesh_tangents_enabled(!opts.no_mesh_tangents && config.get_bool("display.mesh_tangents", true));
             // The built-in extensions' settings (core/extensions.h), hailstone.ini's, before the viewer loads.
             extensions::configure(config);
+        }
+        if (!opts.batch.jobs.empty()) {
+            auto b = opts.batch;
+            b.game_dir = opts.game_dir;
+            b.classic_dir = opts.classic_dir;
+            b.validation = opts.validation;
+            b.heading = opts.model.heading;
+            return app::run_model_batch(b);
         }
         if (!opts.model.codes.empty()) {
             auto m = opts.model;

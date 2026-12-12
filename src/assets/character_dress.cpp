@@ -814,6 +814,11 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         glm::mat4 to_model(1.0f); // item (grip) space -> the vertex space of `bone`
         if (static_cast<std::size_t>(bone) < model.inverse_bind.size())
             to_model = glm::inverse(model.inverse_bind[static_cast<std::size_t>(bone)]);
+        // An M2 creature drawn at a size of its own holds its items at that size too (CharacterModel::held_scale), as
+        // its hands are; EQ's own models hold them as they are.
+        const float held_scale = model.held_scale;
+        const glm::mat4 sized = glm::scale(glm::mat4(1.0f), glm::vec3(held_scale));
+        to_model = to_model * sized;
         auto vbase = static_cast<std::uint32_t>(mesh.vertices.size());
         auto mbase = static_cast<std::uint32_t>(mesh.materials.size());
         // An extension's item whose parts move: a binding for each of its bones, from this bone through to_model
@@ -849,6 +854,7 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
             }
             v.position = glm::vec3(to_model * glm::vec4(v.position, 1.0f));
             v.normal = glm::mat3(to_model) * v.normal;
+            if (held_scale != 1.0f && glm::length(v.normal) > 0.0f) v.normal = glm::normalize(v.normal);
             v.bones = {static_cast<std::uint16_t>(bone), 0, 0, 0};
             v.weights = {1.0f, 0.0f, 0.0f, 0.0f};
             mesh.vertices.push_back(v);
@@ -884,16 +890,17 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         // i.e. the frame of the bone it is held by.
         for (const auto& e : held->emitters)
             if (const ModelPoint* p = find_point(held->points, e.point))
-                mesh.emitters.push_back({bone, point_matrix(*p), e, "IT" + std::to_string(number)});
+                mesh.emitters.push_back({bone, sized * point_matrix(*p), e, "IT" + std::to_string(number)});
         for (auto e : item->emitters) {
             e.bone = bone;
+            e.local = sized * e.local;
             mesh.emitters.push_back(std::move(e));
         }
         // An extension's glows: in the item's own space, which is the frame of the bone it is held by, as for its
         // emitters above.
         for (const ItemGlow& g : held->glows)
-            mesh.glows.push_back(
-                {bone, glm::translate(glm::mat4(1.0f), g.position) * glm::mat4(g.turn), g.model, g.scale, g.own});
+            mesh.glows.push_back({bone, glm::translate(glm::mat4(1.0f), g.position * held_scale) * glm::mat4(g.turn),
+                                  g.model, g.scale * held_scale, g.own});
     }
 }
 

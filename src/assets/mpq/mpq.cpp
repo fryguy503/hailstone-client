@@ -417,7 +417,21 @@ std::vector<std::byte> MpqArchive::read_block(const Block& block, std::string_vi
         if (block.packed_size < 4) throw MpqError("sector table larger than the block");
         auto first = copy(start, 4);
         if (encrypted) mpq_decrypt(first, key - 1); // the cipher's first word depends on the key alone
-        sector = table_sector_size(le32(first, 0), block.file_size, extra, sector);
+        const std::uint32_t table_bytes = le32(first, 0);
+        // The archives of a later client's Data folder (Mists of Pandaria's model.MPQ) write one word more than the
+        // table needs, the end offset again, without the checksum flag. With the header's sectors that fits; it may
+        // fit smaller ones too (two 16 KiB sectors' table is three 8 KiB sectors' size), so it is checked before
+        // table_sector_size looks for another size. A table written for smaller sectors cannot end so: the repeated
+        // word would close an empty sector.
+        const std::size_t header_sectors = sector_count(block.file_size, sector);
+        bool end_twice = false;
+        if (extra == 1 && std::uint64_t{table_bytes} == (std::uint64_t{header_sectors} + 2) * 4 &&
+            table_bytes <= block.packed_size) {
+            auto words = copy(start, table_bytes);
+            if (encrypted) mpq_decrypt(words, key - 1);
+            end_twice = le32(words, header_sectors * 4) == le32(words, (header_sectors + 1) * 4);
+        }
+        if (!end_twice) sector = table_sector_size(table_bytes, block.file_size, extra, sector);
         sectors = sector_count(block.file_size, sector);
         const std::size_t entries = sectors + extra;
         if (std::uint64_t{entries} * 4 > block.packed_size) throw MpqError("sector table larger than the block");

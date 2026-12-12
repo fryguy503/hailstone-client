@@ -27,16 +27,55 @@ The file's size is exactly the header, the records and the block. Every field is
 or a string's offset in the block, as the table's record says. The client opens each table by name, whole, from the
 first archive that has it (`WowClientDB_Common<T>::Load`); a later patch replaces a table, never merges into it.
 
-Hailstone refuses a file that is not `WDBC`, whose records are narrower than their fields, or whose sizes do not
+### WDB2
+
+Cataclysm and Mists of Pandaria keep some tables as `.db2` files in their archives (`DBFilesClient\Item.db2`), in the
+format before the DB2 tables a CASC install has. Its records and strings are a DBC's; its header is longer:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `WDB2` |
+| 4 | 16 | rows, fields a row, record size, string block size, as a DBC |
+| 20 | 4 | the table's hash |
+| 24 | 4 | the build it was made for |
+| 28 | 4 | when it was written (from build 12881 on, as are the next four) |
+| 32 | 4 | the lowest id |
+| 36 | 4 | the highest id |
+| 40 | 4 | locale |
+| 44 | 4 | size of a table of copied rows |
+
+A highest id other than 0 puts an index before the records: 4 bytes an id and 2 bytes a string's length, for each id
+from the lowest to the highest. Hailstone skips it (rows are found by their first field, as a DBC's), and refuses a
+file with copied rows, which no table it reads has.
+
+Hailstone refuses a file that is neither `WDBC` nor `WDB2`, whose records are narrower than their fields, or whose sizes do not
 match the file. A field past the record, or a string offset past the block, reads as 0 or empty. A table's first
 field is its id; the last row of an id given twice is the one found by it.
+
+## Hailstone's own tables
+
+`CreatureDisplayInfoGeosetData.dbc` has no counterpart in the reference client's data: a pack's cache made from a
+CASC install (m2cache, docs/m2-models.md "A pack's cache") writes it, because a newer client keeps a creature row's
+geoset choices in a table of their own, which the reference client's `CreatureDisplayInfo` cannot hold (its 4 bits a
+group reach the 800s, and its 0 shows every variant where a newer row's unnamed group is hidden). Its columns are the
+newer client's DB2 table's, by WoWDBDefs' names:
+
+| Field | Column |
+|---|---|
+| 0 | ID (the row's own number) |
+| 1 | CreatureDisplayInfoID |
+| 2 | GeosetIndex (the group less one: 0 is the 100s) |
+| 3 | GeosetValue (the variant: index 0 value 3 shows geoset 103) |
+
+Read with the pair when there (`assets::CreatureDbcTables`); an archive folder of the reference client's has none,
+and its rows keep `CreatureDisplayInfo`'s own geosets.
 
 ## The item tables
 
 | Table | Fields read |
 |---|---|
-| `Item.dbc` (8 fields) | 0 id, 1 class, 2 subclass, 5 display (ItemDisplayInfo id), 6 inventory type |
-| `ItemDisplayInfo.dbc` (25) | 0 id, 1 first model name, 3 first model texture, 23 item visual (ItemVisuals id) |
+| `Item.dbc` (8 fields; `Item.db2` in Cataclysm and Mists of Pandaria) | 0 id, 1 class, 2 subclass, 5 display (ItemDisplayInfo id), 6 inventory type |
+| `ItemDisplayInfo.dbc` (25; 26 in Mists of Pandaria) | 0 id, 1 first model name, 3 first model texture, the last but one item visual (ItemVisuals id: 23, or 24 of 26) |
 | `ItemVisuals.dbc` (6) | 0 id, 1 to 5 the slots' ItemVisualEffects ids |
 | `ItemVisualEffects.dbc` (2) | 0 id, 1 the model's name |
 

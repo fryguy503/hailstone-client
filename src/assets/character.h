@@ -488,7 +488,12 @@ struct CharacterModel {
     // prints for the block. 0: none.
     std::int32_t look = 0;
     float look_scale = 1.0f;
+    float look_held_scale = 1.0f; // the block's held_scale (held_scale below is it times the creature's own scale)
     std::array<std::string, 3> look_skins;
+    // How much bigger than EQ's own size the items it holds are drawn: an M2 creature's own scale (its look's x its
+    // race block's scale x its held_scale), so an item keeps its size in the creature's hand whatever size the creature is drawn at; 1 for
+    // every other model.
+    float held_scale = 1.0f;
     // An M2 creature's hand points (kGripRight, kGripLeft, kGripShield): each bone, -1 for none; its place in its
     // bone's frame before its grip; and the grips every clip poses them in (with_grips).
     std::array<std::int32_t, 3> grip_bones{-1, -1, -1};

@@ -1860,7 +1860,27 @@ Real estate is built to the original (docs/protocol/rof2-packets.md "Real estate
   - Now: the 16 bytes are not read; the gravity is its pull down alone (the direction's z times its strength); the
     first texture is drawn. A modified client's loader of these models does the same with gravity and textures.
   - Settle: emitters of the newer kind compared, side by side, with a viewer that draws them as their own client does.
-- **Which EQ sound kind a creature's sound takes.** `player` (`assets/m2/m2_creatures.cpp` eq_kind_sounds;
+- **Where a creature without held-item hand points holds EQ's items.** `player` (`assets/m2/m2_creatures.cpp`
+  m2_creature_model; docs/m2-models.md "Creature models")
+  - Unknown: nothing to settle from the original: EQ's items in a creature's hands are Hailstone's own. Many
+    creatures have no attachment 1 or 2 (the hand points the other client holds items at), only their spell hand
+    points (21 left, 22 right), which may sit off the palm.
+  - Now: a hand without its own point holds EQ's items at its spell hand point; a shield without point 0 goes to the
+    left hand. A race block's grips move them where they sit wrong.
+  - Settle: in game, against creatures that have both kinds of point, comparing where each sits.
+- **A CASC install's geoset groups a row names nothing for.** `player` (`assets/m2/m2_creatures.cpp` geoset_ids_of,
+  m2_creature_model; docs/m2-models.md "Creature models")
+  - Unknown: what the newer client shows of a geoset group a row's `CreatureDisplayInfoGeosetData` rows leave out,
+    and of a row that has none; and that a pair's index is its group less one.
+  - Now: a pair (index, value) shows (index + 1) x 100 + value; a group with no pair is hidden; a row with no pairs
+    shows every variant (as a 3.3.5 row's geosets 0). From the data alone: of `fileid\1339502.m2`'s 159 rows, all
+    name 1xx (its legs), 110 name 2xx and 97 name 3xx (its shoulder pads); value 1 is named as often as any; none of
+    the 69,285 pairs names 0.
+  - Seen: drawn so, three rows of `fileid\1339502.m2` look whole by eye (2026-12-11): 86043 (103 203) with bare
+    shoulders, 68635 (109 304) with one set of shoulder pads, 68925 (101 201 301) without armour; before, all four
+    sets of shoulder pads overlapped.
+  - Settle: a few rows drawn side by side with the newer client, a shoulder-padded and a bare one of the same model.
+ `player` (`assets/m2/m2_creatures.cpp` eq_kind_sounds;
   docs/m2-models.md "Creature sounds")
   - Unknown: nothing to settle from the original: EQ's 44 kinds and a creature's CreatureSoundData sounds are two
     clients' lists, and the match between them is Hailstone's choice, opt-in by a race block's `sounds = creature`.

@@ -56,6 +56,22 @@ TEST_CASE("/debug_m2_creature_change: a row and a scale, off, and what is refuse
     CHECK(error.find("usage") != std::string::npos);
     CHECK_FALSE(parse_creature_change("60074 skin4=a.blp", &error));
     CHECK_FALSE(parse_creature_change("60074 1 skin1=", &error));
+    // held=<factor>: its held items' size over its scale's, after the row and the scale.
+    c = parse_creature_change("28911 0.5 held=3 skin1=a.blp");
+    REQUIRE(c);
+    CHECK(c->scale == doctest::Approx(0.5f));
+    CHECK(c->held_scale == doctest::Approx(3.0f));
+    CHECK(c->skins[0] == "a.blp");
+    c = parse_creature_change("28911 HELD=2");
+    REQUIRE(c);
+    CHECK(c->scale == doctest::Approx(1.0f));
+    CHECK(c->held_scale == doctest::Approx(2.0f));
+    CHECK(parse_creature_change("28911")->held_scale == 1.0f);
+    for (const char* bad : {"28911 held=0", "28911 held=-1", "28911 held=big", "28911 held=nan", "28911 held="}) {
+        CAPTURE(bad);
+        CHECK_FALSE(parse_creature_change(bad, &error));
+    }
+    CHECK_FALSE(parse_creature_change("28911 held=2 1.5", &error)); // the scale comes first
 }
 
 TEST_CASE("/debug_m2_creature_change: sounds, and a sound kind to play") {
@@ -137,4 +153,9 @@ TEST_CASE("/debug_m2_creature_change with nothing: the race's block for the look
     model.look_skins = {"", "fileid\\4036661.blp", ""};
     CHECK(race_block_lines(75, 0xff, model) ==
           std::vector<std::string>{"[race 75]", "creaturedisplay = 165", "scale = 1.5", "skin2 = fileid\\4036661.blp"});
+    // A held_scale tried, after the scale.
+    model.look_skins = {};
+    model.look_held_scale = 2.5f;
+    CHECK(race_block_lines(75, 0xff, model) ==
+          std::vector<std::string>{"[race 75]", "creaturedisplay = 165", "scale = 1.5", "held_scale = 2.5"});
 }

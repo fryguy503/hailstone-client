@@ -90,6 +90,13 @@ and its files' tables were written for 4 KiB. When the header's size does not fi
 power of two from 512 bytes up that does; when none does, the header's. Not the original's rule: what that client
 does with such a file is not known (docs/unknowns.md).
 
+The archives of a later client's Data folder (Mists of Pandaria's `model.MPQ`, 16 KiB sectors) write every compressed
+file's table one word longer than it needs, the end offset again, without the checksum flag. With the header's
+sector size that fits as sectors + 2; for a file of two sectors it is also the size of three half-size sectors' table,
+which the rule above would take. So a table that fits the header's sectors with one word more, that word repeating
+the end, keeps the header's size first. A table written for smaller sectors cannot end so: its repeated word would
+close an empty sector.
+
 ## Limits on damaged archives
 
 Hailstone checks a value before it allocates for it. It refuses tables of more than 2^22 entries, sector shifts above

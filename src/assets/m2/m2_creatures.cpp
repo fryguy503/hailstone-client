@@ -326,6 +326,11 @@ CreatureDbcTables CreatureDbcTables::read(const MpqArchiveSet& archives, std::ve
         problems = &quiet;
         out.sound_data_ = table("CreatureSoundData", 38);
         out.sound_entries_ = table("SoundEntries", 30);
+        // A pack's cache made from a CASC install: its rows' geosets, which a 3.3.5 CreatureDisplayInfo cannot hold
+        // (id, display, geoset index, value: the DB2 table's columns; docs/formats/dbc.md).
+        if (const auto g = table("CreatureDisplayInfoGeosetData", 4))
+            for (std::uint32_t r = 0; r < g->rows(); ++r)
+                out.dbc_geosets_[g->i32(r, 1)].emplace_back(g->u32(r, 2), g->u32(r, 3));
         return out;
     }
 
@@ -338,6 +343,10 @@ CreatureDbcTables CreatureDbcTables::read(const MpqArchiveSet& archives, std::ve
     if (displays2 && models2) {
         out.displays2_ = std::move(displays2);
         out.models2_ = std::move(models2);
+        // Since the 8.x clients a row's geosets are rows of their own (CreatureGeosetData was CreatureDisplayInfo's
+        // column before). An older install has no such table, which is no problem: every variant shows, as there.
+        out.geosets2_ = Db2NamedTable::read(archives, "CreatureDisplayInfoGeosetData", definitions);
+        if (out.geosets2_) out.geosets2_->index_by(out.geosets2_->column("CreatureDisplayInfoID"));
         out.sound_data2_ = Db2NamedTable::read(archives, "CreatureSoundData", definitions);
         out.sound_kit_entries2_ = Db2NamedTable::read(archives, "SoundKitEntry", definitions);
         if (out.sound_kit_entries2_) out.sound_kit_entries2_->index_by(out.sound_kit_entries2_->column("SoundKitID"));
@@ -378,6 +387,16 @@ std::optional<CreatureLook> CreatureDbcTables::look_db2(std::int32_t display) co
                  table_scale(models2_->f32(*model_row, models2_->column("ModelScale")));
     look.sound_data = displays2_->i32(*row, displays2_->column("SoundID"));
     if (look.sound_data <= 0) look.sound_data = models2_->i32(*model_row, models2_->column("SoundID"));
+    look.extended = displays2_->i32(*row, displays2_->column("ExtendedDisplayInfoID"));
+    if (geosets2_) {
+        const Db2NamedTable& g = *geosets2_;
+        const Db2Column* index = g.column("GeosetIndex");
+        const Db2Column* value = g.column("GeosetValue");
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+        for (const std::uint32_t r : g.rows_with(g.column("CreatureDisplayInfoID"), static_cast<std::uint32_t>(display)))
+            pairs.emplace_back(g.u32(r, index), g.u32(r, value));
+        look.geoset_ids = geoset_ids_of(pairs);
+    }
     return look;
 }
 
@@ -482,7 +501,32 @@ std::optional<CreatureLook> CreatureDbcTables::look(std::int32_t display) const 
     // CreatureDisplayInfoRec m_soundID, else CreatureModelDataRec m_soundID (13): most rows give none of their own.
     look.sound_data = displays_->i32(*row, 2);
     if (look.sound_data <= 0) look.sound_data = models_->i32(*model_row, 13);
+    look.extended = displays_->i32(*row, 3); // CreatureDisplayInfoRec m_extendedDisplayInfoID
+    if (const auto g = dbc_geosets_.find(display); g != dbc_geosets_.end()) look.geoset_ids = geoset_ids_of(g->second);
     return look;
+}
+
+std::vector<std::uint16_t> geoset_ids_of(std::span<const std::pair<std::uint32_t, std::uint32_t>> pairs) {
+    std::vector<std::uint16_t> ids;
+    for (const auto& [index, value] : pairs)
+        if (index < 600 && value < 100) ids.push_back(static_cast<std::uint16_t>((index + 1) * 100 + value));
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
+bool character_npc(const CreatureLook& look) {
+    if (look.extended > 0) return true;
+    const std::string model = lower(look.model);
+    return model.starts_with("character\\") || model.starts_with("character/");
+}
+
+std::vector<CreatureLook> without_character_npcs(std::vector<CreatureLook> rows) {
+    std::set<std::string> dressed; // the models named by number some row dresses, lower case
+    for (const CreatureLook& l : rows)
+        if (character_npc(l) && lower(l.model).starts_with("fileid\\")) dressed.insert(lower(l.model));
+    std::erase_if(rows, [&](const CreatureLook& l) { return character_npc(l) || dressed.contains(lower(l.model)); });
+    return rows;
 }
 
 std::vector<CreatureLook> CreatureDbcTables::looks() const {
@@ -550,7 +594,7 @@ bool m2_locomotion_animation(std::uint32_t id) {
 }
 
 std::string creature_code(std::int32_t display, float scale, const std::array<CreatureGrip, 3>& grips,
-                          const std::array<std::string, 3>& skins) {
+                          const std::array<std::string, 3>& skins, float held_scale) {
     std::string code = "M2C" + std::to_string(display);
     if (scale != 1.0f) {
         char s[32];
@@ -566,6 +610,11 @@ std::string creature_code(std::int32_t display, float scale, const std::array<Cr
             hash = (hash ^ 0xffu) * 16777619u; // between the names
         }
         code += "K" + std::to_string(hash);
+    }
+    if (held_scale != 1.0f) {
+        char s[32];
+        std::snprintf(s, sizeof s, "H%g", static_cast<double>(held_scale));
+        code += s;
     }
     return code;
 }
@@ -662,6 +711,10 @@ CharacterModel m2_creature_model(M2Model model, const M2Skin& skin, const Animat
     // variant of the group alone), each with its colour, transparency and texture motion.
     auto shown = [&](std::uint16_t id) {
         const std::uint32_t group = id / 100;
+        // A newer client's row: the variants it picks, its other groups' parts hidden; the ungrouped parts (0 to 99)
+        // always.
+        if (!how.geoset_ids.empty())
+            return group == 0 || std::binary_search(how.geoset_ids.begin(), how.geoset_ids.end(), id);
         if (group < 1 || group > 8) return true;
         const std::uint32_t pick = (how.geosets >> ((group - 1) * 4)) & 0xF;
         return pick == 0 || id == group * 100 + pick;
@@ -736,13 +789,31 @@ CharacterModel m2_creature_model(M2Model model, const M2Skin& skin, const Animat
         if (!a || a->bone >= n) return -1;
         return add_bone(std::move(name), static_cast<std::int32_t>(a->bone), a->position);
     };
-    // The hands, in their grips (hand_grip_pose, in the rest pose below).
-    const std::pair<const char*, std::uint32_t> hands[] = {{"ARMR_WEAP", 1}, {"ARML_WEAP", 2}, {"ARML_SHLD", 0}};
+    // The hands, in their grips (hand_grip_pose, in the rest pose below). A model without a held-item hand point
+    // (attachments 1 and 2; many creatures have none) holds EQ's items at its spell hand point instead (22 right, 21
+    // left), so they are drawn rather than left out. A guess at where the hand holds, not a rule of the original:
+    // docs/unknowns.md. A shield without point 0 goes to the left hand, as EQG dressing already does
+    // (character_dress.cpp).
+    struct Hand {
+        const char* name;
+        std::uint32_t attachment;
+        std::uint32_t fallback; // 0: none
+    };
+    const Hand hands[] = {{"ARMR_WEAP", 1, 22}, {"ARML_WEAP", 2, 21}, {"ARML_SHLD", 0, 0}};
+    std::vector<std::string> fell_back;
     for (std::size_t i = 0; i < 3; ++i) {
-        m.grip_bones[i] = point_bone(hands[i].first, hands[i].second);
+        m.grip_bones[i] = point_bone(hands[i].name, hands[i].attachment);
+        if (m.grip_bones[i] < 0 && hands[i].fallback) {
+            m.grip_bones[i] = point_bone(hands[i].name, hands[i].fallback);
+            if (m.grip_bones[i] >= 0) fell_back.push_back(std::to_string(hands[i].fallback));
+        }
         if (m.grip_bones[i] >= 0) m.grip_places[i] = extras.back().at * k;
     }
+    if (!fell_back.empty())
+        note("no held-item hand point; EQ's items at spell hand point" + std::string(fell_back.size() > 1 ? "s " : " ") +
+             fell_back.front() + (fell_back.size() > 1 ? " and " + fell_back.back() : std::string()));
     m.grips = how.grips;
+    m.held_scale = std::isfinite(how.held_scale) && how.held_scale > 0.0f ? how.held_scale : 1.0f;
     m.name_bone = point_bone("HEAD_NAME", 18);
     const std::pair<const char*, std::uint32_t> spell_points[] = {
         {"SPELLPOINT_DEFAULT", 19}, {"SPELLPOINT_CHEST", 34}, {"SPELLPOINT_HEAD", 20},
@@ -1115,6 +1186,10 @@ std::vector<EqRaceModelOverride> parse_eq_race_model_overrides(std::string_view 
                 const auto v = override_float(k.value);
                 if (v && *v > 0.0f) o.scale = *v;
                 else bad("a number above 0");
+            } else if (k.key == "held_scale") {
+                const auto v = override_float(k.value);
+                if (v && *v > 0.0f) o.held_scale = *v;
+                else bad("a number above 0");
             } else if (k.key == "skin1" || k.key == "skin2" || k.key == "skin3") {
                 const std::string_view v = trim(k.value);
                 if (v.empty()) bad("a texture file (Creature\\Wolf\\WolfSkin.blp, fileid\\123.blp)");
@@ -1185,6 +1260,8 @@ std::string eq_race_model_overrides_template() {
 #                               skins, geosets and scale
 #   texture<t> = <n>            the look for EQ body texture t (0 to 254), in place of creaturedisplay's
 #   scale = <factor>            over EQ's own size for the spawn (1 when not given)
+#   held_scale = <factor>       EQ's weapons and shields in its hands this many times the size the creature's
+#                               scale gives them, for a model whose hands dwarf them (1 when not given)
 #   skin1, skin2, skin3 = <file>
 #                               the texture file for the creature's skin 1, 2 or 3 in place of the row's (a row
 #                               whose skins its own client composes, such as a newer player race's, names none)
@@ -1245,15 +1322,14 @@ struct RaceIndex {
 
     mutable std::mutex mutex;
     mutable std::shared_ptr<const CreatureDbcTables> tables;
-    // (race, CreatureDisplayInfo row, EQ model code, scale, skins) -> its model, or null with why when it could not be
-    // made (logged once).
+    // (race, CreatureDisplayInfo row, EQ model code, the model's own code) -> its model, or null with why when it could
+    // not be made (logged once). The model's code (creature_code) names every key of the block that changes the model
+    // made, so a change tried (/debug_m2_creature_change's scale, skins or held=) is made anew, not taken from here.
     struct Made {
         std::shared_ptr<const CharacterModel> model;
         std::string why;
     };
-    mutable std::map<std::tuple<std::uint32_t, std::int32_t, std::string, float, std::array<std::string, 3>>, Made,
-                     std::less<>>
-        models;
+    mutable std::map<std::tuple<std::uint32_t, std::int32_t, std::string, std::string>, Made, std::less<>> models;
 };
 
 std::mutex race_index_mutex;
@@ -1329,7 +1405,8 @@ std::shared_ptr<const CreatureDbcTables> creature_tables(const RaceIndex& index)
 std::shared_ptr<const CharacterModel> race_model_of(const RaceIndex& index, const EqRaceModelOverride& o,
                                                     std::int32_t display, std::string_view eq_code,
                                                     std::string* why_out = nullptr) {
-    const auto key = std::make_tuple(o.race, display, std::string(eq_code), o.scale, o.skins);
+    const std::string code = creature_code(display, o.scale, o.grips, o.skins, o.held_scale);
+    const auto key = std::make_tuple(o.race, display, std::string(eq_code), code);
     {
         std::lock_guard lock(index.mutex);
         if (const auto it = index.models.find(key); it != index.models.end()) {
@@ -1359,9 +1436,11 @@ std::shared_ptr<const CharacterModel> race_model_of(const RaceIndex& index, cons
             auto skin = model ? read_m2_skin(*skin_bytes, &why) : std::nullopt;
             if (model && skin) {
                 CreatureConversion how;
-                how.code = creature_code(display, o.scale, o.grips, o.skins);
+                how.code = code;
                 how.scale = kM2ToEqScale * look->scale * o.scale;
+                how.held_scale = look->scale * o.scale * o.held_scale;
                 how.geosets = look->geosets;
+                how.geoset_ids = look->geoset_ids;
                 // The block's skins over the row's.
                 for (std::size_t i = 0; i < how.skins.size(); ++i)
                     how.skins[i] = o.skins[i].empty() ? look->skins[i] : o.skins[i];
@@ -1379,6 +1458,7 @@ std::shared_ptr<const CharacterModel> race_model_of(const RaceIndex& index, cons
                 m.root_offset_code = std::string(eq_code);
                 m.look = display;
                 m.look_scale = o.scale;
+                m.look_held_scale = o.held_scale;
                 m.look_skins = o.skins;
                 for (const std::string& n : notes) log::info("race {}: {}: {}", o.race, look->model, n);
                 log::info("race {}: {} (creaturedisplay {}): {} clips", o.race, look->model, display, m.clips.size());
@@ -1450,6 +1530,7 @@ std::shared_ptr<const CharacterModel> m2_creature_look(std::int32_t display, con
     o.race = race;
     o.creaturedisplay = display;
     o.scale = std::isfinite(how.scale) && how.scale > 0.0f ? how.scale : 1.0f;
+    o.held_scale = std::isfinite(how.held_scale) && how.held_scale > 0.0f ? how.held_scale : 1.0f;
     for (std::size_t i = 0; i < o.skins.size(); ++i)
         if (!how.skins[i].empty()) o.skins[i] = how.skins[i];
     return race_model_of(*index, o, display, eq_code, why);

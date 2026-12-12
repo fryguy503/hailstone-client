@@ -43,6 +43,7 @@ struct CreatureChange {
     std::int32_t display = 0;  // a CreatureDisplayInfo row, 1 or more
     float scale = 1.0f;        // above 0
     std::array<std::string, 3> skins; // skin1 to skin3: files; empty: the row's
+    float held_scale = 1.0f;          // held=<factor>: above 0
     bool sounds = false;              // sounds: list its look's creature sounds
     std::optional<std::size_t> sound; // sound <kind>: play that kind (assets::race_sound_kind)
     bool sound_eq = false;            // ... eq: EQ's own

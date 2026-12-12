@@ -63,6 +63,10 @@ if(HAILSTONE_M2)
       src/assets/m2/m2.cpp
       src/assets/m2/m2_models.cpp
       src/assets/m2/m2_creatures.cpp
+      src/assets/m2/race_images.cpp
+      src/assets/m2/item_images.cpp
+      src/assets/m2/images_page.cpp
+      src/assets/m2/spell_images.cpp
       src/assets/m2/m2_cache.cpp
       src/assets/m2/override_text.cpp
       src/assets/dbc/dbc.cpp
@@ -81,6 +85,9 @@ if(HAILSTONE_M2)
       tests/blp/blp_test.cpp
       tests/m2/m2_test.cpp
       tests/m2/m2_creatures_test.cpp
+      tests/m2/race_images_test.cpp
+      tests/m2/item_images_test.cpp
+      tests/m2/spell_images_test.cpp
     LIBRARIES hailstone_bzip2 hailstone_casclib)
   # The fuzz tests of its readers (tests/fuzz_assets_test.cpp) and their seeds (tests/m2/m2_test.cpp).
   if(TARGET hailstone_tests)
@@ -121,4 +128,28 @@ if(HAILSTONE_M2)
   add_executable(m2races tools/m2races.cpp ${HAILSTONE_WIN_MANIFEST})
   target_compile_options(m2races PRIVATE ${HAILSTONE_WARNINGS})
   target_link_libraries(m2races PRIVATE hailstone_engine)
+
+  # The pack author's tools go in the client's dev tree, hailstone/tools/ (docs/m2-guide.md "The tools"), beside the
+  # client a pack is made for, whatever the configuration ($<0:> keeps a multi-config build from adding Release/).
+  # They find the shipped dbdef/ in the client's m2/ above them (assets/dbc/db2_defs.h). Windows has no rpath: their
+  # DLLs (SDL3, zlib) are copied beside them.
+  set(HAILSTONE_M2_TOOLS mpqdump m2items m2spells m2cache m2races)
+  foreach(tool ${HAILSTONE_M2_TOOLS})
+    set_target_properties(${tool} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/tools$<0:>)
+    if(WIN32)
+      add_custom_command(TARGET ${tool} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${tool}> $<TARGET_FILE_DIR:${tool}>
+        COMMAND_EXPAND_LISTS)
+    endif()
+  endforeach()
+  # The scripts that run them for a pack's pictures (docs/m2-models.md "Race images", "Item images", "Spell images")
+  # go beside them, so a client's tools/ folder holds them all; copied again whenever m2races, m2items or m2spells is
+  # built.
+  set(HAILSTONE_M2_SCRIPTS tools/m2_images.py tools/m2_create_race_images.py tools/m2_create_item_images.py
+                           tools/m2_create_spell_images.py)
+  list(TRANSFORM HAILSTONE_M2_SCRIPTS PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
+  foreach(tool m2races m2items m2spells)
+    add_custom_command(TARGET ${tool} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HAILSTONE_M2_SCRIPTS} $<TARGET_FILE_DIR:${tool}>)
+  endforeach()
 endif()

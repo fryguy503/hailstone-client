@@ -26,6 +26,8 @@ struct ActorLookTry {
     // Files for the look's three replaceable skins (the M2 extension's creature skins, textures 11 to 13), each in
     // place of the look's own; empty: the look's.
     std::array<std::string, 3> skins;
+    // Its held items this many times the size its scale gives them (a race block's held_scale).
+    float held_scale = 1.0f;
 };
 
 // EQ's spawn sound kinds (game::SoundKind: RaceManager_GetSoundID's 0..43, in its order), by the names a race block's

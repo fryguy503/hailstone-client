@@ -940,9 +940,12 @@ std::optional<M2Skin> read_m2_skin(std::span<const std::byte> data, std::string*
         ByteReader sr = reader_at(data, sections.offset);
         for (M2Skin::Section& x : s.sections) {
             x.id = sr.le<std::uint16_t>();
-            // "Level": the high 16 bits of the starts, kept apart so that the starts fit 16 bits.
+            // "Level": the high 16 bits of the index start, kept apart so that it fits 16 bits. The vertex start takes
+            // none: the skin's vertex list is itself counted in 16 bits. A retail model of 112,959 indices and 30,947
+            // skin vertices (fileid\1339514.skin) gives its later sections level 1 for their index starts alone,
+            // their vertex starts following on unchanged.
             const std::uint32_t level = sr.le<std::uint16_t>();
-            x.first_vertex = sr.le<std::uint16_t>() | (level << 16);
+            x.first_vertex = sr.le<std::uint16_t>();
             x.vertex_count = sr.le<std::uint16_t>();
             x.first_index = sr.le<std::uint16_t>() | (level << 16);
             x.index_count = sr.le<std::uint16_t>();

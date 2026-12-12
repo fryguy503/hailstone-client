@@ -24,6 +24,7 @@ textures/<pack>/
     eqspell_overrides.txt         EQ spells given M2 looks                 (you write it; m2spells starts one)
     spell_visuals.txt             the looks of SpellVisual rows            (m2spells writes it)
     race_visuals.txt              a list of creature rows to choose from   (m2races writes it; not read by the client)
+    race-images/                  a picture of each creature look, index.html to browse them (m2races --images)
     *.m2, *.skin, *.anim, *.blp   loose files the blocks name that the archives lack
   models/<zone>/
     <object>.m2, <object>.m2ref   zone objects replaced by M2s
@@ -133,7 +134,8 @@ Run it again after adding blocks: the cache has only what the files used when it
 
 ## The tools
 
-They are built with the client (`build/m2races` and so on) and run from a terminal. None writes into an archive
+They are built with the client into its `tools/` folder (`build/hailstone/tools/m2races`; on Windows
+`build\x64\hailstone\tools\m2races.exe`, with the DLLs they need beside them) and run from a terminal. None writes into an archive
 folder or install; each refuses to.
 
 | Tool | What it does |
@@ -156,7 +158,11 @@ Options the first three share:
 
 m2races alone also takes `--listfile LISTFILE` (a `number;path` listfile, to name a model's skin files: "Finding a
 creature's skins" below) and
-`--mappings` (write `eq_race_model_mappings.txt` again over the one there).
+`--mappings` (write `eq_race_model_mappings.txt` again over the one there) and `--images` (a picture of each
+creature look in `race-images/`, drawn by `hailstone --model-batch`, with `index.html` to browse them:
+[Race images](m2-models.md#race-images)). m2items takes `--listfile` and `--images` too: a picture of each held
+item's model and texture in `item-images/` ([Item images](m2-models.md#item-images)), and m2spells a short video of
+each spell look in `spell-images/` ([Spell images](m2-models.md#spell-images)).
 
 ### Examples, by setup
 
@@ -275,7 +281,7 @@ no target. They need the pack to be set and its sources to read.
 
 | Command | Does |
 |---|---|
-| `/debug_m2_creature_change <row> [scale] [skin1=<file>] [skin2=<file>] [skin3=<file>]` | draws the target as that CreatureDisplayInfo row, with its race block's animations |
+| `/debug_m2_creature_change <row> [scale] [skin1=<file>] [skin2=<file>] [skin3=<file>] [held=<factor>]` | draws the target as that CreatureDisplayInfo row, with its race block's animations; `held=` sizes the EQ items it holds (a block's `held_scale`) |
 | `/debug_m2_creature_change` | prints the `[race n]` lines that draw it as it is drawn now |
 | `/debug_m2_creature_change off` | its own model again |
 | `/debug_m2_creature_change sounds` | lists the row's creature sounds, by EQ sound kind |
@@ -284,6 +290,7 @@ no target. They need the pack to be set and its sources to read.
 ```
 /debug_m2_creature_change 165                  a wolf, from a 3.3.5 folder
 /debug_m2_creature_change 165 1.4              the same, 1.4 times the size
+/debug_m2_creature_change 1455 held=4          a large model whose hands dwarf EQ's weapons: them 4 times the size
 /debug_m2_creature_change 100205               a retail row, from a CASC install (needs the mappings file)
 /debug_m2_creature_change 60074 1 skin1=fileid\4036659.blp skin2=fileid\4036660.blp
                                                a row whose skins are left to the client, given by number

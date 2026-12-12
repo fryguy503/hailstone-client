@@ -728,6 +728,101 @@ std::int32_t SpellDbcTables::visual_of_spell(std::int32_t spelldbc) const {
     return row ? spells_->i32(*row, 131) : 0; // SpellRec m_spellVisualID[0] (+0x20c)
 }
 
+std::set<std::int32_t> SpellDbcTables::player_spells(const MpqArchiveSet& archives,
+                                                     const std::vector<std::uint32_t>& categories,
+                                                     std::vector<std::string>* problems,
+                                                     const std::filesystem::path& definitions) const {
+    auto wanted = [&](std::uint32_t category) {
+        return std::find(categories.begin(), categories.end(), category) != categories.end();
+    };
+    auto problem = [&](std::string what) {
+        if (problems) problems->push_back(std::move(what));
+    };
+    std::set<std::int32_t> learned;
+    std::multimap<std::int32_t, std::int32_t> triggers; // spell -> a spell it triggers
+    if (spells_) {
+        // SkillLineRec: id, category; SkillLineAbilityRec: id, skill line, spell. SpellRec's m_effectTriggerSpell are
+        // its columns 116 to 118.
+        auto table = [&](const char* name) -> std::optional<DbcTable> {
+            std::optional<std::vector<std::byte>> bytes;
+            std::string why = "not in the archive folder";
+            try {
+                bytes = archives.read(name);
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+            std::optional<DbcTable> out;
+            if (bytes) out = read_dbc(*bytes, &why);
+            if (!out) problem(std::string(name) + ": " + why);
+            return out;
+        };
+        const auto lines = table("DBFilesClient\\SkillLine.dbc");
+        const auto abilities = table("DBFilesClient\\SkillLineAbility.dbc");
+        if (!lines || !abilities) return {};
+        std::set<std::int32_t> line_ids;
+        for (std::uint32_t r = 0; r < lines->rows(); ++r)
+            if (wanted(lines->u32(r, 1))) line_ids.insert(lines->i32(r, 0));
+        for (std::uint32_t r = 0; r < abilities->rows(); ++r)
+            if (line_ids.count(abilities->i32(r, 1))) learned.insert(abilities->i32(r, 2));
+        for (std::uint32_t r = 0; r < spells_->rows(); ++r)
+            for (std::uint32_t e = 0; e < 3; ++e)
+                if (const std::int32_t t = spells_->i32(r, 116 + e); t > 0) triggers.emplace(spells_->i32(r, 0), t);
+    } else if (names2_) {
+        auto db2 = [&](std::string_view name) {
+            std::string why;
+            auto out = Db2NamedTable::read(archives, name, definitions, &why);
+            if (!out) problem(why);
+            return out;
+        };
+        const auto lines = db2("SkillLine");
+        const auto abilities = db2("SkillLineAbility");
+        const auto effects = db2("SpellEffect");
+        if (!lines || !abilities) return {};
+        const Db2Column* category = lines->column("CategoryID");
+        const Db2Column* line = abilities->column("SkillLine");
+        const Db2Column* spell = abilities->column("Spell");
+        if (!category || !line || !spell) {
+            problem("SkillLine or SkillLineAbility: the definitions name no CategoryID, SkillLine or Spell for this build");
+            return {};
+        }
+        // A retail install's category 7 also holds lines no class has: Internal (769), Mounts (777) and Companions
+        // (778), as its SkillLine names them. They are left out.
+        constexpr std::array<std::uint32_t, 3> kNotClassLines = {769, 777, 778};
+        std::set<std::uint32_t> line_ids;
+        for (std::uint32_t r = 0; r < lines->rows(); ++r)
+            if (wanted(lines->u32(r, category)) &&
+                std::find(kNotClassLines.begin(), kNotClassLines.end(), lines->id(r)) == kNotClassLines.end())
+                line_ids.insert(lines->id(r));
+        for (std::uint32_t r = 0; r < abilities->rows(); ++r)
+            if (line_ids.count(abilities->u32(r, line)))
+                learned.insert(static_cast<std::int32_t>(abilities->u32(r, spell)));
+        // Since talents became trees (TraitDefinition), most class abilities are taught by a talent, not a skill
+        // line: with class skills (7), every talent's spell too.
+        if (wanted(7))
+            if (const auto talents = db2("TraitDefinition"))
+                if (const Db2Column* taught = talents->column("SpellID"))
+                    for (std::uint32_t r = 0; r < talents->rows(); ++r)
+                        if (const auto t = static_cast<std::int32_t>(talents->u32(r, taught)); t > 0) learned.insert(t);
+        if (effects) {
+            const Db2Column* of = effects->column("SpellID");
+            const Db2Column* trigger = effects->column("EffectTriggerSpell");
+            if (of && trigger)
+                for (std::uint32_t r = 0; r < effects->rows(); ++r)
+                    if (const auto t = static_cast<std::int32_t>(effects->u32(r, trigger)); t > 0)
+                        triggers.emplace(static_cast<std::int32_t>(effects->u32(r, of)), t);
+        }
+    } else {
+        problem("the spell tables were read without Spell.dbc or SpellName");
+        return {};
+    }
+    std::set<std::int32_t> out = learned;
+    for (const std::int32_t s : learned) {
+        const auto [from, to] = triggers.equal_range(s);
+        for (auto it = from; it != to; ++it) out.insert(it->second);
+    }
+    return out;
+}
+
 std::vector<SpellDbcRow> SpellDbcTables::spells() const {
     std::vector<SpellDbcRow> out;
     if (names2_) {
@@ -829,26 +924,39 @@ constexpr std::string_view kSpellVisualsExample =
 
 } // namespace
 
-std::string write_spell_visuals(const SpellDbcTables& tables) {
-    std::string out(kSpellVisualsExample);
+std::vector<SpellLookEntry> spell_look_entries(const SpellDbcTables& tables) {
     // Each look's spells, by name: "Fireball (133, 143, ...)".
     std::map<std::int32_t, std::map<std::string, std::vector<std::int32_t>>> users;
     for (const SpellDbcRow& s : tables.spells())
         for (const std::int32_t v : s.visuals)
             if (v > 0) users[v][std::string(s.name)].push_back(s.id);
+    std::vector<SpellLookEntry> out;
     for (const auto& [id, names] : users) {
-        const auto look = tables.visual(id);
+        auto look = tables.visual(id);
         if (!look || look->empty()) continue;
-        out += "\n[spell_visual " + std::to_string(id) + "]\n";
+        SpellLookEntry e{id, std::move(*look), {names.begin(), names.end()}};
         // The names most spells share first (a spell's ranks), so the look's own spell leads.
-        std::vector<std::pair<std::string, std::vector<std::int32_t>>> by_use(names.begin(), names.end());
-        std::stable_sort(by_use.begin(), by_use.end(),
+        std::stable_sort(e.spells.begin(), e.spells.end(),
                          [](const auto& x, const auto& y) { return x.second.size() > y.second.size(); });
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::string write_spell_visuals(const SpellDbcTables& tables) { return write_spell_visuals(spell_look_entries(tables)); }
+
+std::string write_spell_visuals(const std::vector<SpellLookEntry>& entries) {
+    std::string out(kSpellVisualsExample);
+    for (const SpellLookEntry& entry : entries) {
+        const std::int32_t id = entry.visual;
+        const auto* look = &entry.look;
+        const auto& by_use = entry.spells;
+        out += "\n[spell_visual " + std::to_string(id) + "]\n";
         std::string comment = "# Spell.dbc:";
         std::size_t shown = 0;
         for (const auto& [n, ids] : by_use) {
             if (shown == 6) {
-                comment += ", ... (" + std::to_string(names.size() - shown) + " more)";
+                comment += ", ... (" + std::to_string(by_use.size() - shown) + " more)";
                 break;
             }
             comment += (shown++ == 0 ? " " : ", ") + (n.empty() ? std::string("(no name)") : n) + " (";

@@ -951,6 +951,26 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
     for (const auto& v : armed->vertices)
         CHECK(armed->held_reach >= glm::length(glm::vec3(world[v.bones[0]] * glm::vec4(v.position, 1.0f))));
 
+    // A model holding its items at a size of its own (an M2 creature's held_scale): the same item, half the size in the
+    // hand's frame, its normals still of unit length. A library of its own, as dressed meshes are cached by code.
+    {
+        CharacterModel half = *model;
+        half.held_scale = 0.5f;
+        CharacterLibrary half_library({archive});
+        auto small = half_library.dress(half, a);
+        REQUIRE(small);
+        REQUIRE(small->vertices.size() == armed->vertices.size());
+        for (std::size_t i = 0; i < small->vertices.size(); ++i) {
+            CHECK(small->vertices[i].bones[0] == armed->vertices[i].bones[0]);
+            CHECK(glm::length(small->vertices[i].position - 0.5f * armed->vertices[i].position) < 1e-5f);
+            if (glm::length(armed->vertices[i].normal) > 0.0f) {
+                CHECK(glm::length(small->vertices[i].normal) == doctest::Approx(1.0f));
+                CHECK(glm::length(small->vertices[i].normal - glm::normalize(armed->vertices[i].normal)) < 1e-5f);
+            }
+        }
+        CHECK(small->held_reach == doctest::Approx(0.5f * armed->held_reach));
+    }
+
     for (auto slot : kHeldSlots) a.material[slot] = kItemModel;
     auto both = library.dress(*model, a);
     REQUIRE(both);

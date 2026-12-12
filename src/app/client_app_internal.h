@@ -916,18 +916,21 @@ public:
             }
             // The EQ model's code, whose ROffset lowers the M2's feet to the ground (an EQG model's rule).
             const std::string_view eq_code = game::height_model_code(s.race, s.gender);
-            auto model = assets::find_extra_actor_look(change->display, {change->scale, change->skins}, s.race,
+            auto model = assets::find_extra_actor_look(change->display, {change->scale, change->skins, change->held_scale}, s.race,
                                                        eq_code, &error);
             if (!model)
                 return conn_->ui_message(std::format("{}{}: no model for creaturedisplay {}: {}", kPrefix, s.name,
                                                      change->display, error));
             const std::size_t clips = model->clips.size() - (model->clips.contains("") ? 1 : 0);
-            log::info("/debug_m2_creature_change: {} (race {}) as creaturedisplay {} at scale {} ({}, {} clips)",
-                      s.name, s.race, change->display, change->scale, model->source, clips);
+            const float held = model->held_scale;
+            log::info("/debug_m2_creature_change: {} (race {}) as creaturedisplay {} at scale {}, held items {} "
+                      "({}, {} clips)",
+                      s.name, s.race, change->display, change->scale, held, model->source, clips);
             actor_renderer_->set_spawn_model(id, std::move(model));
-            conn_->ui_message(std::format("{}{} (race {}): creaturedisplay {} at scale {}, {} clips; "
-                                          "/debug_m2_creature_change off puts its own back",
-                                          kPrefix, s.name, s.race, change->display, change->scale, clips));
+            conn_->ui_message(std::format("{}{} (race {}): creaturedisplay {} at scale {}, held items at {:g} of "
+                                          "EQ's size, {} clips; /debug_m2_creature_change off puts its own back",
+                                          kPrefix, s.name, s.race, change->display, change->scale, held,
+                                          clips));
         });
         // /debug_m2_creature_grip: how EQ's items sit in the target's (else your own) hands, when it is drawn as an M2
         // creature, to try a grip before writing it in its race's block (app/debug_m2_creature.h).

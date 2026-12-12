@@ -9,6 +9,7 @@
 
 #include "app/actor_emitters.h"
 #include "app/spell_particles.h"
+#include "assets/item_stand_in.h"
 #include "core/log.h"
 #include "game/view_distance.h"
 #include "render/actor_renderer.h"
@@ -291,47 +292,13 @@ void ItemPreviewView::set_subject(std::shared_ptr<const assets::CharacterModel> 
 }
 
 bool ItemPreviewView::set_item_subject(std::uint32_t number) {
-    auto held = number ? library_->item_mesh(number) : std::nullopt;
-    if (!held || (held->mesh.vertices.empty() && held->mesh.emitters.empty() && held->emitters.empty())) {
-        clear_subject();
-        return false;
-    }
     // A one-bone stand-in for the item (0x577440 shows the item's actor alone): its vertices on bone 0, at rest.
-    auto model = std::make_shared<assets::CharacterModel>();
-    model->code = "ITM";
-    model->bone_names = {"ITM_DAG"};
-    model->parents = {-1};
-    model->order = {0};
-    model->eqg = held->eqg;
-    assets::AnimationClip rest;
-    rest.tracks = {{assets::BonePose{}}};
-    model->clips[""] = rest;
-    auto mesh = std::make_shared<assets::CharacterMesh>(std::move(held->mesh));
-    assets::add_character_tangents(*model, *mesh);
-    for (const auto& e : held->emitters)
-        if (const auto* point = assets::find_point(held->points, e.point))
-            mesh->emitters.push_back({0, assets::point_matrix(*point), e, "IT" + std::to_string(number)});
-    if (mesh->vertices.empty() && mesh->emitters.empty()) {
+    auto stand_in = assets::item_stand_in(*library_, number);
+    if (!stand_in) {
         clear_subject();
         return false;
     }
-    glm::vec3 lo(1e30f), hi(-1e30f);
-    for (auto& v : mesh->vertices) {
-        v.bones = {0, 0, 0, 0};
-        v.weights = {1.0f, 0.0f, 0.0f, 0.0f};
-        lo = glm::min(lo, v.position);
-        hi = glm::max(hi, v.position);
-    }
-    if (mesh->vertices.empty())
-        for (const auto& emitter : mesh->emitters) {
-            lo = glm::min(lo, glm::vec3(emitter.local[3]));
-            hi = glm::max(hi, glm::vec3(emitter.local[3]));
-        }
-    model->bounds_min = lo;
-    model->bounds_max = hi;
-    model->bounding_radius = glm::length(hi - lo) * 0.5f;
-    if (mesh->tints.size() < mesh->materials.size()) mesh->tints.resize(mesh->materials.size(), 0);
-    set_subject(std::move(model), std::move(mesh), 1.0f, 0.0f, true);
+    set_subject(std::move(stand_in->model), std::move(stand_in->mesh), 1.0f, 0.0f, true);
     return true;
 }
 

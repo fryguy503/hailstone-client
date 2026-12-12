@@ -165,6 +165,7 @@ std::optional<std::uint32_t> db2_manifest_file_id(std::string_view manifest, std
 std::filesystem::path shipped_db2_definitions() {
     std::error_code ec;
     for (const auto& dir : {platform::install_dir() / "m2" / "db2" / "dbdef",
+                            platform::install_dir() / ".." / "m2" / "db2" / "dbdef", // from hailstone/tools/
                             platform::install_dir() / "hailstone" / "m2" / "db2" / "dbdef"})
         if (std::filesystem::is_directory(dir, ec)) return dir;
     return {};
