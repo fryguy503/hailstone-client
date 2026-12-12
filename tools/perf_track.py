@@ -3,7 +3,7 @@
 
 Runs the client's --bench (app/frame_bench.h) in a few fixed scenes, appends each scene's frame times and memory to a
 CSV kept between nights, and compares them with the median of the scene's last nights. Exit status 0, 1 when a
-measure went up past its threshold, 2 when no scene gave a result.
+measure went up past its threshold, 2 when a requested run did not finish cleanly.
 
   tools/perf_track.py --hailstone build-perf/hailstone/hailstone --csv ~/.cache/hailstone-nightly/perf.csv \\
       [--zones qeytoqrg,qeynos2] [--live HOST[:PORT]] [--commit SHA] [--logs DIR]
@@ -23,6 +23,7 @@ would make nights incomparable. Frame times are only comparable on the same mach
 import argparse
 import csv
 import datetime
+import math
 import os
 import re
 import statistics
@@ -65,7 +66,7 @@ def parse_bench(text):
         if not sep:
             continue
         try:
-            out[key] = float(value)
+            out[key] = value if key == "label" else float(value)
         except ValueError:
             out[key] = value
     return out
@@ -150,28 +151,40 @@ def scenes(args):
     return out
 
 
-# A run without a result is tried once more. Back-to-back logins of one character are fine on a stock server (its
-# zone has finished the camped session long before the next client reaches the world); what has ended a logged-in
-# run is a second login of the same account from elsewhere while it played: the world drops the older session
-# ("Dropped by world CLE subsystem"), and the test login then waits at character select until the timeout.
-def run_client(command, timeout, log_path, env):
-    for attempt in (1, 2):
-        r = run_once(command, timeout, log_path.with_suffix(f".try{attempt}.log") if attempt > 1 else log_path, env)
-        if r is not None:
-            return r
-    return None
-
-
-def run_once(command, timeout, log_path, env):
+def run_once(command, timeout, log_path, env, *, client=False):
+    """A timing line can precede a crash, a stuck exit or a failed camp."""
+    failure = None
     try:
         p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, env=env,
                            text=True, errors="replace")
         text = p.stdout
+        if p.returncode:
+            failure = f"process exited with {p.returncode}"
     except subprocess.TimeoutExpired as e:
         text = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        text += f"\nperf_track: timed out after {timeout} s\n"
-    log_path.write_text(text)
-    return parse_bench(text)
+        failure = f"timed out after {timeout} s"
+    except OSError as e:
+        text, failure = "", f"could not start client ({e.strerror})"
+
+    result = parse_bench(text)
+    if not failure:
+        required = ("frames", "mean_ms", "p50_ms", "p95_ms", "p99_ms", "max_ms", "hitches")
+        if not result or not result.get("label") or any(
+                not isinstance(result.get(k), float) or not math.isfinite(result[k]) or result[k] < 0
+                for k in MEASURES if k in required or k in result):
+            failure = "missing or invalid benchmark result"
+        elif result["frames"] <= 0 or ("--bench" in command and
+                                      result["frames"] != int(command[command.index("--bench") + 1])):
+            failure = "incomplete frame count"
+        elif client:
+            # ClientApp::camp_finished logs this only after the server confirms /camp desktop.
+            after = text.rpartition("bench: label=")[2]
+            if not re.search(r"(?:^|\] )camped out to the desktop: quitting\s*$", after, re.MULTILINE):
+                failure = "no desktop camp confirmation after measurement"
+    if failure:
+        text += f"\nperf_track: {failure}\n"
+    log_path.write_text(text, encoding="utf-8")
+    return None if failure else result
 
 
 def fmt(row):
@@ -217,25 +230,30 @@ def main(argv=None):
 
     history = read_history(args.csv)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rows, regressed, measured = [], False, 0
+    rows, regressed, failed = [], False, False
     for name, command, timeout in scenes(args):
-        results, label = [], "unknown"
-        run = run_client if name == "client" else run_once
-        for i in range(max(0, args.warmup)):
-            run(command, timeout, args.logs / f"{name.replace(':', '-')}-warmup{i + 1}.log", env)
-        for i in range(max(1, args.repeat)):
-            log = args.logs / f"{name.replace(':', '-')}-{i + 1}.log"
-            r = run(command, timeout, log, env)
-            if r is not None:
-                results.append(r)
-                label = str(r.get("label", label))
-        if not results:
-            print(f"perf {name}: no result ({args.logs}/{name.replace(':', '-')}-*.log)")
+        results = []
+        warmups, repeats = max(0, args.warmup), max(1, args.repeat)
+        for i in range(-warmups, repeats):
+            suffix = f"warmup{i + warmups + 1}" if i < 0 else str(i + 1)
+            log = args.logs / f"{name.replace(':', '-')}-{suffix}.log"
+            result = run_once(command, timeout, log, env, client=name == "client")
+            if result is None:
+                failed = True
+                print(f"perf {name}: incomplete run ({log})")
+                break
+            if i >= 0:
+                results.append(result)
+        if len(results) != repeats:
+            continue
+        label = results[0]["label"]
+        if any(r["label"] != label for r in results) or (name != "client" and name != f"viewer:{label}"):
+            failed = True
+            print(f"perf {name}: inconsistent scene labels ({args.logs})")
             continue
         # The client's scene is named by where the character stood: nights in different zones are not compared.
         scene = f"client:{label}" if name == "client" else name
         current = combine(results)
-        measured += 1
         baselines, regressions = compare(history, scene, current, args.window)
         line = f"perf {scene}: {fmt(current)}"
         if baselines:
@@ -247,9 +265,9 @@ def main(argv=None):
             print(f"REGRESSION {scene} {measure}: {now:.2f} against a median of {median:.2f} "
                   f"(+{100.0 * (now - median) / median:.0f}%)")
         rows.append(dict(current, time=stamp, commit=args.commit, scene=scene))
-    append_rows(args.csv, rows)
-    if not measured:
+    if failed or not rows:
         return 2
+    append_rows(args.csv, rows)
     return 1 if regressed else 0
 
 

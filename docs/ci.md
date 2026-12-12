@@ -248,7 +248,7 @@ machine:
    `--fuzz-seconds` (default 1800). Their corpora are kept between nights, and a crash's input is kept for the morning.
 3. With a test server set, the live smoke tests ("Live smoke tests" above), played by the sanitizer build's
    `playprobe`. A sanitizer report in a script's log fails it too.
-4. The performance scenes ("Nightly performance" below): reported, never a failure.
+4. The performance scenes ("Nightly performance" below) must finish. Timing changes are advisory.
    Then the forced GPU fallbacks ("Nightly GPU fallbacks" below): a validation error fails the night.
 5. With `--publish`, and only after a night with no failure, the nightly build ("Nightly builds" below).
 6. A summary: printed, kept in the night's log folder, and posted to Discord when a webhook is set. The posted text
@@ -283,8 +283,8 @@ upload), `--publish`, `--ref REF`.
 - `client:<zone>`: with a test server set, the client logged in as the live smoke tests' character, timed where the
   character stands once the zone has settled (after the live smoke tests, the zone their last script left). Its rows
   are named by the zone, so nights in different zones are not compared. Each run camps out to the desktop when done
-  and the next starts at once; a run without a result is tried once more (a second login of the same account from
-  elsewhere ends the older session, see `run_client`).
+  and the next starts once the recorded client exits cleanly. Each run needs a desktop camp confirmation
+  after the timing line. Reserve the account for this job to avoid a second login interrupting a sample.
 
 Each scene runs once uncounted (the first run after a build fills the pipeline and terrain caches and was a quarter
 slower), then three times at 1920x1080 with `--no-vsync`, 600 frames each in the viewer and 3000 in the client, and
@@ -298,9 +298,10 @@ seven nights (none before three). The client scene's frame times are only record
 ms mean in four runs (spawns walking through the view), against about 10 % in the viewer and 1 % for memory, so the
 client scene is flagged on memory alone. A rise past both a share and an amount (mean: 10 % and 0.25 ms; p99: 15 %
 and 0.5 ms; resident: 5 % and 48 MiB; GPU: 5 % and 32 MiB) is a `REGRESSION` line in the summary. It does not fail
-the night or hold back the packages: frame times are noisy, and a rise is a lead to look at. A night with no scene
-measured fails. Frame times compare only on one machine with one driver: a new GPU, driver or kernel moves them all,
-so read the CSV's history around such a change.
+the night or hold back the packages: frame times are noisy, and a rise is a lead to look at. Every warmup and measured run
+must exit successfully within its timeout, report the requested frames and include valid timing values. Measured
+repeats must agree on the zone. An incomplete night returns 2 and leaves the history unchanged. A complete
+night returns 1 for a regression or 0 otherwise. Compare frame times only on one machine with one driver.
 
 Run it by hand with `tools/perf_track.py --hailstone build-perf/hailstone/hailstone --csv /tmp/perf.csv` (and
 `--live HOST[:PORT]` with `HAILSTONE_LIVE_USER`, `_PASSWORD` and `_CHARACTER` in the environment). `--display` uses

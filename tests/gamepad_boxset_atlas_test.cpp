@@ -12,6 +12,7 @@ namespace {
 // list's rows share one id).
 struct BoxFixture {
     test::ScratchDir scratch{"gamepad_boxset_tools"};
+    std::string clipboard;
     std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx{ImGui::CreateContext(), ImGui::DestroyContext};
     std::unique_ptr<Session> s;
     platform::MemoryCredentials keyring;
@@ -25,6 +26,15 @@ struct BoxFixture {
                  fs::copy_options::recursive);
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        // Several shards can export at once. Give this context its own clipboard.
+        auto& io = ImGui::GetPlatformIO();
+        io.Platform_ClipboardUserData = &clipboard;
+        io.Platform_GetClipboardTextFn = [](ImGuiContext*) {
+            return static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData)->c_str();
+        };
+        io.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+            *static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData) = text;
+        };
         s = std::make_unique<Session>(dir, "gamepad");
         s->host.in_game = s->host.ui_ready = false;
         L = s->lua.state();

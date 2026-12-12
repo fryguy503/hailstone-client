@@ -357,7 +357,8 @@ TEST_CASE("every global character model builds" * doctest::skip(!hailstone::test
         CHECK_NOTHROW(lib.build(code));
         ++built;
     }
-    CHECK(built > 150);
+    CHECK(built > 0);
+    if (test::pinned_values("global model count")) CHECK(built > 150);
 }
 
 TEST_CASE("Nektulos will-o-wisps (race 69) are the WIL actor, a glow with no light" *

@@ -213,7 +213,7 @@ if [ "$perf" = 1 ] && [ -n "${EQ_GAME_DIR:-}" ]; then
       --commit "$commit" --logs "$logs/perf" "${perf_live[@]}" > "$logs/perf.log" 2>&1
     rc=$?
     while IFS= read -r line; do note "$line"; done < <(grep -E '^(perf |REGRESSION )' "$logs/perf.log")
-    [ "$rc" = 2 ] && fail "performance: no scene gave a result (perf.log, perf/)"
+    if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then fail "performance: incomplete run (perf.log, perf/)"; fi
   else
     fail "performance build (perf-configure.log, perf-build.log)"
   fi
