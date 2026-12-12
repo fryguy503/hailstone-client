@@ -47,8 +47,8 @@ struct DestroyResult {
     std::uint32_t eqstr = 0; // Confirm: 2043 (with the item's name), 2061 (coin) or 5222 (real estate, always asked)
 };
 // CInventoryWnd::DestroyHeld @0x692340: the satchel refusal, then a real-estate item is always asked about (5222),
-// then Fast Item Destroy destroys at once, else coin asks 2061 and an item 2043. (Its no-destroy refusal, "This item
-// may not be destroyed.", needs ItemBase_IsNoDestroy, which RoF2's item data here does not carry.)
+// then Fast Item Destroy destroys at once, else coin asks 2061 and an item 2043. The caller checks No Destroy
+// before asking and again before sending when the server supplies the flag.
 DestroyResult destroy_held_decision(const DestroyInput& in);
 
 // Parse an item ID for the plugin-safe /destroycursor and /stowcursor commands. No signs, zero,

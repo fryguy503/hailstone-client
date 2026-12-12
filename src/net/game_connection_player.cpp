@@ -670,15 +670,12 @@ void GameConnection::answer_confirmation(bool yes) {
         send_zone(std::move(back));
         return;
     }
-    if (c.id == kConfirmLootNoDrop) {
-        if (c.data2 & 0x80000000u) { answer_extension_loot_question(c, yes); return; }
-        // Send_OP_LootItem @0x6be810 (the loot window's dialog 100): the popup flag clears either way; a yes sends
-        // the request kept with the question.
-        loot_popup_pending_ = false;
-        if (yes && in_zone_before_exit()) send_loot_item(static_cast<std::int16_t>(c.data), c.data2 != 0);
+    if (c.id == kConfirmLootNoDrop) return answer_loot_question(c, yes); // Send_OP_LootItem @0x6be810
+    if (c.id == kConfirmRaidInvite) {
+        // Another leader may have invited us while this dialog was visible, including when its timer runs out.
+        if (c.value == raid_.inviter) answer_raid_invite(yes);
         return;
     }
-    if (c.id == kConfirmRaidInvite) return answer_raid_invite(yes); // CRaid::SendInviteResponse(yes)
     if (c.id == kConfirmFellowshipInvite) return answer_fellowship_invite(yes);
     if (c.id == kConfirmDecayCorpse) {
         // /decaycorpse's handler @0x479e30: a yes sends opcode 0x7d50 {corpse, player}.
@@ -758,6 +755,8 @@ void GameConnection::answer_confirmation(bool yes) {
         return;
     }
     if (!yes || !in_zone_before_exit()) return;
+    if ((c.id == kConfirmDestroy || c.id == kConfirmAttune) &&
+        (zone_change_pending_ || pstatus_.dead || c.value != cursor_selection(c.slot))) return;
     if (c.id == kConfirmSurname) {
         Surname s;
         s.name = character_;

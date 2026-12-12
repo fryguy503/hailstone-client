@@ -97,6 +97,7 @@ struct QuantityRequest {
     QuantityOp op = QuantityOp::Inventory;
     bool auto_loot = false;  // that request's auto loot
     bool centred = false;    // opened at (-1, -1): the dialog shows centred
+    std::string selection{}; // the stack the player saw, including the loot session for a corpse
 };
 
 } // namespace hailstone::net

@@ -145,7 +145,10 @@ void GameConnection::handle_death(const Death& d) {
             break;
         case F::TradeCancelAndClose: trade_cancel(); break;
         case F::BankWindowClose: close_bank(); break;
-        case F::LootResetSession: loot_.reset(); break;
+        case F::LootResetSession:
+            discard_loot_questions();
+            loot_.reset();
+            break;
         case F::SendTrackTarget: {
             // Send_OP_TrackTarget(-1, 0) clears the activity and sends OP_TrackTarget {0} once.
             remove_tracking_entry(); // an outgoing hook must not be able to track this dying spawn again

@@ -39,7 +39,7 @@ namespace {
 
 ItemSlot cursor_slot() { return ItemSlot::possessions(kSlotCursor); }
 
-std::string loot_identity(const Item& item) {
+std::string item_identity(const Item& item) {
     // Include the serialized instance and its entire tree, not just the root ID: replacing an augment, a bag's
     // contents or a stack while a question is open must require a new decision.
     ItemPacket packet;
@@ -681,6 +681,7 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
             if (r.closed) return;
             quantity_ = QuantityRequest{slot, static_cast<std::uint32_t>(q.max), static_cast<std::uint32_t>(r.slider)};
             if (r.accepted) finish_quantity(static_cast<std::uint32_t>(r.quantity));
+            else quantity_->selection = item_identity(*there);
             return;
         }
         if (slot.type == kInvSharedBank) {
@@ -709,7 +710,8 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
         // A worn slot and an Attuneable item whose NoDrop flag is clear: ConfirmationDialog type 0x7a with eqstr
         // 5912 "Are you sure you wish to Attune your %1 to your character?"; nothing moves until the answer.
         if (held->attuneable && held->attuned == 0) {
-            ask(Confirmation{kConfirmAttune, strings_.format(5912, std::vector<std::string>{held->name}), {}, slot});
+            ask(Confirmation{kConfirmAttune, strings_.format(5912, std::vector<std::string>{held->name}),
+                             cursor_selection(slot), slot});
             return;
         }
     }
@@ -761,25 +763,23 @@ void GameConnection::finish_quantity(std::uint32_t quantity) {
     // the source and sends OP_MoveItem {slot, cursor, quantity}; the whole
     // stack is an ordinary move (count 0).
     if (!quantity_) return;
-    QuantityRequest q = *quantity_;
+    QuantityRequest q = std::move(*quantity_);
     quantity_.reset();
     if (q.op == QuantityOp::Loot || q.op == QuantityOp::ExtensionLoot) {
         // CLootWnd::WndNotification @0x6be180 message 0x24: the kept request with the quantity, sent as it is (0
         // included).
-        if (in_zone_before_exit()) {
-            if (q.op == QuantityOp::ExtensionLoot) confirm_extension_loot_quantity(q.slot.slot, q.auto_loot, quantity);
-            else send_loot_item(q.slot.slot, q.auto_loot, quantity);
-        }
+        if (!current_loot_selection(q.slot.slot, q.selection)) return;
+        if (q.op == QuantityOp::ExtensionLoot) confirm_extension_loot_quantity(q.slot.slot, q.auto_loot, quantity);
+        else send_loot_item(q.slot.slot, q.auto_loot, quantity);
         return;
     }
-    if (!in_zone_before_exit() || quantity == 0) return;
+    if (!in_zone_before_exit() || zone_change_pending_ || quantity == 0 || inventory_.cursor()) return;
     Item* item = inventory_.at(q.slot);
-    if (!item) return;
+    // Shift and Ctrl complete synchronously. Only a displayed slider needs a snapshot.
+    if (!item || (!q.selection.empty() && q.selection != item_identity(*item))) return;
     const ItemSlot cursor = cursor_slot();
     if (move_blocked_by_cast(q.slot, cursor)) return; // a cast begun while the dialog was open
     if (quantity < item->stack_count) {
-        // The clone goes into the cursor slot without a check (an item already there is
-        // overwritten).
         Item part = *item;
         part.stack_count = quantity;
         item->stack_count -= quantity;
@@ -792,8 +792,25 @@ void GameConnection::finish_quantity(std::uint32_t quantity) {
         send_zone(encode(m));
         return;
     }
-    if (inventory_.cursor()) return;
     move_item(q.slot, cursor, 0);
+}
+
+std::string GameConnection::cursor_selection(const ItemSlot& destination) const {
+    // Hailstone: distinguish even another copy placed on the cursor, and in-place changes to a stack or bag.
+    const auto* held = inventory_.cursor();
+    const auto* worn = is_worn(destination) ? inventory_.at(destination) : nullptr;
+    return std::format("{}:{}:{}:{}:{}:{}:{}", inventory_.cursor_placement(), cursor_coins_[0], cursor_coins_[1],
+                       cursor_coins_[2], cursor_coins_[3], held ? item_identity(*held) : std::string{},
+                       worn ? item_identity(*worn) : std::string{});
+}
+
+bool GameConnection::refuse_destroy_cursor() {
+    const auto* held = inventory_.cursor();
+    if (held && held->no_destroy()) {
+        chat(ChatEvent::Kind::System, "This item may not be destroyed.");
+        return true;
+    }
+    return refuse_kept(held, "destroy");
 }
 
 void GameConnection::destroy_cursor() {
@@ -803,25 +820,27 @@ void GameConnection::destroy_cursor() {
         // the cursor's coin is gone.
         std::uint32_t coins[4] = {cursor_coins_[0], cursor_coins_[1], cursor_coins_[2], cursor_coins_[3]};
         if (auto d = game::destroy_cursor_coin(coins)) {
-            send_zone(encode(MoveCoin{kCoinCursor, -1, d->type, d->type, d->amount}));
-            cursor_coins_ = {};
+            const auto current = [this, before = cursor_coins_] { return !inventory_.cursor() && cursor_coins_ == before; };
+            if (send_zone(encode(MoveCoin{kCoinCursor, -1, d->type, d->type, d->amount}), true, current))
+                cursor_coins_ = {};
         }
         return;
     }
-    if (refuse_kept(inventory_.cursor(), "destroy")) return; // Hailstone: a kept item stays (game/kept_items.h)
+    if (refuse_destroy_cursor()) return;
     // DestroyHeldItemOrMoney @005862f0: OP_MoveItem {cursor, nowhere, 0}.
     MoveItem m;
     m.from = cursor_slot();
     m.to = ItemSlot::invalid();
-    send_zone(encode(m));
-    inventory_.take(cursor_slot());
+    // A packet hook can drop the request or replace the cursor before the send returns.
+    const auto current = [this, selection = cursor_selection({})] { return selection == cursor_selection({}); };
+    if (send_zone(encode(m), true, current)) inventory_.take(cursor_slot());
 }
 
 void GameConnection::destroy_held() {
     // CInventoryWnd::DestroyHeld @0x692340 (game/item_options.h).
     if (!in_zone_before_exit() || !profile_) return;
     const Item* held = inventory_.cursor();
-    if (refuse_kept(held, "destroy")) return; // Hailstone: before the confirmation, not after it
+    if (refuse_destroy_cursor()) return;
     game::DestroyInput in;
     in.item = held != nullptr;
     in.money = std::any_of(cursor_coins_.begin(), cursor_coins_.end(), [](std::uint32_t c) { return c != 0; });
@@ -847,6 +866,7 @@ void GameConnection::destroy_held() {
     case game::DestroyDecision::Confirm: {
         Confirmation c;
         c.id = kConfirmDestroy;
+        c.value = cursor_selection(c.slot);
         c.text = r.eqstr == game::kStrDestroyMoney ? strings_.format(r.eqstr, std::vector<std::string>{})
                                                    : strings_.format(r.eqstr, std::vector<std::string>{held->name});
         c.timeout_ms = game::kDestroyConfirmMs;
@@ -1014,7 +1034,7 @@ void GameConnection::equip_attuned(const ItemSlot& slot) {
     // the item on the cursor.
     if (!in_zone_before_exit()) return;
     Item* held = inventory_.at(cursor_slot());
-    if (!held || !is_worn(slot)) return;
+    if (!held || !held->attuneable || held->attuned || !is_worn(slot) || move_blocked_by_cast(cursor_slot(), slot)) return;
     held->attuned = 1;
     move_item(cursor_slot(), slot, 0);
     item_moved_sound(SoundCue::Context::ItemWorn); // `slot` is worn (checked above)
@@ -1196,9 +1216,16 @@ bool GameConnection::loot(std::uint32_t corpse_id) {
     return true;
 }
 
-void GameConnection::loot_failed(std::uint32_t eqstr) {
+void GameConnection::discard_loot_questions() {
+    // Hailstone: the next corpse can reuse the same slots. Retire only this window's questions (docs/unknowns.md).
     extension_loot_all_ = false;
-    if (quantity_ && quantity_->op == QuantityOp::ExtensionLoot) quantity_.reset();
+    if (quantity_ && quantity_->op != QuantityOp::Inventory) quantity_.reset();
+    discard_questions([](const Confirmation& c) { return c.id == kConfirmLootNoDrop || c.id == kConfirmLootAll; });
+    loot_popup_pending_ = false;
+}
+
+void GameConnection::loot_failed(std::uint32_t eqstr) {
+    discard_loot_questions();
     // Handle_OP_MoneyOnCorpse's refusals: the line (0x111), and the corpse is let go without showing the window.
     if (eqstr) system(eqstr, {}, 0x111);
     loot_.reset();
@@ -1207,8 +1234,7 @@ void GameConnection::loot_failed(std::uint32_t eqstr) {
 }
 
 void GameConnection::reset_loot_session() {
-    extension_loot_all_ = false;
-    if (quantity_ && quantity_->op == QuantityOp::ExtensionLoot) quantity_.reset();
+    discard_loot_questions();
     // unk_CLootWnd_ResetLootSession @0x6bd0b0 (OP_LootComplete): no target, no corpse, a looting player stands
     // (100), the window hides. The target is cleared without telling the server (pinstTarget = 0).
     if (loot_) world_.target_id = 0;
@@ -1217,11 +1243,6 @@ void GameConnection::reset_loot_session() {
     loot_all_active_ = false;
     loot_all_deferred_ = false;
     loot_close_on_complete_ = false;
-    // A NO DROP or Loot All question still open was about this corpse: a later yes would loot that slot of the next
-    // corpse opened. Whether the original's dialog outlives the session is not known (docs/unknowns.md); it is
-    // dropped here, and with it the window's popup flag.
-    discard_questions([](const Confirmation& c) { return c.id == kConfirmLootNoDrop || c.id == kConfirmLootAll; });
-    loot_popup_pending_ = false;
     if (pstatus_.stand_state == kStandLooting) set_stand_state(kStandStanding);
 }
 
@@ -1268,23 +1289,29 @@ std::optional<std::string> GameConnection::loot_warning(const Item& item, bool& 
     return stock ? std::optional(game::loot_no_drop_question(item.name)) : std::nullopt;
 }
 
-void GameConnection::answer_extension_loot_question(const Confirmation& question, bool yes) {
+std::string GameConnection::loot_selection(const Item& item) const {
+    return std::format("{}:{}:{}", loot_session_generation_, loot_->corpse_id, item_identity(item));
+}
+
+bool GameConnection::current_loot_selection(std::int16_t slot, const std::string& selection) const {
+    if (!in_zone_before_exit() || zone_change_pending_ || !loot_ || !loot_->open || loot_->close_pending) return false;
+    const auto it = loot_->items.find(slot);
+    return it != loot_->items.end() && selection == loot_selection(it->second);
+}
+
+void GameConnection::answer_loot_question(const Confirmation& question, bool yes) {
     loot_popup_pending_ = false;
     const auto slot = static_cast<std::int16_t>(question.data);
-    const auto current = loot_ ? loot_->items.find(slot) : std::map<std::int16_t, Item>::const_iterator{};
-    const bool valid = state_ == ConnectionState::InZone && !zone_change_pending_ && loot_ && loot_->open &&
-        current != loot_->items.end() && question.value == std::to_string(loot_session_generation_) + ":" +
-            std::to_string(loot_->corpse_id) + ":" + loot_identity(current->second);
-    if (yes && valid) {
+    const bool extension = (question.data2 & 0x80000000u) != 0;
+    if (yes && (!extension || state_ == ConnectionState::InZone) && current_loot_selection(slot, question.value)) {
         if (question.data2 & 0x10000000u) {
             if (question.offer.data.size() == sizeof(std::uint32_t)) {
                 ByteReader amount(question.offer.data);
                 send_loot_item(slot, (question.data2 & 1u) != 0, amount.le<std::uint32_t>());
             }
         } else send_loot_item(slot, (question.data2 & 1u) != 0);
-    }
-    else loot_close_on_complete_ = false;
-    continue_extension_loot_all();
+    } else if (extension) loot_close_on_complete_ = false;
+    if (extension) continue_extension_loot_all();
 }
 
 void GameConnection::continue_extension_loot_all() {
@@ -1310,7 +1337,7 @@ void GameConnection::loot_item(std::int16_t corpse_slot, bool auto_loot, bool sh
     // and a single item, send at once with quantity 0.
     if (!loot_ || !loot_->open) return;
     if (extension_loot_all_ && !extension_loot_dispatch_) return;
-    if (quantity_ && quantity_->op == QuantityOp::ExtensionLoot) return;
+    if (loot_->close_pending || quantity_) return;
     const auto extra_question = [](const Confirmation& question) {
         return question.id == kConfirmLootNoDrop && (question.data2 & 0x80000000u);
     };
@@ -1328,7 +1355,7 @@ void GameConnection::loot_item(std::int16_t corpse_slot, bool auto_loot, bool sh
     const auto warning = loot_warning(item, plain);
     // An extension may retire or replace the received corpse synchronously.
     if (!loot_ || !loot_->open || loot_session_generation_ != generation || loot_->corpse_id != corpse || !loot_->items.contains(corpse_slot) ||
-        loot_identity(loot_->items.at(corpse_slot)) != loot_identity(item)) return;
+        item_identity(loot_->items.at(corpse_slot)) != item_identity(item)) return;
     if (plain && loot_->pending_requests) return;
     if (plain && !extension_loot_all_ && !loot_asks_no_drop(item) &&
         game::loot_asks_quantity(looting_own_corpse(), static_cast<std::int32_t>(item.stack_count))) {
@@ -1344,10 +1371,8 @@ void GameConnection::loot_item(std::int16_t corpse_slot, bool auto_loot, bool sh
         c.timeout_ms = game::kLootConfirmMs;
         c.data = static_cast<std::uint16_t>(corpse_slot);
         c.data2 = auto_loot ? 1u : 0u;
-        if (plain || extension_loot_all_) {
-            c.data2 |= 0x80000000u;
-            c.value = std::to_string(loot_session_generation_) + ":" + std::to_string(loot_->corpse_id) + ":" + loot_identity(item);
-        }
+        if (plain || extension_loot_all_) c.data2 |= 0x80000000u;
+        c.value = loot_selection(item);
         ask(std::move(c));
         return;
     }
@@ -1364,7 +1389,7 @@ void GameConnection::confirm_extension_loot_quantity(std::int16_t corpse_slot, b
     bool plain = false;
     const auto warning = loot_warning(item, plain);
     if (!loot_ || !loot_->open || generation != loot_session_generation_ || corpse != loot_->corpse_id ||
-        !loot_->items.contains(corpse_slot) || loot_identity(loot_->items.at(corpse_slot)) != loot_identity(item)) return;
+        !loot_->items.contains(corpse_slot) || item_identity(loot_->items.at(corpse_slot)) != item_identity(item)) return;
     if (!warning) { send_loot_item(corpse_slot, automatic, quantity); return; }
     Confirmation question;
     question.id = kConfirmLootNoDrop;
@@ -1373,7 +1398,7 @@ void GameConnection::confirm_extension_loot_quantity(std::int16_t corpse_slot, b
     question.timeout_ms = game::kLootConfirmMs;
     question.data = static_cast<std::uint16_t>(corpse_slot);
     question.data2 = 0x90000000u | (automatic ? 1u : 0u);
-    question.value = std::to_string(generation) + ":" + std::to_string(corpse) + ":" + loot_identity(item);
+    question.value = loot_selection(item);
     ByteWriter amount; amount.le(quantity); question.offer.data = std::move(amount).take();
     loot_popup_pending_ = true;
     ask(std::move(question));
@@ -1405,7 +1430,8 @@ void GameConnection::loot_item_after_warning(std::int16_t corpse_slot, bool auto
         req.op = warning_after_quantity ? QuantityOp::ExtensionLoot : QuantityOp::Loot;
         req.auto_loot = auto_loot;
         req.centred = true;
-        quantity_ = req;
+        req.selection = loot_selection(it->second);
+        quantity_ = std::move(req);
         return;
     }
     send_loot_item(corpse_slot, auto_loot);
@@ -1436,7 +1462,7 @@ void GameConnection::loot_all() {
     // CLootWnd::WndNotification @0x6be180, Loot All: at once from the player's own corpse or without LootAllConfirm,
     // else "Loot all, are you sure?" (11018, 20 s) first.
     if (!loot_ || !loot_->open) return;
-    if (quantity_ && quantity_->op == QuantityOp::ExtensionLoot) return;
+    if (loot_->close_pending || quantity_) return;
     // Hailstone's own: the original opens the question even while a Loot All runs, and its yes is then ignored by
     // LootAll's guard (loot_all_now); skip the question that would do nothing.
     if (loot_all_active_) return;
@@ -1497,6 +1523,7 @@ void GameConnection::loot_all_now() {
         Confirmation c;
         c.id = kConfirmLootNoDrop;
         c.text = game::loot_no_drop_question(loot_->items.at(*plan.ask).name);
+        c.value = loot_selection(loot_->items.at(*plan.ask));
         c.timeout_ms = game::kLootConfirmMs;
         c.data = static_cast<std::uint16_t>(*plan.ask);
         c.data2 = 1;
@@ -1516,8 +1543,7 @@ void GameConnection::loot_all_now() {
 
 void GameConnection::end_loot() {
     if (!in_zone_before_exit() || !loot_ || loot_->close_pending) return;
-    extension_loot_all_ = false;
-    if (quantity_ && quantity_->op == QuantityOp::ExtensionLoot) quantity_.reset();
+    discard_loot_questions();
     const auto generation = core::next_process_identity();
     loot_session_generation_ = generation;
     const auto still_current = [this, generation] { return loot_ && loot_session_generation_ == generation; };

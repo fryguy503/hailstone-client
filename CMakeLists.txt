@@ -1426,6 +1426,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/tcp_socket_test.cpp
     tests/plugin_tcp_test.cpp
     tests/websocket_test.cpp
+    tests/action_confirmation_test.cpp
     tests/merchant_buy_test.cpp
     tests/npc_interaction_distance_test.cpp
     tests/player_trade_distance_test.cpp

@@ -812,6 +812,11 @@ applies the action to the inventory slot and socket, then refreshes the item.
 A drop on a worn slot then checks the class only (6611). An Attuneable item with NoDrop clear asks (confirmation
 0x7a, eqstr 5912); yes is the ordinary MoveItem with NoDrop set.
 
+Hailstone checks the cursor again when the player answers Destroy or Attune. The item must still be the same
+placement, with the same stack, augments and contents. Attune also checks the destination and Destroy checks the
+amounts of coin. A server-supplied No Destroy flag blocks the button, Fast Item Destroy and `/destroycursor`.
+A stack split from inventory needs the original stack and a free cursor.
+
 `can_use_item`: class, then deity 6857, level 136, race 6856 (skipped for type 20), prestige; refusals print for a
 player. Auto-inventory equips only what passes it.
 
@@ -1143,6 +1148,10 @@ A NO DROP item needing confirmation is left out of the queue and opens the first
 (@0x6bdf93). Another such item aborts the queue but leaves that question alive for its slot. A loot question pending
 before the scan stays unchanged.
 
+Hailstone binds each NO DROP or quantity answer to the open corpse, its session and the item at that slot. Closing
+the window, a refused request, session completion or the player's death retires the loot questions. An unrelated
+inventory quantity dialog stays open.
+
 Closing after Loot All waits for every outstanding loot reply. The original's close timing for that overlap is
 untraced (docs/unknowns.md).
 
@@ -1233,6 +1242,9 @@ whose open reply comes out of reach at once (the original at its next 500 ms che
 When the bank window hides, every container window closes, carried bags included; the world container is released,
 the tradeskill window and quantity window hide, and both "all bags" keys go back to opening (0x697e40). Checked:
 CBankWnd::OnShow @0x627760 -> CContainerMgr::CloseAllContainers @0x65d4e0.
+
+A merchant purchase, sale or player trader purchase counts as pending only once the request is queued. An outgoing
+hook that cancels the request or reopens the shop leaves the current window ready to try again.
 
 Quantity questions, point-purchase confirmations and guild-bank text entry end with their owning session; reopening
 the NPC makes a new one. World-slot questions and world-mold confirmations close with the station, and a world recipe
@@ -2185,6 +2197,10 @@ effects, and feed the character sheet and ATK label; the server stays authoritat
 Spell Awareness adds the spell name to another caster's casting message when the active leader grants it and the
 caster is at most five levels above the player (the spell must be in the player's spell data). GM spell
 identification is independent of it.
+
+Hailstone keeps the displayed raid leader's name with the invitation. If a different leader invites the player
+before the answer, neither button nor timeout answers the new invitation. It gets its own question. The commands
+`/raidaccept` and `/raiddecline` answer the latest invitation and dismiss its dialogs.
 
 Invite Expedition and Invite Task in the raid window invite missing members of the player's expedition or shared task
 **into the raid**: ordinary named raid invitations, skipping the player and existing members, rechecking raid

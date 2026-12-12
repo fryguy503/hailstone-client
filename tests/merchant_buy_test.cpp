@@ -5,6 +5,7 @@
 #include <fstream>
 #include <string>
 
+#include "mock_server/harness.h"
 #include "net/item_packets.h"
 #include "net/merchant_packets.h"
 #include "mq_test_world.h"
@@ -14,8 +15,10 @@ using namespace hailstone;
 TEST_CASE("merchant_buy: a price times quantity past 2^31 copper is not taken as affordable") {
     // 300,000 platinum each, 8 of them: a signed 32-bit product overflowed (undefined) and wrapped negative, so the
     // can-afford check passed and the purchase went out. In 64 bits it is refused with the can't-afford message.
-    mq_test::World w("hailstone_merchant_buy_cost_test");
-    auto& c = *w.conn;
+    test::Rig rig;
+    REQUIRE(rig.to_zone()); // a pending purchase now requires a real send
+    auto& c = rig.conn;
+    c.receive_zone_packet_for_test(net::encode_money_update(net::Coins{1, 0, 0, 0}));
     auto& world = c.world_for_test();
     game::Spawn m = *world.player();
     m.id = 5001;

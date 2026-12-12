@@ -2473,8 +2473,10 @@ void GameConnection::answer_raid_invite(bool accept) {
         g.action = kRaidInviteFail;
         g.parameter = 5081; // "%1 rejected your offer to join the raid." for the inviter
     }
-    send_zone(encode(g));
+    // /raidaccept and /raiddecline consume the pending dialog too. A hook may deliver a new invitation.
     raid_.inviter.clear();
+    discard_questions([](const Confirmation& c) { return c.id == kConfirmRaidInvite; });
+    send_zone(encode(g));
 }
 
 void GameConnection::raid_leave() {
@@ -3230,6 +3232,8 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                 raid_.locked = false;
                 break;
             case kRaidInviteSent:
+                // Keep the visible question stable under a click. Only the latest invite needs a waiting dialog.
+                std::erase_if(confirm_queue_, [](const Confirmation& c) { return c.id == kConfirmRaidInvite; });
                 if (client_option(game::ClientOption::RaidInviteConfirm)) {
                     // Handle_OP_RaidUpdate 0x14 with Options/RaidInviteConfirm (0xde0d2d) on: the invitation is
                     // kept (flags 2) without CRaid_HandleInvite's checks, 0x2c4 with the inviter (colour 0xd) and
@@ -3237,7 +3241,9 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                     raid_.inviter = g.leader_name;
                     std::string text = fmt_eq(strings_, 708, {g.leader_name});
                     system(708, {g.leader_name}, 0xd);
-                    Confirmation c{kConfirmRaidInvite, std::move(text), {}};
+                    if (confirmation_ && confirmation_->id == kConfirmRaidInvite && confirmation_->value == g.leader_name)
+                        break;
+                    Confirmation c{kConfirmRaidInvite, std::move(text), g.leader_name};
                     c.timeout_ms = 100000;
                     ask(std::move(c));
                     break;
