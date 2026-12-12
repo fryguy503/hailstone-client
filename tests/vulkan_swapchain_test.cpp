@@ -1,6 +1,7 @@
 // Hidden-window integration with synthetic surface errors. No game files or broker required.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
@@ -267,7 +268,6 @@ TEST_CASE("Vulkan renderer: swapchain replacement, screenshot retirement and sur
         options.dither = options.ambient_occlusion = options.distance_blur = false;
         options.bloom = options.sharpness = 0.0f;
         vk.set_scene_options(options, shaders);
-        vk.screenshot_generated(true);
         const render::FlyCamera camera;
         const auto frame_with_color = [&](float value) -> render::FrameOutcome {
             REQUIRE(window.poll_events());
@@ -278,31 +278,40 @@ TEST_CASE("Vulkan renderer: swapchain replacement, screenshot retirement and sur
             vk.begin_scene(*frame, glm::vec4(value, value, value, 1.0f));
             return vk.end_frame(*frame);
         };
-        REQUIRE(frame_with_color(0.25f).repeated);
-        bool called = false;
-        bool returned = false;
-        REQUIRE(vk.request_frame([&](std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height) {
-            CHECK_FALSE(returned);
-            CHECK_FALSE(called);
-            called = true;
-            REQUIRE(width == 160);
-            REQUIRE(height == 120);
-            REQUIRE(rgba.size() == std::size_t{width} * height * 4);
-            const auto pixel = 4 * (std::size_t{height / 2} * width + width / 2);
-            // Linear 0.30 encodes to about 149 in sRGB. The generated image blends the preceding
-            // 0.25 frame and is about six levels darker, so accepting that image fails this check.
-            for (std::size_t c = 0; c < 3; ++c) {
-                const auto value = std::to_integer<unsigned>(rgba[pixel + c]);
-                CHECK(value >= 147u);
-                CHECK(value <= 151u);
-            }
-            CHECK(rgba[pixel + 3] == std::byte{0xff});
-        }, 160));
-        const auto outcome = frame_with_color(0.30f);
-        returned = true;
-        REQUIRE(called);
-        CHECK(outcome.generated);
-        CHECK(outcome.presented);
+        const auto capture = [&](float value, bool generated_screenshots) {
+            vk.screenshot_generated(generated_screenshots);
+            std::array<unsigned, 3> center{};
+            bool called = false;
+            bool returned = false;
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height) {
+                CHECK_FALSE(returned);
+                CHECK_FALSE(called);
+                called = true;
+                REQUIRE(width == 160);
+                REQUIRE(height == 120);
+                REQUIRE(rgba.size() == std::size_t{width} * height * 4);
+                const auto pixel = 4 * (std::size_t{height / 2} * width + width / 2);
+                for (std::size_t c = 0; c < center.size(); ++c)
+                    center[c] = std::to_integer<unsigned>(rgba[pixel + c]);
+                CHECK(rgba[pixel + 3] == std::byte{0xff});
+            }, 160));
+            const auto outcome = frame_with_color(value);
+            returned = true;
+            REQUIRE(called);
+            CHECK(outcome.presented);
+            return std::pair{center, outcome};
+        };
+        const auto reference = capture(0.30f, false);
+        REQUIRE(reference.second.repeated);
+        REQUIRE(frame_with_color(0.25f).generated);
+        const auto selected = capture(0.30f, true);
+        CHECK(selected.second.generated);
+        // Compare against this surface's actual byte encoding. Keep the preceding colour close enough
+        // that frame synthesis blends it instead of classifying the difference as a disocclusion.
+        for (std::size_t c = 0; c < reference.first.size(); ++c) {
+            const auto a = reference.first[c], b = selected.first[c];
+            CHECK((a > b ? a - b : b - a) <= 1u);
+        }
         CHECK_FALSE(vk.device_lost());
     }
 }
