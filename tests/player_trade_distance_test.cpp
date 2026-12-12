@@ -342,7 +342,11 @@ TEST_CASE("NPC hand-in: a grounded giant is reachable from a lower floor") {
 
 TEST_CASE("NPC hand-in: Give confirms the exact offer containing an augmented item") {
     using namespace hailstone::net;
-    test::Rig rig;
+    bool changed = false;
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
     REQUIRE(rig.to_zone());
     auto& c = rig.conn;
     put_mock_cursor_coins_away(c);
@@ -390,6 +394,17 @@ TEST_CASE("NPC hand-in: Give confirms the exact offer containing an augmented it
     bool send = false;
     SUBCASE("yes") { send = true; }
     SUBCASE("no") { REQUIRE(api.click_child("ConfirmationDialogBox", "No_Button")); }
+    SUBCASE("a plain offer gains an augmented item during the outgoing hook") {
+        REQUIRE(api.click_child("ConfirmationDialogBox", "No_Button"));
+        REQUIRE(GameConnectionTestAccess::inventory(c).put(slot, test::make_item(17304, "Token", 0)));
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out,
+                        to_wire(Op::TradeAcceptClick), [&](AppPacket&) {
+                            changed = GameConnectionTestAccess::inventory(c).put(slot, shield);
+                            return plugin::Flow::Continue;
+                        });
+        REQUIRE(api.click_child("GiveWnd", "GVW_Give_Button"));
+        REQUIRE(changed);
+    }
     SUBCASE("new gem in the same host") {
         shield.contents.front().item.id++;
         REQUIRE(GameConnectionTestAccess::inventory(c).put(slot, shield));

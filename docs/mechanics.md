@@ -1189,7 +1189,8 @@ close when their partner dies (Handle_OP_Death @0x532b50).
   the complete item at acceptance. A replacement or a changed quote requires a new click.
 - Give asks before handing an augmented item to an NPC. No keeps the offer open. Yes sends TradeAcceptClick
   only if the NPC, trade session, all four slots (including augments) and offered coin still match. Closing
-  the trade also closes its question. Plain NPC offers and player trades need no extra click. Hailstone uses its
+  the trade also closes its question. Plain NPC offers are checked again after outgoing hooks, in case an
+  augmented item was added there. Plain offers and player trades need no extra click. Hailstone uses its
   own warning text pending confirmation of the original's wording (docs/unknowns.md).
 
 #### Trades out of reach

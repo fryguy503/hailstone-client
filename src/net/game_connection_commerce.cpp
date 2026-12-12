@@ -574,14 +574,18 @@ void GameConnection::send_trade_accept(const Confirmation* approval) {
     // Send_OP_TradeAcceptClick @0x77f490. Recheck after outgoing hooks as well as when Yes was clicked.
     if (!in_zone_before_exit() || !trade_ || !trade_->open) return;
     const auto partner = trade_->partner_id;
-    auto current = [this, approval, partner, serial = trade_->serial] {
+    // A hook can also add a socketed item to an offer that needed no question when Give was clicked.
+    std::string expected;
+    if (approval) expected = approval->value;
+    else if (trade_->with_npc) expected = give_offer(*trade_, inventory_);
+    auto current = [this, &expected, partner, serial = trade_->serial] {
         if (!trade_ || !trade_->open || trade_->partner_id != partner || trade_->serial != serial) return false;
-        if (!approval) return true;
+        if (expected.empty()) return !trade_->with_npc;
         const auto npc = world_.spawns.find(partner);
         return trade_->with_npc && !trade_->my_ready && !zone_change_pending_ && !pstatus_.dead &&
                npc != world_.spawns.end() && npc->second.is_npc && !npc->second.is_corpse &&
                game::display_name(npc->second.name) == trade_->partner_name &&
-               give_offer(*trade_, inventory_) == approval->value;
+               give_offer(*trade_, inventory_) == expected;
     };
     if (send_zone(encode(TradeAccept{partner, 1, 0, 0, 0}), true, current)) trade_->my_ready = true;
 }
