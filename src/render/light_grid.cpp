@@ -1,6 +1,7 @@
 #include "render/light_grid.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -18,9 +19,55 @@ bool usable(const assets::PointLight& l) {
            std::isfinite(p.y + l.radius);
 }
 
+// Only split crowded cells. Keep the flat representation for the rest of the map and for very large extents.
+bool refine(LightGrid& grid, std::size_t parent, std::span<const assets::PointLight> lights,
+            const std::vector<std::uint32_t>& list, std::uint32_t limit) {
+    constexpr std::uint32_t side = 4, levels = 8, count = side * side * levels;
+    if (grid.cells.size() + 1 + count > std::size_t(grid.width) * grid.height + kMaxGridCells) return false;
+    float bottom = std::numeric_limits<float>::max(), top = -bottom;
+    for (auto i : list) {
+        const auto& l = lights[i];
+        if (!std::isfinite(l.position.z)) return false;
+        bottom = std::min(bottom, l.position.z - l.radius);
+        top = std::max(top, l.position.z + l.radius);
+    }
+    const float step = grid.cell / side;
+    const float slice = std::max(step, (top - bottom) / levels);
+    if (!(step > 0.0f) || !std::isfinite(slice) || !std::isfinite(1.0f / slice)) return false;
+    const glm::vec2 base = grid.origin + glm::vec2(parent % grid.width, parent / grid.width) * grid.cell;
+    const glm::vec3 size(step, step, slice);
+    grid.cells[parent] = {static_cast<std::uint32_t>(grid.cells.size()), kLightSubgrid};
+    grid.cells.emplace_back(std::bit_cast<std::uint32_t>(bottom), std::bit_cast<std::uint32_t>(1.0f / slice));
+    std::vector<std::pair<float, std::uint32_t>> ranked;
+    ranked.reserve(list.size());
+    for (std::uint32_t n = 0; n < count; ++n) {
+        const glm::vec3 lo = glm::vec3(base, bottom) + size * glm::vec3(n % side, (n / side) % side, n / (side * side));
+        ranked.clear();
+        for (auto i : list) {
+            const auto& l = lights[i];
+            const glm::vec3 d = (glm::clamp(l.position, lo, lo + size) - l.position) / l.radius;
+            const float reach = 1.0f - glm::dot(d, d);
+            if (!(reach > 0.0f)) continue;
+            // Favor strong local light without losing a small lamp just inside a cell boundary.
+            const glm::vec3 delta = (lo + size * 0.5f - l.position) / l.radius;
+            const float peak = std::max({l.color.r, l.color.g, l.color.b});
+            const float score = peak * reach / (1.0f + glm::dot(delta, delta));
+            if (score > 0.0f) ranked.emplace_back(-score, i);
+        }
+        if (ranked.size() > limit) {
+            std::partial_sort(ranked.begin(), ranked.begin() + limit, ranked.end());
+            ranked.resize(limit);
+        }
+        grid.cells.emplace_back(static_cast<std::uint32_t>(grid.indices.size()), static_cast<std::uint32_t>(ranked.size()));
+        for (const auto& entry : ranked) grid.indices.push_back(entry.second);
+    }
+    return true;
+}
+
 } // namespace
 
-LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell, std::uint32_t max_per_cell) {
+LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell, std::uint32_t max_per_cell,
+                           bool subdivide) {
     LightGrid grid;
     if (!(cell > 0.0f) || !std::isfinite(cell)) return grid;
     glm::vec2 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
@@ -74,6 +121,7 @@ LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cel
     for (std::size_t c = 0; c < lists.size(); ++c) {
         auto& list = lists[c];
         if (list.size() > max_per_cell) {
+            if (subdivide && max_per_cell && refine(grid, c, lights, list, max_per_cell)) continue;
             glm::vec2 centre = lo + (glm::vec2(c % grid.width, c / grid.width) + 0.5f) * cell;
             auto d2 = [&](std::uint32_t i) {
                 glm::vec2 d = glm::vec2(lights[i].position) - centre;

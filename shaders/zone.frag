@@ -138,6 +138,13 @@ void zone_point_lights(vec3 p, vec3 n, float wrap, out vec3 display, out vec3 po
     ivec2 c = ivec2(floor((p.xy - zone_lights.grid.xy) * zone_lights.grid.z));
     if (c.x < 0 || c.y < 0 || c.x >= int(dims.x) || c.y >= int(dims.y)) return;
     uvec2 cell = light_cells.cells[uint(c.y) * dims.x + uint(c.x)];
+    if (cell.y == 0x80000000u) { // kLightSubgrid in light_grid.h
+        vec2 z = uintBitsToFloat(light_cells.cells[cell.x]);
+        vec2 local = (p.xy - zone_lights.grid.xy) * zone_lights.grid.z - vec2(c);
+        uvec2 xy = uvec2(clamp(local * 4.0, 0.0, 3.0));
+        uint layer = uint(clamp((p.z - z.x) * z.y, 0.0, 7.0));
+        cell = light_cells.cells[cell.x + 1u + layer * 16u + xy.y * 4u + xy.x];
+    }
     for (uint i = 0u; i < cell.y; ++i) {
         uint index = light_indices.indices[cell.x + i];
         PointLightGpu l = zone_lights.lights[index];

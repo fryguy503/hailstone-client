@@ -1579,7 +1579,9 @@ generation see the parts move.
 
 In the modern lighting the zone's lights (lights.wld) light zone geometry per pixel (`shaders/zone.frag`
 `zone_point_lights`). `render::build_light_grid` sorts them into a grid of 64-unit XY cells (at most 24 lights a cell,
-the nearest to its centre). Each light gives two terms:
+with a 4 by 4 subdivision and eight vertical slices where the list would overflow). Within a slice it favors strong
+lights reaching the cell and close to its center. A fixed extra cell budget bounds memory. At that limit the flat
+cell keeps the nearest lights. Each light gives two terms:
 
 - **MPL term:** half the MPL vertex term (`game::point_light_term`, colour x 0.5, each light saturating), added to the
   baked vertex colour in display values. Interiors keep their builders' balance (scaled with the baked colour's lamp
@@ -1602,7 +1604,8 @@ Classic modes also use small placeholder targets for the water colour copy, edge
 bloom. Modern does the same for disabled AO or bloom. The depth copy stays full size for rings and particles.
 A zone bloom effect can grow the chain before drawing and keep it until the next target rebuild.
 
-Modern scene lighting gives every visible carrier its light (`game::carrier_light_value`):
+Modern scene lighting keeps the player's light first. Other carriers must reach the lamp viewing distance. They
+take the nearest available slots after reserving space for effects and up to eight local lamps (`game::carrier_light_value`):
 
 - **The player's** comes from its own inventory (the brightest worn or general-slot item). Stock EQEmu sets a client's
   spawn light only when building the spawn packet, ignores the client's own SpawnAppearance type 5, and sends type 5

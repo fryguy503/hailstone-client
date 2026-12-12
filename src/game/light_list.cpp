@@ -43,6 +43,32 @@ std::vector<LightSource> select_lights(std::span<const assets::PointLight> zone_
     return out;
 }
 
+std::vector<LightSource> select_carried_lights(std::span<const LightSource> others,
+                                               const std::optional<LightSource>& player, const glm::vec3& center,
+                                               float range, std::size_t budget, std::size_t effects, std::size_t lamps) {
+    std::vector<LightSource> out;
+    if (player && player->radius > 0.0f && budget) out.push_back(*player);
+    budget -= out.size();
+    budget -= std::min(budget, effects);
+    budget -= std::min({budget, lamps, std::size_t{8}});
+    if (!budget) return out;
+    const auto first = out.size();
+    for (const auto& l : others) {
+        const float reach = range + l.radius;
+        const auto delta = l.position - center;
+        if (l.radius > 0.0f && glm::dot(delta, delta) <= reach * reach) out.push_back(l);
+    }
+    auto distance2 = [&](const LightSource& l) {
+        const auto delta = l.position - center;
+        return glm::dot(delta, delta);
+    };
+    const auto n = std::min(out.size() - first, budget);
+    std::partial_sort(out.begin() + first, out.begin() + first + n, out.end(),
+                      [&](const auto& a, const auto& b) { return distance2(a) < distance2(b); });
+    out.resize(first + n);
+    return out;
+}
+
 std::optional<LightSource> scaled_carried_light(const LightSource& light, float strength, float reach) {
     strength = std::clamp(strength, 0.0f, kMaxCarriedLight);
     if (!(strength > 0.0f)) return std::nullopt;

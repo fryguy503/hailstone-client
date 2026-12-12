@@ -25,9 +25,13 @@ struct LightGrid {
 inline constexpr std::uint32_t kMaxGridCells = 512 * 512;
 inline constexpr std::uint32_t kMaxLightsPerCell = 24;
 
-// Lights without a radius are left out. A cell keeps at most `max_per_cell` lights, the nearest to its centre; the
-// cell size grows past `cell` when the lights spread over more than kMaxGridCells cells.
+// A crowded zone cell can point to a header and 4 x 4 x 8 smaller lists. The header holds the bottom and
+// reciprocal slice height as float bits. Keep this layout in step with zone_point_lights in zone.frag.
+inline constexpr std::uint32_t kLightSubgrid = 0x80000000u;
+
+// Flat grids (and the fallback at the subdivision budget) keep the lights nearest the centre. A refined grid
+// spends at most kMaxGridCells further cells on crowded rooms. Each pixel still sees at most max_per_cell.
 LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell = 64.0f,
-                           std::uint32_t max_per_cell = kMaxLightsPerCell);
+                           std::uint32_t max_per_cell = kMaxLightsPerCell, bool subdivide = false);
 
 } // namespace hailstone::render

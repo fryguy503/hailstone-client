@@ -462,6 +462,21 @@ TEST_CASE("select_lights: dynamic lights first, then the zone's nearest, within 
     CHECK(game::select_lights({}, {}, {0, 0, 0}, 100.0f, 8).empty());
 }
 
+TEST_CASE("carriers leave space for spells and lamps and include spheres touching the visible area") {
+    const game::LightSource player{{700, 0, 0}, {1, 1, 1}, 45};
+    std::vector<game::LightSource> crowd(160, {{2000, 0, 0}, {1, 1, 1}, 45});
+    CHECK(game::select_carried_lights(crowd, {}, {}, 600, 128, 1, 1).empty());
+    crowd.front().radius = 1400;
+    auto selected = game::select_carried_lights(crowd, player, {}, 600, 128, 1, 1);
+    REQUIRE(selected.size() == 2);
+    CHECK(selected.front().position == player.position);
+    CHECK(selected.back().radius == 1400);
+    for (auto& l : crowd) l.position.x = 20;
+    CHECK(game::select_carried_lights(crowd, player, {}, 600, 128, 1, 1).size() == 126);
+    CHECK(game::select_carried_lights(crowd, player, {}, 600, 128, 22, 99).size() == 98);
+    CHECK(game::select_carried_lights(crowd, player, {}, 600, 0, 2, 1).empty());
+}
+
 TEST_CASE("select_lights: a lit city's lamps all reach the characters within the lamp light distance") {
     // 100 lamps 5 units apart along a street, each reaching 60: the old cap of 32 took only the first 31 after the
     // carried light; the scene's list now takes them all.

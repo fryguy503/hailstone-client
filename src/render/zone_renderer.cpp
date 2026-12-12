@@ -1847,7 +1847,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     // The light grid: a header (origin, 1 / cell; width, height, light count) and the lights, then the cells and
     // their light numbers. Each buffer holds at least one element, for a zone without lights.
     {
-        LightGrid grid = build_light_grid(zone.lights);
+        LightGrid grid = build_light_grid(zone.lights, 64.0f, kMaxLightsPerCell, true);
         const std::vector<float> keys =
             options.light_shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
         struct Header { glm::vec4 grid; glm::uvec4 dims; };

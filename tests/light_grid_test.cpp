@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <span>
@@ -20,6 +21,31 @@ std::vector<std::uint32_t> lights_in(const render::LightGrid& g, glm::vec2 p) {
 }
 
 } // namespace
+
+TEST_CASE("light grid: stacked rooms keep their own lamps with a bounded pixel loop") {
+    std::vector<assets::PointLight> lights;
+    for (int i = 0; i < 25; ++i) lights.push_back({{0, 0, 0}, {1, 1, 1}, 10.0f});
+    lights.push_back({{0, 0, 80}, {1, 1, 1}, 10.0f});
+    lights.push_back({{0, 0, 0}, {4, 4, 4}, 10.0f});
+    const auto g = render::build_light_grid(lights, 64.0f, 24, true);
+    REQUIRE(g.cells.at(0).y == render::kLightSubgrid);
+    const auto start = g.cells[0].x;
+    const auto header = g.cells.at(start);
+    auto at = [&](float z) {
+        const float level = (z - std::bit_cast<float>(header.x)) * std::bit_cast<float>(header.y);
+        return g.cells.at(start + 1 + 16 * static_cast<std::size_t>(level));
+    };
+    const auto lower = at(0);
+    REQUIRE(lower.y == 24);
+    CHECK(g.indices.at(lower.x) == 26);
+    const auto upper = at(80);
+    REQUIRE(upper.y == 1);
+    CHECK(g.indices.at(upper.x) == 25);
+    CHECK(at(40).y == 0);
+    for (auto i = start + 1; i < g.cells.size(); ++i) CHECK(g.cells[i].y <= 24);
+    lights.resize(1);
+    CHECK(render::build_light_grid(lights, 64.0f, 24, true).cells.size() == 1);
+}
 
 TEST_CASE("light grid: each cell lists the lights that reach it") {
     std::vector<assets::PointLight> lights = {

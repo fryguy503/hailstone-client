@@ -820,6 +820,7 @@ constexpr std::size_t kActorLights = 4; // each of the EDD and WLD actor effects
 render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, const render::Daylight& sky,
                                                 render::DynamicShadowLights* moving) const {
     std::vector<game::LightSource> carried; // the carried lights, kept apart for Carried Light Stacking
+    std::optional<game::LightSource> player_light;
     std::vector<game::LightSource> dynamic; // the other dynamic lights
     std::vector<game::LightSource> lights;
     std::size_t carried_count = 0;
@@ -842,7 +843,8 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
                 if (l) l = game::scaled_carried_light(*l, static_cast<float>(carried_light_) / 100.0f,
                                                       static_cast<float>(carried_light_reach_) / 100.0f);
                 if (!l) continue;
-                carried.push_back(*l);
+                if (id == player_id) player_light = *l;
+                else carried.push_back(*l);
                 if (moving && id == player_id) {
                     moving->carried = *l;
                     moving->carrier = id;
@@ -885,14 +887,13 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
         }
         std::span<const assets::PointLight> zone_lights;
         if (zone_) zone_lights = zone_->lights;
-        // The carried lights first (nearest the camera first), so the shaders can tell them apart and combine them
-        // (SceneLighting::carried); then the other dynamic lights and the zone's in what room is left.
         const auto range = static_cast<float>(lamp_light_distance_);
-        lights = game::select_lights({}, carried, camera_.position, range, render::kMaxSceneLights);
+        const auto rest = game::select_lights(zone_lights, dynamic, camera_.position, range, render::kMaxSceneLights);
+        const auto effects = std::min(rest.size(), dynamic.size());
+        lights = game::select_carried_lights(carried, player_light, camera_.position, range, render::kMaxSceneLights,
+                                              effects, rest.size() - effects);
         carried_count = lights.size();
-        const auto rest = game::select_lights(zone_lights, dynamic, camera_.position, range,
-                                              render::kMaxSceneLights - carried_count);
-        lights.insert(lights.end(), rest.begin(), rest.end());
+        lights.insert(lights.end(), rest.begin(), rest.begin() + std::min(rest.size(), render::kMaxSceneLights - carried_count));
     }
     render::SceneLighting out = render::make_scene_lighting(scene, lights, carried_count + dynamic.size(), lighting_mode_,
                                                             sky, carried_count,

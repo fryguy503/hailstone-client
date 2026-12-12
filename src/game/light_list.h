@@ -32,6 +32,11 @@ struct LightSource {
     float radius = 0.0f;      // no light at or beyond it
 };
 
+// Carriers occupy a contiguous prefix for stacking. Keep the player, the effects and up to eight nearby lamps.
+std::vector<LightSource> select_carried_lights(std::span<const LightSource> others,
+                                               const std::optional<LightSource>& player, const glm::vec3& center,
+                                               float range, std::size_t budget, std::size_t effects, std::size_t lamps);
+
 // The lights to draw with: `dynamic` first (nearest to `center` first), then the zone's lights whose sphere reaches
 // within `range` of `center`, nearest first; at most `max` in all. Lights with no radius are skipped.
 std::vector<LightSource> select_lights(std::span<const assets::PointLight> zone_lights,

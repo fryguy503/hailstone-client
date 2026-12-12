@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Modern lighting separates crowded rooms and floors, and keeps nearby spells and lamps lit in crowds of torch carriers.
 - Reduced the work needed to fade overlapping names when many characters stand together.
 - Nameplates and picking follow the displayed viewport during resizing. Dragging Render Scale waits until the slider settles.
 - Upscaler add-ons without sharpening now get native-resolution sharpening. Options shows when a different upscaler is running.
