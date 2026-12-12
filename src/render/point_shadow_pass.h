@@ -25,9 +25,12 @@ struct SceneLighting;
 // whose moving lights a resize would drop. plan_point_shadows does it too.
 void sync_point_shadows(PointShadows& shadows, const VkContext& vk);
 
-// Picks the slots (PointShadows::update), marks live those with characters in reach (as `actors` last posed them:
-// a frame late, which does not show) or placed objects (doors, ground objects: `objects` as prepared, which can move
-// too) and fills `lighting`'s point shadow fields. Returns the slots to build.
+// After PointShadows::update and posing, mark live those slots with characters or placed objects in reach.
+void apply_point_shadows(PointShadows& shadows, const VkContext& vk, std::span<const assets::PointLight> lights,
+                         const glm::vec3& camera, const ActorRenderer* actors, SceneLighting& lighting,
+                         const ObjectRenderer* objects = nullptr);
+
+// Pick slots and apply in one step for the viewer. Returns the slots to build.
 std::vector<std::uint32_t> plan_point_shadows(PointShadows& shadows, const VkContext& vk,
                                               std::span<const assets::PointLight> lights, const glm::vec3& camera,
                                               float dt, const ActorRenderer* actors, SceneLighting& lighting,

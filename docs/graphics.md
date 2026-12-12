@@ -1572,12 +1572,19 @@ The zone's lights, the player's carried light and the spells cast shadows in the
   - At most one a frame (`kPointShadowBuildsPerFrame`): a cube is six passes over the zone, the frame's longest part
     when lights come into range, so the last of a group of new lights shows its shadow a few frames late, under the
     fade-in.
-  - It draws the opaque chunks ("Culling" above) in the light's sphere, plants at rest.
+  - It draws the opaque chunks ("Culling" above) in the light's sphere, plants at rest. Each chunk's box is
+    checked once against the six projected faces, including the overlap for filtering along an edge or corner.
+  - The brightest score among lights sharing a shadow key competes for one slot. Each retains its own colour
+    contribution. Keeping the slot preserves its original cube and fade when another member scores higher.
   - With characters in a light's reach, the cache is copied into the slot's live cube each frame and they are drawn
     over it; otherwise the shaders read the cache.
 - **Placed objects:** doors and ground objects swing and come and go, so they are drawn like characters: when one's
   bounding sphere (`render/caster_bounds.h`) reaches a shadowed light's sphere, the slot goes live and the opaque and
   alpha-tested parts in reach are drawn over the cache.
+- **Characters.** The client advances animations and evaluates attachment bones on demand for the particle lights
+  before choosing GPU poses. Without directional shadows an offscreen character needs a GPU pose only within the
+  shadow clip and the reach of a built zone cube or a moving light casting this frame. Both directional and light
+  shadows sample animated cutouts at the same texture coordinates as the colour pass (`shaders/actor_surface.glsl`).
 
 #### Light shadows: reading the cubes
 

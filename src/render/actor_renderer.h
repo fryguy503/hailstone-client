@@ -32,6 +32,7 @@
 #include "render/bone_history.h"
 #include "render/culling.h"
 #include "render/gpu.h"
+#include "render/point_shadows.h"
 #include "render/scene_lighting.h"
 #include "render/texture_claims.h"
 #include "render/vk_context.h"
@@ -136,10 +137,6 @@ struct ActorRenderStats {
     double cpu_ms = 0.0;      // last frame's CPU time in draw()
 };
 
-// Whether a spawn whose bounds are the sphere (`center`, `radius`) is posed this frame: when it can reach `view`
-// (the camera's frustum; null: always), or when `shadows` can take it, within `shadow_reach` of `shadow_from` (0 or
-// less: everywhere), the reach beyond which ActorRenderer's shadow draws pass it over. A spawn neither in view nor
-// casting into a shadow shows nowhere: its animation still runs (prepare_spawns), only its bones are not posed.
 // Which of the actors' passes (opaque and alpha-tested, blended, additive) a draw_prepared call records. The scene
 // splits them round the grass: Opaque before it, Translucent (the blended and additive parts, which write no depth)
 // after it, so the grass does not cover a glass shield or a glow. All records the three at once.
@@ -148,8 +145,10 @@ enum class ActorPhase : std::uint8_t { All, Opaque, Translucent };
 struct ActorPassRange { int first = 0, end = 3; };
 ActorPassRange actor_phase_passes(ActorPhase phase);
 
-bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool shadows,
-                      const glm::vec3& shadow_from, float shadow_reach);
+// Pose for the camera (null: always) or a shadow within the shadow clip. Without the sun, an offscreen
+// actor needs a GPU pose only for a light whose active sphere it reaches. Attachments pose on demand.
+bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool sun,
+                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points = {});
 
 class ActorRenderer {
 public:
@@ -232,6 +231,11 @@ public:
     void prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos, const game::WorldState& world,
                         std::uint32_t hide_id, float dt, bool defer_lighting = false,
                         const SpawnPreview* preview = nullptr);
+    // The same in two steps for the client. Between them drawn_bone can already pose attachments for
+    // the lights, so set_pose_view can use this frame's light positions before committing the GPU bones.
+    void animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos, const game::WorldState& world,
+                        std::uint32_t hide_id, float dt, const SpawnPreview* preview);
+    void pose_spawns(const FrameInfo& frame, UploadBatch& upload, bool defer_lighting);
     // `phase` splits it round the grass (ActorPhase); Translucent returns the ids the Opaque call found.
     const std::unordered_set<std::uint32_t>& draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj,
                                                            const glm::vec3& camera_pos, const game::ViewDistance& view,
@@ -262,9 +266,10 @@ public:
     // the instances that can show (actor_needs_pose). Until it is set, every instance is posed (the viewers).
     // The camera's view matrix (the world to the eye) an M2 creature's billboard bones face (ActorDraw::camera_view).
     void set_camera_view(const glm::mat4& view) { camera_view_ = view; }
-    void set_pose_view(const glm::mat4& view_proj, bool shadows) {
+    void set_pose_view(const glm::mat4& view_proj, bool sun, const PointShadowReach& points = {}) {
         pose_view_ = frustum_from(view_proj);
-        pose_shadows_ = shadows;
+        pose_sun_ = sun;
+        pose_points_ = points;
     }
 
     // Draws explicit instances (the model viewer).
@@ -751,7 +756,8 @@ private:
     glm::vec3 shadow_from_{0.0f};
     float shadow_reach_ = 0.0f;
     std::optional<Frustum> pose_view_; // set_pose_view
-    bool pose_shadows_ = true;
+    bool pose_sun_ = true;
+    PointShadowReach pose_points_;
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE;
 
 public:

@@ -1338,10 +1338,11 @@ ActorPassRange actor_phase_passes(ActorPhase phase) {
     return {0, 3};
 }
 
-bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool shadows,
-                      const glm::vec3& shadow_from, float shadow_reach) {
+bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool sun,
+                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points) {
     if (!view || box_in_frustum(*view, sphere_box(center, radius))) return true;
-    return shadows && (shadow_reach <= 0.0f || glm::length(center - shadow_from) - radius <= shadow_reach);
+    return (sun || points.reaches(center, radius)) &&
+           (shadow_reach <= 0.0f || glm::length(center - shadow_from) - radius <= shadow_reach);
 }
 
 void ActorRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
@@ -1404,7 +1405,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         // Posing (sampling, blending, composing every bone) was most of a busy zone's actor time; one that shows
         // nowhere is not posed, nor drawn.
         if (!actor_needs_pose(pose_view_ ? &*pose_view_ : nullptr, prepared_[i].center, prepared_[i].radius,
-                              pose_shadows_, shadow_from_, shadow_reach_)) {
+                              pose_sun_, shadow_from_, shadow_reach_, pose_points_)) {
             prepared_[i].gpu = nullptr;
             ++stats_.unposed;
             continue;
@@ -1561,6 +1562,7 @@ void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
                 bound = true;
             }
             pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms);
+            pc.camera_pos.w = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
             pc.bone_offset = p.bone_offset;
             pc.fog.z = part.alpha_ref;
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
@@ -1572,7 +1574,8 @@ void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
 
 bool ActorRenderer::any_in_reach(const glm::vec3& light, float radius) const {
     return std::any_of(prepared_.begin(), prepared_.end(), [&](const Prepared& p) {
-        return p.gpu && glm::length(p.center - light) < radius + p.radius;
+        return p.gpu && glm::length(p.center - light) < radius + p.radius &&
+               (shadow_reach_ <= 0.0f || glm::length(p.center - shadow_from_) - p.radius <= shadow_reach_);
     });
 }
 
@@ -1607,6 +1610,7 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
                 bound = true;
             }
             pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms);
+            pc.camera_pos.w = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
             pc.bone_offset = p.bone_offset;
             pc.fog.z = part.alpha_ref;
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
@@ -1779,6 +1783,14 @@ void ActorRenderer::skip_spawn_frame(float dt) {
 void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
                                    bool defer_lighting, const SpawnPreview* preview) {
+    UploadBatch upload(vk_);
+    animate_spawns(upload, camera_pos, world, hide_id, dt, preview);
+    pose_spawns(frame, upload, defer_lighting);
+}
+
+void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos,
+                                   const game::WorldState& world, std::uint32_t hide_id, float dt,
+                                   const SpawnPreview* preview) {
     drawn_.clear();
     last_draws_.clear();
     undrawn_transforms_.clear();
@@ -1791,8 +1803,6 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     stats_.dress_ms = 0.0;
     for (auto& [id, st] : spawns_) st.seen = false;
     height_tables_ = world.height_tables;
-    // The frame's new meshes and textures go up in one submission (prepare), not one each.
-    UploadBatch upload(vk_);
     // The appearances the worker finished since the last frame (request_dress); applied below within the budget.
     if (dresser_)
         for (auto& [id, d] : dresser_->take()) ready_.insert_or_assign(id, std::move(d));
@@ -2190,6 +2200,9 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     evict_idle_looks();
     model_queue_.poll(); // also serves draw_spawns callers without a world update
     stats_.model_lookups = model_queue_.stats();
+}
+
+void ActorRenderer::pose_spawns(const FrameInfo& frame, UploadBatch& upload, bool defer_lighting) {
     prepare(frame, spawn_draws_, upload, defer_lighting);
     spawn_draws_.clear();
     if (stats_.dressed)

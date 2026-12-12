@@ -94,6 +94,30 @@ TEST_CASE("actor armor surfaces: defaults keep the old path; optional maps and m
     CHECK(render::actor_surface(effect, 7, 11).slots.z == render::kActorSurfaceSpecular);
 }
 
+namespace actor_uv_test {
+using glm::dot;
+using glm::vec2;
+using glm::vec3;
+using render::ActorSurface;
+#include "../shaders/actor_surface.glsl"
+} // namespace actor_uv_test
+
+TEST_CASE("actor cutouts: the shadow takes the animated colour coordinates and the waterfall's alpha track") {
+    using namespace actor_uv_test;
+    ActorSurface surface;
+    const vec2 uv(0.25f, 0.5f);
+    CHECK(actor_alpha_uv(surface, uv, 2.0f) == uv);
+    surface.slots.z = render::kActorSurfaceAnimated;
+    const glm::mat3 transform({0, 1, 0}, {-1, 0, 0}, {1, 0, 1});
+    render::set_actor_surface_look(surface, glm::vec4(0.5f), transform);
+    CHECK(actor_color_uv(surface, uv, 2.0f) == vec2(0.5f, 0.25f));
+    CHECK(actor_alpha_uv(surface, uv, 2.0f) == actor_color_uv(surface, uv, 2.0f));
+    surface.slots.z = render::kActorSurfaceWaterFall;
+    surface.slide = {0.25f, 0.0f, 0.0f, -0.125f};
+    CHECK(actor_color_uv(surface, uv, 2.0f) == vec2(0.75f, 0.5f));
+    CHECK(actor_alpha_uv(surface, uv, 2.0f) == vec2(0.25f, 0.25f));
+}
+
 TEST_CASE("actor armor surfaces: malformed scalars and a full frame cannot produce invalid shader indexes") {
     assets::EffectParams effect;
     effect.shininess = std::numeric_limits<float>::quiet_NaN();

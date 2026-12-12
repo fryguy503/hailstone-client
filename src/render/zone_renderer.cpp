@@ -2586,8 +2586,11 @@ void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach&
     // order.
     auto add = [&](const Draw& d) {
         if (d.chunk_count == 0 || !in_reach(d.box_min, d.box_max)) return;
-        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i)
-            if (in_reach(chunks_[i].box_min, chunks_[i].box_max)) out.chunks.push_back(i);
+        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i) {
+            const auto& c = chunks_[i];
+            if (in_reach(c.box_min, c.box_max))
+                out.chunks.push_back({i, point_shadow_faces(light, c.box_min, c.box_max)});
+        }
     };
     add(solid_);
     for (const Draw& d : draws_)
@@ -2624,9 +2627,9 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& r
         ++drawn_.shadow_calls;
         run_count = 0;
     };
-    for (std::uint32_t i : reach.chunks) {
-        const Chunk& c = chunks_[i];
-        if (!box_reaches_face(reach.light, face, c.box_min, c.box_max)) continue;
+    for (const auto& entry : reach.chunks) {
+        if ((entry.faces & (1u << face)) == 0) continue;
+        const Chunk& c = chunks_[entry.chunk];
         if (c.draw < draws_.size() && !lod_shows(draws_[c.draw], c, kPointShadowLod)) continue;
         if (run_count > 0 && c.draw == run_draw && extends_run(c, run_first, run_count, run_instance, run_instances))
             continue;

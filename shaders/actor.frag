@@ -31,19 +31,7 @@ layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/
 layout(set = 1, binding = 3) uniform sampler2DArray water_map;        // its depths: the water map's
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zone lights' cubes (render/point_shadows.h)
 
-// render/scene_lighting.h SceneLighting.
-struct ActorSurface {
-    vec4 params; // shininess, gloss, environment strength, coverage UV scale
-    uvec4 slots; // native normal, environment/Lava2 normal, flags, coverage/second diffuse/banner cloth tint
-    vec4 slide; // authored colour and alpha UV velocities
-    vec4 tint;  // flags 256: an M2 batch's colour and alpha this frame
-    vec4 uv_u;  // flags 256: its texture coordinates' transform, row by row
-    vec4 uv_v;
-};
-layout(std430, set = 0, binding = 1) readonly buffer Lighting {
-    SCENE_LIGHTING_FIELDS
-    ActorSurface surfaces[];
-} lighting;
+#include "actor_surface.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_world;
@@ -161,11 +149,10 @@ void main() {
     bool lava2 = (surface.slots.z & 1024u) != 0u;
     bool molten = lava2 && surface.slots.w != 0u;
     bool animated = (surface.slots.z & 256u) != 0u;
-    vec2 color_uv = waterfall || lava ? v_uv + surface.slide.xy * lighting.time.w : v_uv;
-    if (animated) color_uv = vec2(dot(surface.uv_u.xyz, vec3(v_uv, 1.0)), dot(surface.uv_v.xyz, vec3(v_uv, 1.0)));
+    vec2 color_uv = actor_color_uv(surface, v_uv, lighting.time.w);
     vec2 secondary_uv = v_uv + surface.slide.zw * lighting.time.w;
     vec4 tex = texture(textures[colour_slot], color_uv);
-    if (waterfall) tex.a = texture(textures[colour_slot], v_uv + surface.slide.zw * lighting.time.w).a;
+    if (waterfall) tex.a = texture(textures[colour_slot], actor_alpha_uv(surface, v_uv, lighting.time.w)).a;
     if (animated) tex *= surface.tint;
     float lava_alpha = tex.a;
     if (lava || lava2) tex.a = 1.0;
