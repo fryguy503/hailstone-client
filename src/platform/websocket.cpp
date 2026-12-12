@@ -379,9 +379,8 @@ std::unique_ptr<WebSocket> WebSocket::open(std::string_view url, const WebSocket
 
 #ifdef _WIN32
 
-// The WinHTTP back end below is written from Microsoft's documentation. It is built with MSVC and clang-cl and its
-// tests run under Wine, whose WinHTTP differs in places (docs/ci.md); it has not run on Windows itself
-// (docs/unknowns.md). HAILSTONE_WINHTTP_WEBSOCKET=OFF (CMakeLists.txt) switches it off: websocket_available() then
+// The WinHTTP back end below is built with MSVC and clang-cl. Its loopback tests run on Windows and under Wine,
+// whose WinHTTP differs in places (docs/ci.md). HAILSTONE_WINHTTP_WEBSOCKET=OFF switches it off: websocket_available() then
 // says no and nothing reaches it. It is compiled either way.
 #ifndef HAILSTONE_WINHTTP_WEBSOCKET
 #define HAILSTONE_WINHTTP_WEBSOCKET 1
@@ -478,15 +477,15 @@ private:
     USHORT reply_ = 0;
 };
 
-// How long, once the connection is over, the sender may take to finish the send it is in and the close frame before
-// the watcher cancels the handle. A send to a peer that stopped reading may never end on its own: no send timeout of
-// the WebSocket handle's is documented. The libcurl worker drops a part-sent message at once; this lets a send that
-// is moving finish, and keeps the worker's end well inside the exit's wait (native_plugins.cpp).
-constexpr std::chrono::milliseconds kSenderGrace{1000};
+// Give the peer time to acknowledge the close before cancelling the handle. A send to a peer that stopped reading
+// may never end on its own: no send timeout of the WebSocket handle's is documented.
+constexpr std::chrono::milliseconds kCloseGrace{1000};
+// Bound the outgoing fragments. With larger frames we observed an automatic pong interrupt a frame in
+// the middle of its payload on Windows.
+constexpr std::size_t kSendFragmentSize = 8 * 1024;
 
-// Hands the queued messages to WinHTTP, one at a time (its synchronous send blocks), until the connection is over.
-// Then the close frame (1000 when the caller closed it, else the reply the reader set), and cancel(), which ends the
-// reader's blocking receive. `done` (under Shared::mutex) tells the watcher it got this far.
+// Fragment large messages so WinHTTP can send control frames between fragments of a blocking upload.
+// `done` (under Shared::mutex) tells the watcher that the sender has finished.
 void send_loop(WebSocket::Shared& s, WsHandle& ws, bool& done) {
     for (;;) {
         std::vector<std::byte> msg;
@@ -498,19 +497,32 @@ void send_loop(WebSocket::Shared& s, WsHandle& ws, bool& done) {
             s.out.pop_front();
         }
         DWORD e = NO_ERROR;
-        const bool made = ws.call(
-            [&](HINTERNET h) {
-                return WinHttpWebSocketSend(h, WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
-                                            msg.empty() ? nullptr : msg.data(), static_cast<DWORD>(msg.size()));
-            },
-            &e);
+        std::size_t offset = 0;
+        do {
+            const auto length = std::min(kSendFragmentSize, msg.size() - offset);
+            const auto type = offset + length == msg.size() ? WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE
+                                                           : WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE;
+            if (!ws.call(
+                    [&](HINTERNET h) {
+                        return WinHttpWebSocketSend(h, type, msg.empty() ? nullptr : msg.data() + offset,
+                                                    static_cast<DWORD>(length));
+                    },
+                    &e) ||
+                e != NO_ERROR)
+                break;
+            offset += length;
+            if (offset < msg.size()) {
+                std::lock_guard l(s.mutex);
+                if (s.over()) break;
+            }
+        } while (offset < msg.size());
         std::lock_guard l(s.mutex);
         s.out_bytes -= std::min(s.out_bytes, msg.size());
-        if (!made) break;
         if (e != NO_ERROR) {
             s.fail(win_error("sending", e));
             break;
         }
+        if (s.over()) break;
     }
     USHORT code = 0;
     {
@@ -518,10 +530,12 @@ void send_loop(WebSocket::Shared& s, WsHandle& ws, bool& done) {
         if (s.stop) code = static_cast<USHORT>(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS);
     }
     if (!code) code = ws.reply();
-    // Sends the close frame and returns; the peer's answer is not waited for.
-    DWORD ignored = NO_ERROR;
-    if (code) ws.call([&](HINTERNET h) { return WinHttpWebSocketShutdown(h, code, nullptr, 0); }, &ignored);
-    ws.cancel();
+    // Shutdown sends the close frame without consuming the peer's reply. Leave the reader alive to collect that
+    // reply, or let the watcher cancel it if the peer stays silent.
+    DWORD e = NO_ERROR;
+    if (!code || !ws.call([&](HINTERNET h) { return WinHttpWebSocketShutdown(h, code, nullptr, 0); }, &e) ||
+        e != NO_ERROR)
+        ws.cancel();
     {
         std::lock_guard l(s.mutex);
         done = true;
@@ -529,13 +543,11 @@ void send_loop(WebSocket::Shared& s, WsHandle& ws, bool& done) {
     s.cv.notify_all();
 }
 
-// The one thread not inside a WinHTTP call when the connection ends while the sender is stuck in a send (the caller
-// closed it, the peer's close came, a send overflowed): it gives the sender kSenderGrace, then cancels the handle,
-// which ends both threads' calls where closing the handle does (docs/unknowns.md).
-void watch(WebSocket::Shared& s, WsHandle& ws, const bool& sender_done) {
+// Cancel the handle if the sender or reader is still in WinHTTP after the close grace period (docs/unknowns.md).
+void watch(WebSocket::Shared& s, WsHandle& ws, const bool& sender_done, const bool& reader_done) {
     std::unique_lock l(s.mutex);
     s.cv.wait(l, [&] { return s.over(); });
-    if (s.cv.wait_for(l, kSenderGrace, [&] { return sender_done; })) return;
+    if (s.cv.wait_for(l, kCloseGrace, [&] { return sender_done && reader_done; })) return;
     l.unlock();
     ws.cancel();
 }
@@ -641,11 +653,11 @@ void run_worker(WebSocket::Shared& s) {
         if (s.state == WebSocket::State::Connecting && !s.stop) s.state = WebSocket::State::Open;
     }
 
-    bool sender_done = false; // under s.mutex
+    bool sender_done = false, reader_done = false; // under s.mutex
     std::thread sender, watcher;
     try {
         sender = std::thread([&s, &ws, &sender_done] { send_loop(s, ws, sender_done); });
-        watcher = std::thread([&s, &ws, &sender_done] { watch(s, ws, sender_done); });
+        watcher = std::thread([&s, &ws, &sender_done, &reader_done] { watch(s, ws, sender_done, reader_done); });
     } catch (const std::system_error&) {
         fail("could not start the connection's thread");
         if (sender.joinable()) {
@@ -660,10 +672,10 @@ void run_worker(WebSocket::Shared& s) {
         std::size_t room = 0;
         {
             std::unique_lock l(s.mutex);
-            // Backpressure: no receive while the caller has not made room.
+            // Apply backpressure until the caller closes. Then receive the peer's close even if the queue is full.
             s.cv.wait(l, [&] { return s.over() || s.room() > 0; });
-            if (s.over()) break;
-            room = std::min(buf.size(), s.room());
+            if (s.state == WebSocket::State::Closed) break;
+            room = s.stop ? buf.size() : std::min(buf.size(), s.room());
         }
         DWORD got = 0, e = NO_ERROR;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE type{};
@@ -680,7 +692,7 @@ void run_worker(WebSocket::Shared& s) {
         if (type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE ||
             type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE) {
             std::lock_guard l(s.mutex);
-            s.append(buf.data(), got);
+            if (!s.over()) s.append(buf.data(), got);
         } else if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
             // Asked outside Shared::mutex, as every WinHTTP call.
             USHORT code = 1005; // none given (RFC 6455 7.4.1)
@@ -703,6 +715,10 @@ void run_worker(WebSocket::Shared& s) {
             fail(std::string(kTextRefused));
             break;
         }
+    }
+    {
+        std::lock_guard l(s.mutex);
+        reader_done = true;
     }
     s.cv.notify_all();
     sender.join();

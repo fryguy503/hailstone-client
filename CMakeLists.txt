@@ -908,9 +908,9 @@ option(HAILSTONE_ALLOW_IN_EQ_FOLDER "Allow Hailstone's folder to be a subfolder 
 set_property(SOURCE src/core/asset_folder_choice.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_ALLOW_IN_EQ_FOLDER=$<BOOL:${HAILSTONE_ALLOW_IN_EQ_FOLDER}>)
 # The plugins' WebSocket connections on Windows (platform/websocket.cpp's WinHTTP back end). Built with MSVC and
-# clang-cl and its tests run under Wine, but not yet run on Windows itself (docs/unknowns.md). Off, ws_open returns 0
+# clang-cl, tested on Windows and under Wine (docs/unknowns.md). Off, ws_open returns 0
 # on Windows: a way out if it misbehaves there. Compiled either way.
-option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end; not yet run on Windows itself)" ON)
+option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end)" ON)
 set_property(SOURCE src/platform/websocket.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_WINHTTP_WEBSOCKET=$<BOOL:${HAILSTONE_WINHTTP_WEBSOCKET}>)
 set(HAILSTONE_UPDATE_KEY_DEFAULT "")

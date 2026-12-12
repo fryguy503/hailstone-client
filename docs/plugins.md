@@ -2127,8 +2127,8 @@ with the system's certificates. The client ships no TLS library for it. Added la
   half sent (a ping never cuts into one); pongs are ignored. So one large message delays the answer for as long as it
   takes to send: 16 MiB over a 1 Mbit/s uplink is two minutes, longer than many servers wait for a pong. Cut a long
   upload into smaller messages. A ping is read only while there is room to read
-  (below). On Windows WinHTTP answers pings itself; whether with the payload, and how its answer fits around a
-  message being sent, is not documented and not yet checked there (docs/unknowns.md).
+  (below). On Windows WinHTTP answers pings itself. Outgoing messages use fragments of at most 8 KiB so
+  that it can send a pong between fragments. One plugin send still delivers one binary message.
 - **Holding back.** At most 4 MiB that arrived and the plugin has not read waits per connection. Then the client stops
   reading from the network until `ws_recv` makes room, so a server that sends faster than the plugin reads is held
   back by TCP itself; nothing is dropped.
@@ -2137,16 +2137,15 @@ with the system's certificates. The client ships no TLS library for it. Added la
   system's libcurl, once, unless the updater or the add-on manager already did. Closing never waits, and the
   connection ends at once, also while it connects, except during a name lookup when the system's libcurl was built
   with a blocking resolver, and on Windows: there a close while connecting takes effect when the WinHTTP call it
-  lands in times out (the handshake's bounds above), and a message still being sent gets 1 s to finish before the
-  connection is cut (if WinHTTP ends the call when its handle is closed; docs/unknowns.md). `ws_close` returns at
+  lands in times out (the handshake's bounds above), and an open connection gets 1 s for the close exchange. An
+  unfinished upload can stop between fragments. After that second the worker cancels any remaining call (if WinHTTP ends the call when its handle is closed; docs/unknowns.md). `ws_close` returns at
   once all the same, and the handle is free. At exit the client waits at most 1.5 s for connections still ending,
   and leaves the rest behind.
 - **Where it is unavailable.** On Linux and macOS the system's libcurl must be 8.14.0 or later and list `ws` and
   `wss` among its protocols (`curl --version`): 8.11 corrupts a large message under load, and 8.14.0 is the first
   that lets the client answer pings itself. Without it `ws_open` returns 0 and the log says why. macOS's own libcurl
-  is older than that today. On Windows the connections use WinHTTP's WebSocket calls (Windows 8 and later). That
-  back end is built with MSVC and clang-cl and its tests run under Wine, but it has not yet run on Windows itself
-  (docs/unknowns.md lists what such a run must show). A build with the CMake option
+  is older than that today. On Windows the connections use WinHTTP's WebSocket calls (Windows 8 and later). The
+  loopback tests run on Windows and under Wine (docs/unknowns.md lists the remaining checks). A build with the CMake option
   `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off; `ws_open` then returns 0 on Windows.
 - **Rules.** As for TCP: `net` reaches any address, the server's `hailstone.cfg` grants it to the player's plugins only
   when it says so, and when the plugin loses `net` its connections close and later `ws_*` calls see -1.
