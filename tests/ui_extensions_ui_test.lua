@@ -133,6 +133,11 @@ local function rig(pack)
     local last=assert(themeSource:find("-- An item slot",first,true))
     assert(load("local T,C=".."...\n"..themeSource:sub(first,last-1),"theme-buttons","t",_G))(T,color)
     T.px=function(x)return x end;T.font=nop;T.outline=nop;T.focusRing=nop
+    local button=T.button
+    T.button=function(id,label,...)
+      if S.top and id:sub(1,5)=="##top" then S.top[label]=id end
+      return button(id,label,...)
+    end
     W=realDofile(CLIENT_ROOT.."/ui/gamepad/lib/window.lua")
     W.begin=function()return true end;W.area=function()return 0,0,900,700,900 end
     W.finish=function()return S.pad.b or false end
@@ -145,6 +150,15 @@ local function rig(pack)
     K={new=function()return {}end,draw=nop,open=function()error("No keyboard was requested")end}
   else
     W={Text=windows.Text,ButtonRow=nop,Tabs=function()return 0 end,Heading=nop,List=nop,Edit=nop,Button=nop,Stml=nop}
+    W.ButtonRow=function(win,items)
+      if not S.top then return end
+      for _,b in ipairs(items)do
+        if windows.ChildShown(win,b[1]) then
+          S.top[b[2]]=b[1]
+          if b[1]==S.click and windows.ChildState(win,b[1]) then windows.ClickChild(win,b[1]) end
+        end
+      end
+    end
   end
   S.helper=dofile("lib/extensions.lua")
   realDofile(CLIENT_ROOT.."/ui/"..pack.."/raid.lua")
@@ -162,6 +176,28 @@ local function rig(pack)
     eq(#S.disabled,0);eq(#S.ids,0);eq(#S.styles,0)
   end
   return S
+end
+-- The roster invitation buttons can form a raid without a target. The
+-- native controls stay in charge of whether either roster is available.
+for _,pack in ipairs({"modern","gamepad"})do
+  local S=rig(pack)
+  S.rows.RAID_PlayerList,S.rows.RAID_NotInGroupPlayerList={},{}
+  S.present,S.selected,S.top=false,-1,{}
+  local buttons={["Invite Expedition"]="RAID_InviteExpedButton",["Invite Task"]="RAID_InviteTaskButton"}
+  local windows=hs.UI.windows
+  local enabled,clicked
+  windows.ChildShown=function(_,id)return id=="RAID_InviteButton" or id==buttons["Invite Expedition"] or id==buttons["Invite Task"]end
+  windows.ChildState=function(_,id)return id==enabled end
+  windows.ClickChild=function(win,id)eq(win,"RaidWindow");clicked=id end
+  S.draw()
+  check(S.top.Invite,"ordinary invite still visible")
+  for label,id in pairs(buttons)do
+    check(S.top[label],pack.." missing "..label)
+    enabled,clicked=nil,nil
+    S.draw({},S.top[label]);eq(clicked,nil)
+    enabled=id
+    S.draw({},S.top[label]);eq(clicked,id)
+  end
 end
 -- The shared native-button layout wraps at the actual child width, without
 -- cropping labels or changing the item's ID as line breaks change.
