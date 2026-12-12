@@ -209,7 +209,9 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         // Dropped items: the equipment archives' IT<n> models. Other names: CDisplay::CreateActor's one actor
         // definition table also holds the GlobalLoad archives' other actors (global_obj.s3d's POKTELE500).
         std::uint32_t n = item_number(base);
-        if (auto item = n ? items_->item_mesh(n) : items_->actor_mesh(base)) {
+        const auto held = n ? items_->item_mesh(n) : nullptr;
+        const auto actor = n ? std::nullopt : items_->actor_mesh(base);
+        if (const auto* item = actor ? &*actor : held.get()) {
             owned = to_mesh(item->mesh);
             owned->front_ccw = item->eqg; // EQG triangles wind the other way
             mesh = &*owned;
@@ -217,7 +219,10 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
             prt_emitters = item->emitters;
             node_emitters = item->mesh.emitters;
             auto lib = items_;
-            read = [lib](std::string_view file) { return lib->read_file(file); };
+            const auto source = owned->materials.empty() ? nullptr : owned->materials.front().item_archive;
+            read = [lib, source](std::string_view file) {
+                return lib->read_file(file, source ? *source : std::string_view{});
+            };
         }
     }
     if (!mesh) {

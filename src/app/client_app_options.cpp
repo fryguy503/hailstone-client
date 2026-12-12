@@ -198,6 +198,8 @@ void ClientApp::apply_hero_forge_filter() {
     if (!actor_library_) return;
     if (config_.get_int("display.hero_forge_filter", -1) < 0) return; // never set here: the library's stands
     actor_library_->set_new_armor_filter(hero_forge_filter());
+    // The reply and the player's raw appearance stay the same when the filter changes.
+    for (auto& slot : previews_) slot.serial = 0xffffffffu;
 }
 
 void ClientApp::apply_video_options() {

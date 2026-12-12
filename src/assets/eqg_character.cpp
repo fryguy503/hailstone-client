@@ -943,7 +943,13 @@ std::shared_ptr<const CharacterModel> EqgCharacterStore::model(std::string_view 
     return result;
 }
 
-std::optional<std::vector<std::byte>> EqgCharacterStore::read_file(std::string_view name) {
+std::optional<std::vector<std::byte>> EqgCharacterStore::read_file(std::string_view name, std::string_view item_archive) {
+    // Only an already opened item archive. Other members can come from shared sources as before.
+    if (!item_archive.empty()) {
+        auto owner = archives_.find(std::string(item_archive));
+        if (owner != archives_.end() && owner->second)
+            if (auto data = owner->second->read(lower(name))) return data;
+    }
     open_texture_owner(name);
     auto it = files_.find(lower(name));
     if (it == files_.end()) return std::nullopt;
@@ -973,13 +979,30 @@ std::shared_ptr<const eqg_character::MeshFile> EqgCharacterStore::part_mesh(std:
     if (auto it = parts_.find(name); it != parts_.end()) return it->second;
     std::shared_ptr<const eqg_character::MeshFile> result;
     try {
-        std::optional<std::vector<std::byte>> data = read_file(lower(name) + ".mod");
-        if (!data)
-            if (auto src = mesh_source(name)) {
-                auto a = archive(src->archive);
-                if (a) data = a->read(src->member);
+        std::optional<std::vector<std::byte>> data;
+        std::string owner;
+        auto from_source = [&](const Source& src) {
+            if (auto a = archive(src.archive)) {
+                data = a->read(src.member);
+                if (data) owner = src.archive;
             }
-        if (data) result = std::make_shared<const eqg_character::MeshFile>(eqg_character::parse_mesh(*data, name));
+        };
+        // A previously opened archive may carry an unrelated copy of a numbered item.
+        const bool item = name.size() > 2 && name.starts_with("IT") &&
+                          name.find_first_not_of("0123456789", 2) == std::string::npos;
+        if (item)
+            if (auto it = meshes_.find(name); it != meshes_.end()) from_source(it->second);
+        if (!data) {
+            const auto file = lower(name) + ".mod";
+            data = read_file(file);
+            if (data) owner = files_.at(file);
+            else if (auto src = mesh_source(name)) from_source(*src);
+        }
+        if (data) {
+            auto mesh = std::make_shared<eqg_character::MeshFile>(eqg_character::parse_mesh(*data, name));
+            if (item) mesh->archive = std::make_shared<const std::string>(std::move(owner));
+            result = std::move(mesh);
+        }
     } catch (const std::exception& e) {
         log::debug("EQG part {}: {}", name, e.what());
     }

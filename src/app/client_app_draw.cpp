@@ -474,7 +474,8 @@ void ClientApp::sync_item_preview(PreviewSlot& slot, const net::GameConnection::
         }
         const net::Item* primary = conn_->inventory().at(net::ItemSlot::possessions(net::kSlotPrimary));
         const net::Item* secondary = conn_->inventory().at(net::ItemSlot::possessions(net::kSlotSecondary));
-        game::Appearance look = game::preview_appearance(me->appearance, *ip->item, primary, secondary);
+        const auto look = game::drawn_item_preview(me->appearance, me->race, hero_forge_filter(), *ip->item,
+                                                  primary, secondary);
         auto mesh = slot.view->library().dress(*choice.model, look);
         slot.view->set_subject(choice.model, mesh, me->heights.model_scale, 0.0f);
     } else {

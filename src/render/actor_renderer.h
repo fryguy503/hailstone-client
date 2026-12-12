@@ -549,6 +549,7 @@ private:
         TextureUse use = TextureUse::Color;
         std::optional<assets::TextureMap> map;
         bool environment = false; // a DDS cube converted to an octahedral 2D texture
+        std::shared_ptr<const std::string> item_archive{};
         std::string key() const; // texture_slots_'s
     };
     // A texture read for the GPU: the image as it goes up as `use` (a colour texture's mips built already), or

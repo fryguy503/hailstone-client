@@ -127,6 +127,45 @@ TEST_CASE("item preview: what shows, and on whom") {
     CHECK(item_model_number("xyz") == 0);
 }
 
+TEST_CASE("item preview: shown and retained hands resolve their own enabled ornaments") {
+    net::Item primary = item(1u << 13, "IT10"), secondary = item(1u << 14, "IT20");
+    primary.ornament_main = "IT110";
+    secondary.ornament_main = "IT120";
+    secondary.ornament_off = "IT121";
+    auto look = preview_appearance({}, primary, nullptr, &secondary);
+    CHECK(look.material[kSlotPrimary] == 110);
+    CHECK(look.material[kSlotSecondary] == 121);
+    secondary.ornament_off.clear();
+    look = preview_appearance({}, secondary, &primary, nullptr);
+    CHECK(look.material[kSlotPrimary] == 110);
+    CHECK(look.material[kSlotSecondary] == 120);
+    secondary.aug_sockets[0] = {21, 1, 0};
+    auto& ornament = secondary.contents.emplace_back();
+    ornament.index = 0;
+    ornament.item.equip_slots = secondary.equip_slots;
+    ornament.item.aug_texture_disabled = true;
+    look = preview_appearance({}, secondary, &primary, nullptr);
+    CHECK(look.material[kSlotSecondary] == 20);
+    primary.item_type = 4;
+    CHECK(preview_appearance({}, secondary, &primary, nullptr).material[kSlotPrimary] == 0);
+    CHECK(preview_appearance({}, primary, nullptr, &secondary).material[kSlotSecondary] == 0);
+}
+
+TEST_CASE("item preview: player filter and race tint rules apply to the newly shown armor") {
+    Appearance me;
+    me.new_armor_bits = new_armor_bits(0, true, false, false);
+    auto chest = item(1u << 17, "IT63");
+    chest.color = 0xff112233;
+    chest.heros_forge_model = 15;
+    auto look = drawn_item_preview(me, 1, 1, chest, nullptr, nullptr);
+    CHECK(look.tint[kSlotChest] == chest.color);
+    CHECK(look.new_armor_bits == kNewArmorAllBits);
+    look = drawn_item_preview(me, 68, 0, chest, nullptr, nullptr);
+    CHECK(look.tint[kSlotChest] == 0);
+    CHECK(look.new_armor_bits == 0);
+    CHECK(me.tint[kSlotChest] == 0);
+}
+
 TEST_CASE("item preview: the player's copy wearing it (0x5769a0)") {
     Appearance me;
     me.material[kSlotPrimary] = 10;

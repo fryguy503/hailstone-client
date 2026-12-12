@@ -1255,14 +1255,15 @@ const CharacterLibrary::TrackLoc* CharacterLibrary::track(const std::string& nam
     return tracks().find(name);
 }
 
-std::optional<std::vector<std::byte>> CharacterLibrary::read_file(std::string_view name) const {
+std::optional<std::vector<std::byte>> CharacterLibrary::read_file(std::string_view name,
+                                                                std::string_view item_archive) const {
     Lock lock(*mutex_);
     const std::size_t* index = files().find(lower(name));
     // An extension item model's texture (.blp): where it came from, for the log (--verbose).
     const bool item_texture = lower(name).ends_with(".blp");
     if (!index) {
         if (eqg_)
-            if (auto data = eqg_->read_file(name)) {
+            if (auto data = eqg_->read_file(name, item_archive)) {
                 if (item_texture) log::debug("character file {}: from the EQG models", name);
                 return data;
             }

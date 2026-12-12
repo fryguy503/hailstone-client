@@ -519,6 +519,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Passable ladders** (Cabilis's LADDERCB101, every polygon passable). Clickable from the top as in the original; climbed by walking or swimming into them by Hailstone's own rule, switched by `hailstone.cfg` `[movement] passable_ladders`. Seen live 2026-11-18.
 - [x] **Solid ladders** (Hailstone's own, switched by `hailstone.cfg` `[movement] solid_ladders`). The movement meets a ladder as one slab, so every race climbs the rung ladders small races fell through. Seen live 2026-11-18.
 - [x] Complete five-word armor records across spawn/wear/save/preview paths, Hero's Forge category and membership filters, Drakkin illusion feature updates.
+- [x] Resolve ornaments on both preview hands and preserve each EQG item's archive when sharing geometry and binding textures.
+- [ ] Verify missing item points, models without materials and the selection of alternate actor emitter indices against matching game data (see unknowns.md).
 - [x] **Modern Hero's Forge aliases resolved in an armor-only cache**, carrying their native surface maps and layer parameters into modern actor lighting.
 - [x] **Hero's Forge body visibility** keeps Luclin neck skin when a Forge chest hides the torso and keeps base body meshes when the replacement armor fails to load.
 - [ ] **Compare modern Hero's Forge fits against the original client** across races/genders, animations, previews and illusion/equipment transitions.

@@ -153,7 +153,14 @@ struct Material {
     // An additive one whose texels' alpha (and its animation's) scales what it adds (an M2's blend 4); else added
     // whole.
     bool additive_by_alpha = false;
+    // An EQG item's own archive wins over other equipment packs with the same texture name.
+    std::shared_ptr<const std::string> item_archive{};
 };
+
+// Only the cache key is qualified. Texture packs and decoders still see the authored member name.
+inline std::string texture_identity(const std::string& name, const std::shared_ptr<const std::string>& archive) {
+    return archive ? *archive + ":" + name : name;
+}
 
 struct Vertex {
     glm::vec3 position{0.0f};

@@ -2404,7 +2404,10 @@ bazaar's and barter's Preview buttons send OP_ItemPreviewRequest (id and ornamen
 The item shows on a copy of the player in its first visible worn slot (head, arms, wrist 10, range, hands, primary,
 secondary, chest, legs, feet): weapons held, the other hand kept unless a two-hander is involved; range in the left
 hand; armour by material and tint. Otherwise alone, unless its IDFile is IT63 / IT64 ("No item preview available.").
-Hailstone uses its own orbit camera.
+Both the previewed item and the other hand use their enabled ornament models. The secondary hand uses its own
+ornament model when present, otherwise the primary ornament. A disabled ornament leaves the item's original model.
+The copy follows the same racial tint rules and Hero's Forge display filter as the player in the world. Hailstone
+uses its own orbit camera.
 
 #### Evolving items: Final Result
 

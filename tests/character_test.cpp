@@ -1201,6 +1201,82 @@ TEST_CASE("real IVM from the game folder loads with no body mesh and dresses IT1
     CHECK(glm::length(glm::max(glm::abs(lo), glm::abs(hi))) > 0.0f);
 }
 
+TEST_CASE("held EQG items resolve colliding files in the owning archive in either order and after zoning") {
+    test::ScratchDir dir("item_owners");
+    std::filesystem::create_directories(dir.path() / "Resources");
+    std::ofstream(dir.path() / "Resources" / "OnDemandResources.txt")
+        << "first.eqg^IT1.MOD^IT1_ACTORDEF^EQGM\nsecond.eqg^IT2.MOD^IT2_ACTORDEF^EQGM\n"
+           "second.eqg^IT3.MOD^IT3_ACTORDEF^EQGM\n";
+    ByteWriter prt;
+    prt.fixed_string("PTCL", 4);
+    prt.le<std::uint32_t>(1);
+    prt.le<std::uint32_t>(1);
+    prt.le<std::uint32_t>(14);
+    prt.fixed_string("POINT7", 64);
+    for (int i = 0; i < 6; ++i) prt.le<std::uint32_t>(0);
+    const std::vector<std::byte> first{std::byte{1}}, second{std::byte{2}};
+    using test::pfs_fixtures::make_pfs;
+    write_armor_fixture(dir.path() / "first.eqg", make_pfs({
+        {"it1.mod", armor_fixture_mesh(10.0f)}, {"base_e.dds", first}, {"base_c.dds", first},
+        {"base_n.dds", first}, {"it1.prt", prt.take()}}));
+    write_armor_fixture(dir.path() / "second.eqg", make_pfs({
+        {"it2.mod", armor_fixture_mesh(20.0f)}, {"it1.mod", armor_fixture_mesh(30.0f)}, {"base_e.dds", second}}));
+    for (bool reversed : {false, true}) {
+        CAPTURE(reversed);
+        auto store = std::make_shared<EqgCharacterStore>(GameDir(dir.path()));
+        auto cache = std::make_shared<SharedCharacterCache>();
+        CharacterLibrary lib;
+        lib.set_eqg_store(store);
+        lib.set_shared_cache(cache);
+        CHECK(lib.has_item(1));
+        CHECK_FALSE(lib.has_item(4));
+        REQUIRE(lib.item_mesh(reversed ? 2 : 1));
+        if (reversed) {
+            const auto missing = lib.inspect_item(2, 14);
+            CHECK(missing.missing_diffuse == 1);
+            CHECK(missing.missing_maps == 1);
+        }
+        auto a = lib.item_mesh(1);
+        auto b = lib.item_mesh(2);
+        REQUIRE(a);
+        REQUIRE(b);
+        REQUIRE_FALSE(a->mesh.vertices.empty());
+        CHECK(a->mesh.vertices.front().position.x == 10.0f);
+        REQUIRE_FALSE(a->mesh.materials.empty());
+        REQUIRE_FALSE(b->mesh.materials.empty());
+        const auto& ma = a->mesh.materials.front();
+        const auto& mb = b->mesh.materials.front();
+        REQUIRE(ma.item_archive);
+        REQUIRE(mb.item_archive);
+        REQUIRE_FALSE(ma.effect.textures.empty());
+        const auto& map = ma.effect.textures.front();
+        CHECK(texture_identity(map, ma.item_archive) != texture_identity(map, mb.item_archive));
+        CHECK(lib.read_file(map, *ma.item_archive) == first);
+        CHECK(lib.read_file(map, *mb.item_archive) == second);
+        CHECK(lib.read_file("base_n.dds", *mb.item_archive) == first); // shared fallback
+        const auto report = lib.inspect_item(1, 14);
+        CHECK(report.known);
+        CHECK(report.source == "first.eqg");
+        CHECK(report.triangles == 2);
+        CHECK(report.missing_maps == 0);
+        CHECK(report.missing_diffuse == 0);
+        CHECK(report.invalid_emitters == 1);
+        CHECK(report.missing_points == 1);
+        CHECK(lib.inspect_item(1, 15).invalid_emitters == 0);
+        CHECK(lib.inspect_item(3, 14).known);
+        CHECK(lib.inspect_item(3, 14).triangles == 0);
+        CHECK_FALSE(lib.inspect_item(4, 14).known);
+        cache->next_zone();
+        store->next_zone();
+        CharacterLibrary next;
+        next.set_eqg_store(store);
+        next.set_shared_cache(cache);
+        CHECK(next.item_mesh(1) == a);
+        CHECK(next.read_file(map, *ma.item_archive) == first);
+        CHECK(next.read_file(map, *mb.item_archive) == second);
+    }
+}
+
 TEST_CASE("held EQG items keep native surface maps without taking armor aliases") {
     test::ScratchDir dir("held_surface");
     armor_fixture_folder(dir.path());

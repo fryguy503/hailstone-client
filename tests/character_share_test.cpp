@@ -225,7 +225,12 @@ TEST_CASE("shared character cache: another texture pack builds the item models a
     const auto fresh = b.item_mesh(5);
     REQUIRE(fresh);
     CHECK(fresh->mesh.indices.size() == 3);
-    CHECK(a.item_mesh(5)); // the library of before drops its own copy too
+    CHECK(b.item_mesh(5) == fresh);
+    CHECK(a.item_mesh(5) == fresh); // the library of before drops its stale entry too
+    CHECK(b.cache_memory().items == 1);
+    texture_overrides().set_folder(folder);
+    CHECK(b.item_mesh(5) != fresh);
+    CHECK(fresh->mesh.indices.size() == 3); // an outstanding user keeps its mesh
 
     pack_item::on = false;
     truncate_item_model_sources_for_tests(before);
@@ -241,7 +246,7 @@ TEST_CASE("shared character cache: next_zone keeps what was handed out since the
     cache.dresses.emplace(std::pair{model.get(), std::string("key")},
                           SharedCharacterCache::Entry<std::shared_ptr<const CharacterMesh>>{mesh, names, 1});
     cache.owners[mesh.get()] = {names, model.get()};
-    cache.items.emplace(7, SharedCharacterCache::Entry<std::optional<CharacterLibrary::ItemMesh>>{std::nullopt, names, 1});
+    cache.items.emplace(7, SharedCharacterCache::Entry<CharacterLibrary::ItemPtr>{nullptr, names, 1});
 
     cache.next_zone(); // all used in generation 1: kept
     CHECK(cache.generation() == 2);

@@ -13,8 +13,6 @@ namespace {
 
 bool two_handed(const net::Item& i) { return i.item_type == 1 || i.item_type == 4 || i.item_type == 35; }
 
-std::uint32_t held_model(const net::Item* i) { return i ? item_model_number(i->id_file) : 0; }
-
 } // namespace
 
 bool worn_in_visible_slot(const net::Item& item) {
@@ -58,7 +56,8 @@ Appearance preview_appearance(Appearance a, const net::Item& item, const net::It
     for (int s = 2; s <= 19 && material < 0; ++s)
         if (slots & (1u << s)) material = preview_material_slot(s);
     auto held = [&](int slot, const net::Item* shown) {
-        apply_wear_change(a, static_cast<std::uint8_t>(slot), held_model(shown), shown ? shown->heros_forge_model : 0,
+        const auto model = shown ? worn_look(*shown, slot).material : 0u;
+        apply_wear_change(a, static_cast<std::uint8_t>(slot), model, shown ? shown->heros_forge_model : 0,
                           shown ? shown->color : 0, shown ? shown->material_unknown1 : 0,
                           shown ? shown->elite_material : 0, shown ? shown->material_unknown2 : 0);
     };
@@ -77,6 +76,13 @@ Appearance preview_appearance(Appearance a, const net::Item& item, const net::It
         held(kSlotSecondary, &item);
     }
     return a;
+}
+
+Appearance drawn_item_preview(const Appearance& player, std::uint32_t race, std::uint32_t filter,
+                              const net::Item& item, const net::Item* primary, const net::Item* secondary) {
+    auto look = drawn_appearance(preview_appearance(player, item, primary, secondary), race);
+    resolve_new_armor_filter(look, filter);
+    return look;
 }
 
 } // namespace hailstone::game

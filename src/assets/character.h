@@ -826,7 +826,7 @@ public:
 
     // A texture or other file from the archives (name matched case-insensitively),
     // then from the EQG archives opened for EQG models.
-    std::optional<std::vector<std::byte>> read_file(std::string_view name) const;
+    std::optional<std::vector<std::byte>> read_file(std::string_view name, std::string_view item_archive = {}) const;
     bool has_file(std::string_view name) const;
 
     // EQG models (<code>.eqg, Resources/OnDemandResources.txt) for codes
@@ -876,19 +876,20 @@ public:
     // A material's texture as the renderer uploads it: a "layers:" key (layered_texture), else the file decoded
     // (palette index 0 transparent when `masked`), BMP rows flipped to match the UVs. On failure nullopt, with the
     // reason in `error` (which file was not found or could not be decoded).
-    std::optional<Image> texture(std::string_view name, bool masked, std::string* error = nullptr) const;
+    std::optional<Image> texture(std::string_view name, bool masked, std::string* error = nullptr,
+                                 std::string_view item_archive = {}) const;
     // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), rows as
     // texture()'s; nullopt when there is none (always for a "layers:" key).
-    std::optional<Image> texture_map(std::string_view name, TextureMap map) const;
+    std::optional<Image> texture_map(std::string_view name, TextureMap map, std::string_view item_archive = {}) const;
     // The codes the EQG store can build (Resources/OnDemandResources.txt), for tools.
     std::vector<std::string> eqg_model_codes() const;
     // The layer files of a Luclin or armour-archive material ("HUMCH0101_MDF"), or empty.
     std::vector<std::string> luclin_layers(std::string_view material) const;
 
-    // Whether IT<number> exists as an item model.
+    // Whether a source knows IT<number>. A known source can still have no drawable geometry.
     bool has_item(std::uint32_t number) const;
     // An item model's geometry in its own space (the grip point at the
-    // origin), or nullopt: a WLD actor IT<n> of the equipment archives, else
+    // origin), or nullptr: a WLD actor IT<n> of the equipment archives, else
     // an EQG one (OnDemandResources EQGM, e.g. arxmentisweapons.eqg's
     // IT12753) with its points and actor emitters. `eqg`: its triangles wind
     // the EQG way.
@@ -900,7 +901,16 @@ public:
         std::vector<ItemGlow> glows; // an extension's (extra_item_glows), in the item's own space
         std::shared_ptr<const ItemBones> bones; // an extension's moving parts (ExtraItemModel::bones), when held
     };
-    std::optional<ItemMesh> item_mesh(std::uint32_t number) const;
+    using ItemPtr = std::shared_ptr<const ItemMesh>;
+    ItemPtr item_mesh(std::uint32_t number) const;
+    // Model viewer only. Count source data separately from usable triangles and optional effects.
+    struct ItemReport {
+        std::string source;
+        bool known = false;
+        std::size_t materials = 0, triangles = 0;
+        std::size_t missing_diffuse = 0, missing_maps = 0, missing_points = 0, invalid_emitters = 0;
+    };
+    ItemReport inspect_item(std::uint32_t number, std::size_t definitions) const;
     // Any WLD actor "<code>_ACTORDEF" of these archives as a static mesh, as item_mesh builds IT<n>, or nullopt
     // (not cached: WorldObjects keeps its models).
     // The original keeps one actor definition table, so CDisplay::CreateActor finds a door's model in the
@@ -956,7 +966,7 @@ private:
     static constexpr std::size_t kDressSweep = 512;
     mutable std::size_t dress_sweep_at_ = kDressSweep;
     void remember_dress(std::string key, Cached<std::shared_ptr<const CharacterMesh>> entry) const;
-    mutable std::unordered_map<std::uint32_t, Cached<std::optional<ItemMesh>>> item_cache_;
+    mutable std::unordered_map<std::uint32_t, Cached<ItemPtr>> item_cache_;
     // The texture pack (TextureOverrides::generation) the item models and the dresses holding them were built under.
     // An extension may give an item another model by the pack (the m2 extension's eq_item_model_overrides.txt), so
     // another pack drops them here and in the shared cache (check_item_pack, at each dress, item and share lookup).
@@ -1015,7 +1025,7 @@ public:
 
     std::unordered_map<std::string, Entry<std::shared_ptr<const CharacterModel>>> models; // by code
     std::map<std::pair<const CharacterModel*, std::string>, Entry<std::shared_ptr<const CharacterMesh>>> dresses;
-    std::unordered_map<std::uint32_t, Entry<std::optional<CharacterLibrary::ItemMesh>>> items;
+    std::unordered_map<std::uint32_t, Entry<CharacterLibrary::ItemPtr>> items;
     std::unordered_map<const void*, Owner> owners; // the models and dressed meshes above, by address
 
 private:

@@ -737,6 +737,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     renderer fades no actor yet, so it is 1 in play.
   - An actor's own emitters (CActor::vf126 @0x1003a950, the DLL's own caller of the creator) take the moddat.ini
     PESFactor of the point's actor.
+  - Some equipment files name absent points or emitter definitions outside the installed actor table. The
+    client skips these effects. Whether the alternate index applies requires a matching file set and an
+    observed selection by the original client. The model viewer reports these separately from items without
+    drawable materials. Confirm whether the latter are intentional placeholders before substituting geometry.
   - Floor flag: an entry with the floor flag (.prt +0x5c) is made on the floor below its point (a sweep down, + 0.05)
     with the actor's matrix and no point, so it does not follow the actor. What makes it again as the actor moves was
     not traced, so the client keeps it on its point.

@@ -456,21 +456,28 @@ std::optional<std::uint32_t> ActorRenderer::add_texture(UploadBatch& upload, con
 }
 
 std::string ActorRenderer::TextureRef::key() const {
-    if (map) return name + (*map == assets::TextureMap::Normal ? "#n" : "#r");
-    if (environment) return name + "#env";
-    if (use == TextureUse::Data) return name + "#data";
-    return name + (masked ? "#m" : "") + (use == TextureUse::OpaqueColor ? "#o" : "");
+    auto id = assets::texture_identity(name, item_archive);
+    if (map) id += *map == assets::TextureMap::Normal ? "#n" : "#r";
+    else if (environment) id += "#env";
+    else if (use == TextureUse::Data) id += "#data";
+    else {
+        if (masked) id += "#m";
+        if (use == TextureUse::OpaqueColor) id += "#o";
+    }
+    return id;
 }
 
 ActorRenderer::ReadTexture ActorRenderer::read_texture(const assets::CharacterLibrary& library, const TextureRef& ref) {
     ReadTexture t;
     {
         assets::CharacterLookups rec; // what the image depends on, for the next zone (adopt)
+        const std::string_view archive = ref.item_archive ? *ref.item_archive : std::string_view{};
         if (ref.environment) {
-            if (auto data = library.read_file(ref.name)) t.image = assets::decode_environment_as_octahedral(*data);
+            if (auto data = library.read_file(ref.name, archive)) t.image = assets::decode_environment_as_octahedral(*data);
             if (!t.image) t.error = "missing or invalid environment map";
         } else {
-            t.image = ref.map ? library.texture_map(ref.name, *ref.map) : library.texture(ref.name, ref.masked, &t.error);
+            t.image = ref.map ? library.texture_map(ref.name, *ref.map, archive)
+                              : library.texture(ref.name, ref.masked, &t.error, archive);
         }
         t.lookups = rec.names();
     }
@@ -521,7 +528,7 @@ std::uint32_t ActorRenderer::slot_for(const TextureRef& ref, MeshPlan& plan, Upl
             capacity_blocked = t.image.has_value();
             // Drawn with slot 0 (plain white), which shows as an untextured grey model: say why, once per texture.
             ++stats_.missing_textures;
-            log::warn("character texture {}: {}", ref.name, t.image ? "texture array full" : t.error);
+            log::warn("character texture {}: {}", key, t.image ? "texture array full" : t.error);
         }
     }
     texture_slots_.emplace(std::move(key), TextureSlot{slot, std::move(t.lookups), capacity_blocked});
@@ -597,6 +604,12 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
                 if (lava2 && m.effect.textures.size() > 2 && !m.effect.textures[2].empty())
                     pp.auxiliary_surface = TextureRef{m.effect.textures[2], false, TextureUse::Data, std::nullopt};
             }
+        }
+        if (m.item_archive) {
+            for (auto& frame : pp.frames) frame.item_archive = m.item_archive;
+            pp.normal.item_archive = pp.rough.item_archive = m.item_archive;
+            for (auto* ref : {&pp.texture2, &pp.native_normal, &pp.auxiliary_surface, &pp.coverage, &pp.secondary})
+                if (*ref) (*ref)->item_archive = m.item_archive;
         }
         part.pass = static_cast<Pass>(st.pass);
         part.alpha_ref = st.alpha_ref;

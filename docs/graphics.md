@@ -1828,6 +1828,9 @@ actor renderer.
 - Native maps use the RGB or packed tangent reading their material class selects, with EQG zones' +v convention.
 - Texture-pack normals keep their BC5 RG reading and remain the fallback when a native map is absent.
 - Reflection uses the material's environment DDS (cube or sphere); an absent or invalid map supplies none.
+- Held EQG items qualify texture slots by the equipment archive, including reflection maps and the diffuse
+  frames shared with dropped items. Texture packs still match the original file name. Reversing the order
+  that archives open keeps the same authored reflection when each archive supplies its own map.
 - The base shader's known specular/reflective classes select the effect; a layer's parameters do not invent a new
   shader class.
 - Surface records go in one bounded table per frame in the actor's lighting buffer. Push constants stay 128 bytes; no

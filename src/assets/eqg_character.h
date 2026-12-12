@@ -91,6 +91,7 @@ struct MeshFile {
     MeshPieces pieces;
     // Layered lookups pin the source for other aliases while the variant is in use.
     std::shared_ptr<const MeshFile> layer_base;
+    std::shared_ptr<const std::string> archive{};
 };
 
 // A Hero's Forge attachment's mesh (EqgCharacterStore::armor_part_mesh) and
@@ -207,11 +208,12 @@ public:
     // Files of the EQG archives opened so far (textures of loaded models).
     // A model texture "c_<code>_..." opens <code>.eqg first and is read from
     // it when it has one (texture_owner).
-    std::optional<std::vector<std::byte>> read_file(std::string_view name);
+    std::optional<std::vector<std::byte>> read_file(std::string_view name, std::string_view item_archive = {});
     bool has_file(std::string_view name);
     // The parsed mesh file of a loaded model, or nullptr.
     std::shared_ptr<const eqg_character::MeshFile> mesh_file(std::string_view code) const;
-    // An attached part's mesh: "<name>.mod" in an EQG archive opened so far
+    // An attached part's mesh: numbered item models try their indexed archive first.
+    // Otherwise "<name>.mod" in an EQG archive opened so far
     // (a new model's own parts, "DKM_HAIR_03"), else an OnDemandResources
     // EQGM entry ("IT14162", hero's forge pieces), else a live client's
     // layered part (layered_part). Cached; nullptr if none.

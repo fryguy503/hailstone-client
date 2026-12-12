@@ -361,9 +361,10 @@ int ObjectRenderer::add_model(assets::Mesh mesh, const FileReader& read) {
             const auto state = material_state(m);
             for (std::size_t i = 0; i < m.frames.size(); ++i) {
                 const auto& name = m.frames[i];
-                auto key = object_texture_key(name, state);
+                const auto id = assets::texture_identity(name, m.item_archive);
+                auto key = object_texture_key(id, state);
                 const bool color = !texture_slots_.contains(key);
-                const bool maps = i == 0 && !texture_slots_.contains(name + "#n");
+                const bool maps = i == 0 && !texture_slots_.contains(id + "#n");
                 if (!color && !maps) continue;
                 auto& s = job->sources.emplace_back();
                 s.name = name;
@@ -371,8 +372,8 @@ int ObjectRenderer::add_model(assets::Mesh mesh, const FileReader& read) {
                 s.masked = state.masked_texture;
                 s.use = state.alpha_unused() ? TextureUse::OpaqueColor : TextureUse::Color;
                 if (maps) {
-                    s.normal_key = name + "#n";
-                    s.roughness_key = name + "#r";
+                    s.normal_key = id + "#n";
+                    s.roughness_key = id + "#r";
                 }
                 s.color = color;
                 s.maps = maps;
@@ -470,9 +471,10 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         // Every frame of an animated texture, not only the first: the doors and ground objects carry the classic
         // flames (ecommons' GRATE door, gequip's IT78 campfire), whose FIRE1_SPRITE steps fire1..fire4 at 200 ms.
         for (const auto& frame : m.frames)
-            part.frames.push_back(slot_for(object_texture_key(frame, st)));
+            part.frames.push_back(slot_for(object_texture_key(assets::texture_identity(frame, m.item_archive), st)));
         part.texture = part.frames.front();
-        part.maps = slot_for(m.frames.front() + "#n") | (slot_for(m.frames.front() + "#r") << 16);
+        const auto id = assets::texture_identity(m.frames.front(), m.item_archive);
+        part.maps = slot_for(id + "#n") | (slot_for(id + "#r") << 16);
         if (part.frames.size() > 1) part.frame_delay_ms = m.frame_delay_ms;
         part.two_sided = m.two_sided;
         part.pass = static_cast<Pass>(st.pass);

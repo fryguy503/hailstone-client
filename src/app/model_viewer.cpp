@@ -333,6 +333,16 @@ int run_model_viewer(const ModelViewerOptions& opts) {
     };
     // The models' and held items' own emitters (app/actor_emitters.h).
     ActorEmitters actor_emitters(vk, game, shader_dir);
+    for (const auto& entry : entries)
+        for (const auto hand : {game::kSlotPrimary, game::kSlotSecondary}) {
+            const auto number = entry.look.material[static_cast<std::size_t>(hand)];
+            if (!number) continue;
+            const auto report = library->inspect_item(number, actor_emitters.simulation().definitions().size());
+            log::info("{} IT{}: source {} known {} materials {} triangles {} missing diffuse {} maps {} points {} invalid emitters {}",
+                      entry.code, number, report.source.empty() ? "-" : report.source, report.known,
+                      report.materials, report.triangles, report.missing_diffuse, report.missing_maps,
+                      report.missing_points, report.invalid_emitters);
+        }
     actor_emitters.set_texture_reader([library](const std::string& name) { return library->read_file(name); }, true);
     std::vector<ActorEmitters::Actor> emitter_actors;
     // Held items' glows (app/actor_glows.h).
