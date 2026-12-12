@@ -3,8 +3,8 @@
 // WebSocket connections (RFC 6455), ws:// and wss://, for the plugins' own services (the plugin SDK's ws_*
 // functions). The system's own HTTP and TLS, as http_get.h. Linux and macOS: the system's libcurl, loaded at run
 // time, from 8.14.0 on and built with WebSocket support (`ws` and `wss` in its protocols); without it there are no
-// connections (websocket_available() says why). Windows: WinHTTP's WebSocket calls, tested under Wine but not yet run
-// on Windows itself (HAILSTONE_WINHTTP_WEBSOCKET switches them off, websocket.cpp). Certificates and host names are
+// connections (websocket_available() says why). Windows: WinHTTP's WebSocket calls, tested on Windows and under Wine.
+// HAILSTONE_WINHTTP_WEBSOCKET switches them off (websocket.cpp). Certificates and host names are
 // always checked for wss://, with the system's certificates. Pings are answered by the worker (libcurl), between the
 // caller's messages, or by WinHTTP itself.
 //

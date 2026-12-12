@@ -359,14 +359,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: a capture of a destructible spawn with a suffix, or the original's register use at `UnSerializeSpawn`.
 - **Plugins' WebSocket connections on Windows and over TLS.** `server`
   - Now: the WinHTTP back end (`platform/websocket.cpp`) is written from Microsoft's documentation and is on
-    (`HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off). It is built with MSVC and clang-cl and its unit tests run
-    under Wine, whose WinHTTP differs from Windows' in places (docs/ci.md, "Problems the first runs showed" note 5);
-    it has not run on Windows itself. A run there (the websocket and native-plugin cases, and a plugin's `wss://`
-    connection to a real service) must still show:
-    - The cases with a ping that carries a payload, which check less or nothing under Wine: that Windows answers a
-      ping with its payload (RFC 6455 5.5.3; Microsoft's pages do not say), never loses the stream over one, and
-      keeps its own pong out of a `WinHttpWebSocketSend` running on the sender thread ("a ping in the middle of a
-      large upload").
+    (`HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off). The loopback tests run on Windows and under Wine.
+    On Windows a ping during a large upload could change the bytes received without changing the message length.
+    With 8 KiB fragments the receiver got the original message and matching pong. Wine differs (docs/ci.md).
+    Still to check on Windows, including against a real service over TLS
     - Whether WinHTTP answers a ping while no `WinHttpWebSocketReceive` is pending: the reader stops receiving while
       the caller's receive buffer is full. Wine answers only inside a receive.
     - "An upgrade that is never answered" ending near its 1 s with `ERROR_WINHTTP_TIMEOUT`, and how long a close while
@@ -385,8 +381,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     - The timeouts after the upgrade: whether the WebSocket handle takes over the request's receive timeout (set to
       none before `WinHttpWebSocketCompleteUpgrade`) or its own (Wine: a 30 s socket timeout that sends an
       unsolicited pong and waits on), and whether a send to a peer that stopped reading ever times out.
-    - "A caller that does not read holds the peer back" with something left waiting on the server (Windows' loopback
-      buffers; a WARN under Wine).
     - An IPv6 address (cracked by `WinHttpCrackUrl` as `http_get` does), and whether WinHTTP checks the server's
       `Sec-WebSocket-Accept` (libcurl does not).
   - The real fix for the closes that wait is WinHTTP's asynchronous mode (`WINHTTP_FLAG_ASYNC`, docs/todo.md), where

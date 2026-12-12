@@ -39,7 +39,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 - [ ] **Windows** ("Updates", "Add-ons", "Code health").
   - The updater run (WinHTTP, renaming the running `hailstone.exe`).
-  - The plugins' WebSocket connections run on Windows itself (WinHTTP's WebSocket calls, on by default, tested under Wine only; docs/unknowns.md).
+  - [x] Windows WebSocket and plugin loopback tests, including a ping during a large upload.
   - WebSocket connections through WinHTTP's asynchronous mode (`WINHTTP_FLAG_ASYNC`), so that a close ends the upgrade and a stuck send or receive at once, by the documented means.
   - Add-ons run.
   - The Lua review fixes built with MSVC under Wine.
@@ -702,7 +702,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Add-ons against the real GitHub: a public repository's release and branch, through GitHub's redirects to its asset hosts (unit tests and an in-memory GitHub only).
 - [ ] Add-ons on Windows (the WinHTTP final-address check compiles; not run) and a plugin add-on on macOS.
 - [x] **Plugins' WebSocket connections** (`ws_*`, docs/plugins.md "WebSocket connections"): the system's libcurl on Linux and macOS, WinHTTP on Windows. Unit tests against an in-process `ws://` server.
-  - Open: the Windows back end (on; `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off) is built with MSVC and clang-cl and its tests run under Wine, but it has not run on Windows itself; a close while connecting waits for WinHTTP's timeouts there (asynchronous mode would end it at once); `wss://` (TLS) is not unit tested; macOS untried (its own libcurl is too old).
+  - The default Windows back end passed the loopback tests. Still open, a close while connecting waits for WinHTTP's timeouts there (asynchronous mode would end it at once); `wss://` (TLS) is not unit tested; macOS untried (its own libcurl is too old).
 - [x] **A `core` package does not write over an add-on's plugin folder:** its files in such a folder are left out of the install (5df5960; docs/addons.md).
 - [x] **Dependencies between add-ons** (`requires` / `wants`): each offered on its own card after the add-on (the index first, else the record's source), an add-on that waits until what it requires runs and stops with it, `mq.addon` and the host's `addon_version`, the rows' notes (docs/addons.md "Dependencies"). Unit tests, test hosts and an in-memory GitHub.
   - Open: a dependency's card from the real add-on index; an add-on with `requires` released and installed from GitHub; a plugin that requires a script, live.
