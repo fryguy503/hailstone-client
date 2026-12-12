@@ -479,6 +479,8 @@ TEST_CASE("spell book: only a queued scribe of the original scroll waits for a r
     SUBCASE("a missing acknowledgement expires even after closing the book") {
         REQUIRE(finish_gauge() == 1);
         c.close_spell_book();
+        c.receive_zone_packet_for_test(encode(ManaChange{100, 100, 0, 1, -1}));
+        REQUIRE(c.spell_state().pending == 1);
         clock.advance(29s);
         c.update();
         REQUIRE(c.spell_state().pending == 1);
@@ -499,6 +501,18 @@ TEST_CASE("spell book: only a queued scribe of the original scroll waits for a r
         REQUIRE(c.spell_state().scribing);
         CHECK(c.spell_state().scribing->spell == 201);
         c.receive_zone_packet_for_test(encode(MemorizeSpell{1, 201, kMemScribe, 0}));
+    }
+    SUBCASE("timeout leaves another request pending") {
+        REQUIRE(finish_gauge() == 1);
+        auto& state = GameConnectionTestAccess::spells(c);
+        ++state.pending;
+        clock.advance(30s);
+        c.update();
+        CHECK_FALSE(state.scribing);
+        CHECK(state.pending == 1);
+        c.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+        CHECK(state.pending == 1);
+        c.receive_zone_packet_for_test(encode(ManaChange{100, 100, 0, 1, -1}));
     }
     CHECK_FALSE(c.spell_state().scribing);
     CHECK(c.spell_state().pending == 0);

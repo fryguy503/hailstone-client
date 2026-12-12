@@ -83,7 +83,7 @@ void GameConnection::stop_current_spell_cast(std::uint8_t reason) {
     // empty OP_ManaChange only for reason 0; ProcessAffects' reason 1 is already a local interruption.
     const game::SpellData* s = spell_table_->get(spells_.casting.spell);
     const bool song = s && bard_song(*s);
-    if (!song) spells_.pending = std::max(0, spells_.pending - 1);
+    if (!song) spells_.answer_other_request();
     // A bard's non-song (stop_spell_cast.cpp:84-101) ends at the launch data reset: no interrupt packet and no
     // twist restart, whatever the reason. A spell with recovery at most 100 ms that is not an item cast (the
     // +0x450/+0x454 test) is kept without the reset.

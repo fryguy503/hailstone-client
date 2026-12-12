@@ -957,7 +957,9 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     const auto scribing = static_cast<std::int32_t>(m.scribing);
     // A late book update still writes the server's spell. It cannot answer a newer, unrelated request.
     int untracked = 0;
-    auto& pending = m.scribing == kMemScribe && !(matching && sc->sent) ? untracked : spells_.pending;
+    const bool unrelated = m.scribing == kMemScribe ? !(matching && sc->sent)
+                         : scribing != -1 && spells_.pending <= spells_.pending_scribe();
+    auto& pending = unrelated ? untracked : spells_.pending;
     gems::handle_op_memorize_spell(scribing, static_cast<std::int32_t>(m.slot), static_cast<std::int32_t>(m.spell_id),
                                    static_cast<std::int32_t>(m.reduction), now, pending, q);
     if (scribing == -1) { // refused
@@ -982,7 +984,7 @@ void GameConnection::stop_spell_cast(std::uint32_t spell) {
     // StopSpellCast @0x4348a0 for reason 3 (the server ended the cast), on the packet's spell (else the one cast);
     // a bard's song ends as game_connection_ability_commands.cpp has it (the twist goes on).
     const game::SpellData* s = spell_table_->get(spell != game::kNoSpell ? spell : spells_.casting.spell);
-    spells_.pending = std::max(0, spells_.pending - 1);
+    spells_.answer_other_request();
     spells_.casting = {};
     if (s && bard_song(*s)) bard_song_stopped(3);
 }
@@ -1450,7 +1452,7 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
             spells_.recovery_ready = eq_time();
         }
         if (m->keep_casting) {
-            spells_.pending = std::max(0, spells_.pending - 1);
+            spells_.answer_other_request();
             break;
         }
         stop_spell_cast(m->spell_id); // StopSpellCast(3, spell), or StopCurrentSpellCast(3) for -1

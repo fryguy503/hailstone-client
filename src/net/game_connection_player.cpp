@@ -580,7 +580,7 @@ void GameConnection::unwind_question(const Confirmation& c) {
         fellowship_.invite.reset();
         fellowship_invite_expires_ = 0;
     } else if (c.id >= game::kConfirmAugInsert && c.id <= game::kConfirmAugDestroy)
-        spells_.pending = std::max(0, spells_.pending - 1);
+        spells_.answer_other_request();
     else if (c.id == kConfirmMoldCombine) combine_pending_ = false;
     else if (c.id == kConfirmMarketplaceResult || c.id == kConfirmMarketplaceNotice) {
         marketplace_.busy = false;
@@ -711,7 +711,7 @@ void GameConnection::answer_confirmation(bool yes) {
     if (c.id >= game::kConfirmAugInsert && c.id <= game::kConfirmAugDestroy) {
         // Either answer takes IsItemPending back (ConfirmationDialog_HandleResponse @0x52db52).
         if (yes && in_zone_before_exit()) answer_augment_confirmation(c);
-        spells_.pending = std::max(0, spells_.pending - 1);
+        spells_.answer_other_request();
         return;
     }
     if (c.id == kConfirmMoldCombine) {
