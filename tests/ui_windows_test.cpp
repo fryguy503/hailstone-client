@@ -4593,7 +4593,7 @@ TEST_CASE("Bazaar purchase: the advertised parcel fee rounds in copper and chang
     t.conn.set_profile_for_test(pp);
     BazaarResults batch;
     batch.zone_id = 151;
-    batch.results.push_back({789, "0000000000004321", 100013, 1, 5023, 592, "Amber", 0});
+    batch.results.push_back({789, "0000000000004321", 100015, 1, 5023, 592, "Amber", 0});
     t.conn.receive_zone_packet_for_test(encode(batch));
     constexpr auto confirm = "BazaarConfirmationWnd";
     auto check = [&](std::int64_t copper) {
@@ -4603,7 +4603,10 @@ TEST_CASE("Bazaar purchase: the advertised parcel fee rounds in copper and chang
     };
     check(10000); // no rate: RoF2's FormatConvertedPrice
     for (bool wide : {false, true}) {
-        for (float rate : {0.2f, 0.1f, 0.0f}) {
+        // 100015 * 0.7f rounds to 70010.5f in the server's calculation but falls just short in double.
+        for (const auto& price : {std::pair{0.2f, 20003}, std::pair{0.1f, 10002},
+                                  std::pair{0.7f, 70011}, std::pair{0.0f, 0}}) {
+            const float rate = price.first;
             CAPTURE(wide);
             CAPTURE(rate);
             ByteWriter w;
@@ -4615,7 +4618,7 @@ TEST_CASE("Bazaar purchase: the advertised parcel fee rounds in copper and chang
             t.conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::BazaarSearch), w.take()));
             CHECK_FALSE(t.api->shown(confirm));
             t.conn.receive_zone_packet_for_test(encode(batch)); // another batch cannot overwrite the voucher count
-            check(rate == 0.2f ? 20003 : rate == 0.1f ? 10001 : 0);
+            check(price.second);
             CHECK(t.api->child_text(confirm, "BZC_TokenLabel") == "x 2");
         }
     }

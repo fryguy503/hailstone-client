@@ -626,9 +626,7 @@ public:
         } else if (id == "BZC_TotalPrice") {
             out.text = "Item Price: " + game::coin_compact(total);
         } else if (id == "BZC_PlatLabel") {
-            // EQEmu rounds the fee once in copper, including for a stack.
-            const auto rate = host.conn->bazaar_search_state().parcel_rate;
-            out.text = game::coin_compact(rate ? std::llround(static_cast<double>(total) * *rate) : converted(total));
+            out.text = game::coin_compact(parcel_fee(total, host.conn->bazaar_search_state().parcel_rate));
         } else if (id == "BZC_TokenLabel" && host.conn) {
             out.text = std::format("x {}", host.conn->bazaar_search_state().voucher_cost);
         } else if (id == "BZC_TokenIcon" && host.textures) {
@@ -658,8 +656,14 @@ public:
 
 private:
     static constexpr std::uint32_t kVoucherIcon = 0xb1b; // the constructor's IconCache::GetIcon(0xb1b)
-    // FormatConvertedPrice @0x41d0a0 with the window's rate 0.1.
-    static std::int64_t converted(std::int64_t total) {
+    static std::int64_t parcel_fee(std::int64_t total, std::optional<float> rate) {
+        if (rate) {
+            // EQEmu's RuleR returns float. Promoting it before multiplying can move a half-copper tie down.
+            const float fee = static_cast<float>(total) * *rate;
+            if (fee >= static_cast<float>(std::numeric_limits<std::int64_t>::max())) return total;
+            return std::llround(fee);
+        }
+        // FormatConvertedPrice @0x41d0a0 with the window's rate 0.1.
         auto round_half = [](double v) { return static_cast<std::int64_t>(v >= 0 ? std::floor(v + 0.5) : std::ceil(v - 0.5)); };
         std::int64_t v = round_half(static_cast<double>(static_cast<float>(total) * 0.1f));
         if (v > 999) v = round_half(static_cast<double>(static_cast<float>(v) * 0.001f)) * 1000;
