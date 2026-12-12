@@ -17,6 +17,7 @@
 - M2 creatures (docs/m2-models.md "Creature models"): a race block's `held_scale` sizes the EQ weapons and shields a creature holds on top of its own scale, for a model whose hands dwarf them; `/debug_m2_creature_change <row> [scale] held=<factor>` tries one, and `/debug_m2_creature_change` alone prints it for the block.
 - Gamepad interface: the Chat log's Tell list now starts with the players who told you last, by name and newest first (as the chat window's Reply to... menu lists them); picking one starts a tell to them without changing where Reply is in the list.
 - Merchants now cancel a quantity choice if the item or price changes. Give asks before handing an augmented item to an NPC and checks the entire offer again when you confirm.
+- Chat: busy tabs take less time to update and no longer push messages out of quiet tabs when all 32 histories are full.
 - Sell marks (what a merchant's Sell marked sells) are now kept by the client per character, as Keep marks are, so the Modern and Gamepad interfaces share them. Each interface's own marks from before are added the first time it opens with the character.
 - Destroy, Attune, stack and loot questions now ignore answers after the item or coin changes. Single-item destruction respects No Destroy. A second raid invite gets its own question, and a canceled purchase or sale no longer blocks the next try.
 - Delayed item clicks and transformation mold confirmations no longer act on replacement items. Canceled item requests and combines can be retried.

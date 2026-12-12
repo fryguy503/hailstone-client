@@ -615,6 +615,78 @@ TEST_CASE("Chat windows: each window keeps its own last 1000 lines; a busy one d
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat windows: full interleaved tabs trim only the destination, including when a slot is reused") {
+    namespace tabs = app::chat_tabs;
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("chat_tabs_full");
+        GameDir game(scratch.path());
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout({}, scratch.path() / "UI.ini", {});
+        Lua lua(api);
+        for (int slot = 2; slot <= tabs::kMaxSlots; ++slot)
+            REQUIRE(tabs::new_tab(1) == slot);
+        REQUIRE(tabs::select(1, 2));
+        lua.run(std::format("hs.ChatSetFilter(1, {}, true)", game::chat_channel_of_color(265)));
+        view.lines.clear(); // skip the filter change notice
+        for (int i = 0; i < 1000; ++i) {
+            for (int slot = 1; slot <= tabs::kMaxSlots; ++slot) {
+                view.add(ui::ChatChannel::System, "history");
+                view.lines.back().window = tabs::tab(slot).serial;
+            }
+        }
+        CHECK(lua.run("busy = hs.ChatText(1); return #select(2, hs.ChatText(1))") == "1000");
+        REQUIRE(tabs::select(1, 1));
+        CHECK(lua.run("quiet = hs.ChatText(1); return #select(2, hs.ChatText(1))") == "1000");
+        REQUIRE(view.lines.size() == 32000);
+        const auto first = view.lines.front().seq;
+        view.add(ui::ChatChannel::Combat, "hit", 0, 265);
+        CHECK(lua.run("return hs.ChatText(1) == quiet") == "true");
+        REQUIRE(view.lines.size() == 32000);
+        CHECK(view.lines.front().seq == first);
+        REQUIRE(tabs::select(1, 2));
+        CHECK(lua.run(R"(
+local v, delta, reset, count = hs.ChatText(1, busy, false, false, true)
+return not reset and #delta == 1 and count == 1000 and delta[1]:find("hit") ~= nil
+)") == "true");
+        const auto retired = tabs::tab(2).serial;
+        REQUIRE(tabs::close(2));
+        REQUIRE(tabs::new_tab(1) == 2);
+        CHECK(lua.run("return #select(2, hs.ChatText(1))") == "0");
+        view.add_chat_group("New", {"a", "b", "c"});
+        view.lines.back().window = tabs::tab(2).serial;
+        CHECK(lua.run(R"(
+local _, rows, _, count = hs.ChatText(1, nil, false, false, true)
+return #rows == 3 and count == 3
+)") == "true");
+        CHECK(view.lines.size() == 32000);
+        CHECK(view.lines.front().seq == first);
+        CHECK(view.lines.tab(retired).size() == 999);
+        CHECK(view.lines.tab(tabs::tab(2).serial).size() == 1);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: a pending burst stays bounded before a reader exists") {
+    ui::ChatView view;
+    view.max_lines = 2;
+    view.add(ui::ChatChannel::Say, "a");
+    view.add(ui::ChatChannel::Say, "b");
+    view.add(ui::ChatChannel::Say, "c");
+    REQUIRE(view.lines.size() == 2);
+    CHECK(view.lines.front().text == "b");
+    CHECK(view.lines.back().text == "c");
+    view.max_lines = 0;
+    view.add(ui::ChatChannel::Say, "d");
+    CHECK(view.lines.empty());
+    CHECK_FALSE(view.lines.pending());
+}
+
 TEST_CASE("Chat windows: hs.ChatText's version is the window's own; the incremental form sends only the new lines") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir dir_scratch("chat_text_since_test");
@@ -2073,6 +2145,40 @@ TEST_CASE("Chat windows: failed entry after camp cannot overwrite the previous c
     // Back to login before the second character loads a layout.
     app::save_chat_history(true);
     CHECK(read_history() == before);
+}
+
+TEST_CASE("Chat windows: lowering the history limit trims routed rows and can empty the log during a save") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("chat_shrinking_history");
+        GameDir game(scratch.path());
+        net::GameConnection conn(game);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout({}, scratch.path() / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        view.add(ui::ChatChannel::Say, "old");
+        view.add(ui::ChatChannel::Say, "new");
+        CHECK(lua.run("version, rows = hs.ChatText(1); return #rows") == "2");
+        view.max_lines = 1;
+        CHECK(lua.run(R"(
+local _, rows, reset, count = hs.ChatText(1, version, false, false, true)
+return reset and count == 1 and #rows == 1 and rows[1]:find("new") ~= nil
+)") == "true");
+        view.add(ui::ChatChannel::Say, "pending");
+        REQUIRE(view.lines.pending());
+        view.max_lines = 0;
+        app::save_chat_history(true);
+        CHECK(view.lines.empty());
+        CHECK_FALSE(view.lines.pending());
+        CHECK(lua.run("return #select(2, hs.ChatText(1))") == "0");
+    }
+    ImGui::DestroyContext(ctx);
 }
 
 TEST_CASE("Chat windows: in the world the chat history appends the new lines; a camp writes it whole") {

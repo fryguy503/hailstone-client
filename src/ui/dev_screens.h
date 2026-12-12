@@ -9,13 +9,17 @@
 // Call these between ImGuiLayer::new_frame() and ImGuiLayer::render().
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <filesystem>
+#include <iterator>
+#include <list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "core/box_sets.h"
@@ -678,10 +682,60 @@ struct ChatLine {
     std::string group_label() const;
 };
 
+// A chronological chat log, with stable positions so retiring the oldest line of one tab does not
+// move other tabs' lines. The UI assigns each pending line to a tab before applying its history limit.
+class ChatLines {
+    using Log = std::list<ChatLine>;
+public:
+    struct Entry {
+        Log::iterator line;
+        std::size_t raw_before; // individual messages up to this point, for the ungrouped Lua API
+        std::size_t raw_end() const { return raw_before + (line->group_messages.empty() ? 1 : line->group_messages.size()); }
+    };
+    using Tab = std::deque<Entry>;
+
+    ChatLines() = default;
+    ChatLines(const ChatLines& other) : log_(other.log_) { reindex(); }
+    ChatLines& operator=(const ChatLines& other) {
+        if (this != &other) {
+            clear();
+            log_ = other.log_;
+            reindex();
+        }
+        return *this;
+    }
+
+    auto begin() { return log_.begin(); }
+    auto end() { return log_.end(); }
+    auto begin() const { return log_.begin(); }
+    auto end() const { return log_.end(); }
+    bool empty() const { return log_.empty(); }
+    std::size_t size() const { return log_.size(); }
+    ChatLine& back() { return log_.back(); }
+    const ChatLine& back() const { return log_.back(); }
+    const ChatLine& front() const { return log_.front(); }
+    const ChatLine& operator[](std::size_t i) const { return *std::next(begin(), static_cast<std::ptrdiff_t>(i)); }
+
+    void clear();
+    void append(ChatLine line, std::size_t limit);
+    void prepend(std::deque<ChatLine>& old);
+    void reindex();
+    bool pending() const { return pending_ != 0; }
+    ChatLine& next() { return *next_; }
+    void commit(std::size_t tab_limit);
+    void drop_oldest(std::uint32_t serial);
+    const Tab& tab(std::uint32_t serial) const;
+
+private:
+    Log log_;
+    std::unordered_map<std::uint32_t, Tab> tabs_;
+    std::size_t pending_ = 0;
+    Log::iterator next_; // first pending line, valid while pending_ > 0
+};
+
 struct ChatView {
-    std::deque<ChatLine> lines;
-    // Hailstone: each chat window keeps its own last 1000 lines (app/lua_ui_chat.cpp); this only bounds the whole
-    // buffer (32 windows of them), for lines no window has taken yet.
+    ChatLines lines;
+    // Bound both the routed history (32 tabs of 1000 lines) and the batch waiting for the next UI refresh.
     std::size_t max_lines = 32000;
     std::string input;
     bool scroll_to_bottom = true;
