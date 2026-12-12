@@ -1815,6 +1815,7 @@ private:
         if (msaa_at_start_ == 0)
             msaa_at_start_ = static_cast<std::uint32_t>(std::clamp(config_.get_int("display.msaa", 4), 1, static_cast<int>(render::kMaxMsaa)));
         scene.msaa = msaa_at_start_;
+        scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
         // Taken at start-up too: the temporal upscaler draws with one sample, so it changes the pipelines' count.
         if (!upscaler_at_start_)
             upscaler_at_start_ = render::upscaler_from_setting(config_.get_string("display.upscaler", "off"));

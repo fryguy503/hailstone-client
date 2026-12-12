@@ -48,6 +48,25 @@ TEST_CASE("actor packed surface channels require a loaded map and retain authore
     CHECK(render::actor_surface(effect, 7, 0).slots.z == 0);
 }
 
+TEST_CASE("Classic lighting releases shadow budgets and restores the player's Modern choices") {
+    render::SceneOptions saved;
+    saved.light_shadows = 5;
+    saved.shadow_size = 1024;
+    saved.modern_lighting = false;
+    const auto classic = render::lighting_budgets(saved);
+    CHECK(classic.light_shadows == 0);
+    CHECK(classic.shadow_size == 0);
+    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false});
+    saved.modern_lighting = true;
+    const auto modern = render::lighting_budgets(saved);
+    CHECK(modern.light_shadows == 5);
+    CHECK(modern.shadow_size == 1024);
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true});
+    saved.ambient_occlusion = false;
+    saved.bloom = 0.0f;
+    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false});
+}
+
 TEST_CASE("actor armor surfaces: defaults keep the old path; optional maps and material highlights stay distinct") {
     assets::EffectParams effect;
     CHECK_FALSE(render::has_actor_surface(effect));
