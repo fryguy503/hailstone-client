@@ -167,21 +167,52 @@ TEST_CASE("perf: taking the frame sections recycles the vectors handed back") {
 
 TEST_CASE("perf: frame generation's rates count every image displayed against the real frames") {
     // Four real frames of 20 ms: three had an in-between frame.
-    const FrameRates r = frame_rates({20.0f, 20.0f, 20.0f, 20.0f}, {2, 2, 1, 2});
+    using hailstone::render::FrameOutcome;
+    const FrameOutcome real{true, true}, generated{true, true, true}, repeat{true, true, false, true};
+    const FrameRates r = frame_rates({20.0f, 20.0f, 20.0f, 20.0f}, {generated, generated, real, generated});
     CHECK(r.rendered_fps == doctest::Approx(50.0f));
     CHECK(r.displayed_fps == doctest::Approx(87.5f));
     CHECK(r.generated_share == doctest::Approx(0.75f));
     // Without frame generation both rates are the same.
-    const FrameRates off = frame_rates({10.0f, 10.0f}, {1, 1});
+    const FrameRates off = frame_rates({10.0f, 10.0f}, {real, real});
     CHECK(off.displayed_fps == doctest::Approx(off.rendered_fps));
     CHECK(off.generated_share == doctest::Approx(0.0f));
     // A cut's frame shows the real one twice: two images, but no in-between frame.
-    const FrameRates cut = frame_rates({20.0f, 20.0f}, {2, 2}, {1, 0});
+    const FrameRates cut = frame_rates({20.0f, 20.0f}, {generated, repeat});
     CHECK(cut.displayed_fps == doctest::Approx(100.0f));
     CHECK(cut.generated_share == doctest::Approx(0.5f));
+    CHECK(cut.repeated_fps == doctest::Approx(25.0f));
     // Nothing yet, or histories that do not match: no rates.
     CHECK(frame_rates({}, {}).rendered_fps == 0.0f);
     CHECK(frame_rates({10.0f}, {}).displayed_fps == 0.0f);
+}
+
+TEST_CASE("perf: skipped updates count toward elapsed time and partial presents count independently") {
+    using hailstone::render::FrameOutcome;
+    std::vector<float> ms(30, 1000.0f / 30.0f);
+    std::vector<FrameOutcome> outcomes(30);
+    CHECK(frame_rates(ms, outcomes).displayed_fps == 0.0f);
+    for (std::size_t i = 0; i < outcomes.size(); i += 6) outcomes[i] = {true, true};
+    const auto bg = frame_rates(ms, outcomes);
+    CHECK(bg.rendered_fps == doctest::Approx(5.0f));
+    CHECK(bg.displayed_fps == doctest::Approx(5.0f));
+    outcomes[0] = {true, false, true}; // generated accepted, real out of date
+    outcomes[6] = {true, true};        // real accepted, extra image out of date
+    outcomes[12] = {true, false};      // both out of date
+    outcomes[18] = {true, true, false, true};
+    const auto partial = frame_rates(ms, outcomes);
+    CHECK(partial.rendered_fps == doctest::Approx(5.0f));
+    CHECK(partial.real_fps == doctest::Approx(3.0f));
+    CHECK(partial.displayed_fps == doctest::Approx(5.0f));
+    CHECK(partial.repeated_fps == doctest::Approx(1.0f));
+    CHECK(partial.generated_share == doctest::Approx(0.2f));
+}
+
+TEST_CASE("perf: timestamps wrap at the queue's valid bit count") {
+    using hailstone::render::gpu_tick_delta;
+    CHECK(gpu_tick_delta((std::uint64_t{1} << 36) - 10, 15, 36) == 25);
+    CHECK(gpu_tick_delta(~std::uint64_t{0} - 9, 15, 64) == 25);
+    CHECK(gpu_tick_delta(10, 15, 0) == 0);
 }
 
 TEST_CASE("perf: the GPU passes are the time between their timestamps, a wrapped counter included") {

@@ -88,9 +88,8 @@ int ClientApp::run() {
     start_addons();
     auto last = Clock::now();
     auto start = last;
-    auto last_drawn = last;
+    DrawCadence cadence;
     auto frame_deadline = last; // the frame cap's schedule (next_frame_deadline)
-    float fps = 0.0f;
     // The game clock (core/step_clock.h): the rules run at 60 steps a second; game.fixed_step false steps once a
     // drawn frame instead, as the original's code is written (docs/mechanics.md "Frame rate").
     step_clock_.set_fixed(config_.get_bool("game.fixed_step", true));
@@ -143,9 +142,8 @@ int ClientApp::run() {
         // A login/loading screen keeps an unlimited cap at kLightScreenCap so it does not spin; that includes the
         // settle after zone-in, where screen_ is already InGame but the loading overlay is still drawn.
         const bool light_screen = is_light_screen(screen_ == Screen::InGame, zone_settling());
-        const FramePace pace = frame_pace(max_fps, background_fps_, window_.focused(),
-            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - last_drawn), light_screen,
-            window_.minimized());
+        const FramePace pace =
+            frame_pace(max_fps, background_fps_, window_.focused(), light_screen, window_.minimized());
         // To the microsecond on every system (platform/precise_sleep.h), timed from the last deadline (next_frame_deadline).
         if (pace.cap > 0) {
             frame_deadline = next_frame_deadline(frame_deadline, Clock::now(),
@@ -176,7 +174,6 @@ int ClientApp::run() {
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.1f);
         last = now;
         if (config_save_.take_due(now)) config_.save(config_path_); // the Options window's changes, once they stop
-        if (dt > 0.0f) fps = fps * 0.95f + (1.0f / dt) * 0.05f;
         double t = std::chrono::duration<double>(now - start).count();
         if (opts_.soak) {
             const bool ready = screen_ == Screen::InGame && player_ready_ && conn_ && !zone_settling();
@@ -501,7 +498,7 @@ int ClientApp::run() {
         // A plugin's timed request is met by this paint: cleared before any callback runs, so what a callback asks
         // for its next draw is kept (core/ui_revision.h refresh_done).
         if (draw_hud) core::ui_revision::refresh_done(now);
-        if (draw_hud && ui_.visible()) draw_ui(fps, ability);
+        if (draw_hud && ui_.visible()) draw_ui(perf_ui_.real_fps(), ability);
         lap.mark("draw_ui");
         // UiHost's state (its connection, the session) every frame, whether or not a Lua UI draws: the stock
         // windows' state, /notify's actions and the scripts' Window reads use it with no UI (a pack that failed to
@@ -646,6 +643,9 @@ int ClientApp::run() {
                 for (const auto& st : frame_steps_) weather_step(static_cast<double>(st.ms) / 1000.0);
             else
                 weather_step(t);
+            // Storms, snow, wetness and puddles age at the update rate, even while nothing is drawn.
+            weather_look_.update(weather_, dt, zone_id);
+            weather_look_.flash *= game::screen_effect_scale(accessibility_.screen_effects);
         }
         if (audio_) {
             auto now_ms = static_cast<std::uint32_t>(t * 1000.0) + 1;
@@ -727,18 +727,19 @@ int ClientApp::run() {
         // A frame not drawn (the background frame rate, or a minimised window) runs as one the GPU had no image for.
         const bool screenshot_frame = !opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1;
         vk_.set_gpu_timing(perf_ui_.open() || opts_.bench_frames > 0);
-        auto f = pace.draw || screenshot_frame ? vk_.begin_frame_commands() : std::nullopt;
+        auto f = cadence.due(pace, now) || screenshot_frame ? vk_.begin_frame_commands() : std::nullopt;
         perf_ui_.mark(FramePhase::Wait);
-        if (f) last_drawn = now;
         if (!f) {
             refresh_unsubmitted |= cached_hud && draw_hud;
             if (automation_) automation_->world_unavailable();
             ui_.end_frame_without_render();
             weather_.discard_particle_steps(); // the next rendered frame only spawns its own drops
+            if (actor_renderer_ && (in_world || pre_game)) actor_renderer_->skip_spawn_frame(dt);
             // Age effects and consume cues even without a new render pose.
             update_scene_particles(dt, in_world, pre_game, camera_.position);
             continue;
         }
+        if (cadence.acquired(now)) vk_.reset_history();
         refresh_unsubmitted = false;
         if (opts_.bench_frames && vk_.gpu_sections_serial() != bench_gpu_serial) {
             bench_gpu_serial = vk_.gpu_sections_serial();
@@ -763,12 +764,7 @@ int ClientApp::run() {
                 camera_.position,
                 conn_->camera_shake().offset(camera_.position, static_cast<std::uint32_t>(net::GameConnection::now_ms())),
                 screen_effects);
-        if (in_game) {
-            const std::uint16_t zone_id = conn_ ? conn_->zone_id() : std::uint16_t{0};
-            weather_look_.update(weather_, dt, zone_id);
-            weather_look_.flash *= game::screen_effect_scale(screen_effects); // (worked out again from the strike's age)
-            update_precipitation(dt, sky_hour);
-        }
+        if (in_game) update_precipitation(dt, sky_hour);
         const int width = static_cast<int>(f->extent.width), height = static_cast<int>(f->extent.height);
         const glm::mat4 plain_proj = camera_.projection(width, height, lit.far_plane);
         const glm::mat4 plain_vp = plain_proj * camera_.view();
@@ -1461,7 +1457,7 @@ int ClientApp::run() {
         try {
             const auto outcome = vk_.end_frame(*f);
             if (in_game && automation_) automation_->world_finish(outcome.submitted, outcome.presented);
-            perf_ui_.set_presented(vk_.frames_presented(), vk_.frame_generated(), outcome.presented);
+            perf_ui_.set_outcome(outcome);
         } catch (...) {
             retire_world_geometry();
             throw;

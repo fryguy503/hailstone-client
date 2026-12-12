@@ -193,13 +193,6 @@ struct FrameInfo {
     std::uint32_t frame_slot = 0; // 0..kFramesInFlight-1, for per-frame resources
 };
 
-// The real frame's queue results, independent of an optional generated frame.
-// Presented means accepted by vkQueuePresentKHR, not a visible-pixel guarantee.
-struct FrameOutcome {
-    bool submitted = false;
-    bool presented = false;
-};
-
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
 // rendering and synchronization2, so there are no render pass or framebuffer
 // objects. Depth uses reverse Z: clear to 0, test GREATER_OR_EQUAL.
@@ -305,10 +298,6 @@ public:
     bool temporal() const { return lit_.image != VK_NULL_HANDLE; }
     // Frame generation runs (SceneOptions::frame_gen under a temporal upscaler, its images made).
     bool frame_gen_active() const { return frame_gen_ && overlay_.image != VK_NULL_HANDLE; }
-    // Presented frames per real frame over the last frame: 2 when it generated one, else 1 (the performance window).
-    std::uint32_t frames_presented() const { return presented_last_; }
-    // Whether the last frame's second image was an in-between frame (else, with two, the real frame again).
-    bool frame_generated() const { return fg_generated_last_; }
     // Frame generation's counters, pacing and GPU time (the performance window).
     FrameGenStats frame_gen_stats() const;
     // The passes' GPU time (render/gpu_timer.h), for the performance window: on only while it is asked for (the
@@ -709,8 +698,6 @@ private:
     bool fg_temporal_ = false;     // this frame ran the temporal upscaler
     bool fg_history_kept_ = false; // and its history went on from the last frame's
     bool fg_camera_steady_ = true; // and the camera moved less than kFrameGenMaxStep since the last frame
-    std::uint32_t presented_last_ = 1;
-    bool fg_generated_last_ = false;
     bool frame_gen_fallback_logged_ = false;
     bool frame_gen_requested_ = false; // SceneOptions::frame_gen as asked (scene_options_ drops it under FSR 1)
     FrameGenStats fg_stats_;           // counters and the last measurements (frame_gen_stats fills in the rest)
@@ -739,7 +726,7 @@ private:
     // Ends a frame-generation frame: the real frame composited into its image and, when one can be made, the
     // in-between frame into a second image acquired here. Returns that image's index, or nullopt. `readback`: that
     // image may be copied for a screenshot next (end_frame), so its move to PRESENT_SRC is chained to the copy stage.
-    std::optional<std::uint32_t> finish_frame_gen(const FrameInfo& frame, bool readback);
+    std::optional<std::uint32_t> finish_frame_gen(const FrameInfo& frame, bool readback, bool& synthesized);
     void composite_into(VkCommandBuffer cmd, std::uint32_t image_index, VkDescriptorSet set);
     std::chrono::steady_clock::time_point fsr3_last_{}; // the last FSR 3.1 frame's time (its frame time)
     bool fsr3_fallback_logged_ = false;
@@ -859,7 +846,7 @@ private:
     // The destructor's work, also run when the constructor fails part way: what was made goes, the device first.
     void destroy();
     std::optional<FrameInfo> begin_frame_commands_impl();
-    FrameOutcome end_frame_impl(const FrameInfo& frame);
+    void end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome);
     // vkWaitForFences in slices of a second, logging once while the GPU does not answer: a hang that no GPU reset
     // ends (TDR switched off) shows in the log. Only success or an error ends it (vk_check), never the time.
     void wait_fence(VkFence fence, const char* what);

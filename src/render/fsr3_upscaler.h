@@ -65,7 +65,7 @@ public:
 
     // Measuring (HAILSTONE_FSR3_TIMING, VkContext): GPU timestamps round the clears and each pass, read back a frame
     // later and averaged. `period_ns` is the device's timestampPeriod (0: the device cannot time; nothing is done).
-    void enable_timing(float period_ns);
+    void enable_timing(float period_ns, std::uint32_t valid_bits);
     // Each pass's mean GPU time in milliseconds and their sum; empty when nothing was timed.
     std::string timing_summary() const;
 
@@ -122,6 +122,7 @@ private:
     static constexpr std::uint32_t kStamps = 10;
     VkQueryPool timing_ = VK_NULL_HANDLE;
     float period_ns_ = 0.0f;
+    std::uint32_t timestamp_bits_ = 0;
     std::array<std::array<std::uint32_t, kStamps>, kFrames> stamp_pass_{};
     std::array<std::uint32_t, kFrames> stamp_count_{};
     std::array<double, kPasses + 1> time_ms_{};

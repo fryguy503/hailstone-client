@@ -1232,7 +1232,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         if (device_lost_) return;
         fsr3_ = std::make_unique<Fsr3Upscaler>(device_, allocator_, pipeline_cache_, shader_dir);
         // HAILSTONE_FSR3_TIMING: each pass's GPU time (Fsr3Upscaler::timing_summary, logged by the viewer's --frames).
-        if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_);
+        if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_, timestamp_bits_);
     }
     std::uint32_t shadow = options.shadow_size > 0 ? std::clamp(options.shadow_size, 256u, 8192u) : 1u;
     if (shadow != shadow_size_) {
@@ -2874,9 +2874,10 @@ void VkContext::read_frame_gen_time(std::uint32_t frame_slot) {
     if (!fg_queries_ || fg_query_state_[frame_slot] == 0) return;
     std::array<std::uint64_t, 2> t{};
     if (vkGetQueryPoolResults(device_, fg_queries_, 2 * frame_slot, 2, sizeof t, t.data(), sizeof(std::uint64_t),
-                              VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] < t[0])
+                              VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
         return;
-    const float ms = static_cast<float>(static_cast<double>(t[1] - t[0]) * timestamp_period_ns_ / 1.0e6);
+    const auto ticks = gpu_tick_delta(t[0], t[1], timestamp_bits_);
+    const float ms = static_cast<float>(static_cast<double>(ticks) * timestamp_period_ns_ / 1.0e6);
     (fg_query_state_[frame_slot] == 2 ? fg_stats_.gpu_ms : fg_stats_.gpu_real_ms) = ms;
 }
 
@@ -2980,7 +2981,7 @@ void VkContext::composite_into(VkCommandBuffer cmd, std::uint32_t image_index, V
     vkCmdEndRendering(cmd);
 }
 
-std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame, bool readback) {
+std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame, bool readback, bool& synthesized) {
     VkCommandBuffer cmd = frame.cmd;
     image_barrier(cmd, overlay_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -2992,7 +2993,6 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
         vkCmdResetQueryPool(cmd, fg_queries_, 2 * frame.frame_slot, 2);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, fg_queries_, 2 * frame.frame_slot);
     }
-    ++fg_stats_.real;
     fg_stats_.pacing_wait_ms = 0.0f;
     FrameGenState state;
     state.enabled = true;
@@ -3002,7 +3002,6 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
     state.previous_ready = picture_ready_;
     std::optional<std::uint32_t> generated;
     const bool ready = frame_gen_ready(state);
-    fg_generated_last_ = false;
     if (ready || frame_gen_repeat(state)) {
         // A second image for the in-between frame (or the real one again). With min + 2 images it may be waited for (FIFO frees one each
         // refresh: that wait is what holds the game at half the refresh); with fewer, only taken when free.
@@ -3034,8 +3033,7 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                           readback ? VK_PIPELINE_STAGE_2_COPY_BIT : VK_PIPELINE_STAGE_2_NONE, 0);
             generated = index;
-            fg_generated_last_ = ready;
-            ++(ready ? fg_stats_.generated : fg_stats_.skipped_cut);
+            synthesized = ready;
         } else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             resize_pending_ = true;
             ++fg_stats_.skipped_no_image;
@@ -3051,7 +3049,7 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, fg_queries_, 2 * frame.frame_slot + 1);
         // A shown-twice frame (frame_gen_repeat) also sets `generated` but synthesises nothing: only a synthesised
         // in-between frame's GPU time is the generated one.
-        fg_query_state_[frame.frame_slot] = fg_generated_last_ ? 2 : 1;
+        fg_query_state_[frame.frame_slot] = synthesized ? 2 : 1;
     }
     picture_ready_ = true;
     picture_index_ ^= 1u;
@@ -3060,15 +3058,16 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
 
 FrameOutcome VkContext::end_frame(const FrameInfo& frame) {
     if (device_lost_) return {};
+    FrameOutcome outcome;
     try {
-        return end_frame_impl(frame);
+        end_frame_impl(frame, outcome);
     } catch (const DeviceLost& e) {
         note_device_lost(e.what());
-        return {};
     }
+    return outcome;
 }
 
-FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
+void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
     Frame& f = frames_[frame.frame_slot];
     VkImage image = images_[frame.image_index];
     begin_overlay(frame);
@@ -3076,15 +3075,16 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
     gpu_mark(frame, "UI");
     // Frame generation: the UI went into its own image; the real frame and the in-between one are composited now.
     std::optional<std::uint32_t> generated;
-    if (overlay_open_) {
+    const bool frame_gen = overlay_open_;
+    bool synthesized = false;
+    if (frame_gen) {
         overlay_open_ = false;
         // A --screenshot-generated readback may follow (shot_generated below, which needs this too).
-        generated = finish_frame_gen(frame, !screenshot_path_.empty() && screenshot_generated_);
+        generated = finish_frame_gen(frame, !screenshot_path_.empty() && screenshot_generated_, synthesized);
         gpu_mark(frame, "frame generation");
     } else {
         picture_ready_ = false; // a frame without its picture: the next one has nothing to start from
     }
-    presented_last_ = generated ? 2u : 1u;
 
     // Optional screenshot: copy the finished image into a host-visible buffer.
     VkBuffer readback = VK_NULL_HANDLE;
@@ -3099,7 +3099,7 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
     // --screenshot-generated: the in-between frame saved as asked and the real one beside it (the two are one frame
     // apart; the real one before the in-between came from the last frame).
     const bool shot_generated =
-        !screenshot_path_.empty() && screenshot_generated_ && generated.has_value() && fg_generated_last_;
+        !screenshot_path_.empty() && screenshot_generated_ && generated.has_value() && synthesized;
     const VkDeviceSize shot_bytes = VkDeviceSize{extent_.width} * extent_.height * 4;
     if (!screenshot_path_.empty()) {
         // The command buffer is open: a failure here is logged and the frame goes on without the copy (a throw
@@ -3247,6 +3247,7 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
         if (gpu_benchmark_)
             benchmark_lease_wait_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lease_started).count();
         vk_check(vkQueueSubmit2(queue_, 1, &submit, f.in_flight), "submit frame with external images");
+        outcome.submitted = true;
         recording_ = false;
         if (lease) {
             constexpr std::uint64_t kSharedFrameTimeout = 2'000'000'000; // ns
@@ -3271,6 +3272,7 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
         }
     } else {
         vk_check(vkQueueSubmit2(queue_, 1, &submit, f.in_flight), "vkQueueSubmit2");
+        outcome.submitted = true;
         recording_ = false;
     }
 
@@ -3283,6 +3285,13 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
         first.pSwapchains = &swapchain_;
         first.pImageIndices = &*generated;
         const VkResult gr = vkQueuePresentKHR(queue_, &first);
+        if (gr == VK_SUCCESS || gr == VK_SUBOPTIMAL_KHR) {
+            outcome.generated = synthesized;
+            outcome.repeated = !synthesized;
+            ++(synthesized ? fg_stats_.generated : fg_stats_.skipped_cut);
+        } else if (gr == VK_ERROR_OUT_OF_DATE_KHR) {
+            ++fg_stats_.skipped_no_image;
+        }
         if (gr == VK_ERROR_OUT_OF_DATE_KHR || gr == VK_SUBOPTIMAL_KHR)
             resize_pending_ = true;
         else
@@ -3300,7 +3309,9 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
     else
         vk_check(r, "vkQueuePresentKHR");
 
-    if (gpu_benchmark_ && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {
+    outcome.presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+    if (frame_gen && outcome.presented) ++fg_stats_.real;
+    if (gpu_benchmark_ && outcome.presented) {
         const auto at = std::chrono::steady_clock::now();
         if (++benchmark_present_submissions_ == 1) gpu_benchmark_start_ = at;
         if (benchmark_present_submissions_ == 1 || benchmark_present_submissions_ % 120 == 0)
@@ -3362,7 +3373,6 @@ FrameOutcome VkContext::end_frame_impl(const FrameInfo& frame) {
     }
 
     frame_index_ = (frame_index_ + 1) % kFramesInFlight;
-    return {true, r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR};
 }
 
 namespace {

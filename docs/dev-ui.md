@@ -1572,7 +1572,15 @@ The info panel, spawn list and "Lua UI" control window are off unless `ui.dev_wi
 
 Ctrl+Shift+P, `/perf`, or `ui.perf_window=1`. It shows frame times, the main loop's phases (60-frame average beside the slowest of the last 300), renderer counts, memory and traffic.
 
-**With frame generation** (docs/graphics.md "Frame generation"): the headline shows rendered and displayed rates (`app::frame_rates`); a section adds the share of frames with an in-between frame, totals and skip reasons (a cut or resize; no free swapchain image), present mode and image count, the last wait for the second image, and frame generation's GPU time where the device can time it. The graph and phases stay per real frame.
+The graph, percentiles and phases measure main-loop updates. Skipped draws still contribute elapsed time.
+Rendered FPS counts submitted frames. Displayed FPS counts images accepted for presentation, including repeats
+and generated images, independently of the real image's result. It cannot measure when a monitor shows a pixel.
+The developer HUD and bug reports use the rate of real images accepted for presentation.
+
+**With frame generation** (docs/graphics.md "Frame generation") the performance window also shows the share of
+submissions with an accepted in-between image, repeats at cuts and camera snaps, skipped images, present mode,
+image count, pacing waits and GPU time where available. The GPU pass, frame generation and FSR 3 timers all
+account for wrap at the queue's timestamp bit count.
 
 **Log hitches** (`ui.perf_log_hitches=1`) logs every frame over 2.5 times the typical frame time (20 ms at least) as `perf: hitch ...`, phases longest first, then sections of 1 ms or more (`; in it: ...`). The typical frame time is a running average of the frames that were not hitches; after 30 hitches in a row it starts again from the latest frame, so a lasting drop in frame rate (a heavier zone, a slower power state) is not logged as a hitch every frame.
 
