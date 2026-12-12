@@ -4181,10 +4181,12 @@ private:
         std::int32_t at = -1;
         std::array<std::int32_t, game::kLoadoutGems> spells{};
         std::int32_t count = 0;
-        std::int32_t book_index = -1;
+        // Hailstone keeps the chosen spell across swaps during the delay.
+        std::uint32_t spell = game::kNoSpell;
         std::int32_t target_gem = -1;
         std::uint32_t next_time = 0;
     } set_mem_;
+    void skip_memorization();
     void continue_set_mem();   // CSpellBookWnd::ContinueSetMem @0x75bc70
     void set_mem_frame();      // CSpellBookWnd::OnProcessFrame's part @0x75ce2b
     // CSpellBookWnd::StartSpellMemorization @0x75bf30 (no sitting check: the book's click makes that one)

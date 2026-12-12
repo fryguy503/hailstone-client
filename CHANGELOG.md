@@ -29,6 +29,7 @@
 - Zoning now refreshes raid membership and the raid lock, so freed slots can receive invitations immediately.
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
 - Hero's Forge armour styles sharing a base mesh use less memory. Changing zones releases unused EQG character models and armour parts.
+- A queued memorization follows the selected spell when you move it in the book, including in saved sets. You can retry a memorization or forget action canceled by an add-on.
 - Gamepad interface: LB on a Potion Belt slot puts its item on a hot button or a cross hotbar slot.
 - Fixed: Debuff counters return after zoning when the server gives a clear count. A cure that removes one debuff no longer drains the next icon when the two parts of the spell arrive in different frames.
 - Fixed: Directional Shadowstep now moves the player when the path and landing are clear.
