@@ -35,6 +35,7 @@
 - Resizing or minimizing the window during a resize no longer loses the previous display surface or queues unlimited replacements.
 - Ordinary screenshots can finish saving in the background.
 - Changing zones now reuses the graphics pipelines for objects and their shadows.
+- Zones with many copies of the same scenery use less graphics memory by sharing large models with matching lighting.
 - If the graphics driver cannot map memory for the interface, Hailstone skips the affected draw and retries on the next frame.
 - When a GPU resets, the log now includes fault details from drivers that provide them.
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.

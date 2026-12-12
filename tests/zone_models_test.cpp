@@ -66,6 +66,74 @@ TEST_CASE("zone models: a replacement mesh is stored once and drawn at each plac
     CHECK(n.chunks == 15);    // a chunk for each level at each placement
 }
 
+TEST_CASE("static props share large meshes with identical vertex light and keep their cover") {
+    using render::ZoneRenderer;
+    assets::Zone zone;
+    auto& mesh = zone.objects["WALL"];
+    const auto quad = quad_model(1);
+    mesh.materials = quad.materials;
+    // Four large panels in two pairs. Each pair fits in one culling box.
+    for (std::uint32_t row = 0; row < 192; ++row) {
+        for (auto v : quad.vertices) {
+            v.position.y += static_cast<float>(row) * 0.25f;
+            mesh.vertices.push_back(v);
+        }
+        for (const auto index : quad.indices) mesh.indices.push_back(index + row * 4);
+    }
+    mesh.parts.push_back({0, static_cast<std::uint32_t>(mesh.indices.size()), 0, true});
+    for (float x : {0.0f, 24.0f, 300.0f, 324.0f}) {
+        auto& p = zone.placements.emplace_back();
+        p.actor = "WALL";
+        p.transform = glm::translate(glm::mat4(1.0f), glm::vec3(x, 0, 0));
+        p.vertex_colors.assign(mesh.vertices.size(), 0xffaaaaaau);
+        p.vertex_colors[0] = 0xff888888u;
+    }
+    bool share = false;
+    SUBCASE("shared with the full per-vertex gradient") { share = true; }
+    SUBCASE("no baked light") {
+        for (auto& p : zone.placements) p.vertex_colors.clear();
+        share = true;
+    }
+    SUBCASE("masked parts stay out of the cover map") {
+        mesh.materials[0].blend = assets::BlendMode::Masked;
+        share = true;
+    }
+    SUBCASE("a plant keeps its wind") {
+        mesh.materials[0].blend = assets::BlendMode::Masked;
+        mesh.materials[0].name = "greenleaf";
+    }
+    SUBCASE("the same average with a different gradient") {
+        auto& colors = zone.placements.back().vertex_colors;
+        std::swap(colors[0], colors[1]);
+    }
+    SUBCASE("incomplete lighting") { zone.placements.front().vertex_colors.pop_back(); }
+    SUBCASE("different scaling along each axis") { zone.placements.front().transform[0].x = 2; }
+    SUBCASE("blending order matters") { mesh.materials[0].blend = assets::BlendMode::Transparent50; }
+    SUBCASE("animated texture") { mesh.materials[0].frames.push_back("next.dds"); }
+    SUBCASE("too few copies") { zone.placements.pop_back(); }
+    SUBCASE("too little geometry") {
+        mesh = quad;
+        for (auto& p : zone.placements) p.vertex_colors.clear();
+    }
+    render::ZoneRenderOptions options;
+    options.instance_static_props = false;
+    const auto expanded = ZoneRenderer::prepare(zone, options, 16);
+    const auto grouped = ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(expanded);
+    REQUIRE(grouped);
+    const auto n = ZoneRenderer::prepared_counts(*grouped);
+    CHECK(n.instances == (share ? zone.placements.size() : 0u));
+    CHECK(n.vertices == mesh.vertices.size() * (share ? 1u : zone.placements.size()));
+    CHECK(n.triangles == ZoneRenderer::prepared_counts(*expanded).triangles);
+    CHECK(ZoneRenderer::prepared_cover_triangles(*grouped) == ZoneRenderer::prepared_cover_triangles(*expanded));
+    if (share) {
+        CHECK(n.chunks == 2);
+        CHECK(ZoneRenderer::prepared_bytes(*grouped) < ZoneRenderer::prepared_bytes(*expanded));
+        CHECK(ZoneRenderer::prepared_cover_triangles(*grouped) ==
+              (mesh.materials[0].blend == assets::BlendMode::Masked ? 0u : n.triangles));
+    }
+}
+
 TEST_CASE("zone background: WLD detail blends require sky before the opaque group") {
     assets::Zone zone;
     zone.terrain.push_back(quad_model(1));

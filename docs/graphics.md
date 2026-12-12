@@ -1227,6 +1227,16 @@ each draw into chunks with a bounding box:
   neighbouring triangles, restarted when the box would pass 128 units across; a run is mostly one object.
 - **Plants:** vertices count with the room the wind can take them (`sway_reach`: at most 2.5 x the bend plus 1.5 x the
   flutter).
+- **Repeated static props** can use one mesh with a transform per placement when every placement has identical
+  baked vertex colors. The renderer builds the tangents in that model's space. It groups consecutive copies whose
+  combined box fits in 128 units along each axis. Animation, plants, translucent surfaces, changes of detail,
+  reflections of the model across an axis and uneven scaling keep their existing paths. Collision and picking
+  still read the original zone.
+
+Sharing adds draws per material. To keep small props in the merged batches, a model needs at least four copies
+and an estimated saving of at least 128 KiB overall and 8 KiB per placement and part. This estimate counts the
+vertices, triangle indices and placement transforms before any savings in the shadow indices. The zone log names
+the number of placements and models shared. `ZoneRenderOptions::instance_static_props` disables it for comparisons.
 
 Each pass draws only chunks whose box can reach its view (`render/culling.h`); a run of kept chunks is one
 `vkCmdDrawIndexed`. Draw order and push constants are unchanged.
@@ -1269,11 +1279,12 @@ not drawn every frame (`render::ShadowCascadeCache`, render/shadows.h):
 #### Culling: merged shadow chunks
 
 The shadow passes need a texture only for alpha-tested materials (leaves, fences). So opaque draws that are neither
-alpha-tested nor flames (`casts_untextured`, all the cover map draws) are merged again at build time, one chunk a cell
+alpha-tested nor flames and have no instances (`casts_untextured`) are merged again at build time, one chunk a cell
 whatever the material (`render/shadow_chunks.h`), their indices copied to the end of the index buffer.
 
-The cascades, the cover map and the lights' cubes draw these first, a run of neighbouring cells per call, then the
-alpha-tested draws by material. The water map is unchanged.
+The cascades, the cover map and the lights' cubes draw these first, a run of neighbouring cells per call.
+The cover map also draws the opaque parts of instanced static props with their placement transforms. The cascades
+and light cubes also draw alpha-tested materials. The water map is unchanged.
 
 - **Gain:** a cascade costs about one call per column of cells in view, not one per material and column (roughly 8x
   fewer shadow calls in a dense zone).

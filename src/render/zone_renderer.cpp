@@ -120,12 +120,45 @@ GpuInstance make_instance(const glm::mat4& m, const glm::vec4& tint) {
     return g;
 }
 
-// A placed plant's sway (zone.vert, lighting.glsl wind_offset): the higher a vertex stands above the plant's foot, the
-// further it bends, as the square of its height (a stiff trunk, supple tips), up to plant_sway's bend at full wind;
-// the vertices of its leaves (the masked parts) also flutter.
+// Each material of an instanced mesh has a separate draw and culling boxes. Keep small props in the zone's
+// merged batches. Require a saving of 128 KiB per model and 8 KiB per potential placement/part chunk, ignoring
+// any further savings in the shadow indices.
+bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
+                       std::span<const assets::Placement* const> placements) {
+    if (placements.size() < 4 || mesh.parts.empty() || mesh.heightmap_terrain || mesh.sway_heights) return false;
+    const std::uint64_t bytes = mesh.vertices.size() * sizeof(GpuVertex) + mesh.indices.size() * sizeof(std::uint32_t);
+    const auto cost = placements.size() * sizeof(GpuInstance);
+    const auto saved = bytes * (placements.size() - 1);
+    if (saved < cost + 128 * 1024 || (saved - cost) / placements.size() / mesh.parts.size() < 8192) return false;
+    if (is_plant(actor, mesh)) return false;
+    for (const auto& part : mesh.parts) {
+        if (part.material >= mesh.materials.size() || part.lod_near != 0 || part.lod_far != 0) return false;
+        const auto& m = mesh.materials[part.material];
+        if ((m.blend != assets::BlendMode::Opaque && m.blend != assets::BlendMode::Masked) ||
+            m.eqg_shader != assets::EqgShader::None || m.frames.size() != 1 || m.animation ||
+            assets::flame_material_hue(m) != assets::FlameHue::None) return false;
+    }
+    // A placement's colors replace the model's per vertex. Never substitute an average tint or move a plant's
+    // wind origin. Rotation and uniform positive scale preserve the mesh's local tangent frame.
+    const auto& colors = placements.front()->vertex_colors;
+    if (!colors.empty() && colors.size() != mesh.vertices.size()) return false;
+    for (const auto* p : placements) {
+        if (p->vertex_colors != colors) return false;
+        const glm::mat3 m(p->transform);
+        const float scale2 = glm::dot(m[0], m[0]);
+        if (!std::isfinite(scale2) || !(glm::determinant(m) > 1e-8f)) return false;
+        const float tolerance = scale2 * 1e-4f;
+        if (std::abs(glm::dot(m[1], m[1]) - scale2) > tolerance ||
+            std::abs(glm::dot(m[2], m[2]) - scale2) > tolerance ||
+            std::abs(glm::dot(m[0], m[1])) > tolerance || std::abs(glm::dot(m[0], m[2])) > tolerance ||
+            std::abs(glm::dot(m[1], m[2])) > tolerance) return false;
+    }
+    return true;
+}
+
 // Each vertex's tangent over the triangles of every list (assets/mesh_tangents.h).
-template <class Lists>
-void add_tangents(std::vector<GpuVertex>& vertices, const Lists& lists) {
+template <class Indices>
+void set_tangents(std::span<GpuVertex> vertices, const Indices& indices) {
     if (vertices.empty()) return;
     std::vector<glm::vec3> positions(vertices.size()), normals(vertices.size());
     std::vector<glm::vec2> uvs(vertices.size());
@@ -134,13 +167,21 @@ void add_tangents(std::vector<GpuVertex>& vertices, const Lists& lists) {
         normals[i] = vertices[i].normal;
         uvs[i] = vertices[i].uv;
     }
-    std::vector<std::span<const std::uint32_t>> spans;
-    spans.reserve(lists.size());
-    for (const auto& [key, list] : lists) spans.emplace_back(list);
-    const auto tangents = assets::mesh_tangents(positions, normals, uvs, spans);
+    const auto tangents = assets::mesh_tangents(positions, normals, uvs, indices);
     for (std::size_t i = 0; i < vertices.size(); ++i) vertices[i].tangent = assets::pack_tangent(tangents[i]);
 }
 
+template <class Lists>
+void add_tangents(std::vector<GpuVertex>& vertices, const Lists& lists) {
+    std::vector<std::span<const std::uint32_t>> spans;
+    spans.reserve(lists.size());
+    for (const auto& [key, list] : lists) spans.emplace_back(list);
+    set_tangents(vertices, spans);
+}
+
+// A placed plant's sway (zone.vert, lighting.glsl wind_offset): the higher a vertex stands above the plant's foot, the
+// further it bends, as the square of its height (a stiff trunk, supple tips), up to plant_sway's bend at full wind;
+// the vertices of its leaves (the masked parts) also flutter.
 void sway_plant(const assets::Mesh& mesh, const glm::mat4& transform, std::span<GpuVertex> out) {
     if (out.empty()) return;
     float low = out[0].position.z, high = low;
@@ -357,6 +398,16 @@ ZoneRenderer::PreparedLand ZoneRenderer::prepared_land(const Prepared& p) {
     }
     out.tree_kinds = tree_models.size();
     return out;
+}
+
+std::size_t ZoneRenderer::prepared_cover_triangles(const Prepared& p) {
+    std::size_t total = p.solid.index_count / 3;
+    for (const auto& d : p.draws) {
+        if (!casts_instanced_cover(d)) continue;
+        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i)
+            total += std::size_t{d.index_count / 3} * p.chunks[i].instance_count;
+    }
+    return total;
 }
 
 std::size_t ZoneRenderer::prepared_bytes(const Prepared& p) {
@@ -745,6 +796,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         // instances' boxes are that far round their placement); 0 for a replacement model.
         float reach = 0.0f;
         bool land_trees = false; // the land's trees (Draw::land_trees)
+        bool static_prop = false;
     };
     std::vector<InstancedModel> models;
     std::unordered_map<const assets::Mesh*, std::uint32_t> model_numbers; // mesh -> its number in models + 1
@@ -915,10 +967,25 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             if (source[t] < terrain_liquid[mi].size()) liquid[t] = terrain_liquid[mi][source[t]];
         append(zone.draw_terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &liquid);
     }
+    std::map<std::string, std::vector<const assets::Placement*>> shared_props;
+    if (options.instance_static_props) {
+        for (const auto& p : zone.placements) shared_props[p.actor].push_back(&p);
+        for (auto it = shared_props.begin(); it != shared_props.end();) {
+            if (cancelled()) return nullptr;
+            const auto& actor = it->first;
+            const auto mesh = zone.objects.find(actor);
+            if (mesh == zone.objects.end() || zone.draw_objects.contains(actor) || zone.object_animations.contains(actor) ||
+                !share_static_prop(actor, mesh->second, it->second))
+                it = shared_props.erase(it);
+            else
+                ++it;
+        }
+    }
     std::size_t missing_objects = 0, replaced_objects = 0;
     for (std::size_t pi = 0; pi < zone.placements.size(); ++pi) {
         if (pi % 256 == 0 && cancelled()) return nullptr;
         const auto& p = zone.placements[pi];
+        if (shared_props.contains(p.actor)) continue;
         auto it = zone.objects.find(p.actor);
         if (it == zone.objects.end()) { ++missing_objects; continue; }
         // A replacement model (assets/model_overrides.h): the placement's baked light is one colour per vertex of the
@@ -1499,6 +1566,25 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     // instanced models' in their own space (zone.vert turns them with the placement).
     add_tangents(vertices, by_material);
     add_tangents(model_vertices, model_by_material);
+    // Make tangents in each prop's own space. Welding unrelated models at their local origins mixes their UVs.
+    std::size_t shared_placements = 0;
+    for (const auto& [actor, placements] : shared_props) {
+        if (cancelled()) return nullptr;
+        const auto& mesh = zone.objects.at(actor);
+        auto& model = models.emplace_back();
+        model.static_prop = true;
+        const auto start = model_vertices.size();
+        append(mesh, glm::mat4(1.0f), placements.front()->vertex_colors, false, false, nullptr,
+               static_cast<std::uint32_t>(models.size()));
+        set_tangents(std::span(model_vertices).subspan(start), mesh.indices);
+        for (const auto* p : placements) {
+            model.instances.push_back(make_instance(p->transform, glm::vec4(1.0f)));
+            model.transforms.push_back(p->transform);
+        }
+        shared_placements += placements.size();
+    }
+    if (shared_placements)
+        log::info("zone renderer: {} placements share {} static models", shared_placements, shared_props.size());
 
     // The instanced models join the geometry: their meshes' vertices and triangles at the end, their placements in the
     // instance buffer after the identity, each model's together and by 128-unit cell (so that the neighbouring ones in
@@ -1619,6 +1705,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         d.lod = key.lod;
         d.instanced = key.instanced;
         d.land_trees = key.instanced != 0 && models[key.instanced - 1].land_trees;
+        d.static_prop = key.instanced != 0 && models[key.instanced - 1].static_prop;
         d.land_splat = key.land_splat;
         MaterialState st = material_state(look);
         for (const auto& name : key.frames) d.frame_slots.push_back(slot_for(name, st.masked_texture, TextureUse::Color, !st.alpha_unused()));
@@ -1701,8 +1788,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         Draw& d = prep.draws[di];
         const std::uint32_t count = d.index_count / 3;
         if (d.instanced) {
-            // An instanced model's draw: a chunk for each placement, all its triangles, its box the mesh's moved by
-            // the placement's transform.
+            // Each placement starts with the model's box in the placement's transform. Nearby static copies
+            // can share a chunk below.
             glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
             bool sways = false;
             for (std::uint32_t i = 0; i < d.index_count; ++i) {
@@ -1735,11 +1822,23 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                     c.box_min = glm::min(c.box_min, w);
                     c.box_max = glm::max(c.box_max, w);
                 }
-                prep.chunks.push_back(c);
-                chunk_cells.push_back(0);
                 prep.triangles += count;
                 d.box_min = i == 0 ? c.box_min : glm::min(d.box_min, c.box_min);
                 d.box_max = i == 0 ? c.box_max : glm::max(d.box_max, c.box_max);
+                // Instances are contiguous in spatial order. Coalesce only static props, which have neither
+                // per-instance LOD selection nor moving bounds, and keep their combined box within a cell's span.
+                if (d.static_prop && i != 0) {
+                    auto& last = prep.chunks.back();
+                    const auto low = glm::min(last.box_min, c.box_min), high = glm::max(last.box_max, c.box_max);
+                    if (glm::all(glm::lessThanEqual(high - low, glm::vec3(kChunk)))) {
+                        last.box_min = low;
+                        last.box_max = high;
+                        ++last.instance_count;
+                        continue;
+                    }
+                }
+                prep.chunks.push_back(c);
+                chunk_cells.push_back(0);
             }
             d.chunk_count = static_cast<std::uint32_t>(prep.chunks.size()) - d.first_chunk;
             continue;
@@ -2229,7 +2328,7 @@ void ZoneRenderer::draw_chunks(VkCommandBuffer cmd, const Draw& d, Counted count
         run_first = c.first_index;
         run_count = c.index_count;
         run_instance = c.instance;
-        run_instances = 1;
+        run_instances = c.instance_count;
     }
     flush();
 }
@@ -2543,7 +2642,8 @@ void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
             if (casts_untextured(d)) continue;               // in solid_
             // The cover map keeps to solid things: leaves and grass are crossed cards, which from above would
             // shelter thin lines of ground.
-            if (cascade == kCoverLayer) continue;
+            // Instanced static props no longer live in solid_. Keep their opaque parts in the cover map.
+            if (cascade == kCoverLayer && !casts_instanced_cover(d)) continue;
         }
         draw_chunks(cmd, d, Counted::Shadow, seen, [&] {
             pc.tex.x = d.frame_slots[0];
@@ -2618,7 +2718,7 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& r
         run_first = c.first_index;
         run_count = c.index_count;
         run_instance = c.instance;
-        run_instances = 1;
+        run_instances = c.instance_count;
     }
     flush();
 }

@@ -92,6 +92,8 @@ struct ZoneRenderOptions {
     // The current zone: where its land's worn terrain is cached (render::horizon_terrain; cache/terrain/<server>/
     // <zone>.bin, app::terrain_cache_path); empty: worn on every load, not kept.
     std::filesystem::path terrain_cache;
+    // Share large repeated static meshes with identical baked light. Off keeps the per-placement geometry.
+    bool instance_static_props = true;
 };
 
 // CRender::ReadIniRenderSettings @0x10098350 and CDisplay::InitWorld: true
@@ -194,6 +196,8 @@ public:
         std::size_t tree_kinds = 0;       // of how many of the zone's trees
     };
     static PreparedLand prepared_land(const Prepared& prepared);
+    // Opaque cover-map triangles before culling, counting every placement.
+    static std::size_t prepared_cover_triangles(const Prepared& prepared);
 
     ZoneRenderer(VkContext& vk, const assets::Zone& zone, const std::filesystem::path& shader_dir,
                  const ZoneRenderOptions& options = {});
@@ -315,6 +319,7 @@ private:
         // The land's trees (render::horizon_trees, render/tree_impostor.h): an instanced model drawn as the land is,
         // with no shadows and shown by set_distant, but from the shared index buffer.
         bool land_trees = false;
+        bool static_prop = false; // instanced stock geometry, including the opaque cover-map casters
         // The current zone's land splatted with rock and sand by its vertices' weights (uv2; zone.frag kLandSplat):
         // extra_slots[0] the rock's texture, [1] the sand's.
         bool land_splat = false;
@@ -327,8 +332,8 @@ private:
         // A replacement model's level of detail (render/lod_bands.h): its chunks show only within its band
         // (lod_shows).
         LodBand lod;
-        // An instanced replacement model's number + 1 (0: the zone's own geometry): its chunks are its placements,
-        // each all of the draw's indices with an instance of its own (Chunk::instance).
+        // An instanced model's number + 1 (0: expanded geometry). A chunk uses all the draw's indices and
+        // a consecutive range of placements starting at Chunk::instance.
         std::uint32_t instanced = 0;
     };
 
@@ -337,6 +342,9 @@ private:
     // (A level of detail is drawn on its own, so that its shadow changes level with it.)
     static bool casts_untextured(const Draw& d) {
         return d.pass == Pass::Opaque && !d.flame && !d.distant && !(d.alpha_ref > 0.0f) && !d.lod.banded() && d.instanced == 0;
+    }
+    static bool casts_instanced_cover(const Draw& d) {
+        return d.static_prop && d.pass == Pass::Opaque && !d.flame && !(d.alpha_ref > 0.0f);
     }
     float lod_scale_ = 1.0f; // set_lod_scale
     // The camera's position the levels of detail are chosen by: the last begin_draw's (the shadow passes, drawn
@@ -403,6 +411,7 @@ private:
         glm::vec3 box_min{0.0f}, box_max{0.0f};
         bool sways = false; // some of its vertices sway in the wind
         std::uint32_t instance = 0; // in the instance buffer (0: the identity, the zone's own geometry)
+        std::uint32_t instance_count = 1; // neighbouring identical static props may share a culling box
     };
     // Whether chunk `c` continues the run drawn from `first` (`count` indices) as instances `instance` on (`instances`
     // of them): the zone's own geometry end to end in the index buffer, or an instanced model's next placement. Grows
@@ -414,7 +423,7 @@ private:
             return true;
         }
         if (c.instance != 0 && c.instance == instance + instances && c.first_index == first && c.index_count == count) {
-            ++instances;
+            instances += c.instance_count;
             return true;
         }
         return false;
