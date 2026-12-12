@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 #include "lighting.glsl"
 
 layout(push_constant) uniform Push {

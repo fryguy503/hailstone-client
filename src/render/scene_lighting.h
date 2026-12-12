@@ -280,6 +280,7 @@ public:
 private:
     VkContext& vk_;
     VkDeviceSize size_;
+    explicit FrameBuffers(VkContext& vk) : vk_(vk), size_(0) {}
     std::array<Buffer, VkContext::kFramesInFlight> buffers_{};
     std::array<void*, VkContext::kFramesInFlight> mapped_{};
 };

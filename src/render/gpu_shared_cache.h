@@ -4,7 +4,7 @@
 // comes from the broker (tools/gpu_lab) as an imported handle instead of a private upload, so several clients on one
 // machine hold one copy. Experimental and opt-in (HAILSTONE_GPU_IPC_*), Windows only. Every client keeps its own
 // device, UI and presentation; only the payload is shared, and only while the broker is reachable: the link
-// (render/gpu_share_link.h) detaches on any failure, and the client copies its imports into private images and plays on.
+// (render/gpu_share_link.h) detaches on failure, and the renderer restarts with private uploads from the source assets.
 
 #include <cstddef>
 #include <cstdint>
@@ -13,15 +13,13 @@
 #include <vector>
 
 #include <volk.h>
-#include <vk_mem_alloc.h>
 
 #include "assets/texture.h"
 #include "render/gpu_cache_protocol.h"
 
 namespace hailstone::render {
 
-// An imported texture, or after localisation a private copy of one. Holders keep `image`/`view` copies
-// (render/gpu.h Texture), refreshed by refresh_shared_texture after GpuSharedCache::localize.
+// An imported texture. The backing allocation is owned by the broker.
 struct GpuSharedTexture {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
@@ -50,7 +48,7 @@ class GpuSharedCache {
 public:
     struct Stats {
         std::uint64_t requests = 0, imports = 0, local_hits = 0, broker_hits = 0;
-        std::uint64_t imported_allocation_bytes = 0, fallbacks = 0, leases = 0, localized = 0;
+        std::uint64_t imported_allocation_bytes = 0, fallbacks = 0, leases = 0;
     };
     // The frame lease: held from the submit of a frame that samples imports until its fence. A lease dropped
     // without finish() detaches the link (the broker then releases it).
@@ -86,7 +84,7 @@ public:
 
     // The shared texture, or null: upload this one privately. Never throws.
     std::shared_ptr<GpuSharedTexture> texture(const assets::Image& image, bool generate_mips);
-    // The live imports (not those localized), for this frame's ownership barriers.
+    // The live imports for this frame's ownership barriers.
     Snapshot snapshot() const;
     // An empty lease when the lease was not granted; the link has then detached.
     FrameLease acquire_frame();
@@ -95,14 +93,6 @@ public:
     bool active() const;
     std::string detach_reason() const;
     void keep_alive();
-    // Detached with imports still alive: localize() should run before the next frame records.
-    bool needs_localize() const;
-    // Copies every live import into a private image and moves each GpuSharedTexture onto it, then frees the
-    // imports. Call with the device idle; waits for its own copy. Returns how many moved; one that cannot be copied
-    // keeps its import (still valid: the memory holds its own reference to the payload).
-    std::size_t localize(VkQueue queue, VmaAllocator allocator);
-    // Bumped by each localize(): holders refresh their image/view copies.
-    std::uint64_t generation() const;
     Stats stats() const;
 
 private:

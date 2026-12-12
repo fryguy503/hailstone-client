@@ -9,6 +9,7 @@
 #include "game/coords.h"
 #include "game/view_distance.h"
 #include "game/world_state.h"
+#include "render/pipeline_objects.h"
 #include "render/vk_util.h"
 
 namespace hailstone::render {
@@ -46,10 +47,6 @@ std::vector<BoxVertex> make_box() {
     return v;
 }
 
-VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
-    return create_shader_module(device, path);
-}
-
 glm::vec4 spawn_color(const game::Spawn& s) {
     if (s.is_corpse) return {0.35f, 0.35f, 0.35f, 1.0f};
     if (!s.is_npc) return {0.25f, 0.55f, 1.0f, 1.0f};
@@ -74,8 +71,8 @@ SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo out{};
-        vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &instances_[i].buffer, &instances_[i].allocation, &out),
-                 "create spawn instance buffer");
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &instances_[i].buffer, &instances_[i].allocation, &out),
+                      instances_[i].buffer, "create spawn instance buffer");
         instances_[i].size = bi.size;
         mapped_[i] = out.pMappedData;
     }
@@ -85,10 +82,10 @@ SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
-    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout");
+    check_created(vkCreatePipelineLayout(d, &li, nullptr, &layout_), layout_, "vkCreatePipelineLayout");
 
-    VkShaderModule vs = load_shader(d, shader_dir / "spawn.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / "spawn.frag.spv");
+    PipelineShader vs(d, shader_dir / "spawn.vert.spv");
+    PipelineShader fs(d, shader_dir / "spawn.frag.spv");
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
@@ -148,10 +145,8 @@ SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    VkResult r = vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_);
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
-    vk_check(r, "vkCreateGraphicsPipelines (spawns)");
+    VkResult r = make_pipeline(d, vk_.pipeline_cache(), info, &pipeline_, "spawn");
+    check_created(r, pipeline_, "vkCreateGraphicsPipelines (spawns)");
 }
 
 SpawnRenderer::SpawnRenderer(VkContext& vk) : vk_(vk) {}
@@ -183,7 +178,8 @@ void SpawnRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, con
         out[count++] = {m, spawn_color(s)};
     }
     if (count == 0) return;
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(Instance) * count);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(Instance) * count),
+             "flush spawn instances");
 
     VkCommandBuffer cmd = frame.cmd;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);

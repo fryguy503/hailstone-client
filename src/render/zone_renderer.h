@@ -368,7 +368,6 @@ private:
     explicit ZoneRenderer(VkContext& vk);
     VkContext& vk_;
     std::uint64_t id_ = 0;
-    std::uint64_t shared_listener_ = 0;
     ZoneRenderStats stats_;
     VertexLighting lighting_ = VertexLighting::Classic;
     bool hide_flames_ = false;

@@ -4,6 +4,7 @@
 
 #include "lighting.glsl"
 #include "actor_surface.glsl"
+#include "texture_indexing.glsl"
 
 // Characters into a light's shadow cube (actor_point_shadow.vert): their distance from the light over its radius;
 // alpha-tested parts (hair, cloaks) cast the shape of their texture.

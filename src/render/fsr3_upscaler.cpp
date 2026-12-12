@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "render/gpu_timer.h"
+#include "render/pipeline_objects.h"
 #include "render/vk_util.h"
 
 namespace hailstone::render {
@@ -197,16 +198,16 @@ bool Fsr3Upscaler::supported(VkPhysicalDevice physical) {
 
 Fsr3Upscaler::Fsr3Upscaler(VkDevice device, VmaAllocator allocator, VkPipelineCache cache,
                            const std::filesystem::path& shader_dir)
-    : device_(device), allocator_(allocator) {
+    : Fsr3Upscaler(device, allocator) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_NEAREST;
     si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.maxLod = VK_LOD_CLAMP_NONE;
-    vk_check(vkCreateSampler(device_, &si, nullptr, &point_), "vkCreateSampler (FSR 3 point)");
+    check_created(vkCreateSampler(device_, &si, nullptr, &point_), point_, "vkCreateSampler (FSR 3 point)");
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;
     si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    vk_check(vkCreateSampler(device_, &si, nullptr, &linear_), "vkCreateSampler (FSR 3 linear)");
+    check_created(vkCreateSampler(device_, &si, nullptr, &linear_), linear_, "vkCreateSampler (FSR 3 linear)");
 
     std::uint32_t sampled = 0, storage = 0, uniform = 0;
     for (std::uint32_t pass = 0; pass < kPasses; ++pass) {
@@ -220,18 +221,19 @@ Fsr3Upscaler::Fsr3Upscaler(VkDevice device, VmaAllocator allocator, VkPipelineCa
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.bindingCount = static_cast<std::uint32_t>(b.size());
         li.pBindings = b.data();
-        vk_check(vkCreateDescriptorSetLayout(device_, &li, nullptr, &set_layouts_[pass]),
-                 "vkCreateDescriptorSetLayout (FSR 3)");
+        check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &set_layouts_[pass]), set_layouts_[pass],
+                      "vkCreateDescriptorSetLayout (FSR 3)");
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 1;
         pli.pSetLayouts = &set_layouts_[pass];
-        vk_check(vkCreatePipelineLayout(device_, &pli, nullptr, &layouts_[pass]), "vkCreatePipelineLayout (FSR 3)");
+        check_created(vkCreatePipelineLayout(device_, &pli, nullptr, &layouts_[pass]), layouts_[pass],
+                      "vkCreatePipelineLayout (FSR 3)");
         VkShaderModule module = create_shader_module(device_, shader_dir / kPassShaders[pass]);
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module,
                     "main", nullptr};
         ci.layout = layouts_[pass];
-        const VkResult r = vkCreateComputePipelines(device_, cache, 1, &ci, nullptr, &pipelines_[pass]);
+        const VkResult r = make_pipeline(device_, cache, ci, &pipelines_[pass], "fsr3_upscaler");
         vkDestroyShaderModule(device_, module, nullptr);
         vk_check(r, "vkCreateComputePipelines (FSR 3)");
     }
@@ -243,7 +245,7 @@ Fsr3Upscaler::Fsr3Upscaler(VkDevice device, VmaAllocator allocator, VkPipelineCa
     pi.maxSets = kPasses * kFrames;
     pi.poolSizeCount = 4;
     pi.pPoolSizes = sizes;
-    vk_check(vkCreateDescriptorPool(device_, &pi, nullptr, &pool_), "vkCreateDescriptorPool (FSR 3)");
+    check_created(vkCreateDescriptorPool(device_, &pi, nullptr, &pool_), pool_, "vkCreateDescriptorPool (FSR 3)");
     for (auto& frame : sets_) {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = pool_;
@@ -261,7 +263,7 @@ Fsr3Upscaler::Fsr3Upscaler(VkDevice device, VmaAllocator allocator, VkPipelineCa
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo info{};
-        vk_check(vmaCreateBuffer(allocator_, &bi, &ai, &buffer, &alloc, &info), "vmaCreateBuffer (FSR 3)");
+        check_created(vmaCreateBuffer(allocator_, &bi, &ai, &buffer, &alloc, &info), buffer, "vmaCreateBuffer (FSR 3)");
         return info.pMappedData;
     };
     for (std::uint32_t i = 0; i < kFrames; ++i)
@@ -273,7 +275,7 @@ Fsr3Upscaler::Fsr3Upscaler(VkDevice device, VmaAllocator allocator, VkPipelineCa
     }
     void* staging = host_buffer(sizeof(lut), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, lut_staging_, lut_staging_alloc_);
     std::memcpy(staging, lut, sizeof(lut));
-    vmaFlushAllocation(allocator_, lut_staging_alloc_, 0, VK_WHOLE_SIZE);
+    vk_check(vmaFlushAllocation(allocator_, lut_staging_alloc_, 0, VK_WHOLE_SIZE), "flush FSR 3 Lanczos table");
 }
 
 Fsr3Upscaler::~Fsr3Upscaler() {
@@ -604,7 +606,7 @@ void Fsr3Upscaler::dispatch(VkCommandBuffer cmd, const Inputs& in, const Params&
     std::memcpy(base, &c, sizeof(c));
     std::memcpy(base + kUboStride, &spd, sizeof(spd));
     std::memcpy(base + 2 * kUboStride, &rcas, sizeof(rcas));
-    vmaFlushAllocation(allocator_, ubo_alloc_[slot], 0, VK_WHOLE_SIZE);
+    vk_check(vmaFlushAllocation(allocator_, ubo_alloc_[slot], 0, VK_WHOLE_SIZE), "flush FSR 3 constants");
 
     // This frame's descriptors (this slot's sets were last used kFrames frames ago, which are done).
     struct Write { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; };

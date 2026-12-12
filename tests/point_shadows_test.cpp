@@ -73,6 +73,27 @@ TEST_CASE("point shadow faces: a box must reach the padded projection on each fa
     CHECK_FALSE(box_reaches_face(light, 5, {-1, -1, 2}, {1, 1, 3}));
 }
 
+TEST_CASE("point caster lists include seams, guard bands and lights inside a caster") {
+    const glm::vec3 light(2.0f, 7.0f, -10.0f);
+    CHECK(point_shadow_faces(light, light, 1) == 63);
+    CHECK(point_shadow_faces(light, light + glm::vec3(10, 0, 0), 1) == 1);
+    CHECK(point_shadow_faces(light, light + glm::vec3(-10, 0, 0), 1) == 2);
+    CHECK(point_shadow_faces(light, light + glm::vec3(10, 9.8f, 0), 0) == 5);
+    CHECK(point_shadow_faces(light, light + glm::vec3(10, 8, 0), 1) == 5);
+    CHECK(point_shadow_faces(light, light + glm::vec3(-10, 10, -10), 1) == 38);
+    PointCasterLists lists;
+    lists.add(42, 5);
+    lists.add(43, 1);
+    REQUIRE(lists[0].size() == 2);
+    CHECK(lists[0][1] == 43);
+    REQUIRE(lists[2].size() == 1);
+    CHECK(lists[2][0] == 42);
+    CHECK(lists[1].empty());
+    lists.clear();
+    CHECK(lists[0].empty());
+    CHECK(lists[2].empty());
+}
+
 TEST_CASE("point shadows: the brightest lights near the camera get the slots, nearest built first") {
     std::vector<assets::PointLight> lights = {
         light_at({0, 0, 10}, 60),         // at the camera
@@ -166,8 +187,23 @@ TEST_CASE("point shadows: the moving lights' share of the slots") {
     CHECK(shadows.slot_count() == 5);
     CHECK(shadows.dynamic_slots().size() == 3);
     // The moving lights draw into the live cubes after the zone lights'.
-    CHECK(shadows.dynamic_cube(0) == 8 + 5);
-    CHECK(shadows.dynamic_cube(2) == 8 + 7);
+    CHECK(shadows.dynamic_cube(0) == 10);
+    CHECK(shadows.dynamic_cube(2) == 12);
+}
+
+TEST_CASE("point shadows: every allocated cube has one owner at every light count") {
+    for (std::uint32_t slots = 0; slots <= kMaxPointShadows; ++slots) {
+        PointShadows shadows(slots);
+        std::vector<int> seen(point_shadow_cubes(slots));
+        for (std::uint32_t i = 0; i < shadows.slot_count(); ++i) {
+            ++seen.at(shadows.cube_of(i));
+            shadows.set_live(i, true);
+            ++seen.at(shadows.cube_of(i));
+        }
+        for (std::uint32_t k = 0; k < shadows.dynamic_slots().size(); ++k)
+            ++seen.at(shadows.dynamic_cube(k));
+        for (int count : seen) CHECK(count == 1);
+    }
 }
 
 TEST_CASE("point shadows: the carried light and the brightest spells get the moving slots") {

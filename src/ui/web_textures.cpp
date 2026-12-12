@@ -60,8 +60,12 @@ WebTextures::Entry WebTextures::make(std::uint16_t width, std::uint16_t height) 
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
     render::vk_check(vmaCreateImage(vk_.allocator(), &info, &ai, &e.image, &e.allocation, nullptr), "create web image");
-    e.view = render::create_image_view(vk_.device(), e.image, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
-    e.set = ui::add_imgui_texture(e.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    try {
+        e.view = render::create_image_view(vk_.device(), e.image, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+    } catch (...) {
+        destroy(e);
+        throw;
+    }
     return e;
 }
 
@@ -122,13 +126,27 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                 continue;
             }
             Entry& e = entries_[{id, layer}];
+            if (vk_.frames_begun() < e.retry_frame) continue;
             if (e.width != img.width || e.height != img.height) {
-                if (e.image) retire(e);
-                e = make(img.width, img.height);
+                // Reserve before creating a replacement. A failed resize must leave a single owner of the old view.
+                try {
+                    if (e.image) retired_.reserve(retired_.size() + 1);
+                    Entry next = make(img.width, img.height);
+                    if (e.image) retire(e);
+                    e = next;
+                } catch (const render::DeviceLost& error) {
+                    vk_.note_device_lost(error.what());
+                    return;
+                } catch (const std::exception& error) {
+                    e.retry_frame = vk_.frames_begun() + 60;
+                    e.refresh = true;
+                    log::warn("browser: resize deferred: {}", error.what());
+                    continue;
+                }
             }
             // add_imgui_texture found no descriptor set (out of memory for a pool): tried again until one is made.
             if (e.image && !e.set) e.set = ui::add_imgui_texture(e.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            if (!e.ready) dirty = {{0, 0, img.width, img.height}}; // a new texture takes all of it
+            if (!e.ready || e.refresh) dirty = {{0, 0, img.width, img.height}};
             if (dirty.empty()) continue;
             Job job{&e, &img, {}};
             for (const web::Image::Rect& r : dirty) {
@@ -147,9 +165,18 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
     }
     if (jobs.empty()) return;
 
+    const auto defer = [&](VkResult failure, const char* operation) {
+        // take_dirty consumed the rectangles. Preserve the last picture and refresh the entire page on retry.
+        for (Job& job : jobs) {
+            job.entry->refresh = true;
+            job.entry->retry_frame = vk_.frames_begun() + 60;
+        }
+        if (failure == VK_ERROR_DEVICE_LOST) vk_.note_device_lost(operation);
+        log::warn("browser: {} failed (VkResult {})", operation, static_cast<int>(failure));
+    };
+
     Staging& s = staging_[frame.frame_slot]; // this slot's last frame is done (begin_frame_commands waited for it)
     if (s.buffer.size < total) {
-        s.buffer.destroy(vk_.allocator());
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = std::max<VkDeviceSize>(total, VkDeviceSize{4} << 20);
         info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -157,8 +184,11 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo out{};
-        render::vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &s.buffer.buffer, &s.buffer.allocation, &out),
-                         "create web staging buffer");
+        render::Buffer next;
+        VkResult result = vmaCreateBuffer(vk_.allocator(), &info, &ai, &next.buffer, &next.allocation, &out);
+        if (result != VK_SUCCESS) return defer(result, "create web staging buffer");
+        s.buffer.destroy(vk_.allocator());
+        s.buffer = next;
         s.buffer.size = info.size;
         s.mapped = out.pMappedData;
     }
@@ -174,7 +204,8 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                             row);
         }
     }
-    vmaFlushAllocation(vk_.allocator(), s.buffer.allocation, 0, total);
+    if (VkResult result = vmaFlushAllocation(vk_.allocator(), s.buffer.allocation, 0, total); result != VK_SUCCESS)
+        return defer(result, "flush browser pixels");
 
     using render::image_barrier;
     for (Job& job : jobs) {
@@ -192,6 +223,7 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                       VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         e.ready = true;
+        e.refresh = false;
     }
 }
 

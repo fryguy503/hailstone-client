@@ -9,6 +9,7 @@
 
 #include "hailstone_world_geometry.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 #include "render/world_geometry_renderer.h"
 
 namespace hailstone::render {
@@ -151,7 +152,9 @@ bool WorldDecalRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj
     const std::size_t offset = slot * sizeof(GpuDecal);
     std::memcpy(static_cast<std::byte*>(mapped_[frame.frame_slot]) + offset, &instance, sizeof(instance));
     const auto& buffer = instances_[frame.frame_slot];
-    if (vmaFlushAllocation(vk_.allocator(), buffer.allocation, offset, sizeof(instance)) != VK_SUCCESS) return false;
+    const VkResult flush = vmaFlushAllocation(vk_.allocator(), buffer.allocation, offset, sizeof(instance));
+    if (flush == VK_ERROR_DEVICE_LOST) vk_check(flush, "flush world decal");
+    if (flush != VK_SUCCESS) return false;
 
     vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     const VkDescriptorSet set = vk_.shadow_set();
@@ -176,7 +179,7 @@ void WorldDecalRenderer::create_pipeline(const std::filesystem::path& shader_dir
 
     ShaderModules modules{device};
     modules.vertex = create_shader_module(device, shader_dir / "world_decal.vert.spv");
-    modules.fragment = create_shader_module(device, shader_dir / "world_decal.frag.spv");
+    modules.fragment = create_shader_module(device, scene_shader(vk_, shader_dir, "world_decal.frag.spv"));
     const VkPipelineShaderStageCreateInfo stages[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
          modules.vertex, "main", nullptr},
@@ -241,7 +244,7 @@ void WorldDecalRenderer::create_pipeline(const std::filesystem::path& shader_dir
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(device, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_),
+    vk_check(make_pipeline(device, vk_.pipeline_cache(), info, &pipeline_, "world_decal"),
              "vkCreateGraphicsPipelines (world decal)");
 }
 

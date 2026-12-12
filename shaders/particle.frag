@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 // Particles (render/particle_renderer.cpp). Classic: texture x colour, in the light the CPU gave (1, or the glow
 // for the additive ones), blended as the pipeline says. Modern: premultiplied for the one sorted stream, an additive
 // particle with alpha 0; it fades where it meets the scene (VkContext::begin_translucent's depth copy) and close to
@@ -26,7 +28,9 @@ layout(location = 3) in vec4 v_shade;        // rgb the light (linear), w the de
 layout(location = 4) in vec4 v_haze;         // rgb the haze in front of it, w how much of it shows through
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 2) out float o_reactive; // the temporal upscaler's reactive mask (shaders/reactive.glsl)
+#endif
 
 #include "reactive.glsl"
 
@@ -41,7 +45,9 @@ void main() {
         o_color = vec4(light, c.a);
         if (pc.params.y > 0.5 && (v_texture & 0x80000000u) != 0u)
             o_color = preview_additive_particle(light * c.a);
+#ifdef HAILSTONE_SCENE_MOTION
         o_reactive = reactive_of(o_color);
+#endif
         return;
     }
     // Soft where it meets the scene and as it nears the eye (reverse Z: view depth = y / (d + x)).
@@ -55,5 +61,7 @@ void main() {
         o_color = vec4(light * v_haze.w * a, 0.0);
     else
         o_color = vec4(mix(v_haze.rgb, light, v_haze.w) * a, a);
+#ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
+#endif
 }

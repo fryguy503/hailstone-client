@@ -22,22 +22,25 @@ layout(std430, set = 0, binding = 0) readonly buffer Instances {
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec2 in_uv;
-layout(location = 3) in vec4 in_color;
 layout(location = 4) in vec4 in_tangent; // assets/mesh_tangents.h: xyz the texture's u, w the handedness; 0: none
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_world;
 layout(location = 2) out float v_fog;
 layout(location = 3) out vec3 v_normal; // world space (the modern lighting, object.frag)
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 4) out vec4 v_now;    // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 5) out vec4 v_then;   // and the last frame's
+#endif
 layout(location = 6) out vec4 v_tangent; // in the world (lighting.glsl tangent_frame)
 
+#ifdef HAILSTONE_SCENE_MOTION
 #define MOTION_SET 1
 #include "motion.glsl"
 
 // The last frame's transforms sit kPrevInstances after this frame's (render/object_renderer.h kMaxInstances).
 const uint kPrevInstances = 8192u;
+#endif
 
 // The effects' fog (RegionC1 vs_1_1): per
 // vertex, f = clamp((|eye - pos| - FogStart) FogRangeInv fFogRange, 0, fFogRange)
@@ -64,8 +67,10 @@ void main() {
     v_world = world.xyz;
     v_fog = fog_factor(world.xyz);
     gl_Position = pc.view_proj * world;
+#ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0)
         motion_clips(world.xyz, (models[pc.instance + kPrevInstances] * vec4(in_position, 1.0)).xyz, v_now, v_then);
     else
         v_now = v_then = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
 }

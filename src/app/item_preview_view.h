@@ -78,8 +78,10 @@ private:
         VkDescriptorSet set = VK_NULL_HANDLE; // ImGui's
         VkDescriptorSet resolve_set = VK_NULL_HANDLE;
         bool drawn = false; // the out image has been through a frame (shader-read layout)
+        std::uint64_t retry_frame = 0;
     };
     void make_target(Target& t, int width, int height);
+    void create_target_images(Target& t, int width, int height);
     void destroy_images(Target& t);
     void create_resolve(const std::filesystem::path& shader_dir);
     void destroy_resolve();

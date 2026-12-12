@@ -26,11 +26,12 @@ separately started broker is configured; not in the release package. Design and 
 - **Frames:** Vulkan lets one instance own an external image at a time, so a frame that samples imports takes a
   machine-wide lease, acquires every live import from `VK_QUEUE_FAMILY_EXTERNAL`, submits, waits for its fence and
   releases them. Shared-texture GPU work is thus serialized across clients: memory is saved at a cost in frame overlap.
-- **Failure never stops the game.** A bad request fails alone. A client that disconnects or crashes gives back its
-  lease and references.
-- **Leaving for good:** a client that loses the broker, waits over 5 seconds for the lease, does not see its frame
-  finish within 2 seconds or gets an unusable reply stops sharing, copies its imports into its own images and plays on
-  privately (`render/gpu_share_link.h`).
+- **A slow frame keeps its lease.** If a shared frame takes more than two seconds the client logs the wait.
+  It returns the lease only after GPU completion. A device loss goes through renderer recovery.
+- **Leaving sharing.** Losing the broker, an unusable reply or a five-second wait without a lease closes the
+  connection. A frame denied a lease consumes its swapchain acquire signals without submitting the imported work.
+  With imports still live, the client rebuilds the renderer from source assets and uses private textures for the
+  rest of the session. This can briefly interrupt rendering.
 - **Idle:** the broker closes a connection idle for 5 minutes; clients ping well within that.
 
 #### Shared GPU textures: tools and trying it
@@ -190,6 +191,47 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
+### Vulkan resources and presentation
+
+The device needs dynamic and non-uniform indexing of sampled image arrays and a queue that can draw,
+dispatch compute work and present. The shader build checks the compiled indexing capabilities. Texture arrays
+are sized against the limits for the full descriptor layout and the available update-after-bind pool budget.
+Previews start with smaller buffers, grow on demand and use the same sampled-image binding after a resize.
+
+A swapchain replacement keeps the current format whenever possible. Where swapchain maintenance is supported,
+each image has a presentation fence. Otherwise the old presentation semaphores survive
+until a replacement image has been presented, acquired again and its acquire wait completed. Consecutive
+resizes carry that obligation forward. A new format or a lost surface rebuilds all consumers together.
+If an external upscaler fails, the current scene still supplies the picture. History is reset and that frame
+skips generation.
+
+The performance window distinguishes driver-reported memory budgets from allocator estimates. Shadow maps
+use the supported image limits and available budget, with smaller sizes tried on allocation failure. A working
+map stays in place until its replacement is ready. The renderer remembers the request so a reduced map does
+not trigger a new allocation each frame. Point shadows reserve a static copy only for lights that use one.
+
+Set `HAILSTONE_PIPELINE_TIMING=1` to log creation time by pipeline family. Driver timings and application
+cache hits are reported only with valid Vulkan creation feedback. These are pipeline creation costs, separate
+from the GPU pass timestamps recorded by `--gpu-timing`.
+
+### Object pipelines across zones
+
+Doors, ground objects and missiles use the same three scene pipelines and two shadow pipelines across zones.
+Between zones, `WorldObjects` waits for outstanding GPU work, releases the old models and textures, and clears
+prepared draws and motion history. Each frame's texture array keeps the white fallback at slot zero and fills
+the other slots from the new zone. A new Vulkan device gets a new renderer and all five pipelines.
+
+The render thread collects source data before dispatching CPU work for meshes, materials and mipmaps.
+Pending models are bounded and their jobs finish before first use or zone teardown. The render thread
+batches uploads and builds a camera-visible list separately from the shadow casters. Point-light faces reuse
+the visibility masks. The sky can reuse cloud noise and pipelines while clearing the last view's history.
+
+### UI upload failures
+
+If a Vulkan map or flush fails during an ImGui upload, the backend releases the mappings it acquired and skips
+the draw. An unfinished font texture stays pending and a failed HUD capture is invalidated so it can be repainted
+on the next frame. A mapping error alone does not trigger device recovery.
+
 ### Device loss
 
 A lost GPU device (a Windows TDR, a Linux GPU recovery, a driver crash or update) does not end the game. The frame
@@ -197,9 +239,10 @@ that finds it is skipped; at the top of the next frame everything holding the de
 `VkContext` is made again in place (tried for up to 10 seconds while the driver restarts), the renderers are made
 again and the zone is loaded again behind the loading screen. The connection, the game and the UI's windows carry
 on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
-turns frame generation and the temporal and external upscalers off for the
-session; a third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
-must do to take part: [Device loss recovery](research/device-loss.md).
+switches to one sample per pixel and FSR 1, disables frame generation and limits shadow sizes and light counts
+for this session. A third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
+must do to take part: [Device loss recovery](research/device-loss.md). On devices supporting `VK_EXT_device_fault`,
+look for `GPU fault at frame` in the client log after a real device loss.
 
 ### Worker threads
 
@@ -289,8 +332,9 @@ the groundwork for FSR 3.1 (Roadmap 6). `render/temporal.h` holds the maths, `Vk
 6. **The draws' own motion and the reactive mask.** Under a temporal upscaler (with `independentBlend`; without it the
    camera's motion is all there is) the scene has three colour attachments: colour, object motion (RGBA16F: motion in
    red and green, cleared to `kMotionUnset`; blue below) and the reactive mask (R8, cleared to 0). Every scene
-   pipeline is made for them through `VkContext::scene_rendering` and `scene_blends`. Item previews keep the colour
-   alone.
+   pipeline is made for them through `VkContext::scene_rendering` and `scene_blends`. Stages that write motion or
+   the reactive mask use the `motion_*.spv` variants in this mode. FSR 1, devices without independent blending
+   and item previews use colour alone. Their shaders omit both the extra outputs and the previous-frame varyings.
 
 #### Temporal upscaling: per-draw motion
 
@@ -503,6 +547,13 @@ scores 4.8 .. 6; two runs of the same frame about 1.0).
 Screenshots copy the presented swapchain image, so the swapchain asks for `TRANSFER_SRC` when the surface offers it.
 If not, a screenshot is refused with a log line (and a chat line for the screenshot key).
 
+Ordinary PNG and JPEG screenshots finish encoding and saving on the file thread after GPU readback, retaining
+the capture's timestamp and comment metadata. A `request_frame` callback uses capture mode and runs synchronously
+once that real frame's pixels are ready; frame generation does not replace its pixels with a generated frame.
+
+`FrameOutcome` counts a successful real-frame submission separately from images accepted for presentation.
+A generated image can increase the accepted-image count; it does not make an unaccepted real frame presented.
+
 The readback is 4 bytes a pixel, so a screenshot is also refused unless the swapchain is 8-bit RGBA or BGRA
 (`render::screenshot_format_supported`). A surface offering no such format with sRGB colour space gets its first
 format, maybe FP16 or 10-bit HDR; one reporting no format fails the swapchain's creation.
@@ -529,8 +580,11 @@ What a frame in flight (or an upload) may still use goes to `VkContext::retire`,
 done (`render/retire_queue.h`); the UI's textures take one more frame. A `ZoneRenderer` is let go this way, so freeing
 it does not stall the frame.
 
-A recreated swapchain is made with `oldSwapchain`; the old one and its present semaphores are retired two frames on,
-as `vkDeviceWaitIdle` does not cover a present's wait.
+A replacement uses the same framebuffer size checked before handing off `oldSwapchain`. Retired chains wait for
+presentation fences or for a replacement's presented image to be acquired again and its submission completed.
+After three pending replacements the window size and presentation options must hold for four polls before another
+rebuild. If twelve chains still cannot retire after waiting for the GPU, the client restarts the renderer through
+the surface recovery path. A graphics queue wait alone cannot prove presentation has finished.
 
 The ImGui textures (`src/ui/imgui_vk_textures.h`: UI art, icon sheets, browser tabs) come from the client's own
 descriptor pools, a new one made when they fill (a full one is not asked again) and one left empty destroyed unless

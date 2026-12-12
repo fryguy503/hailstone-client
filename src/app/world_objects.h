@@ -86,6 +86,7 @@ public:
     // objects then cast into the cascades (draw_shadow) and the lights' cubes (renderer(), for
     // render::plan_point_shadows and draw_point_shadows). The opaque draw prepares if needed.
     // The translucent draw follows it, sharing its matrices and lighting.
+    bool has_instances() const { return !instances_.empty(); }
     void prepare(const render::FrameInfo& frame);
     void draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade);
     render::ObjectRenderer* renderer() { return renderer_.get(); }
@@ -249,9 +250,7 @@ private:
     // Records `p`'s bounds in flora_changes_ when it is drawn with a model.
     void note_flora(const Placed& p);
 
-    render::VkContext& vk_;
     const GameDir& game_;
-    std::filesystem::path shader_dir_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> on_demand_; // actor -> archive, member
     bool on_demand_loaded_ = false;
     std::vector<std::shared_ptr<const assets::PfsArchive>> zone_assets_;

@@ -956,6 +956,9 @@ The screenshot key saves the next frame as `screenshots/hailstone-<YYYYMMDD>-<HH
 - It is the key map's Screen Capture command (`SCREENCAP`), unbound by default except in the third set (NPAD -).
 - Print Screen takes one too, on every screen, unless the player gave that key to another command.
 - `/screenshot` does the same.
+- For an ordinary screenshot the frame slot owns the readback until its fence signals. The file thread converts
+  the pixels, chooses a free filename and writes the PNG. A capture needed immediately by another operation waits
+  for the frame.
 - `--screenshot FILE` (the test runs) writes FILE, a relative one under `screenshots/`.
 
 #### The pipeline cache
@@ -963,7 +966,9 @@ The screenshot key saves the next frame as `screenshots/hailstone-<YYYYMMDD>-<HH
 The Vulkan pipeline cache is read from `cache/pipelines.bin` when the device is made and written back (through a
 temporary file) at close (`render/pipeline_cache.h`). The file is used only when it is whole (size and hash match) and
 the same GPU and driver made it (vendor, device, driver version and the driver's cache UUID); otherwise the cache
-starts empty and the file is replaced at the end of the run.
+starts empty and the file is replaced at the end of a clean run. Compatible data survives client updates. If the
+driver rejects valid saved data, the renderer retries with an empty cache. If that also fails, it can build
+pipelines without a cache. A device loss skips the save. The driver's own cache is left alone.
 
 #### Crash reports
 

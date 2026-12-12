@@ -57,6 +57,8 @@ private:
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::uint16_t width = 0, height = 0;
         bool ready = false; // uploaded once: in the shader-read layout
+        bool refresh = false; // a failed upload consumed dirty rectangles, refresh the full image
+        std::uint64_t retry_frame = 0;
     };
     using Key = std::pair<std::uint32_t, web::Layer>;
 

@@ -44,11 +44,13 @@ layout(location = 2) out vec3 v_normal; // the blade's face, towards the camera
 layout(location = 3) flat out vec3 v_ground; // the ground's colour (display values)
 layout(location = 4) out float v_up;    // 0 at the root, 1 at the tip
 layout(location = 5) flat out float v_shade; // the blade's own shade, about 1
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 6) out vec4 v_now;    // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 7) out vec4 v_then;   // and the last frame's
 
 #define MOTION_SET 1
 #include "motion.glsl"
+#endif
 
 uint hash(uint x) {
     x ^= x >> 16;
@@ -170,6 +172,7 @@ void main() {
     float rise;
     vec3 across;
     vec3 p = blade_at(pc.time.x, root, height, lean_turn, lean, phase, facing, t, edge, width, bend, rise, across);
+#ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0) {
         vec2 then_bend;
         float then_rise;
@@ -180,6 +183,7 @@ void main() {
     } else {
         v_now = v_then = vec4(0.0, 0.0, 0.0, 1.0);
     }
+#endif
 
     // The face: across the blade and along it (the curve's slope there).
     vec3 along = normalize(vec3(bend * 2.0 * t, max(rise, 0.01)));

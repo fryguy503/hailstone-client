@@ -111,7 +111,7 @@ FrameGen::FrameGen(VkDevice device, VmaAllocator allocator, VkPipelineCache cach
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m,
                     "main", nullptr};
         ci.layout = compute_layout_;
-        const VkResult r = vkCreateComputePipelines(device_, cache, 1, &ci, nullptr, out);
+        const VkResult r = make_pipeline(device_, cache, ci, out, "frame_gen");
         vkDestroyShaderModule(device_, m, nullptr);
         vk_check(r, "vkCreateComputePipelines (framegen)");
     }

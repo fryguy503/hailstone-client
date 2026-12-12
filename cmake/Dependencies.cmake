@@ -116,6 +116,7 @@ FetchContent_MakeAvailable(imgui)
 set(imgui_vulkan_original "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${imgui_vulkan_original}")
 file(READ "${imgui_vulkan_original}" imgui_vulkan_source)
+string(REPLACE "\r\n" "\n" imgui_vulkan_source "${imgui_vulkan_source}")
 set(imgui_texture_bind "VkDescriptorSet image_view = (VkDescriptorSet)pcmd->GetTexID();")
 string(FIND "${imgui_vulkan_source}" "${imgui_texture_bind}" imgui_texture_bind_offset)
 if(imgui_texture_bind_offset EQUAL -1)
@@ -129,7 +130,96 @@ string(REPLACE "${imgui_texture_bind}" [=[const ImTextureID texture_id = hailsto
                 if (texture_id == ImTextureID_Invalid)
                     continue;
                 VkDescriptorSet image_view = (VkDescriptorSet)texture_id;]=] imgui_vulkan_source "${imgui_vulkan_source}")
-string(PREPEND imgui_vulkan_source "#include \"ui/imgui_draw_texture.h\"\n")
+
+# The pinned backend reports a failed map through its logging callback, then copies to the unmapped pointer.
+# Stop the affected upload before any copy, and leave texture updates pending so the next frame can retry.
+function(imgui_vulkan_replace old new)
+  string(FIND "${imgui_vulkan_source}" "${old}" offset)
+  if(offset EQUAL -1)
+    message(FATAL_ERROR "Update Hailstone's ImGui Vulkan upload guard for the new backend")
+  endif()
+  string(REPLACE "${old}" "${new}" imgui_vulkan_source "${imgui_vulkan_source}")
+  set(imgui_vulkan_source "${imgui_vulkan_source}" PARENT_SCOPE)
+endfunction()
+
+imgui_vulkan_replace([=[        ImDrawVert* vtx_dst = nullptr;
+        ImDrawIdx* idx_dst = nullptr;
+        VkResult err = vkMapMemory(v->Device, rb->VertexBufferMemory, 0, vertex_size, 0, (void**)&vtx_dst);
+        check_vk_result(err);
+        err = vkMapMemory(v->Device, rb->IndexBufferMemory, 0, index_size, 0, (void**)&idx_dst);
+        check_vk_result(err);]=]
+  [=[        const hailstone::ui::ImGuiVulkanMapping vertices(v->Device, rb->VertexBufferMemory, vertex_size,
+                                                        vkMapMemory, vkUnmapMemory);
+        check_vk_result(vertices.result());
+        if (vertices.result() != VK_SUCCESS)
+            return;
+        const hailstone::ui::ImGuiVulkanMapping indices(v->Device, rb->IndexBufferMemory, index_size,
+                                                       vkMapMemory, vkUnmapMemory);
+        check_vk_result(indices.result());
+        if (indices.result() != VK_SUCCESS)
+            return;
+        auto* vtx_dst = static_cast<ImDrawVert*>(vertices.data());
+        auto* idx_dst = static_cast<ImDrawIdx*>(indices.data());]=])
+imgui_vulkan_replace([=[        err = vkFlushMappedMemoryRanges(v->Device, 2, range);
+        check_vk_result(err);
+        vkUnmapMemory(v->Device, rb->VertexBufferMemory);
+        vkUnmapMemory(v->Device, rb->IndexBufferMemory);]=]
+  [=[        const VkResult err = vkFlushMappedMemoryRanges(v->Device, 2, range);
+        check_vk_result(err);
+        if (err != VK_SUCCESS)
+            return;]=])
+
+imgui_vulkan_replace([=[            if (tex->Status != ImTextureStatus_OK)
+                ImGui_ImplVulkan_UpdateTexture(tex);]=]
+  [=[        {
+            if (tex->Status != ImTextureStatus_OK)
+                ImGui_ImplVulkan_UpdateTexture(tex);
+            if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates)
+                return;
+        }]=])
+imgui_vulkan_replace([=[        // Upload to Buffer:
+        {
+            char* map = nullptr;
+            err = vkMapMemory(v->Device, upload_buffer_memory, 0, upload_size, 0, (void**)(&map));
+            check_vk_result(err);
+            for (int y = 0; y < upload_h; y++)
+                memcpy(map + upload_pitch * y, tex->GetPixelsAt(upload_x, upload_y + y), (size_t)upload_pitch);
+            VkMappedMemoryRange range[1] = {};
+            range[0].sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+            range[0].memory = upload_buffer_memory;
+            range[0].size = upload_size;
+            err = vkFlushMappedMemoryRanges(v->Device, 1, range);
+            check_vk_result(err);
+            vkUnmapMemory(v->Device, upload_buffer_memory);
+        }]=]
+  [=[        // Upload to Buffer:
+        {
+            const hailstone::ui::ImGuiVulkanMapping mapped(v->Device, upload_buffer_memory, upload_size,
+                                                          vkMapMemory, vkUnmapMemory);
+            err = mapped.result();
+            if (err == VK_SUCCESS)
+            {
+                auto* pixels = static_cast<char*>(mapped.data());
+                for (int y = 0; y < upload_h; y++)
+                    memcpy(pixels + upload_pitch * y, tex->GetPixelsAt(upload_x, upload_y + y), (size_t)upload_pitch);
+                VkMappedMemoryRange range[1] = {};
+                range[0].sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+                range[0].memory = upload_buffer_memory;
+                range[0].size = upload_size;
+                err = vkFlushMappedMemoryRanges(v->Device, 1, range);
+            }
+        }
+        if (err != VK_SUCCESS)
+        {
+            check_vk_result(err);
+            vkDestroyBuffer(v->Device, upload_buffer, v->Allocator);
+            vkFreeMemory(v->Device, upload_buffer_memory, v->Allocator);
+            if (tex->Status == ImTextureStatus_WantCreate)
+                ImGui_ImplVulkan_DestroyTexture(tex); // ImGui requests recreation if the pixels are still wanted.
+            return;
+        }]=])
+
+string(PREPEND imgui_vulkan_source "#include \"ui/imgui_draw_texture.h\"\n#include \"ui/imgui_vulkan_mapping.h\"\n")
 set(imgui_vulkan_backend "${CMAKE_CURRENT_BINARY_DIR}/imgui_impl_vulkan.cpp")
 file(CONFIGURE OUTPUT "${imgui_vulkan_backend}" CONTENT "${imgui_vulkan_source}" @ONLY)
 add_library(imgui STATIC

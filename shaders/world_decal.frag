@@ -19,7 +19,9 @@ layout(location = 5) flat in uvec2 v_style;
 layout(location = 6) flat in float v_progress;
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 2) out float o_reactive;
+#endif
 
 const uint kDonut = 1u;
 const uint kCone = 2u;
@@ -136,5 +138,7 @@ void main() {
         edge = v_edge.a * footprint * smoothstep(-v_surface.w - aa, -v_surface.w + aa, d);
     o_color = vec4(srgb_to_linear(v_edge.rgb) * edge + fill_color * fill * (1.0 - edge),
                    edge + fill * (1.0 - edge));
+#ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
+#endif
 }

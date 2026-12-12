@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "game/world_geometry.h"
+#include "render/scene_shader.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
 
@@ -38,7 +39,8 @@ public:
             layout.pPushConstantRanges=&push;
             hailstone::render::vk_check(vkCreatePipelineLayout(vk_.device(),&layout,nullptr,&layout_),"create surface layout");
             vertex_=hailstone::render::create_shader_module(vk_.device(),shaders/"world_geometry.vert.spv");
-            fragment_=hailstone::render::create_shader_module(vk_.device(),shaders/"world_geometry.frag.spv");
+            fragment_=hailstone::render::create_shader_module(vk_.device(),
+                hailstone::render::scene_shader(vk_,shaders,"world_geometry.frag.spv"));
             const VkPipelineShaderStageCreateInfo stages[]={
                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_VERTEX_BIT,vertex_,"main",nullptr},
                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_FRAGMENT_BIT,fragment_,"main",nullptr}};

@@ -48,7 +48,6 @@
 5 src/plugin/native_plugins.cpp
 2 src/render/pipeline_cache.cpp
 3 src/render/spirv_file.cpp
-9 src/render/vk_context.cpp
 2 src/render/zone_renderer.cpp
 5 src/texpack/materials.cpp
 1 src/texpack/model_catalog.cpp

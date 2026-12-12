@@ -15,6 +15,7 @@
 #include "core/log.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -464,7 +465,8 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
         total += static_cast<std::uint32_t>(lawn_[k].size());
     }
     if (total == 0) return 0;
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPlant) * total);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPlant) * total),
+             "flush flora instances");
     // The light is the shaders' (flora.vert, flora.frag): the frame's lighting as the zone took it, and for the classic
     // lighting the scene's ambient and half its sun (display values), the same for every plant.
     lighting_buffers_->write(frame.frame_slot, &lighting, sizeof(SceneLighting));
@@ -516,11 +518,13 @@ void FloraRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &range;
     vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (flora)");
-    pipeline_ = create_pipeline(shader_dir / "flora.vert.spv", shader_dir / "flora.frag.spv");
+    pipeline_ = create_pipeline(scene_shader(vk_, shader_dir, "flora.vert.spv"),
+                                scene_shader(vk_, shader_dir, "flora.frag.spv"));
     // The lawn only where the zone grows one (Hailstone's zone flora); without its shaders the lawn is left out.
     if (zone_.flora.grower) {
         try {
-            lawn_pipeline_ = create_pipeline(shader_dir / "lawn.vert.spv", shader_dir / "lawn.frag.spv");
+            lawn_pipeline_ = create_pipeline(scene_shader(vk_, shader_dir, "lawn.vert.spv"),
+                                             scene_shader(vk_, shader_dir, "lawn.frag.spv"));
         } catch (const DeviceLost&) {
             throw;
         } catch (const std::exception& e) {
@@ -594,7 +598,7 @@ VkPipeline FloraRenderer::create_pipeline(const std::filesystem::path& vert, con
     info.pDynamicState = &ds;
     info.layout = layout_;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    const VkResult r = vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline);
+    const VkResult r = make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "flora");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
     vk_check(r, "vkCreateGraphicsPipelines (flora)");

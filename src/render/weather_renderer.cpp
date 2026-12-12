@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -192,7 +193,7 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
     vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (weather)");
 
     VkShaderModule vs = load_shader(d, shader_dir / "precipitation.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / "precipitation.frag.spv");
+    VkShaderModule fs = load_shader(d, scene_shader(vk_, shader_dir, "precipitation.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -252,7 +253,7 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline_, "weather"),
              "vkCreateGraphicsPipelines (weather)");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
@@ -383,7 +384,8 @@ void WeatherRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, c
         count += n;
     }
     if (count == 0) return;
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuDrop) * count);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuDrop) * count),
+             "flush weather instances");
     PushConstants pc{view_proj, glm::vec4(camera, pixel * style.min_pixels), glm::vec4(forward, light),
                      glm::vec4(pixel, style.flake_pixels, style.dot_below, 0.0f)};
     VkDeviceSize offset = 0;

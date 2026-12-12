@@ -40,6 +40,8 @@ public:
         std::size_t kept = 0;
         for (std::size_t i = 0; i < entries_.size(); ++i) {
             if (gpu_point_reached(entries_[i].at, done)) {
+                // Reserve before moving the first callback. An allocation failure leaves every owner intact.
+                if (ready.empty()) ready.reserve(entries_.size() - i);
                 ready.push_back(std::move(entries_[i].release));
             } else {
                 if (kept != i) entries_[kept] = std::move(entries_[i]);
@@ -56,12 +58,10 @@ public:
     std::size_t flush() {
         std::size_t ran = 0;
         while (!entries_.empty()) {
-            std::deque<Entry> now;
-            now.swap(entries_);
-            for (Entry& e : now) {
-                if (e.release) e.release();
-                ++ran;
-            }
+            auto release = std::move(entries_.front().release);
+            entries_.pop_front();
+            if (release) release();
+            ++ran;
         }
         return ran;
     }
@@ -82,9 +82,17 @@ private:
 template <class Handle> class UploadTracker {
 public:
     std::uint64_t submitted(Handle handle, std::uint64_t bytes) {
-        pending_.push_back({++last_, handle, bytes});
+        pending_.push_back({last_ + 1, std::move(handle), bytes});
+        ++last_;
         bytes_ += bytes;
         return last_;
+    }
+
+    // The newest record was reserved but submission failed. Its staging still belongs to the caller.
+    void cancel_submission() {
+        bytes_ -= pending_.back().bytes;
+        pending_.pop_back();
+        --last_;
     }
 
     // Takes off, oldest first, the uploads `done(handle)` says are finished, handing each handle to `recycle`; stops

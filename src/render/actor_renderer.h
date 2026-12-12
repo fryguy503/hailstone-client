@@ -148,7 +148,8 @@ ActorPassRange actor_phase_passes(ActorPhase phase);
 // Pose for the camera (null: always) or a shadow within the shadow clip. Without the sun, an offscreen
 // actor needs a GPU pose only for a light whose active sphere it reaches. Attachments pose on demand.
 bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool sun,
-                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points = {});
+                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points = {},
+                      bool* visible = nullptr);
 
 class ActorRenderer {
 public:
@@ -426,12 +427,16 @@ public:
                                   glm::mat4& world);
     // One instance of prepare's to pose: actors[actor] with `mesh`, into its slice [first, first + count) of the
     // frame's bones.
+    enum class PosePriority { Focus, Visible, Shadow };
     struct PoseJob {
         std::size_t actor = 0;
         const assets::CharacterMesh* mesh = nullptr;
         std::uint32_t first = 0, count = 0;
         bool posed = false;
+        PosePriority priority = PosePriority::Visible;
     };
+    // Assign slices within capacity. A rejected job gets first == capacity and no slice.
+    static std::uint32_t fit_poses(std::span<PoseJob> jobs, std::uint32_t capacity);
     // Poses, skins (the mesh's skin bones after the skeleton's) and places each job's instance into its own slice of
     // `bones`, on the workers (core::parallel_for). A job whose skin bindings fail, or that makes other than `count`
     // bones, is left posed false and its slice unwritten.
@@ -469,6 +474,10 @@ public:
     const assets::CharacterLibrary& library() const { return *library_; }
 
 private:
+    ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library, bool scene);
+    void ensure_bones(std::size_t slot, std::uint32_t count);
+    void ensure_descriptors(std::size_t slot);
+    void write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer);
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
     struct Part {
         std::uint32_t first_index = 0;
@@ -637,6 +646,7 @@ private:
 
     struct Prepared {
         const GpuModel* gpu = nullptr;
+        bool fallback = false; // visible instance whose bones could not be drawn
         std::uint32_t bone_offset = 0;
         std::uint32_t surface_offset = 0; // the model's first record in this frame's surface table; 0: old path
         bool eqg = false;
@@ -646,6 +656,7 @@ private:
         float alpha = 1.0f;
     };
     std::vector<Prepared> prepared_;
+    PointCasterLists point_casters_;
     std::vector<std::uint8_t> seen_; // record's: which prepared_ show in its view
     std::optional<glm::mat4> seen_view_; // opaque and translucent draws usually share a view
     std::vector<std::uint32_t> prepared_ids_; // prepare_spawns' spawns, for draw_prepared
@@ -653,8 +664,6 @@ private:
     std::vector<const SpawnEntry*> spawn_order_, rider_order_; // prepare_spawns scratch
     std::vector<ActorDraw> spawn_draws_; // prepare_spawns scratch
 
-    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
-    ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library);
     VkContext& vk_;
     SceneLighting lighting_ = classic_full_bright();
     std::unique_ptr<FrameBuffers> lighting_buffers_; // SceneLighting and armor surfaces per frame (binding 1)
@@ -716,7 +725,6 @@ private:
     float skipped_seconds_ = 0.0f;
     std::minstd_rand rng_{0x5eed};
 
-    std::uint64_t shared_listener_ = 0; // VkContext::on_shared_textures_moved
     std::vector<Texture> textures_; // a freed slot holds no image (drawn white) until it is used again
     std::vector<std::uint32_t> free_textures_;
     std::unordered_map<std::string, TextureSlot> texture_slots_;
@@ -729,6 +737,7 @@ private:
     void free_model(GpuModel& g);
     void retire_model(GpuModel& g);
     std::uint32_t max_textures_ = 0;
+    std::array<std::uint32_t, VkContext::kFramesInFlight> descriptor_capacity_{};
     std::array<std::uint32_t, VkContext::kFramesInFlight> descriptor_textures_{}; // textures written into each set
 
     // Each frame's bones, then from kMaxBones on each instance's bones a frame ago at the same place (actor.vert's
@@ -741,13 +750,14 @@ private:
     std::vector<glm::mat4> staged_bones_, staged_bones_before_;
     // prepare's instances to pose, each with its slice of staged_bones_ (kept for its memory).
     std::vector<PoseJob> pose_jobs_;
+    std::uint32_t player_id_ = 0, target_id_ = 0;
     static constexpr std::size_t kPoseGrain = 4; // instances a worker takes at a time
     bool scene_ = true;
     std::array<void*, VkContext::kFramesInFlight> bones_mapped_{};
 
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
-    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorPool, VkContext::kFramesInFlight> pools_{};
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> sets_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipelines_[3]{};

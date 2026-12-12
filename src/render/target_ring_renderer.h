@@ -41,20 +41,30 @@ struct TargetRingView {
     double seconds = 0.0;
 };
 
+// One upload and one instanced draw, in blend order. The isometric indicators are independent of ShowTargetRing.
+struct TargetRingBatch {
+    static constexpr std::size_t kCapacity = 1 + 3 + 2; // personal, raid assists, movement and hover
+    std::array<TargetRing, kCapacity> rings{};
+    std::size_t count = 0;
+
+    void add(const TargetRing& ring) {
+        if (count < rings.size()) rings[count++] = ring;
+    }
+    std::span<const TargetRing> view() const { return {rings.data(), count}; }
+};
+
 class TargetRingRenderer {
 public:
-    static constexpr std::size_t kMaxRings = 4; // personal target and three raid assist targets
-
     TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
     ~TargetRingRenderer();
     TargetRingRenderer(const TargetRingRenderer&) = delete;
     TargetRingRenderer& operator=(const TargetRingRenderer&) = delete;
 
     // After VkContext::begin_translucent.
-    void draw(const FrameInfo& frame, const TargetRingView& view, const TargetRing& ring);
-    void draw(const FrameInfo& frame, const TargetRingView& view, std::span<const TargetRing> rings);
+    void draw(const FrameInfo& frame, const TargetRingView& view, const TargetRingBatch& batch);
 
 private:
+    explicit TargetRingRenderer(VkContext& vk) : vk_(vk) {}
     void create_pipeline(const std::filesystem::path& shader_dir);
 
     VkContext& vk_;

@@ -4,6 +4,7 @@
 #include <cstddef>
 
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -31,10 +32,10 @@ struct GpuRing {
 
 } // namespace
 
-TargetRingRenderer::TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+TargetRingRenderer::TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : TargetRingRenderer(vk) {
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = sizeof(GpuRing) * kMaxRings;
+        bi.size = sizeof(GpuRing) * TargetRingBatch::kCapacity;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         VmaAllocationCreateInfo aci{};
         aci.usage = VMA_MEMORY_USAGE_AUTO;
@@ -56,12 +57,9 @@ TargetRingRenderer::~TargetRingRenderer() {
     for (auto& b : instances_) b.destroy(vk_.allocator());
 }
 
-void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view, const TargetRing& ring) {
-    draw(frame, view, std::span(&ring, 1));
-}
-
-void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view, std::span<const TargetRing> rings) {
-    if (!pipeline_ || rings.empty() || rings.size() > kMaxRings) return;
+void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view, const TargetRingBatch& batch) {
+    const auto rings = batch.view();
+    if (!pipeline_ || rings.empty()) return;
     auto* instances = static_cast<GpuRing*>(mapped_[frame.frame_slot]);
     for (const auto& ring : rings) {
         // A slope under a large target needs more height. A cliff's foot or a lower floor uses the level ring.
@@ -70,7 +68,8 @@ void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view
                                glm::vec4(ring.width, ring.spin, ring.facing, band),
                                glm::vec4(ring.pulse, ring.flash, ring.xray, ring.glow)};
     }
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, rings.size() * sizeof(GpuRing));
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, rings.size() * sizeof(GpuRing)),
+             "flush target rings");
     const float range = std::max(view.far_plane - view.near_plane, 1e-3f);
     Push pc{view.view_proj,
             glm::vec4(view.camera, static_cast<float>(std::fmod(view.seconds, 4096.0))),
@@ -97,9 +96,17 @@ void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir
     li.pSetLayouts = &set_layout;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &range;
-    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (target ring)");
+    VkPipelineLayout layout;
+    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout), "vkCreatePipelineLayout (target ring)");
+    layout_ = layout;
     VkShaderModule vs = create_shader_module(d, shader_dir / "target_ring.vert.spv");
-    VkShaderModule fs = create_shader_module(d, shader_dir / "target_ring.frag.spv");
+    VkShaderModule fs;
+    try {
+        fs = create_shader_module(d, scene_shader(vk_, shader_dir, "target_ring.frag.spv"));
+    } catch (...) {
+        vkDestroyShaderModule(d, vs, nullptr);
+        throw;
+    }
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
@@ -162,10 +169,12 @@ void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_),
-             "vkCreateGraphicsPipelines (target ring)");
+    VkPipeline pipeline;
+    const VkResult result = make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "target_ring");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
+    vk_check(result, "vkCreateGraphicsPipelines (target ring)");
+    pipeline_ = pipeline;
 }
 
 } // namespace hailstone::render

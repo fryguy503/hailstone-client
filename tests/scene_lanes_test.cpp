@@ -13,6 +13,21 @@
 
 using namespace hailstone;
 
+TEST_CASE("Scene lanes: combine only adjacent draws with the same owner and target") {
+    render::SceneLanes lanes;
+    const std::array<int, 2> owner{};
+    lanes.add(&owner[0], 0);
+    lanes.add(&owner[0], 0);
+    lanes.add(&owner[0], 1);
+    lanes.add(&owner[1], 1);
+    lanes.add(&owner[0], 1);
+    CHECK_FALSE(lanes.continues(0));
+    CHECK(lanes.continues(1));
+    for (std::size_t j = 2; j <= lanes.jobs(); ++j) CHECK_FALSE(lanes.continues(j));
+    lanes.clear();
+    CHECK_FALSE(lanes.continues(1));
+}
+
 TEST_CASE("Scene lanes: each lane's jobs record in order on one thread, and the jobs keep the order they came in") {
     const std::array<int, 4> owners{};
     // Jobs from four renderers, interleaved as a frame queues them.

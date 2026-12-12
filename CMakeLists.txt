@@ -1292,6 +1292,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_metadata_loot_test.cpp
     tests/world_geometry_host_test.cpp
     tests/world_geometry_render_test.cpp
+    tests/vulkan_render_test.cpp
+    tests/vulkan_swapchain_test.cpp
+    tests/vulkan_failure_test.cpp
+    tests/renderer_lifecycle_test.cpp
     tests/world_geometry_queries_test.cpp
     tests/visual_surface_patch_test.cpp
     tests/bag_move_test.cpp
@@ -1895,7 +1899,7 @@ if(HAILSTONE_BUILD_TESTS)
   set_target_properties(hailstone_mock_web_helper PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:hailstone_tests>)
   # The example upscaler provider built as the tests' fixtures (tests/upscaler_provider_test.cpp), each in a folder of
   # its name under test_upscalers/ beside the tests: as it is, one that says no, one for a newer ABI, one that refuses
-  # every GPU, one that fails a frame (the last two for running the client with by hand).
+  # every GPU, one that fails a frame for the renderer fallback test.
   set(HAILSTONE_TEST_UPSCALERS_DIR $<TARGET_FILE_DIR:hailstone_tests>/test_upscalers)
   foreach(u example refuse newer nodevice failing)
     add_library(TestUpscaler_${u} MODULE plugins/example/upscaler/example.c)

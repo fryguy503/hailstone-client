@@ -193,16 +193,13 @@ Short entries stay on one line.
 
 The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/research/shared-gpu-memory.md):
 
-- **Reads after the lease ends.** `player`
-  - When sharing stops, a client copies its imports into its own images (`GpuSharedCache::localize`), reading each import once more after leaving the lease.
-  - A client whose shared frame did not finish within 2 seconds gives up the lease (by disconnecting) while that frame may still be running.
-  - Vulkan gives an external image to one instance at a time. Both cases only read immutable images every client
-    keeps in `SHADER_READ_ONLY_OPTIMAL`; the copy's change to `TRANSFER_SRC_OPTIMAL` is on the client's own image object.
-  - Unknown: whether a driver may rewrite such an image's memory (compression metadata) on that transition.
-  - Settle: Khronos guidance or the driver vendors' word on external images. A validation-layer run of the failure
-    paths on AMD, NVIDIA and Intel would at least rule out API misuse.
-- **Failure paths** `player` (broker killed, a client killed holding the lease, lease timeout, hung frame,
-  localisation): unit-tested only, not on Windows with real GPUs.
+- **Failure paths** `player`
+  - A client denied a lease skips the imported work and rebuilds privately from the original assets. A slow
+    frame keeps its lease until GPU completion. A real device loss triggers renderer recovery.
+  - Verify on Windows with two or more active clients and Vulkan validation. End the broker, end a client
+    holding a lease, delay a lease beyond five seconds and stall a frame. Check the remaining clients, private
+    reload, texture contents and lifetime during recovery. A peer disconnect during a stalled GPU submission
+    still needs testing at the broker's idle limit.
 
 ## Network and session
 

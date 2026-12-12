@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 #include "lighting.glsl"
 #include "coverage.glsl"
 #include "weather.glsl"
@@ -39,18 +41,22 @@ layout(location = 2) in float v_light;
 layout(location = 3) in float v_fog; // oFog (actor.vert)
 layout(location = 4) in vec3 v_normal;
 
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 5) in vec4 v_now;
 layout(location = 6) in vec4 v_then;
+#endif
 layout(location = 7) in vec2 v_uv2;
 layout(location = 8) in vec4 v_tangent; // actor.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 1) out vec4 o_motion;   // the opaque and blended passes' (render/vk_context.h SceneOutput); blue
                                           // the depth, which only the blended pass writes (MotionReactive)
 layout(location = 2) out float o_reactive; // the blended and additive passes'
 
 #define MOTION_SET 1
 #include "motion.glsl"
+#endif
 
 bool actor_surface_frame(vec3 n, out vec3 t, out vec3 b) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
@@ -319,9 +325,11 @@ void main() {
     // An M2 add with alpha (blend 4): the additive pass adds whole, so its alpha scales it here.
     if ((surface.slots.z & 512u) != 0u) color *= out_alpha;
     o_color = vec4(color, kPreview && kAdditive ? preview_additive_alpha(color) : out_alpha);
+#ifdef HAILSTONE_SCENE_MOTION
     // Additive, a fragment adds its colour as it is: one that adds little (a glow's faint spread) leaves the motion of
     // what is behind it.
     o_motion = vec4(motion_uv(v_now, v_then), gl_FragCoord.z,
                     kAdditive ? step(0.02, max(color.r, max(color.g, color.b))) : 1.0);
     o_reactive = reactive_of(o_color);
+#endif
 }

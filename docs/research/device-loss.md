@@ -7,7 +7,7 @@ connection, the game state, plugins, scripts and the UI's windows carry on.
 - Code: `render/vk_context.{h,cpp}` (detection and the context's own rebuild), `app/client_app_device.cpp`
   (`ClientApp::recover_device`), `app/device_loss.h` (when to give up), `ui/imgui_layer.cpp` (the UI backend's
   release and attach), `render/vk_util.h` (`DeviceLost`).
-- Tests: `tests/device_loss_test.cpp` (the give-up policy, the retry timing, `vk_check`). The recovery itself needs a
+- Tests: `tests/device_loss_test.cpp` (the give-up policy, the retry timing, `vk_check`, driver fault summaries). The recovery itself needs a
   GPU and is tried with `/debug_gpulost`.
 
 Before this, every Vulkan result went through `vk_check`, which threw a plain `std::runtime_error`, so a lost device
@@ -53,6 +53,14 @@ can return it catches that and sets `device_lost()` instead, logging the call th
   `collect_retired` (upload fence status, checked from the frame and upload paths);
 - `wait_idle`.
 
+On a device offering `VK_EXT_device_fault` and its `deviceFault` feature, the client asks the driver for a fault
+description once on the first real loss, before teardown. The log records the frame at detection and up to eight
+GPU address records and four vendor entries. Binary dumps stay disabled. A driver can give no details or an
+incomplete report. Neither the detection frame nor the call reporting a loss identifies which work hung.
+The simulated loss skips the query because it requires a genuinely lost device.
+The first report includes the CPU's last recorded pass label, frame number, scene and display sizes, active
+sample count, upscaler, frame generation and shadow settings. A CPU label can be ahead of the GPU.
+
 Once set:
 
 - `begin_frame_commands` returns `std::nullopt`. The frame loop already handles that as a frame the GPU had no image
@@ -77,9 +85,19 @@ When the connection has already handed off a zone, the client retains that desti
 old scene discovers the reset. A partial scene never reaches rendering. Character select retries its own setup
 on the next usable frame. The recovery loop keeps the original zone, UI art choice and sync setting until the
 replacement device has survived rebuilding all the renderers and the scene.
+A failed idle wait leaves pending resources alone. On a recoverable wait error the renderer waits on the
+single graphics queue before releasing anything. A submitted upload owns its staging buffers until completion.
+Even an immediate submission must finish before a failed fence wait can return control to its caller.
+
+If a renderer or recording worker throws `DeviceLost`, the frame loop records the loss and drops the
+interrupted frame. Errors during recovery itself propagate so that the retry limit still applies.
+A lost surface, a changed presentation format or the loss of a shared texture lease can also require a full
+renderer rebuild. These requests have a separate retry counter and leave the device-loss policy unchanged.
+After a shared-texture lease fails, the client keeps sharing disabled for the rest of the session, including
+later device recoveries, and rebuilds the textures privately from their CPU sources.
 
 Fence waits are made in slices of a second. A wait still going after two seconds logs "GPU not responding" once, and a
-line when the GPU answers again. Only success or `VK_ERROR_DEVICE_LOST` ends the wait. It does not give up on a timer
+line when the GPU answers again. A timeout alone never ends the wait. It does not give up on a timer
 of its own: the work may still be running past any timeout, and the teardown that follows would destroy what it uses,
 which can fault inside the driver. A hung GPU is ended by the driver's reset (above), which the wait then reports.
 
@@ -102,7 +120,7 @@ Everything holding an object of the old device goes, before the context:
 
 | Holder | After recovery |
 |---|---|
-| `world_objects_` (first: `unload_zone` would give it a new renderer on the lost device) | Made again |
+| `world_objects_` (including the object and shadow pipelines kept across zone changes) | Made again |
 | The zone: `unload_zone(true)` takes the zone, flora, sky, decal and geometry renderers, the actor renderer, the zone's particles and the item previews | Loaded again (step 4) |
 | `actor_kept_` (models kept across zone changes) | Dropped; built again on demand |
 | `ui_textures_`, `retired_ui_textures_`, `spell_ui_`, `item_ui_` | Made again |
@@ -156,17 +174,16 @@ Anything that makes Vulkan objects has to take part in recovery, or it keeps han
 
 - **One device.** The client has one `VkDevice`, `VkContext`'s. Do not make another (the model viewer and `main.cpp`'s
   tool modes have their own contexts and are not recovered).
-- **Waits and submits go through `VkContext`**: `submit_upload`, `immediate_submit`, `wait_idle`, `retire`,
-  `retire_after_upload`. They stop waiting once the device is lost. A raw `vkWaitForFences`, `vkQueueSubmit2`,
-  `vkDeviceWaitIdle` or present elsewhere throws `DeviceLost` through `vk_check`, which still ends the client.
+- **Waits and submits go through `VkContext`.** Use `submit_upload`, `immediate_submit`, `wait_idle` and `retire`.
+  They stop waiting once the device is lost. Check the result of `wait_idle` before creating replacements.
 - **Hold `VkContext&`.** The context is rebuilt in the same storage, so a reference to it stays good. A copied
   `VkDevice`, `VkQueue`, `VmaAllocator` or pipeline cache does not.
 - **Join `ClientApp::recover_device`.** A per-zone object (made in `load_zone`, reset in `unload_zone`) is covered by the
   zone's reload. Anything else is reset in the teardown, before `ui_.release_device()` if it holds ImGui textures, and
   made again after the context, with the settings and callbacks it got at start. Raw pointers to it kept elsewhere
   (`ui_host_`) are cleared and set again there too. A member made on first use only needs the reset.
-- **Destructors and reset paths create nothing on the device.** They run after the loss (`WorldObjects::set_zone`
-  makes a new renderer, so `recover_device` destroys `world_objects_` before `unload_zone`).
+- **Destructors and reset paths create nothing on the device.** Ordinary zone changes clear the object models
+  and keep their pipelines. Recovery destroys `world_objects_` before `unload_zone` so its pipelines go too.
 - **Check it** with `/debug_gpulost` under `--validation`, in game and at character select (docs/agents/recipes.md,
   "Add a renderer or other GPU-owning member").
 
@@ -176,8 +193,8 @@ Anything that makes Vulkan objects has to take part in recovery, or it keeps han
 a longer delay. The 10-second retry window for making the device remains separate.
 
 - the first recovers;
-- the second turns off frame generation and the temporal and external upscalers for the rest of the session (not
-  saved; MSAA stays as the client started), then recovers;
+- on the second, recovery uses FSR 1, one sample per pixel, no frame generation and at most 2048 for the sun
+  and four 512-pixel point shadows. Lower settings stay lower. Saved preferences are unchanged.
 - the third, or a device not made within the retry window, ends the client as before: the log line, the error box,
   exit 1, the Options change saved.
 
@@ -199,11 +216,9 @@ a longer delay. The 10-second retry window for making the device remains separat
 
 - `/debug_gpulost` has been tried in the client and recovered. A real TDR or amdgpu reset has not been tried yet
   (docs/todo.md).
-- A renderer throwing `DeviceLost` outside the guarded load or rebuild stages can still end the client.
-  Driver recovery during loading and repeated resets during a rebuild require hardware verification.
-- `VK_EXT_device_fault` is not read: when the client's own work caused the reset, the log does not say which pass hung.
-- The experimental shared GPU textures (docs/graphics.md "Shared GPU textures") are not handled specially: the new
-  context joins the broker again as at start.
+- Driver recovery during loading and repeated resets during a rebuild require hardware verification.
+- Shared GPU textures still need hardware acceptance with multiple clients and interrupted broker leases
+  (docs/research/shared-gpu-memory.md).
 - A browser tab whose page does not repaint stays blank until it does.
 - How long each vendor's driver takes to start again after a TDR, for NVIDIA, AMD and Intel on Windows and Linux. The
   retry window covers it until it is measured.

@@ -42,8 +42,8 @@ Work in progress and known gaps are tracked in the [plan](https://github.com/pro
 
 The GPU needs:
 
-- Vulkan 1.3, dynamic rendering and synchronization2;
-- descriptor indexing: runtime descriptor arrays, non-uniform sampled image indexing, partially bound and variable-count bindings;
+- Vulkan 1.3, dynamic rendering and synchronization2, with a queue family supporting graphics, compute and presentation
+- Runtime descriptor arrays with dynamic and non-uniform sampled image indexing, partially bound and variable-count bindings
 - separate depth and stencil layouts (every Vulkan 1.2 driver has them).
 
 To check a GPU, run `vulkaninfo --summary` and look for `apiVersion` 1.3 or higher, or look it up on [vulkan.gpuinfo.org](https://vulkan.gpuinfo.org). If no GPU qualifies, Hailstone names each GPU and what it lacks in a dialog and in `hailstone/logs/hailstone.log`. GPUs without BC texture support still run (textures are decoded on the CPU).

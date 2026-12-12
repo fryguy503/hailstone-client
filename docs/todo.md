@@ -466,6 +466,10 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 ## 2. Looks and sound
 
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
+- [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
+  upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.
+- [ ] Validate texture broker interruption on Windows with multiple clients and GPU validation enabled
+  ([remaining cases](unknowns.md#shared-gpu-textures)).
 - [x] **Grass AO with MSAA on Radeon RX 9070 XT.** Zero-height lawn blades no longer send NaN. A global resolve-write to AO-read barrier (spec-redundant, an unconfirmed driver workaround) is kept. [Qualification limits](unknowns.md#world-rendering).
 - [ ] **Re-test the RX 9070 XT grass AO flicker with the lawn NaN fix alone**; remove the AO memory barrier in `VkContext::begin_overlay` if it stays clear ([unknowns](unknowns.md#world-rendering)).
 - [x] **Shared actor visibility, texture slots, EQG armour and carried lights:** shared actor/nameplate/pick/target visibility, idle texture-slot reclamation and capacity retry, four-weight EQG armor bindings, server-selected carried lights. Live GPU acceptance pending.
@@ -1093,10 +1097,10 @@ The lists below name only what is still missing (checked against the registered 
 - [ ] Shared GPU textures on Linux (a Unix socket passing opaque FDs) and more than 16 clients (docs/research/shared-gpu-memory.md).
 - [x] **Device loss recovery** (docs/research/device-loss.md). A lost GPU device (Windows TDR, Linux GPU recovery) rebuilds the renderer and loads the zone again while the game keeps running; `/debug_gpulost` simulates one.
   - A reset during a zone load stops further renderer construction. A second reset during recovery retries in safe mode. The stage guards and retry policy have CPU tests. Hardware acceptance of this path remains open.
+- [x] On a GPU that offers `VK_EXT_device_fault`, log its report on a real device loss (docs/research/device-loss.md).
 - [ ] **Device loss recovery, open** (docs/research/device-loss.md "Open").
   - `/debug_gpulost` tried in the client: recovered. Still to do: a real TDR (`dxcap -forcetdr`) and an amdgpu reset, in game, at character select and with a box set.
-  - `VK_EXT_device_fault` read and logged on a loss.
-  - A `DeviceLost` thrown by a renderer's own call (outside `VkContext`) still ends the client.
+  - Driver recovery during loading and repeated resets during a rebuild require hardware verification.
   - Driver restart times per vendor, and whether the external upscaler provider can be started again (its `create` is called once).
 
 - [ ] **The layer order does not hold for `net`, `assets` and `platform`: they include headers from above.**

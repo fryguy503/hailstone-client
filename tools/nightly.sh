@@ -10,6 +10,7 @@
 #      compared with the last nights in perf.csv; a rise is reported, not failed.
 #   3c. The forced GPU fallbacks (HAILSTONE_GPU_FALLBACKS): the zone viewer under the validation layers once with none
 #      and once with each; a validation error fails the night.
+#   3d. With --vulkan, the hidden-window renderer tests under core and sync validation, optionally GPU-assisted.
 #   4. With --publish, after a night with no failure: the Linux and Windows packages (and Linux arm64 on an arm64
 #      machine over SSH, with HAILSTONE_NIGHTLY_ARM64_HOST set), built as a release is
 #      (tools/docker/build.sh, tools/make_update.py) with the version label nightly.<date>, the Linux package's tests
@@ -19,13 +20,15 @@
 #   5. A summary, printed and, with a webhook set, posted to Discord.
 #
 # Usage: tools/nightly.sh [--fuzz-seconds N] [--jobs N] [--no-fuzz] [--no-live] [--no-perf] [--no-gpu-fallbacks]
-#                         [--no-post] [--package | --publish]
+#                         [--vulkan | --gpu-assisted] [--no-post] [--package | --publish]
 #                         [--ref REF]
 #   --fuzz-seconds  seconds per fuzz target (default 1800; the targets run at once, one core each)
 #   --jobs          build and test jobs, and the package containers' CPU limit (default 20)
 #   --no-live       leave out the live smoke tests (and the logged-in performance scene) even with a test server set
 #   --no-perf       leave out the performance scenes
 #   --no-gpu-fallbacks  leave out the forced GPU fallbacks
+#   --vulkan        run the Vulkan renderer tests with core and synchronization validation
+#   --gpu-assisted  include --vulkan and a separate GPU-assisted validation pass
 #   --package       build, test and zip the packages into the checkout's release-nightly/, without uploading
 #   --publish       build and publish the packages (needs gh signed in with write access, Docker, and MSVC for
 #                   tools/docker/build.sh windows-x64)
@@ -54,6 +57,8 @@ fuzz=1
 live=1
 perf=1
 gpu_fallbacks=1
+vulkan=0
+gpu_assisted=0
 post=1
 publish=0
 ref=origin/main
@@ -65,6 +70,8 @@ while [ $# -gt 0 ]; do
     --no-live) live=0; shift ;;
     --no-perf) perf=0; shift ;;
     --no-gpu-fallbacks) gpu_fallbacks=0; shift ;;
+    --vulkan) vulkan=1; shift ;;
+    --gpu-assisted) vulkan=1; gpu_assisted=1; shift ;;
     --no-post) post=0; shift ;;
     --package) publish=1; shift ;;
     --publish) publish=2; shift ;;
@@ -258,6 +265,24 @@ if [ "$gpu_fallbacks" = 1 ] && [ -n "${EQ_GAME_DIR:-}" ]; then
     fi
   else
     fail "GPU fallbacks build (fallbacks-configure.log, fallbacks-build.log)"
+  fi
+fi
+
+# 3d. The renderer cases need shaders and a Vulkan surface but no game files. A requested GPU-assisted
+# run requires the layer. A normal nightly opt-in without it reports a skip, never a pass.
+if [ "$vulkan" = 1 ]; then
+  if { [ -f build-perf/CMakeCache.txt ] || cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release; } \
+       > "$logs/vulkan-configure.log" 2>&1 &&
+     nice cmake --build build-perf -j "$jobs" --target hailstone_tests > "$logs/vulkan-build.log" 2>&1; then
+    vulkan_opts=(--skip-missing-layer)
+    [ "$gpu_assisted" = 1 ] && vulkan_opts=(--gpu-assisted)
+    SDL_VIDEO_DRIVER="${SDL_VIDEO_DRIVER:-offscreen}" bash tools/check_vulkan.sh \
+      --logs "$logs/vulkan" "${vulkan_opts[@]}" build-perf > "$logs/vulkan.log" 2>&1
+    rc=$?
+    while IFS= read -r line; do note "$line"; done < <(grep -E '^(PASS|FAIL|SKIP) Vulkan ' "$logs/vulkan.log")
+    if [ "$rc" != 0 ] && [ "$rc" != 77 ]; then fail "Vulkan validation (vulkan.log, vulkan/)"; fi
+  else
+    fail "Vulkan validation build (vulkan-configure.log, vulkan-build.log)"
   fi
 fi
 

@@ -3,9 +3,23 @@
 
 #include "core/ini_file.h"
 #include "game/target_indicator.h"
+#include "render/target_ring_renderer.h"
 
 using namespace hailstone;
 using game::Con;
+
+TEST_CASE("target indicators: four targets, a movement marker and a hover keep their own instances in order") {
+    render::TargetRingBatch batch;
+    CHECK(batch.view().empty());
+    for (int i = 1; i <= 7; ++i) {
+        render::TargetRing ring;
+        ring.radius = static_cast<float>(i);
+        batch.add(ring);
+    }
+    REQUIRE(batch.view().size() == 6);
+    for (std::size_t i = 0; i < batch.view().size(); ++i)
+        CHECK(batch.view()[i].radius == static_cast<float>(i + 1));
+}
 
 TEST_CASE("target indicator: the con picks the section, con 0 hides the ring") {
     CHECK_FALSE(game::target_ring_section(Con::None));

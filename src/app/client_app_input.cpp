@@ -455,7 +455,7 @@ void ClientApp::set_view(bool behind) {
 void ClientApp::take_screenshot() {
     if (screenshot_this_frame_) return;
     screenshot_this_frame_ = true;
-    if (!vk_.request_screenshot(platform::new_screenshot_path(platform::screenshots_dir(), std::time(nullptr))) && conn_)
+    if (!vk_.request_screenshot(platform::screenshots_dir(), 0, render::VkContext::ScreenshotMode::Automatic) && conn_)
         conn_->ui_message("Screenshots are not available: the graphics driver does not let the screen be copied.");
 }
 

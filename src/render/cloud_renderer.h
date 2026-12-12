@@ -38,10 +38,12 @@ public:
     // Records this frame's march into frame.cmd: outside rendering, before VkContext::begin_scene. Afterwards view()
     // is this frame's clouds, readable by fragment shaders in VK_IMAGE_LAYOUT_GENERAL.
     void record(const FrameInfo& frame, const CloudFrame& clouds);
+    void reset_history();
     VkImageView view() const { return targets_[current_].view; }
     VkSampler sampler() const { return clamp_sampler_; }
 
 private:
+    explicit CloudRenderer(VkContext& vk) : vk_(vk) {}
     struct Image {
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;

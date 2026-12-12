@@ -13,7 +13,7 @@
 #include "core/log.h"
 #include "game/view_distance.h"
 #include "render/actor_renderer.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
 #include "ui/imgui_vk_textures.h"
 
 namespace hailstone::app {
@@ -82,13 +82,15 @@ void ItemPreviewView::create_resolve(const std::filesystem::path& shader_dir) {
     VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     set_info.bindingCount = 1;
     set_info.pBindings = &binding;
-    render::vk_check(vkCreateDescriptorSetLayout(device, &set_info, nullptr, &resolve_set_layout_), "preview resolve set layout");
+    render::check_created(vkCreateDescriptorSetLayout(device, &set_info, nullptr, &resolve_set_layout_),
+                          resolve_set_layout_, "preview resolve set layout");
     const VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::VkContext::kFramesInFlight};
     VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.maxSets = render::VkContext::kFramesInFlight;
     pool_info.poolSizeCount = 1;
     pool_info.pPoolSizes = &pool_size;
-    render::vk_check(vkCreateDescriptorPool(device, &pool_info, nullptr, &resolve_pool_), "preview resolve pool");
+    render::check_created(vkCreateDescriptorPool(device, &pool_info, nullptr, &resolve_pool_), resolve_pool_,
+                          "preview resolve pool");
     std::array<VkDescriptorSetLayout, render::VkContext::kFramesInFlight> layouts;
     layouts.fill(resolve_set_layout_);
     std::array<VkDescriptorSet, render::VkContext::kFramesInFlight> sets{};
@@ -101,7 +103,8 @@ void ItemPreviewView::create_resolve(const std::filesystem::path& shader_dir) {
     VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout_info.setLayoutCount = 1;
     layout_info.pSetLayouts = &resolve_set_layout_;
-    render::vk_check(vkCreatePipelineLayout(device, &layout_info, nullptr, &resolve_layout_), "preview resolve layout");
+    render::check_created(vkCreatePipelineLayout(device, &layout_info, nullptr, &resolve_layout_), resolve_layout_,
+                          "preview resolve layout");
     const VkShaderModule vertex = render::create_shader_module(device, shader_dir / "post.vert.spv");
     VkShaderModule fragment = VK_NULL_HANDLE;
     try {
@@ -145,7 +148,7 @@ void ItemPreviewView::create_resolve(const std::filesystem::path& shader_dir) {
         pipeline.pColorBlendState = &blend;
         pipeline.pDynamicState = &dynamic;
         pipeline.layout = resolve_layout_;
-        render::vk_check(vkCreateGraphicsPipelines(device, vk_.pipeline_cache(), 1, &pipeline, nullptr, &resolve_pipeline_),
+        render::vk_check(render::make_pipeline(device, vk_.pipeline_cache(), pipeline, &resolve_pipeline_, "item_preview_view"),
                          "preview resolve pipeline");
     } catch (...) {
         if (fragment) vkDestroyShaderModule(device, fragment, nullptr);
@@ -189,7 +192,29 @@ void ItemPreviewView::destroy_images(Target& t) {
 }
 
 void ItemPreviewView::make_target(Target& t, int width, int height) {
+    if (vk_.frames_begun() < t.retry_frame) return;
+    // A resize must keep the descriptor ImGui has already put on its draw list. Keep the old images usable
+    // until all replacement views have been created, including the extra attachment view.
+    Target next;
+    next.set = t.set;
+    next.resolve_set = t.resolve_set;
+    try {
+        create_target_images(next, width, height);
+    } catch (const render::DeviceLost& e) {
+        destroy_images(next);
+        vk_.note_device_lost(e.what());
+        return;
+    } catch (const std::exception& e) {
+        destroy_images(next);
+        t.retry_frame = vk_.frames_begun() + 60;
+        log::warn("3D preview resize deferred: {}", e.what());
+        return;
+    }
     destroy_images(t);
+    t = next;
+}
+
+void ItemPreviewView::create_target_images(Target& t, int width, int height) {
     VmaAllocator a = vk_.allocator();
     VkDevice d = vk_.device();
     const VkSampleCountFlagBits samples = vk_.scene_samples();
@@ -219,13 +244,7 @@ void ItemPreviewView::make_target(Target& t, int width, int height) {
     if (!t.set) {
         t.set = ui::add_imgui_texture(t.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     } else {
-        VkDescriptorImageInfo info{sampler_, t.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w.dstSet = t.set;
-        w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w.pImageInfo = &info;
-        vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
+        ui::update_imgui_texture(t.set, t.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 }
 
@@ -388,11 +407,14 @@ std::pair<glm::vec3, glm::vec3> ItemPreviewView::camera() const {
 }
 
 void ItemPreviewView::record(const render::FrameInfo& frame) {
-    const int width = want_width_, height = want_height_;
+    const int requested_width = want_width_, requested_height = want_height_;
     want_width_ = want_height_ = 0;
-    if (width == 0 || !model_ || frame.frame_slot != want_slot_) return;
+    if (requested_width == 0 || !model_ || frame.frame_slot != want_slot_) return;
     Target& t = targets_[frame.frame_slot];
-    if (t.width != width || t.height != height || !t.out) make_target(t, width, height); // this slot's frame is done
+    if (t.width != requested_width || t.height != requested_height || !t.out)
+        make_target(t, requested_width, requested_height); // this slot's frame is done
+    if (!t.out || !t.set || vk_.device_lost()) return;
+    const int width = t.width, height = t.height;
     VkCommandBuffer cmd = frame.cmd;
     using render::image_barrier;
     const bool msaa = t.msaa != VK_NULL_HANDLE;

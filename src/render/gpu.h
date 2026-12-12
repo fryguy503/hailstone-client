@@ -51,10 +51,6 @@ struct Texture {
     void destroy(VkDevice device, VmaAllocator allocator);
 };
 
-// A shared texture's image and view after GpuSharedCache::localize moved it into a private image (VkContext::
-// on_shared_textures_moved). Returns whether this copy changed.
-bool refresh_shared_texture(Texture& texture);
-
 // What a texture holds. Colour textures of the world get their mip chain built on the CPU (assets::build_color_mips:
 // linear filtering, alpha-weighted colour, cut-out coverage kept); data (normal maps, UI art) keeps the plain chain.
 // OpaqueColor is a colour texture whose alpha its material never reads (MaterialState::alpha_unused): made opaque
@@ -96,7 +92,7 @@ public:
     Buffer buffer_pieces(std::span<const std::byte> data, VkBufferUsageFlags usage, std::size_t piece_bytes);
 
     // The staging this batch holds (host memory the GPU has not read yet).
-    std::size_t staging_bytes() const;
+    std::size_t staging_bytes() const { return staged_; }
 
     // BCn images are uploaded compressed when the device supports it and
     // decompressed otherwise. Single-level RGBA8 images get a full mip chain; single-level colour images of any format
@@ -109,6 +105,7 @@ public:
     Texture immutable_texture(const assets::Image& image, TextureUse use = TextureUse::Data);
 
     void submit();
+    void discard(); // release abandoned staging without submitting its commands
 
 private:
     struct PendingBuffer {
@@ -126,7 +123,9 @@ private:
         bool generate_mips; // the levels are blitted from level 0 (on an sRGB-typed image: in linear light)
     };
 
-    Buffer staging(std::span<const std::byte> data);
+    template <class Write> Buffer staging(std::size_t bytes, Write write);
+    void stage_buffer(std::span<const std::byte> bytes, Buffer target, std::size_t offset);
+    std::size_t staged_ = 0;
 
     VkContext& vk_;
     std::vector<PendingBuffer> buffers_;

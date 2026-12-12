@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -115,8 +116,10 @@ WorldGeometryBatchResult WorldGeometryRenderer::record(const FrameInfo& frame, c
     const std::size_t offset = static_cast<std::size_t>(first) * sizeof(Vertex);
     const std::size_t bytes = static_cast<std::size_t>(count) * sizeof(Vertex);
     std::memcpy(static_cast<std::byte*>(mapped_[frame.frame_slot]) + offset, batch.vertices.data(), bytes);
-    if (vmaFlushAllocation(vk_.allocator(), vertices_[frame.frame_slot].allocation,
-                           static_cast<VkDeviceSize>(offset), static_cast<VkDeviceSize>(bytes)) != VK_SUCCESS) {
+    const VkResult flush = vmaFlushAllocation(vk_.allocator(), vertices_[frame.frame_slot].allocation,
+                                               static_cast<VkDeviceSize>(offset), static_cast<VkDeviceSize>(bytes));
+    if (flush == VK_ERROR_DEVICE_LOST) vk_check(flush, "flush world geometry");
+    if (flush != VK_SUCCESS) {
         result.status = WorldGeometryRecordStatus::UploadFailed;
         return result;
     }
@@ -141,7 +144,7 @@ void WorldGeometryRenderer::create_pipelines(const std::filesystem::path& shader
              "vkCreatePipelineLayout (world geometry)");
     ShaderModules modules{device};
     modules.vertex = create_shader_module(device, shader_dir / "world_geometry.vert.spv");
-    modules.fragment = create_shader_module(device, shader_dir / "world_geometry.frag.spv");
+    modules.fragment = create_shader_module(device, scene_shader(vk_, shader_dir, "world_geometry.frag.spv"));
     const VkPipelineShaderStageCreateInfo stages[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
          modules.vertex, "main", nullptr},
@@ -205,7 +208,7 @@ void WorldGeometryRenderer::create_pipelines(const std::filesystem::path& shader
     const VkPrimitiveTopology topologies[] = {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST};
     for (std::size_t index = 0; index < pipelines_.size(); ++index) {
         assembly.topology = topologies[index];
-        vk_check(vkCreateGraphicsPipelines(device, vk_.pipeline_cache(), 1, &info, nullptr, &pipelines_[index]),
+        vk_check(make_pipeline(device, vk_.pipeline_cache(), info, &pipelines_[index], "world_geometry"),
                  "vkCreateGraphicsPipelines (world geometry)");
     }
 }

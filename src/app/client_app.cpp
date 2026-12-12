@@ -13,6 +13,7 @@
 #include "ui/lua/window_replay.h"
 #include "core/wipe.h"
 #include "render/culling.h"
+#include "render/vk_util.h"
 #include "game/visual_surface_patch.h"
 #include "game/zone_exits.h"
 #include "ui/refresh_schedule.h"
@@ -122,12 +123,15 @@ int ClientApp::run() {
     auto last_hud_paint = Clock::time_point{};
     HudPaintReason previous_paint = HudPaintReason::FreeRunning;
     std::optional<std::pair<glm::vec3, float>> player_pose;
-    for (int frame = 0; !quit_ && window_.poll_events(); ++frame) {
+    bool recovering = false;
+    for (int frame = 0; !quit_ && window_.poll_events(); ++frame) try {
         if (opts_.frames && frame >= opts_.frames) break;
         // A lost GPU device (render::VkContext::device_lost): made again, with everything drawn with it, between
         // frames (docs/research/device-loss.md).
         if (vk_.device_lost()) {
+            recovering = true;
             recover_device();
+            recovering = false;
             if (quit_) break;
         }
         retired_ui_textures_.reset(); // the last frame, which may have drawn it, is submitted (waits for the GPU)
@@ -1210,9 +1214,10 @@ int ClientApp::run() {
             const render::ZonePhase first = modern ? render::ZonePhase::Opaque : render::ZonePhase::All;
             if (zone_renderer_)
             {
-                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
-                    zone_renderer_->draw_depth(fr, vp, camera_.position, lit, t);
-                });
+                if (modern && vk_.scene_options().depth_prepass)
+                    rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                        zone_renderer_->draw_depth(fr, vp, camera_.position, lit, t);
+                    });
                 scene_mark(*f, "zone depth prepass");
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw(fr, vp, camera_.position, lit, t, first);
@@ -1223,7 +1228,7 @@ int ClientApp::run() {
             // Keep the sky in the opaque water copy. The objects' glass and glows
             // wait for the opaque actors and grass, like translucent actor parts.
             if (!background_first) draw_background();
-            if (world_objects_) {
+            if (world_objects_ && world_objects_->has_instances()) {
                 world_objects_->set_brightness(brightness);
                 rec.add(*f, world_objects_.get(), [&](const render::FrameInfo& fr) {
                     world_objects_->draw(fr, vp, camera_.position, lit, render::ObjectPhase::Opaque);
@@ -1299,7 +1304,9 @@ int ClientApp::run() {
             // The depth copy is taken before the grass: the target ring lies on the ground under it, not on the
             // blades (a ring traced over them twists into a coil). The water, drawn after the grass, still meets it
             // in the depth buffer.
-            if (modern || (in_game && (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
+            const bool rings = in_game && ui_.visible() && target_ring_renderer_ &&
+                               (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown));
+            if (modern || rings) {
                 rec.flush(*f); // the opaque world, before its copies are taken
                 lap.mark("scene record (opaque)");
                 vk_.begin_translucent(*f, modern && zone_renderer_ && zone_renderer_->water_in_view(vp));
@@ -1325,12 +1332,14 @@ int ClientApp::run() {
             // The target ring lies on the depth copy (taken above, or by it in the classic lighting), under the
             // weather and particles. Character select draws no target, nor does F10's hidden interface. The markers
             // ask the character renderer (model_for): the characters' lane.
-            if (in_game && ui_.visible())
+            if (rings) {
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     draw_target_ring(fr, vp, lit.far_plane, modern, t);
-                    draw_iso_marker(fr, vp, lit.far_plane, modern, t);
-                    draw_iso_hover(fr, vp, lit.far_plane, modern, t);
                 });
+            } else if (in_game && ui_.visible()) {
+                ring_target_ = 0;
+                ring_last_seconds_ = t;
+            }
             // A plugin's world geometry: its hooks here, on the client's thread; its batches in a lane of their own,
             // their outcome reported after rec.flush (record_world_geometry, report_world_geometry).
             const bool spline_lines = in_game && world_geometry_renderer_ && conn_ && !conn_->spline_lines().empty();
@@ -1341,7 +1350,7 @@ int ClientApp::run() {
                 });
             // Rain or snow: the precipitation manager's particles. The original draws them in every zone type,
             // with or without a sky (CRender's scene, 0x10097420).
-            if (weather_renderer_ && in_game) {
+            if (weather_renderer_ && in_game && !weather_.particles().active().empty()) {
                 const float pixel = 2.0f / (static_cast<float>(std::max(1, width)) * proj[0][0]);
                 rec.add(*f, weather_renderer_.get(), [&, pixel](const render::FrameInfo& fr) {
                     weather_renderer_->draw(fr, vp, camera_.position, camera_.forward(), pixel, weather_.particles(),
@@ -1472,6 +1481,11 @@ int ClientApp::run() {
         perf_ui_.mark(FramePhase::Present);
         settle_frame_.scene = in_game;
         update_zone_settle();
+    } catch (const render::DeviceLost& error) {
+        // Failures during the rebuild, including exhaustion of the retry limit, must propagate.
+        if (recovering) throw;
+        vk_.note_device_lost(error.what());
+        retire_world_geometry();
     }
     if (ui_api_) ui_api_->save_layout();
     flush_config();

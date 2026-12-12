@@ -94,16 +94,15 @@ std::optional<assets::Mesh> mds_mesh(std::span<const std::byte> data, const std:
 } // namespace
 
 WorldObjects::WorldObjects(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir)
-    : vk_(vk), game_(game), shader_dir_(shader_dir), renderer_(std::make_unique<render::ObjectRenderer>(vk, shader_dir)) {}
+    : game_(game), renderer_(std::make_unique<render::ObjectRenderer>(vk, shader_dir)) {}
 
 WorldObjects::~WorldObjects() = default;
 
 void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const assets::CharacterLibrary> items) {
     zone_ = zone;
     items_ = std::move(items);
-    // The renderer's models read this zone's textures: start a new one.
-    vk_.wait_idle();
-    renderer_.reset();
+    // Models read the old zone's archives. The object and shadow pipelines stay valid across zones.
+    renderer_->clear_models();
     models_.clear();
     zone_assets_.clear();
     zone_assets_loaded_ = false;
@@ -121,10 +120,6 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     object_actors_.clear();
     object_transforms_.clear();
     prepared_ = false;
-    // set_zone also runs during teardown. A wait or the previous zone's upload may have lost this device.
-    if (!render::build_for_device(vk_, "ObjectRenderer zone change", [&] {
-            renderer_ = std::make_unique<render::ObjectRenderer>(vk_, shader_dir_);
-        })) return;
     if (zone_) {
         // The archives <zone>_assets.txt names and Resources/OnDemandResources.txt, read now, during the zone's load,
         // rather than by the first model_for that misses the zone's own objects: a door, a dropped container or a
@@ -257,7 +252,6 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         return nullptr;
     }
     auto model = std::make_unique<Model>();
-    model->gpu = renderer_->add_model(*mesh, read);
     model->shape = game::ObjectShape::from_mesh(*mesh, true);
     if (!collision_hull.empty() && model->shape.records.empty() && !model->shape.pick_proxy.empty()) {
         auto hull = game::ObjectShape::from_hull(collision_hull);
@@ -281,6 +275,9 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         assets::cover_triangles(*mesh, nullptr, true, model->cover_surfaces);
         if (model->fire) assets::cover_triangles(*mesh, nullptr, false, model->cover_drawn);
     }
+    // Collision, picking and grass cover are ready immediately. The renderer can take ownership of a loose
+    // model now, while one from the zone archive must stay intact for other users.
+    model->gpu = owned ? renderer_->add_model(std::move(*owned), read) : renderer_->add_model(*mesh, read);
     if (!node_emitters.empty()) {
         model->emitters = std::make_unique<assets::CharacterMesh>();
         model->emitters->emitters = std::move(node_emitters);
@@ -574,6 +571,7 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
     if (floor_changed_) ++floor_generation_;
     floor_changed_ = false;
 
+    prepared_ = false; // an empty list can skip drawing and leave last frame's flag set
     instances_.clear();
     object_actors_.clear();
     object_transforms_.clear();
@@ -708,7 +706,7 @@ void WorldObjects::set_missiles(const std::vector<game::Missile>& missiles,
         t = glm::rotate(t, m.heading * kUnit, glm::vec3(0, 0, 1));
         t = glm::rotate(t, -m.tilt * kUnit, glm::vec3(0, 1, 0));
         t = glm::scale(t, glm::vec3(m.actor_scale));
-        instances_.push_back({model->gpu, t, render::ObjectRenderer::make_motion_key(5, m.serial)});
+        instances_.push_back({model->gpu, t, render::ObjectRenderer::make_motion_key(7, m.serial)});
         if (model->emitters) {
             const std::uint32_t id = kMissileActorBit | m.serial;
             missile_actors_.push_back({id, model->emitters.get()});

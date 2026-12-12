@@ -8,6 +8,7 @@
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
 #include "core/ui_revision.h"
+#include "render/vk_util.h"
 #include "ui/lua/lua_host.h"
 #include "ui/texture_ids.h"
 
@@ -417,11 +418,16 @@ void ClientApp::sync_item_preview() {
 
 bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
     if (slot.view) return true;
-    if (!actor_library_) return false;
+    if (!actor_library_ || vk_.frames_begun() < slot.retry_frame) return false;
     try {
         slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
+        slot.retry_frame = 0;
         return true;
+    } catch (const render::DeviceLost& e) {
+        vk_.note_device_lost(e.what());
+        return false;
     } catch (const std::exception& e) {
+        slot.retry_frame = vk_.frames_begun() + 60;
         log::warn("3D preview unavailable: {}", e.what());
         return false;
     }

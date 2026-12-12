@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <span>
 
 #include "core/ini_file.h"
 #include "game/coords.h"
+#include "render/vk_util.h"
 
 namespace hailstone::app::client_internal {
 
@@ -26,8 +26,18 @@ bool ClientApp::target_rings_shown() const {
     return std::ranges::any_of(raid_assist_ring_targets(), [](auto id) { return id != 0; });
 }
 
-void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane,
-                                 bool modern, double seconds) {
+void ClientApp::make_target_ring_renderer() {
+    // Compile before recording starts. The first selection, hover or movement marker then uses the same pipeline.
+    try {
+        target_ring_renderer_ = std::make_unique<render::TargetRingRenderer>(vk_, shader_dir_);
+    } catch (const render::DeviceLost&) {
+        throw;
+    } catch (const std::exception& e) {
+        log::warn("target and movement indicators unavailable: {}", e.what());
+    }
+}
+
+void ClientApp::add_target_rings(render::TargetRingBatch& batch, double seconds) {
     const double dt = ring_last_seconds_ >= 0.0 ? std::clamp(seconds - ring_last_seconds_, 0.0, 0.25) : 0.0;
     ring_last_seconds_ = seconds;
     if (!conn_ || !conn_->client_option(game::ClientOption::ShowTargetRing)) {
@@ -49,8 +59,6 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
         return ring;
     };
 
-    std::array<render::TargetRing, render::TargetRingRenderer::kMaxRings> rings;
-    std::size_t count = 0;
     // TargetIndicator_UpdateTargetRing @0x5c5250 selects the con style of the personal target and hides on con 0.
     if (const auto target = world.spawns.find(world.target_id); world.target_id && target != world.spawns.end()) {
         const auto& spawn = target->second;
@@ -73,10 +81,10 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
             ring.spin = ring_spin_;
             ring.pulse = look.pulse;
             ring.flash = look.flash;
-            rings[count++] = ring;
+            batch.add(ring);
         }
     }
-    if (count == 0) ring_target_ = 0;
+    if (batch.view().empty()) ring_target_ = 0;
 
     // RoF2's TargetIndicator_Update @0x5c5650 updates the assist marker separately from the personal selection.
     // Hailstone draws each distinct raid target, with a steady inner band that fits inside the personal con ring.
@@ -87,11 +95,17 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
         ring.radius -= 4.0f * width;
         ring.width = 0.75f * width;
         ring.color = glm::vec4(0.18f, 0.95f, 1.0f, 0.9f);
-        rings[count++] = ring;
+        batch.add(ring);
     }
-    if (count == 0) return;
+}
 
-    if (!target_ring_renderer_) target_ring_renderer_ = std::make_unique<render::TargetRingRenderer>(vk_, shader_dir_);
+void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane,
+                                 bool modern, double seconds) {
+    render::TargetRingBatch batch;
+    add_target_rings(batch, seconds);
+    add_iso_marker(batch, seconds);
+    add_iso_hover(batch, seconds);
+    if (batch.view().empty() || !target_ring_renderer_) return;
     render::TargetRingView view;
     view.view_proj = view_proj;
     view.camera = camera_.position;
@@ -100,7 +114,7 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
     view.far_plane = far_plane;
     view.haze = modern ? frame_lighting_.haze : glm::vec4(0.0f);
     view.seconds = seconds;
-    target_ring_renderer_->draw(frame, view, std::span(rings).first(count));
+    target_ring_renderer_->draw(frame, view, batch);
 }
 
 const game::TargetIndicatorSettings& ClientApp::target_indicator() const {

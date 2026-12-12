@@ -27,14 +27,18 @@ layout(location = 2) in vec3 v_normal;
 layout(location = 3) flat in vec3 v_ground;
 layout(location = 4) in float v_up;
 layout(location = 5) flat in float v_shade;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 6) in vec4 v_now;
 layout(location = 7) in vec4 v_then;
+#endif
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 1) out vec2 o_motion; // the plants' own motion in the wind (render/vk_context.h SceneOutput)
 
 #define MOTION_SET 1
 #include "motion.glsl"
+#endif
 
 // flora.frag's blade_shadow: one hardware-filtered comparison.
 float blade_shadow(vec3 p) {
@@ -50,7 +54,9 @@ float blade_shadow(vec3 p) {
 }
 
 void main() {
+#ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);
+#endif
     // The isometric camera's cut (game/iso_occlusion.h).
     if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))

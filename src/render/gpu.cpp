@@ -6,7 +6,6 @@
 #include <cstring>
 
 #include "assets/texture.h"
-#include "render/device_build.h"
 #include "render/gpu_shared_cache.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
@@ -32,6 +31,27 @@ std::uint32_t full_mip_count(std::uint32_t w, std::uint32_t h) {
     return static_cast<std::uint32_t>(std::bit_width(std::max(w, h)));
 }
 
+// Both CPU colour processing and GPU copies read a whole level. Check before either path can use a
+// partially decoded image, including the immutable texture broker's upload.
+bool complete_image(const assets::Image& image) {
+    std::uint32_t w = image.width, h = image.height;
+    if (!w || !h || image.mips.empty() || image.mips.size() > full_mip_count(w, h) ||
+        vk_format(image.format) == VK_FORMAT_UNDEFINED) return false;
+    for (const auto& mip : image.mips) {
+        if (mip.size() != assets::mip_size(image.format, w, h)) return false;
+        w = std::max(1u, w / 2);
+        h = std::max(1u, h / 2);
+    }
+    return true;
+}
+
+assets::Image fallback_texture() {
+    assets::Image white;
+    white.width = white.height = 1;
+    white.mips.emplace_back(4, std::byte{0xff});
+    return white;
+}
+
 } // namespace
 
 void Buffer::destroy(VmaAllocator allocator) {
@@ -54,15 +74,20 @@ void Texture::destroy(VkDevice device, VmaAllocator allocator) {
     image = VK_NULL_HANDLE;
 }
 
-UploadBatch::~UploadBatch() {
+UploadBatch::~UploadBatch() { discard(); }
+
+void UploadBatch::discard() {
     // Abandoned uploads: free staging memory; targets were never handed out valid.
     for (auto& b : buffers_) b.staging.destroy(vk_.allocator());
     for (auto& t : textures_) t.staging.destroy(vk_.allocator());
+    buffers_.clear();
+    textures_.clear();
+    staged_ = 0;
 }
 
-Buffer UploadBatch::staging(std::span<const std::byte> data) {
+template <class Write> Buffer UploadBatch::staging(std::size_t bytes, Write write) {
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    info.size = std::max<VkDeviceSize>(data.size(), 4);
+    info.size = std::max<VkDeviceSize>(bytes, 4);
     info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
@@ -70,12 +95,32 @@ Buffer UploadBatch::staging(std::span<const std::byte> data) {
     Buffer b;
     VmaAllocationInfo out{};
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &b.buffer, &b.allocation, &out), "create staging buffer");
-    UploadGuard guard([&] { b.destroy(vk_.allocator()); });
     b.size = info.size;
-    std::memcpy(out.pMappedData, data.data(), data.size());
-    vk_check(vmaFlushAllocation(vk_.allocator(), b.allocation, 0, VK_WHOLE_SIZE), "flush staging buffer");
-    guard.hand_off();
+    try {
+        write(static_cast<std::byte*>(out.pMappedData));
+        vk_check(vmaFlushAllocation(vk_.allocator(), b.allocation, 0, VK_WHOLE_SIZE), "flush staging buffer");
+    } catch (...) {
+        b.destroy(vk_.allocator());
+        throw;
+    }
+    staged_ += static_cast<std::size_t>(b.size);
     return b;
+}
+
+void UploadBatch::stage_buffer(std::span<const std::byte> bytes, Buffer target, std::size_t offset) {
+    buffers_.emplace_back();
+    try {
+        auto& b = buffers_.back();
+        b.target = target;
+        b.target_offset = offset;
+        b.size = bytes.size();
+        b.staging = staging(bytes.size(), [&](std::byte* dst) {
+            if (!bytes.empty()) std::memcpy(dst, bytes.data(), bytes.size());
+        });
+    } catch (...) {
+        buffers_.pop_back();
+        throw;
+    }
 }
 
 Buffer UploadBatch::buffer(std::span<const std::byte> data, VkBufferUsageFlags usage) {
@@ -87,14 +132,12 @@ Buffer UploadBatch::buffer(std::span<const std::byte> data, VkBufferUsageFlags u
     Buffer target;
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &target.buffer, &target.allocation, nullptr), "create buffer");
     target.size = info.size;
-    Buffer staged;
-    UploadGuard guard([&] {
-        staged.destroy(vk_.allocator());
+    try {
+        stage_buffer(data, target, 0);
+    } catch (...) {
         target.destroy(vk_.allocator());
-    });
-    staged = staging(data);
-    buffers_.push_back({staged, target, 0, 0});
-    guard.hand_off();
+        throw;
+    }
     return target;
 }
 
@@ -107,39 +150,32 @@ Buffer UploadBatch::buffer_pieces(std::span<const std::byte> data, VkBufferUsage
     Buffer target;
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &target.buffer, &target.allocation, nullptr), "create buffer");
     target.size = info.size;
-    if (data.empty() || piece_bytes == 0) return target;
-    UploadGuard target_guard([&] {
-        // A later piece failed before the caller got the handle. Earlier pieces can be in flight,
-        // and a failed submission may still have the last piece queued in this batch.
-        vk_.wait_idle();
-        if (!buffers_.empty() && buffers_.back().target.buffer == target.buffer) {
-            buffers_.back().staging.destroy(vk_.allocator());
-            buffers_.pop_back();
-        }
-        target.destroy(vk_.allocator());
-    });
+    if (data.empty()) return target;
+    if (piece_bytes == 0) piece_bytes = data.size();
     // Each piece is submitted on its own, so its staging is released as the GPU reads it and the next piece is
     // staged; the whole buffer is never held twice.
-    for (std::size_t off = 0; off < data.size(); off += piece_bytes) {
-        const std::size_t n = std::min(piece_bytes, data.size() - off);
-        Buffer staged = staging(data.subspan(off, n));
-        UploadGuard piece_guard([&] { staged.destroy(vk_.allocator()); });
-        buffers_.push_back({staged, target, off, n});
-        piece_guard.hand_off();
-        submit();
-        // The piece's staging goes once the GPU has read it, so the next piece does not pile up behind it.
-        vk_.release_finished_uploads(piece_bytes);
-        if (vk_.device_lost()) break; // hand the target back to its owner for teardown
+    try {
+        for (std::size_t off = 0; off < data.size(); off += piece_bytes) {
+            const std::size_t n = std::min(piece_bytes, data.size() - off);
+            stage_buffer(data.subspan(off, n), target, off);
+            submit();
+            vk_.release_finished_uploads(piece_bytes);
+            if (vk_.device_lost()) break; // hand the target back to its owner for teardown
+        }
+    } catch (...) {
+        // A rejected submission leaves its commands in this batch for retry. No one receives this
+        // target, so remove its last piece before the batch can submit again.
+        if (!buffers_.empty() && buffers_.back().target.buffer == target.buffer) {
+            auto& staging_buffer = buffers_.back().staging;
+            staged_ -= static_cast<std::size_t>(staging_buffer.size);
+            staging_buffer.destroy(vk_.allocator());
+            buffers_.pop_back();
+        }
+        vk_.wait_idle(); // an earlier piece may still be writing this target
+        target.destroy(vk_.allocator());
+        throw;
     }
-    target_guard.hand_off();
     return target;
-}
-
-std::size_t UploadBatch::staging_bytes() const {
-    std::size_t n = 0;
-    for (const auto& b : buffers_) n += b.staging.size;
-    for (const auto& t : textures_) n += t.staging.size;
-    return n;
 }
 
 bool gpu_builds_mips(const assets::Image& image, TextureUse use) {
@@ -176,13 +212,6 @@ std::optional<assets::Image> prepare_texture_image(const assets::Image& source, 
     return std::nullopt;
 }
 
-bool refresh_shared_texture(Texture& texture) {
-    if (!texture.shared || (texture.image == texture.shared->image && texture.view == texture.shared->view)) return false;
-    texture.image = texture.shared->image;
-    texture.view = texture.shared->view;
-    return true;
-}
-
 std::optional<assets::Image> prepare_immutable_texture_image(const assets::Image& source, TextureUse use,
                                                             bool bc_textures) {
     // The external protocol uses an UNORM image. Finish colour mips on the CPU before hashing/exporting, rather
@@ -193,6 +222,7 @@ std::optional<assets::Image> prepare_immutable_texture_image(const assets::Image
 }
 
 Texture UploadBatch::texture(const assets::Image& source, TextureUse use) {
+    if (!complete_image(source)) return texture(fallback_texture());
     const assets::Image* image = &source;
     assets::Image converted;
     if (auto prepared = prepare_texture_image(source, use)) {
@@ -217,22 +247,6 @@ Texture UploadBatch::texture(const assets::Image& source, TextureUse use) {
                                           : static_cast<std::uint32_t>(image->mips.size());
     const VkFormat format = vk_format(image->format);
 
-    std::vector<std::byte> packed;
-    std::vector<VkBufferImageCopy> regions;
-    std::uint32_t w = image->width, h = image->height;
-    for (std::uint32_t level = 0; level < image->mips.size(); ++level) {
-        VkBufferImageCopy region{};
-        region.bufferOffset = packed.size();
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
-        region.imageExtent = {w, h, 1};
-        regions.push_back(region);
-        packed.insert(packed.end(), image->mips[level].begin(), image->mips[level].end());
-        // Keep offsets 16-byte aligned (a multiple of any texel block size).
-        packed.resize((packed.size() + 15) & ~std::size_t{15});
-        w = std::max(1u, w / 2);
-        h = std::max(1u, h / 2);
-    }
-
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = format;
@@ -255,27 +269,64 @@ Texture UploadBatch::texture(const assets::Image& source, TextureUse use) {
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                  (generate ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    const auto limit = vk_.texture_limit(info.format, info.usage, info.flags);
+    if (std::max(image->width, image->height) > limit) {
+        if (image->mips.size() > 1 && limit > 0) {
+            // Discard only the unsupported top levels. Keep the original compressed payloads.
+            std::size_t skip = 1;
+            while (skip < image->mips.size() && skip < 31 &&
+                   (std::max(image->width, image->height) >> skip) > limit) ++skip;
+            if (skip < image->mips.size() && skip < 31) {
+                assets::Image smaller;
+                smaller.format = image->format;
+                smaller.width = std::max(1u, image->width >> skip);
+                smaller.height = std::max(1u, image->height >> skip);
+                smaller.mips.assign(image->mips.begin() + static_cast<std::ptrdiff_t>(skip), image->mips.end());
+                return texture(smaller);
+            }
+        }
+        if (image->width == 1 && image->height == 1 && image->format == assets::PixelFormat::RGBA8)
+            throw std::runtime_error("No supported fallback texture format");
+        return texture(fallback_texture());
+    }
+    std::size_t bytes = 0;
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(image->mips.size());
+    for (std::uint32_t level = 0; level < image->mips.size(); ++level) {
+        VkBufferImageCopy region{};
+        region.bufferOffset = bytes;
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+        region.imageExtent = {std::max(1u, image->width >> level), std::max(1u, image->height >> level), 1};
+        regions.push_back(region);
+        bytes = (bytes + image->mips[level].size() + 15) & ~std::size_t{15};
+    }
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     Texture t;
     vk_check(vmaCreateImage(vk_.allocator(), &info, &ai, &t.image, &t.allocation, nullptr), "create texture image");
-    Buffer staged;
-    UploadGuard guard([&] {
-        staged.destroy(vk_.allocator());
+    try {
+        t.view = create_image_view(vk_.device(), t.image, format, VK_IMAGE_ASPECT_COLOR_BIT, levels);
+        t.width = image->width;
+        t.height = image->height;
+        textures_.push_back({{}, t.image, std::move(regions), levels, image->width, image->height, generate});
+        auto& pending = textures_.back();
+        pending.staging = staging(bytes, [&](std::byte* dst) {
+            for (std::size_t i = 0; i < image->mips.size(); ++i) {
+                const auto& mip = image->mips[i];
+                std::memcpy(dst + pending.regions[i].bufferOffset, mip.data(), mip.size());
+            }
+        });
+    } catch (...) {
+        if (!textures_.empty() && textures_.back().image == t.image) textures_.pop_back();
         t.destroy(vk_.device(), vk_.allocator());
-    });
-    t.view = create_image_view(vk_.device(), t.image, format, VK_IMAGE_ASPECT_COLOR_BIT, levels);
-    t.width = image->width;
-    t.height = image->height;
-
-    staged = staging(packed);
-    textures_.push_back({staged, t.image, std::move(regions), levels, image->width, image->height, generate});
-    guard.hand_off();
+        throw;
+    }
     return t;
 }
 
 Texture UploadBatch::immutable_texture(const assets::Image& source, TextureUse use) {
-    if (GpuSharedCache* cache = vk_.gpu_shared_cache(); cache && cache->active()) {
+    if (auto* cache = vk_.gpu_shared_cache(); cache && cache->active() &&
+        std::max(source.width, source.height) <= vk_.caps().max_image_2d && complete_image(source)) {
         auto prepared = prepare_immutable_texture_image(source, use, vk_.caps().bc_textures);
         const assets::Image& image = prepared ? *prepared : source;
         const bool generate = image.format == assets::PixelFormat::RGBA8 && image.mips.size() == 1;
@@ -298,12 +349,12 @@ Texture UploadBatch::immutable_texture(const assets::Image& source, TextureUse u
 
 void UploadBatch::submit() {
     if (buffers_.empty() && textures_.empty()) return;
-    // Not waited for: the frames after it on the queue see what it wrote (the barriers below), and its staging
-    // buffers go once its fence is signalled (VkContext::retire_after_upload).
-    VkDeviceSize staged = 0;
-    for (const auto& b : buffers_) staged += b.staging.size;
-    for (const auto& t : textures_) staged += t.staging.size;
-    const std::uint64_t serial = vk_.submit_upload([&](VkCommandBuffer cmd) {
+    // Allocate both the owner and its queue entry before submission. On failure the batch still owns staging.
+    std::vector<Buffer> staging_buffers;
+    staging_buffers.reserve(buffers_.size() + textures_.size());
+    for (auto& b : buffers_) staging_buffers.push_back(b.staging);
+    for (auto& t : textures_) staging_buffers.push_back(t.staging);
+    const bool submitted = vk_.submit_upload([&](VkCommandBuffer cmd) {
         for (auto& b : buffers_) {
             VkBufferCopy copy{0, b.target_offset, b.size ? b.size : b.staging.size};
             vkCmdCopyBuffer(cmd, b.staging.buffer, b.target.buffer, 1, &copy);
@@ -351,7 +402,7 @@ void UploadBatch::submit() {
         mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
         mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         // The buffers are read as vertices and indices, and by shaders as storage (the zone's light grid in
-        // zone.frag) or uniform buffers. (No compute pipelines exist; add COMPUTE_SHADER here if one ever reads them.)
+        // zone.frag) or uniform buffers. No compute pass reads these buffers.
         mb.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
                           VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         mb.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
@@ -360,16 +411,16 @@ void UploadBatch::submit() {
         dep.memoryBarrierCount = 1;
         dep.pMemoryBarriers = &mb;
         vkCmdPipelineBarrier2(cmd, &dep);
-    }, staged);
-    std::vector<Buffer> staging;
-    staging.reserve(buffers_.size() + textures_.size());
-    for (auto& b : buffers_) staging.push_back(b.staging);
-    for (auto& t : textures_) staging.push_back(t.staging);
-    buffers_.clear();
-    textures_.clear();
-    vk_.retire_after_upload(serial, [allocator = vk_.allocator(), staging]() mutable {
+    }, staged_, [allocator = vk_.allocator(), staging = std::move(staging_buffers)]() mutable {
         for (Buffer& b : staging) b.destroy(allocator);
     });
+    if (!submitted) {
+        for (auto& b : buffers_) b.staging.destroy(vk_.allocator());
+        for (auto& t : textures_) t.staging.destroy(vk_.allocator());
+    }
+    staged_ = 0;
+    buffers_.clear();
+    textures_.clear();
 }
 
 } // namespace hailstone::render

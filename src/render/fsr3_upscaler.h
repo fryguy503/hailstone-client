@@ -70,6 +70,8 @@ public:
     std::string timing_summary() const;
 
 private:
+    Fsr3Upscaler(VkDevice device, VmaAllocator allocator) : device_(device), allocator_(allocator) {}
+
     struct Image {
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation alloc = VK_NULL_HANDLE;

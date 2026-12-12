@@ -19,15 +19,17 @@ TEST_CASE("descriptor limits: the same driver's update-after-bind limits hold ev
     CHECK(texture_array_limit(uab) >= 0xffffu); // the actors' cap (render/actor_renderer.cpp)
 }
 
-TEST_CASE("descriptor limits: the tightest of samplers, sampled images, resources and the per-set limits") {
+TEST_CASE("descriptor limits: the tightest of samplers, sampled images, resources and the whole layout") {
     CHECK(texture_array_limit({1000, 300, 1000, 1000, 1000}) == 300 - kSharedFragmentSamplers);
     CHECK(texture_array_limit({1000, 1000, 100, 1000, 1000}) == 100 - kSharedFragmentResources);
-    // The per-set limits cover the array's own set alone: the shadow set is another.
-    CHECK(texture_array_limit({1000, 1000, 1000, 80, 1000}) == 80);
-    CHECK(texture_array_limit({1000, 1000, 1000, 1000, 90}) == 90);
+    CHECK(texture_array_limit({1000, 1000, 1000, 80, 1000}) == 75);
+    CHECK(texture_array_limit({1000, 1000, 1000, 1000, 90}) == 85);
+    CHECK(texture_array_limit({1000, 1000, 1000, 128, 128}) == 123);
 }
 
-TEST_CASE("descriptor limits: never below one, even where the limits leave nothing for an array") {
-    CHECK(texture_array_limit({}) == 1);
-    CHECK(texture_array_limit({4, 4, 4, 4, 4}) == 1);
+TEST_CASE("descriptor limits: signal that even the fallback texture cannot fit") {
+    CHECK(texture_array_limit({}) == 0);
+    CHECK(texture_array_limit({4, 4, 4, 4, 4}) == 0);
+    CHECK(texture_array_limit({64, 64, 200, 5, 6}) == 0);
+    CHECK(texture_array_limit({64, 64, 200, 6, 6}) == 1);
 }

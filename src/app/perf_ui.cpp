@@ -739,7 +739,8 @@ void PerfUi::draw(const PerfInputs& in) {
                 const render::VkContext::HeapUse& b = heaps[h];
                 if (b.usage == 0 && b.allocated == 0) continue;
                 char label[48];
-                std::snprintf(label, sizeof label, "Heap %zu (%s)", h, b.device_local ? "VRAM" : "system");
+                std::snprintf(label, sizeof label, "Heap %zu (%s%s)", h, b.device_local ? "VRAM" : "system",
+                              in.gpu->caps().memory_budget ? "" : ", estimated");
                 row(label, "%s of %s budget; %s in %u allocations", bytes_text(static_cast<double>(b.usage)).c_str(),
                     bytes_text(static_cast<double>(b.budget)).c_str(),
                     bytes_text(static_cast<double>(b.allocated)).c_str(), b.allocations);
