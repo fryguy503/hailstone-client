@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <sstream>
 
 #include <imgui.h>
@@ -20,6 +21,7 @@
 #include "app/chat_tabs.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
+#include "core/character_files.h"
 #include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "game/chat_windows.h"
@@ -1999,6 +2001,78 @@ TEST_CASE("Chat windows: a routed line follows Other Messages while its own chan
     CHECK(lua.run("return lines(3):find('4 damage', 1, true) ~= nil") == "true");
     CHECK(lua.run("return lines(2):find('4 damage', 1, true) == nil") == "true");
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: failed entry after camp cannot overwrite the previous character's history") {
+    test::ScratchDir scratch("chat_history_camp");
+    auto options = test::quick_options();
+    options.servers_dir = scratch.path() / "servers";
+    options.profile_id = "test";
+    auto config = test::MockConfig::standard();
+    auto other = config.characters.front();
+    other.name = "Tester";
+    config.characters.push_back(other);
+    const auto files = character_files(options.profile_id, config.server_name, "Gennro", options.servers_dir);
+    fs::create_directories(files.dir);
+    const auto read_history = [&] {
+        core::file_writer().flush();
+        std::ifstream input(files.chat_history(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+
+    struct Context {
+        ImGuiContext* value = ImGui::CreateContext();
+        ~Context() { ImGui::DestroyContext(value); }
+    } context;
+    auto rig = std::make_unique<test::Rig>(config, options);
+    REQUIRE(rig->to_zone());
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &rig->game;
+    host.conn = &rig->conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout({}, files.ui_ini(), {});
+    view.add(ui::ChatChannel::Say, "first-character-marker");
+    SUBCASE("the view holds lines at camp") {}
+    SUBCASE("the view was cleared before camp") {
+        app::save_chat_history(false);
+        view.lines.clear();
+    }
+    rig->conn.set_fast_camp(true);
+    rig->conn.say("/camp");
+    REQUIRE(rig->until_state(net::ConnectionState::Disconnected));
+    REQUIRE(rig->conn.camped_out().has_value());
+    REQUIRE(*rig->conn.camped_out() == 0);
+
+    // ClientApp::camp_finished reuses the same host and view for the next connection.
+    host.conn = nullptr;
+    host.game = nullptr;
+    host.in_game = false;
+    rig.reset();
+    app::save_chat_history(true);
+    view.lines.clear();
+    ++view.revision;
+    const auto before = read_history();
+    REQUIRE(before.find("first-character-marker") != std::string::npos);
+    config.motd = "second-login-motd";
+    config.zone_unavailable = true;
+    rig = std::make_unique<test::Rig>(config, options);
+    host.game = &rig->game;
+    host.conn = &rig->conn;
+    REQUIRE(rig->to_character_select());
+    rig->conn.enter_world(other.name);
+    REQUIRE(rig->until_state(net::ConnectionState::CharacterSelect));
+    REQUIRE(rig->conn.error().find("not available") != std::string::npos);
+    REQUIRE(rig->server.zone_entries == 0);
+    while (auto line = rig->conn.poll_chat()) view.add(ui::ChatChannel::System, line->text);
+    REQUIRE(!view.lines.empty());
+    REQUIRE(view.lines.front().text == config.motd);
+
+    // Back to login before the second character loads a layout.
+    app::save_chat_history(true);
+    CHECK(read_history() == before);
 }
 
 TEST_CASE("Chat windows: in the world the chat history appends the new lines; a camp writes it whole") {

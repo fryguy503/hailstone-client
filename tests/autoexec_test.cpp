@@ -240,7 +240,7 @@ TEST_CASE("cfg files: one /loadcfg runs at most kMaxCfgLines lines in all, its n
     for (int i = 0; i < 20; ++i) twenty += "/loadcfg hundred\n";
     write(h.global() / "hundred.cfg", hundred);
     write(h.global() / "twenty.cfg", twenty);
-    // The lines that run, counted as they reach the command filters (the chat queue keeps only the last 500).
+    // Count the lines as they reach the command filters, independently of the chat queue.
     int echoes = 0;
     plugin::Hooks& hooks = h.automation->hooks();
     hooks.on_command_line(hooks.new_owner("count"), [&echoes](std::string& line) {

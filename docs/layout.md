@@ -92,7 +92,9 @@ hailstone/
                              scripts.ini (the Lua scripts started for this character: the Scripts window's Autorun);
                              chat_history.txt (the chat windows' last lines, each its last 1000, put back at the
                              next entry into the world; the new lines are appended every 10 seconds in the world,
-                             and the file is written whole, its last 32000 lines, at a camp or the end);
+                             and the file is written whole, its last 32000 lines, at a camp or the end).
+                             Leaving a character detaches this file even if the chat view is empty. A later
+                             login that fails before loading a character layout cannot rewrite it.
                              hailstone.ini, the client's settings for this character ("A character's settings" below);
                              cfg/, the character's .cfg command files, over the server's and the global ones
                              (docs/autoexec.md);

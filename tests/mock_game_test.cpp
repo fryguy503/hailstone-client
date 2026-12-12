@@ -1684,6 +1684,40 @@ TEST_CASE("mock server: a slow walk at a high frame rate still sends OP_ClientUp
     CHECK(updates.back().motion.y > -90.0f + 0.01f);
 }
 
+TEST_CASE("GameConnection: a burst of chat preserves order and reports overflow once") {
+    Rig rig;
+    auto& conn = rig.conn;
+    SUBCASE("a burst past the old 500 line limit") {
+        for (int i = 0; i < 501; ++i) conn.ui_message(std::to_string(i));
+        const auto lines = rig.chat();
+        REQUIRE(lines.size() == 501);
+        for (int i = 0; i < 501; ++i) CHECK(lines[static_cast<std::size_t>(i)].text == std::to_string(i));
+    }
+    SUBCASE("message count limit") {
+        for (int i = 0; i < 4098; ++i) conn.ui_message(std::to_string(i));
+        const auto lines = rig.chat();
+        REQUIRE(lines.size() == 4097);
+        CHECK(lines.front().text == "Chat was busy. Skipped 2 messages.");
+        CHECK(lines.front().unfiltered);
+        CHECK(lines[1].text == "2");
+        CHECK(lines.back().text == "4097");
+    }
+    SUBCASE("byte limit and a new burst after draining") {
+        const std::string large(2u << 20, 'x');
+        conn.ui_message(large);
+        conn.ui_message(large);
+        const auto lines = rig.chat();
+        REQUIRE(lines.size() == 2);
+        CHECK(lines.front().text == "Chat was busy. Skipped 1 message.");
+        CHECK(lines.back().text.size() == large.size());
+        conn.ui_message(large);
+        const auto next = rig.chat();
+        REQUIRE(next.size() == 1);
+        CHECK(next.front().text.size() == large.size());
+    }
+    CHECK_FALSE(conn.poll_chat());
+}
+
 TEST_CASE("GameConnection: local chat groups validate together and filter their rows individually") {
     plugin::Hooks hooks;
     ConnectionOptions options;
@@ -3860,6 +3894,179 @@ TEST_CASE("mock server: the zone link loses, duplicates and reorders datagrams i
 }
 
 // ---------------------------------------------------------------- timeouts
+
+TEST_CASE("mock server: keepalives do not extend a missing world reply") {
+    ManualClock clock;
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    options.session.clock = clock.source();
+    options.session.service_interval = 0ms;
+    Rig rig(MockConfig::standard(), options);
+    bool withheld = false;
+    const auto hold = [&](Op op) {
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::World, plugin::Direction::In, to_wire(op),
+                        [&](AppPacket&) {
+                            withheld = true;
+                            return plugin::Flow::Drop;
+                        });
+    };
+    std::string expected;
+    SUBCASE("the initial character list") {
+        hold(Op::SendCharInfo);
+        rig.conn.start(rig.server.ticket());
+        expected = "character list";
+    }
+    SUBCASE("name approval during character creation") {
+        REQUIRE(rig.to_character_select());
+        rig.conn.create_character("Newname", {});
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.world_log, Op::ApproveName) == 1; }));
+        withheld = true; // the mock never answers name approval
+        expected = "name approval";
+    }
+    SUBCASE("the zone address after choosing a character") {
+        REQUIRE(rig.to_character_select());
+        hold(Op::ZoneServerInfo);
+        rig.conn.enter_world("Gennro");
+        expected = "zone server address";
+    }
+    SUBCASE("the world server's transfer reply") {
+        REQUIRE(rig.to_zone());
+        hold(Op::EnterWorld);
+        REQUIRE(rig.conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+        expected = "resume zoning";
+    }
+    REQUIRE(rig.until([&] { return withheld && rig.server.world.unacked() == 0; }));
+    clock.hold();
+    for (int i = 0; i < 18; ++i) {
+        REQUIRE(rig.conn.state() != ConnectionState::Disconnected);
+        clock.advance(10s);
+        rig.server.world.send_keepalive();
+        rig.step();
+    }
+    CHECK(rig.conn.state() == ConnectionState::Disconnected);
+    CHECK(rig.conn.error().find(expected) != std::string::npos);
+    CHECK_FALSE(rig.conn.link_death());
+}
+
+TEST_CASE("mock server: character selection and add-on consent leave time for the player's decision") {
+    ManualClock clock;
+    plugin::Hooks hooks;
+    std::optional<AppPacket> held;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::World, plugin::Direction::In, to_wire(Op::ZoneServerInfo),
+                    [&](AppPacket& packet) {
+                        if (held) return plugin::Flow::Continue;
+                        held = packet;
+                        return plugin::Flow::Drop;
+                    });
+    auto options = quick_options();
+    bool consent = false;
+    options.waiting_for_consent = [&] { return consent; };
+    options.hooks = &hooks;
+    options.session.clock = clock.source();
+    options.session.service_interval = 0ms;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_character_select());
+    auto pause = [&] {
+        for (int i = 0; i < 4; ++i) {
+            clock.advance(60s);
+            rig.server.world.send_keepalive();
+            rig.step();
+        }
+    };
+    clock.hold();
+    pause();
+    REQUIRE(rig.conn.state() == ConnectionState::CharacterSelect);
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until([&] { return held && rig.server.world.unacked() == 0; }));
+    consent = true;
+    pause();
+    REQUIRE(rig.conn.state() == ConnectionState::EnteringWorld);
+    consent = false;
+    rig.step();
+    rig.server.world.send_reliable(*held);
+    REQUIRE(rig.until_state(ConnectionState::InZone));
+}
+
+TEST_CASE("mock server: each zone admission step gets its own deadline, even during a transfer") {
+    ManualClock clock;
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    options.session.clock = clock.source();
+    options.session.service_interval = 0ms;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    bool hold_weather = true, hold_completion = true;
+    std::optional<AppPacket> weather, completion;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::In, to_wire(Op::Weather),
+                    [&](AppPacket& p) {
+                        if (!hold_weather) return plugin::Flow::Continue;
+                        weather = p;
+                        return plugin::Flow::Drop;
+                    });
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::In, to_wire(Op::WorldObjectsSent),
+                    [&](AppPacket& p) {
+                        if (!hold_completion) return plugin::Flow::Continue;
+                        completion = p;
+                        return plugin::Flow::Drop;
+                    });
+    REQUIRE(rig.conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return weather && rig.server.zone.unacked() == 0; }));
+    REQUIRE(rig.server.zone_entries == 2);
+    REQUIRE(rig.conn.state() == ConnectionState::ZoneEntering);
+    clock.hold();
+    auto advance = [&](std::chrono::milliseconds time) {
+        clock.advance(time);
+        rig.server.zone.send_keepalive();
+        rig.step();
+    };
+    advance(90s);
+    bool missing_weather = false, missing_completion = false;
+    SUBCASE("weather never arrives") { missing_weather = true; }
+    SUBCASE("completion never arrives") { missing_completion = true; }
+    SUBCASE("a delayed completion still works") {}
+    if (missing_weather) {
+        advance(90s);
+        CHECK(rig.conn.state() == ConnectionState::Disconnected);
+        CHECK(rig.conn.error().find("weather") != std::string::npos);
+        return;
+    }
+    hold_weather = false;
+    rig.server.zone.send_reliable(*weather);
+    REQUIRE(rig.until([&] { return completion && rig.server.zone.unacked() == 0; }));
+    advance(90s); // past the first deadline, but we have made progress
+    REQUIRE(rig.conn.state() == ConnectionState::ZoneEntering);
+    rig.server.zone.send_reliable(*weather); // a duplicate is not progress
+    REQUIRE(rig.until([&] { return rig.server.zone.unacked() == 0; }));
+    advance(89999ms);
+    REQUIRE(rig.conn.state() == ConnectionState::ZoneEntering);
+    if (missing_completion) {
+        advance(1ms);
+        CHECK(rig.conn.state() == ConnectionState::Disconnected);
+        CHECK(rig.conn.error().find("zone to finish loading") != std::string::npos);
+        CHECK_FALSE(rig.conn.link_death());
+        CHECK(MockEqServer::count(rig.server.zone_log, Op::ClientReady) == 1);
+    } else {
+        hold_completion = false;
+        rig.server.zone.send_reliable(*completion);
+        REQUIRE(rig.until([&] {
+            return rig.conn.state() == ConnectionState::InZone &&
+                   MockEqServer::count(rig.server.zone_log, Op::ClientReady) == 2;
+        }));
+        CHECK(rig.conn.zone_id() == 1);
+    }
+}
+
+TEST_CASE("mock server: an unavailable destination during a transfer ends the previous character session") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    rig.server.config.zone_unavailable = true;
+    REQUIRE(rig.conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until_state(ConnectionState::Disconnected));
+    CHECK(rig.conn.error().find("not available") != std::string::npos);
+    CHECK(rig.server.zone_entries == 1);
+}
 
 TEST_CASE("mock server: a world server that never answers fails the connection") {
     // ConnectionOptions::session shortens the 10 s connect timeout; nothing listens on the mock side.

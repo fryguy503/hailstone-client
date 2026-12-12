@@ -297,6 +297,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Settle: tracing `CGuildMgmtWnd::WndNotification`'s GotoURL case.
 - **Login receive-idle timeout.** `player` A client choice of 14.8 s. The original login manager sets no receive-idle
   limit; what the original login owner does with a silent link is not traced.
+- **World and zone admission progress.** `player` Hailstone gives each required step 180 seconds even on a live
+  transport (docs/protocol/rof2-packets.md "Admission progress"). The original's response to a missing step
+  while keepalives continue is unverified. Trace the world and zone entry waits with a delayed application reply.
 - **Chat link (UCS) timeouts and retries.** `player`
   - Follows UniversalChatProxy_Connect @0x7f0040's Params (chat_server.cpp `ucs_session_options`) and the owner check in
     UniversalChatProxy_GiveTime @0x7efea0 (every 5 s, unacknowledged data over 30 s ends the link).

@@ -367,6 +367,45 @@ TEST_CASE("server files: the current server can refuse Hailstone before zone ent
     }
 }
 
+TEST_CASE("server files: an active download is outside the zone admission deadline") {
+    using namespace std::chrono_literals;
+    test::ScratchDir cache("zone_sync_wait");
+    test::ManualClock clock;
+    FakeServer files;
+    files.files["hailstone.cfg"] = "[client]\ndeny = off\n";
+    plugin::Hooks hooks;
+    std::optional<net::AppPacket> chunk;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::In, net::kOpHsFiles,
+                    [&](net::AppPacket& packet) {
+                        if (!files.pieces || chunk) return plugin::Flow::Continue;
+                        chunk = packet;
+                        return plugin::Flow::Drop;
+                    });
+    auto options = test::quick_options();
+    options.session.clock = clock.source();
+    options.session.service_interval = 0ms;
+    options.hooks = &hooks;
+    options.server_access_dir = cache.path();
+    test::Rig rig(test::MockConfig::standard(), options);
+    serve_files(rig, files);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until([&] { return chunk && rig.server.zone.unacked() == 0; }));
+    REQUIRE(rig.conn.server_files_download());
+    REQUIRE(rig.conn.server_files_download()->state() == ServerFileSync::State::Downloading);
+    // Advance the admission clock alone. File sync has its own retry and silence limits.
+    clock.hold();
+    for (int i = 0; i < 4; ++i) {
+        clock.advance(60s);
+        rig.server.zone.send_keepalive();
+        rig.step();
+        REQUIRE(rig.conn.state() == net::ConnectionState::ZoneEntering);
+    }
+    rig.server.zone.send_reliable(*chunk);
+    REQUIRE(rig.until_state(net::ConnectionState::InZone));
+    CHECK(read(cache.path() / "hailstone.cfg") == files.files.at("hailstone.cfg"));
+}
+
 TEST_CASE("server files: access-only sync checks hailstone.cfg without downloading assets") {
     bool allowed = true;
     SUBCASE("allowed") {}

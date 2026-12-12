@@ -154,6 +154,13 @@ struct ChatState {
     int page = 0;                          // the PAGEUP (-1) / PAGEDOWN (1) key not yet taken (hs.ChatPage)
     int page_window = -1;                  // the window it pages
     std::uint64_t colors = 0;              // bumped by a user colour's change (set_user_color)
+
+    void detach_history() {
+        history_file.clear();
+        history_appendable.clear();
+        history_saved_seq = 0;
+        history_restored = false;
+    }
 };
 
 // Hailstone: the lines each chat window (a tab is one) keeps, Hailstone's own limit (not taken from the original), so
@@ -3840,7 +3847,10 @@ void save_chat_history(bool ending) {
     // lines, which keeps it from growing.
     ChatState& s = state();
     UiHost* h = s.host;
-    if (!h || !h->chat || s.history_file.empty() || h->chat->lines.empty()) return;
+    if (!h || !h->chat || s.history_file.empty() || h->chat->lines.empty()) {
+        if (ending) s.detach_history();
+        return;
+    }
     const auto& lines = h->chat->lines;
     std::string out;
     if (ending || s.history_appendable != s.history_file) {
@@ -3862,7 +3872,8 @@ void save_chat_history(bool ending) {
         }
     }
     s.history_saved_seq = lines.back().seq;
-    if (ending) s.history_restored = false;
+    // The same view can receive a new MOTD and exit again before another character loads a layout.
+    if (ending) s.detach_history();
 }
 
 // The chat state keeps the host it was last given: forget one that goes away (a test's, a closed session's), so the
@@ -3878,6 +3889,7 @@ void forget_chat_requests() {
 
 void chat_host_gone(const UiHost& host, const ui::UiIni& ini) {
     if (state().host == &host) {
+        state().detach_history();
         state().host = nullptr;
         state().colors_loaded = false;
         forget_chat_requests(); // a key's request no window took goes with the chat it was for

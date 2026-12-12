@@ -71,6 +71,8 @@ constexpr auto kZoneChangeAnswerWait = std::chrono::seconds(180);
 constexpr auto kZoneChangeRetryLimit = std::chrono::milliseconds(7000);
 constexpr auto kZoneChangeRetryDelay = std::chrono::milliseconds(500);
 constexpr std::int64_t kPendingZoneAssignmentMs = 10000;
+// Hailstone's limit on waiting for an admission step. A live transport can keep sending keepalives indefinitely.
+constexpr std::int64_t kAdmissionWaitMs = 180000;
 constexpr std::int64_t kAccountSessionKickMs = 30000;
 constexpr std::int64_t kPlayerIdleMs = 900000;
 // The hand-offs (docs/protocol/session.md): after OP_WorldComplete world has 30 s to
@@ -86,6 +88,19 @@ constexpr std::int32_t kSpaSummonToCorpse = 332; // SPA 0x14c: Handle_OP_RezzReq
 // that sits, loots or lies down.
 bool stops_motion(std::uint8_t state) {
     return state == kStandSitting || state == kStandLooting || state == kStandLying;
+}
+
+// The UI drains chat after a whole connection update. Allow a UCS burst and account for the extra
+// presentation data and groups that can make a displayed line larger than its packet.
+constexpr std::size_t kMaxQueuedChatEvents = 4096;
+constexpr std::size_t kMaxQueuedChatBytes = 4u << 20;
+
+std::size_t chat_event_bytes(const ChatEvent& event) {
+    const auto& p = event.presentation;
+    std::size_t bytes = sizeof(event) + event.text.size() + event.peer.size() + event.speech.body.size() +
+                        p.channel_name.size() + p.speaker.size() + p.body.size() + p.mention.size();
+    for (const auto& line : event.group) bytes += sizeof(line) + line.size();
+    return bytes;
 }
 
 bool valid_chat_group_text(std::string_view text, std::size_t max_bytes) {
@@ -298,8 +313,18 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
 
 void GameConnection::enqueue_chat(ChatEvent event) {
     core::ui_revision::bump(core::ui_revision::Source::Chat); // the chat windows show it
+    const auto bytes = chat_event_bytes(event);
+    if (bytes > kMaxQueuedChatBytes) {
+        ++skipped_chat_events_;
+        return;
+    }
+    while (chat_.size() >= kMaxQueuedChatEvents || bytes > kMaxQueuedChatBytes - queued_chat_bytes_) {
+        queued_chat_bytes_ -= chat_event_bytes(chat_.front());
+        chat_.pop_front();
+        ++skipped_chat_events_;
+    }
     chat_.push_back(std::move(event));
-    if (chat_.size() > 500) chat_.pop_front();
+    queued_chat_bytes_ += bytes;
 }
 
 void GameConnection::chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb, std::uint32_t color,
@@ -438,6 +463,7 @@ void GameConnection::start(const WorldTicket& ticket) {
 
 void GameConnection::connect_world(bool zoning) {
     clear_chat_copy();
+    admission_wait_ = {};
     zoning_ = zoning;
     world_login_sent_ = false;
     pending_zone_assignment_.reset();
@@ -913,6 +939,7 @@ void GameConnection::request_pending_zone_assignment() {
 void GameConnection::finish_pending_zone_assignment() {
     pending_zone_assignment_->deadline_ms = 0;
     pending_zone_assignment_->retry_ms = 0;
+    admission_wait_ = {}; // give the replayed EnterWorld a fresh wait even if both replies came together
     status_ = "Entering the world";
     send_world(encode(*world_entry_request_));
 }
@@ -1077,10 +1104,44 @@ void GameConnection::note_user_activity() {
     last_session_input_ms_ = session_now_ms();
 }
 
+std::string_view GameConnection::admission_wait() const {
+    // Only a change of step counts. Connecting, dropping the old link, file sync and a pending assignment
+    // have their own timers. Choosing a character or answering an add-on prompt takes as long as the player needs.
+    switch (state_) {
+    case ConnectionState::WorldAuth: return "the character list";
+    case ConnectionState::Creating:
+        return pending_create_name_.empty() ? "the updated character list" : "character name approval";
+    case ConnectionState::Zoning:
+        if (world_session_ && world_login_sent_) return "the world server to resume zoning";
+        break;
+    case ConnectionState::EnteringWorld:
+        if (!pending_zone_assignment_ || !pending_zone_assignment_->deadline_ms) return "the zone server address";
+        break;
+    case ConnectionState::ZoneEntering:
+        if (server_files_ && !server_files_->finished()) break;
+        if (!own_spawn_seen_ && !weather_seen_) return "the character and weather in the zone";
+        if (!own_spawn_seen_) return "the character in the zone";
+        if (!weather_seen_) return "the zone's weather";
+        return "the zone to finish loading";
+    default: break;
+    }
+    return {};
+}
+
 void GameConnection::session_control_tick() {
     update_petition_requests();
     update_soulmarks();
     const auto now = session_now_ms();
+    auto wait = admission_wait();
+    if (!wait.empty() && options_.waiting_for_consent && options_.waiting_for_consent()) wait = {};
+    if (wait != admission_wait_) {
+        admission_wait_ = wait;
+        admission_deadline_ms_ = now + kAdmissionWaitMs;
+    } else if (!wait.empty() && now >= admission_deadline_ms_) {
+        // A late reply on this link must not be mistaken for a new attempt after a retry.
+        fail(std::format("Timed out waiting for {}. Please log in again.", wait));
+        return;
+    }
     if (staff_zone_pending_ && now >= staff_zone_pending_->expires_ms) {
         staff_zone_pending_.reset();
         if (in_zone_before_exit() && !zone_change_pending_)
@@ -1382,11 +1443,8 @@ void GameConnection::handle_world(const AppPacket& p) {
     }
     case Op::ZoneUnavail: {
         auto zone = decode_zone_unavail(p);
-        pending_zone_assignment_.reset();
-        world_entry_request_.reset();
-        error_ = "That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".";
-        state_ = ConnectionState::CharacterSelect;
-        zone_reentry_ = false;
+        // During a transfer this world link has no fresh character list. Leave the old character normally.
+        reject_zone_admission("That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".");
         break;
     }
     case Op::MOTD:
@@ -3604,7 +3662,16 @@ std::vector<SoundCue> GameConnection::take_sound_cues() {
 }
 
 std::optional<ChatEvent> GameConnection::poll_chat() {
+    if (skipped_chat_events_) {
+        // Report the gap once, ahead of the retained lines. Never enqueue the report into the full queue.
+        ChatEvent notice;
+        const auto skipped = std::exchange(skipped_chat_events_, 0);
+        notice.text = std::format("Chat was busy. Skipped {} message{}.", skipped, skipped == 1 ? "" : "s");
+        notice.unfiltered = true;
+        return notice;
+    }
     if (chat_.empty()) return std::nullopt;
+    queued_chat_bytes_ -= chat_event_bytes(chat_.front());
     ChatEvent e = std::move(chat_.front());
     chat_.pop_front();
     return e;
