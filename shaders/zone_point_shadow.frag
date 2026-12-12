@@ -1,5 +1,8 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "texture_indexing.glsl"
 
 // A light's shadow cube (zone_point_shadow.vert): each caster's distance from the light over its radius. Alpha-tested
 // geometry casts the shape of its texture; what is nearer the light than the near distance (its lamp) casts nothing.

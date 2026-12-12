@@ -1,10 +1,8 @@
 #pragma once
 
 // A client's conversation with the GPU texture broker (docs/graphics.md "Shared GPU textures"), Vulkan-free: what
-// each reply means for the client. The rule is that sharing never stops the game. Any failure (the broker gone, a
-// timeout, a lease not granted in time, a reply that makes no sense) detaches the link for good: it closes the
-// connection, so the broker releases whatever this client held, and the client goes on with private textures
-// (GpuSharedCache copies the imports it already has into private ones). A texture the broker only declines
+// each reply means for the client. Broker loss, a timeout or an invalid reply detaches the link for good.
+// With imports still live, the renderer then reloads the source assets privately. A texture the broker declines
 // (Status::Private) is uploaded privately while sharing carries on.
 
 #include <chrono>

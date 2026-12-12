@@ -1,11 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,6 +27,7 @@
 #include "render/point_shadows.h"
 #include "render/retire_queue.h"
 #include "render/shadows.h"
+#include "render/swapchain_lifecycle.h"
 #include "render/swapchain_size.h"
 #include "render/temporal.h"
 #include "render/upscaler_provider.h"
@@ -56,6 +58,8 @@ struct DeviceCaps {
     // The texture arrays' sets are update-after-bind (descriptorBindingSampledImageUpdateAfterBind): their limits are
     // far higher on some drivers (Intel on Windows: 64 samplers per stage without, 1048576 with).
     bool update_after_bind = false;
+    std::uint32_t max_pool_descriptors = 0; // global update-after-bind pool budget
+    bool memory_budget = false; // driver-reported usage, otherwise VMA's estimate
     VkSampleCountFlags msaa_counts = VK_SAMPLE_COUNT_1_BIT; // colour and depth framebuffer sample counts
     // AMD FSR 3.1's upscaler can run (render/fsr3_upscaler.h supported): FSR's storage formats and quad subgroup
     // operations in compute. Without it display.upscaler fsr3 falls back to taa.
@@ -117,6 +121,16 @@ struct SceneOptions {
     bool frame_gen = false;
     // Classic and Smooth Classic still use depth, including rings and particles.
     bool modern_lighting = true;
+
+    // Applied only to the session's copy, before the replacement pipelines choose a sample count.
+    void limit_after_device_loss() {
+        frame_gen = false;
+        upscaler = Upscaler::Fsr1;
+        msaa = 1;
+        shadow_size = std::min(shadow_size, 2048u);
+        light_shadows = std::min(light_shadows, 4u);
+        light_shadow_size = std::min(light_shadow_size, 512u);
+    }
 };
 
 struct SceneTargetUse {
@@ -235,7 +249,8 @@ public:
     // `upscaler`: an upscaler provider (render/upscaler_provider.h) to run when SceneOptions::upscaler is External.
     // Its instance and device requirements are added here; one the GPU or the loader cannot meet, or that says no,
     // is dropped (logged), and External then falls back.
-    VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler = nullptr);
+    VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler = nullptr,
+              bool disable_sharing = false);
     // A context with no instance or device, lost from the start: what stands in while a lost device is made again
     // (ClientApp::recover_device) and a try fails. Nothing can be drawn with it; destroying it destroys nothing.
     struct Unusable {};
@@ -285,7 +300,7 @@ public:
     VkCommandBufferInheritanceRenderingInfo shadow_inheritance() const;
     void set_shadow_state(VkCommandBuffer cmd, std::uint32_t cascade) const;
     void end_shadow_cascade(const FrameInfo& frame);
-    bool shadows_enabled() const { return scene_options_.shadow_size > 0; }
+    bool shadows_enabled() const { return scene_options_.shadow_size > 0 && shadow_size_ > 1; }
     // Turns on the AO and the distance blur for this frame (the modern lighting's 3D view); call before begin_overlay.
     void set_ao_view(const AoView& view) { ao_view_ = view; }
     // The sun's shafts for this frame (post.frag marches from each pixel toward the sun over the depth: the sky lets
@@ -359,8 +374,7 @@ public:
     // Counts the shadow maps made: a new one holds nothing (the cover and water maps are drawn again).
     std::uint32_t shadow_generation() const { return shadow_generation_; }
     VkFormat shadow_format() const { return shadow_format_; }
-    // The point shadow map (render/point_shadows.h): 2 x light_shadows cubes of six layers each, the slots' caches
-    // then their live cubes, light_shadow_size texels a side; 0 slots when off.
+    // One cache per stationary slot, followed by one live cube per light.
     std::uint32_t point_shadow_slots() const { return point_slots_; }
     std::uint32_t point_shadow_size() const { return point_size_; }
     // Counts the point shadow maps made: a new one holds no cubes.
@@ -406,9 +420,9 @@ public:
     void immediate_submit(const std::function<void(VkCommandBuffer)>& record);
     // Records commands into a one-off command buffer and submits them on the frame's queue without waiting: queue
     // order (and the barriers the commands end with) makes what they write visible to every frame submitted after,
-    // the one being recorded included. Returns the upload's serial, for retire_after_upload; `staging_bytes` is what
-    // the upload keeps alive until it is done (past kMaxStagingInFlight in flight, the oldest uploads are waited for).
-    std::uint64_t submit_upload(const std::function<void(VkCommandBuffer)>& record, VkDeviceSize staging_bytes);
+    // the one being recorded included. The tracker owns the release before the driver accepts the commands.
+    bool submit_upload(const std::function<void(VkCommandBuffer)>& record, VkDeviceSize staging_bytes,
+                       std::function<void()> release);
     // The staging the uploads in flight hold (host memory the GPU has not read yet).
     std::uint64_t upload_staging_in_flight() const { return uploads_.bytes_in_flight(); }
     // Frees the staging of the uploads the GPU is done with, waiting for the oldest when more than `budget_bytes`
@@ -420,14 +434,16 @@ public:
     // that may use it too (1 for the UI's textures: ImGui's draw lists are built before their frame begins). Main
     // thread only.
     void retire(std::function<void()> release, std::uint32_t frames_ahead = 0);
-    // Runs `release` once upload `serial` (submit_upload's) is done: its staging buffers.
-    void retire_after_upload(std::uint64_t serial, std::function<void()> release);
-    // Waits for the device to be idle; what was retired is released.
-    void wait_idle();
+    // False after a loss or renderer restart. Do not create more resources in that case.
+    bool wait_idle();
+    void request_renderer_restart(std::string_view reason, bool disable_sharing = false);
+    bool restart_requested() const { return restart_requested_; }
+    bool sharing_disabled() const { return disable_sharing_; }
+    void note_device_lost(std::string_view where, bool simulated = false);
 
     // The device was lost (docs/research/device-loss.md): a call of this context's returned VK_ERROR_DEVICE_LOST.
     // From then on nothing waits on the GPU: begin_frame_commands returns nullopt, end_frame submits nothing, uploads
-    // record nothing, wait_idle and retire release at once. The owner tears down what holds the device's objects and
+    // record nothing and pending resources stay owned until teardown. The owner drops the device's objects and
     // makes the context again.
     bool device_lost() const { return device_lost_; }
     // A renderer can also find the loss while making resources. The first report wins.
@@ -446,14 +462,15 @@ public:
     // up to n - kFramesInFlight is done on the GPU (its slot's fence was waited for).
     std::uint64_t frames_begun() const { return frames_begun_; }
 
-    // Saves the next presented frame as a PNG (waits for the GPU on that frame), or a JPEG when `path` ends in .jpg
-    // or .jpeg (core/jpeg_write.h, `comment` written into it); with `max_width`, a frame wider than that is shrunk by a
-    // whole factor (averaged) until it fits. False (and nothing is saved) when the swapchain's images cannot be copied
-    // from (the surface does not offer TRANSFER_SRC).
-    bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0, std::string comment = {});
-    // The next presented frame's pixels handed to `sink` instead of saved (8-bit RGBA, rows top first, alpha 255),
-    // shrunk as request_screenshot's are; called inside end_frame, after the GPU has finished the frame. False (and
-    // `sink` is never called) when the swapchain's images cannot be copied from.
+    // Ordinary screenshots read back after their slot's fence and save on the file thread.
+    // Capture waits for readback; JPEG paths retain their metadata comment.
+    enum class ScreenshotMode { File, Automatic, Capture };
+    bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
+                            ScreenshotMode mode = ScreenshotMode::File, std::string comment = {});
+    bool request_screenshot(std::filesystem::path path, std::uint32_t max_width, std::string comment) {
+        return request_screenshot(std::move(path), max_width, ScreenshotMode::Capture, std::move(comment));
+    }
+    // The real frame's top-first RGBA pixels (alpha 255), delivered on the calling thread inside end_frame.
     using FrameSink = std::function<void(std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height)>;
     bool request_frame(FrameSink sink, std::uint32_t max_width = 0);
     // With frame generation, the screenshot saves the frame's in-between frame instead of the real one (the viewer's
@@ -496,11 +513,6 @@ public:
     VkPhysicalDevice physical_device() const { return physical_; }
     VmaAllocator allocator() const { return allocator_; }
     GpuSharedCache* gpu_shared_cache() const { return gpu_shared_cache_.get(); }
-    // Called (between frames, the device idle) after shared textures moved into this client's own images when
-    // sharing stopped: a holder of Texture copies refreshes them (refresh_shared_texture) and rewrites its
-    // descriptors. Returns an id for remove_shared_textures_listener.
-    std::uint64_t on_shared_textures_moved(std::function<void()> refresh);
-    void remove_shared_textures_listener(std::uint64_t id);
     // Coverage diagnostics for the explicit immutable upload path; not native GPU-memory measurements.
     void note_shared_gpu_texture(bool imported);
     VkFormat color_format() const { return swapchain_format_; } // the swapchain: UI pipelines
@@ -508,6 +520,7 @@ public:
     VkSampleCountFlagBits scene_samples() const { return scene_samples_; }
     VkFormat depth_format() const { return depth_format_; }
     const DeviceCaps& caps() const { return caps_; }
+    std::uint32_t texture_limit(VkFormat format, VkImageUsageFlags usage, VkImageCreateFlags flags);
     // The fallbacks HAILSTONE_GPU_FALLBACKS forces (render/gpu_fallbacks.h); none for a player.
     const GpuFallbacks& forced_fallbacks() const { return fallbacks_; }
     // What a set holding a bindless texture array adds (DeviceCaps::update_after_bind): to the array's binding, its
@@ -546,7 +559,24 @@ private:
     void write_temporal_block(VkCommandBuffer cmd);
     static constexpr std::uint32_t kBloomLevels = 6; // 1/2 .. 1/64 of the screen
 
+    struct Readback {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        VkExtent2D extent{};
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        std::filesystem::path path;
+        std::uint32_t max_width = 0;
+        bool pair = false, submitted = false;
+        ScreenshotMode mode = ScreenshotMode::File;
+        std::time_t taken{};
+        std::string comment;
+        FrameSink sink;
+    };
+    void finish_readback(Readback& shot, bool save) noexcept;
+    void drain_screenshots() noexcept;
     struct Frame {
+        Readback readback;
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkCommandBuffer shared_acquire = VK_NULL_HANDLE;
@@ -568,7 +598,8 @@ private:
     // (render/swapchain_size.h surface_extent_empty): the frame is skipped.
     bool recreate_swapchain();
     void create_frames();
-    void localize_shared_textures();
+    void release_old_swapchains();
+    void consume_acquires(std::uint32_t slot, bool generated);
     void create_scene_targets();
     void create_bloom_targets(bool full);
     void destroy_scene_targets();
@@ -578,6 +609,8 @@ private:
     void draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y);
     void draw_bloom(VkCommandBuffer cmd);
     void create_shadow_resources();
+    bool shadow_request_applied_ = false;
+    bool replace_shadow_map(std::uint32_t requested, bool point, std::uint32_t slots);
     void create_shadow_map(std::uint32_t size);
     void destroy_shadow_map();
     void create_point_shadow_map(std::uint32_t size, std::uint32_t slots);
@@ -606,9 +639,6 @@ private:
     std::uint64_t gpu_shared_fallbacks_ = 0;
     std::uint64_t gpu_shared_frames_ = 0;
     bool shared_first_logged_ = false;
-    bool shared_detach_logged_ = false;
-    std::map<std::uint64_t, std::function<void()>> shared_texture_listeners_;
-    std::uint64_t shared_texture_listener_ids_ = 0;
     bool gpu_benchmark_ = false;
     std::uint64_t benchmark_present_submissions_ = 0;
     std::chrono::steady_clock::time_point gpu_benchmark_start_{};
@@ -634,6 +664,24 @@ private:
     // One per swapchain image: presentation may still use a semaphore after
     // the frame's fence signalled, so these cannot be per frame in flight.
     std::vector<VkSemaphore> render_finished_;
+    struct PresentFence {
+        VkFence handle{};
+        bool pending = false;
+    };
+    bool surface_maintenance_ext_ = false;
+    bool surface_maintenance_khr_ = false;
+    bool present_fences_enabled_ = false;
+    std::vector<PresentFence> present_fences_;
+    void destroy_present_fences(std::vector<PresentFence>& fences);
+    void collect_old_swapchains();
+    struct RetiredSwapchain {
+        VkSwapchainKHR chain = VK_NULL_HANDLE;
+        std::vector<VkSemaphore> semaphores;
+        std::vector<PresentFence> fences;
+    };
+    std::vector<RetiredSwapchain> old_swapchains_;
+    PresentationProgress presentation_;
+    SuboptimalSurface suboptimal_;
 
     struct Image {
         VkImage image = VK_NULL_HANDLE;
@@ -860,6 +908,7 @@ private:
     struct Upload {
         VkFence fence = VK_NULL_HANDLE;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
+        std::function<void()> release;
     };
     UploadTracker<Upload> uploads_;
     std::vector<VkFence> free_fences_;
@@ -872,6 +921,18 @@ private:
     void destroy();
     std::optional<FrameInfo> begin_frame_commands_impl();
     void end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome);
+    VkResult idle_result() const;
+    bool restart_requested_ = false;
+    bool disable_sharing_ = false;
+    bool initialized_ = false;
+    struct TextureLimit {
+        VkFormat format;
+        VkImageUsageFlags usage;
+        VkImageCreateFlags flags;
+        std::uint32_t size;
+    };
+    std::vector<TextureLimit> texture_limits_;
+    std::optional<std::uint64_t> last_idle_frame_;
     // vkWaitForFences in slices of a second, logging once while the GPU does not answer: a hang that no GPU reset
     // ends (TDR switched off) shows in the log. Only success or an error ends it (vk_check), never the time.
     void wait_fence(VkFence fence, const char* what);
@@ -879,8 +940,11 @@ private:
     PFN_vkGetDeviceFaultInfoEXT fault_query_ = nullptr;
     bool simulate_lost_pending_ = false; // simulate_device_lost, taken at the next begin_frame_commands
     std::string device_lost_reason_;
+    std::array<char, 64> last_marker_{};
+    void remember_marker(std::string_view name);
     bool screenshots_supported_ = false; // the swapchain was made with TRANSFER_SRC
     std::filesystem::path screenshot_path_;
+    ScreenshotMode screenshot_mode_ = ScreenshotMode::File;
     std::uint32_t screenshot_max_width_ = 0;
     std::string screenshot_comment_; // a JPEG's (request_screenshot)
     FrameSink screenshot_sink_;      // request_frame's: the frame goes to it, not to screenshot_path_

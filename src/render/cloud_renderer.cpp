@@ -58,9 +58,24 @@ VkSampler make_sampler(VkDevice device, VkSamplerAddressMode mode) {
 
 std::uint32_t groups(std::uint32_t size, std::uint32_t local) { return (size + local - 1) / local; }
 
+struct NoisePass {
+    VkDevice device;
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+
+    ~NoisePass() {
+        if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
+        if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
+        if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+        if (set_layout) vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
+    }
+};
+
 } // namespace
 
-CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : CloudRenderer(vk) {
     VkDevice d = vk_.device();
     repeat_sampler_ = make_sampler(d, VK_SAMPLER_ADDRESS_MODE_REPEAT);
     clamp_sampler_ = make_sampler(d, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
@@ -91,7 +106,9 @@ CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = kBindings;
     li.pBindings = b;
-    vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), "vkCreateDescriptorSetLayout (clouds)");
+    VkDescriptorSetLayout set_layout;
+    vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout), "vkCreateDescriptorSetLayout (clouds)");
+    set_layout_ = set_layout;
 
     constexpr auto kSets = static_cast<std::uint32_t>(VkContext::kFramesInFlight * 2);
     VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kSets},
@@ -101,7 +118,9 @@ CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_
     pi.maxSets = kSets;
     pi.poolSizeCount = 3;
     pi.pPoolSizes = sizes;
-    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), "vkCreateDescriptorPool (clouds)");
+    VkDescriptorPool pool;
+    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool), "vkCreateDescriptorPool (clouds)");
+    pool_ = pool;
     std::array<VkDescriptorSetLayout, kSets> layouts;
     layouts.fill(set_layout_);
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -113,15 +132,19 @@ CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &set_layout_;
-    vk_check(vkCreatePipelineLayout(d, &pli, nullptr, &layout_), "vkCreatePipelineLayout (clouds)");
+    VkPipelineLayout layout;
+    vk_check(vkCreatePipelineLayout(d, &pli, nullptr, &layout), "vkCreatePipelineLayout (clouds)");
+    layout_ = layout;
     VkShaderModule m = create_shader_module(d, shader_dir / "clouds.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main",
                 nullptr};
     ci.layout = layout_;
-    const VkResult r = vkCreateComputePipelines(d, vk_.pipeline_cache(), 1, &ci, nullptr, &pipeline_);
+    VkPipeline pipeline;
+    const VkResult r = make_pipeline(d, vk_.pipeline_cache(), ci, &pipeline, "cloud");
     vkDestroyShaderModule(d, m, nullptr);
     vk_check(r, "vkCreateComputePipelines (clouds)");
+    pipeline_ = pipeline;
 
     make_noise(shader_dir);
 }
@@ -160,7 +183,10 @@ CloudRenderer::Image CloudRenderer::make_image(VkImageType type, VkFormat format
     vi.viewType = type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
     vi.format = format;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vk_check(vkCreateImageView(vk_.device(), &vi, nullptr, &out.view), "create cloud image view");
+    if (const VkResult result = vkCreateImageView(vk_.device(), &vi, nullptr, &out.view); result != VK_SUCCESS) {
+        vmaDestroyImage(vk_.allocator(), out.image, out.allocation);
+        vk_check(result, "create cloud image view");
+    }
     return out;
 }
 
@@ -177,6 +203,7 @@ void CloudRenderer::make_noise(const std::filesystem::path& shader_dir) {
     weather_ = make_image(VK_IMAGE_TYPE_2D, kNoiseFormat, {kWeatherSize, kWeatherSize, 1});
 
     // A pipeline of its own, used once: shaders/cloud_noise.comp writes the three images.
+    NoisePass pass{d};
     VkDescriptorSetLayoutBinding b[3]{};
     for (std::uint32_t i = 0; i < 3; ++i)
         b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -185,6 +212,7 @@ void CloudRenderer::make_noise(const std::filesystem::path& shader_dir) {
     li.pBindings = b;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout), "vkCreateDescriptorSetLayout (cloud noise)");
+    pass.set_layout = set_layout;
     VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
@@ -192,6 +220,7 @@ void CloudRenderer::make_noise(const std::filesystem::path& shader_dir) {
     pi.pPoolSizes = &size;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool), "vkCreateDescriptorPool (cloud noise)");
+    pass.pool = pool;
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = pool;
@@ -219,15 +248,17 @@ void CloudRenderer::make_noise(const std::filesystem::path& shader_dir) {
     pli.pPushConstantRanges = &pc;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     vk_check(vkCreatePipelineLayout(d, &pli, nullptr, &layout), "vkCreatePipelineLayout (cloud noise)");
+    pass.layout = layout;
     VkShaderModule m = create_shader_module(d, shader_dir / "cloud_noise.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main",
                 nullptr};
     ci.layout = layout;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    const VkResult r = vkCreateComputePipelines(d, vk_.pipeline_cache(), 1, &ci, nullptr, &pipeline);
+    const VkResult r = make_pipeline(d, vk_.pipeline_cache(), ci, &pipeline, "cloud noise");
     vkDestroyShaderModule(d, m, nullptr);
     vk_check(r, "vkCreateComputePipelines (cloud noise)");
+    pass.pipeline = pipeline;
 
     vk_.immediate_submit([&](VkCommandBuffer cmd) {
         for (const Image* i : {&shape_, &detail_, &weather_})
@@ -247,15 +278,12 @@ void CloudRenderer::make_noise(const std::filesystem::path& shader_dir) {
                           VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     });
-    vkDestroyPipeline(d, pipeline, nullptr);
-    vkDestroyPipelineLayout(d, layout, nullptr);
-    vkDestroyDescriptorPool(d, pool, nullptr);
-    vkDestroyDescriptorSetLayout(d, set_layout, nullptr);
+    if (vk_.device_lost()) return;
     log::info("clouds: noise made ({}^3 shape, {}^3 detail, {}^2 weather)", kShapeSize, kDetailSize, kWeatherSize);
 }
 
 void CloudRenderer::resize(glm::uvec2 extent) {
-    vk_.wait_idle(); // the old targets may still be read by a frame in flight
+    if (targets_[0].image && !vk_.wait_idle()) throw DeviceLost("cloud target resize");
     for (auto& t : targets_) free_image(t);
     for (auto& t : targets_) t = make_image(VK_IMAGE_TYPE_2D, kTargetFormat, {extent.x, extent.y, 1});
     extent_ = extent;
@@ -291,19 +319,20 @@ void CloudRenderer::resize(glm::uvec2 extent) {
         }
 }
 
+void CloudRenderer::reset_history() {
+    // Keep the noise, descriptors, target layouts and pipeline. No view or accumulated wind crosses into a new sky.
+    frame_ = 0;
+    last_seconds_ = -1.0;
+    wind_ = glm::vec2(0.0f);
+    last_key_ = {};
+    last_view_proj_ = glm::mat4(1.0f);
+}
+
 void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds) {
     const glm::uvec2 extent = cloud_extent(frame.extent.width, frame.extent.height);
     if (extent != extent_) resize(extent);
     VkCommandBuffer cmd = frame.cmd;
-    bool reset = false;
-    if (targets_fresh_) {
-        for (const Image& t : targets_)
-            image_barrier(cmd, t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                          VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                          VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        targets_fresh_ = false;
-        reset = true;
-    }
+    bool reset = targets_fresh_;
 
     // The wind, added up from each frame's step.
     const double dt = last_seconds_ < 0.0 ? 0.0 : clouds.seconds - last_seconds_;
@@ -328,7 +357,17 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds) {
     u.wind = glm::vec4(wind_, static_cast<float>(cloud_update_slot(frame_)), reset ? 1.0f : 0.0f);
     u.extent = glm::ivec4(static_cast<int>(extent.x), static_cast<int>(extent.y), 0, 0);
     std::memcpy(uniforms_mapped_[frame.frame_slot], &u, sizeof(u));
-    vmaFlushAllocation(vk_.allocator(), uniforms_[frame.frame_slot].allocation, 0, VK_WHOLE_SIZE);
+    vk_check(vmaFlushAllocation(vk_.allocator(), uniforms_[frame.frame_slot].allocation, 0, VK_WHOLE_SIZE),
+             "flush cloud uniforms");
+
+    // Only record the new targets after all fallible work, so a failed upload can drop the clouds safely.
+    if (targets_fresh_) {
+        for (const Image& t : targets_)
+            image_barrier(cmd, t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                          VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        targets_fresh_ = false;
+    }
 
     // The target written now was read two frames ago by the sky and last frame as the history.
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,

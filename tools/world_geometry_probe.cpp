@@ -30,6 +30,7 @@
 #include "assets/zone.h"
 #include "assets/ground_refine.h"
 #include "app/world_geometry_queries.h"
+#include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "game/world_geometry.h"
@@ -100,7 +101,7 @@ int floor_benchmark(const fs::path& game_path,std::string_view zone_name) {
         static_cast<int>(zone_name.size()),zone_name.data(),mesh.triangle_count(),static_cast<std::size_t>(refinement.triangles),
         animated.part_count(),origin.x,origin.y,origin.z);
     double checksum=0;
-    for(const auto sample: {std::pair<std::size_t,float>{79592,200.0f}, {185795,50.0f}, {5800,200.0f}, {23225,50.0f}}){
+    for(const auto& sample: {std::pair<std::size_t,float>{79592,200.0f}, {185795,50.0f}, {5800,200.0f}, {23225,50.0f}}){
         std::array<double,3> elapsed{};
         std::size_t resolved=0;
         for(std::size_t run=0;run<elapsed.size();++run){
@@ -567,7 +568,8 @@ int main(int argc, char** argv) {
             captured = capture && outcome.submitted && outcome.presented;
         }
         require(captured && presented >= 8, "not enough complete frames reached an accepted presentation");
-        vk.wait_idle();
+        require(vk.wait_idle(), "device lost before screenshot readback");
+        core::file_writer().settle(output); // the completed readback queued a PNG on the file thread
         if (decals) verify_decal_png(output, view_proj);
         else if(fixture.empty())verify_png(output, static_cast<std::uint32_t>(vk.scene_samples()),vk.temporal());
         else verify_fixture_png(output);

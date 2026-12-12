@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 // A precipitation particle (shaders/precipitation.vert): its texture's frame times the sky's colour for it, alpha
 // blended. A far facing one (v_dot, the modern style) fades into a soft round dot of the texture's colour.
 
@@ -19,7 +21,9 @@ layout(location = 1) in vec4 v_color;
 layout(location = 2) in vec2 v_corner;
 layout(location = 3) in float v_dot;
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 2) out float o_reactive; // the temporal upscaler's reactive mask (shaders/reactive.glsl)
+#endif
 
 #include "reactive.glsl"
 
@@ -29,5 +33,7 @@ void main() {
     float a = mix(t.a, disc * disc, v_dot) * v_color.a;
     if (a <= 0.004) discard;
     o_color = vec4(t.rgb * v_color.rgb, a);
+#ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
+#endif
 }

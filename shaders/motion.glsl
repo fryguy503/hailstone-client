@@ -1,8 +1,8 @@
 // A draw's own motion for the temporal upscaler (docs/graphics.md "Temporal upscaling"; render/vk_context.h
 // SceneOutput). The vertex shader gives the vertex's place this frame and a frame ago through motion_clips; the
 // fragment shader writes motion_uv of them as o_motion (location 1): UV from this frame's place to the last one's,
-// both without the jitter, as shaders/temporal_prep.frag's camera motion is. The pipeline masks it off where no
-// temporal upscaler runs, and the same shader is used either way.
+// both without the jitter, as shaders/temporal_prep.frag's camera motion is. Only stages built with
+// HAILSTONE_SCENE_MOTION exchange these varyings and write the extra scene attachments.
 //
 // Define MOTION_SET (the set the scene's shadow set is bound at) before including.
 

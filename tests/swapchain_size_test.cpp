@@ -2,6 +2,9 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
+
+#include "render/swapchain_lifecycle.h"
 #include "render/swapchain_size.h"
 #include "render/vk_util.h"
 
@@ -34,6 +37,16 @@ TEST_CASE("Continuous render scale edits result in one rebuild and presets cance
     edit.changed();
     edit.cancel();
     CHECK_FALSE(edit.pending());
+}
+
+TEST_CASE("Swapchain fences cover rejected presentations but never unsubmitted work") {
+    CHECK(presentation_enqueued(VK_SUCCESS));
+    CHECK(presentation_enqueued(VK_SUBOPTIMAL_KHR));
+    CHECK(presentation_enqueued(VK_ERROR_OUT_OF_DATE_KHR));
+    CHECK(presentation_enqueued(VK_ERROR_SURFACE_LOST_KHR));
+    CHECK_FALSE(presentation_enqueued(VK_ERROR_OUT_OF_HOST_MEMORY));
+    CHECK_FALSE(presentation_enqueued(VK_ERROR_OUT_OF_DEVICE_MEMORY));
+    CHECK_FALSE(presentation_enqueued(VK_ERROR_DEVICE_LOST));
 }
 
 TEST_CASE("Swapchain size: a surface that lags a resize is caught up; one that differs for good is not chased") {
@@ -87,6 +100,109 @@ TEST_CASE("Scene rect: a dragged size waits until it settles; a held one is made
     CHECK_FALSE(d.update(next, next));
     CHECK_FALSE(d.update(Extent{1001, 600}, next));
     CHECK_FALSE(d.update(next, next));
+}
+
+TEST_CASE("Swapchain retirement requires a completed acquire of an already presented replacement image") {
+    PresentationProgress progress;
+    progress.begin_chain(4);
+    progress.on_submit(1, 1, std::nullopt);
+    progress.on_present(1);
+    progress.on_submit(2, 2, std::nullopt);
+    progress.on_present(2);
+    CHECK_FALSE(progress.completed(2));
+    progress.on_submit(3, 3, 1); // generated image waited on this chain's earlier present
+    CHECK_FALSE(progress.completed(2));
+    CHECK(progress.completed(3));
+
+    // Replacements in quick succession do not inherit any proof from an older chain.
+    progress.begin_chain(3);
+    progress.on_submit(4, 1, std::nullopt);
+    CHECK_FALSE(progress.completed(4));
+    progress.on_present(1);
+    progress.on_submit(5, 1, std::nullopt);
+    CHECK_FALSE(progress.completed(4));
+    CHECK(progress.completed(5));
+    progress.begin_chain(0); // failed creation before another attempt
+    CHECK_FALSE(progress.completed(5));
+}
+
+TEST_CASE("Swapchain suboptimal hints from acquire and both presents trigger one rebuild until a clean frame") {
+    SuboptimalSurface surface;
+    CHECK(surface.observe());
+    CHECK_FALSE(surface.observe());
+    surface.frame_finished();
+    for (int i = 0; i < 10; ++i) {
+        CHECK_FALSE(surface.observe());
+        surface.frame_finished();
+    }
+    surface.frame_finished();
+    CHECK(surface.observe());
+}
+
+TEST_CASE("Swapchain queries discard partial results and handle failure before consuming the count") {
+    int calls = 0;
+    auto query = [&](std::uint32_t* count, int* values) {
+        ++calls;
+        if (!values) {
+            *count = calls == 1 ? 1u : 2u;
+            return VK_SUCCESS;
+        }
+        values[0] = 1;
+        if (*count == 1) return VK_INCOMPLETE;
+        values[1] = 2;
+        return VK_SUCCESS;
+    };
+    const auto entries = surface_entries<int>(query, "test query");
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[1] == 2);
+    CHECK(calls == 4);
+    auto empty = [](std::uint32_t* count, int*) {
+        *count = 0;
+        return VK_SUCCESS;
+    };
+    CHECK(enumerate_vk<int>(empty, "extensions").empty());
+    CHECK_THROWS_AS(surface_entries<int>(empty, "formats"), SurfaceChanged);
+    auto missing = [](std::uint32_t* count, int*) {
+        *count = UINT32_MAX;
+        return VK_ERROR_SURFACE_LOST_KHR;
+    };
+    CHECK_THROWS_AS(surface_entries<int>(missing, "test surface"), SurfaceChanged);
+    CHECK_THROWS_AS(check_surface(VK_ERROR_DEVICE_LOST, "test device"), DeviceLost);
+    calls = 0;
+    auto volatile_list = [&](std::uint32_t*, int*) {
+        ++calls;
+        return VK_INCOMPLETE;
+    };
+    CHECK_THROWS_AS(surface_entries<int>(volatile_list, "test volatile"), SurfaceChanged);
+    CHECK(calls == 4);
+}
+
+TEST_CASE("Swapchain creation waits for a drawable framebuffer and uses a supported alpha mode") {
+    VkSurfaceCapabilitiesKHR caps{};
+    caps.currentExtent = {UINT32_MAX, UINT32_MAX};
+    caps.maxImageExtent = {4096, 4096};
+    CHECK_FALSE(surface_paused(caps, {640, 480}));
+    CHECK(surface_paused(caps, {0, 0}));
+    caps.maxImageExtent = {0, 0};
+    CHECK(surface_paused(caps, {640, 480}));
+    caps.currentExtent = {0, 480};
+    caps.maxImageExtent = {4096, 4096};
+    CHECK(surface_paused(caps, {640, 480}));
+    CHECK(surface_alpha(VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR);
+    CHECK(surface_alpha(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ==
+          VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR);
+    CHECK_THROWS_AS(surface_alpha(0), SurfaceChanged);
+}
+
+TEST_CASE("Swapchain format changes require a new renderer, a reordered list preserves compatible pipelines") {
+    const VkSurfaceFormatKHR rgba{VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    const VkSurfaceFormatKHR bgra{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    const std::array both{rgba, bgra};
+    const std::array changed{rgba};
+    CHECK(surface_format(both, VK_FORMAT_UNDEFINED).format == rgba.format);
+    CHECK(surface_format(both, bgra.format).format == bgra.format);
+    CHECK_THROWS_AS(surface_format(changed, bgra.format), SurfaceChanged);
+    CHECK_THROWS_AS(surface_format({}, VK_FORMAT_UNDEFINED), SurfaceChanged);
 }
 
 TEST_CASE("Screenshots: only 8-bit RGBA and BGRA swapchains are read back") {

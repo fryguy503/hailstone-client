@@ -5,6 +5,12 @@
 
 namespace hailstone::render {
 
+std::optional<std::size_t> choose_scene_queue(std::span<const SceneQueue> families) {
+    for (std::size_t i = 0; i < families.size(); ++i)
+        if (families[i].graphics && families[i].compute && families[i].presents) return i;
+    return std::nullopt;
+}
+
 std::vector<std::string> gpu_missing(const GpuSupport& gpu) {
     std::vector<std::string> missing;
     if (gpu.api_major < 1 || (gpu.api_major == 1 && gpu.api_minor < 3)) {
@@ -15,11 +21,12 @@ std::vector<std::string> gpu_missing(const GpuSupport& gpu) {
     if (!gpu.dynamic_rendering) missing.emplace_back("dynamic rendering");
     if (!gpu.synchronization2) missing.emplace_back("synchronization2");
     if (!gpu.runtime_descriptor_array) missing.emplace_back("runtime descriptor arrays");
+    if (!gpu.dynamic_sampled_image_indexing) missing.emplace_back("dynamic sampled image indexing");
     if (!gpu.nonuniform_sampled_image_indexing) missing.emplace_back("non-uniform sampled image indexing");
     if (!gpu.descriptor_binding_partially_bound) missing.emplace_back("partially bound descriptors");
     if (!gpu.descriptor_binding_variable_count) missing.emplace_back("variable descriptor counts");
     if (!gpu.separate_depth_stencil_layouts) missing.emplace_back("separate depth and stencil layouts");
-    if (!gpu.presents) missing.emplace_back("drawing to this window");
+    if (!gpu.presents) missing.emplace_back("one queue for compute and drawing to this window");
     return missing;
 }
 

@@ -12,6 +12,7 @@ set(HAILSTONE_SHADER_OUT ${PROJECT_BINARY_DIR}/shaders)
 set(HAILSTONE_SHADER_RUN ${PROJECT_BINARY_DIR}/hailstone/shaders)
 # Files the shaders #include (GL_GOOGLE_include_directive): a change rebuilds every shader.
 set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/texture_indexing.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/classic_light.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_lava.glsl
@@ -31,33 +32,28 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
 # AMD's FSR 1 headers (fsr_easu.frag, fsr_rcas.frag).
 set(HAILSTONE_SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1)
 
-function(hailstone_add_shaders target)
-  set(outputs)
-  foreach(src ${ARGN})
-    get_filename_component(name ${src} NAME)
-    set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
-    if(HAILSTONE_GLSLC)
-      set(cmd ${HAILSTONE_GLSLC} --target-env=vulkan1.3 -O -I ${HAILSTONE_SHADER_INCLUDE_DIR} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
-    else()
-      set(cmd ${HAILSTONE_GLSLANG} -V --target-env vulkan1.3 -I${HAILSTONE_SHADER_INCLUDE_DIR} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
-    endif()
-    add_custom_command(OUTPUT ${out}
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_OUT}
-      COMMAND ${cmd}
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_RUN}
-      COMMAND ${CMAKE_COMMAND} -E copy ${out} ${HAILSTONE_SHADER_RUN}/${name}.spv
-      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${HAILSTONE_SHADER_INCLUDES}
-      COMMENT "Compiling shader ${name}"
-      VERBATIM)
-    list(APPEND outputs ${out})
-  endforeach()
-  add_custom_target(${target} DEPENDS ${outputs})
+# Both compilers use glslang. Check their actual SPIR-V before it can reach the run folder, including variants.
+set(HAILSTONE_INDEX_CHECK ${CMAKE_CURRENT_LIST_DIR}/CheckShaderIndexing.cmake)
+function(hailstone_shader_check src out)
+  if(src MATCHES "\\.frag$")
+    set(check COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/${src}
+                      -DMODULE=${out} -P ${HAILSTONE_INDEX_CHECK} PARENT_SCOPE)
+  else()
+    set(check "" PARENT_SCOPE)
+  endif()
 endfunction()
 
-# A shared shader body compiled with a different policy. Preview fragments may write SampleMask; the world
-# variant must not declare it while fixed-function alpha-to-coverage is enabled on affected drivers.
-function(hailstone_add_shader_variant target name src)
+# A scene draw sees either one attachment (including previews), or three. Keep the ordinary filenames for
+# colour only. Compile a second interface just for the stages that exchange motion or write a reactive mask.
+# No extra permutations for coverage, material, render pass or sample count.
+set(HAILSTONE_MOTION_STAGES
+    actor.vert actor.frag actor_silhouette.frag object.vert object.frag zone.vert zone.frag
+    flora.vert flora.frag lawn.vert lawn.frag fire.frag precipitation.frag particle.frag
+    spell_fx.frag target_ring.frag world_decal.frag world_geometry.frag)
+
+function(hailstone_compile_shader name src)
   set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
+  hailstone_shader_check(${src} ${out})
   if(HAILSTONE_GLSLC)
     set(cmd ${HAILSTONE_GLSLC} --target-env=vulkan1.3 -O -I ${HAILSTONE_SHADER_INCLUDE_DIR} ${ARGN} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
   else()
@@ -66,11 +62,31 @@ function(hailstone_add_shader_variant target name src)
   add_custom_command(OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_OUT} ${HAILSTONE_SHADER_RUN}
     COMMAND ${cmd}
+    ${check}
     COMMAND ${CMAKE_COMMAND} -E copy ${out} ${HAILSTONE_SHADER_RUN}/${name}.spv
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${HAILSTONE_SHADER_INCLUDES}
-    COMMENT "Compiling shader variant ${name}"
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${HAILSTONE_SHADER_INCLUDES} ${HAILSTONE_INDEX_CHECK}
+    COMMENT "Compiling shader ${name}"
     VERBATIM)
-  add_custom_target(${target} DEPENDS ${out})
+endfunction()
+
+function(hailstone_add_shaders target)
+  set(outputs)
+  foreach(src ${ARGN})
+    get_filename_component(name ${src} NAME)
+    hailstone_compile_shader(${name} ${src})
+    list(APPEND outputs ${HAILSTONE_SHADER_OUT}/${name}.spv)
+    if(name IN_LIST HAILSTONE_MOTION_STAGES)
+      hailstone_compile_shader(motion_${name} ${src} -DHAILSTONE_SCENE_MOTION=1)
+      list(APPEND outputs ${HAILSTONE_SHADER_OUT}/motion_${name}.spv)
+    endif()
+  endforeach()
+  add_custom_target(${target} DEPENDS ${outputs})
+endfunction()
+
+# Preview fragments have a different coverage policy, and never bind motion attachments.
+function(hailstone_add_shader_variant target name src)
+  hailstone_compile_shader(${name} ${src} ${ARGN})
+  add_custom_target(${target} DEPENDS ${HAILSTONE_SHADER_OUT}/${name}.spv)
 endfunction()
 
 # AMD FSR 3.1's upscaler passes (third_party/fidelityfx, compute): each pass compiled once in the permutation

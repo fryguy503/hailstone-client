@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 // The depth pre-pass (render/zone_renderer.cpp draw_depth): the opaque and alpha-tested zone geometry into the scene's
 // depth buffer, with no colour. The alpha test and sample mask match the colour pass (coverage.glsl), so an edge
 // covers the same samples in both passes. Every pixel zone.frag discards is discarded here too, in the same order:

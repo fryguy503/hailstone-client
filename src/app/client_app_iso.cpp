@@ -205,13 +205,11 @@ void ClientApp::update_iso_hover() {
     iso_hover_ = h;
 }
 
-void ClientApp::draw_iso_hover(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane,
-                               bool modern, double seconds) {
+void ClientApp::add_iso_hover(render::TargetRingBatch& batch, double seconds) {
     if (!iso() || !iso_hover_.shown) return;
     // A spawn that went or became the target since the pick: nothing.
     if (iso_hover_.spawn && (iso_hover_.spawn == conn_->world().target_id || !conn_->world().spawns.contains(iso_hover_.spawn)))
         return;
-    if (!iso_hover_renderer_) iso_hover_renderer_ = std::make_unique<render::TargetRingRenderer>(vk_, shader_dir_);
     render::TargetRing ring;
     ring.feet = iso_hover_.feet;
     ring.radius = iso_hover_.radius;
@@ -219,15 +217,7 @@ void ClientApp::draw_iso_hover(const render::FrameInfo& frame, const glm::mat4& 
     ring.width = 0.1f;
     ring.spin = static_cast<float>(std::fmod(seconds * 0.6, static_cast<double>(glm::two_pi<float>())));
     ring.glow = 0.3f;
-    render::TargetRingView view;
-    view.view_proj = view_proj;
-    view.camera = camera_.position;
-    view.forward = camera_.forward();
-    view.near_plane = camera_.near_plane;
-    view.far_plane = far_plane;
-    view.haze = modern ? frame_lighting_.haze : glm::vec4(0.0f);
-    view.seconds = seconds;
-    iso_hover_renderer_->draw(frame, view, ring);
+    batch.add(ring);
 }
 
 void ClientApp::set_iso_marker(const glm::vec3& point, bool click) {
@@ -239,8 +229,7 @@ void ClientApp::set_iso_marker(const glm::vec3& point, bool click) {
     iso_marker_.ended = -1.0;
 }
 
-void ClientApp::draw_iso_marker(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane,
-                                bool modern, double seconds) {
+void ClientApp::add_iso_marker(render::TargetRingBatch& batch, double seconds) {
     if (!iso_marker_shown()) return;
     IsoMarker& m = iso_marker_;
     if (m.click) {
@@ -264,7 +253,6 @@ void ClientApp::draw_iso_marker(const render::FrameInfo& frame, const glm::mat4&
         }
     }
     const float land = static_cast<float>(std::clamp(age / kLand, 0.0, 1.0));
-    if (!iso_marker_renderer_) iso_marker_renderer_ = std::make_unique<render::TargetRingRenderer>(vk_, shader_dir_);
     render::TargetRing ring;
     ring.feet = m.point;
     ring.radius = 1.4f + 1.4f * (1.0f - land) * (1.0f - land);
@@ -274,15 +262,7 @@ void ClientApp::draw_iso_marker(const render::FrameInfo& frame, const glm::mat4&
     ring.pulse = 0.5f + 0.5f * static_cast<float>(std::sin(age * 6.0));
     ring.flash = 1.0f - land;
     ring.glow = 0.7f;
-    render::TargetRingView view;
-    view.view_proj = view_proj;
-    view.camera = camera_.position;
-    view.forward = camera_.forward();
-    view.near_plane = camera_.near_plane;
-    view.far_plane = far_plane;
-    view.haze = modern ? frame_lighting_.haze : glm::vec4(0.0f);
-    view.seconds = seconds;
-    iso_marker_renderer_->draw(frame, view, ring);
+    batch.add(ring);
 }
 
 bool ClientApp::iso_click(const glm::vec2& at, const PickTarget& hit, bool right) {

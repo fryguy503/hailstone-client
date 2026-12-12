@@ -21,10 +21,27 @@ void ClientApp::recover_device() {
     const std::string zone_name = pre_game_loaded_ ? std::string() : loaded_zone_name_;
     const bool all_art = ui_textures_ ? ui_textures_->all_art() : true;
     const auto saved_vsync = vk_.vsync();
-    const bool restored = device_loss_.recover([] { return Clock::now(); }, [&](DeviceLossAction action) {
+    const auto rebuild = [&](DeviceLossAction action) {
+        disable_gpu_sharing_ |= vk_.sharing_disabled();
         rebuild_device(zone_name, all_art, saved_vsync, action);
         return quit_ || !vk_.device_lost();
-    });
+    };
+    // A requested restart has drained a healthy device. Keep its retry limit separate from real losses,
+    // including a restart requested while load_zone is drawing the recovery's loading screen.
+    const auto restart_renderer = [&] {
+        bool rebuilding = false;
+        while (vk_.restart_requested()) {
+            if (renderer_restarts_.on_loss(Clock::now(), rebuilding) == DeviceLossAction::GiveUp)
+                throw std::runtime_error("Repeated renderer restarts (" + vk_.device_lost_reason() + ")");
+            if (rebuild(DeviceLossAction::Recover)) return true;
+            rebuilding = true;
+        }
+        return false;
+    };
+    const bool restored = restart_renderer() ||
+        device_loss_.recover([] { return Clock::now(); }, [&](DeviceLossAction action) {
+            return rebuild(action) || restart_renderer();
+        });
     if (!restored)
         throw render::DeviceLost("GPU recovery stopped after three device losses (last: " +
                                  vk_.device_lost_reason() + ")");
@@ -36,10 +53,10 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     const std::string reason = vk_.device_lost_reason();
     if (action == DeviceLossAction::RecoverSafe && !safe_graphics_) {
         // The second loss soon after: the costliest GPU work goes for this session (not saved), as the renderers are
-        // made again below. MSAA stays as the client started (apply_scene_options).
+        // made again below. apply_scene_options caps shadow maps and MSAA too.
         safe_graphics_ = true;
         upscaler_at_start_ = render::Upscaler::Fsr1;
-        log::warn("GPU device lost again: frame generation and the temporal upscalers are off until the client starts again");
+        log::warn("GPU device lost again: conservative shadows, 1x MSAA and no frame generation or temporal upscaling until the client starts again");
     }
     log::info("GPU recovery: tearing down the renderer{}", zone_name.empty() ? "" : " (zone " + zone_name + ")");
 
@@ -48,6 +65,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     world_objects_.reset();
     unload_zone(true); // the zone's renderers, the actor renderer, the previews; character select's scene too
     actor_kept_.reset();
+    sky_cache_.reset();
     ui_host_.textures = nullptr;
     ui_host_.char_library = nullptr;
     retired_ui_textures_.reset();
@@ -64,8 +82,6 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     precipitation_loaded_ = false;
     fire_renderer_.reset();
     target_ring_renderer_.reset();
-    iso_hover_renderer_.reset();
-    iso_marker_renderer_.reset();
     plate_layer_.reset();
     web_textures_.reset();
     spawn_renderer_.reset();
@@ -105,7 +121,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
         try {
             // No upscaler provider: its create is called once per load (sdk/hailstone_upscaler.h); display.upscaler
             // External falls back to the client's own (VkContext::set_scene_options).
-            new (&vk_) render::VkContext(window_, opts_.validation, nullptr);
+            new (&vk_) render::VkContext(window_, opts_.validation, nullptr, disable_gpu_sharing_);
             made = true;
         } catch (const std::exception& e) {
             new (&vk_) render::VkContext(window_, render::VkContext::Unusable{});
@@ -133,6 +149,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     if (!render::build_for_device(vk_, "recovery ObjectRenderer", [&] {
             world_objects_ = std::make_unique<WorldObjects>(vk_, game_, shader_dir_);
         })) return;
+    if (!render::build_for_device(vk_, "recovery target rings", [&] { make_target_ring_renderer(); })) return;
     if (!render::build_for_device(vk_, "recovery icons", [&] {
             spell_ui_ = std::make_unique<SpellUi>(vk_, game_);
             item_ui_ = std::make_unique<ItemUi>(vk_, game_);

@@ -293,14 +293,13 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
 }
 
 void ClientApp::set_zone_sky_model(std::uint8_t id) {
-    if (sky_renderer_) vk_.wait_idle();
     sky_renderer_.reset();
     if (id == 0 || !zone_renderer_ || vk_.device_lost()) return;
     try {
         if (auto sky = assets::load_sky(game_, id))
             render::build_for_device(vk_, "SkyRenderer", [&] {
                 sky_renderer_ = std::make_unique<render::SkyRenderer>(vk_, *sky, shader_dir_, &game_,
-                                                                      zone_ ? zone_->name : std::string());
+                                                                      zone_ ? zone_->name : std::string(), &sky_cache_);
             });
         else
             log::warn("{}: sky {} not found in sky.s3d", loaded_zone_name_, id);
@@ -473,12 +472,21 @@ void ClientApp::unload_zone(bool gpu_reload) {
     frame_fires_.clear();
     frame_fire_list_ = {};
     sky_renderer_.reset();
+    // Leave room for the incoming zone on a crowded heap. The cache only holds resources we can regenerate.
+    if (sky_cache_ && !vk_.device_lost()) {
+        for (const auto& heap : vk_.heap_use())
+            if (heap.device_local && heap.budget && heap.usage >= heap.budget - heap.budget / 10) {
+                sky_cache_.reset();
+                break;
+            }
+    }
     if (actor_renderer_) actor_kept_ = actor_renderer_->release_kept();
     actor_renderer_.reset();
     level_effects_wired_ = {}; // its callbacks reached the renderer (update_level_effects)
     ui_host_.char_library = nullptr; // its library went with it (update_ui_host sets it again)
     for (auto& slot : previews_) {
         slot.view.reset();
+        slot.retry_frame = 0;
         slot.serial = 0xffffffffu;
     }
     actor_library_.reset();

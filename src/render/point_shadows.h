@@ -68,6 +68,26 @@ PointShadowTexel point_shadow_face(const glm::vec3& d);
 std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& box_min, const glm::vec3& box_max);
 bool box_reaches_face(const glm::vec3& light, std::uint32_t face, const glm::vec3& box_min, const glm::vec3& box_max);
 
+// Faces reached by a caster's enclosing box, including the overlap at the edges of the cube.
+std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& center, float radius);
+
+// draw_point_shadows visits all six faces of a light in order. Build the lists on face zero and retain
+// their storage for the next light. Each caster needs just one range test, even where the faces overlap.
+class PointCasterLists {
+public:
+    void clear() {
+        for (auto& list : lists_) list.clear();
+    }
+    void add(std::size_t index, std::uint32_t faces) {
+        for (std::uint32_t face = 0; face < kPointShadowFaces; ++face)
+            if (faces & (1u << face)) lists_[face].push_back(index);
+    }
+    std::span<const std::size_t> operator[](std::uint32_t face) const { return lists_[face]; }
+
+private:
+    std::array<std::vector<std::size_t>, kPointShadowFaces> lists_;
+};
+
 // How many of `slots` (display.light_shadows) go to the lights that move: one for the light the player carries from
 // 3 slots up, and one for the spells' brightest light from 5, two from 7 (so the default 8 keeps 5 for the zone).
 // Below that the zone's lights, which are everywhere, have them all. A slot for a light that moves costs a whole cube
@@ -78,6 +98,10 @@ struct DynamicShadowSlots {
     std::uint32_t spells = 0;
 };
 DynamicShadowSlots dynamic_shadow_slots(std::uint32_t slots);
+inline std::uint32_t point_shadow_cubes(std::uint32_t slots) {
+    const auto moving = dynamic_shadow_slots(slots);
+    return 2 * slots - moving.carried - moving.spells;
+}
 
 // The lights that move this frame, exactly as the scene's light list was given them (the shaders match by position).
 struct DynamicShadowLights {
@@ -140,10 +164,10 @@ public:
     std::uint32_t slot_count() const { return static_cast<std::uint32_t>(slots_.size()); }
     std::uint32_t total() const { return total_; }
 
-    // The cube a slot's lookups read: its cache (slot), or its live cube (total() + slot).
-    std::uint32_t cube_of(std::uint32_t slot) const { return slots_[slot].live ? total_ + slot : slot; }
-    // A moving light's cube: the live one of the slot after the zone's (their caches go unused).
-    std::uint32_t dynamic_cube(std::uint32_t k) const { return total_ + slot_count() + k; }
+    // The cube a slot's lookups read: its cache (slot), or its live cube (slot_count() + slot).
+    std::uint32_t cube_of(std::uint32_t slot) const { return slots_[slot].live ? slot_count() + slot : slot; }
+    // Moving lights only have live cubes, following the stationary lights' live cubes.
+    std::uint32_t dynamic_cube(std::uint32_t k) const { return 2 * slot_count() + k; }
 
     // Fills SceneLighting's point shadow fields (`size` texels per face side) from the built slots and the used
     // moving ones, fading each out over the last quarter of kPointShadowRange from `camera`; a zone light's entry

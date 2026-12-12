@@ -3,8 +3,8 @@
 // How many textures a renderer's bindless array (sampler2D textures[], one combined image sampler each) may hold in
 // the fragment stage, from the device's descriptor limits (render/vk_context.h DeviceCaps::max_sampled_images).
 //
-// Each element counts as a sampler, a sampled image and a resource. The per-stage limits also cover what the same
-// stage sees in the pipeline's other sets: the shadow set's samplers (VkContext::shadow_set_layout) and a few buffers
+// Each element counts as a sampler, a sampled image and a resource. The stage and whole-layout limits both cover
+// the shadow set's samplers (VkContext::shadow_set_layout). The stage also sees a few buffers
 // and the colour attachment. Intel's Windows driver is the tight case: 64 samplers and 200 resources per stage,
 // against 1048576 for sets made update-after-bind, which is why those sets are used where the device has them.
 
@@ -31,11 +31,12 @@ inline constexpr std::uint32_t kSharedFragmentResources = 16;
 
 inline std::uint32_t texture_array_limit(const DescriptorLimits& l) {
     auto less = [](std::uint32_t v, std::uint32_t shared) { return v > shared ? v - shared : 0u; };
-    std::uint32_t n = std::min({less(l.per_stage_samplers, kSharedFragmentSamplers),
-                                less(l.per_stage_sampled_images, kSharedFragmentSamplers),
-                                less(l.per_stage_resources, kSharedFragmentResources), l.set_samplers,
-                                l.set_sampled_images});
-    return std::max(1u, n);
+    // maxDescriptorSet* applies across pSetLayouts (VkPipelineLayoutCreateInfo, VUID 03028/03033).
+    return std::min({less(l.per_stage_samplers, kSharedFragmentSamplers),
+                     less(l.per_stage_sampled_images, kSharedFragmentSamplers),
+                     less(l.per_stage_resources, kSharedFragmentResources),
+                     less(l.set_samplers, kSharedFragmentSamplers),
+                     less(l.set_sampled_images, kSharedFragmentSamplers)});
 }
 
 } // namespace hailstone::render

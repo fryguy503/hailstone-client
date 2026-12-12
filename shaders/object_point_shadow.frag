@@ -1,5 +1,8 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "texture_indexing.glsl"
 
 // Doors and ground objects into a light's shadow cube (object_point_shadow.vert): their distance from the light over
 // its radius; alpha-tested parts cast the shape of their texture.

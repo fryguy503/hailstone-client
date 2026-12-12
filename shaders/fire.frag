@@ -23,7 +23,9 @@ layout(location = 2) flat in vec4 v_shape;
 layout(location = 3) flat in vec4 v_tint;
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 2) out float o_reactive; // the temporal upscaler's reactive mask (shaders/reactive.glsl)
+#endif
 
 #include "reactive.glsl"
 
@@ -114,5 +116,7 @@ void main() {
         light = mix(light, magic, v_tint.w);
     }
     o_color = vec4(light * v_shape.w * pc.haze.w * soft * through, 0.0);
+#ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
+#endif
 }

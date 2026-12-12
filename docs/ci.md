@@ -260,13 +260,14 @@ machine:
    `playprobe`. A sanitizer report in a script's log fails it too.
 4. The performance scenes ("Nightly performance" below) must finish. Timing changes are advisory.
    Then the forced GPU fallbacks ("Nightly GPU fallbacks" below): a validation error fails the night.
+   Optionally, the hidden-window renderer tests ("Vulkan validation runs" below).
 5. With `--publish`, and only after a night with no failure, the nightly build ("Nightly builds" below).
 6. A summary: printed, kept in the night's log folder, and posted to Discord when a webhook is set. The posted text
    names no local path; after a publish it ends with the release's link.
 
 It exits 1 when a step fails. Options: `--fuzz-seconds N`, `--jobs N` (default 20, also the package containers' CPU
 limit), `--no-fuzz`, `--no-live`, `--no-perf`, `--no-gpu-fallbacks`, `--no-post`, `--package` (step 5 without the
-upload), `--publish`, `--ref REF`.
+upload), `--publish`, `--ref REF`, `--vulkan`, `--gpu-assisted`.
 
 - Settings go in `${XDG_CONFIG_HOME:-~/.config}/hailstone/nightly.env`, which it sources: `EQ_GAME_DIR`,
   `HAILSTONE_VECTORS_DIR` and, optionally, `HAILSTONE_NIGHTLY_WEBHOOK` (a Discord webhook URL) and the live smoke
@@ -329,6 +330,36 @@ driver with `--validation`, once with nothing forced and once with each word of 
 - A word this GPU cannot force (`depth-d24` on AMD) is named in the summary; its run still draws, with the normal
   choice.
 - Without the validation layer installed the step is noted as not checked.
+
+### Vulkan validation runs
+
+On Linux, use a Vulkan 1.3 device, a working SDL Vulkan surface, GNU `timeout` and a recent Khronos validation
+layer. Vulkan SDK 1.3.275 has known false positives for [depth resolves](https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/7476)
+and [present transitions](https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/7480). Upgrade the layer if
+those appear. The checks leave all errors visible.
+
+```sh
+cmake --build build --target hailstone_tests
+tools/check_vulkan.sh build
+tools/check_vulkan.sh --gpu-assisted --logs build/vulkan-logs --timeout 600 build
+```
+
+Each pass runs `hailstone_tests -tc='Vulkan renderer*'` with `HAILSTONE_TEST_LOG=1` and
+`HAILSTONE_TEST_SHADER_DIR` set to the build's `shaders/` unless overridden. The hidden windows exercise rendering,
+resize, screenshots, failed uploads and upscaling, and recovery without game data or a server. Use the desktop,
+`xvfb-run -a` with X11, or `SDL_VIDEO_DRIVER=offscreen` on a driver supporting headless surfaces.
+
+Core validation and synchronization validation run separately. `--gpu-assisted` adds a third pass with GPU
+instrumentation on supported hardware. The script checks which modes the layer reports at startup. A test failure,
+timeout (default 300 seconds per pass), validation error or unconfirmed mode fails the run. Warnings are counted.
+A missing layer fails by default. `--skip-missing-layer` reports a skip and exits 77 only if the tests themselves
+passed. Logs go in a fresh `vulkan-checks.*` directory under the build, or in `--logs DIR`, one file per pass
+(`core.log`, `sync.log`, `gpu-assisted.log`).
+
+`tools/nightly.sh --vulkan` builds the tests in `build-perf`, uses the offscreen driver unless `SDL_VIDEO_DRIVER`
+is set and reports a missing layer as skipped. `--gpu-assisted` includes those runs and requires validation.
+The night's `vulkan.log` holds the summary and `vulkan/` holds the pass logs. These runs are independent of the
+zone viewer's forced fallbacks and `EQ_GAME_DIR`.
 
 ### Nightly builds
 

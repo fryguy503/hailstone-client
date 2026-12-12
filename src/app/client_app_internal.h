@@ -415,6 +415,7 @@ public:
         }
         spawn_renderer_ = std::make_unique<render::SpawnRenderer>(vk_, shader_dir_);
         world_objects_ = std::make_unique<WorldObjects>(vk_, game_, shader_dir_);
+        make_target_ring_renderer();
         log_memory("startup: world objects");
         spell_ui_ = std::make_unique<SpellUi>(vk_, game_);
         item_ui_ = std::make_unique<ItemUi>(vk_, game_);
@@ -1605,6 +1606,8 @@ private:
     // The 3D target indicator (app/target_ring.cpp, game/target_indicator.h): the ring at the target's feet, drawn
     // over the scene's depth (render/target_ring_renderer.h), so in the scene after begin_translucent (the classic
     // lighting, which has no other use for the copy, takes it when target_rings_shown).
+    void make_target_ring_renderer();
+    void add_target_rings(render::TargetRingBatch& batch, double seconds);
     void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
                           double seconds);
     bool target_rings_shown() const; // the option on and a personal or raid assist target in the world
@@ -1849,8 +1852,7 @@ private:
             scene.render_scale = 1.0f;
             scene.frame_gen = false;
         }
-        // A second lost device soon after another (recover_device): no frame generation for the rest of the session.
-        if (safe_graphics_) scene.frame_gen = false;
+        if (safe_graphics_) scene.limit_after_device_loss();
         vk_.set_scene_options(scene, shader_dir_);
     }
     // hailstone.ini a moment after the Options window's last change (app/config_save_debounce.h): the settings
@@ -1863,6 +1865,8 @@ private:
     ConfigSaveDebounce config_save_;
     render::RenderScaleEdit scale_edit_;
     std::uint32_t msaa_at_start_ = 0; // apply_scene_options: display.msaa as the client started, 0 before
+    DeviceLossPolicy renderer_restarts_;
+    bool disable_gpu_sharing_ = false;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
     std::optional<render::Upscaler> upscaler_at_start_; // and display.upscaler
@@ -2151,6 +2155,7 @@ private:
     std::optional<assets::Zone> zone_;
     std::string loaded_zone_name_; // load_zone's short name while its zone is loaded (recover_device loads it again)
     std::unique_ptr<render::ZoneRenderer> zone_renderer_;
+    render::SkyRenderer::Cache sky_cache_;
     std::unique_ptr<render::SkyRenderer> sky_renderer_; // outdoor zones (OP_NewZone sky > 0)
     bool outdoor_light_ = false;                        // time-of-day light (time type 1, 2 or 5)
     int time_type_ = 0;                                 // OP_NewZone time_type (scene lighting)
@@ -2222,6 +2227,7 @@ private:
     // The item previews' subjects (app/item_preview_view.h) from the connection's last replies, before the UI draws:
     // the object preview window's (CObjectPreviewWnd) and the marketplace's pane (CMarketplaceWnd's preview page).
     struct PreviewSlot {
+        std::uint64_t retry_frame = 0;
         std::unique_ptr<ItemPreviewView> view;
         std::uint32_t serial = 0xffffffffu; // the reply the view shows
         game::Appearance look;              // the player's look it was built from
@@ -2412,7 +2418,7 @@ private:
     std::tuple<const void*, const void*, const void*> level_effects_wired_{};
     std::unique_ptr<SpellParticles> spell_particles_;       // spell stage particles (app/spell_particles.h)
     std::unique_ptr<SpellBolts> spell_bolts_;               // the modern lighting's bolts and comets (app/spell_bolts.h)
-    std::unique_ptr<render::TargetRingRenderer> target_ring_renderer_; // the target ring, made on first use
+    std::unique_ptr<render::TargetRingRenderer> target_ring_renderer_; // target, raid and isometric markers
     std::unique_ptr<ActorEmitters> actor_emitters_;         // the models' and held items' own (app/actor_emitters.h)
     std::vector<ActorEmitters::Actor> actor_emitter_list_;  // this frame's actors that have some
     std::unique_ptr<ActorGlows> actor_glows_;               // held items' glows, an extension's (app/actor_glows.h)
@@ -2737,10 +2743,8 @@ private:
     IsoHover iso_hover_;
     glm::vec2 iso_hover_at_{-1.0f};
     Clock::time_point iso_hover_time_{};
-    std::unique_ptr<render::TargetRingRenderer> iso_hover_renderer_;
     void update_iso_hover();
-    void draw_iso_hover(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
-                        double seconds);
+    void add_iso_hover(render::TargetRingBatch& batch, double seconds);
     // The isometric camera's options (hs.Option / hs.SetOption "iso_*") and settings (hailstone.ini camera.iso_*).
     std::optional<int> iso_option(std::string_view o) const;
     bool set_iso_option(std::string_view o, int v);
@@ -2764,11 +2768,9 @@ private:
         double ended = -1.0;     // < 0: the walk goes on
     };
     IsoMarker iso_marker_;
-    std::unique_ptr<render::TargetRingRenderer> iso_marker_renderer_;
     void set_iso_marker(const glm::vec3& point, bool click);
     bool iso_marker_shown() const { return click_moves() && iso_marker_.active; }
-    void draw_iso_marker(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
-                         double seconds);
+    void add_iso_marker(render::TargetRingBatch& batch, double seconds);
     Clock::time_point last_mouse_look_{}; // the last mouse look's time (the chase camera's height rate)
     // The Options window's Max Camera Zoom sets it (10..150, saved); the NMS patch's /fov too (not saved).
     float max_camera_distance_ = kMaxCameraDistance;

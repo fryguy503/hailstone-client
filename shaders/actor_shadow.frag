@@ -4,6 +4,7 @@
 
 #include "lighting.glsl"
 #include "actor_surface.glsl"
+#include "texture_indexing.glsl"
 
 // Characters into a shadow cascade (render/actor_renderer.cpp draw_shadow, with actor_shadow.vert): alpha-tested parts
 // (hair, cloaks) cast the shape of their texture.

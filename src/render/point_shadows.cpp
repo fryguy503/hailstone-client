@@ -68,6 +68,20 @@ bool box_reaches_face(const glm::vec3& light, std::uint32_t face, const glm::vec
     return (point_shadow_faces(light, box_min, box_max) & (1u << face)) != 0;
 }
 
+std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& center, float radius) {
+    const glm::vec3 d = center - light;
+    const glm::vec3 nearest = glm::max(glm::abs(d) - radius, glm::vec3(0.0f)) * kPointShadowFaceScale;
+    std::uint32_t faces = 0;
+    // The largest forward extent must cover the smallest possible transverse extents on both axes.
+    // Match the vertex projection, including the guard band used for filtered lookups at a seam.
+    for (int axis = 0; axis < 3; ++axis) {
+        const float side = std::max(nearest[(axis + 1) % 3], nearest[(axis + 2) % 3]);
+        if (radius + d[axis] >= side) faces |= 1u << (2 * axis);
+        if (radius - d[axis] >= side) faces |= 1u << (2 * axis + 1);
+    }
+    return faces;
+}
+
 DynamicShadowSlots dynamic_shadow_slots(std::uint32_t slots) {
     DynamicShadowSlots out;
     out.carried = slots >= 3 ? 1u : 0u;

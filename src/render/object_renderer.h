@@ -12,8 +12,10 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -27,6 +29,7 @@
 #include "assets/zone_fires.h"
 #include "render/caster_bounds.h"
 #include "render/gpu.h"
+#include "render/point_shadows.h"
 #include "render/scene_lighting.h"
 #include "render/vk_context.h"
 
@@ -71,9 +74,10 @@ public:
     // Between frames on a zone change. The pipelines and the white fallback texture belong to the device.
     void clear_models();
 
-    // Uploads a model; returns its handle. BMP textures get the WLD meshes' bottom-origin rows (TextureOptions::
+    // Returns a handle now. Reads finish here, CPU work can overlap the rest of the frame and prepare finishes
+    // uploads before shadows or scenery use the model. BMP textures get the WLD meshes' bottom-origin rows (TextureOptions::
     // wld_bmp_rows) whichever archive the model is from: zone objects and the equipment archives' items alike.
-    int add_model(const assets::Mesh& mesh, const FileReader& read);
+    int add_model(assets::Mesh mesh, const FileReader& read);
 
     void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
               const game::ViewDistance& view, std::span<const Instance> instances);
@@ -110,6 +114,7 @@ public:
     void prepared_fires(std::vector<assets::ZoneFire>& out) const;
 
 private:
+    explicit ObjectRenderer(VkContext& vk);
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
     struct Part {
         std::uint32_t first_index = 0;
@@ -146,10 +151,10 @@ private:
         PlacementPreview placement_preview = PlacementPreview::None;
     };
 
-    // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), 0 = none.
-    std::uint32_t map_slot(const std::string& name, assets::TextureMap map, const FileReader& read, UploadBatch& upload);
-    std::uint32_t texture_slot(const std::string& name, bool masked, const FileReader& read,
-                               UploadBatch& upload, TextureUse use = TextureUse::Color);
+    struct PendingModel;
+    void upload_next_model();
+    void upload_model(PendingModel& job);
+    void submit_models();
     std::uint32_t frame_texture(const Part& part) const;
     // Writes the textures added since into `slot`'s set (not the other's: its frame may be in flight).
     void rebuild_descriptors(std::uint32_t slot);
@@ -160,9 +165,10 @@ private:
     // reference filled in per part); with `solid`, not the alpha-tested ones.
     template <class Push> void draw_casters(VkCommandBuffer cmd, const Prepared& p, Push& pc, bool solid = false);
 
-    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
-    explicit ObjectRenderer(VkContext& vk);
     VkContext& vk_;
+    UploadBatch model_uploads_;
+    std::deque<std::unique_ptr<PendingModel>> pending_models_;
+    std::size_t pending_bytes_ = 0;
     SceneLighting lighting_{};
     std::unique_ptr<FrameBuffers> lighting_buffers_; // the SceneLighting per frame in flight (binding 2)
     float brightness_ = 1.0f;
@@ -189,7 +195,9 @@ private:
     VkPipeline pipelines_[3]{};
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;       // draw_shadow (object_shadow.*)
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE; // draw_point_shadow (object_point_shadow.*)
+    std::vector<const Prepared*> visible_;
     std::vector<Prepared> prepared_;
+    PointCasterLists point_casters_;
 };
 
 } // namespace hailstone::render
