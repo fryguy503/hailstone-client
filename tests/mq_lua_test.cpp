@@ -159,6 +159,29 @@ struct Host {
 
 } // namespace
 
+TEST_CASE("MQ Lua: published module members keep their kinds") {
+    Host h;
+    h.write("contract.lua", R"lua(
+local mq = require("mq")
+local function expect(module, kind, names)
+    for key in names:gmatch("%S+") do
+        assert(type(module[key]) == kind, key .. " should be a " .. kind)
+    end
+end
+expect(mq, "function", [[gettime parse exit event unevent flushevents bind unbind getAllSpawns addon
+    CreateTexture ExtractLinks ParseItemLink StripTextLinks delay doevents cmdf getFilteredSpawns pickle]])
+expect(mq, "table", "TLO imgui web LinkTypes cmd")
+expect(mq, "string", "luaDir configDir")
+expect(mq.imgui, "function", "init destroy exists")
+expect(mq.web, "function", "available open navigate nav close eval post text messages state tabs view")
+expect(mq.LinkTypes, "number", "Item Player Spam Achievement Dialog Command Spell Faction Invalid")
+print("contract checked")
+)lua");
+    REQUIRE(h.scripts->run("contract", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("contract checked"));
+}
+
 TEST_CASE("MQ Lua: TLO policy also gates retained named references when rules change") {
     Host h;
     h.write("tlo_policy.lua", R"lua(

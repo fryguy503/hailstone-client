@@ -33,6 +33,8 @@ ui_api() {
   run python3 tools/migrate_ui_api.py --check
   run python3 tools/migrate_ui_api.py --mock-adapter --check
   run python3 tools/gen_ui_api_docs.py --check
+  run python3 tools/check_public_api.py
+  run python3 -m unittest discover -s tests -p 'test_public_api.py'
   run python3 -m unittest discover -s tests -p 'test_migrate_ui_api.py'
   run python3 -m unittest discover -s tests -p 'test_gen_ui_api_docs.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_ui.py'
