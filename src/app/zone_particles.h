@@ -17,7 +17,8 @@
 #include <filesystem>
 #include <memory>
 #include <string_view>
-#include <unordered_set>
+#include <map>
+#include <string>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -42,6 +43,8 @@ assets::ZoneFire measure_flame_cloud(game::ParticleSystem& sim, std::uint32_t de
 
 class ZoneParticles {
 public:
+    // The simulation is independent of the device. Only the second constructor draws it.
+    explicit ZoneParticles(const assets::Zone& zone);
     // `zone` must outlive this (its archives supply the textures).
     ZoneParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                   const assets::Zone& zone);
@@ -50,7 +53,8 @@ public:
     std::size_t emitters() const { return particles_.emitters().size(); }
     // Advances the emitters by dt seconds for a viewer at `viewer`, then loads
     // any texture they need (call outside a frame).
-    void update(float dt, const glm::vec3& viewer);
+    // True once when a timed flame finishes emitting.
+    bool update(float dt, const glm::vec3& viewer);
     // Without `flames`, the flame clouds are left out. `modern`: render::ParticleRenderer::draw's.
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               bool flames = true, const render::SceneLighting* modern = nullptr);
@@ -59,7 +63,16 @@ public:
         density_ = density;
         particles_.set_persistent_density(density);
     }
-    // Returns true if a procedural fire was removed from the static fire list.
+    // Named replacements keep their particle sprites. Their light follows the measured flame.
+    struct Replacement {
+        std::string name;
+        glm::vec3 position{};
+        double seconds = -1.0; // stopped, 0 persistent, positive remaining time
+    };
+    using Replacements = std::map<std::uint32_t, Replacement>;
+    const Replacements& replacements() const { return replaced_; }
+    void restore(const Replacements& changes);
+    std::vector<assets::ZoneFire> light_sources(const std::vector<assets::ZoneFire>& meshes) const;
     bool update_named_emitter(std::string_view name, const glm::vec3& position, std::int32_t lifetime_ms);
     // The flame clouds as flames: where each stands and how big it burns.
     const std::vector<assets::ZoneFire>& fires() const { return fires_; }
@@ -72,7 +85,8 @@ private:
     std::vector<std::uint8_t> flame_; // per emitter: 1 a flame cloud
     std::vector<assets::ZoneFire> fires_;
     std::vector<std::uint32_t> fire_fixture_keys_;
-    std::unordered_set<std::uint32_t> replaced_;
+    Replacements replaced_;
+    std::map<std::uint32_t, assets::ZoneFire> measured_; // named flames relative to their original node
     std::unique_ptr<render::ParticleRenderer> renderer_;
 };
 

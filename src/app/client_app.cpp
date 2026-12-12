@@ -6,6 +6,7 @@
 #include "app/frame_pace.h"
 #include "app/hud_refresh.h"
 #include "platform/precise_sleep.h"
+#include "render/device_build.h"
 #include "core/build_info.h"
 #include "core/file_writer.h"
 #include "core/frame_sections.h"
@@ -665,7 +666,23 @@ int ClientApp::run() {
             audio_->set_focused(window_.focused());
             audio_->update(now_ms);
         }
-        if (zone_particles_ && (in_world || pre_game)) zone_particles_->update(dt, camera_.position);
+        if (zone_particles_ && (in_world || pre_game)) {
+            fire_lights_dirty_ |= zone_particles_->update(dt, camera_.position);
+            if (fire_lights_dirty_ && zone_ && zone_renderer_) {
+                // Coalesce every change in this frame. Regenerate the suffix so a second flame sharing a
+                // lamp keeps it when its neighbor stops. Authored lights and their indices never change.
+                const auto meshes = assets::placement_fires(*zone_);
+                zone_fires_.clear();
+                for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
+                    render::add_fire_sources(fire, zone_fires_);
+                zone_->lights.resize(authored_lights_);
+                assets::add_fire_lights(*zone_, zone_particles_->light_sources(meshes));
+                point_shadows_.reset();
+                if (!render::build_for_device(vk_, "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
+                    continue;
+                fire_lights_dirty_ = false;
+            }
+        }
         if (switch_particles_ && in_world && conn_) {
             if (hidden_objects_.empty()) {
                 switch_particles_->reconcile(conn_->doors());

@@ -71,6 +71,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 zone_particles_ = std::make_unique<ZoneParticles>(vk_, game_, shader_dir_, *zone_);
             })) return;
         zone_particles_->set_density(environment_particle_density_);
+        if (gpu_reload) zone_particles_->restore(saved_emitters_);
+        saved_emitters_.clear();
         if (!render::build_for_device(vk_, "SwitchParticles", [&] {
                 switch_particles_ = std::make_unique<SwitchParticles>(vk_, game_, shader_dir_);
             })) return;
@@ -102,7 +104,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         {
             auto meshes = assets::placement_fires(*zone_);
             auto fires = assets::merge_fires(meshes, zone_particles_->fires());
-            std::size_t lights = assets::add_fire_lights(*zone_, fires);
+            authored_lights_ = zone_->lights.size();
+            std::size_t lights = assets::add_fire_lights(*zone_, zone_particles_->light_sources(meshes));
+            fire_lights_dirty_ = false;
             zone_fires_.clear();
             for (const auto& fire : fires) render::add_fire_sources(fire, zone_fires_);
             // Without the particle clouds (EnvironmentParticleDensity 0) only the flame meshes burn.
@@ -338,11 +342,7 @@ void ClientApp::update_zone_environment_emitters() {
     bool fires_changed = false;
     for (const auto& emitter : conn_->take_environment_emitters())
         fires_changed |= zone_particles_->update_named_emitter(emitter.name, emitter.position, emitter.lifetime_ms);
-    if (!fires_changed) return;
-    zone_fires_.clear();
-    const auto meshes = assets::placement_fires(*zone_);
-    for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
-        render::add_fire_sources(fire, zone_fires_);
+    fire_lights_dirty_ |= fires_changed;
 }
 
 namespace {
@@ -464,6 +464,8 @@ void ClientApp::unload_zone(bool gpu_reload) {
     ui_host_.zone_exits_zone = 0;
     zone_renderer_.reset();
     flora_renderer_.reset(); // holds the zone's plants
+    if (gpu_reload && zone_particles_) saved_emitters_ = zone_particles_->replacements();
+    if (!gpu_reload) saved_emitters_.clear();
     zone_particles_.reset(); // reads the zone's archives
     if (conn_) conn_->set_door_particles(nullptr);
     switch_particles_.reset();
@@ -974,6 +976,7 @@ void ClientApp::set_particle_density(std::string_view kind, float density) {
     } else if (kind == "actor") {
         if (actor_emitters_) actor_emitters_->set_density(density);
     } else {
+        fire_lights_dirty_ |= (environment_particle_density_ == 0.0f) != (density == 0.0f);
         environment_particle_density_ = density;
         if (zone_particles_) zone_particles_->set_density(density);
         if (switch_particles_) switch_particles_->set_density(density);

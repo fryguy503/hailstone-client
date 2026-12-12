@@ -2397,6 +2397,9 @@ private:
     float flora_reach_ = render::kFloraReach;
     // Hailstone's Grass Density (display.grass_density, percent): how thick the lawn is (FloraRenderer::set_density).
     int grass_density_ = 100;
+    ZoneParticles::Replacements saved_emitters_; // retain timed changes through a device rebuild
+    std::size_t authored_lights_ = 0;
+    bool fire_lights_dirty_ = false;
     std::vector<render::FireSource> zone_fires_;
     std::vector<render::FireSource> zone_mesh_fires_; // the flame meshes' alone (no particle clouds)
     std::vector<render::FireSource> frame_fires_;            // the zone's with the moving ones', when there are any

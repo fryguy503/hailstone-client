@@ -757,6 +757,10 @@ Takish's red crystal torches (`TAKTORCH01`), `YKFLAME01` (black; its fireplace's
 #### Fire: merging and lights
 
 - Flames from the different forms are merged, keeping the bigger where one stands in another's flame.
+- Named environment fixtures keep their sprites on a server update. Their generated light moves with the fixture
+  and ends when it stops emitting. Setting environment particle density to zero leaves mesh fires and authored
+  lights. The client rebuilds the generated lamps together to preserve shared sources, updates the grid once
+  per changed frame and rebinds each frame slot after its fence. Device recovery restores the changes.
 - A flame with no zone light within 30 units gets one of its own, in its hue (EQG zones such as argath have flames and
   no lights).
 - A flame with a non-finite place or size, or over 1000 units wide or tall (a broken zone file), is dropped before the

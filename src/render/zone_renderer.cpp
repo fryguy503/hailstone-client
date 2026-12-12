@@ -1844,36 +1844,61 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     if (std::size_t replaced = assets::texture_overrides().applied() - replaced_before)
         log::info("zone renderer: {} textures replaced from {}", replaced, assets::texture_overrides().folder().string());
 
-    // The light grid: a header (origin, 1 / cell; width, height, light count) and the lights, then the cells and
-    // their light numbers. Each buffer holds at least one element, for a zone without lights.
-    {
-        LightGrid grid = build_light_grid(zone.lights);
-        const std::vector<float> keys =
-            options.light_shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
-        struct Header { glm::vec4 grid; glm::uvec4 dims; };
-        std::vector<std::byte>& lights = prep.lights;
-        lights.resize(sizeof(Header));
-        Header h{glm::vec4(grid.origin, 1.0f / grid.cell, 0.0f),
-                 glm::uvec4(grid.width, grid.height, static_cast<std::uint32_t>(zone.lights.size()), 0u)};
-        std::memcpy(lights.data(), &h, sizeof(h));
-        for (std::size_t i = 0; i < zone.lights.size(); ++i) {
-            const auto& l = zone.lights[i];
-            GpuPointLight g{glm::vec4(l.position, l.radius), glm::vec4(l.color, keys[i])};
-            const auto* b = reinterpret_cast<const std::byte*>(&g);
-            lights.insert(lights.end(), b, b + sizeof(g));
-        }
-        if (grid.cells.empty()) grid.cells.emplace_back(0u, 0u);
-        if (grid.indices.empty()) grid.indices.push_back(0u);
-        auto cells = std::as_bytes(std::span(grid.cells));
-        prep.grid_cells.assign(cells.begin(), cells.end());
-        auto numbers = std::as_bytes(std::span(grid.indices));
-        prep.grid_indices.assign(numbers.begin(), numbers.end());
-        if (grid.width) log::info("zone renderer: {} lights in a {}x{} grid of {:.0f}-unit cells", zone.lights.size(),
-                                  grid.width, grid.height, grid.cell);
-    }
+    prepare_light_grid(prep, zone, options.light_shadow_keys);
     prep.indices = std::move(indices);
     mark("prepared", prep.started);
     return prepared;
+}
+
+void ZoneRenderer::prepare_light_grid(Prepared& prep, const assets::Zone& zone, bool shadow_keys) {
+    // The light grid: a header (origin, 1 / cell; width, height, light count) and the lights, then the cells and
+    // their light numbers. Each buffer holds at least one element, for a zone without lights.
+    LightGrid grid = build_light_grid(zone.lights);
+    const std::vector<float> keys =
+        shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
+    struct Header { glm::vec4 grid; glm::uvec4 dims; };
+    std::vector<std::byte>& lights = prep.lights;
+    lights.resize(sizeof(Header));
+    Header h{glm::vec4(grid.origin, 1.0f / grid.cell, 0.0f),
+             glm::uvec4(grid.width, grid.height, static_cast<std::uint32_t>(zone.lights.size()), 0u)};
+    std::memcpy(lights.data(), &h, sizeof(h));
+    for (std::size_t i = 0; i < zone.lights.size(); ++i) {
+        const auto& l = zone.lights[i];
+        GpuPointLight g{glm::vec4(l.position, l.radius), glm::vec4(l.color, keys[i])};
+        const auto* b = reinterpret_cast<const std::byte*>(&g);
+        lights.insert(lights.end(), b, b + sizeof(g));
+    }
+    if (grid.cells.empty()) grid.cells.emplace_back(0u, 0u);
+    if (grid.indices.empty()) grid.indices.push_back(0u);
+    auto cells = std::as_bytes(std::span(grid.cells));
+    prep.grid_cells.assign(cells.begin(), cells.end());
+    auto numbers = std::as_bytes(std::span(grid.indices));
+    prep.grid_indices.assign(numbers.begin(), numbers.end());
+    if (grid.width) log::info("zone renderer: {} lights in a {}x{} grid of {:.0f}-unit cells", zone.lights.size(),
+                              grid.width, grid.height, grid.cell);
+}
+
+void ZoneRenderer::refresh_light_grid(const assets::Zone& zone) {
+    Prepared data;
+    prepare_light_grid(data, zone, true);
+    std::array<Buffer, 3> next{};
+    try {
+        UploadBatch upload(vk_);
+        next[0] = upload.buffer(data.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        next[1] = upload.buffer(data.grid_cells, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        next[2] = upload.buffer(data.grid_indices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        upload.submit();
+    } catch (...) {
+        for (auto& buffer : next) buffer.destroy(vk_.allocator());
+        throw;
+    }
+    // The old bindings remain valid until every outstanding draw using them completes.
+    vk_.retire([old = light_grid_buffers_, allocator = vk_.allocator()]() mutable {
+        for (auto& buffer : old) buffer.destroy(allocator);
+    });
+    light_grid_buffers_ = next;
+    light_grid_dirty_.fill(true);
+    vk_.check_device("refresh fire lights");
 }
 
 bool multipass_lighting_setting(std::string_view v) {
@@ -2384,6 +2409,22 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
 }
 
 void ZoneRenderer::upload_scene(std::uint32_t frame_slot) {
+    // This slot's fence has completed. Update once before its first draw, never a set still in use.
+    if (light_grid_dirty_[frame_slot]) {
+        std::array<VkDescriptorBufferInfo, 3> buffers{};
+        std::array<VkWriteDescriptorSet, 3> writes{};
+        for (std::uint32_t i = 0; i < writes.size(); ++i) {
+            buffers[i] = {light_grid_buffers_[i].buffer, 0, VK_WHOLE_SIZE};
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = scene_sets_[frame_slot];
+            writes[i].dstBinding = 1 + i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &buffers[i];
+        }
+        vkUpdateDescriptorSets(vk_.device(), 3, writes.data(), 0, nullptr);
+        light_grid_dirty_[frame_slot] = false;
+    }
     std::memcpy(scene_mapped_[frame_slot], &scene_, sizeof(scene_));
     vk_check(vmaFlushAllocation(vk_.allocator(), scene_buffers_[frame_slot].allocation, 0, sizeof(scene_)),
              "flush zone uniforms");
