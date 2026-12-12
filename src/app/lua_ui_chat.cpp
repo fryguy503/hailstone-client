@@ -671,6 +671,7 @@ struct ChatManager {
     std::uint64_t scanned_revision = 0, scanned_serial = 0, scanned_colors = 0, scanned_class_colors = 0,
                   scanned_achievement_catalog = 0;
     std::uint64_t scanned_groups = 0;
+    std::size_t scanned_size = 0;
     std::uint64_t next_gen = 1;                             // ChatWnd::gen's source (never reset)
     ui::UiIni* ini = nullptr;
 
@@ -1143,7 +1144,8 @@ int tell_window(const std::string& peer) {
 // DoTellWindow), made when missing as a tab of the first one. A line keeps its window.
 void sync_lines(ui::ChatView& v, bool before_layout = false) {
     auto& lines = v.lines;
-    if (!lines.pending()) return;
+    if (!lines.pending() && lines.size() <= v.max_lines) return;
+    if (!v.max_lines) return lines.clear();
     const double now = tab_clock();
     while (lines.pending()) {
         auto& l = lines.next();
@@ -1217,7 +1219,8 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     bool fresh = m.scanned != &v || m.scanned_serial != m.serial || m.scanned_colors != state().colors ||
         m.scanned_class_colors != class_colors || m.scanned_achievement_catalog != catalog;
     const bool groups_changed = m.scanned_groups != v.group_revision;
-    if (!fresh && !groups_changed && m.scanned_revision == v.revision && wnd(w_asked).gen) return;
+    if (!fresh && !groups_changed && m.scanned_revision == v.revision &&
+        m.scanned_size == v.lines.size() && wnd(w_asked).gen) return;
     for (auto& c : m.wnd) {
         if (!c.used) continue;
         const auto& rows = v.lines.tab(c.serial);
@@ -1243,6 +1246,7 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     m.scanned_class_colors = class_colors;
     m.scanned_achievement_catalog = catalog; // existing links revalidate after catalog replacement/retirement
     m.scanned_groups = v.group_revision;
+    m.scanned_size = v.lines.size();
 }
 
 // ---------------------------------------------------------------- the menus (CChatWindowManager::InitContextMenu)
@@ -3796,9 +3800,13 @@ void save_chat_history(bool ending) {
     // lines, which keeps it from growing.
     ChatState& s = state();
     UiHost* h = s.host;
-    if (!h || !h->chat || s.history_file.empty() || h->chat->lines.empty()) return;
+    if (!h || !h->chat || s.history_file.empty()) return;
     sync_lines(*h->chat);
     const auto& lines = h->chat->lines;
+    if (lines.empty()) {
+        if (ending) s.history_restored = false;
+        return;
+    }
     std::string out;
     if (ending || s.history_appendable != s.history_file) {
         const std::size_t first = lines.size() > kHistoryLines ? lines.size() - kHistoryLines : 0;

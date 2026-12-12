@@ -2073,6 +2073,40 @@ TEST_CASE("Chat windows: a routed line follows Other Messages while its own chan
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat windows: lowering the history limit trims routed rows and can empty the log during a save") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    {
+        test::ScratchDir scratch("chat_shrinking_history");
+        GameDir game(scratch.path());
+        net::GameConnection conn(game);
+        ui::ChatView view;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &game;
+        host.conn = &conn;
+        host.chat = &view;
+        app::UiApi api(host);
+        api.load_layout({}, scratch.path() / "UI_Test_Server.ini", {});
+        Lua lua(api);
+        view.add(ui::ChatChannel::Say, "old");
+        view.add(ui::ChatChannel::Say, "new");
+        CHECK(lua.run("version, rows = hs.ChatText(1); return #rows") == "2");
+        view.max_lines = 1;
+        CHECK(lua.run(R"(
+local _, rows, reset, count = hs.ChatText(1, version, false, false, true)
+return reset and count == 1 and #rows == 1 and rows[1]:find("new") ~= nil
+)") == "true");
+        view.add(ui::ChatChannel::Say, "pending");
+        REQUIRE(view.lines.pending());
+        view.max_lines = 0;
+        app::save_chat_history(true);
+        CHECK(view.lines.empty());
+        CHECK_FALSE(view.lines.pending());
+        CHECK(lua.run("return #select(2, hs.ChatText(1))") == "0");
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Chat windows: in the world the chat history appends the new lines; a camp writes it whole") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir dir_scratch("chat_history_append_test");
