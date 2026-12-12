@@ -179,7 +179,36 @@ void GameConnection::reset_social_for_zone() {
     social_.follow_id = 0;
     enhanced_follow_.reset();
     if (follow_generation_ != std::numeric_limits<std::uint64_t>::max()) ++follow_generation_;
+    // EQEmu CompleteConnect sends the current roster, then a lock only if locked.
+    // A player removed during the handoff may receive no raid packets at all.
+    raid_replay_ = {};
+    if (zoning_ && raid_.active) {
+        raid_replay_ = {raid_.id, leadership_.raid_assist_names, leadership_.raid_marker_names,
+                        leadership_.raid_assist_slots_known};
+    }
+    leadership_.raid_assist_names = {};
+    leadership_.raid_marker_names = {};
+    leadership_.raid_assist_slots_known = {};
+    raid_.clear();
     raid_.inviter.clear();
+}
+
+void GameConnection::restore_raid_delegate(std::string_view name) {
+    // The new zone's explicit assignments always win over the last zone's hints.
+    auto& l = leadership_;
+    for (std::size_t i = 0; i < raid_replay_.assists.size(); ++i) {
+        if (!name.empty() && iequals(raid_replay_.assists[i], name)) {
+            if (!l.raid_assists[i] && l.raid_assist_names[i].empty()) {
+                l.raid_assist_names[i] = name;
+                l.raid_assist_slots_known[i] = raid_replay_.known[i];
+            }
+            raid_replay_.assists[i].clear();
+        }
+        if (!name.empty() && iequals(raid_replay_.markers[i], name)) {
+            if (!l.raid_markers[i] && l.raid_marker_names[i].empty()) l.raid_marker_names[i] = name;
+            raid_replay_.markers[i].clear();
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the interpreter
@@ -2434,6 +2463,7 @@ void GameConnection::raid_invite(const std::string& args) {
     g.action = raid_.active ? kRaidAddMember : kRaidInvite;
     g.player_name = who;
     g.leader_name = character_;
+    if (!raid_.active) raid_replay_ = {}; // forming a new raid, even if both servers use ID zero
     send_zone(encode(g));
     system(5064, {who});
 }
@@ -2466,6 +2496,7 @@ void GameConnection::answer_raid_invite(bool accept) {
     g.player_name = raid_.inviter;
     g.leader_name = character_;
     if (accept) {
+        raid_replay_ = {};
         system(5079, {raid_.inviter});
         g.action = kRaidAccept;
     } else {
@@ -3196,6 +3227,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                 m.class_ = u->class_;
                 m.level = u->level;
                 m.group_leader = u->group_leader != 0;
+                restore_raid_delegate(m.name);
                 // EQEmu moves a member between groups with a remove/add pair, retaining its raid delegates.
                 m.main_assist = std::any_of(leadership_.raid_assist_names.begin(), leadership_.raid_assist_names.end(),
                                            [&](const std::string& name) { return iequals(name, m.name); });
@@ -3216,6 +3248,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                 reset_raid_leadership();
                 break;
             case kRaidCreate:
+                if (raid_replay_.id && g.raid_id && raid_replay_.id != g.raid_id) raid_replay_ = {};
                 ++raid_.generation;
                 raid_.active = true;
                 raid_.leader = g.leader_name.empty() ? g.player_name : g.leader_name;
@@ -3260,6 +3293,8 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                 set_raid_ability_ranks(u->leadership);
                 break;
             case kRaidSetLeader: {
+                // EQEmu's SendMakeLeaderPacketTo follows SendBulkRaid on zone entry.
+                raid_replay_ = {};
                 // CRaid_HandleSetLeader @0x47e850: CRaid::ChangeLeadership, the raid leader's ranks, then "You are now
                 // the leader of the raid." (5069) or "%1 is now the leader of your raid." (5070), colour 0x111, every
                 // time (EQEmu sends it at every zone-in).

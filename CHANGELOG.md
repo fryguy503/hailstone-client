@@ -11,6 +11,7 @@
 - A failed login after camping preserves the previous character's chat history. Chat handles larger bursts and tells you how many messages it had to skip.
 - Gamepad interface: the quest journal marks each tracked task's row, as Modern's does.
 - Fixed a client exit when the graphics device resets during a zone load or while the renderer is being rebuilt. The client retries the interrupted scene within the existing recovery limit.
+- Zoning now refreshes raid membership and the raid lock, so freed slots can receive invitations immediately.
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
 - Hero's Forge armour styles sharing a base mesh use less memory. Changing zones releases unused EQG character models and armour parts.
 - Gamepad interface: LB on a Potion Belt slot puts its item on a hot button or a cross hotbar slot.
