@@ -132,6 +132,45 @@ glm::vec3 front(const Mesh& m, std::size_t i) {
 
 } // namespace
 
+TEST_CASE("visual floor and patch queries interpolate packed EQG heights but movement keeps the file heights") {
+    Zone zone;
+    auto& tile = zone.terrain.emplace_back();
+    Mesh unused;
+    // Enough triangles for both fine indices on the movement mesh. The first square crosses Z zero.
+    heightfield(tile, unused, 12, 1.0f, [](float x, float) { return 0.5f * x - 0.22f; }, 12);
+    tile.heightmap_terrain = true;
+    const auto movement = game::CollisionMesh::build(zone);
+    const auto visual = game::CollisionMesh::build_visual(zone);
+    CHECK(std::isfinite(movement.triangle_light(0)));
+    CHECK(std::isnan(visual.triangle_light(0)));
+    for (float x : {0.25f, 0.75f}) {
+        const glm::vec3 at(x, 0.4f, 2.0f);
+        const auto floor = movement.floor_below(at, 0);
+        const auto drawn = visual.visual_surface_below(at);
+        const auto coarse = visual.ground_below(at);
+        REQUIRE(floor);
+        REQUIRE(drawn);
+        REQUIRE(coarse);
+        CHECK(*floor == doctest::Approx(0.5f * x - 0.22f));
+        CHECK(*drawn == doctest::Approx(0.375f * x - 0.125f));
+        CHECK(*coarse == doctest::Approx(*drawn));
+    }
+    std::uint32_t budget = 4096;
+    int seen = 0;
+    const auto check = [&](const game::CollisionTriangle& t) {
+        for (const auto& p : {t.v0, t.v1, t.v2})
+            CHECK(p.z == (p.x == 0.0f ? -0.125f : 0.25f));
+        ++seen;
+        return true;
+    };
+    REQUIRE(visual.visual_surfaces({0.1f, 0.1f}, {0.9f, 0.9f}, check, budget));
+    CHECK(seen == 2);
+    tile.heightmap_terrain = false;
+    const auto plain = game::CollisionMesh::build_visual(zone).visual_surface_below({0.25f, 0.4f, 2.0f});
+    REQUIRE(plain);
+    CHECK(*plain == doctest::Approx(-0.095f));
+}
+
 TEST_CASE("world geometry visual mesh matches default smoothed drawing while movement keeps original ground") {
     auto zone=hill_zone();
     const auto physics=game::CollisionMesh::build(zone);

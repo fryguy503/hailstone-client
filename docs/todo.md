@@ -533,6 +533,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 - [x] Fog and haze: eased between places, the sky's colour, a storm band, lightning (e069ae2). The original's area fog has no data in either install.
 - [x] Weather transitions over tens of seconds (e069ae2).
+- [x] Visual floor and patch queries use the EQG heightmap renderer's packed heights. The visual index builds alongside zone upload.
 - [x] **Sky: a tilted sun path, ozone, ambient from the sky model, a colour grade** (09624d4). Rough: dense forest shade, red dusk haze in lopingplains/commons, everfrost flat, befallen blue.
 - [x] **Volumetric clouds over the atmosphere** (`display.volumetric_clouds`). Marched at half size, a quarter a frame; the weather's storm closes them over. Seen live 2026-11-18.
   - Open: cloud shadows on the ground, god rays through the clouds, the cost on an integrated GPU.

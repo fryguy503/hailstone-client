@@ -17,12 +17,19 @@
 //   rest of the zone without cracks. The curve's offset from the flat triangle is held within `max_offset`, so feet
 //   and the server's spawn heights (measured on the flat ground) stay where they meet the drawn ground.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 #include "assets/zone.h"
 
 namespace hailstone::assets {
+
+// EQG heightmap tiles pack each vertex height in eighths before interpolation (TerrainTileChunk_BuildVertices).
+// Movement keeps the file's heights. Drawing and queries on the drawn scene share the packed heights.
+inline float drawn_height(const Mesh& mesh, float z) {
+    return mesh.heightmap_terrain ? std::trunc(z * 8.0f) / 8.0f : z;
+}
 
 struct GroundRefineOptions {
     float crease_degrees = 45.0f;    // faces more than this apart do not share a normal

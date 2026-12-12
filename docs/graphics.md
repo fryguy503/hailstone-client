@@ -296,8 +296,10 @@ inline.
 - **Other spawns' movement** (`game::WorldState::smooth`): vehicles' riders step first on the main thread, then every
   other spawn on the workers, each wholly on one thread, so the result does not depend on which. Probes only read the
   zone and its doors.
-- **Zone load** (`ClientApp::load_zone`): the collision mesh, moving parts, ladders and ambient probe build as
-  background tasks while the main thread makes the GPU objects.
+- **Zone load** (`ClientApp::load_zone`) builds the movement mesh, visual mesh, moving parts, ladders and ambient
+  probe as background tasks while the main thread makes the GPU objects. The visual mesh uses the same refined
+  terrain and replacements as the renderer. It omits the movement ground index and ambient light samples. The
+  client waits for both meshes and the upload before publishing the scene.
 
 ### Temporal upscaling
 

@@ -19,6 +19,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/ground_refine.h"
 #include "assets/mesh_tangents.h"
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
@@ -565,8 +566,7 @@ std::vector<std::vector<std::uint8_t>> classic_liquid_triangles(const assets::Zo
             const std::uint32_t v = mesh.indices[first + static_cast<std::uint32_t>(k)];
             if (v >= mesh.vertices.size()) return false;
             p[k] = mesh.vertices[v].position;
-            // Heightmap vertices carry z as trunc(height * 8) in a short (as prepare draws them).
-            if (mesh.heightmap_terrain) p[k].z = std::trunc(p[k].z * 8.0f) / 8.0f;
+            p[k].z = assets::drawn_height(mesh, p[k].z);
         }
         return true;
     };
@@ -783,8 +783,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             const auto& v = mesh.vertices[i];
             GpuVertex g;
             g.position = glm::vec3(transform * glm::vec4(v.position, 1.0f));
-            // Heightmap vertices carry z as trunc(height * 8) in a short.
-            if (mesh.heightmap_terrain) g.position.z = std::trunc(g.position.z * 8.0f) / 8.0f;
+            g.position.z = assets::drawn_height(mesh, g.position.z);
             glm::vec3 n = normal_matrix * v.normal;
             g.normal = glm::dot(n, n) > 0.0f ? glm::normalize(n) : glm::vec3(0, 0, 1);
             g.uv = v.uv;

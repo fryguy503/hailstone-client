@@ -42,6 +42,7 @@ public:
     static CollisionMesh build(const assets::Zone& zone);
     // Effects only: the renderer's refined terrain/replacement objects when selected by the loaded zone. Keeps
     // upward opaque/masked drawn surfaces and excludes moving parts, which AnimatedObjects poses separately.
+    // Movement's ambient light samples are absent (triangle_light returns NaN).
     static CollisionMesh build_visual(const assets::Zone& zone);
     // From triangles (tests and tools).
     static CollisionMesh from_triangles(std::vector<CollisionTriangle> triangles);
@@ -151,7 +152,7 @@ private:
         if (local >= static_cast<double>(kGroundDivisions)) return kGroundDivisions - 1;
         return static_cast<std::size_t>(local);
     }
-    void index();
+    void index(bool visual_only = false);
     // fn(triangle) for every triangle listed in the grid cell under (p.x, p.y), then the huge ones.
     template <class Fn>
     void for_each_at(const glm::vec3& p, Fn&& fn) const;
@@ -181,7 +182,7 @@ private:
     }
 
     std::vector<CollisionTriangle> triangles_;
-    std::vector<float> light_; // per triangle (triangle_light); empty from from_triangles
+    std::vector<float> light_; // per triangle (triangle_light); empty for build_visual and from_triangles
     std::unordered_map<std::int64_t, std::vector<std::uint32_t>> cells_;
     // Immutable finer candidate lists only for dense cells, used by ground_below. Movement and other probes keep
     // their original coarse lists; only visible, upward-facing probe surfaces enter these 4-unit subdivisions.

@@ -118,7 +118,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         // it too, and are waited for where they are used. Nothing changes the zone until then. On an exception the
         // tasks' handles wait in their destructors, before the zone is unloaded.
         const assets::Zone& built_from = *zone_;
-        std::optional<game::CollisionMesh> built_collision;
+        std::optional<game::CollisionMesh> built_collision, built_visual;
         std::optional<game::AnimatedObjects> built_animated;
         std::vector<game::ZoneLadder> built_ladders;
         std::optional<render::AmbientProbe> built_probe;
@@ -127,9 +127,11 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             work();
             return core::WorkerPool::Task{};
         };
-        core::WorkerPool::Task collision_task, animated_task, ladders_task, probe_task;
+        core::WorkerPool::Task collision_task, visual_task, animated_task, ladders_task, probe_task;
         if (!tested_collision)
             collision_task = start([&] { built_collision = game::CollisionMesh::build(built_from); });
+        // Terrain refinement and replacement selection are final. Both builders read the same immutable mesh.
+        visual_task = start([&] { built_visual = game::CollisionMesh::build_visual(built_from); });
         animated_task = start([&] { built_animated = game::AnimatedObjects::build(built_from); });
         ladders_task = start([&] { built_ladders = game::zone_ladders(built_from); });
         probe_task = start([&] { built_probe.emplace(built_from); });
@@ -171,9 +173,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         if (actor_glows_) actor_glows_->clear();
         collision_task.wait();
         collision_ = tested_collision ? std::move(*tested_collision) : std::move(*built_collision);
-        // Built only after the renderer selected/uploaded this zone's refined terrain and replacement objects.
-        // World scene availability is not published until this finishes; an upload/build failure retires it all.
-        world_visual_collision_ = game::CollisionMesh::build_visual(*zone_);
+        // Publish the visual mesh only once the GPU construction and both collision jobs have succeeded.
+        visual_task.wait();
+        world_visual_collision_ = std::move(*built_visual);
         if (++world_collision_revision_ == 0) ++world_collision_revision_;
         animated_task.wait();
         animated_objects_ = std::move(*built_animated);

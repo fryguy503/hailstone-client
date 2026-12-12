@@ -3477,6 +3477,7 @@ bounded ceiling for choosing a floor layer).
 - Included: terrain, static and passable props, current animated scenery, doors, placed objects.
 - Excluded: invisible collision, undersides, transparent surfaces, creatures, dropped items, ghosts, missiles.
 - Masked triangles use their geometric footprint; texture alpha is not sampled.
+- EQG heightmap floors and surface patches interpolate the drawn vertex heights, truncated toward zero to eighths of a unit.
 - These surfaces do not change movement collision.
 
 #### Surface patches
