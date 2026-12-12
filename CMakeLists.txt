@@ -245,6 +245,7 @@ add_library(hailstone_engine STATIC
   src/net/game_connection_path.cpp
   src/net/game_connection_guild_bank.cpp
   src/net/game_connection_real_estate.cpp
+  src/net/game_connection_housing.cpp
   src/net/ability_packets.cpp
   src/net/game_connection_doors.cpp
   src/net/game_connection_death.cpp
@@ -607,6 +608,7 @@ add_library(hailstone_engine STATIC
   src/game/guild_notes.cpp
   src/game/guild_ranks.cpp
   src/game/real_estate.cpp
+  src/game/housing_layout.cpp
   src/game/placement.cpp
   src/game/text_overlay.cpp
   src/game/tasks.cpp

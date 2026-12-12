@@ -460,3 +460,71 @@ TEST_CASE("real estate: upkeep time left") {
     r.upkeep_set = 4;
     CHECK(game::re_upkeep_days(m, r) == -1.0);
 }
+
+TEST_CASE("housing layouts: a saved layout and its undo match only the original instances and scope") {
+    game::HousingLayouts layouts;
+    auto& saved = layouts.named["Study"];
+    saved.scope = {2, 3, 30};
+    saved.poses = {{9, 91, "0000000000000091"}, {10, 92, "0000000000000092"}};
+    auto current = saved;
+    current.poses[0].position.x = 5;
+    current.poses[1].heading = 16;
+    const auto plan = layouts.plan("Study", current);
+    CHECK(plan.before == current);
+    CHECK(plan.after == saved);
+    layouts.undo = plan;
+    const auto file = layouts.serialize();
+    const auto loaded = game::HousingLayouts::parse(file);
+    REQUIRE(loaded);
+    CHECK(loaded->named == layouts.named);
+    CHECK(loaded->undo == layouts.undo);
+
+    auto partial = current;
+    partial.poses[0] = saved.poses[0]; // first move completed
+    partial.poses[1].heading = 32;     // another player moved the second object
+    const auto undo = loaded->plan("", partial);
+    REQUIRE(undo.after.poses.size() == 1);
+    CHECK(undo.after.poses[0] == current.poses[0]);
+    CHECK(undo.skipped == 1);
+
+    current.poses[0].serial = "0000000000000093";
+    current.poses[1].kind = 77;
+    CHECK(loaded->plan("Study", current).after.poses.empty());
+    current = plan.before;
+    current.scope.estate = 4;
+    CHECK(loaded->plan("Study", current).after.poses.empty());
+    CHECK_FALSE(game::HousingLayouts::valid_name("../Study"));
+    CHECK_FALSE(game::HousingLayouts::valid_name(""));
+    CHECK_FALSE(game::HousingLayouts::parse(file + "extra"));
+    for (std::size_t n = 0; n < file.size(); ++n)
+        CHECK_FALSE(game::HousingLayouts::parse(std::string_view(file).substr(0, n)));
+    saved.poses[0].scale = std::numeric_limits<float>::infinity();
+    CHECK_FALSE(game::HousingLayouts::parse(layouts.serialize()));
+}
+
+TEST_CASE("housing layouts: a reused plot ID, transfer or step outside the area cannot inherit a restore") {
+    auto manager = town();
+    auto plot = *manager.record(2);
+    plot.owner = "Owner";
+    manager.add_record(plot);
+    manager.set_areas({box(7, {100, 100, 0}, {86, 86, 350})});
+    const glm::vec3 here{100, 100, 0};
+    manager.process(1000, true, here);
+    const auto saved = game::housing_scope(manager, here, 2, 7, "Owner", {});
+    REQUIRE(saved);
+    CHECK_FALSE(game::housing_scope(manager, {}, 2, 7, "Owner", {})); // before the next occupancy tick
+    CHECK_FALSE(game::housing_scope(manager, here, 2, 7, "Visitor", {}));
+    CHECK(game::housing_scope(manager, here, 2, 8, "Owner", {}) != saved);
+    plot.address = "New address";
+    manager.add_record(plot);
+    CHECK(game::housing_scope(manager, here, 2, 7, "Owner", {}) != saved);
+    plot.address.clear();
+    plot.owner = "Another";
+    manager.add_record(plot);
+    ReAccess access;
+    access.members.push_back({"Owner", 3}); // friend with Move Item
+    manager.set_access(2, access);
+    auto transferred = game::housing_scope(manager, here, 2, 7, "Owner", {});
+    REQUIRE(transferred);
+    CHECK(transferred != saved);
+}

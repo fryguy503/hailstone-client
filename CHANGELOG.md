@@ -21,6 +21,7 @@
 - Gamepad interface: the map's World button opens the atlas, as the Modern map's World view: a stick pans, LB / RB zoom, A opens the region under the cross or offers a zone's map and the route to it, and Find a zone finds one by name on the on-screen keys.
 - Windows add-ons now keep large WebSocket uploads intact when a service sends a ping and allow the service to acknowledge a close.
 - **Options > Addons** groups settings by add-on and the sections its author supplies in both UI packs. Existing settings appear under **General**.
+- On servers with housing, the Items window in both interfaces can save named layouts of movable objects, restore matching placements one at a time, and undo the last restore.
 - Modern Options has a category sidebar and searches editable settings across the entire window, including key bindings, chat filters, colours and add-on options. Graphics presets and frame-rate controls are up front. Use **Undo Preset** to reverse a preset change or open **Advanced rendering** to adjust individual settings.
 
 ## 0.7.6-beta (2026-12-11)

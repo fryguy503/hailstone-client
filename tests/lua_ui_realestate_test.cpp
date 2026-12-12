@@ -2,7 +2,9 @@
 // plot search windows show from the server's records and what their buttons send, against the mock server.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,6 +15,7 @@
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
 #include "manual_clock.h"
+#include "scratch_dir.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/real_estate_packets.h"
@@ -816,4 +819,229 @@ TEST_CASE("real estate items: Store All and Pack ask the original's questions an
         CHECK(r.le<std::uint8_t>() == 0);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("housing layouts: Items saves, restores and undoes placements through the loopback server") {
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ScratchDir scratch("housing_layouts");
+    ManualClock clock;
+    auto options = clocked(clock);
+    options.servers_dir = scratch.path();
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto& server = rig.server;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &c;
+    app::UiApi api(host);
+    ReCatalog catalog;
+    catalog.definitions = {def(20, ReType::Plot)};
+    auto plot = rec(2, game::kReNone, 20);
+    plot.owner = c.character_name();
+    server.zone.send_reliable(encode(catalog));
+    server.zone.send_reliable(encode_re_record(kOpReSetCurrent, plot));
+    std::vector<ReItemRow> rows;
+    std::vector<RePlacedItem> original;
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        ReItemRow row;
+        row.re = 2;
+        row.item_id = 9 + i;
+        row.placed = true;
+        row.item = make_item(100 + i, i == 0 ? "Chair" : "Table", 23);
+        row.item.placeable = 8;
+        rows.push_back(row);
+        RePlacedItem obj;
+        obj.re = 2;
+        obj.item_id = row.item_id;
+        obj.tag = "decor";
+        obj.key = row.item.serial;
+        obj.server_pos = {50 + 10.0f * static_cast<float>(i), 30, 2};
+        original.push_back(obj);
+    }
+    server.zone.send_reliable(encode(kOpReItemSummary, ReItemList{2, "Yard", rows}));
+    for (const auto& item : original) server.zone.send_reliable(encode(item));
+    REQUIRE(rig.until([&] { return c.housing_scope().has_value() && c.real_estate().placed_items().size() == 2; }));
+    api.show("RealEstateItemsWnd", true);
+    REQUIRE(rig.until([&] { return c.housing_layouts() != nullptr; }));
+    auto choose = [&](const std::string& label) {
+        REQUIRE(api.click_child("RealEstateItemsWnd", "LayoutsButton"));
+        REQUIRE_FALSE(host.menus.empty());
+        const auto& menu = host.menus.front().rows;
+        const auto row = std::find_if(menu.begin(), menu.end(), [&](const auto& r) { return r.text == label; });
+        CAPTURE(label);
+        REQUIRE(row != menu.end());
+        REQUIRE(row->enabled);
+        REQUIRE(row->act);
+        auto click = row->act;
+        host.menus.clear();
+        click();
+    };
+    auto answer = [&](bool yes) {
+        REQUIRE(host.confirm);
+        auto respond = host.confirm->done;
+        host.confirm.reset();
+        respond(yes);
+    };
+    auto sent = [&](std::uint16_t op) {
+        return std::count_if(server.zone_log.begin(), server.zone_log.end(), [op](const auto& p) { return p.opcode == op; });
+    };
+    choose("Save layout here...");
+    REQUIRE(host.text_entry);
+    auto save = host.text_entry->done;
+    host.text_entry.reset();
+    save("Study");
+    REQUIRE(rig.until([&] { return !c.housing_busy(); }));
+    REQUIRE(c.housing_layouts()->named.contains("Study"));
+    REQUIRE(c.housing_layouts()->named.at("Study").poses.size() == 2);
+    CHECK(std::filesystem::exists(c.own_files().housing_layouts()));
+
+    auto moved = original;
+    for (auto& obj : moved) {
+        obj.server_pos.y += 10;
+        obj.heading = 64;
+        server.zone.send_reliable(encode(obj));
+    }
+    REQUIRE(rig.until([&] { return c.plan_housing_restore("Study").after.poses.size() == 2; }));
+    choose("Restore Study");
+    answer(false);
+    CHECK_FALSE(c.restoring_layout());
+    choose("Restore Study");
+    REQUIRE(host.confirm);
+    CHECK(host.confirm->text.find("Move 2") != std::string::npos);
+
+    { // The estate changed before Yes.
+        auto replacement = moved.front();
+        replacement.key = "0000000000000055";
+        c.receive_zone_packet_for_test(encode(replacement));
+        answer(true);
+        CHECK_FALSE(c.restoring_layout());
+        CHECK_FALSE(c.housing_layouts()->undo);
+        c.receive_zone_packet_for_test(encode(moved.front()));
+        choose("Restore Study");
+    }
+
+    answer(true);
+    REQUIRE(c.restoring_layout());
+    REQUIRE(rig.until([&] { return sent(kOpRePlace) == 1; }));
+    REQUIRE(c.housing_layouts()->undo);
+    auto preview = [&](const RePlacedItem& from, const RePlacedItem& target, std::uint32_t code = 0) {
+        const auto* packet = last_sent(server.zone_log, kOpRePlace);
+        REQUIRE(packet);
+        const auto request = decode_re_place_request(*packet);
+        REQUIRE(request);
+        CHECK(request->key == from.key);
+        CHECK(request->re == from.re);
+        CHECK(request->item == from.item_id);
+        RePlaceReply reply;
+        reply.item = from;
+        reply.b1 = 1;
+        reply.codes.emplace_back(2, code);
+        server.zone.send_reliable(encode(reply));
+        REQUIRE(rig.until([&] { return c.placement().active() || !c.restoring_layout(); }));
+        REQUIRE(c.placement().active());
+        CHECK(c.placement().ghost().server_pos == target.server_pos);
+        CHECK(c.placement().ghost().heading == target.heading);
+    };
+    auto result = [&](std::int32_t status) {
+        ByteWriter w;
+        w.le(status);
+        server.zone.send_reliable(AppPacket(kOpReResult, w.take()));
+    };
+    auto validate = [&](const glm::vec3& feet = glm::vec3(0)) {
+        c.validate_housing_restore(glm::vec3(-1), glm::vec3(1), feet);
+    };
+
+    SUBCASE("closing Items before the reply cannot leave a late preview") {
+        api.show("RealEstateItemsWnd", false);
+        RePlaceReply late;
+        late.item = moved[0];
+        c.receive_zone_packet_for_test(encode(late));
+        CHECK_FALSE(c.restoring_layout());
+        CHECK_FALSE(c.placement().active());
+        CHECK(sent(kOpRePlaceConfirm) == 0);
+    }
+    SUBCASE("closing Items stops before confirmation") {
+        preview(moved[0], original[0]);
+        api.show("RealEstateItemsWnd", false);
+        CHECK_FALSE(c.restoring_layout());
+        CHECK_FALSE(c.placement().active());
+        CHECK(sent(kOpRePlaceConfirm) == 0);
+    }
+    SUBCASE("server rejection stops before the second object") {
+        result(1);
+        REQUIRE(rig.until([&] { return !c.restoring_layout(); }));
+        CHECK(sent(kOpRePlace) == 1);
+    }
+    SUBCASE("timeout stops instead of completing the item") {
+        clock.hold();
+        clock.advance(std::chrono::milliseconds(5001));
+        rig.step();
+        CHECK_FALSE(c.restoring_layout());
+        CHECK(sent(kOpRePlace) == 1);
+    }
+    SUBCASE("the area rejects the saved position") {
+        preview(moved[0], original[0], 1);
+        validate();
+        CHECK_FALSE(c.restoring_layout());
+        CHECK(sent(kOpRePlaceConfirm) == 0);
+    }
+    SUBCASE("a player blocks the saved position") {
+        preview(moved[0], original[0]);
+        validate(original[0].server_pos);
+        CHECK_FALSE(c.restoring_layout());
+        CHECK(sent(kOpRePlaceConfirm) == 0);
+    }
+    SUBCASE("restore waits for both replies in either order and Undo survives a login") {
+        auto move = [&](const RePlacedItem& from, const RePlacedItem& target, int number) {
+            REQUIRE(rig.until([&] { return sent(kOpRePlace) == number; }));
+            preview(from, target);
+            validate();
+            REQUIRE(rig.until([&] { return sent(kOpRePlaceConfirm) == number; }));
+            const auto confirm = decode_re_place_confirm(*last_sent(server.zone_log, kOpRePlaceConfirm));
+            REQUIRE(confirm);
+            CHECK(confirm->key == target.key);
+            CHECK(confirm->pos == target.server_pos);
+            CHECK(confirm->heading == target.heading);
+            if (number % 2) {
+                result(0);
+                REQUIRE(rig.until([&] { return !c.real_estate().pending(); }));
+                CHECK(sent(kOpRePlace) == number);
+                CHECK(c.restoring_layout());
+                server.zone.send_reliable(encode(target));
+            } else {
+                server.zone.send_reliable(encode(target));
+                REQUIRE(rig.until([&] {
+                    const auto* placed = c.real_estate().placed(target.re, target.item_id);
+                    return placed && placed->server_pos == target.server_pos;
+                }));
+                CHECK(c.restoring_layout());
+                CHECK(sent(kOpRePlace) == number);
+                result(0);
+            }
+        };
+        move(moved[0], original[0], 1);
+        move(moved[1], original[1], 2);
+        REQUIRE(rig.until([&] { return !c.restoring_layout(); }));
+        CHECK(c.plan_housing_restore("Study").after.poses.empty());
+        REQUIRE(c.plan_housing_restore("").after.poses.size() == 2);
+
+        Rig again(MockConfig::standard(), options);
+        REQUIRE(again.to_zone());
+        again.server.zone.send_reliable(encode(catalog));
+        again.server.zone.send_reliable(encode_re_record(kOpReSetCurrent, plot));
+        REQUIRE(again.until([&] { return again.conn.housing_scope().has_value(); }));
+        again.conn.set_real_estate_window(GameConnection::ReWindow::Items, true);
+        REQUIRE(again.until([&] { return again.conn.housing_layouts() != nullptr; }));
+        CHECK(again.conn.housing_layouts()->undo == c.housing_layouts()->undo);
+        CHECK(again.conn.housing_layouts()->named == c.housing_layouts()->named);
+
+        choose("Undo last restore");
+        answer(true);
+        move(original[0], moved[0], 3);
+        move(original[1], moved[1], 4);
+        REQUIRE(rig.until([&] { return !c.restoring_layout(); }));
+        CHECK(c.plan_housing_restore("").after.poses.empty());
+    }
 }

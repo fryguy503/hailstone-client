@@ -219,6 +219,22 @@ void Placement::reset_scale() {
     ghost_.scale = as_float(ghost_.tail[2]);
 }
 
+bool Placement::apply_saved_pose(const HousingPose& pose) {
+    if (!active_ || ghost_.key != pose.serial || ghost_.item_id != pose.item || ghost_.wall_only ||
+        !set_mode(static_cast<int>(PlaceMode::Free))) return false;
+    if (pose.scale != ghost_.scale) {
+        const float lo = as_float(ghost_.tail[0]), hi = as_float(ghost_.tail[1]);
+        if (!(lo > 0 && lo <= pose.scale && pose.scale <= hi)) return false;
+    }
+    ghost_.heading = pose.heading;
+    ghost_.pitch = pose.pitch;
+    ghost_.roll = pose.roll;
+    ghost_.scale = pose.scale;
+    ghost_.server_pos = pose.position;
+    code_ = 1; // require the normal area and player checks with the actual model before confirming
+    return true;
+}
+
 void Placement::move_to(const glm::vec3& world) {
     if (active_) ghost_.server_pos = world;
 }

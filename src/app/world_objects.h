@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -180,7 +181,7 @@ public:
     };
     std::optional<PlacedBounds> placed_bounds(std::uint32_t re, std::uint32_t item) const;
     // The placement ghost's model's local bounds (from its tag), none without a model.
-    std::optional<PlacedBounds> ghost_bounds() const;
+    std::optional<PlacedBounds> ghost_bounds(std::string_view tag = {}) const;
     std::size_t placed_count() const { return placed_.size(); }
 
     std::size_t door_count() const { return doors_.size(); }

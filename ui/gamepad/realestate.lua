@@ -133,7 +133,8 @@ local ITEM_FILTERS = {
   { "ShowOwned", "Mine" }, { "ShowUnowned", "Other owners" },
 }
 local FILTER_STYLE = { on = "Shown", off = "Hidden" }
-local HOUSING_LINKS = { { "TrophiesButton", "Trophies", always = true }, { "HelpButton", "Help", always = true } }
+local HOUSING_LINKS = { { "LayoutsButton", "Layouts", always = true },
+  { "TrophiesButton", "Trophies", always = true }, { "HelpButton", "Help", always = true } }
 local itemRowStyle = {}
 local ITEM_LIST = {
   rowH = 60, empty = "No matching items.", draw = function(r, x0, y0, x1, y1)

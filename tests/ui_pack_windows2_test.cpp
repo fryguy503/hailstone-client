@@ -3130,3 +3130,68 @@ TEST_CASE("UI packs: each claims the achievement and reward windows while they a
     }
 }
 
+
+TEST_CASE("housing layouts: both Items windows draw with a bounded warmed Lua allocation") {
+    namespace sections = core::frame_sections;
+    const auto* reference = std::getenv("HAILSTONE_HOUSING_BASELINE");
+    const auto source = reference ? fs::path(reference) : fs::path(__FILE__).parent_path().parent_path() / "ui";
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("housing_ui");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(source / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_RendererHasTextures;
+        auto options = test::quick_options();
+        options.servers_dir = dir;
+        test::Rig rig(test::MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        Session s(dir, pack);
+        s.host.conn = &rig.conn;
+        net::ReRecord plot;
+        plot.id = 2;
+        plot.definition = 20;
+        plot.name = "Test garden";
+        plot.owner = rig.conn.character_name();
+        net::ReCatalog catalog;
+        auto& def = catalog.definitions.emplace_back();
+        def.id = 20;
+        def.type = net::ReType::Plot;
+        rig.conn.receive_zone_packet_for_test(net::encode(catalog));
+        rig.conn.receive_zone_packet_for_test(net::encode_re_record(net::kOpReSetCurrent, plot));
+        net::ReItemRow item;
+        item.re = 2;
+        item.item_id = 9;
+        item.item = test::make_item(101, "Chair", 23);
+        item.placed = true;
+        rig.conn.receive_zone_packet_for_test(net::encode(net::kOpReItemSummary, net::ReItemList{2, "Yard", {item}}));
+        REQUIRE(rig.until([&] { return rig.conn.housing_scope().has_value(); }));
+        s.lua.set_entry_scripts({"realestate.lua"});
+        s.api.show("RealEstateItemsWnd", true);
+        REQUIRE(rig.until([&] { return rig.conn.housing_layouts() != nullptr; }));
+        s.frames(30);
+        sections::take();
+        sections::take_bytes();
+        constexpr int frames = 120;
+        s.frames(frames);
+        const auto times = sections::take();
+        const auto bytes = sections::take_bytes();
+        auto items = [](const auto& row) { return std::string_view(row.first) == "Lua window Real Estate Items"; };
+        const auto time = std::ranges::find_if(times, items);
+        const auto allocated = std::ranges::find_if(bytes, items);
+        REQUIRE(time != times.end());
+        REQUIRE(allocated != bytes.end());
+        REQUIRE(s.lua.load_status().errors.empty());
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        CHECK(rig.conn.real_estate_ui().items_open);
+        CHECK(allocated->second < 8192u * frames);
+        if (reference || std::getenv("HAILSTONE_HOUSING_BENCH"))
+            std::printf("HOUSING_ITEMS,%s,KB/frame=%.6f,ms/frame=%.6f\n", pack,
+                        static_cast<double>(allocated->second) / (1024.0 * frames),
+                        static_cast<double>(time->second) / frames);
+    }
+}

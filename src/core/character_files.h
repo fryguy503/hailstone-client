@@ -65,6 +65,7 @@ struct CharacterFiles {
     std::filesystem::path imgui_ini() const { return file("hailstone-windows.ini"); }
     std::filesystem::path kept_items() const { return file("kept_items.txt"); } // Hailstone: the Keep marks
     std::filesystem::path sell_items() const { return file("sell_items.txt"); } // Hailstone: the Sell marks
+    std::filesystem::path housing_layouts() const { return file("housing.dat"); }
     std::filesystem::path bank_snapshot() const { return file("bank.dat"); } // Hailstone: the bank as last seen
     // Hailstone: the character's client settings, over hailstone.ini (core/config.h Config::attach_character)
     std::filesystem::path settings() const { return file("hailstone.ini"); }

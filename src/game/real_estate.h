@@ -6,10 +6,12 @@
 // the areas, the placed objects, and which estate the player stands in (occupancy). No network and no windows here:
 // net/game_connection_real_estate.cpp feeds it and the UI reads it.
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -113,6 +115,7 @@ public:
     // `server_pos` (none: the root), then the house, yard and crate. Without records all four follow the root at
     // once. `has_player`: false gives the root (GetCurrentParentId with no player).
     void process(std::uint32_t now_ms, bool has_player, const glm::vec3& server_pos);
+    std::uint32_t current_at(bool has_player, const glm::vec3& server_pos) const;
     const ReOccupancy& occupancy() const { return occ_; }
 
     // The request-pending latch (+0xa4 / +0xa8): set by a request, released by its answer or after 5 s.
@@ -165,5 +168,54 @@ std::uint32_t re_transfer_message(std::int32_t code);
 double re_upkeep_days(const RealEstateManager& m, const net::ReRecord& r);
 // RealEstate_FormatTimeRemaining @0x740a50 ("Unlimited", "Expired", "1w 1d", "3d", "<1d").
 std::string re_format_time_left(double days);
+
+// Hailstone layout snapshots (housing_layout.cpp). The layout can move existing objects only.
+struct HousingPose {
+    std::uint32_t item = 0, kind = 0;
+    std::string serial;
+    float heading = 0, pitch = 0, roll = 0, scale = 1;
+    glm::vec3 position{0.0f};
+
+    bool matches(const net::RePlacedItem& placed) const;
+    bool operator==(const HousingPose&) const = default;
+};
+
+struct HousingScope {
+    std::uint32_t yard = kReNone, estate = kReNone, definition = kReNone;
+    std::array<std::uint8_t, 32> identity{}; // zone, instance and the owning records, including their addresses
+    bool operator==(const HousingScope&) const = default;
+};
+
+struct HousingLayout {
+    HousingScope scope;
+    std::vector<HousingPose> poses;
+    bool operator==(const HousingLayout&) const = default;
+};
+
+struct HousingPlan {
+    HousingLayout before, after;
+    std::size_t skipped = 0;
+    bool operator==(const HousingPlan&) const = default;
+};
+
+struct HousingLayouts {
+    std::map<std::string, HousingLayout> named;
+    // Only undo objects still at the position we requested. This also covers a partially completed restore.
+    std::optional<HousingPlan> undo;
+    static constexpr std::size_t max_layouts = 32, max_objects = 2048;
+    static bool valid_name(std::string_view name);
+    std::string serialize() const;
+    static std::optional<HousingLayouts> parse(std::string_view bytes);
+    HousingPlan plan(std::string_view name, const HousingLayout& current) const; // empty name means Undo
+};
+
+// The caller verifies access to the plot. Only already placed free-mode objects with a matching summary row qualify.
+HousingLayout capture_housing(const RealEstateManager& manager, HousingScope scope);
+bool housing_pose_current(const RealEstateManager& manager, HousingScope scope, const HousingPose& pose);
+
+// Check the live location as well as the window's once-per-second occupancy before saving or restoring.
+std::optional<HousingScope> housing_scope(const RealEstateManager& manager, const glm::vec3& world,
+                                          std::uint16_t zone, std::uint16_t instance, std::string_view character,
+                                          std::optional<std::uint32_t> guild);
 
 } // namespace hailstone::game
