@@ -46,6 +46,7 @@
 - Windows add-ons now keep large WebSocket uploads intact when a service sends a ping and allow the service to acknowledge a close.
 - **Options > Addons** groups settings by add-on and the sections its author supplies in both UI packs. Existing settings appear under **General**.
 - On servers with housing, the Items window in both interfaces can save named layouts of movable objects, restore matching placements one at a time, and undo the last restore.
+- Large guilds: the Guild window keeps unchanged roster rows between frames, and opening Information no longer prepares every member's details.
 - Modern Options has a category sidebar and searches editable settings across the entire window, including key bindings, chat filters, colours and add-on options. Graphics presets and frame-rate controls are up front. Use **Undo Preset** to reverse a preset change or open **Advanced rendering** to adjust individual settings.
 - Zone maps and the minimap load their lines and labels in the background to reduce pauses when entering a zone or switching map packs. Newly learned routes stay with their server even if you log out while the map loads. If a map file cannot be read, you can view the other layers and reopen the map to retry.
 

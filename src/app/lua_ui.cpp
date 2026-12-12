@@ -2605,7 +2605,7 @@ int ListRowFn(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    const ListRow& r = d->rows[static_cast<std::size_t>(row)];
+    const ListRow& r = w->list_row(m.host, *d, static_cast<std::size_t>(row));
     lua_createtable(L, static_cast<int>(r.texts.size()), 0);
     for (std::size_t i = 0; i < r.texts.size(); ++i) {
         lua_pushstring(L, r.texts[i].c_str());
@@ -2843,8 +2843,9 @@ int WindowList(lua_State* L) {
     if (!d) return 1;
     for (std::size_t i = 0; i < d->rows.size(); ++i) {
         lua_newtable(L);
-        for (std::size_t c = 0; c < d->rows[i].texts.size(); ++c) {
-            lua_pushstring(L, d->rows[i].texts[c].c_str());
+        const auto& texts = w->list_row(m.host, *d, i).texts;
+        for (std::size_t c = 0; c < texts.size(); ++c) {
+            lua_pushstring(L, texts[c].c_str());
             lua_rawseti(L, -2, static_cast<lua_Integer>(c + 1));
         }
         lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
@@ -3657,7 +3658,8 @@ std::vector<std::vector<std::string>> UiApi::list_rows(std::string_view screen, 
     std::vector<std::vector<std::string>> out;
     StockWindow* w = impl_->window(screen);
     if (const ListData* d = w ? w->list(impl_->host, child) : nullptr)
-        for (const auto& r : d->rows) out.push_back(r.texts);
+        for (std::size_t i = 0; i < d->rows.size(); ++i)
+            out.push_back(w->list_row(impl_->host, *d, i).texts);
     return out;
 }
 
@@ -3731,7 +3733,8 @@ std::optional<mq::WindowChild> UiApi::window_child(std::string_view window, std:
             if (const ListData* d = w->list(impl_->host, id)) {
                 out.is_list = true;
                 out.columns = d->columns;
-                for (const auto& r : d->rows) out.rows.push_back(r.texts);
+                for (std::size_t i = 0; i < d->rows.size(); ++i)
+                    out.rows.push_back(w->list_row(impl_->host, *d, i).texts);
             }
         }
         return out;
@@ -3772,7 +3775,10 @@ std::vector<std::string> UiApi::list_texts(std::string_view screen, std::string_
     StockWindow* w = impl_->window(screen);
     const ListData* d = w ? w->list(impl_->host, child) : nullptr;
     if (d)
-        for (const auto& r : d->rows) out.push_back(r.texts.empty() ? std::string() : r.texts[0]);
+        for (std::size_t i = 0; i < d->rows.size(); ++i) {
+            const auto& texts = w->list_row(impl_->host, *d, i).texts;
+            out.push_back(texts.empty() ? std::string() : texts.front());
+        }
     return out;
 }
 
