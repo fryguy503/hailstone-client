@@ -52,7 +52,8 @@ VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
 
 } // namespace
 
-ObjectRenderer::ObjectRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+ObjectRenderer::ObjectRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : ObjectRenderer(vk) {
+    vk_.check_device("ObjectRenderer construction");
     VkDevice d = vk_.device();
     // Up to three slots a material with a texture pack (render/actor_renderer.cpp); 16-bit slots in the shaders.
     max_textures_ = std::max(1u, std::min(16384u, vk_.caps().max_sampled_images));
@@ -157,10 +158,13 @@ ObjectRenderer::ObjectRenderer(VkContext& vk, const std::filesystem::path& shade
     white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
     textures_.push_back(upload.texture(white));
     upload.submit();
+    vk_.check_device("ObjectRenderer upload");
     for (std::uint32_t slot = 0; slot < VkContext::kFramesInFlight; ++slot) rebuild_descriptors(slot); // none in flight yet
     create_pipelines(shader_dir);
     create_shadow_pipelines(shader_dir);
 }
+
+ObjectRenderer::ObjectRenderer(VkContext& vk) : vk_(vk) {}
 
 ObjectRenderer::~ObjectRenderer() {
     VkDevice d = vk_.device();

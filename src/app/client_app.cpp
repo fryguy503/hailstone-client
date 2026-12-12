@@ -251,6 +251,7 @@ int ClientApp::run() {
         follow_ui_pack_screen();
         update_lap.mark("update login, updater, add-ons");
         update_connection();
+        if (vk_.device_lost()) continue; // a partial scene must not reach the game or UI
         update_lap.mark("update connection");
         close_orphan_tabs();
         if (browser_)
@@ -586,6 +587,10 @@ int ClientApp::run() {
         bool in_world = screen_ == Screen::InGame && player_ready_;
         // Character select and creation: clz with the model player at noon (app/client_app_pregame.cpp).
         update_pre_game(dt);
+        if (vk_.device_lost()) {
+            ui_.end_frame_without_render();
+            continue;
+        }
         const bool pre_game = pre_game_scene();
         const float world_hour = pre_game ? 12.0f : sky_clock_.hour(t);
         float sky_hour = world_hour;

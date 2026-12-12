@@ -119,6 +119,8 @@ public:
 private:
     std::uint32_t texture_slot(const std::string& file) const;
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    explicit WeatherRenderer(VkContext& vk);
     VkContext& vk_;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;

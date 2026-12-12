@@ -106,6 +106,7 @@ Buffer UploadBatch::buffer_pieces(std::span<const std::byte> data, VkBufferUsage
         submit();
         // The piece's staging goes once the GPU has read it, so the next piece does not pile up behind it.
         vk_.release_finished_uploads(piece_bytes);
+        if (vk_.device_lost()) break; // hand the target back to its owner for teardown
     }
     return target;
 }

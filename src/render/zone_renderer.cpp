@@ -394,6 +394,7 @@ void ZoneRenderer::upload(Prepared& p) {
         if (upload.staging_bytes() >= kStagingBudget) {
             upload.submit();
             vk_.release_finished_uploads(kStagingBudget);
+            vk_.check_device("ZoneRenderer texture upload");
         }
     }
     mark("textures staged", p.started);
@@ -409,8 +410,10 @@ void ZoneRenderer::upload(Prepared& p) {
     light_grid_buffers_[2] = upload.buffer(p.grid_indices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     vertex_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                           kStagingBudget);
+    vk_.check_device("ZoneRenderer vertex upload");
     index_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                          kStagingBudget);
+    vk_.check_device("ZoneRenderer index upload");
     if (p.instances.empty()) p.instances.emplace_back();
     motions_ = std::move(p.motions);
     animations_ = std::move(p.animations);
@@ -471,7 +474,8 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, const assets::Zone& zone, const std::f
                            const ZoneRenderOptions& options)
     : ZoneRenderer(vk, prepare(zone, options, vk.caps().max_sampled_images), shader_dir) {}
 
-ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir) : vk_(vk) {
+ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir) : ZoneRenderer(vk) {
+    vk_.check_device("ZoneRenderer construction");
     static std::atomic<std::uint64_t> made{0};
     id_ = ++made;
     horizon_ = prepared->horizon;
@@ -487,6 +491,7 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
         return Ms(now - std::exchange(step, now)).count();
     };
     upload(*prepared);
+    vk_.check_device("ZoneRenderer geometry upload");
     prepared.reset();
     stats_.upload_ms = lap();
     create_descriptors();
@@ -503,6 +508,8 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
     create_underwater_pipeline(shader_dir);
     stats_.pipelines_ms = lap();
 }
+
+ZoneRenderer::ZoneRenderer(VkContext& vk) : vk_(vk) {}
 
 ZoneRenderer::~ZoneRenderer() {
     vk_.remove_shared_textures_listener(shared_listener_);

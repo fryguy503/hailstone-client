@@ -176,7 +176,9 @@ ParticleHaze haze_at(const SceneLighting& l, const glm::vec3& p) {
 }
 
 ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir, bool scene)
-    : vk_(vk), scene_(scene), game_(game) {
+    : ParticleRenderer(vk, game) {
+    scene_ = scene;
+    vk_.check_device("ParticleRenderer construction");
     VkDevice d = vk_.device();
     max_textures_ = std::min(kMaxTextures, vk_.caps().max_sampled_images);
     {
@@ -186,6 +188,7 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
         textures_.push_back(upload.texture(white));
         upload.submit();
+        vk_.check_device("ParticleRenderer upload");
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -241,6 +244,8 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
     }
     create_pipelines(shader_dir);
 }
+
+ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game) : vk_(vk), game_(game) {}
 
 ParticleRenderer::~ParticleRenderer() {
     if (loader_) loader_->stop();

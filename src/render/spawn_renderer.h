@@ -41,6 +41,8 @@ private:
     };
     static constexpr std::uint32_t kMaxInstances = 4096;
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    explicit SpawnRenderer(VkContext& vk);
     VkContext& vk_;
     Buffer box_;
     std::array<Buffer, VkContext::kFramesInFlight> instances_{};

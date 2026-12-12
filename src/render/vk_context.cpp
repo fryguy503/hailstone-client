@@ -1217,6 +1217,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     if (!post_pipeline_) create_post_pipeline(shader_dir);
     if (frame_gen_changed) { // after the post pipelines: its RCAS uses their layout
         wait_idle();
+        if (device_lost_) return;
         if (scene_options_.frame_gen)
             create_frame_gen(shader_dir);
         else
@@ -1225,6 +1226,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     }
     if (scene_options_.upscaler == Upscaler::Fsr3 && !fsr3_) {
         wait_idle();
+        if (device_lost_) return;
         fsr3_ = std::make_unique<Fsr3Upscaler>(device_, allocator_, pipeline_cache_, shader_dir);
         // HAILSTONE_FSR3_TIMING: each pass's GPU time (Fsr3Upscaler::timing_summary, logged by the viewer's --frames).
         if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_);
@@ -1232,16 +1234,19 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     std::uint32_t shadow = options.shadow_size > 0 ? std::clamp(options.shadow_size, 256u, 8192u) : 1u;
     if (shadow != shadow_size_) {
         wait_idle();
+        if (device_lost_) return;
         create_shadow_map(shadow);
     }
     std::uint32_t point_slots = std::min(options.light_shadows, kMaxPointShadows);
     std::uint32_t point_size = point_slots ? std::clamp(options.light_shadow_size, 128u, 1024u) : 1u;
     if (point_slots != point_slots_ || point_size != point_size_) {
         wait_idle();
+        if (device_lost_) return;
         create_point_shadow_map(point_size, point_slots);
     }
     if (samples != scene_samples_ || rescaled || upscaler_changed || frame_gen_changed) {
         wait_idle();
+        if (device_lost_) return;
         destroy_scene_targets();
         scene_samples_ = samples;
         create_scene_targets();
@@ -1773,6 +1778,10 @@ void VkContext::note_device_lost(std::string_view where) {
     // What waits on the GPU (uploads, retired objects) stays queued: it is let go when the context is destroyed, after
     // the objects holding the device's handles, so nothing a frame being recorded still names goes first.
     log::error("GPU device lost ({}): the renderer is made again", where);
+}
+
+void VkContext::check_device(std::string_view stage) const {
+    if (device_lost_) throw DeviceLost(std::string(stage) + ": " + device_lost_reason_);
 }
 
 void VkContext::simulate_device_lost() { simulate_lost_pending_ = true; }

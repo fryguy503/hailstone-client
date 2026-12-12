@@ -105,6 +105,8 @@ private:
     void create_descriptors();
     void create_pipelines(const std::filesystem::path& shader_dir);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    SkyRenderer(VkContext& vk, int index, const std::filesystem::path& shader_dir);
     VkContext& vk_;
     int index_ = 0;
     std::vector<Draw> draws_;

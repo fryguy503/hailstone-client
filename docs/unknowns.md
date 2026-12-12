@@ -1318,6 +1318,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## World rendering
 
+- **Device resets during scene loading.** `player` An interrupted build retains the zone and retries with a
+  replacement device. CPU tests cover the renderer guards and repeated-loss policy.
+  - Open: verify the same character resumes in the requested zone after a driver reset during upload or descriptor
+    creation, including a second loss during recovery, under validation on dedicated test hardware.
 - **Radeon MSAA qualification.** `player`
   - Recorded Windows Plane of Knowledge checks: RX 9070 XT at 1/2/4 samples, AO off, the depth pre-pass and classic
     lighting; RTX 3070 and integrated AMD at 4x; RX 9070 XT's single-sample Temporal/FSR 3.1 paths with and without

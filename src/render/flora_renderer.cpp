@@ -142,7 +142,8 @@ void FloraRenderer::set_pushers(std::span<const glm::vec4> pushers) {
 }
 
 FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std::filesystem::path& shader_dir)
-    : vk_(vk), zone_(zone) {
+    : FloraRenderer(vk, zone) {
+    vk_.check_device("FloraRenderer construction");
     VkDevice d = vk_.device();
     max_textures_ = std::min(kMaxTextures, vk_.caps().max_sampled_images);
     {
@@ -179,6 +180,7 @@ FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std:
             definition_slot_.push_back(slot);
         }
         upload.submit();
+        vk_.check_device("FloraRenderer upload");
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -262,6 +264,8 @@ FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std:
     }
     create_pipelines(shader_dir);
 }
+
+FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone) : vk_(vk), zone_(zone) {}
 
 FloraRenderer::~FloraRenderer() {
     VkDevice d = vk_.device();
@@ -494,6 +498,8 @@ void FloraRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     if (zone_.flora.grower) {
         try {
             lawn_pipeline_ = create_pipeline(shader_dir / "lawn.vert.spv", shader_dir / "lawn.frag.spv");
+        } catch (const DeviceLost&) {
+            throw;
         } catch (const std::exception& e) {
             log::warn("flora: no lawn: {}", e.what());
         }

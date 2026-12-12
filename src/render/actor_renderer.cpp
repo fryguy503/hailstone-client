@@ -89,7 +89,9 @@ VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
 
 ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library,
                              const std::filesystem::path& shader_dir, std::unique_ptr<Kept> kept, bool scene)
-    : vk_(vk), library_(std::move(library)), scene_(scene) {
+    : ActorRenderer(vk, std::move(library)) {
+    scene_ = scene;
+    vk_.check_device("ActorRenderer construction");
     VkDevice d = vk_.device();
     // A texture pack gives a material up to three slots (its colour, normal and roughness maps), and a busy zone (the
     // bazaar) has well over a thousand character materials; the slots go to the shaders in 16 bits (0xffff: none).
@@ -198,6 +200,7 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
         textures_.push_back(upload.immutable_texture(white));
         upload.submit();
+        vk_.check_device("ActorRenderer upload");
     }
     for (std::uint32_t slot = 0; slot < VkContext::kFramesInFlight; ++slot) rebuild_descriptors(slot); // none in flight yet
     // Shared textures moved into this client's own images when sharing stopped: each set is rewritten when its
@@ -209,6 +212,9 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
     });
     create_pipelines(shader_dir);
 }
+
+ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library)
+    : vk_(vk), library_(std::move(library)) {}
 
 ActorRenderer::~ActorRenderer() {
     vk_.remove_shared_textures_listener(shared_listener_);

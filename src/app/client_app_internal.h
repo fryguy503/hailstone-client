@@ -1506,6 +1506,8 @@ private:
     // the loading screen. The connection, the game and the UI's state carry on. Throws when it gives up.
     // A new member that owns GPU objects (and is not per zone) must be reset and made again there.
     void recover_device();
+    void rebuild_device(const std::string& zone_name, bool all_art, render::VkContext::Vsync saved_vsync,
+                        DeviceLossAction action);
     // The spell effects, bolts, emitters and glows (made at start, again when the game files change and after a lost
     // device).
     void make_effect_renderers();

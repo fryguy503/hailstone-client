@@ -418,6 +418,10 @@ public:
     // record nothing, wait_idle and retire release at once. The owner tears down what holds the device's objects and
     // makes the context again.
     bool device_lost() const { return device_lost_; }
+    // A renderer can also find the loss while making resources. The first report wins.
+    void note_device_lost(std::string_view where);
+    // Renderer construction only. Do not unwind game updates or frames being recorded.
+    void check_device(std::string_view stage) const;
     // The call that found it, for the log.
     const std::string& device_lost_reason() const { return device_lost_reason_; }
     // /debug_gpulost: at the next begin_frame_commands, between frames, the device is waited for (really) and then
@@ -850,8 +854,6 @@ private:
     void destroy();
     std::optional<FrameInfo> begin_frame_commands_impl();
     FrameOutcome end_frame_impl(const FrameInfo& frame);
-    // Sets device_lost_ (once; logged) and lets go of everything waiting on the GPU.
-    void note_device_lost(std::string_view where);
     // vkWaitForFences in slices of a second, logging once while the GPU does not answer: a hang that no GPU reset
     // ends (TDR switched off) shows in the log. Only success or an error ends it (vk_check), never the time.
     void wait_fence(VkFence fence, const char* what);

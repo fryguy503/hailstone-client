@@ -150,6 +150,8 @@ private:
     // reference filled in per part); with `solid`, not the alpha-tested ones.
     template <class Push> void draw_casters(VkCommandBuffer cmd, const Prepared& p, Push& pc, bool solid = false);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    explicit ObjectRenderer(VkContext& vk);
     VkContext& vk_;
     SceneLighting lighting_{};
     std::unique_ptr<FrameBuffers> lighting_buffers_; // the SceneLighting per frame in flight (binding 2)

@@ -58,11 +58,13 @@ glm::vec4 spawn_color(const game::Spawn& s) {
 
 } // namespace
 
-SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : SpawnRenderer(vk) {
+    vk_.check_device("SpawnRenderer construction");
     auto box = make_box();
     UploadBatch upload(vk_);
     box_ = upload.buffer(std::as_bytes(std::span(box)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     upload.submit();
+    vk_.check_device("SpawnRenderer upload");
 
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -151,6 +153,8 @@ SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_
     vkDestroyShaderModule(d, fs, nullptr);
     vk_check(r, "vkCreateGraphicsPipelines (spawns)");
 }
+
+SpawnRenderer::SpawnRenderer(VkContext& vk) : vk_(vk) {}
 
 SpawnRenderer::~SpawnRenderer() {
     vk_.wait_idle();

@@ -31,8 +31,7 @@ inline constexpr bool screenshot_format_supported(VkFormat f) {
 }
 
 // The GPU device was lost (VK_ERROR_DEVICE_LOST: a GPU reset, a driver crash or update). VkContext catches it where
-// its own calls can return it and starts recovery (docs/research/device-loss.md); elsewhere it ends the client as any
-// other failure does.
+// its own calls can return it. Renderer construction also reports a loss through build_for_device.
 class DeviceLost : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;

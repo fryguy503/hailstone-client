@@ -149,6 +149,8 @@ private:
     // How many tiles are queued or growing at once: few, so the next ones queued are the nearest as the camera moves.
     static constexpr std::size_t kGrowInFlight = 3;
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    FloraRenderer(VkContext& vk, const assets::Zone& zone);
     VkContext& vk_;
     // The clock a frame ago (the plants' motion under the temporal upscaler): `seconds_` is this frame's, for the
     // frame `seconds_frame_` (VkContext::frames_begun).
