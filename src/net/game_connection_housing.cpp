@@ -12,7 +12,6 @@
 #include "core/atomic_file.h"
 #include "core/file_writer.h"
 #include "core/ui_revision.h"
-#include "game/option_commands.h"
 
 namespace hailstone::net {
 
@@ -48,29 +47,10 @@ void GameConnection::write_housing_layouts(Layouts layouts) {
 }
 
 std::optional<game::HousingScope> GameConnection::housing_scope() const {
-    if (!in_zone_before_exit() || zone_change_pending_ || pstatus_.dead || character_.empty()) return {};
-    const auto& occ = real_estate_.occupancy();
-    const auto* plot = real_estate_.record(occ.yard);
-    const auto* room = real_estate_.record(occ.current);
-    if (!plot || !room || occ.root == game::kReNone ||
-        (occ.current != occ.yard && occ.current != occ.house)) return {};
-    const auto type = real_estate_.record_type(occ.yard);
-    if (!game::re_is_owner_type(type)) return {};
-    if (type == ReType::GuildPlot &&
-        (!guild_.in_guild() || static_cast<std::uint32_t>(plot->guild_id) != guild_.guild_id)) return {};
-    bool allowed = game::same_no_case(plot->owner, character_);
-    // As for /outputfile guildhall, with Move Item specifically. Do not infer extra permissions from a guild rank.
-    if (!allowed) {
-        if (const auto* access = real_estate_.access(occ.yard)) {
-            std::uint32_t group = 0;
-            for (const auto& member : access->members)
-                if (game::same_no_case(member.name, character_)) group = member.group;
-            for (const auto& entry : access->groups)
-                if (entry.group == group && (entry.bits & kReAccessMoveItem)) allowed = true;
-        }
-    }
-    if (!allowed) return {};
-    return game::HousingScope{occ.yard, occ.current, room->definition};
+    if (!in_zone_before_exit() || zone_change_pending_ || pstatus_.dead || !world_.player()) return {};
+    std::optional<std::uint32_t> guild;
+    if (guild_.in_guild()) guild = guild_.guild_id;
+    return game::housing_scope(real_estate_, position_, zone_id(), zone_instance(), character_, guild);
 }
 
 void GameConnection::save_housing_layout(const std::string& name, game::HousingScope scope) {
@@ -127,6 +107,13 @@ void GameConnection::stop_housing_restore(std::string_view reason) {
     if (!re_restore_) return;
     const auto completed = re_restore_->index;
     const auto count = re_restore_->plan.after.poses.size();
+    if (re_restore_->step == HousingRestore::Step::Request) {
+        const auto& target = re_restore_->plan.after.poses[completed];
+        auto& canceled = re_canceled_preview_.emplace();
+        canceled.re = re_restore_->plan.after.scope.estate;
+        canceled.item = target.item;
+        canceled.key = target.serial;
+    }
     if (re_restore_->step == HousingRestore::Step::Preview || re_restore_->step == HousingRestore::Step::Commit)
         placement_.stop();
     re_restore_.reset();
@@ -161,13 +148,14 @@ void GameConnection::housing_tick() {
     if (!re_restore_) return;
     auto& job = *re_restore_;
     using Step = HousingRestore::Step;
-    if (!re_ui_.items_open || job.context != zone_action_context() || housing_scope() != job.plan.before.scope)
+    if (!re_ui_.items_open || job.context != zone_action_context() || zone_change_pending_ || pstatus_.dead)
         return stop_housing_restore("The estate or your access changed");
     if (job.step == Step::SaveUndo) return;
     if (job.step != Step::Next && session_now_ms() >= job.deadline)
         return stop_housing_restore("Timed out waiting for placement");
     if (job.step == Step::Commit && job.published && job.result) {
-        if (!game::housing_pose_current(real_estate_, job.plan.after.scope, job.plan.after.poses[job.index]))
+        if (housing_scope() != job.plan.after.scope ||
+            !game::housing_pose_current(real_estate_, job.plan.after.scope, job.plan.after.poses[job.index]))
             return stop_housing_restore("The placed item changed");
         if (++job.index == job.plan.after.poses.size()) return stop_housing_restore("Finished");
         job.step = Step::Next;
@@ -180,6 +168,8 @@ void GameConnection::housing_tick() {
     request.re = job.plan.after.scope.estate;
     request.item = target.item;
     request.key = target.serial;
+    if (re_canceled_preview_ && request.re == re_canceled_preview_->re && request.item == re_canceled_preview_->item)
+        re_canceled_preview_.reset();
     job.step = Step::Request;
     job.result = job.published = false;
     job.deadline = session_now_ms() + 5000;
@@ -192,7 +182,8 @@ void GameConnection::housing_tick() {
 
 void GameConnection::housing_reply(const RePlaceReply& reply) {
     auto& job = *re_restore_;
-    if (job.step != HousingRestore::Step::Request || !housing_step_current() ||
+    if (job.step != HousingRestore::Step::Request || !housing_step_current() || reply.item.tag.empty() ||
+        reply.index.slot != -1 || reply.index.sub != -1 || reply.index.aug != -1 ||
         reply.item.re != job.plan.after.scope.estate || !job.plan.before.poses[job.index].matches(reply.item)) {
         placement_.stop();
         return stop_housing_restore("The placement reply did not match the requested item");
@@ -208,7 +199,9 @@ void GameConnection::validate_housing_restore(const glm::vec3& lo, const glm::ve
     auto& job = *re_restore_;
     const auto& ghost = placement_.ghost();
     if (!housing_step_current() || !placement_.active() || !job.plan.after.poses[job.index].matches(ghost) ||
-        ghost.re != job.plan.after.scope.estate || real_estate_.pending() ||
+        ghost.re != job.plan.after.scope.estate || real_estate_.pending() || placement_.index().slot != -1 ||
+        placement_.index().sub != -1 || placement_.index().aug != -1 ||
+        placement_.mode() != static_cast<int>(game::PlaceMode::Free) ||
         !glm::all(glm::lessThanEqual(lo, hi))) return stop_housing_restore("The preview changed");
     const auto inverse = glm::inverse(game::placed_transform(ghost));
     const auto overlaps = [&](const glm::vec3& position) {

@@ -953,6 +953,15 @@ TEST_CASE("housing layouts: Items saves, restores and undoes placements through 
         c.validate_housing_restore(glm::vec3(-1), glm::vec3(1), feet);
     };
 
+    SUBCASE("closing Items before the reply cannot leave a late preview") {
+        api.show("RealEstateItemsWnd", false);
+        RePlaceReply late;
+        late.item = moved[0];
+        c.receive_zone_packet_for_test(encode(late));
+        CHECK_FALSE(c.restoring_layout());
+        CHECK_FALSE(c.placement().active());
+        CHECK(sent(kOpRePlaceConfirm) == 0);
+    }
     SUBCASE("closing Items stops before confirmation") {
         preview(moved[0], original[0]);
         api.show("RealEstateItemsWnd", false);

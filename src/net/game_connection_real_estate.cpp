@@ -339,6 +339,12 @@ bool GameConnection::handle_real_estate(const AppPacket& p) {
         // (0x5adb60), then BeginPlacement.
         auto v = decode_re_place_reply(p);
         if (!v) return bad();
+        if (re_canceled_preview_ && v->item.re == re_canceled_preview_->re &&
+            v->item.item_id == re_canceled_preview_->item && v->item.key == re_canceled_preview_->key) {
+            re_canceled_preview_.reset();
+            if (!re_restore_) m.clear_pending();
+            return true;
+        }
         m.clear_pending();
         placement_.begin(*v);
         if (re_restore_) housing_reply(*v);
@@ -374,6 +380,7 @@ void GameConnection::reset_real_estate_for_zone() {
     // The manager keeps what the original keeps across a zone (RealEstateManager::reset_for_zone); the windows'
     // state, the placement and the placed NPC marks are this client's and are dropped.
     re_restore_.reset();
+    re_canceled_preview_.reset();
     re_layouts_.reset();
     re_layout_read_ = {};
     re_layout_write_ = {};
@@ -769,6 +776,7 @@ bool GameConnection::re_place_cursor_item(std::int32_t x, std::int32_t y) {
     q.index = {0, kReCursorSlot, -1, -1};
     q.x = x;
     q.y = y;
+    re_canceled_preview_.reset();
     send_zone(encode(q));
     real_estate_.set_pending(static_cast<std::uint32_t>(now_ms()));
     return true;
@@ -785,6 +793,7 @@ void GameConnection::re_place_row(const std::string& serial, std::uint32_t re, s
     q.operation = operation;
     q.x = x;
     q.y = y;
+    re_canceled_preview_.reset();
     send_zone(encode(q));
     real_estate_.set_pending(static_cast<std::uint32_t>(now_ms()));
 }

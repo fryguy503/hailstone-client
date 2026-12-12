@@ -10,7 +10,6 @@
 
 #include "game/coords.h"
 #include "game/real_estate.h"
-#include "game/housing_layout.h"
 
 namespace hailstone::game {
 

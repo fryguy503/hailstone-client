@@ -2383,7 +2383,7 @@ placed where you stand. The yard and house are separate. The character can keep 
 
 Restore asks before moving the matching objects. It saves one Undo snapshot, then moves one item at a time.
 Each step waits for the server's success and the matching placed object. Only the same item and serial in the
-same estate qualify. Stored items, NPCs, wall-only pieces and items that disallow free placement stay put.
+same estate qualify. A different zone, instance, owner or address invalidates the saved scope. Stored items, NPCs, wall-only pieces and items that disallow free placement stay put.
 You need ownership or Move Item access. The server still checks placement.
 
 Choose **Stop layout restore** or close Items to stop. A move already sent can still finish. Undo works even

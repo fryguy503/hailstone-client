@@ -1,4 +1,4 @@
-#include "game/housing_layout.h"
+#include "game/real_estate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +7,9 @@
 #include <utility>
 
 #include "core/byte_io.h"
+#include "core/ascii_case.h"
+#include "core/sha256.h"
+#include "game/coords.h"
 
 namespace hailstone::game {
 namespace {
@@ -28,6 +31,7 @@ void write_layout(ByteWriter& out, const HousingLayout& layout) {
     out.le(layout.scope.yard);
     out.le(layout.scope.estate);
     out.le(layout.scope.definition);
+    for (const auto b : layout.scope.identity) out.le(b);
     out.le(static_cast<std::uint32_t>(layout.poses.size()));
     for (const auto& p : layout.poses) {
         out.le(p.item);
@@ -47,6 +51,7 @@ bool read_layout(ByteReader& in, HousingLayout& layout) {
     layout.scope.yard = in.le<std::uint32_t>();
     layout.scope.estate = in.le<std::uint32_t>();
     layout.scope.definition = in.le<std::uint32_t>();
+    for (auto& b : layout.scope.identity) b = in.le<std::uint8_t>();
     const auto count = in.le<std::uint32_t>();
     if (!count || count > HousingLayouts::max_objects) return false;
     std::set<std::string> serials;
@@ -72,6 +77,49 @@ bool same_instance(const HousingPose& a, const HousingPose& b) {
 }
 
 } // namespace
+
+std::optional<HousingScope> housing_scope(const RealEstateManager& manager, const glm::vec3& world,
+                                          std::uint16_t zone, std::uint16_t instance, std::string_view character,
+                                          std::optional<std::uint32_t> guild) {
+    const auto& occ = manager.occupancy();
+    const auto* plot = manager.record(occ.yard);
+    const auto* room = manager.record(occ.current);
+    if (!plot || !room || !zone || character.empty() || occ.root == kReNone ||
+        occ.current != manager.current_at(true, world_to_server(world)) ||
+        manager.find_up(room, kReOwnerMask) != plot ||
+        (occ.current != occ.yard && (occ.current != occ.house || !re_is_house_type(manager.record_type(occ.current)))))
+        return {};
+    const auto type = manager.record_type(occ.yard);
+    if (!re_is_owner_type(type)) return {};
+    if (type == net::ReType::GuildPlot &&
+        (!guild || plot->guild_id < 0 || static_cast<std::uint32_t>(plot->guild_id) != *guild)) return {};
+    bool allowed = iequals(plot->owner, character);
+    // As for /outputfile guildhall, with Move Item specifically. Do not infer extra permissions from guild rank.
+    if (!allowed) {
+        if (const auto* access = manager.access(occ.yard)) {
+            std::uint32_t group = 0;
+            for (const auto& member : access->members)
+                if (iequals(member.name, character)) group = member.group;
+            for (const auto& entry : access->groups)
+                if (entry.group == group && (entry.bits & net::kReAccessMoveItem)) allowed = true;
+        }
+    }
+    if (!allowed) return {};
+    // Numeric ids can be reused. Include both the plot and the room's stable identifiers, never a mutable title.
+    ByteWriter key;
+    key.le(zone);
+    key.le(instance);
+    key.le(occ.root);
+    for (const auto* record : {plot, room}) {
+        key.le(record->parent);
+        key.le(record->definition);
+        key.le(record->guild_id);
+        key.le(static_cast<std::uint32_t>(manager.record_type(record->id)));
+        key.fixed_string(record->owner, record->owner.size() + 1);
+        key.fixed_string(record->address, record->address.size() + 1);
+    }
+    return HousingScope{occ.yard, occ.current, room->definition, sha256(key.data())};
+}
 
 bool HousingPose::matches(const net::RePlacedItem& obj) const {
     return obj.item_id == item && obj.key == serial && obj.heading == heading && obj.pitch == pitch &&

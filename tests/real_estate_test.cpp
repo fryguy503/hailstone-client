@@ -10,7 +10,6 @@
 
 #include "core/byte_io.h"
 #include "game/real_estate.h"
-#include "game/housing_layout.h"
 #include "net/real_estate_packets.h"
 
 using namespace hailstone;
@@ -501,4 +500,31 @@ TEST_CASE("housing layouts: a saved layout and its undo match only the original 
         CHECK_FALSE(game::HousingLayouts::parse(std::string_view(file).substr(0, n)));
     saved.poses[0].scale = std::numeric_limits<float>::infinity();
     CHECK_FALSE(game::HousingLayouts::parse(layouts.serialize()));
+}
+
+TEST_CASE("housing layouts: a reused plot ID, transfer or step outside the area cannot inherit a restore") {
+    auto manager = town();
+    auto plot = *manager.record(2);
+    plot.owner = "Owner";
+    manager.add_record(plot);
+    manager.set_areas({box(7, {100, 100, 0}, {86, 86, 350})});
+    const glm::vec3 here{100, 100, 0};
+    manager.process(1000, true, here);
+    const auto saved = game::housing_scope(manager, here, 2, 7, "Owner", {});
+    REQUIRE(saved);
+    CHECK_FALSE(game::housing_scope(manager, {}, 2, 7, "Owner", {})); // before the next occupancy tick
+    CHECK_FALSE(game::housing_scope(manager, here, 2, 7, "Visitor", {}));
+    CHECK(game::housing_scope(manager, here, 2, 8, "Owner", {}) != saved);
+    plot.address = "New address";
+    manager.add_record(plot);
+    CHECK(game::housing_scope(manager, here, 2, 7, "Owner", {}) != saved);
+    plot.address.clear();
+    plot.owner = "Another";
+    manager.add_record(plot);
+    ReAccess access;
+    access.members.push_back({"Owner", 3}); // friend with Move Item
+    manager.set_access(2, access);
+    auto transferred = game::housing_scope(manager, here, 2, 7, "Owner", {});
+    REQUIRE(transferred);
+    CHECK(transferred != saved);
 }

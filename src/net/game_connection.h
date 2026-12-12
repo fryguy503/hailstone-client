@@ -43,7 +43,6 @@
 #include "game/bank.h"
 #include "game/placement.h"
 #include "game/real_estate.h"
-#include "game/housing_layout.h"
 #include "game/barter.h"
 #include "game/bazaar.h"
 #include "game/chat_text.h"
@@ -4761,6 +4760,7 @@ private:
         bool result = false, published = false;
     };
     std::optional<HousingRestore> re_restore_;
+    std::optional<RePlaceRequest> re_canceled_preview_; // ignore a late reply after stopping the job
     void load_housing_layouts();
     void write_housing_layouts(game::HousingLayouts layouts);
     void housing_tick();
