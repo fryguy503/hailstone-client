@@ -361,6 +361,8 @@ private:
     // Draw `d`'s own state: its culling and its push constants, with zone.frag's `flags`.
     void bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    explicit ZoneRenderer(VkContext& vk);
     VkContext& vk_;
     std::uint64_t id_ = 0;
     std::uint64_t shared_listener_ = 0;

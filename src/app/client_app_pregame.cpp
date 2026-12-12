@@ -39,6 +39,10 @@ game::Spawn* ClientApp::model_player() {
 void ClientApp::load_pre_game_scene() {
     log::info("character select: loading the scene ({})", kCharSelectZone);
     load_zone(kCharSelectZone);
+    if (vk_.device_lost()) {
+        loaded_zone_name_.clear(); // update_pre_game recreates the whole selection scene after recovery
+        return;
+    }
     pre_game_loaded_ = zone_.has_value();
     // DoCharacterSelection: WorldData_SetTime(12, 0), the sun light, SetYon(2500), fog 150 .. 2500 in grey 200,
     // shadows off (the original's; the modern lighting keeps its own).
@@ -57,15 +61,9 @@ void ClientApp::load_pre_game_scene() {
     camera_region_ = 0;
     outdoor_light_ = true;
     time_type_ = 1;
-    sky_renderer_.reset();
-    if (zone_renderer_) {
-        try {
-            if (auto sky = assets::load_sky(game_, 1))
-                sky_renderer_ = std::make_unique<render::SkyRenderer>(vk_, *sky, shader_dir_, &game_, zone_->name);
-        } catch (const std::exception& e) {
-            log::warn("character select: no sky: {}", e.what());
-        }
-    }
+    pre_game_saved_fov_ = camera_.fov_units;
+    set_zone_sky_model(1);
+    if (vk_.device_lost()) return;
     pre_game_world_.emplace();
     if (conn_) pre_game_world_->height_tables = conn_->world().height_tables;
     pre_game_world_->old_model_scale = true; // 0xddfba4 stays 1 until the first OP_NewZone
@@ -84,7 +82,6 @@ void ClientApp::load_pre_game_scene() {
     pre_game_zoom_ = -1;
     pre_game_feature_ = 0;
     pre_game_step_ = 0.0;
-    pre_game_saved_fov_ = camera_.fov_units;
     // 0x517840: SetCameraType(7) and the first placement.
     game::Spawn* p = model_player();
     pre_game_world_->set_heights(*p);
@@ -259,6 +256,7 @@ void ClientApp::update_pre_game(float dt) {
         // start_game, a new connection, tries again.
         if (pre_game_failed_) return;
         load_pre_game_scene();
+        if (vk_.device_lost()) return;
         if (!pre_game_loaded_) {
             pre_game_failed_ = true;
             return;

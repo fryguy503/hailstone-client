@@ -115,7 +115,8 @@ void apply_storm(Daylight& d, float storm) {
     d.baked *= 1.0f - 0.25f * storm;
 }
 
-WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : WeatherRenderer(vk) {
+    vk_.check_device("WeatherRenderer construction");
     VkDevice d = vk_.device();
     {
         UploadBatch upload(vk_);
@@ -124,6 +125,7 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
         textures_.push_back(upload.texture(white));
         upload.submit();
+        vk_.check_device("WeatherRenderer upload");
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -256,6 +258,8 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
     vkDestroyShaderModule(d, fs, nullptr);
 }
 
+WeatherRenderer::WeatherRenderer(VkContext& vk) : vk_(vk) {}
+
 WeatherRenderer::~WeatherRenderer() {
     VkDevice d = vk_.device();
     vk_.wait_idle();
@@ -281,6 +285,7 @@ void WeatherRenderer::load_textures(const GameDir& game, const game::Precipitati
     }
     if (wanted.empty()) return;
     vk_.wait_idle(); // the descriptor set is rewritten
+    if (vk_.device_lost()) return;
     UploadBatch upload(vk_);
     for (const auto& name : wanted) {
         std::uint32_t slot = 0;
@@ -296,6 +301,7 @@ void WeatherRenderer::load_textures(const GameDir& game, const game::Precipitati
         slots_.emplace(name, slot);
     }
     upload.submit();
+    if (vk_.device_lost()) return;
     std::vector<VkDescriptorImageInfo> infos;
     for (const auto& t : textures_) infos.push_back({sampler_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};

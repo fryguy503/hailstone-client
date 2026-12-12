@@ -68,7 +68,8 @@ float outdoor_brightness(float hour) {
 
 SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::filesystem::path& shader_dir,
                          const GameDir* game, std::string_view zone)
-    : vk_(vk), index_(sky.index), shader_dir_(shader_dir) {
+    : SkyRenderer(vk, sky.index, shader_dir) {
+    vk_.check_device("SkyRenderer construction");
     std::vector<GpuVertex> vertices;
     std::vector<std::uint32_t> indices;
 
@@ -191,6 +192,7 @@ SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::files
     vertex_buffer_ = upload.buffer(std::as_bytes(std::span(vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     index_buffer_ = upload.buffer(std::as_bytes(std::span(indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     upload.submit();
+    vk_.check_device("SkyRenderer upload");
 
     for (std::size_t i = 0; i < colors_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -226,6 +228,9 @@ SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::files
     log::info("sky {}: {} draws, {} triangles, {} textures", index_, draws_.size(), indices.size() / 3,
               textures_.size());
 }
+
+SkyRenderer::SkyRenderer(VkContext& vk, int index, const std::filesystem::path& shader_dir)
+    : vk_(vk), index_(index), shader_dir_(shader_dir) {}
 
 SkyRenderer::~SkyRenderer() {
     VkDevice d = vk_.device();

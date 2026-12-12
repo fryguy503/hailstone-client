@@ -192,7 +192,8 @@ A lost GPU device (a Windows TDR, a Linux GPU recovery, a driver crash or update
 that finds it is skipped; at the top of the next frame everything holding the device's objects is torn down,
 `VkContext` is made again in place (tried for up to 10 seconds while the driver restarts), the renderers are made
 again and the zone is loaded again behind the loading screen. The connection, the game and the UI's windows carry
-on. A second loss within 30 seconds turns frame generation and the temporal and external upscalers off for the
+on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
+turns frame generation and the temporal and external upscalers off for the
 session; a third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
 must do to take part: [Device loss recovery](research/device-loss.md).
 

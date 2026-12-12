@@ -146,6 +146,8 @@ private:
     const std::string& lowered(std::string_view name) const;
     void create_pipelines(const std::filesystem::path& shader_dir);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    ParticleRenderer(VkContext& vk, const GameDir& game);
     VkContext& vk_;
     bool scene_ = true;
     std::uint32_t max_textures_ = 0; // kMaxTextures, within DeviceCaps::max_sampled_images

@@ -609,6 +609,8 @@ private:
     std::vector<const SpawnEntry*> spawn_order_, rider_order_; // prepare_spawns scratch
     std::vector<ActorDraw> spawn_draws_; // prepare_spawns scratch
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library);
     VkContext& vk_;
     SceneLighting lighting_ = classic_full_bright();
     std::unique_ptr<FrameBuffers> lighting_buffers_; // SceneLighting and armor surfaces per frame (binding 1)

@@ -18,6 +18,7 @@
 #include "platform/paths.h"
 #include "platform/window.h"
 #include "render/descriptor_limits.h"
+#include "render/device_build.h"
 #include "render/frame_gen_logic.h"
 #include "render/frame_sync.h"
 #include "render/gpu_requirements.h"
@@ -1217,6 +1218,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     if (!post_pipeline_) create_post_pipeline(shader_dir);
     if (frame_gen_changed) { // after the post pipelines: its RCAS uses their layout
         wait_idle();
+        if (device_lost_) return;
         if (scene_options_.frame_gen)
             create_frame_gen(shader_dir);
         else
@@ -1225,6 +1227,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     }
     if (scene_options_.upscaler == Upscaler::Fsr3 && !fsr3_) {
         wait_idle();
+        if (device_lost_) return;
         fsr3_ = std::make_unique<Fsr3Upscaler>(device_, allocator_, pipeline_cache_, shader_dir);
         // HAILSTONE_FSR3_TIMING: each pass's GPU time (Fsr3Upscaler::timing_summary, logged by the viewer's --frames).
         if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_);
@@ -1232,16 +1235,19 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     std::uint32_t shadow = options.shadow_size > 0 ? std::clamp(options.shadow_size, 256u, 8192u) : 1u;
     if (shadow != shadow_size_) {
         wait_idle();
+        if (device_lost_) return;
         create_shadow_map(shadow);
     }
     std::uint32_t point_slots = std::min(options.light_shadows, kMaxPointShadows);
     std::uint32_t point_size = point_slots ? std::clamp(options.light_shadow_size, 128u, 1024u) : 1u;
     if (point_slots != point_slots_ || point_size != point_size_) {
         wait_idle();
+        if (device_lost_) return;
         create_point_shadow_map(point_size, point_slots);
     }
     if (samples != scene_samples_ || rescaled || upscaler_changed || frame_gen_changed) {
         wait_idle();
+        if (device_lost_) return;
         destroy_scene_targets();
         scene_samples_ = samples;
         create_scene_targets();
@@ -1775,6 +1781,10 @@ void VkContext::note_device_lost(std::string_view where) {
     log::error("GPU device lost ({}): the renderer is made again", where);
 }
 
+void VkContext::check_device(std::string_view stage) const {
+    if (device_lost_) throw DeviceLost(std::string(stage) + ": " + device_lost_reason_);
+}
+
 void VkContext::simulate_device_lost() { simulate_lost_pending_ = true; }
 
 // Waits for as long as the GPU takes. It does not give up on its own: past a timeout the work may still be running,
@@ -1830,7 +1840,7 @@ void VkContext::recycle_upload(const Upload& u) {
 
 void VkContext::collect_retired() {
     if (device_lost_) return;
-    uploads_.poll([this](const Upload& u) { return vkGetFenceStatus(device_, u.fence) == VK_SUCCESS; },
+    uploads_.poll([this](const Upload& u) { return upload_complete(vkGetFenceStatus(device_, u.fence)); },
                   [this](const Upload& u) { recycle_upload(u); });
     retired_.collect({frames_done_, uploads_.completed()});
 }
@@ -1895,11 +1905,10 @@ void VkContext::release_finished_uploads(std::uint64_t budget_bytes) {
                                  [this](const Upload& w) { recycle_upload(w); });
             retired_.collect({frames_done_, uploads_.completed()});
         }
+        collect_retired();
     } catch (const DeviceLost& e) {
         note_device_lost(e.what());
-        return;
     }
-    collect_retired();
 }
 
 void VkContext::immediate_submit(const std::function<void(VkCommandBuffer)>& record) {
@@ -2005,6 +2014,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     if (VkRect2D area = scene_area(); scene_resize_.update(Extent{area.extent.width, area.extent.height},
                                                            Extent{view_extent_.width, view_extent_.height})) {
         wait_idle();
+        if (device_lost_) return std::nullopt;
         destroy_scene_targets();
         create_scene_targets();
     } else if (area.extent.width == view_extent_.width && area.extent.height == view_extent_.height) {

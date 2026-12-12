@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "assets/texture.h"
+#include "render/device_build.h"
 #include "render/gpu_shared_cache.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
@@ -69,9 +70,11 @@ Buffer UploadBatch::staging(std::span<const std::byte> data) {
     Buffer b;
     VmaAllocationInfo out{};
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &b.buffer, &b.allocation, &out), "create staging buffer");
+    UploadGuard guard([&] { b.destroy(vk_.allocator()); });
     b.size = info.size;
     std::memcpy(out.pMappedData, data.data(), data.size());
     vk_check(vmaFlushAllocation(vk_.allocator(), b.allocation, 0, VK_WHOLE_SIZE), "flush staging buffer");
+    guard.hand_off();
     return b;
 }
 
@@ -84,7 +87,14 @@ Buffer UploadBatch::buffer(std::span<const std::byte> data, VkBufferUsageFlags u
     Buffer target;
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &target.buffer, &target.allocation, nullptr), "create buffer");
     target.size = info.size;
-    buffers_.push_back({staging(data), target, 0, 0});
+    Buffer staged;
+    UploadGuard guard([&] {
+        staged.destroy(vk_.allocator());
+        target.destroy(vk_.allocator());
+    });
+    staged = staging(data);
+    buffers_.push_back({staged, target, 0, 0});
+    guard.hand_off();
     return target;
 }
 
@@ -98,15 +108,30 @@ Buffer UploadBatch::buffer_pieces(std::span<const std::byte> data, VkBufferUsage
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &target.buffer, &target.allocation, nullptr), "create buffer");
     target.size = info.size;
     if (data.empty() || piece_bytes == 0) return target;
+    UploadGuard target_guard([&] {
+        // A later piece failed before the caller got the handle. Earlier pieces can be in flight,
+        // and a failed submission may still have the last piece queued in this batch.
+        vk_.wait_idle();
+        if (!buffers_.empty() && buffers_.back().target.buffer == target.buffer) {
+            buffers_.back().staging.destroy(vk_.allocator());
+            buffers_.pop_back();
+        }
+        target.destroy(vk_.allocator());
+    });
     // Each piece is submitted on its own, so its staging is released as the GPU reads it and the next piece is
     // staged; the whole buffer is never held twice.
     for (std::size_t off = 0; off < data.size(); off += piece_bytes) {
         const std::size_t n = std::min(piece_bytes, data.size() - off);
-        buffers_.push_back({staging(data.subspan(off, n)), target, off, n});
+        Buffer staged = staging(data.subspan(off, n));
+        UploadGuard piece_guard([&] { staged.destroy(vk_.allocator()); });
+        buffers_.push_back({staged, target, off, n});
+        piece_guard.hand_off();
         submit();
         // The piece's staging goes once the GPU has read it, so the next piece does not pile up behind it.
         vk_.release_finished_uploads(piece_bytes);
+        if (vk_.device_lost()) break; // hand the target back to its owner for teardown
     }
+    target_guard.hand_off();
     return target;
 }
 
@@ -234,11 +259,18 @@ Texture UploadBatch::texture(const assets::Image& source, TextureUse use) {
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     Texture t;
     vk_check(vmaCreateImage(vk_.allocator(), &info, &ai, &t.image, &t.allocation, nullptr), "create texture image");
+    Buffer staged;
+    UploadGuard guard([&] {
+        staged.destroy(vk_.allocator());
+        t.destroy(vk_.device(), vk_.allocator());
+    });
     t.view = create_image_view(vk_.device(), t.image, format, VK_IMAGE_ASPECT_COLOR_BIT, levels);
     t.width = image->width;
     t.height = image->height;
 
-    textures_.push_back({staging(packed), t.image, std::move(regions), levels, image->width, image->height, generate});
+    staged = staging(packed);
+    textures_.push_back({staged, t.image, std::move(regions), levels, image->width, image->height, generate});
+    guard.hand_off();
     return t;
 }
 

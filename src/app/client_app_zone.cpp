@@ -25,6 +25,7 @@
 #include "game/revamped_zone.h"
 #include "nav/zone_nav.h"
 #include "platform/process.h"
+#include "render/device_build.h"
 #include <unordered_set>
 
 namespace hailstone::app::client_internal {
@@ -37,6 +38,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         audio_->set_zone(short_name);
         sound_events_->reset();
     }
+    // The old scene's wait can itself lose the device. Keep the new name for recover_device:
+    // take_zone_to_load already consumed the connection's request.
+    if (vk_.device_lost()) return;
     loading_view_.detail = "Loading " + short_name;
     auto t0 = Clock::now();
     // What each step of the load leaves in memory, so a load that holds much more than its geometry can be read.
@@ -73,9 +77,13 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             assets::add_zone_flora(game_, *zone_, platform::flora_dir(), outdoor);
         }
         mark("flora");
-        zone_particles_ = std::make_unique<ZoneParticles>(vk_, game_, shader_dir_, *zone_);
+        if (!render::build_for_device(vk_, "ZoneParticles", [&] {
+                zone_particles_ = std::make_unique<ZoneParticles>(vk_, game_, shader_dir_, *zone_);
+            })) return;
         zone_particles_->set_density(environment_particle_density_);
-        switch_particles_ = std::make_unique<SwitchParticles>(vk_, game_, shader_dir_);
+        if (!render::build_for_device(vk_, "SwitchParticles", [&] {
+                switch_particles_ = std::make_unique<SwitchParticles>(vk_, game_, shader_dir_);
+            })) return;
         switch_particles_->set_density(environment_particle_density_);
         if (conn_) {
             door_particles_.local_player = [this] {
@@ -111,7 +119,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             zone_mesh_fires_.clear();
             for (const auto& fire : meshes) render::add_fire_sources(fire, zone_mesh_fires_);
             log::info("zone fires: {} flames, {} lights added for them", zone_fires_.size(), lights);
-            if (!fire_renderer_) fire_renderer_ = std::make_unique<render::FireRenderer>(vk_, shader_dir_);
+            if (!fire_renderer_ && !render::build_for_device(vk_, "FireRenderer", [&] {
+                    fire_renderer_ = std::make_unique<render::FireRenderer>(vk_, shader_dir_);
+                })) return;
         }
         // The zone's CPU-only builds (collision, moving parts, ladders, baked light) read the finished zone and nothing
         // else: they run on the worker threads while this thread makes the zone's GPU objects below, which only read
@@ -137,25 +147,33 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             auto options = render::zone_render_options(game_);
             options.terrain_cache = terrain_cache_path(server_profile_.id, zone_->name);
             options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
-            zone_renderer_ = std::make_unique<render::ZoneRenderer>(vk_, *zone_, shader_dir_, options);
+            if (!render::build_for_device(vk_, "ZoneRenderer", [&] {
+                    zone_renderer_ = std::make_unique<render::ZoneRenderer>(vk_, *zone_, shader_dir_, options);
+                })) return;
         }
         vk_.reset_history(); // the temporal upscaler's history shows the last zone
         mark("zone renderer");
         try {
-            world_geometry_renderer_ = std::make_unique<render::WorldGeometryRenderer>(vk_, shader_dir_);
+            if (!render::build_for_device(vk_, "WorldGeometryRenderer", [&] {
+                    world_geometry_renderer_ = std::make_unique<render::WorldGeometryRenderer>(vk_, shader_dir_);
+                })) return;
         } catch (const std::exception& e) {
             world_geometry_renderer_.reset();
             if (automation_) automation_->world_unavailable();
             log::warn("world geometry rendering unavailable in {}: {}", short_name, e.what());
         }
         try {
-            world_decal_renderer_ = std::make_unique<render::WorldDecalRenderer>(vk_, shader_dir_);
+            if (!render::build_for_device(vk_, "WorldDecalRenderer", [&] {
+                    world_decal_renderer_ = std::make_unique<render::WorldDecalRenderer>(vk_, shader_dir_);
+                })) return;
         } catch (const std::exception& e) {
             world_decal_renderer_.reset();
             log::warn("world decal rendering unavailable in {}: {}", short_name, e.what());
         }
         flora_renderer_.reset();
-        if (!zone_->flora.empty()) flora_renderer_ = std::make_unique<render::FloraRenderer>(vk_, *zone_, shader_dir_);
+        if (!zone_->flora.empty() && !render::build_for_device(vk_, "FloraRenderer", [&] {
+                flora_renderer_ = std::make_unique<render::FloraRenderer>(vk_, *zone_, shader_dir_);
+            })) return;
         // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
         flora_campfires_.clear();
         if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
@@ -215,19 +233,26 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         game_view_.chat.add(ui::ChatChannel::Error,
                             "This zone's scenery cannot be loaded (" + short_name + "); spawns are still shown.");
         unload_zone(gpu_reload);
+        if (vk_.device_lost()) {
+            loaded_zone_name_ = short_name;
+            return;
+        }
     }
-    world_objects_->set_zone(zone_ ? &*zone_ : nullptr, nullptr);
     try {
         auto library = characters_.library_for_zone(game_, short_name);
         ui_host_.char_library = nullptr; // the old renderer's library goes with it
-        actor_renderer_ = std::make_unique<render::ActorRenderer>(vk_, library, shader_dir_, std::move(actor_kept_));
+        if (!render::build_for_device(vk_, "ActorRenderer", [&] {
+                actor_renderer_ = std::make_unique<render::ActorRenderer>(vk_, library, shader_dir_, std::move(actor_kept_));
+            })) return;
         ui_host_.char_library = &actor_renderer_->library();
         actor_library_ = library;
         apply_hero_forge_filter(); // the Options window's setting, over the library's eqclient.ini filter
-        world_objects_->set_zone(zone_ ? &*zone_ : nullptr, library); // item models for dropped items
     } catch (const std::exception& e) {
         log::warn("character models unavailable in {}: {}", short_name, e.what());
     }
+    // Install once, when the item models for dropped items are known (or unavailable).
+    world_objects_->set_zone(zone_ ? &*zone_ : nullptr, actor_library_);
+    if (vk_.device_lost()) return;
     if (const auto& z = conn_->zone_info()) {
         game::ZoneFogInput fog;
         fog.fog_enabled = z->zone_type != 0; // SetFog(ztype != 0, ...)
@@ -242,7 +267,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         view_ = game::compute_view_distance(fog, opts_.clip_plane);
         scene_fog_.set_zone(fog, z->sky != 0);
         // The procedural sky's setting: SkyString2 (not sent), else zone_short_name2 (RealRender_World @0x49d237).
-        load_precipitation();
+        if (!render::build_for_device(vk_, "WeatherRenderer precipitation", [&] { load_precipitation(); })) return;
         sky_state_.set_sky(z->zone_short_name2.empty() ? z->zone_short_name : z->zone_short_name2);
         player_light_.reset();
         emitter_view_proj_.reset(); // the last zone's view: every actor counts as in view until a frame is drawn
@@ -256,6 +281,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         outdoor_light_ = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
         time_type_ = z->time_type;
         set_zone_sky_model(z->sky);
+        if (vk_.device_lost()) return;
     }
     if (loading_since_)
         zone_loaded_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *loading_since_).count();
@@ -267,11 +293,13 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
 void ClientApp::set_zone_sky_model(std::uint8_t id) {
     if (sky_renderer_) vk_.wait_idle();
     sky_renderer_.reset();
-    if (id == 0 || !zone_renderer_) return;
+    if (id == 0 || !zone_renderer_ || vk_.device_lost()) return;
     try {
         if (auto sky = assets::load_sky(game_, id))
-            sky_renderer_ = std::make_unique<render::SkyRenderer>(vk_, *sky, shader_dir_, &game_,
-                                                                  zone_ ? zone_->name : std::string());
+            render::build_for_device(vk_, "SkyRenderer", [&] {
+                sky_renderer_ = std::make_unique<render::SkyRenderer>(vk_, *sky, shader_dir_, &game_,
+                                                                      zone_ ? zone_->name : std::string());
+            });
         else
             log::warn("{}: sky {} not found in sky.s3d", loaded_zone_name_, id);
     } catch (const std::exception& e) {

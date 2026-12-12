@@ -30,6 +30,7 @@
 #include "game/coords.h"
 #include "game/zone_ladders.h"
 #include "net/game_connection.h"
+#include "render/device_build.h"
 
 namespace hailstone::app {
 
@@ -103,7 +104,6 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     // The renderer's models read this zone's textures: start a new one.
     vk_.wait_idle();
     renderer_.reset();
-    renderer_ = std::make_unique<render::ObjectRenderer>(vk_, shader_dir_);
     models_.clear();
     zone_assets_.clear();
     zone_assets_loaded_ = false;
@@ -121,6 +121,10 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     object_actors_.clear();
     object_transforms_.clear();
     prepared_ = false;
+    // set_zone also runs during teardown. A wait or the previous zone's upload may have lost this device.
+    if (!render::build_for_device(vk_, "ObjectRenderer zone change", [&] {
+            renderer_ = std::make_unique<render::ObjectRenderer>(vk_, shader_dir_);
+        })) return;
     if (zone_) {
         // The archives <zone>_assets.txt names and Resources/OnDemandResources.txt, read now, during the zone's load,
         // rather than by the first model_for that misses the zone's own objects: a door, a dropped container or a

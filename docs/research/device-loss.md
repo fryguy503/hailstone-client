@@ -49,7 +49,8 @@ What the specification allows after a loss (Vulkan spec, "Lost Device"):
 can return it catches that and sets `device_lost()` instead, logging the call that found it:
 
 - `begin_frame_commands` and `end_frame` (the frame's fence, acquire, submit, present, the screenshot's readback);
-- `submit_upload`, `release_finished_uploads`, `immediate_submit` (the uploads' submits and waits);
+- `submit_upload`, `release_finished_uploads`, `immediate_submit` (the uploads' submits and waits), and
+  `collect_retired` (upload fence status, checked from the frame and upload paths);
 - `wait_idle`.
 
 Once set:
@@ -62,8 +63,20 @@ Once set:
 - What waits on the GPU (uploads in flight, retired objects) stays queued and is let go when the context is destroyed,
   after the objects that hold the device's handles. Nothing that a frame being recorded still names goes first.
 
-So a loss never unwinds through game logic: `unload_zone` and `load_zone` call `vk_.wait_idle()` in the middle of
-world-state changes, and renderers upload in the middle of a frame.
+While staging an upload, a failed flush, image view or later piece can interrupt creation before the renderer
+receives the handle. `UploadBatch` releases those allocations on failure. A target already being filled in pieces
+waits for submitted work first. Staging already handed to the queue remains there until completion or teardown.
+
+Renderer construction is a separate boundary. `build_for_device` checks the latch before and after a build and
+catches a direct `DeviceLost` from a renderer's Vulkan calls, including descriptor creation. Constructors check
+the latch between upload batches and before proceeding to descriptors or pipelines. Delegating constructors
+ensure that already acquired renderer members are released on failure. A latched loss takes priority over a
+later allocation error. An ordinary failure on a working device keeps the usual missing-scenery fallback.
+
+When the connection has already handed off a zone, the client retains that destination even if unloading the
+old scene discovers the reset. A partial scene never reaches rendering. Character select retries its own setup
+on the next usable frame. The recovery loop keeps the original zone, UI art choice and sync setting until the
+replacement device has survived rebuilding all the renderers and the scene.
 
 Fence waits are made in slices of a second. A wait still going after two seconds logs "GPU not responding" once, and a
 line when the GPU answers again. Only success or `VK_ERROR_DEVICE_LOST` ends the wait. It does not give up on a timer
@@ -159,7 +172,8 @@ Anything that makes Vulkan objects has to take part in recovery, or it keeps han
 
 ## When to give up
 
-`DeviceLossPolicy` counts losses less than 30 seconds apart:
+`DeviceLossPolicy` counts losses up to 30 seconds apart. A loss while rebuilding the scene counts even after
+a longer delay. The 10-second retry window for making the device remains separate.
 
 - the first recovers;
 - the second turns off frame generation and the temporal and external upscalers for the rest of the session (not
@@ -169,8 +183,8 @@ Anything that makes Vulkan objects has to take part in recovery, or it keeps han
 
 ## Testing
 
-- Unit tests (`tests/device_loss_test.cpp`): the give-up policy, the retry timing, `vk_check` throwing `DeviceLost` for
-  -4 and a plain `runtime_error` for other results.
+- Unit tests (`tests/device_loss_test.cpp`) cover the give-up policy, a loss during a slow rebuild, a simulated
+  failed upload, blocked follow-up allocations and distinguishing a descriptor loss from other failures.
 - `/debug_gpulost` (the player's; scripts and plugins are refused): at the next frame the device is waited for, really,
   then taken as lost. The old device is still alive, so it tries teardown, the rebuild and the reload, not a driver
   restart. Run it under the validation layers (`--validation`): a leaked or reused object of the old device shows
@@ -185,9 +199,8 @@ Anything that makes Vulkan objects has to take part in recovery, or it keeps han
 
 - `/debug_gpulost` has been tried in the client and recovered. A real TDR or amdgpu reset has not been tried yet
   (docs/todo.md).
-- A `DeviceLost` thrown by a renderer's own call outside `VkContext` still ends the client. Creation calls do not return
-  `VK_ERROR_DEVICE_LOST`; waits, submits and presents are all in `VkContext`, so this is not expected, but it is not
-  caught.
+- A renderer throwing `DeviceLost` outside the guarded load or rebuild stages can still end the client.
+  Driver recovery during loading and repeated resets during a rebuild require hardware verification.
 - `VK_EXT_device_fault` is not read: when the client's own work caused the reset, the log does not say which pass hung.
 - The experimental shared GPU textures (docs/graphics.md "Shared GPU textures") are not handled specially: the new
   context joins the broker again as at start.
