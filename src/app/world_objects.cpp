@@ -725,9 +725,10 @@ bool WorldObjects::missile_transform(std::uint32_t id, glm::mat4& world) const {
 }
 
 void WorldObjects::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                        const game::ViewDistance& view) {
-    if (!prepared_) renderer_->prepare(frame, instances_);
-    renderer_->draw_prepared(frame, view_proj, camera_pos, view);
+                        const game::ViewDistance& view, render::ObjectPhase phase) {
+    // Both phases use the same recording lane and the same instance transforms.
+    if (phase != render::ObjectPhase::Translucent && !prepared_) renderer_->prepare(frame, instances_);
+    renderer_->draw_prepared(frame, view_proj, camera_pos, view, phase);
     prepared_ = false;
 }
 

@@ -365,9 +365,9 @@ void ObjectRenderer::prepare(const FrameInfo& frame, std::span<const Instance> i
 }
 
 void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                                   const game::ViewDistance& view) {
+                                   const game::ViewDistance& view, ObjectPhase phase) {
     if (prepared_.empty()) return;
-    lighting_buffers_->write(frame.frame_slot, &lighting_, sizeof(lighting_));
+    if (phase != ObjectPhase::Translucent) lighting_buffers_->write(frame.frame_slot, &lighting_, sizeof(lighting_));
     VkCommandBuffer cmd = frame.cmd;
     PushConstants pc{};
     pc.view_proj = view_proj;
@@ -376,6 +376,7 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     for (int pass = 0; pass < 3; ++pass) {
+        if (!object_pass_in_phase(pass, phase)) continue;
         bool bound = false;
         for (const Prepared& p : prepared_) {
             const GpuModel& g = *p.gpu;

@@ -116,6 +116,9 @@ a foreground actor and inside/outside samples for each footprint. Repeat with `4
 
 ## The frame
 
+Opaque world objects write depth before characters. The water copy contains the opaque world and sky.
+Glass and additive object glows blend after opaque actors and grass and before translucent actors and water.
+
 `render::VkContext` (`src/render/vk_context.h`):
 
 1. `begin_frame_commands` starts the frame; the shadow cascades are drawn (`begin_shadow_cascade` ..
@@ -1461,7 +1464,8 @@ The modern lighting's `WeatherLook`:
 #### Weather: puddles
 
 Puddles fill the flat ground's low spots over 90 s of rain and dry over 4 minutes; a long storm covers up to about a
-quarter of the flat ground.
+quarter of the flat ground. With shadows enabled the cover map stays active until the last puddles dry,
+so a sheltered floor stays dry even after exposed ground loses its wet sheen.
 
 - **Flat only:** both the smoothed normal and the triangle's own normal must be within about 11 degrees of level, full
   puddles within about 6.

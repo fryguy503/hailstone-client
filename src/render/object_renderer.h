@@ -35,6 +35,13 @@ namespace hailstone::game { struct ViewDistance; }
 
 namespace hailstone::render {
 
+// The first pass writes depth (including cutouts). Glass and glows must
+// blend after every opaque occluder, including characters and grass.
+enum class ObjectPhase { All, Opaque, Translucent };
+constexpr bool object_pass_in_phase(int pass, ObjectPhase phase) {
+    return phase == ObjectPhase::All || (phase == ObjectPhase::Opaque ? pass == 0 : pass != 0);
+}
+
 class ObjectRenderer {
 public:
     // Reads a texture file by name for one model (the zone's archives, or
@@ -71,7 +78,7 @@ public:
     // each instance's bounds (before VkContext::begin_scene), draw_prepared records the scene pass.
     void prepare(const FrameInfo& frame, std::span<const Instance> instances);
     void draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                       const game::ViewDistance& view);
+                       const game::ViewDistance& view, ObjectPhase phase = ObjectPhase::All);
     // The prepared instances' opaque and alpha-tested parts into shadow cascade `cascade` (the cascades from the
     // last set_lighting), between VkContext::begin_shadow_cascade and end_shadow_cascade. With kCoverLayer, their
     // opaque parts alone into the cover map (render/cover_map.h), so their roofs keep the rain and snow off what is
