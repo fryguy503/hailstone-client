@@ -31,7 +31,12 @@ inline constexpr std::uint32_t kLightSubgrid = 0x80000000u;
 
 // Flat grids (and the fallback at the subdivision budget) keep the lights nearest the centre. A refined grid
 // spends at most kMaxGridCells further cells on crowded rooms. Each pixel still sees at most max_per_cell.
-LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell = 64.0f,
+LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell,
                            std::uint32_t max_per_cell = kMaxLightsPerCell, bool subdivide = false);
+
+// Zone uploads, including a rebuild after the emitters change, always use the same shader layout.
+inline LightGrid build_light_grid(std::span<const assets::PointLight> lights) {
+    return build_light_grid(lights, 64.0f, kMaxLightsPerCell, true);
+}
 
 } // namespace hailstone::render

@@ -27,7 +27,7 @@ TEST_CASE("light grid: stacked rooms keep their own lamps with a bounded pixel l
     for (int i = 0; i < 25; ++i) lights.push_back({{0, 0, 0}, {1, 1, 1}, 10.0f});
     lights.push_back({{0, 0, 80}, {1, 1, 1}, 10.0f});
     lights.push_back({{0, 0, 0}, {4, 4, 4}, 10.0f});
-    const auto g = render::build_light_grid(lights, 64.0f, 24, true);
+    const auto g = render::build_light_grid(lights);
     REQUIRE(g.cells.at(0).y == render::kLightSubgrid);
     const auto start = g.cells[0].x;
     const auto header = g.cells.at(start);
@@ -44,7 +44,7 @@ TEST_CASE("light grid: stacked rooms keep their own lamps with a bounded pixel l
     CHECK(at(40).y == 0);
     for (auto i = start + 1; i < g.cells.size(); ++i) CHECK(g.cells[i].y <= 24);
     lights.resize(1);
-    CHECK(render::build_light_grid(lights, 64.0f, 24, true).cells.size() == 1);
+    CHECK(render::build_light_grid(lights).cells.size() == 1);
 }
 
 TEST_CASE("light grid: each cell lists the lights that reach it") {
