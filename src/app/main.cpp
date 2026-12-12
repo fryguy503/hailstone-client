@@ -88,6 +88,7 @@ namespace {
 struct Options {
     bool validation = false;
     int frames = 0; // stop after this many frames; 0 runs until closed
+    bool soak = false;
     int bench_frames = 0;       // --bench: frames timed once the scene settles, then logged (app/frame_bench.h)
     double bench_settle = -1.0; // --bench-settle: seconds ready before timing (< 0: the viewer 2, the client 10)
     std::string game_dir;
@@ -373,6 +374,7 @@ void usage() {
         "  --no-audio         never open an audio device (sound settings: audio.* in hailstone.ini)\n"
         "  --validation       enable the Vulkan validation layer\n"
         "  --frames N         exit after N frames; the log then gives the mean frame time\n"
+        "  --soak             client: log frame times and memory every minute of play without camping\n"
         "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
         "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
         "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
@@ -415,6 +417,8 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--frames")) {
             need(1);
             o.frames = std::atoi(argv[++i]);
+        } else if (arg("--soak")) {
+            o.soak = true;
         } else if (arg("--bench")) {
             need(1);
             o.bench_frames = std::max(0, std::atoi(argv[++i]));
@@ -977,6 +981,7 @@ int main(int argc, char** argv) {
             c.classic_dir = opts.classic_dir;
             c.validation = opts.validation;
             c.frames = opts.frames;
+            c.soak = opts.soak;
             c.bench_frames = opts.bench_frames;
             c.bench_settle = opts.bench_settle < 0.0 ? 10.0 : opts.bench_settle;
             c.screenshot = opts.screenshot;
