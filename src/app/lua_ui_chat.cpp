@@ -3738,7 +3738,7 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
     mark.restored = true;
     mark.window = wnd(0).serial;
     const std::size_t n = old.size();
-    for (auto& line : old) line.window = wnd(routed_window(line)).serial;
+    for (auto& row : old) row.window = wnd(routed_window(row)).serial;
     old.push_back(std::move(mark));
     auto& lines = host.chat->lines;
     lines.prepend(old);
@@ -3749,7 +3749,7 @@ void restore_chat_history(UiHost& host, const std::filesystem::path& file) {
         s.history_appendable = file;
         s.history_saved_seq = seq + n + 1; // the mark: the lines after it are this session's
     }
-    for (auto& line : lines) line.seq = ++seq;
+    for (auto& row : lines) row.seq = ++seq;
     log::info("chat history: {} lines from {}", n, file.string());
 }
 
