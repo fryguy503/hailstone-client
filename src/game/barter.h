@@ -132,8 +132,17 @@ struct BarterMerchantState {
 // it when it is not active, or is added.
 void barter_merchant_update(BarterMerchantState& m, const net::BuyLine& line);
 
+// Keep the quantity prompt tied to an offer even when a buyer reuses a line or a search reuses a row.
+struct BarterOffer {
+    std::uint64_t serial = 0;
+    std::uint32_t buyer_spawn = 0;
+    net::BuyLine line;
+    int search_index = -1; // -1 for a sale at the buyer
+};
+
 // CBarterSearchWnd.
 struct BarterSearchState {
+    std::uint64_t serial = 0;                  // a new search, even within the same millisecond
     bool open = false;
     bool first_open_sent = false;              // +0x2c1: OP_Barter 0x17 went out in this zone
     std::vector<net::BuyLine> lines;           // BuyLines (+0x278): the matches with their buyers
@@ -143,7 +152,6 @@ struct BarterSearchState {
     int combo = 0;                             // PlayerCombo: 0 all, 1 local, 2.. the buyers by name
     int selected = -1;                         // the selected line (BuyLines index, +0x2a4)
     int detail_sel = -1;                       // DetailsList's selection
-    int sale_line = -1;                        // +0x2b8: the line the quantity dialog sells to (0..199)
     std::uint32_t transaction_id = 0;          // +0x2b4: the last search's __EQGetTime
     std::uint32_t last_search_ms = 0;          // +0x2b0
     std::uint32_t last_find_ms = 0;            // the Find button's time stamp

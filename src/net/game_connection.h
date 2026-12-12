@@ -3310,17 +3310,18 @@ public:
     }
     // ---- the barter hall (game/barter.h; net/game_connection_market.cpp) ----
     // CBarterMerchantWnd: a right click on a buyer sends OP_Barter 11 (RightClickedOnPlayer); the window opens on the
-    // server's answer. A line is picked, Sell asks for the quantity (sell_start: the dialog's limit, or nothing when
+    // server's answer. A line is picked, Sell asks for the quantity (sell_start: the original offer, or nothing when
     // refused) and sends the sale (OP_BuyerItems 9); a right click on a compensation item inspects it.
     bool open_buyer(std::uint32_t spawn_id);
     void close_buyer();
     const game::BarterMerchantState& barter_merchant() const { return barter_merchant_; }
     void barter_merchant_select(std::uint32_t slot);
-    std::optional<std::uint32_t> barter_merchant_sell_start();
-    void barter_merchant_sell(std::uint32_t quantity);
+    std::optional<game::BarterOffer> barter_merchant_sell_start();
+    bool barter_offer_current(const game::BarterOffer& offer) const;
+    void barter_sell(const game::BarterOffer& offer, std::uint32_t quantity);
     void barter_merchant_inspect(int compensation, bool shift);
     // CBarterSearchWnd (/barter): the search, the matches and selling to one of them (sell_start checks the line and
-    // gives the quantity dialog's limit), inspecting, the buyer's greeting, the hall's welcome, finding the buyer.
+    // returns the original offer), inspecting, the buyer's greeting, the hall's welcome, finding the buyer.
     const game::BarterSearchState& barter_search_state() const { return barter_search_; }
     void set_barter_search_open(bool open);
     void barter_search_set_text(std::string text) { barter_search_.text = std::move(text); }
@@ -3329,8 +3330,7 @@ public:
     void barter_search_select(int line);
     void barter_search_select_detail(int row) { barter_search_.detail_sel = row; }
     void barter_search_refresh_inventory();
-    std::optional<std::uint32_t> barter_search_sell_start(int line);
-    void barter_search_sell(std::uint32_t quantity);
+    std::optional<game::BarterOffer> barter_search_sell_start(int line);
     void barter_search_inspect(int compensation, bool shift);
     void barter_search_greeting();
     void barter_search_welcome();

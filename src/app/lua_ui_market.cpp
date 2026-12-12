@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -725,6 +726,22 @@ ListData compensation_list(UiHost& host, const std::vector<net::BuyLineTrade>& i
     return d;
 }
 
+// The dialog and its answer share one copy of the terms shown when Sell was clicked.
+void ask_barter_quantity(UiHost& host, std::optional<game::BarterOffer> offer) {
+    if (!offer) return;
+    game::QuantityOpen q;
+    q.max = static_cast<std::int32_t>(std::min<std::uint32_t>(offer->line.quantity, game::kMaxSaleQuantity));
+    q.start = 1;
+    at_click_centre(host, q);
+    const auto terms = std::make_shared<const game::BarterOffer>(std::move(*offer));
+    auto* conn = host.conn;
+    open_quantity(host, q, [conn, terms](std::int32_t v) {
+        if (v > 0) conn->barter_sell(*terms, static_cast<std::uint32_t>(v));
+    }, [&host, conn, terms] {
+        return host.conn == conn && conn->barter_offer_current(*terms);
+    });
+}
+
 bool mod_alt() { return ui_keys().alt; }
 
 } // namespace
@@ -798,21 +815,7 @@ public:
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (id != "SellButton") return false;
         if (button != "left" || !host.conn) return true;
-        auto max = host.conn->barter_merchant_sell_start();
-        if (!max) return true;
-        game::QuantityOpen q;
-        q.max = static_cast<std::int32_t>(*max);
-        q.start = 1;
-        at_click_centre(host, q);
-        const auto* conn = host.conn;
-        const auto serial = conn->barter_merchant().serial;
-        const auto selected = conn->barter_merchant().selected_slot;
-        open_quantity(host, q, [&host](std::int32_t v) {
-            if (host.conn && v > 0) host.conn->barter_merchant_sell(static_cast<std::uint32_t>(v));
-        }, [&host, conn, serial, selected] {
-            return host.conn == conn && conn && conn->barter_merchant().buyer_id &&
-                   conn->barter_merchant().serial == serial && conn->barter_merchant().selected_slot == selected;
-        });
+        ask_barter_quantity(host, host.conn->barter_merchant_sell_start());
         return true;
     }
 
@@ -932,15 +935,7 @@ public:
             int i = index_of(line_order_, row);
             if (!right && column == 5 && i >= 0) {
                 // A line's Sell button.
-                auto max = c.barter_search_sell_start(i);
-                if (!max) return true;
-                game::QuantityOpen q;
-                q.max = static_cast<std::int32_t>(*max);
-                q.start = 1;
-                at_click_centre(host, q);
-                open_quantity(host, q, [&host](std::int32_t v) {
-                    if (host.conn && v > 0) host.conn->barter_search_sell(static_cast<std::uint32_t>(v));
-                });
+                ask_barter_quantity(host, c.barter_search_sell_start(i));
                 return true;
             }
             if (right) {
