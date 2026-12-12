@@ -13,6 +13,7 @@
 #include "net/packet_io.h"
 #include "net/social_packets.h"
 #include "net/trade_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 
