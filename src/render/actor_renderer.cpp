@@ -1801,13 +1801,13 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     for (const auto* entry : spawn_order_) {
         const auto& [id, s] = *entry;
         // Request even a hidden or clipped actor: its geometry can still be queried for this frame.
-        const auto choice = request_model(s);
-        if (!choice) pending_transforms_.insert(id);
+        const auto model_choice = request_model(s);
+        if (!model_choice) pending_transforms_.insert(id);
         // Visible models already have their final pose in last_draws_. Keep a separate pose only
         // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
         const auto remember_undrawn = [&] {
             glm::mat4 kept;
-            if (choice && undrawn_transform(s, choice->model.get(), last_draws_, world.height_tables.get(), kept))
+            if (model_choice && undrawn_transform(s, model_choice->model.get(), last_draws_, world.height_tables.get(), kept))
                 undrawn_transforms_[id] = kept;
         };
         // A spawn hidden on purpose (the player in first person, a market-hidden one) keeps its state, and so the
@@ -1832,7 +1832,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         }
         const bool previewing = preview && preview->id == id;
         const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
-        if (!choice) {
+        if (!model_choice) {
             // A pending model is neither a missing actor (box) nor an empty one. Only in-range spawns
             // keep the loading screen waiting, just as for appearances.
             empty_ids_.push_back(id);
@@ -1840,7 +1840,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
                 ++stats_.undressed;
             continue;
         }
-        const auto& actor = *choice;
+        const auto& actor = *model_choice;
         // The camera's actor clip (game::actor_clip_distance): a spawn past it is not drawn, and is not handed to
         // the placeholder boxes either.
         const game::SpawnDraw what =
