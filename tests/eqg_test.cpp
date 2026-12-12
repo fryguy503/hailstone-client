@@ -1428,6 +1428,63 @@ TEST_CASE("binary ZON terrain keeps its file's baked colour and sky-light share 
     }
 }
 
+TEST_CASE("binary ZON: only the two missing Dranik's Catacombs A banners accept passable aliases") {
+    std::string name = "dranikcatacombsa";
+    bool exact = false, solid = false, expected = true;
+    SUBCASE("a matching zone uses the two aliases and rejects other typos") {}
+    SUBCASE("a different zone cannot use the aliases") { name = "dranikcatacombsb"; expected = false; }
+    SUBCASE("an exact model wins") { exact = true; }
+    SUBCASE("a solid alias cannot introduce collision") { solid = true; expected = false; }
+    Strings s;
+    const auto one = s.add("OBP_DZ_Lbanner0)_00.MOD");
+    const auto two = s.add("OBP_DZ_Lbanner0)_01.MOD");
+    const auto other = s.add("OBP_DZ_Lbanner0)_02.MOD");
+    const auto placement = s.add("banner");
+    ByteWriter w;
+    w.le<std::uint32_t>(eqg::kZonMagic);
+    w.le<std::uint32_t>(1);
+    w.le<std::uint32_t>(static_cast<std::uint32_t>(s.bytes.size()));
+    w.le<std::uint32_t>(3);
+    w.le<std::uint32_t>(3);
+    w.le<std::uint32_t>(0);
+    w.le<std::uint32_t>(0);
+    w.bytes(s.bytes);
+    for (auto id : {one, two, other}) w.le(id);
+    for (int i = 0; i < 3; ++i) {
+        w.le<std::int32_t>(i);
+        w.le(placement);
+        vec3(w, 1, 2, 3);
+        vec3(w, 0, 0, 0);
+        w.f32(1.0f);
+    }
+    auto model = [](float top, bool passable) {
+        return make_model(false, 1, {{"cloth", "Opaque.fx", "cloth.dds"}},
+                          {{0, 0, 0}, {1, 0, 0}, {0, 0, top}}, {{0, 0}, {1, 0}, {0, 1}},
+                          {{0, 1, 2, 0, passable ? eqg::kTrianglePassable : 0u}});
+    };
+    const auto cloth = model(1, !solid);
+    std::vector<std::pair<std::string, std::vector<std::byte>>> files{
+        {name + ".zon", w.take()}, {"obp_dz_lbanner0__00.mod", cloth},
+        {"obp_dz_lbanner0__01.mod", cloth}, {"obp_dz_lbanner0__02.mod", cloth}};
+    if (exact) files.emplace_back("obp_dz_lbanner0)_00.mod", model(2, false));
+    const auto archive = hailstone::test::pfs_fixtures::make_pfs(files);
+    hailstone::test::ScratchDir dir("eqg_banner");
+    {
+        std::ofstream f(dir.path() / (name + ".eqg"), std::ios::binary);
+        f.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size()));
+    }
+    const auto zone = load_zone(GameDir(dir.path()), name);
+    CHECK(zone.objects.size() == (expected ? 2u : 0u));
+    REQUIRE(zone.placements.size() == (expected ? 2u : 0u));
+    if (expected) {
+        CHECK(zone.placements[0].actor == "OBP_DZ_LBANNER0)_00.MOD");
+        const auto& mesh = zone.objects.at(zone.placements[0].actor);
+        REQUIRE_FALSE(mesh.parts.empty());
+        CHECK(mesh.parts[0].solid == exact);
+        CHECK(zone.placements[0].vertex_colors.empty());
+    }
+}
+
 TEST_CASE("binary ZON: a .mod that is missing or does not parse is tried once however often it is listed") {
     Strings s;
     auto bad = s.add("bad.mod");

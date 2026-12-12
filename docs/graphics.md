@@ -2416,6 +2416,11 @@ Replacement textures, such as upscaled packs, go in a pack folder under `texture
 (`docs/layout.md`): `textures/default/` when `display.texture_folder` is empty, else the pack it names, or any folder by
 absolute path (`off` for none; the viewer's `--textures DIR`). `assets/texture_overrides.h` indexes it at start.
 
+The zone renderer skips pack material maps for an empty or disabled pack and when a native normal map or
+specular highlight takes precedence. For other surfaces it reuses the diffuse lookup's content hash and row
+orientation for the normal, roughness and height lookups. The zone log counts absent files, decoding failures
+and exhausted texture slots separately. An absent optional pack map keeps the underlying surface.
+
 A file stands in for the game texture of the same name whatever the extension or case (`KBARKD.BMP` <-
 `kbarkd.png`). Which file wins:
 

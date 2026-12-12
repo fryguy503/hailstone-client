@@ -189,9 +189,16 @@ TextureOverrides& texture_overrides() {
 
 std::optional<Image> decode_game_texture(std::string_view name, const std::optional<std::span<const std::byte>>& original,
                                          const TextureOptions& options, std::string* error, std::string_view zone) {
+    return decode_game_texture(name, original, options, error, zone, nullptr);
+}
+
+std::optional<Image> decode_game_texture(std::string_view name, const std::optional<std::span<const std::byte>>& original,
+                                         const TextureOptions& options, std::string* error, std::string_view zone,
+                                         TextureMapSource* source) {
     TextureOverrides& overrides = texture_overrides();
     const std::uint64_t hash = hash_of(original);
     const bool bmp = bmp_rows(name, original);
+    if (source) *source = {hash, bmp};
     std::optional<std::filesystem::path> file;
     if (options.palette_index0_transparent && bmp) file = overrides.find(name, zone, hash, ".m");
     if (!file && options.reads_alpha) file = overrides.find(name, zone, hash, ".k");
@@ -238,12 +245,16 @@ std::optional<Image> decode_game_texture(std::string_view name, const std::optio
 
 std::optional<Image> decode_texture_map(std::string_view name, const std::optional<std::span<const std::byte>>& original,
                                         TextureMap map, bool wld_bmp_rows, std::string_view zone) {
+    if (!texture_overrides().material_maps()) return std::nullopt;
+    return decode_texture_map_from_source(name, {hash_of(original), bmp_rows(name, original)}, map, wld_bmp_rows, zone);
+}
+
+std::optional<Image> decode_texture_map_from_source(std::string_view name, TextureMapSource source,
+                                                    TextureMap map, bool wld_bmp_rows, std::string_view zone) {
     TextureOverrides& overrides = texture_overrides();
     if (!overrides.material_maps()) return std::nullopt;
-    const std::optional<std::filesystem::path> file =
-        overrides.find(name, zone, hash_of(original), map == TextureMap::Normal  ? ".n"
-                                                       : map == TextureMap::Height ? ".h"
-                                                                                   : ".r");
+    const auto file = overrides.find(name, zone, source.hash, map == TextureMap::Normal ? ".n"
+                                                             : map == TextureMap::Height ? ".h" : ".r");
     if (!file) return std::nullopt;
     std::string why;
     std::optional<Image> img = read_override(*file, why);
@@ -251,11 +262,10 @@ std::optional<Image> decode_texture_map(std::string_view name, const std::option
         log::warn("texture map {}: {}", file->string(), why);
         return std::nullopt;
     }
-    const bool bmp = bmp_rows(name, original);
-    if (img->mips.size() > 1) return as_stored(std::move(*img), wld_bmp_rows, bmp);
+    if (img->mips.size() > 1) return as_stored(std::move(*img), wld_bmp_rows, source.bmp);
     Image out = to_rgba8(*img);
     out.mips.resize(1);
-    if (wld_bmp_rows && bmp) flip_rows(out);
+    if (wld_bmp_rows && source.bmp) flip_rows(out);
     return out;
 }
 

@@ -320,7 +320,8 @@ struct ZoneRenderer::Prepared {
         TextureUse use = TextureUse::Data;
     };
     std::vector<Image> images; // by texture slot; slot 0 plain white
-    std::size_t missing_textures = 0;
+    std::size_t pack_map_lookups = 0;
+    std::size_t absent = 0, undecodable = 0, out_of_slots = 0;
     std::vector<std::byte> lights, grid_cells, grid_indices; // the light grid's three buffers
     HorizonLand horizon;                                      // the land round the zone
     std::shared_ptr<const HorizonBuild> horizon_build;        // ZoneRenderer::horizon_build_
@@ -330,7 +331,7 @@ void ZoneRenderer::PreparedDeleter::operator()(Prepared* p) const { delete p; }
 
 ZoneRenderer::PreparedCounts ZoneRenderer::prepared_counts(const Prepared& p) {
     return {p.vertices.size(), p.indices.size(), p.instances.empty() ? 0 : p.instances.size() - 1, p.triangles,
-            p.draw_chunks};
+            p.draw_chunks, p.images.size(), p.pack_map_lookups, p.absent, p.undecodable, p.out_of_slots};
 }
 
 bool ZoneRenderer::prepared_blends_background(const Prepared& p) {
@@ -453,7 +454,7 @@ void ZoneRenderer::upload(Prepared& p) {
     stats_.draws = draws_.size();
     stats_.textures = textures_.size();
     stats_.chunks = p.draw_chunks;
-    stats_.missing_textures = p.missing_textures;
+    stats_.missing_textures = p.absent + p.undecodable + p.out_of_slots;
 }
 
 std::uint32_t zone_texture_layout_count(std::uint32_t textures, std::uint32_t max_sampled_images) {
@@ -1544,32 +1545,42 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
     }
     auto keep_image = [&](assets::Image image, TextureUse use) { prep.images.push_back({std::move(image), use}); };
     std::unordered_map<std::string, std::uint32_t> slots; // name + masked, data and reads-alpha flags -> slot
+    const auto& pack = assets::texture_overrides();
+    const bool pack_maps = options.material_maps && pack.material_maps() && pack.size() != 0;
+    std::unordered_map<std::string, assets::TextureMapSource> map_sources;
+    auto unavailable = [&](const std::string& name) {
+        if (++prep.out_of_slots == 1)
+            log::warn("zone texture {}: no free texture slots ({} used)", name, prep.images.size());
+    };
     auto slot_for = [&](const std::string& name, bool masked, TextureUse use = TextureUse::Color,
                         bool reads_alpha = false) -> std::uint32_t {
         if (name.empty()) return 0;
         std::string key = name + (masked ? "#m" : "") + (use == TextureUse::Data ? "#d" : "") + (reads_alpha ? "#a" : "");
         if (auto it = slots.find(key); it != slots.end()) return it->second;
         std::uint32_t slot = 0;
-        if (auto g = generated_textures.find(name); g != generated_textures.end()) {
-            if (prep.images.size() < max_images) {
-                slot = static_cast<std::uint32_t>(prep.images.size());
-                keep_image(g->second, use);
-            }
-            slots.emplace(std::move(key), slot);
-            return slot;
-        }
-        auto data = zone.read_file(name);
-        std::string error;
-        std::optional<assets::Image> image;
-        image = assets::decode_game_texture(
-            name, data, {.palette_index0_transparent = masked, .wld_bmp_rows = true, .reads_alpha = reads_alpha}, &error,
-            zone.name);
-        if (image && prep.images.size() < max_images) {
+        if (prep.images.size() >= max_images) {
+            unavailable(name);
+        } else if (auto g = generated_textures.find(name); g != generated_textures.end()) {
             slot = static_cast<std::uint32_t>(prep.images.size());
-            keep_image(std::move(*image), use);
+            keep_image(g->second, use);
         } else {
-            ++prep.missing_textures;
-            log::warn("zone texture {}: {}", name, data ? error : "not found");
+            auto data = zone.read_file(name);
+            std::string error;
+            auto image = assets::decode_game_texture(
+                name, data, {.palette_index0_transparent = masked, .wld_bmp_rows = true, .reads_alpha = reads_alpha},
+                &error, zone.name, pack_maps ? &map_sources[name] : nullptr);
+            if (image) {
+                slot = static_cast<std::uint32_t>(prep.images.size());
+                keep_image(std::move(*image), use);
+            } else if (data) {
+                ++prep.undecodable;
+                log::warn("zone texture {}: decode failed ({})", name, error);
+            } else {
+                ++prep.absent;
+                const char* role = name == "grid_standard.dds" ? "editor placeholder"
+                                 : use == TextureUse::Data ? "surface map" : "texture";
+                log::warn("zone {} {}: not found", role, name);
+            }
         }
         slots.emplace(std::move(key), slot);
         return slot;
@@ -1580,10 +1591,17 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         std::string key = name + (map == assets::TextureMap::Normal ? "#n" : map == assets::TextureMap::Height ? "#h" : "#r");
         if (auto it = slots.find(key); it != slots.end()) return it->second;
         std::uint32_t slot = 0;
-        auto image = assets::decode_texture_map(name, zone.read_file(name), map, true, zone.name);
-        if (image && prep.images.size() < max_images && prep.images.size() <= 0xffff) {
-            slot = static_cast<std::uint32_t>(prep.images.size());
-            keep_image(std::move(*image), TextureUse::Data);
+        // The diffuse upload read this file already. Generated impostors have no pack source.
+        if (const auto source = map_sources.find(name); source != map_sources.end()) {
+            ++prep.pack_map_lookups;
+            if (auto image = assets::decode_texture_map_from_source(name, source->second, map, true, zone.name)) {
+                if (prep.images.size() < max_images && prep.images.size() <= 0xffff) {
+                    slot = static_cast<std::uint32_t>(prep.images.size());
+                    keep_image(std::move(*image), TextureUse::Data);
+                } else {
+                    unavailable(name);
+                }
+            }
         }
         slots.emplace(std::move(key), slot);
         return slot;
@@ -1626,9 +1644,6 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         for (std::size_t i = 0; i < e.textures.size() && i < d.extra_slots.size(); ++i)
             d.extra_slots[i] = slot_for(e.textures[i], false);
         d.mode = mode_of(look.eqg_shader);
-        if (d.mode == kClassic && !key.frames.empty() && options.material_maps)
-            d.maps = map_slot_for(key.frames.front(), assets::TextureMap::Normal) |
-                     map_slot_for(key.frames.front(), assets::TextureMap::Roughness) << 16;
         d.slide = e.slide;
         if (d.mode == kClassic) {
             // The surface maps of the opaque, Alpha and Chroma classes (the modern lighting's): the normal map in
@@ -1638,7 +1653,10 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             d.surface |= zone_surface::eqg_surface_flags(e, normal_map && d.extra_slots[0] != 0);
             d.extra = {e.shininess, e.gloss, e.env_strength, 0.0f};
             // A material's own normal map and highlight win over a texture pack's.
-            if ((d.surface & (kNormalMap | kSpecular)) != 0u) d.maps = 0;
+            if (pack_maps && !key.frames.empty() && (d.surface & (kNormalMap | kSpecular)) == 0u) {
+                d.maps = map_slot_for(key.frames.front(), assets::TextureMap::Normal);
+                d.maps |= map_slot_for(key.frames.front(), assets::TextureMap::Roughness) << 16;
+            }
             // A pack's height map: the relief (zone.frag), on opaque surfaces only. It moves the texture coordinates,
             // and the depth pre-pass's alpha test (zone_depth.frag) reads the unmoved ones.
             if (d.maps != 0u && st.alpha_unused()) d.height_slot = map_slot_for(key.frames.front(), assets::TextureMap::Height);
@@ -1872,6 +1890,9 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                                   grid.width, grid.height, grid.cell);
     }
     prep.indices = std::move(indices);
+    if (prep.absent || prep.undecodable || prep.out_of_slots)
+        log::info("zone textures: {} absent, {} decode failures, {} out of slots",
+                  prep.absent, prep.undecodable, prep.out_of_slots);
     mark("prepared", prep.started);
     return prepared;
 }

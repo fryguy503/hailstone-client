@@ -181,6 +181,8 @@ public:
     // triangles as drawn (an instanced model's once for each placement) and the draws' chunks.
     struct PreparedCounts {
         std::size_t vertices = 0, indices = 0, instances = 0, triangles = 0, chunks = 0;
+        std::size_t textures = 0, pack_map_lookups = 0;
+        std::size_t absent = 0, undecodable = 0, out_of_slots = 0;
     };
     static PreparedCounts prepared_counts(const Prepared& prepared);
     static bool prepared_blends_background(const Prepared& prepared);

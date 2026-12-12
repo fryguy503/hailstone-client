@@ -363,9 +363,20 @@ std::vector<std::uint32_t> parse_lit(std::span<const std::byte> data) {
 
 // ---- Binary EQGZ zones ----
 
+// Two declarations in catacomba.zon use ')' where the same archive's two passable banners use '_'.
+// Keep the declared key for placements and model overrides. No general punctuation substitution.
+std::string banner_alias(std::string_view zone, std::string_view file) {
+    if (zone == "dranikcatacombsa") {
+        if (file == "obp_dz_lbanner0)_00.mod") return "obp_dz_lbanner0__00.mod";
+        if (file == "obp_dz_lbanner0)_01.mod") return "obp_dz_lbanner0__01.mod";
+    }
+    return {};
+}
+
 void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_data) {
     auto zon = eqg::parse_zon(zon_data);
     std::vector<std::string> keys(zon.models.size()); // object key per model; empty = terrain or missing
+    std::vector<bool> object(zon.models.size());
     std::size_t missing = 0;
     eqg::MeshStats stats;
     // Each model file is read at most once. A .ter listed again is the same terrain: loading it twice would draw and
@@ -376,6 +387,7 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         std::string file = lower(zon.models[i]);
         bool terrain = ends_with(file, ".ter");
         if (!terrain && !ends_with(file, ".mod")) continue;
+        object[i] = !terrain;
         std::string key = upper(file);
         if (!terrain && zone.objects.contains(key)) {
             keys[i] = key;
@@ -383,6 +395,11 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         }
         if (!tried.insert(key).second) continue;
         auto data = src.read(file);
+        std::string alias;
+        if (!data) {
+            alias = banner_alias(zone.name, file);
+            if (!alias.empty()) data = src.archive->read(alias);
+        }
         if (!data) {
             ++missing;
             log::debug("{}: model {} not found", zone.name, file);
@@ -391,6 +408,17 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         try {
             auto model = eqg::parse_model(*data, terrain);
             Mesh mesh = eqg::build_mesh(model, key, stats);
+            if (!alias.empty()) {
+                // A visual repair must never introduce solid collision where the missing prop left a gap.
+                if (mesh.parts.empty() || std::any_of(mesh.parts.begin(), mesh.parts.end(), [&](const MeshPart& part) {
+                        return part.solid || part.material >= mesh.materials.size() ||
+                               mesh.materials[part.material].blend == BlendMode::Invisible;
+                    })) {
+                    log::warn("{}: ignoring incompatible banner {} for {}", zone.name, alias, file);
+                    continue;
+                }
+                log::info("{}: using {} for missing banner {}", zone.name, alias, file);
+            }
             // Terrain is registered with its file coordinates; its ZON
             // placement is not applied (OpenEQ docs/EQGZ_NATIVE_REGIONS.md,
             // EQGraphicsDX9.dll 0x10020970).
@@ -418,14 +446,17 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         log::info("{}: dropped {} triangles with bad indices or non-finite positions, zeroed {} non-finite UVs",
                   zone.name, stats.bad_triangles, stats.bad_uvs);
 
-    std::size_t lit = 0;
+    std::size_t lit = 0, skipped = 0;
     for (const auto& p : zon.placements) {
-        if (p.model < 0 || static_cast<std::size_t>(p.model) >= keys.size() ||
-            keys[static_cast<std::size_t>(p.model)].empty())
-            continue;
+        if (p.model < 0 || static_cast<std::size_t>(p.model) >= keys.size()) continue;
+        const auto index = static_cast<std::size_t>(p.model);
+        if (keys[index].empty()) {
+            if (object[index]) ++skipped;
+            continue; // a terrain declaration has no object key either
+        }
         if (!finite(p.position) || !finite(p.rotation)) continue;
         Placement out;
-        out.actor = keys[static_cast<std::size_t>(p.model)];
+        out.actor = keys[index];
         out.transform = eqg::placement_transform(p);
         const Mesh& mesh = zone.objects.at(out.actor);
         out.vertex_colors = lighting_colors(p.lighting, mesh);
@@ -435,6 +466,7 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         if (!out.vertex_colors.empty()) ++lit;
         zone.placements.push_back(std::move(out));
     }
+    if (skipped) log::warn("{}: skipped {} placements with unavailable models", zone.name, skipped);
     log::debug("{}: {} of {} placements have vertex lighting", zone.name, lit, zone.placements.size());
 
     for (const auto& l : zon.lights) {

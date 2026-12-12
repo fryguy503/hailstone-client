@@ -1384,6 +1384,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     ambient illumination and A replacing material gloss. `CB1`/`CBS1` use full RGB normals.
   - Static-model effect selection for the `CBGG1` alias is untraced; it keeps the shared-class interpretation.
   - Modern HDR gain 2.5 and the weather treatment are Hailstone rendering choices.
+- **Dranik's Catacombs A banners.** `player`
+  - Unknown: the appearance and vertex lighting of the 21 placements with mismatched model names.
+  - Now: after an exact miss, the two declarations use the corresponding passable underscore models in that archive.
+    The stock folder has no matching placement lighting files, so the meshes keep their own colors.
+  - Settle: compare the orientation, lighting and placement against a confirmed reference in the zone.
 - **EQG winding.** `player` EQG triangles are treated as counter-clockwise front faces (found by testing).
 - **WLD.** `player`
   - Placements with Z = -32768 are loaded as stored.

@@ -325,5 +325,9 @@ server maps are poor, but their extents show the same swap.
 
 - Every zone loads. Median load time is about 40 ms; heightmap zones take up to about 2 s, mostly the tile bake.
 - Largest: feerrott2 (about 11,000 placements, 3M placed triangles).
-- Missing from the files: `.tog` groups named by some heightmap zones (as OpenEQ reports for Dead Hills), 2 models of
-  `dranikcatacombsa`, the editor texture `grid_standard.dds`.
+- Missing from the files are `.tog` groups named by some heightmap zones (as OpenEQ reports for Dead Hills) and the
+  editor texture `grid_standard.dds`.
+- In Dranik's Catacombs A, `catacomba.zon` places `OBP_DZ_Lbanner0)_00.MOD` five times and `OBP_DZ_Lbanner0)_01.MOD`
+  sixteen times. After an exact filename miss, the loader tries the corresponding `0__00` and `0__01` banners
+  from that archive alone. It requires passable, visible parts, keeps the placement's declared key and accepts
+  only vertex lighting matching the mesh's size. These aliases are a Hailstone visual repair.

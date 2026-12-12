@@ -13,9 +13,11 @@
 
 #include "assets/png_read.h"
 #include "assets/texture_overrides.h"
+#include "assets/zone.h"
 #include "core/byte_io.h"
 #include "core/png_write.h"
 #include "fuzz_support.h"
+#include "render/zone_renderer.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -344,6 +346,61 @@ TEST_CASE("texture overrides: by name in any case and extension, a zone's own fi
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("zone texture preparation skips unused pack maps and separates missing, invalid and full slots") {
+    using render::ZoneRenderer;
+    Zone zone;
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position = {0, 1, 0};
+    mesh.vertices[2].position = {1, 0, 0};
+    mesh.indices = {0, 1, 2};
+    mesh.parts.push_back({0, 3, 0, true});
+    auto& material = mesh.materials.emplace_back();
+    material.frames = {"stone.bmp"};
+    const auto count = [&](std::uint32_t slots = 8, bool maps = true) {
+        render::ZoneRenderOptions options;
+        options.material_maps = maps;
+        auto p = ZoneRenderer::prepare(zone, options, slots);
+        REQUIRE(p);
+        return ZoneRenderer::prepared_counts(*p);
+    };
+    hailstone::test::ScratchDir dir("zone_pack_lookup");
+    auto& pack = texture_overrides();
+    struct Restore {
+        std::filesystem::path folder;
+        bool maps;
+        ~Restore() {
+            texture_overrides().set_folder(folder);
+            texture_overrides().set_material_maps(maps);
+        }
+    } restore{pack.folder(), pack.material_maps()};
+    pack.set_material_maps(true);
+    pack.set_folder({});
+    CHECK(count().absent == 1);
+    zone.generated_files["stone.bmp"] = {std::byte{0}};
+    CHECK(count().undecodable == 1);
+    zone.generated_files["stone.bmp"] = bmp(1, {{kRed}});
+    CHECK(count(1).out_of_slots == 1);
+    CHECK(count().pack_map_lookups == 0);
+    write(dir.path() / "stone.n.dds", bc4_dds(30));
+    write(dir.path() / "stone.r.dds", bc4_dds(20));
+    write(dir.path() / "stone.h.dds", bc4_dds(50));
+    pack.set_folder(dir.path());
+    CHECK(count(8, false).pack_map_lookups == 0);
+    pack.set_material_maps(false);
+    CHECK(count().pack_map_lookups == 0);
+    pack.set_material_maps(true);
+    CHECK(count().textures == 5); // white, diffuse, normal, roughness, height
+    material.effect.specular = true;
+    CHECK(count().pack_map_lookups == 0);
+    material.effect.specular = false;
+    material.effect.normal_map = "native.bmp";
+    CHECK(count().textures == 5); // missing native map still permits a pack
+    zone.generated_files["native.bmp"] = bmp(1, {{kBlue}});
+    CHECK(count().textures == 3);
+    CHECK(count().pack_map_lookups == 0);
+}
+
 TEST_CASE("texture packs: by content hash before name, the masked variant, maps, files with mips used as stored") {
     hailstone::test::ScratchDir dir_scratch("texture_pack_test");
     auto dir = dir_scratch.path();
@@ -368,8 +425,14 @@ TEST_CASE("texture packs: by content hash before name, the masked variant, maps,
     // The archive whose w1 hashes to the by-hash file gets it; another w1 gets the named one. Both keep their mips
     // and compression: a built pack's rows are already the WLD meshes'.
     std::optional<std::vector<std::byte>> a = city1, b = city2;
-    auto first = decode_game_texture("w1.bmp", a, {.wld_bmp_rows = true});
+    TextureMapSource source;
+    auto first = decode_game_texture("w1.bmp", a, {.wld_bmp_rows = true}, nullptr, {}, &source);
     REQUIRE(first);
+    CHECK(source.hash == h1);
+    CHECK(source.bmp);
+    const auto saved = decode_texture_map_from_source("w1.bmp", source, TextureMap::Normal, true);
+    REQUIRE(saved);
+    CHECK(red_of(*saved, 0, 0) == 30);
     CHECK(first->format == PixelFormat::BC4);
     CHECK(first->mips.size() == 3);
     CHECK(red_of(*first, 0, 0) == 20);
