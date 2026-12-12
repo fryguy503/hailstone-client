@@ -407,9 +407,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - A hand-extracted Hailstone folder has no record of what was shipped (`update/installed.txt`), so its first update
     removes none of the files a release dropped; later updates do (docs/updater.md).
   - Settle: a file list in the first-install archives.
-- **Windows paths of the updater.** `player` WinHTTP, and renaming the running `hailstone.exe`, `SDL3.dll` and CEF's
-  DLLs into `update/previous/`, are written from Microsoft's documentation and compile, but have not run. Settle: a
-  release installed and updated on Windows.
+- **Windows paths of the updater.** `player` A scratch install exercises a running program and its loaded SDL library
+  through install and rollback. Still open are the WinHTTP download and the browser files in a full release.
+  Settle with a release installed and updated on Windows.
 - **Other windows on the same folder.** `player` Hailstone windows on the same folder that the client did not start
   itself (not the box set's) are not seen when it installs an update at quit.
 

@@ -606,7 +606,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
-- [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
+- [ ] Complete a Windows update from a real feed with WinHTTP and the browser files.
+  - [x] Run a Windows scratch install over the running executable and loaded DLLs, then test startup and rollback.
 - [ ] Windows: a power cut between moving the running `hailstone.exe` into `previous/` and moving the new one in leaves no program (docs/updater.md "Limits and open points"). Linux and macOS keep the old file until the new one replaces it in one rename (hard link into `previous/`); Windows cannot replace a running program's file, so an order without that moment is still to find (a launcher stub, or a staged name the next start swaps in).
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.

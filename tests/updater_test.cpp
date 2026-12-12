@@ -14,11 +14,14 @@
 #include "core/atomic_file.h"
 #include "core/config.h"
 #include "core/ed25519.h"
+#include "core/path_utf8.h"
 #include "core/sha256.h"
 #include "core/update_manifest.h"
 #include "core/version.h"
 #include "core/zip_write.h"
 #include "platform/durable_file.h"
+#include "platform/executable_path.h"
+#include "platform/helper_process.h"
 #include "platform/shared_file.h"
 #include "scratch_dir.h"
 
@@ -599,6 +602,60 @@ UpdatePackage stage_one(const fs::path& inst, const std::string& component, cons
     return p;
 }
 } // namespace
+
+#ifdef _WIN32
+TEST_CASE("update install: Windows replaces the running program and loaded DLLs and can put them back") {
+    test::ScratchDir dir("updater_process");
+    const fs::path inst = dir.path();
+    const auto exe = platform::process_executable_path();
+    REQUIRE(exe);
+    const auto build = exe->parent_path();
+    const auto client = inst / "hailstone.exe";
+    fs::copy_file(build / "hailstone_update_probe.exe", client);
+    // The same program runs each stage, including the first start after the rollback.
+    std::map<std::string, std::string> files{{"hailstone.exe", get(client)}, {"shaders/test.spv", "updated"}};
+    for (const auto* name : {"SDL3.dll", "zlib1.dll"}) {
+        if (!fs::exists(build / name)) continue; // A statically linked dependency has no DLL.
+        fs::copy_file(build / name, inst / name);
+        files.emplace(name, get(inst / name));
+    }
+    put(inst / "update-probe.fixture", "scratch install");
+    put(inst / "hailstone.ini", "settings");
+    put(inst / "shaders/test.spv", "original");
+    stage_one(inst, "core", zip_of(files));
+    auto run = [&](const char* step) {
+        CAPTURE(step);
+        platform::HelperProcess child;
+        std::string error;
+        REQUIRE_MESSAGE(child.start({path_utf8(client), step}, error), error);
+        REQUIRE(child.wait_exit(30000));
+        REQUIRE(child.exit_code() == 0);
+    };
+    run("install");
+    for (const auto& [name, bytes] : files) {
+        CAPTURE(name);
+        CHECK(fs::is_regular_file(inst / "update/previous" / name));
+        CHECK(get(inst / name).size() == bytes.size());
+    }
+    CHECK(get(inst / "shaders/test.spv") == "updated");
+    SUBCASE("two starts exit early and the third restores the previous install") {
+        run("early-exit");
+        run("early-exit");
+        run("rollback");
+        CHECK(failed_update_version(inst) == "0.2.0");
+        CHECK(get(inst / "shaders/test.spv") == "original");
+        run("restored");
+    }
+    SUBCASE("the first login accepts the new install") {
+        run("login");
+        CHECK(get(inst / "shaders/test.spv") == "updated");
+        CHECK(failed_update_version(inst).empty());
+    }
+    CHECK(get(inst / "hailstone.ini") == "settings");
+    CHECK_FALSE(fs::exists(inst / "update/state.txt"));
+    CHECK_FALSE(fs::exists(inst / "update/previous"));
+}
+#endif
 
 TEST_CASE("update install: nothing is installed or rolled back while another process holds the install lock") {
     test::ScratchDir dir("updater_install_lock");

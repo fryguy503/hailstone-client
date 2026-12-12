@@ -1838,6 +1838,13 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_hosted_test.cpp
   )
   target_include_directories(hailstone_tests PRIVATE tests sdk)
+  if(WIN32)
+    # Run the real install and rollback from a disposable copy with its own loaded runtime libraries.
+    add_executable(hailstone_update_probe tests/update_probe.cpp ${HAILSTONE_WIN_MANIFEST})
+    target_compile_options(hailstone_update_probe PRIVATE ${HAILSTONE_WARNINGS})
+    target_link_libraries(hailstone_update_probe PRIVATE hailstone_engine)
+    add_dependencies(hailstone_tests hailstone_update_probe)
+  endif()
   add_dependencies(hailstone_tests hailstone_shared_cache_probe)
   target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_SHARED_CACHE_PROBE="$<TARGET_FILE:hailstone_shared_cache_probe>")
   target_compile_options(hailstone_tests PRIVATE ${HAILSTONE_WARNINGS})
