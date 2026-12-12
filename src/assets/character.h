@@ -803,10 +803,12 @@ public:
         std::size_t model_animation_bytes = 0, model_geometry_bytes = 0, model_other_bytes = 0;
         std::size_t appearances = 0, appearance_bytes = 0;
         std::size_t items = 0, item_bytes = 0;
+        // Parsed EQG sources, before dressing: variants share vertex, triangle and material-index arrays.
+        std::size_t eqg_mesh_files = 0, eqg_geometry_sets = 0, eqg_geometry_bytes = 0;
     };
     // Unique model/appearance objects reachable from this library, its shared cache, EQG model cache and opened
     // standalone libraries. Item cache entries own copies and count separately. Excludes maps, lookup records,
-    // parsed EQG source meshes/parts, renderer-owned copies and allocator overhead; safe during dressing.
+    // EQG source metadata and materials, renderer-owned copies and allocator overhead; safe during dressing.
     CacheMemory cache_memory() const;
     bool has_model(std::string_view code) const;
     std::vector<std::string> model_codes() const;
