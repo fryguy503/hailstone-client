@@ -101,6 +101,13 @@ local S = {
   collection = collections[1], scope = scopes[1], scopeType = "npc", selected = Config.DEFAULT_PRESET,
   copyFrom = "npc", copyTo = "pet", replaceRules = false, search = "", ruleName = "", ruleKind = "any", exact = false,
 }
+modern_options_destinations = modern_options_destinations or {}
+modern_options_destinations[WINDOW] = function()
+  S.openStandardNames = true
+  API.windows.Show(WINDOW, true)
+  ui.Invalidate()
+end
+
 local presets = {}
 local function addPreset(name)
   local settings = Config.preset(name)
@@ -870,6 +877,10 @@ ui.window(TITLE, function()
       S.search, S.filterVersion = "", nil
     end
     if S.mode == modes[2] then S.scenario = "crowd" end
+    ui.SetNextWindowFocus()
+  end
+  if S.openStandardNames then
+    S.mode, S.profilePrompt, S.openStandardNames = STANDARD, nil, nil
     ui.SetNextWindowFocus()
   end
   refresh(Plates.Revision())

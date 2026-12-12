@@ -261,17 +261,7 @@ const net::ReRecord* RealEstateManager::find_down(const net::ReRecord* r, std::u
     return find_down_in(*this, r, mask, skip, depth, failed);
 }
 
-void RealEstateManager::process(std::uint32_t now_ms, bool has_player, const glm::vec3& server_pos) {
-    // 0x5adb60 after 5 s: the latch is released whatever the answer.
-    if (pending_ && now_ms - pending_at_ >= 5000) pending_ = false;
-    if (records_.empty()) {
-        occ_.current = occ_.root;
-        occ_.yard = occ_.house = occ_.crate = kReNone;
-        return;
-    }
-    if (ticked_ && now_ms - last_tick_ < 1000) return;
-    ticked_ = true;
-    last_tick_ = now_ms;
+std::uint32_t RealEstateManager::current_at(bool has_player, const glm::vec3& server_pos) const {
     // GetCurrentParentId @0x4b3040 → ResolveCurrentFromWorld @0x4b2f40 (only while the area manager exists, which
     // here is always): the first area holding the point whose estate is a plot or guild plot; else the root.
     std::uint32_t current = occ_.root;
@@ -285,6 +275,21 @@ void RealEstateManager::process(std::uint32_t now_ms, bool has_player, const glm
             }
         }
     }
+    return current;
+}
+
+void RealEstateManager::process(std::uint32_t now_ms, bool has_player, const glm::vec3& server_pos) {
+    // 0x5adb60 after 5 s: the latch is released whatever the answer.
+    if (pending_ && now_ms - pending_at_ >= 5000) pending_ = false;
+    if (records_.empty()) {
+        occ_.current = occ_.root;
+        occ_.yard = occ_.house = occ_.crate = kReNone;
+        return;
+    }
+    if (ticked_ && now_ms - last_tick_ < 1000) return;
+    ticked_ = true;
+    last_tick_ = now_ms;
+    const auto current = current_at(has_player, server_pos);
     occ_.current = current;
     const net::ReRecord* cur = record(current);
     // 0x5affc0: the house is the current estate when it is one, else a house among a plot's children.

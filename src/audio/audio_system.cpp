@@ -1,6 +1,7 @@
 #include "audio/audio_system.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <iterator>
@@ -172,6 +173,7 @@ void AudioSystem::set_up_global_music() {
 
 AudioSystem::~AudioSystem() {
     device_.reset(); // stop the callback before the mixer goes
+    library_.reset(); // join the zone reader before destroying its immutable wave and MP3 tables
 }
 
 void AudioSystem::apply_volumes() {
@@ -278,6 +280,9 @@ std::shared_ptr<SoundFont> AudioSystem::font() {
 }
 
 void AudioSystem::set_zone(const std::string& short_name) {
+    // Dropping a packaged task's future never waits. An already running job can finish but cannot publish.
+    pending_zone_ = {};
+    library_->queue_zone({});
     play_zone_mp3({});
     zone_.clear(*this);
     zone_ = ZoneEmitters();
@@ -304,34 +309,55 @@ void AudioSystem::set_zone(const std::string& short_name) {
     // The waves of the zones before the last go, the global ones stay (LoadGlobalWaves keeps those for the session).
     library_->drop_idle_waves(global_wave_files_);
     if (short_name.empty()) return;
-    // The global entries before the zone's (as LoadGlobalMusic ran at start): this waits for the archives' index,
-    // long built by the time a zone is entered.
-    set_up_global_music();
+    SoundLibrary::ZoneJob job([short_name, &game = game_, &global = global_waves_, &mp3 = mp3index_]
+                              (SoundLibrary& library) {
+        ZoneAudio result;
+        result.waves.global = &global;
+        auto exists = [&library](const std::string& f) { return library.exists(f); };
+        // SetCurrentZone: "<zone>.emt" when it opens, else the old files.
+        const auto emt = short_name + ".emt";
+        if (auto text = game.read(emt)) {
+            result.sounds = emitters_from_emt(assets::parse_emt(text_of(text)), exists, emt);
+        } else {
+            result.waves.zone = assets::parse_sound_bank(text_of(game.read(short_name + "_sndbnk.eff")));
+            if (game.exists(short_name + ".xmi")) result.xmi = short_name + ".xmi";
+            const auto eff = short_name + "_sounds.eff";
+            if (auto records = game.read(eff))
+                result.sounds = emitters_from_eff(assets::parse_sounds_eff(*records), result.waves, mp3,
+                                                  result.xmi, exists, eff);
+        }
+        for (const auto& e : result.sounds.emitters)
+            if (!e.wave.empty()) result.preload.push_back(e.wave);
+        for (const auto& [id, name] : result.waves.zone) result.preload.push_back(name);
+        return result;
+    });
+    pending_zone_ = job.get_future();
+    library_->queue_zone(std::move(job));
+}
 
-    auto exists = [this](const std::string& f) { return library_->exists(f); };
-    // SetCurrentZone: "<zone>.emt" when it opens, else the old files.
-    std::string emt = short_name + ".emt";
-    ZoneSoundSet set;
-    if (auto text = game_.read(emt)) {
-        set = emitters_from_emt(assets::parse_emt(text_of(text)), exists, emt);
-    } else {
-        waves_.zone = assets::parse_sound_bank(text_of(game_.read(short_name + "_sndbnk.eff")));
-        if (game_.exists(short_name + ".xmi")) zone_xmi_ = short_name + ".xmi";
-        auto records = game_.read(short_name + "_sounds.eff");
-        if (records)
-            set = emitters_from_eff(assets::parse_sounds_eff(*records), waves_, mp3index_, zone_xmi_, exists,
-                                    short_name + "_sounds.eff");
+void AudioSystem::wait_for_zone() {
+    if (pending_zone_.valid()) install_zone();
+}
+
+void AudioSystem::install_zone() {
+    ZoneAudio result;
+    try {
+        result = pending_zone_.get();
+    } catch (const std::exception& e) {
+        log::warn("audio: could not prepare {}: {}", zone_name_, e.what());
+        return;
     }
-    std::vector<std::string> preload;
-    for (const auto& e : set.emitters)
-        if (!e.wave.empty()) preload.push_back(e.wave);
-    for (const auto& [id, name] : waves_.zone) preload.push_back(name);
-    library_->preload(preload);
+    // The worker indexes the archives before the first zone. Register global music first, as at startup.
+    set_up_global_music();
+    waves_.zone = std::move(result.waves.zone);
+    zone_xmi_ = std::move(result.xmi);
+    library_->preload(result.preload);
+    auto& set = result.sounds;
     std::vector<std::string> music_files = global_music_files_;
     for (const auto& m : set.music)
         if (!m.file.empty()) music_files.push_back(m.file);
     library_->set_resident_files(music_files);
-    log::info("audio: {}: {} emitters, {} music entries", short_name, set.emitters.size(), set.music.size());
+    log::info("audio: {}: {} emitters, {} music entries", zone_name_, set.emitters.size(), set.music.size());
     zone_ = ZoneEmitters(std::move(set));
     zone_.set_music_manager(&music_, *this);
     zone_.set_state(night_, environment_, !settings_.environment);
@@ -465,6 +491,8 @@ void AudioSystem::play_zone_mp3(std::string file) {
 
 void AudioSystem::update(std::uint32_t now_ms) {
     if (!global_music_set_ && library_->index_ready()) set_up_global_music();
+    if (pending_zone_.valid() && pending_zone_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        install_zone();
     // The music level gates FadeIn (MusicManager +0x08 > 0); the mixer's buses do the rest.
     float music = settings_.mute ? 0.0f : level(settings_.music);
     if (!pending_zone_mp3_.empty()) {

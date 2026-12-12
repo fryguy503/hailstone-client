@@ -1,5 +1,7 @@
 #include "platform/paths.h"
+#include "platform/process.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -60,7 +62,13 @@ bool is_writable_dir(const std::filesystem::path& dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
-    const fs::path probe = dir / ".hailstone-write-test";
+    // A probe of this process's own, and of this call's: several Hailstones starting at once (a box set, the
+    // viewer's batch run as eight copies) each checking the same folder must not meet on one name. On Windows a file
+    // another has just removed stays "delete pending" while one still holds it, and creating it then fails: one of
+    // eight copies found its own folder not writable and stopped.
+    static std::atomic<unsigned> serial{0};
+    const fs::path probe = dir / (".hailstone-write-test-" + std::to_string(process_id()) + "-" +
+                                  std::to_string(serial.fetch_add(1)));
     bool ok = static_cast<bool>(std::ofstream(probe, std::ios::binary | std::ios::trunc));
     fs::remove(probe, ec);
     return ok;

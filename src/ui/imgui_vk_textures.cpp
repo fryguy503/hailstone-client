@@ -1,6 +1,7 @@
 #include "ui/imgui_vk_textures.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -23,6 +24,7 @@ struct State {
     DescriptorPoolBook<VkDescriptorPool> pools{kSetsPerPool};
     std::vector<VkDescriptorPool> all; // every pool made and not yet destroyed, for shutdown
     std::unordered_map<VkDescriptorSet, VkDescriptorPool> owner;
+    std::chrono::steady_clock::time_point retry{};
 };
 
 State& state() {
@@ -45,15 +47,15 @@ VkDescriptorPool make_pool(VkDevice device) {
     return pool;
 }
 
-VkDescriptorSet allocate(State& s, VkDescriptorPool pool) {
+VkResult allocate(State& s, VkDescriptorPool pool, VkDescriptorSet& set) {
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = pool;
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &s.layout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    // A pool the book thinks has room can still say no (VK_ERROR_FRAGMENTED_POOL, or a driver's own limit): the next
-    // is tried.
-    return vkAllocateDescriptorSets(s.device, &ai, &set) == VK_SUCCESS ? set : VK_NULL_HANDLE;
+    VkDescriptorSet candidate = VK_NULL_HANDLE;
+    VkResult result = vkAllocateDescriptorSets(s.device, &ai, &candidate);
+    if (result == VK_SUCCESS) set = candidate;
+    return result;
 }
 
 } // namespace
@@ -95,27 +97,48 @@ VkDescriptorSet add_imgui_texture(VkImageView view, VkImageLayout layout) {
         log::error("ui textures: a texture asked for before the UI is up");
         return VK_NULL_HANDLE;
     }
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    if (now < s.retry) return VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkDescriptorPool from = VK_NULL_HANDLE;
     for (VkDescriptorPool pool : s.pools.with_room()) {
-        if ((set = allocate(s, pool))) {
+        const VkResult result = allocate(s, pool, set);
+        if (result == VK_SUCCESS) {
             from = pool;
             break;
+        }
+        // Only pool exhaustion can be helped by a fresh pool. A browser tab retries on every frame.
+        if (result != VK_ERROR_FRAGMENTED_POOL && result != VK_ERROR_OUT_OF_POOL_MEMORY) {
+            s.retry = now + std::chrono::milliseconds(250);
+            log::error("ui textures: descriptor allocation failed (VkResult {})", static_cast<int>(result));
+            return VK_NULL_HANDLE;
         }
     }
     if (!set) {
         if (VkDescriptorPool pool = make_pool(s.device)) {
-            s.pools.added(pool);
-            s.all.push_back(pool);
-            set = allocate(s, pool);
-            if (set) from = pool;
+            if (allocate(s, pool, set) == VK_SUCCESS) {
+                s.pools.added(pool);
+                s.all.push_back(pool);
+                from = pool;
+            } else {
+                vkDestroyDescriptorPool(s.device, pool, nullptr);
+            }
         }
     }
     if (!set) {
+        s.retry = now + std::chrono::milliseconds(250);
         log::error("ui textures: no descriptor set left ({} in {} pools)", s.owner.size(), s.pools.pool_count());
         return VK_NULL_HANDLE;
     }
     s.pools.allocated(from);
+    update_imgui_texture(set, view, layout);
+    s.owner.emplace(set, from);
+    texture_id_added(reinterpret_cast<const void*>(set));
+    return set;
+}
+
+void update_imgui_texture(VkDescriptorSet set, VkImageView view, VkImageLayout layout) {
     VkDescriptorImageInfo image{VK_NULL_HANDLE, view, layout};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = set;
@@ -123,10 +146,7 @@ VkDescriptorSet add_imgui_texture(VkImageView view, VkImageLayout layout) {
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     w.pImageInfo = &image;
-    vkUpdateDescriptorSets(s.device, 1, &w, 0, nullptr);
-    s.owner.emplace(set, from);
-    texture_id_added(reinterpret_cast<const void*>(set));
-    return set;
+    vkUpdateDescriptorSets(state().device, 1, &w, 0, nullptr);
 }
 
 void remove_imgui_texture(VkDescriptorSet set) {
@@ -138,6 +158,7 @@ void remove_imgui_texture(VkDescriptorSet set) {
     const VkDescriptorPool pool = it->second;
     vkFreeDescriptorSets(s.device, pool, 1, &set);
     s.owner.erase(it);
+    s.retry = {};
     // Its last set gone and a newer pool up: destroyed now. No frame in flight draws a freed set (see the header), so
     // none still refers to the pool.
     if (std::optional<VkDescriptorPool> empty = s.pools.freed(pool)) {

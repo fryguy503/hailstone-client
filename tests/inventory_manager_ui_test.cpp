@@ -1,7 +1,8 @@
 // The Advanced Inventory (ui/modern/inventorymanager.lua over app/lua_ui_inventory_manager.cpp) and the Keep marks
 // (game/kept_items.h), against the mock server: the window draws in both views without script errors and lists what
 // the character wears and carries; a kept item is not destroyed or dropped; the marks are kept per character; the
-// bulk sell, destroy and tribute of chosen slots (GameConnection::start_bulk_job); /finditem and /advi.
+// Sell marks (net/sell_items.h) both packs share; the bulk sell, destroy and tribute of chosen slots
+// (GameConnection::start_bulk_job); /finditem and /advi.
 #include <doctest/doctest.h>
 
 #include <filesystem>
@@ -18,6 +19,7 @@
 
 #include "app/lua_ui.h"
 #include "app/lua_ui_menu.h"
+#include "core/file_writer.h"
 #include "game/slash_commands.h"
 #include "mock_server/harness.h"
 #include "net/merchant_packets.h"
@@ -519,6 +521,187 @@ TEST_CASE("Kept items: not destroyed or dropped, and kept per character in kept_
     REQUIRE(again.to_zone());
     CHECK(again.conn.kept_items().kept(1001));
     CHECK_FALSE(again.conn.kept_items().kept(1002));
+}
+
+TEST_CASE("Sell marks: kept per character in sell_items.txt, never on a kept item") {
+    ScratchDir scratch("sell_items_conn_test");
+    net::ConnectionOptions options = quick_options();
+    options.servers_dir = scratch.path();
+    {
+        Rig rig(MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        auto& conn = rig.conn;
+        const auto rev = conn.sell_items_revision();
+        CHECK(conn.set_items_sell_marked({{1002, "Rations"}, {1001, "Short Sword"}}, true));
+        CHECK(conn.sell_items_revision() == rev + 1);
+        CHECK(conn.sell_items().marked(1002));
+        fs::path file = conn.own_files().sell_items();
+        core::file_writer().settle(file);
+        REQUIRE(fs::exists(file));
+        CHECK(file_text(file).find("\n1001 Short Sword\n1002 Rations\n") != std::string::npos);
+        CHECK(conn.set_items_sell_marked({{1002, "Rations"}}, true)); // no change: still stored, no new revision
+        CHECK(conn.sell_items_revision() == rev + 1);
+
+        // Keep takes the Sell mark off; a kept item is not marked Sell
+        conn.set_item_kept(1002, "Rations", true);
+        CHECK_FALSE(conn.sell_items().marked(1002));
+        CHECK(conn.sell_items_revision() == rev + 2);
+        conn.set_items_sell_marked({{1002, "Rations"}}, true);
+        CHECK_FALSE(conn.sell_items().marked(1002));
+        CHECK(conn.kept_items().kept(1002));
+    }
+    // the next login of the character reads them back
+    Rig again(MockConfig::standard(), options);
+    REQUIRE(again.to_zone());
+    CHECK(again.conn.sell_items().marked(1001));
+    CHECK_FALSE(again.conn.sell_items().marked(1002));
+}
+
+TEST_CASE("Sell marks: both packs share the client's, and fold their old settings in once") {
+    ScratchDir scratch("sell_marks_packs_test");
+    fs::path dir = scratch.path();
+    fs::copy(ui_dir() / "modern", dir / "modern", fs::copy_options::recursive);
+    fs::copy(ui_dir() / "gamepad", dir / "gamepad", fs::copy_options::recursive);
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        net::ConnectionOptions options = quick_options();
+        options.servers_dir = dir / "servers";
+        Rig rig(MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        auto& conn = rig.conn;
+        conn.set_item_kept(1001, "Short Sword", true); // an old Sell mark on a kept item is not folded in
+
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &rig.game;
+        host.conn = &conn;
+        auto api_for = [&](app::UiApi& api) {
+            return [&api](lua_State* L) {
+                api.register_functions(L);
+                lua_pushcfunction(L, [](lua_State* S) { lua_pushboolean(S, 1); return 1; });
+                lua_setfield(L, -2, "InGame");
+                hailstone::test::sync_ui_api_aliases(L);
+            };
+        };
+        app::UiApi modern_api(host), pad_api(host);
+        ui::lua::LuaUi modern(dir / "modern", dir / "modern.txt");
+        modern.add_ui_api(api_for(modern_api));
+        ui::lua::LuaUi pad(dir / "gamepad", dir / "gamepad.txt");
+        pad.add_ui_api(api_for(pad_api));
+        auto run = [](lua_State* L, const char* code) {
+            lua_settop(L, 0);
+            REQUIRE(luaL_dostring(L, code) == LUA_OK);
+        };
+        auto text = [](lua_State* L, int i) { return std::string(lua_isstring(L, i) ? lua_tostring(L, i) : "nil"); };
+
+        // each pack's own key from before: Modern's, with an id that is now kept and one that is no id
+        run(modern.state(), "JUNK_KEY = 'items.' .. hs.UI.character.Label(1) .. '.junk' "
+                            "ui.SetSetting(JUNK_KEY, '1002,1001,soup') return JUNK_KEY");
+        REQUIRE(text(modern.state(), 1) != "items..junk");
+        run(pad.state(), "JUNK_KEY = 'items.' .. hs.UI.character.Label(1) .. '.junk' ui.SetSetting(JUNK_KEY, '2002')");
+
+        // Modern's first read folds its own in and empties the key
+        run(modern.state(), "local t = dofile('lib/itemtools.lua') "
+                            "return t.Junk({id=1002}), t.Junk({id=1001}), t.Junk({id=2002}), ui.GetSetting(JUNK_KEY)");
+        CHECK(lua_toboolean(modern.state(), 1));
+        CHECK_FALSE(lua_toboolean(modern.state(), 2)); // kept: Keep stays
+        CHECK_FALSE(lua_toboolean(modern.state(), 3));
+        CHECK(text(modern.state(), 4).empty());
+        // the gamepad pack's adds its own and sees Modern's
+        run(pad.state(), "local M = dofile('lib/itemmarks.lua') "
+                         "return M.Junk({id=1002}), M.Junk({id=2002}), ui.GetSetting(JUNK_KEY), M.Mark({id=1001})");
+        CHECK(lua_toboolean(pad.state(), 1));
+        CHECK(lua_toboolean(pad.state(), 2));
+        CHECK(text(pad.state(), 3).empty());
+        CHECK(text(pad.state(), 4) == "keep");
+        CHECK(conn.sell_items().marked(1002));
+        CHECK(conn.sell_items().marked(2002));
+        CHECK_FALSE(conn.sell_items().marked(1001));
+
+        // a mark set in one pack is the other's: a new frame reads the client's again
+        run(pad.state(), "local M = dofile('lib/itemmarks.lua') M.SetSell({id=1002, name='Rations'}, false) "
+                         "M.SetSell({id=3003, name='Bone Chips'}, true) return M.JunkIds()[1], M.JunkIds()[2]");
+        CHECK(lua_tointeger(pad.state(), 1) == 2002);
+        CHECK(lua_tointeger(pad.state(), 2) == 3003);
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(1280, 800);
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        modern_api.begin_frame();
+        modern.frame();
+        ImGui::Render();
+        run(modern.state(), "local t = dofile('lib/itemtools.lua') "
+                            "return t.Junk({id=1002}), t.Junk({id=3003}), table.concat(t.JunkIds(), ',')");
+        CHECK_FALSE(lua_toboolean(modern.state(), 1));
+        CHECK(lua_toboolean(modern.state(), 2));
+        CHECK(text(modern.state(), 3) == "2002,3003");
+        // Modern's Keep takes the Sell mark off, for both
+        run(modern.state(), "local t = dofile('lib/itemtools.lua') t.SetKeep({id=3003, name='Bone Chips'}, true) "
+                            "return t.Junk({id=3003}), t.Kept({id=3003})");
+        CHECK_FALSE(lua_toboolean(modern.state(), 1));
+        CHECK(lua_toboolean(modern.state(), 2));
+        CHECK_FALSE(conn.sell_items().marked(3003));
+        run(pad.state(), "local M = dofile('lib/itemmarks.lua') return M.Mark({id=3003}), M.Mark({id=2002})");
+        CHECK(text(pad.state(), 1) == "keep");
+        CHECK(text(pad.state(), 2) == "sell");
+        // Clear every sell mark (Modern's Advanced Inventory menu)
+        run(modern.state(), "local t = dofile('lib/itemtools.lua') t.ClearSell() return #t.JunkIds()");
+        CHECK(lua_tointeger(modern.state(), 1) == 0);
+        CHECK(conn.sell_items().empty());
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Sell marks: the hs calls validate their arguments and count the changes") {
+    ScratchDir scratch("sell_marks_hs_test");
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    {
+        net::ConnectionOptions options = quick_options();
+        options.servers_dir = scratch.path() / "servers";
+        Rig rig(MockConfig::standard(), options);
+        REQUIRE(rig.to_zone());
+        auto& conn = rig.conn;
+        app::UiHost host;
+        host.in_game = host.ui_ready = true;
+        host.game = &rig.game;
+        host.conn = &conn;
+        app::UiApi api(host);
+        fs::create_directories(scratch.path() / "pack");
+        ui::lua::LuaUi lua(scratch.path() / "pack", scratch.path() / "pack.txt");
+        lua.add_ui_api([&](lua_State* L) {
+            api.register_functions(L);
+            hailstone::test::sync_ui_api_aliases(L);
+        });
+        lua_State* L = lua.state();
+        REQUIRE(luaL_dostring(L, R"lua(
+local inv = hs.UI.inventory
+local _, _, before = inv.ItemsRevision()
+local bad1 = pcall(inv.SetItemsSellMarked, {{id=1002}, {id=0}}, true)
+local bad2 = pcall(inv.SetItemSellMarked, -1, "", true)
+local _, _, unchanged = inv.ItemsRevision()
+local stored = inv.SetItemsSellMarked({{id=1002, name="Rations"}, {id=5, name=7}}, true)
+local one = inv.SetItemSellMarked(9, "Nine", true)
+local _, _, after = inv.ItemsRevision()
+return bad1, bad2, unchanged == before, stored, one, after - before, table.concat(inv.SellMarkedItems(), ","),
+  inv.ItemSellMarked(1002), inv.ItemSellMarked(4)
+)lua") == LUA_OK);
+        CHECK_FALSE(lua_toboolean(L, 1));
+        CHECK_FALSE(lua_toboolean(L, 2));
+        CHECK(lua_toboolean(L, 3));
+        CHECK(lua_toboolean(L, 4));
+        CHECK(lua_toboolean(L, 5));
+        CHECK(lua_tointeger(L, 6) == 2);
+        CHECK(std::string(lua_tostring(L, 7)) == "5,9,1002");
+        CHECK(lua_toboolean(L, 8));
+        CHECK_FALSE(lua_toboolean(L, 9));
+        CHECK(conn.sell_items().items().at(5) == "7");
+    }
+    ImGui::DestroyContext(ctx);
 }
 
 TEST_CASE("Advanced Inventory bulk destroy: what is chosen and carried, one item at a time") {

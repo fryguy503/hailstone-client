@@ -8,6 +8,7 @@
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
 #include "core/ui_revision.h"
+#include "render/vk_util.h"
 #include "ui/lua/lua_host.h"
 #include "ui/texture_ids.h"
 
@@ -78,7 +79,7 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
     std::optional<float> body_top;
     std::optional<glm::vec3> seat;
     if (actor_renderer_) {
-        if (auto model = actor_renderer_->model_for(spawn); model && model->bounds_max.z > model->bounds_min.z)
+        if (auto model = actor_renderer_->ready_model(spawn); model && model->bounds_max.z > model->bounds_min.z)
             body_top = model->bounds_max.z * spawn.heights.model_scale +
                        render::ActorRenderer::model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
         if (glm::vec3 seated; actor_renderer_->drawn_rider_top(spawn.id, seated)) seat = seated;
@@ -361,9 +362,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         plate_boxes_.push_back({bounds.x, bounds.y, bounds.z, bounds.w, p.depth, p.target});
         plate_box_entries_.push_back(i);
     }
-    if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_);
-    else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     game::plate_draw_order(plate_boxes_, plate_order_);
+    if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_, plate_order_);
+    else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     for (std::size_t i = 0; i < plate_box_entries_.size(); ++i) {
         auto& entry = plates_[plate_box_entries_[i]];
         entry.plate.alpha = plate_fade_.step(entry.id, plate_alpha_[i], dt, entry.plate.target);
@@ -417,11 +418,16 @@ void ClientApp::sync_item_preview() {
 
 bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
     if (slot.view) return true;
-    if (!actor_library_) return false;
+    if (!actor_library_ || vk_.frames_begun() < slot.retry_frame) return false;
     try {
         slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
+        slot.retry_frame = 0;
         return true;
+    } catch (const render::DeviceLost& e) {
+        vk_.note_device_lost(e.what());
+        return false;
     } catch (const std::exception& e) {
+        slot.retry_frame = vk_.frames_begun() + 60;
         log::warn("3D preview unavailable: {}", e.what());
         return false;
     }
@@ -677,7 +683,7 @@ void ClientApp::update_ui_host() {
     h.char_library = actor_renderer_ ? &actor_renderer_->library() : nullptr;
     h.player_model.reset();
     if (actor_renderer_ && h.in_game)
-        if (const game::Spawn* me = conn_->world().player()) h.player_model = actor_renderer_->model_for(*me);
+        if (const game::Spawn* me = conn_->world().player()) h.player_model = actor_renderer_->ready_model(*me);
     h.hot_buttons = actions_ui_ ? &actions_ui_->hot_buttons() : nullptr;
     h.actions = actions_ui_.get();
     h.layout_setting = [this](std::string_view key) { return lua_ui_ ? lua_ui_->setting(key) : std::string(); };

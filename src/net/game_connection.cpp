@@ -71,6 +71,8 @@ constexpr auto kZoneChangeAnswerWait = std::chrono::seconds(180);
 constexpr auto kZoneChangeRetryLimit = std::chrono::milliseconds(7000);
 constexpr auto kZoneChangeRetryDelay = std::chrono::milliseconds(500);
 constexpr std::int64_t kPendingZoneAssignmentMs = 10000;
+// Hailstone's limit on waiting for an admission step. A live transport can keep sending keepalives indefinitely.
+constexpr std::int64_t kAdmissionWaitMs = 180000;
 constexpr std::int64_t kAccountSessionKickMs = 30000;
 constexpr std::int64_t kPlayerIdleMs = 900000;
 // The hand-offs (docs/protocol/session.md): after OP_WorldComplete world has 30 s to
@@ -86,6 +88,19 @@ constexpr std::int32_t kSpaSummonToCorpse = 332; // SPA 0x14c: Handle_OP_RezzReq
 // that sits, loots or lies down.
 bool stops_motion(std::uint8_t state) {
     return state == kStandSitting || state == kStandLooting || state == kStandLying;
+}
+
+// The UI drains chat after a whole connection update. Allow a UCS burst and account for the extra
+// presentation data and groups that can make a displayed line larger than its packet.
+constexpr std::size_t kMaxQueuedChatEvents = 4096;
+constexpr std::size_t kMaxQueuedChatBytes = 4u << 20;
+
+std::size_t chat_event_bytes(const ChatEvent& event) {
+    const auto& p = event.presentation;
+    std::size_t bytes = sizeof(event) + event.text.size() + event.peer.size() + event.speech.body.size() +
+                        p.channel_name.size() + p.speaker.size() + p.body.size() + p.mention.size();
+    for (const auto& line : event.group) bytes += sizeof(line) + line.size();
+    return bytes;
 }
 
 bool valid_chat_group_text(std::string_view text, std::size_t max_bytes) {
@@ -231,7 +246,7 @@ void GameConnection::fail(std::string message) {
     spell_id_limit_ = game::kRof2StockMaxSpellId;
     respawn_.reset();
     clear_hover_rez();
-    respawn_spawn_pending_ = false;
+    respawn_spawn_deadline_ms_.reset();
     respawn_placement_.reset();
     discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz || c.id == kConfirmAccountSessionKick; });
     account_session_kick_.reset();
@@ -301,8 +316,18 @@ bool GameConnection::prepare_chat(ChatEvent& event, std::optional<std::string> d
 
 void GameConnection::enqueue_chat(ChatEvent event) {
     core::ui_revision::bump(core::ui_revision::Source::Chat); // the chat windows show it
+    const auto bytes = chat_event_bytes(event);
+    if (bytes > kMaxQueuedChatBytes) {
+        ++skipped_chat_events_;
+        return;
+    }
+    while (chat_.size() >= kMaxQueuedChatEvents || bytes > kMaxQueuedChatBytes - queued_chat_bytes_) {
+        queued_chat_bytes_ -= chat_event_bytes(chat_.front());
+        chat_.pop_front();
+        ++skipped_chat_events_;
+    }
     chat_.push_back(std::move(event));
-    if (chat_.size() > 500) chat_.pop_front();
+    queued_chat_bytes_ += bytes;
 }
 
 void GameConnection::chat(ChatEvent::Kind kind, std::string text, std::uint32_t rgb, std::uint32_t color,
@@ -442,6 +467,7 @@ void GameConnection::start(const WorldTicket& ticket) {
 
 void GameConnection::connect_world(bool zoning) {
     clear_chat_copy();
+    admission_wait_ = {};
     zoning_ = zoning;
     world_login_sent_ = false;
     pending_zone_assignment_.reset();
@@ -666,6 +692,11 @@ void GameConnection::update() {
         }
     }
 
+    // Drain the zone first so a living spawn already on the link can complete the respawn.
+    if (respawn_spawn_deadline_ms_ && in_zone_before_exit() && respawn_now_ms() >= *respawn_spawn_deadline_ms_) {
+        fail("Timed out waiting for your character to respawn. Please log in again.");
+        return;
+    }
     session_control_tick();
     rewards_.update(reward_now_ms());
     update_evolving_transfer();
@@ -771,9 +802,8 @@ void GameConnection::update() {
     raise_hook_events();
     marketplace_frame(now_ms());
     check_trader_price_reply();
-    // A fade only suppresses the local cure prediction for the network update it arrived in. All of the update's
-    // packets have been handled above, so a fade can no longer affect a cure in a later update.
-    faded_counter_spas_ = 0;
+    // Servers that send only a success have no way to pair it with an earlier update's fades.
+    if (!counter_action_.spell) faded_counter_spas_ = 0;
 }
 
 void GameConnection::refresh_new_armor_bits(game::Spawn& s) const {
@@ -925,6 +955,7 @@ void GameConnection::request_pending_zone_assignment() {
 void GameConnection::finish_pending_zone_assignment() {
     pending_zone_assignment_->deadline_ms = 0;
     pending_zone_assignment_->retry_ms = 0;
+    admission_wait_ = {}; // give the replayed EnterWorld a fresh wait even if both replies came together
     status_ = "Entering the world";
     send_world(encode(*world_entry_request_));
 }
@@ -1089,10 +1120,44 @@ void GameConnection::note_user_activity() {
     last_session_input_ms_ = session_now_ms();
 }
 
+std::string_view GameConnection::admission_wait() const {
+    // Only a change of step counts. Connecting, dropping the old link, file sync and a pending assignment
+    // have their own timers. Choosing a character or answering an add-on prompt takes as long as the player needs.
+    switch (state_) {
+    case ConnectionState::WorldAuth: return "the character list";
+    case ConnectionState::Creating:
+        return pending_create_name_.empty() ? "the updated character list" : "character name approval";
+    case ConnectionState::Zoning:
+        if (world_session_ && world_login_sent_) return "the world server to resume zoning";
+        break;
+    case ConnectionState::EnteringWorld:
+        if (!pending_zone_assignment_ || !pending_zone_assignment_->deadline_ms) return "the zone server address";
+        break;
+    case ConnectionState::ZoneEntering:
+        if (server_files_ && !server_files_->finished()) break;
+        if (!own_spawn_seen_ && !weather_seen_) return "the character and weather in the zone";
+        if (!own_spawn_seen_) return "the character in the zone";
+        if (!weather_seen_) return "the zone's weather";
+        return "the zone to finish loading";
+    default: break;
+    }
+    return {};
+}
+
 void GameConnection::session_control_tick() {
     update_petition_requests();
     update_soulmarks();
     const auto now = session_now_ms();
+    auto wait = admission_wait();
+    if (!wait.empty() && options_.waiting_for_consent && options_.waiting_for_consent()) wait = {};
+    if (wait != admission_wait_) {
+        admission_wait_ = wait;
+        admission_deadline_ms_ = now + kAdmissionWaitMs;
+    } else if (!wait.empty() && now >= admission_deadline_ms_) {
+        // A late reply on this link must not be mistaken for a new attempt after a retry.
+        fail(std::format("Timed out waiting for {}. Please log in again.", wait));
+        return;
+    }
     if (staff_zone_pending_ && now >= staff_zone_pending_->expires_ms) {
         staff_zone_pending_.reset();
         if (in_zone_before_exit() && !zone_change_pending_)
@@ -1307,7 +1372,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         spell_book_open_ = false; // MoveToZone closes the book
         respawn_.reset();
         clear_hover_rez();
-        respawn_spawn_pending_ = false;
+        respawn_spawn_deadline_ms_.reset();
         respawn_placement_.reset();
         pstatus_.dead = false;
         pstatus_.max_mana = 0;
@@ -1317,6 +1382,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         pstatus_.stand_state = 100;
         spells_.casting = {};
         spells_.pending = 0;
+        item_verifications_.clear();
         item_preview_ = {}; // CObjectPreviewWnd::OnPreZone: hidden, its preview actor gone
         poison_started_ms_ = 0; // CEverQuest_ResetClientStateForZone
         poison_slot_ = 0;
@@ -1394,11 +1460,8 @@ void GameConnection::handle_world(const AppPacket& p) {
     }
     case Op::ZoneUnavail: {
         auto zone = decode_zone_unavail(p);
-        pending_zone_assignment_.reset();
-        world_entry_request_.reset();
-        error_ = "That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".";
-        state_ = ConnectionState::CharacterSelect;
-        zone_reentry_ = false;
+        // During a transfer this world link has no fresh character list. Leave the old character normally.
+        reject_zone_admission("That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".");
         break;
     }
     case Op::MOTD:
@@ -1516,6 +1579,7 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     load_client_options(); // and options.ini
     load_race_change_reminder();
     load_kept_items();     // Hailstone: the Keep marks (kept_items.txt)
+    load_sell_items();     // and the Sell marks (sell_items.txt)
     blocked_buffs_ = {};   // the character's own come from its ini at the zone-in (restore_blocked_buffs)
     load_bank_snapshot();  // Hailstone: the bank as last seen (bank.dat)
     EnterWorld e;
@@ -1638,7 +1702,7 @@ void GameConnection::apply_server_heading(float heading) {
 }
 
 void GameConnection::apply_server_position(const glm::vec3& position, std::optional<float> heading,
-                                           bool settle_on_ground) {
+                                           bool settle_on_ground, bool report_to_zone) {
     if (!valid_server_position(position) || pstatus_.dead) return;
     auto me = world_.spawns.find(world_.player_id);
     if (me == world_.spawns.end()) return;
@@ -1657,6 +1721,9 @@ void GameConnection::apply_server_position(const glm::vec3& position, std::optio
     underworld_state_ = UnderworldState::Above;
     ++speed_stops_;
     ++turn_stops_;
+    // SPA 379 supplies its own final floor and the zone needs its position now. Once the correction is
+    // pending, send_position holds any further movement until the app has placed the body.
+    if (report_to_zone) send_position_now();
     if (!server_motion_correction_) server_motion_correction_.emplace();
     server_motion_correction_->position = position;
     if (heading) server_motion_correction_->heading = heading_;
@@ -2576,11 +2643,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
         auto s = decode_spawn(p);
         if (!s) { log::debug("undecodable spawn ({} bytes)", p.data.size()); break; }
         // The old ID still belongs to our corpse. A stale living record for that ID cannot publish a respawn.
-        if (respawn_spawn_pending_ && s->spawn_id == world_.player_id && s->npc == 0 && s->name == character_)
+        if (respawn_spawn_deadline_ms_ && s->spawn_id == world_.player_id && s->npc == 0 && s->name == character_)
             break;
         apply_spawn(*s);
-        if ((!own_spawn_seen_ || respawn_spawn_pending_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
-            const bool respawning = respawn_spawn_pending_;
+        if ((!own_spawn_seen_ || respawn_spawn_deadline_ms_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
+            const bool respawning = respawn_spawn_deadline_ms_.has_value();
             world_.player_id = s->spawn_id;
             invis_state_ = s->invis;
             own_spawn_seen_ = true;
@@ -2597,7 +2664,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (respawning) {
                 // The corpse keeps the previous ID. Only this living, matching own spawn can release the
                 // same-zone respawn wait, and both network motion and the app's physics must use its placement.
-                respawn_spawn_pending_ = false;
+                respawn_spawn_deadline_ms_.reset();
                 world_.controlled_id = 0;
                 standing_on_ = controlled_boat_ = world_.driven_id = 0;
                 velocity_ = glm::vec3(0.0f);
@@ -3133,9 +3200,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (it == world_.spawns.end()) break;
             if (c->on) {
                 it->second.pet_owner_id = c->owner;
+                group_.pet_owner_changed();
                 note_pet_spawn(it->second);
             } else if (it->second.pet_owner_id == c->owner) {
                 it->second.pet_owner_id = 0;
+                group_.pet_owner_changed();
                 forget_pet_spawn(c->pet);
             }
         }
@@ -3212,7 +3281,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         // Handle_OP_RezzRequest @0x4bead0: an offer for another character (+0x18, compared without case) is ignored.
         const auto offer = decode_rezz_request(p);
         if (!offer || !iequals(offer->your_name, character_)) break;
-        if (respawn_spawn_pending_ || (respawn_ && respawn_chosen_)) break;
+        if (respawn_spawn_deadline_ms_ || (respawn_ && respawn_chosen_)) break;
         clear_hover_rez();
         // A new server resurrection offer replaces the old one; queued dialogs must not answer superseded
         // corpse/spell data after the current offer has been accepted or the hover timeout has completed.
@@ -3618,7 +3687,16 @@ std::vector<SoundCue> GameConnection::take_sound_cues() {
 }
 
 std::optional<ChatEvent> GameConnection::poll_chat() {
+    if (skipped_chat_events_) {
+        // Report the gap once, ahead of the retained lines. Never enqueue the report into the full queue.
+        ChatEvent notice;
+        const auto skipped = std::exchange(skipped_chat_events_, 0);
+        notice.text = std::format("Chat was busy. Skipped {} message{}.", skipped, skipped == 1 ? "" : "s");
+        notice.unfiltered = true;
+        return notice;
+    }
     if (chat_.empty()) return std::nullopt;
+    queued_chat_bytes_ -= chat_event_bytes(chat_.front());
     ChatEvent e = std::move(chat_.front());
     chat_.pop_front();
     return e;
@@ -3809,7 +3887,7 @@ void GameConnection::leave_zone_dropped() {
 
 void GameConnection::start_zone_change(const ZoneChange& request) {
     vehicle_transfer_pending_ = false;
-    if (respawn_ || respawn_spawn_pending_) {
+    if (respawn_ || respawn_spawn_deadline_ms_) {
         clear_hover_rez();
         discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
     }
@@ -3881,7 +3959,7 @@ void GameConnection::disconnect() {
     reset_rewards();
     respawn_.reset();
     clear_hover_rez();
-    respawn_spawn_pending_ = false;
+    respawn_spawn_deadline_ms_.reset();
     respawn_placement_.reset();
     reset_tribute_donations();
     reset_tribute_bonuses();
@@ -3939,12 +4017,14 @@ bool GameConnection::update_target(std::uint32_t spawn_id) {
     // or there is no group).
     if (spawn_id) {
         group_member_targeted_ = -1;
-        if (group_.active)
-            if (auto it = world_.spawns.find(spawn_id); it != world_.spawns.end()) {
-                std::string n = it->second.name;
-                while (!n.empty() && std::isdigit(static_cast<unsigned char>(n.back()))) n.pop_back();
-                group_member_targeted_ = group_.slot_of(n);
+        if (group_.active) {
+            for (std::size_t i = 0; i < group_.slots.size(); ++i) {
+                const auto* member = group_member_spawn(group_.slots[i]);
+                if (!member || member->id != spawn_id || member->is_corpse) continue;
+                group_member_targeted_ = static_cast<int>(i);
+                break;
             }
+        }
     }
     return true;
 }
@@ -4385,7 +4465,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
     case Op::ManaUpdate:
     case Op::EnduranceUpdate:
         if (auto u = decode_points_update(p); u && (u->spawn_id == me ||
-            (u->spawn_id == 0 && pstatus_.dead && (respawn_ || respawn_spawn_pending_)))) {
+            (u->spawn_id == 0 && pstatus_.dead && (respawn_ || respawn_spawn_deadline_ms_)))) {
             if (op == Op::ManaUpdate) {
                 pstatus_.mana = u->current;
                 pstatus_.max_mana = u->maximum;
@@ -4481,7 +4561,10 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             if (a->type == kAppearancePet || hud_shows_spawn(id)) core::ui_revision::bump_game();
             else core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
             if (a->type == kAppearancePet) {
-                if (auto* s = spawn(id)) s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
+                if (auto* s = spawn(id); s && s->pet_owner_id != a->parameter) {
+                    s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
+                    group_.pet_owner_changed();
+                }
             }
             if (a->type == kAppearanceAnimation) {
                 auto want = static_cast<std::uint8_t>(a->parameter);
@@ -4615,7 +4698,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
         // Handle_OP_RespawnWindow: CRespawnWnd filled and shown; Select waits for the delay.
         // A malformed packet must not discard a valid window or unlock a selection already sent. Once the server
         // acknowledged a same-zone respawn, only the new own spawn can complete it, not another window.
-        if (!respawn_spawn_pending_)
+        if (!respawn_spawn_deadline_ms_)
             if (auto window = decode_respawn_window(p)) {
                 const bool chosen = respawn_ && respawn_chosen_;
                 if (!respawn_) {

@@ -26,11 +26,12 @@ separately started broker is configured; not in the release package. Design and 
 - **Frames:** Vulkan lets one instance own an external image at a time, so a frame that samples imports takes a
   machine-wide lease, acquires every live import from `VK_QUEUE_FAMILY_EXTERNAL`, submits, waits for its fence and
   releases them. Shared-texture GPU work is thus serialized across clients: memory is saved at a cost in frame overlap.
-- **Failure never stops the game.** A bad request fails alone. A client that disconnects or crashes gives back its
-  lease and references.
-- **Leaving for good:** a client that loses the broker, waits over 5 seconds for the lease, does not see its frame
-  finish within 2 seconds or gets an unusable reply stops sharing, copies its imports into its own images and plays on
-  privately (`render/gpu_share_link.h`).
+- **A slow frame keeps its lease.** If a shared frame takes more than two seconds the client logs the wait.
+  It returns the lease only after GPU completion. A device loss goes through renderer recovery.
+- **Leaving sharing.** Losing the broker, an unusable reply or a five-second wait without a lease closes the
+  connection. A frame denied a lease consumes its swapchain acquire signals without submitting the imported work.
+  With imports still live, the client rebuilds the renderer from source assets and uses private textures for the
+  rest of the session. This can briefly interrupt rendering.
 - **Idle:** the broker closes a connection idle for 5 minutes; clients ping well within that.
 
 #### Shared GPU textures: tools and trying it
@@ -116,6 +117,9 @@ a foreground actor and inside/outside samples for each footprint. Repeat with `4
 
 ## The frame
 
+Opaque world objects write depth before characters. The water copy contains the opaque world and sky.
+Glass and additive object glows blend after opaque actors and grass and before translucent actors and water.
+
 `render::VkContext` (`src/render/vk_context.h`):
 
 1. `begin_frame_commands` starts the frame; the shadow cascades are drawn (`begin_shadow_cascade` ..
@@ -169,7 +173,8 @@ rest to black. The UI covers the whole window; nameplates and picking are mapped
 
 A move applies at once. A new size remakes the scene targets (a device wait), so it waits until the size has held for
 4 frames, or at most 30 frames after it first changed (`render::SceneResizeDebounce`, render/swapchain_size.h); the old
-rectangle is drawn meanwhile.
+rectangle is drawn meanwhile. Picking and labels use that active rectangle in logical window units.
+The Render Scale slider waits for four unchanged ticks before rebuilding targets. Quality presets apply immediately.
 
 #### The frame: render scale and FSR 1
 
@@ -186,15 +191,58 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
+### Vulkan resources and presentation
+
+The device needs dynamic and non-uniform indexing of sampled image arrays and a queue that can draw,
+dispatch compute work and present. The shader build checks the compiled indexing capabilities. Texture arrays
+are sized against the limits for the full descriptor layout and the available update-after-bind pool budget.
+Previews start with smaller buffers, grow on demand and use the same sampled-image binding after a resize.
+
+A swapchain replacement keeps the current format whenever possible. Where swapchain maintenance is supported,
+each image has a presentation fence. Otherwise the old presentation semaphores survive
+until a replacement image has been presented, acquired again and its acquire wait completed. Consecutive
+resizes carry that obligation forward. A new format or a lost surface rebuilds all consumers together.
+If an external upscaler fails, the current scene still supplies the picture. History is reset and that frame
+skips generation.
+
+The performance window distinguishes driver-reported memory budgets from allocator estimates. Shadow maps
+use the supported image limits and available budget, with smaller sizes tried on allocation failure. A working
+map stays in place until its replacement is ready. The renderer remembers the request so a reduced map does
+not trigger a new allocation each frame. Point shadows reserve a static copy only for lights that use one.
+
+Set `HAILSTONE_PIPELINE_TIMING=1` to log creation time by pipeline family. Driver timings and application
+cache hits are reported only with valid Vulkan creation feedback. These are pipeline creation costs, separate
+from the GPU pass timestamps recorded by `--gpu-timing`.
+
+### Object pipelines across zones
+
+Doors, ground objects and missiles use the same three scene pipelines and two shadow pipelines across zones.
+Between zones, `WorldObjects` waits for outstanding GPU work, releases the old models and textures, and clears
+prepared draws and motion history. Each frame's texture array keeps the white fallback at slot zero and fills
+the other slots from the new zone. A new Vulkan device gets a new renderer and all five pipelines.
+
+The render thread collects source data before dispatching CPU work for meshes, materials and mipmaps.
+Pending models are bounded and their jobs finish before first use or zone teardown. The render thread
+batches uploads and builds a camera-visible list separately from the shadow casters. Point-light faces reuse
+the visibility masks. The sky can reuse cloud noise and pipelines while clearing the last view's history.
+
+### UI upload failures
+
+If a Vulkan map or flush fails during an ImGui upload, the backend releases the mappings it acquired and skips
+the draw. An unfinished font texture stays pending and a failed HUD capture is invalidated so it can be repainted
+on the next frame. A mapping error alone does not trigger device recovery.
+
 ### Device loss
 
 A lost GPU device (a Windows TDR, a Linux GPU recovery, a driver crash or update) does not end the game. The frame
 that finds it is skipped; at the top of the next frame everything holding the device's objects is torn down,
 `VkContext` is made again in place (tried for up to 10 seconds while the driver restarts), the renderers are made
 again and the zone is loaded again behind the loading screen. The connection, the game and the UI's windows carry
-on. A second loss within 30 seconds turns frame generation and the temporal and external upscalers off for the
-session; a third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
-must do to take part: [Device loss recovery](research/device-loss.md).
+on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
+switches to one sample per pixel and FSR 1, disables frame generation and limits shadow sizes and light counts
+for this session. A third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
+must do to take part: [Device loss recovery](research/device-loss.md). On devices supporting `VK_EXT_device_fault`,
+look for `GPU fault at frame` in the client log after a real device loss.
 
 ### Worker threads
 
@@ -284,8 +332,9 @@ the groundwork for FSR 3.1 (Roadmap 6). `render/temporal.h` holds the maths, `Vk
 6. **The draws' own motion and the reactive mask.** Under a temporal upscaler (with `independentBlend`; without it the
    camera's motion is all there is) the scene has three colour attachments: colour, object motion (RGBA16F: motion in
    red and green, cleared to `kMotionUnset`; blue below) and the reactive mask (R8, cleared to 0). Every scene
-   pipeline is made for them through `VkContext::scene_rendering` and `scene_blends`. Item previews keep the colour
-   alone.
+   pipeline is made for them through `VkContext::scene_rendering` and `scene_blends`. Stages that write motion or
+   the reactive mask use the `motion_*.spv` variants in this mode. FSR 1, devices without independent blending
+   and item previews use colour alone. Their shaders omit both the extra outputs and the previous-frame varyings.
 
 #### Temporal upscaling: per-draw motion
 
@@ -388,10 +437,11 @@ or ships any of them.
   `TRANSFER_DST`, for a provider that copies.
 - **Frame generation** follows the same motion as under the other temporal upscalers.
 - **Sharpening:** a provider that sharpens (`HAILSTONE_UPSCALER_SHARPENS`) gets `display.sharpness`; for any other the
-  client's RCAS runs after it.
+  client's RCAS runs after it, including at native resolution. Both Options interfaces show the active selection
+  when it differs from the saved setting (`active_upscaler`, read-only, same choices as `upscaler`).
 - **Falling back:** a provider not installed, not loading, saying no or lacking something on this GPU is dropped with a
   log line; the client runs FSR 3.1, or `taa` where the GPU cannot. One that fails a frame is dropped at the next frame
-  and `taa` runs from then on.
+  and `taa` runs from then on, including after unrelated Options edits. A provider that cannot resize also stays on TAA.
 - **The example** (`plugins/example/upscaler/example.c`, built into `build/hailstone/upscalers/example/`) stretches the
   colour with a linear blit: only the plumbing. `--upscaler example` runs it.
 
@@ -497,6 +547,13 @@ scores 4.8 .. 6; two runs of the same frame about 1.0).
 Screenshots copy the presented swapchain image, so the swapchain asks for `TRANSFER_SRC` when the surface offers it.
 If not, a screenshot is refused with a log line (and a chat line for the screenshot key).
 
+Ordinary PNG and JPEG screenshots finish encoding and saving on the file thread after GPU readback, retaining
+the capture's timestamp and comment metadata. A `request_frame` callback uses capture mode and runs synchronously
+once that real frame's pixels are ready; frame generation does not replace its pixels with a generated frame.
+
+`FrameOutcome` counts a successful real-frame submission separately from images accepted for presentation.
+A generated image can increase the accepted-image count; it does not make an unaccepted real frame presented.
+
 The readback is 4 bytes a pixel, so a screenshot is also refused unless the swapchain is 8-bit RGBA or BGRA
 (`render::screenshot_format_supported`). A surface offering no such format with sRGB colour space gets its first
 format, maybe FP16 or 10-bit HDR; one reporting no format fails the swapchain's creation.
@@ -523,8 +580,11 @@ What a frame in flight (or an upload) may still use goes to `VkContext::retire`,
 done (`render/retire_queue.h`); the UI's textures take one more frame. A `ZoneRenderer` is let go this way, so freeing
 it does not stall the frame.
 
-A recreated swapchain is made with `oldSwapchain`; the old one and its present semaphores are retired two frames on,
-as `vkDeviceWaitIdle` does not cover a present's wait.
+A replacement uses the same framebuffer size checked before handing off `oldSwapchain`. Retired chains wait for
+presentation fences or for a replacement's presented image to be acquired again and its submission completed.
+After three pending replacements the window size and presentation options must hold for four polls before another
+rebuild. If twelve chains still cannot retire after waiting for the GPU, the client restarts the renderer through
+the surface recovery path. A graphics queue wait alone cannot prove presentation has finished.
 
 The ImGui textures (`src/ui/imgui_vk_textures.h`: UI art, icon sheets, browser tabs) come from the client's own
 descriptor pools, a new one made when they fill (a full one is not asked again) and one left empty destroyed unless
@@ -974,9 +1034,10 @@ In the modern lighting the land round an outdoor zone (Horizon hills) grows the 
 past the zone's terrain (`render::horizon_lawn_ground`: its ground there, not rock, sand or the sea), so the lawn does
 not stop in a line at the zone's edge; the fog past it takes over.
 
-The land is built after the zone loads; when it is ready the zone's flora is set up again with it
-(`assets::add_zone_flora_ground`, some 25 ms on the frame's thread once a zone). Only for a zone whose flora
-Hailstone's rules grow, not an EQG zone's own.
+During zone load, the zone renderer supplies that extra ground before `assets::add_zone_flora` bins both
+surfaces in one pass. This keeps rules, donor archives and terrain setup off the first frame. The extra
+ground extends only a zone that already grows plants by Hailstone's rules. An EQG zone keeps its own flora.
+Changing Horizon hills or lighting regrows just the tiles touching the land on the background thread.
 
 #### Zone flora: growing tiles
 
@@ -986,7 +1047,10 @@ lets go of those well past it. A tile keeps its old plants while it grows again;
 once and not retried until the cover there changes or it leaves reach.
 
 Plants are seeded per piece, so a tile grows the same plants every time and memory scales with the reach, not the
-zone. Setting a zone up takes 10 to 30 ms at load.
+zone. Tiles grow in every direction so turning the camera can reveal them immediately. Before submitting a lawn
+patch, the renderer tests its bounds against the view. The bounds allow for the ground slope, the spread of the
+roots, the widest blades and their full bend in the wind or under a foot. Patches entirely outside the view use
+no draw instances.
 
 A damaged mesh is bounded:
 
@@ -1077,7 +1141,7 @@ the part reaching over a ledge). Behind the scene it shows only with **Target Ri
   pulses at 1.25 Hz.
 - The haze fades it with distance, as it does the spell bolts.
 
-Options > Display "Target Ring" also sets each con's colour, Gray to Red, in the colour picker
+Options > Interface > Target Ring also sets each con's colour, Gray to Red, in the colour picker
 (`display.target_ring_color.<Section>`, RRGGBB, the ini's section names; Default Colors erases them and the ini's
 colours return). The free-target sections are not the player's to colour. **Opacity** is 25 .. 200 % of the section's
 alpha (`display.target_ring_opacity`, at most opaque).
@@ -1145,8 +1209,8 @@ later: no undressed spawns, missing objects or empty HUD.
 The zone build logs its cost as it goes, so a heavy zone shows in the log.
 
 - **Debug level**: `memory checkpoint: zone load: <phase>: resident <N> MiB` (plus private commit on Windows, and the
-  GPU heaps) after the zone data, the flora, the zone renderer, the flora renderer, the collision, the navigation and
-  the ambient probe; and `zone build: <phase>: <N> MB resident (+<T>s)` through the zone renderer's own build.
+  GPU heaps) after the zone data, the zone renderer, the collision, the navigation, the ambient probe, the flora and
+  the flora renderer; and `zone build: <phase>: <N> MB resident (+<T>s)` through the zone renderer's own build.
 - **Info level**, once per zone: `zone renderer prepared: N textures (X MB), N vertices (X MB), N indices (X MB)`,
   and the settled zone-in's `memory checkpoint: zone-in: settled appearances` lines.
 
@@ -1460,7 +1524,8 @@ The modern lighting's `WeatherLook`:
 #### Weather: puddles
 
 Puddles fill the flat ground's low spots over 90 s of rain and dry over 4 minutes; a long storm covers up to about a
-quarter of the flat ground.
+quarter of the flat ground. With shadows enabled the cover map stays active until the last puddles dry,
+so a sheltered floor stays dry even after exposed ground loses its wet sheen.
 
 - **Flat only:** both the smoothed normal and the triangle's own normal must be within about 11 degrees of level, full
   puddles within about 6.
@@ -1528,6 +1593,15 @@ lights (torches, fires) flicker by up to 12 %.
 
 ## Light shadows
 
+**Point Light Shadows** in both Options interfaces controls `display.light_shadows` independently of the sun
+and moon. Modern's Low, Medium, High and Ultra presets choose 0, 4, 8 and 8 slots respectively. Undo Preset
+restores the earlier value. Both Classic modes retain the saved settings and bind minimal shadow maps.
+Switching back to Modern restores the chosen budgets.
+
+Classic modes also use small placeholder targets for the water colour copy, edge fog, ambient occlusion and
+bloom. Modern does the same for disabled AO or bloom. The depth copy stays full size for rings and particles.
+A zone bloom effect can grow the chain before drawing and keep it until the next target rebuild.
+
 Modern scene lighting gives every visible carrier its light (`game::carrier_light_value`):
 
 - **The player's** comes from its own inventory (the brightest worn or general-slot item). Stock EQEmu sets a client's
@@ -1558,12 +1632,19 @@ The zone's lights, the player's carried light and the spells cast shadows in the
   - At most one a frame (`kPointShadowBuildsPerFrame`): a cube is six passes over the zone, the frame's longest part
     when lights come into range, so the last of a group of new lights shows its shadow a few frames late, under the
     fade-in.
-  - It draws the opaque chunks ("Culling" above) in the light's sphere, plants at rest.
+  - It draws the opaque chunks ("Culling" above) in the light's sphere, plants at rest. Each chunk's box is
+    checked once against the six projected faces, including the overlap for filtering along an edge or corner.
+  - The brightest score among lights sharing a shadow key competes for one slot. Each retains its own colour
+    contribution. Keeping the slot preserves its original cube and fade when another member scores higher.
   - With characters in a light's reach, the cache is copied into the slot's live cube each frame and they are drawn
     over it; otherwise the shaders read the cache.
 - **Placed objects:** doors and ground objects swing and come and go, so they are drawn like characters: when one's
   bounding sphere (`render/caster_bounds.h`) reaches a shadowed light's sphere, the slot goes live and the opaque and
   alpha-tested parts in reach are drawn over the cache.
+- **Characters.** The client advances animations and evaluates attachment bones on demand for the particle lights
+  before choosing GPU poses. Without directional shadows an offscreen character needs a GPU pose only within the
+  shadow clip and the reach of a built zone cube or a moving light casting this frame. Both directional and light
+  shadows sample animated cutouts at the same texture coordinates as the colour pass (`shaders/actor_surface.glsl`).
 
 #### Light shadows: reading the cubes
 
@@ -2486,7 +2567,7 @@ in a live session: the layout and seams hold; the photos' repeat still shows on 
 ### Relief
 
 A pack's height map (`.h`) draws a zone's surface in relief: parallax occlusion mapping in `shaders/zone.frag`
-(`relief`). It is Hailstone's own; the original draws flat textures. `display.relief` (Options > Graphics, Ground
+(`relief`). It is Hailstone's own; the original draws flat textures. `display.relief` (Options > Graphics & Display, Ground
 Relief; on by default, off on the Low tier) switches it at once; the viewer takes `--no-relief`.
 
 - **Where:** the classic effect's opaque surfaces with a pack's normal or roughness map, in the modern lighting
@@ -2627,8 +2708,9 @@ premultiplied blend, opaque parts only), drawn before the actors.
 #### Name plates: colours
 
 - **NPCs:** the spawn's consider colour (`game::con_rgb` of `game::con_level`, as Hailstone's target plate), not
-  this client's yellow (255, 220, 120). A deliberate difference: option `con_name_colour`, Options > Display,
-  `hailstone.ini` `display.con_name_colour`, default on; off restores the yellow.
+  this client's yellow (255, 220, 120). Set **Con-Coloured NPC Names** under Nameplate Manager > Standard Names
+  in Modern or Options > Interface in Gamepad (`con_name_colour` in the UI API).
+  It is saved as `display.con_name_colour` in `hailstone.ini`. Turn it off for yellow names.
 - **Mercenaries:** the original's amber (`#e1b511`, `game::mercenary_name_colour`).
 - **Corpses:** grey. **Other players:** light blue.
 - **Target:** its consider colour in both settings.
@@ -2672,6 +2754,8 @@ rendering rule.
 - Walls, objects, doors and characters can occlude a name; a pole or wall edge hides only the covered pixels.
 - **Target Name Through Walls** (`display.target_plate_through_walls`, off by default) allows the target's name to
   show through geometry.
+- **Show plates through walls** in the Nameplate Manager's shared Visibility settings lets all custom plates
+  drawn by the Manager show through scene geometry, including closed doors.
 - Hidden pixels are dropped. The viewer's `--plate-test-ghost A` can still draw the test names behind the scene with
   an alpha A.
 
@@ -2713,6 +2797,9 @@ original's name sprites sort by depth alone).
   nothing under `game::kPlateFadeFrom` (10 %), all of it from `game::kPlateFadeTo` (20 %), smoothstep between
   (`game/nameplate_overlap.h`). The alpha follows its goal smoothly (tau 0.3 s).
 - The target is never faded.
+- Spread-out names use a grid to find overlaps. When a tight crowd would need more than twelve grid entries
+  per name on average, the client checks covers in reverse draw order instead. It stops at the first equal or
+  greater depth, or as soon as a cover reaches the full fade. The target counts as nearer at any depth.
 - Option `plate_overlap_fade` (**Fade Overlapping Names**, `display.plate_overlap_fade`, default on).
   Off, every name is drawn at full alpha, still nearer over farther.
 
@@ -2748,13 +2835,13 @@ GPU in use and the CPU are sorted into a tier:
 | Then the CPU: under 4 threads | Low at most |
 | Under 6 threads | Medium at most |
 
-Low and Medium are the Options window's presets of those names (Graphics > Preset) plus a few costlier settings. High
+Low and Medium are the Options window's presets of those names under Graphics & Display plus a few costlier settings. High
 leaves all at default, so never picks Ultra.
 
 Low also sets classic lighting and no radial flora, and turns upscaling and frame generation off (their default), so
 Detect turns off an FSR 3.1 the player picked: each costs a fixed share of the frame at output size, and on integrated
 GPUs FSR 3.1 is far slower than FSR 1. Medium and High keep the player's choice for those four. On a Low computer,
-Options > Graphics notes that FSR 3.1 and frame generation are slow.
+Options > Graphics & Display notes that FSR 3.1 and frame generation are slow.
 
 | Key | Low | Medium |
 |---|---|---|
@@ -2780,7 +2867,7 @@ keeps its settings. Either way the tier is saved as `display.gpu_tier`, and dete
 key exists. The log names the GPU, its memory, the CPU's threads and the tier. A character's settings file starts as
 a copy of `hailstone.ini`'s keys, so later characters start at the tier too.
 
-Options > Graphics > Detect (gamepad: Display > Graphics for this computer) detects again and applies the tier,
+Detect under Options > Graphics & Display (Gamepad: Display > Graphics for this computer) detects again and applies the tier,
 erasing each key it leaves at default. Anti-aliasing and the upscaler change at the next start.
 
 The thresholds are a guess, not a measurement: a GPU's memory stands in for its speed, and an integrated GPU's heap
@@ -2788,8 +2875,8 @@ The thresholds are a guess, not a measurement: a GPU's memory stands in for its 
 
 ## Settings
 
-Settings live in `hailstone.ini` and the Options window (`ui/modern/options.lua`: its Display and Graphics tabs). The
-client's options by name are in `app/client_app_options.cpp`, the graphics ones `display_option`.
+Settings live in `hailstone.ini` and in Modern's Graphics & Display category (`ui/modern/options.lua`). The client's
+options by name are in `app/client_app_options.cpp`, the graphics ones in `display_option`.
 
 - **Viewer flags** (`--zone`, `--model`): `--msaa`, `--tonemap`, `--exposure`, `--render-scale`, `--sharpness`,
   `--upscaler`, `--frame-gen`, `--screenshot-generated`.
@@ -2842,7 +2929,7 @@ labels.
 | `display.smooth_ground` | 0, 1 | 1 | classic zone's ground drawn smooth and curved (Smoothed ground); zone load; viewer `--no-smooth-ground` |
 | `display.tree_detail` | 50 to 200 | 100 | how far replacement models (generated trees) keep nearer levels of detail, % of their own distances (Tree Detail Distance); viewer `--tree-detail` |
 | `display.target_ring_cues` | 0, 1 | 1 | target ring's sweep on a new target, pulse while attacking (Target Ring Cues; The target ring) |
-| `display.find_trail_style` | 0, 1 | 0 | Find paths: 0 gold ground line, 1 rainbow strands; Options > Display (gamepad: Interface), per character, immediate; docs/navigation.md "The trail" |
+| `display.find_trail_style` | 0, 1 | 0 | Find paths: 0 gold ground line, 1 rainbow strands; Options > Interface, per character, immediate; docs/navigation.md "The trail" |
 | `display.target_ring_xray` | 0, 1 | 0 | target ring's hidden part faintly through what stands in front (Target Ring Through Models) |
 | `display.target_ring_color.<Section>` | RRGGBB | (TargetIndicator.ini's) | target ring's colour for a con, Trivial .. Deadly (Target Ring) |
 | `display.target_ring_opacity` | 25 .. 200 | 100 | target ring's alpha, % of its con's |
@@ -2897,8 +2984,13 @@ labels.
 4. `display.background_fps`: 0 as `display.max_fps`; -1 nothing drawn (the Options window's "0"). Below 30 the loop
    runs on at 30 a second (the game clock catches up at most 250 ms a frame) and draws only that many frames, or none
    (`app/frame_pace.h`); a frame not drawn is run as a minimised window's is. A minimised window runs at 30 a second
-   whatever this and `display.max_fps` say. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
-   box set's background windows run theirs at least 30 times a second.
+   or at a lower explicit maximum cap. The loop's rate is how often plugins' `OnPulse` and the scripts run, so a
+   box set's background windows run theirs at least 30 times a second unless a lower maximum cap applies.
+   The draw deadline is checked after the update wait. It carries partial ticks across frames, so 24 FPS on a
+   30 Hz loop alternates one and two ticks as needed. A missed acquire leaves the draw due. Weather continues
+   to age on updates. Actors advance existing animation tracks by the skipped time (up to 1.25 seconds) before
+   selecting new actions, with no pose work on skipped updates. After a gap over 250 ms the next frame starts
+   fresh temporal history, including for frame generation, even if the camera stayed still.
 5. `display.texture_folder`: indexed at start, its files read as each zone loads. Set by the Options window's
    Textures section, the login screen's Settings (Modern) or More options (Gamepad; both from the next start) and
    Hailstone Texture Studio.

@@ -3,9 +3,10 @@
 -- reads it), with the stock columns (title, rank cur/max, cost, category, grey when it cannot be trained) and the era
 -- (the expansion it came with). Filters along the top: Search (a name on the on-screen keys), Tab (LB / RB step it
 -- too), Category (a list with each one's count), Show (owned, not owned, not maxed), the stock "Can purchase" and
--- Clear, then the share of experience going to AA (- / +, the stock buttons: 10 at a time). The focused row is the
--- stock selection, so the right column shows its rank, the next rank's cost, the level and the abilities it needs,
--- its reuse time (ModernSelected, ModernLevel, ModernPrereqs, ModernReuse) and the game's description.
+-- Sort (the orders the modern pack's column heads pick, kept under its setting's key, aa.sort, in this pack's
+-- settings) and Clear, then the share of experience going to AA (- / +, the stock buttons: 10 at a time). The
+-- focused row is the stock selection, so the right column shows its rank, the next rank's cost, the level and the
+-- abilities it needs, its reuse time (ModernSelected, ModernLevel, ModernPrereqs, ModernReuse) and the game's description.
 --   A   Train: the stock Train button (the game asks to confirm with the cost unless AANoConfirm is set)
 --   RT  Train all ranks on / off (the stock TrainAllButton: Train buys every rank it can, the server's buy all, else
 --       the client's one rank after another)
@@ -27,6 +28,24 @@ local LIST = "ModernList"
 local TABS = { { 0, "All tabs" }, { 1, "General" }, { 2, "Archetype" }, { 3, "Class" }, { 4, "Special" } }
 local TAB_KEYS = { "1", "2", "3", "4" } -- ModernList's tab column
 local VIEWS = { { "all", "All" }, { "owned", "Owned" }, { "unowned", "Not owned" }, { "unmaxed", "Not maxed" } }
+-- The orders, as the modern pack's aa.sort values ("<column>:asc|desc"; its column heads pick them, again: the other
+-- way): the Sort button steps through them. The list starts sorted by name, A to Z.
+local SORTS = {
+  { "name:asc", "Name, A to Z" }, { "name:desc", "Name, Z to A" },
+  { "category:asc", "Category, A to Z" }, { "category:desc", "Category, Z to A" },
+  { "tab:asc", "Tab, General first" }, { "tab:desc", "Tab, Special first" },
+  { "era:asc", "Era, oldest first" }, { "era:desc", "Era, newest first" },
+  { "kind:asc", "Activated first" }, { "kind:desc", "Passive first" },
+  { "rank:asc", "Rank, lowest first" }, { "rank:desc", "Rank, highest first" },
+  { "cost:asc", "Cost, lowest first" }, { "cost:desc", "Cost, highest first" },
+}
+local SORT_KNOWN = {}
+for _, s in ipairs(SORTS) do SORT_KNOWN[s[1]] = true end
+-- The saved order (aa.sort; anything else: by name, A to Z).
+local function sortSetting()
+  local v = ui.GetSetting("aa.sort") or ""
+  return SORT_KNOWN[v] and v or "name:asc"
+end
 
 -- The filters (the window's own, kept while the game runs), the list's and the category list's W.list states.
 GP_AA = GP_AA or { search = "", tab = 0, category = nil, view = "all", picker = false }
@@ -98,10 +117,36 @@ local function refresh(force)
     data.key = nil
   end
 end
+-- A row's key for the sort column, as the modern pack's (lib/aa.lua keyOf): ties go by name, then by the game's order.
+local sortKeys, sortNames, sortAsc = {}, {}, true
+local function keyOf(sortKey, texts)
+  if sortKey == "name" then return F.lower(texts[1]) end
+  if sortKey == "category" then return F.lower(texts[4]) end
+  if sortKey == "tab" then return tonumber(texts[5]) or 0 end
+  if sortKey == "era" then return tonumber(texts[8]) or 0 end
+  if sortKey == "kind" then return texts[7] == "1" and 0 or 1 end
+  local cur, max = ranks(texts)
+  if sortKey == "rank" then return math.max(cur, 0) * 1000 + max end
+  if max > 0 and cur >= max then return math.huge end -- (cost: maxed as the dearest)
+  return tonumber(texts[3]) or 0
+end
+local function byKey(a, b)
+  local ka, kb = sortKeys[a], sortKeys[b]
+  if ka ~= kb then
+    if sortAsc then return ka < kb end
+    return ka > kb
+  end
+  local na, nb = sortNames[a], sortNames[b]
+  if na ~= nb then return na < nb end
+  return a < b
+end
+
 local function shown()
   local d = data
-  if d.key and d.search == G.search and d.tab == G.tab and d.category == G.category and d.view == G.view then return d end
-  d.key, d.search, d.tab, d.category, d.view = true, G.search, G.tab, G.category, G.view
+  local sort = sortSetting()
+  if d.key and d.search == G.search and d.tab == G.tab and d.category == G.category and d.view == G.view
+      and d.sort == sort then return d end
+  d.key, d.search, d.tab, d.category, d.view, d.sort = true, G.search, G.tab, G.category, G.view, sort
   local out, counts, order = {}, {}, {}
   local total = 0
   for i, t in ipairs(d.rows) do
@@ -116,6 +161,13 @@ local function shown()
     end
   end
   table.sort(order)
+  local sortKey, dir = sort:match("^(%w+):(%a+)$")
+  sortAsc = dir ~= "desc"
+  for _, i in ipairs(out) do
+    sortKeys[i], sortNames[i] = keyOf(sortKey, d.rows[i]), F.lower(d.rows[i][1])
+  end
+  table.sort(out, byKey)
+  sortKeys, sortNames = {}, {}
   local cats = { { label = "All categories", count = total } }
   for _, c in ipairs(order) do cats[#cats + 1] = { cat = c, label = c, count = counts[c] } end
   d.shown, d.cats = out, cats
@@ -339,7 +391,7 @@ ui.window("Alternate Advancement", function()
     -- the filters, then the experience share's - / +
     local gap, fh = T.px(10), T.px(76)
     local expW = T.px(330)
-    local fw = (cw - expW - 6 * gap) / 6
+    local fw = (cw - expW - 7 * gap) / 7
     ui.SetCursorPos(x0 - wx, y0 - wy)
     if F.button("##aasearch", "Search", G.search ~= "" and G.search or "Any name", fw, fh, G.search ~= "") then
       K.open(kb, "Find an ability by name", G.search, 48)
@@ -359,6 +411,11 @@ ui.window("Alternate Advancement", function()
     if F.button("##aafilter", "Can purchase", checked and "Only those" or "Off", fw, fh, checked == true) then
       API.windows.ClickChild(AW, "CanPurchaseFilter", "left")
       data.read = -1
+    end
+    local sort = sortSetting()
+    if F.button("##aasort", "Sort", F.labelOf(SORTS, sort), fw, fh, sort ~= "name:asc") then
+      ui.SetSetting("aa.sort", F.nextOf(SORTS, sort))
+      list.offset = 0
     end
     if F.button("##aaclear", "Clear", filtersOn() and "Every filter" or "None on", fw, fh) and filtersOn() then
       G.search, G.tab, G.category, G.view = "", 0, nil, "all"

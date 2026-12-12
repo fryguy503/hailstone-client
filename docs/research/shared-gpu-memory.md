@@ -64,7 +64,7 @@ keep private textures.
 
 ### When something fails
 
-Sharing never stops the game, and one client's trouble stays its own:
+A client can return to private textures while keeping its game connection.
 
 | Event | Broker | That client | Others |
 |---|---|---|---|
@@ -72,19 +72,20 @@ Sharing never stops the game, and one client's trouble stays its own:
 | Upload fails (out of GPU memory, unsupported) | `Private` reply | uploads that texture itself, keeps sharing | carry on |
 | Client crashes or disconnects holding the lease | releases its lease and references | (gone) | the next waiter gets the lease |
 | Lease not free within 5 s | `Busy` reply | detaches | carry on |
-| Its frame fence does not pass within 2 s | sees the disconnect, releases the lease | detaches | carry on |
+| Its frame fence does not pass within 2 s | keeps the lease while connected | logs the delay and continues waiting | a client waiting 5 s gets a busy reply |
 | Broker gone, or no reply in time | (gone) | detaches | each detaches the same way |
 | Idle for 5 minutes | closes the connection | clients ping every minute, so only a stuck one | carry on |
 
-Detaching closes the connection, so the broker releases everything the client held, for the rest of the session.
-Before its next frame the client copies every live import into its own image, frees the imports and rewrites its
-descriptors (`GpuSharedCache::localize`). New textures are private. A failed copy leaves that texture on its import,
-which still works without the broker.
+Detaching closes the connection. The broker releases the client's references. The imported allocation can still
+exist, but using it requires ownership, even for a copy. A client denied the lease drains its swapchain acquire
+semaphores with an empty submission and drops the recorded commands. When a connection fails with live imports,
+`VkContext` requests a renderer restart with sharing disabled. The client reloads the assets from their original
+sources and makes private uploads. No descriptor still names an imported image after recovery.
 
-Two unproven assumptions, listed in docs/unknowns.md (both only read immutable images):
-
-- the copy reads each import once more after the client has left the lease;
-- a client whose frame fence timed out releases the lease while that frame may still be running.
+A submitted frame holds its imports and the lease until its fence passes. If the fence wait fails for another
+reason than device loss, the client waits for the device or queue to finish before releasing the lease. A GPU
+reset follows the ordinary device-loss path. A disconnect after a process failure or a prolonged GPU hang still
+needs live validation with another client waiting for ownership (docs/unknowns.md).
 
 ## Measurements
 
@@ -123,7 +124,7 @@ Each client also holds private GPU memory at 1280x720 with 4x MSAA:
 | Scene targets (colour, depth, resolves, water copies, AO, bloom) | about 67 MiB |
 | Sun-shadow cascades | 64 MiB |
 | Cover and water layers | 32 MiB |
-| Point-shadow cubes | 96 MiB |
+| Point-shadow cubes (five cached and eight live at 512, D32) | 78 MiB |
 
 Ideas, none implemented:
 

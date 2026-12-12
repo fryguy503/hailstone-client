@@ -3,8 +3,8 @@
 // The plugins' part of the `hs` table (plugin/ui_bridge.h; docs/plugins.md "Plugin windows"):
 //   p = hs.Plugin(name)          a loaded plugin that gives the UI something, else nil; p.fn(...) or
 //                                p.call("fn", ...) calls its function fn (nil when it has none)
-//   hs.PluginOptions()           {plugin, owner, name, label, min, max, value} for each plugin option (owner: its
-//                                tag, plugin::UiBridge::owner_tag)
+//   hs.PluginOptions()           {plugin, owner, name, label, section, min, max, value} for each plugin option
+//                                (owner: its tag, plugin::UiBridge::owner_tag; section: "" for General)
 //   hs.SetPluginOption(plugin, name, value)   plugin: a name or an owner tag
 //   hs.PluginMenu()              {plugin, owner, label, command} for each menu entry the caller may reach (a
 //                                plugin's code: its own); hs.PluginMenuClick(i) runs that list's entry i as its

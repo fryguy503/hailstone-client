@@ -346,7 +346,10 @@ plain part never takes an armour part's maps.
 
 #### Layered armour
 
-Layered armor applies the layer to every material of a copy of the base mesh.
+Each layered armour variant applies its own materials while sharing the base mesh's bind-space vertices,
+triangles and material indices. The temporary mesh used for an attachment also shares those arrays.
+On a zone change the EQG store drops models, parts and aliases unused in the last zone if no caller holds
+them. A held model keeps its parsed source for dressing, and a held alias keeps its base geometry available.
 
 - The layer's supplied C/N/E textures replace the corresponding base shader properties; omitted textures retain the
   base maps.
@@ -496,7 +499,8 @@ They are made when the spawn arrives and again when the group or raid changes; a
 see rebuilds nothing.
 
 The filter starts as the game folder's `eqclient.ini` `[Defaults] ActorNewArmorFilter` (default 24: every player
-and NPC shown). Options > Display > "Hero's Forge Armor" (both packs) offers the original Display page's nine
+and NPC shown). **Hero's Forge Armor** under Options > Controls > View in Modern and Options > Display in Gamepad
+offers the original Display page's nine
 choices — None, Me, My Group, My Raid, All PCs, Me + NPCs, Group + NPCs, Raid + NPCs, All
 (`game::kHeroForgeArmorFilters`, the original's table at 0xb39298: 0, 1, 3, 7, 8, 17, 19, 23, 24) — and keeps the
 picked mask in `hailstone.ini` (`display.hero_forge_filter`), over the `eqclient.ini` value from then on. The
@@ -722,9 +726,24 @@ positive Number), so a forged file in a server's asset folder cannot make it fil
 
 #### Building appearances off the main thread
 
+In the world, the first request for a race and gender queues its model on a worker (`ActorModelQueue`). World
+updates, rendering, picking and nameplates share the answer. Until it arrives the world retries actor creation
+without committing a Human fallback or a height change. The renderer skips the model and placeholder box. A
+visible spawn waiting on its model counts towards zone settling. Hidden and clipped spawns also request models
+so their poses remain available to geometry queries once ready. The renderer joins the worker before handing
+meshes to the next zone.
+
+Extension model hooks still run on the client thread. Callers needing an immediate answer (including mount
+linking, animation lengths and explicit previews) can resolve a model there. The performance window's **race
+models** row counts pending lookups, completed worker lookups and direct lookups, with separate cumulative
+times for the latter two since the renderer was created. A lookup can hit the library cache. Its elapsed time
+includes any wait for that library and is separate from the frame's appearance and upload times.
+
 Appearances are cached per model and appearance key in the library (geometry) and per mesh on the GPU. The
-library's cache keeps what an actor still wears: once it holds 512 looks, the meshes only it holds are dropped (and
-dressed again if asked for), and the next sweep waits until it holds twice what was left. A new one is
+zone and shared caches sweep together when either grows past 512 looks. A mesh held only by those two caches
+can be dropped from both and dressed again later. Actors, pending uploads and other users keep their meshes.
+The next sweep waits until the larger cache exceeds 512 or twice its retained count, whichever is greater.
+A new appearance is
 built on the renderer's worker thread (`core::LatestJobs`: the dress, vertices, textures decoded, Luclin layers
 composited, mips), and applied on the main thread in `prepare_spawns` within a frame budget (`set_build_budget_ms`:
 4 ms in the open, 100 ms behind the loading screen; the first of a frame is always applied).
@@ -852,6 +871,7 @@ Log lines for tracking memory (`logs/hailstone.log`; MiB):
 | `memory character WLDs:` | after zone settling | materialized/total WLDs, index and payload estimate, retained set against its budget |
 | `memory character WLD activity:` | | cumulative decodes and releases |
 | `memory character caches:` | | unique model and appearance payloads (shared objects once; item cache copies each) |
+| `memory EQG sources:` | | parsed models and parts, unique sets of shared geometry, and their vertex, triangle and material-index bytes, separate from the built models above |
 
 None of these is a full heap census: they exclude allocator overhead, capacities, cache maps and renderer copies, and
 asynchronous loading overlaps checkpoints. Compare a fresh start through a settled zone-in with a second zone load.

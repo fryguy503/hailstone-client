@@ -7,6 +7,7 @@
 
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -73,7 +74,8 @@ void SpellFxRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, c
                                 glm::vec4(static_cast<float>(p.kind), static_cast<float>(p.element), p.age, p.seed),
                                 glm::vec4(p.intensity, p.phase, 0.0f, 0.0f)};
     }
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPiece) * count);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPiece) * count),
+             "flush spell effect instances");
     VkCommandBuffer cmd = frame.cmd;
     Push pc{view_proj, glm::vec4(camera, static_cast<float>(std::fmod(seconds, 4096.0))), lighting.screen,
             glm::vec4(glm::vec3(lighting.haze), glow)};
@@ -97,7 +99,7 @@ void SpellFxRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
     li.pPushConstantRanges = &range;
     vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (spell fx)");
     VkShaderModule vs = load_shader(d, shader_dir / "spell_fx.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / "spell_fx.frag.spv");
+    VkShaderModule fs = load_shader(d, scene_shader(vk_, shader_dir, "spell_fx.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
@@ -159,7 +161,7 @@ void SpellFxRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline_, "spell_fx"),
              "vkCreateGraphicsPipelines (spell fx)");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);

@@ -13,59 +13,33 @@
 #include <string_view>
 #include <unordered_map>
 
-#include "core/ascii_case.h"
-#include "game/world_state.h"
-
 namespace hailstone::game {
+
+struct GroupMember;
+struct Spawn;
+struct WorldState;
 
 class SpawnNameLookup {
 public:
-    // The spawn named `name` (nullptr: none); with `display`, a spawn whose display name is it when none has the
-    // exact name.
-    const Spawn* find(const WorldState& w, std::string_view name, bool display) {
-        if (name.empty()) return nullptr;
-        if (&w != world_ || w.spawn_set_serial != serial_ || w.spawns.size() != count_) rebuild(w);
-        key_.clear();
-        for (char c : name) key_ += ascii_lower(c);
-        if (const Spawn* s = at(w, exact_)) return s;
-        return display ? at(w, shown_) : nullptr;
-    }
+    // Only group lookups restrict the spawn kind. A roster can omit the mercenary flag or an NPC spawn can
+    // omit its mercenary flag. In all other cases an NPC is ineligible, even with an exact name.
+    const Spawn* find(const WorldState& w, std::string_view name, bool display, const GroupMember* member = nullptr);
+
+    // The spawn set does not change on a charm or MasterID update.
+    void owners_changed() { owners_dirty_ = true; }
+
+    const Spawn* pet_of(const WorldState& w, std::uint32_t owner);
 
 private:
-    const Spawn* at(const WorldState& w, const std::unordered_map<std::string, std::uint32_t>& index) const {
-        auto it = index.find(key_);
-        if (it == index.end()) return nullptr;
-        auto s = w.spawns.find(it->second);
-        return s == w.spawns.end() ? nullptr : &s->second;
-    }
-    static void offer(std::unordered_map<std::string, std::uint32_t>& index, const WorldState& w, std::string key,
-                      std::uint32_t id, const Spawn& s) {
-        auto [it, added] = index.try_emplace(std::move(key), id);
-        if (added) return;
-        const Spawn& held = w.spawns.at(it->second);
-        // a player before an NPC; then the lowest id
-        if ((held.is_npc && !s.is_npc) || (held.is_npc == s.is_npc && id < it->second)) it->second = id;
-    }
-    void rebuild(const WorldState& w) {
-        exact_.clear();
-        shown_.clear();
-        for (const auto& [id, s] : w.spawns) {
-            std::string key;
-            for (char c : s.name) key += ascii_lower(c);
-            offer(exact_, w, std::move(key), id, s);
-            std::string shown;
-            for (char c : display_name(s.name)) shown += ascii_lower(c);
-            offer(shown_, w, std::move(shown), id, s);
-        }
-        world_ = &w;
-        serial_ = w.spawn_set_serial;
-        count_ = w.spawns.size();
-    }
+    using Index = std::unordered_multimap<std::string, std::uint32_t>;
+    void refresh(const WorldState& w);
 
     const WorldState* world_ = nullptr;
     std::uint64_t serial_ = 0;
     std::size_t count_ = 0;
-    std::unordered_map<std::string, std::uint32_t> exact_, shown_;
+    Index exact_, shown_;
+    bool owners_dirty_ = false;
+    std::unordered_multimap<std::uint32_t, std::uint32_t> pets_;
     std::string key_;
 };
 

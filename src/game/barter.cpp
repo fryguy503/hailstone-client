@@ -248,7 +248,7 @@ void barter_merchant_update(BarterMerchantState& m, const net::BuyLine& line) {
         else m.lines.erase(m.lines.begin() + static_cast<std::ptrdiff_t>(i));
         return;
     }
-    m.lines.push_back(line);
+    if (line.toggle) m.lines.push_back(line);
 }
 
 std::vector<std::pair<std::string, std::int64_t>> BarterSearchState::combo_choices() const {
@@ -263,7 +263,7 @@ std::vector<std::pair<std::string, std::int64_t>> BarterSearchState::combo_choic
 void barter_search_sold(BarterSearchState& s, const net::BuyLine& line, std::int32_t sold) {
     for (auto& l : s.lines)
         if (l.buyer_id == line.buyer_id && l.slot == line.slot) {
-            l.quantity = static_cast<std::uint32_t>(static_cast<std::int64_t>(l.quantity) - sold);
+            if (sold > 0) l.quantity -= std::min(l.quantity, static_cast<std::uint32_t>(sold));
             return;
         }
 }

@@ -1,4 +1,5 @@
 #include "render/actor_renderer.h"
+#include "render/actor_capacity.h"
 
 #include <algorithm>
 #include <chrono>
@@ -35,7 +36,8 @@
 #include "render/culling.h"
 #include "render/look_eviction.h"
 #include "render/material_state.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -74,10 +76,6 @@ struct PushConstants {
 static_assert(sizeof(PushConstants) <= 128);
 static_assert(sizeof(SceneLighting) % 16 == 0);
 
-VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
-    return create_shader_module(device, path);
-}
-
 // Cross-fades: CBoneGroup::BlendToAnimation @0x1003fcc0 fades the new track
 // in and the old one out linearly over (new.blendIn + current.blendOut) / 2
 // ms (PlayerAnimation_SelectMovementAnim @0x5890d8, table 0xaae3d8): every
@@ -87,27 +85,20 @@ VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
 
 } // namespace
 
+// Once this delegating target has completed, a later allocation or pipeline failure runs the destructor.
+ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library, bool scene)
+    : vk_(vk), library_(std::move(library)), scene_(scene) {}
+
 ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library,
                              const std::filesystem::path& shader_dir, std::unique_ptr<Kept> kept, bool scene)
-    : vk_(vk), library_(std::move(library)), scene_(scene) {
+    : ActorRenderer(vk, std::move(library), scene) {
+    vk_.check_device("ActorRenderer construction");
     VkDevice d = vk_.device();
     // A texture pack gives a material up to three slots (its colour, normal and roughness maps), and a busy zone (the
     // bazaar) has well over a thousand character materials; the slots go to the shaders in 16 bits (0xffff: none).
-    max_textures_ = std::max(1u, std::min(0xffffu, vk_.caps().max_sampled_images));
-
-    for (std::size_t i = 0; i < bones_.size(); ++i) {
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = sizeof(glm::mat4) * kMaxBones * 2;
-        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        VmaAllocationCreateInfo ai{};
-        ai.usage = VMA_MEMORY_USAGE_AUTO;
-        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-        VmaAllocationInfo out{};
-        vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &bones_[i].buffer, &bones_[i].allocation, &out),
-                 "create bone buffer");
-        bones_[i].size = bi.size;
-        bones_mapped_[i] = out.pMappedData;
-    }
+    max_textures_ = actor_texture_capacity(vk_.caps().max_sampled_images, vk_.caps().max_pool_descriptors,
+                                           VkContext::kFramesInFlight, scene_);
+    for (std::size_t slot = 0; slot < bones_.size(); ++slot) ensure_bones(slot, 1);
 
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -119,7 +110,7 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = std::min(8.0f, vk_.caps().max_anisotropy);
     }
-    vk_check(vkCreateSampler(d, &si, nullptr, &sampler_), "vkCreateSampler");
+    check_created(vkCreateSampler(d, &si, nullptr, &sampler_), sampler_, "vkCreateSampler");
 
     // Binding 1 is the lighting (render/scene_lighting.h), 2 the textures: a variable-count array must have the
     // highest binding number.
@@ -148,47 +139,10 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
     li.flags = vk_.texture_array_layout_flags();
     li.bindingCount = 3;
     li.pBindings = bindings;
-    vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), "vkCreateDescriptorSetLayout");
+    check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), set_layout_, "vkCreateDescriptorSetLayout");
 
-    VkDescriptorPoolSize sizes[2] = {
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * VkContext::kFramesInFlight},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, max_textures_ * VkContext::kFramesInFlight},
-    };
-    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.flags = vk_.texture_array_pool_flags();
-    pi.maxSets = VkContext::kFramesInFlight;
-    pi.poolSizeCount = 2;
-    pi.pPoolSizes = sizes;
-    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), "vkCreateDescriptorPool");
-    for (auto& set : sets_) {
-        VkDescriptorSetVariableDescriptorCountAllocateInfo vc{
-            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO};
-        vc.descriptorSetCount = 1;
-        vc.pDescriptorCounts = &max_textures_;
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.pNext = &vc;
-        ai.descriptorPool = pool_;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &set_layout_;
-        vk_check(vkAllocateDescriptorSets(d, &ai, &set), "vkAllocateDescriptorSets");
-    }
     lighting_buffers_ = std::make_unique<FrameBuffers>(vk_, sizeof(SceneLighting) + sizeof(ActorSurface) * kMaxActorSurfaces,
                                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    for (std::size_t i = 0; i < sets_.size(); ++i) {
-        VkDescriptorBufferInfo infos[2] = {{bones_[i].buffer, 0, VK_WHOLE_SIZE},
-                                           {lighting_buffers_->buffer(i), 0, VK_WHOLE_SIZE}};
-        VkWriteDescriptorSet w[2]{};
-        for (std::uint32_t k = 0; k < 2; ++k) {
-            w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w[k].dstSet = sets_[i];
-            w[k].dstBinding = k;
-            w[k].descriptorCount = 1;
-            w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            w[k].pBufferInfo = &infos[k];
-        }
-        vkUpdateDescriptorSets(d, 2, w, 0, nullptr);
-    }
-
     if (kept) adopt(*kept);
     // Texture slot 0 is plain white, for anything that fails to load.
     if (textures_.empty()) {
@@ -198,20 +152,13 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
         textures_.push_back(upload.immutable_texture(white));
         upload.submit();
+        vk_.check_device("ActorRenderer upload");
     }
     for (std::uint32_t slot = 0; slot < VkContext::kFramesInFlight; ++slot) rebuild_descriptors(slot); // none in flight yet
-    // Shared textures moved into this client's own images when sharing stopped: each set is rewritten when its
-    // frame comes round (rebuild_descriptors).
-    shared_listener_ = vk_.on_shared_textures_moved([this] {
-        for (auto& t : textures_)
-            if (refresh_shared_texture(t))
-                for (auto& written : descriptor_textures_) written = 0;
-    });
     create_pipelines(shader_dir);
 }
 
 ActorRenderer::~ActorRenderer() {
-    vk_.remove_shared_textures_listener(shared_listener_);
     stop_dresser();
     VkDevice d = vk_.device();
     vk_.wait_idle();
@@ -221,7 +168,8 @@ ActorRenderer::~ActorRenderer() {
     if (silhouette_pipeline_) vkDestroyPipeline(d, silhouette_pipeline_, nullptr);
     if (point_shadow_pipeline_) vkDestroyPipeline(d, point_shadow_pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
-    if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
+    for (VkDescriptorPool pool : pools_)
+        if (pool) vkDestroyDescriptorPool(d, pool, nullptr);
     if (set_layout_) vkDestroyDescriptorSetLayout(d, set_layout_, nullptr);
     if (sampler_) vkDestroySampler(d, sampler_, nullptr);
     for (auto& t : textures_) t.destroy(d, vk_.allocator());
@@ -320,7 +268,7 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     spawns_.clear();
     looks_.clear();
     claims_.reset();
-    by_code_.clear();
+    pending_transforms_.clear();
     by_look_.clear();
     by_spawn_.clear();
     item_swaps_.clear();
@@ -335,8 +283,6 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
 
 void ActorRenderer::adopt(Kept& kept) {
     textures_ = std::move(kept.textures);
-    // Kept across a zone change, while shared textures may have moved into private images.
-    for (auto& t : textures_) refresh_shared_texture(t);
     texture_slots_ = std::move(kept.texture_slots);
     models_ = std::move(kept.models);
     mesh_refs_ = std::move(kept.mesh_refs);
@@ -393,7 +339,80 @@ void ActorRenderer::adopt(Kept& kept) {
               textures_.size() - 1 - free_textures_.size());
 }
 
+void ActorRenderer::write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer) {
+    VkDescriptorBufferInfo info{buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = sets_[slot];
+    w.dstBinding = binding;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w.pBufferInfo = &info;
+    vkUpdateDescriptorSets(vk_.device(), 1, &w, 0, nullptr);
+}
+
+void ActorRenderer::ensure_bones(std::size_t slot, std::uint32_t count) {
+    // The scene shader's previous bone matrix is at kMaxBones. A preview only draws the current pose.
+    const std::uint32_t matrices = scene_ ? kMaxBones * 2 : preview_capacity(count, kMaxBones, 256);
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = sizeof(glm::mat4) * matrices;
+    if (bi.size <= bones_[slot].size) return;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO;
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo out{};
+    Buffer next;
+    vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &next.buffer, &next.allocation, &out), "create bone buffer");
+    next.size = bi.size;
+    // Before recording any draw of this slot and after its previous frame's fence.
+    if (sets_[slot]) write_buffer(slot, 0, next.buffer);
+    bones_[slot].destroy(vk_.allocator());
+    bones_[slot] = next;
+    bones_mapped_[slot] = out.pMappedData;
+}
+
+void ActorRenderer::ensure_descriptors(std::size_t slot) {
+    // Each slot can grow without waiting for the other slot's commands to finish.
+    const auto capacity = scene_ ? max_textures_ :
+        preview_capacity(static_cast<std::uint32_t>(textures_.size()), max_textures_, 64);
+    if (capacity <= descriptor_capacity_[slot]) return;
+    const VkDescriptorPoolSize sizes[] = {
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity},
+    };
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.flags = vk_.texture_array_pool_flags();
+    pi.maxSets = 1;
+    pi.poolSizeCount = 2;
+    pi.pPoolSizes = sizes;
+    VkDescriptorPool next = VK_NULL_HANDLE;
+    const VkDevice d = vk_.device();
+    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &next), "vkCreateDescriptorPool");
+    VkDescriptorSetVariableDescriptorCountAllocateInfo vc{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO};
+    vc.descriptorSetCount = 1;
+    vc.pDescriptorCounts = &capacity;
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.pNext = &vc;
+    ai.descriptorPool = next;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &set_layout_;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (const auto result = vkAllocateDescriptorSets(d, &ai, &set); result != VK_SUCCESS) {
+        vkDestroyDescriptorPool(d, next, nullptr);
+        vk_check(result, "vkAllocateDescriptorSets");
+    }
+    if (pools_[slot]) vkDestroyDescriptorPool(d, pools_[slot], nullptr);
+    pools_[slot] = next;
+    sets_[slot] = set;
+    descriptor_capacity_[slot] = capacity;
+    descriptor_textures_[slot] = 0;
+    write_buffer(slot, 0, bones_[slot].buffer);
+    write_buffer(slot, 1, lighting_buffers_->buffer(slot));
+}
+
 void ActorRenderer::rebuild_descriptors(std::uint32_t slot) {
+    ensure_descriptors(slot);
     // Only the slot's own set: its last frame's fence has passed (VkContext::begin_frame), while the other slot's
     // frame may still be in flight. The other set takes the new textures when its frame comes round, so a new model
     // no longer waits for the GPU to go idle.
@@ -716,6 +735,7 @@ void ActorRenderer::request_dress(std::uint32_t id, const std::shared_ptr<const 
 }
 
 void ActorRenderer::stop_dresser() {
+    model_queue_.stop();
     if (dresser_) dresser_->stop();
     dresser_.reset();
     ready_.clear();
@@ -834,7 +854,7 @@ void ActorRenderer::swap_held_items(game::Appearance& look,
         if (const auto it = swaps.find(look.material[slot]); it != swaps.end()) look.material[slot] = it->second;
 }
 
-ActorRenderer::ModelChoice ActorRenderer::choose_model(const game::Spawn& spawn) {
+std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game::Spawn& spawn, bool defer) {
     if (!by_spawn_.empty())
         if (const auto it = by_spawn_.find(spawn.id); it != by_spawn_.end()) return it->second;
     // An extension's model for the race, gender and texture (assets/actor_model_hooks.h: an M2 creature, or a new
@@ -851,35 +871,84 @@ ActorRenderer::ModelChoice ActorRenderer::choose_model(const game::Spawn& spawn)
                                        : std::string("the extension has no model; the game's"));
     }
     if (extra->second.model) return extra->second;
-    const std::string_view human = spawn.gender == 1 ? "HUF" : "HUM";
-    const auto* rm = game::find_race_model(spawn.race, spawn.gender);
-    std::string code(rm ? rm->code : human);
-    // A live asset folder renamed many models (Kael's frost giants are FSG there, GAM in RoF2): when the
-    // client's code has no model, the live racedata.txt's codes for the race are tried, the spawn's gender first
-    // (race 233's male GSM has no model in live; its GSN, for both genders, has).
-    if (height_tables_ && !by_code_.contains(code) && !library_->has_model(code)) {
-        for (int g : {static_cast<int>(spawn.gender), 2, 0, 1}) {
-            std::string_view live = height_tables_->racedata_code(spawn.race, static_cast<std::uint8_t>(g));
-            if (!live.empty() && library_->has_model(live)) {
-                code = live;
-                break;
+    return model_queue_.lookup(library_, height_tables_, spawn.race, spawn.gender, defer);
+}
+
+void ActorRenderer::poll_models(const std::shared_ptr<const game::HeightTables>& tables) {
+    height_tables_ = tables;
+    model_queue_.poll();
+}
+
+std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
+    const std::shared_ptr<const assets::CharacterLibrary>& library,
+    const std::shared_ptr<const game::HeightTables>& tables, std::uint16_t race, std::uint8_t gender, bool defer) {
+    const std::uint32_t key = (std::uint32_t{race} << 8) | gender;
+    if (auto it = choices_.find(key); it != choices_.end()) return it->second;
+    if (defer && jobs_ && jobs_->pending(key)) return std::nullopt;
+    auto build = [library, tables, race, gender] {
+        const auto start = std::chrono::steady_clock::now();
+        const std::string_view human = gender == 1 ? "HUF" : "HUM";
+        const auto* rm = game::find_race_model(race, gender);
+        std::string code(rm ? rm->code : human);
+        // A live asset folder renamed many models (Kael's frost giants are FSG there, GAM in RoF2): when the
+        // client's code has no model, the live racedata.txt's codes for the race are tried, the spawn's gender first
+        // (race 233's male GSM has no model in live; its GSN, for both genders, has).
+        if (tables && !library->has_model(code)) {
+            for (int g : {static_cast<int>(gender), 2, 0, 1}) {
+                std::string_view live = tables->racedata_code(race, static_cast<std::uint8_t>(g));
+                if (!live.empty() && library->has_model(live)) {
+                    code = live;
+                    break;
+                }
             }
         }
+        Choice c;
+        c.model = library->model(code);
+        c.actor = c.model || library->has_model(code);
+        if (!c.actor) {
+            c.human_fallback = true;
+            c.model = library->model(human);
+            c.actor = c.model != nullptr;
+        }
+        log::debug("race {} gender {}: model {} {}", race, gender, code,
+                   c.human_fallback ? (c.model ? "not loaded, drawn as " + std::string(human) : std::string("not loaded"))
+                                    : (c.model ? "loaded" : "has nothing to draw"));
+        using Ms = std::chrono::duration<double, std::milli>;
+        return Result{std::move(c), Ms(std::chrono::steady_clock::now() - start).count()};
+    };
+    if (defer) {
+        if (!jobs_) jobs_ = std::make_unique<core::LatestJobs<std::uint32_t, Result>>();
+        jobs_->submit(key, std::move(build));
+        return std::nullopt;
     }
-    if (auto it = by_code_.find(code); it != by_code_.end()) return it->second;
-    ModelChoice c;
-    c.model = library_->model(code);
-    c.actor = c.model || library_->has_model(code);
-    if (!c.actor) {
-        c.human_fallback = true;
-        c.model = library_->model(human);
-        c.actor = c.model != nullptr;
+    // An immediate request may overtake a queued one. The library serializes builds and caches the result.
+    if (jobs_) jobs_->cancel(key);
+    auto result = build();
+    ++stats_.synchronous;
+    stats_.synchronous_ms += result.ms;
+    choices_.emplace(key, result.choice);
+    return result.choice;
+}
+
+void ActorModelQueue::poll() {
+    if (!jobs_) return;
+    for (auto& [key, result] : jobs_->take()) {
+        ++stats_.resolved;
+        stats_.worker_ms += result.ms;
+        choices_.emplace(key, std::move(result.choice));
     }
-    log::debug("race {} gender {}: model {} {}", spawn.race, spawn.gender, code,
-               c.human_fallback ? (c.model ? "not loaded, drawn as " + std::string(human) : std::string("not loaded"))
-                                : (c.model ? "loaded" : "has nothing to draw"));
-    by_code_.emplace(code, c);
-    return c;
+}
+
+ActorModelQueue::Stats ActorModelQueue::stats() const {
+    Stats out = stats_;
+    if (jobs_) out.pending = jobs_->pending_count();
+    return out;
+}
+
+void ActorModelQueue::stop() {
+    jobs_.reset(); // discard queued work and join before the library changes
+    choices_.clear();
+    stats_ = {};
 }
 
 void ActorRenderer::pose_bones(const ActorDraw& a, std::vector<assets::BonePose>& local,
@@ -1115,6 +1184,10 @@ bool ActorRenderer::current_render_transform(std::uint32_t id, std::uint64_t fra
                                     frame, world);
 }
 
+bool ActorRenderer::pending_render_transform(std::uint32_t id, std::uint64_t frame) const {
+    return frame && frame == current_render_frame_ && frame == vk_.frames_begun() && pending_transforms_.contains(id);
+}
+
 bool ActorRenderer::render_attempt_transform(const std::unordered_map<std::uint32_t, ActorDraw>& drawn,
                                              const std::unordered_map<std::uint32_t, glm::mat4>& undrawn,
                                              std::uint64_t prepared_frame, std::uint64_t frames_begun,
@@ -1278,10 +1351,13 @@ ActorPassRange actor_phase_passes(ActorPhase phase) {
     return {0, 3};
 }
 
-bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool shadows,
-                      const glm::vec3& shadow_from, float shadow_reach) {
-    if (!view || box_in_frustum(*view, sphere_box(center, radius))) return true;
-    return shadows && (shadow_reach <= 0.0f || glm::length(center - shadow_from) - radius <= shadow_reach);
+bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool sun,
+                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points,
+                      bool* visible) {
+    const bool seen = !view || box_in_frustum(*view, sphere_box(center, radius));
+    if (visible) *visible = seen;
+    return seen || ((sun || points.reaches(center, radius)) &&
+                    (shadow_reach <= 0.0f || glm::length(center - shadow_from) - radius <= shadow_reach));
 }
 
 void ActorRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
@@ -1290,7 +1366,34 @@ void ActorRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, con
     record(frame, view_proj, camera_pos, view);
 }
 
+std::uint32_t ActorRenderer::fit_poses(std::span<PoseJob> jobs, std::uint32_t capacity) {
+    std::uint32_t used = 0;
+    // The ordinary case stays a single linear pass. Under pressure, assign only the slices in priority
+    // order. Keep the instance order stable for mounts, translucency and history.
+    for (auto& job : jobs) {
+        if (job.count > capacity - used) {
+            used = 0;
+            for (auto priority : {PosePriority::Focus, PosePriority::Visible, PosePriority::Shadow}) {
+                for (auto& candidate : jobs) {
+                    if (candidate.priority != priority) continue;
+                    if (candidate.count > capacity - used) {
+                        candidate.first = capacity;
+                        continue;
+                    }
+                    candidate.first = used;
+                    used += candidate.count;
+                }
+            }
+            return used;
+        }
+        job.first = used;
+        used += job.count;
+    }
+    return used;
+}
+
 void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> actors) {
+    prepared_ids_.clear();
     UploadBatch upload(vk_);
     prepare(frame, actors, upload);
 }
@@ -1323,7 +1426,6 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     // CPU, and reading it back (the last frame's bones for the motion) is slow.
     staged_bones_.clear();
     staged_bones_before_.clear();
-    std::uint32_t used = 0;
     // The temporal upscaler's motion: a new frame makes this frame's bones the last frame's.
     const bool motion = scene_ && vk_.scene_motion();
     if (motion)
@@ -1343,28 +1445,43 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         prepared_[i].inside_radius = inside_radius(a);
         // Posing (sampling, blending, composing every bone) was most of a busy zone's actor time; one that shows
         // nowhere is not posed, nor drawn.
+        bool visible;
         if (!actor_needs_pose(pose_view_ ? &*pose_view_ : nullptr, prepared_[i].center, prepared_[i].radius,
-                              pose_shadows_, shadow_from_, shadow_reach_)) {
+                              pose_sun_, shadow_from_, shadow_reach_, pose_points_, &visible)) {
             prepared_[i].gpu = nullptr;
             ++stats_.unposed;
             continue;
         }
         const auto& mesh = a.mesh ? *a.mesh : default_mesh(m);
         const std::size_t count = m.parents.size() + mesh.skin_bindings.size();
-        if (used + count > kMaxBones) {
+        if (count == 0 || count > kMaxBones) {
             prepared_[i].gpu = nullptr;
+            prepared_[i].fallback = visible;
             continue;
         }
-        prepared_[i].bone_offset = used;
-        pose_jobs_.push_back({i, &mesh, used, static_cast<std::uint32_t>(count), false});
-        used += static_cast<std::uint32_t>(count);
+        const auto id = i < prepared_ids_.size() ? prepared_ids_[i] : 0u;
+        const bool focus = id && (id == player_id_ || id == target_id_);
+        const auto priority = !visible ? PosePriority::Shadow : focus ? PosePriority::Focus : PosePriority::Visible;
+        pose_jobs_.push_back({i, &mesh, 0, static_cast<std::uint32_t>(count), false, priority});
     }
+    const std::uint32_t used = fit_poses(pose_jobs_, kMaxBones);
+    std::erase_if(pose_jobs_, [&](const PoseJob& job) {
+        Prepared& p = prepared_[job.actor];
+        if (job.first < kMaxBones) {
+            p.bone_offset = job.first;
+            return false;
+        }
+        p.gpu = nullptr;
+        p.fallback = job.priority != PosePriority::Shadow;
+        return true;
+    });
     staged_bones_.resize(used);
     pose_instances(actors, pose_jobs_, staged_bones_);
     if (motion) staged_bones_before_.resize(used);
     for (const PoseJob& job : pose_jobs_) {
         if (!job.posed) {
             prepared_[job.actor].gpu = nullptr;
+            prepared_[job.actor].fallback = job.priority != PosePriority::Shadow;
             continue;
         }
         // A frame ago, beside them (the same bones, or this frame's for an instance new or changed since).
@@ -1379,13 +1496,16 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         ++stats_.instances;
     }
     if (used) {
+        ensure_bones(frame.frame_slot, used);
         auto* bones = static_cast<glm::mat4*>(bones_mapped_[frame.frame_slot]);
         std::memcpy(bones, staged_bones_.data(), sizeof(glm::mat4) * used);
         if (motion) std::memcpy(bones + kMaxBones, staged_bones_before_.data(), sizeof(glm::mat4) * used);
-        vmaFlushAllocation(vk_.allocator(), bones_[frame.frame_slot].allocation, 0, sizeof(glm::mat4) * used);
+        vk_check(vmaFlushAllocation(vk_.allocator(), bones_[frame.frame_slot].allocation, 0, sizeof(glm::mat4) * used),
+                 "flush actor bones");
         if (motion)
-            vmaFlushAllocation(vk_.allocator(), bones_[frame.frame_slot].allocation, sizeof(glm::mat4) * kMaxBones,
-                               sizeof(glm::mat4) * used);
+            vk_check(vmaFlushAllocation(vk_.allocator(), bones_[frame.frame_slot].allocation,
+                                        sizeof(glm::mat4) * kMaxBones, sizeof(glm::mat4) * used),
+                     "flush actor motion");
     }
     // One table per unique visible mesh, shared by its instances. Slot zero keeps every pre-existing material path
     // unchanged. The table is in the existing lighting SSBO; no new sampled-image or buffer descriptors are needed.
@@ -1501,6 +1621,7 @@ void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
                 bound = true;
             }
             pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms);
+            pc.camera_pos.w = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
             pc.bone_offset = p.bone_offset;
             pc.fog.z = part.alpha_ref;
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
@@ -1512,13 +1633,27 @@ void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
 
 bool ActorRenderer::any_in_reach(const glm::vec3& light, float radius) const {
     return std::any_of(prepared_.begin(), prepared_.end(), [&](const Prepared& p) {
-        return p.gpu && glm::length(p.center - light) < radius + p.radius;
+        return p.gpu && glm::length(p.center - light) < radius + p.radius &&
+               (shadow_reach_ <= 0.0f || glm::length(p.center - shadow_from_) - p.radius <= shadow_reach_);
     });
 }
 
 void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
                                       std::uint32_t face, std::uint32_t skip_spawn, bool skip_around) {
     if (!point_shadow_pipeline_ || prepared_.empty()) return;
+    if (face == 0) {
+        point_casters_.clear();
+        // Only prepare_spawns has ids. The model viewer uses explicit instances.
+        const bool ids = prepared_ids_.size() == prepared_.size();
+        for (std::size_t i = 0; i < prepared_.size(); ++i) {
+            const Prepared& p = prepared_[i];
+            if (!p.gpu || (skip_spawn != 0 && ids && prepared_ids_[i] == skip_spawn)) continue;
+            if (!casts_point_shadow(light, radius, p.center, p.radius, p.inside_radius, skip_around)) continue;
+            if (shadow_reach_ > 0.0f && glm::length(p.center - shadow_from_) - p.radius > shadow_reach_) continue;
+            point_casters_.add(i, point_shadow_faces(light, p.center, p.radius));
+        }
+    }
+    if (point_casters_[face].empty()) return;
     VkCommandBuffer cmd = frame.cmd;
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
@@ -1527,15 +1662,8 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
     pc.fog_color = glm::vec4(light, radius);
     pc.camera_pos = glm::vec4(kPointShadowFaceScale, kPointShadowNear, 0.0f, 0.0f);
     pc.tint = face;
-    // prepared_ids_ runs with prepared_ when prepare_spawns posed them (not the viewer's explicit instances).
-    const bool ids = prepared_ids_.size() == prepared_.size();
-    for (std::size_t i = 0; i < prepared_.size(); ++i) {
+    for (const std::size_t i : point_casters_[face]) {
         const Prepared& p = prepared_[i];
-        if (!p.gpu || !casts_point_shadow(light, radius, p.center, p.radius, p.inside_radius, skip_around)) continue;
-        if (shadow_reach_ > 0.0f && glm::length(p.center - shadow_from_) - p.radius > shadow_reach_) continue;
-        if (skip_spawn != 0 && ids && prepared_ids_[i] == skip_spawn) continue;
-        glm::vec3 r(p.radius);
-        if (!box_reaches_face(light, face, p.center - r, p.center + r)) continue;
         bool bound = false;
         for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
             const Part& part = p.gpu->parts[part_index];
@@ -1547,6 +1675,7 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
                 bound = true;
             }
             pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms);
+            pc.camera_pos.w = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
             pc.bone_offset = p.bone_offset;
             pc.fog.z = part.alpha_ref;
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
@@ -1692,7 +1821,8 @@ const std::unordered_set<std::uint32_t>& ActorRenderer::draw_prepared(const Fram
     record(frame, view_proj, camera_pos, view, passes.first, passes.end);
     if (phase == ActorPhase::Translucent) return drawn_;
     drawn_.clear();
-    for (auto id : prepared_ids_) drawn_.insert(id);
+    for (std::size_t i = 0; i < prepared_ids_.size(); ++i)
+        if (!prepared_[i].fallback) drawn_.insert(prepared_ids_[i]);
     for (auto id : empty_ids_) drawn_.insert(id);
     return drawn_;
 }
@@ -1708,12 +1838,29 @@ bool ActorRenderer::undrawn_transform(const game::Spawn& spawn, const assets::Ch
     return true;
 }
 
+void ActorRenderer::skip_spawn_frame(float dt) {
+    dt = std::clamp(dt, 0.0f, 0.25f);
+    clock_ += dt;
+    // Even at one draw per second retain the entire interval. After a long pause, let existing blends and
+    // one-shots settle without replaying every missed tick or passing an unbounded delta to the tracks.
+    skipped_seconds_ = std::min(1.25f, skipped_seconds_ + dt);
+}
+
 void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
                                    bool defer_lighting, const SpawnPreview* preview) {
+    UploadBatch upload(vk_);
+    animate_spawns(upload, camera_pos, world, hide_id, dt, preview);
+    pose_spawns(frame, upload, defer_lighting);
+}
+
+void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos,
+                                   const game::WorldState& world, std::uint32_t hide_id, float dt,
+                                   const SpawnPreview* preview) {
     drawn_.clear();
     last_draws_.clear();
     undrawn_transforms_.clear();
+    pending_transforms_.clear();
     current_render_frame_ = vk_.frames_begun();
     last_spawn_poses_.clear();
     empty_ids_.clear();
@@ -1722,8 +1869,8 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     stats_.dress_ms = 0.0;
     for (auto& [id, st] : spawns_) st.seen = false;
     height_tables_ = world.height_tables;
-    // The frame's new meshes and textures go up in one submission (prepare), not one each.
-    UploadBatch upload(vk_);
+    player_id_ = world.player_id;
+    target_id_ = world.target_id;
     // The appearances the worker finished since the last frame (request_dress); applied below within the budget.
     if (dresser_)
         for (auto& [id, d] : dresser_->take()) ready_.insert_or_assign(id, std::move(d));
@@ -1733,6 +1880,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     prepared_ids_.clear();
     dt = std::clamp(dt, 0.0f, 0.25f);
     clock_ += dt;
+    const float skipped = std::exchange(skipped_seconds_, 0.0f);
     now_ms_ = static_cast<std::uint32_t>(clock_ * 1000.0) + 1;
     // Mounts before their riders: a rider is drawn on its mount's pose of this frame.
     spawn_order_.clear();
@@ -1745,12 +1893,14 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     spawn_order_.insert(spawn_order_.end(), rider_order_.begin(), rider_order_.end());
     for (const auto* entry : spawn_order_) {
         const auto& [id, s] = *entry;
-        auto actor = choose_model(s);
+        // Request even a hidden or clipped actor: its geometry can still be queried for this frame.
+        const auto model_choice = request_model(s);
+        if (!model_choice) pending_transforms_.insert(id);
         // Visible models already have their final pose in last_draws_. Keep a separate pose only
         // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
         const auto remember_undrawn = [&] {
             glm::mat4 kept;
-            if (undrawn_transform(s, actor.model.get(), last_draws_, world.height_tables.get(), kept))
+            if (model_choice && undrawn_transform(s, model_choice->model.get(), last_draws_, world.height_tables.get(), kept))
                 undrawn_transforms_[id] = kept;
         };
         // A spawn hidden on purpose (the player in first person, a market-hidden one) keeps its state, and so the
@@ -1775,6 +1925,15 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         }
         const bool previewing = preview && preview->id == id;
         const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
+        if (!model_choice) {
+            // A pending model is neither a missing actor (box) nor an empty one. Only in-range spawns
+            // keep the loading screen waiting, just as for appearances.
+            empty_ids_.push_back(id);
+            if (game::spawn_draw(true, true, glm::distance(pos, camera_pos), actor_clip_) == game::SpawnDraw::Model)
+                ++stats_.undressed;
+            continue;
+        }
+        const auto& actor = *model_choice;
         // The camera's actor clip (game::actor_clip_distance): a spawn past it is not drawn, and is not handed to
         // the placeholder boxes either.
         const game::SpawnDraw what =
@@ -1888,6 +2047,7 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         // PlayerBase::HasProperty(1): the humanoid body type.
         const bool humanoid = s.has_property(1);
         ActorLayers& layers = st.layers;
+        if (skipped > 0.0f) layers.advance_skipped(skipped);
         GroupTrack& lower = layers.group[game::kLowerBones];
         // Keep one-shot actions and their classic follow-up queue in control during a correction.
         const bool allow_correction = !is_player && !layers.action &&
@@ -2106,6 +2266,11 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
         return true;
     });
     evict_idle_looks();
+    model_queue_.poll(); // also serves draw_spawns callers without a world update
+    stats_.model_lookups = model_queue_.stats();
+}
+
+void ActorRenderer::pose_spawns(const FrameInfo& frame, UploadBatch& upload, bool defer_lighting) {
     prepare(frame, spawn_draws_, upload, defer_lighting);
     spawn_draws_.clear();
     if (stats_.dressed)
@@ -2151,10 +2316,10 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
-    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout");
+    check_created(vkCreatePipelineLayout(d, &li, nullptr, &layout_), layout_, "vkCreatePipelineLayout");
 
-    VkShaderModule vs = load_shader(d, shader_dir / "actor.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / (scene_ ? "actor.frag.spv" : "actor_preview.frag.spv"));
+    PipelineShader vs(d, scene_shader(vk_, shader_dir, "actor.vert.spv", scene_));
+    PipelineShader fs(d, scene_ ? scene_shader(vk_, shader_dir, "actor.frag.spv") : shader_dir / "actor_preview.frag.spv");
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
@@ -2256,14 +2421,16 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pColorBlendState = &cb;
         info.pDynamicState = &ds;
         info.layout = layout_;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipelines_[pass]),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "actor"),
                  "vkCreateGraphicsPipelines (actors)");
     }
+
+    if (!scene_) return; // Preview views only draw the colour passes.
 
     // The isometric camera's silhouette (draw_silhouette): the same skinning, a flat colour where the actor is behind
     // what is drawn already (reverse-Z: a smaller depth is farther), blended over it (premultiplied), no depth write.
     {
-        VkShaderModule xfs = load_shader(d, shader_dir / "actor_silhouette.frag.spv");
+        PipelineShader xfs(d, scene_shader(vk_, shader_dir, "actor_silhouette.frag.spv"));
         VkPipelineShaderStageCreateInfo xstages[2] = {
             stages[0],
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, xfs, "main",
@@ -2300,14 +2467,13 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pColorBlendState = &xcb;
         info.pDynamicState = &ds;
         info.layout = layout_;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &silhouette_pipeline_),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &silhouette_pipeline_, "actor silhouette"),
                  "vkCreateGraphicsPipelines (actor silhouette)");
-        vkDestroyShaderModule(d, xfs, nullptr);
     }
 
     // Shadow casters (draw_shadow): skinned with the cascade as view_proj, depth only, no culling.
-    VkShaderModule svs = load_shader(d, shader_dir / "actor_shadow.vert.spv");
-    VkShaderModule sfs = load_shader(d, shader_dir / "actor_shadow.frag.spv");
+    PipelineShader svs(d, shader_dir / "actor_shadow.vert.spv");
+    PipelineShader sfs(d, shader_dir / "actor_shadow.frag.spv");
     VkPipelineShaderStageCreateInfo shadow_stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, svs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, sfs, "main", nullptr},
@@ -2345,24 +2511,18 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     sinfo.pColorBlendState = &scb;
     sinfo.pDynamicState = &sds;
     sinfo.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &sinfo, nullptr, &shadow_pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &shadow_pipeline_, "actor shadow"),
              "vkCreateGraphicsPipelines (actor shadows)");
-    vkDestroyShaderModule(d, svs, nullptr);
-    vkDestroyShaderModule(d, sfs, nullptr);
 
     // The lights' shadow cubes (draw_point_shadow): the same, writing the distance, with no bias.
-    VkShaderModule pvs = load_shader(d, shader_dir / "actor_point_shadow.vert.spv");
-    VkShaderModule pfs = load_shader(d, shader_dir / "actor_point_shadow.frag.spv");
+    PipelineShader pvs(d, shader_dir / "actor_point_shadow.vert.spv");
+    PipelineShader pfs(d, shader_dir / "actor_point_shadow.frag.spv");
     shadow_stages[0].module = pvs;
     shadow_stages[1].module = pfs;
     srs.depthBiasEnable = VK_FALSE;
     sds.dynamicStateCount = 2;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &sinfo, nullptr, &point_shadow_pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &point_shadow_pipeline_, "actor point shadow"),
              "vkCreateGraphicsPipelines (actor point shadows)");
-    vkDestroyShaderModule(d, pvs, nullptr);
-    vkDestroyShaderModule(d, pfs, nullptr);
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 } // namespace hailstone::render

@@ -17,9 +17,11 @@
 --                   website. Search servers (Y) narrows the list on the on-screen keys
 --   More (Y)        the box set, the game files, the texture pack, the add-ons, About Hailstone (What's new, its
 --                   GitHub page), the music and Quit
---   Box sets        the server's box sets (core/box_sets.h): the set played, each character in it on or left out
---                   and what it plays (five a page), how the windows start, whether this window plays too; Play.
---                   The sets are made, tagged, copied and their settings copied on the mouse's (Modern) screen
+--   Box sets        the server's box sets (core/box_sets.h): the set played (made, renamed, copied, exported to and
+--                   imported from the clipboard, deleted), each character in it on or left out, what it plays, its
+--                   tag (four a page), how the windows start, whether this window plays too, one password saved
+--                   for the accounts without one; Play. Several at once gives picked entries one edit; Copy
+--                   settings copies one character's settings to others (with Undo), as Modern's tabs do
 --   Box set playing the launch (hs.BoxLaunch): each window's state; A brings it to the front or starts it again
 --   Add-ons         a GitHub link to an add-on (docs/addons.md) and its install card, the store (every add-on of the
 --                   add-on index: A on one installs it through its card), then every script and plugin: A on one
@@ -52,6 +54,11 @@ local st = {
   -- the box set's New account (not kept); copyFrom: the account whose character's settings the new one gets
   acct = { username = "", password = "", world = "", character = "", copyFrom = nil, copyParts = 64 },
   acctSent = false,   -- New account was asked: back to the set once the status says it was added
+  boxSel = {},        -- the box set's entries picked on Several at once, by account (lower case)
+  boxNote = nil,      -- the box set page's note (an export copied, an import that found no set)
+  -- Copy settings: the account whose character's settings are copied, the parts (core/character_copy.h CopyPart
+  -- bits, Modern's 63 first), to "all", "tag" (tag) or "picked"
+  copy = { from = nil, parts = 63, to = "all", tag = "" },
   setupStep = 1,      -- the Setup page's step (1 game files, 2 server, 3 account)
   edit = nil,         -- the keys up: { field, title, buf, password, digits, noBlank, back, submit, done }
   pick = nil,         -- a list to choose from: { title, items = { { label, sub, fn, current, disabled } }, back }
@@ -984,7 +991,16 @@ local function boxPlaysList(v, i, e, back)
     items[#items + 1] = { label = "Character select", sub = "On " .. wname, current = e.character == "" and e.world == wname,
       fn = function() API.pregame.LoginDo("boxEntrySet", i, "world", wname) end }
   end
-  -- the entry itself: its place in the set, or out of it
+  -- the entry itself: its tag (Modern's Tag column), starting minimized, its place in the set, or out of it
+  items[#items + 1] = { label = e.tag ~= "" and ("Tag: " .. e.tag) or "Tag...",
+    sub = "Tags pick who settings are copied to, and who Several at once picks", fn = function()
+      openEdit({ title = "Tag for " .. e.username .. " (empty: none)", text = e.tag, max = 32, back = back,
+        done = function(t) API.pregame.LoginDo("boxEntrySet", i, "tag", t:match("^%s*(.-)%s*$") or "") end })
+    end }
+  items[#items + 1] = { label = e.minimized and "Start minimized: on" or "Start minimized: off",
+    sub = "Its window starts minimized", fn = function()
+      API.pregame.LoginDo("boxEntrySet", i, "minimized", not e.minimized)
+    end }
   local n = #(v.boxSets[v.boxSet] or { entries = {} }).entries
   if i > 1 then
     items[#items + 1] = { label = "Move up", sub = "Starts before the one above", fn = function()
@@ -1013,21 +1029,22 @@ local function bgFpsText(set)
   return BG_FPS[1][2]
 end
 
--- The Set field's list: the sets, then New set, and for the picked one Rename, Make a copy and Delete (asked first).
+-- The Set field's list: the sets, then New set, for the picked one Rename, Make a copy and Export, Import, and Delete
+-- (asked first).
 local function boxSetList(v, set)
   local items = {}
   for i, bs in ipairs(v.boxSets) do
     items[#items + 1] = { label = bs.name, sub = #bs.entries .. " characters", current = i == v.boxSet,
       fn = function()
         API.pregame.LoginDo("boxSetPick", i)
-        st.boxFirst = 0
+        st.boxFirst, st.boxSel = 0, {}
       end }
   end
   items[#items + 1] = { label = "New set...", sub = "Name it on the keys", fn = function()
     openEdit({ title = "The new set's name", text = "", back = "##boxsetpick", done = function(t)
       t = t:match("^%s*(.-)%s*$") or ""
       API.pregame.LoginDo("boxSetNew", t ~= "" and t or "New set")
-      st.boxFirst = 0
+      st.boxFirst, st.boxSel = 0, {}
     end })
   end }
   if set then
@@ -1038,9 +1055,28 @@ local function boxSetList(v, set)
       end })
     end }
     items[#items + 1] = { label = "Make a copy of " .. set.name, fn = function() API.pregame.LoginDo("boxSetDuplicate") end }
+    -- Export and import go through the clipboard, as Modern's do (view.boxExport, hs.LoginDo "boxImport")
+    items[#items + 1] = { label = "Export " .. set.name, sub = "Copy it to the clipboard, to paste on another "
+      .. "computer (no passwords)", fn = function()
+        ui.SetClipboardText(v.boxExport)
+        st.boxNote = set.name .. " is on the clipboard: Import a set from the clipboard on the other computer."
+      end }
+  end
+  items[#items + 1] = { label = "Import a set from the clipboard", sub = "A set exported on another computer",
+    fn = function()
+      if API.pregame.LoginDo("boxImport", ui.GetClipboardText() or "") then
+        st.boxNote, st.boxFirst, st.boxSel = nil, 0, {}
+      else
+        st.boxNote = "The clipboard holds no box set (copy one with Export first)."
+      end
+    end }
+  if set then
     items[#items + 1] = { label = "Delete " .. set.name .. "...", sub = "Asked first", fn = function()
       openPick("Delete the set " .. set.name .. "? Only the set: the accounts, characters and their settings stay.", {
-        { label = "Delete", fn = function() API.pregame.LoginDo("boxSetDelete") end },
+        { label = "Delete", fn = function()
+          API.pregame.LoginDo("boxSetDelete")
+          st.boxSel = {}
+        end },
         { label = "Cancel", fn = noop },
       }, "##boxsetpick")
       st.list.focusNext = 2 -- (on Cancel)
@@ -1090,6 +1126,56 @@ local BOX_STATE = {
   inWorld = "In the world", atLogin = "At the login screen", exited = "Closed", crashed = "Crashed",
 }
 
+-- The entries picked on Several at once (st.boxSel, by account in lower case, Modern's selection): their indexes.
+local function boxSelected(set)
+  local out = {}
+  for i, e in ipairs(set.entries) do if st.boxSel[e.username:lower()] then out[#out + 1] = i end end
+  return out
+end
+local function boxSelCount(set)
+  local n = 0
+  for _, e in ipairs(set.entries) do if st.boxSel[e.username:lower()] then n = n + 1 end end
+  return n
+end
+
+-- The set's tags, sorted.
+local function boxTags(set)
+  local seen, out = {}, {}
+  for _, e in ipairs(set.entries) do
+    if e.tag ~= "" and not seen[e.tag] then
+      seen[e.tag] = true
+      out[#out + 1] = e.tag
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+-- The accounts the set needs a password for: one password, typed on the keys, saved in the keyring for all of them
+-- (Modern's "Save for N", hs.LoginDo "boxPasswords"). Returns the y under it.
+local function boxPasswords(v, x0, y, x1, w)
+  local n = #v.boxMissing
+  if n == 0 then return y end
+  local gap = px(GAP)
+  if not v.canSavePasswords then
+    return lines(n .. " account(s) without a saved password, and no system keyring to save one in: log in with "
+      .. "each by hand.", x0, y, x1, true) + gap
+  end
+  local names = table.concat(v.boxMissing, ", ")
+  P.at(x0, y)
+  if P.field(F, "##boxpass", n == 1 and "1 account without a saved password" or (n .. " accounts without a saved password"),
+        "Save one password for " .. (n == 1 and "it" or ("all " .. n)), w, px(ROW_H),
+        { labelW = 470, chevron = true, note = names }) then
+    local missingNow = {}
+    for k, a in ipairs(v.boxMissing) do missingNow[k] = a end
+    openEdit({ title = "The password of " .. names .. " (kept in the system keyring)", password = true, max = 128,
+      back = "##boxpass", done = function(t)
+        if t ~= "" then API.pregame.LoginDo("boxPasswords", t, missingNow) end
+      end })
+  end
+  return y + px(ROW_H) + gap
+end
+
 local function boxPage(v, x0, y, x1, w)
   local rh, gap = px(ROW_H), px(GAP)
   local busy = v.busy
@@ -1099,7 +1185,8 @@ local function boxPage(v, x0, y, x1, w)
   P.at(x0, y)
   if P.field(F, "##boxsetpick", "Set", set and set.name or "None yet", w, rh,
         { chevron = true, labelW = 110, disabled = busy,
-          note = #v.boxSets == 0 and "A makes one (New set)" or "A picks another, or makes, renames, copies or deletes one" }) then
+          note = #v.boxSets == 0 and "A makes or imports one"
+            or "A picks another, or makes, renames, copies, exports, imports or deletes one" }) then
     openPick("Box sets", boxSetList(v, set), "##boxsetpick")
   end
   y = y + rh + gap
@@ -1113,7 +1200,10 @@ local function boxPage(v, x0, y, x1, w)
     end
     y = y + rh + gap
   end
-  if not set then return y end
+  if not set then
+    if st.boxNote then y = lines(st.boxNote, x0, y, x1) + gap end
+    return y
+  end
   -- its entries, BOX_ROWS a page
   local n = #set.entries
   st.boxFirst = math.max(0, math.min(st.boxFirst or 0, math.max(0, n - BOX_ROWS)))
@@ -1123,6 +1213,8 @@ local function boxPage(v, x0, y, x1, w)
     local e = set.entries[i]
     P.at(x0, y)
     local note = not e.passwordSaved and "No saved password" or e.online and "Playing now" or (e.on and "Plays" or "Left out")
+    if e.on and e.minimized then note = note .. ", minimized" end
+    if e.tag ~= "" then note = note .. "  ·  " .. e.tag end
     if P.toggle(F, "##box" .. k, e.username, e.on, fw, rh, { disabled = busy, note = note }) then
       API.pregame.LoginDo("boxEntrySet", i, "on", not e.on)
     end
@@ -1149,17 +1241,30 @@ local function boxPage(v, x0, y, x1, w)
   end
   P.at(x0, y)
   local addable = boxAddList(v, set)
-  local hw2 = (w - gap) / 2
-  if P.button(F, "##boxadd", "Add an account", hw2, rh, { disabled = busy or v.boxLaunching or #addable == 0,
-        note = #addable == 0 and "Every saved account is in" or "A saved account not in the set" }) then
+  local qw = (w - 3 * gap) / 4
+  if P.button(F, "##boxadd", "Add an account", qw, rh, { disabled = busy or v.boxLaunching or #addable == 0,
+        sub = #addable == 0 and "Every saved one is in" or "A saved account" }) then
     openPick("Add to " .. set.name, addable, "##boxadd")
   end
   ui.SameLine(0, gap)
-  if P.button(F, "##boxacctopen", "New account", hw2, rh, { disabled = busy or v.boxLaunching or not v.canSavePasswords,
-        note = "Add an account and its character without logging in" }) then
+  if P.button(F, "##boxacctopen", "New account", qw, rh, { disabled = busy or v.boxLaunching or not v.canSavePasswords,
+        sub = "Without logging in" }) then
     st.page = "boxaccount"
     st.acctSent = false
     F:want("##acctuser")
+  end
+  ui.SameLine(0, gap)
+  local nsel = boxSelCount(set)
+  if P.button(F, "##boxmanyopen", "Several at once", qw, rh, { disabled = busy or n == 0,
+        sub = nsel > 0 and (nsel .. " picked") or "Play, tag, take out" }) then
+    st.page, st.boxManyFirst = "boxmany", 0
+    F:want("##bmpick")
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##boxcopyopen", "Copy settings", qw, rh, { disabled = busy or n < 2,
+        sub = "One's to others" }) then
+    st.page = "boxcopy"
+    F:want("##bcfrom")
   end
   y = y + rh + gap
   -- how it starts
@@ -1200,10 +1305,8 @@ local function boxPage(v, x0, y, x1, w)
     API.pregame.LoginDo("boxSetOption", "relaunch", not set.relaunch)
   end
   y = y + rh + gap
-  if #v.boxMissing > 0 then
-    y = lines(#v.boxMissing .. " account(s) without a saved password: log in with each once with Save my password "
-      .. "on, or save them on the mouse's login screen.", x0, y, x1) + gap
-  end
+  y = boxPasswords(v, x0, y, x1, w)
+  if st.boxNote then y = lines(st.boxNote, x0, y, x1) + gap end
   if v.boxStatus.text ~= "" then y = lines(v.boxStatus.text, x0, y, x1) + gap end
   y = y + px(8)
   P.at(x0, y)
@@ -1216,7 +1319,7 @@ local function boxPage(v, x0, y, x1, w)
   end
   ui.SameLine(0, gap)
   if P.button(F, "##back", "Back", bw, px(72), { glyph = "b", align = 0.5 }) then
-    st.page = "more"
+    st.page, st.boxNote = "more", nil
     F:want("##boxset")
   end
   return y + px(72)
@@ -1346,6 +1449,257 @@ local function boxAccountPage(v, x0, y, x1, w)
     st.page = "boxset"
     F:want("##boxacctopen")
   end
+  return y + px(72)
+end
+
+-- Several at once (Modern's selection on the Characters tab): pick entries (by hand, all, none or a tag), then give
+-- them all one edit (hs.LoginDo "boxEntriesSet"): play or leave out, minimized or not, a tag, or out of the set. The
+-- picked ones are also Copy settings' "The picked characters".
+local MANY_ROWS = 5
+local function boxBack(focus)
+  st.page = "boxset"
+  F:want(focus)
+end
+
+local function boxManyPage(v, x0, y, x1, w)
+  local rh, gap = px(ROW_H), px(GAP)
+  local set = v.boxSets[v.boxSet]
+  if not set then
+    boxBack("##boxsetpick")
+    return y
+  end
+  local busy = v.busy or v.boxLaunching
+  local sel = boxSelected(set)
+  P.at(x0, y)
+  if P.field(F, "##bmpick", "Pick", #sel == 0 and "None picked" or string.format("%d of %d picked", #sel, #set.entries),
+        w, rh, { labelW = 110, chevron = true, note = "A picks all, none or those with a tag; or tick them below" }) then
+    local items = {
+      { label = "Every character in the set", fn = function()
+        for _, e in ipairs(set.entries) do st.boxSel[e.username:lower()] = true end
+      end },
+      { label = "None", fn = function() st.boxSel = {} end },
+    }
+    for _, t in ipairs(boxTags(set)) do
+      items[#items + 1] = { label = "Those tagged " .. t, sub = "Only them", fn = function()
+        st.boxSel = {}
+        for _, e in ipairs(set.entries) do if e.tag == t then st.boxSel[e.username:lower()] = true end end
+      end }
+    end
+    openPick("Pick", items, "##bmpick")
+  end
+  y = y + rh + gap
+  -- the entries as ticks, MANY_ROWS a page
+  local n = #set.entries
+  st.boxManyFirst = math.max(0, math.min(st.boxManyFirst or 0, math.max(0, n - MANY_ROWS)))
+  for k = 1, math.min(MANY_ROWS, n - st.boxManyFirst) do
+    local i = st.boxManyFirst + k
+    local e = set.entries[i]
+    local key = e.username:lower()
+    local what = boxPlays(v, e)
+    local note = e.username .. "  ·  " .. (e.on and "Plays" or "Left out") .. (e.minimized and ", minimized" or "")
+      .. (e.tag ~= "" and ("  ·  " .. e.tag) or "")
+    P.at(x0, y)
+    if P.toggle(F, "##bm" .. k, what, st.boxSel[key] == true, w, rh, { note = note }) then
+      st.boxSel[key] = (not st.boxSel[key]) or nil
+    end
+    y = y + rh + gap
+  end
+  if n > MANY_ROWS then
+    local bw = (w - gap) / 2
+    P.at(x0, y)
+    if P.button(F, "##bmprev", "Previous", bw, rh, { disabled = st.boxManyFirst == 0, align = 0.5 }) then
+      st.boxManyFirst = math.max(0, st.boxManyFirst - MANY_ROWS)
+    end
+    ui.SameLine(0, gap)
+    if P.button(F, "##bmnext", string.format("Next  (%d-%d of %d)", st.boxManyFirst + 1,
+          math.min(n, st.boxManyFirst + MANY_ROWS), n), bw, rh,
+          { disabled = st.boxManyFirst + MANY_ROWS >= n, align = 0.5 }) then
+      st.boxManyFirst = st.boxManyFirst + MANY_ROWS
+    end
+    y = y + rh + gap
+  end
+  -- what the picked ones get
+  y = heading(#sel == 0 and "Pick some first" or string.format("The %d picked", #sel), x0, y + px(6), w)
+  local off = busy or #sel == 0
+  local qw = (w - 3 * gap) / 4
+  P.at(x0, y)
+  if P.button(F, "##bmplay", "Play", qw, rh, { disabled = off, sub = "They log in" }) then
+    API.pregame.LoginDo("boxEntriesSet", sel, "on", true)
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##bmout", "Leave out", qw, rh, { disabled = off, sub = "Stay, do not log in" }) then
+    API.pregame.LoginDo("boxEntriesSet", sel, "on", false)
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##bmmin", "Minimized", qw, rh, { disabled = off, sub = "Start minimized" }) then
+    API.pregame.LoginDo("boxEntriesSet", sel, "minimized", true)
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##bmnomin", "Not minimized", qw, rh, { disabled = off }) then
+    API.pregame.LoginDo("boxEntriesSet", sel, "minimized", false)
+  end
+  y = y + rh + gap
+  local tw = (w - 2 * gap) / 3
+  P.at(x0, y)
+  if P.button(F, "##bmtag", "Tag...", tw, rh, { disabled = off, sub = "On the keys (empty: none)" }) then
+    openEdit({ title = "Their tag (empty: none)", text = "", max = 32, back = "##bmtag", done = function(t)
+      API.pregame.LoginDo("boxEntriesSet", sel, "tag", t:match("^%s*(.-)%s*$") or "")
+    end })
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##bmremove", "Take out...", tw, rh, { disabled = off, sub = "Asked first" }) then
+    st.confirm = { string.format("Take %d out of %s? The accounts and their characters stay.", #sel, set.name),
+      function()
+        API.pregame.LoginDo("boxEntriesSet", sel, "remove")
+        st.boxSel = {}
+        F:want("##bmpick")
+      end }
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##bmback", "Back", tw, rh, { glyph = "b", align = 0.5 }) then boxBack("##boxmanyopen") end
+  y = y + rh + gap
+  if v.boxStatus.text ~= "" then y = lines(v.boxStatus.text, x0, y, x1, v.boxStatus.error) end
+  return y
+end
+
+-- Copy settings (Modern's tab, hs.LoginDo "boxCopy"): one character's settings to others in the set (every other
+-- one, those with a tag, or those picked on Several at once), the parts ticked; their files are backed up first and
+-- Undo the last copy puts them back ("boxCopyUndo"). Characters playing now and entries with no character are left
+-- out. COPY_PARTS: core/character_copy.h CopyPart bits, Modern's words.
+local COPY_PARTS = {
+  { 1, "Window layout", "Places and sizes, chat windows" },
+  { 2, "Hot buttons and socials", "Hot bars, socials, abilities" },
+  { 4, "Chat", "Filters and colours" },
+  { 8, "Game options", "The Options window's game settings" },
+  { 16, "Client settings and keys", "Graphics, sound, mouse and keys" },
+  { 32, "Lua scripts' autorun", "Which scripts start by themselves" },
+  { 64, "Window and frame rate", "Only those, from the client settings" },
+}
+local function copyTargets(set, fromIndex)
+  local to, playing, unset = {}, 0, 0
+  local c = st.copy
+  for i, e in ipairs(set.entries) do
+    local picked = c.to == "all" or (c.to == "tag" and e.tag == c.tag)
+      or (c.to == "picked" and st.boxSel[e.username:lower()])
+    if picked and i ~= fromIndex then
+      if e.character == "" then unset = unset + 1
+      elseif e.online then playing = playing + 1
+      else to[#to + 1] = i end
+    end
+  end
+  return to, playing, unset
+end
+
+-- What Copy would do now: the set, the source's index and entry, the targets' indexes, and the left-out counts.
+local function copyPlan(v)
+  local set = v.boxSets[v.boxSet]
+  if not set then return nil end
+  local fromIndex, from = nil, nil
+  for i, e in ipairs(set.entries) do
+    if e.character ~= "" and st.copy.from and e.username:lower() == st.copy.from:lower() then fromIndex, from = i, e end
+  end
+  local to, playing, unset = copyTargets(set, fromIndex)
+  return set, fromIndex, from, to, playing, unset
+end
+
+-- Copy asks first (Start or the button): the copy replaces the targets' files.
+local function boxCopyAsk(v)
+  local set, fromIndex, from, to = copyPlan(v)
+  if not set or not fromIndex or #to == 0 or st.copy.parts == 0 or v.busy or v.boxLaunching then return end
+  local parts = st.copy.parts
+  st.confirm = { string.format("Replace the settings of %d character%s with %s's? Their files are backed up first.",
+    #to, #to == 1 and "" or "s", from.character), function()
+      API.pregame.LoginDo("boxCopy", fromIndex, to, parts)
+      F:want("##bcgo")
+    end }
+end
+
+local function boxCopyPage(v, x0, y, x1, w)
+  local rh, gap = px(ROW_H), px(GAP)
+  local set = v.boxSets[v.boxSet]
+  if not set then
+    boxBack("##boxsetpick")
+    return y
+  end
+  local c = st.copy
+  y = lines("Copy one character's settings to others in " .. set.name .. ". Their files are backed up first: Undo "
+    .. "puts them back. Characters playing now are left out.", x0, y, x1) + gap
+  local _, fromIndex, from = copyPlan(v)
+  P.at(x0, y)
+  if P.field(F, "##bcfrom", "From", from and from.character or "", w, rh,
+        { placeholder = "Pick a character", labelW = 110, chevron = true, note = from and from.username or nil }) then
+    local items = {}
+    for _, e in ipairs(set.entries) do
+      if e.character ~= "" then
+        items[#items + 1] = { label = e.character, sub = e.username, current = from == e,
+          fn = function() c.from = e.username end }
+      end
+    end
+    if #items == 0 then
+      items[1] = { label = "No character picked in this set yet", disabled = true, fn = noop }
+    end
+    openPick("Copy whose settings?", items, "##bcfrom")
+  end
+  y = y + rh + gap
+  local tags = boxTags(set)
+  if c.to == "tag" then
+    local ok = false
+    for _, t in ipairs(tags) do if t == c.tag then ok = true end end
+    if not ok then c.to = "all" end
+  end
+  local nsel = boxSelCount(set)
+  local toLabel = c.to == "tag" and ("The characters tagged " .. c.tag)
+    or c.to == "picked" and string.format("The picked characters (%d)", nsel) or "Every other character in the set"
+  P.at(x0, y)
+  if P.field(F, "##bcto", "To", toLabel, w, rh, { labelW = 110, chevron = true }) then
+    local items = { { label = "Every other character in the set", current = c.to == "all",
+      fn = function() c.to = "all" end } }
+    for _, t in ipairs(tags) do
+      items[#items + 1] = { label = "The characters tagged " .. t, current = c.to == "tag" and c.tag == t,
+        fn = function() c.to, c.tag = "tag", t end }
+    end
+    items[#items + 1] = { label = string.format("The picked characters (%d)", nsel), sub = "Picked on Several at once",
+      current = c.to == "picked", fn = function() c.to = "picked" end }
+    openPick("Copy to", items, "##bcto")
+  end
+  y = y + rh + gap
+  -- what: two to a row; Window and frame rate is part of Client settings and keys (on and greyed while that is)
+  y = heading("What", x0, y + px(4), w)
+  local hw = (w - gap) / 2
+  for k, part in ipairs(COPY_PARTS) do
+    if k % 2 == 1 then P.at(x0, y) else ui.SameLine(0, gap) end
+    local within = part[1] == 64 and (c.parts & 16) ~= 0
+    if P.toggle(F, "##bcpart" .. part[1], part[2], within or (c.parts & part[1]) ~= 0, hw, rh,
+          { disabled = within, note = within and "In Client settings and keys" or part[3] }) then
+      c.parts = (c.parts & part[1]) ~= 0 and (c.parts & ~part[1]) or (c.parts | part[1])
+    end
+    if k % 2 == 0 or k == #COPY_PARTS then y = y + rh + gap end
+  end
+  local to, playing, unset = copyTargets(set, fromIndex)
+  local note = {}
+  if playing > 0 then note[#note + 1] = string.format("%d playing now", playing) end
+  if unset > 0 then note[#note + 1] = string.format("%d with no character picked", unset) end
+  if #note > 0 then y = lines("Left out: " .. table.concat(note, ", "), x0, y, x1) + gap end
+  if v.boxStatus.text ~= "" then y = lines(v.boxStatus.text, x0, y, x1, v.boxStatus.error) + gap end
+  local ok = fromIndex ~= nil and #to > 0 and c.parts ~= 0 and not v.boxLaunching and not v.busy
+  local undo = v.boxCopyBackup ~= ""
+  local n = undo and 3 or 2
+  local bw = (w - (n - 1) * gap) / n
+  y = y + px(6)
+  P.at(x0, y)
+  local goLabel = fromIndex and string.format("Copy to %d character%s", #to, #to == 1 and "" or "s") or "Copy"
+  if P.button(F, "##bcgo", goLabel, bw, px(72), { primary = ok, disabled = not ok, glyph = "start", align = 0.5 }) then
+    boxCopyAsk(v)
+  end
+  if undo then
+    ui.SameLine(0, gap)
+    if P.button(F, "##bcundo", "Undo the last copy", bw, px(72), { disabled = v.busy or v.boxLaunching,
+          sub = v.boxCopyBackup, align = 0.5 }) then
+      API.pregame.LoginDo("boxCopyUndo")
+    end
+  end
+  ui.SameLine(0, gap)
+  if P.button(F, "##bcback", "Back", bw, px(72), { glyph = "b", align = 0.5 }) then boxBack("##boxcopyopen") end
   return y + px(72)
 end
 
@@ -1863,6 +2217,7 @@ local HINTS_MAIN_SERVERS = { { "a", "Select" }, { "start", "Log in" }, { "y", "M
 local HINTS_SERVER = { { "a", "Select" }, { "start", "Log in" }, { "b", "Back" } }
 local HINTS_BOX = { { "a", "Select" }, { "start", "Play" }, { "b", "Back" } }
 local HINTS_OTHER = { { "a", "Select" }, { "b", "Back" } }
+local HINTS_COPY = { { "a", "Select" }, { "start", "Copy" }, { "b", "Back" } }
 local HINTS_FIND = { { "a", "Select" }, { "y", "Search" }, { "b", "Back" } }
 
 local function hints(v)
@@ -1881,7 +2236,8 @@ local function hints(v)
   if st.page == "setup" and st.setupStep < 3 then return HINTS_OTHER end -- (Start logs in from the account step)
   if st.page == "server" or st.page == "account" or st.page == "setup" then return HINTS_SERVER end
   if st.page == "boxset" then return HINTS_BOX end
-  if st.page == "boxlaunch" or st.page == "boxaccount" then return HINTS_OTHER end
+  if st.page == "boxcopy" then return HINTS_COPY end
+  if st.page == "boxlaunch" or st.page == "boxaccount" or st.page == "boxmany" then return HINTS_OTHER end
   if st.page == "find" and #v.serverIndex.servers > 0 and not v.addons.offer then return HINTS_FIND end
   return HINTS_OTHER
 end
@@ -1935,10 +2291,17 @@ local function shortcuts(v)
     end
     return
   end
+  if st.page == "boxmany" or st.page == "boxcopy" then
+    if st.page == "boxcopy" and P.press("start") then boxCopyAsk(v) end
+    if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
+      boxBack(st.page == "boxcopy" and "##boxcopyopen" or "##boxmanyopen")
+    end
+    return
+  end
   if st.page == "boxset" then
     if P.press("start") and v.boxReady and not v.busy then API.pregame.LoginDo("boxPlay") end
     if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
-      st.page = "more"
+      st.page, st.boxNote = "more", nil
       F:want("##boxset")
     end
     return
@@ -2011,13 +2374,14 @@ ui.window(NAME, function()
       st.page, st.setupStep = "setup", 1
       F:want("##setupnext")
     end
-    -- testing: test.login = server, more, notes, account, boxset, setup (setup2, setup3), addons, find, keys or servers in
+    -- testing: test.login = server, more, notes, account, boxset (boxmany, boxcopy), setup (setup2, setup3), addons, find, keys or servers in
     -- ui/settings/gamepad.txt opens that page (or the keys, or the server list) as the screen first appears, and
     -- again when the screen appears after the setting changed, for screenshots and the tests
     local test = ui.GetSetting("test.login") or ""
     if test == st.tested then test = "" else st.tested = test end
     if test == "server" or test == "more" or test == "notes" or test == "account" then st.page = test
-    elseif (test == "boxset" or test == "boxlaunch") and canBox(v) then st.page = test
+    elseif (test == "boxset" or test == "boxlaunch" or test == "boxmany" or test == "boxcopy") and canBox(v) then
+      st.page = test
     elseif test:match("^setup") then st.page, st.setupStep = "setup", tonumber(test:sub(6)) or 1
     elseif test == "addons" then API.pregame.LoginSet("addonsOpen", true)
     elseif test == "find" and not v.transient then st.page = "find"
@@ -2025,7 +2389,8 @@ ui.window(NAME, function()
     elseif test == "servers" and not v.transient then openPick("Server", serverList(v), "##server") end
   end
   if v.transient and (st.page == "server" or st.page == "setup" or st.page == "find") then st.page = "main" end
-  if (st.page == "boxset" or st.page == "boxlaunch" or st.page == "boxaccount") and not canBox(v) then
+  if (st.page == "boxset" or st.page == "boxlaunch" or st.page == "boxaccount" or st.page == "boxmany"
+      or st.page == "boxcopy") and not canBox(v) then
     st.page = "more"
   end
   if st.page == "account" and #v.characters == 0 then st.page = "main" end -- (the account is on Main then)
@@ -2053,6 +2418,7 @@ ui.window(NAME, function()
       or st.page == "notes" and "What's new" or st.page == "find" and "Find servers"
       or st.page == "boxset" and "Box sets"
       or st.page == "boxlaunch" and "Box set playing" or st.page == "boxaccount" and "Box sets  ·  New account"
+      or st.page == "boxmany" and "Box sets  ·  Several at once" or st.page == "boxcopy" and "Box sets  ·  Copy settings"
       or st.page == "setup" and ("Welcome  ·  step " .. st.setupStep .. " of 3")
       or st.page == "account" and ("Log in  ·  " .. serverName(v)) or serverName(v)
     T.font(22)
@@ -2093,6 +2459,10 @@ ui.window(NAME, function()
       bottom = boxLaunchPage(v, x0, y, x1, w)
     elseif st.page == "boxaccount" then
       bottom = boxAccountPage(v, x0, y, x1, w)
+    elseif st.page == "boxmany" then
+      bottom = boxManyPage(v, x0, y, x1, w)
+    elseif st.page == "boxcopy" then
+      bottom = boxCopyPage(v, x0, y, x1, w)
     elseif st.page == "setup" then
       bottom = setupPage(v, x0, y, x1, w)
     else

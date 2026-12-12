@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 
+#include "assets/regions.h"
+#include "game/collision.h"
+#include "game/hit_landing.h"
 #include "game/spells.h"
 #include "mock_server/harness.h"
 #include "net/spell_packets.h"
@@ -85,4 +88,45 @@ TEST_CASE("A feign death spell landing on the player lies them down and stops au
     conn.receive_zone_packet_for_test(encode(spell_on(me, 400)));
     rig.run_for(std::chrono::milliseconds(30));
     CHECK(appearances(rig.server).size() == sent);
+}
+
+TEST_CASE("Directional shadow step moves the body once and reports its final pose to the zone") {
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(spell_line({{0, "402"}, {1, "Directional"}, {20, "6"}, {86, "379"}, {83, "1"}})) == 1);
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    conn.set_spell_table_for_test(table);
+    const auto me = conn.world().player_id;
+    const float height = conn.world().spawns.at(me).heights.avatar_height;
+    REQUIRE(height > 0.0f);
+    const auto mesh = game::CollisionMesh::from_triangles({
+        game::CollisionTriangle::make({100, -100, 0}, {-100, -100, 0}, {-100, 200, 0}, 0)});
+    const assets::ZoneRegions regions;
+    conn.set_shadow_step_world([&](game::ShadowStepWorld& world) {
+        world.mesh = &mesh;
+        world.regions = &regions;
+    });
+    conn.set_player_motion({0, 0, height}, 128.0f, glm::vec3(0.0f), false);
+    auto action = spell_on(me, 402);
+    action.effect_flag = 0;
+    conn.receive_zone_packet_for_test(encode(action));
+    REQUIRE_FALSE(conn.take_server_motion_correction());
+    rig.server.client_updates.clear();
+    action.effect_flag = 4;
+    conn.receive_zone_packet_for_test(encode(action));
+    auto move = conn.take_server_motion_correction();
+    REQUIRE(move);
+    REQUIRE(move->position);
+    CHECK_FALSE(move->settle_on_ground);
+    CHECK(move->position->x == doctest::Approx(0.0f));
+    CHECK(move->position->y == doctest::Approx(6.0f));
+    CHECK(move->position->z == doctest::Approx(height).epsilon(0.002));
+    CHECK(conn.world().spawns.at(me).position == *move->position);
+    CHECK_FALSE(conn.take_server_motion_correction());
+    REQUIRE(rig.until([&] {
+        for (const auto& update : rig.server.client_updates)
+            if (update.spawn_id == me && update.motion.x == 6.0f && update.motion.y == 0.0f) return true;
+        return false;
+    }));
 }

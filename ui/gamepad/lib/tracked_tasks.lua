@@ -37,6 +37,23 @@ function Q.prune(old, new)
   end
 end
 
+-- The active tasks' ids by title, for the journal's rows (the stock list's rows carry no id): hs.UI.tasks.List builds
+-- every task's texts, so it is read again only on a new revision of the list. A title two tasks share maps to false,
+-- since their rows cannot be told apart by it.
+local byTitle, byTitleRevision = {}, nil
+function Q.idsByTitle()
+  local revision = hs.UI.tasks.Revision()
+  if revision ~= byTitleRevision then
+    byTitleRevision, byTitle = revision, {}
+    for _, t in ipairs(hs.UI.tasks.List() or {}) do
+      if t.title and t.id then
+        if byTitle[t.title] == nil then byTitle[t.title] = t.id else byTitle[t.title] = false end
+      end
+    end
+  end
+  return byTitle
+end
+
 -- "1h 05m", "4m 09s", "12s" for a count of seconds.
 function Q.time(seconds)
   local n = math.max(0, math.floor(tonumber(seconds) or 0))

@@ -26,6 +26,7 @@
 #include "app/updater.h"
 #include "mq/lua_mq.h"
 #include "core/build_info.h"
+#include "app/model_batch.h"
 #include "app/model_viewer.h"
 #include "app/spell_bolts.h"
 #include "app/startup_error.h"
@@ -39,7 +40,9 @@
 #include "assets/zone_flora.h"
 #include "assets/zone.h"
 #include "audio/audio_system.h"
+#include "core/ascii_case.h"
 #include "core/asset_folder.h"
+#include "core/path_utf8.h"
 #include "core/config.h"
 #include "core/extensions.h"
 #include "core/game_dir.h"
@@ -88,6 +91,7 @@ namespace {
 struct Options {
     bool validation = false;
     int frames = 0; // stop after this many frames; 0 runs until closed
+    bool soak = false;
     int bench_frames = 0;       // --bench: frames timed once the scene settles, then logged (app/frame_bench.h)
     double bench_settle = -1.0; // --bench-settle: seconds ready before timing (< 0: the viewer 2, the client 10)
     std::string game_dir;
@@ -182,6 +186,7 @@ struct Options {
     glm::vec3 fly{0.0f};   // viewer: the camera moves this many units a second (--fly)
     float pan = 0.0f;      // viewer: the camera turns this many degrees a second to its left (--pan)
     hailstone::app::ModelViewerOptions model; // --model viewer; active when model.codes is not empty
+    hailstone::app::ModelBatchOptions batch;  // --model-batch; active when batch.jobs is not empty
 };
 
 // The viewer's --lighting as the client's lighting mode (none, full-bright, counts as classic).
@@ -272,7 +277,8 @@ void usage() {
         "  --pos X Y Z        start position in EQ world coordinates\n"
         "  --look YAW PITCH   camera direction in degrees (yaw 0 = +X, 90 = +Y)\n"
         "  --clip-plane N     view distance setting 0..20 (default 15)\n"
-        "  --screenshot FILE  save the last frame as PNG (use with --frames); a relative FILE goes to screenshots/\n"
+        "  --screenshot FILE  save the last frame as PNG, or JPEG for a FILE ending in .jpg (use with --frames); a\n"
+        "                     relative FILE goes to screenshots/\n"
         "  --fog START END    override fog distances (default: the client's no-server fallback)\n"
         "  --zone-fog ZTYPE R G B FOGMIN FOGMAX DENSITY MINCLIP MAXCLIP\n"
         "                     viewer: OP_NewZone's fog (ztype 0: fog off; colour bytes; the first fog clips)\n"
@@ -365,6 +371,16 @@ void usage() {
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
         "                     density and opacity; --spell-id N plays it as EQ spell N (an M2 pack's\n"
         "                     [spell N] looks)\n"
+        "  --model-batch FILE pictures of an extension's looks: each job of FILE (m2races --images writes\n"
+        "                     race-images/jobs.txt, m2items item-images/, m2spells spell-images/: a spell\n"
+        "                     look as a WebM video of its cast, missile and landing, and a still) drawn\n"
+        "                     alone, the camera fitted to it, saved as a JPEG beside FILE with the job's\n"
+        "                     comment;\n"
+        "                     pictures already there are kept (--batch-redo draws them again);\n"
+        "                     --batch-size PX (512), --heading H, --batch-fps N (a spell look's video's\n"
+        "                     frames a second, 10); without --textures, the pack whose\n"
+        "                     m2/race-images/, item-images/ or spell-images/ FILE is in; --batch-part K/N:\n"
+        "                     the K-th of N shares of FILE, to run N at once (one CPU core each)\n"
         "  --ui-demo SCREEN   developer UI demo: login, servers, chars, nochars, loading, game, items,\n"
         "                     client-chat, client-chat-expanded, hotbar-manager, unit-frames,\n"
         "                     buff-song-manager, buff-song-presets, buff-song-positions, buff-song-overlay,\n"
@@ -373,6 +389,7 @@ void usage() {
         "  --no-audio         never open an audio device (sound settings: audio.* in hailstone.ini)\n"
         "  --validation       enable the Vulkan validation layer\n"
         "  --frames N         exit after N frames; the log then gives the mean frame time\n"
+        "  --soak             client: log frame times and memory every minute of play without camping\n"
         "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
         "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
         "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
@@ -415,6 +432,8 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--frames")) {
             need(1);
             o.frames = std::atoi(argv[++i]);
+        } else if (arg("--soak")) {
+            o.soak = true;
         } else if (arg("--bench")) {
             need(1);
             o.bench_frames = std::max(0, std::atoi(argv[++i]));
@@ -767,6 +786,26 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--character")) {
                 need(1);
                 o.character = argv[++i];
+            } else if (arg("--model-batch")) {
+                need(1);
+                o.batch.jobs = std::filesystem::path{std::u8string(
+                    reinterpret_cast<const char8_t*>(argv[i + 1]),
+                    reinterpret_cast<const char8_t*>(argv[i + 1]) + std::strlen(argv[i + 1]))};
+                ++i;
+            } else if (arg("--batch-size")) {
+                need(1);
+                o.batch.size = std::atoi(argv[++i]);
+            } else if (arg("--batch-redo")) {
+                o.batch.redo = true;
+            } else if (arg("--batch-fps")) {
+                need(1);
+                o.batch.fps = std::clamp(std::atoi(argv[++i]), 5, 30);
+            } else if (arg("--batch-part")) {
+                need(1);
+                const auto part = hailstone::app::parse_batch_part(argv[++i]);
+                if (!part) throw std::runtime_error("--batch-part takes K/N, 1 <= K <= N <= 64 (2/4: the second of four)");
+                o.batch.part = part->first;
+                o.batch.parts = part->second;
             } else if (arg("--model")) {
                 need(1);
                 std::string list = argv[++i];
@@ -830,7 +869,8 @@ Options parse_args(int argc, char** argv) {
         o.character = o.login_launch.character;
     }
     hailstone::app::resolve_login_launch(o.login_launch, o.user, o.password, o.account,
-                                       !o.zone.empty() || o.ui_demo.has_value() || !o.model.codes.empty());
+                                       !o.zone.empty() || o.ui_demo.has_value() || !o.model.codes.empty() ||
+                                           !o.batch.jobs.empty());
     return o;
 }
 
@@ -867,7 +907,7 @@ int main(int argc, char** argv) {
     std::filesystem::path log_written;
     try {
         Options opts = parse_args(argc, argv);
-        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty();
+        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty() && opts.batch.jobs.empty();
         // The data folder (platform/paths.h) is the Hailstone folder itself. One that cannot hold the settings (a
         // read-only folder, an EverQuest folder) stops the start with a message: nothing is ever written elsewhere.
         if (std::string problem = platform::data_dir_problem(); !problem.empty()) {
@@ -877,7 +917,8 @@ int main(int argc, char** argv) {
         }
         // The log goes to logs/hailstone.log too (the viewers' to logs/viewer.log, so a run of one never pushes the
         // client's last logs out).
-        const bool viewer = !opts.zone.empty() || opts.ui_demo || !opts.model.codes.empty();
+        const bool viewer =
+            !opts.zone.empty() || opts.ui_demo || !opts.model.codes.empty() || !opts.batch.jobs.empty();
         const std::filesystem::path log_path = viewer ? platform::logs_dir() / "viewer.log" : platform::log_file();
         if (!log::open_file(log_path)) log::warn("could not create {}", log_path.string());
         log_written = log::file_path();
@@ -911,6 +952,18 @@ int main(int argc, char** argv) {
                 if (opts.classic_dir.empty()) opts.classic_dir = config.get_string("assets.classic", "");
             }
         }
+        if (!opts.batch.jobs.empty() && !opts.textures) {
+            // --model-batch without --textures: the pack whose m2/race-images/, item-images/ or spell-images/ holds
+            // the job list (m2races, m2items or m2spells --images).
+            std::error_code ec;
+            const std::filesystem::path jobs = std::filesystem::absolute(opts.batch.jobs, ec).lexically_normal();
+            const std::filesystem::path images = jobs.parent_path(), m2 = images.parent_path();
+            const std::string folder = path_utf8(images.filename());
+            if ((iequals(folder, "race-images") || iequals(folder, "item-images") ||
+                 iequals(folder, "spell-images")) &&
+                iequals(path_utf8(m2.filename()), "m2"))
+                opts.textures = path_utf8(m2.parent_path());
+        }
         if (viewer) {
             // The viewers' replacement textures: --textures, else hailstone.ini's (assets/texture_overrides.h).
             Config config;
@@ -923,6 +976,14 @@ int main(int argc, char** argv) {
             assets::set_mesh_tangents_enabled(!opts.no_mesh_tangents && config.get_bool("display.mesh_tangents", true));
             // The built-in extensions' settings (core/extensions.h), hailstone.ini's, before the viewer loads.
             extensions::configure(config);
+        }
+        if (!opts.batch.jobs.empty()) {
+            auto b = opts.batch;
+            b.game_dir = opts.game_dir;
+            b.classic_dir = opts.classic_dir;
+            b.validation = opts.validation;
+            b.heading = opts.model.heading;
+            return app::run_model_batch(b);
         }
         if (!opts.model.codes.empty()) {
             auto m = opts.model;
@@ -984,6 +1045,7 @@ int main(int argc, char** argv) {
             c.classic_dir = opts.classic_dir;
             c.validation = opts.validation;
             c.frames = opts.frames;
+            c.soak = opts.soak;
             c.bench_frames = opts.bench_frames;
             c.bench_settle = opts.bench_settle < 0.0 ? 10.0 : opts.bench_settle;
             c.screenshot = opts.screenshot;
@@ -1046,10 +1108,6 @@ int main(int argc, char** argv) {
                 log::info("smoothed ground: {} triangles drawn as {}, {} curved edges, at most {:.2f} units off",
                           r.ground_triangles, r.triangles, r.curved_edges, r.max_offset);
             }
-            if (!opts.no_grass) {
-                const int tt = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as the fog below
-                assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5);
-            }
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
             log::info("loaded {}: {} terrain meshes, {} objects, {} placements, {} lights in {} ms; bounds {:.0f} {:.0f} "
                       "{:.0f} to {:.0f} {:.0f} {:.0f}",
@@ -1069,6 +1127,7 @@ int main(int argc, char** argv) {
                                                                                  platform::cache_dir() / "upscalers"));
         std::filesystem::path shader_dir = platform::shaders_dir();
         if (!opts.tonemap_given) opts.scene.tonemap = render::automatic_tonemap(lighting_mode(opts));
+        opts.scene.modern_lighting = opts.modern;
         vk.set_scene_options(opts.scene, shader_dir);
         if (opts.no_vsync) vk.set_vsync(render::VkContext::Vsync::Off);
 
@@ -1089,14 +1148,6 @@ int main(int argc, char** argv) {
 
         std::unique_ptr<render::FloraRenderer> flora_renderer;
         std::uint32_t flora_drawn = 0;
-        if (zone && opts.modern && !opts.no_grass && !zone->flora.empty())
-            flora_renderer = std::make_unique<render::FloraRenderer>(vk, *zone, shader_dir);
-        if (flora_renderer) flora_renderer->set_reach(opts.flora_distance);
-        if (flora_renderer) flora_renderer->set_density(opts.grass_density / 100.0f);
-        if (flora_renderer && opts.flora_push) {
-            const glm::vec4 push(*opts.flora_push, 6.0f);
-            flora_renderer->set_pushers(std::span<const glm::vec4>(&push, 1));
-        }
         std::unique_ptr<render::ZoneRenderer> zone_renderer;
         std::shared_ptr<const render::HorizonBuild> zone_fog_build; // the land its fog field was made from
         render::ZoneFogField zone_fog_field;                        // that field
@@ -1115,6 +1166,21 @@ int main(int argc, char** argv) {
             zone_renderer->set_hide_flames(opts.modern);
             zone_renderer->set_lod_scale(opts.tree_detail);
             zone_renderer->set_relief(!opts.no_relief);
+            if (opts.modern && !opts.no_grass) {
+                const int tt = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as the fog below
+                const auto& land = zone_renderer->horizon_build();
+                assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5,
+                                       land ? &land->lawn : nullptr);
+                if (!zone->flora.empty()) {
+                    flora_renderer = std::make_unique<render::FloraRenderer>(vk, *zone, shader_dir);
+                    flora_renderer->set_reach(opts.flora_distance);
+                    flora_renderer->set_density(opts.grass_density / 100.0f);
+                    if (opts.flora_push) {
+                        const glm::vec4 push(*opts.flora_push, 6.0f);
+                        flora_renderer->set_pushers(std::span<const glm::vec4>(&push, 1));
+                    }
+                }
+            }
             const auto& s = zone_renderer->stats();
             log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                       s.draws, s.chunks, s.textures, s.missing_textures);
@@ -1671,12 +1737,6 @@ int main(int argc, char** argv) {
                                   field.floor_lo + field.floor_range, field.distance_at(glm::vec2(camera.position)),
                                   field.floor_at(glm::vec2(camera.position)));
                     vk.set_zone_fog_field(field);
-                    if (zone_fog_build && !zone_fog_build->lawn.empty() &&
-                        assets::add_zone_flora_ground(zone_fx_game, *zone, platform::flora_dir(), outdoor,
-                                                      {zone_fog_build->lawn, zone_fog_build->ground.frames.front(),
-                                                       zone_fog_build->ground.density}) &&
-                        flora_renderer)
-                        flora_renderer->restart();
                 }
                 if (zone_fog) vk.set_zone_fog(*zone_fog);
                 const render::Daylight day = render::daylight(sky_hour, outdoor, moon_phase, blood_moon);
@@ -1707,8 +1767,10 @@ int main(int argc, char** argv) {
                 const bool background_first = !opts.modern || zone_renderer->opaque_blends_background();
                 if (background_first) draw_background();
                 // The land round an outdoor zone, under an open sky or none (not the planes' painted skies).
-                zone_renderer->set_distant(opts.modern && outdoor && !opts.no_horizon &&
-                                           (!sky_renderer || sky_renderer->has_atmosphere()));
+                const bool distant = opts.modern && outdoor && !opts.no_horizon &&
+                                     (!sky_renderer || sky_renderer->has_atmosphere());
+                zone_renderer->set_distant(distant);
+                if (flora_renderer) flora_renderer->set_distant(distant);
                 if (opts.modern) {
                     // The water reads the opaque world (VkContext::begin_translucent).
                     vk.gpu_mark(*f, "sky");
@@ -1785,8 +1847,8 @@ int main(int argc, char** argv) {
                 plate_ui->render(*f);
             }
             if (ui_layer) ui_layer->render(*f);
-            vk.end_frame(*f);
-            if (opts.frames && frame >= timed_from && vk.frame_generated()) ++generated_frames;
+            const auto outcome = vk.end_frame(*f);
+            if (opts.frames && frame >= timed_from && outcome.generated) ++generated_frames;
             // The frames read back since (a frame or two behind), from the timed ones on.
             if (vk.gpu_sections_serial() != gpu_serial) {
                 gpu_serial = vk.gpu_sections_serial();

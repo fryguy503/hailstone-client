@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <string_view>
 
 #include "core/config.h"
 #include "game/qol_options.h"
@@ -97,25 +98,25 @@ TEST_CASE("qol options: other names are not theirs") {
     CHECK(o.npc_level);
 }
 
-TEST_CASE("qol options: both UI packs' Options windows have the QoL tab, which holds Spell Slot Details") {
+TEST_CASE("qol options: both UI packs offer Spell Slot Details and the map options") {
     for (const char* pack : {"modern", "gamepad"}) {
         std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);
         REQUIRE(in);
         const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
         INFO(pack);
-        CHECK(text.find("\"QoL\"") != std::string::npos);
         for (const char* name : {"\"qol_map_npcs\"", "\"qol_map_target_line\"", "\"qol_map_held\""}) {
             CAPTURE(name);
             CHECK(text.find(name) != std::string::npos);
         }
-        // moved, not copied: one row, at the top of the QoL tab's own function (modern) or page (gamepad)
-        const auto tab = text.find(std::string(pack) == "modern" ? "local function qolTab()" : "{ \"QoL\", function()");
         const auto first = text.find("\"show_extended_spell_data\"");
-        REQUIRE(tab != std::string::npos);
         REQUIRE(first != std::string::npos);
-        CHECK(first > tab);
-        CHECK(first < tab + 1000);
         CHECK(text.find("\"show_extended_spell_data\"", first + 1) == std::string::npos);
+        if (std::string_view(pack) == "gamepad") {
+            const auto tab = text.find("{ \"QoL\", function()");
+            REQUIRE(tab != std::string::npos);
+            CHECK(first > tab);
+            CHECK(first < tab + 1000);
+        }
     }
 }
 

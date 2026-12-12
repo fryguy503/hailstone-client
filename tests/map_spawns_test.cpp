@@ -25,6 +25,7 @@
 
 #include "app/guide_path.h"
 #include "app/lua_ui.h"
+#include "core/file_writer.h"
 #include "game/map_data.h"
 #include "game/server_ext.h"
 #include "game/server_ext_chain.h"
@@ -189,6 +190,10 @@ struct MarkerRig {
         api = std::make_unique<app::UiApi>(host);
         api->load_layout(scratch.path() / "defaults.ini", scratch.path() / "UI.ini", {});
         api->begin_frame();
+        if (map_label || map_line) {
+            core::file_writer().read([] {}).get();
+            api->begin_frame();
+        }
         L = luaL_newstate(); luaL_openlibs(L); lua_newtable(L);
         api->register_functions(L); lua_setglobal(L, "hs");
     }
@@ -288,6 +293,8 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
         lua_newtable(L);
         api.register_functions(L);
         lua_setglobal(L, "hs");
+        core::file_writer().read([] {}).get();
+        api.begin_frame();
         constexpr ImU32 kNear = IM_COL32(0, 255, 0, 0), kCross = IM_COL32(0, 255, 255, 0);
         constexpr ImU32 kFar = IM_COL32(255, 255, 0, 0), kOther = IM_COL32(255, 128, 255, 0);
         std::vector<ImVec2> vertices;
@@ -322,7 +329,10 @@ TEST_CASE("Map lines: the minimap draws the lines that cross its circle, however
         REQUIRE(luaL_dostring(L, "return select('#', hs.DrawMinimap(1e300, 0, 1, 1))") == LUA_OK);
         CHECK(lua_tointeger(L, -1) == 0);
         lua_settop(L, 0);
-        CHECK(marked_vertices(L, "hs.ShowZoneMap('qeynos'); hs.DrawMinimap(300, 250, 100, 50)", kOther) > 0);
+        REQUIRE(luaL_dostring(L, "hs.ShowZoneMap('qeynos')") == LUA_OK);
+        core::file_writer().read([] {}).get();
+        api.begin_frame();
+        CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kOther) > 0);
         CHECK(marked_vertices(L, "hs.DrawMinimap(300, 250, 100, 50)", kNear) == 0);
         lua_close(L);
     }

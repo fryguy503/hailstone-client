@@ -113,11 +113,15 @@ numbers are not the same.
 - **Creatures** (no `CreatureDisplayInfo.dbc` or `CreatureModelData.dbc`): a row's model and its skins by number
   (`TextureVariationFileDataID`: `fileid\4036659.blp`), so retail rows name the skins a player race's own rows leave
   out; its scale (the row's times the model's); its sounds (CreatureSoundData, SoundKitEntry's Ogg files by
-  number). Not its geosets (docs/unknowns.md). Its AnimationData gives ids and fallbacks but no names, and EQ's
-  animations are found by name, so the pack's `eq_race_model_mappings.txt` gives them by id ("Animation mappings").
+  number); its geosets (CreatureDisplayInfoGeosetData, "Creature models" below). Its AnimationData gives ids and
+  fallbacks but no names, and EQ's animations are found by name, so the pack's `eq_race_model_mappings.txt` gives
+  them by id ("Animation mappings").
 - **Items** (no `Item.dbc` or `ItemDisplayInfo.dbc`): an item's default appearance (ItemModifiedAppearance's
   modifier 0, else the first by order), its display's first model and texture by number (ModelFileData,
-  TextureFileData), and its glows (ItemVisuals' models).
+  TextureFileData), and its glows (ItemVisuals' models). A pack's `item_visuals.txt` row still comes first, but one
+  whose model is in neither the archives, the install nor `m2/` (an `item_visuals.txt` made from 3.3.5 archives
+  names its models by path, which a retail install mostly lacks) gives way to the install's own row, and the log
+  says so. Its keys are all left behind with it; a block's own keys in `eq_item_model_overrides.txt` still apply.
 - **Spells** (no `SpellVisual.dbc`): a spell's name and look (SpellName, SpellXSpellVisual's row of difficulty 0),
   a look's precast, cast, impact, state and channel kits (SpellVisualEvent's start events 1, 3, 6, 7 and 11, found
   by matching the 3.3.5 tables' slots, docs/unknowns.md), each kit's models (SpellVisualKitModelAttach,
@@ -155,6 +159,9 @@ does (DBC, else the install's DB2), then:
   ItemVisuals, ItemVisualEffects, Spell, SpellVisual, SpellVisualKit, SpellVisualEffectName,
   SpellVisualKitModelAttach and SoundEntries in the reference client's DBC layout, with only the rows used and only the fields Hailstone reads, so
   they give the same looks whether the rows were DBC or DB2 ones; AnimationData whole, as the archive folder has it.
+  A CASC install's rows pick their geosets in a table of their own, which the reference client's CreatureDisplayInfo
+  has no room for, so their pairs go into a `CreatureDisplayInfoGeosetData.dbc` of Hailstone's own beside it
+  (docs/formats/dbc.md "Hailstone's own tables"), read back with the pair.
 - **Files the pack has itself** (a block's model or texture in `m2/`) are not copied.
 
 It prints what it kept and each file not found, with the block that wanted it. Then keep `OUT.MPQ` as the only
@@ -413,6 +420,7 @@ races dressed in armour), is [research/m2-characters.md](research/m2-characters.
 creaturedisplay = 165         # CreatureDisplayInfo row: model, skins, geosets, scale (race_visuals.txt lists them)
 texture1 = 161                # EQ body texture 1's look (texture0 to texture254), in place of creaturedisplay's
 scale = 1.0                   # over EQ's own size for the spawn (default 1)
+held_scale = 1.0              # EQ's items in its hands this many times the size its scale gives them (default 1)
 skin1 = Creature\Wolf\WolfSkinGrey.blp  # a file for its skin 1, 2 or 3 in place of the row's (skin1 to skin3)
 STDA = ReadyUnarmed           # which animation plays for an EQ animation: its tag or classic code (C05, P01 ...),
 C05 = Attack1H 1              #   an AnimationData name (or id: STND = 0), and which of its variations (default 0)
@@ -430,6 +438,14 @@ creaturedisplay = 1234
   model's own folder, in replaceable texture 11, 12 or 13. `ApplyMonsterGeosets` @0x004E7790: four bits a geoset
   group, 100s to 800s; a group's bits not 0 show that variant of it alone. The rest of the model draws as a held
   item's does (its batches' colour, transparency and texture motion, their layers).
+- **A CASC install's geosets.** A newer client keeps a row's geosets in a table of their own,
+  `CreatureDisplayInfoGeosetData` (rows of a display, a geoset index and a value; `CreatureDisplayInfo` has no geoset
+  column there). Each pair shows variant (index + 1) x 100 + value (index 0 value 3: 103), groups past 800s too, and
+  a group the row names no pair for is hidden (`assets::geoset_ids_of`, docs/unknowns.md): a retail humanoid's rows
+  pick its legs (1xx) always and its shoulder pads (3xx) only sometimes. The ungrouped parts (0 to 99) always show. A
+  row of no pairs at all keeps the rule above (every variant). Before this table was read every variant of every
+  group showed at once: four sets of shoulder pads overlapping. A pack's cache (m2cache) keeps the pairs in a table
+  beside its 3.3.5 ones ("A pack's cache"), so a cached row picks the same.
 - **Skins of the block's own.** `skin1` to `skin3` name the files for replaceable textures 11 to 13, in place of the
   row's, as written (a path, or `fileid\<n>.blp`). A row whose skins its own client composes at run time, such as a
   newer player race's (a modified client's centaur and ethereal rows), names none: every part needing one is left
@@ -473,7 +489,17 @@ creaturedisplay = 1234
   (docs/unknowns.md).
 - **Points.** EQ's held items go in the creature's hands (attachments 1 and 2; a shield at 0), its nameplate stands at
   attachment 18, and spell effects at its head (20), chest (34), feet (19), hands (21, 22) and mouth (17). A model
-  without one of them uses EQ's rule for a model without the point.
+  without one of them uses EQ's rule for a model without the point, except the hands: a model without attachment 1 or
+  2 holds EQ's items at its spell hand point (22 right, 21 left) instead, so a creature with only those still holds
+  its weapons (docs/unknowns.md), and a shield without point 0 goes to the left hand. `m2races` marks such a hand
+  "(its spell point)".
+- **Held items' size.** EQ's items in a creature's hands are drawn at the creature's own scale (its row's scale times
+  its race block's `scale`, `CharacterModel::held_scale`), as its hands are: a row that shrinks a large model (an
+  Ancient of Lore at 0.2) shrinks what it holds with it, and a block that doubles a creature doubles its weapons.
+  Their emitters and glows follow. The conversion from M2 units to EQ's (`kM2ToEqScale`) is not part of it. A model
+  whose hands are out of proportion to EQ's items (a large creature at its row's scale holding a dagger-sized sword)
+  takes the block's `held_scale` on top (2: twice that size); try one with `/debug_m2_creature_change <row> [scale]
+  held=<factor>`, and `/debug_m2_creature_change` alone prints it as a line of the block.
 - **Grips.** An M2 attachment has a place and its bone's own axes; EQ's items are made for EQ's grip bones, so an EQ
   sword in an M2 hand may point anywhere. The race's block turns each hand point (`assets::CreatureGrip`):
   `grip_right`, `grip_left` and `grip_shield` (`grip` all three, a point's own key winning) take a turn, a tilt and a
@@ -643,9 +669,9 @@ races EQEmu may add.
 ### `m2races`
 
 ```
-m2races [--listfile LISTFILE] ARCHIVES OUT_FOLDER
+m2races [--listfile LISTFILE] [--images] ARCHIVES OUT_FOLDER
                                   writes OUT_FOLDER/race_visuals.txt (below); a starting eq_race_model_overrides.txt
-                                  when there is none
+                                  when there is none; --images: race-images/ too ("Race images" below)
 m2races ARCHIVES find TEXT        the rows of the creature models whose name holds TEXT
 ```
 
@@ -691,9 +717,162 @@ creaturedisplay 161, 4613, 25265  scale 1.00  skins WolfSkinCoyote, WolfSkinCoyo
   variation is numbered after its name (`Stand 2`, a fidget): the stand is variation 0. Lists are cut after six names.
 
 Then its rows: those that look the same (scale, geosets and skins) are on one line, as they differ only in what the
-client does not draw here (sounds, blood, a portrait); any one of them gives that look. The player races' models
-(`Character\...`) are left out: their rows are NPCs (guards, merchants) whose face, hair and gear other tables give,
-for the character models still to come.
+client does not draw here (sounds, blood, a portrait); any one of them gives that look. The player races' NPCs are
+left out (`assets::character_npc`): rows (guards, merchants) whose face, hair and gear `CreatureDisplayInfoExtra`
+gives, for the character models still to come. A row is one when it names such a row (`ExtendedDisplayInfoID`), or
+when its model is in `Character\`; and for a model named by number, every other row of a model such a row draws goes
+with them (`assets::without_character_npcs`). A named model keeps its other rows, its folder telling what it is
+(Mists of Pandaria's `Creature\LilliansSoul` has one row dressed and one not). A CASC install names its models by number (`fileid\1000764.m2`), so there the
+column is what tells them apart, and it has rows of a player race's model that name no such row (302, 3319, 23886
+on `fileid\1000764.m2`); drawn without that table, such a model shows no more than its eyes' glow.
+
+### Race images
+
+`m2races --images ARCHIVES <pack>/m2` also writes a picture list beside `race_visuals.txt`, and the client draws the
+pictures from it in one run, so a creature can be chosen by sight:
+
+```
+textures/<pack>/m2/race-images/
+  index.html      every picture by model, its rows, scales and skins under it, with a search: open it in a browser
+  jobs.txt        the pictures to draw (written by m2races; the client reads it)
+  images/
+    41304.jpg     one look, named for its first creaturedisplay row
+```
+
+- **One picture a look.** A look is a model with its skins (all three, worn together) and geosets. Rows that differ
+  only in scale, or in what is not drawn (sounds, blood, a portrait), share one picture, named for the first of them
+  in the table's order (`assets::race_images`). `41304, 70208, 90600` with the same skins is `41304.jpg`; `41305` at
+  scale 4 with those skins is the same picture. A cat drawn as `White` at scale 0.35 and 0.5 is one picture.
+- **Drawing them.** m2races prints the command:
+  `hailstone --textures <pack> --model-batch <pack>/m2/race-images/jobs.txt` (`--textures` may be left out: the pack
+  is the folder the list is in). The client starts its renderer once, then draws each look alone in a small window,
+  in its stand at its first frame, from in front, round to its left and a little above (`app::batch_view_direction`).
+  The camera stands back until the sphere round the model's rest bounds fits (`app::fit_distance`), so a creature of
+  any size fills the picture. Each is saved as a JPEG (`core/jpeg_write.h`, quality 90) of `--batch-size` pixels
+  each way (512), on a grey backdrop. Pictures already there are kept, so a second run draws only what is new;
+  `--batch-redo` draws them all again, and deleting one draws it again. A look that cannot be drawn is logged and
+  passed over. The run's log is `logs/viewer.log`.
+- **Several at once.** A run draws one model at a time, on one CPU core. `--batch-part K/N` makes it draw the K-th of N
+  shares of the list (every N-th look, from the K-th, by its place in the whole list: `app::batch_part_takes`), so N
+  runs started together with `1/N` to `N/N` draw it all between them, none twice, each in its own window. A copy that
+  finds `logs/viewer.log` taken logs to `logs/viewer.<pid>.log`. Each copy holds its own models and archives in
+  memory. `tools/m2_create_race_images.py <pack>/m2 --instances N` starts them (below).
+- **What is in each file.** Its comment (a JPEG COM segment, shown by exiftool, IrfanView, GIMP and most viewers'
+  information panels, not by Windows Explorer) gives its rows, model, scales, skins and geosets:
+
+  ```
+  creaturedisplay: 41304, 70208, 90600, 41305
+  model: Creature\AncientOfLore\AncientOfLore.m2
+  scale: 1.00, 4.00
+  skins: 588767, 588769, 588768
+  ```
+- **Names for files named by number.** A CASC install names its models and skins by number (`fileid\1339502.m2`).
+  With `--listfile` (a listfile of numbers and names, such as wow-listfile's `community-listfile.csv`), m2races
+  writes each one's listed name after it, in `race_visuals.txt` (the model's heading and each look's skins), the
+  pictures' comments and `index.html`, whose search finds them: `fileid\1339502.m2
+  (creature/vrykulfemale2/vrykulfemale2.m2)`, `1352638 (vrykulfemale2_1_kvaldiergreen)`. The pack's
+  `tools/m2_create_race_images.py` passes the `community-listfile.csv` in the folder it is given (else any
+  `*listfile*.csv` there or in the pack's folder).
+- **All in one: `tools/m2_create_race_images.py`.** Given the pack's `m2` folder (or the pack's own), it reads its
+  `assets.txt` for the archive folder or CASC install, runs m2races with the listfile it finds, then the client's
+  batch, and reports the looks it could not draw:
+
+  ```
+  python tools/m2_create_race_images.py <pack>/m2                draws the pictures not drawn yet
+  python tools/m2_create_race_images.py <pack>/m2 --redo         deletes them and draws them all again
+  python tools/m2_create_race_images.py <pack>/m2 --instances 4  four copies of the client at once
+  python tools/m2_create_race_images.py <pack>/m2 --stop         ends a run on that pack, from another prompt
+  ```
+
+  The build copies it, and the item one, into the client's `tools/` beside m2races and m2items, so it runs from
+  there too. The client is found above the pack (`<hailstone>/textures/<pack>/m2`), above the script, or in the
+  checkout's build folders, m2races in the client's `tools/`; `--hailstone` and `--m2races` name them, `--game-dir` the EQ folder (else `hailstone.ini`'s).
+  Ctrl+C with the console's focus stops the run and its copies as `--stop` does; the pictures saved are kept.
+- **Not drawn in them:** the creature's own particles and ribbons, and EQ's held items.
+
+### Item images
+
+`m2items --images ARCHIVES <pack>/m2` does the same for held items, beside `item_visuals.txt`:
+
+```
+textures/<pack>/m2/item-images/
+  index.html      every picture by kind of item (one-handed swords, shields ...), its rows, model and texture
+  jobs.txt        the pictures to draw (item:<itemdbc> a line; the client reads it)
+  images/
+    19019.jpg     one look, named for its first Item.dbc row
+```
+
+- **One picture a model and texture.** Items that share both (any case) share a picture, named for the first of them
+  by id (`assets::item_images`), whatever their glows. The pictures are in sections by the first row's class and
+  subclass (`assets::item_kind_name`), then by model. Under the search, a box for each kind of item (with its count,
+  and All and None) shows or hides its section; the browser remembers which are cleared.
+- **Drawn as the pack draws it.** The batch tries each row as `/debug_m2_item_change` does (`itemdbc = <n>`), so it is
+  read the way a pack's `[model n]` block with that itemdbc is: the pack's `item_visuals.txt` row, else the archive
+  folder's tables, at `item_scale`. It is drawn alone, as the item preview shows an item (`assets::item_stand_in`), the
+  camera fitted round it as for a creature.
+- **What is in each file:** its rows, model, texture, displays, kind and the glows its rows name:
+
+  ```
+  itemdbc: 12345, 12346
+  model: Item\ObjectComponents\Weapon\Sword_1H_Example.m2
+  texture: Item\ObjectComponents\Weapon\Sword_1H_Example.blp
+  display: 54321
+  kind: One-handed swords
+  glows (not drawn): Spells\Example_Glow.m2
+  ```
+- **Names for files named by number:** with `--listfile`, as m2races' (the models, textures and glows).
+- **All in one: `tools/m2_create_item_images.py`,** as the race one, running m2items: `python
+  tools/m2_create_item_images.py <pack>/m2 --instances 4`, with the same options (`--m2items` for the tool).
+- **Not drawn in them:** the item's glows and its own particles and ribbons.
+
+### Spell images
+
+`m2spells --images ARCHIVES <pack>/m2` writes `spell-images/` beside `spell_visuals.txt`, and the client draws each
+look as a short video and a still:
+
+```
+textures/<pack>/m2/spell-images/
+  index.html      every look by its first spell's initial, its spells and models under it, with a search
+  jobs.txt        the looks to draw (spell:<spell_visual> a line; the client reads it)
+  images/
+    13.webm       the look cast, flying and landing: VP8 in WebM, 1536 x 512
+    13.jpg        a still of it, a moment after it lands
+```
+
+- **One video a look's models.** Looks whose kits play the same models in the same places and sizes share one,
+  whatever their sounds (`assets::spell_images`); a look that draws nothing (sounds alone, or only a channel kit,
+  which EQ never plays) has none. A 3.3.5 folder's 10,875 looks are 5,027 videos.
+- **What plays.** The batch tries each look as `/debug_m2_spell_change` does (`spell_visual = <n>`, as a spell of
+  the pack's own range), so it plays as the pack would play it in game (`app::SpellStrip`). Two figures stand in a
+  strip, the Luclin wood elf woman (race 4, gender 1) at spawn size 6, each turned a little toward the other:
+  - 0 to 1 s: the caster casts (the precast kit), playing a casting clip (T02, else T03 or T04);
+  - 1 to 1.6 s: the missile flies from her chest to the target's (when the look has one);
+  - then it lands: the impact or targetimpact kit on the target, cast and casterimpact on the caster, and the
+    lasting state kit on the target, for 1.2 s more.
+
+  The camera stays put, fitted to all of it: the look is played through once unseen first to find how far it
+  reaches. The still is taken 0.35 s after it lands.
+- **The video.** `--batch-fps` frames a second (10; the script's `--fps`, 5 to 30), each frame drawn a few times at its
+  moment so the temporal upscaler settles, then encoded by the client's own VP8 encoder (`core/vp8_encode.h`, from
+  RFC 6386: a key frame, then each macroblock coded only where it changed) into WebM (`core/webm_write.h`). Chrome,
+  Edge and Firefox play it from a local file; a look comes to some 30 to 200 KB. The look's comment is the video's
+  COMMENT tag and the still's JPEG comment.
+- **The page.** `index.html` shows the stills, three times as wide as tall; a look's video plays while the pointer is
+  over it, loaded only then, and in the zoom (click it), the still in its place when there is no video.
+- **Player spells, unless `--all-spells`.** Most looks belong to creatures' and items' spells, so m2spells pictures
+  only the looks of spells a player learns (`SpellDbcTables::player_spells`): those SkillLineAbility puts in a skill
+  line of one of the categories `--skill-categories` gives (SkillLine's: 7 class skills and pet abilities, the
+  default; 9 secondary skills such as racials and riding; 11 professions; comma-separated), and the spells those
+  trigger, one step on (Blizzard's ticks, Arcane Missiles' missiles). A look is kept when any spell using it is one of
+  them. `--all-spells` pictures every look. `spell_visuals.txt` lists every look either way.
+  - A 3.3.5 folder's category 7 is the class trees and pets, talents among them: 687 of 7,689 looks, 553 videos.
+  - A CASC install's category 7 also holds its Internal (769), Mounts (777) and Companions (778) lines, left out,
+    and most of its class abilities are talents (TraitDefinition), each talent's spell taken in with class skills:
+    a retail install's 1,212 of 115,705 looks, 1,049 videos.
+- **All in one: `tools/m2_create_spell_images.py`,** as the race and item ones, running m2spells: `python
+  tools/m2_create_spell_images.py <pack>/m2 --instances 4 --fps 10` (`--skill-categories 7,9` adds racials and
+  riding, `--all-spells` every look). `--redo` deletes the videos with the stills.
+- **Not drawn in them:** the looks' sounds, EQ's own emitters (`keepeq`), and a channel kit.
 
 ## Spell effects
 

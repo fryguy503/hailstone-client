@@ -209,6 +209,7 @@ void CharacterLibrary::check_item_pack() const {
     if (item_pack_ && *item_pack_ != pack) {
         item_cache_.clear();
         dress_cache_.clear();
+        dress_sweep_at_ = kDressSweep;
     }
     item_pack_ = pack;
     if (shared_) shared_->item_pack(pack);
@@ -324,8 +325,9 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
         if (auto it = shared_->dresses.find({&model, key}); it != shared_->dresses.end() && unaffected(it->second.lookups)) {
             it->second.used = shared_->generation();
             CharacterLookups::note(it->second.lookups);
-            remember_dress(key, Cached<std::shared_ptr<const CharacterMesh>>{it->second.value, it->second.lookups});
-            return it->second.value;
+            auto mesh = it->second.value; // remember_dress may sweep the shared map too
+            remember_dress(key, Cached<std::shared_ptr<const CharacterMesh>>{mesh, it->second.lookups});
+            return mesh;
         }
     std::optional<CharacterLookups> rec;
     if (share || CharacterLookups::active()) rec.emplace();
@@ -366,11 +368,26 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
 
 void CharacterLibrary::remember_dress(std::string key, Cached<std::shared_ptr<const CharacterMesh>> entry) const {
     // (with the mutex held)
-    if (dress_cache_.size() >= dress_sweep_at_) {
-        // A mesh nobody else holds is made again if a look asks for it later; one an actor wears stays, so the same
-        // look still hands out the same mesh while it is shown.
-        std::erase_if(dress_cache_, [](const auto& kv) { return kv.second.value.use_count() <= 1; });
-        dress_sweep_at_ = std::max(kDressSweep, 2 * dress_cache_.size());
+    // The new look is already in the shared map if it belongs there, but not yet in the local one.
+    if (dress_cache_.size() >= dress_sweep_at_ || (shared_ && shared_->dresses.size() > dress_sweep_at_)) {
+        // A shared look has *two* cache references. Release the local one first, then the shared one if
+        // nobody else still holds it. A mesh in use by an actor, upload or another library stays reusable.
+        std::erase_if(dress_cache_, [this](const auto& kv) {
+            const auto& mesh = kv.second.value;
+            const auto refs = mesh.use_count();
+            return refs <= 1 || (refs == 2 && shared_ && shared_->owners.contains(mesh.get()));
+        });
+        std::size_t kept = dress_cache_.size();
+        if (shared_) {
+            std::erase_if(shared_->dresses, [this](const auto& kv) {
+                const auto& mesh = kv.second.value;
+                if (mesh.use_count() > 1) return false;
+                shared_->owners.erase(mesh.get());
+                return true;
+            });
+            kept = std::max(kept, shared_->dresses.size());
+        }
+        dress_sweep_at_ = std::max(kDressSweep, 2 * kept);
     }
     dress_cache_.emplace(std::move(key), std::move(entry));
 }
@@ -797,6 +814,11 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         glm::mat4 to_model(1.0f); // item (grip) space -> the vertex space of `bone`
         if (static_cast<std::size_t>(bone) < model.inverse_bind.size())
             to_model = glm::inverse(model.inverse_bind[static_cast<std::size_t>(bone)]);
+        // An M2 creature drawn at a size of its own holds its items at that size too (CharacterModel::held_scale), as
+        // its hands are; EQ's own models hold them as they are.
+        const float held_scale = model.held_scale;
+        const glm::mat4 sized = glm::scale(glm::mat4(1.0f), glm::vec3(held_scale));
+        to_model = to_model * sized;
         auto vbase = static_cast<std::uint32_t>(mesh.vertices.size());
         auto mbase = static_cast<std::uint32_t>(mesh.materials.size());
         // An extension's item whose parts move: a binding for each of its bones, from this bone through to_model
@@ -832,6 +854,7 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
             }
             v.position = glm::vec3(to_model * glm::vec4(v.position, 1.0f));
             v.normal = glm::mat3(to_model) * v.normal;
+            if (held_scale != 1.0f && glm::length(v.normal) > 0.0f) v.normal = glm::normalize(v.normal);
             v.bones = {static_cast<std::uint16_t>(bone), 0, 0, 0};
             v.weights = {1.0f, 0.0f, 0.0f, 0.0f};
             mesh.vertices.push_back(v);
@@ -867,16 +890,17 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         // i.e. the frame of the bone it is held by.
         for (const auto& e : held->emitters)
             if (const ModelPoint* p = find_point(held->points, e.point))
-                mesh.emitters.push_back({bone, point_matrix(*p), e, "IT" + std::to_string(number)});
+                mesh.emitters.push_back({bone, sized * point_matrix(*p), e, "IT" + std::to_string(number)});
         for (auto e : item->emitters) {
             e.bone = bone;
+            e.local = sized * e.local;
             mesh.emitters.push_back(std::move(e));
         }
         // An extension's glows: in the item's own space, which is the frame of the bone it is held by, as for its
         // emitters above.
         for (const ItemGlow& g : held->glows)
-            mesh.glows.push_back(
-                {bone, glm::translate(glm::mat4(1.0f), g.position) * glm::mat4(g.turn), g.model, g.scale, g.own});
+            mesh.glows.push_back({bone, glm::translate(glm::mat4(1.0f), g.position * held_scale) * glm::mat4(g.turn),
+                                  g.model, g.scale * held_scale, g.own});
     }
 }
 

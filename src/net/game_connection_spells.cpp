@@ -74,15 +74,37 @@ bool is_song_skill(std::uint8_t skill) {
            skill == kSkillWind;
 }
 
-// EQEmu fades a fully cured buff before the cure's OP_Action. Note which counter types the fading buff carried, so
+// EQEmu fades a fully cured buff before the cure's second OP_Action. Note which counter types the fading buff carried, so
 // the cure prediction can leave the still-standing buffs of those types alone: the server already applied the cure.
 void note_counter_spa_fade(std::uint8_t& mask, const game::SpellTable& table, std::uint32_t spell_id) {
     const game::SpellData* spell = table.get(spell_id);
     if (!spell) return;
-    for (std::int32_t effect : spell->effect) {
-        const int index = game::counter_spa_index(effect);
+    for (std::size_t i = 0; i < spell->effect.size(); ++i) {
+        if (spell->base[i] <= 0) continue;
+        const int index = game::counter_spa_index(spell->effect[i]);
         if (index >= 0) mask |= static_cast<std::uint8_t>(1u << index);
     }
+}
+
+// EQEmu's CalculateCounters adds the positive bases of one counter type. The profile carries the remaining
+// total twice, with no effect indices. Reconstruct one type in our cure order (the earlier slots spent first).
+// A mixed spell, an absent count or a count beyond our spell data leaves the prediction unknown.
+void restore_profile_counters(game::BuffSlot& buff, const game::SpellData& spell, std::uint32_t left) {
+    if (!left) return;
+    std::int32_t type = 0;
+    auto data = buff.slot_data;
+    for (std::size_t i = spell.effect.size(); i-- > 0;) {
+        const auto spa = spell.effect[i];
+        if (!game::is_counter_spa(spa) || spell.base[i] <= 0) continue;
+        if (type && type != spa) return;
+        type = spa;
+        const auto count = std::min(left, static_cast<std::uint32_t>(spell.base[i]));
+        data[i] = static_cast<std::int32_t>(count);
+        left -= count;
+    }
+    if (left) return;
+    buff.slot_data = data;
+    buff.counters_known = true;
 }
 
 } // namespace
@@ -133,6 +155,7 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
     // The profile's food and drink until OP_Stamina updates them (0 is starving / dehydrated, not "unknown").
     spells_.hunger = profile_->hunger;
     spells_.thirst = profile_->thirst;
+    set_mem_ = {};
     spells_.book.fill(game::kNoSpell);
     for (std::size_t i = 0; i < profile_->spell_book.size() && i < spells_.book.size(); ++i)
         spells_.book[i] = profile_->spell_book[i];
@@ -166,7 +189,11 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
     spells_.casting = {};
     spells_.pending = 0;
     spells_.memorizing.reset();
+    spells_.scribing.reset();
+    spells_.scribe_last_tick = 0;
     spells_.memorize_sent_gem = -1;
+    counter_action_ = {};
+    faded_counter_spas_ = 0;
     for (auto& b : spells_.buffs) b = {};
     spells_.last_buff_tick_ms = now;
     spells_.last_upkeep_tick_ms = 0; // set at the next frame (DoPassageOfTime @0x45ee13)
@@ -183,6 +210,8 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
         b.num_hits = pb.num_hits;
         b.modifier = pb.instrument_mod;
         if (pb.effect_type != 0) b.effect_type = pb.effect_type;
+        if (pb.counters && spell_table_)
+            if (const auto* spell = spell_table_->get(b.spell)) restore_profile_counters(b, *spell, pb.counters);
     }
     std::size_t book = std::count_if(spells_.book.begin(), spells_.book.end(),
                                      [](std::uint32_t s) { return s != game::kNoSpell && s != 0; });
@@ -218,15 +247,44 @@ void GameConnection::update_spells_at(std::int64_t now) {
     update_usable_gems();
     // Scribing: 92 ticks, 3 per frame at most every 2 ms (GetSpellScribeTicksLeft @0x75e620, the book's EQType 10
     // gauge).
-    if (auto& sc = spells_.scribing; sc && !sc->sent && spell_book_open_ && in_zone_before_exit()) {
-        if (game::scribe_countdown(*sc, spells_.scribe_last_tick, static_cast<std::uint32_t>(now))) {
-            MemorizeSpell req;
-            req.slot = static_cast<std::uint32_t>(sc->book_slot);
-            req.spell_id = sc->spell;
-            req.scribing = kMemScribe;
-            send_zone(encode(req));
-            ++spells_.pending;
-            sc->sent = true;
+    if (auto& sc = spells_.scribing; sc && sc->sent) {
+        // Hailstone: EQEmu may answer a rejected scroll with chat alone. Release only this
+        // request, even if the player has closed the book. Never infer success or retry.
+        if (session_now_ms() >= sc->reply_deadline_ms) {
+            sc.reset();
+            if (spells_.pending > 0) --spells_.pending;
+            chat(ChatEvent::Kind::System, "Scribing timed out. Check your spell book and inventory before trying again.");
+        }
+    } else if (sc && sc->ticks_left > 0 && spell_book_open_ && in_zone_before_exit()) {
+        const auto placement = sc->cursor_placement;
+        const auto spell = sc->spell;
+        const auto slot = static_cast<std::uint32_t>(sc->book_slot);
+        auto current = [&] {
+            if (!sc || sc->sent || sc->cursor_placement != placement || sc->spell != spell ||
+                sc->book_slot != static_cast<int>(slot) || !spell_book_open_ || !in_zone_before_exit() ||
+                !sitting_or_mounted() || pstatus_.dead || inventory_.cursor_placement() != placement ||
+                cursor_scroll_spell() != spell) return false;
+            const auto* scroll = inventory_.cursor();
+            return scroll && !(scroll->stackable() && scroll->charges >= 2) &&
+                   (spells_.book[slot] == game::kNoSpell || spells_.book[slot] == 0);
+        };
+        if (!current()) {
+            sc.reset();
+            spell_message(12044);
+        } else if (game::scribe_countdown(*sc, spells_.scribe_last_tick, static_cast<std::uint32_t>(now))) {
+            // An outgoing hook can move the scroll, close the book, or start another gauge.
+            const bool queued = send_zone(encode(MemorizeSpell{slot, spell, kMemScribe, 0}), true,
+                                          [&] { return current() && sc->ticks_left == 0; });
+            if (sc && !sc->sent && sc->ticks_left == 0) {
+                if (queued) {
+                    ++spells_.pending;
+                    sc->sent = true;
+                    sc->reply_deadline_ms = session_now_ms() + 30000;
+                } else {
+                    sc.reset();
+                    spell_message(12044);
+                }
+            }
         }
     }
     // A rider keeps a standing posture, but can still memorize and scribe.
@@ -705,29 +763,41 @@ void GameConnection::memorize_tick(std::int64_t now) {
         }
         return (*stats)[static_cast<std::size_t>(which)];
     };
+    MemorizeSpell req;
     MemorizeCallees q(*spell_table_, pstatus_.level, stat, alt_adv_.has(gems::kAaMemorizeBoost),
-                      [this](const gems::MemorizePacket& p) {
-                          MemorizeSpell req;
+                      [&req](const gems::MemorizePacket& p) {
                           req.slot = static_cast<std::uint32_t>(p.slot);
                           req.spell_id = static_cast<std::uint32_t>(p.spell_id);
                           req.scribing = static_cast<std::uint32_t>(p.scribing);
-                          send_zone(encode(req));
                           return true;
                       },
                       [this](const game::SpellData& s, std::uint32_t c) { return spell_level_needed(s, c); });
-    const int gem = m->gem;
     const std::int32_t before = book.ticks_left;
     gems::get_spell_mem_ticks_left(book, w, q);
     if (book.ticks_left != before || book.gem == -1)
         log::debug("memorize tick at {} ms: {} -> {} ticks left", w.now, before, book.gem == -1 ? 0 : book.ticks_left);
     spells_.memorize_last_tick = w.last_tick;
-    spells_.pending = w.item_pending;
-    if (book.gem == -1) { // sent: the book's memorise is over; the server's OP_MemorizeSpell(1) answers it
-        spells_.memorize_sent_gem = gem;
-        m.reset();
-        return;
-    }
     m->ticks_left = book.ticks_left;
+    if (book.gem != -1) return;
+
+    // The gauge counts a request at zero. Only a queued request will receive an answer.
+    // A hook may close the book or start a different gauge during the send.
+    const auto same_gauge = [&] {
+        return m && m->ticks_left == 0 && m->spell == req.spell_id && m->gem == static_cast<int>(req.slot);
+    };
+    const bool queued = send_zone(encode(req), true, [&] {
+        return same_gauge() && in_zone_before_exit() && spell_book_open_ && req.slot < game::kSpellGems &&
+               spells_.gems[req.slot].spell == m->previous_spell && spells_.book_index(req.spell_id) >= 0;
+    });
+    if (!same_gauge()) return;
+    m.reset();
+    if (queued) {
+        ++spells_.pending;
+        spells_.memorize_sent_gem = static_cast<int>(req.slot);
+    } else {
+        spell_message(12045);
+        skip_memorization();
+    }
 }
 
 void GameConnection::update_usable_gems() {
@@ -879,10 +949,12 @@ private:
 void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     namespace gems = game::mechanics::gems;
     const std::uint32_t now = eq_time();
+    const auto& sc = spells_.scribing;
+    const bool matching = sc && m.slot == static_cast<std::uint32_t>(sc->book_slot) && m.spell_id == sc->spell;
     auto scribed = [&](std::int32_t slot, std::int32_t spell) {
         // CSpellBookWnd::FinishScribing.
         if (slot >= 0 && slot < game::kSpellBookSize) spells_.book[static_cast<std::size_t>(slot)] = static_cast<std::uint32_t>(spell);
-        spells_.scribing.reset();
+        if (matching) spells_.scribing.reset();
         spell_message(12006, {spell_name(*spell_table_, static_cast<std::uint32_t>(spell))}); // You have finished scribing %1.
     };
     auto memorized = [&](std::int32_t gem, std::int32_t spell) {
@@ -922,8 +994,13 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     if (m.scribing == kMemSpellBar && cast.song_pulse_start_ms && m.slot == cast.slot && m.spell_id == cast.spell)
         cast.song_pulse_start_ms = now_ms();
     const auto scribing = static_cast<std::int32_t>(m.scribing);
+    // A late book update still writes the server's spell. It cannot answer a newer, unrelated request.
+    int untracked = 0;
+    const bool unrelated = m.scribing == kMemScribe ? !(matching && sc->sent)
+                         : scribing != -1 && spells_.pending <= spells_.pending_scribe();
+    auto& pending = unrelated ? untracked : spells_.pending;
     gems::handle_op_memorize_spell(scribing, static_cast<std::int32_t>(m.slot), static_cast<std::int32_t>(m.spell_id),
-                                   static_cast<std::int32_t>(m.reduction), now, spells_.pending, q);
+                                   static_cast<std::int32_t>(m.reduction), now, pending, q);
     if (scribing == -1) { // refused
         spells_.memorize_sent_gem = -1;
         spells_.scribing.reset();
@@ -946,7 +1023,7 @@ void GameConnection::stop_spell_cast(std::uint32_t spell) {
     // StopSpellCast @0x4348a0 for reason 3 (the server ended the cast), on the packet's spell (else the one cast);
     // a bard's song ends as game_connection_ability_commands.cpp has it (the twist goes on).
     const game::SpellData* s = spell_table_->get(spell != game::kNoSpell ? spell : spells_.casting.spell);
-    spells_.pending = std::max(0, spells_.pending - 1);
+    spells_.answer_other_request();
     spells_.casting = {};
     if (s && bard_song(*s)) bard_song_stopped(3);
 }
@@ -1128,6 +1205,7 @@ void GameConnection::memorize(int book_slot, int gem) {
     game::Memorizing m;
     m.gem = gem;
     m.book_slot = book_slot;
+    m.previous_spell = spells_.gems[static_cast<std::size_t>(gem)].spell;
     m.spell = id;
     m.ticks_left = game::kMemorizeTicks;
     spells_.memorizing = m;
@@ -1182,6 +1260,7 @@ void GameConnection::scribe_cursor(int book_slot) {
     game::Scribing sc;
     sc.book_slot = book_slot;
     sc.spell = id;
+    sc.cursor_placement = inventory_.cursor_placement();
     spells_.scribing = sc;
     spell_message(12049, {spell->name}); // Beginning to scribe %1...
 }
@@ -1196,8 +1275,9 @@ void GameConnection::forget_gem(int gem) {
     req.slot = static_cast<std::uint32_t>(gem);
     req.spell_id = id;
     req.scribing = kMemForget;
-    send_zone(encode(req));
-    ++spells_.pending;
+    if (send_zone(encode(req), true, [&] {
+            return in_zone_before_exit() && spells_.gems[req.slot].spell == id;
+        })) ++spells_.pending;
 }
 
 void GameConnection::remove_buff(int slot) {
@@ -1293,8 +1373,19 @@ void GameConnection::handle_spell_action(const Action& a, std::int64_t now, bool
     effect_cues_.push_back({kImpactStage, a.target, a.target, a.spell_id, 0, a.source});
     // PlayerZoneClient::IWasHit @0x5a07b0: a spell on us with packet flag 4 goes through EQ_Character::HitBySpell
     // (game/hit_landing.h).
-    if (a.target == world_.player_id && (a.effect_flag & kSecondActionFlag) != 0 && profile_ && spell_table_)
-        land_spell_on_me(a, now);
+    if (!from_server || a.target != world_.player_id || !profile_ || !spell_table_) return;
+    // Mob::SpellOnTarget queues an opening action, runs the spell (including fades), then queues success.
+    // Pair by wire order rather than a time window. Discard natural fades before the opening, even this frame.
+    if ((a.effect_flag & kSecondActionFlag) == 0) {
+        counter_action_ = {a.spell_id, a.source};
+        faded_counter_spas_ = 0;
+        return;
+    }
+    if (counter_action_.spell && (counter_action_.spell != a.spell_id || counter_action_.source != a.source))
+        faded_counter_spas_ = 0;
+    land_spell_on_me(a, now);
+    counter_action_ = {};
+    faded_counter_spas_ = 0;
 }
 
 bool GameConnection::play_spell_stage_locally(bool landing, std::uint32_t caster, std::uint32_t target,
@@ -1362,6 +1453,7 @@ bool GameConnection::handle_spell_updates(const AppPacket& p) {
         if (i < profile_->mem_spells.size()) profile_->mem_spells[i] = game::kNoSpell;
     }
     spells_.memorizing.reset();
+    if (spells_.scribing && spells_.scribing->sent && spells_.pending > 0) --spells_.pending;
     spells_.scribing.reset();
     spells_.memorize_last_tick = 0;
     spells_.scribe_last_tick = 0;
@@ -1412,7 +1504,7 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
             spells_.recovery_ready = eq_time();
         }
         if (m->keep_casting) {
-            spells_.pending = std::max(0, spells_.pending - 1);
+            spells_.answer_other_request();
             break;
         }
         stop_spell_cast(m->spell_id); // StopSpellCast(3, spell), or StopCurrentSpellCast(3) for -1
@@ -1534,8 +1626,6 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
             log::debug("OP_Buff: slot {} held {}, now spell {} (fade {})", b->slot,
                        slot.empty() ? std::int64_t{-1} : std::int64_t{slot.spell}, b->buff.spell_id, b->fade);
             if (b->fade == 1 || b->buff.spell_id == 0xffffffffu) {
-                // The server fades the cured buff in the same update as the cure's OP_Action, before it. Remember
-                // the type so land_spell_on_me can skip predicting that cure against the next buff of that type.
                 note_counter_spa_fade(faded_counter_spas_, *spell_table_, slot.spell);
                 slot = {};
             } else {
@@ -1575,13 +1665,20 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                         continue;
                     }
                     listed[e.slot] = true;
-                    if (bi->all_buffs && slot.spell != e.spell_id) slot = {};
+                    if (slot.spell != e.spell_id) {
+                        note_counter_spa_fade(faded_counter_spas_, *spell_table_, slot.spell);
+                        if (bi->all_buffs) slot = {};
+                    }
                     set_buff(slot, e.spell_id, e.tics, e.num_hits);
                     slot.caster_name = e.caster;
                 }
                 if (bi->all_buffs)
-                    for (std::size_t i = 0; i < listed.size(); ++i)
-                        if (!listed[i]) spells_.buffs[i] = {};
+                    for (std::size_t i = 0; i < listed.size(); ++i) {
+                        auto& slot = spells_.buffs[i];
+                        if (listed[i] || slot.empty()) continue;
+                        note_counter_spa_fade(faded_counter_spas_, *spell_table_, slot.spell);
+                        slot = {};
+                    }
             } else if (bi->entity_id != me || op == Op::TargetBuffs) {
                 // The target window's buffs (OP_TargetBuffs is OP_BuffCreate's layout).
                 if (spells_.target_buffs_entity != bi->entity_id || bi->all_buffs) spells_.target_buffs.clear();
@@ -1704,6 +1801,17 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     ctx.emu_stacking = emu_stacking_;
     ctx.faded_counter_spas = faded_counter_spas_;
     if (new_zone_) ctx.zone_type = new_zone_->time_type;
+    game::ShadowStepWorld step;
+    if (shadow_world_ && in_zone_before_exit() && !zone_change_pending_ && !waiting_for_port_ &&
+        !server_motion_correction_ && !server_frozen_ && !pstatus_.dead) {
+        const auto* spell = spell_table_->get(a.spell_id);
+        if (spell && std::find(spell->effect.begin(), spell->effect.end(), 379) != spell->effect.end()) {
+            shadow_world_(step);
+            if (line_of_sight_) step.line_of_sight = line_of_sight_;
+            if (new_zone_) step.underworld = new_zone_->underworld;
+            ctx.shadow_world = &step;
+        }
+    }
     game::HitLandingResult r = game::land_spell(
         game::hit_record(a.source, a.level, a.instrument_mod, a.hit_heading, a.damage, a.unknown31, a.spell_id,
                          a.spell_level),
@@ -1737,6 +1845,7 @@ void GameConnection::land_spell_on_me(const Action& a, std::int64_t now) {
     }
     drunkenness_ = r.drunkenness;
     for (std::uint32_t kind : r.position_samples) record_position_sample(kind);
+    if (r.shadow_step) apply_server_position(*r.shadow_step, std::nullopt, false, true);
     landing_.velocity_change += r.velocity_change;
     if (r.heading_changed) landing_.heading = r.heading;
     if (r.feigned) {

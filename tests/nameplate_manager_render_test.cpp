@@ -190,6 +190,40 @@ TEST_CASE("managed nameplate renderer leaves stock names alone until enabled") {
     CHECK(unknown.front().model.bounds.h < model.bounds.h);
 }
 
+TEST_CASE("applied through-walls settings reach targeted and untargeted managed world plates") {
+    Nameplates fixture;
+    fixture.add(1, "Guard", true);
+    fixture.add(2, "Scout");
+    fixture.frame.candidates[0].token = "target";
+    fixture.frame.candidates[1].token = "scout";
+    app::nameplates::Store store;
+
+    const auto check = [&](bool target_option, bool target_bypasses_depth, bool scout_bypasses_depth) {
+        const auto models = fixture.renderer.draw_frame(fixture.registry, fixture.frame, store.settings(), true, 1,
+            [target_option](const auto& actor) {
+                app::nameplates::PlateObservations observation;
+                observation.target_through_walls = target_option && actor.context.target;
+                return observation;
+            });
+        REQUIRE(models);
+        REQUIRE(models->size() == 2);
+        REQUIRE(models->at(0).token == "target");
+        REQUIRE(models->at(1).token == "scout");
+        CHECK_FALSE(models->at(0).hide);
+        CHECK_FALSE(models->at(1).hide);
+        CHECK(models->at(0).through_walls == target_bypasses_depth);
+        CHECK(models->at(1).through_walls == scout_bypasses_depth);
+    };
+
+    REQUIRE(store.apply("NAMEPLATES1\nenabled=true\n"));
+    check(false, false, false);
+    REQUIRE(store.apply("NAMEPLATES1\nenabled=true\nthrough_walls=true\n"));
+    check(false, true, true);
+    REQUIRE(store.apply("NAMEPLATES1\nenabled=true\nthrough_walls=false\n"));
+    check(false, false, false);
+    check(true, true, false);
+}
+
 TEST_CASE("managed nameplate renderer respects target exception and independent plate-type visibility") {
     Nameplates fixture;
     fixture.add(1, "Warder");

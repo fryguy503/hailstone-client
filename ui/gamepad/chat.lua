@@ -6,6 +6,8 @@
 --                  down scroll the log and LT / RT page it (on the log; Page Up / Down too), A on the log lists the
 --                  links on screen (an item's display, a player's tell / target / invite, a group opened or closed),
 --                  X picks where plain text goes (the tab's Channel menu, Shout, or a reply to the last tell).
+--                  Tell lists the players to reply to, the friends and the raid members to start a tell to (the
+--                  chat window menu's Reply to..., Tell a friend... and Tell a raidmember...).
 --                  The keyboard has the lines sent before (Older / Newer) and Reply; Settings opens Chat Settings.
 -- What is sent goes through the stock chat window (hs.ChatSubmit): its history and the game's command interpreter.
 local API = hs.UI
@@ -245,7 +247,7 @@ local STARTS = { { "/safelock ...", "/safelock " } }
 local ONE_OFF = { { "Shout", "/shout " } }
 local prefix, prefixName = nil, nil
 local scroll = 0 -- lines up from the newest
-local mode = "quick" -- "quick", "keys", or a list on the right: "channel", "links", "player"
+local mode = "quick" -- "quick", "keys", or a list on the right: "channel", "tell", "links", "player"
 local backMode = "quick" -- where B goes from a list
 local shift = false
 -- The pad's focus goes to the first phrase or key: when the chat opens with the pad, and when Y switches between
@@ -259,6 +261,7 @@ local player = nil -- the name whose actions are listed
 local sideList = { offset = 0 }
 local manager, managerRev = {}, -1 -- (-1: none read yet)
 local channelRows = {}
+local tellRows = {}
 local function focusHere()
   if focusFirst then
     ui.SetKeyboardFocusHere()
@@ -357,11 +360,64 @@ local function openChannels(win)
   end
   for _, o in ipairs(ONE_OFF) do channelRows[#channelRows + 1] = { o[1], prefix = o[2], current = prefix == o[2] } end
   channelRows[#channelRows + 1] = { "Reply to the last tell", reply = true }
+  channelRows[#channelRows + 1] = { "Tell a friend or raid member...", tells = true }
   openList("channel")
+end
+
+-- The names to start a tell to, as the chat window's menu lists them (app/lua_ui_chat.cpp chat_menu: Reply to...
+-- from the players who told you last, newest first (hs.UI.chat.ReplyNames, which leaves Reply's place in them
+-- alone), Tell a friend... from the friends list, Tell a raidmember... from the raid's members, at most 72): the
+-- stock Friends and Raid windows' lists. All are read once as the list opens.
+local FRIENDS_WINDOW, RAID_WINDOW = "FriendsWindow", "RaidWindow"
+local RAID_LISTS = { "RAID_PlayerList", "RAID_NotInGroupPlayerList" }
+local RAID_NAMES = 72 -- (the menu's)
+local function addTells(window, list, column, label, limit)
+  local added = 0
+  for i = 0, (API.windows.ListInfo(window, list) or 0) - 1 do
+    if limit and added >= limit then break end
+    local r = API.windows.ListRow(window, list, i)
+    local name = r and r[column]
+    if name and name ~= "" then
+      tellRows[#tellRows + 1] = { label .. name, name = name }
+      added = added + 1
+    end
+  end
+  return added
+end
+
+local function openTells()
+  for i = #tellRows, 1, -1 do tellRows[i] = nil end
+  for _, name in ipairs(API.chat.ReplyNames()) do tellRows[#tellRows + 1] = { "Reply: " .. name, name = name } end
+  addTells(FRIENDS_WINDOW, "FriendsList", 1, "Friend: ")
+  local left = RAID_NAMES
+  for _, list in ipairs(RAID_LISTS) do left = left - addTells(RAID_WINDOW, list, 2, "Raid: ", left) end
+  if #tellRows == 0 then tellRows[1] = { "No tells, friends or raid members", empty = true } end
+  openList("tell")
+end
+
+-- The line a tell to `name` starts with (game::tell_menu_text, the menu's: a name from another server, with a
+-- '.', goes by ';tell'; a leading '[' or ';' is the command's own character).
+local function tellLine(name)
+  local c = "/"
+  if name:find(".", 1, true) then
+    name = name:gsub("^%.", "")
+    c = ";"
+  end
+  local first = name:sub(1, 1)
+  if first == "[" or first == ";" then c, name = first, name:sub(2) end
+  return c .. "tell " .. name .. " "
+end
+
+local function chooseTell(row)
+  if row.empty then return end
+  inputLinks = {}
+  input, inputError = tellLine(row.name), nil
+  mode, focusFirst = "keys", true
 end
 
 local function chooseChannel(row)
   if row.reply then reply() return end
+  if row.tells then openTells() return end
   if row.prefix then prefix, prefixName = row.prefix, row[1]
   else
     API.chat.ManagerAction("channel", row.tab.slot, row.tab.serial, row.id, row.index)
@@ -428,7 +484,18 @@ local function sideRows(id, count, x0, y0, x1, y1, label, choose)
   end, choose)
 end
 
-local SIDE_TITLES = { channel = "Talk in", links = "Links on screen", player = "" }
+local SIDE_TITLES = { channel = "Talk in", tell = "Send a tell to", links = "Links on screen", player = "" }
+-- The side lists' row text and choice (made once, not each frame).
+local function channelLabel(i)
+  local row = channelRows[i]
+  return row[1], row.current and C.accent or nil
+end
+local function channelChoose(i) chooseChannel(channelRows[i]) end
+local function tellLabel(i)
+  local row = tellRows[i]
+  return row[1], row.empty and C.dim or nil
+end
+local function tellChoose(i) chooseTell(tellRows[i]) end
 
 ui.window("Chat Log", function()
   if not API.session.InGame() then input, inputLinks, inputError, typed = "", {}, nil, nil; return end
@@ -465,7 +532,7 @@ ui.window("Chat Log", function()
   local win, windows = currentWindow()
   local slot = win and win.slot or 1
   local up = win and win.tabs[win.tab]
-  local listing = mode == "channel" or mode == "links" or mode == "player"
+  local listing = mode == "channel" or mode == "tell" or mode == "links" or mode == "player"
   local hints
   if listing then hints = { { "a", "Choose" }, { "b", "Back" } }
   else
@@ -587,10 +654,9 @@ ui.window("Chat Log", function()
     T.unfont()
     local listTop = ry0 + T.px(40)
     if mode == "channel" then
-      sideRows("##channels", #channelRows, rx0, listTop, x1, y1, function(i)
-        local row = channelRows[i]
-        return row[1], row.current and C.accent or nil
-      end, function(i) chooseChannel(channelRows[i]) end)
+      sideRows("##channels", #channelRows, rx0, listTop, x1, y1, channelLabel, channelChoose)
+    elseif mode == "tell" then
+      sideRows("##tells", #tellRows, rx0, listTop, x1, y1, tellLabel, tellChoose)
     elseif mode == "links" then
       sideRows("##links", #picked, rx0, listTop, x1, y1, function(i)
         local link = picked[i]
@@ -618,12 +684,14 @@ ui.window("Chat Log", function()
         end
       end
       ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(10) - wy)
-      local third = (rw - 2 * T.px(10)) / 3
-      if T.button("##reply", "Reply", third, T.px(56), NO_OPTS, pad) then reply() end
+      local quarter = (rw - 3 * T.px(10)) / 4
+      if T.button("##reply", "Reply", quarter, T.px(56), NO_OPTS, pad) then reply() end
       ui.SameLine(0, T.px(10))
-      if T.button("##channel", "Channel", third, T.px(56), NO_OPTS, pad) then openChannels(win) end
+      if T.button("##tell", "Tell", quarter, T.px(56), NO_OPTS, pad) then openTells() end
       ui.SameLine(0, T.px(10))
-      if T.button("##settings", "Settings", third, T.px(56), NO_OPTS, pad) then
+      if T.button("##channel", "Channel", quarter, T.px(56), NO_OPTS, pad) then openChannels(win) end
+      ui.SameLine(0, T.px(10))
+      if T.button("##settings", "Settings", quarter, T.px(56), NO_OPTS, pad) then
         GPSTATE.chatSettingsTab = up and up.slot or nil
         API.windows.Show("ChatWindowManagerWindow", true)
       end

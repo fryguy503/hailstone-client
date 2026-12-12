@@ -27,11 +27,24 @@ public:
     static constexpr int kTries = 1 + static_cast<int>(kRetryFor / kRetryInterval);
 
     // A loss at `now`.
-    DeviceLossAction on_loss(Clock::time_point now) {
-        streak_ = last_ && now - *last_ <= kWindow ? streak_ + 1 : 1;
+    DeviceLossAction on_loss(Clock::time_point now, bool rebuilding = false) {
+        streak_ = last_ && (rebuilding || now - *last_ <= kWindow) ? streak_ + 1 : 1;
         last_ = now;
         if (streak_ >= 3) return DeviceLossAction::GiveUp;
         return streak_ == 2 ? DeviceLossAction::RecoverSafe : DeviceLossAction::Recover;
+    }
+
+    // The new device can itself be lost while restoring the scene. Even a slow load is part of the same
+    // recovery until a device survives the whole rebuild. Never recursively re-enter the frame loop.
+    template<class Now, class Rebuild>
+    bool recover(Now now, Rebuild rebuild) {
+        bool rebuilding = false;
+        for (;;) {
+            const auto action = on_loss(now(), rebuilding);
+            if (action == DeviceLossAction::GiveUp) return false;
+            if (rebuild(action)) return true;
+            rebuilding = true;
+        }
     }
 
 private:

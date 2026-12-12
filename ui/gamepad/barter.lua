@@ -6,7 +6,8 @@
 --                           Modify (the selected line)
 --                    Lines  your buy lines (A selects one: its values go back into the offer to change them),
 --                           Remove, Turn On / Off, the status text with List Lines and Clear, the welcome message
---                    Start / Stop Buyer (X) and the buying state head every page.
+--                    Start / Stop Buyer (X) and the buying state head every page. Each list has a Sort button over
+--                    it (the pack's own order, as the modern pack's sortable columns: by name, how many, the price).
 --   Barter Merchant  BarterMerchantWnd (a buyer's window, in the barter hall): the buyer's buy lines (focusing one
 --                    selects it; a search and a sort of the pack's own over them), what it gives besides coins, Sell
 --                    (A: the game's amount dialog).
@@ -45,6 +46,15 @@ local F = M.form()
 local page = 1
 local search, inv, comp, lines = {}, {}, {}, {}
 local status = { scroll = 0 }
+-- The buyer's lists' own sorts (the modern pack's columns: the search results by name; your items and the offer's by
+-- name and how many; the buy lines by name, how many and the price).
+local function byName(n) return function(r) return r.texts[n] end end
+local function count(n) return function(r) return tonumber(((r.texts[n] or ""):match("%d+"))) or 0 end end
+local searchView = M.view({ key = "btrsearch", sorts = { { "Name", byName(2) } } })
+local compView = M.view({ key = "btrcomp", sorts = { { "Name", byName(2) }, { "Most", count(3), desc = true } } })
+local invView = M.view({ key = "btrinv", sorts = { { "Name", byName(2) }, { "Most", count(3), desc = true } } })
+local lineView = M.view({ key = "btrlines", sorts = { { "Name", byName(3) }, { "Wants most", count(4), desc = true },
+  { "Pays most", function(r) return M.parse(r.texts[5]) or 0 end, desc = true } } })
 
 local function startStop(x, y, w, h)
   local wx, wy = ui.GetWindowPos()
@@ -81,8 +91,9 @@ ui.window("Barter Buyer", function()
           done = function() API.windows.ClickChild(BW, "ItemSearchButton", "left") M.refresh(BW, "ItemSearchList") end })
         ui.SameLine(0, T.px(10))
         M.button(BW, "ItemSearchButton", "Search", fw * 0.3 - T.px(10), bh, { primary = true })
-        local _, sel = M.list(BW, "ItemSearchList", search, x0, top + bh + T.px(16), mid - T.px(24), y1, {
-          rowH = 60, draw = itemRow(2), empty = "Search for the item you want to buy." })
+        local sy = M.viewBar(F, searchView, x0, mid - T.px(24), top + bh + T.px(16), { list = search })
+        local _, sel = M.list(BW, "ItemSearchList", search, x0, sy, mid - T.px(24), y1, {
+          rowH = 60, draw = itemRow(2), empty = "Search for the item you want to buy.", view = searchView })
         -- the pick
         local rx0 = mid + T.px(24)
         M.caption(rx0, top, "Buying")
@@ -102,22 +113,25 @@ ui.window("Barter Buyer", function()
         M.field(F, BW, "CountEdit", "How many", mid - T.px(24) - x0, bh, { hint = "1", max = 6 })
         local ly = select(2, ui.GetCursorScreenPos()) + T.px(14)
         M.caption(x0, ly, "Also give (up to 10 of your items)")
-        M.list(BW, "CompensationList", comp, x0, ly + T.px(30), mid - T.px(24), y1 - 2 * bh - T.px(30),
-          { rowH = 56, draw = itemRow(2, 3), empty = "Coins only." })
+        local cy = M.viewBar(F, compView, x0, mid - T.px(24), ly + T.px(30), { list = comp })
+        M.list(BW, "CompensationList", comp, x0, cy, mid - T.px(24), y1 - 2 * bh - T.px(30),
+          { rowH = 56, draw = itemRow(2, 3), empty = "Coins only.", view = compView })
         ui.SetCursorPos(x0 - wx, y1 - 2 * bh - T.px(10) - wy)
         M.buttons(BW, { { "InventoryRemoveButton", "Remove the selected" } }, x0, mid - T.px(24), bh)
         M.buttons(BW, { { "BuyLineAddButton", "Create Buy Line", { primary = true } }, { "BuyLineModifyButton", "Modify" } },
           x0, mid - T.px(24), bh)
         local rx0 = mid + T.px(24)
         M.caption(rx0, top, "Your items")
-        M.list(BW, "InventoryList", inv, rx0, top + T.px(30), x1, y1 - bh - T.px(14),
-          { rowH = 56, draw = itemRow(2, 3), empty = "No tradeable items." })
+        local iy = M.viewBar(F, invView, rx0, x1, top + T.px(30), { list = inv })
+        M.list(BW, "InventoryList", inv, rx0, iy, x1, y1 - bh - T.px(14),
+          { rowH = 56, draw = itemRow(2, 3), empty = "No tradeable items.", view = invView })
         ui.SetCursorPos(rx0 - wx, y1 - bh - wy)
         M.buttons(BW, { { "InventoryAddButton", "Add the selected to the offer" }, { "InventoryRefreshButton", "Refresh" } }, rx0, x1, bh)
       else
         -- the buy lines: On ("X"), icon, name, count, offering
-        M.list(BW, "BuyLineList", lines, x0, top, mid - T.px(24), y1 - bh - T.px(14), {
-          rowH = 64, empty = "No buy lines yet.",
+        local ly = M.viewBar(F, lineView, x0, mid - T.px(24), top, { list = lines })
+        M.list(BW, "BuyLineList", lines, x0, ly, mid - T.px(24), y1 - bh - T.px(14), {
+          rowH = 64, empty = "No buy lines yet.", view = lineView,
           draw = function(r, rx0, ry0, rx1, ry1)
             local on = r.texts[1] == "X"
             local offer = r.texts[5] or ""

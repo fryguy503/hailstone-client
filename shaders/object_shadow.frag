@@ -1,5 +1,8 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "texture_indexing.glsl"
 
 // Doors and ground objects into a shadow cascade (render/object_renderer.cpp draw_shadow, with object_shadow.vert):
 // alpha-tested parts (grates, railings) cast the shape of their texture.

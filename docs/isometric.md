@@ -166,7 +166,7 @@ button or social for a key. The gamepad has the pad action `camera_iso` (`docs/g
 
 ## Options
 
-Options > Display > **Isometric Camera** (modern pack) and the gamepad pack's **Camera** page set these through
+Options > Controls > **Isometric Camera** (Modern) and the Gamepad pack's **Camera** page set these through
 `hs.Option` / `hs.SetOption`:
 
 | Option | Values |

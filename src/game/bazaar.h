@@ -20,6 +20,7 @@
 #include <glm/glm.hpp>
 
 #include "core/ini_file.h"
+#include "core/process_serial.h"
 #include "game/inventory.h"
 #include "net/item_packets.h"
 #include "net/market_packets.h"
@@ -113,7 +114,9 @@ struct BazaarSearchState {
     // shown by the purchase window as the vouchers "To Me" costs (BZC_TokenLabel "x %u"). EQEmu sends its
     // Bazaar:VoucherDeliveryCost there (SendBazaarDeliveryCosts) but its search results put the trader's zone id
     // in the same place (docs/unknowns.md).
-    std::uint16_t voucher_cost = 0;
+    std::uint32_t voucher_cost = 0;
+    std::optional<float> parcel_rate; // no delivery update: use RoF2's FormatConvertedPrice
+    std::uint64_t generation = core::next_process_identity(); // a new query, close or zone retires old approvals
     bool first_open_sent = false; // UnknownPadding[0x33]: action 26 is sent once per zone
     bool searching = false;       // a query went out and its "done" has not come back
     // Trader lookups replace the search form once per lookup, even for repeated searches for the same item.

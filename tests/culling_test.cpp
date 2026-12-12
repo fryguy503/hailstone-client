@@ -163,6 +163,16 @@ TEST_CASE("culling: a spawn is posed when it can show, in the view or in a shado
     // Behind the camera: only for a shadow, within its reach (the bounds count).
     const glm::vec3 behind(0, 200, 30); // 100 behind
     CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 260));
+    PointShadows lights(8);
+    CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 260, lights.caster_reach({})));
+    DynamicShadowLights moving;
+    moving.spells.push_back({behind, glm::vec3(1.0f), 20.0f});
+    lights.set_dynamic(moving, eye);
+    CHECK(actor_needs_pose(&f, behind, 3, false, eye, 260, lights.caster_reach({})));
+    CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 50, lights.caster_reach({})));
+    moving.spells.front().position = eye;
+    lights.set_dynamic(moving, eye);
+    CHECK_FALSE(actor_needs_pose(&f, behind, 3, false, eye, 260, lights.caster_reach({})));
     CHECK(actor_needs_pose(&f, behind, 3, true, eye, 260));
     CHECK_FALSE(actor_needs_pose(&f, {-300, 200, 30}, 3, true, eye, 260)); // 400 behind
     CHECK(actor_needs_pose(&f, {-300, 200, 30}, 150, true, eye, 260));     // a big one, its edge within reach

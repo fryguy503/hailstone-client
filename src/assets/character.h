@@ -488,7 +488,12 @@ struct CharacterModel {
     // prints for the block. 0: none.
     std::int32_t look = 0;
     float look_scale = 1.0f;
+    float look_held_scale = 1.0f; // the block's held_scale (held_scale below is it times the creature's own scale)
     std::array<std::string, 3> look_skins;
+    // How much bigger than EQ's own size the items it holds are drawn: an M2 creature's own scale (its look's x its
+    // race block's scale x its held_scale), so an item keeps its size in the creature's hand whatever size the creature is drawn at; 1 for
+    // every other model.
+    float held_scale = 1.0f;
     // An M2 creature's hand points (kGripRight, kGripLeft, kGripShield): each bone, -1 for none; its place in its
     // bone's frame before its grip; and the grips every clip poses them in (with_grips).
     std::array<std::int32_t, 3> grip_bones{-1, -1, -1};
@@ -803,10 +808,12 @@ public:
         std::size_t model_animation_bytes = 0, model_geometry_bytes = 0, model_other_bytes = 0;
         std::size_t appearances = 0, appearance_bytes = 0;
         std::size_t items = 0, item_bytes = 0;
+        // Parsed EQG sources, before dressing: variants share vertex, triangle and material-index arrays.
+        std::size_t eqg_mesh_files = 0, eqg_geometry_sets = 0, eqg_geometry_bytes = 0;
     };
     // Unique model/appearance objects reachable from this library, its shared cache, EQG model cache and opened
     // standalone libraries. Item cache entries own copies and count separately. Excludes maps, lookup records,
-    // parsed EQG source meshes/parts, renderer-owned copies and allocator overhead; safe during dressing.
+    // EQG source metadata and materials, renderer-owned copies and allocator overhead; safe during dressing.
     CacheMemory cache_memory() const;
     bool has_model(std::string_view code) const;
     std::vector<std::string> model_codes() const;
@@ -944,8 +951,8 @@ private:
     mutable std::unordered_map<std::string, Cached<std::shared_ptr<const CharacterModel>>> cache_;
     mutable std::unordered_map<std::string, Cached<std::shared_ptr<const CharacterMesh>>> dress_cache_;
     // Each distinct look holds a whole dressed mesh, and a zone can show many (NPC tints, armour sets): once the
-    // cache reaches this many, the meshes only it still holds (no actor wears them, no shared cache keeps them)
-    // are dropped, and the next sweep waits until it has twice as many as were left (remember_dress).
+    // zone or shared cache reaches this many, both drop meshes held only by the caches. The next sweep
+    // waits until the larger cache has twice as many as were left (remember_dress).
     static constexpr std::size_t kDressSweep = 512;
     mutable std::size_t dress_sweep_at_ = kDressSweep;
     void remember_dress(std::string key, Cached<std::shared_ptr<const CharacterMesh>> entry) const;

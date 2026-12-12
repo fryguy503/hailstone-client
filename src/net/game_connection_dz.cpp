@@ -125,7 +125,7 @@ void GameConnection::answer_dz_invite(bool accept) {
     if (!expedition_.invite) return;
     DzInvite inv = std::move(*expedition_.invite);
     expedition_.invite.reset();
-    if (in_zone_before_exit()) send_zone(encode_dz_invite_response(inv, accept));
+    if (in_zone_before_exit() && !zone_change_pending_) send_zone(encode_dz_invite_response(inv, accept));
 }
 
 void GameConnection::handle_dz(Op op, const AppPacket& p) {
@@ -148,14 +148,20 @@ void GameConnection::handle_dz(Op op, const AppPacket& p) {
         }
         break;
     case Op::DzExpeditionInvite:
-        if (zone_exit_ != ZoneExit::None) break;
+        if (zone_exit_ != ZoneExit::None || zone_change_pending_) break;
         if (auto v = decode_dz_invite(p)) {
-            if (e.invite) send_zone(encode_dz_invite_response(*e.invite, false)); // a newer one replaces it
+            // There is only one pending offer. Remove its question even if another dialog is in front of it.
+            if (e.invite) {
+                answer_dz_invite(false);
+                discard_questions([](const Confirmation& c) { return c.id == kConfirmDzInvite; });
+            }
             std::string text = v->inviter + " invites you to join the expedition " + v->expedition; // this client's line
             if (v->swapping && !v->swap_name.empty()) text += ", replacing " + v->swap_name;
             text += ". Join?";
             e.invite = std::move(*v);
-            ask(Confirmation{kConfirmDzInvite, std::move(text), {}});
+            Confirmation prompt{kConfirmDzInvite, std::move(text), {}};
+            prompt.plain_text = true;
+            ask(std::move(prompt));
         }
         break;
     case Op::DzExpeditionLockoutTimers:

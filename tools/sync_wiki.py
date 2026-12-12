@@ -96,6 +96,7 @@ PAGES = [
     ]),
     ("Development", [
         ("docs/ci.md", "CI-and-Local-Builds"),
+        ("docs/stock-acceptance.md", "Stock-Client-Acceptance"),
         ("docs/extensions.md", "Extensions"),
         ("docs/m2-models.md", "M2-Models"),
         ("docs/m2-guide.md", "M2-Pack-Guide"),

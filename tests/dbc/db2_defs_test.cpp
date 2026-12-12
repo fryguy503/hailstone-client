@@ -233,6 +233,11 @@ TEST_CASE("DB2 definitions: creatures from DB2 tables when the archive folder ha
             "LAYOUT 00000013\n$noninline,id$ID<32>\n$relation$SoundKitID<u32>\nFileDataID<32>\nFrequency<u8>\n");
     f.table("CreatureModelData", inline_db2({1, 1}, {{{4036647, bits_of(1.5f)}}}, 0x22u, {3}),
             "LAYOUT 00000022\n$noninline,id$ID<32>\nFileDataID<u32>\nModelScale\n");
+    // Its geosets, rows of their own (index 0 value 3, index 2 value 1: 103 and 301); another display's beside them.
+    f.table("CreatureDisplayInfoGeosetData",
+            inline_db2({1, 1, 1}, {{{0, 3, 5}}, {{2, 1, 5}}, {{0, 2, 6}}}, 0x14u, {1, 2, 3}),
+            "LAYOUT 00000014\n$noninline,id$ID<32>\nGeosetIndex<u8>\nGeosetValue<u8>\n"
+            "$relation$CreatureDisplayInfoID<u32>\n");
     const auto set = f.open();
     std::vector<std::string> problems;
     const auto tables = CreatureDbcTables::read(*set, &problems, f.definitions());
@@ -244,6 +249,7 @@ TEST_CASE("DB2 definitions: creatures from DB2 tables when the archive folder ha
     CHECK(look->skins[2].empty());
     CHECK(look->scale == doctest::Approx(3.0f));
     CHECK(look->geosets == 0);
+    CHECK(look->geoset_ids == std::vector<std::uint16_t>{103, 301});
     CHECK(look->sound_data == 77);
     const auto sounds = tables.sounds(77);
     REQUIRE(sounds);
@@ -271,6 +277,10 @@ TEST_CASE("DB2 definitions: a DB2 row's skins by number go into a pack's cache a
             "LAYOUT 00000011\n$id$ID<32>\nModelID<u16>\nCreatureModelScale\nTextureVariationFileDataID<32>[4]\n");
     f.table("CreatureModelData", inline_db2({1, 1}, {{{4036647, bits_of(1.0f)}}}, 0x22u, {3}),
             "LAYOUT 00000022\n$noninline,id$ID<32>\nFileDataID<u32>\nModelScale\n");
+    // Its geosets, rows of their own (103, and 2004: past the 800s a 3.3.5 row's bits reach).
+    f.table("CreatureDisplayInfoGeosetData", inline_db2({1, 1, 1}, {{{0, 3, 5}}, {{19, 4, 5}}}, 0x14u, {1, 2}),
+            "LAYOUT 00000014\n$noninline,id$ID<32>\nGeosetIndex<u8>\nGeosetValue<u8>\n"
+            "$relation$CreatureDisplayInfoID<u32>\n");
     // The model (the fuzz seed's, with its skin and .anim files) and the two skin textures, by number.
     const auto seeds = test::m2_fuzz_seeds();
     const auto model = read_m2(seeds.model);
@@ -292,6 +302,7 @@ TEST_CASE("DB2 definitions: a DB2 row's skins by number go into a pack's cache a
     const auto was = creatures.look(5);
     REQUIRE(was);
     REQUIRE(was->skins[0] == "fileid\\101.blp");
+    REQUIRE(was->geoset_ids == std::vector<std::uint16_t>{103, 2004});
 
     M2Cache cache(*set, creatures, items, spells);
     cache.add_races(parse_eq_race_model_overrides("[race 402]\ncreaturedisplay = 5\n"));
@@ -310,6 +321,11 @@ TEST_CASE("DB2 definitions: a DB2 row's skins by number go into a pack's cache a
     CHECK(cached->read(look->skins[1]) == armour);
     CHECK(look->skins[2].empty());
     CHECK(cached->read(name) == seeds.model);
+    // Its geosets too, from the cache's CreatureDisplayInfoGeosetData.dbc beside the pair, as the DB2 row's.
+    CHECK(cached->read("DBFilesClient\\CreatureDisplayInfoGeosetData.dbc").has_value());
+    CHECK(look->geoset_ids == was->geoset_ids);
+    // (Its only problem is the test install's: no AnimationData, so none in its cache either.)
+    for (const std::string& p : cached_problems) CHECK(p.find("GeosetData") == std::string::npos);
 }
 
 TEST_CASE("DB2 definitions: items from DB2 tables, through the default appearance") {

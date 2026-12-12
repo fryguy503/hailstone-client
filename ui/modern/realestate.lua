@@ -178,6 +178,7 @@ local PLACE_BUTTONS = {
   { "UnpackButton", "Unpack", { hidden = false } },
 }
 local HOUSING_LINKS = {
+  { "LayoutsButton", "Layouts", { hidden = false, tooltip = "Save, restore or undo the positions of movable items here" } },
   { "TrophiesButton", "Trophies", { hidden = false, tooltip = "Manage trophy benefits" } },
   { "HelpButton", "Housing Help", { hidden = false, tooltip = "Read the housing overview and topic guides" } },
 }

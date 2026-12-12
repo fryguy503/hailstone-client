@@ -30,15 +30,28 @@ While zoning (`LoginInfo::zoning = true`), world skips the guild list and charac
 
 1. C→Z `OP_ZoneEntry` (76 B; the RoF2 zone signature).
 2. Z→C (`Handle_Connect_OP_ZoneEntry`): `OP_PlayerProfile`, then the player's own spawn as `OP_ZoneEntry`, then every other spawn and corpse as one `OP_ZoneEntry` each, `OP_TimeOfDay`, tributes, inventory (`OP_CharInventory`), `OP_XTargetResponse`, `OP_Weather`, and, for RoF and later, `OP_NewZone` without being asked.
-3. The client waits for its own spawn and `OP_Weather` (`OP_Weather` is ignored until its own spawn arrived), then sends `OP_ReqClientSpawn` (empty).
+3. Hailstone waits for its own spawn and `OP_Weather` in either order, plus any server file sync, then sends `OP_ReqClientSpawn` (empty).
    - First come `OP_SendAATable` / `OP_UpdateAA` (empty; the server answers with AA data).
    - On the **first zone-in of the session only**: `OP_SendTributes` then `OP_RequestGuildTributes` (4 bytes each, unused; the guild list is asked for in a guild or not). Later zone-ins keep the lists. EQEmu answers both only while the client is connecting (`ConnectingOpcodes`).
    - The stock opcode table omits zone entry variants `0x2B8E`, `0x3A02` (8-byte payload), `0x4F05` and `0x7273`.
    - **`OP_ReqNewZone` is never sent by the RoF2 client.**
 4. Z→C (`Handle_Connect_OP_ReqClientSpawn`): doors, objects, zone points, `OP_SendAAStats`, `OP_SendExpZonein`, `OP_ClientReady`, `OP_WorldObjectsSent` (all empty). `OP_ZoneServerReady` has no RoF2 opcode and is dropped.
 5. C→Z echo `OP_SendExpZonein` (empty) on receiving it, and echo `OP_WorldObjectsSent` (empty) on receiving it. The second echo makes the server send the zone-in packets (`SendZoneInPackets`: appearance, HP, mana, etc.).
-6. C→Z `OP_ClientReady` (empty), once `OP_SendExpZonein` was seen; the server finishes the connect (`CompleteConnect`) and sends an HP update. The client then waits for the server's `OP_ClientReady` (sent in step 4). Neither wait has a timeout.
+6. Hailstone sends C→Z `OP_ClientReady` (empty) with the first `OP_WorldObjectsSent` echo and enters the zone. The server finishes the connect (`CompleteConnect`) and sends an HP update.
 7. In zone: `OP_ClientUpdate` (46 B) when moving.
+
+#### Admission progress
+
+Hailstone gives each required step 180 seconds on the session clock. This is a client policy. World waits for the
+character list, name approval and the refreshed list during creation, the re-entry instruction on a transfer, or the
+zone address. The zone waits for the player's spawn and weather, then `OP_WorldObjectsSent`. Receiving the first of
+the spawn and weather starts a fresh wait for the other. Keepalives, duplicate weather and unrelated packets do
+not extend a step. A timeout returns to login with the missing step named. A new login uses a fresh connection.
+
+Time choosing a character, answering an add-on permission question or syncing server files is excluded. Connecting,
+dropping the previous link, server file sync and pending zone assignment retain their own limits. An unavailable
+destination returns an initial entry to character select. During a transfer it ends the previous character session
+and returns to login, since the transfer's world link skipped the character list.
 
 ### Zone compatibility and optional windows
 
@@ -595,8 +608,9 @@ The online client never finishes a cast itself: it gates the cast, starts its ca
 | Feign Death result | Z→C | 0x52fa | u32 actor, u32 opponent, u8 slain, optional padding. Reports the result and stops automatic attacks for the local actor. |
 
 1. Spell landing text. On itself: CastOnYou; with damage, "%1 You have been healed for %2 points." (4600/4601, negative damage) or "%1  You have taken %2 points of damage." (12203/12204). On others: "<name><CastOnAnother>".
+   For [directional shadow step](../mechanics.md#directional-shadow-step) the successful Action also sends a ClientUpdate when the player moves.
 2. Buff. SpellBuff (88 B): u8 effect type, u8 level, u8, u8, f32 bard modifier, u32 spell, u32 duration tics, u32 caster, u32 num hits, f32 y, x, z, u32, i32 slot data[12]. Z→C fade 1 removes the slot (sent twice, the second with spell 0xffffffff); 2 refreshes it. RoF2 copies the whole `slot_data`; Hailstone keeps its local counters only on fade 2 + same spell + all `slot_data` zero (EQEmu always sends zeros), else overwrites.
-3. BuffCreate is the own buff window: slots 0..41 long, 42..61 short (song window), 62 discipline. EQEmu sends full lists at zone-in and on buff changes. The list has no `slot_data`, so local counters are kept for spells still in the same slots; omitted slots are cleared.
+3. BuffCreate is the own buff window: slots 0..41 long, 42..61 short (song window), 62 discipline. EQEmu sends full lists at zone-in and on buff changes. The list has no `slot_data`, so counters are kept for spells still in the same slots, including single-type totals from the profile. Omitted slots are cleared. Fades between an opening Action and its matching success suppress that cure's local prediction across updates (see [Cure counters](../mechanics.md#cure-counters)).
 4. LoadSpellSet is sent when a spell set is memorized (the spell book's sets, the gem menu, `/memspellset`; `net/game_connection_spell_sets.cpp`), forgetting the gems the set replaces.
 5. SpellEffect. Add: the effect's cast stage at once, stage 1 and stage 2 as their starts pass (`SpellEffectTimers`). Remove: the timers dropped and the emitters stopped. EQEmu sends a spell's nimbus (spells_new column 193) as {500, 0, 3000, 1, 1} when it is cast.
 
@@ -843,7 +857,7 @@ The cost of a point is (value − 10)³ / 100 copper.
 - nothing on the cursor (12024);
 - no stack of more than one (8504);
 - something inside (12025);
-- transformation molds (0x37, 0x38) ask first (6328 / 6339, ConfirmationDialog 0x86 with a copy of the request). A yes sends it; a no drops the pending request.
+- transformation molds (0x37, 0x38) ask first (6328 / 6339, ConfirmationDialog 0x86 with a copy of the request). Hailstone rechecks the same mold, ingredient placements, contents and cursor on Yes. Declining, changing the contents or canceling a send releases the reservation. Only a queued combine waits for an acknowledgment.
 
 OP_TradeSkillCombine (above) goes out; the server's empty OP_TradeSkillCombine ends the wait, and the outcome comes as messages and item packets (the result on the cursor). An open world container's slots take items like any other (OP_MoveItem with slot type 4, slots 0..9).
 
@@ -1354,7 +1368,7 @@ replace each list. Find data clears with its zone session. The Zone Guide catalo
 | VetClaimRequest / VetRewardsAvaliable / VetClaimReply | C→Z / Z→C / Z→C | 0x1126 / 0x590e / 0x16d4 | 80 B {`char[68]`, claim id (0xffffffff: the list), u32, action} / {count, × {claim id, available, item count, u8 enabled, × {u32 length, name (not NUL-terminated), item id, charges}}} / 80 B, action 0 claimed, 1 refused |
 | Consume | C→Z | 0x4b70 | 24 B RoF2 Consume_Struct {12 B slot, u32 0xffffffff, u32 1 food / 2 drink, u32 1 (the right click: Handle_OP_ItemVerifyReply; the auto-eat here still sends 0xffffffff, type, 2)}; EQEmu deletes one unannounced and answers OP_Stamina |
 | ItemVerifyRequest | C→Z | 0x189c | 16 B {12 B slot, u32 target spawn id}: a right click on a common item in the possessions, /useitem, the potion belt; IsItemPending + 1 |
-| ItemVerifyReply | Z→C | 0x097b | 20 B {12 B slot, i32 spell (0: the item's click spell; negative: nothing), u32 target}; IsItemPending − 1 (not for slot 0x407) (note 10) |
+| ItemVerifyReply | Z→C | 0x097b | 20 B {12 B slot, i32 spell (0: the item's click spell; negative: nothing), u32 target}; IsItemPending − 1 for a matching request (note 10) |
 | Dye | C→Z / Z→C | 0x23b9 | 36 B: nine tints 0xUURRGGBB (UU 0xff tinted); each changed slot takes a Vial of Prismatic Dye (32557); the server sends the wear changes and an empty OP_Dye |
 | UpdateAura | both | 0x1456 | Z→C 80 B {0 add, type, `char[64]` name, the aura's spawn id, icon}; both 8 B {1 remove, spawn id} (the client asks, the server echoes); Z→C 4 B {2} clears them |
 | GuildBankItemList | Z→C | 0x7850 | while zoning into the guild hall (345): 40 deposit then 200 main entries, each u8 present, then {permission, who for, donator, item id, icon, quantity, u8 can merge, u8 usable, name} |
@@ -1377,7 +1391,7 @@ replace each list. Find data clears with its zone session. The Zone Guide catalo
 | DzExpeditionInfo / DzSetLeaderName / DzExpeditionEndsWarning | Z→C | 0x9119 / 0x3de9 / 0x5189 | every DZ packet starts {u32 client id, u32}: 208 B {assigned, max players, `char[128]` name, `char[64]` leader} / 72 B `char[64]` leader / 12 B minutes left (EQEmu sends its own chat line too) |
 | DzMemberList / DzMemberListStatus / DzMemberListName | Z→C | 0x5ae4 / 0x12f5 / 0x32f0 | {count, count × {name, u8 status: 1 online, 2 offline, 3 in the zone, 4 link dead}} (Status: one member whose status changed; more than 1000 members are refused, a client limit) / 76 B {u32 add, `char[64]` name} |
 | DzExpeditionLockoutTimers | Z→C | 0x205f | {count, count × {expedition, u32 seconds, i32 type (-1 replay), event}} (the answer to DzListTimers too) |
-| DzExpeditionInvite / InviteResponse | Z→C / C→Z | 0x7f4b / 0x1950 | 272 B {`char[64]` inviter, `char[128]` expedition, u8 swapping, `char[64]` swap name, 3, u16 zone, u16 instance} / 80 B {u32, u32, u16 zone, u16 instance, u8 accepted, u8 swapping, `char[64]` swap name, 2} |
+| DzExpeditionInvite / InviteResponse | Z→C / C→Z | 0x7f4b / 0x1950 | 272 B {`char[64]` inviter, `char[128]` expedition, u8 swapping, `char[64]` swap name, 3, u16 zone, u16 instance} / 80 B {u32, u32, u16 zone, u16 instance, u8 accepted, u8 swapping, `char[64]` swap name, 2}. A newer invitation declines the old one and removes its visible or queued question. Zoning discards both the question and the offer. |
 | DzChooseZone / DzChooseZoneReply | Z→C / C→Z | 0x0b7d / 0x4de1 | {count, × {u16 zone, u16 instance, u32 id, u32 type, u32 id, description, leader}} / 52 B {ff.., 0x69, ff.., id, zone, instance, type, id, 24 B} |
 | DzAddPlayer / DzRemovePlayer / DzMakeLeader / DzSwapPlayer / DzQuit / DzListTimers / DzPlayerList | C→Z | 0x4701 / 0x1abc / 0x543d / 0x405b / 0xb2e3 / 0x7b68 / 0x14c6 | 72 B {u32, u32, `char[64]` name}; swap 136 B {.., added, removed}; the last three no body (EQEmu reads none) |
 | KickPlayers | C→Z | 0x6770 | 72 B {`char[64]` requester, zero u32, u8 expedition, u8 shared task, two zero bytes}. The client sends one scope per request after the current leader confirms. Expedition info and task cancellation packets refresh the rosters. |
@@ -1405,7 +1419,7 @@ replace each list. Find data clears with its zone session. The Zone Guide catalo
    - EQEmu echoes the request's command, sends 1 after a donation and 0x2fb at a member's zone-in.
    - The guild window's Tribute Opt Out sends {guild, 0, the selected member} (Send_OP_GuildOptInOut; command and master 0).
    - The tribute benefit window's Opt In / Opt Out sends the opposite of the member's state: a deliberate difference, since the original (CTributeBenefitWnd @0x784f13) always sends 0 and could never opt back in on EQEmu.
-10. ItemVerifyReply: EQEmu sends it first, spell 0, then acts (clicky cast, tome, scroll scribe). The client's cast of the click effect sends no OP_CastSpell (CastSpell send argument 0, @0x4bff60).
+10. ItemVerifyReply: EQEmu sends it first, spell 0, then acts (clicky cast, tome, scroll scribe). Hailstone matches each reply by slot and applies it only to the original placement. The client's cast of the click effect sends no OP_CastSpell (CastSpell send argument 0, @0x4bff60).
 11. GuildBank:
     - Z→C: 0 a slot's update (230 B: slot, area, shown, item id, icon, quantity, permission, merge, usable, `char[64]` name, donator, who for); 9 acknowledgement (12 B); 4 deposit acknowledgement (16 B, failed at +12). Z→C 2 and 4 carry a u16 slot, u16 area at +12 the window selects (EQEmu: its failed flag); on 4 the held item goes.
     - C→Z, each {u32 action, u32 the banker's spawn id, u32}: 2 promote; 3 view (value 1 unless Shift); 6 withdraw, 7 split, 8 merge (24 B: u16 slot, u16 area, u32 item id, u32 value); 4 deposit the cursor item (16 B); 5 permissions (88 B: slot, area, item id, permission, `char[64]` member).
@@ -1500,7 +1514,8 @@ RoF2 has no OP_TraderBuy. Everything goes through OP_Trader (trader mode) and OP
 | TraderShop 26 / 9 | C→Z | 0x31df | 12 B: 26 the search window's first opening after zoning, 9 its welcome button |
 | TraderShop 9 / 24 / 25 | Z→C | 0x31df | 9 welcome {9, 0, traders, items} (6762, 6763, 6764); 24 a trader joins the search list {u16 zone, u16 instance, character id, spawn id, name[64]}; 25 leaves {trader} |
 | TraderBulkSend | Z→C | 0x6a96 | u32 count, {u16 zone, u16 instance, u32 character id, u32 spawn id, name} |
-| BazaarSearch | Z→C | 0x39d6 | u32 0, u16 zone, u32 trader, u32 count, {u32 trader, GUID string, u32 cost, u32 quantity, u32 item id, u32 icon, name, u32 stat}; EQEmu's "done" (Type 12) and delivery cost packets share the opcode with a count ≤ 0 |
+| BazaarSearch | Z→C | 0x39d6 | u32 0, u16 zone, u32 trader, u32 count, {u32 trader, GUID string, u32 cost, u32 quantity, u32 item id, u32 icon, name, u32 stat}; EQEmu's "done" (Type 12) shares the opcode |
+| BazaarSearch delivery | Z→C | 0x39d6 | 14 or 16 B: u32 0, u16 or u32 voucher cost, f32 parcel rate, u32 0. The 14 B form follows EQEmu's packed BazaarDeliveryCost_Struct, the 16 B form the RoF2 layout (see docs/unknowns.md). |
 | TraderDelItem | Z→C | 0x5829 | 29 B: u32, trader, GUID[17], u32: the item leaves the open shop |
 | (Find) | C→Z | 0x0e44 | 4 B {spawn id}: the bazaar search's Find Trader and the barter search's Find, before the find path to that trader or buyer in this zone (no EQEmu opcode) |
 | (Offline mode) | C→Z | 0x53d3 | empty: /offlinemode (and the trader and buyer windows' Offline Mode) for a trader or buyer (a GM, or with the RoF expansion), after the Options/OfflineModeConfirm question 13345 when that is on (no EQEmu opcode) |
@@ -1535,6 +1550,17 @@ RoF2 has no OP_TraderBuy. Everything goes through OP_Trader (trader mode) and OP
 4. BuyerItems 9 / 10 sale record: +0 method, +4 result (0 sold, 1 failed, 3 pending, 4 out of date, 5 buyer full, 6 no item, 7 / 9 Krono, 8 same zone), buyer [64], item [32], seller [64], the line (name, cost, compensation), +0x170, +0x174 the quantity. EQEmu writes its sub action at +0 and its error code at +4, the line's item id as 0xffffff.
 5. BuyerItems 1: read only for the last search with the window open; 6063 at 200 or more, 6064 the count. Lines stop where the data does: a count with nothing behind it makes no empty lines.
 
+#### Bazaar search purchases
+
+- Hailstone keeps the seller, serial, item, unit price and available count with the search that opened the quantity
+  and delivery windows. A new search, closing the search, zoning or a change in advertised delivery charges retires
+  the quote. A cancelled outgoing purchase leaves Buy available. Only a queued purchase waits for its reply.
+- EQEmu's SendBazaarDeliveryCosts supplies the voucher price and the parcel rate. As in its purchase handler the
+  fee is the total price times the rate, rounded once in copper. Hailstone accepts finite rates from 0 to 1
+  (excluding subnormals). A completely zero 14-byte header is also an empty results packet, so it cannot by
+  itself establish free delivery. Without a delivery update the client keeps RoF2's FormatConvertedPrice
+  (10%, rounded by denomination, minimum 1 copper) and HandleSearchResults' voucher field.
+
 #### Bazaar: trader window
 
 - The trader window opens only with the membership feature 0xe and in The Bazaar (zone flag 0x10000000, only zone 151).
@@ -1559,7 +1585,10 @@ Closing it turns buyer mode off and saves them.
 - Out of buyer mode, Create / Modify / Toggle / Remove change the lines locally; in buyer mode they go to the server, whose answers change them.
 - The status text and `btrlog.txt` get 6057..6069, the reports ("You've bought N item from X for <coin> and the following: ..."), "Listing Active Lines:".
 - The barter search's sale needs the RoF expansion bit 0x40000 (7728). It is refused for one's own line, for a line with compensation in another zone, and without the item.
-- The merchant window's Sell waits for the answer to the last sale ("Whoa!", 12063).
+- The merchant window's Sell waits for the answer to the last queued sale ("Whoa!", 12063).
+- Hailstone ties the quantity dialog to the buyer session or search, selected line and complete offer.
+  A change to the price, compensation, remaining quantity or buyer requires a new choice.
+  Both sale paths check Keep and inventory again before sending. A canceled send permits another attempt.
 - Sales and buys give or take the coin locally with sound 0x8a, as EQEmu sends no coin update.
 - Quantities: a sale or compensation item at most 20, a count 0..999, a price 1..1,000,000 per coin button (capped at 1,000,000,000 copper).
 
@@ -1866,6 +1895,11 @@ Placement mode (`game/placement.{h,cpp}`; modes collision, wall, cursor, free, a
 
 A 0x1228 {0} or 0x6213 ends it, and so does a zone change. Escape cancelling it is Hailstone's own.
 
+Hailstone restores a saved layout with successive placements of already placed objects. Each matching 0x626e
+reply supplies its own area codes. The client validates the saved pose using the model bounds before 0x711a.
+It waits for both 0x1228 {0} and the target pose on 0x1045, in either order, before requesting the next object.
+Rejection, cancellation, changed state or a five-second timeout stops the batch. No new opcode is used.
+
 The preview fits a rotated, scaled item box to the support plane. Non-free modes check the surface normal and
 report 0x1d for an unsuitable surface. Collision and free modes use relative mouse movement. The 0x21ea serial
 can bind an active NPC placement to its spawn whether the mark arrived before or after the placement reply.
@@ -2103,6 +2137,10 @@ Fellowship chat uses channel 21 and colour 342.
 - `0x18d3` opens a supported window by u32 type or by a name in the 128-byte field at offset 4 when the type is `0xffffffff`. `0x5bd2` uses the u32 type at offset 4 and action at offset 8 (show 0, hide 1, toggle 2), followed by a NUL-terminated name for type 0. Both routes resolve to a fixed set of stock windows.
 - `0x7a4d` shows eligible polls for the selected u32 ID or all listed polls when it is zero. Its trailing NUL-terminated text can override the title. `0x15e2` supplies the u16-counted poll catalog, `0x39bb` updates a poll's state, and `0x7497` supplies u32-counted eligibility entries of {u32 ID, u8 eligible}. These views list polls and titles.
 - `0x3588` offers PvP activation for 20 seconds. Accepting sends an empty `0x3588` and leaves the status update to the server. `0x1ff4` shows the successful Test Copy simulation notice.
+
+### Hailstone add-on messages
+
+An extension past RoF2 (`src/net/addon_message_packets.h`): OP_HailstoneAddonMessage (**0x143e**) carries a message between a client script and a server add-on (a Hailstorm zone's `addons/<name>`), both directions, with the same layout: `u8` name length (1-32), the add-on's name (letters, digits, `-` and `_`, not starting with `-` or `_`), `u16` payload length (at most 8192), the payload. The packet ends there; a packet whose lengths do not match it is dropped. Scripts use `hailstone.server_message` and `hailstone.on_server_message` (`net`). A stock EQEmu zone does not know the opcode and drops it.
 
 ## 5. Notes
 

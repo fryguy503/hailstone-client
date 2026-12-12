@@ -19,7 +19,7 @@ RUN printf '%s\n' 'Acquire::Retries "10";' 'Acquire::http::Timeout "30";' 'Acqui
         > /etc/apt/apt.conf.d/80retries
 # And when a file's tries run out, the next round fetches it, keeping what came (apt-get-rounds.sh): the installs below
 # use it, the MSVC image's too.
-COPY apt-get-rounds.sh /usr/local/bin/apt-get-rounds
+COPY --chmod=755 apt-get-rounds.sh /usr/local/bin/apt-get-rounds
 # SDL finds Wayland only through pkg-config, needing egl.pc (libegl-dev) as well; without it SDL was built X11-only up
 # to 0.7.0-beta, without a word (cmake/Dependencies.cmake now stops instead). pkg-config is listed rather than left to
 # arrive with another package.

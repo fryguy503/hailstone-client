@@ -325,7 +325,7 @@ struct BuffSlot {
     float modifier = 1.0f;           // bard instrument modifier (EQ_Affect +4)
     std::uint8_t effect_type = 2;    // EQ_Affect +0: 2 buff, 4 inverted
     // EQ_Affect +0x28: the per-slot data (including counters left). An all-zero array without known
-    // counters does not mean the buff has run out; zone-in lists and the profile do not seed this array.
+    // counters does not mean the buff has run out. Only an unambiguous profile total seeds this at zone-in.
     std::array<std::int32_t, 12> slot_data{};
     bool counters_known = false;
     bool empty() const { return spell == kNoSpell || spell == 0; }
@@ -358,6 +358,7 @@ struct Memorizing {
     int book_slot = -1;
     std::uint32_t spell = kNoSpell;
     int ticks_left = kMemorizeTicks;
+    std::uint32_t previous_spell = kNoSpell; // including a requested gem replacement
 };
 
 // A scribe in progress (CSpellBookWnd ScribeBookSlot/SpellId/ScribeTicksLeft):
@@ -367,6 +368,8 @@ struct Scribing {
     std::uint32_t spell = kNoSpell;
     int ticks_left = kMemorizeTicks;
     bool sent = false;
+    std::uint64_t cursor_placement = 0;
+    std::int64_t reply_deadline_ms = 0;
 };
 
 // Somebody else's cast (OP_BeginCast), for the target window.
@@ -386,6 +389,11 @@ struct SpellState {
     std::uint32_t memorize_last_tick = 0;        // 0xf749a8: the last memorise tick (0 after a memorise ends)
     int memorize_sent_gem = -1;                  // the gem of the OP_MemorizeSpell the server has not answered
     std::optional<Scribing> scribing;
+    // Passive mana and item updates can arrive while a scroll is awaiting its own reply.
+    int pending_scribe() const { return scribing && scribing->sent ? 1 : 0; }
+    void answer_other_request() {
+        if (pending > pending_scribe()) --pending;
+    }
     std::uint32_t scribe_last_tick = 0;          // 0xf749ac: the last scribe tick (0 after a scribe is sent)
     std::array<BuffSlot, kBuffSlots> buffs{};
     std::int64_t last_buff_tick_ms = 0;          // the character's 6 s tick timer (spawn +0x24c)
@@ -407,6 +415,11 @@ struct SpellState {
     bool zone_suspends_buffs = false;
 
     SpellState() { book.fill(kNoSpell); }
+    int book_index(std::uint32_t spell) const {
+        for (int i = 0; i < kSpellBookSize; ++i)
+            if (book[static_cast<std::size_t>(i)] == spell) return i;
+        return -1;
+    }
     // CCastSpellWnd::HandleSpellLeftClick's check: now (__EQGetTime) past the gem's timer and the recovery lock.
     bool gem_castable(int gem, std::uint32_t now) const;
     // RefreshSpellGemButtons' readiness (the tint), without the casting and linked-timer parts: now at or past both.

@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -83,13 +84,14 @@ public:
 
     // This frame's instances to the renderer (render::ObjectRenderer::prepare), before the shadows: the doors and
     // objects then cast into the cascades (draw_shadow) and the lights' cubes (renderer(), for
-    // render::plan_point_shadows and draw_point_shadows). draw records the scene pass; without a prepare this frame
-    // it prepares first.
+    // render::plan_point_shadows and draw_point_shadows). The opaque draw prepares if needed.
+    // The translucent draw follows it, sharing its matrices and lighting.
+    bool has_instances() const { return !instances_.empty(); }
     void prepare(const render::FrameInfo& frame);
     void draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade);
     render::ObjectRenderer* renderer() { return renderer_.get(); }
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-              const game::ViewDistance& view);
+              const game::ViewDistance& view, render::ObjectPhase phase);
     void set_brightness(float b);
     // The animated textures' clock (render::ObjectRenderer::set_time), before the shadows and the scene.
     void set_time(double seconds);
@@ -180,7 +182,7 @@ public:
     };
     std::optional<PlacedBounds> placed_bounds(std::uint32_t re, std::uint32_t item) const;
     // The placement ghost's model's local bounds (from its tag), none without a model.
-    std::optional<PlacedBounds> ghost_bounds() const;
+    std::optional<PlacedBounds> ghost_bounds(std::string_view tag = {}) const;
     std::size_t placed_count() const { return placed_.size(); }
 
     std::size_t door_count() const { return doors_.size(); }
@@ -248,9 +250,7 @@ private:
     // Records `p`'s bounds in flora_changes_ when it is drawn with a model.
     void note_flora(const Placed& p);
 
-    render::VkContext& vk_;
     const GameDir& game_;
-    std::filesystem::path shader_dir_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> on_demand_; // actor -> archive, member
     bool on_demand_loaded_ = false;
     std::vector<std::shared_ptr<const assets::PfsArchive>> zone_assets_;

@@ -379,13 +379,14 @@ TEST_CASE("UI packs (gamepad): the AA window lists every tab, filters, shows the
     CHECK(f.drawn_now("Innate Strength") == "yes");
     CHECK(f.drawn_now("Fury of Magic") == "yes");
     CHECK(f.drawn_now("Planes of Power") == "yes");
+    // (sorted by name, as the modern pack's list starts: Fury, Hand, Innate, Mass)
     // the focus selects the row in the game's list: the details show its level and description
-    f.focus("##row");
+    f.focus("##row", 3);
     CHECK(f.run("return aaClicks[#aaClicks]") == "ModernList:0");
     CHECK(f.drawn_now("About0") == "yes");
     CHECK(f.drawn_now("51") == "yes");
     // Fury of Magic: the abilities it needs, one held and one not
-    f.focus("##row", 3);
+    f.focus("##row");
     CHECK(f.run("return aaClicks[#aaClicks]") == "ModernList:2");
     CHECK(f.drawn_now("Requires") == "yes");
     CHECK(f.drawn_now("rank 2") == "yes");
@@ -412,12 +413,59 @@ TEST_CASE("UI packs (gamepad): the AA window lists every tab, filters, shows the
     f.focus("##row", 3); // All, Healing, Spells, Statistics
     f.press_a();
     CHECK(f.drawn_now("Mass Group Buff") == "yes");
-    CHECK(f.drawn_now("Innate Strength") == "no");
+    // (not Innate Strength: Fury of Magic, first by name and so focused, lists it among the abilities it needs)
+    CHECK(f.drawn_now("Hand of Piety") == "no");
     // Show: owned only leaves those with a rank
     f.click("##aaclear");
     f.click("##aaview");
     CHECK(f.drawn_now("Fury of Magic") == "yes");
     CHECK(f.drawn_now("Hand of Piety") == "no");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs (gamepad): the AA window sorts as the modern pack's column heads do (aa.sort)") {
+    GamepadFixture f("ui_gamepad_aa_sort_test");
+    f.run(kAAStub);
+    f.run(R"lua(
+function inOrder(...)
+  local last = 0
+  for _, text in ipairs({ ... }) do
+    local at = 0
+    for i, t in ipairs(drawn) do
+      if t:find(text, 1, true) then at = i break end
+    end
+    if at == 0 or at < last then return 'no' end
+    last = at
+  end
+  return 'yes'
+end
+)lua");
+    f.s->frames(245);
+    auto order = [&](const char* check) {
+        f.run("drawn = {}");
+        f.s->frames(1);
+        return f.run(std::string("return ") + check);
+    };
+    // by name, A to Z, to start with
+    CHECK(order("inOrder('Fury of Magic', 'Hand of Piety', 'Innate Strength', 'Mass Group Buff')") == "yes");
+    CHECK(f.drawn_now("Name, A to Z") == "yes");
+    // Sort steps to Z to A, saved as the modern pack's value
+    f.click("##aasort");
+    CHECK(f.run("return ui.GetSetting('aa.sort') or ''") == "name:desc");
+    CHECK(order("inOrder('Mass Group Buff', 'Innate Strength', 'Hand of Piety', 'Fury of Magic')") == "yes");
+    // a value the modern pack's heads set: the next rank's cost, lowest first, maxed as the dearest
+    f.run("ui.SetSetting('aa.sort', 'cost:asc')");
+    CHECK(order("inOrder('Innate Strength', 'Fury of Magic', 'Hand of Piety', 'Mass Group Buff')") == "yes");
+    CHECK(f.drawn_now("Cost, lowest first") == "yes");
+    // the era, newest first; a tie (Luclin) by name
+    f.run("ui.SetSetting('aa.sort', 'era:desc')");
+    CHECK(order("inOrder('Fury of Magic', 'Hand of Piety', 'Mass Group Buff', 'Innate Strength')") == "yes");
+    // the focus still selects the game's row under the order
+    f.focus("##row");
+    CHECK(f.run("return aaClicks[#aaClicks]") == "ModernList:2");
+    // an unknown value: by name
+    f.run("ui.SetSetting('aa.sort', 'bogus')");
+    CHECK(order("inOrder('Fury of Magic', 'Hand of Piety', 'Innate Strength', 'Mass Group Buff')") == "yes");
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 

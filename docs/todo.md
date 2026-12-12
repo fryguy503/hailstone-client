@@ -13,6 +13,8 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 ### 0.8, freeze the surfaces
 
 - [x] Lua 5.4.7 to 5.5.1: packs and add-on repositories fixed, the break in the changelog (8b43300, in 0.7.2-beta).
+- [x] Check compatibility of the versioned UI names, public `mq` module members and C declarations against the
+  current baseline (docs/ci.md). Keep additions possible.
 - [ ] **Review `hs.*` across both packs and the `mq` module.**
   - Rename or remove what is not wanted for good.
   - Then write the stable set down (`docs/ui-api.md`, `docs/plugins.md`) with the rules for adding to it after 1.0.
@@ -39,7 +41,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 - [ ] **Windows** ("Updates", "Add-ons", "Code health").
   - The updater run (WinHTTP, renaming the running `hailstone.exe`).
-  - The plugins' WebSocket connections run on Windows itself (WinHTTP's WebSocket calls, on by default, tested under Wine only; docs/unknowns.md).
+  - [x] Windows WebSocket and plugin loopback tests, including a ping during a large upload.
   - WebSocket connections through WinHTTP's asynchronous mode (`WINHTTP_FLAG_ASYNC`), so that a close ends the upgrade and a stuck send or receive at once, by the documented means.
   - Add-ons run.
   - The Lua review fixes built with MSVC under Wine.
@@ -51,7 +53,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 
 ### 0.10, live play on stock EQEmu
 
-- [ ] **Write the checklist.**
+- [x] **Write the checklist.** See [Stock client acceptance and soak](stock-acceptance.md).
   - Its own doc, played on the stock PEQ test server, both packs, a physical controller.
   - What a GM character can script goes in `tests/live/*.quest`, run by `tools/live_smoke.sh` (docs/ci.md "Live smoke
     tests"), which the nightly run plays: zoning, items, NPCs, combat and spells so far (spells with
@@ -62,7 +64,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Live smoke scripts for combat and casting: spawn a mob, melee it, loot it; memorize, cast, buff and fade
   (`tests/live/combat.quest`, `spells.quest`; the `melee`, `memorize`, `cast`, `expect-buff`, `fade` and `click-off`
   steps of `tools/quest_probe.h`).
-- [ ] Shadow step (SPA 379): the zone collision `land_spell` needs ("Combat and spells").
+- [ ] Check directional shadow step (SPA 379) on moving platforms and near zone lines in live play ("Combat and spells").
 - [ ] The collision radius, too wide for doorways ("Movement").
 - [ ] Verify leave and follow-up requests in live play ("Adventures").
 - [ ] UCS reconnection and a wrong chat key ("Items and commerce").
@@ -72,13 +74,15 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Placement modes, surface fit, item preview status, and placed NPC preview binding.
 - [x] Item filters, Locate, storage from the cursor, placement from storage, item-specific context actions, and alternate-currency escrow.
 - [x] Neighborhood voting and trophy windows when the server supplies their state.
-- [ ] Saved layouts, bulk restore, and undo.
+- [x] Named housing layouts, restore of matching placed objects and undo through ordinary placement requests.
+- [ ] Verify the original single-request bulk restore and its results with a housing server.
 - [ ] Verify housing interactions live and complete the remaining permission and item-move checks in `docs/unknowns.md`.
 
 ### 0.12, memory and soak
 
 - [ ] Character archives and the base cost ("Memory").
 - [ ] Session-long caches evicting ("Code health"); freed appearances' texture slots are freed already ("Check live").
+- [x] Minute-by-minute client sampling and a report for overlapping sessions (docs/stock-acceptance.md).
 - [ ] An hour in a busy hub with zoning, and several clients on the shared asset cache.
 - [ ] Golden-image tests for a few zones (docs/plan.md section 5).
 - [x] Nightly performance scenes: a Release client's `--bench` in four zones in the viewer and logged in, each night's
@@ -218,13 +222,10 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Cure counters over multiple effect slots of one buff.**
   - A cure spends against that buff's whole local counter pool and caps it at zero, leaving removal to the server's fade.
   - Surplus is not carried to later buffs, as in RoF2. Tests: `tests/cure_counters_test.cpp`.
-- [ ] **Counters at zone-in.**
-  - `OP_BuffCreate` all-buffs lists carry no `slot_data`, so curse counters are lost on zone-in.
-  - `ProfileBuff.counters` is decoded but not mapped to `BuffSlot.slot_data` (docs/unknowns.md "Combat, abilities and spells").
-- [ ] **Shadow step (SPA 379) does nothing live.**
-  - `land_spell` has no zone collision: point_in_world, collide_sphere, collide_line, floor_height and is_valid_teleport are stubbed in src/game/hit_landing.cpp.
-  - The result has no position for the connection to apply.
-  - Needs collision in HitLandingContext, a port of IsValidTeleport and a teleport result applied with a position update.
+- [x] **Single-type counters at zone-in and split cure messages.** Restore the profile total across matching lists and pair the fade with the landing across frames. Tests in `tests/game_connection_buff_test.cpp`.
+- [ ] **Mixed counter types and unpaired cures.** See "Combat, abilities and spells" in docs/unknowns.md.
+- [x] **Directional shadow step (SPA 379).** Zone collision, IsValidTeleport, floor snap and final position update.
+  - Tests in `tests/hit_by_spell_vectors_test.cpp` and `tests/feign_death_spell_test.cpp`. Check moving actors and zone boundaries live (docs/unknowns.md).
 - [x] **Spell Hit Modes: Normal, Abbreviated and Number Only** for direct damage, DoTs, heals and HoTs; full log lines and incoming-chat hooks kept (docs/mechanics.md "Spell hit modes"). Seen live 2026-11-18 with direct damage and heals; DoTs and HoTs not tried.
 - [x] **Personal and guild tribute.**
   - Received bonus items feed local stats/effects; they retire on deactivation, selection changes, opt-out and context changes.
@@ -339,6 +340,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] Confirm the pending item completion owners and the remaining zone report and client verification contracts in [Unknowns](unknowns.md#items-inventory-and-commerce).
 - [ ] Verify instance selection and PvP leaderboard details against a server that produces complete replies.
 - [ ] Investigate the 11 deferred entries in [Future commerce packet investigation](unknowns.md#future-commerce-packet-investigation) using server senders or packet captures. Reproduce merchant recovery and pending item completion end to end before enabling their actions.
+- [ ] **Merchant Recover (buy back) page.** Neither pack shows a buy back list and the stock `MW_Recover_Button` stays disabled (`app/lua_ui_items.cpp`): the client keeps no recover list. Stock EQEmu never offers the page (its `OP_ShopRequest` tabs are buy / sell and, for RoF2, parcels; the Recover bit is never set) and keeps sold items in the merchant's own Buy list instead. Needed before building it: a server that sets the Recover tab, a capture of the list it sends, the row removal (`0x1409`) and the recovery request and reply (`0x6292`) (unknowns.md "Future commerce packet investigation").
+- [x] Keep Destroy, Attune, stack, loot and raid answers tied to what the player saw. Respect No Destroy for a single item and let canceled merchant or trader requests be retried. Tests in `tests/action_confirmation_test.cpp`.
 - [x] **No OP_MoveItem from an inventory or bag slot while casting** (EQEmu kicks for it; docs/mechanics.md "Item moves while casting"). Tests: `tests/bag_windows_test.cpp`.
 - [x] **The original's item moves while casting, read**: RoF2's slot click does nothing, silently, during a cast that is not a bard song (CInvSlot::HandleLButtonUp @0x695670). Hailstone refuses only a pickup, with a line of its own: a deliberate difference (docs/mechanics.md "Item moves while casting").
 - [x] **A window per bag slot (Pack<n>, BankPack<n>, SharedBankPack<n>); a swapped bag closes its window** (docs/dev-ui.md "Pack1..10"). Tests: `tests/bag_windows_test.cpp`, `tests/inventory_bags_key_test.cpp`.
@@ -369,6 +372,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **The service windows' ranges and timers checked against the original** (docs/mechanics.md "Leaving an NPC interaction"). Open: the mercenary liaison's check cadence (docs/unknowns.md) and walking away from each service live.
 - [x] **Trades with players cancel out of range:** beyond the partner's avatar height + 20, on the same 500 ms check as hand-ins; outstanding items and coin return through the server. Checked: CTradeWnd::OnProcessFrame @0x780b50.
 - [x] **Trades with players: answers nobody asked for are cancelled** (EQEmu re-points the trade to whoever answers; docs/mechanics.md "Trade answers nobody asked for"). Mock-server tests only.
+- [x] Keep merchant quantity answers with the selected item and confirm augmented NPC hand-ins against the full offer.
+- [ ] Check the original NPC Give warning text and hidden augment sockets (docs/unknowns.md).
 - [ ] **Trades with players: a click on an empty trade slot** puts the cursor item in that slot, as CInvSlot::HandleLButtonUp @0x695670 does for player trades and NPC hand-ins alike. Hailstone does that for NPC Give slots only; player trades still merge into a matching stack or take the first free slot (docs/protocol/rof2-packets.md, TradeRequestAck).
 - [ ] **Trades with players: the merchant page-handler-2 exception** (docs/mechanics.md "Leaving an NPC interaction"). Live separation checked 2026-11-18: walking or teleporting out of reach cancels, items and coin intact.
 - [x] Partial-stack looting asks the quantity (EQEmu ignores it); Link All; the loot music (entry 5 has no asset).
@@ -380,6 +385,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] The tradeskill window: favourites, request waits, combine checks, trivial colours.
 - [x] **Hailstone's tradeskill window:** each component's carried count (green / red), how many can be made, Combine / Combine N / Combine All with each result put away and a stop when the inventory is full (docs/mechanics.md). Not seen live.
 - [x] Trades: the item request counter in IsOkToTransact; a busy answer cancels the trade.
+- [x] Bazaar purchases keep the chosen listing through both questions and allow a retry after a cancelled send.
+- [ ] Verify the Bazaar delivery reply layout and the quoted parcel fee against a live purchase (docs/unknowns.md).
 - [x] Bazaar purchase: EQEmu's TradeRequestFailed reads as a failure (5cf3f63; mock test only).
 - [x] **Seen live (5ba3a3b and before):** partial-stack corpse loot, Link All and Loot All; a two-client trade with coin and busy refusals; Ctrl bag moves and the bag swap; tradeskill search and favourites; the bandolier's Make Hot Button and Auto Swap; the merchant's Qty and Lvl.
 - [x] **The item display's icon links its item into the active chat window's input** (CItemDisplayWnd::WndNotification, IconButton), both packs; X in the gamepad one. Seen live 2026-11-18.
@@ -425,6 +432,9 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **The world and zone link-death timeout is the original's 180 s of silence** (Params 0x12, UdpConnection +0x15c), not 15 s.
   - 15 s is the keepalive delay (Params 0xe) and /offlinemode's exit window (0x3a98 @0x53ddc3).
   - Login (14.8 s) and chat (44 s) keep the client's limits (docs/unknowns.md). Checked live 2026-10-31.
+- [x] Bound stalled world and zone admission on an active link. Mock tests cover missing replies, slow progress,
+  character selection, add-on consent and server file sync.
+- [ ] Check the original's response to a missing admission reply while keepalives continue (docs/unknowns.md).
 - [x] **Session limits against a hostile or broken server.**
   - Early packets bounded in bytes (4 MiB) as well as count; the delivered-but-unread queue bounded (64 MiB, then the session ends).
   - An ack for a packet not yet sent ignored.
@@ -455,11 +465,15 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] Placement controls, surface fit and preview feedback in all four modes, including placed NPC previews.
 - [x] Housing item list filters, placement, location, storage, item-specific menu actions, and housing item exports.
 - [x] Alternate-currency escrow, neighborhood voting, and trophy windows.
-- [ ] Saved layouts, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
+- [ ] Native bulk layout exchange, remaining client-side permission checks, and live housing validation. See the real estate section in unknowns.md.
 
 ## 2. Looks and sound
 
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
+- [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
+  upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.
+- [ ] Validate texture broker interruption on Windows with multiple clients and GPU validation enabled
+  ([remaining cases](unknowns.md#shared-gpu-textures)).
 - [x] **Grass AO with MSAA on Radeon RX 9070 XT.** Zero-height lawn blades no longer send NaN. A global resolve-write to AO-read barrier (spec-redundant, an unconfirmed driver workaround) is kept. [Qualification limits](unknowns.md#world-rendering).
 - [ ] **Re-test the RX 9070 XT grass AO flicker with the lawn NaN fix alone**; remove the AO memory barrier in `VkContext::begin_overlay` if it stays clear ([unknowns](unknowns.md#world-rendering)).
 - [x] **Shared actor visibility, texture slots, EQG armour and carried lights:** shared actor/nameplate/pick/target visibility, idle texture-slot reclamation and capacity retry, four-weight EQG armor bindings, server-selected carried lights. Live GPU acceptance pending.
@@ -604,11 +618,13 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **The updater:** the signed manifest from the release feed; core, browser and installed plugins downloaded as their own packages, an unchanged one skipped; install at quit with Restart now; rollback of a cut-off install or a version that does not start; the notice in both packs' login screens and the client's own. Run for real on Linux against a local HTTP server (`hailstone_sign try`, packages from `make_update.py`).
 - [x] **The login screen's corner:** this build, whether it is up to date, What's new (this version's part of the shipped CHANGELOG.md) and the GitHub page, in both packs and the client's own. Open: seen with a real update check.
 - [x] **The login screen laid out again** (both packs): characters first, the account form a click away, a top bar (Modern) or pages (Gamepad) for the servers, settings, box set and add-ons, a first-start setup (`login.first_login_done`), and each error's fix beside it (`status.kind`). Unit and UI pack tests, screenshots in the dev client. Open: a live login and box set against the test server with the new screens; a first start from a truly fresh install; the client's own ImGui screen (`ui/dev_screens.cpp`) keeps its old layout.
+- [x] **Gamepad box set tools** (docs/gamepad.md "The gamepad pack's pre-game screens"): tags, Start minimized, Several at once, Copy settings with Undo, export / import through the clipboard and one password for several accounts, through Modern's `hs.LoginDo` calls. UI pack test; not tried live.
 - [x] **Box sets for big boxes** (both packs): named sets per server (`boxsets.ini`), start spacing (a fixed delay, or wait until fewer than N load), grid arranging, background frame rate, relaunch after a crash, retries on connect errors, a launch view (`hs.BoxLaunch`, BoxLaunchWnd), tags, bulk edits, export / import, one password for several accounts, and copying a character's settings to others with Undo (`core/character_copy.h`). Unit, Lua bridge and UI pack tests. Live on the stock PEQ test server: a three-account set with an 8-second delay and the grid (two characters reached the world, a characterless account stopped at character select, `quit` through the command file closed a window). Again live: Copy settings from Hailtest to Hsprobe (files, backup and Hsprobe's layout in the world) and Undo after a restart (Hsprobe's files back byte for byte); Wait until ready with one loading at a time; a window killed with SIGSEGV started again and re-entered the world; `focus` taken; Close all camping every window.
-  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the gamepad pack makes, copies and deletes sets and edits their accounts and options but has no copy settings, tags, import / export or one password for several accounts; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
+  - Open: a live launch of a big set (dozens of windows, Wait until ready under load), the Playing tab's buttons clicked by hand (Focus raising a window on KDE), the grid on two displays; only one launch runs at a time; the ImGui login screen (`ui/dev_screens.cpp`) only plays the picked set.
 - [x] The repository (or a public one for releases) has to be public: GitHub answers 404 to the client for a private one's releases. Public from 0.5.0-beta (AGENTS.md "Git workflow").
 - [x] A release key (`hailstone_sign keygen`, the public half in `update-key.pub`); builds without it have no updates.
-- [ ] The updater on Windows: WinHTTP and the install's renames of the running `hailstone.exe` and its DLLs (compiles; not run).
+- [ ] Complete a Windows update from a real feed with WinHTTP and the browser files.
+  - [x] Run a Windows scratch install over the running executable and loaded DLLs, then test startup and rollback.
 - [ ] Windows: a power cut between moving the running `hailstone.exe` into `previous/` and moving the new one in leaves no program (docs/updater.md "Limits and open points"). Linux and macOS keep the old file until the new one replaces it in one rename (hard link into `previous/`); Windows cannot replace a running program's file, so an order without that moment is still to find (a launcher stub, or a staged name the next start swaps in).
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
@@ -704,7 +720,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Add-ons against the real GitHub: a public repository's release and branch, through GitHub's redirects to its asset hosts (unit tests and an in-memory GitHub only).
 - [ ] Add-ons on Windows (the WinHTTP final-address check compiles; not run) and a plugin add-on on macOS.
 - [x] **Plugins' WebSocket connections** (`ws_*`, docs/plugins.md "WebSocket connections"): the system's libcurl on Linux and macOS, WinHTTP on Windows. Unit tests against an in-process `ws://` server.
-  - Open: the Windows back end (on; `HAILSTONE_WINHTTP_WEBSOCKET=OFF` switches it off) is built with MSVC and clang-cl and its tests run under Wine, but it has not run on Windows itself; a close while connecting waits for WinHTTP's timeouts there (asynchronous mode would end it at once); `wss://` (TLS) is not unit tested; macOS untried (its own libcurl is too old).
+  - The default Windows back end passed the loopback tests. Still open, a close while connecting waits for WinHTTP's timeouts there (asynchronous mode would end it at once); `wss://` (TLS) is not unit tested; macOS untried (its own libcurl is too old).
 - [x] **A `core` package does not write over an add-on's plugin folder:** its files in such a folder are left out of the install (5df5960; docs/addons.md).
 - [x] **Dependencies between add-ons** (`requires` / `wants`): each offered on its own card after the add-on (the index first, else the record's source), an add-on that waits until what it requires runs and stops with it, `mq.addon` and the host's `addon_version`, the rows' notes (docs/addons.md "Dependencies"). Unit tests, test hosts and an in-memory GitHub.
   - Open: a dependency's card from the real add-on index; an add-on with `requires` released and installed from GitHub; a plugin that requires a script, live.
@@ -852,7 +868,8 @@ The lists below name only what is still missing (checked against the registered 
   - The EQ menu row after Inventory, and a button in the inventory window, whose search, Stack / Sort and ... menu moved here.
   - Keep (`game/kept_items.h`, `kept_items.txt` per character) blocks destroying, dropping, trading, giving, selling, parcels, barter sales, bazaar offers, buyer compensation and tribute (docs/mechanics.md "Kept items"). Bulk Keep marks write kept_items.txt once.
   - The gamepad pack's window (`ui/gamepad/inventorymanager.lua`): the same filters, marks and bulk actions with the pad; marks, Stack / Sort and Sell marked in its inventory, bank and merchant.
-  - Open: not checked live (bulk tribute, withdraw and destroy against a real EQEmu especially; the gamepad window with a physical pad); a key binding; the gamepad pack keeps Sell marks in its own settings, not the modern pack's.
+  - Open: not checked live (bulk tribute, withdraw and destroy against a real EQEmu especially; the gamepad window with a physical pad); a key binding.
+  - [x] Sell marks are the client's, as Keep marks are (`sell_items.txt`, `net/sell_items.h`, UI API 1.23), so both packs share them; each pack folds its old `items.<name>.junk` key in once.
 - [x] **The bank as last seen** (`game/bank_snapshot.h`, `bank.dat` per character; docs/mechanics.md "The bank as last seen"). EQEmu's `Inventory:LazyLoadBank` sends the bank only near a banker, so the Advanced Inventory and `/finditem` list the last copy until then, marked stale and out of reach (`hs.BankSeen`). Seen live (playprobe `--bank-file`).
   - Open: a server with the rule off, the real client's window live (docs/unknowns.md); socketed augments are not listed or searched yet.
 - [x] **Modern UI item marks are kept per server and character** (junk, locked slots, bag filters; `ui/modern/lib/itemtools.lua`). `items.` keys are the character's settings (`LuaUi::character_setting`), in `servers/<profile>/.../ui-modern.txt`. Marks from the shared file are read until the character changes them; a layout copy leaves them.
@@ -883,9 +900,9 @@ The lists below name only what is still missing (checked against the registered 
 - [ ] **Ladders, open** (docs/unknowns.md "Ladders on a walk"). Ladders found but not walked in Cabilis East's towers and some canal ladders, Ak'Anon, Lake Rathe, Permafrost and a few in the Guks; climbing a ladder out of the water is slow for a human-sized body; live tries.
 - [ ] Walks across zones (`/travel <zone>`) over the zone lines and zone points.
 - [x] **The map's World view and zone finder** (docs/navigation.md "Zone atlas"; modern pack). Atlas pages zoomed and panned; zones searched by name; another zone's map; routes over the server script's zone links or the zone points learned per server; the exits on the map and "Walk there" through the next zone line. Not tried live.
+- [x] **The World view in the gamepad pack** (docs/gamepad.md "Map"): the atlas pages panned and zoomed with the pad, a cross picking regions and zones, a zone's map and its route, Find a zone on the keys. UI pack test with stand-in atlas pages; not tried live or with a real game folder's atlas.
 - [ ] **Zone atlas, open.**
   - Live against a server with the script and a stock one.
-  - The World view in the gamepad pack (its map has the markers, exits, the route and a zone search by name).
   - The route going on by itself after each zone (with `/travel`).
   - While another zone's map is shown the minimap draws it too (they share the map state).
 - [x] `/stick` (distance, behind, id; the `Stick` TLO), the `LineOfSight` TLO and `Spawn.LineOfSight` (the abilities' own check). Not tried live.
@@ -1083,10 +1100,11 @@ The lists below name only what is still missing (checked against the registered 
   - Sustained play with zoning; Intel hardware.
 - [ ] Shared GPU textures on Linux (a Unix socket passing opaque FDs) and more than 16 clients (docs/research/shared-gpu-memory.md).
 - [x] **Device loss recovery** (docs/research/device-loss.md). A lost GPU device (Windows TDR, Linux GPU recovery) rebuilds the renderer and loads the zone again while the game keeps running; `/debug_gpulost` simulates one.
+  - A reset during a zone load stops further renderer construction. A second reset during recovery retries in safe mode. The stage guards and retry policy have CPU tests. Hardware acceptance of this path remains open.
+- [x] On a GPU that offers `VK_EXT_device_fault`, log its report on a real device loss (docs/research/device-loss.md).
 - [ ] **Device loss recovery, open** (docs/research/device-loss.md "Open").
   - `/debug_gpulost` tried in the client: recovered. Still to do: a real TDR (`dxcap -forcetdr`) and an amdgpu reset, in game, at character select and with a box set.
-  - `VK_EXT_device_fault` read and logged on a loss.
-  - A `DeviceLost` thrown by a renderer's own call (outside `VkContext`) still ends the client.
+  - Driver recovery during loading and repeated resets during a rebuild require hardware verification.
   - Driver restart times per vendor, and whether the external upscaler provider can be started again (its `create` is called once).
 
 - [ ] **The layer order does not hold for `net`, `assets` and `platform`: they include headers from above.**
@@ -1100,7 +1118,9 @@ The lists below name only what is still missing (checked against the registered 
     - move the shared pieces down: the position unpacking, race and appearance tables, zone names and the sine table into `core/` or the layer that reads them, and the packet structs out of `game::` types;
     - or write the real order into docs/plan.md and AGENTS.md: GameConnection above `game`; the tables `assets` reads as a lower part of `game`.
 - [ ] Far shadow cascades are redrawn every frame; reusing them needs per-cascade tracking of moving casters first.
-- [ ] Session-long caches (`ModelArchiveStore` libraries' dress and model caches, `EqgCharacterStore`) never evict.
+- [x] Queue first-seen world race models and sweep unused appearance meshes from the zone and shared caches together.
+- [ ] Measure first-encounter frame times and settled memory in a busy zone with the race model worker and shared look sweep.
+- [ ] Session-long model caches (`ModelArchiveStore` libraries' models, `EqgCharacterStore`) never evict.
 - [ ] `tlo_index` makes a finalized userdata holding a `std::string` and a `Value` for every `.Member` step; it could keep the name as a Lua string.
 - [ ] Other `hs.*` functions still build `std::string` temporaries inside push expressions; move them to `plugin/lua_keep.h` as they are touched.
 - [ ] **The pack's consent window is guarded from its first draw only:** a script drawing before it on that first frame can still add to it once. Pre-register it as guarded.
@@ -1119,6 +1139,7 @@ Voice macros and audio triggers; the commercial-service windows (the marketplace
 
 ## Memory
 
+- [x] Share layered armour's EQG source geometry, report unique geometry bytes and release unused EQG models and parts on zone changes.
 - [x] **A zone's textures and uploads** (docs/graphics.md). A fully opaque power-of-two image's mip chain is built by the GPU (on an sRGB view, in linear light, as the CPU chain); the zone's uploads are staged to the card in pieces. The PR author measured a peak commit about 115 MB lower in the zone viewer; a live session in a small classic zone showed no change. Not measured again since.
 - [ ] **The character archives: the largest single term in the client's memory.**
   - The 135 global character archives cost about 926 MB (the log's `zone load: start: 345 MB`, then `zone load: start: 1271 MB` after them).

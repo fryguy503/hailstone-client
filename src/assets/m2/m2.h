@@ -275,7 +275,7 @@ struct M2Skin {
     struct Section {
         std::uint16_t id = 0;         // geoset id: kind * 100 + variant (0: always shown)
         std::uint32_t first_vertex = 0, vertex_count = 0;
-        // Into M2Skin::indices. The file keeps the starts' high 16 bits apart (its "level"); these are whole.
+        // Into M2Skin::indices. The file keeps the index start's high 16 bits apart (its "level"); this is whole.
         std::uint32_t first_index = 0, index_count = 0;
     };
     struct Batch {

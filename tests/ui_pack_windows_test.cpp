@@ -392,7 +392,9 @@ TEST_CASE("UI packs: Modern's maps leave their own marks out of vanilla maps") {
             return n;
         };
         constexpr ImU32 kMarker = IM_COL32(255, 107, 107, 0), kLine = IM_COL32(0, 255, 0, 0);
-        s.frames(3);
+        s.frames(1);
+        core::file_writer().read([] {}).get();
+        s.frames(2);
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         REQUIRE(s.api.shown("MapViewWnd"));
         CHECK(count(kMarker) > 0);
@@ -452,7 +454,9 @@ TEST_CASE("UI packs: Modern selects saved map labels for editing, moving and rem
     )lua") == LUA_OK);
     s.api.show("MapToolbarWnd", true);
     REQUIRE(s.api.shown("MapToolbarWnd"));
-    s.frames(3);
+    s.frames(1);
+    core::file_writer().read([] {}).get();
+    s.frames(2);
 
     REQUIRE(luaL_dostring(L, "return table.unpack(assert(mapRect))") == LUA_OK);
     const float x0 = static_cast<float>(lua_tonumber(L, -4)), y0 = static_cast<float>(lua_tonumber(L, -3));

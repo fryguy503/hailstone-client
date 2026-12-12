@@ -11,6 +11,11 @@
 
 namespace hailstone::render {
 
+VkResult make_pipeline(VkDevice device, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info,
+                       VkPipeline* out, const char* family);
+VkResult make_pipeline(VkDevice device, VkPipelineCache cache, const VkComputePipelineCreateInfo& info,
+                       VkPipeline* out, const char* family);
+
 // Back-face culling of EQ geometry. The original culls counter-clockwise
 // triangles (D3DCULL_CCW, set at device init by 0x100916d0 and again by
 // CRender::DrawRenderEffectBuckets @0x1008b470); WLD triangles are clockwise
@@ -31,12 +36,25 @@ inline constexpr bool screenshot_format_supported(VkFormat f) {
 }
 
 // The GPU device was lost (VK_ERROR_DEVICE_LOST: a GPU reset, a driver crash or update). VkContext catches it where
-// its own calls can return it and starts recovery (docs/research/device-loss.md); elsewhere it ends the client as any
-// other failure does.
+// its own calls can return it. Renderer construction also reports a loss through build_for_device.
 class DeviceLost : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+// vkCreatePipelineCache may leave arbitrary output on failure, even with no initial data.
+template <class Create>
+VkResult create_optional_cache(VkPipelineCache& cache, VkPipelineCacheCreateInfo info, Create create) {
+    VkPipelineCache candidate{};
+    auto result = create(&info, &candidate);
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST && info.initialDataSize) {
+        info.initialDataSize = 0;
+        info.pInitialData = nullptr;
+        result = create(&info, &candidate);
+    }
+    cache = result == VK_SUCCESS ? candidate : VK_NULL_HANDLE;
+    return result;
+}
 
 inline void vk_check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return;

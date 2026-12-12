@@ -10,6 +10,7 @@
 
 #include "core/byte_io.h"
 #include "mock_server/profile_builder.h"
+#include "net/addon_message_packets.h"
 #include "net/door_packets.h"
 #include "net/market_packets.h"
 #include "net/movement_packets.h"
@@ -196,6 +197,46 @@ TEST_CASE("OP_HailstoneHandshake: magic, the server's protocol, the oldest clien
     bad = p;
     bad.opcode = 0x1433;
     CHECK_FALSE(decode_server_hello(bad));
+}
+
+TEST_CASE("OP_HailstoneAddonMessage: the add-on's name, the payload, both bounded") {
+    const std::string payload("a\0b", 3);
+    auto p = encode(AddonMessage{.addon = "smoke_core", .payload = payload});
+    REQUIRE(p);
+    CHECK(p->opcode == 0x143e);
+    REQUIRE(p->data.size() == 1 + 10 + 2 + 3);
+    CHECK(std::to_integer<int>(p->data[0]) == 10);
+    CHECK(std::to_integer<int>(p->data[11]) == 3);
+    CHECK(std::to_integer<int>(p->data[12]) == 0);
+    auto d = decode_addon_message(*p);
+    REQUIRE(d);
+    CHECK(d->addon == "smoke_core");
+    CHECK(d->payload == payload);
+    // The largest payload; one byte more is refused both ways.
+    auto big = encode(AddonMessage{.addon = "a", .payload = std::string(kAddonPayloadMax, 'x')});
+    REQUIRE(big);
+    CHECK(decode_addon_message(*big)->payload.size() == kAddonPayloadMax);
+    CHECK_FALSE(encode(AddonMessage{.addon = "a", .payload = std::string(kAddonPayloadMax + 1, 'x')}));
+    // Names: 1-32 of letters, digits, '-' and '_', not starting with a symbol.
+    CHECK_FALSE(encode(AddonMessage{.addon = "", .payload = ""}));
+    CHECK_FALSE(encode(AddonMessage{.addon = "_x", .payload = ""}));
+    CHECK_FALSE(encode(AddonMessage{.addon = "a b", .payload = ""}));
+    CHECK_FALSE(encode(AddonMessage{.addon = std::string(33, 'a'), .payload = ""}));
+    CHECK(encode(AddonMessage{.addon = std::string(32, 'a'), .payload = ""}));
+    // A length that does not match the packet, either way, is refused.
+    AppPacket bad = *p;
+    bad.data.push_back(std::byte{0});
+    CHECK_FALSE(decode_addon_message(bad));
+    bad = *p;
+    bad.data.pop_back();
+    CHECK_FALSE(decode_addon_message(bad));
+    bad = *p;
+    bad.data[1] = std::byte{'-'};
+    CHECK_FALSE(decode_addon_message(bad)); // bad name
+    bad = *p;
+    bad.opcode = 0x143f;
+    CHECK_FALSE(decode_addon_message(bad));
+    CHECK_FALSE(decode_addon_message(AppPacket(kOpHailstoneAddonMessage)));
 }
 
 TEST_CASE("OP_SendLoginInfo: a key that does not fit keeps the field's last NUL") {

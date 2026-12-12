@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -27,6 +28,7 @@
 #include <vector>
 
 #include "audio/pcm.h"
+#include "audio/zone_emitters.h"
 #include "core/game_dir.h"
 
 namespace hailstone::assets {
@@ -46,6 +48,9 @@ public:
     bool exists(const std::string& name);
     // The archive index is built (on the worker, first): exists() and read() no longer wait for it.
     bool index_ready() const;
+    // One zone request at a time, after indexing and before bulk preloads. An empty job cancels a queued load.
+    using ZoneJob = std::packaged_task<ZoneAudio(SoundLibrary&)>;
+    void queue_zone(ZoneJob job);
     // The file's bytes (synchronous).
     std::optional<std::vector<std::byte>> read(const std::string& name);
     // The decoded sound if it is ready; otherwise queues the decode and returns nullptr.
@@ -99,6 +104,7 @@ private:
     std::condition_variable cv_;
     bool index_ready_ = false;
     bool stop_ = false;
+    ZoneJob zone_job_;
     std::deque<std::string> queue_, preload_queue_; // wanted now; preload(), behind the music files
     std::unordered_set<std::string> queued_, failed_; // queued_: in either queue or decoding
     struct Cached {

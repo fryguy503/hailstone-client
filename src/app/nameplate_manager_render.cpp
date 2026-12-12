@@ -45,6 +45,7 @@ std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
 
     const auto started = Clock::now();
     const auto count = frame.candidates.size();
+    const bool through_walls = settings.boolean("through_walls");
     const bool has_target = std::any_of(frame.candidates.begin(), frame.candidates.end(),
                                        [](const auto& candidate) { return candidate.context.target; });
     drawing_.begin(font_revision);
@@ -126,7 +127,7 @@ std::optional<std::vector<game::NameplateCanvasModel>> Renderer::build(
             model.bounds = plate->bounds;
             model.offset_y = static_cast<float>(item.offset_y);
             model.clickable = plate->clickable;
-            model.through_walls = plate->through_walls;
+            model.through_walls = through_walls || plate->through_walls;
         }
         // Check each model here so one extreme layout can fall back to a stock caption on its own.
         if (game::valid_canvas_model(model)) result.push_back(std::move(model));

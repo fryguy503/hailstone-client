@@ -237,7 +237,7 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
     };
     s.host.submit_chat = [&](const std::string& line) { actions.emplace_back(plugin::caller_name(), line); };
     s.lua.set_entry_scripts({"options.lua", "chat_window_manager.lua"});
-    s.lua.set_setting("test.page.ChatWindowManagerWindow", "Chat-wide settings");
+    REQUIRE(s.lua.set_setting("options.section", "General"));
     s.frames(2);
     auto* L = s.lua.state();
     const auto run = [&](const char* code) {
@@ -250,12 +250,11 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
           local x0, y0, x1, y1 = ui.GetItemRect()
           targets[id] = {(x0 + x1) / 2, (y0 + y1) / 2}
         end
-        local tab, checkbox, button = ui.BeginTabItem, ui.Checkbox, ui.Button
+        local text, checkbox, button = ui.Text, ui.Checkbox, ui.Button
         local wrapped, input = ui.TextWrapped, ui.InputTextWithHint
-        ui.BeginTabItem = function(label, ...)
-          local opened = tab(label, ...)
-          if opened then visited[label] = true end
-          return opened
+        ui.Text = function(label, ...)
+          if label == 'Gameplay' or label == 'Chat & Social' then visited[label] = true end
+          return text(label, ...)
         end
         ui.Checkbox = function(label, ...)
           local value, changed = checkbox(label, ...)
@@ -267,7 +266,8 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
         end
         ui.Button = function(label, ...)
           local clicked = button(label, ...)
-          if label == 'Open tell settings' or label == 'Add filter' or label == 'Remove' then capture(label) end
+          if label == 'Chat Window Manager → Chat-wide settings' or label == 'Open tell settings'
+              or label == 'Add filter' or label == 'Remove' then capture(label) end
           return clicked
         end
         ui.TextWrapped = function(text, ...)
@@ -282,16 +282,16 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
     )lua");
     s.api.show("OptionsWindow", true);
     s.frames(3);
-    run("assert(visited.General and not targets['##use_tell_windows'])");
+    run("assert(visited.Gameplay and not targets['##use_tell_windows'])");
     run("hs.UI.windows.SetTabPage('OptionsWindow', 'OPTW_OptionsSubwindows', 4)");
     s.frames(3);
-    run("assert(visited.Chat and not targets['Hide chat lines by text##textfilters'])");
+    run(R"lua(assert(visited["Chat & Social"] and not targets["Hide chat lines by text##textfilters"]))lua");
 
-    s.api.show("OptionsWindow", false);
-    s.api.show("ChatWindowManagerWindow", true);
-    s.frames(3);
-    run("local _, state = hs.UI.chat.ManagerState(); assert(not state.tells)");
     const auto click = [&](const char* name) { click_captured_control(s, name); };
+    click("Chat Window Manager → Chat-wide settings");
+    REQUIRE(s.api.shown("ChatWindowManagerWindow"));
+    CHECK_FALSE(s.api.shown("OptionsWindow"));
+    run("local _, state = hs.UI.chat.ManagerState(); assert(not state.tells)");
     click("Use Tell Windows");
     run("local _, state = hs.UI.chat.ManagerState(); assert(state.tells)");
     REQUIRE(bridge.set_contribution({"chat-addon", "tells", "OptionsWindow", "setting:use_tell_windows",

@@ -2474,12 +2474,63 @@ std::string ChatLine::group_label() const {
     return std::format("{} {} [{}]", group_expanded ? '-' : '+', text, group_messages.size());
 }
 
+void ChatLines::clear() {
+    tabs_.clear();
+    log_.clear();
+    pending_ = 0;
+}
+
+void ChatLines::append(ChatLine line, std::size_t limit) {
+    if (!limit) return clear();
+    log_.push_back(std::move(line));
+    if (!pending_) next_ = std::prev(end());
+    ++pending_;
+    // The native chat can also run without a Lua reader. Bound the unassigned tail independently.
+    while (pending_ > limit) {
+        next_ = log_.erase(next_);
+        --pending_;
+    }
+}
+
+void ChatLines::prepend(std::deque<ChatLine>& old) {
+    log_.insert(begin(), std::make_move_iterator(old.begin()), std::make_move_iterator(old.end()));
+    reindex();
+}
+
+void ChatLines::reindex() {
+    tabs_.clear();
+    pending_ = size();
+    next_ = begin();
+}
+
+void ChatLines::commit(std::size_t tab_limit) {
+    const auto serial = next_->window;
+    auto& rows = tabs_[serial];
+    rows.push_back({next_, rows.empty() ? 0 : rows.back().raw_end()});
+    ++next_;
+    --pending_;
+    if (rows.size() > tab_limit) drop_oldest(serial);
+}
+
+void ChatLines::drop_oldest(std::uint32_t serial) {
+    auto it = tabs_.find(serial);
+    if (it == tabs_.end()) return;
+    log_.erase(it->second.front().line);
+    it->second.pop_front();
+    if (it->second.empty()) tabs_.erase(it);
+}
+
+const ChatLines::Tab& ChatLines::tab(std::uint32_t serial) const {
+    static const Tab empty_tab;
+    const auto it = tabs_.find(serial);
+    return it == tabs_.end() ? empty_tab : it->second;
+}
+
 void ChatView::add(ChatChannel channel, std::string text, std::uint32_t rgb, std::uint32_t color, std::string peer,
                    bool from_code, int route, ChatPresentation presentation) {
-    lines.push_back({channel, std::move(text), rgb, color, std::move(peer), 0, false,
-                     static_cast<std::int64_t>(std::time(nullptr)), ++revision, {}, false, from_code, route,
-                     std::move(presentation)});
-    while (lines.size() > max_lines) lines.pop_front();
+    lines.append({channel, std::move(text), rgb, color, std::move(peer), 0, false,
+                  static_cast<std::int64_t>(std::time(nullptr)), ++revision, {}, false, from_code, route,
+                  std::move(presentation)}, max_lines);
     scroll_to_bottom = true;
     // A line the client writes here itself (not through the connection's chat: GameConnection::enqueue_chat): the
     // chat windows a cached HUD keeps draw it on the next refresh.

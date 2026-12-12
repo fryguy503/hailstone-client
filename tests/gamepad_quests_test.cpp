@@ -196,6 +196,60 @@ end
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 
+TEST_CASE("Gamepad quests: the journal marks each tracked task's row, read again only on a new revision") {
+    PadPack p;
+    p.run(kForcedAndDrawn);
+    p.run(kTasks);
+    p.run(R"lua(
+selectedTask = 7
+local shown, info, row = hs.WindowShown, hs.ListInfo, hs.ListRow
+journalRows = { { "", "Rats in the Cellar", "Unlimited" }, { "", "Speedy Courier", "0:02:05" } }
+hs.WindowShown = function(w) if w == "TaskWnd" then return true end return shown(w) end
+hs.ListInfo = function(w, c)
+  if w == "TaskWnd" and c == "TASK_TaskList" then return #journalRows, 0, 0 end
+  if w == "TaskWnd" then return 0, 0, -1 end
+  return info(w, c)
+end
+hs.ListRow = function(w, c, r)
+  if w == "TaskWnd" and c == "TASK_TaskList" then return journalRows[r + 1] end
+  if w == "TaskWnd" then return nil end
+  return row(w, c, r)
+end
+)lua");
+    p.frames(4);
+    REQUIRE(ImGui::FindWindowByName("Quest Journal") != nullptr);
+    p.run("drawn = {}");
+    p.frames(1);
+    CHECK(p.run("return tostring(drawn['Tracked'] == nil)") == "true"); // nothing tracked
+    // the other row (not the selected one) by its title's task id
+    p.run("ui.SetSetting('tasks.tracked.9', '1')");
+    p.run("drawn = {}");
+    p.frames(1);
+    CHECK(p.run("return tostring(drawn['Tracked'] == true)") == "true");
+    // the list is read once a revision, not each frame
+    const std::string reads = p.run("return tostring(tasksRead)");
+    p.frames(5);
+    CHECK(p.run("return tostring(tasksRead)") == reads);
+    // the selected row by the selection's id
+    p.run("ui.SetSetting('tasks.tracked.9', '0') ui.SetSetting('tasks.tracked.7', '1')");
+    p.run("drawn = {}");
+    p.frames(1);
+    CHECK(p.run("return tostring(drawn['Tracked'] == true)") == "true");
+    p.run("ui.SetSetting('tasks.tracked.7', '0')");
+    // two tasks with one title: their rows are not told apart, so neither unselected row is marked
+    p.run(R"lua(
+taskList[3] = { id = 11, type = 0, title = "Speedy Courier", duration = 0, left = 0, done = 0, total = 0, objectives = {} }
+journalRows[3] = { "", "Speedy Courier", "Unlimited" }
+taskRevision = 4
+ui.SetSetting('tasks.tracked.9', '1')
+)lua");
+    p.frames(2);
+    p.run("drawn = {}");
+    p.frames(1);
+    CHECK(p.run("return tostring(drawn['Tracked'] == nil)") == "true");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
 TEST_CASE("Gamepad quests: Objectives HUD shows tracked achievements even with no tracked quests") {
     PadPack p;
     p.run(kForcedAndDrawn);

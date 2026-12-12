@@ -8,8 +8,11 @@
 #include <string>
 
 #include "mock_server/harness.h"
+#include "mq_test_world.h"
 #include "net/door_packets.h"
+#include "net/social_packets.h"
 #include "net/trade_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -79,4 +82,79 @@ TEST_CASE("mock server: a transformation mold's combine asks first; yes sends, n
     CHECK(conn.combine_container(26));
     CHECK_FALSE(conn.confirmation().has_value());
     REQUIRE(rig.until([&] { return combines(server) == 2; }));
+}
+
+TEST_CASE("mock server: mold questions recheck the contents and only queued combines wait for an answer") {
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    for (int t = 0; t < 4; ++t)
+        if (auto n = c.cursor_coins()[static_cast<std::size_t>(t)]) c.move_coin(kCoinCursor, kCoinInventory, t, t, n);
+    auto& inv = GameConnectionTestAccess::inventory(c);
+    const auto bag = ItemSlot::possessions(25);
+    const auto part = ItemSlot::possessions(25, 0);
+    const auto cursor = ItemSlot::possessions(kSlotCursor);
+    REQUIRE(inv.put(bag, bag_with_one(17000, 0x38, 25)));
+    REQUIRE(inv.put(ItemSlot::possessions(26), bag_with_one(17100, 10, 26)));
+    REQUIRE(c.combine_container(25));
+    REQUIRE(c.confirmation());
+    CHECK(c.combine_pending());
+    c.receive_zone_packet_for_test(AppPacket(to_wire(Op::TradeSkillCombine))); // no request was sent yet
+    CHECK(c.combine_pending());
+    SUBCASE("a different mold") {
+        REQUIRE(inv.put(bag, bag_with_one(18000, 0x38, 25)));
+    }
+    SUBCASE("a different ingredient") {
+        REQUIRE(inv.put(part, make_item(18001, "Other", 25)));
+    }
+    SUBCASE("identical ingredient moved out and back") {
+        REQUIRE(inv.swap(part, cursor));
+        REQUIRE(inv.swap(part, cursor));
+    }
+    SUBCASE("ingredient changed in place") {
+        ++inv.at(part)->charges;
+    }
+    SUBCASE("cursor filled") {
+        REQUIRE(inv.put(cursor, make_item(19000, "Held", kSlotCursor)));
+    }
+    SUBCASE("contents changed during the outgoing hook") {
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out,
+                        to_wire(Op::TradeSkillCombine), [&](AppPacket&) {
+                            inv.put(part, make_item(18001, "Other", 25));
+                            return plugin::Flow::Continue;
+                        });
+    }
+    SUBCASE("canceled mold") {
+        bool first = true;
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out,
+                        to_wire(Op::TradeSkillCombine), [first](AppPacket&) mutable {
+                            if (!first) return plugin::Flow::Continue;
+                            first = false;
+                            return plugin::Flow::Drop;
+                        });
+    }
+    c.answer_confirmation(true);
+    CHECK_FALSE(c.combine_pending());
+    inv.take(cursor);
+
+    int attempts = 0;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out,
+                    to_wire(Op::TradeSkillCombine), [&](AppPacket&) {
+                        return ++attempts == 1 ? plugin::Flow::Drop : plugin::Flow::Continue;
+                    });
+    CHECK_FALSE(c.combine_container(26));
+    CHECK_FALSE(c.combine_pending());
+    REQUIRE(c.combine_container(26));
+    CHECK(c.combine_pending());
+    CHECK(attempts == 2);
+    c.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) == 1; }));
+    REQUIRE(combines(rig.server) == 1);
+    TradeSkillCombine expected;
+    expected.container_slot = ItemSlot::possessions(26);
+    for (const auto& packet : rig.server.zone_log)
+        if (from_wire(packet.opcode) == Op::TradeSkillCombine) CHECK(packet.data == encode(expected).data);
 }

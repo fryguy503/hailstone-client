@@ -14,7 +14,7 @@ namespace hailstone::app {
 namespace {
 
 constexpr std::string_view kUsage = "usage: /debug_m2_creature_change <creaturedisplay> [scale] [skin1=<file>] "
-                                    "[skin2=<file>] [skin3=<file>], /debug_m2_creature_change off, sounds, "
+                                    "[skin2=<file>] [skin3=<file>] [held=<factor>], /debug_m2_creature_change off, sounds, "
                                     "sound <kind> [eq], or nothing for the race's block";
 
 std::vector<std::string_view> words_of(std::string_view s) {
@@ -90,6 +90,7 @@ std::vector<std::string> race_block_lines(std::uint32_t race, std::uint8_t textu
     if (texture != 0xff)
         out.push_back(std::format("# or texture{} = {}, for EQ body texture {} alone", texture, model.look, texture));
     if (model.look_scale != 1.0f) out.push_back(std::format("scale = {:g}", model.look_scale));
+    if (model.look_held_scale != 1.0f) out.push_back(std::format("held_scale = {:g}", model.look_held_scale));
     for (std::size_t i = 0; i < model.look_skins.size(); ++i)
         if (!model.look_skins[i].empty()) out.push_back(std::format("skin{} = {}", i + 1, model.look_skins[i]));
     if (model.grips != assets::HandGrips{})
@@ -141,6 +142,14 @@ std::optional<CreatureChange> parse_creature_change(std::string_view args, std::
         const std::string_view w = words[i];
         if (w.size() > 6 && w.starts_with("skin") && w[4] >= '1' && w[4] <= '3' && w[5] == '=') {
             c.skins[static_cast<std::size_t>(w[4] - '1')] = std::string(w.substr(6));
+            continue;
+        }
+        if (w.size() > 5 && is(w.substr(0, 5), "held=")) {
+            const std::string_view v = w.substr(5);
+            const auto [hend, hec] = float_from_chars(v.data(), v.data() + v.size(), c.held_scale);
+            if (hec != std::errc{} || hend != v.data() + v.size() || !std::isfinite(c.held_scale) ||
+                c.held_scale <= 0.0f)
+                return fail("held= is a number above 0");
             continue;
         }
         if (i != 1) return fail(std::string(kUsage));

@@ -38,6 +38,7 @@
 #include "game/spells.h"
 #include "game/zone_names.h"
 #include "mq/lua_script.h"
+#include "net/addon_message_packets.h"
 #include "net/game_connection.h"
 #include "net/social_packets.h"
 #include "plugin/lua_keep.h"
@@ -916,6 +917,65 @@ int l_send_packet(lua_State* L) {
     return 0;
 }
 
+// ---------------------------------------------------------------- server add-ons
+
+// hailstone.server_message(addon, payload): sends payload (at most 8192 bytes) to the zone's add-on `addon`
+// (net/addon_message_packets.h); true when it went out. A stock EQEmu zone drops it.
+int l_server_message(lua_State* L) {
+    need_cap(L, plugin::kCapNet, "hailstone.server_message");
+    std::size_t name_len = 0, n = 0;
+    const char* name = luaL_checklstring(L, 1, &name_len);
+    const char* data = luaL_optlstring(L, 2, "", &n);
+    if (!net::addon_message_name_ok(std::string_view(name, name_len)))
+        return luaL_error(L, "hailstone.server_message: '%s' is not an add-on's name", name);
+    if (n > net::kAddonPayloadMax)
+        return luaL_error(L, "hailstone.server_message: a message is at most %d bytes", static_cast<int>(net::kAddonPayloadMax));
+    Script& s = Script::of(L);
+    bool sent = false;
+    if (s.host->env.send) {
+        auto p = net::encode(net::AddonMessage{std::string(name, name_len), std::string(data, n)});
+        if (p) {
+            s.host->env.send(plugin::Stream::Zone, *p);
+            sent = true;
+        }
+    }
+    lua_pushboolean(L, sent);
+    return 1;
+}
+
+// hailstone.on_server_message(addon, fn): fn(payload, addon) for each message the zone's add-on `addon` sends this
+// client. The registration counts as a packet hook and stays until the script ends.
+int l_on_server_message(lua_State* L) {
+    need_cap(L, plugin::kCapNet, "hailstone.on_server_message");
+    std::size_t name_len = 0;
+    const char* name = luaL_checklstring(L, 1, &name_len);
+    if (!net::addon_message_name_ok(std::string_view(name, name_len)))
+        return luaL_error(L, "hailstone.on_server_message: '%s' is not an add-on's name", name);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    Script& s = Script::of(L);
+    if (!s.host->env.hooks) return 0;
+    if (s.packet_hooks >= kMaxPacketHooks)
+        return luaL_error(L, "hailstone.on_server_message: a script has at most %d packet hooks", static_cast<int>(kMaxPacketHooks));
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    ++s.packet_hooks;
+    Script* sp = &s;
+    s.host->env.hooks->on_packet(s.owner, plugin::Stream::Zone, plugin::Direction::In, net::kOpHailstoneAddonMessage,
+                                 [sp, ref, addon = std::string(name, name_len)](net::AppPacket& p) {
+                                     if (!usable(*sp) || !(sp->caps & plugin::kCapNet)) return plugin::Flow::Continue;
+                                     const auto m = net::decode_addon_message(p);
+                                     if (!m || m->addon != addon) return plugin::Flow::Continue;
+                                     lua_State* l = sp->L;
+                                     lua_rawgeti(l, LUA_REGISTRYINDEX, ref);
+                                     lua_pushlstring(l, m->payload.data(), m->payload.size());
+                                     lua_pushlstring(l, m->addon.data(), m->addon.size());
+                                     call_script(*sp, 2, 0);
+                                     return plugin::Flow::Continue;
+                                 });
+    s.registered = true;
+    return 0;
+}
+
 // ---------------------------------------------------------------- ui
 
 // A Lua social cannot add to the client's UI: what it adds would call into its state by a name it does not own (its
@@ -970,12 +1030,14 @@ int l_ui_function(lua_State* L) {
 
 // The option l_option read, given to the UI; false when the script has UiBridge::kMaxOptions others. A function of
 // its own so that the Option (strings, std::function) is gone before l_option can raise.
-bool add_option(Script& s, const char* name, const char* label, int min, int max, int get, int set) {
+bool add_option(Script& s, const char* name, const char* label, std::string_view section, int min, int max,
+                int get, int set) {
     plugin::UiBridge::Option o;
     o.plugin = s.name;
     o.kind = plugin::UiBridge::Kind::Script;
     o.name = name;
     o.label = label;
+    o.section = section;
     o.min = min;
     o.max = max;
     Script* sp = &s;
@@ -996,7 +1058,7 @@ bool add_option(Script& s, const char* name, const char* label, int min, int max
     return s.host->env.ui->add_option(std::move(o));
 }
 
-// hailstone.option{name =, label =, min = 0, max = 1, get = function() return v end, set = function(v) end}
+// hailstone.option{name =, label =, section =, min = 0, max = 1, get = function() return v end, set = function(v) end}
 int l_option(lua_State* L) {
     need_cap(L, plugin::kCapUi, "hailstone.option");
     no_social(L, "hailstone.option");
@@ -1009,6 +1071,18 @@ int l_option(lua_State* L) {
     const char* name = luaL_checkstring(L, -1);
     lua_getfield(L, 1, "label");
     const char* label = lua_isstring(L, -1) ? lua_tostring(L, -1) : name;
+    lua_pushliteral(L, "section");
+    lua_rawget(L, 1); // Optional metadata must not trigger older option tables' __index.
+    std::string_view section;
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TSTRING);
+        std::size_t size = 0;
+        const char* title = lua_tolstring(L, -1, &size);
+        section = {title, size};
+        if (!plugin::UiBridge::valid_option_section(section))
+            return luaL_error(L, "hailstone.option: section must be empty or a nonblank UTF-8 label of at most %d bytes without controls",
+                              static_cast<int>(plugin::UiBridge::kMaxOptionSectionBytes));
+    }
     lua_getfield(L, 1, "min");
     const int min = static_cast<int>(luaL_optinteger(L, -1, 0));
     lua_getfield(L, 1, "max");
@@ -1019,9 +1093,9 @@ int l_option(lua_State* L) {
     luaL_checktype(L, -1, LUA_TFUNCTION);
     const int set = luaL_ref(L, LUA_REGISTRYINDEX);
     const int get = luaL_ref(L, LUA_REGISTRYINDEX);
-    const bool added = add_option(s, name, label, min, max, get, set);
+    const bool added = add_option(s, name, label, section, min, max, get, set);
     if (!added) {
-        lua_pop(L, 4); // name, label, min, max: the strings are copied
+        lua_pop(L, 5); // name, label, section, min, max: the strings are copied
         luaL_unref(L, LUA_REGISTRYINDEX, get);
         luaL_unref(L, LUA_REGISTRYINDEX, set);
         return luaL_error(L, "hailstone.option: a script has at most %d options",
@@ -1035,7 +1109,7 @@ int l_option(lua_State* L) {
         auto [it, fresh] = s.option_refs.try_emplace(name, get, set);
         if (!fresh) old = std::exchange(it->second, std::pair<int, int>{get, set});
     });
-    lua_pop(L, 4); // name, label, min, max
+    lua_pop(L, 5); // name, label, section, min, max
     if (old.first != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, old.first);
     if (old.second != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, old.second);
     return 0;
@@ -1772,6 +1846,8 @@ void register_hailstone(lua_State* L) {
              {"set_vitals", l_set_vitals},
              {"on_packet", l_on_packet},
              {"send_packet", l_send_packet},
+             {"server_message", l_server_message},
+             {"on_server_message", l_on_server_message},
              {"ui_function", l_ui_function},
              {"option", l_option},
              {"menu", l_menu},

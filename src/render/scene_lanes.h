@@ -36,6 +36,11 @@ public:
         target_of_.push_back(target);
         return index;
     }
+    // Only consecutive draws with identical ownership and inheritance may share one secondary.
+    bool continues(std::size_t job) const {
+        return job > 0 && job < jobs() && lane_of_[job] == lane_of_[job - 1] &&
+               target_of_[job] == target_of_[job - 1];
+    }
     std::size_t jobs() const { return lane_of_.size(); }
     std::size_t lanes() const { return lanes_.size(); }
     std::size_t lane_of(std::size_t job) const { return lane_of_[job]; }

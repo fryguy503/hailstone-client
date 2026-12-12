@@ -16,7 +16,8 @@
 #include "game/sine_table.h"
 #include "render/culling.h"
 #include "render/scene_lighting.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -70,10 +71,6 @@ bool scatters_light(std::string_view texture) {
         return std::tolower(static_cast<unsigned char>(a)) == static_cast<unsigned char>(b);
     });
     return it != texture.end();
-}
-
-VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
-    return create_shader_module(device, path);
 }
 
 } // namespace
@@ -176,7 +173,9 @@ ParticleHaze haze_at(const SceneLighting& l, const glm::vec3& p) {
 }
 
 ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir, bool scene)
-    : vk_(vk), scene_(scene), game_(game) {
+    : ParticleRenderer(vk, game) {
+    scene_ = scene;
+    vk_.check_device("ParticleRenderer construction");
     VkDevice d = vk_.device();
     max_textures_ = std::min(kMaxTextures, vk_.caps().max_sampled_images);
     {
@@ -186,6 +185,7 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
         textures_.push_back(upload.texture(white));
         upload.submit();
+        vk_.check_device("ParticleRenderer upload");
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -193,7 +193,7 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
     si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.maxLod = VK_LOD_CLAMP_NONE;
-    vk_check(vkCreateSampler(d, &si, nullptr, &sampler_), "vkCreateSampler");
+    check_created(vkCreateSampler(d, &si, nullptr, &sampler_), sampler_, "vkCreateSampler");
 
     VkDescriptorSetLayoutBinding binding{};
     binding.binding = 0;
@@ -209,7 +209,7 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
     li.flags = vk_.texture_array_layout_flags();
     li.bindingCount = 1;
     li.pBindings = &binding;
-    vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), "vkCreateDescriptorSetLayout (particles)");
+    check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), set_layout_, "vkCreateDescriptorSetLayout (particles)");
     constexpr auto kSets = static_cast<std::uint32_t>(VkContext::kFramesInFlight);
     VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, max_textures_ * kSets};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -217,7 +217,7 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
     pi.maxSets = kSets;
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &size;
-    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), "vkCreateDescriptorPool (particles)");
+    check_created(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), pool_, "vkCreateDescriptorPool (particles)");
     std::array<VkDescriptorSetLayout, VkContext::kFramesInFlight> layouts;
     layouts.fill(set_layout_);
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -234,13 +234,15 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
         aci.usage = VMA_MEMORY_USAGE_AUTO;
         aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo out{};
-        vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &aci, &vertices_[i].buffer, &vertices_[i].allocation, &out),
-                 "create particle vertex buffer");
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &aci, &vertices_[i].buffer, &vertices_[i].allocation, &out),
+                      vertices_[i].buffer, "create particle vertex buffer");
         vertices_[i].size = bi.size;
         mapped_[i] = out.pMappedData;
     }
     create_pipelines(shader_dir);
 }
+
+ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game) : vk_(vk), game_(game) {}
 
 ParticleRenderer::~ParticleRenderer() {
     if (loader_) loader_->stop();
@@ -255,6 +257,26 @@ ParticleRenderer::~ParticleRenderer() {
     if (sampler_) vkDestroySampler(d, sampler_, nullptr);
     for (auto& t : textures_) t.destroy(d, vk_.allocator());
     for (auto& b : vertices_) b.destroy(vk_.allocator());
+}
+
+void ParticleRenderer::set_texture_reader(TextureReader reader, bool any_thread) {
+    // The same filename (including a cached miss) may resolve differently in the next zone. LatestJobs
+    // cancels by ticket, so even work already running cannot supply a result to the replacement reader.
+    if (loader_)
+        for (const auto& name : loading_) loader_->cancel(name);
+    loading_.clear();
+    slots_.clear();
+    colors_.clear();
+    if (textures_.size() > 1) {
+        std::vector<Texture> old(textures_.begin() + 1, textures_.end());
+        vk_.retire([d = vk_.device(), allocator = vk_.allocator(), old = std::move(old)]() mutable {
+            for (auto& texture : old) texture.destroy(d, allocator);
+        });
+        textures_.resize(1); // permanent white texture
+        ++version_;
+    }
+    reader_ = std::move(reader);
+    reader_any_thread_ = any_thread;
 }
 
 const std::string& ParticleRenderer::lowered(std::string_view name) const {
@@ -624,8 +646,9 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     }
     if (batches.empty()) return;
     // Only what was written this frame (the buffer holds kMaxVertices); a no-op on coherent memory.
-    vmaFlushAllocation(vk_.allocator(), vertices_[slot].allocation, 0,
-                       static_cast<VkDeviceSize>(count) * sizeof(GpuVertex));
+    vk_check(vmaFlushAllocation(vk_.allocator(), vertices_[slot].allocation, 0,
+                                static_cast<VkDeviceSize>(count) * sizeof(GpuVertex)),
+             "flush particle vertices");
     VkCommandBuffer cmd = frame.cmd;
     VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vertices_[slot].buffer, &offset);
@@ -654,9 +677,9 @@ void ParticleRenderer::create_pipelines(const std::filesystem::path& shader_dir)
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
-    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (particles)");
-    VkShaderModule vs = load_shader(d, shader_dir / "particle.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / "particle.frag.spv");
+    check_created(vkCreatePipelineLayout(d, &li, nullptr, &layout_), layout_, "vkCreatePipelineLayout (particles)");
+    PipelineShader vs(d, shader_dir / "particle.vert.spv");
+    PipelineShader fs(d, scene_shader(vk_, shader_dir, "particle.frag.spv", scene_));
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
@@ -725,12 +748,9 @@ void ParticleRenderer::create_pipelines(const std::filesystem::path& shader_dir)
         info.pColorBlendState = &cb;
         info.pDynamicState = &ds;
         info.layout = layout_;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr,
-                                           modern ? &modern_pipeline_ : &pipelines_[variant]),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, modern ? &modern_pipeline_ : &pipelines_[variant], "particle"),
                  "vkCreateGraphicsPipelines (particles)");
     }
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 } // namespace hailstone::render

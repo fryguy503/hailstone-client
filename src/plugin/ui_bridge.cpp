@@ -149,7 +149,37 @@ std::optional<UiValue> UiBridge::call(std::string_view plugin, std::string_view 
 
 bool UiBridge::has_plugin(std::string_view plugin) const { return !resolve(plugin).empty(); }
 
+bool UiBridge::valid_option_section(std::string_view section) {
+    if (section.empty()) return true;
+    if (!display_text(section, kMaxOptionSectionBytes)) return false;
+    while (!section.empty()) {
+        const auto lead = static_cast<unsigned char>(section.front());
+        section.remove_prefix(1);
+        if (lead < 0x80) continue;
+        if (lead < 0xC2 || lead > 0xF4) return false;
+        const std::size_t continuation = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        if (section.size() < continuation) return false;
+        std::uint32_t codepoint = lead & (0x7Fu >> (continuation + 1));
+        for (const char raw_byte : section.substr(0, continuation)) {
+            const auto byte = static_cast<unsigned char>(raw_byte);
+            if ((byte & 0xC0) != 0x80) return false;
+            codepoint = (codepoint << 6) | (byte & 0x3F);
+        }
+        // Reject C1 controls, non-shortest encodings, surrogates and values outside Unicode.
+        if (codepoint < 0xA0 || (continuation == 2 && codepoint < 0x800) ||
+            (continuation == 3 && codepoint < 0x10000) || (codepoint >= 0xD800 && codepoint <= 0xDFFF) ||
+            codepoint > 0x10FFFF) return false;
+        section.remove_prefix(continuation);
+    }
+    return true;
+}
+
+std::optional<std::string_view> UiBridge::option_section_from_sdk(const char* section) {
+    return sdk_string(section, kMaxOptionSectionBytes);
+}
+
 bool UiBridge::add_option(Option o) {
+    if (!valid_option_section(o.section)) return false;
     for (Option& old : options_)
         if (old.kind == o.kind && iequal(old.plugin, o.plugin) && old.name == o.name) {
             old = std::move(o);

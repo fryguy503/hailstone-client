@@ -44,8 +44,8 @@ std::optional<Db2Layout> parse_dbd(std::string_view text, std::uint32_t layout_h
 // manifest.json's DB2 file number for `table` (its "tableName" and "db2FileDataID"), or nullopt.
 std::optional<std::uint32_t> db2_manifest_file_id(std::string_view manifest, std::string_view table);
 
-// The shipped definitions: m2/db2/dbdef/ beside the binary (or, for the tools in a build folder, beside the client's
-// dev tree, hailstone/m2/db2/dbdef/); empty when neither is there.
+// The shipped definitions: m2/db2/dbdef/ beside the binary, or above it (the m2 tools in the client's tools/ folder),
+// or, for a tool in a build folder beside the client's dev tree, hailstone/m2/db2/dbdef/; empty when none is there.
 std::filesystem::path shipped_db2_definitions();
 
 // A DB2 table with its layout: its columns by name.

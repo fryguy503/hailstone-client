@@ -32,16 +32,20 @@ layout(location = 1) out vec3 v_world;
 layout(location = 2) out float v_light;
 layout(location = 3) out float v_fog;
 layout(location = 4) out vec3 v_normal; // world space (the modern lighting, actor.frag)
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 5) out vec4 v_now;    // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 6) out vec4 v_then;   // and the last frame's
+#endif
 layout(location = 7) out vec2 v_uv2;
 layout(location = 8) out vec4 v_tangent; // world space (lighting.glsl tangent_frame)
 
+#ifdef HAILSTONE_SCENE_MOTION
 #define MOTION_SET 1
 #include "motion.glsl"
 
 // The last frame's bones sit kPrevBones after this frame's (render/actor_renderer.h kMaxBones).
 const uint kPrevBones = 65536u;
+#endif
 
 // A bone, its index held inside the buffer: the device has no robustBufferAccess, so a model whose bone index ran past
 // its palette (the loaders check them) would read past the buffer's end, which some drivers fault on.
@@ -73,10 +77,12 @@ void main() {
     // One bone (WLD, weights 1,0,0,0) or up to four (EQG).
     mat4 bone = skin(pc.bone_offset);
     vec4 world = bone * vec4(in_position, 1.0);
+#ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0)
         motion_clips(world.xyz, (skin(pc.bone_offset + kPrevBones) * vec4(in_position, 1.0)).xyz, v_now, v_then);
     else
         v_now = v_then = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
     vec3 n = mat3(bone) * in_normal;
     float len = length(n);
     n = len > 1e-6 ? n / len : vec3(0.0, 0.0, 1.0);

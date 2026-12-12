@@ -322,6 +322,10 @@ NMSC_EXPORT void InitializePlugin(void) {
     AddCommand("/extnext", ext_next, 0);
     nmsc->add_ui_function(nmsc->host, "info", ui_info, 0);
     nmsc->add_option(nmsc->host, "mode", "Mode", 0, 3, get_mode, set_mode, 0);
+    if (HAILSTONE_HOST_HAS(nmsc, add_option_in_section)) {
+        nmsc->add_option_in_section(nmsc->host, "Display", "scale", "Scale", 0, 5, get_mode, set_mode, 0);
+        nmsc->add_option_in_section(nmsc->host, "Invalid\nsection", "scale", "Invalid", 0, 5, get_mode, set_mode, 0);
+    }
     nmsc->add_menu(nmsc->host, "Ext Window", "/exton");
 }
 

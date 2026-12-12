@@ -183,6 +183,43 @@ end)
     CHECK(h.canvas.empty());
 }
 
+TEST_CASE("Lua plugin: Options sections are metadata and invalid labels preserve the old option") {
+    Host h;
+    h.write("options/init.lua", R"lua(
+local hs = require('hailstone')
+local value = 1
+local function get() return value end
+local function set(v) value = v end
+hs.option(setmetatable({name='legacy', get=get, set=set}, {
+  __index=function(_, key)
+    assert(key ~= 'section', 'optional metadata unexpectedly used __index')
+  end,
+}))
+hs.option{name='sort', section='Display', min=0, max=3, get=get, set=set}
+hs.option{name='sort', section='Group \195\169', min=0, max=3, get=get, set=set}
+for _, invalid in ipairs{7, '   ', 'line\nfeed', 'zero\0byte', string.char(0x80), string.rep('a', 129)} do
+    local ok = pcall(hs.option, {name='sort', section=invalid, get=get, set=set})
+    assert(not ok)
+end
+hs.option{name='default', section='', get=get, set=set}
+hs.option{name='limit', section=string.rep('b', 128), get=get, set=set}
+)lua");
+    REQUIRE(h.scripts->run("options", {}));
+    h.scripts->pulse();
+    REQUIRE(h.bridge.options().size() == 4);
+    CHECK(h.bridge.options()[0].section.empty());
+    auto* sort = h.bridge.find_option("script:options", "sort");
+    REQUIRE(sort);
+    CHECK(sort->section == "Group \xC3\xA9");
+    CHECK(sort->max == 3);
+    sort->set(2);
+    CHECK(sort->get() == 2);
+    CHECK(h.bridge.options()[2].section.empty());
+    CHECK(h.bridge.options()[3].section.size() == plugin::UiBridge::kMaxOptionSectionBytes);
+    CHECK(h.scripts->stop("options"));
+    CHECK(h.bridge.options().empty());
+}
+
 TEST_CASE("Lua plugin: a canvas registration rejects each missing required capability") {
     constexpr std::uint32_t required = plugin::kCapRead | plugin::kCapUi | plugin::kCapExtend;
     for (const auto missing : std::array<std::uint32_t,3>{plugin::kCapRead,plugin::kCapUi,plugin::kCapExtend}) {

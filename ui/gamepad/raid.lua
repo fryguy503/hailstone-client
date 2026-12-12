@@ -15,6 +15,8 @@ local E = dofile("lib/extensions.lua")
 local C = T.C
 
 local RW = "RaidWindow"
+local INVITE_EXPED = { "RAID_InviteExpedButton", "Invite Expedition", "Expedition members to raid" }
+local INVITE_TASK = { "RAID_InviteTaskButton", "Invite Task", "Shared task members to raid" }
 local listState = {}
 local wasShown = false
 local state = {} -- the question (W.confirm)
@@ -22,7 +24,7 @@ local kb = K.new()
 local side = {} -- W.toSide
 local pickFocused, pickAt = nil, 0
 local picking = nil -- the member "Move to a group" picks a group for (a 12-button picker over the window)
-local kbNote = nil -- the member the keyboard types a note for (nil: the message of the day)
+local kbNote = nil -- the member and original note while the keyboard is open
 local kbSearch = false -- the keyboard types the member search
 local search = "" -- the member search: the members whose name holds it (any case)
 local found, foundFrom, foundFor = {}, nil, nil -- the members it finds, kept while the list and the search are
@@ -121,6 +123,23 @@ local function selectMember(name, button)
   return false
 end
 
+-- The note list follows join order, independent of the two member lists.
+-- Resolve it again on submit even if its row count hasn't changed.
+local function saveNote(edit, text)
+  if not shown("UpdateMOTDButton") then return end
+  for i = 0, (API.windows.ListInfo(RW, "RAID_NoteList") or 0) - 1 do
+    local row = API.windows.ListRow(RW, "RAID_NoteList", i)
+    if row and row[2] == edit.name then
+      if (row[3] or "") ~= edit.note then return end
+      if API.windows.ListClick(RW, "RAID_NoteList", i, "left") and enabled("NoteEdit") then
+        API.windows.SetText(RW, "NoteEdit", text)
+        if enabled("NoteUpdateButton") then API.windows.ClickChild(RW, "NoteUpdateButton", "left") end
+      end
+      return
+    end
+  end
+end
+
 local function targetName()
   local _, name, raw = API.character.Gauge(6)
   if raw == -1 or not name or name == "" then return nil end
@@ -173,6 +192,9 @@ ui.window("Raid", function()
   local count = API.windows.Text(RW, "RAID_PlayerCountLabel") or "0"
   local avg = API.windows.Text(RW, "RAID_LevelAverageLabel") or "0"
   local inRaid = #all > 0
+  if kb.open and kbNote and (not inRaid or not shown("UpdateMOTDButton")) then
+    kb.open, kbNote = false, nil
+  end
   local contextMenus = API.menus.Contexts() ~= false
   local hints = { { "a", "Select" }, { "b", (state.confirm or picking or E.HasReview()) and "Cancel" or "Close" } }
   if contextMenus and inRaid and not state.confirm and not picking then table.insert(hints, 2, { "y", "Member actions" }) end
@@ -221,10 +243,8 @@ ui.window("Raid", function()
       if inRaid and shown("RAID_UnlockButton") then top[#top + 1] = { "RAID_UnlockButton", "Unlock", "Allow invitations" } end
       if inRaid then top[#top + 1] = { "RAID_OptionsButton", "Loot options", "Loot type, looters", false, nil, true } end
       if inRaid then top[#top + 1] = { "##motd", "Set MOTD", "Message of the day" } end
-      if inRaid then
-        top[#top + 1] = { "RAID_InviteExpedButton", "Invite Expedition", "Expedition members to raid" }
-        top[#top + 1] = { "RAID_InviteTaskButton", "Invite Task", "Shared task members to raid" }
-      end
+      if shown(INVITE_EXPED[1]) then top[#top + 1] = INVITE_EXPED end
+      if shown(INVITE_TASK[1]) then top[#top + 1] = INVITE_TASK end
       local cols = 5
       local topRows = math.max(1, math.ceil(#top / cols))
       local bw = (cw - (cols - 1) * T.px(10)) / cols
@@ -264,21 +284,14 @@ ui.window("Raid", function()
           search = (kb.text:gsub("^%s+", ""):gsub("%s+$", ""))
           listState.offset, listState.focusNext = 0, 1
         elseif r == "ok" and kbNote then
-          -- the member's note row selected, its text in the note input, then Update
-          for _, m in ipairs(list) do
-            if m.name == kbNote and m.noteRow then
-              API.windows.ListClick(RW, "RAID_NoteList", m.noteRow, "left")
-              API.windows.SetText(RW, "NoteEdit", kb.text)
-              API.windows.ClickChild(RW, "NoteUpdateButton", "left")
-            end
-          end
+          saveNote(kbNote, kb.text)
         elseif r == "ok" then
           API.windows.SetText(RW, "MOTDInput", kb.text)
           API.windows.ClickChild(RW, "UpdateMOTDButton", "left")
         end
       elseif not inRaid then
         E.Reset()
-        T.draw(x0, ly + T.px(10), "You are not in a raid. Target a player and Invite to start one.", C.dim)
+        T.draw(x0, ly + T.px(10), "Invite a target, your expedition or your shared task to start a raid.", C.dim)
         ui.Dummy(1, 1)
       else
         if W.pressed("x") then
@@ -345,8 +358,14 @@ ui.window("Raid", function()
           { "##note", "Set note", m and m.note ~= "" and m.note or "Seen by the whole raid",
             m ~= nil and m.noteRow ~= nil and shown("UpdateMOTDButton"),
             function()
-              kbNote, kbSearch = who, false
-              K.open(kb, "Note for " .. who, m.note, 63)
+              local row = API.windows.ListRow(RW, m.list, m.row)
+              local note = API.windows.ListRow(RW, "RAID_NoteList", m.noteRow)
+              if row and row[2] == who and note and note[2] == who then
+                kbNote, kbSearch = { name = who, note = note[3] or "" }, false
+                K.open(kb, "Note for " .. who, kbNote.note, 63)
+              else
+                membersAt = nil
+              end
             end },
         }
         if not contextMenus then

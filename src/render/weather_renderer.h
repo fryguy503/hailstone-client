@@ -47,6 +47,11 @@ struct WeatherLook {
     float puddles = 0.0f; // 0..1: the water standing in the ground's low spots (90 s of rain to fill, 4 minutes to dry)
     float strike_age = 10.0f; // seconds since the last lightning strike
 
+    // Puddles can outlast wet ground by two minutes under a clearing sky.
+    bool needs_cover(float falling) const {
+        return falling > 0.0f || wet > 0.0f || snow > 0.0f || puddles > 0.0f;
+    }
+
     static constexpr float kOvercastIn = 36.0f;  // seconds to about 95 %
     static constexpr float kOvercastOut = 75.0f;
     static constexpr float kFallEase = 18.0f;
@@ -119,6 +124,8 @@ public:
 private:
     std::uint32_t texture_slot(const std::string& file) const;
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    explicit WeatherRenderer(VkContext& vk);
     VkContext& vk_;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;

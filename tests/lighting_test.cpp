@@ -27,6 +27,7 @@
 #include "render/ambient_probe.h"
 #include "render/actor_surface.h"
 #include "render/atmosphere.h"
+#include "render/object_renderer.h"
 #include "render/particle_renderer.h"
 #include "render/scene_lighting.h"
 #include "render/vk_context.h"
@@ -34,6 +35,15 @@
 #include "render/zone_surface.h"
 
 using namespace hailstone;
+
+TEST_CASE("Object colour passes split depth writers from glass and glows without drawing a part twice") {
+    using render::ObjectPhase;
+    for (int pass = 0; pass < 3; ++pass) {
+        CHECK(render::object_pass_in_phase(pass, ObjectPhase::All));
+        CHECK(render::object_pass_in_phase(pass, ObjectPhase::Opaque) == (pass == 0));
+        CHECK(render::object_pass_in_phase(pass, ObjectPhase::Translucent) == (pass != 0));
+    }
+}
 
 TEST_CASE("actor packed surface channels require a loaded map and retain authored gloss and glow") {
     assets::EffectParams effect;
@@ -46,6 +56,25 @@ TEST_CASE("actor packed surface channels require a loaded map and retain authore
                              render::kActorSurfaceSpecular));
     effect.packed_normal = effect.glow = false;
     CHECK(render::actor_surface(effect, 7, 0).slots.z == 0);
+}
+
+TEST_CASE("Classic lighting releases shadow budgets and restores the player's Modern choices") {
+    render::SceneOptions saved;
+    saved.light_shadows = 5;
+    saved.shadow_size = 1024;
+    saved.modern_lighting = false;
+    const auto classic = render::lighting_budgets(saved);
+    CHECK(classic.light_shadows == 0);
+    CHECK(classic.shadow_size == 0);
+    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false});
+    saved.modern_lighting = true;
+    const auto modern = render::lighting_budgets(saved);
+    CHECK(modern.light_shadows == 5);
+    CHECK(modern.shadow_size == 1024);
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true});
+    saved.ambient_occlusion = false;
+    saved.bloom = 0.0f;
+    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false});
 }
 
 TEST_CASE("actor armor surfaces: defaults keep the old path; optional maps and material highlights stay distinct") {
@@ -73,6 +102,30 @@ TEST_CASE("actor armor surfaces: defaults keep the old path; optional maps and m
     CHECK(missing.slots.z == render::kActorSurfaceSpecular);
     effect.reflective = false;
     CHECK(render::actor_surface(effect, 7, 11).slots.z == render::kActorSurfaceSpecular);
+}
+
+namespace actor_uv_test {
+using glm::dot;
+using glm::vec2;
+using glm::vec3;
+using render::ActorSurface;
+#include "../shaders/actor_surface.glsl"
+} // namespace actor_uv_test
+
+TEST_CASE("actor cutouts: the shadow takes the animated colour coordinates and the waterfall's alpha track") {
+    using namespace actor_uv_test;
+    ActorSurface surface;
+    const vec2 uv(0.25f, 0.5f);
+    CHECK(actor_alpha_uv(surface, uv, 2.0f) == uv);
+    surface.slots.z = render::kActorSurfaceAnimated;
+    const glm::mat3 transform({0, 1, 0}, {-1, 0, 0}, {1, 0, 1});
+    render::set_actor_surface_look(surface, glm::vec4(0.5f), transform);
+    CHECK(actor_color_uv(surface, uv, 2.0f) == vec2(0.5f, 0.25f));
+    CHECK(actor_alpha_uv(surface, uv, 2.0f) == actor_color_uv(surface, uv, 2.0f));
+    surface.slots.z = render::kActorSurfaceWaterFall;
+    surface.slide = {0.25f, 0.0f, 0.0f, -0.125f};
+    CHECK(actor_color_uv(surface, uv, 2.0f) == vec2(0.75f, 0.5f));
+    CHECK(actor_alpha_uv(surface, uv, 2.0f) == vec2(0.25f, 0.25f));
 }
 
 TEST_CASE("actor armor surfaces: malformed scalars and a full frame cannot produce invalid shader indexes") {
@@ -1081,9 +1134,12 @@ TEST_CASE("weather look: rain soaks, then puddles fill and dry slower; the rings
     CHECK(look.rain == 0.0f);
     CHECK(look.wet == 0.0f);      // the ground dried
     CHECK(look.puddles > 0.3f);   // the puddles not yet
+    CHECK(look.needs_cover(0.0f));
     run(120.0);
     CHECK(look.puddles == 0.0f);
 
+    CHECK_FALSE(look.needs_cover(0.0f));
+    CHECK(look.needs_cover(0.1f));
     render::SceneLighting l;
     look.snow = 0.25f;
     look.flash = 0.5f;

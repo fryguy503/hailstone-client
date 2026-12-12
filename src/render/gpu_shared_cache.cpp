@@ -28,8 +28,7 @@ void check(VkResult result, const char* operation) {
 }
 
 VkImageUsageFlags shared_usage() {
-    // Transfer source on every shared image, so a client that loses the broker can copy its imports into private
-    // images (GpuSharedCache::localize); mip generation blits from it too.
+    // Both sides use the same flags, including transfer source for mip generation.
     return VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 }
 
@@ -175,7 +174,7 @@ bool gpu_cache_unique_model(VkInstance instance, const std::string& model) {
     return matches == 1;
 }
 
-// The texture's Vulkan objects: an import (image, dedicated imported memory) or, after localize(), a private image.
+// The imported image and its dedicated allocation stay alive through the frame fence.
 struct GpuSharedTexture::Storage {
     VkDevice device = VK_NULL_HANDLE;
     // By value: a texture may outlive the cache that made it.
@@ -185,21 +184,17 @@ struct GpuSharedTexture::Storage {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE; // imported
     VkImageView view = VK_NULL_HANDLE;
-    VmaAllocator allocator = VK_NULL_HANDLE; // private, after localize()
-    VmaAllocation allocation = VK_NULL_HANDLE;
     // Tells the broker this client no longer uses it, while the import is alive and the link connected.
     std::function<void()> retire;
 
     bool imported() const { return memory != VK_NULL_HANDLE; }
     void destroy_objects() noexcept {
         if (view) destroy_view(device, view, nullptr);
-        if (allocation) vmaDestroyImage(allocator, image, allocation);
-        else if (image) destroy_image(device, image, nullptr);
+        if (image) destroy_image(device, image, nullptr);
         if (memory) free_memory(device, memory, nullptr);
         view = VK_NULL_HANDLE;
         image = VK_NULL_HANDLE;
         memory = VK_NULL_HANDLE;
-        allocation = VK_NULL_HANDLE;
     }
     ~Storage() {
         const bool was_imported = imported();
@@ -220,8 +215,6 @@ struct GpuSharedCache::Impl {
     mutable std::mutex mutex;
     mutable std::map<Sha256Digest, std::weak_ptr<GpuSharedTexture>> textures;
     Stats counters;
-    std::uint64_t generation = 0;
-    bool localize_failed = false;
 };
 
 bool GpuSharedCache::requested() {
@@ -267,11 +260,6 @@ void GpuSharedCache::keep_alive() { impl_->link->keep_alive(); }
 GpuSharedCache::Stats GpuSharedCache::stats() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->counters;
-}
-
-std::uint64_t GpuSharedCache::generation() const {
-    std::lock_guard lock(impl_->mutex);
-    return impl_->generation;
 }
 
 std::shared_ptr<GpuSharedTexture> GpuSharedCache::texture(const assets::Image& image, bool generate_mips) {
@@ -368,16 +356,6 @@ GpuSharedCache::Snapshot GpuSharedCache::snapshot() const {
     return textures;
 }
 
-bool GpuSharedCache::needs_localize() const {
-    if (impl_->link->connected()) return false;
-    std::lock_guard lock(impl_->mutex);
-    if (impl_->localize_failed) return false;
-    return std::any_of(impl_->textures.begin(), impl_->textures.end(), [](const auto& entry) {
-        auto texture = entry.second.lock();
-        return texture && texture->imported();
-    });
-}
-
 GpuSharedCache::FrameLease GpuSharedCache::acquire_frame() {
     const auto serial = impl_->link->acquire();
     if (!serial) return {};
@@ -416,150 +394,6 @@ void GpuSharedCache::record_acquire(VkCommandBuffer command, const Snapshot& tex
 
 void GpuSharedCache::record_release(VkCommandBuffer command, const Snapshot& textures) const {
     ownership_barriers(impl_->api, command, textures, impl_->queue_family, false);
-}
-
-std::size_t GpuSharedCache::localize(VkQueue queue, VmaAllocator allocator) {
-    std::lock_guard lock(impl_->mutex);
-    struct Move {
-        std::shared_ptr<GpuSharedTexture> texture;
-        VkImage image = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
-    };
-    std::vector<Move> moves;
-    for (const auto& entry : impl_->textures)
-        if (auto texture = entry.second.lock(); texture && texture->imported()) moves.push_back({std::move(texture)});
-    if (moves.empty()) return 0;
-
-    const VolkDeviceTable& api = impl_->api;
-    const VkDevice device = impl_->device;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    try {
-        for (auto& m : moves) {
-            VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-            info.imageType = VK_IMAGE_TYPE_2D;
-            info.format = m.texture->format;
-            info.extent = {m.texture->width, m.texture->height, 1};
-            info.mipLevels = m.texture->mip_levels;
-            info.arrayLayers = 1;
-            info.samples = VK_SAMPLE_COUNT_1_BIT;
-            info.tiling = VK_IMAGE_TILING_OPTIMAL;
-            info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            VmaAllocationCreateInfo ai{};
-            ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-            if (vmaCreateImage(allocator, &info, &ai, &m.image, &m.allocation, nullptr) != VK_SUCCESS) {
-                m.image = VK_NULL_HANDLE; // this one keeps its import
-                m.allocation = VK_NULL_HANDLE;
-            }
-        }
-        VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        pool_info.queueFamilyIndex = impl_->queue_family;
-        check(api.vkCreateCommandPool(device, &pool_info, nullptr, &pool), "create localisation command pool");
-        VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocation.commandPool = pool;
-        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocation.commandBufferCount = 1;
-        VkCommandBuffer command = VK_NULL_HANDLE;
-        check(api.vkAllocateCommandBuffers(device, &allocation, &command), "allocate localisation commands");
-        VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        check(api.vkCreateFence(device, &fence_info, nullptr, &fence), "create localisation fence");
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        check(api.vkBeginCommandBuffer(command, &begin), "begin localisation commands");
-
-        // Each import comes from the external owner as every frame's acquire takes it, then is read once.
-        std::vector<VkImageMemoryBarrier2> acquire, before, after;
-        for (const auto& m : moves) {
-            if (!m.image) continue;
-            const auto& t = *m.texture;
-            acquire.push_back(image_barrier2(t.image, t.mip_levels, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
-                                             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT,
-                                             VK_QUEUE_FAMILY_EXTERNAL, impl_->queue_family));
-            before.push_back(image_barrier2(t.image, t.mip_levels, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                            VK_ACCESS_2_MEMORY_READ_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                                            VK_ACCESS_2_TRANSFER_READ_BIT));
-            before.push_back(image_barrier2(m.image, t.mip_levels, VK_IMAGE_LAYOUT_UNDEFINED,
-                                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
-                                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT));
-            after.push_back(image_barrier2(m.image, t.mip_levels, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                                           VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT));
-        }
-        pipeline_barrier(api, command, acquire);
-        pipeline_barrier(api, command, before);
-        for (const auto& m : moves) {
-            if (!m.image) continue;
-            const auto& t = *m.texture;
-            std::vector<VkImageCopy> regions;
-            for (std::uint32_t level = 0; level < t.mip_levels; ++level) {
-                VkImageCopy region{};
-                region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
-                region.dstSubresource = region.srcSubresource;
-                region.extent = {std::max(1u, t.width >> level), std::max(1u, t.height >> level), 1};
-                regions.push_back(region);
-            }
-            api.vkCmdCopyImage(command, t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m.image,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<std::uint32_t>(regions.size()),
-                               regions.data());
-        }
-        pipeline_barrier(api, command, after);
-        check(api.vkEndCommandBuffer(command), "end localisation commands");
-        VkCommandBufferSubmitInfo command_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-        command_info.commandBuffer = command;
-        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        submit.commandBufferInfoCount = 1;
-        submit.pCommandBufferInfos = &command_info;
-        check(api.vkQueueSubmit2(queue, 1, &submit, fence), "submit localisation commands");
-    } catch (const std::exception& e) {
-        log::warn("GPU asset sharing: could not copy the shared textures ({}); keeping the imports", e.what());
-        for (auto& m : moves)
-            if (m.allocation) vmaDestroyImage(allocator, m.image, m.allocation);
-        if (fence) api.vkDestroyFence(device, fence, nullptr);
-        if (pool) api.vkDestroyCommandPool(device, pool, nullptr);
-        impl_->localize_failed = true;
-        return 0;
-    }
-    constexpr std::uint64_t kCopyTimeout = 10'000'000'000; // ns
-    if (api.vkWaitForFences(device, 1, &fence, VK_TRUE, kCopyTimeout) != VK_SUCCESS) {
-        // The copy may still run, so its objects are left alone (a one-off leak), and the imports kept: they stay
-        // valid without the broker.
-        log::warn("GPU asset sharing: copying the shared textures did not finish; keeping the imports");
-        impl_->localize_failed = true;
-        return 0;
-    }
-    api.vkDestroyFence(device, fence, nullptr);
-    api.vkDestroyCommandPool(device, pool, nullptr);
-
-    std::size_t moved = 0;
-    for (auto& m : moves) {
-        if (!m.image) continue;
-        GpuSharedTexture& t = *m.texture;
-        VkImageView view = VK_NULL_HANDLE;
-        try {
-            view = make_view(device, api, m.image, t.format, t.mip_levels);
-        } catch (...) {
-            vmaDestroyImage(allocator, m.image, m.allocation);
-            continue;
-        }
-        auto& storage = *t.storage_;
-        storage.retire = {}; // the broker let go of this client's references when the link detached
-        storage.destroy_objects();
-        storage.image = m.image;
-        storage.allocator = allocator;
-        storage.allocation = m.allocation;
-        storage.view = view;
-        t.image = m.image;
-        t.view = view;
-        ++moved;
-    }
-    ++impl_->generation;
-    impl_->counters.localized += moved;
-    if (moved != moves.size()) impl_->localize_failed = true; // the rest keep their imports
-    return moved;
 }
 
 GpuSharedCache::FrameLease::FrameLease(std::shared_ptr<Impl> owner, std::uint64_t serial)

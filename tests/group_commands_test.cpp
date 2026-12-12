@@ -282,6 +282,55 @@ TEST_CASE("mock server: /dz, /task commands, the task window's shared task page 
     REQUIRE(rig.until([&] { return conn.group_role_sets().find("Raiders") == -1; }));
 }
 
+TEST_CASE("mock server: only the replacement expedition invitation can be answered") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    const DzInvite first{"Alfa", "First", false, "", 1, 11};
+    const DzInvite second{"Beta", "Second", true, "Prior", 2, 22};
+    bool accept = true;
+    SUBCASE("replace the visible invitation and accept the swap") {}
+    SUBCASE("replace a queued invitation without disturbing the visible question") {
+        conn.send_command("/surname Example");
+        REQUIRE(conn.confirmation());
+        REQUIRE(conn.confirmation()->id == kConfirmSurname);
+        accept = false;
+    }
+    conn.receive_zone_packet_for_test(encode(first));
+    conn.receive_zone_packet_for_test(encode(second));
+    if (!accept) {
+        REQUIRE(conn.confirmation());
+        REQUIRE(conn.confirmation()->id == kConfirmSurname);
+        conn.answer_confirmation(false);
+    }
+    REQUIRE(conn.confirmation());
+    CHECK(conn.confirmation()->id == kConfirmDzInvite);
+    CHECK(conn.confirmation()->text.find("Beta") != std::string::npos);
+    CHECK(conn.confirmation()->text.find("Second") != std::string::npos);
+    CHECK(conn.confirmation()->text.find("replacing Prior") != std::string::npos);
+    conn.answer_confirmation(accept);
+    CHECK_FALSE(conn.confirmation());
+    CHECK_FALSE(conn.expedition().invite);
+    conn.send_zone_packet(encode_random_request(1, 1));
+    REQUIRE(rig.until([&] { return !sent(rig.server, Op::RandomReq).empty(); }));
+    const auto replies = sent(rig.server, Op::DzExpeditionInviteResponse);
+    REQUIRE(replies.size() == 2);
+    CHECK(replies[0].data == encode_dz_invite_response(first, false).data);
+    CHECK(replies[1].data == encode_dz_invite_response(second, accept).data);
+}
+
+TEST_CASE("mock server: zoning discards the expedition invitation with its question") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.receive_zone_packet_for_test(encode(DzInvite{"Alfa", "First", false, "", 1, 11}));
+    REQUIRE(conn.expedition().invite);
+    REQUIRE(conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return rig.server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+    CHECK_FALSE(conn.confirmation());
+    CHECK_FALSE(conn.expedition().invite);
+}
+
 TEST_CASE("mock server: expedition commands and invitation answers work until camp sends Logout") {
     Rig rig;
     auto& conn = rig.conn;
@@ -1412,6 +1461,78 @@ TEST_CASE("mock server: raid assist ring targets follow changes and clears witho
     conn.reset_raid_leadership_for_zone();
     CHECK(conn.leadership().assist_targets[0] == 104);
     CHECK(ring_targets() == std::array<std::uint32_t, 3>{});
+}
+
+TEST_CASE("mock server: zone entry rebuilds raid membership and lock from the new zone") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto update = [&](std::uint32_t action, std::string name = {}) {
+        RaidUpdate u;
+        u.general.action = action;
+        u.general.leader_name = "Gennro";
+        u.general.player_name = std::move(name);
+        c.receive_zone_packet_for_test(encode_raid_update(u));
+    };
+    auto replay = [&](int count) {
+        update(kRaidCreate);
+        update(kRaidAddMember, "Gennro");
+        for (int i = 1; i < count; ++i) update(kRaidAddMember, "Member" + std::to_string(i));
+    };
+    replay(72);
+    update(kRaidLock);
+    c.receive_zone_packet_for_test(raid_delegate(3, 1, false, 77, "Member1"));
+    c.receive_zone_packet_for_test(raid_delegate(4, 0, false, 78, "Member71"));
+    REQUIRE(c.raid().locked);
+    REQUIRE(c.raid().members.size() == 72);
+    const auto entries = rig.server.zone_entries;
+    rig.server.request_zone_change(1, 20.0f, 10.0f, 3.0f);
+    REQUIRE(rig.until([&] {
+        return rig.server.zone_entries == entries + 1 && c.state() == ConnectionState::InZone;
+    }));
+    // A player removed while zoning receives no roster at all.
+    CHECK_FALSE(c.raid().active);
+    CHECK_FALSE(c.raid().locked);
+    CHECK(c.raid().members.empty());
+    CHECK(c.leadership().raid_assist_names[0].empty());
+    CHECK(c.leadership().raid_marker_names[0].empty());
+    SUBCASE("forming a fresh raid cannot restore old roles") {
+        c.raid_invite("Member1");
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RaidInvite) == 1; }));
+        replay(2);
+        REQUIRE(c.raid().find("Member1"));
+        CHECK_FALSE(c.raid().find("Member1")->main_assist);
+    }
+    SUBCASE("returning delegates and a free raid slot") {
+        replay(71);
+        update(kRaidSetLeader, "Gennro");
+        CHECK(c.raid().members.size() == 71);
+        CHECK_FALSE(c.raid().is_member("Member71"));
+        REQUIRE(c.raid().find("Member1"));
+        CHECK(c.raid().find("Member1")->main_assist);
+        CHECK(c.leadership().raid_assists[0] == 0);
+        CHECK(c.leadership().raid_assist_slots_known[0]);
+        c.raid_invite("Newcomer");
+        REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RaidInvite) == 1; }));
+        update(kRaidAddMember, "Member71");
+        REQUIRE(c.raid().find("Member71"));
+        CHECK_FALSE(c.raid().find("Member71")->marker);
+        // A subgroup change can reissue Create in the same zone.
+        update(kRaidLock);
+        update(kRaidCreate);
+        update(kRaidRemoveMember, "Member1");
+        update(kRaidAddMember, "Member1");
+        CHECK(c.raid().locked);
+        CHECK(c.raid().members.size() == 72);
+        REQUIRE(c.raid().find("Member1"));
+        CHECK(c.raid().find("Member1")->main_assist);
+    }
+    SUBCASE("an explicit removal overrides an old role before the roster arrives") {
+        c.receive_zone_packet_for_test(raid_delegate(3, 0, true, 0, "Member1"));
+        replay(2);
+        REQUIRE(c.raid().find("Member1"));
+        CHECK_FALSE(c.raid().find("Member1")->main_assist);
+    }
 }
 
 TEST_CASE("mock server: leadership denials and NPC reports honor visibility and packet lengths") {

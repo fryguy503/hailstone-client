@@ -8,7 +8,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "core/log.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
 
 namespace hailstone::app {
 
@@ -17,6 +17,8 @@ NameplateLayer::NameplateLayer(render::VkContext& vk, const std::filesystem::pat
     try {
         create(shader_dir);
         usable_ = true;
+    } catch (const render::DeviceLost& e) {
+        vk_.note_device_lost(e.what());
     } catch (const std::exception& e) {
         log::warn("name plates: no depth test ({}); names are drawn over the scene", e.what());
     }
@@ -33,15 +35,18 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 1;
     li.pBindings = &font;
-    vk_check(vkCreateDescriptorSetLayout(device_, &li, nullptr, &font_layout_), "vkCreateDescriptorSetLayout (plate font)");
+    render::check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &font_layout_), font_layout_,
+                          "vkCreateDescriptorSetLayout (plate font)");
     font.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-    vk_check(vkCreateDescriptorSetLayout(device_, &li, nullptr, &sampler_layout_), "vkCreateDescriptorSetLayout (plate sampler)");
+    render::check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &sampler_layout_), sampler_layout_,
+                          "vkCreateDescriptorSetLayout (plate sampler)");
     VkDescriptorSetLayoutBinding ours[2] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     li.bindingCount = 2;
     li.pBindings = ours;
-    vk_check(vkCreateDescriptorSetLayout(device_, &li, nullptr, &set_layout_), "vkCreateDescriptorSetLayout (plate depth)");
+    render::check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &set_layout_), set_layout_,
+                          "vkCreateDescriptorSetLayout (plate depth)");
 
     VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(float) * 4};
     VkDescriptorSetLayout sets[3] = {font_layout_, sampler_layout_, set_layout_};
@@ -50,7 +55,8 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
     pl.pSetLayouts = sets;
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &push;
-    vk_check(vkCreatePipelineLayout(device_, &pl, nullptr, &layout_), "vkCreatePipelineLayout (plate depth)");
+    render::check_created(vkCreatePipelineLayout(device_, &pl, nullptr, &layout_), layout_,
+                          "vkCreatePipelineLayout (plate depth)");
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(vk.physical_device(), &props);
@@ -63,7 +69,8 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
     pi.maxSets = render::VkContext::kFramesInFlight;
     pi.poolSizeCount = 2;
     pi.pPoolSizes = sizes;
-    vk_check(vkCreateDescriptorPool(device_, &pi, nullptr, &pool_), "vkCreateDescriptorPool (plate depth)");
+    render::check_created(vkCreateDescriptorPool(device_, &pi, nullptr, &pool_), pool_,
+                          "vkCreateDescriptorPool (plate depth)");
     std::array<VkDescriptorSetLayout, render::VkContext::kFramesInFlight> layouts;
     layouts.fill(set_layout_);
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -79,7 +86,8 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
         ac.usage = VMA_MEMORY_USAGE_AUTO;
         ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo info{};
-        vk_check(vmaCreateBuffer(allocator_, &bi, &ac, &buffers_[s], &allocations_[s], &info), "vmaCreateBuffer (plate depth)");
+        render::check_created(vmaCreateBuffer(allocator_, &bi, &ac, &buffers_[s], &allocations_[s], &info), buffers_[s],
+                              "vmaCreateBuffer (plate depth)");
         mapped_[s] = info.pMappedData;
         VkDescriptorBufferInfo buffer{buffers_[s], 0, sizeof(Params)};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -93,8 +101,8 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
 
     // The pipeline: ImGui's (its vertices, blending, dynamic viewport and scissor, the swapchain's format, no depth
     // attachment) with our fragment shader.
-    VkShaderModule vert = render::create_shader_module(device_, shader_dir / "plate_depth.vert.spv");
-    VkShaderModule frag = render::create_shader_module(device_, shader_dir / "plate_depth.frag.spv");
+    render::PipelineShader vert(device_, shader_dir / "plate_depth.vert.spv");
+    render::PipelineShader frag(device_, shader_dir / "plate_depth.frag.spv");
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr}};
@@ -151,9 +159,7 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
     pc.pColorBlendState = &cb;
     pc.pDynamicState = &dyn;
     pc.layout = layout_;
-    const VkResult r = vkCreateGraphicsPipelines(device_, vk.pipeline_cache(), 1, &pc, nullptr, &pipeline_);
-    vkDestroyShaderModule(device_, vert, nullptr);
-    vkDestroyShaderModule(device_, frag, nullptr);
+    const VkResult r = render::make_pipeline(device_, vk.pipeline_cache(), pc, &pipeline_, "nameplate_layer");
     vk_check(r, "vkCreateGraphicsPipelines (plate depth)");
 }
 
@@ -174,6 +180,7 @@ void NameplateLayer::begin(const render::FrameInfo& frame, ImDrawList* dl, const
     slot_ = frame.frame_slot;
     dl_ = dl;
     plates_ = 0;
+    flushed_ = false;
     animation_time_ = animation_time;
     if (!usable_) return;
     const ImVec2 fb = ImGui::GetIO().DisplayFramebufferScale;
@@ -196,6 +203,18 @@ void NameplateLayer::bind(const ImDrawList*, const ImDrawCmd* cmd) {
     const auto* data = static_cast<const Callback*>(cmd->UserCallbackData);
     const auto* rs = static_cast<const ImGui_ImplVulkan_RenderState*>(ImGui::GetPlatformIO().Renderer_RenderState);
     NameplateLayer& l = *data->layer;
+    // ImGui replays these callbacks after the whole list is built. Flush its contiguous used range once,
+    // before binding anything that reads it. On failure the regular ImGui pipeline remains bound.
+    if (!l.flushed_) {
+        l.flushed_ = true;
+        const VkResult result = vmaFlushAllocation(l.allocator_, l.allocations_[l.slot_], 0, l.plates_ * l.stride_);
+        if (result != VK_SUCCESS) {
+            if (result == VK_ERROR_DEVICE_LOST) l.vk_.note_device_lost("flush nameplate uniforms");
+            log::warn("name plates: disabling depth test after flush failure (VkResult {})", static_cast<int>(result));
+            l.usable_ = false;
+        }
+    }
+    if (!l.usable_) return;
     vkCmdBindPipeline(rs->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline_);
     const std::uint32_t offset = static_cast<std::uint32_t>(data->index * l.stride_);
     vkCmdBindDescriptorSets(rs->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, l.layout_, 2, 1, &l.sets_[l.slot_], 1, &offset);
@@ -209,7 +228,6 @@ bool NameplateLayer::draw(const NameplateText& plate) {
     }
     Params params{view_, glm::vec4(depth_terms_.x, depth_terms_.y, plate.depth, 3.0f), glm::vec4(occluded_alpha_, 0.0f, 0.0f, 0.0f)};
     std::memcpy(static_cast<char*>(mapped_[slot_]) + plates_ * stride_, &params, sizeof(params));
-    vmaFlushAllocation(allocator_, allocations_[slot_], plates_ * stride_, sizeof(params));
     Callback data{this, plates_++};
     dl_->AddCallback(&NameplateLayer::bind, &data, sizeof(data)); // ImGui keeps a copy of the data
     const bool painted = paint(plate);

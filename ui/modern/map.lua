@@ -10,7 +10,7 @@
 --     one there, or "Mark my spot"; the list at the right centres on one, renames or removes it;
 --   * Auto Z (hs.MapAutoZ): lines and labels well above or below you fade, here and on the minimap; the arrow
 --     beside its button sets how far above (+) and below (-) you they stay whole;
---   * Map Pack switches which folder supplies the map, using the same choice as Options;
+--   * Map Pack switches which folder supplies the map, minimap and zone map;
 --   * the cursor's location (as /loc gives it) and its distance from you, under the map;
 --   * your zone's exits (hs.ZoneExits: where each zone line leads), and a route followed (lib/atlas.lua) as a banner
 --     with the next zone and "Walk there";
@@ -446,6 +446,19 @@ function viewZone(short)
   M.follow = short == nil or (here or ""):lower() == short:lower()
 end
 
+modern_options_destinations = modern_options_destinations or {}
+modern_options_destinations[WINDOW] = function()
+  local _, _, own = API.map.ZoneShown()
+  if not own or M.closedZone then viewZone(nil)
+  else
+    M.view = "zone"
+    ui.SetSetting("map.view", "zone")
+  end
+  M.optionsFocus = true
+  API.windows.Show(WINDOW, true)
+  ui.Invalidate()
+end
+
 local function openWorld(short)
   if M.view ~= "world" then
     M.view = "world"
@@ -829,6 +842,7 @@ ui.window("Map", function()
   end
   local zone = API.map.ZoneShown() or ""
   if M.view == "world" then zone = "World" end
+  if M.optionsFocus then ui.SetNextWindowFocus() M.optionsFocus = nil end
   componentContext = E.MapContext(M.view)
   hud.Dialog(WINDOW, zone ~= "" and zone or "Map", OPTS, body)
 end)

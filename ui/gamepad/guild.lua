@@ -47,17 +47,18 @@ local function toggle(id) local _, c = API.windows.ChildState(GW, id) return c =
 
 -- The members as the stock list has them (MemberList: name, level, class, rank, alt, last on, zone, public note),
 -- with their row (0-based) and whether they are online (the zone is shown only for those); the ones the toggles let
--- through (view), by row (byRow), and how many are online. Read again every 0.25 s (each row is a ListRow and a
--- table: a big guild is hundreds a frame), and at once when the row count or a toggle changes or the window opens.
--- The selected row is read every frame.
+-- through (view), by row (byRow), and how many are online. Refresh on the host's filtered roster revision,
+-- falling back to a timed refresh on hosts without it. Read the selection every frame.
 local ROSTER_REFRESH = 0.25
 local roster = { at = nil }
 local function members(showOffline, hideAlts)
   local rows, _, selected = API.windows.ListInfo(GW, "MemberList")
   rows = rows or 0
-  local c, now = roster, ui.GetTime()
-  if not c.at or now - c.at >= ROSTER_REFRESH or now < c.at or rows ~= c.rows or showOffline ~= c.showOffline
-      or hideAlts ~= c.hideAlts then
+  local revision = API.windows.Text(GW, "Hailstone_GuildRoster") or ""
+  local c, now = roster, revision == "" and ui.GetTime() or 0
+  if not c.at or revision ~= c.revision or (revision == "" and (now - c.at >= ROSTER_REFRESH or now < c.at))
+      or rows ~= c.rows or showOffline ~= c.showOffline or hideAlts ~= c.hideAlts then
+    c.revision = revision
     local all, view, byRow, online = {}, {}, {}, 0
     for i = 0, rows - 1 do
       local r = API.windows.ListRow(GW, "MemberList", i)
@@ -92,6 +93,25 @@ local function targetName()
 end
 
 local function enabled(child) return API.windows.ChildState(GW, child) ~= false end
+
+-- A row number in the quarter-second display cache can now belong to someone
+-- else. Check the live selection on a press and again after a modal.
+local function stillSelected(who)
+  local _, _, row = API.windows.ListInfo(GW, "MemberList")
+  local member = row and row >= 0 and API.windows.ListRow(GW, "MemberList", row)
+  if member and who ~= "" and member[1] == who then return true end
+  roster.at = nil
+  return false
+end
+
+local function confirmMember(guild, who, child, prompt)
+  state.confirm = { prompt, function()
+    if API.windows.Text(GW, "GuildName") == guild and stillSelected(who)
+        and API.windows.ChildState(GW, child) == true then
+      API.windows.ClickChild(GW, child, "left")
+    end
+  end }
+end
 
 -- The Access page's rank box of a member (the child "GT_Member_List:<row>"): its child, choices and the chosen one.
 local function rankBox(name)
@@ -338,10 +358,10 @@ local function setPage(k)
 end
 
 -- The keyboard for the roster's own texts (not the Search's).
-local function typeFor(purpose, prompt, text)
+local function typeFor(purpose, prompt, text, who)
   F.target = nil
   K.open(kb, prompt, text, 255)
-  kb.purpose = purpose
+  kb.purpose, kb.member = purpose, who
 end
 
 ui.window("Guild", function()
@@ -363,10 +383,15 @@ ui.window("Guild", function()
   if not wasShown or tabPage ~= page then setPage(tabPage) end
   wasShown = true
   local name = API.windows.Text(GW, "GuildName")
+  if name ~= state.guild then
+    state.guild, state.confirm, kb.open, F.target = name, nil, false, nil
+    ranking, rankFocused = nil, nil
+    roster.at, rankCache.at, permCache.at = nil, nil, nil
+  end
   local inGuild = name ~= nil and name ~= ""
   local showOffline, hideAlts = toggle("ShowOfflineButton"), toggle("HideAltButton")
-  local all, view, selected, online = members(showOffline, hideAlts)
-  local shownMembers = M.order(rosterView, view, roster.at)
+  local all, view, selected, online
+  if inGuild and page == 1 then all, view, selected, online = members(showOffline, hideAlts) end
   local hints = { { "b", "Close" } }
   local pageHints, nextHint = { "lb", "Previous" }, { "rb", "Next" }
   if inGuild then
@@ -404,10 +429,11 @@ ui.window("Guild", function()
         local target = targetName()
         ui.SameLine(0, T.px(40))
         if T.button("##invite", "Invite " .. (target or "your target"), T.px(380), T.px(50),
-              { disabled = not enabled("InviteButton") }, pad) then
-          local who = target
-          state.confirm = { "Invite " .. (who or "your target") .. " into the guild?", function()
-            API.windows.ClickChild(GW, "InviteButton", "left")
+              { disabled = not target or not enabled("InviteButton") }, pad) then
+          state.confirm = { "Invite " .. target .. " into the guild?", function()
+            if targetName() == target and API.windows.ChildState(GW, "InviteButton") == true then
+              API.windows.ClickChild(GW, "InviteButton", "left")
+            end
           end }
         end
         ui.SameLine()
@@ -443,7 +469,9 @@ ui.window("Guild", function()
             -- opened, and a row number would then set another member's rank; the choice is checked to still be
             -- the one shown
             local child, choices = rankBox(ranking.name)
-            if child and choices[i] == ch then API.windows.ComboSelect(GW, child, i - 1) end
+            if child and choices[i] == ch and stillSelected(ranking.name) and enabled(child) then
+              API.windows.ComboSelect(GW, child, i - 1)
+            end
           end
           ranking, rankFocused = nil, nil
           listState.focusNext = 1
@@ -460,6 +488,9 @@ ui.window("Guild", function()
     elseif page == 3 then
       ranksPage(x0, y0, x1, y1, wx, wy)
     else
+      -- Returning to the roster via a shoulder button can change the page after the window title was drawn.
+      if not all then all, view, selected, online = members(showOffline, hideAlts) end
+      local shownMembers = M.order(rosterView, view, roster.at)
       -- the message of the day
       local motd = API.windows.Text(GW, "MOTDViewer") or ""
       local author = API.windows.Text(GW, "MOTDAuthorLabel") or ""
@@ -508,7 +539,12 @@ ui.window("Guild", function()
           T.textIn(rx0 + w * cols[3], ry0, rx0 + w * cols[4] - T.px(8), ry1, m.rank, col, 0)
           T.textIn(rx0 + w * cols[4], ry0, rx1 - T.px(12), ry1, m.online and m.zone or m.lastOn, col, 0)
           T.unfont()
-        end, function(i) API.windows.ListClick(GW, "MemberList", shownMembers[i].row, "left") end)
+        end, function(i)
+          local m = shownMembers[i]
+          local row = API.windows.ListRow(GW, "MemberList", m.row)
+          if row and row[1] == m.name then API.windows.ListClick(GW, "MemberList", m.row, "left")
+          else roster.at = nil end
+        end)
         W.toSide(side, focusedRow)
       end
       -- the right side: the keyboard, or the actions
@@ -523,10 +559,10 @@ ui.window("Guild", function()
         elseif r == "ok" and kb.purpose == "motd" then
           API.windows.SetText(GW, "MOTDInput", kb.text)
           API.windows.ClickChild(GW, "UpdateMOTDButton", "left")
-        elseif r == "ok" and kb.purpose == "personal" then
+        elseif r == "ok" and kb.purpose == "personal" and stillSelected(kb.member) and enabled("PersonalInput") then
           API.windows.SetText(GW, "PersonalInput", kb.text)
           API.windows.ClickChild(GW, "UpdatePersonalButton", "left")
-        elseif r == "ok" and kb.purpose == "public" then
+        elseif r == "ok" and kb.purpose == "public" and stillSelected(kb.member) and enabled("PublicInput") then
           API.windows.SetText(GW, "PublicInput", kb.text)
           API.windows.ClickChild(GW, "UpdatePublicButton", "left")
         end
@@ -554,16 +590,16 @@ ui.window("Guild", function()
             W.chat("/tell " .. who .. " ")
           end },
           { "##promote", "Promote", "One rank up", enabled("PromoteButton"), function()
-            state.confirm = { "Promote " .. who .. "?", function() API.windows.ClickChild(GW, "PromoteButton", "left") end }
+            confirmMember(name, who, "PromoteButton", "Promote " .. who .. "?")
           end },
           { "##demote", "Demote", "One rank down", enabled("DemoteButton"), function()
-            state.confirm = { "Demote " .. who .. "?", function() API.windows.ClickChild(GW, "DemoteButton", "left") end }
+            confirmMember(name, who, "DemoteButton", "Demote " .. who .. "?")
           end },
           { "##leader", "Make leader", "Hand the guild over", enabled("MakeLeaderButton"), function()
-            state.confirm = { "Make " .. who .. " the guild leader?", function() API.windows.ClickChild(GW, "MakeLeaderButton", "left") end }
+            confirmMember(name, who, "MakeLeaderButton", "Make " .. who .. " the guild leader?")
           end },
           { "##remove", "Remove", "Out of the guild", enabled("RemoveButton") and selected ~= nil, function()
-            state.confirm = { "Remove " .. who .. " from the guild?", function() API.windows.ClickChild(GW, "RemoveButton", "left") end }
+            confirmMember(name, who, "RemoveButton", "Remove " .. who .. " from the guild?")
           end },
           { "##rank", "Set rank", "Pick from the ranks you may give", boxChild ~= nil and enabled(boxChild) and #boxChoices > 1,
             function()
@@ -577,27 +613,24 @@ ui.window("Guild", function()
             end },
           { "##public", "Public note", selected and selected.note ~= "" and selected.note or "The guild sees it",
             selected ~= nil and enabled("PublicInput"), function()
-              typeFor("public", "Public note on " .. who, selected.note)
+              typeFor("public", "Public note on " .. who, selected.note, who)
             end },
           { "##personal", "Personal note", personal ~= "" and personal or "Only you see it", selected ~= nil, function()
-            typeFor("personal", "Your note on " .. who, personal)
+            typeFor("personal", "Your note on " .. who, personal, who)
           end },
           { "##tribute", "Tribute opt out", tribSub, enabled("TributeOptOutButton"), function()
-            state.confirm = { "Opt " .. who .. " out of the guild tribute?", function()
-              API.windows.ClickChild(GW, "TributeOptOutButton", "left")
-            end }
+            confirmMember(name, who, "TributeOptOutButton", "Opt " .. who .. " out of the guild tribute?")
           end },
           { "##trophy", "Trophy opt out", selected and ("Trophy tribute " .. (trib[3] or "")) or "",
             enabled("TrophyTributeOptOutButton"), function()
-              state.confirm = { "Opt " .. who .. " out of the trophy tribute?", function()
-                API.windows.ClickChild(GW, "TrophyTributeOptOutButton", "left")
-              end }
+              confirmMember(name, who, "TrophyTributeOptOutButton", "Opt " .. who .. " out of the trophy tribute?")
             end },
         }
         for k, a in ipairs(actions) do
           at(ry)
           W.sideBefore(side, k)
-          if T.button(a[1], a[2], rw, bh, { sub = a[3], disabled = not a[4], align = 0 }, pad) then a[5]() end
+          if T.button(a[1], a[2], rw, bh, { sub = a[3], disabled = not selected or not a[4], align = 0 }, pad)
+              and stillSelected(who) then a[5]() end
           W.sideAfter(side, k, #actions, listState)
           ry = ry + bh + T.px(6)
         end

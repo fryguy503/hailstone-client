@@ -42,6 +42,25 @@ BenchMemory bench_memory(const render::VkContext& vk);
 // key=value pairs.
 std::string bench_line(std::string_view label, const BenchStats& stats, const BenchMemory& memory);
 
+// Opt-in rolling measurements. Only settled game frames count. Time spent zoning and the first
+// frame on return stay out of the distributions. An interval can span several visits and zones.
+struct SoakMinute {
+    BenchStats stats;
+    int background_frames = 0, cursor_frames = 0, visits = 0;
+    double elapsed = 0.0;
+};
+
+class SoakMeter {
+public:
+    std::optional<SoakMinute> add(bool ready, double now, float ms, bool background, bool cursor);
+
+private:
+    std::optional<double> started_, interval_;
+    std::vector<float> times_;
+    int background_ = 0, cursor_ = 0, visits_ = 0;
+    bool playing_ = false;
+};
+
 class FrameBench {
 public:
     // `frames` > 0 to time; `settle_seconds` the scene must have been ready before the first timed frame.

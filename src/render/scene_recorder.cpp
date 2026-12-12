@@ -76,7 +76,8 @@ void SceneRecorder::record(const FrameInfo& frame) {
         pools.push_back(std::move(p));
     }
     // The buffers are taken here, on this thread: a pool is touched by one thread at a time.
-    for (std::size_t j = 0; j < jobs_.size(); ++j) jobs_[j].cmd = take(pools[lanes_.lane_of(j)]);
+    for (std::size_t j = 0; j < jobs_.size(); ++j)
+        if (!lanes_.continues(j)) jobs_[j].cmd = take(pools[lanes_.lane_of(j)]);
     // Each target's inheritance, asked once here (both lists are sized before any points into the other).
     renderings_.clear();
     for (const auto& t : targets_) renderings_.push_back(t.rendering());
@@ -85,16 +86,19 @@ void SceneRecorder::record(const FrameInfo& frame) {
 
     try {
         lanes_.record([&](std::size_t j) {
+            if (lanes_.continues(j)) return;
             Queued& q = jobs_[j];
             const std::size_t target = lanes_.target_of(j);
             VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             bi.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT | VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             bi.pInheritanceInfo = &inheritances_[target];
             vk_check(vkBeginCommandBuffer(q.cmd, &bi), "vkBeginCommandBuffer (scene)");
-            targets_[target].state(q.cmd);
             FrameInfo own = frame;
             own.cmd = q.cmd;
-            q.job(own);
+            do {
+                targets_[target].state(q.cmd);
+                jobs_[j].job(own);
+            } while (lanes_.continues(++j));
             vk_check(vkEndCommandBuffer(q.cmd), "vkEndCommandBuffer (scene)");
         });
     } catch (...) {
@@ -116,7 +120,8 @@ void SceneRecorder::flush(const FrameInfo& frame) {
     if (!active_ || jobs_.empty()) return;
     record(frame);
     execute_.clear();
-    for (const auto& q : jobs_) execute_.push_back(q.cmd);
+    for (const auto& q : jobs_)
+        if (q.cmd) execute_.push_back(q.cmd);
     vkCmdExecuteCommands(frame.cmd, static_cast<std::uint32_t>(execute_.size()), execute_.data());
     reset();
 }

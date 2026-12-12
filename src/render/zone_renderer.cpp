@@ -37,7 +37,8 @@
 #include "render/material_state.h"
 #include "render/shadow_chunks.h"
 #include "render/tree_impostor.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
+#include "render/scene_shader.h"
 #include "platform/process.h"
 
 namespace hailstone::render {
@@ -253,18 +254,6 @@ std::string effect_key(const assets::EffectParams& e) {
     return k;
 }
 
-std::vector<std::uint32_t> read_spirv(const std::filesystem::path& path) { return read_spirv_file(path); }
-
-VkShaderModule create_shader(VkDevice device, const std::filesystem::path& path) {
-    auto code = read_spirv(path);
-    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    info.codeSize = code.size() * 4;
-    info.pCode = code.data();
-    VkShaderModule module;
-    vk_check(vkCreateShaderModule(device, &info, nullptr, &module), "vkCreateShaderModule");
-    return module;
-}
-
 // Draw grouping key: one draw per distinct material look.
 struct MaterialKey {
     std::vector<std::string> frames;
@@ -394,6 +383,7 @@ void ZoneRenderer::upload(Prepared& p) {
         if (upload.staging_bytes() >= kStagingBudget) {
             upload.submit();
             vk_.release_finished_uploads(kStagingBudget);
+            vk_.check_device("ZoneRenderer texture upload");
         }
     }
     mark("textures staged", p.started);
@@ -409,8 +399,10 @@ void ZoneRenderer::upload(Prepared& p) {
     light_grid_buffers_[2] = upload.buffer(p.grid_indices, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     vertex_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                           kStagingBudget);
+    vk_.check_device("ZoneRenderer vertex upload");
     index_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                          kStagingBudget);
+    vk_.check_device("ZoneRenderer index upload");
     if (p.instances.empty()) p.instances.emplace_back();
     motions_ = std::move(p.motions);
     animations_ = std::move(p.animations);
@@ -432,13 +424,14 @@ void ZoneRenderer::upload(Prepared& p) {
             ai.usage = VMA_MEMORY_USAGE_AUTO;
             ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
             VmaAllocationInfo info{};
-            vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &motion_slots_[i].buffer, &motion_slots_[i].allocation,
-                                     &info),
-                     "create the zone's motion buffer");
+            check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &motion_slots_[i].buffer,
+                                          &motion_slots_[i].allocation, &info),
+                          motion_slots_[i].buffer, "create the zone's motion buffer");
             motion_slots_[i].size = bi.size;
             motion_mapped_[i] = info.pMappedData;
             std::memcpy(motion_mapped_[i], rows.data(), bi.size);
-            vmaFlushAllocation(vk_.allocator(), motion_slots_[i].allocation, 0, bi.size);
+            vk_check(vmaFlushAllocation(vk_.allocator(), motion_slots_[i].allocation, 0, bi.size),
+                     "flush zone motion");
         }
     }
     upload.submit();
@@ -471,7 +464,9 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, const assets::Zone& zone, const std::f
                            const ZoneRenderOptions& options)
     : ZoneRenderer(vk, prepare(zone, options, vk.caps().max_sampled_images), shader_dir) {}
 
-ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir) : vk_(vk) {
+ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir)
+    : ZoneRenderer(vk) {
+    vk_.check_device("ZoneRenderer construction");
     static std::atomic<std::uint64_t> made{0};
     id_ = ++made;
     horizon_ = prepared->horizon;
@@ -487,16 +482,10 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
         return Ms(now - std::exchange(step, now)).count();
     };
     upload(*prepared);
+    vk_.check_device("ZoneRenderer geometry upload");
     prepared.reset();
     stats_.upload_ms = lap();
     create_descriptors();
-    // Shared textures moved into this client's own images when sharing stopped: the set takes the new views.
-    shared_listener_ = vk_.on_shared_textures_moved([this] {
-        bool changed = false;
-        for (auto& t : textures_)
-            if (refresh_shared_texture(t)) changed = true;
-        if (changed) write_texture_set();
-    });
     stats_.descriptors_ms = lap();
     create_pipelines(shader_dir);
     create_shadow_pipeline(shader_dir);
@@ -504,8 +493,9 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
     stats_.pipelines_ms = lap();
 }
 
+ZoneRenderer::ZoneRenderer(VkContext& vk) : vk_(vk) {}
+
 ZoneRenderer::~ZoneRenderer() {
-    vk_.remove_shared_textures_listener(shared_listener_);
     // Retired rather than destroyed after a wait for the device: its objects go once the frames that may still draw
     // it, and its uploads, are done (VkContext::retire).
     struct Objects {
@@ -1486,7 +1476,8 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                 land_triangles += add_land(water_key, looks.at(*pick.water), water, land, land.water);
             }
             if (options.land_trees) add_land_trees(field, land);
-            build->lawn = horizon_lawn_ground(field, land);
+            if (build->ground.valid())
+                build->lawn = {horizon_lawn_ground(field, land), build->ground.frames.front(), build->ground.density};
             build->field = std::move(field);
             prep.horizon_build = std::move(build);
         }
@@ -1921,7 +1912,7 @@ void ZoneRenderer::create_descriptors() {
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = std::min(8.0f, vk_.caps().max_anisotropy);
     }
-    vk_check(vkCreateSampler(d, &si, nullptr, &sampler_), "vkCreateSampler");
+    check_created(vkCreateSampler(d, &si, nullptr, &sampler_), sampler_, "vkCreateSampler");
 
     auto count = static_cast<std::uint32_t>(textures_.size());
     VkDescriptorSetLayoutBinding binding{};
@@ -1941,7 +1932,7 @@ void ZoneRenderer::create_descriptors() {
     li.flags = vk_.texture_array_layout_flags();
     li.bindingCount = 1;
     li.pBindings = &binding;
-    vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), "vkCreateDescriptorSetLayout");
+    check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), set_layout_, "vkCreateDescriptorSetLayout");
 
     // Set 1: the scene lighting constants, one uniform buffer per frame in flight; the light grid's three buffers.
     // Binding 4: the animated objects' motions now and a frame ago (zone.vert, the shadow shaders; animate_instances).
@@ -1953,7 +1944,7 @@ void ZoneRenderer::create_descriptors() {
     VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     sli.bindingCount = 5;
     sli.pBindings = ub;
-    vk_check(vkCreateDescriptorSetLayout(d, &sli, nullptr, &scene_layout_), "vkCreateDescriptorSetLayout (scene)");
+    check_created(vkCreateDescriptorSetLayout(d, &sli, nullptr, &scene_layout_), scene_layout_, "vkCreateDescriptorSetLayout (scene)");
     for (std::size_t i = 0; i < scene_buffers_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = sizeof(SceneUniforms);
@@ -1962,9 +1953,9 @@ void ZoneRenderer::create_descriptors() {
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo out{};
-        vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &scene_buffers_[i].buffer, &scene_buffers_[i].allocation,
-                                 &out),
-                 "create scene uniform buffer");
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &scene_buffers_[i].buffer,
+                                      &scene_buffers_[i].allocation, &out),
+                      scene_buffers_[i].buffer, "create scene uniform buffer");
         scene_buffers_[i].size = bi.size;
         scene_mapped_[i] = out.pMappedData;
     }
@@ -1978,7 +1969,7 @@ void ZoneRenderer::create_descriptors() {
     pi.maxSets = 1 + VkContext::kFramesInFlight;
     pi.poolSizeCount = 3;
     pi.pPoolSizes = sizes;
-    vk_check(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), "vkCreateDescriptorPool");
+    check_created(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), pool_, "vkCreateDescriptorPool");
 
     VkDescriptorSetVariableDescriptorCountAllocateInfo vc{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO};
@@ -2043,10 +2034,10 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
-    vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout");
+    check_created(vkCreatePipelineLayout(d, &li, nullptr, &layout_), layout_, "vkCreatePipelineLayout");
 
-    VkShaderModule vs = create_shader(d, shader_dir / "zone.vert.spv");
-    VkShaderModule fs = create_shader(d, shader_dir / "zone.frag.spv");
+    PipelineShader vs(d, scene_shader(vk_, shader_dir, "zone.vert.spv"));
+    PipelineShader fs(d, scene_shader(vk_, shader_dir, "zone.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -2155,7 +2146,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
 
         info.pDepthStencilState = &dss;
         info.pColorBlendState = &cb;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipelines_[pass]),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "zone"),
                  "vkCreateGraphicsPipelines");
     }
 
@@ -2180,14 +2171,13 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pDepthStencilState = &dss;
         info.pColorBlendState = &cb;
 
-        VkShaderModule dfs = create_shader(d, depth_shader);
+        PipelineShader dfs(d, depth_shader);
         stages[1].module = dfs;
         ba.colorWriteMask = 0;
         dss.depthWriteEnable = VK_TRUE;
         dss.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &depth_pipeline_),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &depth_pipeline_, "zone depth"),
                  "vkCreateGraphicsPipelines (depth)");
-        vkDestroyShaderModule(d, dfs, nullptr);
 
         // The colour pass over it: the depth is already the nearest, so test equal and write none.
         stages[1].module = fs;
@@ -2196,11 +2186,9 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         cb = blends.info();
         dss.depthWriteEnable = VK_FALSE;
         dss.depthCompareOp = VK_COMPARE_OP_EQUAL;
-        vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &opaque_equal_pipeline_),
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_equal_pipeline_, "zone opaque"),
                  "vkCreateGraphicsPipelines (equal)");
     }
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 template <class Keep, class First>
@@ -2397,7 +2385,8 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
 
 void ZoneRenderer::upload_scene(std::uint32_t frame_slot) {
     std::memcpy(scene_mapped_[frame_slot], &scene_, sizeof(scene_));
-    vmaFlushAllocation(vk_.allocator(), scene_buffers_[frame_slot].allocation, 0, sizeof(scene_));
+    vk_check(vmaFlushAllocation(vk_.allocator(), scene_buffers_[frame_slot].allocation, 0, sizeof(scene_)),
+             "flush zone uniforms");
     animate_instances(frame_slot);
 }
 
@@ -2419,7 +2408,8 @@ void ZoneRenderer::animate_instances(std::uint32_t frame_slot) {
         out[(k + 1) * 2 + 1] = continuous ? motion_rows_[k] : rows;
         motion_rows_[k] = rows;
     }
-    vmaFlushAllocation(vk_.allocator(), motion_slots_[frame_slot].allocation, 0, VK_WHOLE_SIZE);
+    vk_check(vmaFlushAllocation(vk_.allocator(), motion_slots_[frame_slot].allocation, 0, VK_WHOLE_SIZE),
+             "flush zone motion");
 }
 
 void ZoneRenderer::draw_backdrop(const FrameInfo& frame, const glm::mat4& view_proj) {
@@ -2435,8 +2425,8 @@ void ZoneRenderer::draw_backdrop(const FrameInfo& frame, const glm::mat4& view_p
 
 void ZoneRenderer::create_underwater_pipeline(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
-    VkShaderModule vs = create_shader(d, shader_dir / "underwater.vert.spv");
-    VkShaderModule fs = create_shader(d, shader_dir / "underwater.frag.spv");
+    PipelineShader vs(d, shader_dir / "underwater.vert.spv");
+    PipelineShader fs(d, shader_dir / "underwater.frag.spv");
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -2482,10 +2472,8 @@ void ZoneRenderer::create_underwater_pipeline(const std::filesystem::path& shade
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &underwater_pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &underwater_pipeline_, "zone underwater"),
              "vkCreateGraphicsPipelines (underwater)");
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 bool ZoneRenderer::map_moves(std::uint32_t layer) const {
@@ -2578,8 +2566,11 @@ void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach&
     // order.
     auto add = [&](const Draw& d) {
         if (d.chunk_count == 0 || !in_reach(d.box_min, d.box_max)) return;
-        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i)
-            if (in_reach(chunks_[i].box_min, chunks_[i].box_max)) out.chunks.push_back(i);
+        for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i) {
+            const auto& c = chunks_[i];
+            if (in_reach(c.box_min, c.box_max))
+                out.chunks.push_back({i, point_shadow_faces(light, c.box_min, c.box_max)});
+        }
     };
     add(solid_);
     for (const Draw& d : draws_)
@@ -2616,9 +2607,9 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const PointReach& r
         ++drawn_.shadow_calls;
         run_count = 0;
     };
-    for (std::uint32_t i : reach.chunks) {
-        const Chunk& c = chunks_[i];
-        if (!box_reaches_face(reach.light, face, c.box_min, c.box_max)) continue;
+    for (const auto& entry : reach.chunks) {
+        if ((entry.faces & (1u << face)) == 0) continue;
+        const Chunk& c = chunks_[entry.chunk];
         if (c.draw < draws_.size() && !lod_shows(draws_[c.draw], c, kPointShadowLod)) continue;
         if (run_count > 0 && c.draw == run_draw && extends_run(c, run_first, run_count, run_instance, run_instances))
             continue;
@@ -2639,8 +2630,8 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
 
 void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_dir, bool point) {
     VkDevice d = vk_.device();
-    VkShaderModule vs = create_shader(d, shader_dir / (point ? "zone_point_shadow.vert.spv" : "zone_shadow.vert.spv"));
-    VkShaderModule fs = create_shader(d, shader_dir / (point ? "zone_point_shadow.frag.spv" : "zone_shadow.frag.spv"));
+    PipelineShader vs(d, shader_dir / (point ? "zone_point_shadow.vert.spv" : "zone_shadow.vert.spv"));
+    PipelineShader fs(d, shader_dir / (point ? "zone_point_shadow.frag.spv" : "zone_shadow.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -2700,11 +2691,8 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr,
-                                       point ? &point_shadow_pipeline_ : &shadow_pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, point ? &point_shadow_pipeline_ : &shadow_pipeline_, "zone shadow"),
              "vkCreateGraphicsPipelines (zone shadow)");
-    vkDestroyShaderModule(d, vs, nullptr);
-    vkDestroyShaderModule(d, fs, nullptr);
 }
 
 float effect_scroll_seconds(std::uint64_t scene_ms) {

@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==22)
+assert(API.version.major==1 and API.version.minor==25)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -1936,6 +1936,19 @@ assert(Q.inZone({objectives={{currentZone=false},{currentZone=true,done=false}}}
 return {}
 )lua");
     CHECK_MESSAGE(fails.empty(), (fails.empty() ? "" : fails.front()));
+}
+
+TEST_CASE("Gamepad guild and raid actions keep their named recipient across roster updates") {
+    const auto root = ui_dir().parent_path();
+    lua_State* L = luaL_newstate();
+    REQUIRE(L);
+    luaL_openlibs(L);
+    const auto path = root.generic_string();
+    lua_pushlstring(L, path.data(), path.size());
+    lua_setglobal(L, "CLIENT_ROOT");
+    const int rc = luaL_dofile(L, (root / "tests" / "gamepad_roster_ui_test.lua").string().c_str());
+    CHECK_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
+    lua_close(L);
 }
 
 TEST_CASE("UI evolving transfer: confirmation is bound to the approved pair and revision in both packs") {

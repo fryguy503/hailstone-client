@@ -4,6 +4,7 @@
 --                           list does: its objectives (instructions, progress, zones; done ones dimmed) and its
 --                           description. Preview asks for the selected task's rewards; X abandons it (asked first);
 --                           Y tracks it (or stops): the HUD's quest tracker shows the tracked tasks (hudextras.lua).
+--                           A tracked task's row has the accent mark and "Tracked", as Modern's journal marks it.
 --                  Shared   the shared task's members; focusing one selects it. Beside them the stock page's buttons
 --                           (the leader's): Add Target, Add by Name (the on-screen keyboard, then /taskaddplayer),
 --                           Remove Member, Make Leader (asked first), Invite Raid, Invite Expedition and End Shared
@@ -182,6 +183,7 @@ ui.window("Quest Journal", function()
   local selTexts = sel and sel >= 0 and API.windows.ListRow(TW, "TASK_TaskList", sel) or nil
   local _, selId = API.tasks.Revision() -- the selected task's id (0 for none), for its tracked flag
   local tracked = selTexts and TQ.isTracked(selId) or false
+  local trackedIds = page == 1 and count > 0 and TQ.idsByTitle() or nil
   local hints = { { "lb", "Page" }, { "rb", "Page" } }
   if page == 1 and selTexts and taskList.hasFocus then hints[#hints + 1] = { "x", "Abandon" } end
   if page == 1 and selTexts and selId ~= 0 then hints[#hints + 1] = { "y", tracked and "Untrack" or "Track" } end
@@ -220,6 +222,12 @@ ui.window("Quest Journal", function()
         local left = texts[3] or ""
         if not left:match("^%d+:%d%d:%d%d$") then left = "" end -- "Unlimited"
         T.draw(rx0_ + p, ry0 + T.px(16) + th, left ~= "" and ("Time left " .. left) or "No time limit", left ~= "" and C.endurance or C.faint)
+        -- tracked: the selected row by the selection's id, the others by their title (a shared title: unmarked)
+        local id = taskIdx[i] == sel and selId or (trackedIds and trackedIds[texts[2] or ""])
+        if id and TQ.isTracked(id) then
+          T.textIn(rx0_, ry0 + T.px(16) + th, rx1 - p, ry1, "Tracked", C.accent, 1)
+          T.rect(rx0_ + T.px(4), ry0 + T.px(12), rx0_ + T.px(8), ry1 - T.px(12), C.accent, 1, T.px(2))
+        end
         T.unfont()
         if focused and taskList.lastFocus ~= i then -- select it in the stock window: its objectives and description
           taskList.lastFocus = i

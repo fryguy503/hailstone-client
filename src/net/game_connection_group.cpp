@@ -54,26 +54,6 @@ std::string base_name(std::string n) {
     return n;
 }
 
-const game::Spawn* group_member_spawn(const game::WorldState& world, const std::string& name) {
-    for (const auto& [id, s] : world.spawns) {
-        if (s.is_corpse || (!iequals(s.name, name) && !iequals(base_name_view(s.name), name) &&
-                            !game::display_name_iequals(s.name, name))) continue;
-        if (game::Spawn::GetSpawnType(&s) != game::eSpawnType::MOUNT) return &s;
-    }
-    return nullptr;
-}
-
-const game::Spawn* group_pet_of(const game::WorldState& world, std::uint32_t owner) {
-    if (owner == 0) return nullptr;
-    for (const auto& [id, s] : world.spawns) {
-        // Mercenaries can also carry MasterID. Use the live, targetable pet linked by that ID. RoF2 reads the owner's
-        // PetID (+0x2b4) instead; which spawns it can name is not traced (docs/unknowns.md "Group pet targeting").
-        if (s.pet_owner_id == owner && id != owner && s.targetable && !s.is_corpse && !s.temp_pet && !s.mercenary &&
-            game::Spawn::GetSpawnType(&s) == game::eSpawnType::PET) return &s;
-    }
-    return nullptr;
-}
-
 // CGroupBase's member list and HandleWorldMessage_Group (game/group_rules.h,
 // vector-checked) on GroupState: member handles are slot indices, and 6 is a
 // member HandleWorldMessage_Group just created.
@@ -886,13 +866,17 @@ void GameConnection::group_disband() {
     send_zone(encode_group_generic(Op::GroupDisband, GroupGeneric{me, me}));
 }
 
+const game::Spawn* GameConnection::group_member_spawn(const game::GroupMember& member) const {
+    return group_.member_spawn(world_, member);
+}
+
 const game::Spawn* GameConnection::group_member_pet(const game::GroupMember& member) const {
-    const auto* owner = group_member_spawn(world_, member.name);
-    return owner ? group_member_pet(owner->id) : nullptr;
+    const auto* owner = group_member_spawn(member);
+    return owner && !owner->is_corpse ? group_member_pet(owner->id) : nullptr;
 }
 
 const game::Spawn* GameConnection::group_member_pet(std::uint32_t owner_id) const {
-    return group_pet_of(world_, owner_id);
+    return group_.pet_of(world_, owner_id);
 }
 
 void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
@@ -905,14 +889,14 @@ void GameConnection::target_group_member(std::int32_t n, GroupTargetMode mode) {
         const auto& member = group_.slots[k];
         if (member.name.empty()) continue;
         if (row++ == n) slot = k;
-        const auto* spawn = group_member_spawn(world_, member.name);
-        w.members[k] = spawn ? static_cast<int>(spawn->id) : -1;
+        const auto* spawn = group_member_spawn(member);
+        w.members[k] = spawn && !spawn->is_corpse ? static_cast<int>(spawn->id) : -1;
     }
     w.selected = group_member_targeted_;
     w.target = world_.target_id ? static_cast<int>(world_.target_id) : -1;
     w.player = world_.player_id ? static_cast<int>(world_.player_id) : -1;
     w.pet_id_of = [&](int owner) {
-        const auto* pet = group_pet_of(world_, static_cast<std::uint32_t>(owner));
+        const auto* pet = group_member_pet(static_cast<std::uint32_t>(owner));
         return pet ? static_cast<int>(pet->id) : -1;
     };
     w.spawn_by_id = [&](std::int32_t id) { return world_.spawns.count(static_cast<std::uint32_t>(id)) ? id : -1; };
@@ -1297,6 +1281,7 @@ void GameConnection::reset_group_leadership() {
 }
 
 void GameConnection::reset_raid_leadership() {
+    raid_replay_ = {};
     std::fill(leadership_.active_ranks.begin() + game::kFirstRaidAbility, leadership_.active_ranks.end(), 0u);
     leadership_.raid_assists = {};
     leadership_.raid_assist_names = {};
@@ -1314,7 +1299,7 @@ void GameConnection::reset_raid_leadership_for_zone() {
     // ability ranks again, but the delegates stay the same people. EQEmu re-announces a delegate only when they are
     // already in the new zone (SendRaidAssisterTo needs entity_list.GetMob), and its delegate request is a toggle:
     // with the names forgotten, the member menu would show a later-arriving Main Assist unset and its click would
-    // clear them. So the names and the members' flags are kept; the roster's resend links them again.
+    // clear them. reset_social_for_zone moves the names aside until those members reappear.
     std::fill(leadership_.active_ranks.begin() + game::kFirstRaidAbility, leadership_.active_ranks.end(), 0u);
     leadership_.raid_assists = {};
     leadership_.raid_markers = {};
@@ -1589,6 +1574,12 @@ void GameConnection::handle_leadership_ability(Op op, const AppPacket& p) {
         if (auto d = decode_delegate_ability(p); d && d->action <= 1 && d->ability >= 3 && d->ability <= 5 &&
                                               (!d->name.empty() || d->spawn_id)) {
             const bool removed = d->action == 1;
+            // An explicit role update can precede the member's roster entry.
+            if (d->ability == 3 || d->ability == 4) {
+                auto& hints = d->ability == 3 ? raid_replay_.assists : raid_replay_.markers;
+                for (auto& name : hints)
+                    if (iequals(name, d->name)) name.clear();
+            }
             auto same = [&](std::uint32_t id, const std::string& name) {
                 if (!d->name.empty() && !name.empty()) return iequals(name, d->name);
                 return d->spawn_id && id == d->spawn_id;

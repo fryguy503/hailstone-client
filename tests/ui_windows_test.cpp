@@ -26,6 +26,7 @@
 #include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_hotbar.h"
+#include "app/lua_ui_values.h"
 #include "app/lua_ui_windows.h"
 #include "core/byte_io.h"
 #include "core/character_files.h"
@@ -45,12 +46,14 @@
 #include "net/market_packets.h"
 #include "net/notice_packets.h"
 #include "net/opcodes.h"
+#include "net/packet_io.h"
 #include "net/pet_packets.h"
 #include "net/player_packets.h"
 #include "net/settings_packets.h"
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "plugin/hooks.h"
 #include "plugin/policy.h"
 #include "manual_clock.h"
 #include "scratch_dir.h"
@@ -258,6 +261,69 @@ TEST_CASE("Group window targets a member or their nearest player corpse") {
 
     REQUIRE(t.api->click_child("GroupWindow", "Gauge2", "left"));
     CHECK(world.target_id == 17);
+    // A mercenary flag on the numbered spawn takes precedence over an ordinary exact-name NPC.
+    world.spawns.at(17).mercenary = true;
+    spawn(18, "Mercenary", 10).is_npc = true;
+    ++world.spawn_set_serial;
+    t.conn.set_target(0);
+    t.conn.target_group_member(2);
+    CHECK(world.target_id == 17);
+}
+
+TEST_CASE("Group gauges, row clicks and F2 resolve the same player and current pet despite NPC name collisions") {
+    test::ScratchDir scratch("group_name_collision");
+    GameDir game(scratch.path());
+    Harness t(game);
+    auto& c = t.conn;
+    net::GameConnectionTestAccess::state(c) = net::ConnectionState::InZone;
+    auto& group = net::GameConnectionTestAccess::group(c);
+    group.active = true;
+    group.slots[0].name = "Local";
+    group.slots[1].name = "Abelia";
+    auto& world = c.world_for_test();
+    world.player_id = 10;
+    auto add = [&](std::uint32_t id, const char* name, bool npc, std::uint8_t hp) {
+        auto& s = world.spawns[id];
+        s.id = id;
+        s.name = name;
+        s.is_npc = npc;
+        s.hp_known = true;
+        s.hp_percent = hp;
+        ++world.spawn_set_serial;
+    };
+    add(10, "Local", false, 90);
+    add(13, "Cloud", true, 74);
+    for (std::uint32_t player : {11u, 12u}) {
+        add(23 - player, "Abelia001", true, 26);
+        add(player, "Abelia", false, 81);
+        c.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{13, net::kAppearancePet, player}));
+        CHECK(app::ui_gauge(t.host, 11).value == 810);
+        CHECK(app::ui_gauge(t.host, 17).value == 740);
+        c.set_target(23 - player);
+        CHECK(c.group_member_targeted() == -1);
+        REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "left"));
+        CHECK(world.target_id == player);
+        c.set_target(0);
+        c.target_group_member(1);
+        CHECK(world.target_id == player);
+        c.target_group_member(1);
+        CHECK(world.target_id == 13);
+        c.set_target(0);
+        REQUIRE(t.api->click_child("GroupWindow", "PetGauge1", "left"));
+        CHECK(world.target_id == 13);
+        world.spawns.at(13).targetable = false;
+        CHECK(app::ui_gauge(t.host, 17).value == -1);
+        world.spawns.at(13).targetable = true;
+        c.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{13, net::kAppearancePet, 10}));
+        CHECK(app::ui_gauge(t.host, 17).value == -1);
+        CHECK(c.group_member_pet(10) == &world.spawns.at(13));
+
+        // Same-id replacement with the player's name but no living player left in the zone.
+        add(player, "Abelia", true, 30);
+        CHECK(app::ui_gauge(t.host, 11).value == -2);
+        c.target_group_member(1);
+        CHECK(world.target_id == 0);
+    }
 }
 
 TEST_CASE("Group role menus: self, member rows, permissions and confirmed role checks") {
@@ -4469,6 +4535,158 @@ TEST_CASE("Bazaar purchase window: the voucher cost by To Me (BZC_TokenLabel) fr
     CHECK(t.api->child_text("BazaarConfirmationWnd", "BZC_TotalPrice") == "Item Price: " + game::coin_compact(900));
     CHECK(t.api->click_child("BazaarConfirmationWnd", "BZC_CancelButton"));
     CHECK_FALSE(t.api->shown("BazaarConfirmationWnd"));
+}
+
+TEST_CASE("Bazaar purchase: both delivery buttons and the stack picker keep the original search quote") {
+    using namespace hailstone::net;
+    bool stacked = false, refresh = false, drop = false, parcel = true;
+    BazaarResult row{789, "0000000000004321", 900, 1, 5023, 592, "Amber", 0};
+    auto next = row;
+    SUBCASE("parcel") {}
+    SUBCASE("inventory after choosing two") { parcel = false; stacked = true; }
+    SUBCASE("cancelled send can be retried") { drop = true; }
+    SUBCASE("different listing before delivery") {
+        refresh = true;
+        next = {790, "0000000000004322", 4900, 1, 5024, 593, "Beryl", 0};
+    }
+    SUBCASE("only the unit price changed") { refresh = true; parcel = false; next.cost = 901; }
+    SUBCASE("same listing in a fresh search") { refresh = true; }
+    SUBCASE("new search during quantity") { refresh = stacked = true; next.quantity = 3; }
+    if (stacked) row.quantity = 5;
+    int drops = 0;
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    Harness t(rig.game);
+    t.host.conn = &c;
+    PlayerProfile profile;
+    profile.expansions = 0x40000;
+    c.set_profile_for_test(profile);
+    constexpr auto search = "BazaarSearchWnd";
+    constexpr auto confirm = "BazaarConfirmationWnd";
+    const char* pay = parcel ? "BZC_UsePlatButton" : "BZC_UseTokenButton";
+    auto& api = *t.api;
+    api.show(search, true);
+    auto query = [&](const BazaarResult& listing) {
+        REQUIRE(api.click_child(search, "BZR_QueryButton"));
+        BazaarResults batch;
+        batch.trader_id = listing.trader_id;
+        batch.results.push_back(listing);
+        c.receive_zone_packet_for_test(encode(batch));
+        c.receive_zone_packet_for_test(encode(BazaarResults{}));
+        REQUIRE_FALSE(c.bazaar_search_state().searching);
+    };
+    auto buy = [&] {
+        REQUIRE(api.click_list(search, "BZR_ItemList", 0, 0));
+        REQUIRE(api.click_child(search, "BZR_BuyButton"));
+    };
+    query(row);
+    buy();
+    if (stacked) {
+        REQUIRE(api.shown("QuantityWnd"));
+        REQUIRE(t.host.quantity);
+        if (refresh) {
+            auto stale = t.host.quantity->done;
+            query(next);
+            api.begin_frame();
+            CHECK_FALSE(api.shown("QuantityWnd"));
+            stale(2);
+        } else {
+            REQUIRE(api.set_child_text("QuantityWnd", "QTYW_SliderInput", "2"));
+            REQUIRE(api.click_child("QuantityWnd", "QTYW_Accept_Button"));
+        }
+    }
+    if (!stacked || !refresh) {
+        REQUIRE(api.shown(confirm));
+        CHECK(api.child_text(confirm, "BZC_ItemLabel") == (stacked ? "Amber x 2" : "Amber"));
+        if (refresh) query(next);
+    }
+    if (refresh) {
+        // Check the click itself before another UI frame has had a chance to hide the dialog.
+        CHECK_FALSE(api.click_child(confirm, pay));
+        CHECK_FALSE(api.shown(confirm));
+    } else {
+        if (drop) {
+            hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::TraderShop),
+                [&](AppPacket& p) {
+                    auto shop = decode_trader_shop(p);
+                    if (shop && shop->buy && drops == 0) {
+                        ++drops;
+                        return plugin::Flow::Drop;
+                    }
+                    return plugin::Flow::Continue;
+                });
+            REQUIRE(api.click_child(confirm, pay));
+            CHECK(drops == 1);
+            REQUIRE(c.bazaar_row_buy_allowed());
+            buy();
+        }
+        REQUIRE(api.click_child(confirm, pay));
+        CHECK_FALSE(c.bazaar_row_buy_allowed());
+    }
+    const auto n = test::MockEqServer::count(rig.server.zone_log, Op::RandomReq);
+    c.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return test::MockEqServer::count(rig.server.zone_log, Op::RandomReq) > n; }));
+    int count = 0;
+    for (const auto& packet : rig.server.zone_log) {
+        if (!is_op(packet, Op::TraderShop)) continue;
+        auto shop = decode_trader_shop(packet);
+        if (!shop || !shop->buy) continue;
+        ++count;
+        const auto& sent = *shop->buy;
+        CHECK(sent.trader_id == row.trader_id);
+        CHECK(sent.item_id == row.item_id);
+        CHECK(sent.serial == row.serial);
+        CHECK(sent.price == row.cost);
+        CHECK(sent.quantity == (stacked ? 2u : 1u));
+        CHECK(sent.method == (parcel ? 1u : 2u));
+    }
+    CHECK(count == (refresh ? 0 : 1));
+}
+
+TEST_CASE("Bazaar purchase: the advertised parcel fee rounds in copper and changes retire a quote") {
+    using namespace hailstone::net;
+    test::ScratchDir scratch("bazaar_delivery");
+    GameDir game(scratch.path());
+    Harness t(game);
+    PlayerProfile pp;
+    pp.expansions = 0x40000;
+    t.conn.set_profile_for_test(pp);
+    BazaarResults batch;
+    batch.zone_id = 151;
+    batch.results.push_back({789, "0000000000004321", 100015, 1, 5023, 592, "Amber", 0});
+    t.conn.receive_zone_packet_for_test(encode(batch));
+    constexpr auto confirm = "BazaarConfirmationWnd";
+    auto check = [&](std::int64_t copper) {
+        REQUIRE(t.api->click_list("BazaarSearchWnd", "BZR_ItemList", 0, 8));
+        REQUIRE(t.api->shown(confirm));
+        CHECK(t.api->child_text(confirm, "BZC_PlatLabel") == game::coin_compact(copper));
+    };
+    check(10000); // no rate: RoF2's FormatConvertedPrice
+    for (bool wide : {false, true}) {
+        // 100015 * 0.7f rounds to 70010.5f in the server's calculation but falls just short in double.
+        for (const auto& price : {std::pair{0.2f, 20003}, std::pair{0.1f, 10002},
+                                  std::pair{0.7f, 70011}, std::pair{0.0f, 0}}) {
+            const float rate = price.first;
+            CAPTURE(wide);
+            CAPTURE(rate);
+            ByteWriter w;
+            w.le<std::uint32_t>(0);
+            w.le<std::uint16_t>(2);
+            if (wide) w.le<std::uint16_t>(0);
+            w.f32(rate);
+            w.le<std::uint32_t>(0);
+            t.conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::BazaarSearch), w.take()));
+            CHECK_FALSE(t.api->shown(confirm));
+            t.conn.receive_zone_packet_for_test(encode(batch)); // another batch cannot overwrite the voucher count
+            check(price.second);
+            CHECK(t.api->child_text(confirm, "BZC_TokenLabel") == "x 2");
+        }
+    }
+    CHECK(t.api->click_child(confirm, "BZC_CancelButton"));
 }
 
 TEST_CASE("Bazaar search: the row's own Buy button, Find Trader and Hide Traders (CBazaarSearchWnd @0x635990)") {

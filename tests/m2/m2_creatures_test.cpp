@@ -349,6 +349,33 @@ TEST_CASE("M2 creatures: bones on a global sequence keep the scene's clock; bill
     for (std::size_t i = 0; i < a.size(); ++i) CHECK(a[i] == b[i]);
 }
 
+TEST_CASE("M2 creatures: a newer client's row shows the geoset variants it picks, its other groups hidden") {
+    // CreatureDisplayInfoGeosetData's (index, value) pairs: (index + 1) x 100 + value, sorted, each once; past the
+    // eighth group too (index 19: 2004).
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs{{1, 3}, {0, 3}, {19, 4}, {0, 3}};
+    CHECK(geoset_ids_of(pairs) == std::vector<std::uint16_t>{103, 203, 2004});
+    CHECK(geoset_ids_of({}).empty());
+
+    TestCreature c = test_creature(); // the body (geoset 0), variants 101 and 102
+    CreatureConversion how;
+    how.code = "M2C8";
+    how.skins = {"Creature\\Test\\TestSkin.blp", "", ""};
+    auto drawn = [&](std::vector<std::uint16_t> ids) {
+        how.geoset_ids = std::move(ids);
+        const CharacterModel m = m2_creature_model(c.model, c.skin, test_animations(), how);
+        std::size_t triangles = 0;
+        for (const MeshPart& p : m.parts) triangles += p.index_count / 3;
+        return triangles;
+    };
+    // Variant 101 alone, with the body; 102 alone; a group the model has none of named: its grouped parts hidden.
+    CHECK(drawn({101}) == 2);
+    CHECK(drawn({102}) == 2);
+    CHECK(drawn({101, 102}) == 3);
+    CHECK(drawn({201}) == 1);
+    // None picked: the 3.3.5 rule (geosets 0: every variant).
+    CHECK(drawn({}) == 3);
+}
+
 TEST_CASE("M2 creatures: EQ's items sit at the hand points in the race's grips") {
     TestCreature c = test_creature();
     CreatureConversion how;
@@ -408,6 +435,49 @@ TEST_CASE("M2 creatures: EQ's items sit at the hand points in the race's grips")
     CHECK(with_grips(other, grips).code == "X");
 }
 
+TEST_CASE("M2 creatures: a model without held-item hand points holds EQ's items at its spell hand points") {
+    TestCreature c = test_creature();
+    // Its right hand's spell point (22) in place of attachment 1, and a left one (21); no shield point.
+    c.model.attachments = {M2Attachment{22, 1, {1, 0, 1}}, M2Attachment{21, 0, {0, 1, 0}},
+                           M2Attachment{18, 0, {0, 0, 2}}};
+    c.model.attachment_lookup.assign(23, 0xffff);
+    c.model.attachment_lookup[22] = 0;
+    c.model.attachment_lookup[21] = 1;
+    c.model.attachment_lookup[18] = 2;
+    CreatureConversion how;
+    how.code = "M2C13";
+    how.scale = 2.0f;
+    std::vector<std::string> notes;
+    const CharacterModel m = m2_creature_model(c.model, c.skin, test_animations(), how, &notes);
+    REQUIRE(m.grip_bones[kGripRight] >= 0);
+    REQUIRE(m.grip_bones[kGripLeft] >= 0);
+    CHECK(m.grip_bones[kGripShield] < 0); // a shield goes to the left hand (character_dress.cpp)
+    CHECK(m.bone_names[static_cast<std::size_t>(m.grip_bones[kGripRight])] == "ARMR_WEAP");
+    CHECK(m.bone_names[static_cast<std::size_t>(m.grip_bones[kGripLeft])] == "ARML_WEAP");
+    CHECK(m.parents[static_cast<std::size_t>(m.grip_bones[kGripRight])] == 1);
+    CHECK(m.parents[static_cast<std::size_t>(m.grip_bones[kGripLeft])] == 0);
+    CHECK(glm::length(m.grip_places[kGripRight] - glm::vec3(2, 0, 2)) < 1e-4f);
+    CHECK(glm::length(m.grip_places[kGripLeft] - glm::vec3(0, 2, 0)) < 1e-4f);
+    CHECK(std::any_of(notes.begin(), notes.end(),
+                      [](const std::string& n) { return n.find("spell hand points 22 and 21") != std::string::npos; }));
+
+    CHECK(m.held_scale == 1.0f);
+
+    // The look's and block's scale reach the items it holds (CharacterModel::held_scale); none given or nonsense: 1.
+    how.held_scale = 0.2f;
+    CHECK(m2_creature_model(c.model, c.skin, test_animations(), how).held_scale == doctest::Approx(0.2f));
+    how.held_scale = -1.0f;
+    CHECK(m2_creature_model(c.model, c.skin, test_animations(), how).held_scale == 1.0f);
+    how.held_scale = 1.0f;
+
+    // A model with its own held-item point keeps it over the spell point.
+    c.model.attachments.push_back(M2Attachment{1, 0, {3, 0, 0}});
+    c.model.attachment_lookup[1] = 3;
+    const CharacterModel own = m2_creature_model(c.model, c.skin, test_animations(), how);
+    REQUIRE(own.grip_bones[kGripRight] >= 0);
+    CHECK(glm::length(own.grip_places[kGripRight] - glm::vec3(6, 0, 0)) < 1e-4f);
+}
+
 TEST_CASE("M2 creatures: a model's code differs by its scale, as its dressed meshes are cached by it") {
     CHECK(creature_code(16880, 1.0f) == "M2C16880");
     CHECK(creature_code(16880, 0.5f) == "M2C16880S0.5");
@@ -429,6 +499,11 @@ TEST_CASE("M2 creatures: a model's code differs by its scale, as its dressed mes
     CHECK(creature_code(16880, 1.0f, {}, skins) == skinned);
     CHECK(creature_code(16880, 1.0f, {}, {"", "fileid\\4036661.blp", ""}) != skinned);
     CHECK(creature_code(16880, 1.0f, {}, {}) == "M2C16880");
+    // A held_scale other than 1: a code of its own, as its dressed meshes differ.
+    CHECK(creature_code(16880, 1.0f, {}, {}, 1.0f) == "M2C16880");
+    CHECK(creature_code(16880, 0.5f, {}, {}, 3.0f) == "M2C16880S0.5H3");
+    // The pack's made models are kept by this code too, so a held= tried after the row was drawn makes it anew.
+    CHECK(creature_code(28506, 1.0f, {}, {}, 4.0f) != creature_code(28506, 1.0f));
 }
 
 TEST_CASE("M2 creatures: a pack's animation choice, and a model with nothing drawn refused") {
@@ -634,7 +709,7 @@ TEST_CASE("M2 creatures: the default animations name real tags; the creature tab
     }
 
     Dbc displays{16, {}}, models{28, {}}, anims{8, {}};
-    std::vector<std::uint32_t> d(16, 0), dm(16, 0), mrow(28, 0);
+    std::vector<std::uint32_t> d(16, 0), dm(16, 0), mrow(28, 0), guard(16, 0);
     d[0] = 11416;
     d[1] = 300;
     d[4] = float_bits(1.5f);
@@ -643,7 +718,10 @@ TEST_CASE("M2 creatures: the default animations name real tags; the creature tab
     d[14] = 0x21;
     dm[0] = 11417;
     dm[1] = 999; // no such model
-    displays.rows = {d, dm};
+    guard[0] = 176; // an NPC of a player race: its CreatureDisplayInfoExtra row (field 3) dresses it
+    guard[1] = 300;
+    guard[3] = 41;
+    displays.rows = {d, dm, guard};
     mrow[0] = 300;
     mrow[2] = models.str("Creature\\Wolf\\Wolf.mdx");
     mrow[4] = float_bits(2.0f);
@@ -658,9 +736,35 @@ TEST_CASE("M2 creatures: the default animations name real tags; the creature tab
     CHECK(look->skins[2] == "Creature\\Wolf\\WolfEyes.blp");
     CHECK(look->geosets == 0x21u);
     CHECK(look->scale == doctest::Approx(3.0f));
+    CHECK(look->extended == 0);
+    CHECK_FALSE(character_npc(*look));
+    const auto npc = tables.look(176);
+    REQUIRE(npc);
+    CHECK(npc->extended == 41);
+    CHECK(character_npc(*npc)); // whatever its model is called
     CHECK_FALSE(tables.look(11417));
     CHECK_FALSE(tables.look(1));
-    CHECK(tables.looks().size() == 1);
+    CHECK(tables.looks().size() == 2);
+    // Its model's other rows go with it, any case; a creature's stay.
+    CreatureLook bare = *look, wolf = *look;
+    bare.display = 302;
+    bare.model = "fileid\\1000764.m2";
+    CreatureLook dressed = bare;
+    dressed.display = 176;
+    dressed.model = "FILEID\\1000764.M2";
+    dressed.extended = 41;
+    const auto kept = without_character_npcs({wolf, bare, dressed});
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].display == 11416);
+    // A named model's other rows stay: its folder tells what it is (one of Creature\LilliansSoul's rows is dressed).
+    CreatureLook soul = *look, soul_npc = *look;
+    soul.display = 50000;
+    soul.model = soul_npc.model = "Creature\\LilliansSoul\\LilliansSoul.m2";
+    soul_npc.display = 50001;
+    soul_npc.extended = 7;
+    const auto souls = without_character_npcs({soul, soul_npc});
+    REQUIRE(souls.size() == 1);
+    CHECK(souls[0].display == 50000);
     CHECK(tables.animations().id_of("walk") == 4u);
     REQUIRE(tables.animations().row(4));
     CHECK(tables.animations().row(4)->flags == 0x6u);
@@ -681,6 +785,7 @@ C05 = Attack1H 2
 P01 = Stand
 grip_left = 0 0 180
 grip = 0 90 0 0.5 0 -1
+held_scale = 2.5
 [race 12000]
 like = 42
 name = Dire Panther
@@ -701,6 +806,7 @@ creaturedisplay = 1
 like = 100000
 C05 = Attack1H x
 grip = 90 0
+held_scale = 0
 skin3 =
 skin4 = x.blp
 )",
@@ -711,6 +817,7 @@ skin4 = x.blp
     CHECK(wolf.creaturedisplay == 11416);
     CHECK(wolf.textures == std::map<std::uint8_t, std::int32_t>{{0, 11418}, {1, 11417}});
     CHECK(wolf.scale == doctest::Approx(1.5f));
+    CHECK(wolf.held_scale == doctest::Approx(2.5f));
     CHECK(wolf.skins ==
           std::array<std::string, 3>{"fileid\\4036661.blp", "Creature\\Wolf\\WolfSkinGrey.blp", ""});
     CHECK(wolf.animations.at("STDA").name == "ReadyUnarmed");
@@ -724,6 +831,7 @@ skin4 = x.blp
     const EqRaceModelOverride& panther = blocks[1];
     CHECK(panther.grips == std::array<CreatureGrip, 3>{}); // none given
     CHECK(panther.like == 42u);
+    CHECK(panther.held_scale == 1.0f); // none given
     CHECK(panther.name == "Dire Panther");
     CHECK(panther.name_plural == "Dire Panthers");
     auto said = [&](std::string_view what) {
@@ -741,6 +849,7 @@ skin4 = x.blp
     CHECK(said("grip: a turn, a tilt and a roll"));
     CHECK(said("skin3: a texture file"));
     CHECK(said("skin4 is not a key"));
+    CHECK(said("held_scale: a number above 0"));
     // The template's own blocks are commented out: it reads as no blocks, without a problem.
     problems.clear();
     CHECK(parse_eq_race_model_overrides(eq_race_model_overrides_template(), &problems).empty());

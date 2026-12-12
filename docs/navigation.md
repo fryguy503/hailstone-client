@@ -602,7 +602,7 @@ walk's options), so it goes round walls on every zone, unlike the server's find 
 
 ### The trail
 
-Options > Display > **Find Trail** (gamepad: Options > Interface) chooses the look of both the guide path and the
+Options > Interface > **Find Trail** (in both packs) chooses the look of both the guide path and the
 server's find path (PlayerPath), immediately, saved per character in `hailstone.ini` as `display.find_trail_style`:
 **Gold line (default)** (0), or **Rainbow trail** (1). Unknown values select the default. It changes only the look,
 not the route, and does not start a walk. It works from the first zone entry, also on servers without downloaded
@@ -664,7 +664,8 @@ The map window's **World** view draws the game folder's atlas pages (`Atlas\<ski
     walk goes through rather than stopping at it ("Zone lines on the way" above). It needs the 'move' permission.
   - Your zone's exits are marked on its map (the next one stands out); the map's right-click menu hides them.
   - The gamepad pack's map has the route, the exits and the markers under the map (Route finds a zone by name on
-    the on-screen keys; its own `atlas.route` in `ui/settings/gamepad.txt`), but not the World view.
+    the on-screen keys; its own `atlas.route` in `ui/settings/gamepad.txt`), and the World view, driven by the pad
+    (a cross picks a region or zone; docs/gamepad.md "Map").
 
 **Where routes come from.** How zones connect is kept per server in `servers/<profile>/zone_links.txt`
 (`docs/layout.md`), from two sources:
@@ -674,6 +675,10 @@ The map window's **World** view draws the game folder's atlas pages (`Atlas\<ski
   first time the World view is open after a zone has answered the settings request. A server without the script is
   never asked.
 - Learned: the targets of each zone's OP_SendZonepoints, as the player enters it.
+
+The file reader loads the saved routes once per server folder. It merges zone points and new server lists received
+during the read in arrival order. Each update stays with its original server folder, even if you switch servers or
+close the client before the map displays it. The latest server list takes precedence over the saved list.
 
 **Only the server's zones.** The finder lists, and a route passes through, only the zones the server has; the atlas
 dims the others ("Not on this server"). The finder's footer says which rule applies:

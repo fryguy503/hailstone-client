@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 // The flora (render/flora_renderer.h, flora.vert): the picture cut out at half alpha. Modern: the sun or moon through
 // its shadow (so the grass in a tree's shadow darkens with the ground), the vertex's other light, a little darker at
 // the roots, into the haze. Classic: the scene's one light.
@@ -29,14 +31,18 @@ layout(location = 2) in vec3 v_world;
 layout(location = 3) flat in vec3 v_tint;
 layout(location = 4) flat in uint v_texture;
 layout(location = 5) in float v_root;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 6) in vec4 v_now;
 layout(location = 7) in vec4 v_then;
+#endif
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 1) out vec2 o_motion; // the plants' own motion in the wind (render/vk_context.h SceneOutput)
 
 #define MOTION_SET 1
 #include "motion.glsl"
+#endif
 
 // The sun's shadow at a blade: shadow_visibility's cascade and fade with one hardware-filtered comparison (grass is
 // small and drawn by the thousand; its 3 x 3 grid would cost nine).
@@ -53,7 +59,9 @@ float blade_shadow(vec3 p) {
 }
 
 void main() {
+#ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);
+#endif
     // The isometric camera's cut (game/iso_occlusion.h).
     if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))

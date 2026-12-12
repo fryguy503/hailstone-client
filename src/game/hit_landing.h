@@ -14,12 +14,11 @@
 //    "no buff may be dropped" answers no;
 //  - CalcAffectChange is CalcAffectChangeGeneric with the effect's base,
 //    SpellDuration / PvPSpellDuration the ported SpellDuration;
-//  - the stun check (sub_00433830), the spawn's vfdc, the shadow
-//    step's collision and the gem-timer focus answer "no"; DoSpellCheck "ok";
+//  - the stun check (sub_00433830), the spawn's vfdc and the gem-timer focus answer "no"; DoSpellCheck "ok";
 //  - gate / teleport / bind and the target packet are left to the server
 //    (MoveToZone, the bind setters and the OP 0x56b1 send do nothing).
 // Applied: the Teleport sound (0x89) of SPA 83 / 145 with a zone (player spawns
-// only) and of a valid SPA 379 (whose IsValidTeleport answers "no" here),
+// only) and of a valid SPA 379 (with zone collision),
 // the messages (immunity 0x30a0, bind refusals, books, identify),
 // buffs removed (the invisibility removal), drunkenness, the push, the
 // stop-turning of SPA 56 and the feign death of SPA 74 (reported; the
@@ -29,6 +28,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,13 +37,26 @@
 #include "game/mechanics/hit_by_spell.h"
 #include "game/spells.h"
 
+namespace hailstone::assets { class ZoneRegions; }
+
 namespace hailstone::game {
 
+class CollisionMesh;
 class EqStrings;
+struct SphereSweep;
 struct WorldState;
 namespace mechanics {
 class Character;
 }
+
+// Borrowed for one directional shadow step. The app adds doors, platforms and vehicles to the static mesh.
+struct ShadowStepWorld {
+    const CollisionMesh* mesh = nullptr;
+    const assets::ZoneRegions* regions = nullptr;
+    std::function<void(SphereSweep&)> sweep_actors;
+    std::function<bool(const glm::vec3&, const glm::vec3&)> line_of_sight;
+    float underworld = -40000.0f;
+};
 
 struct HitLandingContext {
     const SpellTable* spells = nullptr;
@@ -65,6 +78,7 @@ struct HitLandingContext {
     // Hailstone (option game.emu_stacking, on by default): FindAffectSlot passes over an SPA 254 effect slot as
     // EQEmu does, rather than stopping there (mechanics::affect::AffectQueries::skip_blank_effects).
     bool emu_stacking = true;
+    const ShadowStepWorld* shadow_world = nullptr;
 };
 
 // A buff HitBySpell wrote into a slot (FindAffectSlot's choice).
@@ -91,6 +105,7 @@ struct HitLandingResult {
     std::vector<std::int32_t> sounds;  // PlayerClient::PlaySound(wave) at the player, in order
     bool buff_timers_on_hold = false;  // SPA 0x1b4 landed: 0x4325e0(1), the spawn's +0x22d
     bool feigned = false;              // SPA 74 landed: StopCastAndFeignDeath (the twist, the cast, lie down)
+    std::optional<glm::vec3> shadow_step; // SPA 379, final player centre after the floor snap
     // PlayerClient_RecordPositionSample(kind, 0, 0) on the player, in order (3 teleport, 7 knock-back, 9 spell move).
     std::vector<std::uint32_t> position_samples;
 };

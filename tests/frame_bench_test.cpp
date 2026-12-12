@@ -70,3 +70,29 @@ TEST_CASE("Frame bench: the log line is key=value pairs, memory only where known
           "max_ms=2.000 hitches=0 resident_mib=512.0 gpu_mib=1.5");
     CHECK(app::bench_line("", s, {}).starts_with("bench: label=unnamed frames=2 "));
 }
+
+TEST_CASE("Soak meter: settled frame windows exclude loads and resume after a transfer") {
+    app::SoakMeter meter;
+    CHECK_FALSE(meter.add(false, 5, 5000, true, true));
+    CHECK_FALSE(meter.add(true, 10, 4000, false, false));
+    CHECK_FALSE(meter.add(true, 11, 15, false, true));
+    CHECK_FALSE(meter.add(false, 12, 1000, false, true));
+    CHECK_FALSE(meter.add(true, 69, 5000, false, true));
+    const auto first = meter.add(true, 70, 20, true, false);
+    REQUIRE(first);
+    CHECK(first->stats.frames == 2);
+    CHECK(first->stats.max_ms == 20);
+    CHECK(first->cursor_frames == 1);
+    CHECK(first->background_frames == 1);
+    CHECK(first->elapsed == 60);
+    CHECK(first->visits == 2);
+    CHECK_FALSE(meter.add(true, 71, 10, false, false));
+    const auto next = meter.add(true, 130, 8, false, false);
+    REQUIRE(next);
+    CHECK(next->stats.frames == 2);
+    CHECK(next->stats.max_ms == 10);
+    CHECK(next->visits == 2);
+    CHECK(next->elapsed == 120);
+    CHECK(next->cursor_frames == 0);
+    CHECK(next->background_frames == 0);
+}

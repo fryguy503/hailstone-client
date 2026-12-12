@@ -499,9 +499,14 @@ TEST_CASE("plugin windows: its ui/<pack>/ folder, hs.Plugin calls, options and m
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "missing") == "nil");
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "opts[1].name .. ' ' .. opts[1].label .. ' ' .. opts[1].value .. ' ' .. opts[1].max") ==
               "mode Mode 2 3");
+        CHECK(lua_eval_in(lua, "plugin:ExtendTest", "opts[1].section") == "");
+        CHECK(lua_eval_in(lua, "plugin:ExtendTest", "opts[2].section .. ':' .. opts[2].name .. ':' .. opts[2].label") ==
+              "Display:scale:Scale");
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "menu[1].label .. ' ' .. menu[1].command") == "Ext Window /exton");
         CHECK(lua_eval(L, "(function() hs.SetPluginOption('ExtendTest', 'mode', 9) return hs.PluginOptions()[1].value end)()") ==
               "3"); // clamped to its range
+        CHECK(lua_eval(L, "(function() hs.SetPluginOption('plugin:ExtendTest', 'scale', 9) return hs.PluginOptions()[2].value end)()") ==
+              "5");
 
         // Unloaded: its windows, functions, options and menu go.
         h.plugins->unload("ExtendTest");

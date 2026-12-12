@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 #include "lighting.glsl"
 #include "coverage.glsl"
 #include "weather.glsl"
@@ -33,16 +35,20 @@ layout(location = 1) in vec3 v_world;
 layout(location = 2) in float v_fog; // oFog (object.vert)
 layout(location = 3) in vec3 v_normal;
 
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 4) in vec4 v_now;
 layout(location = 5) in vec4 v_then;
+#endif
 layout(location = 6) in vec4 v_tangent; // object.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 1) out vec2 o_motion;   // the opaque pass's (render/vk_context.h SceneOutput)
 layout(location = 2) out float o_reactive; // the blended and additive passes'
 
 #define MOTION_SET 1
 #include "motion.glsl"
+#endif
 
 void main() {
     // The isometric camera's cut (game/iso_occlusion.h).
@@ -125,6 +131,8 @@ void main() {
         color = mix(color, marker, 0.6);
     }
     o_color = vec4(color, out_alpha);
+#ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);
     o_reactive = reactive_of(o_color);
+#endif
 }

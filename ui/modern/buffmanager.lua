@@ -52,6 +52,12 @@ function modern_buff_manager.Open(window)
   S.focus = true
   API.windows.Show(WINDOW, true)
 end
+modern_options_destinations = modern_options_destinations or {}
+modern_options_destinations[WINDOW] = function()
+  S.openStandardOverlays = true
+  modern_buff_manager.Open()
+  ui.Invalidate()
+end
 
 local function color(hex, fallback)
   local r, g, b = tostring(hex):match("^#(%x%x)(%x%x)(%x%x)$")
@@ -798,6 +804,10 @@ ui.window("Buff & Song Bar Manager", function()
     return
   end
   if not S.draft then begin() end
+  if S.openStandardOverlays then
+    switchMode(standardOverlaysMode)
+    S.openStandardOverlays = nil
+  end
   local io = ui.GetIO()
   local s = io.uiScale or 1
   local maxW, maxH = math.max(180, io.width - 24), math.max(180, io.height - 24)

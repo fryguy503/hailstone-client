@@ -26,6 +26,7 @@
 #include "mq/lua_script.h" // ScriptRun, HostWork (the host's insides)
 #include "mq/map_filter.h"
 #include "mq_test_world.h"
+#include "net/addon_message_packets.h"
 #include "scratch_dir.h"
 #include "app/web_service.h"
 #include "plugin/web_access.h"
@@ -47,6 +48,7 @@ struct Host {
     mq::Context ctx;
     mq::MapFilters filters;
     std::vector<std::string> printed, sent;
+    std::vector<std::pair<plugin::Stream, net::AppPacket>> packets; // hailstone.send_packet and friends
     std::vector<std::pair<std::string, int>> keys; // /keypress: the command and its mode (0 tap, 1 hold, 2 release)
     std::vector<double> faced; // /face: the MQ degrees asked for
     std::vector<float> looked; // /look: the CameraAngle asked for
@@ -109,6 +111,7 @@ struct Host {
             return texture ? texture(file, game) : std::optional<mq::ScriptTexture>();
         };
         se.open_link = [this](const std::string& url) { links.push_back(url); };
+        se.send = [this](plugin::Stream stream, const net::AppPacket& p) { packets.emplace_back(stream, p); };
         scripts = std::make_unique<mq::ScriptHost>(se);
     }
     ~Host() {
@@ -155,6 +158,29 @@ struct Host {
 };
 
 } // namespace
+
+TEST_CASE("MQ Lua: published module members keep their kinds") {
+    Host h;
+    h.write("contract.lua", R"lua(
+local mq = require("mq")
+local function expect(module, kind, names)
+    for key in names:gmatch("%S+") do
+        assert(type(module[key]) == kind, key .. " should be a " .. kind)
+    end
+end
+expect(mq, "function", [[gettime parse exit event unevent flushevents bind unbind getAllSpawns addon
+    CreateTexture ExtractLinks ParseItemLink StripTextLinks delay doevents cmdf getFilteredSpawns pickle]])
+expect(mq, "table", "TLO imgui web LinkTypes cmd")
+expect(mq, "string", "luaDir configDir")
+expect(mq.imgui, "function", "init destroy exists")
+expect(mq.web, "function", "available open navigate nav close eval post text messages state tabs view")
+expect(mq.LinkTypes, "number", "Item Player Spam Achievement Dialog Command Spell Faction Invalid")
+print("contract checked")
+)lua");
+    REQUIRE(h.scripts->run("contract", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("contract checked"));
+}
 
 TEST_CASE("MQ Lua: TLO policy also gates retained named references when rules change") {
     Host h;
@@ -2434,6 +2460,49 @@ mq.delay(100000)
     CHECK(printed_part(h, "window Spin: "));
     CHECK(printed_part(h, "ran longer than 200 ms"));
     CHECK_FALSE(h.scripts->running("spinwin"));
+}
+
+TEST_CASE("MQ Lua: hailstone.server_message and on_server_message talk to a server add-on, with net") {
+    Host h(plugin::kCapRead | plugin::kCapNet);
+    h.write("addon.lua", R"(
+local mq = require('mq')
+hailstone.on_server_message('smoke_core', function(payload, addon) print('got', addon, (payload:gsub('%z', '<0>')), #payload) end)
+print('sent', hailstone.server_message('smoke_core', 'ping'))
+print('bad name', pcall(hailstone.server_message, '_x', ''))
+print('too long', pcall(hailstone.server_message, 'a', string.rep('x', 8193)))
+mq.delay(100000)
+)");
+    REQUIRE(h.scripts->run("addon", {}));
+    h.pulses(1);
+    CHECK(h.printed_line("sent true"));
+    CHECK(printed_part(h, "bad name false"));
+    CHECK(printed_part(h, "too long false"));
+    REQUIRE(h.packets.size() == 1);
+    CHECK(h.packets[0].first == plugin::Stream::Zone);
+    auto out = net::decode_addon_message(h.packets[0].second);
+    REQUIRE(out);
+    CHECK(out->addon == "smoke_core");
+    CHECK(out->payload == "ping");
+
+    // Only the named add-on's messages reach the handler; the packet goes on to the others.
+    auto other = net::encode(net::AddonMessage{"other", "no"});
+    auto mine = net::encode(net::AddonMessage{"smoke_core", std::string("po\0ng", 5)});
+    CHECK(h.hooks.packet(plugin::Stream::Zone, plugin::Direction::In, *other) == plugin::Flow::Continue);
+    CHECK(h.hooks.packet(plugin::Stream::Zone, plugin::Direction::In, *mine) == plugin::Flow::Continue);
+    CHECK_FALSE(printed_part(h, "got other"));
+    CHECK(h.printed_line("got smoke_core po<0>ng 5")); // the NUL arrives
+
+    // Without net both are refused.
+    Host n(plugin::kCapRead);
+    n.write("nonet.lua", R"(
+print('send', pcall(hailstone.server_message, 'smoke_core', 'x'))
+print('on', pcall(hailstone.on_server_message, 'smoke_core', function() end))
+)");
+    REQUIRE(n.scripts->run("nonet", {}));
+    n.pulses(1);
+    CHECK(printed_part(n, "send false"));
+    CHECK(printed_part(n, "on false"));
+    CHECK(n.packets.empty());
 }
 
 TEST_CASE("MQ Lua: mq.delay takes math.huge and huge text as a long wait, and NaN as a bad time") {

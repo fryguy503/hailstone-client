@@ -6,6 +6,7 @@
 // runs and simply makes no sound.
 
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -85,8 +86,9 @@ public:
     bool silenced() const { return settings_.mute || (settings_.mute_in_background && !focused_); }
     bool has_device() const { return device_ != nullptr; }
 
-    // SetCurrentZone: the zone's emitters and music; "" unloads.
+    // SetCurrentZone: unload immediately, then update() installs the new emitters and music. "" only unloads.
     void set_zone(const std::string& short_name);
+    void wait_for_zone(); // offline tools and tests only
     const ZoneEmitters& zone() const { return zone_; }
     void play_zone_mp3(std::string file);
 
@@ -199,6 +201,7 @@ private:
     std::shared_ptr<SoundFont> font();
     // LoadGlobalMusic @0x4aa860 (waits for the sound archives' index), then the selections asked for before it.
     void set_up_global_music();
+    void install_zone();
 
     const GameDir& game_;
     AudioSettings settings_;
@@ -218,6 +221,7 @@ private:
     std::unordered_map<std::uint32_t, game::SpawnSounds> spawn_sounds_;
 
     std::string zone_name_;
+    std::future<ZoneAudio> pending_zone_;
     std::string pending_zone_mp3_;
     std::uint32_t zone_mp3_voice_ = 0;
     WaveTable waves_;

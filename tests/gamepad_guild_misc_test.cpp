@@ -4,6 +4,7 @@
 // shared Session.
 #include <doctest/doctest.h>
 
+#include "core/file_writer.h"
 #include "platform/credentials.h"
 #include "ui_pack_session.h"
 
@@ -490,6 +491,62 @@ LISTS.PvpLeaderboard_LeaderList = { { "1", "Aldric", "10", "2", "100", "5" }, { 
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 
+TEST_CASE("UI packs (gamepad): the crosshair selects saved labels and lines on the active layer") {
+    GamepadFixture f("ui_gamepad_map_layers_test");
+    auto& s = *f.s;
+    const auto dir = f.scratch.path();
+    const auto maps = dir / "server" / "maps";
+    fs::create_directories(maps);
+    const auto base = maps / "qeynos2.txt";
+    const auto layer = maps / "qeynos2_1.txt";
+    std::ofstream(base) << "P 0, 0, 0,  0, 0, 0,  3,  Base\n";
+    std::ofstream(layer) << "L -100, -100, 0,  100, 100, 0,  0, 255, 0\n"
+                            "P 0, 0, 0,  0, 0, 0,  3,  Active\n";
+    s.host.zone_short_name = "qeynos2";
+    s.host.maps_dir = maps;
+    s.host.feet_valid = true;
+    s.api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    s.api.show("MapViewWnd", true);
+    s.frames(1);
+    core::file_writer().read([] {}).get();
+    s.frames(250);
+    focus_a(f, "##edit");
+    REQUIRE(s.api.shown("MapToolbarWnd"));
+    auto select_center = [&] {
+        f.run("focusId = '##maparea' ui.SetNavCursorVisible(true)");
+        s.frames(3);
+        f.press("a");
+    };
+    select_center();
+    REQUIRE(s.api.click_child("MapToolbarWnd", "MTW_EditLabelButton"));
+    REQUIRE(s.api.shown("EditLabelWnd"));
+    CHECK(s.api.child_text("EditLabelWnd", "ELW_LabelTextEditbox") == "Active");
+    REQUIRE(s.api.set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", "Changed"));
+    REQUIRE(s.api.click_child("EditLabelWnd", "ELW_DoneButton"));
+    f.press("x");
+    select_center();
+    REQUIRE(s.api.click_child("MapToolbarWnd", "MTW_RemoveLineButton"));
+    REQUIRE(s.api.click_child("MapToolbarWnd", "MTW_ClearLayerButton"));
+    REQUIRE(s.host.confirm);
+    auto clear = std::move(s.host.confirm->done);
+    s.host.confirm.reset();
+    REQUIRE(s.api.click_child("MapViewWnd", "MVW_Layer0ActiveButton"));
+    clear(true); // a confirmation from layer 1 must never clear layer 0
+    focus_a(f, "##savemap");
+    for (const auto& file : {base, layer, maps / "qeynos2_2.txt", maps / "qeynos2_3.txt"})
+        core::file_writer().settle(file);
+    auto contents = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        REQUIRE(in.is_open());
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const auto edited = contents(layer);
+    CHECK(edited.find("L ") == std::string::npos);
+    CHECK(edited.find("Changed") != std::string::npos);
+    CHECK(contents(base).find("Base") != std::string::npos);
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
 TEST_CASE("UI packs (gamepad): the map marks the centre, lists markers, shows exits and follows a route") {
     GamepadFixture f("ui_gamepad_map_extras_test");
     f.run(R"lua(
@@ -599,16 +656,18 @@ end
     click("##row");
     REQUIRE(sets[0].entries.size() == 2);
     CHECK(sets[0].entries[1].username == "second");
-    // An entry's Plays list ends with its place: its character, Character select on the last world and on each
-    // world, then Move up (second's fifth row) and, last, Take out of the set.
-    click("##plays2");
-    click("##row", 4);
-    REQUIRE(sets[0].entries.size() == 2);
-    CHECK(sets[0].entries[0].username == "second");
+    // An entry's Plays list: its character, Character select on the last world and on each world, its tag, Start
+    // minimized, then its place, Take out of the set last. Nine rows for second, eight shown, scrolled to the one it
+    // plays (Character select): Move up is the seventh shown.
     click("##plays2");
     click("##row", 6);
-    REQUIRE(sets[0].entries.size() == 1);
+    REQUIRE(sets[0].entries.size() == 2);
     CHECK(sets[0].entries[0].username == "second");
+    // second, now first: Move down, then Take out of the set (its eighth row; nothing scrolled)
+    click("##plays1");
+    click("##row", 7);
+    REQUIRE(sets[0].entries.size() == 1);
+    CHECK(sets[0].entries[0].username == "first");
     click("##boxadd");
     click("##row");
     REQUIRE(sets[0].entries.size() == 2);
@@ -631,9 +690,10 @@ end
     click("##boxsetpick");
     click("##row", 4);
     REQUIRE(sets.size() == 3);
-    // Delete asks first; Delete is the confirmation's first row.
+    // Delete asks first (after Export and Import: nine rows, eight shown from the second); Delete is the
+    // confirmation's first row.
     click("##boxsetpick");
-    click("##row", 6);
+    click("##row", 7);
     REQUIRE(sets.size() == 3);
     click("##row");
     CHECK(sets.size() == 2);

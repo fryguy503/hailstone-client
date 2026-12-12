@@ -264,8 +264,9 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, ws_recv) == 1104 &&
                offsetof(PluginHostApi, ws_close) == 1112 &&
                offsetof(PluginHostApi, ws_error) == 1120 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1128 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1136));
+               offsetof(PluginHostApi, add_option_in_section) == 1128 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1136 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1144));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {

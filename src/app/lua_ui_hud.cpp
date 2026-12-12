@@ -19,7 +19,6 @@
 #include "app/lua_ui_values.h"
 #include "app/lua_ui_windows.h"
 #include "core/ascii_case.h"
-#include "game/spawn_name_lookup.h"
 #include "game/accessibility.h"
 #include "game/augments.h"
 #include "game/combat.h"
@@ -59,13 +58,6 @@ const game::Spawn* find_spawn(const game::WorldState& w, std::uint32_t id) {
     if (!id) return nullptr;
     auto it = w.spawns.find(id);
     return it == w.spawns.end() ? nullptr : &it->second;
-}
-
-// Runs per group row every frame: through an index kept while the spawn set holds (game::SpawnNameLookup), a
-// player's exact name before an NPC's.
-const game::Spawn* spawn_named(const game::WorldState& w, const std::string& name) {
-    static game::SpawnNameLookup lookup; // (the UI runs on the main thread alone)
-    return lookup.find(w, name, false);
 }
 
 std::string self_name(const net::GameConnection& c) {
@@ -442,7 +434,7 @@ public:
             const auto* member = other_member(c, n - 1);
             if (!member) return;
             const auto& world = c.world();
-            const auto* spawn = spawn_named(world, member->name);
+            const auto* spawn = c.group_member_spawn(*member);
             const auto* player = world.player();
             const float distance = spawn && player ? game::true_distance(spawn->position, player->position, 1.0f) : -1.0f;
             const unsigned flags = (g.is_leader(member->name) ? 1u : 0u) |
@@ -469,7 +461,7 @@ public:
                 out.shown = m && c.group_member_pet(*m);
                 return;
             }
-            const game::Spawn* s = m ? spawn_named(c.world(), m->name) : nullptr;
+            const game::Spawn* s = m ? c.group_member_spawn(*m) : nullptr;
             bool here = s != nullptr;
             if (prefix == "Gauge") {
                 // HPTextColor: green for the leader, grey offline, gold for a mercenary whose owner is grouped.

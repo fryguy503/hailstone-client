@@ -293,7 +293,7 @@ std::vector<MpqFileToWrite> M2Cache::files() const {
         // CreatureModelData: id, ..., model name (2), ..., scale (4). The scale is the row's and its model's together,
         // the model's 1. CreatureSoundData: id, exertion (1), its critical (2), injury (3), its critical (4), death
         // (6), stand (8), fidgets (14, as one), loop (24), jump start (26).
-        DbcWriter displays(16), models(28), sound_data(38);
+        DbcWriter displays(16), models(28), sound_data(38), geosets(4);
         for (const auto& [id, s] : creature_sounds_) {
             const std::uint32_t r = sound_data.add_row();
             sound_data.set_i32(r, 0, id);
@@ -324,11 +324,21 @@ std::vector<MpqFileToWrite> M2Cache::files() const {
             for (std::uint32_t i = 0; i < 3; ++i)
                 if (!look.skins[i].empty()) displays.set_string(row, 6 + i, stem_of(look.skins[i]));
             displays.set_u32(row, 14, look.geosets);
+            // A CASC install's row picks its geosets in a table of their own, which 3.3.5's CreatureDisplayInfo has no
+            // room for: written as that table's rows (id, display, geoset index, value), read back beside the pair.
+            for (const std::uint16_t g : look.geoset_ids) {
+                const std::uint32_t r = geosets.add_row();
+                geosets.set_u32(r, 0, r + 1);
+                geosets.set_i32(r, 1, id);
+                geosets.set_u32(r, 2, g / 100u - 1u);
+                geosets.set_u32(r, 3, g % 100u);
+            }
             if (creature_sounds_.count(look.sound_data)) displays.set_i32(row, 2, look.sound_data);
         }
         table("CreatureDisplayInfo", displays);
         table("CreatureModelData", models);
         if (sound_data.rows()) table("CreatureSoundData", sound_data);
+        if (geosets.rows()) table("CreatureDisplayInfoGeosetData", geosets);
     }
 
     if (!item_rows_.empty()) {

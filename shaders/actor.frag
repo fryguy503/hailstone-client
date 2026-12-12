@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 #include "lighting.glsl"
 #include "coverage.glsl"
 #include "weather.glsl"
@@ -31,19 +33,7 @@ layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/
 layout(set = 1, binding = 3) uniform sampler2DArray water_map;        // its depths: the water map's
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zone lights' cubes (render/point_shadows.h)
 
-// render/scene_lighting.h SceneLighting.
-struct ActorSurface {
-    vec4 params; // shininess, gloss, environment strength, coverage UV scale
-    uvec4 slots; // native normal, environment/Lava2 normal, flags, coverage/second diffuse/banner cloth tint
-    vec4 slide; // authored colour and alpha UV velocities
-    vec4 tint;  // flags 256: an M2 batch's colour and alpha this frame
-    vec4 uv_u;  // flags 256: its texture coordinates' transform, row by row
-    vec4 uv_v;
-};
-layout(std430, set = 0, binding = 1) readonly buffer Lighting {
-    SCENE_LIGHTING_FIELDS
-    ActorSurface surfaces[];
-} lighting;
+#include "actor_surface.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_world;
@@ -51,18 +41,22 @@ layout(location = 2) in float v_light;
 layout(location = 3) in float v_fog; // oFog (actor.vert)
 layout(location = 4) in vec3 v_normal;
 
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 5) in vec4 v_now;
 layout(location = 6) in vec4 v_then;
+#endif
 layout(location = 7) in vec2 v_uv2;
 layout(location = 8) in vec4 v_tangent; // actor.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 1) out vec4 o_motion;   // the opaque and blended passes' (render/vk_context.h SceneOutput); blue
                                           // the depth, which only the blended pass writes (MotionReactive)
 layout(location = 2) out float o_reactive; // the blended and additive passes'
 
 #define MOTION_SET 1
 #include "motion.glsl"
+#endif
 
 bool actor_surface_frame(vec3 n, out vec3 t, out vec3 b) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
@@ -161,11 +155,10 @@ void main() {
     bool lava2 = (surface.slots.z & 1024u) != 0u;
     bool molten = lava2 && surface.slots.w != 0u;
     bool animated = (surface.slots.z & 256u) != 0u;
-    vec2 color_uv = waterfall || lava ? v_uv + surface.slide.xy * lighting.time.w : v_uv;
-    if (animated) color_uv = vec2(dot(surface.uv_u.xyz, vec3(v_uv, 1.0)), dot(surface.uv_v.xyz, vec3(v_uv, 1.0)));
+    vec2 color_uv = actor_color_uv(surface, v_uv, lighting.time.w);
     vec2 secondary_uv = v_uv + surface.slide.zw * lighting.time.w;
     vec4 tex = texture(textures[colour_slot], color_uv);
-    if (waterfall) tex.a = texture(textures[colour_slot], v_uv + surface.slide.zw * lighting.time.w).a;
+    if (waterfall) tex.a = texture(textures[colour_slot], actor_alpha_uv(surface, v_uv, lighting.time.w)).a;
     if (animated) tex *= surface.tint;
     float lava_alpha = tex.a;
     if (lava || lava2) tex.a = 1.0;
@@ -332,9 +325,11 @@ void main() {
     // An M2 add with alpha (blend 4): the additive pass adds whole, so its alpha scales it here.
     if ((surface.slots.z & 512u) != 0u) color *= out_alpha;
     o_color = vec4(color, kPreview && kAdditive ? preview_additive_alpha(color) : out_alpha);
+#ifdef HAILSTONE_SCENE_MOTION
     // Additive, a fragment adds its colour as it is: one that adds little (a glow's faint spread) leaves the motion of
     // what is behind it.
     o_motion = vec4(motion_uv(v_now, v_then), gl_FragCoord.z,
                     kAdditive ? step(0.02, max(color.r, max(color.g, color.b))) : 1.0);
     o_reactive = reactive_of(o_color);
+#endif
 }

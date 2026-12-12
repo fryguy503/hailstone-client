@@ -21,8 +21,42 @@ inline constexpr int kBackgroundFpsDefault = 30;
 inline constexpr int kLightScreenCap = 240; // display.max_fps 0 on a login/loading screen counts as this
 
 struct FramePace {
-    int cap = 0;      // the loop's frames a second (0 none)
-    bool draw = true; // this frame is drawn
+    int cap = 0;      // updates per second, 0 for uncapped
+    int draw_fps = 0; // 0 draws every update, kBackgroundNoDraw skips all
+};
+
+// Test the deadline after sleeping, and advance it only on a successful acquire. Retain fractions of an update
+// across draws (24 FPS on a 30 Hz loop needs a mix of one and two ticks). Never catch up by drawing a burst.
+class DrawCadence {
+    using Time = std::chrono::steady_clock::time_point;
+
+public:
+    bool due(FramePace pace, Time now) {
+        if (rate_ != pace.draw_fps) {
+            rate_ = pace.draw_fps;
+            next_ = now;
+        }
+        if (rate_ <= 0) return rate_ == 0;
+        return now + std::chrono::microseconds(500000 / std::max(pace.cap, 1)) >= next_;
+    }
+
+    // A long pause makes even a stationary camera's motion and colour history stale.
+    bool acquired(Time now) {
+        const bool stale = have_last_ && now - last_ > std::chrono::milliseconds(250);
+        have_last_ = true;
+        last_ = now;
+        if (rate_ > 0) {
+            const std::chrono::microseconds period(1000000 / rate_);
+            next_ += period;
+            if (next_ <= now) next_ = now + period;
+        }
+        return stale;
+    }
+
+private:
+    int rate_ = 0;
+    Time next_{}, last_{};
+    bool have_last_ = false;
 };
 
 // display.max_fps (and --max-fps auto): a cap just under the display's refresh rate (auto_frame_cap). Hailstone's own.
@@ -60,27 +94,19 @@ inline bool is_light_screen(bool in_game, bool settling) {
 }
 
 // max_fps 0: none. background_fps 0: as max_fps; kBackgroundNoDraw: none drawn; else drawn frames a second.
-// since_drawn: the time since the last drawn frame.
 // light_screen: a login/loading screen, where an unlimited cap would spin; max_fps 0 counts as kLightScreenCap there.
 // Callers pass false during normal play (so max_fps 0 stays unlimited); a set max_fps is followed exactly either way.
 // minimized: the window is minimised, so no frame can be drawn; the loop runs at kBackgroundTickHz whatever
 // background_fps says (with max_fps and background_fps 0 it would otherwise spin at once through every frame the GPU has no image for).
-inline FramePace frame_pace(int max_fps, int background_fps, bool focused, std::chrono::microseconds since_drawn,
-    bool light_screen = false, bool minimized = false) {
+inline FramePace frame_pace(int max_fps, int background_fps, bool focused, bool light_screen = false,
+                           bool minimized = false) {
     const int cap = light_screen && max_fps == 0 ? kLightScreenCap : max_fps;
-    FramePace pace{cap, true};
-    if (minimized) {
-        pace.cap = cap > 0 ? std::min(cap, kBackgroundTickHz) : kBackgroundTickHz;
-        return pace;
-    }
-    if (focused || background_fps == 0) return pace;
+    if (minimized)
+        return {cap > 0 ? std::min(cap, kBackgroundTickHz) : kBackgroundTickHz, kBackgroundNoDraw};
+    if (focused || background_fps == 0) return {cap, 0};
     const int loop = std::max(background_fps, kBackgroundTickHz);
-    pace.cap = cap > 0 ? std::min(cap, loop) : loop;
-    if (background_fps == kBackgroundNoDraw) pace.draw = false;
-    else if (background_fps < kBackgroundTickHz)
-        // Half a tick early: the loop's ticks land on the interval or just after it, not a whole tick late.
-        pace.draw = since_drawn >= std::chrono::microseconds(1000000 / background_fps - 500000 / pace.cap);
-    return pace;
+    const int updates = cap > 0 ? std::min(cap, loop) : loop;
+    return {updates, background_fps < updates ? background_fps : 0};
 }
 
 // The moment the next frame may start under a cap of one frame per `period`: one period after the last such moment,

@@ -124,7 +124,7 @@ def main() -> int:
     parser.add_argument("archives")
     parser.add_argument("install")
     parser.add_argument("listfile")
-    parser.add_argument("--mpqdump", default="build/mpqdump")
+    parser.add_argument("--mpqdump", default="build/hailstone/tools/mpqdump")
     parser.add_argument("--dbdef", default="m2/db2/dbdef")
     parser.add_argument("--examples", type=int, default=0)
     args = parser.parse_args()

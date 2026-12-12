@@ -2,17 +2,21 @@
 #include "game/hit_landing.h"
 
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <random>
 #include <unordered_map>
 
+#include "assets/regions.h"
+#include "game/collision.h"
 #include "game/coords.h"
 #include "game/distance.h"
 #include "game/eq_names.h"
 #include "game/eq_strings.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/find_affect_slot.h"
+#include "game/mechanics/floor_height.h"
 #include "game/sine_table.h"
 #include "game/spells.h"
 #include "game/world_state.h"
@@ -25,6 +29,39 @@ namespace {
 
 std::uint32_t bits(float f) { return std::bit_cast<std::uint32_t>(f); }
 float as_float(std::uint32_t b) { return std::bit_cast<float>(b); }
+
+glm::vec3 point(const std::array<std::uint32_t, 3>& p) {
+    return {as_float(p[0]), as_float(p[1]), as_float(p[2])};
+}
+
+// FloorActorFilter applies to the initial floor normal and the destination's GetPlayerFloorHeight.
+class StepFloor final : public mechanics::FloorQueries {
+public:
+    explicit StepFloor(const ShadowStepWorld& world) : world_(world) {}
+    bool is_3d() override { return true; }
+    bool has_vehicle() override { return false; }
+    void set_vehicle_none() override {}
+    bool scene_accepts(const std::array<float, 3>& p) override {
+        return world_.regions->in_world({p[0], p[1], p[2]});
+    }
+    bool hit(SphereSweep& s) const {
+        if (!s.valid()) return false;
+        s.floor_only = true;
+        world_.mesh->sweep_sphere(s);
+        if (world_.sweep_actors) world_.sweep_actors(s);
+        return s.collided && s.normal.z > 0.0f;
+    }
+    std::uint32_t sweep(const std::array<float, 3>& from, const std::array<float, 3>& to, float radius,
+                        bool, float& hit_z) override {
+        auto s = SphereSweep::make({from[0], from[1], from[2]}, {to[0], to[1], to[2]}, radius);
+        if (!hit(s)) return 1;
+        hit_z = sweep_output(s).position.z;
+        return 0;
+    }
+
+private:
+    const ShadowStepWorld& world_;
+};
 
 template <std::size_t N> void copy_text(std::array<char, N>& to, const std::string& from) {
     std::size_t n = std::min(from.size(), N - 1);
@@ -118,14 +155,28 @@ public:
     }
     std::uint8_t spawn_vf_dc(hit::Spawn*) override { return 0; }
     void pc_base_vf58(hit::Handle) override {}
-    std::uint8_t point_in_world(const std::array<std::uint32_t, 3>&) override { return 0; }
-    std::uint8_t actor_collision_enabled() override { return 0; }
+    std::uint8_t point_in_world(const std::array<std::uint32_t, 3>& p) override {
+        const auto* world = ctx_.shadow_world;
+        return world && world->mesh && world->regions && world->regions->in_world(point(p));
+    }
+    // No global collision switch to restore. StepFloor always includes the app's floor actors.
+    std::uint8_t actor_collision_enabled() override { return 1; }
     void set_actor_collision(std::uint8_t) override {}
-    std::uint8_t collide_sphere(hit::CollisionSphere&) override { return 0; }
-    std::uint8_t terrain_collision_enabled() override { return 0; }
-    std::uint8_t collide_line(hit::CollisionLine&) override { return 0; }
+    std::uint8_t collide_sphere(hit::CollisionSphere& sphere) override {
+        auto s = SphereSweep::make(point(sphere.info.from), point(sphere.info.to), as_float(sphere.radius));
+        step_surface_ = StepFloor(*ctx_.shadow_world).hit(s);
+        if (step_surface_) sphere.info.normal = {bits(s.normal.x), bits(s.normal.y), bits(s.normal.z)};
+        return step_surface_;
+    }
+    std::uint8_t terrain_collision_enabled() override { return 1; }
+    std::uint8_t collide_line(hit::CollisionLine& line) override {
+        if (!step_surface_) return 1;
+        const auto& world = *ctx_.shadow_world;
+        const auto start = point(line.info.from), end = point(line.info.to);
+        return !(world.line_of_sight ? world.line_of_sight(start, end) : world.mesh->line_of_sight(start, end));
+    }
     double floor_height(hit::Spawn*, std::uint32_t, std::uint32_t, std::uint32_t) override {
-        return static_cast<double>(-1e27f);
+        return step_floor_.value_or(mechanics::kNoFloorHeight);
     }
     double table_cos(std::uint32_t angle) override { return cmath_cos(as_float(angle)); }
     double table_sin(std::uint32_t angle) override { return cmath_sin(as_float(angle)); }
@@ -238,7 +289,12 @@ public:
     void play_sound(hit::Spawn*, std::uint32_t sound) override { out_.sounds.push_back(static_cast<std::int32_t>(sound)); }
     std::int32_t zone_index(const char*) override { return self_.base->zone_id; } // stays: the server moves us
     void move_to_zone(std::int32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::int32_t) override {}
-    void update_player_actor(hit::Spawn*) override {}
+    void update_player_actor(hit::Spawn* s) override {
+        // Gate and ordinary teleports use the same callback. Only SPA 379 ran the step probes.
+        if (!step_floor_) return;
+        out_.shadow_step = glm::vec3(as_float(s->y), as_float(s->x), as_float(s->z));
+        step_floor_.reset();
+    }
     void sub_00432bc0(std::uint32_t) override {}
     std::uint16_t hton(std::uint32_t op) override { return static_cast<std::uint16_t>(op); }
     std::uint8_t send_world(std::uint32_t) override { return 1; }
@@ -281,9 +337,36 @@ public:
     std::int32_t random_below(std::uint32_t n) override { return n ? static_cast<std::int32_t>(rng_() % n) : 0; }
     void stop_current_spell_cast() override {}
     void apply_fling(hit::Spawn*, const hit::FlingRecord&) override {}
-    std::uint8_t is_valid_teleport(hit::Spawn*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-                                   std::uint32_t) override {
-        return 0;
+    std::uint8_t is_valid_teleport(hit::Spawn* s, std::uint32_t y, std::uint32_t x, std::uint32_t z,
+                                   std::uint32_t heading, std::uint32_t distance) override {
+        // PlayerZoneClient::IsValidTeleport @0x506a20. The terrain line starts two units higher than the
+        // player, but CDisplay @0x490f60 tests a radius 0.25 sphere from the player's centre (mode 2).
+        const auto& world = *ctx_.shadow_world;
+        const glm::vec3 dest(as_float(y), as_float(x), as_float(z));
+        auto sweep = SphereSweep::make({as_float(s->y), as_float(s->x), as_float(s->z)}, dest, 0.25f);
+        if (!sweep.valid() || !world.regions->in_world(dest)) return 0;
+        world.mesh->sweep_sphere(sweep);
+        if (world.sweep_actors) world.sweep_actors(sweep);
+        const auto error = glm::abs(sweep_output(sweep).position - dest);
+        if (!(error.x < 0.01f && error.y < 0.01f && error.z < 0.01f)) return 0;
+
+        // The region query @0x48c890 sets its output when the high bit is set, including a zone line
+        // without a resolved destination. Walk back along the heading at the candidate's z.
+        const float h = as_float(heading);
+        const glm::vec3 back(2.0f * cmath_cos(h), 2.0f * cmath_sin(h), 0.0f);
+        auto sample = dest;
+        for (float left = as_float(distance); left > 0.0f; left -= 2.0f, sample -= back)
+            if (world.regions->lookup(sample).flags & assets::kRegionTeleport) return 0;
+
+        // Hailstone requires a real floor before accepting a client-driven move. The original can keep
+        // the candidate z when GetPlayerFloorHeight fails, which could put the player over the void.
+        StepFloor query(world);
+        mechanics::FloorCache cache;
+        const double floor = mechanics::get_player_floor_height(cache, {dest.x, dest.y, dest.z}, false,
+            as_float(s->model_height), mechanics::FloorWorld{true, world.underworld}, query);
+        if (!std::isfinite(floor) || floor == mechanics::kNoFloorHeight) return 0;
+        step_floor_ = floor;
+        return 1;
     }
     std::uint8_t find_buff_level(std::uint32_t id) override {
         for (auto& a : buffs_)
@@ -384,6 +467,7 @@ private:
         h.y = bits(s.position.x);
         h.x = bits(s.position.y);
         h.z = bits(s.position.z);
+        h.model_height = bits(s.heights.avatar_height);
         h.heading = bits(s.heading);
         h.class_id = static_cast<std::uint8_t>(rules_class(s.class_id)); // a new class: its stock class
         h.character = s.is_npc ? nullptr : &other_character_;
@@ -418,6 +502,8 @@ private:
     hit::CharacterBase cb_;
     hit::Character other_character_;
     hit::Spawn me_;
+    bool step_surface_ = false;
+    std::optional<double> step_floor_;
     std::deque<hit::Spawn> others_;
     std::unordered_map<const hit::Spawn*, std::uint8_t> levels_;
     hit::Pc pc_, other_pc_;
@@ -473,6 +559,8 @@ HitLandingResult land_spell(const hit::Hit& h, const HitLandingContext& ctx) {
     state.self = &q.self();
     state.globals = &g;
     state.faded_counter_spas = ctx.faded_counter_spas;
+    // Hailstone: each candidate also walks back over its regions, so bound quadratic work on the frame.
+    state.shadow_step_limit = 512;
     const mechanics::Fpu fpu(mechanics::FpuPrecision::Single24);
     const glm::vec3 before = ctx.velocity;
     const std::uint32_t heading = me->heading;

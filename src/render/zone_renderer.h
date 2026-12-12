@@ -59,7 +59,7 @@ struct HorizonLook {
 struct HorizonBuild {
     HorizonField field;
     // Its ground near the zone's edge that grows the zone's grass (render::horizon_lawn_ground), drawn with `ground`.
-    std::vector<glm::vec3> lawn;
+    assets::FloraExtraGround lawn;
     HorizonLook ground, rock;
 };
 
@@ -220,7 +220,10 @@ public:
     struct PointReach {
         glm::vec3 light{0.0f};
         float radius = 0.0f;
-        std::vector<std::uint32_t> chunks; // in chunks_
+        struct Entry {
+            std::uint32_t chunk, faces;
+        };
+        std::vector<Entry> chunks; // chunk index and its projected face mask
     };
     void point_reach(const glm::vec3& light, float radius, PointReach& out) const;
     void draw_point_shadow(const FrameInfo& frame, const PointReach& reach, std::uint32_t face);
@@ -361,9 +364,10 @@ private:
     // Draw `d`'s own state: its culling and its push constants, with zone.frag's `flags`.
     void bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    explicit ZoneRenderer(VkContext& vk);
     VkContext& vk_;
     std::uint64_t id_ = 0;
-    std::uint64_t shared_listener_ = 0;
     ZoneRenderStats stats_;
     VertexLighting lighting_ = VertexLighting::Classic;
     bool hide_flames_ = false;

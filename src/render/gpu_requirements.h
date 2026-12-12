@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +14,15 @@
 namespace hailstone::render {
 
 enum class GpuKind { Other, Integrated, Discrete };
+
+// The graphics and upload command pools share one queue family. Clouds and temporal passes dispatch compute there.
+struct SceneQueue {
+    bool graphics = false;
+    bool compute = false;
+    bool presents = false;
+};
+
+std::optional<std::size_t> choose_scene_queue(std::span<const SceneQueue> families);
 
 // What one GPU reports, read from its Vulkan properties and features.
 struct GpuSupport {
@@ -23,13 +33,14 @@ struct GpuSupport {
     bool dynamic_rendering = false;
     bool synchronization2 = false;
     bool runtime_descriptor_array = false;
+    bool dynamic_sampled_image_indexing = false;
     bool nonuniform_sampled_image_indexing = false;
     bool descriptor_binding_partially_bound = false;
     bool descriptor_binding_variable_count = false;
     // Depth-only barriers on a depth/stencil fallback format (vk_context.cpp's depth format); required of every 1.2+
     // device, checked all the same.
     bool separate_depth_stencil_layouts = false;
-    bool presents = false; // a queue family that draws and presents to the window
+    bool presents = false; // a queue family that draws, dispatches compute and presents to the window
 };
 
 // What `gpu` lacks, one item each, in the order checked; empty when it can run Hailstone. Below Vulkan 1.3 only the

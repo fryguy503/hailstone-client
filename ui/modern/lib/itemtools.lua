@@ -1,11 +1,14 @@
 -- Item search, Sort, Stack and Tidy for the bag, inventory and bank windows, and the marks they keep (Hailstone;
 -- hs.SortItems, hs.SellJunk, hs.ItemJob, hs.FindItems):
 --   a bag's filter (a kind of item: Sort fills the bag with it first, Tidy moves it there; after looting too when
---   "Tidy after looting" is on), locked slots (Sort, Stack and Tidy leave them alone), Sell (items, by id, that the
---   merchant's Sell marked sells; "junk" in the settings and the code). They are kept per server and character in the
---   UI settings ("items.<name>.*", the character's own settings file).
+--   "Tidy after looting" is on), locked slots (Sort, Stack and Tidy leave them alone). They are kept per server and
+--   character in the UI settings ("items.<name>.*", the character's own settings file).
 --   Keep (items, by id, the client will not destroy, drop, trade, give, sell or send: hs.SetItemKept, kept by the
---   client in the character's kept_items.txt, game/kept_items.h). An item is marked Keep or Sell, not both.
+--   client in the character's kept_items.txt, game/kept_items.h) and Sell (items, by id, that the merchant's Sell
+--   marked sells; "junk" in the code: hs.SetItemSellMarked, kept by the client in the character's sell_items.txt,
+--   net/sell_items.h), so the gamepad pack sees the same marks. An item is marked Keep or Sell, not both (the
+--   client takes Sell off an item marked Keep). Sell marks kept in this pack's settings before the client kept them
+--   ("items.<name>.junk") are folded into the client's once.
 -- The searches are kept in one global table so a bag window dims what the search of the inventory or bank it is in
 -- does not match. Places are hs.FindItems' ("i:<slot>[:<sub>]" carried, "b:<slot>[:<sub>]" banked).
 local API = hs.UI
@@ -38,10 +41,9 @@ local function readPrefs()
   local who = (API.character.Label(1)) or ""
   if S.prefs and S.prefs.who == who then return S.prefs end
   local key = "items." .. who .. "."
-  local p = { who = who, key = key, locks = {}, filters = {}, junk = {},
+  local p = { who = who, key = key, locks = {}, filters = {},
     tidyLoot = ui.GetSetting(key .. "tidyLoot") == "1" }
   split(ui.GetSetting(key .. "locks"), function(v) p.locks[v] = true end)
-  split(ui.GetSetting(key .. "junk"), function(v) p.junk[tonumber(v) or 0] = true end)
   split(ui.GetSetting(key .. "filters"), function(v)
     local place, cat = v:match("^(.-)=(.+)$")
     if place then p.filters[place] = cat end
@@ -51,15 +53,31 @@ local function readPrefs()
 end
 local function prefs() return shared(PREFS, readPrefs) end
 
+-- The Sell marks kept in this pack's settings before the client kept them ("items.<name>.junk"): handed to the
+-- client once (added to what it has, the other pack's too), then the key is emptied. Left for later while the client
+-- has no character to keep them for (it says so: hs.SetItemsSellMarked's result).
+local function foldOldJunk(p)
+  if p.who == "" or p.junkFolded then return end
+  local old = ui.GetSetting(p.key .. "junk")
+  local items = {}
+  split(old, function(v)
+    local digits = v:match("^%s*(%d+)%s*$")
+    local id = digits and tonumber(digits)
+    if id and id >= 1 and id <= 4294967295 then items[#items + 1] = { id = id } end
+  end)
+  if #items == 0 or API.inventory.SetItemsSellMarked(items, true) then
+    if old and old ~= "" then ui.SetSetting(p.key .. "junk", "") end
+    p.junkFolded = true
+  end
+end
+
 local function save(name)
   local p = prefs()
   local out = {}
   if name == "locks" then for k in pairs(p.locks) do out[#out + 1] = k end
-  elseif name == "junk" then for k in pairs(p.junk) do out[#out + 1] = tostring(k) end
   elseif name == "filters" then for k, v in pairs(p.filters) do out[#out + 1] = k .. "=" .. v end end
   table.sort(out)
   ui.SetSetting(p.key .. name, table.concat(out, ","))
-  if name == "junk" then S.junkStamp = (S.junkStamp or 0) + 1 end
 end
 
 local places = { b = {}, i = {} } -- [b|i][slot][sub or -1] = the place (made once, not per slot a frame)
@@ -78,7 +96,6 @@ function M.Place(where, slot, sub)
 end
 
 function M.Locked(place) return prefs().locks[place] == true end
-function M.Junk(item) return item ~= nil and prefs().junk[item.id] == true end
 
 -- The Keep marks, read again only when the client says they changed (hs.ItemsRevision's second count), at most once
 -- a frame: asked for per slot drawn.
@@ -96,6 +113,27 @@ local function forgetKept()
   for id in pairs(kept.ids) do kept.ids[id] = nil end
   kept.rev = -1
 end
+-- The Sell marks, read again only when the client says they changed (hs.ItemsRevision's third count), at most once a
+-- frame: asked for per slot drawn.
+local sell = { rev = -1, ids = {} }
+local function readSellIds()
+  local _, _, rev = API.inventory.ItemsRevision()
+  if rev ~= sell.rev then
+    foldOldJunk(prefs())
+    _, _, rev = API.inventory.ItemsRevision()
+    local ids = {}
+    for _, id in ipairs(API.inventory.SellMarkedItems()) do ids[id] = true end
+    sell.rev, sell.ids = rev, ids
+  end
+  return sell.ids
+end
+local function sellIds() return shared(sell, readSellIds) end
+-- A Sell mark set: the table this frame's windows were given changes in place, and is asked for again next frame.
+local function noteSell(id, on)
+  sell.ids[id] = on or nil
+  sell.rev = -1
+end
+function M.Junk(item) return item ~= nil and sellIds()[item.id] == true end
 function M.Kept(item)
   if not item then return false end
   local ids = keptIds()
@@ -107,36 +145,35 @@ function M.Kept(item)
   return v
 end
 -- Keep and Sell: one mark or the other (on = false clears it).
+-- (the client takes the Sell mark off an item marked Keep)
 function M.SetKeep(item, on)
   if not item then return end
-  if on and M.Junk(item) then
-    prefs().junk[item.id] = nil
-    save("junk")
-  end
   API.inventory.SetItemKept(item.id, item.name or "", on)
   forgetKept()
+  if on then noteSell(item.id, false) end
 end
 function M.SetKeepMany(items, on)
-  local changedSell = false
-  for _, item in ipairs(items) do
-    if on and M.Junk(item) then prefs().junk[item.id], changedSell = nil, true end
-  end
-  if changedSell then save("junk") end
   API.inventory.SetItemsKept(items, on)
   forgetKept()
+  if on then for _, item in ipairs(items) do noteSell(item.id, false) end end
 end
 function M.SetSell(item, on)
   if not item then return end
   if on and M.Kept(item) then M.SetKeep(item, false) end
-  prefs().junk[item.id] = on or nil
-  save("junk")
+  API.inventory.SetItemSellMarked(item.id, item.name or "", on)
+  noteSell(item.id, on)
 end
 function M.ClearSell()
-  prefs().junk = {}
-  save("junk")
+  local items = {}
+  for id in pairs(sellIds()) do items[#items + 1] = { id = id } end
+  if #items > 0 then API.inventory.SetItemsSellMarked(items, false) end
+  for _, it in ipairs(items) do noteSell(it.id, false) end
 end
--- The marks' change count (a window's cache of filtered rows).
-function M.MarksStamp() return S.junkStamp or 0 end
+-- The Sell marks' change count (a window's cache of filtered rows).
+function M.MarksStamp()
+  local _, _, rev = API.inventory.ItemsRevision()
+  return rev
+end
 function M.Filter(bagPlace) return prefs().filters[bagPlace] or "" end
 function M.SetFilter(bagPlace, cat)
   prefs().filters[bagPlace] = cat ~= "" and cat or nil
@@ -145,7 +182,8 @@ end
 function M.TidyAfterLoot() return prefs().tidyLoot end
 function M.JunkIds()
   local ids = {}
-  for id in pairs(prefs().junk) do ids[#ids + 1] = id end
+  for id in pairs(sellIds()) do ids[#ids + 1] = id end
+  table.sort(ids)
   return ids
 end
 
@@ -154,10 +192,11 @@ end
 -- junk marks change.
 local JUNK_EVERY = 0.25
 function M.JunkCarried()
-  local p, n = prefs(), 0
-  if next(p.junk) == nil then return 0 end
+  local junk, n = sellIds(), 0
+  if next(junk) == nil then return 0 end
+  local stamp = M.MarksStamp()
   local now = ui.GetTime()
-  if S.junkFor == p and S.junkForStamp == S.junkStamp and S.junkAt and now - S.junkAt < JUNK_EVERY
+  if S.junkFor == junk and S.junkForStamp == stamp and S.junkAt and now - S.junkAt < JUNK_EVERY
       and now >= S.junkAt then
     return S.junkCount
   end
@@ -166,13 +205,13 @@ function M.JunkCarried()
     if it and (it.bagSlots or 0) > 0 then
       for i = 0, it.bagSlots - 1 do
         local c = API.inventory.Item(slot, i)
-        if c and p.junk[c.id] and c.sellable then n = n + 1 end
+        if c and junk[c.id] and c.sellable then n = n + 1 end
       end
-    elseif it and p.junk[it.id] and it.sellable then
+    elseif it and junk[it.id] and it.sellable then
       n = n + 1
     end
   end
-  S.junkCount, S.junkAt, S.junkFor, S.junkForStamp = n, now, p, S.junkStamp
+  S.junkCount, S.junkAt, S.junkFor, S.junkForStamp = n, now, junk, stamp
   return n
 end
 

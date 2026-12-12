@@ -35,6 +35,12 @@ into `tools/checks.sh`, not into the workflow alone.
     (`tests/lua_ui_api_mock.lua`).
   - `tools/gen_ui_api_docs.py --check` (`docs/ui-api-reference.md`; it links each binding's file, not a line, so
     unrelated edits do not make it stale).
+  - `tools/check_public_api.py` compares the plugin SDK and UI catalog with `tools/data/public_api.json`.
+    New names and table tails are allowed. It checks declarations, including parameter names, and packing
+    directives. It cannot verify compiler-specific offsets, callback behavior or Lua return shapes. Retain the
+    compiled older-plugin tests and both pack tests. The MQ Lua test loads the actual module and checks member
+    kinds. To review a new baseline, compare `python3 tools/check_public_api.py --snapshot` with the saved file.
+    Review the API and any migration before accepting a changed baseline.
   - The Python tests of those tools and of `tools/make_addon.py`'s UI and autoload packages
     (`tests/test_migrate_ui_api.py`, `test_gen_ui_api_docs.py`, `test_make_addon_ui.py`,
     `test_make_addon_autoload.py`).
@@ -141,7 +147,7 @@ Each fix left behaviour unchanged; they explain rules in AGENTS.md.
 | MSVC under Wine | 33 shared-cache, mapped-archive and animation tests: the cache never mapped (note 4) | `platform/shared_file.cpp` accepts a LocalSystem entry beside the user's (note 4) |
 | MSVC and clang-cl under Wine | The WebSocket cases with a ping that carries a payload: data cut short, the connection closed, no pong (note 5) | not a client fault (note 5) |
 | MSVC and clang-cl under Wine | "an upgrade that is never answered ends at the handshake timeout" took 21 s, not 1 s, and failed with WinHTTP error 10060; in "closing while connecting..." the closed connection's worker went on waiting for the answer until the case's server went away | the wait for the upgrade's answer is bounded by `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT` as well (Wine's WinHTTP uses only that one there), and 10060 (`WSAETIMEDOUT`, which Wine passes on instead of `ERROR_WINHTTP_TIMEOUT`) reads as a timeout. A close while connecting takes effect only when that wait times out, on Windows too (docs/plugins.md), so on Windows the case uses a 2 s handshake timeout and waits past it |
-| Windows and Wine | The loopback socket can accept the full WebSocket test payload while the client receive queue is full | The test checks that the unread application queue stays at its limit, then drains it and verifies every byte in order |
+| Windows and Wine | The loopback socket may take all 32 MiB even when the WebSocket receive queue is full | Check that the unread queue stays at its limit, then drain it and compare every byte in order |
 | Linux, Windows | CI set-up only (SDL3 dev packages; the glslang asset name and executable name) | see the workflow |
 
 Notes:
@@ -188,6 +194,10 @@ variable `HAILSTONE_SELF_HOSTED` is `true`, since a job with no runner waits in 
   Actions, Variables.
 
 ## Live smoke tests
+
+Use the [stock acceptance checklist](stock-acceptance.md) for the physical controller and manual two-client
+checks. The client option `--soak` logs one minute of frame and memory statistics at a time during play.
+`tools/soak_report.py` summarizes the logs and checks the overlap and logout of the clients.
 
 `tools/live_smoke.sh HOST[:PORT] USER PASS CHARACTER [script ...]` plays each `tests/live/*.quest` with
 `playprobe --quest` (`tools/quest_probe.h`, which lists the steps) against a test server, and prints a PASS or FAIL
@@ -248,15 +258,16 @@ machine:
    `--fuzz-seconds` (default 1800). Their corpora are kept between nights, and a crash's input is kept for the morning.
 3. With a test server set, the live smoke tests ("Live smoke tests" above), played by the sanitizer build's
    `playprobe`. A sanitizer report in a script's log fails it too.
-4. The performance scenes ("Nightly performance" below): reported, never a failure.
+4. The performance scenes ("Nightly performance" below) must finish. Timing changes are advisory.
    Then the forced GPU fallbacks ("Nightly GPU fallbacks" below): a validation error fails the night.
+   Optionally, the hidden-window renderer tests ("Vulkan validation runs" below).
 5. With `--publish`, and only after a night with no failure, the nightly build ("Nightly builds" below).
 6. A summary: printed, kept in the night's log folder, and posted to Discord when a webhook is set. The posted text
    names no local path; after a publish it ends with the release's link.
 
 It exits 1 when a step fails. Options: `--fuzz-seconds N`, `--jobs N` (default 20, also the package containers' CPU
 limit), `--no-fuzz`, `--no-live`, `--no-perf`, `--no-gpu-fallbacks`, `--no-post`, `--package` (step 5 without the
-upload), `--publish`, `--ref REF`.
+upload), `--publish`, `--ref REF`, `--vulkan`, `--gpu-assisted`.
 
 - Settings go in `${XDG_CONFIG_HOME:-~/.config}/hailstone/nightly.env`, which it sources: `EQ_GAME_DIR`,
   `HAILSTONE_VECTORS_DIR` and, optionally, `HAILSTONE_NIGHTLY_WEBHOOK` (a Discord webhook URL) and the live smoke
@@ -283,8 +294,8 @@ upload), `--publish`, `--ref REF`.
 - `client:<zone>`: with a test server set, the client logged in as the live smoke tests' character, timed where the
   character stands once the zone has settled (after the live smoke tests, the zone their last script left). Its rows
   are named by the zone, so nights in different zones are not compared. Each run camps out to the desktop when done
-  and the next starts at once; a run without a result is tried once more (a second login of the same account from
-  elsewhere ends the older session, see `run_client`).
+  and the next starts once the recorded client exits cleanly. Each run needs a desktop camp confirmation
+  after the timing line. Reserve the account for this job to avoid a second login interrupting a sample.
 
 Each scene runs once uncounted (the first run after a build fills the pipeline and terrain caches and was a quarter
 slower), then three times at 1920x1080 with `--no-vsync`, 600 frames each in the viewer and 3000 in the client, and
@@ -298,9 +309,10 @@ seven nights (none before three). The client scene's frame times are only record
 ms mean in four runs (spawns walking through the view), against about 10 % in the viewer and 1 % for memory, so the
 client scene is flagged on memory alone. A rise past both a share and an amount (mean: 10 % and 0.25 ms; p99: 15 %
 and 0.5 ms; resident: 5 % and 48 MiB; GPU: 5 % and 32 MiB) is a `REGRESSION` line in the summary. It does not fail
-the night or hold back the packages: frame times are noisy, and a rise is a lead to look at. A night with no scene
-measured fails. Frame times compare only on one machine with one driver: a new GPU, driver or kernel moves them all,
-so read the CSV's history around such a change.
+the night or hold back the packages: frame times are noisy, and a rise is a lead to look at. Every warmup and measured run
+must exit successfully within its timeout, report the requested frames and include valid timing values. Measured
+repeats must agree on the zone. An incomplete night returns 2 and leaves the history unchanged. A complete
+night returns 1 for a regression or 0 otherwise. Compare frame times only on one machine with one driver.
 
 Run it by hand with `tools/perf_track.py --hailstone build-perf/hailstone/hailstone --csv /tmp/perf.csv` (and
 `--live HOST[:PORT]` with `HAILSTONE_LIVE_USER`, `_PASSWORD` and `_CHARACTER` in the environment). `--display` uses
@@ -318,6 +330,36 @@ driver with `--validation`, once with nothing forced and once with each word of 
 - A word this GPU cannot force (`depth-d24` on AMD) is named in the summary; its run still draws, with the normal
   choice.
 - Without the validation layer installed the step is noted as not checked.
+
+### Vulkan validation runs
+
+On Linux, use a Vulkan 1.3 device, a working SDL Vulkan surface, GNU `timeout` and a recent Khronos validation
+layer. Vulkan SDK 1.3.275 has known false positives for [depth resolves](https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/7476)
+and [present transitions](https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/7480). Upgrade the layer if
+those appear. The checks leave all errors visible.
+
+```sh
+cmake --build build --target hailstone_tests
+tools/check_vulkan.sh build
+tools/check_vulkan.sh --gpu-assisted --logs build/vulkan-logs --timeout 600 build
+```
+
+Each pass runs `hailstone_tests -tc='Vulkan renderer*'` with `HAILSTONE_TEST_LOG=1` and
+`HAILSTONE_TEST_SHADER_DIR` set to the build's `shaders/` unless overridden. The hidden windows exercise rendering,
+resize, screenshots, failed uploads and upscaling, and recovery without game data or a server. Use the desktop,
+`xvfb-run -a` with X11, or `SDL_VIDEO_DRIVER=offscreen` on a driver supporting headless surfaces.
+
+Core validation and synchronization validation run separately. `--gpu-assisted` adds a third pass with GPU
+instrumentation on supported hardware. The script checks which modes the layer reports at startup. A test failure,
+timeout (default 300 seconds per pass), validation error or unconfirmed mode fails the run. Warnings are counted.
+A missing layer fails by default. `--skip-missing-layer` reports a skip and exits 77 only if the tests themselves
+passed. Logs go in a fresh `vulkan-checks.*` directory under the build, or in `--logs DIR`, one file per pass
+(`core.log`, `sync.log`, `gpu-assisted.log`).
+
+`tools/nightly.sh --vulkan` builds the tests in `build-perf`, uses the offscreen driver unless `SDL_VIDEO_DRIVER`
+is set and reports a missing layer as skipped. `--gpu-assisted` includes those runs and requires validation.
+The night's `vulkan.log` holds the summary and `vulkan/` holds the pass logs. These runs are independent of the
+zone viewer's forced fallbacks and `EQ_GAME_DIR`.
 
 ### Nightly builds
 

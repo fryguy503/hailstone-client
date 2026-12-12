@@ -190,20 +190,24 @@ void sort_section_rows(std::vector<SectionAverages::Row>& rows, int column, bool
     });
 }
 
-FrameRates frame_rates(const std::vector<float>& ms, const std::vector<std::uint8_t>& presented,
-                       const std::vector<std::uint8_t>& generated) {
+FrameRates frame_rates(const std::vector<float>& ms, const std::vector<render::FrameOutcome>& outcomes) {
     FrameRates r;
     const float total = std::accumulate(ms.begin(), ms.end(), 0.0f);
-    if (ms.empty() || total <= 0.0f || presented.size() != ms.size()) return r;
-    const bool told = generated.size() == ms.size();
-    std::uint64_t images = 0, with_generated = 0;
-    for (std::size_t i = 0; i < presented.size(); ++i) {
-        images += presented[i];
-        with_generated += (told ? generated[i] != 0 : presented[i] > 1) ? 1u : 0u;
+    if (total <= 0.0f || outcomes.size() != ms.size()) return r;
+    std::size_t images = 0, generated = 0, real = 0, repeats = 0;
+    for (const auto& f : outcomes) {
+        r.submitted += f.submitted;
+        images += f.images();
+        generated += f.generated;
+        real += f.presented;
+        repeats += f.repeated;
     }
-    r.rendered_fps = 1000.0f * static_cast<float>(ms.size()) / total;
-    r.displayed_fps = 1000.0f * static_cast<float>(images) / total;
-    r.generated_share = static_cast<float>(with_generated) / static_cast<float>(ms.size());
+    const float hz = 1000.0f / total;
+    r.rendered_fps = hz * static_cast<float>(r.submitted);
+    r.displayed_fps = hz * static_cast<float>(images);
+    r.real_fps = hz * static_cast<float>(real);
+    r.repeated_fps = hz * static_cast<float>(repeats);
+    if (r.submitted) r.generated_share = static_cast<float>(generated) / static_cast<float>(r.submitted);
     return r;
 }
 
@@ -211,7 +215,7 @@ void PerfUi::begin_frame() {
     auto now = Clock::now();
     // Measure the cadence of real presents, including elapsed time on skipped iterations. The HUD's cadence
     // remains independent of the performance window's Pause button and of generated images.
-    if (real_presented_) {
+    if (current_outcome_.presented) {
         if (real_presented_at_ != Clock::time_point{}) {
             real_frame_ms_ = std::chrono::duration<float, std::milli>(now - real_presented_at_).count();
             ++real_frames_in_sample_;
@@ -225,7 +229,6 @@ void PerfUi::begin_frame() {
             real_sample_at_ = now;
         }
         real_presented_at_ = now;
-        real_presented_ = false;
     }
     if (frames_++ > 0) {
         float frame = std::chrono::duration<float, std::milli>(now - frame_start_).count();
@@ -239,15 +242,13 @@ void PerfUi::begin_frame() {
             frame_ms_[head_] = frame;
             phase_ms_[head_] = current_;
             sections_.add_swap(taken_sections_, taken_bytes_);
-            presented_[head_] = current_presented_;
-            generated_[head_] = current_generated_;
+            outcomes_[head_] = current_outcome_;
             head_ = (head_ + 1) % kFrames;
             count_ = std::min(count_ + 1, kFrames);
         }
     }
     current_.fill(0.0f);
-    current_presented_ = 1;
-    current_generated_ = 0;
+    current_outcome_ = {};
     frame_start_ = last_mark_ = now;
 }
 
@@ -444,15 +445,14 @@ void PerfUi::draw(const PerfInputs& in) {
 
     // The history in time order, oldest first.
     std::vector<float> ms(count_);
-    std::vector<std::uint8_t> presented(count_), generated(count_);
+    std::vector<render::FrameOutcome> outcomes(count_);
     for (std::size_t i = 0; i < count_; ++i) {
         ms[i] = frame_ms_[(head_ + kFrames - count_ + i) % kFrames];
-        presented[i] = presented_[(head_ + kFrames - count_ + i) % kFrames];
-        generated[i] = generated_[(head_ + kFrames - count_ + i) % kFrames];
+        outcomes[i] = outcomes_[(head_ + kFrames - count_ + i) % kFrames];
     }
     const std::optional<render::FrameGenStats> fg =
         in.gpu ? std::optional<render::FrameGenStats>(in.gpu->frame_gen_stats()) : std::nullopt;
-    const FrameRates rates = frame_rates(ms, presented, generated);
+    const FrameRates rates = frame_rates(ms, outcomes);
 
     if (!ms.empty()) {
         float sum = std::accumulate(ms.begin(), ms.end(), 0.0f);
@@ -467,12 +467,14 @@ void PerfUi::draw(const PerfInputs& in) {
                           static_cast<float>(worst);
         float last = ms.back();
 
-        if (fg && fg->active)
-            ImGui::Text("%.1f FPS rendered, %.1f displayed  (%.2f ms avg)", avg > 0.0f ? 1000.0f / avg : 0.0f,
+        if ((fg && fg->active) || rates.displayed_fps != rates.rendered_fps)
+            ImGui::Text("%.1f FPS rendered, %.1f displayed  (%.2f ms/update)", rates.rendered_fps,
                         rates.displayed_fps, avg);
         else
-            ImGui::Text("%.1f FPS  (%.2f ms avg)", avg > 0.0f ? 1000.0f / avg : 0.0f, avg);
-        ImGui::TextDisabled("last %zu frames: min %.2f, max %.2f, p99 %.2f ms; 1%% low %.1f FPS", ms.size(), *lo, *hi,
+            ImGui::Text("%.1f FPS  (%.2f ms/update)", rates.rendered_fps, avg);
+        if (rates.submitted != ms.size() || rates.real_fps != rates.rendered_fps)
+            ImGui::TextDisabled("%.1f updates/s, %.1f real presents/s", avg > 0.0f ? 1000.0f / avg : 0.0f, rates.real_fps);
+        ImGui::TextDisabled("last %zu updates: min %.2f, max %.2f, p99 %.2f ms; 1%% low %.1f Hz", ms.size(), *lo, *hi,
                             p99, worst_avg > 0.0f ? 1000.0f / worst_avg : 0.0f);
 
         float scale = std::max(33.4f, *hi * 1.1f);
@@ -480,7 +482,7 @@ void PerfUi::draw(const PerfInputs& in) {
         std::snprintf(overlay, sizeof overlay, "%.2f ms", last);
         ImGui::PlotLines("##frametimes", ms.data(), static_cast<int>(ms.size()), 0, overlay, 0.0f, scale,
                          ImVec2(-1.0f, 90.0f));
-        ImGui::TextDisabled("graph 0..%.0f ms; 16.7 ms = 60 FPS, 33.3 ms = 30 FPS", scale);
+        ImGui::TextDisabled("graph 0..%.0f ms; 16.7 ms = 60 Hz, 33.3 ms = 30 Hz", scale);
     } else {
         ImGui::TextUnformatted("collecting frames...");
     }
@@ -505,12 +507,13 @@ void PerfUi::draw(const PerfInputs& in) {
                     rates.rendered_fps > 0.0f ? rates.displayed_fps / rates.rendered_fps : 0.0f);
                 row("Shown every", "%.2f ms avg",
                     rates.displayed_fps > 0.0f ? 1000.0f / rates.displayed_fps : 0.0f);
-                row("Generated", "%.1f%% of the last %zu real frames", rates.generated_share * 100.0f,
-                    ms.size());
+                row("Generated", "%.1f%% of the last %zu submissions", rates.generated_share * 100.0f,
+                    rates.submitted);
+                row("Presented", "%.1f real, %.1f repeated per second", rates.real_fps, rates.repeated_fps);
             }
             row("  total", "%llu generated, %llu real frames", static_cast<unsigned long long>(fg->generated),
                 static_cast<unsigned long long>(fg->real));
-            row("  shown twice", "%llu at cuts and camera snaps; %llu skipped, no free image",
+            row("  repeated", "%llu at cuts and camera snaps; %llu skipped, no free image",
                 static_cast<unsigned long long>(fg->skipped_cut),
                 static_cast<unsigned long long>(fg->skipped_no_image));
             row("Pacing", "%s, %u images (min %u), %s", fg->present_mode, fg->images, fg->min_images,
@@ -526,11 +529,11 @@ void PerfUi::draw(const PerfInputs& in) {
         }
         ImGui::EndTable();
         if (fg->active)
-            ImGui::TextDisabled("The graph and phases are real frames; the vsync wait for the in-between frame's\n"
+            ImGui::TextDisabled("The graph and phases are updates; the vsync wait for the in-between frame's\n"
                                 "image is in Present.");
     }
 
-    if (ImGui::CollapsingHeader("Frame phases (avg of the last 60 frames, and the slowest)", ImGuiTreeNodeFlags_DefaultOpen) &&
+    if (ImGui::CollapsingHeader("Frame phases (avg of the last 60 updates, and the slowest)", ImGuiTreeNodeFlags_DefaultOpen) &&
         count_ > 0) {
         const std::size_t n = std::min<std::size_t>(count_, 60);
         PhaseTimes avg{};
@@ -707,6 +710,9 @@ void PerfUi::draw(const PerfInputs& in) {
                 in.actors->unposed, in.actors->draws, in.actors->cpu_ms);
             row("  models", "%zu uploaded, %zu textures (%zu missing)", in.actors->models, in.actors->textures,
                 in.actors->missing_textures);
+            const auto& lookups = in.actors->model_lookups;
+            row("  race models", "%zu queued, %zu worker (%.2f ms), %zu direct (%.2f ms) this zone",
+                lookups.pending, lookups.resolved, lookups.worker_ms, lookups.synchronous, lookups.synchronous_ms);
             row("  dressed", "%zu this frame (%.2f ms, upload %.2f ms), %zu waiting", in.actors->dressed,
                 in.actors->dress_ms, in.actors->upload_ms, in.actors->undressed);
         }
@@ -733,7 +739,8 @@ void PerfUi::draw(const PerfInputs& in) {
                 const render::VkContext::HeapUse& b = heaps[h];
                 if (b.usage == 0 && b.allocated == 0) continue;
                 char label[48];
-                std::snprintf(label, sizeof label, "Heap %zu (%s)", h, b.device_local ? "VRAM" : "system");
+                std::snprintf(label, sizeof label, "Heap %zu (%s%s)", h, b.device_local ? "VRAM" : "system",
+                              in.gpu->caps().memory_budget ? "" : ", estimated");
                 row(label, "%s of %s budget; %s in %u allocations", bytes_text(static_cast<double>(b.usage)).c_str(),
                     bytes_text(static_cast<double>(b.budget)).c_str(),
                     bytes_text(static_cast<double>(b.allocated)).c_str(), b.allocations);

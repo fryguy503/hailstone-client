@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -12,6 +13,10 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "app/lua_ui_map_io.h"
+#include "core/file_writer.h"
+#include "core/game_dir.h"
+#include "ui/dev_screens.h"
 #include "game_files.h"
 #include "scratch_dir.h"
 
@@ -38,6 +43,12 @@ std::string run(lua_State* L, const std::string& code) {
     return out;
 }
 
+// Let the reader finish work already queued, then publish its result on the next frame.
+void finish_reads(app::UiApi& api) {
+    app::ScopedMapFilesForTest::current().read([] {}).get();
+    api.begin_frame();
+}
+
 // hs.ComboInfo and hs.ComboSelect on the map window's maps directory combo.
 struct MapLua {
     app::UiHost host;
@@ -58,6 +69,11 @@ struct MapLua {
     MapLua(const MapLua&) = delete;
     MapLua& operator=(const MapLua&) = delete;
     std::string operator()(const std::string& code) { return run(L, code); }
+    std::string refreshed_packs() {
+        (void)packs(); // first request after opening Options starts the scan
+        finish_reads(api);
+        return packs();
+    }
     // The choices and the chosen one, as "Default,a,b|1".
     std::string packs() {
         return (*this)("local c, s = hs.ComboInfo('MapViewWnd', 'MVW_MapsDirCombobox') "
@@ -114,7 +130,8 @@ TEST_CASE("Map windows: the toolbar walks a line, adds a label and saves the fou
         host.feet[0] = 100, host.feet[1] = 50, host.feet[2] = 3; // world: map (-50, -100, 3)
         app::UiApi api(host);
         api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
-        api.begin_frame(); // the zone's map is read
+        api.begin_frame();
+        finish_reads(api);
 
         CHECK_FALSE(api.shown("MapToolbarWnd"));
         CHECK(api.click_child("MapViewWnd", "MVW_ToolbarButton"));
@@ -167,6 +184,7 @@ TEST_CASE("Map windows: the toolbar walks a line, adds a label and saves the fou
         app::UiApi api(host);
         api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
         api.begin_frame();
+        finish_reads(api);
         api.click_child("MapViewWnd", "MVW_ToolbarButton");
         api.click_child("MapToolbarWnd", "MTW_SaveMapButton");
     }
@@ -190,7 +208,7 @@ TEST_CASE("Map windows: the maps directory is listed with the map closed and kep
         MapLua lua(maps, dir / "a" / "UI.ini");
         lua.api.begin_frame();
         CHECK_FALSE(lua.api.shown("MapViewWnd"));
-        CHECK(lua.packs() == "Default,brewall|0");
+        CHECK(lua.refreshed_packs() == "Default,brewall|0");
         // A pack added while the list is asked for every frame shows once the asking stops and starts again (the
         // Options window opened again), not by reading the folders each frame.
         fs::create_directories(maps / "later");
@@ -198,25 +216,191 @@ TEST_CASE("Map windows: the maps directory is listed with the map closed and kep
         CHECK(lua.packs() == "Default,brewall|0");
         lua.api.begin_frame();
         lua.api.begin_frame();
-        CHECK(lua.packs() == "Default,brewall,later|0");
+        CHECK(lua.refreshed_packs() == "Default,brewall,later|0");
         CHECK(lua("return hs.ComboSelect('MapViewWnd', 'MVW_MapsDirCombobox', 1)") == "true");
         CHECK(lua.packs() == "Default,brewall,later|1");
         CHECK(lua("return hs.UiIni('Main', 'MapSkin')") == "brewall");
         lua.api.begin_frame(); // the map is read again from the pack
+        finish_reads(lua.api);
         lua.api.save_layout();
     }
     CHECK(slurp(dir / "a" / "UI.ini").find("MapSkin=brewall") != std::string::npos);
     {
         MapLua lua(maps, dir / "a" / "UI.ini"); // the same character: its pack
         lua.api.begin_frame();
-        lua.api.begin_frame();
-        CHECK(lua.packs() == "Default,brewall,later|1");
+        CHECK(lua.refreshed_packs() == "Default,brewall,later|1");
     }
     {
         MapLua lua(maps, dir / "b" / "UI.ini"); // another character: the default
         lua.api.begin_frame();
-        lua.api.begin_frame();
-        CHECK(lua.packs() == "Default,brewall,later|0");
+        CHECK(lua.refreshed_packs() == "Default,brewall,later|0");
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Map windows: a delayed read publishes only the latest zone and a late box keeps those layers") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("map_delayed_zone");
+    app::ScopedMapFilesForTest map_files;
+    const auto maps = scratch.path() / "maps";
+    fs::create_directories(maps);
+    std::ofstream(maps / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Old\n";
+    std::ofstream(maps / "qeynos2.txt") << "P 0, 0, 0, 0, 0, 0, 1, North\r\n";
+    {
+        MapLua lua(maps, scratch.path() / "character" / "UI.ini");
+        auto& api = lua.api;
+        auto labels = [&] { return api.list_texts("MapViewWnd", "MVW_SearchList"); };
+        std::promise<void> release;
+        app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
+        api.begin_frame();
+        CHECK_FALSE(api.shown("MapViewWnd"));
+        lua("hs.ShowZoneMap('freporte')");
+        lua.host.zone_short_name = "qeynos2";
+        ++lua.host.zone_entry;
+        api.begin_frame();
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(labels().empty());
+        CHECK_FALSE(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
+        release.set_value();
+        finish_reads(api);
+        CHECK(labels() == std::vector<std::string>{"North"}); // the search ran while the file was pending
+        CHECK_FALSE(fs::exists(scratch.path() / "character" / "maps" / "qeynos2.txt"));
+
+        // A different file would be visible after a second read. Only a fresh entry should pick it up.
+        std::ofstream(maps / "qeynos2.txt") << "P 0, 0, 0, 0, 0, 0, 1, New\n";
+        lua.host.zone_box_valid = true;
+        api.begin_frame();
+        finish_reads(api);
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(labels() == std::vector<std::string>{"North"});
+        ++lua.host.zone_entry;
+        api.begin_frame();
+        finish_reads(api);
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(labels() == std::vector<std::string>{"New"});
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Map windows: a missing indexed layer keeps the rest read-only until reopening succeeds") {
+    auto* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("map_incomplete_read");
+    app::ScopedMapFilesForTest map_files;
+    const auto assets = scratch.path() / "game";
+    const auto extra = assets / "maps" / "qeynos_1.txt";
+    fs::create_directories(extra.parent_path());
+    std::ofstream(assets / "maps" / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Base\n";
+    std::ofstream(extra) << "P 0, 0, 0, 0, 0, 0, 1, Extra\n";
+    {
+        GameDir game(assets);
+        REQUIRE(game.find("maps/qeynos_1.txt"));
+        ui::ChatView chat;
+        MapLua lua({}, scratch.path() / "character" / "UI.ini");
+        lua.host.game = &game;
+        lua.host.chat = &chat;
+        auto& api = lua.api;
+        std::promise<void> release;
+        app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
+        api.begin_frame();
+        fs::rename(extra, assets / "held.txt");
+        release.set_value();
+        finish_reads(api);
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Base"});
+        CHECK_FALSE(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
+        CHECK_FALSE(fs::exists(scratch.path() / "character" / "maps" / "qeynos.txt"));
+        CHECK(std::any_of(chat.lines.begin(), chat.lines.end(), [](const auto& line) {
+            return line.text.find("Reopen the map") != std::string::npos;
+        }));
+
+        fs::rename(assets / "held.txt", extra);
+        CHECK(api.show_window("MapViewWnd", true));
+        finish_reads(api);
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Extra", "Base"});
+        CHECK(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
+        app::ScopedMapFilesForTest::current().flush();
+        CHECK(slurp(scratch.path() / "character" / "maps" / "qeynos_1.txt").find("Extra") != std::string::npos);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Map windows: switching packs preserves edits and retires a previous clear question") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("map_delayed_pack");
+    app::ScopedMapFilesForTest map_files;
+    const auto maps = scratch.path() / "global";
+    const auto user = scratch.path() / "character";
+    fs::create_directories(maps / "pack");
+    fs::create_directories(user);
+    std::ofstream(maps / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Original\n";
+    std::ofstream(maps / "pack" / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Alternative\n";
+    {
+        MapLua lua(maps, user / "UI.ini");
+        lua.host.feet_valid = true;
+        auto& api = lua.api;
+        api.begin_frame();
+        REQUIRE(lua.refreshed_packs() == "Default,pack|0");
+        REQUIRE(api.click_child("MapViewWnd", "MVW_ToolbarButton"));
+        REQUIRE(api.click_child("MapToolbarWnd", "MTW_AddLabelButton"));
+        REQUIRE(api.set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", "Mine"));
+        REQUIRE(api.click_child("EditLabelWnd", "ELW_DoneButton"));
+        REQUIRE(api.click_child("MapToolbarWnd", "MTW_ClearMapButton"));
+        REQUIRE(lua.host.confirm);
+        auto clear_old_map = std::move(lua.host.confirm->done);
+        lua.host.confirm.reset();
+        std::promise<void> release;
+        app::ScopedMapFilesForTest::current().post_read([gate = release.get_future().share()] { gate.wait(); });
+        REQUIRE(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));
+        api.begin_frame();
+        CHECK_FALSE(api.click_child("MapToolbarWnd", "MTW_SaveMapButton"));
+        release.set_value();
+        finish_reads(api);
+        clear_old_map(true);
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Alternative"});
+        REQUIRE(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 0));
+        api.begin_frame();
+        finish_reads(api);
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Mine", "Original"});
+        app::ScopedMapFilesForTest::current().flush();
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Map windows: a pack missing this zone falls back to the first queued Default save") {
+    auto* ctx = ImGui::CreateContext();
+    test::ScratchDir scratch("map_default_fallback");
+    app::ScopedMapFilesForTest map_files;
+    const auto maps = scratch.path() / "global";
+    const auto user = scratch.path() / "character";
+    fs::create_directories(maps / "pack");
+    fs::create_directories(user);
+    std::ofstream(maps / "qeynos.txt") << "P 0, 0, 0, 0, 0, 0, 1, Original\n";
+    {
+        MapLua lua(maps, user / "UI.ini");
+        lua.host.feet_valid = true;
+        auto& api = lua.api;
+        api.begin_frame();
+        REQUIRE(lua.refreshed_packs() == "Default,pack|0");
+        REQUIRE(api.click_child("MapViewWnd", "MVW_ToolbarButton"));
+        REQUIRE(api.click_child("MapToolbarWnd", "MTW_AddLabelButton"));
+        REQUIRE(api.set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", "Mine"));
+        REQUIRE(api.click_child("EditLabelWnd", "ELW_DoneButton"));
+        auto& writer = app::ScopedMapFilesForTest::current();
+        std::promise<void> release;
+        writer.post([gate = release.get_future().share()] { gate.wait(); });
+        REQUIRE(api.select_combo("MapViewWnd", "MVW_MapsDirCombobox", 1));
+        api.begin_frame();
+        // The reader must still be waiting for Default, without holding up the frame.
+        auto barrier = writer.read([] {});
+        CHECK(barrier.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+        CHECK_FALSE(fs::exists(user / "maps" / "qeynos.txt"));
+        release.set_value();
+        barrier.get();
+        api.begin_frame();
+        CHECK(api.click_child("MapViewWnd", "MVW_SearchButton"));
+        CHECK(api.list_texts("MapViewWnd", "MVW_SearchList") == std::vector<std::string>{"Mine", "Original"});
     }
     ImGui::DestroyContext(ctx);
 }
@@ -290,6 +474,7 @@ TEST_CASE("Map windows: a press after another zone's map is loaded marks nothing
         api.register_functions(L);
         lua_setglobal(L, "hs");
         api.begin_frame();
+        finish_reads(api);
         REQUIRE(api.click_child("MapViewWnd", "MVW_ToolbarButton")); // editing: a press marks the hovered label
         // One frame of the map window with the mouse at (x, y): the draw, `between`, then the press.
         auto press = [&](float x, float y, const std::string& between) {

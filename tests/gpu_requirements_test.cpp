@@ -19,6 +19,7 @@ GpuSupport usable_gpu(std::string name, GpuKind kind = GpuKind::Other) {
     gpu.dynamic_rendering = true;
     gpu.synchronization2 = true;
     gpu.runtime_descriptor_array = true;
+    gpu.dynamic_sampled_image_indexing = true;
     gpu.nonuniform_sampled_image_indexing = true;
     gpu.descriptor_binding_partially_bound = true;
     gpu.descriptor_binding_variable_count = true;
@@ -34,6 +35,26 @@ void check_selected(const GpuSelection& selection, std::size_t expected) {
 }
 
 } // namespace
+
+TEST_CASE("scene queue: graphics, compute and presentation must be available together") {
+    std::vector<SceneQueue> families{{true, false, true}, {false, true, true}, {true, true, false}};
+    CHECK_FALSE(choose_scene_queue(families).has_value());
+    families.push_back({true, true, true});
+    families.push_back({true, true, true});
+    CHECK(choose_scene_queue(families) == 3u);
+    CHECK_FALSE(choose_scene_queue({}).has_value());
+}
+
+TEST_CASE("GPU selection: nonuniform indexing alone cannot run dynamically indexed texture arrays") {
+    std::vector<GpuSupport> gpus{usable_gpu("Discrete", GpuKind::Discrete), usable_gpu("Integrated")};
+    gpus[0].dynamic_sampled_image_indexing = false;
+    check_selected(choose_gpu(gpus), 1);
+    const auto requested = choose_gpu(gpus, "Discrete");
+    CHECK_FALSE(requested.index.has_value());
+    CHECK(requested.error.find("dynamic sampled image indexing") != std::string::npos);
+    gpus[1].nonuniform_sampled_image_indexing = false;
+    CHECK_FALSE(choose_gpu(gpus).index.has_value());
+}
 
 TEST_CASE("GPU selection: automatic preference and first-on-tie are preserved") {
     std::vector<GpuSupport> gpus{usable_gpu("Software"), usable_gpu("Integrated", GpuKind::Integrated),

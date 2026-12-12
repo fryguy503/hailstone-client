@@ -1,10 +1,10 @@
-// The guild window's roster over the hs API (app/lua_ui_social.cpp GuildWindow): the lists are built once a frame
-// and again after the window's own state changes, so a sorted list reading every row stays cheap.
+// The guild window's roster over the hs API (app/lua_ui_social.cpp GuildWindow).
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -253,12 +253,22 @@ TEST_CASE("mock server: guild notices and diplomacy replies use the received gui
     CHECK(notice("Peace failed."));
 }
 
-TEST_CASE("guild window: the roster list is built once a frame, and again after a click") {
+TEST_CASE("guild window: counts skip row formatting and requested rows survive unchanged frames") {
+    struct Classes : game::ServerExtension {
+        mutable int calls = 0;
+        std::uint32_t guild_member_classes(const net::GameConnection&, std::uint32_t) const override {
+            ++calls;
+            return 0;
+        }
+    };
+    auto classes = std::make_shared<Classes>();
+    net::ConnectionOptions options;
+    options.plugins = classes;
     ImGuiContext* ctx = ImGui::CreateContext();
     {
         hailstone::test::ScratchDir scratch("guild_window");
         GameDir game(scratch.path());
-        net::GameConnection conn(game, {});
+        net::GameConnection conn(game, options);
         app::UiHost host;
         host.in_game = host.ui_ready = true;
         host.conn = &conn;
@@ -270,10 +280,29 @@ TEST_CASE("guild window: the roster list is built once a frame, and again after 
         lua_setglobal(L, "hs");
 
         const std::string list = "'GuildManagementWnd', 'MemberList'";
+        auto& world = conn.world_for_test();
+        world.player_id = 10;
+        world.spawns[10].id = 10;
+        conn.receive_zone_packet_for_test(net::encode(net::SpawnAppearance{0, 22, 3}));
+        REQUIRE(conn.guild().guild_id == 3);
         conn.receive_zone_packet_for_test(roster({"Alice", "Bob", "Carl"}));
         api.begin_frame();
+        auto summary = [&] {
+            return api.child_text("GuildManagementWnd", "Hailstone_GuildRoster").value_or("");
+        };
+        const auto initial = summary();
+        CHECK(initial.starts_with("3,3,"));
         CHECK(run(L, "return (hs.ListInfo(" + list + "))") == "3");
+        CHECK(classes->calls == 0);
         CHECK(run(L, "return hs.ListRow(" + list + ", 1)[1]") == "Bob");
+        const int formatted = classes->calls;
+        CHECK(formatted > 0);
+        api.begin_frame();
+        CHECK(summary() == initial);
+        CHECK(run(L, "return hs.ListRow(" + list + ", 1)[1]") == "Bob");
+        CHECK(classes->calls == formatted);
+        CHECK(run(L, "return hs.WindowList(" + list + ")[3][1]") == "Carl");
+        CHECK(classes->calls == formatted * 3);
         CHECK(run(L, "return (select(3, hs.ListInfo(" + list + ")))") == "-1");
         // A click selects at once, in the same frame.
         CHECK(run(L, "return hs.ListClick(" + list + ", 2, 'left')") == "true");
@@ -284,6 +313,28 @@ TEST_CASE("guild window: the roster list is built once a frame, and again after 
         CHECK(run(L, "return (hs.ListInfo(" + list + "))") == "4");
         CHECK(run(L, "return hs.ListRow(" + list + ", 0)[1]") == "Aaron");
         CHECK(run(L, "return (select(3, hs.ListInfo(" + list + ")))") == "3");
+        const auto before = summary();
+        conn.receive_zone_packet_for_test(roster({"Carl", "Alice", "Bob", "Dora"}));
+        api.begin_frame();
+        CHECK(summary() != before);
+        CHECK(run(L, "return (select(3, hs.ListInfo(" + list + ")))") == "0");
+        CHECK(api.list_texts("GuildManagementWnd", "MemberList").at(3) == "Dora");
+        conn.receive_zone_packet_for_test(net::encode_guild_rank_name(5, "Officer"));
+        api.begin_frame();
+        CHECK(run(L, "return hs.ListRow(" + list + ", 1)[4]") == "Officer");
+        ByteWriter presence;
+        presence.le<std::uint32_t>(3);
+        presence.fixed_string("Alice", 64);
+        presence.le<std::uint32_t>(0);
+        presence.le<std::uint32_t>(120);
+        presence.le<std::uint32_t>(0);
+        conn.receive_zone_packet_for_test({0x69b9, presence.take()});
+        api.begin_frame();
+        CHECK(summary().starts_with("4,3,"));
+        CHECK(api.list_rows("GuildManagementWnd", "MemberList").at(1).at(6).empty());
+        CHECK(api.click_child("GuildManagementWnd", "ShowOfflineButton", "left"));
+        CHECK(summary().starts_with("3,3,"));
+        CHECK(run(L, "return hs.ListRow(" + list + ", 1)[1]") == "Bob");
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

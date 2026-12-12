@@ -15,6 +15,7 @@
 #include "core/log.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -118,6 +119,17 @@ float lawn_patch_side(std::uint32_t patch_stride, float d) {
     return side * assets::kLawnCell;
 }
 
+Box lawn_patch_bounds(const assets::FloraInstance& patch, float side, float width) {
+    // lawn.vert spreads roots over the square on the ground's plane. A blade grows to 110% of its
+    // height and bends by at most that far. Allow its full width at the widest random scale and a
+    // little slack for rounding at the edge of the view. Neither distance fade can enlarge a blade.
+    const float height = 1.1f * patch.height;
+    const float xy = 0.5f * side + height + 1.2f * width * (side / assets::kLawnCell) + 0.1f;
+    const float z = 0.5f * side * (std::abs(patch.slope.x) + std::abs(patch.slope.y)) + height + 0.1f;
+    const glm::vec3 extent(xy, xy, z);
+    return {patch.position - extent, patch.position + extent};
+}
+
 std::uint32_t lawn_stride(float d) {
     if (!(d > kFloraReach)) return 1;
     return d > kFloraReach * 2.0f ? 4 : 2;
@@ -142,7 +154,8 @@ void FloraRenderer::set_pushers(std::span<const glm::vec4> pushers) {
 }
 
 FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std::filesystem::path& shader_dir)
-    : vk_(vk), zone_(zone) {
+    : FloraRenderer(vk, zone) {
+    vk_.check_device("FloraRenderer construction");
     VkDevice d = vk_.device();
     max_textures_ = std::min(kMaxTextures, vk_.caps().max_sampled_images);
     {
@@ -179,6 +192,7 @@ FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std:
             definition_slot_.push_back(slot);
         }
         upload.submit();
+        vk_.check_device("FloraRenderer upload");
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -263,6 +277,8 @@ FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std:
     create_pipelines(shader_dir);
 }
 
+FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone) : vk_(vk), zone_(zone) {}
+
 FloraRenderer::~FloraRenderer() {
     VkDevice d = vk_.device();
     vk_.wait_idle();
@@ -274,6 +290,13 @@ FloraRenderer::~FloraRenderer() {
     if (sampler_) vkDestroySampler(d, sampler_, nullptr);
     for (auto& t : textures_) t.destroy(d, vk_.allocator());
     for (auto& b : instances_) b.destroy(vk_.allocator());
+}
+
+void FloraRenderer::set_distant(bool show) {
+    if (distant_ == show) return;
+    distant_ = show;
+    if (const auto& grower = zone_.flora.grower)
+        growth_.regrow([&](std::uint32_t tile) { return grower->has_land(tile); });
 }
 
 void FloraRenderer::grow_tiles(const glm::vec3& camera) {
@@ -294,14 +317,16 @@ void FloraRenderer::grow_tiles(const glm::vec3& camera) {
         const glm::vec2 lo = flora.tiles[tile].min, hi = lo + glm::vec2(flora.tile_size);
         CoverTest extra = cover_ ? cover_(lo - assets::kFloraCoverMargin, hi + assets::kFloraCoverMargin)
                                  : CoverTest{};
-        return [grower = flora.grower, tile, extra = std::move(extra)] { return grow_tile(*grower, tile, extra); };
+        return [grower = flora.grower, tile, extra = std::move(extra), distant = distant_] {
+            return grow_tile(*grower, tile, extra, distant);
+        };
     });
 }
 
 FloraRenderer::Grown FloraRenderer::grow_tile(const assets::ZoneFloraGrower& grower, std::uint32_t t,
-                                              const CoverTest& extra) {
+                                              const CoverTest& extra, bool distant) {
     Grown g;
-    grower.grow(t, g.plants, nullptr, extra);
+    grower.grow(t, g.plants, nullptr, extra, distant);
     // The lawn first, by the coarsest stride that keeps each patch; the order within each part kept.
     auto lawn_at = [](std::uint32_t at_least) {
         return [at_least](const assets::FloraInstance& p) {
@@ -343,6 +368,8 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
     std::uint32_t count = 0;
     const float reach = reach_;
     const float reach2 = reach * reach;
+    const Frustum frustum = frustum_from(view_proj);
+    const float widest_blade = lawn_blade_width(kLawnMid, density_);
     // The tiles within reach of the camera (in the plane), nearest first, so the plants near the camera are never the
     // ones kMaxPlants leaves out.
     near_tiles_.clear();
@@ -391,8 +418,9 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
                 const float thin = lawn_patch_fade(own, dist);
                 if (thin <= 0.0f) continue;
                 const float side = lawn_patch_side(own, dist) * (p.width / assets::kLawnCell);
-                glm::vec4 clip = view_proj * glm::vec4(p.position + glm::vec3(0.0f, 0.0f, p.height * 0.5f), 1.0f);
-                if (clip.w < -side) continue;
+                // Grow tiles in all directions for camera turns. Only visible patches need the draw's
+                // instance budget and up to 735 vertices each at the default density.
+                if (!box_in_frustum(frustum, lawn_patch_bounds(p, side, widest_blade))) continue;
                 float fade = std::clamp((reach - dist) / (reach * 0.2f), 0.0f, 1.0f);
                 if (fade <= 0.0f) continue;
                 GpuPlant g;
@@ -437,7 +465,8 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
         total += static_cast<std::uint32_t>(lawn_[k].size());
     }
     if (total == 0) return 0;
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPlant) * total);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPlant) * total),
+             "flush flora instances");
     // The light is the shaders' (flora.vert, flora.frag): the frame's lighting as the zone took it, and for the classic
     // lighting the scene's ambient and half its sun (display values), the same for every plant.
     lighting_buffers_->write(frame.frame_slot, &lighting, sizeof(SceneLighting));
@@ -489,11 +518,15 @@ void FloraRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &range;
     vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (flora)");
-    pipeline_ = create_pipeline(shader_dir / "flora.vert.spv", shader_dir / "flora.frag.spv");
+    pipeline_ = create_pipeline(scene_shader(vk_, shader_dir, "flora.vert.spv"),
+                                scene_shader(vk_, shader_dir, "flora.frag.spv"));
     // The lawn only where the zone grows one (Hailstone's zone flora); without its shaders the lawn is left out.
     if (zone_.flora.grower) {
         try {
-            lawn_pipeline_ = create_pipeline(shader_dir / "lawn.vert.spv", shader_dir / "lawn.frag.spv");
+            lawn_pipeline_ = create_pipeline(scene_shader(vk_, shader_dir, "lawn.vert.spv"),
+                                             scene_shader(vk_, shader_dir, "lawn.frag.spv"));
+        } catch (const DeviceLost&) {
+            throw;
         } catch (const std::exception& e) {
             log::warn("flora: no lawn: {}", e.what());
         }
@@ -565,7 +598,7 @@ VkPipeline FloraRenderer::create_pipeline(const std::filesystem::path& vert, con
     info.pDynamicState = &ds;
     info.layout = layout_;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    const VkResult r = vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline);
+    const VkResult r = make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "flora");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
     vk_check(r, "vkCreateGraphicsPipelines (flora)");

@@ -16,6 +16,7 @@
 //                     the UI's other settings are shared, ui/settings/<pack>.txt)
 //   scripts.ini       Hailstone: the Lua scripts started for this character ([Autorun]; mq/lua_mq.h set_autorun_file)
 //   kept_items.txt    Hailstone: the items marked Keep in the Advanced Inventory window (game/kept_items.h)
+//   sell_items.txt    Hailstone: the items marked Sell, which a merchant's Sell marked sells (net/sell_items.h)
 //   options.ini       the Options window's game options (eqclient.ini [Options] / [Defaults], the UI ini's [Main]
 //                     ContextMenus and UseTellWindows, the character ini's [MailOptions]; game/client_options.h)
 // The asset folder is only read: its eqclient.ini gives the chat settings' and the options' defaults, and chat.ini and
@@ -63,6 +64,8 @@ struct CharacterFiles {
     // scripts' windows among them (ui::ImGuiLayer::set_ini_path)
     std::filesystem::path imgui_ini() const { return file("hailstone-windows.ini"); }
     std::filesystem::path kept_items() const { return file("kept_items.txt"); } // Hailstone: the Keep marks
+    std::filesystem::path sell_items() const { return file("sell_items.txt"); } // Hailstone: the Sell marks
+    std::filesystem::path housing_layouts() const { return file("housing.dat"); }
     std::filesystem::path bank_snapshot() const { return file("bank.dat"); } // Hailstone: the bank as last seen
     // Hailstone: the character's client settings, over hailstone.ini (core/config.h Config::attach_character)
     std::filesystem::path settings() const { return file("hailstone.ini"); }

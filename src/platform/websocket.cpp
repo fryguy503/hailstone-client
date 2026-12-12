@@ -480,7 +480,7 @@ private:
 // Give the peer time to acknowledge the close before cancelling the handle. A send to a peer that stopped reading
 // may never end on its own: no send timeout of the WebSocket handle's is documented.
 constexpr std::chrono::milliseconds kCloseGrace{1000};
-// Keep each frame within WinHTTP's send buffer. With larger frames, its automatic pong can interrupt a frame in
+// Bound the outgoing fragments. With larger frames we observed an automatic pong interrupt a frame in
 // the middle of its payload on Windows.
 constexpr std::size_t kSendFragmentSize = 8 * 1024;
 

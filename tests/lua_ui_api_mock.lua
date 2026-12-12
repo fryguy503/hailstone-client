@@ -69,6 +69,7 @@ local descriptors = {
   {"ChatPage", "chat", "Page", "function", 0, false},
   {"ChatRemoveTextFilter", "chat", "RemoveTextFilter", "function", 2, false},
   {"ChatReorderTab", "chat", "ReorderTab", "function", 2, false},
+  {"ChatReplyNames", "chat", "ReplyNames", "function", 0, false},
   {"ChatSelectTab", "chat", "SelectTab", "function", 2, false},
   {"ChatSetAlwaysHere", "chat", "SetAlwaysHere", "function", 2, false},
   {"ChatSetBubbleSetting", "chat", "SetBubbleSetting", "function", 2, false},
@@ -199,6 +200,7 @@ local descriptors = {
   {"Item", "inventory", "Item", "function", 0, false},
   {"ItemJob", "inventory", "ItemJob", "function", 0, false},
   {"ItemKept", "inventory", "ItemKept", "function", 0, false},
+  {"ItemSellMarked", "inventory", "ItemSellMarked", "function", 0, false},
   {"ItemStats", "inventory", "ItemStats", "function", 0, false},
   {"ItemsRevision", "inventory", "ItemsRevision", "function", 0, false},
   {"LastBagSlot", "inventory", "LastBagSlot", "constant", 0, false},
@@ -208,10 +210,13 @@ local descriptors = {
   {"PlaceClick", "inventory", "PlaceClick", "function", 8, false},
   {"RetrieveParcel", "inventory", "RetrieveParcel", "function", 8, false},
   {"SellJunk", "inventory", "SellJunk", "function", 8, false},
+  {"SellMarkedItems", "inventory", "SellMarkedItems", "function", 0, false},
   {"SendParcel", "inventory", "SendParcel", "function", 8, false},
   {"SendParcelMoney", "inventory", "SendParcelMoney", "function", 8, false},
   {"SetItemKept", "inventory", "SetItemKept", "function", 8, false},
+  {"SetItemSellMarked", "inventory", "SetItemSellMarked", "function", 8, false},
   {"SetItemsKept", "inventory", "SetItemsKept", "function", 8, false},
+  {"SetItemsSellMarked", "inventory", "SetItemsSellMarked", "function", 8, false},
   {"SlotItem", "inventory", "SlotItem", "function", 0, false},
   {"SlotName", "inventory", "SlotName", "function", 0, false},
   {"SortItems", "inventory", "SortItems", "function", 8, false},
@@ -436,7 +441,7 @@ return function(root)
     end
     return value
   end
-  local API, modules = {version={major=1,minor=22}}, {}
+  local API, modules = {version={major=1,minor=25}}, {}
   for _, row in ipairs(descriptors) do
     local module = modules[row[2]]
     if not module then module={};modules[row[2]]=module end
@@ -477,7 +482,7 @@ return function(root)
       if member~=nil then local row=modules[module][member];return row and describeMember(row) or nil end
       return describeModule(module)
     end
-    local names,result={}, {version={major=1,minor=22},modules={}}
+    local names,result={}, {version={major=1,minor=25},modules={}}
     for name in pairs(modules) do names[#names+1]=name end
     table.sort(names)
     for _, name in ipairs(names) do result.modules[#result.modules+1]=describeModule(name) end

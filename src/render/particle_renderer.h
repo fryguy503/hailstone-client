@@ -116,10 +116,7 @@ public:
     // loader job, so a read waiting on its source (the library's lock, held by the background dresser) never holds
     // up a frame. Otherwise it runs when textures are requested, on the calling thread.
     using TextureReader = std::function<std::optional<std::vector<std::byte>>(const std::string&)>;
-    void set_texture_reader(TextureReader reader, bool any_thread = false) {
-        reader_ = std::move(reader);
-        reader_any_thread_ = any_thread;
-    }
+    void set_texture_reader(TextureReader reader, bool any_thread = false);
     // The texture's last row at the quad's top: the DLL's quad builder swaps top and bottom when its fourth argument
     // is set (0x10075614), which FUN_100759a0 passes only for the WLD clouds' list (a flame texture's tail then
     // points up). The EDD emitters (spells, actors, environment) keep the first row at the top.
@@ -146,6 +143,8 @@ private:
     const std::string& lowered(std::string_view name) const;
     void create_pipelines(const std::filesystem::path& shader_dir);
 
+    // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
+    ParticleRenderer(VkContext& vk, const GameDir& game);
     VkContext& vk_;
     bool scene_ = true;
     std::uint32_t max_textures_ = 0; // kMaxTextures, within DeviceCaps::max_sampled_images

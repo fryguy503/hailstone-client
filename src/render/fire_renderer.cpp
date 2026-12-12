@@ -7,6 +7,7 @@
 
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -112,7 +113,8 @@ void FireRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
                                glm::vec4(f.tint, f.recolor)};
     }
     if (count == 0) return;
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuFire) * count);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuFire) * count),
+             "flush fire instances");
     VkCommandBuffer cmd = frame.cmd;
     Push pc{view_proj, glm::vec4(camera, static_cast<float>(std::fmod(seconds, 4096.0))), lighting.screen,
             glm::vec4(glm::vec3(lighting.haze), glow)};
@@ -136,7 +138,7 @@ void FireRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
     li.pPushConstantRanges = &range;
     vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (fire)");
     VkShaderModule vs = load_shader(d, shader_dir / "fire.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / "fire.frag.spv");
+    VkShaderModule fs = load_shader(d, scene_shader(vk_, shader_dir, "fire.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
@@ -197,7 +199,7 @@ void FireRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline_, "fire"),
              "vkCreateGraphicsPipelines (fire)");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);

@@ -9,7 +9,7 @@
 #include "game/light_list.h"
 #include "game/scene_light.h"
 #include "render/atmosphere.h"
-#include "render/vk_util.h"
+#include "render/pipeline_objects.h"
 
 namespace hailstone::render {
 
@@ -306,7 +306,8 @@ ModernView modern_view(const game::ViewDistance& view, float multiplier, bool ex
     return out;
 }
 
-FrameBuffers::FrameBuffers(VkContext& vk, VkDeviceSize size, VkBufferUsageFlags usage) : vk_(vk), size_(size) {
+FrameBuffers::FrameBuffers(VkContext& vk, VkDeviceSize size, VkBufferUsageFlags usage) : FrameBuffers(vk) {
+    size_ = size;
     for (std::size_t i = 0; i < buffers_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = size;
@@ -315,13 +316,14 @@ FrameBuffers::FrameBuffers(VkContext& vk, VkDeviceSize size, VkBufferUsageFlags 
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo info{};
-        vk_check(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &buffers_[i].buffer, &buffers_[i].allocation, &info),
-                 "create per-frame buffer");
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &buffers_[i].buffer, &buffers_[i].allocation, &info),
+                      buffers_[i].buffer, "create per-frame buffer");
         buffers_[i].size = size;
         mapped_[i] = info.pMappedData;
         std::memset(mapped_[i], 0, static_cast<std::size_t>(size));
         // write() flushes only what it writes; the zeros past it must reach a GPU without coherent memory too.
-        vmaFlushAllocation(vk_.allocator(), buffers_[i].allocation, 0, VK_WHOLE_SIZE);
+        vk_check(vmaFlushAllocation(vk_.allocator(), buffers_[i].allocation, 0, VK_WHOLE_SIZE),
+                 "flush initial per-frame buffer");
     }
 }
 
@@ -332,7 +334,7 @@ FrameBuffers::~FrameBuffers() {
 void FrameBuffers::write(std::uint32_t frame_slot, const void* data, VkDeviceSize size) {
     VkDeviceSize n = std::min(size, size_);
     std::memcpy(mapped_[frame_slot], data, static_cast<std::size_t>(n));
-    vmaFlushAllocation(vk_.allocator(), buffers_[frame_slot].allocation, 0, n);
+    vk_check(vmaFlushAllocation(vk_.allocator(), buffers_[frame_slot].allocation, 0, n), "flush per-frame buffer");
 }
 
 void set_screen(SceneLighting& lighting, float near_plane, float far_plane, std::uint32_t width, std::uint32_t height,

@@ -120,7 +120,7 @@ std::vector<std::string> caps_described(std::uint32_t caps) {
         "see, change and send raw packets",
         "change the client's rules (as a server's own client does)",
         "run from the world login, before the zone-in",
-        "open network connections of its own",
+        "open network connections of its own, and talk to the server's add-ons",
         "open web pages in the in-game browser"};
     static_assert(kWords.size() == kNames.size(), "a capability without its words for the player");
     std::vector<std::string> out;

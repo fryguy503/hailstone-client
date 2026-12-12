@@ -18,6 +18,7 @@ render::GpuSupport full_gpu(const char* name) {
     g.dynamic_rendering = true;
     g.synchronization2 = true;
     g.runtime_descriptor_array = true;
+    g.dynamic_sampled_image_indexing = true;
     g.nonuniform_sampled_image_indexing = true;
     g.descriptor_binding_partially_bound = true;
     g.descriptor_binding_variable_count = true;
@@ -57,7 +58,7 @@ TEST_CASE("gpu_missing: each feature is named") {
     CHECK(missing[0] == "synchronization2");
     CHECK(missing[1] == "variable descriptor counts");
     CHECK(missing[2] == "separate depth and stencil layouts");
-    CHECK(missing[3] == "drawing to this window");
+    CHECK(missing[3] == "one queue for compute and drawing to this window");
 }
 
 TEST_CASE("no_usable_gpu_text lists every GPU and what it lacks") {
@@ -69,7 +70,7 @@ TEST_CASE("no_usable_gpu_text lists every GPU and what it lacks") {
     soft.presents = false;
     const std::string text = render::no_usable_gpu_text({old, soft});
     CHECK(text == "no usable GPU:\n- Old Card: lacks Vulkan 1.3 (its driver offers 1.1)\n"
-                  "- Software: lacks drawing to this window");
+                  "- Software: lacks one queue for compute and drawing to this window");
     CHECK(render::no_usable_gpu_text({}) == "no usable GPU: Vulkan found no GPU at all");
 }
 

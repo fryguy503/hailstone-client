@@ -115,6 +115,7 @@ private:
     glm::vec4 view_{0.0f};
     glm::vec2 depth_terms_{0.0f};
     std::uint32_t plates_ = 0;
+    bool flushed_ = false;
     double animation_time_ = 0.0;
 };
 

@@ -46,6 +46,13 @@ local filterRev, filterSlot, filterQuery, filterCategory, previewRev, previewSlo
 local cardsRev, cardsWidth, cardsScale, cardHeight
 local expandedHitModes, hitModeView, hitModeRevision = false, nil, nil
 local opened, testOpened = false, false
+local openChatWide = false
+modern_options_destinations = modern_options_destinations or {}
+modern_options_destinations[WINDOW] = function()
+  openChatWide = true
+  API.windows.Show(WINDOW, true)
+  ui.Invalidate()
+end
 local scale, viewBottom, bodyTop = 1, 0, 0
 local positionX, positionY, dragX, dragY
 
@@ -893,6 +900,11 @@ ui.window(TITLE, function()
       local i = indexOf(pages, testPage)
       if pages[i] == testPage then page = testPage end
     end
+    ui.SetNextWindowFocus()
+  end
+  if openChatWide then
+    openChatWide = false
+    choose("global")
     ui.SetNextWindowFocus()
   end
   local editingBubbles = selectedKind == "bubbles"

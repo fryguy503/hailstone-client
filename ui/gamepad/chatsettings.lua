@@ -5,7 +5,9 @@
 --               to another window, detach), clear and close
 --   Filters     which messages the tab receives: a category row, then each kind of message (A sends it here or back
 --               to the main tab)
---   Windows     each chat window: rename, tab label size, a new tab, close; and a new window
+--   Windows     each chat window: rename, tab label size, a new tab, combining it into another window (Modern's
+--               Combine into window...) or every other window into it (the chat menu's Combine Chat Windows), close;
+--               and a new window. A tab goes back out to a window of its own with the Tab page's Detach.
 --   Chat-wide   tell windows, hit reports and the text filters (/filter name)
 --   Bubbles     the overhead chat bubbles (hs.UI.chat.BubbleSettings), when the client has them
 -- Every edit goes through hs.UI.chat.ManagerAction / SetBubbleSetting, the calls Modern's manager uses; the rows are
@@ -198,6 +200,31 @@ local function filtersPage(out, tab)
   for _, entry in ipairs(there or {}) do add(entry, false) end
 end
 
+-- The window each window's Combine into row points at (left / right picks it), by window slot.
+local combineTo = {}
+
+local function combineRows(out, window, name)
+  local others = {}
+  for _, w in ipairs(state.windows) do if w.slot ~= window.slot then others[#others + 1] = w end end
+  if #others == 0 then return end
+  local at = 1
+  for i, w in ipairs(others) do if w.slot == combineTo[window.slot] then at = i end end
+  local into = others[at]
+  out[#out + 1] = { "   Combine into", into.name ~= "" and into.name or ("Window " .. into.slot), function(dir)
+    combineTo[window.slot] = others[(at - 1 + dir) % #others + 1].slot
+    rowsFor = nil
+  end, press = function()
+    run("combine-window", window, into.slot, into.serial, "Windows combined.")
+  end, key = "wcombine:" .. window.slot }
+  out[#out + 1] = { "   Combine every window into this one", "", press = function()
+    askFor("Move every other window's tabs into " .. name .. "?", function()
+      local moved = false
+      for _, w in ipairs(others) do moved = run("combine-window", w, window.slot, window.serial) or moved end
+      if moved then status = "Windows combined." end
+    end)
+  end, key = "wcombineall:" .. window.slot }
+end
+
 local function windowsPage(out)
   for _, window in ipairs(state.windows or {}) do
     local name = window.name ~= "" and window.name or ("Window " .. window.slot)
@@ -209,6 +236,7 @@ local function windowsPage(out)
     end, key = "wsize:" .. window.slot }
     out[#out + 1] = { "   New tab", "", press = function() run("new-tab", window, nil, nil, "Tab added.") end,
       key = "wtab:" .. window.slot }
+    combineRows(out, window, name)
     if not window.main then
       out[#out + 1] = { "   Close the window", "", press = function()
         askFor("Close " .. name .. " and its tabs?", function() run("close-window", window, nil, nil, "Window closed.") end)

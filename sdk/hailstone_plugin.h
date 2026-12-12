@@ -1371,6 +1371,12 @@ typedef struct PluginHostApi {
     int64_t (*ws_recv)(void* host, int32_t handle, void* out, size_t out_size);
     void (*ws_close)(void* host, int32_t handle);
     int (*ws_error)(void* host, int32_t handle, char* out, size_t out_size);
+    /* Like add_option, with an optional Options section for this add-on. NULL or empty uses General; otherwise
+     * pass a nonblank UTF-8 label of up to 128 bytes without control characters. Returns 0 for an invalid label,
+     * without changing any previously registered option. Re-registering an option by name may move its section.
+     * Needs 'ui'. Added later in ABI 4: test HAILSTONE_HOST_HAS(host, add_option_in_section) first. */
+    int (*add_option_in_section)(void* host, const char* section, const char* name, const char* label, int min, int max,
+                                 HailstoneOptionGetFn get, HailstoneOptionSetFn set, void* user);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and

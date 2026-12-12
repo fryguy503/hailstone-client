@@ -6,11 +6,14 @@
 #include <vector>
 
 #include "app/lua_ui.h"
+#include "game/augments.h"
 #include "game/item_links.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/packet_io.h"
+#include "net/social_packets.h"
 #include "net/trade_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 
@@ -336,6 +339,94 @@ TEST_CASE("NPC hand-in: a grounded giant is reachable from a lower floor") {
     REQUIRE(rig.until([&] { return !c.trade() && c.inventory().cursor(); }));
     CHECK_FALSE(c.inventory().at(give_slot));
     CHECK(c.inventory().cursor()->id == reward.id);
+}
+
+TEST_CASE("NPC hand-in: Give confirms the exact offer containing an augmented item") {
+    using namespace hailstone::net;
+    bool changed = false;
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    put_mock_cursor_coins_away(c);
+    auto npc = test::make_spawn("Keeper", kPartner, 1, 196, 0, 0, 0, 0);
+    npc.fly_mode = 3;
+    rig.server.add_spawn(npc);
+    REQUIRE(rig.until([&] { return c.world().spawns.contains(kPartner); }));
+    c.set_player_motion({2.4f, 34.4f, -25.6f}, 0, {}, false);
+    auto shield = test::make_item(17301, "Inlaid shield", kSlotCursor);
+    shield.no_drop = 0;
+    shield.aug_sockets[0] = {1, 1, 0};
+    auto gem = test::make_item(17303, "Precious gem", 0);
+    gem.aug_type = 1;
+    shield.contents.push_back({0, gem});
+    rig.server.item_packet(kItemPacketLimbo, shield);
+    REQUIRE(rig.until([&] { return c.inventory().cursor() && c.inventory().cursor()->id == shield.id; }));
+    auto count = [&](Op op) { return test::MockEqServer::count(rig.server.zone_log, op); };
+    auto fence = [&] {
+        const auto before = count(Op::RandomReq);
+        c.send_zone_packet(encode_random_request(1, 2));
+        REQUIRE(rig.until([&] { return count(Op::RandomReq) > before; }));
+    };
+    c.give_to(kPartner);
+    REQUIRE(rig.until([&] { return count(Op::TradeRequest) == 1; }));
+    rig.server.zone.send_reliable(encode_trade_request_ack({c.world().player_id, kPartner}));
+    REQUIRE(rig.until([&] { return c.trade() && c.trade()->open; }));
+    const ItemSlot slot{kInvTrade, 0};
+    const auto* item = c.inventory().at(slot);
+    REQUIRE(item);
+    REQUIRE(game::is_augmented(*item));
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &c;
+    app::UiApi api(host);
+    REQUIRE(api.click_child("GiveWnd", "GVW_Give_Button"));
+    REQUIRE(api.click_child("GiveWnd", "GVW_Give_Button")); // no duplicate question behind the first
+    fence();
+    CHECK(count(Op::TradeAcceptClick) == 0);
+    CHECK_FALSE(c.trade()->my_ready);
+    REQUIRE(c.confirmation());
+    CHECK(c.confirmation()->id == kConfirmAugmentedGive);
+    CHECK(c.confirmation()->plain_text);
+    CHECK(c.confirmation()->text.find(shield.name) != std::string::npos);
+    CHECK(c.confirmation()->text.find("Keeper") != std::string::npos);
+    bool send = false;
+    SUBCASE("yes") { send = true; }
+    SUBCASE("no") { REQUIRE(api.click_child("ConfirmationDialogBox", "No_Button")); }
+    SUBCASE("a plain offer gains an augmented item during the outgoing hook") {
+        REQUIRE(api.click_child("ConfirmationDialogBox", "No_Button"));
+        REQUIRE(GameConnectionTestAccess::inventory(c).put(slot, test::make_item(17304, "Token", 0)));
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out,
+                        to_wire(Op::TradeAcceptClick), [&](AppPacket&) {
+                            changed = GameConnectionTestAccess::inventory(c).put(slot, shield);
+                            return plugin::Flow::Continue;
+                        });
+        REQUIRE(api.click_child("GiveWnd", "GVW_Give_Button"));
+        REQUIRE(changed);
+    }
+    SUBCASE("new gem in the same host") {
+        shield.contents.front().item.id++;
+        REQUIRE(GameConnectionTestAccess::inventory(c).put(slot, shield));
+    }
+    SUBCASE("another item added") {
+        REQUIRE(GameConnectionTestAccess::inventory(c).put({kInvTrade, 1}, test::make_item(17304, "Token", 1)));
+    }
+    SUBCASE("coin added") {
+        c.trade_coin(kCoinGold, 1);
+        REQUIRE(c.trade()->my_coins[kCoinGold] == 1);
+    }
+    SUBCASE("recipient changed") { c.world_for_test().spawns.at(kPartner).name = "Other"; }
+    SUBCASE("trade closed") {
+        c.trade_cancel();
+        CHECK_FALSE(c.confirmation());
+    }
+    if (c.confirmation()) REQUIRE(api.click_child("ConfirmationDialogBox", "Yes_Button"));
+    CHECK_FALSE(c.confirmation());
+    fence();
+    CHECK(count(Op::TradeAcceptClick) == (send ? 1 : 0));
+    if (c.trade()) CHECK(c.trade()->my_ready == send);
 }
 
 TEST_CASE("trade reach stays bounded for grounded NPCs and uses the center for other partners") {

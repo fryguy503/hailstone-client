@@ -1,7 +1,6 @@
--- Options: this client's own settings window, in place of the game's OptionsWindow. A plain tabbed window
--- (General, Display, Graphics, Audio, Controls, Chat, Colors) that moves and resizes by its edges, in this UI's style
--- (lib/style.lua) and on an opaque background: the window colour alone let a bright scene and the windows behind
--- show through its rows of settings. Every game option of the original's General, Display, Mouse and Mail pages is
+-- Options: this client's own settings window, in place of the game's OptionsWindow. The sidebar groups the
+-- settings by task, and search shows matching controls across those groups. Every game option of the original's
+-- General, Display, Mouse and Mail pages is
 -- here, under the stock labels and tooltips; the original's Voice and Share pages (its voice chat, Facebook, Twitter
 -- and EQPlayers services) are left out.
 --
@@ -31,12 +30,80 @@ local function heading(text)
   ui.SeparatorText(text)
   ui.PopStyleColor()
 end
-local LABEL_W = 170 -- the label column, in unscaled pixels
+local labelWidth = 170
 local U = 1         -- the UI scale, this frame
 local fuzzy = dofile("lib/fuzzy.lua")
 local search = "" -- the search field's text; a row that does not match it is left out
 local lastRowShown = true -- the last row() drew its row, so a note() under it goes too
 local contributions = {}
+local onlySections
+local resultPage, resultPageShown, foundResults
+local searchCache = {}
+
+local function searchMatch(label, tooltip, context)
+  if search == "" then return true end
+  label = label or ""
+  tooltip, context = tooltip or "", context or ""
+  local cache = searchCache[label]
+  if not cache then cache = {} searchCache[label] = cache end
+  local byTooltip = cache[context]
+  if not byTooltip then byTooltip = {} cache[context] = byTooltip end
+  local yes = byTooltip[tooltip]
+  if yes == nil then
+    -- A steady search draws its results without rebuilding the text it already matched.
+    local text = context == "" and tooltip or tooltip .. " " .. context
+    yes = fuzzy.match(search, label, text)
+    byTooltip[tooltip] = yes
+  end
+  return yes
+end
+
+local function resultHeading()
+  if search == "" then return end
+  foundResults = true
+  if resultPage and not resultPageShown then
+    ui.Spacing()
+    heading(resultPage)
+    resultPageShown = true
+  end
+end
+
+-- Search indexes the old labels, then hands off to the window that owns the controls.
+local nameplateLink = { window = "NameplateManagerWindow", label = "Nameplate Manager → Standard Names",
+  help = "Nameplate visibility, highlighting, font and size",
+  aliases = { "Show Player Names", "Show My Name", "Show NPC Names", "Show Pet Owner Names",
+    "Con-Coloured NPC Names", "Highlight Target Name", "Target Name Through Walls", "Fade Overlapping Names",
+    "Bracket Invis vs. Undead", "Name Plates Font", "Name Plates Size", "Name Plates Bold", "Name Plates Edge",
+    "Size at Distance", "Guild and Owner Lines" } }
+local overlayLink = { window = "BuffSongBarManagerWindow", label = "Buff & Song Bar Manager → Standard Overlays",
+  help = "Stock buff and song countdowns, cure counters and limited-use hits",
+  aliases = { "Show Buff Timer", "Show Buff Counters", "Show Buff Limit Uses",
+    "Show Song Timer", "Show Song Counters", "Show Song Limit Uses" } }
+local chatLink = { window = "ChatWindowManagerWindow", label = "Chat Window Manager → Chat-wide settings",
+  help = "Tell windows and text filters",
+  aliases = { "Use Tell Windows", "Hide chat lines by text", "/filter name" } }
+local mapLink = { window = "MapViewWnd", label = "Map → Zone", help = "Choose the Map Pack for this character",
+  aliases = { "Map Pack" } }
+local openedManager = false
+
+local function matchesLink(link)
+  if searchMatch(link.label, link.help) then return true end
+  for _, label in ipairs(link.aliases) do
+    if searchMatch(label, link.help, link.label) then return true end
+  end
+  return false
+end
+
+local function drawLink(link)
+  if not matchesLink(link) then return end
+  resultHeading()
+  if ui.Button(link.label, -1, 27 * U) then
+    local open = modern_options_destinations and modern_options_destinations[link.window]
+    if open then open() else API.windows.Show(link.window, true) end
+    openedManager = true
+  end
+  if ui.IsItemHovered(ui.HoveredFlags.DelayShort) then ui.SetTooltip(link.help) end
+end
 
 local function canChange(name)
   local group = contributions["setting:" .. name]
@@ -48,7 +115,7 @@ local function setOption(name, value)
 end
 
 local function noticeMatches(item, title)
-  return fuzzy.match(search, OptionContributions.Text(item), (item.action_label or "") .. " " .. title)
+  return searchMatch(OptionContributions.Text(item), item.action_label, title)
 end
 
 local function hasMatchingNotice(group, title)
@@ -60,7 +127,10 @@ end
 
 local function drawSectionNotices(group, title)
   for _, item in ipairs(group) do
-    if noticeMatches(item, title) then OptionContributions.Draw(item) end
+    if noticeMatches(item, title) then
+      resultHeading()
+      OptionContributions.Draw(item)
+    end
   end
 end
 
@@ -70,8 +140,7 @@ end
 local cur = { title = nil, open = nil }
 
 local function matches(label, tooltip)
-  if cur.title then tooltip = (tooltip or "") .. " " .. cur.title end
-  return fuzzy.match(search, label, tooltip)
+  return searchMatch(label, tooltip, cur.title)
 end
 
 -- A tooltip as a block of text: it wraps at a fixed width (never wider than the screen) and does not run off it.
@@ -88,10 +157,11 @@ local function tip(text)
 end
 
 local function beginSection(title, group)
-  heading(title)
+  resultHeading()
+  if title ~= resultPage then heading(title) end
   if group then drawSectionNotices(group, title) end
   if not ui.BeginTable("##" .. title, 2, ui.TableFlags.SizingFixedFit) then return false end
-  ui.TableSetupColumn("label", ui.TableColumnFlags.WidthFixed, LABEL_W * U)
+  ui.TableSetupColumn("label", ui.TableColumnFlags.WidthFixed, labelWidth)
   ui.TableSetupColumn("value", ui.TableColumnFlags.WidthStretch, 0)
   return true
 end
@@ -109,7 +179,7 @@ local function row(label, tooltip, draw, name)
   if disabled then ui.BeginDisabled() end
   ui.TableNextRow()
   ui.TableNextColumn()
-  ui.Text(label)
+  ui.TextWrapped(label)
   tip(tooltip)
   ui.TableNextColumn()
   ui.SetNextItemWidth(-1)
@@ -140,6 +210,7 @@ end
 -- A heading and a table of rows. While a search is typed, a section none of whose rows match is left out whole; the
 -- section bodies draw outside row() and note() only when the search is empty.
 local function section(title, body, target)
+  if onlySections and not onlySections[title] then return end
   cur.title = title
   local group = target and contributions[target]
   if search == "" or (group and hasMatchingNotice(group, title)) then
@@ -157,6 +228,12 @@ local function section(title, body, target)
   end
   cur.title, cur.open = nil, nil
   lastRowShown = true
+end
+
+local function drawSections(draw, sections)
+  onlySections = sections
+  draw()
+  onlySections = nil
 end
 
 -- A combo box over choices (1-based here, the option's values 0-based); `values` maps a choice to the option's value.
@@ -401,6 +478,8 @@ local function displayTab()
     combo("vsync", "Vertical Sync", { "Off", "On", "Adaptive" },
       "On: no tearing, the frame rate follows the monitor. Off: lowest latency, may tear. "
       .. "Adaptive: syncs, but tears instead of stuttering when a frame is late (where the driver supports it).")
+  end)
+  section("Frame Rates", function()
     combo("max_fps", "Frame Rate Limit", FPS_NAMES, "The most frames a second the client draws.\n"
       .. "Auto: a little under the display's refresh rate (138 at 144 Hz), which keeps a FreeSync or G-Sync "
       .. "display smooth without vsync's delay.", FPS)
@@ -683,7 +762,10 @@ local function displayTab()
       end
     end
   end)
-  -- The RoF2 asset folder the game reads (hailstone.ini assets.path); the picker changes it on the login screen.
+end
+
+-- The RoF2 asset folder the game reads (hailstone.ini assets.path); the picker changes it on the login screen.
+local function gameFiles()
   local pick = API.settings.Option("asset_folder_pick")
   if pick ~= nil then
     section("Game Files", function()
@@ -713,18 +795,20 @@ end
 -- ---------------------------------------------------------------- Graphics
 -- Quality presets: each sets the costlier settings together; "Custom" when the settings match none.
 local PRESETS = {
-  { name = "Low", shadows = 0, msaa = 0, ao = 0, distance_blur = 0, view_distance = 2 },
-  { name = "Medium", shadows = 1, msaa = 1, ao = 0, distance_blur = 1, view_distance = 4 },
-  { name = "High", shadows = 2, msaa = 2, ao = 1, distance_blur = 1, view_distance = 6 },
-  { name = "Ultra", shadows = 3, msaa = 2, ao = 1, distance_blur = 1, view_distance = 12 },
+  { name = "Low", shadows = 0, light_shadows = 0, msaa = 0, ao = 0, distance_blur = 0, view_distance = 2 },
+  { name = "Medium", shadows = 1, light_shadows = 4, msaa = 1, ao = 0, distance_blur = 1, view_distance = 4 },
+  { name = "High", shadows = 2, light_shadows = 8, msaa = 2, ao = 1, distance_blur = 1, view_distance = 6 },
+  { name = "Ultra", shadows = 3, light_shadows = 8, msaa = 2, ao = 1, distance_blur = 1, view_distance = 12 },
 }
-local PRESET_KEYS = { "shadows", "msaa", "ao", "distance_blur", "view_distance" }
+local PRESET_KEYS = { "shadows", "light_shadows", "msaa", "ao", "distance_blur", "view_distance" }
 
+local presetValues = {}
 local function currentPreset()
+  for _, key in ipairs(PRESET_KEYS) do presetValues[key] = API.settings.Option(key) end
   for i, p in ipairs(PRESETS) do
     local same = true
     for _, k in ipairs(PRESET_KEYS) do
-      if API.settings.Option(k) ~= p[k] then same = false end
+      if presetValues[k] ~= p[k] then same = false break end
     end
     if same then return i end
   end
@@ -733,22 +817,83 @@ end
 local msaaAtStart -- anti-aliasing changes at the next start: the setting the client started with
 local upscalerAtStart -- so does the upscaler
 local packAtStart -- so does the texture pack
+local undoPreset
+local presetHelp = "Sets shadows, anti-aliasing, ambient occlusion, distance blur and view distance together."
 
-local function graphicsTab()
+local function rememberGraphicsStart()
   msaaAtStart = msaaAtStart or API.settings.Option("msaa")
   upscalerAtStart = upscalerAtStart or API.settings.Option("upscaler")
+end
+
+local function choosePreset(preset)
+  local previous = {}
+  for _, key in ipairs(PRESET_KEYS) do
+    local value = presetValues[key]
+    if canChange(key) and value ~= nil and value ~= preset[key] then
+      previous[key] = value
+      setOption(key, preset[key])
+    end
+  end
+  if next(previous) then undoPreset = { previous = previous, preset = preset } end
+end
+
+local function canUndoPreset()
+  if not undoPreset then return false end
+  for key in pairs(undoPreset.previous) do
+    if not canChange(key) or API.settings.Option(key) ~= undoPreset.preset[key] then return false end
+  end
+  return true
+end
+
+local function presetButtons(selected)
+  local width = ui.GetContentRegionAvail()
+  local columns = width < 285 * U and 2 or #PRESETS
+  local buttonWidth = (width - 9 * U * (columns - 1)) / columns
+  for i, preset in ipairs(PRESETS) do
+    if (i - 1) % columns ~= 0 then ui.SameLine() end
+    if i == selected then
+      local a, t = C.accent, C.onAccent
+      ui.PushStyleColor(ui.Col.Button, a[1], a[2], a[3], a[4])
+      ui.PushStyleColor(ui.Col.Text, t[1], t[2], t[3], t[4])
+    end
+    local pressed = ui.Button(preset.name, buttonWidth, 31 * U)
+    if i == selected then ui.PopStyleColor(2) end
+    if pressed then choosePreset(preset) end
+  end
+  if not selected then ui.TextDisabled("Custom settings") end
+end
+
+local function graphicsPreset()
+  if search ~= "" then
+    if searchMatch("Graphics Preset", presetHelp) then
+      resultHeading()
+      heading("Graphics Preset")
+      presetButtons(currentPreset())
+      ui.Spacing()
+    end
+    return
+  end
+  local selected = currentPreset()
+  local f = C.frame
+  local width = ui.GetContentRegionAvail()
+  local height = (width < 390 * U and 105 or 88) * U
+  if width < 301 * U then height = height + 36 * U end
+  if not selected then height = height + 19 * U end
+  ui.PushStyleColor(ui.Col.ChildBg, f[1], f[2], f[3], f[4])
+  local visible = ui.BeginChild("##graphics-presets", 0, height, true)
+  ui.PopStyleColor()
+  if visible then
+    ui.Text("Graphics Preset")
+    ui.TextWrapped(presetHelp)
+    presetButtons(selected)
+  end
+  ui.EndChild()
+  ui.Spacing()
+end
+
+local function graphicsTab()
+  rememberGraphicsStart()
   section("Quality", function()
-    row("Preset", "Sets shadows, anti-aliasing, ambient occlusion, distance blur and view distance together.", function()
-      local p = currentPreset()
-      if ui.BeginCombo("##preset", p and PRESETS[p].name or "Custom") then
-        for i, preset in ipairs(PRESETS) do
-          if ui.Selectable(preset.name, i == p) then
-            for _, k in ipairs(PRESET_KEYS) do setOption(k, preset[k]) end
-          end
-        end
-        ui.EndCombo()
-      end
-    end)
     -- 0 Low, 1 Medium, 2 High (render/graphics_tier.h): what the first start picked for this computer.
     local tier = API.settings.Option("gpu_tier")
     if tier ~= nil then
@@ -760,13 +905,15 @@ local function graphicsTab()
     end
     combo("shadows", "Shadows", { "Off", "Low", "Medium", "High" },
       "Sun and moon shadows (modern lighting). Higher is sharper and slower.")
+    combo("light_shadows", "Point Light Shadows", { "Off", "1", "2", "3", "4", "5", "6", "7", "8" },
+      "How many nearby lights can cast shadows at once in Modern lighting, including carried lights and spells.")
     check("shadow_keep", "Keep Far Shadows",
       "Redraws the sun's two farthest shadow ranges every second and fourth frame instead of every frame, and at once when the view turns or moves past them (modern lighting). Faster; moving shadows far off update in small steps. Applies at once.")
     slider("shadow_clip_plane", "Shadow Clip Plane", 0, 100,
       function(v) return string.format("%d (%d units)", v, v * 5 + 10) end,
       "How far from the camera characters cast shadows (the original's advanced display setting; /shadows on <n>).")
     combo("msaa", "Anti-aliasing", { "Off", "2x MSAA", "4x MSAA" },
-      "Smooths edges. Takes effect the next time the game starts.")
+      "Multisample anti-aliasing (MSAA) smooths edges. Takes effect the next time the game starts.")
     local msaa = API.settings.Option("msaa")
     if msaa ~= nil and msaaAtStart ~= nil and msaa ~= msaaAtStart then
       note("Restart the game to change anti-aliasing.")
@@ -779,6 +926,8 @@ local function graphicsTab()
     combo("upscaler", "Upscaler", upscalers,
       "Off draws the 3D world at full size with no upscaling and no Frame Generation. FSR 1 sharpens each frame on its own, below a render scale of 100. Temporal and FSR 3.1 build a smooth picture over several frames at every render scale and replace MSAA; FSR 3.1 is AMD's, Temporal is Hailstone's own. Upscalers installed as add-ons follow them, and work as FSR 3.1 does; one the graphics card cannot run falls back to FSR 3.1. Takes effect the next time the game starts.")
     local upscaler = API.settings.Option("upscaler")
+    local active = API.settings.Option("active_upscaler")
+    if active and active ~= upscaler then note("Currently running " .. (upscalers[active + 1] or "an add-on")) end
     -- Off and FSR 1 draw the same way, so a change between them needs no restart.
     if upscaler ~= nil and upscalerAtStart ~= nil and upscaler ~= upscalerAtStart
         and (upscaler >= 2 or upscalerAtStart >= 2) then
@@ -914,6 +1063,7 @@ local function graphicsTab()
     setOption("distance_blur", 1)
     if API.settings.Option("color_grade") ~= nil then setOption("color_grade", 1) end
     setOption("shadows", 2)
+    if API.settings.Option("light_shadows") ~= nil then setOption("light_shadows", 8) end
     setOption("tonemap", 0)
     setOption("clip_plane", 15)
     if API.settings.Option("bloom") ~= nil then setOption("bloom", 10) end
@@ -1116,25 +1266,60 @@ end
 -- ---------------------------------------------------------------- Controls
 local KEYS_LIST, KEYS_FILTER = "OKP_KeyboardAssignmentList", "OKP_KeyboardFilterCombobox"
 
--- The key list's command names by row, for the search: read for every row once, and again only when the Show filter
--- or the number of rows changes. A rebind changes a row's keys, never its command.
-local keyNames = { key = nil, names = {} }
-local function keyCommandNames(rows, filter)
-  local key = rows .. ":" .. tostring(filter)
-  if keyNames.key ~= key then
-    local names = {}
+-- Names in the stock option lists stay put as their values change. Take them once per list shape and filter;
+-- during a search read the live values and colors only for the matched rows.
+local searchLists = {}
+local function listSearchRows(id, rows, context, filter)
+  local list = searchLists[id]
+  if not list or list.rows ~= rows or list.filter ~= filter then
+    list = { rows = rows, filter = filter, names = {}, matches = {} }
+    searchLists[id] = list
     for r = 0, rows - 1 do
-      local texts = API.windows.ListRow(WINDOW, KEYS_LIST, r)
-      names[r] = texts and texts[1] or ""
+      local texts = API.windows.ListRow(WINDOW, id, r)
+      list.names[r] = texts and texts[1] or ""
     end
-    keyNames.key, keyNames.names = key, names
   end
-  return keyNames.names
+  if list.query ~= search then
+    local matched = list.matches
+    local count = 0
+    for r = 0, rows - 1 do
+      if searchMatch(list.names[r], nil, context) then
+        count = count + 1
+        matched[count] = r
+      end
+    end
+    for i = #matched, count + 1, -1 do matched[i] = nil end
+    list.query = search
+  end
+  return list.matches
+end
+
+local beforeKeySearch
+local function restoreKeyFilter()
+  if beforeKeySearch ~= nil then
+    API.windows.ComboSelect(WINDOW, KEYS_FILTER, beforeKeySearch)
+    beforeKeySearch = nil
+  end
 end
 
 local function keyBindings()
   local choices, selected = API.windows.ComboInfo(WINDOW, KEYS_FILTER)
-  if choices then
+  local searchableRows
+  if search ~= "" then
+    -- Search all commands while the result list is shown, then return Controls to the player's filter.
+    if choices and choices[#choices] == "All" and selected ~= #choices - 1 then
+      beforeKeySearch = beforeKeySearch or selected
+      selected = #choices - 1
+      API.windows.ComboSelect(WINDOW, KEYS_FILTER, selected)
+    end
+    local rows = API.windows.ListInfo(WINDOW, KEYS_LIST)
+    if not rows then return end
+    searchableRows = listSearchRows(KEYS_LIST, rows, "Key Bindings", selected)
+    if #searchableRows == 0 and not searchMatch("Default Keys", nil, "Key Bindings") then return end
+  end
+  resultHeading()
+  heading("Key Bindings")
+  if choices and search == "" then
     ui.Text("Show")
     ui.SameLine()
     ui.SetNextItemWidth(180 * U)
@@ -1148,14 +1333,16 @@ local function keyBindings()
   end
   if ui.Button("Default Keys", 0, 0) then API.windows.Button(WINDOW, "OKP_DefaultKeysButton") end
   ui.TextDisabled("Click a key to change it, then press the new key (Escape clears it). Red: the key is bound to another command too.")
-  local rows = API.windows.ListInfo(WINDOW, KEYS_LIST)
+  local rows = searchableRows and #searchableRows or API.windows.ListInfo(WINDOW, KEYS_LIST)
   if not rows then return end
-  local _, availH = ui.GetContentRegionAvail()
+  local availW, availH = ui.GetContentRegionAvail()
+  local keyWidth = math.min(120 * U, availW * 0.25)
   local flags = ui.TableFlags.Borders | ui.TableFlags.RowBg | ui.TableFlags.ScrollY | ui.TableFlags.Resizable
-  if ui.BeginTable("##keys", 3, flags, 0, math.max(availH, 120 * U)) then
+  local height = search == "" and availH or math.min(availH, 180 * U)
+  if ui.BeginTable("##keys", 3, flags, 0, math.max(height, 120 * U)) then
     ui.TableSetupColumn("Command", ui.TableColumnFlags.WidthStretch, 0)
-    ui.TableSetupColumn("Key", ui.TableColumnFlags.WidthFixed, 120 * U)
-    ui.TableSetupColumn("Alternate", ui.TableColumnFlags.WidthFixed, 120 * U)
+    ui.TableSetupColumn("Key", ui.TableColumnFlags.WidthFixed, keyWidth)
+    ui.TableSetupColumn("Alternate", ui.TableColumnFlags.WidthFixed, keyWidth)
     ui.TableHeadersRow()
     -- A row's key cells (columns 2 and 3), after its command's name.
     local function keyCells(r, texts)
@@ -1173,7 +1360,7 @@ local function keyBindings()
         if kc and ui.IsItemHovered() then showTip("This key is bound to another command too.") end
       end
     end
-    if search == "" then
+    if not searchableRows then
       -- Only the rows in view are read and drawn: a row out of view is its height alone (a line of text, as each of
       -- its cells is), so the scrolled height stays the same without a list read and three widgets for each command.
       local _, viewY = ui.GetWindowPos()
@@ -1191,16 +1378,12 @@ local function keyBindings()
         end
       end
     else
-      -- Searching: the matching rows alone, found by the commands' names (read once, keyCommandNames).
-      local names = keyCommandNames(rows, selected)
-      for r = 0, rows - 1 do
-        if matches(names[r]) then
-          local texts = API.windows.ListRow(WINDOW, KEYS_LIST, r)
-          if texts then
-            ui.TableNextRow()
-            ui.TableNextColumn()
-            keyCells(r, texts)
-          end
+      for _, r in ipairs(searchableRows) do
+        local texts = API.windows.ListRow(WINDOW, KEYS_LIST, r)
+        if texts then
+          ui.TableNextRow()
+          ui.TableNextColumn()
+          keyCells(r, texts)
         end
       end
     end
@@ -1218,7 +1401,6 @@ local function controlsTab()
     check("mouse_right_handed", "Right-handed Mouse", "Off: the mouse's left and right buttons are swapped.")
     slider("mouse_sensitivity", "Mouse Sensitivity", 0, 20, nil, "How far the view turns for a mouse movement.")
   end)
-  heading("Key Bindings")
   keyBindings()
 end
 
@@ -1226,18 +1408,31 @@ end
 local FILTERS, FILTER_SETTING = "FilterList", "FilterComboBox"
 
 local function chatTab()
-  ui.TextDisabled("What the chat windows show of each kind of message.")
+  if search == "" then
+    heading("Chat Filters")
+    ui.TextDisabled("Choose which messages appear in chat.")
+  end
+  drawLink(chatLink)
   local rows = API.windows.ListInfo(WINDOW, FILTERS)
   if not rows then return end
+  local filtered
+  if search ~= "" then
+    filtered = listSearchRows(FILTERS, rows, "Chat Filters")
+    if #filtered == 0 then return end
+    resultHeading()
+    heading("Chat Filters")
+  end
   local _, availH = ui.GetContentRegionAvail()
   local flags = ui.TableFlags.Borders | ui.TableFlags.RowBg | ui.TableFlags.ScrollY
-  if ui.BeginTable("##filters", 2, flags, 0, math.max(availH, 120 * U)) then
+  local height = search == "" and availH or math.min(availH, 180 * U)
+  if ui.BeginTable("##filters", 2, flags, 0, math.max(height, 120 * U)) then
     ui.TableSetupColumn("Messages", ui.TableColumnFlags.WidthStretch, 0)
     ui.TableSetupColumn("Show", ui.TableColumnFlags.WidthFixed, 140 * U)
     ui.TableHeadersRow()
-    for r = 0, rows - 1 do
+    for i = 1, filtered and #filtered or rows do
+      local r = filtered and filtered[i] or i - 1
       local texts = API.windows.ListRow(WINDOW, FILTERS, r)
-      if texts and matches(texts[1]) then
+      if texts then
         ui.TableNextRow()
         ui.TableNextColumn()
         ui.Text(texts[1] or "")
@@ -1270,20 +1465,21 @@ local function classColors()
     classNamesRevision = revision
   end
   local reset = "Reset Class Colors"
-  local resetShown = fuzzy.match(search, reset)
+  local resetShown = searchMatch(reset)
   if not resetShown then
     local found = false
     for _, name in ipairs(classNames) do
-      if fuzzy.match(search, name, CLASS_COLORS) then found = true break end
+      if searchMatch(name, nil, CLASS_COLORS) then found = true break end
     end
     if not found then return end
   end
 
+  resultHeading()
   heading(CLASS_COLORS)
   local width = ui.GetContentRegionAvail()
   if ui.BeginTable("##class-colors", width >= 360 * U and 2 or 1, ui.TableFlags.SizingStretchSame) then
     for id, name in ipairs(classNames) do
-      if fuzzy.match(search, name, CLASS_COLORS) then
+      if searchMatch(name, nil, CLASS_COLORS) then
         local r, g, b = API.settings.ClassColor(id)
         if r then
           ui.TableNextColumn()
@@ -1312,25 +1508,26 @@ local function colorsTab()
   local rows, _, selected = API.windows.ListInfo(WINDOW, COLORS)
   if not rows then return end
   local chatColors = "Chat Colors"
-  if search ~= "" and not fuzzy.match(search, chatColors) then
-    local found = false
-    for r = 0, rows - 1 do
-      local texts = API.windows.ListRow(WINDOW, COLORS, r)
-      if texts and fuzzy.match(search, texts[1], chatColors) then found = true break end
-    end
-    if not found then return end
+  local filtered
+  if search ~= "" then
+    filtered = listSearchRows(COLORS, rows, chatColors)
+    if #filtered == 0 and not searchMatch("Change Selected Color", nil, chatColors)
+      and not searchMatch("Reset Default Colors", nil, chatColors) then return end
   end
+  resultHeading()
   heading(chatColors)
   local _, availH = ui.GetContentRegionAvail()
   local footer = 32 * U -- the buttons below
   local flags = ui.TableFlags.Borders | ui.TableFlags.RowBg | ui.TableFlags.ScrollY
-  if ui.BeginTable("##colors", 2, flags, 0, math.max(availH - footer, 120 * U)) then
+  local height = search == "" and availH or math.min(availH, 180 * U)
+  if ui.BeginTable("##colors", 2, flags, 0, math.max(height - footer, 120 * U)) then
     ui.TableSetupColumn("Text", ui.TableColumnFlags.WidthStretch, 0)
     ui.TableSetupColumn("Sample", ui.TableColumnFlags.WidthFixed, 140 * U)
     ui.TableHeadersRow()
-    for r = 0, rows - 1 do
+    for i = 1, filtered and #filtered or rows do
+      local r = filtered and filtered[i] or i - 1
       local texts = API.windows.ListRow(WINDOW, COLORS, r)
-      if texts and fuzzy.match(search, texts[1], chatColors) then
+      if texts then
         ui.TableNextRow()
         ui.TableNextColumn()
         if ui.Selectable((texts[1] or "") .. "##c" .. r, r == selected, ui.SelectableFlags.SpanAllColumns) then
@@ -1462,101 +1659,285 @@ local function qolTab()
   end)
 end
 
--- The plugins' options (hs.PluginOptions; docs/plugins.md "Plugin windows"), one section per plugin: a switch, or
--- a slider over the option's range. `options`: this frame's hs.PluginOptions(), which pages() reads once (each call
--- runs every option's get).
-local function pluginsTab(options)
-  local by = {}
-  local order = {}
-  for _, o in ipairs(options) do -- by owner (a compiled plugin and a script may share a name)
-    if not by[o.owner] then
-      by[o.owner] = {}
-      order[#order + 1] = o.owner
-    end
-    table.insert(by[o.owner], o)
+-- Add-ons own their sections and the values behind these controls. Browse by owner, then by the order the add-on
+-- registered its sections. Search also matches a section's owner and expands every matching group.
+local function addonsPage()
+  local options = API.plugins.Options()
+  if #options == 0 then
+    if search == "" then ui.TextWrapped("No active add-ons have registered settings.") end
+    return
   end
-  for _, owner in ipairs(order) do
-    section(by[owner][1].plugin, function()
-      for _, o in ipairs(by[owner]) do
-        row(o.label, nil, function()
-          local id = "##plugin." .. o.owner .. "." .. o.name
-          if o.max == 1 and o.min == 0 then
-            local on, changed = ui.Checkbox(id, o.value ~= 0)
-            if changed then API.plugins.SetOption(o.owner, o.name, on and 1 or 0) end
-          else
-            local nv, changed = ui.SliderInt(id, o.value, o.min, o.max)
-            if changed then API.plugins.SetOption(o.owner, o.name, nv) end
+  local by = {}
+  local owners = {}
+  for _, o in ipairs(options) do -- by owner (a compiled plugin and a script may share a name)
+    local addon = by[o.owner]
+    if not addon then
+      addon = { name = o.plugin, sections = {}, order = {} }
+      by[o.owner] = addon
+      owners[#owners + 1] = o.owner
+    end
+    local name = o.section and o.section ~= "" and o.section or "General"
+    local entries = addon.sections[name]
+    if not entries then
+      entries = {}
+      addon.sections[name] = entries
+      addon.order[#addon.order + 1] = name
+    end
+    entries[#entries + 1] = o
+  end
+  for _, owner in ipairs(owners) do
+    local addon = by[owner]
+    ui.PushID(owner)
+    if search ~= "" or ui.CollapsingHeader(addon.name, ui.TreeNodeFlags.DefaultOpen) then
+      for _, name in ipairs(addon.order) do
+        local title = search == "" and name or addon.name .. " / " .. name
+        section(title, function()
+          for _, o in ipairs(addon.sections[name]) do
+            row(o.label, nil, function()
+              local id = "##plugin." .. o.owner .. "." .. o.name
+              if o.max == 1 and o.min == 0 then
+                local on, changed = ui.Checkbox(id, o.value ~= 0)
+                if changed then API.plugins.SetOption(o.owner, o.name, on and 1 or 0) end
+              else
+                local nv, changed = ui.SliderInt(id, o.value, o.min, o.max)
+                if changed then API.plugins.SetOption(o.owner, o.name, nv) end
+              end
+            end)
           end
         end)
       end
-    end)
+    end
+    ui.PopID()
   end
 end
 
 -- ---------------------------------------------------------------- window
-local TABS = {
-  { "General", generalTab }, { "Display", displayTab, "section:display" }, { "QoL", qolTab },
-  { "Graphics", graphicsTab, "section:graphics" }, { "Audio", audioTab },
-  { "Controls", controlsTab }, { "Chat", chatTab }, { "Colors", colorsTab }, { "Advanced", advancedTab },
-}
-local restoreSection = ui.GetSetting("options.section")
-if restoreSection == "Interface" then restoreSection = "Display" end
-local savedSection = nil
+local WINDOW_SECTIONS = { Window = true, ["Frame Rates"] = true }
+local RENDER_SECTIONS = { Particles = true, Picture = true }
+local HUD_SECTIONS = { Interface = true, ["Target Ring"] = true, Windows = true }
+local CHARACTER_SECTIONS = { Character = true, Combat = true, Items = true, Purchases = true,
+  ["Mercenaries and Offline Mode"] = true, ["Movement and Clicking"] = true }
+local SOCIAL_SECTIONS = { Social = true, Mail = true }
+local CAMERA_SECTIONS = { View = true, ["Isometric Camera"] = true }
+local ACCESS_SECTIONS = { Accessibility = true }
+local GENERAL_INTERFACE = { Interface = true }
 
--- The tabs. The stock page the game turned to (COptionsWnd_SetTabPage; /filter: 4, the chat filters): its tab here,
--- once (the page is then set to -1, which no tab is).
-local function pages(visible)
-  local want = API.windows.TabPage(WINDOW, "OPTW_OptionsSubwindows")
-  if want and want >= 0 then API.windows.SetTabPage(WINDOW, "OPTW_OptionsSubwindows", -1) end
-  local tabs = TABS
-  local options = API.plugins.Options()
-  if #options > 0 then -- the Plugins tab, while a loaded plugin has options
-    tabs = { table.unpack(TABS) }
-    tabs[#tabs + 1] = { "Plugins", function() pluginsTab(options) end }
-  end
-  if visible then
-    ui.SetNextItemWidth(-1)
-    search = ui.InputTextWithHint("##optionssearch", "Search this tab", search, 128)
-    if search:match("^%s*$") then search = "" end
-  end
-  if visible and ui.BeginTabBar("##optionstabs") then
-    for _, t in ipairs(tabs) do
-      local select = ((want == 4 and t[1] == "Chat") or (want ~= 4 and restoreSection == t[1]))
-        and ui.TabItemFlags.SetSelected or 0
-      if ui.BeginTabItem(t[1], select) then
-        local sectionName = t[1] == "Display" and "Interface" or t[1]
-        if savedSection ~= sectionName then ui.SetSetting("options.section", sectionName) savedSection = sectionName end
-        if ui.BeginChild("##" .. t[1], 0, 0, false) then
-          contributions = OptionContributions.Collect()
-          local windowNotices = contributions[""]
-          if windowNotices then drawSectionNotices(windowNotices, t[1]) end
-          local pageNotices = contributions[t[3]]
-          if pageNotices then drawSectionNotices(pageNotices, t[1]) end
-          t[2]()
-        end
-        ui.EndChild()
-        ui.EndTabItem()
-      end
-    end
-    restoreSection = nil
-    ui.EndTabBar()
+local function graphicsPage()
+  rememberGraphicsStart()
+  graphicsPreset()
+  drawSections(displayTab, WINDOW_SECTIONS)
+  if search ~= "" or ui.CollapsingHeader("Advanced rendering") then
+    graphicsTab()
+    drawSections(displayTab, RENDER_SECTIONS)
   end
 end
 
+local function interfacePage()
+  if search == "" then heading("Managers") end
+  drawLink(nameplateLink)
+  drawLink(overlayLink)
+  drawLink(mapLink)
+  drawSections(displayTab, HUD_SECTIONS)
+  drawSections(generalTab, GENERAL_INTERFACE)
+  if search ~= "" or ui.CollapsingHeader("Nameplate, spell and map conveniences") then qolTab() end
+end
+
+local function controlsPage()
+  drawSections(displayTab, CAMERA_SECTIONS)
+  controlsTab()
+end
+
+local chatViews = {
+  { "Chat Filters", "Chat", chatTab },
+  { "Social & Mail", "Social", function() drawSections(generalTab, SOCIAL_SECTIONS) end },
+  { "Colors", "Colors", colorsTab },
+}
+local chatView = 1
+
+local function chatPage()
+  if search ~= "" then
+    for i, view in ipairs(chatViews) do
+      ui.PushID(i)
+      view[3]()
+      ui.PopID()
+    end
+    return
+  end
+  for i, view in ipairs(chatViews) do
+    if i > 1 then ui.SameLine() end
+    local select = i == chatView
+    if select then
+      local a = C.accent
+      ui.PushStyleColor(ui.Col.Button, a[1], a[2], a[3], 0.42)
+    end
+    local pressed = ui.Button(view[1] .. "##options-chat")
+    if select then ui.PopStyleColor() end
+    if pressed and not select then chatView = i ui.SetScrollY(0) end
+  end
+  ui.Spacing()
+  chatViews[chatView][3]()
+end
+
+local PAGES = {
+  { "Graphics & Display", "Graphics", graphicsPage, group = "Client", target = "section:display",
+    extraTarget = "section:graphics", help = "Window mode, frame rates and rendering quality" },
+  { "Interface", "Interface", interfacePage, help = "HUD, nameplates, layouts and tooltips" },
+  { "Controls", "Controls", controlsPage, help = "Mouse, camera and keyboard bindings" },
+  { "Audio", "Audio", audioTab, help = "Volume, individual sounds and effects" },
+  { "Accessibility", "Accessibility", function() drawSections(displayTab, ACCESS_SECTIONS) end,
+    help = "Colour vision, text size and screen effects" },
+  { "Gameplay", "General", function() drawSections(generalTab, CHARACTER_SECTIONS) end, group = "In Game",
+    help = "Character, combat, loot and interactions" },
+  { "Chat & Social", "Chat", chatPage, help = "Message filters, colors, privacy and mail" },
+  { "Files & Cache", "Advanced", function() gameFiles() advancedTab() end, group = "System",
+    help = "Game files and shared asset memory" },
+  { "Addons", "Plugins", addonsPage, help = "Settings and sections supplied by active add-ons" },
+}
+local PAGE_BY_SECTION = { Display = 1, QoL = 2, Camera = 3, Buttons = 3, Sounds = 4, Game = 6, Social = 7,
+  Colors = 7, Addons = #PAGES }
+for i, page in ipairs(PAGES) do
+  PAGE_BY_SECTION[page[2]] = i
+  page.nav = page[1] .. "##options-page"
+end
+local restoreSection = ui.GetSetting("options.section")
+local selectedPage = PAGE_BY_SECTION[restoreSection] or 1
+if restoreSection == "Colors" then chatView = 3 end
+if restoreSection == "Social" then chatView = 2 end
+local savedSection = restoreSection
+local resetScroll = false
+
+local function drawPage(page)
+  ui.PushID(page[2])
+  local pagesNotices = page.target and contributions[page.target]
+  if pagesNotices then drawSectionNotices(pagesNotices, page[1]) end
+  local extraNotices = page.extraTarget and contributions[page.extraTarget]
+  if extraNotices then drawSectionNotices(extraNotices, page[1]) end
+  page[3]()
+  ui.PopID()
+end
+
+local function navigate(index)
+  if selectedPage ~= index or search ~= "" then resetScroll = true end
+  restoreKeyFilter()
+  selectedPage = index
+  search, searchCache = "", {}
+end
+
+local function drawSidebar(width, height)
+  local bg = C.title
+  ui.PushStyleColor(ui.Col.ChildBg, bg[1], bg[2], bg[3], bg[4])
+  local visible = ui.BeginChild("##options-sidebar", width, height, true)
+  ui.PopStyleColor()
+  if visible then
+    for i, page in ipairs(PAGES) do
+      if page.group then
+        if i ~= 1 then ui.Spacing() end
+        ui.TextDisabled(page.group)
+      end
+      if ui.Selectable(page.nav, search == "" and selectedPage == i, 0, 0, 28 * U) then navigate(i) end
+    end
+  end
+  ui.EndChild()
+end
+
+local function pages()
+  openedManager = false
+  -- The native request from /filter still opens Chat Filters and leaves other chat pages for manual navigation.
+  local want = API.windows.TabPage(WINDOW, "OPTW_OptionsSubwindows")
+  if want and want >= 0 then API.windows.SetTabPage(WINDOW, "OPTW_OptionsSubwindows", -1) end
+  if want == 4 then navigate(PAGE_BY_SECTION.Chat) chatView = 1 end
+  local io = ui.GetIO()
+  if io.ctrl and ui.IsWindowFocused(3) and ui.IsKeyPressed(ui.Key.K) then ui.SetKeyboardFocusHere() end
+  ui.SetNextItemWidth(-1)
+  local query = ui.InputTextWithHint("##optionssearch", "Search all settings  (Ctrl+K)", search, 128)
+  if query:match("^%s*$") then query = "" end
+  if query ~= search then
+    if query == "" then restoreKeyFilter() end
+    search, searchCache, resetScroll = query, {}, true
+  end
+  local width, height = ui.GetContentRegionAvail()
+  height = math.max(90 * U, height - 46 * U)
+  local sidebarWidth = math.min(172 * U, width * 0.34)
+  drawSidebar(sidebarWidth, height)
+  ui.SameLine()
+  local visible = ui.BeginChild("##options-body", 0, height, false)
+  contributions = OptionContributions.Collect()
+  if visible then
+    if resetScroll then ui.SetScrollY(0) resetScroll = false end
+    labelWidth = math.min(205 * U, ui.GetContentRegionAvail() * 0.48)
+    local page = PAGES[selectedPage]
+    foundResults, resultPage = false, nil
+    if search == "" then
+      ui.SetWindowFontScale(1.3)
+      ui.Text(page[1])
+      ui.SetWindowFontScale(1)
+      ui.TextWrapped(page.help)
+      ui.Spacing()
+    else
+      ui.Text("Search Results")
+    end
+    local windowNotices = contributions[""]
+    if windowNotices then drawSectionNotices(windowNotices, WINDOW) end
+    if search == "" then
+      drawPage(page)
+    else
+      for _, matchPage in ipairs(PAGES) do
+        resultPage, resultPageShown = matchPage[1], false
+        drawPage(matchPage)
+      end
+      resultPage = nil
+      if not foundResults then ui.TextDisabled("No settings match your search.") end
+    end
+    local sectionName = selectedPage == PAGE_BY_SECTION.Chat and chatViews[chatView][2] or page[2]
+    if savedSection ~= sectionName then
+      ui.SetSetting("options.section", sectionName)
+      savedSection = sectionName
+    end
+  end
+  ui.EndChild()
+  ui.Separator()
+  local msaa = msaaAtStart ~= nil and API.settings.Option("msaa")
+  local upscaler = upscalerAtStart ~= nil and API.settings.Option("upscaler")
+  local pack = packAtStart ~= nil and API.settings.Option("texture_pack")
+  local restart = (msaa and msaa ~= msaaAtStart) or (pack and pack ~= packAtStart)
+    or (upscaler and upscaler ~= upscalerAtStart and (upscaler >= 2 or upscalerAtStart >= 2))
+  ui.TextDisabled(restart and "Restart to apply graphics changes" or "Changes save automatically")
+  local doneWidth = 72 * U
+  local hasUndo = canUndoPreset()
+  ui.SameLine(width - doneWidth - (hasUndo and 103 * U or 0))
+  if hasUndo then
+    if ui.Button("Undo Preset", 96 * U, 28 * U) then
+      for key, value in pairs(undoPreset.previous) do setOption(key, value) end
+      undoPreset = nil
+    end
+    ui.SameLine()
+  end
+  return ui.Button("Done", doneWidth, 28 * U) or openedManager
+end
+
 ui.window("Options", function()
-  if not API.session.InGame() then return end
-  if not API.windows.Shown(WINDOW) then return end
-  U = ui.GetIO().uiScale or 1
-  ui.SetNextWindowSize(560 * U, 600 * U, ui.Cond.FirstUseEver)
+  if not API.session.InGame() or not API.windows.Shown(WINDOW) then
+    restoreKeyFilter()
+    undoPreset = nil
+    return
+  end
+  local io = ui.GetIO()
+  U = io.uiScale or 1
+  local maxW, maxH = math.max(120, io.width - 12 * U), math.max(100, io.height - 12 * U)
+  local width, height = math.min(780 * U, maxW), math.min(608 * U, maxH)
+  ui.SetNextWindowSizeConstraints(math.min(445 * U, maxW), math.min(330 * U, maxH), maxW, maxH)
+  ui.SetNextWindowSize(width, height, ui.Cond.FirstUseEver)
+  ui.SetNextWindowPos((io.width - width) * 0.5, (io.height - height) * 0.5, ui.Cond.FirstUseEver)
   style.Push()
   local w, b = C.window, C.frameBorder
   ui.PushStyleColor(ui.Col.WindowBg, w[1], w[2], w[3], w[4])
-  local visible, open = ui.Begin("Options##hailstone", true, ui.WindowFlags.NoCollapse)
+  local visible, open = ui.Begin("Options##hailstone", true, ui.WindowFlags.NoCollapse | ui.WindowFlags.NoScrollbar)
   if esc.Frame(WINDOW) then open = false end
   -- the controls' outline (inside the window only: its own edge keeps the hairline)
   ui.PushStyleColor(ui.Col.Border, b[1], b[2], b[3], b[4])
   ui.PushStyleVar(ui.StyleVar.FrameBorderSize, 1)
-  local ok, err = pcall(pages, visible)
+  local ok, done = true, false
+  if visible then ok, done = pcall(pages) end
   -- (also after an error in a page: what was pushed above)
   ui.PopStyleVar()
   ui.PopStyleColor()
@@ -1568,6 +1949,6 @@ ui.window("Options", function()
   ui.End()
   ui.PopStyleColor()
   style.Pop()
-  if not ok then error(err, 0) end
-  if not open then API.windows.Show(WINDOW, false) end
+  if not ok then error(done, 0) end
+  if not open or done then API.windows.Show(WINDOW, false) end
 end)

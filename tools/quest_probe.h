@@ -26,6 +26,8 @@
 //   expect-active TITLE / expect-done TITLE / expect-not-active TITLE
 //   expect-element TITLE N   element N (activity id) of the active task is done
 //   expect-item ITEMID / expect-no-item ITEMID / expect-chat TEXT (any chat line since the previous expect-chat)
+//   addon-send NAME TEXT     sends TEXT to the zone's server add-on NAME (OP_HailstoneAddonMessage)
+//   expect-addon NAME TEXT   a message from the add-on NAME containing TEXT since the previous expect-addon
 //   cancel TITLE        abandons the active task
 //   stop-on-fail        stops the run at the first failed check
 //   bandolier N         activates bandolier set N (the client's swap), then prints the possessions
@@ -95,6 +97,7 @@
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "game/zoning.h"
+#include "net/addon_message_packets.h"
 #include "net/game_connection.h"
 #include "net/opcodes.h"
 #include "net/spell_packets.h"
@@ -144,6 +147,10 @@ public:
 
     // The zone's packets (playprobe's zone_packet_tap): our melee hits and the spells we land.
     void tap(const net::AppPacket& p) {
+        if (p.opcode == net::kOpHailstoneAddonMessage) {
+            if (auto m = net::decode_addon_message(p)) addon_msgs_.push_back(std::move(*m));
+            return;
+        }
         if (!active_ || !player_) return;
         const net::Op op = net::from_wire(p.opcode);
         if (op == net::Op::Damage) {
@@ -491,6 +498,22 @@ private:
             bool ok = std::any_of(chat_.begin(), chat_.end(), [&](const std::string& c) { return c.find(want) != std::string::npos; });
             chat_.clear();
             check(ok, "chat \"" + rest + "\"");
+            next();
+        } else if (cmd == "addon-send" || cmd == "expect-addon") {
+            const auto sp = rest.find(' ');
+            const std::string name = rest.substr(0, sp);
+            const std::string text = sp == std::string::npos ? std::string() : rest.substr(sp + 1);
+            if (cmd == "addon-send") {
+                const auto pkt = net::encode(net::AddonMessage{name, text});
+                check(pkt.has_value(), "add-on message to " + name);
+                if (pkt) conn.send_zone_packet(*pkt);
+            } else {
+                const bool ok = std::any_of(addon_msgs_.begin(), addon_msgs_.end(), [&](const net::AddonMessage& m) {
+                    return m.addon == name && m.payload.find(text) != std::string::npos;
+                });
+                addon_msgs_.clear();
+                check(ok, "add-on " + name + " sent \"" + text + "\"");
+            }
             next();
         } else if (cmd == "bandolier") {
             const bool ok = conn.bandolier_activate(std::atoi(rest.c_str()));
@@ -1222,6 +1245,7 @@ private:
 
     std::vector<std::string> lines_;
     std::vector<std::string> chat_;
+    std::vector<net::AddonMessage> addon_msgs_; // OP_HailstoneAddonMessage since the last expect-addon
     std::vector<std::string> snapshot_;
     std::size_t index_ = 0;
     int phase_ = 0;

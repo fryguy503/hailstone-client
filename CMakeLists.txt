@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.5 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.6 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -129,7 +129,11 @@ endif()
 add_library(hailstone_engine STATIC
   src/core/log.cpp
   src/core/build_info.cpp
+  src/core/item_id_lines.cpp
   src/core/zip_write.cpp
+  src/core/jpeg_write.cpp
+  src/core/vp8_encode.cpp
+  src/core/webm_write.cpp
   src/core/zip_read.cpp
   src/core/version.cpp
   src/core/ed25519.cpp
@@ -150,6 +154,8 @@ add_library(hailstone_engine STATIC
   src/plugin/consent.cpp
   src/plugin/policy.cpp
   src/plugin/command_policy.cpp
+  src/net/addon_message_packets.cpp
+  src/net/sell_items.cpp
   src/net/handshake_packets.cpp
   src/net/settings_packets.cpp
   src/net/server_management_packets.cpp
@@ -247,6 +253,7 @@ add_library(hailstone_engine STATIC
   src/net/game_connection_path.cpp
   src/net/game_connection_guild_bank.cpp
   src/net/game_connection_real_estate.cpp
+  src/net/game_connection_housing.cpp
   src/net/ability_packets.cpp
   src/net/game_connection_doors.cpp
   src/net/game_connection_death.cpp
@@ -466,6 +473,8 @@ add_library(hailstone_engine STATIC
   src/assets/texture.cpp
   src/assets/png_read.cpp
   src/assets/jpeg_read.cpp
+  src/assets/look_jobs.cpp
+  src/assets/item_stand_in.cpp
   src/assets/texture_overrides.cpp
   src/assets/gltf_mesh.cpp
   src/assets/ground_refine.cpp
@@ -609,6 +618,7 @@ add_library(hailstone_engine STATIC
   src/game/guild_notes.cpp
   src/game/guild_ranks.cpp
   src/game/real_estate.cpp
+  src/game/housing_layout.cpp
   src/game/placement.cpp
   src/game/text_overlay.cpp
   src/game/tasks.cpp
@@ -944,9 +954,9 @@ foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTON
                ${legacy_sdk_option}="${legacy_sdk_digests}")
 endforeach()
 # The plugins' WebSocket connections on Windows (platform/websocket.cpp's WinHTTP back end). Built with MSVC and
-# clang-cl and its tests run under Wine, but not yet run on Windows itself (docs/unknowns.md). Off, ws_open returns 0
+# clang-cl, tested on Windows and under Wine (docs/unknowns.md). Off, ws_open returns 0
 # on Windows: a way out if it misbehaves there. Compiled either way.
-option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end; not yet run on Windows itself)" ON)
+option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end)" ON)
 set_property(SOURCE src/platform/websocket.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_WINHTTP_WEBSOCKET=$<BOOL:${HAILSTONE_WINHTTP_WEBSOCKET}>)
 set(HAILSTONE_UPDATE_KEY_DEFAULT "")
@@ -1130,7 +1140,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
   set(HAILSTONE_HAS_TRIUNE ON)
 endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp)
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
@@ -1336,6 +1346,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_metadata_loot_test.cpp
     tests/world_geometry_host_test.cpp
     tests/world_geometry_render_test.cpp
+    tests/vulkan_render_test.cpp
+    tests/vulkan_swapchain_test.cpp
+    tests/vulkan_failure_test.cpp
+    tests/renderer_lifecycle_test.cpp
     tests/world_geometry_queries_test.cpp
     tests/visual_surface_patch_test.cpp
     tests/bag_move_test.cpp
@@ -1352,6 +1366,11 @@ if(HAILSTONE_BUILD_TESTS)
     tests/file_time_test.cpp
     tests/screen_pictures_test.cpp
     tests/window_icon_test.cpp
+    tests/jpeg_write_test.cpp
+    tests/vp8_encode_test.cpp
+    tests/webm_write_test.cpp
+    tests/look_jobs_test.cpp
+    tests/model_batch_test.cpp
     tests/sha256_test.cpp
     tests/binary_measurement_test.cpp
     tests/zip_read_test.cpp
@@ -1477,6 +1496,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/tcp_socket_test.cpp
     tests/plugin_tcp_test.cpp
     tests/websocket_test.cpp
+    tests/action_confirmation_test.cpp
     tests/merchant_buy_test.cpp
     tests/npc_interaction_distance_test.cpp
     tests/player_trade_distance_test.cpp
@@ -1492,6 +1512,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/gamepad_quests_test.cpp
     tests/gamepad_xt_hotbar_test.cpp
     tests/gamepad_guild_misc_test.cpp
+    tests/gamepad_boxset_atlas_test.cpp
     tests/gamepad_markets_test.cpp
     tests/aa_columns_ui_test.cpp
     tests/ui_pack_stale_state_test.cpp
@@ -1820,6 +1841,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_moves_vectors_test.cpp
     tests/item_sort_test.cpp
     tests/kept_items_test.cpp
+    tests/sell_items_test.cpp
     tests/inventory_manager_ui_test.cpp
     tests/commerce_edges_test.cpp
     tests/tribute_donation_test.cpp
@@ -1887,6 +1909,13 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_hosted_test.cpp
   )
   target_include_directories(hailstone_tests PRIVATE tests sdk)
+  if(WIN32)
+    # Run the real install and rollback from a disposable copy with its own loaded runtime libraries.
+    add_executable(hailstone_update_probe tests/update_probe.cpp ${HAILSTONE_WIN_MANIFEST})
+    target_compile_options(hailstone_update_probe PRIVATE ${HAILSTONE_WARNINGS})
+    target_link_libraries(hailstone_update_probe PRIVATE hailstone_engine)
+    add_dependencies(hailstone_tests hailstone_update_probe)
+  endif()
   add_dependencies(hailstone_tests hailstone_shared_cache_probe)
   target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_SHARED_CACHE_PROBE="$<TARGET_FILE:hailstone_shared_cache_probe>")
   target_compile_options(hailstone_tests PRIVATE ${HAILSTONE_WARNINGS})
@@ -1924,7 +1953,7 @@ if(HAILSTONE_BUILD_TESTS)
   set_target_properties(hailstone_mock_web_helper PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:hailstone_tests>)
   # The example upscaler provider built as the tests' fixtures (tests/upscaler_provider_test.cpp), each in a folder of
   # its name under test_upscalers/ beside the tests: as it is, one that says no, one for a newer ABI, one that refuses
-  # every GPU, one that fails a frame (the last two for running the client with by hand).
+  # every GPU, one that fails a frame for the renderer fallback test.
   set(HAILSTONE_TEST_UPSCALERS_DIR $<TARGET_FILE_DIR:hailstone_tests>/test_upscalers)
   foreach(u example refuse newer nodevice failing)
     add_library(TestUpscaler_${u} MODULE plugins/example/upscaler/example.c)

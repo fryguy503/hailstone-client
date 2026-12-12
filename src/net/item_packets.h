@@ -288,6 +288,8 @@ struct Item {
     std::optional<std::uint32_t> current_power;
     std::optional<std::uint32_t> power_drain_rate;
     std::uint32_t instance_script_index = 0;
+    // Local to Inventory. Even moving the same item out and back creates a new placement. Never serialized.
+    std::uint64_t placement = 0;
     bool same_instance(const Item& other) const {
         return id == other.id && instance_id == other.instance_id && parcel_item_id == other.parcel_item_id &&
                (is_evolving != 0) == (other.is_evolving != 0) && serial == other.serial &&
@@ -298,6 +300,12 @@ struct Item {
     bool is_bag() const { return item_class == 1; }
     bool is_lore() const { return lore_group != 0; } // ItemBase::IsLore (the item part)
     bool no_trade() const { return no_drop == 0; }
+    // The item display and Give both consider a filled visible socket, including ornaments.
+    bool has_visible_augment() const {
+        for (std::uint32_t i = 0; i < aug_sockets.size(); ++i)
+            if (aug_sockets[i].type != 0 && aug_sockets[i].visible != 0 && content(i)) return true;
+        return false;
+    }
     // Fields ItemDefinition_UnSerialize @0x7f6bf0 reads where EQEmu's RoF2 struct has unknowns:
     // the Placeable byte and the three after it are one int, the placement flags
     // (+0x5ac: 1 open zones, 2 guild halls, 4 houses, 8 yards, 0x80 guild yards; -1 all); unknown30 is the trophy

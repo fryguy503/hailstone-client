@@ -19,6 +19,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iosfwd>
 #include <map>
 #include <unordered_map>
@@ -60,6 +61,7 @@
 #include "game/item_moves.h"
 #include "game/item_sort.h"
 #include "game/kept_items.h"
+#include "net/sell_items.h"
 #include "game/bank_snapshot.h"
 #include "game/inventory.h"
 #include "game/item_links.h"
@@ -139,6 +141,7 @@ namespace hailstone::game::mechanics { struct LiveState; }
 
 namespace hailstone::game::mechanics { class Character; }
 namespace hailstone::game { struct FacialFeatures; }
+namespace hailstone::game { struct ShadowStepWorld; }
 
 namespace hailstone::plugin { class Hooks; }
 
@@ -208,6 +211,8 @@ inline constexpr std::uint32_t kConfirmAbandonTask = 0x10009;
 inline constexpr std::uint32_t kConfirmDestroy = 0x10101, kConfirmNotice = 0x10102, kConfirmLootAll = 0x10103,
                                kConfirmLootNoDrop = 0x10104, kConfirmAATrain = 0x10105, kConfirmLeadership = 0x10106,
                                kConfirmAdventureBuy = 0x10107, kConfirmPointBuy = 0x10108;
+// Hailstone's ID for the Give window's augmented item warning (docs/unknowns.md).
+inline constexpr std::uint32_t kConfirmAugmentedGive = 0x10109;
 // A raid invitation with Options/RaidInviteConfirm on (Handle_OP_RaidUpdate 0x14 / 0x16: CRaid's own
 // ConfirmationDialog); the answer is CRaid::SendInviteResponse's.
 inline constexpr std::uint32_t kConfirmRaidInvite = 0x10007;
@@ -425,6 +430,8 @@ struct ConnectionOptions {
     bool bank_snapshot_file = false;
     // Read the current settings when entering a zone with the graphical client.
     std::function<ZoneAudioSettings()> zone_audio_settings;
+    // Leave a player's add-on permission question out of the admission deadline.
+    std::function<bool()> waiting_for_consent;
 };
 
 // The modifier keys of a click on an item slot (CXWndManager::GetKeyboardFlags: Shift, Ctrl, Alt).
@@ -779,6 +786,7 @@ public:
     // targeted. A click on the member's row selects the member. The selection /disband reads is
     // the corresponding roster slot (CTargetWnd::OnProcessFrame), -1 none.
     void target_group_member(std::int32_t n, GroupTargetMode mode = GroupTargetMode::CyclePet);
+    const game::Spawn* group_member_spawn(const game::GroupMember& member) const;
     const game::Spawn* group_member_pet(const game::GroupMember& member) const;
     const game::Spawn* group_member_pet(std::uint32_t owner_id) const;
     std::int32_t group_member_targeted() const { return group_member_targeted_; }
@@ -1410,6 +1418,18 @@ public:
     std::optional<std::pair<std::uint32_t, std::uint32_t>> re_house_swap_source(std::uint32_t re, std::uint32_t item) const;
     void re_swap_houses(std::pair<std::uint32_t, std::uint32_t> source, std::uint32_t re, std::uint32_t item);
     void re_store_all();
+
+    // Hailstone layouts use the normal one-object placement exchange. An empty name selects the Undo snapshot.
+    const game::HousingLayouts* housing_layouts() const { return re_layouts_ ? &*re_layouts_ : nullptr; }
+    std::optional<game::HousingScope> housing_scope() const;
+    bool housing_busy() const { return re_layout_write_.valid() || restoring_layout(); }
+    bool restoring_layout() const { return re_restore_.has_value(); }
+    void save_housing_layout(const std::string& name, game::HousingScope scope);
+    void delete_housing_layout(const std::string& name, const game::HousingLayout& expected);
+    game::HousingPlan plan_housing_restore(const std::string& name) const;
+    void restore_housing_layout(const std::string& name, const game::HousingPlan& expected);
+    void cancel_housing_restore();
+    void validate_housing_restore(const glm::vec3& lo, const glm::vec3& hi, const glm::vec3& feet);
     void re_pack_crate(bool pack);
     void re_inspect(std::uint32_t re, std::uint32_t item);
     void re_request_menu(std::string_view key, std::uint32_t re, std::uint32_t item, std::int32_t x, std::int32_t y,
@@ -1448,7 +1468,10 @@ public:
     // ItemPlacement_OnLeftMouseUp: the confirm (0x711a) when valid, with the actor's box; the latch set.
     bool placement_click(const glm::vec3& box_a, const glm::vec3& box_b);
     // Escape while placing (this client's: the original's cancel paths are not traced); ItemPlacement_Stop.
-    void placement_cancel() { placement_.stop(); }
+    void placement_cancel() {
+        if (restoring_layout()) cancel_housing_restore();
+        else placement_.stop();
+    }
 
     // ---- LDoN adventures (net/game_connection_adventure.cpp, net/adventure_packets.h): the recruiter's window (a
     // right click on a class-60 NPC: OP_AdventureInfoRequest), the request and the offer to accept, the current
@@ -2016,6 +2039,8 @@ public:
     void with_player_stats(const std::function<void(game::mechanics::Character&)>& fn) const;
     // PlayerBase::CanSee's zone test (the app's collision): true when nothing blocks the segment (world coordinates).
     void set_line_of_sight(std::function<bool(const glm::vec3&, const glm::vec3&)> los) { line_of_sight_ = std::move(los); }
+    // Populate on demand so no zone geometry survives the zone it belongs to.
+    void set_shadow_step_world(std::function<void(game::ShadowStepWorld&)> world) { shadow_world_ = std::move(world); }
     // True once the app has given this connection its hooks (line of sight, teleport, app commands): the app installs
     // them on each new connection, and a fresh one has none.
     bool has_line_of_sight() const { return static_cast<bool>(line_of_sight_); }
@@ -2182,6 +2207,13 @@ public:
     void set_items_kept(const std::vector<std::pair<std::uint32_t, std::string>>& items, bool on);
     // Counts the changes to the marks (a window's cache of them).
     std::uint64_t kept_items_revision() const { return kept_revision_; }
+    // Hailstone: the items marked Sell (net/sell_items.h; the merchant's Sell marked), kept per character in
+    // sell_items.txt (read at enter_world, written at each change) so both UI packs share them. A kept item is not
+    // marked Sell: marking it Keep takes its Sell mark off, and marking a kept item Sell does nothing. True when the
+    // marks are kept for a character (false before one has entered the world: they last this session only).
+    const net::SellItems& sell_items() const { return sell_items_; }
+    bool set_items_sell_marked(const std::vector<std::pair<std::uint32_t, std::string>>& items, bool on);
+    std::uint64_t sell_items_revision() const { return sell_revision_; }
     // CharacterZoneClient::CanUseItem(item, 1, 0) for our character, quietly (the Advanced Inventory's "usable").
     bool item_usable(const Item& item) const { return can_use_item_full(item); }
     // A click on the inventory window's doll (CInventoryWnd::HandleLButtonUp @0x692ec0, IW_CharacterView): an item on
@@ -2737,7 +2769,7 @@ public:
     // `bag_slot`) with the original's container, cursor and stack checks; OP_TradeSkillCombine.
     bool combine_container(std::int16_t bag_slot);
     // An OP_TradeSkillCombine waits for the server's acknowledgement.
-    bool combine_pending() const { return combine_pending_; }
+    bool combine_pending() const { return combine_offer_ != 0 || combine_pending_; }
     // The tradeskill window (game/tradeskill.h): opened with a tradeskill bag or the world container (its
     // favourites are asked for at once), favourites and searches (OP_RecipesFavorite / OP_RecipesSearch), a
     // recipe's components (OP_RecipeDetails) and the auto combine (OP_RecipeAutoCombine).
@@ -3309,17 +3341,18 @@ public:
     }
     // ---- the barter hall (game/barter.h; net/game_connection_market.cpp) ----
     // CBarterMerchantWnd: a right click on a buyer sends OP_Barter 11 (RightClickedOnPlayer); the window opens on the
-    // server's answer. A line is picked, Sell asks for the quantity (sell_start: the dialog's limit, or nothing when
+    // server's answer. A line is picked, Sell asks for the quantity (sell_start: the original offer, or nothing when
     // refused) and sends the sale (OP_BuyerItems 9); a right click on a compensation item inspects it.
     bool open_buyer(std::uint32_t spawn_id);
     void close_buyer();
     const game::BarterMerchantState& barter_merchant() const { return barter_merchant_; }
     void barter_merchant_select(std::uint32_t slot);
-    std::optional<std::uint32_t> barter_merchant_sell_start();
-    void barter_merchant_sell(std::uint32_t quantity);
+    std::optional<game::BarterOffer> barter_merchant_sell_start();
+    bool barter_offer_current(const game::BarterOffer& offer) const;
+    void barter_sell(const game::BarterOffer& offer, std::uint32_t quantity);
     void barter_merchant_inspect(int compensation, bool shift);
     // CBarterSearchWnd (/barter): the search, the matches and selling to one of them (sell_start checks the line and
-    // gives the quantity dialog's limit), inspecting, the buyer's greeting, the hall's welcome, finding the buyer.
+    // returns the original offer), inspecting, the buyer's greeting, the hall's welcome, finding the buyer.
     const game::BarterSearchState& barter_search_state() const { return barter_search_; }
     void set_barter_search_open(bool open);
     void barter_search_set_text(std::string text) { barter_search_.text = std::move(text); }
@@ -3328,8 +3361,7 @@ public:
     void barter_search_select(int line);
     void barter_search_select_detail(int row) { barter_search_.detail_sel = row; }
     void barter_search_refresh_inventory();
-    std::optional<std::uint32_t> barter_search_sell_start(int line);
-    void barter_search_sell(std::uint32_t quantity);
+    std::optional<game::BarterOffer> barter_search_sell_start(int line);
     void barter_search_inspect(int compensation, bool shift);
     void barter_search_greeting();
     void barter_search_welcome();
@@ -3472,6 +3504,7 @@ private:
     void reject_zone_admission(std::string message);
     void answer_account_session_kick(bool yes);
     void session_control_tick();
+    std::string_view admission_wait() const;
     void handle_zone(const AppPacket& p);
     // Through the plugins' outgoing packet hooks (ConnectionOptions::hooks).
     void send_world(const AppPacket& p);
@@ -3562,7 +3595,9 @@ private:
     void continue_aa_buy_all();
     bool combine_checks(std::uint32_t container_type, const std::vector<const Item*>& contents);
     bool combine_gates(std::uint32_t container_type); // the race and class containers' refusals
-    void send_combine(const ItemSlot& container_slot, std::uint32_t container_type);
+    std::string combine_selection(const ItemSlot& slot);
+    bool send_combine(const ItemSlot& container_slot, std::uint32_t container_type);
+    bool finish_combine(const Confirmation& q, bool yes);
     game::TraineeView trainee() const;
     const game::mechanics::GameTables& tables() const;
     void melee_sound(std::uint32_t target, std::uint32_t source, std::int32_t damage);
@@ -3594,7 +3629,8 @@ private:
     bool handle_movement_packet(const AppPacket& p);
     void reset_server_movement();
     void apply_server_heading(float heading);
-    void apply_server_position(const glm::vec3& position, std::optional<float> heading, bool settle_on_ground);
+    void apply_server_position(const glm::vec3& position, std::optional<float> heading, bool settle_on_ground,
+                               bool report_to_zone = false);
     void set_server_control_frozen(bool frozen);
     void spawn_leaving(std::uint32_t id);
     // PlayerClient_ApplyNewArmorFilter's inputs for one spawn (Appearance::new_armor_bits): its kind, and whether it
@@ -3612,6 +3648,7 @@ private:
     void handle_commerce(Op op, const AppPacket& p);
     void commerce_item(std::uint32_t packet_type, Item item);
     bool commerce_command(const std::string& command, const std::string& args);
+    void send_merchant_transaction(const AppPacket& packet);
     void close_trade(bool completed);
     void reset_commerce_for_zone();
     void handle_group(Op op, const AppPacket& p);
@@ -3714,6 +3751,7 @@ private:
     void update_barter();
     void update_bank();
     void update_loot();
+    void discard_loot_questions();
     void loot_failed(std::uint32_t eqstr);
     void reset_loot_session();
     void auto_bank_cursor(bool stacks);
@@ -3732,6 +3770,8 @@ private:
     void apply_server_move(const MoveItem& m);
     // ConfirmationDialog_HandleResponse case 0x7a, yes: the cursor item goes into `slot` by the ordinary MoveItem,
     // which sets its NoDrop flag (no attune packet).
+    std::string cursor_selection(const ItemSlot& destination) const;
+    bool refuse_destroy_cursor();
     void equip_attuned(const ItemSlot& slot);
     std::uint32_t* coin_pile(int location, int type);
     // `color`: the original's colour index of the line (ChatEvent::color), 0 for the channel's.
@@ -3764,6 +3804,16 @@ private:
     // dispatch restores pinstTarget). `send`: CastSpell's sixth argument, whether OP_CastSpell goes out.
     void cast_spell_slot(int gem, std::uint32_t spell, const ItemSlot* item_slot = nullptr, bool keep_target = false,
                          bool send = true);
+    // OP_ItemVerifyReply identifies a slot, with no request or instance id.
+    struct ItemVerification {
+        ItemSlot slot;
+        std::uint32_t id;
+        std::uint64_t placement;
+        bool matches(const Item* item) const {
+            return item && item->id == id && item->placement == placement;
+        }
+    };
+    std::vector<ItemVerification> item_verifications_;
     void handle_item_verify_reply(const ItemVerifyReply& r);
     void apply_poison_tick();                          // DoPassageOfTime's poison block
     void handle_apply_poison(const ApplyPoison& r);    // Handle_OP_ApplyPoison
@@ -3981,6 +4031,8 @@ private:
     // the character stays in the world, so the server's rules and the game state the plugins see stay as they were.
     bool zone_reentry_ = false;
     bool world_login_sent_ = false;
+    std::string_view admission_wait_; // a literal naming the outstanding step, empty outside admission
+    std::int64_t admission_deadline_ms_ = 0;
     std::optional<EnterWorld> world_entry_request_;
     struct PendingZoneAssignment {
         std::uint16_t zone = 0, instance = 0;
@@ -4052,6 +4104,8 @@ private:
     bool server_files_changed_ = false;
     void finish_server_files();
     std::deque<ChatEvent> chat_;
+    std::size_t queued_chat_bytes_ = 0;
+    std::uint64_t skipped_chat_events_ = 0;
     bool chat_speech_enabled_ = false;
     struct ZoneClientNotice {
         std::string text, subject;
@@ -4148,10 +4202,12 @@ private:
         std::int32_t at = -1;
         std::array<std::int32_t, game::kLoadoutGems> spells{};
         std::int32_t count = 0;
-        std::int32_t book_index = -1;
+        // Hailstone keeps the chosen spell across swaps during the delay.
+        std::uint32_t spell = game::kNoSpell;
         std::int32_t target_gem = -1;
         std::uint32_t next_time = 0;
     } set_mem_;
+    void skip_memorization();
     void continue_set_mem();   // CSpellBookWnd::ContinueSetMem @0x75bc70
     void set_mem_frame();      // CSpellBookWnd::OnProcessFrame's part @0x75ce2b
     // CSpellBookWnd::StartSpellMemorization @0x75bf30 (no sitting check: the book's click makes that one)
@@ -4171,7 +4227,7 @@ private:
     bool hover_rez_accepted_ = false;
     const RespawnOption* respawn_resurrection_option() const;
     void clear_hover_rez() { hover_rez_choice_.reset(); hover_rez_accepted_ = false; }
-    bool respawn_spawn_pending_ = false; // same-zone bind acknowledged; still waiting for our living OP_ZoneEntry
+    std::optional<std::int64_t> respawn_spawn_deadline_ms_; // same-zone bind acknowledged; still waiting for our living OP_ZoneEntry
     std::optional<RespawnPlacement> respawn_placement_;
     std::int64_t respawn_now_ms() const;
 
@@ -4185,9 +4241,12 @@ private:
     game::HitModes hit_modes_{};
     game::SpellHitModes spell_hit_modes_{};
     game::SpellState spells_;
-    // Counter SPAs (35/36/116/369, see game/counter_spas.h) whose buff EQEmu faded in the current network update,
-    // before the cure's OP_Action. A 4-bit mask: a fade means the server already cured that type, so the client
-    // skips its local prediction for it. Reset at the end of every update.
+    // EQEmu can fade buffs between the opening OP_Action and its success. Keep that mask across updates only
+    // for the spell and source that opened the pair on us. A new opening replaces a resisted spell.
+    struct CounterAction {
+        std::uint32_t spell = 0;
+        std::uint16_t source = 0;
+    } counter_action_;
     std::uint8_t faded_counter_spas_ = 0;
 
     // Items.
@@ -4203,6 +4262,10 @@ private:
     game::KeptItems kept_items_;  // Hailstone: the Keep marks (kept_items.txt)
     std::uint64_t kept_revision_ = 0;
     void load_kept_items();
+    net::SellItems sell_items_;  // Hailstone: the Sell marks (sell_items.txt)
+    std::uint64_t sell_revision_ = 0;
+    void load_sell_items();
+    bool save_sell_items();
     // A kept item (or a bag holding one) about to be `verb`ed ("destroy", "drop", ...): says so, and true.
     bool refuse_kept(const Item* item, std::string_view verb);
     bool refuse_kept_id(std::uint32_t id, std::string_view verb);
@@ -4222,7 +4285,9 @@ private:
     bool extension_loot_all_ = false, extension_loot_dispatch_ = false;
     std::optional<std::string> loot_warning(const Item& item, bool& plain) const;
     void continue_extension_loot_all();
-    void answer_extension_loot_question(const Confirmation& question, bool yes);
+    std::string loot_selection(const Item& item) const;
+    bool current_loot_selection(std::int16_t slot, const std::string& selection) const;
+    void answer_loot_question(const Confirmation& question, bool yes);
     void loot_item_after_warning(std::int16_t slot, bool automatic, bool shift, bool ctrl, bool whole,
                                  bool warning_after_quantity = false);
     void confirm_extension_loot_quantity(std::int16_t slot, bool automatic, std::uint32_t quantity);
@@ -4367,6 +4432,7 @@ private:
         npc_checks_.recruiter = now_ms();
     }
     std::optional<TradeSession> trade_;
+    void send_trade_accept(const Confirmation* approval);
     std::optional<BankSession> bank_;
     game::BankSnapshot bank_seen_;     // Hailstone: the bank as last seen (bank.dat)
     bool bank_live_ = false;
@@ -4445,6 +4511,13 @@ private:
     void handle_track_reply(const AppPacket& p);
     void track_filter_all();
     game::RaidState raid_;
+    // Only a returning member can inherit a delegate role from the previous zone.
+    struct RaidReplay {
+        std::uint32_t id = 0;
+        std::array<std::string, 3> assists, markers;
+        std::array<bool, 3> known{};
+    } raid_replay_;
+    void restore_raid_delegate(std::string_view name);
     FellowshipState fellowship_;
     std::uint64_t fellowship_revision_ = 0;
     std::int64_t fellowship_invite_expires_ = 0;
@@ -4473,6 +4546,7 @@ private:
 
     // CastSpell's state.
     std::function<bool(const glm::vec3&, const glm::vec3&)> line_of_sight_;
+    std::function<void(game::ShadowStepWorld&)> shadow_world_;
     TeleportHandler teleport_handler_;
     bool in_combat_ = false;          // PcClient +0x31bc
     std::uint32_t rest_downtime_ = 0; // +0x31c0, seconds
@@ -4503,7 +4577,8 @@ private:
     game::AltAdvState alt_adv_;
     std::optional<game::TrainingSession> training_;
     std::uint32_t training_requested_ = 0; // OP_GMTraining sent to this guildmaster
-    bool combine_pending_ = false;
+    std::uint32_t combine_offer_ = 0; // reserved by a question or an outgoing hook
+    bool combine_pending_ = false;     // waiting for the server's acknowledgment
     game::TradeskillState tradeskill_;
     game::RecipeFavorites recipe_favorites_{}; // CTradeSkillWnd +0x450, from the UI ini once (+0xc20)
     bool recipe_favorites_loaded_ = false;
@@ -4729,6 +4804,25 @@ private:
     game::RealEstateManager real_estate_;
     RealEstateUi re_ui_;
     game::Placement placement_;
+    std::optional<game::HousingLayouts> re_layouts_;
+    std::future<std::optional<game::HousingLayouts>> re_layout_read_, re_layout_write_;
+    struct HousingRestore {
+        enum class Step { SaveUndo, Next, Request, Preview, Commit };
+        game::HousingPlan plan;
+        std::uint64_t context = 0;
+        std::size_t index = 0;
+        Step step = Step::Next;
+        std::int64_t deadline = 0;
+        bool result = false, published = false;
+    };
+    std::optional<HousingRestore> re_restore_;
+    std::optional<RePlaceRequest> re_canceled_preview_; // ignore a late reply after stopping the job
+    void load_housing_layouts();
+    void write_housing_layouts(game::HousingLayouts layouts);
+    void housing_tick();
+    void housing_reply(const RePlaceReply& reply);
+    void stop_housing_restore(std::string_view reason);
+    bool housing_step_current() const;
     std::unordered_map<std::uint32_t, ReNpcItem> re_npc_items_;
     std::set<std::uint32_t> re_access_queue_; // ManageWnd +0x2c4: the estates with access edits to send
     std::int64_t re_access_stamp_ms_ = 0;     // ManageWnd +0x228 (session_now_ms): the last edit or flush

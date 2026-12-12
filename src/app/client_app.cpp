@@ -5,7 +5,6 @@
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
 #include "app/hud_refresh.h"
-#include "assets/zone_flora.h"
 #include "platform/precise_sleep.h"
 #include "core/build_info.h"
 #include "core/file_writer.h"
@@ -14,6 +13,7 @@
 #include "ui/lua/window_replay.h"
 #include "core/wipe.h"
 #include "render/culling.h"
+#include "render/vk_util.h"
 #include "game/visual_surface_patch.h"
 #include "game/zone_exits.h"
 #include "ui/refresh_schedule.h"
@@ -89,9 +89,8 @@ int ClientApp::run() {
     start_addons();
     auto last = Clock::now();
     auto start = last;
-    auto last_drawn = last;
+    DrawCadence cadence;
     auto frame_deadline = last; // the frame cap's schedule (next_frame_deadline)
-    float fps = 0.0f;
     // The game clock (core/step_clock.h): the rules run at 60 steps a second; game.fixed_step false steps once a
     // drawn frame instead, as the original's code is written (docs/mechanics.md "Frame rate").
     step_clock_.set_fixed(config_.get_bool("game.fixed_step", true));
@@ -112,6 +111,7 @@ int ClientApp::run() {
     // --bench (app/frame_bench.h): frames timed in the settled zone, one log line, then the client leaves as a
     // closed window does (/camp desktop), so the server holds no link-dead character for the next run's login.
     FrameBench bench(opts_.bench_frames, opts_.bench_settle);
+    SoakMeter soak;
     std::optional<double> bench_left_at; // when the bench asked to leave
     UiBenchSample bench_ui_frame;
     UiBenchTotals bench_ui;
@@ -124,12 +124,15 @@ int ClientApp::run() {
     auto last_hud_paint = Clock::time_point{};
     HudPaintReason previous_paint = HudPaintReason::FreeRunning;
     std::optional<std::pair<glm::vec3, float>> player_pose;
-    for (int frame = 0; !quit_ && window_.poll_events(); ++frame) {
+    bool recovering = false;
+    for (int frame = 0; !quit_ && window_.poll_events(); ++frame) try {
         if (opts_.frames && frame >= opts_.frames) break;
         // A lost GPU device (render::VkContext::device_lost): made again, with everything drawn with it, between
         // frames (docs/research/device-loss.md).
         if (vk_.device_lost()) {
+            recovering = true;
             recover_device();
+            recovering = false;
             if (quit_) break;
         }
         retired_ui_textures_.reset(); // the last frame, which may have drawn it, is submitted (waits for the GPU)
@@ -143,9 +146,8 @@ int ClientApp::run() {
         // A login/loading screen keeps an unlimited cap at kLightScreenCap so it does not spin; that includes the
         // settle after zone-in, where screen_ is already InGame but the loading overlay is still drawn.
         const bool light_screen = is_light_screen(screen_ == Screen::InGame, zone_settling());
-        const FramePace pace = frame_pace(max_fps, background_fps_, window_.focused(),
-            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - last_drawn), light_screen,
-            window_.minimized());
+        const FramePace pace =
+            frame_pace(max_fps, background_fps_, window_.focused(), light_screen, window_.minimized());
         // To the microsecond on every system (platform/precise_sleep.h), timed from the last deadline (next_frame_deadline).
         if (pace.cap > 0) {
             frame_deadline = next_frame_deadline(frame_deadline, Clock::now(),
@@ -176,8 +178,19 @@ int ClientApp::run() {
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.1f);
         last = now;
         if (config_save_.take_due(now)) config_.save(config_path_); // the Options window's changes, once they stop
-        if (dt > 0.0f) fps = fps * 0.95f + (1.0f / dt) * 0.05f;
         double t = std::chrono::duration<double>(now - start).count();
+        if (opts_.soak) {
+            const bool ready = screen_ == Screen::InGame && player_ready_ && conn_ && !zone_settling();
+            if (const auto sample = soak.add(ready, t, frame_ms, !window_.focused() || window_.minimized(),
+                                             bench_ui_frame.reason == HudPaintReason::Cursor)) {
+                const auto& world = conn_->world();
+                // A separate prefix keeps a long session out of the fixed-scene nightly history.
+                const auto line = bench_line(world.zone_short_name, sample->stats, bench_memory(vk_));
+                log::info("soak: elapsed_s={:.3f} visits={} pack={} spawns={} background_frames={} cursor_frames={} {}",
+                          sample->elapsed, sample->visits, ui_name_, world.spawns.size(), sample->background_frames,
+                          sample->cursor_frames, std::string_view(line).substr(std::string_view("bench: ").size()));
+            }
+        }
         const auto before_bench = bench.times().size();
         const bool finished_bench = !bench_left_at &&
             bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, frame_ms);
@@ -252,6 +265,7 @@ int ClientApp::run() {
         follow_ui_pack_screen();
         update_lap.mark("update login, updater, add-ons");
         update_connection();
+        if (vk_.device_lost()) continue; // a partial scene must not reach the game or UI
         update_lap.mark("update connection");
         close_orphan_tabs();
         if (browser_)
@@ -415,12 +429,15 @@ int ClientApp::run() {
             // CreatePlayerActor once a spawn's actor can be made (the zone is in): whether its model is the
             // Human fallback, and whether it has a tunic point (InitAnimationTracks' +0x34) for the height fix-up.
             game::WorldState::ActorModelFn actor_model;
-            if (actor_renderer_ && screen_ == Screen::InGame)
+            if (actor_renderer_ && screen_ == Screen::InGame) {
+                actor_renderer_->poll_models(conn_->world().height_tables);
                 actor_model = [this](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
-                    auto choice = actor_renderer_->choose_model(s);
+                    auto choice = actor_renderer_->request_model(s);
+                    if (!choice) return std::nullopt; // make_actors retries without changing race or heights
                     return game::WorldState::ActorModel{
-                        choice.model && choice.model->find_bone("TUNIC_POINT_TRACK") >= 0, choice.human_fallback};
+                        choice->model && choice->model->find_bone("TUNIC_POINT_TRACK") >= 0, choice->human_fallback};
                 };
+            }
             game::WorldState::RegionFn region;
             if (zone_ && !zone_->regions.empty())
                 region = [this](const glm::vec3& p) {
@@ -485,7 +502,7 @@ int ClientApp::run() {
         // A plugin's timed request is met by this paint: cleared before any callback runs, so what a callback asks
         // for its next draw is kept (core/ui_revision.h refresh_done).
         if (draw_hud) core::ui_revision::refresh_done(now);
-        if (draw_hud && ui_.visible()) draw_ui(fps, ability);
+        if (draw_hud && ui_.visible()) draw_ui(perf_ui_.real_fps(), ability);
         lap.mark("draw_ui");
         // UiHost's state (its connection, the session) every frame, whether or not a Lua UI draws: the stock
         // windows' state, /notify's actions and the scripts' Window reads use it with no UI (a pack that failed to
@@ -587,6 +604,10 @@ int ClientApp::run() {
         bool in_world = screen_ == Screen::InGame && player_ready_;
         // Character select and creation: clz with the model player at noon (app/client_app_pregame.cpp).
         update_pre_game(dt);
+        if (vk_.device_lost()) {
+            ui_.end_frame_without_render();
+            continue;
+        }
         const bool pre_game = pre_game_scene();
         const float world_hour = pre_game ? 12.0f : sky_clock_.hour(t);
         float sky_hour = world_hour;
@@ -626,6 +647,9 @@ int ClientApp::run() {
                 for (const auto& st : frame_steps_) weather_step(static_cast<double>(st.ms) / 1000.0);
             else
                 weather_step(t);
+            // Storms, snow, wetness and puddles age at the update rate, even while nothing is drawn.
+            weather_look_.update(weather_, dt, zone_id);
+            weather_look_.flash *= game::screen_effect_scale(accessibility_.screen_effects);
         }
         if (audio_) {
             auto now_ms = static_cast<std::uint32_t>(t * 1000.0) + 1;
@@ -698,24 +722,26 @@ int ClientApp::run() {
         glm::vec4 horizon_haze(0.0f); // the sky's blend into the haze (render::SkyFrame)
         std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge this frame (render/zone_fog.h)
         perf_ui_.mark(FramePhase::Prepare);
+        if (scale_edit_.due()) apply_scene_options();
         update_view_area();
         for (auto& slot : previews_)
             if (slot.view) slot.view->prepare(dt);
         // A frame not drawn (the background frame rate, or a minimised window) runs as one the GPU had no image for.
         const bool screenshot_frame = !opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1;
         vk_.set_gpu_timing(perf_ui_.open() || opts_.bench_frames > 0);
-        auto f = pace.draw || screenshot_frame ? vk_.begin_frame_commands() : std::nullopt;
+        auto f = cadence.due(pace, now) || screenshot_frame ? vk_.begin_frame_commands() : std::nullopt;
         perf_ui_.mark(FramePhase::Wait);
-        if (f) last_drawn = now;
         if (!f) {
             refresh_unsubmitted |= cached_hud && draw_hud;
             if (automation_) automation_->world_unavailable();
             ui_.end_frame_without_render();
             weather_.discard_particle_steps(); // the next rendered frame only spawns its own drops
+            if (actor_renderer_ && (in_world || pre_game)) actor_renderer_->skip_spawn_frame(dt);
             // Age effects and consume cues even without a new render pose.
             update_scene_particles(dt, in_world, pre_game, camera_.position);
             continue;
         }
+        if (cadence.acquired(now)) vk_.reset_history();
         refresh_unsubmitted = false;
         if (opts_.bench_frames && vk_.gpu_sections_serial() != bench_gpu_serial) {
             bench_gpu_serial = vk_.gpu_sections_serial();
@@ -725,6 +751,10 @@ int ClientApp::run() {
             for (const auto& section : sections)
                 if (std::string_view(section.name) == "UI") bench_ui_frame.gpu_ms = section.ms;
         }
+        const auto presented_area = vk_.active_scene_rect();
+        const auto surface_size = vk_.swapchain_extent();
+        view_area_ = render::window_view(logical_window_, {surface_size.width, surface_size.height},
+                                         presented_area.offset.x, presented_area.offset.y, {presented_area.extent.width, presented_area.extent.height});
         ui_.start_live_overlays(cached_hud);
         lap = core::frame_sections::Lap();
         const bool in_game = screen_ == Screen::InGame && player_ready_;
@@ -740,12 +770,7 @@ int ClientApp::run() {
                 camera_.position,
                 conn_->camera_shake().offset(camera_.position, static_cast<std::uint32_t>(net::GameConnection::now_ms())),
                 screen_effects);
-        if (in_game) {
-            const std::uint16_t zone_id = conn_ ? conn_->zone_id() : std::uint16_t{0};
-            weather_look_.update(weather_, dt, zone_id);
-            weather_look_.flash *= game::screen_effect_scale(screen_effects); // (worked out again from the strike's age)
-            update_precipitation(dt, sky_hour);
-        }
+        if (in_game) update_precipitation(dt, sky_hour);
         const int width = static_cast<int>(f->extent.width), height = static_cast<int>(f->extent.height);
         const glm::mat4 plain_proj = camera_.projection(width, height, lit.far_plane);
         const glm::mat4 plain_vp = plain_proj * camera_.view();
@@ -799,15 +824,15 @@ int ClientApp::run() {
                 }
                 const bool shadows = modern && vk_.shadows_enabled() && zone_renderer_ && sky.light != glm::vec3(0.0f);
                 const bool light_shadows = modern && zone_ && zone_renderer_ && vk_.point_shadow_slots() > 0;
-                // Pose once before the particles read their attachments. Their updated positions also light the
-                // scene and provide the point-shadow origins this frame.
+                // Animate first. Particle attachments can read their current bones on demand even when the
+                // resulting light list leaves an offscreen actor out of the GPU poses.
+                render::UploadBatch actor_upload(vk_);
                 if (actor_renderer_) {
                     // The actor clip uses the original Yon even with the modern lighting's longer view.
                     actor_renderer_->set_actor_clip(game::actor_clip_distance(actor_clip_plane_, view_.far_plane));
                     update_market_hidden(in_game);
                     actor_renderer_->set_hidden_spawns(&market_hidden_);
                     actor_renderer_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_));
-                    actor_renderer_->set_pose_view(plain_vp, shadows || light_shadows);
                     actor_renderer_->set_camera_view(camera_.view());
                     std::optional<render::ActorRenderer::SpawnPreview> housing_preview;
                     if (!pre_game && conn_ && conn_->placement().active()) {
@@ -816,10 +841,10 @@ int ClientApp::run() {
                             housing_preview = render::ActorRenderer::SpawnPreview{
                                 *id, game::placed_world_position(placement.ghost()), placement.ghost().heading};
                     }
-                    actor_renderer_->prepare_spawns(*f, camera_.position, pre_game ? *pre_game_world_ : conn_->world(),
+                    actor_renderer_->animate_spawns(actor_upload, camera_.position, pre_game ? *pre_game_world_ : conn_->world(),
                                                     pre_game ? pre_game_hidden_id() : hidden_spawn(), dt,
-                                                    /*defer_lighting=*/true, housing_preview ? &*housing_preview : nullptr);
-                    lap.mark("actors prepare_spawns");
+                                                    housing_preview ? &*housing_preview : nullptr);
+                    lap.mark("actors animate_spawns");
                 }
                 emitter_view_proj_ = plain_vp;
                 // The emitters see the game camera: the shake is only in the image.
@@ -829,6 +854,19 @@ int ClientApp::run() {
                 // Modern or classic (/lighting, display.lighting): the same scene light for every renderer.
                 render::DynamicShadowLights moving_lights;
                 render::SceneLighting lighting = scene_lighting(scene_light, sky, &moving_lights);
+                std::vector<std::uint32_t> point_builds;
+                if (light_shadows) {
+                    render::sync_point_shadows(point_shadows_, vk_);
+                    point_shadows_.set_dynamic(moving_lights, camera_.position);
+                    point_builds = point_shadows_.update(zone_->lights, camera_.position, dt);
+                }
+                if (actor_renderer_) {
+                    const auto reach = light_shadows && !shadows ? point_shadows_.caster_reach(zone_->lights)
+                                                                 : render::PointShadowReach{};
+                    actor_renderer_->set_pose_view(plain_vp, shadows, reach);
+                    actor_renderer_->pose_spawns(*f, actor_upload, /*defer_lighting=*/true);
+                    lap.mark("actors prepare_spawns");
+                }
                 // The isometric camera's cut through what stands in front of the player (game/iso_occlusion.h).
                 lighting.reveal_origin = reveal.origin;
                 lighting.reveal_axis = reveal.axis;
@@ -857,8 +895,7 @@ int ClientApp::run() {
                 }
                 // Under the rain or snow, the zone seen from above: what is covered stays dry (render/cover_map.h).
                 const bool covering = modern && outdoor && vk_.shadows_enabled() && zone_renderer_ &&
-                                      (weather_.precipitation() > 0.0f || weather_look_.wet > 0.0f ||
-                                       weather_look_.snow > 0.0f);
+                                      weather_look_.needs_cover(weather_.precipitation());
                 // The water surfaces seen from above: what lies under them (render/cover_map.h, the caustics and the
                 // shafts under water).
                 const bool watering = modern && vk_.shadows_enabled() && zone_renderer_ && zone_renderer_->has_water();
@@ -907,9 +944,6 @@ int ClientApp::run() {
                         zone_fog = fog;
                     }
                 }
-                // The lights' shadows: which lights have a cube (the zone's, the carried light, the spells'), before the
-                // renderers take the lighting.
-                std::vector<std::uint32_t> point_builds;
                 // The doors and ground objects as they stand this frame (WorldObjects::update ran), so they can
                 // cast shadows: a door swinging in a light's reach keeps its slot live (render/point_shadow_pass.h).
                 if (world_objects_) world_objects_->prepare(*f);
@@ -931,13 +965,9 @@ int ClientApp::run() {
                         frame_fire_list_ = frame_fires_;
                     }
                 }
-                if (light_shadows) {
-                    render::sync_point_shadows(point_shadows_, vk_);
-                    point_shadows_.set_dynamic(moving_lights, camera_.position);
-                }
                 if (light_shadows)
-                    point_builds = render::plan_point_shadows(point_shadows_, vk_, zone_->lights, camera_.position, dt,
-                                                              actor_renderer_.get(), lighting, objects);
+                    render::apply_point_shadows(point_shadows_, vk_, zone_->lights, camera_.position,
+                                                actor_renderer_.get(), lighting, objects);
                 lap.mark("plan point shadows");
                 settle_frame_.shadow_builds = point_builds.size();
                 if (zone_renderer_) {
@@ -1117,12 +1147,6 @@ int ClientApp::run() {
                 zone_fog_build_ = build;
                 zone_fog_field_ = build ? render::zone_fog_field(build->field) : render::ZoneFogField{};
                 vk_.set_zone_fog_field(zone_fog_field_);
-                // The zone's grass goes on over the land near its edge (render::horizon_lawn_ground).
-                if (build && zone_ && !build->lawn.empty() &&
-                    assets::add_zone_flora_ground(game_, *zone_, platform::flora_dir(), outdoor,
-                                                  {build->lawn, build->ground.frames.front(), build->ground.density}) &&
-                    flora_renderer_)
-                    flora_renderer_->restart();
             }
             if (zone_fog) vk_.set_zone_fog(*zone_fog);
             // The colour grade: the time of day, the weather and the zone's fog hue (render/atmosphere.h).
@@ -1166,9 +1190,10 @@ int ClientApp::run() {
             // The land round an outdoor zone (render/horizon.h), under an open sky or none (not the planes' and
             // Luclin's painted skies). Set before the first draw is queued: a queued draw runs at rec.flush and reads
             // the zone renderer's state then.
-            if (zone_renderer_)
-                zone_renderer_->set_distant(in_game && modern && outdoor && horizon_hills_ &&
-                                            (!sky_renderer_ || sky_renderer_->has_atmosphere()));
+            const bool distant = in_game && modern && outdoor && horizon_hills_ &&
+                                 (!sky_renderer_ || sky_renderer_->has_atmosphere());
+            if (zone_renderer_) zone_renderer_->set_distant(distant);
+            if (flora_renderer_) flora_renderer_->set_distant(distant);
             const auto draw_background = [&] {
                 if (sky_drawn)
                     rec.add(*f, sky_renderer_.get(), [&](const render::FrameInfo& fr) {
@@ -1187,9 +1212,10 @@ int ClientApp::run() {
             const render::ZonePhase first = modern ? render::ZonePhase::Opaque : render::ZonePhase::All;
             if (zone_renderer_)
             {
-                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
-                    zone_renderer_->draw_depth(fr, vp, camera_.position, lit, t);
-                });
+                if (modern && vk_.scene_options().depth_prepass)
+                    rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                        zone_renderer_->draw_depth(fr, vp, camera_.position, lit, t);
+                    });
                 scene_mark(*f, "zone depth prepass");
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw(fr, vp, camera_.position, lit, t, first);
@@ -1197,14 +1223,13 @@ int ClientApp::run() {
             }
             lap.mark(rec.active() ? "zone queued" : "zone draw");
             scene_mark(*f, "zone");
-            // Objects still draw their blended parts in the same call as their opaque parts.
-            // Keep their background first, and the existing object/actor/silhouette order intact.
-            // The water colour copy must also already contain the sky (flora follows that copy).
+            // Keep the sky in the opaque water copy. The objects' glass and glows
+            // wait for the opaque actors and grass, like translucent actor parts.
             if (!background_first) draw_background();
-            if (world_objects_) {
+            if (world_objects_ && world_objects_->has_instances()) {
                 world_objects_->set_brightness(brightness);
                 rec.add(*f, world_objects_.get(), [&](const render::FrameInfo& fr) {
-                    world_objects_->draw(fr, vp, camera_.position, lit);
+                    world_objects_->draw(fr, vp, camera_.position, lit, render::ObjectPhase::Opaque);
                 });
             }
             lap.mark(rec.active() ? "objects queued" : "objects draw");
@@ -1277,7 +1302,9 @@ int ClientApp::run() {
             // The depth copy is taken before the grass: the target ring lies on the ground under it, not on the
             // blades (a ring traced over them twists into a coil). The water, drawn after the grass, still meets it
             // in the depth buffer.
-            if (modern || (in_game && (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
+            const bool rings = in_game && ui_.visible() && target_ring_renderer_ &&
+                               (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown));
+            if (modern || rings) {
                 rec.flush(*f); // the opaque world, before its copies are taken
                 lap.mark("scene record (opaque)");
                 vk_.begin_translucent(*f, modern && zone_renderer_ && zone_renderer_->water_in_view(vp));
@@ -1288,6 +1315,10 @@ int ClientApp::run() {
                 });
             lap.mark(rec.active() ? "flora queued" : "flora draw");
             scene_mark(*f, "depth copy, flora");
+            if (world_objects_)
+                rec.add(*f, world_objects_.get(), [&](const render::FrameInfo& fr) {
+                    world_objects_->draw(fr, vp, camera_.position, lit, render::ObjectPhase::Translucent);
+                });
             if (actor_renderer_)
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     actor_renderer_->draw_prepared(fr, vp, camera_.position, lit, render::ActorPhase::Translucent);
@@ -1299,12 +1330,14 @@ int ClientApp::run() {
             // The target ring lies on the depth copy (taken above, or by it in the classic lighting), under the
             // weather and particles. Character select draws no target, nor does F10's hidden interface. The markers
             // ask the character renderer (model_for): the characters' lane.
-            if (in_game && ui_.visible())
+            if (rings) {
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     draw_target_ring(fr, vp, lit.far_plane, modern, t);
-                    draw_iso_marker(fr, vp, lit.far_plane, modern, t);
-                    draw_iso_hover(fr, vp, lit.far_plane, modern, t);
                 });
+            } else if (in_game && ui_.visible()) {
+                ring_target_ = 0;
+                ring_last_seconds_ = t;
+            }
             // A plugin's world geometry: its hooks here, on the client's thread; its batches in a lane of their own,
             // their outcome reported after rec.flush (record_world_geometry, report_world_geometry).
             const bool spline_lines = in_game && world_geometry_renderer_ && conn_ && !conn_->spline_lines().empty();
@@ -1315,7 +1348,7 @@ int ClientApp::run() {
                 });
             // Rain or snow: the precipitation manager's particles. The original draws them in every zone type,
             // with or without a sky (CRender's scene, 0x10097420).
-            if (weather_renderer_ && in_game) {
+            if (weather_renderer_ && in_game && !weather_.particles().active().empty()) {
                 const float pixel = 2.0f / (static_cast<float>(std::max(1, width)) * proj[0][0]);
                 rec.add(*f, weather_renderer_.get(), [&, pixel](const render::FrameInfo& fr) {
                     weather_renderer_->draw(fr, vp, camera_.position, camera_.forward(), pixel, weather_.particles(),
@@ -1438,7 +1471,7 @@ int ClientApp::run() {
         try {
             const auto outcome = vk_.end_frame(*f);
             if (in_game && automation_) automation_->world_finish(outcome.submitted, outcome.presented);
-            perf_ui_.set_presented(vk_.frames_presented(), vk_.frame_generated(), outcome.presented);
+            perf_ui_.set_outcome(outcome);
         } catch (...) {
             retire_world_geometry();
             throw;
@@ -1446,6 +1479,11 @@ int ClientApp::run() {
         perf_ui_.mark(FramePhase::Present);
         settle_frame_.scene = in_game;
         update_zone_settle();
+    } catch (const render::DeviceLost& error) {
+        // Failures during the rebuild, including exhaustion of the retry limit, must propagate.
+        if (recovering) throw;
+        vk_.note_device_lost(error.what());
+        retire_world_geometry();
     }
     if (ui_api_) ui_api_->save_layout();
     flush_config();
@@ -1505,7 +1543,9 @@ int ClientApp::world_geometry_anchor(std::uint32_t id, HailstoneWorldAnchor& anc
         return HAILSTONE_WORLD_RESOLVED;
     }
     glm::mat4 transform;
-    if (!actor_renderer_->current_render_transform(id, vk_.frames_begun(), transform)) return HAILSTONE_WORLD_MISSING;
+    if (!actor_renderer_->current_render_transform(id, vk_.frames_begun(), transform))
+        return actor_renderer_->pending_render_transform(id, vk_.frames_begun()) ? HAILSTONE_WORLD_DEFERRED
+                                                                               : HAILSTONE_WORLD_MISSING;
     const glm::vec3 origin(transform[3]);
     const auto heading = drawn_world_heading(transform);
     if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||

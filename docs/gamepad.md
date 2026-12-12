@@ -166,13 +166,23 @@ The Gamepad UI draws its own pre-game screens (`ui/gamepad/login.lua`, `serverse
   A first start opens on Setup's three steps (game files, server, account). An error that has a fix (no server
   answered, a refused password) shows its button under the status.
 - **Box set** (More options): the Set field picks a set from a list, which also makes a new set (named on the keys),
-  renames, copies or deletes (asked first) the picked one; its accounts show four a page with Previous and Next (a
-  toggle turns each on or off; its Plays field picks what it plays and ends with Move up, Move to the top, Move down
-  and Take out of the set). Add an account offers the saved accounts not in the set (all at once first), beside New
-  account. Start spacing (Wait until ready or a delay), Background (the frame rate of a window without the focus),
-  "Start again after a crash", "This window plays too", the accounts still missing a saved password, and Play. While a
-  set plays, its windows' states show on the Launch page and in the System page's Box Set row in the world. Copying
-  settings, tags, import / export and one password for several accounts are Modern's.
+  renames, copies, exports or deletes (asked first) the picked one, and imports one. Export and import go through the
+  clipboard as Modern's do (the set's text, no passwords); an import of something else says so under the set. Its
+  accounts show four a page with Previous and Next (a toggle turns each on or off, its note the tag and Minimized;
+  its Plays field picks what it plays, then Tag (on the keys), Start minimized, Move up, Move to the top, Move down
+  and Take out of the set). A row of four: Add an account (the saved accounts not in the set, all at once first), New
+  account, Several at once and Copy settings. Start spacing (Wait until ready or a delay), Background (the frame rate
+  of a window without the focus), "Start again after a crash", "This window plays too", and, while accounts in the
+  set have no saved password, one field that saves one password (typed on the keys) for all of them in the system
+  keyring (Modern's Save for N). Play. While a set plays, its windows' states show on the Launch page and in the
+  System page's Box Set row in the world.
+  - **Several at once** (Modern's selection): Pick picks every entry, none or those with a tag; each entry is also a
+    toggle (five a page). The picked ones get Play, Leave out, Minimized, Not minimized, Tag (on the keys) or Take out
+    (asked first). The pick stays for Copy settings.
+  - **Copy settings** (Modern's tab): From picks the character whose settings are copied; To is every other
+    character, those with a tag, or those picked on Several at once; seven toggles pick the parts (Window and frame
+    rate is on and greyed while Client settings and keys is on). Those playing now or with no character are left out
+    (counted). Copy (or Start) asks first; Undo the last copy shows once a copy left a backup. B goes back.
 - **Server select**: A plays the focused world, Y marks it a favourite (or unmarks it), B goes back.
 - **Character select**: the focused character is the one the scene shows. A or Start enters the world, X creates,
   Y deletes (asked first), B goes back.
@@ -273,8 +283,27 @@ pack, and B to dismiss the dropdown.
 Reopening the map keeps its zoom and centre until zoning or logging out. A row under the map (D-pad down) has Mark
 the centre and Markers (your own markers, per zone, as Modern's: centre on one, a find path to it, rename, remove),
 Exits (your zone's exits on the map, `hs.ZoneExits`), Route (find a zone by name on the keys and follow the fewest
-zone changes to it: a banner names the next zone) and Walk (through the next zone line, `hs.ZoneExitWalk`). The
-atlas' World view is Modern's only.
+zone changes to it: a banner names the next zone), Walk (through the next zone line, `hs.ZoneExitWalk`) and World.
+
+**Edit** opens the map toolbar on your own zone when editing is available. Choose **Layer** to edit or show
+layers 0–3. Pan with a stick, zoom with LB / RB and press A on the map to select a saved label under the cross.
+X switches between picking labels and marking lines. Mark two lines to join them or pick an empty spot to clear
+the selection. **Labels** adds a label at your feet, edits its text, colour and size, moves it to you or removes
+it. **Lines** starts a line, adds points where you stand, ends it, toggles Auto Map, removes marked lines or joins
+two. **Colours** changes new or marked lines, your dot, the group and the Find path. **Clear** asks before
+clearing a layer or the whole map. **Save map** writes the layers to your server's maps folder. B or **Done**
+leaves editing. Switching map packs or zoning dismisses the tools.
+
+**World** is Modern's World view (`ui/gamepad/lib/atlas.lua`, docs/navigation.md "Zone atlas"): the atlas pages,
+opening on your zone's page. A cross in the middle picks the region or zone under it (or the nearest within a short
+reach), named at the bottom; the page's title is at the top. A stick pans, LB / RB zoom, Y goes to your zone's page
+and X up a page. A on a region opens its page; A on a zone lists Its map and Follow the route here (with how many
+zones away it is), or Stop following the route. Zones the server does not have are dimmed and cannot be picked. B
+goes back to the zone's map. The row under it: Zone map, Find a zone (its name on the keys, then the atlas turned to
+it), Up, Your zone and Stop route. Its map shows that zone in the map (`hs.ShowZoneMap`) with a banner, without your
+markers, exits or find path; Y goes back to your own. While the window is closed the minimap shows your own zone,
+and reopening shows the browsed map again, as Modern's. The view is kept in `map.view` (`ui/settings/gamepad.txt`).
+Modern's zone finder list beside the atlas is Find a zone's list here.
 
 Both draw the map window's map (same files, layers, height filter and Auto Z) with dark line colours lightened.
 Neither shows other players or NPCs, as the game's map does not.
@@ -320,8 +349,10 @@ there is none:
 - Alternate currencies under the coins: A claims one onto the cursor; A holding its item, or X on a currency, reclaims
   every item of it you carry (worn, packs and bags, cursor). All are listed while something is held.
 - Item marks (Hailstone, `lib/itemmarks.lua`, as the modern pack's): every slot shows a Keep shield or a Sell tint, and RT
-  steps the focused item's mark: Keep, then Sell (for an item a merchant buys), then none. Keep is the client's
-  (`kept_items.txt`, both packs); Sell marks are kept in this pack's settings per character.
+  steps the focused item's mark: Keep, then Sell (for an item a merchant buys), then none. Both marks are the
+  client's (`kept_items.txt` and `sell_items.txt`, per character), so Modern and the gamepad pack see the same ones.
+  The Sell marks this pack kept before in its own settings (`items.<name>.junk` in the character's `ui-gamepad.txt`)
+  are folded into the client's the first time it reads them, and the key is emptied.
 - **Stack** and **Sort** under the open bag run on all your bags (`hs.SortItems("inventory")`).
 - **Stats** shows every number the game gives in place of the slots: each attribute and resist as total, base, heroic and
   cap, the item bonuses with their caps, regeneration, the pools with and without buffs (`hs.CharacterStats`). B goes
@@ -390,7 +421,10 @@ the bank's bags; Auto-Inventory puts the held item in your bags. Slots show thei
 
 **Potion Belt** (`potionbelt.lua`, the main menu's Potion Belt tile): the HUD's belt takes no focus, so this window
 shows its five slots over your bags. A on a slot uses its item, or puts the held item there (the game then puts the
-held item away); Y holds the right button on it (the game's hold). A in the bags picks an item up, X puts it away.
+held item away); Y holds the right button on it (the game's hold); LB puts its item on a hot button or a cross
+hotbar slot through the slot picker, as an item hot button for the first one you carry (the inventory's LB). The
+stock belt's own hot button (the left button held on a slot) is not built in either pack. A in the bags picks an item
+up, X puts it away.
 
 **The chat log** (chat.lua): the chat windows' lines, with a quick-chat list and an on-screen keyboard.
 
@@ -405,6 +439,11 @@ held item away); Y holds the right button on it (the game's hold). A in the bags
   before the text), and Reply to the last tell.
 - Reply puts `/tell <the last player who told you> ` in the input; again steps back through the players, as Tab does
   on a `/tell` line. Older and Newer under the keys recall the lines sent before.
+- Tell (beside Reply, and the last row of X's list) lists the players who told you last (`Reply: <name>`, newest
+  first, at most 50), your friends and the raid's members (both of the Raid window's lists, at most 72), as the chat
+  window's menu has Reply to..., Tell a friend... and Tell a raidmember...; A puts `/tell <name> ` in the input
+  (`;tell` for a name from another server, as the menu does). The players to reply to come from
+  `hs.UI.chat.ReplyNames`, which leaves Reply's place in them where it was.
 - Settings opens Chat Settings for the tab shown.
 - Keys: digits, letters, `' , . ?` and a row of `/ # @ % : - ! ( ) +`. Shift gives capitals and
   `! @ # $ % ^ & * ( )` over the digits. The windows' smaller keyboards (lib/keyboard.lua) match.
@@ -417,7 +456,10 @@ chat window's menu, which the pad cannot open. LB / RB change the page; left / r
   tags), its position, moving it to another window, detaching it, a new tab beside it, clearing and closing it.
 - Filters: a category row, then each kind of message with where it goes now; A sends it to the tab, or back to the
   main tab.
-- Windows: each window's name, tab label size, a new tab and closing it; a new window.
+- Windows: each window's name, tab label size, a new tab and closing it; a new window. Combine into (left / right
+  picks the window, A moves every tab there: Modern's Combine into window...) and Combine every window into this one
+  (asked first: the chat menu's Combine Chat Windows). The Tab page's Detach splits a tab back out. The layout is the
+  client's chat manager's, shared with Modern.
 - Chat-wide: Use tell windows, melee and spell hit reports, the text filters (`/filter name`: on or off, remove one,
   add one on the keys).
 - Bubbles: the overhead chat bubbles, Modern's Chat bubbles settings as rows. A colour is set by its red, green and
@@ -444,8 +486,8 @@ when a rule holds now, the out-of-range cue, and the keys bound to the bar's twe
 (`hs.UI.hotbars.Bindings("read")`; Options > Controls or Modern's manager change them).
 
 **Options > Chat Filters and Chat Colors**: what the chat shows of each kind of message (left / right picks the next
-setting) and the chat's user colours (A opens the colour picker on one; the last row restores the defaults), as
-Modern's Options > Chat and Colors.
+setting) and the chat's user colours (A opens the colour picker on one; the last row restores the defaults).
+Modern presents these under **Options > Chat & Social**.
 
 **Options > Game, Display, Interface, Audio and Advanced** also carry the rest of Modern's Options rows, as pad rows
 (left / right steps, A changes or presses): on Game, the original's General page's other switches (trading, raid
@@ -461,10 +503,13 @@ shows the folder picker on the login screen. Interface also has the window fade 
 fades" below).
 
 **Options > Controls**: the mouse's settings (invert Y, wheel zoom, mouse look, look spring, turn zoom, right-handed,
-sensitivity), then the key bindings (the window's `OKP_*` children, as Modern's Controls tab): the Show filter, Default
+sensitivity), then the key bindings (the window's `OKP_*` children, as in Modern): the Show filter, Default
 Keys (the game's question first), and a row per command with its key and alternate key (red: bound to another
 command too). A on a command waits for the keyboard's next key for it, X for its alternate (Escape clears it);
 closing the window stops the wait. Only the rows in view are read.
+
+**Options > Addons**: each editable row shows its add-on and its section. Settings registered without a section
+appear under **General**. Use A or left/right to change the selected row.
 
 **Login > Account > Saved accounts**: the last entry, Forget an account, lists the saved accounts; the one picked is
 forgotten after a question (`LoginDo("forget")`: its saved password leaves the keyring, and it leaves every box set).
@@ -475,6 +520,8 @@ raid.lua. Right-click a member, press Y on the row, or use Member actions for th
 Mark NPC delegation, Find PC, leadership and looter actions); A chooses, B closes. X searches the members by name on
 the on-screen keys (any part of the name, any case); Done on an empty search shows them all again. Group picker, tell and note
 controls sit beside the roster, raid-wide controls (Invite Expedition, Invite Task among them) above.
+Submitting a note looks up the named member again. If they left, the note changed or you lost leadership,
+the edit is discarded.
 
 ### Abilities, skills and AAs
 
@@ -501,8 +548,10 @@ abilities.lua, abilitybook.lua, skills.lua, aa.lua.
   narrows the list to the names holding what is typed.
 - **The AA window**: one list of every tab's abilities (the window's `ModernList`, as Modern reads it) with the rank,
   cost, category and era. Filters along the top: Search (the on-screen keys), Tab (LB / RB step it too), Category (a
-  list with each one's count), Show (owned, not owned, not maxed), the game's "Can purchase" and Clear, then the AA
-  experience percentage (- / +). The details at the right give the rank, the next rank's cost, the level and the
+  list with each one's count), Show (owned, not owned, not maxed), the game's "Can purchase", Sort and Clear, then the
+  AA experience percentage (- / +). Sort steps through the orders the modern pack's column heads give (name, category,
+  tab, era, activated or passive, rank, the next rank's cost, each either way; maxed counts as the dearest), kept under
+  the modern pack's key `aa.sort`; the list starts by name, A to Z, as Modern's does. The details at the right give the rank, the next rank's cost, the level and the
   abilities it needs (met or not), its reuse time and the description. A trains with the game's confirmation, RT
   turns Train all ranks on or off (Train then buys every rank it can), Y uses an owned ability with a reuse time and
   X assigns it to a slot.
@@ -520,7 +569,10 @@ The main menu's **Hot Bars** opens the picker holding nothing:
 ### Quests, mail, tradeskills, tribute
 
 - **The quest journal**: tasks, objectives with progress, time left, shared task members, history. X twice abandons
-  the focused task; Y (or the Track button) tracks the selected task or stops, for the HUD's quest tracker. The
+  the focused task; Y (or the Track button) tracks the selected task or stops, for the HUD's quest tracker. A tracked
+  task's row has an accent bar and "Tracked", as Modern's journal marks it: the selected row by its id, the others by
+  their title's task in `hs.UI.tasks.List` (read again only on a new revision; two tasks of one title are not told
+  apart, so only the selected one of them is marked). The
   Shared page's buttons beside the members (the leader's): Add Target, Add by Name (the on-screen keyboard, then
   `/taskaddplayer`), Remove Member and Make Leader (on the focused member; Make Leader asks first), Invite Raid,
   Invite Expedition and End Shared Task.
@@ -612,7 +664,8 @@ edit boxes on the on-screen keys, lists as W.list.
   and Sort, Invite and Dump on the page row, and the picked member's actions (promote, demote, rank, Alt flag, public
   and personal notes, guild and trophy tribute opt-outs). Information sets the guild's channel (Join) and web page
   (View) on the keys; Ranks lists each rank with its member count (A renames) and the focused rank's permissions (A
-  changes one the game lets you change).
+  changes one the game lets you change). Changing targets cancels a pending invitation on confirmation.
+  Member actions and notes check the named selection again when you submit them.
 - **The social editor**: each line shows its command's kind; Wait after picks its /pause; X / Y move the focused
   line up / down. While a line is typed, the slash commands that start with the word typed are keys under the
   keyboard (A types the rest). More has the cooldown, Copy / Paste share text, Edit as Lua and the Examples. Test
@@ -642,11 +695,14 @@ and the tribute master's available benefits. Outside the markets it is on the gu
 Scripts window, the zone guide, the expedition's lockouts and the adventure and PvP leaderboards.
 
 - **The bazaar trader**: wares as slots, the price as coin buttons, begin / end trading, add / remove, Offline Mode
-  (when the game offers it), the activity text.
+  (when the game offers it), the activity text. The wares are in the satchels' order: the modern pack's trader
+  window does not sort them either.
 - **The bazaar search** (the main menu's **Bazaar** tile): filters as keyboard fields and pickers, Hide other
   traders; A buys, Y inspects, Find Trader shows the way to the trader; the purchase confirmation's focus starts on
   Cancel.
-- **The barter buyer** (item, offer and buy-line pages), a buyer's window and the barter search.
+- **The barter buyer** (item, offer and buy-line pages), a buyer's window and the barter search. Each of the buyer's
+  lists has a Sort over it, as the modern pack's sortable columns: the item search's results by name, your items and
+  the offer's by name or most first, the buy lines by name, most wanted or best paid.
 - **The point and adventure merchants**: buy, Y inspects a good, and a sell page with your bags.
 - The mercenary merchant, manager and info.
 - **The guild bank**: bank and deposits pages, with your bags to deposit from.

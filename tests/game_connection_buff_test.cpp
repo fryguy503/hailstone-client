@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -13,6 +14,7 @@
 
 #include "game/buff_overlays.h"
 #include "game/spells.h"
+#include "mock_server/profile_builder.h"
 #include "mq_test_world.h"
 #include "net/spell_packets.h"
 
@@ -168,7 +170,7 @@ TEST_CASE("a full cure after the server's fade leaves the next curse's counters 
     REQUIRE(buffs[kFirst].spell == 7001);
     REQUIRE(buffs[kSecond].spell == 7001);
 
-    // EQEmu sends the fade for the cured buff in the same network update, just before the cure's OP_Action.
+    // A success-only server may also send a fade immediately before the cure.
     auto fade = curse_buff(me, kFirst, 7001, 0);
     fade.fade = 1;
     conn.receive_zone_packet_for_test(encode(fade));
@@ -182,12 +184,123 @@ TEST_CASE("a full cure after the server's fade leaves the next curse's counters 
     action.spell_level = 50;
     action.effect_flag = 4;
     conn.receive_zone_packet_for_test(encode(action));
-    conn.update(); // the end of the update clears the fade mask
+    conn.update();
 
     // The server cured only the first buff; the second was never touched and keeps all 12 counters. The old code
     // spent this cure against it and emptied the icon, and it stayed wrong until the buff expired.
     REQUIRE(buffs[kSecond].spell == 7001);
     CHECK(buffs[kSecond].slot_data[0] == 12);
+}
+
+TEST_CASE("a cure pairs the server's fade with its landing across network updates") {
+    mq_test::World w("game_connection_buff_split_fade");
+    auto& conn = *w.conn;
+    conn.set_spell_table_for_test(curse_and_cure());
+    auto& buffs = A::spells(conn).buffs;
+    buffs.fill({});
+    const auto me = A::world(conn).player_id;
+    for (std::uint32_t slot : {0u, 1u})
+        conn.receive_zone_packet_for_test(encode(curse_buff(me, slot, 7001, 12)));
+
+    Action action;
+    action.target = static_cast<std::uint16_t>(me);
+    action.source = 10;
+    action.type = 231;
+    action.spell_id = 7003;
+    action.spell_level = 50;
+    auto fade = curse_buff(me, 0, 7001, 0);
+    fade.fade = 1;
+    SUBCASE("natural fade before the opening in the same update") {
+        conn.receive_zone_packet_for_test(encode(fade));
+        action.spell_id = 7002;
+        conn.receive_zone_packet_for_test(encode(action));
+        action.effect_flag = 4;
+        conn.receive_zone_packet_for_test(encode(action));
+        CHECK(buffs[1].slot_data[0] == 9);
+        return;
+    }
+    conn.receive_zone_packet_for_test(encode(action));
+    conn.update();
+    SUBCASE("explicit fade, repeated with the empty spell id") {
+        conn.receive_zone_packet_for_test(encode(fade));
+        fade.buff.spell_id = 0xffffffffu;
+        conn.receive_zone_packet_for_test(encode(fade));
+    }
+    SUBCASE("full list drops the cured spell") {
+        BuffIcons list;
+        list.entity_id = me;
+        list.all_buffs = 1;
+        list.entries = {{1, 7001, 599, 0, "Caster"}};
+        conn.receive_zone_packet_for_test(encode(list, false));
+    }
+    SUBCASE("a new opening replaces a spell without a success") {
+        conn.receive_zone_packet_for_test(encode(fade));
+        conn.update();
+        conn.receive_zone_packet_for_test(encode(action));
+        action.effect_flag = 4;
+        conn.receive_zone_packet_for_test(encode(action));
+        CHECK(buffs[1].slot_data[0] == 0);
+        return;
+    }
+    REQUIRE(buffs[0].empty());
+    conn.update();
+    conn.update();
+    action.effect_flag = 4;
+    conn.receive_zone_packet_for_test(encode(action));
+    CHECK(buffs[1].slot_data[0] == 12);
+    action.spell_id = 7002;
+    conn.receive_zone_packet_for_test(encode(action));
+    CHECK(buffs[1].slot_data[0] == 9); // the suppression is spent
+}
+
+TEST_CASE("the profile's remaining counter total survives zone-in lists and partial cures") {
+    mq_test::World w("game_connection_profile_counters");
+    auto& conn = *w.conn;
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(spell_line({{0, "7001"}, {16, "3"}, {17, "600"}, {21, "6"}, {23, "6"},
+                                     {87, "116"}, {89, "116"}}) + "\n" +
+                         spell_line({{0, "7002"}, {20, "-3"}, {70, "100"}, {83, "1"}, {86, "116"}}) + "\n" +
+                         spell_line({{0, "7003"}, {16, "3"}, {17, "600"}, {20, "9"}, {21, "6"},
+                                     {86, "35"}, {87, "116"}})) == 3);
+    conn.set_spell_table_for_test(table);
+    ProfileSpec spec;
+    spec.first_buff_spell = 7001;
+    spec.first_buff_counters = 8;
+    bool known = false;
+    SUBCASE("one type, two effects, four counters spent") { known = true; }
+    SUBCASE("missing") { spec.first_buff_counters = 0; }
+    SUBCASE("larger than the spell data") { spec.first_buff_counters = 13; }
+    SUBCASE("mixed types") { spec.first_buff_spell = 7003; }
+    conn.receive_zone_packet_for_test(build_player_profile(spec));
+    const auto me = A::world(conn).player_id;
+    BuffIcons list;
+    list.entity_id = me;
+    list.all_buffs = 1;
+    list.entries = {{0, spec.first_buff_spell, 59, 0, "Caster"}};
+    conn.receive_zone_packet_for_test(encode(list, false));
+    auto refresh = curse_buff(me, 0, spec.first_buff_spell, 0);
+    refresh.fade = 2;
+    conn.receive_zone_packet_for_test(encode(refresh));
+    const auto& slot = A::spells(conn).buffs[0];
+    REQUIRE(slot.spell == spec.first_buff_spell);
+    REQUIRE(slot.counters_known == known);
+    if (!known) {
+        CHECK(slot.slot_data == std::array<std::int32_t, 12>{});
+        return;
+    }
+    CHECK(slot.slot_data == std::array<std::int32_t, 12>{0, 2, 0, 6});
+    Action action;
+    action.target = static_cast<std::uint16_t>(me);
+    action.source = 10;
+    action.type = 231;
+    action.spell_id = 7002;
+    action.spell_level = 50;
+    action.effect_flag = 4;
+    conn.receive_zone_packet_for_test(encode(action));
+    CHECK(slot.slot_data == std::array<std::int32_t, 12>{0, 0, 0, 5});
+    auto overlay = game::buff_counter_overlay(game::spell_counters(*table->get(7001), A::spells(conn).buffs));
+    REQUIRE(overlay);
+    CHECK(overlay->text == "5");
 }
 
 TEST_CASE("a fade of one counter type does not block a cure of another type") {

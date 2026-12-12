@@ -128,8 +128,10 @@ static_assert(offsetof(PluginHostApi, ws_send) == offsetof(PluginHostApi, ws_sta
 static_assert(offsetof(PluginHostApi, ws_recv) == offsetof(PluginHostApi, ws_send) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, ws_close) == offsetof(PluginHostApi, ws_recv) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, ws_error) == offsetof(PluginHostApi, ws_close) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+static_assert(offsetof(PluginHostApi, add_option_in_section) ==
               offsetof(PluginHostApi, ws_error) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+              offsetof(PluginHostApi, add_option_in_section) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
               offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);

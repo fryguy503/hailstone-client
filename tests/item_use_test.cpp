@@ -9,9 +9,12 @@
 
 #include "game/hot_button_menu.h"
 #include "mock_server/harness.h"
+#include "mq_test_world.h"
 #include "net/ability_packets.h"
 #include "net/item_packets.h"
+#include "net/social_packets.h"
 #include "net/spell_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -87,11 +90,13 @@ TEST_CASE("item use: a right click sends OP_ItemVerifyRequest; the reply eats th
     CHECK(u32_at(*eat, 20) == 1);
 
     // Full now: 12074, nothing eaten or sent.
+    REQUIRE(conn.use_item(rations));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{rations, 0, 0}));
     CHECK(conn.inventory().at(rations)->stack_count == 4);
     rig.run_for(std::chrono::milliseconds(30));
     CHECK(MockEqServer::count(rig.server.zone_log, Op::Consume) == 1);
-    // A negative spell stops at the dispatch, after taking back the pending count (none left: stays 0).
+    // A negative spell stops at the dispatch, after taking back the pending count.
+    REQUIRE(conn.use_item(rations));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{rations, -1, 0}));
     CHECK(conn.spell_state().pending == 0);
 }
@@ -106,6 +111,7 @@ TEST_CASE("item use: a food duration past 2^31 / 100 wraps as the original's 32-
     auto& conn = rig.conn;
     REQUIRE(rig.to_zone());
     const ItemSlot rations = ItemSlot::possessions(23);
+    REQUIRE(conn.use_item(rations));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{rations, 0, 0}));
     CHECK(conn.spell_state().hunger == static_cast<std::uint32_t>(5999 - 469762048));
 }
@@ -123,6 +129,7 @@ TEST_CASE("item use: the meal's add wraps in 32 bits from any level the server s
     st.le<std::uint32_t>(6000);
     conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::Stamina), st.take()));
     REQUIRE(conn.spell_state().hunger == 0x80000000u);
+    REQUIRE(conn.use_item(ItemSlot::possessions(23)));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{ItemSlot::possessions(23), 0, 0}));
     CHECK(conn.spell_state().hunger == 6000);
 }
@@ -281,6 +288,7 @@ TEST_CASE("item use: a poison applies through OP_ApplyPoison (CEverQuest::ApplyP
     conn.receive_zone_packet_for_test(encode_skill_update(SkillUpdate{6, 0, 0})); // (the mock's skill n is n)
     drain_chat(conn);
     // No Apply Poison skill: 12383, still standing.
+    REQUIRE(conn.use_item(at));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{at, 0, 0}));
     CHECK(has_line(drain_chat(conn), "[12383]"));
     CHECK_FALSE(conn.applying_poison());
@@ -289,6 +297,7 @@ TEST_CASE("item use: a poison applies through OP_ApplyPoison (CEverQuest::ApplyP
     conn.receive_zone_packet_for_test(encode_skill_update(SkillUpdate{6, 50, 0}));
     drain_chat(conn);
     // Standing: sits down, then begins.
+    REQUIRE(conn.use_item(at));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{at, 0, 0}));
     CHECK(has_line(drain_chat(conn), "[12382]"));
     CHECK(conn.sitting());
@@ -299,6 +308,7 @@ TEST_CASE("item use: a poison applies through OP_ApplyPoison (CEverQuest::ApplyP
     CHECK_FALSE(conn.applying_poison());
 
     // Again, and let the time run out: OP_ApplyPoison {25, -1, -1, 0, 0}, both counters raised.
+    REQUIRE(conn.use_item(at));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{at, 0, 0}));
     REQUIRE(conn.applying_poison());
     conn.update();
@@ -315,6 +325,7 @@ TEST_CASE("item use: a poison applies through OP_ApplyPoison (CEverQuest::ApplyP
     CHECK(u32_at(*sent, 4) == 0xffffu);
     CHECK(u32_at(*sent, 8) == 0);
     // While it is out, another poison does not start.
+    REQUIRE(conn.use_item(at));
     conn.receive_zone_packet_for_test(encode(ItemVerifyReply{at, 0, 0}));
     CHECK_FALSE(conn.applying_poison());
 
@@ -573,6 +584,7 @@ TEST_CASE("item clicks: CastSpell's attune and CanUseItem checks refuse quietly 
     auto recast = [&](std::int16_t slot) { return conn.item_recast_timer(conn.inventory().at(ItemSlot::possessions(slot))); };
     auto reply = [&](std::int16_t slot) {
         drain_chat(conn);
+        REQUIRE(conn.use_item(ItemSlot::possessions(slot)));
         conn.receive_zone_packet_for_test(encode(ItemVerifyReply{ItemSlot::possessions(slot), 0, 0}));
         rig.run_for(std::chrono::milliseconds(30));
         return drain_chat(conn);
@@ -952,4 +964,80 @@ TEST_CASE("the inventory doll: a held item is auto-inventoried (CInventoryWnd::H
     conn.drop_on_doll();
     CHECK_FALSE(conn.inventory().cursor());
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::MoveItem) >= 1; }));
+}
+
+TEST_CASE("item use: verification follows the requested slot and original placement only") {
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(with_items({}), options);
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto& inventory = GameConnectionTestAccess::inventory(conn);
+    const auto slot = ItemSlot::possessions(23);
+    const auto other = ItemSlot::possessions(24);
+    auto water = make_item(22222, "Water", 23, 7);
+    water.item_type = kItemTypeDrink;
+    water.cast_time_ = 30;
+    ByteWriter stamina;
+    stamina.le<std::uint32_t>(5999);
+    stamina.le<std::uint32_t>(5999);
+    conn.receive_zone_packet_for_test(AppPacket(to_wire(Op::Stamina), stamina.take()));
+
+    int attempts = 0;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out,
+                    to_wire(Op::ItemVerifyRequest), [&](AppPacket&) {
+                        return ++attempts == 1 ? plugin::Flow::Drop : plugin::Flow::Continue;
+                    });
+    CHECK_FALSE(conn.use_item(slot));
+    CHECK(conn.spell_state().pending == 0);
+    conn.right_click_item(slot);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::ItemVerifyRequest) == 1; }));
+    CHECK(attempts == 2);
+    CHECK_FALSE(conn.use_item(slot));
+    conn.receive_zone_packet_for_test(encode(ItemVerifyReply{other, -1, 0}));
+    CHECK(conn.spell_state().pending == 1);
+
+    bool eat = false;
+    SUBCASE("replacement from the server") {
+        rig.server.item_packet(kItemPacketCharInventory, water);
+        REQUIRE(rig.until([&] { return inventory.at(slot) && inventory.at(slot)->id == water.id; }));
+    }
+    SUBCASE("an identical replacement") {
+        REQUIRE(inventory.put(slot, *inventory.at(slot)));
+    }
+    SUBCASE("moved out and back") {
+        REQUIRE(inventory.swap(slot, other));
+        REQUIRE(inventory.swap(slot, other));
+    }
+    SUBCASE("replaced by a hook while sending Consume") {
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::Consume),
+                        [&](AppPacket&) {
+                            inventory.put(slot, water);
+                            return plugin::Flow::Continue;
+                        });
+    }
+    SUBCASE("canceled Consume") {
+        hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::Consume),
+                        [](AppPacket&) { return plugin::Flow::Drop; });
+    }
+    SUBCASE("an unrelated item changed") {
+        REQUIRE(inventory.put(other, water));
+        eat = true;
+    }
+    conn.receive_zone_packet_for_test(encode(ItemVerifyReply{slot, 0, 0}));
+    CHECK(conn.spell_state().pending == 0);
+    REQUIRE(conn.use_item(ItemSlot::possessions(13)));
+    conn.receive_zone_packet_for_test(encode(ItemVerifyReply{slot, 0, 0})); // a late duplicate
+    CHECK(conn.spell_state().pending == 1);
+    conn.receive_zone_packet_for_test(encode(ItemVerifyReply{ItemSlot::possessions(13), -1, 0}));
+    CHECK(conn.spell_state().pending == 0);
+    conn.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) == 1; }));
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::Consume) == (eat ? 1 : 0));
+    CHECK(conn.spell_state().hunger == (eat ? 6000 : 5999));
+    CHECK(conn.spell_state().thirst == 5999);
+    REQUIRE(inventory.at(slot));
+    const auto expected = inventory.at(slot)->id == water.id ? 7u : (eat ? 4u : 5u);
+    CHECK(inventory.at(slot)->stack_count == expected);
 }

@@ -5,13 +5,21 @@
 
 #include <cstring>
 #include <format>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include <imgui.h>
+
+#include "app/lua_ui.h"
+#include "core/byte_io.h"
 #include "game/barter.h"
 #include "game/inventory.h"
+#include "mock_server/harness.h"
 #include "net/market_packets.h"
 #include "net/opcodes.h"
+#include "net/social_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -446,6 +454,8 @@ TEST_CASE("barter windows: the buttons, the free line, the merchant's lines and 
     game::barter_merchant_update(m, gone);
     REQUIRE(m.lines.size() == 1);
     CHECK(m.lines[0].slot == 3);
+    game::barter_merchant_update(m, gone);
+    CHECK(m.lines.size() == 1);
 
     game::BarterSearchState q;
     q.buyers[7001] = {346, 7001, 42, "Zed"};
@@ -461,6 +471,8 @@ TEST_CASE("barter windows: the buttons, the free line, the merchant's lines and 
     q.lines.push_back(sold);
     game::barter_search_sold(q, sold, 4);
     CHECK(q.lines[0].quantity == 16);
+    game::barter_search_sold(q, sold, 17);
+    CHECK(q.lines[0].quantity == 0);
     CHECK(game::is_barter_zone(346));
     CHECK(game::is_barter_zone(151));
     CHECK(!game::is_barter_zone(202));
@@ -548,4 +560,143 @@ TEST_CASE("barter: a buy-lines text length near 2^32 is refused") {
     // The length check is written as n <= size - pos so that it cannot wrap where size_t is 32 bits.
     CHECK(!decode_buy_lines_text(packet(Op::Barter, Buf().u32(kBuyerLinesText).u32(0xFFFFFFFCu).u8('a').b)));
     CHECK(!decode_buy_lines_text(packet(Op::Barter, Buf().u32(kBuyerLinesText).u32(0xFFFFFFFFu).b)));
+}
+
+TEST_CASE("barter: quantity replies sell only the original offer and canceled requests can retry") {
+    using namespace hailstone::test;
+    bool search = false;
+    SUBCASE("at buyer") {}
+    SUBCASE("search results") { search = true; }
+
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().DisplaySize = ImVec2(1280, 720);
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto profile = *c.profile();
+    profile.expansions |= 0x40000;
+    c.set_profile_for_test(profile);
+    auto buyer = *c.world().player();
+    buyer.id = 77;
+    buyer.buyer = true;
+    buyer.name = "Buyer";
+    c.world_for_test().spawns[77] = buyer;
+    app::UiHost host;
+    host.conn = &c;
+    host.in_game = host.ui_ready = true;
+    host.game = &rig.game;
+    app::UiApi api(host);
+
+    BuyLine line;
+    line.slot = 2;
+    line.enabled = line.toggle = true;
+    line.item_id = 1002;
+    line.item_name = "Rations";
+    line.quantity = 5;
+    line.cost = 900;
+    line.trade_items.push_back({300, 1, 500, "Bread"});
+    line.buyer_id = 701;
+    line.buyer_spawn_id = 77;
+    line.buyer_name = buyer.name;
+    line.zone = c.zone_id();
+    const auto deliver = [&] {
+        if (search) {
+            c.barter_search("Rations");
+            c.receive_zone_packet_for_test(encode_barter_search_results({"Rations", c.barter_search_state().transaction_id, {line}}));
+        } else {
+            if (!c.barter_merchant().buyer_id) {
+                REQUIRE(c.open_buyer(77));
+                ByteWriter w;
+                w.le(kBuyerInspectBegin);
+                w.le<std::uint32_t>(77);
+                w.le<std::uint32_t>(1);
+                c.receive_zone_packet_for_test(AppPacket(to_wire(Op::Barter), w.data()));
+            }
+            c.receive_zone_packet_for_test(encode_buy_line(kBuyerSendBuyLine, line));
+        }
+    };
+    const auto prompt = [&] {
+        const char* window = search ? "BarterSearchWnd" : "BarterMerchantWnd";
+        api.begin_frame();
+        REQUIRE(api.list_rows(window, "BuyLineList").size() == 1);
+        REQUIRE(api.click_list(window, "BuyLineList", 0, search ? 5 : 1));
+        if (!search) REQUIRE(api.click_child(window, "SellButton"));
+        REQUIRE(host.quantity);
+    };
+    const auto pending = [&] { return search ? c.barter_search_state().pending : c.barter_merchant().pending; };
+    deliver();
+    prompt();
+    const auto changed = [&](auto update) {
+        const auto stale = host.quantity->done;
+        const auto saved = line;
+        update();
+        deliver();
+        api.begin_frame();
+        CHECK_FALSE(api.shown("QuantityWnd"));
+        stale(2);
+        CHECK(pending() == 0);
+        line = saved;
+        deliver();
+        prompt();
+    };
+    changed([&] { line.cost = 10; });
+    changed([&] { line.quantity = 1; });
+    changed([&] { line.trade_items[0].item_id = 301; });
+    changed([&] {
+        if (search) {
+            line.buyer_spawn_id = 78;
+            line.buyer_id = 702;
+            line.buyer_name = "Another";
+        } else {
+            c.close_buyer();
+        }
+    });
+
+    int attempts = 0;
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::Zone, plugin::Direction::Out, to_wire(Op::BuyerItems),
+                    [&](AppPacket& p) {
+                        if (barter_action(p) != kBuyerSellItem) return plugin::Flow::Continue;
+                        if (++attempts == 1) return plugin::Flow::Drop;
+                        if (attempts == 2) {
+                            line.cost = 10;
+                            deliver();
+                        }
+                        return plugin::Flow::Continue;
+                    });
+    const auto accept = [&] {
+        REQUIRE(api.set_child_text("QuantityWnd", "QTYW_SliderInput", "2"));
+        REQUIRE(api.click_child("QuantityWnd", "QTYW_Accept_Button"));
+    };
+    accept();
+    CHECK(pending() == 0);
+    prompt();
+    accept();
+    CHECK(pending() == 0);
+    line.cost = 900;
+    deliver();
+    prompt();
+    accept();
+    CHECK(attempts == 3);
+    CHECK(pending() == 1);
+
+    c.send_zone_packet(encode_random_request(1, 2));
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::RandomReq) == 1; }));
+    int sales = 0;
+    for (const auto& p : rig.server.zone_log) {
+        if (from_wire(p.opcode) != Op::BuyerItems || barter_action(p) != kBuyerSellItem) continue;
+        ++sales;
+        const auto sale = decode_buyer_sale(p);
+        REQUIRE(sale);
+        CHECK(sale->method == (search ? kBarterInBazaar : kBarterAtBuyer));
+        CHECK(sale->buyer_spawn_id == 77);
+        CHECK(sale->line.slot == 2);
+        CHECK(sale->line.cost == 900);
+        CHECK(sale->line.trade_items == line.trade_items);
+        CHECK(sale->quantity == 2);
+    }
+    CHECK(sales == 1);
 }

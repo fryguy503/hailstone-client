@@ -24,7 +24,7 @@ namespace hailstone::assets { struct Sky; }
 
 namespace hailstone::render {
 
-class CloudRenderer;
+struct SkyResources;
 
 // The sky state for one frame, from the game clock (see SkyClock in game/).
 struct SkyFrame {
@@ -68,8 +68,10 @@ public:
 
     // With `game`, the zone's procedural-sky cloud patches are drawn over the
     // classic layers (assets::load_zone_clouds, game::CloudLayer).
+    // Optional single cache per device. Only pipelines and procedural clouds travel between zones.
+    using Cache = std::shared_ptr<SkyResources>;
     SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::filesystem::path& shader_dir,
-                const GameDir* game = nullptr, std::string_view zone = {});
+                const GameDir* game = nullptr, std::string_view zone = {}, Cache* cache = nullptr);
     ~SkyRenderer();
     SkyRenderer(const SkyRenderer&) = delete;
     SkyRenderer& operator=(const SkyRenderer&) = delete;
@@ -92,6 +94,7 @@ public:
     void draw(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view, const SkyFrame& sky);
 
 private:
+    explicit SkyRenderer(VkContext& vk) : vk_(vk) {}
     enum class Kind : std::uint8_t { Dome, Bodies, Clouds };
     struct Draw {
         Kind kind = Kind::Dome;
@@ -117,8 +120,7 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> sets_{};
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkPipeline pipelines_[4]{}; // opaque, alpha blended, additive; the atmosphere (a full-screen triangle)
+    Cache resources_;
 
     struct Clouds {
         game::CloudLayer layer;
@@ -133,7 +135,6 @@ private:
     // The volumetric clouds, made the first time they are prepared; the atmosphere reads a clear 1x1 image without
     // them (shaders/atmosphere.frag binding 2).
     std::filesystem::path shader_dir_;
-    std::unique_ptr<CloudRenderer> volumetric_;
     bool volumetric_ready_ = false;
     bool volumetric_failed_ = false;
     Texture clear_clouds_;

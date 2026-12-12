@@ -16,6 +16,7 @@
 #include "assets/spell_effects.h"
 #include "assets/zone.h"
 #include "core/asset_folder.h"
+#include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "core/log.h"
@@ -353,7 +354,8 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                 std::error_code ec;
                 std::filesystem::create_directories(path->parent_path(), ec);
             }
-            vk.request_screenshot(*path, static_cast<std::uint32_t>(std::max(0, opts.record_width)));
+            vk.request_screenshot(*path, static_cast<std::uint32_t>(std::max(0, opts.record_width)),
+                                  render::VkContext::ScreenshotMode::Capture);
         }
         if (!opts.screenshot.empty() && opts.frames && frame == opts.frames - 1) {
             vk.screenshot_generated(opts.screenshot_generated);
@@ -545,6 +547,8 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         actor_glows.draw(*f, vp, camera.view(), opts.modern ? render::kParticleGlow : 1.0f);
         if (particle_renderer) particle_renderer->draw(*f, vp, camera.view(), particles, opts.modern ? render::kParticleGlow : 1.0f);
         vk.end_frame(*f);
+        // The offline recorder can produce frames faster than PNG compression. Bound its queued pixels.
+        if (!opts.record.empty()) core::file_writer().flush();
         if (frame == 1 || (opts.frames && frame == opts.frames - 1))
             log::info("actors: {} instances, {} draws, {} textures, {:.3f} ms CPU", actors.stats().instances,
                       actors.stats().draws, actors.stats().textures, actors.stats().cpu_ms);

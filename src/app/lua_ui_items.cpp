@@ -17,6 +17,7 @@
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
 #include "core/log.h"
+#include "core/sha256.h"
 #include "game/augments.h"
 #include "game/bank.h"
 #include "game/hot_button_menu.h"
@@ -811,6 +812,43 @@ const net::MerchantSession* open_merchant(UiHost& host) {
     return host.conn && host.conn->merchant() && host.conn->merchant()->open ? &*host.conn->merchant() : nullptr;
 }
 
+// Hailstone: an inventory slot or a stock row can be reused without closing the merchant.
+// Check cheap fields while the picker is visible. Compare the full item, including any children,
+// only at the two clicks, so a same-serial refresh cannot substitute a different item tree.
+Sha256Digest merchant_item_snapshot(const net::Item& item) {
+    ByteWriter writer;
+    net::write_item(writer, item);
+    return sha256(writer.data());
+}
+
+void merchant_item_quantity(UiHost& host, const game::QuantityOpen& q, const net::Item& item,
+                            std::optional<std::uint32_t> stock, std::function<void(std::int32_t)> done) {
+    const auto* merchant = open_merchant(host);
+    if (!merchant) return;
+    auto selected = [&host, conn = host.conn, session = merchant->serial, rate = merchant->rate,
+                     stock, where = item.slot]() -> const net::Item* {
+        const auto* m = open_merchant(host);
+        if (host.conn != conn || !m || m->serial != session || m->rate != rate) return nullptr;
+        if (stock) {
+            if (m->considered != stock) return nullptr;
+            auto it = m->items.find(*stock);
+            return it == m->items.end() ? nullptr : &it->second;
+        }
+        return m->selected && m->selected->same(where) ? conn->inventory().at(where) : nullptr;
+    };
+    auto current = [selected, id = item.id, instance = item.instance_id, serial = item.serial, price = item.price,
+                    count = item.stack_count, available = item.merchant_slot] {
+        const auto* now = selected();
+        return now && now->id == id && now->instance_id == instance && now->serial == serial &&
+               now->price == price && now->stack_count == count && now->merchant_slot == available;
+    };
+    auto accept = [selected, original = merchant_item_snapshot(item), done = std::move(done)](std::int32_t n) {
+        const auto* now = selected();
+        if (now && merchant_item_snapshot(*now) == original) done(n);
+    };
+    open_quantity(host, q, std::move(accept), std::move(current));
+}
+
 } // namespace
 
 std::vector<std::uint32_t> merchant_list_slots(UiHost& host) {
@@ -844,9 +882,9 @@ bool merchant_buy_button(UiHost& host) {
     }
     at_merchant_button(host, q);
     const std::uint32_t slot = *m->considered;
-    open_quantity(host, q, [&host, slot](std::int32_t n) {
+    merchant_item_quantity(host, q, it, slot, [&host, slot](std::int32_t n) {
         if (host.conn && n > 0) host.conn->merchant_buy(slot, static_cast<std::uint32_t>(n));
-    }, merchant_quantity_owner(host));
+    });
     return true;
 }
 
@@ -860,9 +898,9 @@ bool merchant_sell_button(UiHost& host) {
     q.max = lim.max, q.start = lim.start;
     at_merchant_button(host, q);
     const net::ItemSlot where = *m->selected;
-    open_quantity(host, q, [&host, where](std::int32_t n) {
+    merchant_item_quantity(host, q, *it, std::nullopt, [&host, where](std::int32_t n) {
         if (host.conn && n > 0) host.conn->merchant_sell(where, static_cast<std::uint32_t>(n));
-    }, merchant_quantity_owner(host));
+    });
     return true;
 }
 
@@ -1018,7 +1056,7 @@ public:
                         game::QuantityOpen q;
                         q.max = q.start = static_cast<std::int32_t>(it->stack_count);
                         at_merchant_button(host, q);
-                        open_quantity(host, q, send, merchant_quantity_owner(host));
+                        merchant_item_quantity(host, q, *it, std::nullopt, std::move(send));
                     } else {
                         send(1);
                     }

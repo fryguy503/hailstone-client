@@ -64,8 +64,29 @@ struct PointShadowTexel {
 };
 PointShadowTexel point_shadow_face(const glm::vec3& d);
 
-// Whether a box can show on face `face` of a light at `light`: some of it lies on the face's side of the light.
+// Faces whose padded projection can contain a point in the box. Bit n is set for face n.
+std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& box_min, const glm::vec3& box_max);
 bool box_reaches_face(const glm::vec3& light, std::uint32_t face, const glm::vec3& box_min, const glm::vec3& box_max);
+
+// Faces reached by a caster's enclosing box, including the overlap at the edges of the cube.
+std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& center, float radius);
+
+// draw_point_shadows visits all six faces of a light in order. Build the lists on face zero and retain
+// their storage for the next light. Each caster needs just one range test, even where the faces overlap.
+class PointCasterLists {
+public:
+    void clear() {
+        for (auto& list : lists_) list.clear();
+    }
+    void add(std::size_t index, std::uint32_t faces) {
+        for (std::uint32_t face = 0; face < kPointShadowFaces; ++face)
+            if (faces & (1u << face)) lists_[face].push_back(index);
+    }
+    std::span<const std::size_t> operator[](std::uint32_t face) const { return lists_[face]; }
+
+private:
+    std::array<std::vector<std::size_t>, kPointShadowFaces> lists_;
+};
 
 // How many of `slots` (display.light_shadows) go to the lights that move: one for the light the player carries from
 // 3 slots up, and one for the spells' brightest light from 5, two from 7 (so the default 8 keeps 5 for the zone).
@@ -77,12 +98,23 @@ struct DynamicShadowSlots {
     std::uint32_t spells = 0;
 };
 DynamicShadowSlots dynamic_shadow_slots(std::uint32_t slots);
+inline std::uint32_t point_shadow_cubes(std::uint32_t slots) {
+    const auto moving = dynamic_shadow_slots(slots);
+    return 2 * slots - moving.carried - moving.spells;
+}
 
 // The lights that move this frame, exactly as the scene's light list was given them (the shaders match by position).
 struct DynamicShadowLights {
     std::optional<game::LightSource> carried; // the player's torch or lightstone
     std::uint32_t carrier = 0;                // its spawn, left out of its cube (its body surrounds the light); 0 none
     std::vector<game::LightSource> spells;    // the glowing spell effects' (game::particle_lights)
+};
+
+// The light spheres that can actually take casters this frame, known before the actors' GPU poses are built.
+struct PointShadowReach {
+    std::array<glm::vec4, kMaxPointShadows> spheres{};
+    std::size_t count = 0;
+    bool reaches(const glm::vec3& center, float radius) const;
 };
 
 // The slots of the point shadow map from frame to frame.
@@ -122,6 +154,7 @@ public:
     std::vector<std::uint32_t> update(std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt);
     void mark_built(std::uint32_t slot) { slots_[slot].built = true; }
     void set_live(std::uint32_t slot, bool live) { slots_[slot].live = live; }
+    PointShadowReach caster_reach(std::span<const assets::PointLight> lights) const;
 
     std::span<const Slot> slots() const { return slots_; }
     std::span<const DynamicSlot> dynamic_slots() const { return dynamic_; }
@@ -131,10 +164,10 @@ public:
     std::uint32_t slot_count() const { return static_cast<std::uint32_t>(slots_.size()); }
     std::uint32_t total() const { return total_; }
 
-    // The cube a slot's lookups read: its cache (slot), or its live cube (total() + slot).
-    std::uint32_t cube_of(std::uint32_t slot) const { return slots_[slot].live ? total_ + slot : slot; }
-    // A moving light's cube: the live one of the slot after the zone's (their caches go unused).
-    std::uint32_t dynamic_cube(std::uint32_t k) const { return total_ + slot_count() + k; }
+    // The cube a slot's lookups read: its cache (slot), or its live cube (slot_count() + slot).
+    std::uint32_t cube_of(std::uint32_t slot) const { return slots_[slot].live ? slot_count() + slot : slot; }
+    // Moving lights only have live cubes, following the stationary lights' live cubes.
+    std::uint32_t dynamic_cube(std::uint32_t k) const { return 2 * slot_count() + k; }
 
     // Fills SceneLighting's point shadow fields (`size` texels per face side) from the built slots and the used
     // moving ones, fading each out over the last quarter of kPointShadowRange from `camera`; a zone light's entry
@@ -143,6 +176,7 @@ public:
                std::uint32_t size) const;
 
 private:
+    std::vector<float> keys_; // immutable zone lights, dropped at reset
     std::vector<Slot> slots_;
     std::vector<DynamicSlot> dynamic_; // DynamicShadowSlots::carried first, then the spells'
     std::uint32_t carried_slots_ = 0;

@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
+#include "render/scene_shader.h"
 
 namespace hailstone::render {
 
@@ -115,7 +116,8 @@ void apply_storm(Daylight& d, float storm) {
     d.baked *= 1.0f - 0.25f * storm;
 }
 
-WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : WeatherRenderer(vk) {
+    vk_.check_device("WeatherRenderer construction");
     VkDevice d = vk_.device();
     {
         UploadBatch upload(vk_);
@@ -124,6 +126,7 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
         textures_.push_back(upload.texture(white));
         upload.submit();
+        vk_.check_device("WeatherRenderer upload");
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
@@ -190,7 +193,7 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
     vk_check(vkCreatePipelineLayout(d, &li, nullptr, &layout_), "vkCreatePipelineLayout (weather)");
 
     VkShaderModule vs = load_shader(d, shader_dir / "precipitation.vert.spv");
-    VkShaderModule fs = load_shader(d, shader_dir / "precipitation.frag.spv");
+    VkShaderModule fs = load_shader(d, scene_shader(vk_, shader_dir, "precipitation.frag.spv"));
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
@@ -250,11 +253,13 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     info.layout = layout_;
-    vk_check(vkCreateGraphicsPipelines(d, vk_.pipeline_cache(), 1, &info, nullptr, &pipeline_),
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline_, "weather"),
              "vkCreateGraphicsPipelines (weather)");
     vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
 }
+
+WeatherRenderer::WeatherRenderer(VkContext& vk) : vk_(vk) {}
 
 WeatherRenderer::~WeatherRenderer() {
     VkDevice d = vk_.device();
@@ -281,6 +286,7 @@ void WeatherRenderer::load_textures(const GameDir& game, const game::Precipitati
     }
     if (wanted.empty()) return;
     vk_.wait_idle(); // the descriptor set is rewritten
+    if (vk_.device_lost()) return;
     UploadBatch upload(vk_);
     for (const auto& name : wanted) {
         std::uint32_t slot = 0;
@@ -296,6 +302,7 @@ void WeatherRenderer::load_textures(const GameDir& game, const game::Precipitati
         slots_.emplace(name, slot);
     }
     upload.submit();
+    if (vk_.device_lost()) return;
     std::vector<VkDescriptorImageInfo> infos;
     for (const auto& t : textures_) infos.push_back({sampler_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -377,7 +384,8 @@ void WeatherRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, c
         count += n;
     }
     if (count == 0) return;
-    vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuDrop) * count);
+    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuDrop) * count),
+             "flush weather instances");
     PushConstants pc{view_proj, glm::vec4(camera, pixel * style.min_pixels), glm::vec4(forward, light),
                      glm::vec4(pixel, style.flake_pixels, style.dot_below, 0.0f)};
     VkDeviceSize offset = 0;

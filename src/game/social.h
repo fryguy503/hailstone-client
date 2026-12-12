@@ -200,6 +200,8 @@ struct GuildState {
     // OP_GuildUpdate actions 0 and 1 (the guild's web page and chat channel) and 4 (a rank's name, 0x7d9520).
     std::string url, channel;
     std::array<std::string, 9> rank_names;
+    // Changes to the displayed roster, including presence, notes, alt flags and rank names.
+    std::uint64_t roster_revision = 0;
 
     bool in_guild() const { return guild_id != 0xffffffff && guild_id != 0; }
     std::string name_of(std::uint32_t id) const;

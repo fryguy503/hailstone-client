@@ -76,7 +76,7 @@ Each function below names the capability it needs. docs/plugins.md "Capabilities
 | 0x100 | `packets` | `on_packet`, `send_packet`, `OnPacket` |
 | 0x200 | `extend` | hooks, `set_flag`, `set_*` server knowledge |
 | 0x400 | `login` | running before the zone-in |
-| 0x800 | `net` | `tcp_*`, `ws_*` |
+| 0x800 | `net` | `tcp_*`, `ws_*`, `server_message`, `on_server_message` |
 | 0x1000 | `web` | `mq.web`, `hs.Web*`, `web_*`, `/url`, `/www` |
 
 The C names are `HAILSTONE_CAP_READ` ... `HAILSTONE_CAP_WEB`. A script asks for the bits it needs in its add-on
@@ -904,8 +904,10 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `chat(text [, color])` | | a chat line in one of the game's chat colours (15 yellow, 2 green, 6 grey, ...) |
 | `on_packet(stream, direction, opcode, fn)` | `packets` | `fn(opcode, data)` for each matching packet; `stream` is `'world'` or `'zone'`, `direction` `'in'` or `'out'`, and opcode 0 matches every packet. Return `true` to drop the packet, or a string to replace its data. Use `string.pack` / `string.unpack` for the layout |
 | `send_packet(stream, opcode, data)` | `packets` | sends a packet to the server |
+| `server_message(addon, payload)` | `net` | sends `payload` (at most 8192 bytes, any bytes) to the zone's server add-on named `addon` (OP_HailstoneAddonMessage, docs/protocol/rof2-packets.md "Hailstone add-on messages"); true when it went out. A stock EQEmu zone drops it |
+| `on_server_message(addon, fn)` | `net` | `fn(payload, addon)` for each message the zone's add-on `addon` sends this client; it counts as a packet hook and lasts until the script ends |
 | `ui_function(name, fn)` | `ui` | a function the script's windows call as `hs.Plugin("<script>").<name>(...)`. Not from a Lua social, nor `option` or `menu` |
-| `option{name, label, min, max, get, set}` | `ui` | an option in the Options window's Plugins section; `max = 1` makes a switch, otherwise a slider |
+| `option{name, label, section, min, max, get, set}` | `ui` | an option in **Options > Addons**. Optional `section` groups options within the add-on. Omit it or use an empty string for General. A 0–1 range makes a switch. |
 | `menu(label, command)` | `ui` | an entry in the EQ menu's Plugins submenu that runs `command` |
 
 ### Server extensions (`extend`)
@@ -1454,12 +1456,16 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | Function | Args → returns | What | Cap |
 |---|---|---|---|
 | AllItems | () → {{item, place, where, slot, sub, bag, kept, stale}} | Everything worn, carried, banked and shared. item has extra fields (value, noTrade, temporary, attuned, reqLevel, recLevel, equipSlots, tradeskill, augment, usable, tribute, noDestroy, stats). stale: a banked row from the bank as last seen (hs.BankSeen), not in reach | — |
-| ItemsRevision | () → inv, keep | Change counters | — |
+| ItemsRevision | () → inv, keep, sell | Change counters (sell since UI API 1.23) | — |
 | BankSeen | () → live, age | live: the bank's rows are the bank as the server has it now; else they are the copy as last seen at a bank, age seconds ago (nil: never seen) | — |
 | CanPlace | (place) → bool | Whether the cursor item fits an empty carried, bank or shared bank slot now. Uses `AllItems` place strings (including empty slots). Banked slots require an open bank | — |
 | ItemKept | (id) → bool | Item is marked Keep | — |
 | SetItemKept | (id, name, on) → — | Mark or unmark every copy as Keep | actions |
 | SetItemsKept | ({{id, name}…}, on) → — | SetItemKept for many items at once, with one write (up to 4096) | actions |
+| ItemSellMarked | (id) → bool | Item is marked Sell (UI API 1.23) | — |
+| SellMarkedItems | () → {id…} | Every item id marked Sell, in id order | — |
+| SetItemSellMarked | (id, name, on) → stored | Mark or unmark every copy as Sell; a kept item is not marked. stored: kept for the character (false before one is in the world) | actions |
+| SetItemsSellMarked | ({{id, name}…}, on) → stored | SetItemSellMarked for many items at once, with one write (up to 4096; name optional) | actions |
 | ItemStats | () → {{key, label}} (array pairs) | Stats the window filters and sorts by | — |
 | BulkItems | (mode, {place…} [, dry]) → count, err\|nil [, asked] | Bulk "sell", "destroy", "tribute" or "withdraw" (bank to your packs, never equipped) of the chosen items; Keep-marked items are refused. A destroy asks the client's confirmation first (count, nil, true) unless Fast Item Destroy is on, in a window of the client's own that no script can answer | actions |
 | TakeItemSearch | () → text\|nil | /finditem's search, once | — |
@@ -1549,6 +1555,7 @@ achievement and reward-selection APIs.
 | ChatTakeFocus | (slot [, typed]) → text, replace \| nil | Text for the input when a chat key fires (Link All too). Nil to plugin code | — |
 | ChatHistory | (slot, older) → text\|nil | Step through lines sent before. Nil to plugin code | — |
 | ChatCycleReply | (text, back) → text\|nil | Tab / Shift+Tab reply cycling | — |
+| ChatReplyNames | () → {names} | The players to reply to, newest first (the Reply to... menu's); the reply index stays | — |
 | ChatPage | (slot) → -1\|1\|nil | PageUp / PageDown for this window, once. Nil to plugin code | — |
 | ChatLink | (slot, message, data) → — | A link clicked in the output (27 item, 1001 name, 1002 achievement). An item link's data in ChatText's STML is `x` and the tag as hex, so the sender's text cannot add markup; a raw tag is taken too | commands |
 | ChatActivate | (slot) → — | Make it the active window | commands |
@@ -1711,7 +1718,7 @@ AddonPolicy and AddonPolicyAction are refused to plugin code (nil / false).
 | Function | Args → returns | What | Cap |
 |---|---|---|---|
 | Plugin | (name) → p\|nil | Plugin object: p.name, p.owner, p.f() calls, p.call('f') | self |
-| PluginOptions | () → {{plugin, owner, name, label, min, max, value}} | Plugin options | self |
+| PluginOptions | () → {{plugin, owner, name, label, min, max, value, section}} | Add-on options. `section` is always a string and is empty when omitted. | self |
 | SetPluginOption | (plugin, name, value) → — | Set a plugin option | self |
 | PluginMenu | () → {{plugin, owner, label, command}} | Plugin menu entries (a plugin's own alone) | self |
 | PluginMenuClick | (i) → — | Run entry i of PluginMenu's list as its owner | self |
@@ -1879,7 +1886,8 @@ or -1 and say so in the chat window. Only call these on the client's thread, fro
 | `add_ui_function(name, fn, user)`, `remove_ui_function` | `ui` | a function the plugin's windows call as `hs.Plugin("<name>").<name>(...)` |
 | `arg_count`, `arg(i, out)`, `arg_field(i, key, out)` | | a UI function's arguments |
 | `out_value`, `out_begin_array`, `out_begin_table`, `out_key`, `out_end` | | a UI function's result |
-| `add_option(name, label, min, max, get, set, user)` | `ui` | an option in the Options window |
+| `add_option(name, label, min, max, get, set, user)` | `ui` | an option under General for the add-on in **Options > Addons** |
+| `add_option_in_section(section, name, label, min, max, get, set, user)` | `ui` | an option in an add-on's authored section. Omit the section with `NULL` or use an empty string for General. Appended to ABI 4. Check `HAILSTONE_HOST_HAS` first. |
 | `add_menu(label, command)` | `ui` | an entry in the EQ menu's Plugins submenu |
 | `tcp_open(address, port)`, `tcp_state`, `tcp_send`, `tcp_recv`, `tcp_error`, `tcp_close` | `net` | the plugin's own TCP connections (docs/plugins.md "Connections (ABI 2)") |
 | `ws_open(url)`, `ws_state`, `ws_send`, `ws_recv`, `ws_error`, `ws_close` | `net` | the plugin's own WebSocket connections, `ws://` and `wss://`, binary messages (docs/plugins.md "WebSocket connections"; on Windows through WinHTTP, not yet run on Windows itself). Added later in ABI 4: test `HAILSTONE_HOST_HAS(host, ws_open)` first |

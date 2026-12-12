@@ -1,13 +1,17 @@
 -- Potion Belt (gamepad pack): the belt the HUD shows (hudextras.lua; the HUD takes no focus), as a window the pad
 -- drives, opened from the main menu's Potion Belt tile. The five belt slots on top: A uses the slot's item, or with an
 -- item held puts that item on the slot (the game then puts it away); Y holds the right button on it (the game's
--- hold: its details). Your bags under them: A picks an item up (the game's slot logic), X puts the held item away.
+-- hold: its details); LB puts the slot's item on a hot button or a cross hotbar slot (the slot picker): an item hot
+-- button for the first one you carry, as the inventory's LB makes (the stock belt's own hot button, its left button
+-- held, is not built in either pack). Your bags under them: A picks an item up (the game's slot logic), X puts the
+-- held item away.
 -- Every slot click is the stock PotionBeltWnd's (hs.ClickChild: "left" stores the cursor's item, "right" uses the
 -- slot, "rightheld" the hold), so the slots you may use and the rules are the game's.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
+local AS = dofile("lib/assign.lua")
 local X = dofile("lib/exchange.lua")
 local C = T.C
 
@@ -21,10 +25,37 @@ for i = 0, 4 do
   NUMBERS[i] = tostring(i + 1)
 end
 local NO_OPTS = {}
-local HINTS_EMPTY = { { "a", "Use" }, { "y", "Details" }, { "x", "Put away" }, { "b", "Close" } }
+local HINTS_EMPTY = { { "a", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "x", "Put away" }, { "b", "Close" } }
 local HINTS_HELD = { { "a", "Put on the belt / put down" }, { "x", "Put away" }, { "b", "Close" } }
 local nav, bags = {}, {}
 local focusFirst = false
+local message, messageAt
+
+-- The first item named `name` you carry: its general slot and its place in a bag (nil for the slot itself), in
+-- slot order. Read only when asked (a press), not each frame.
+local function carried(name)
+  for slot = 23, 32 do
+    local it = API.inventory.Item(slot)
+    if it then
+      if it.name == name then return slot, nil end
+      for i = 0, (it.bagSlots or 0) - 1 do
+        local inner = API.inventory.Item(slot, i)
+        if inner and inner.name == name then return slot, i end
+      end
+    end
+  end
+end
+
+-- The belt slot's item on a hot button (the slot picker): an item hot button made by the game's left button held on
+-- the carried item (inventory.lua's LB).
+local function assign(name)
+  local slot, bag = carried(name)
+  if not slot then
+    message, messageAt = "You carry no " .. name .. ".", ui.GetTime()
+  elseif not AS.start(name, function() return API.inventory.ClickSlot(slot, bag, "leftheld") end, NAME) then
+    message, messageAt = "This item makes no hot button.", ui.GetTime()
+  end
+end
 
 -- The main menu's tile.
 GPSTATE.openPotionBelt = function()
@@ -84,6 +115,7 @@ ui.window(NAME, function()
       if focused then
         focusedName = name
         if W.pressed("y") and name ~= "" then API.windows.ClickChild(PB, id, "rightheld") end
+        if W.pressed("lb") and name ~= "" and not ctx.held then assign(name) end
       end
       if clicked then
         if ctx.held then
@@ -97,7 +129,9 @@ ui.window(NAME, function()
     local ty = by + sz + T.px(12)
     T.font(22)
     local line
-    if focusedName then
+    if message and ui.GetTime() - messageAt < 3 then
+      line = message
+    elseif focusedName then
       if ctx.held then
         line = "A puts " .. (ctx.held.name or "the held item") .. " on this slot"
       elseif focusedName ~= "" then

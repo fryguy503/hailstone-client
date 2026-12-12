@@ -191,7 +191,7 @@ int Plugin(lua_State* L) {
     return 1;
 }
 
-// hs.PluginOptions(): {plugin, owner (its tag: plugin::UiBridge::owner_tag), name, label, min, max, value} each
+// hs.PluginOptions(): {plugin, owner, name, label, section, min, max, value} each
 int PluginOptions(lua_State* L) {
     UiHost& h = host_of(L);
     if (!h.plugin_ui) {
@@ -215,7 +215,7 @@ int PluginOptions(lua_State* L) {
             owner = o.owner();
             value = o.get ? o.get() : 0;
         });
-        lua_createtable(L, 0, 7);
+        lua_createtable(L, 0, 8);
         lua_pushstring(L, o.plugin.c_str());
         lua_setfield(L, -2, "plugin");
         lua_pushstring(L, owner.c_str());
@@ -224,6 +224,8 @@ int PluginOptions(lua_State* L) {
         lua_setfield(L, -2, "name");
         lua_pushstring(L, o.label.c_str());
         lua_setfield(L, -2, "label");
+        lua_pushlstring(L, o.section.data(), o.section.size());
+        lua_setfield(L, -2, "section");
         lua_pushinteger(L, o.min);
         lua_setfield(L, -2, "min");
         lua_pushinteger(L, o.max);

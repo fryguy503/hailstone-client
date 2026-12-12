@@ -124,10 +124,8 @@ void slot_add(Affect* a, std::uint32_t index, std::int32_t v) {
 // behind HitState::rof2_single_slot_cures (the recorded-vector replay).
 void cure_buff_counters(Character* self, HitQueries& q, std::int32_t spa, std::int32_t val,
                         std::uint8_t faded_counter_spas) {
-    // EQEmu sends OP_Buff fade=1 for the cured buff before the cure's OP_Action, in the same network update. The
-    // slot it removed is already gone, so the first matching buff left in the client's list is a different one.
-    // Spending this cure against it would drain a debuff the server did not cure. When a buff of this counter type
-    // faded this update, the server has applied the cure: leave the remaining buffs' counters untouched.
+    // EQEmu can remove the cured buff between the two OP_Actions. The first matching buff left in the
+    // list is then a different one. Spending the cure against it would drain that debuff a second time.
     const int index = counter_spa_index(spa);
     if (index >= 0 && (faded_counter_spas & (1u << index)) != 0) return;
     std::int64_t cure = -static_cast<std::int64_t>(val);
@@ -143,7 +141,7 @@ void cure_buff_counters(Character* self, HitQueries& q, std::int32_t spa, std::i
             if (other->attrib[i] == spa && other->base[i] > 0) matches = true;
         }
         if (!matches) continue;
-        // Counters from zone-in are unknown: leave removal to the server instead of emptying the icon.
+        // A buff list alone carries no counters. Leave removal to the server instead of emptying the icon.
         if (!buff->counters_known) break;
         // The server owns buff removal: EQEmu sends OP_Buff fade=1 before the cure's OP_Action, so by the time the
         // client computes the cure the slot is normally gone already. A local remove here would only fire on a
@@ -747,8 +745,9 @@ std::uint8_t hit_by_spell(HitState& state, const Hit& hit, const Launch* launch,
                 q.stop_current_spell_cast();
                 break;
             }
-            case 379: { // shadow step: the farthest valid point along the heading, up to the distance
+            case 379: { // directional shadow step: each accepted step moves the origin of the next
                 q.record_position_sample(me_spawn(), 9);
+                if (state.shadow_step_limit && spell->base[index] > state.shadow_step_limit) break;
                 Spawn* s = me_spawn();
                 // 0x4403a6: from (x, y, z + 2), to (x, y, z - 200).
                 std::array<std::uint32_t, 3> from{Ops::q(s->y), Ops::q(s->x), 0};

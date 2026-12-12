@@ -122,13 +122,13 @@ TEST_CASE("shared memory options: a clear with no cache folder succeeds and does
     CHECK_FALSE(c.get("assets.shared_memory_clear"));
 }
 
-TEST_CASE("shared memory options: both UI packs' Options windows have the Advanced tab's rows") {
+TEST_CASE("shared memory options: both UI packs' Options windows have the shared cache rows") {
     for (const char* pack : {"modern", "gamepad"}) {
         std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);
         REQUIRE(in);
         const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
         INFO(pack);
-        CHECK(text.find("\"Advanced\"") != std::string::npos);
+        CHECK(text.find(std::string_view(pack) == "modern" ? "\"Files & Cache\"" : "\"Advanced\"") != std::string::npos);
         for (const char* name : {"\"shared_memory\"", "\"shared_memory_cache_mb\"", "\"shared_memory_clear\"",
                                  "\"shared_memory_disk_mb\""}) {
             CAPTURE(name);

@@ -24,12 +24,20 @@
 //                                   then count, nil, true (asked), and the job starts on its Yes if the same items are
 //                                   still in the same places
 //   text = hs.TakeItemSearch()   -- /finditem's search, once (nil when there is none)
-//   inv, keep = hs.ItemsRevision()  -- change counters: the inventory's and the Keep marks' (a window's cache)
+//   inv, keep, sell = hs.ItemsRevision() -- change counters: the inventory's, the Keep marks' and the Sell marks'
+//                                   (a window's cache; sell since UI API 1.23)
 //   live, age = hs.BankSeen()    -- live: the bank's rows are the bank as the server has it now; else they are the copy
 //                                   as last seen at a bank, age seconds ago (nil: never seen)
 //   on = hs.ItemKept(id)
 //   hs.SetItemKept(id, name, on)    -- marks or unmarks every copy of the item (kept per character)
 //   hs.SetItemsKept({{id=..., name=...}, ...}, on) -- one validated batch and one persistence/revision update
+// The Sell marks (net/sell_items.h; UI API 1.23), kept by the client per character so both packs share them; an
+// item is marked Keep or Sell, not both (marking Keep takes Sell off; a kept item is not marked Sell):
+//   on = hs.ItemSellMarked(id)
+//   ids = hs.SellMarkedItems()      -- { id, ... } in id order
+//   stored = hs.SetItemSellMarked(id, name, on)  -- stored: kept for the character (false before one is in the
+//                                                   world: they last this session only)
+//   stored = hs.SetItemsSellMarked({{id=..., name=...}, ...}, on) -- one validated batch, one write (name optional)
 // The bank's and shared bank's items: EQEmu's Inventory:LazyLoadBank rule (on by default) leaves them out of the
 // zone-in inventory and sends them only near a banker, so until then the rows are the bank as last seen
 // (game/bank_snapshot.h), marked stale. Acting on banked items needs the bank open (hs.BankSlotClick); the stale copy
@@ -238,7 +246,8 @@ int ItemsRevision(lua_State* L) {
     // (the bank's view counts too: the copy as last seen is listed in the bank's place until the bank is known)
     lua_pushinteger(L, h.conn ? static_cast<lua_Integer>(h.conn->inventory().revision() + h.conn->bank_view_revision()) : 0);
     lua_pushinteger(L, h.conn ? static_cast<lua_Integer>(h.conn->kept_items_revision()) : 0);
-    return 2;
+    lua_pushinteger(L, h.conn ? static_cast<lua_Integer>(h.conn->sell_items_revision()) : 0);
+    return 3;
 }
 
 // live, age = hs.BankSeen(): live, the bank's rows are the bank as the server has it now; else they are the copy as
@@ -454,15 +463,15 @@ int SetItemKept(lua_State* L) {
     return 0;
 }
 
-int SetItemsKept(lua_State* L) {
-    auto& h = host(L);
-    ui::lua::unview(L, 1);
-    luaL_checktype(L, 1, LUA_TTABLE);
-    const std::size_t count = lua_rawlen(L, 1);
-    if (count > 4096) return luaL_argerror(L, 1, "too many items");
-    // Validate before constructing owned C++ values: a Lua argument error must not strand partial marks.
+// The list argument of hs.SetItemsKept and hs.SetItemsSellMarked ({{id=..., name=...}, ...} at `arg`), validated
+// whole before anything is marked: a Lua argument error must not strand partial marks.
+std::vector<std::pair<std::uint32_t, std::string>>& read_item_list(lua_State* L, int arg) {
+    ui::lua::unview(L, arg);
+    luaL_checktype(L, arg, LUA_TTABLE);
+    const std::size_t count = lua_rawlen(L, arg);
+    if (count > 4096) luaL_argerror(L, arg, "too many items");
     for (std::size_t i = 1; i <= count; ++i) {
-        lua_rawgeti(L, 1, static_cast<lua_Integer>(i));
+        lua_rawgeti(L, arg, static_cast<lua_Integer>(i));
         ui::lua::unview(L, -1);
         luaL_checktype(L, -1, LUA_TTABLE);
         lua_pushliteral(L, "id");
@@ -470,7 +479,7 @@ int SetItemsKept(lua_State* L) {
         const lua_Integer id = luaL_checkinteger(L, -1);
         lua_pop(L, 1);
         if (id < 1 || static_cast<std::uint64_t>(id) > 0xffffffffu)
-            return luaL_argerror(L, 1, "an item id is out of range");
+            luaL_argerror(L, arg, "an item id is out of range");
         lua_pushliteral(L, "name");
         lua_rawget(L, -2);
         luaL_optstring(L, -1, "");
@@ -481,7 +490,7 @@ int SetItemsKept(lua_State* L) {
     auto& items = plugin::lua_keep<std::vector<std::pair<std::uint32_t, std::string>>>(L);
     plugin::cxx_guard(L, [&] { items.reserve(count); });
     for (std::size_t i = 1; i <= count; ++i) {
-        lua_rawgeti(L, 1, static_cast<lua_Integer>(i));
+        lua_rawgeti(L, arg, static_cast<lua_Integer>(i));
         ui::lua::unview(L, -1);
         lua_pushliteral(L, "id");
         lua_rawget(L, -2);
@@ -493,9 +502,65 @@ int SetItemsKept(lua_State* L) {
         plugin::cxx_guard(L, [&] { items.emplace_back(id, name ? name : ""); });
         lua_pop(L, 2);
     }
+    return items;
+}
+
+int SetItemsKept(lua_State* L) {
+    auto& h = host(L);
+    auto& items = read_item_list(L, 1);
     const bool keep = lua_toboolean(L, 2) != 0;
     if (h.conn) plugin::cxx_guard(L, [&] { h.conn->set_items_kept(items, keep); });
     return 0;
+}
+
+// on = hs.ItemSellMarked(id): the item is marked Sell
+int ItemSellMarked(lua_State* L) {
+    auto& h = host(L);
+    auto id = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
+    lua_pushboolean(L, h.conn && h.conn->sell_items().marked(id));
+    return 1;
+}
+
+// ids = hs.SellMarkedItems(): every item id marked Sell, in id order
+int SellMarkedItems(lua_State* L) {
+    auto& h = host(L);
+    const auto* items = h.conn ? &h.conn->sell_items().items() : nullptr;
+    lua_createtable(L, items ? static_cast<int>(items->size()) : 0, 0);
+    if (!items) return 1;
+    lua_Integer n = 0;
+    for (const auto& entry : *items) {
+        lua_pushinteger(L, static_cast<lua_Integer>(entry.first));
+        lua_rawseti(L, -2, ++n);
+    }
+    return 1;
+}
+
+// stored = hs.SetItemSellMarked(id, name, on): marks or unmarks every copy (a kept item is not marked); stored: kept
+// for the character, false before one is in the world
+int SetItemSellMarked(lua_State* L) {
+    auto& h = host(L);
+    const lua_Integer id = luaL_checkinteger(L, 1);
+    const char* name = luaL_optstring(L, 2, "");
+    const bool on = lua_toboolean(L, 3) != 0;
+    if (id < 1 || static_cast<std::uint64_t>(id) > 0xffffffffu) return luaL_argerror(L, 1, "item id out of range");
+    bool stored = false;
+    if (h.conn)
+        plugin::cxx_guard(L, [&] {
+            stored = h.conn->set_items_sell_marked({{static_cast<std::uint32_t>(id), std::string(name)}}, on);
+        });
+    lua_pushboolean(L, stored);
+    return 1;
+}
+
+// stored = hs.SetItemsSellMarked({{id=..., name=...}, ...}, on): hs.SetItemSellMarked for up to 4096 items, one write
+int SetItemsSellMarked(lua_State* L) {
+    auto& h = host(L);
+    auto& items = read_item_list(L, 1);
+    const bool on = lua_toboolean(L, 2) != 0;
+    bool stored = false;
+    if (h.conn) plugin::cxx_guard(L, [&] { stored = h.conn->set_items_sell_marked(items, on); });
+    lua_pushboolean(L, stored);
+    return 1;
 }
 
 class InventoryManagerWindow : public StockWindow {
@@ -516,6 +581,10 @@ void register_inventory_manager_api(lua_State* L, UiHost& h) {
                                    {"ItemKept", ItemKept},
                                    {"SetItemKept", SetItemKept},
                                    {"SetItemsKept", SetItemsKept},
+                                   {"ItemSellMarked", ItemSellMarked},
+                                   {"SellMarkedItems", SellMarkedItems},
+                                   {"SetItemSellMarked", SetItemSellMarked},
+                                   {"SetItemsSellMarked", SetItemsSellMarked},
                                    {"ItemStats", ItemStats},
                                    {"BulkItems", BulkItems},
                                    {"TakeItemSearch", TakeItemSearch},

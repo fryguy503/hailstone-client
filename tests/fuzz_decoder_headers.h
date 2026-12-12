@@ -7,6 +7,7 @@
 #include "net/aa_packets.h"
 #include "net/ability_packets.h"
 #include "net/achievement_packets.h"
+#include "net/addon_message_packets.h"
 #include "net/adventure_packets.h"
 #include "net/aggro_packets.h"
 #include "net/augment_packets.h"

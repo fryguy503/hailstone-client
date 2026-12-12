@@ -374,6 +374,31 @@ std::shared_ptr<const ItemDbcTables> item_tables(const ItemIndex& index) {
     return index.tables;
 }
 
+// The file `name` in m2/: by its name in any case, else a path under it; nullopt for none.
+std::optional<std::filesystem::path> loose_item_file(const std::string& name,
+                                                     const std::optional<std::filesystem::path>& folder) {
+    if (!folder) return std::nullopt;
+    if (auto path = file_in(*folder, name)) return path;
+    const std::u8string utf8(name.begin(), name.end());
+    std::filesystem::path relative(utf8);
+    if (relative.is_absolute() || relative.has_root_name()) return std::nullopt;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(*folder / relative, ec)) return *folder / relative;
+    return std::nullopt;
+}
+
+// Whether item_m2 would find the M2 `name`: in the archive folder (or its CASC install), else in m2/.
+bool item_model_held(const std::string& name, const std::optional<std::filesystem::path>& folder) {
+    if (const auto archives = mpq_archives()) {
+        try {
+            if (archives->source(name) || archives->in_casc(name)) return true;
+        } catch (const std::exception&) {
+            return true; // there, but damaged: item_m2 says so when it reads it
+        }
+    }
+    return loose_item_file(name, folder).has_value();
+}
+
 // IT<number>'s look: its block's itemdbc's (item_visuals.txt's block, else the archive folder's tables), its own keys
 // over it; null when the pack has no block for it.
 std::shared_ptr<const ItemLook> item_look_of(const ItemIndex& index, std::uint32_t number) {
@@ -386,10 +411,17 @@ std::shared_ptr<const ItemLook> item_look_of(const ItemIndex& index, std::uint32
     const EqItemModelOverride& o = *block;
     ItemLook base;
     if (o.itemdbc != 0) {
-        if (const auto v = index.item_visuals.find(o.itemdbc); v != index.item_visuals.end()) {
-            base = v->second;
-        } else if (const auto entry = item_tables(index)->entry(o.itemdbc)) {
-            base = entry->look;
+        const auto v = index.item_visuals.find(o.itemdbc);
+        const ItemLook* listed = v == index.item_visuals.end() ? nullptr : &v->second;
+        bool fell_back = false;
+        if (auto found = itemdbc_base_look(
+                listed, [&] { return item_tables(index)->entry(o.itemdbc); },
+                [&](const std::string& name) { return item_model_held(name, index.folder); }, &fell_back)) {
+            base = std::move(*found);
+            if (fell_back)
+                log::info("m2/item_visuals.txt: [itemdbc {}]: {} is in neither the archive folder nor m2/; the "
+                          "archive folder's own row is drawn ({})",
+                          o.itemdbc, listed->m2model, base.m2model);
         } else {
             log::warn("m2/eq_item_model_overrides.txt: [model {}]: itemdbc {} is neither in item_visuals.txt nor a "
                       "held item of the archive folder's Item.dbc",
@@ -426,18 +458,7 @@ std::optional<ItemM2> item_m2(const std::string& name, const std::optional<std::
             return ItemM2{std::move(*m2), std::move(skin), name};
         }
     }
-    std::optional<std::filesystem::path> path;
-    if (folder) {
-        path = file_in(*folder, name);
-        if (!path) {
-            const std::u8string utf8(name.begin(), name.end());
-            std::filesystem::path relative(utf8);
-            if (!relative.is_absolute() && !relative.has_root_name()) {
-                std::error_code ec;
-                if (std::filesystem::is_regular_file(*folder / relative, ec)) path = *folder / relative;
-            }
-        }
-    }
+    const std::optional<std::filesystem::path> path = loose_item_file(name, folder);
     if (!path) {
         if (error) *error = "neither the archive folder nor m2/ has " + name;
         return std::nullopt;
@@ -793,6 +814,19 @@ ItemLook merge_looks(ItemLook base, const ItemLook& own) {
     return base;
 }
 
+std::optional<ItemLook> itemdbc_base_look(const ItemLook* listed,
+                                          const std::function<std::optional<ItemDbcEntry>()>& tabled,
+                                          const std::function<bool(const std::string&)>& held, bool* fell_back) {
+    if (fell_back) *fell_back = false;
+    if (listed && (listed->m2model.empty() || held(listed->m2model))) return *listed;
+    if (auto entry = tabled()) {
+        if (fell_back) *fell_back = listed != nullptr;
+        return std::move(entry->look);
+    }
+    if (listed) return *listed; // drawn as before: item_m2 says the model is missing
+    return std::nullopt;
+}
+
 ItemDbcTables ItemDbcTables::read(const MpqArchiveSet& archives, std::vector<std::string>* problems,
                                   const std::filesystem::path& definitions) {
     ItemDbcTables t;
@@ -813,6 +847,11 @@ ItemDbcTables ItemDbcTables::read(const MpqArchiveSet& archives, std::vector<std
         return out;
     };
     t.items_ = table("DBFilesClient\\Item.dbc");
+    if (!t.items_) {
+        // Cataclysm and Mists of Pandaria keep it as a WDB2 .db2 in the archives, its columns Item.dbc's.
+        dbc_problems.clear();
+        t.items_ = table("DBFilesClient\\Item.db2");
+    }
     t.displays_ = table("DBFilesClient\\ItemDisplayInfo.dbc");
     t.visuals_ = table("DBFilesClient\\ItemVisuals.dbc");
     t.effects_ = table("DBFilesClient\\ItemVisualEffects.dbc");
@@ -920,11 +959,12 @@ std::optional<ItemDbcEntry> ItemDbcTables::entry(std::int32_t itemdbc) const {
     if (!held_inventory_type(e.inventory_type)) return std::nullopt;
     const auto drow = displays_->row_of(e.display);
     if (!drow) return std::nullopt;
-    // ItemDisplayInfoRec: id, model names (2), model textures (2), ... item visual (23), particle colour (24).
+    // ItemDisplayInfoRec: id, model names (2), model textures (2), ..., item visual, particle colour: the last two
+    // (fields 23 and 24 of 25 to 4.3.4; 24 and 25 of 26 in Mists of Pandaria, a ninth texture before them).
     e.model_name = std::string(displays_->string(*drow, 1));
     if (e.model_name.empty()) return std::nullopt;
     const std::string texture(displays_->string(*drow, 3));
-    e.item_visual = displays_->i32(*drow, 23);
+    e.item_visual = displays_->fields() >= 25 ? displays_->i32(*drow, displays_->fields() - 2) : 0;
     const std::string folder =
         e.inventory_type == 14 ? "Item\\ObjectComponents\\Shield\\" : "Item\\ObjectComponents\\Weapon\\";
     e.look.m2model = m2_file_name(folder + e.model_name);

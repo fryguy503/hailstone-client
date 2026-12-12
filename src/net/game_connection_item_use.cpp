@@ -154,6 +154,13 @@ bool GameConnection::use_item(const ItemSlot& slot) {
     if (!in_zone_before_exit() || !profile_) return false;
     const Item* item = inventory_.at(slot);
     if (!item || item->item_class != 0) return false;
+    const ItemVerification request{slot, item->id, item->placement};
+    const auto available = [&] {
+        return in_zone_before_exit() && !zone_change_pending_ && request.matches(inventory_.at(request.slot)) &&
+               std::none_of(item_verifications_.begin(), item_verifications_.end(),
+                            [&](const ItemVerification& other) { return request.slot.same(other.slot); });
+    };
+    if (!available()) return false;
     // An item with a click spell that cannot be cast sitting: stand up (the auto-stand option 0xde0d5b), else
     // 12441 (300 for a skill) and, feigning, 12368; nothing is sent then.
     const ItemEffect& click = item->effects[kEffectClick];
@@ -166,25 +173,33 @@ bool GameConnection::use_item(const ItemSlot& slot) {
             return false;
         }
     }
-    // IsItemPending + 1 (PendingRequestLog_PushPendingReason(0x1c)); the reply takes it back.
+    // Reserve the slot only when the request passes outgoing hooks. A hook can move the item.
+    if (!send_zone(encode_item_verify_request(request.slot, world_.target_id), true, available)) return false;
+    item_verifications_.push_back(request);
     ++spells_.pending;
-    send_zone(encode_item_verify_request(slot, world_.target_id));
-    log::debug("use item {} at {}/{}/{}", item->name, slot.type, slot.slot, slot.sub);
+    log::debug("use item {} at {}/{}/{}", request.id, request.slot.type, request.slot.slot, request.slot.sub);
     return true;
 }
 
 bool GameConnection::cast_item(const ItemSlot& slot) { return use_item(slot); }
 
 void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
-    // The dispatch (@0x4c579a): every reply but the timer slot's takes back IsItemPending; a negative spell
-    // stops there. pinstTarget is kept around the handler (any retarget of CastSpell's is undone).
-    if (r.slot.slot != kTimerSlot) spells_.pending = std::max(0, spells_.pending - 1);
+    // Hailstone: an unsolicited or duplicate reply must not answer an unrelated request.
+    if (r.slot.slot == kTimerSlot) return;
+    const auto it = std::find_if(item_verifications_.begin(), item_verifications_.end(),
+                                 [&](const ItemVerification& request) { return request.slot.same(r.slot); });
+    if (it == item_verifications_.end()) return;
+    const auto request = *it;
+    item_verifications_.erase(it);
+    spells_.answer_other_request(); // never the pending scribe's count
     log::debug("item verify reply: slot {}/{}/{} spell {}, casting {}", r.slot.type, r.slot.slot, r.slot.sub, r.spell,
                spells_.casting.casting() ? static_cast<std::int64_t>(spells_.casting.spell) : -1);
-    if (r.spell < 0 || r.slot.slot == kTimerSlot) return;
-    Item* item = inventory_.at(r.slot);
-    if (!item) return;
     const ItemSlot slot = r.slot;
+    const auto current = [&] {
+        return in_zone_before_exit() && !zone_change_pending_ && request.matches(inventory_.at(slot));
+    };
+    if (r.spell < 0 || !current()) return;
+    const Item* item = inventory_.at(slot);
     const std::uint8_t type = item->item_type;
     std::int32_t spell = r.spell;
     bool remove_one = false;
@@ -206,6 +221,8 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
             system(drink ? 12077 : 12074, {}, kChatFood); // too full to eat / drink
             return;
         }
+        if (!send_zone(encode_consume_reply(slot, drink), true, current)) return;
+        item = inventory_.at(slot); // a hook can relocate sibling items in a bag
         const bool vowel = !item->name.empty() && is_vowel(item->name[0]);
         system(drink ? (vowel ? 8502 : 12078) : (vowel ? 8501 : 12075), {item->name}, kChatFood);
         // FoodDuration x 100 / 2 in the original's 32 bits (the product wraps, the division is signed): a duration past
@@ -218,7 +235,6 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
         level = static_cast<std::uint32_t>(std::min(kFull, sum));
         if (drink) wave(0x95);
         system(drink ? 12079 : 12076, {}, kChatFood);
-        send_zone(encode_consume_reply(slot, drink));
         consume_pending_ = true; // the auto-eat waits for the server's OP_Stamina
         remove_one = true;
         break;
@@ -228,6 +244,12 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
             system(12080, {}, kChatFood);
             return;
         }
+        MoveItem del;
+        del.from = slot;
+        del.to = ItemSlot::invalid();
+        del.count = 0xffffffffu;
+        if (!send_zone(encode_delete_item(del), true, current)) return;
+        item = inventory_.at(slot);
         system(12081, {item->name}, kChatFood);
         // 0x7bf990(the Alcohol Tolerance skill when known, else 0): drunkenness +
         // ftol(max(0, 270 - skill) / 270 x 30 + 10), at most 200.
@@ -235,11 +257,6 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
         const std::int32_t x = std::max(0, 270 - tolerance);
         const double gain = static_cast<double>(x) * static_cast<double>(0.0037037036f) * 30.0 + 10.0;
         drunkenness_ = std::min(200, drunkenness_ + static_cast<std::int32_t>(gain));
-        MoveItem del;
-        del.from = slot;
-        del.to = ItemSlot{-1, -1, -1, -1, -1, 0};
-        del.count = 0xffffffffu;
-        send_zone(encode_delete_item(del));
         system(12079, {}, kChatFood);
         remove_one = true;
         break;
@@ -252,6 +269,8 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
     // (@0x43c7b3: CMP byte [esp+0xb0],0), is 0. The cast runs locally (the recast timer, the cast bar) and
     // nothing is sent: the server cast the item when it took OP_ItemVerifyRequest (EQEmu's
     // Handle_OP_ItemVerifyRequest), and a second OP_CastSpell would cast an instant clicky again.
+    if (!current()) return;
+    item = inventory_.at(slot);
     if (spell == 0) spell = item->effects[kEffectClick].effect;
     if (spell > 0 && spell_table_->get(static_cast<std::uint32_t>(spell))) {
         const bool charm_off = item->charm_file_id != 0 && static_cast<std::int32_t>(item->scaled_value) < 1;
@@ -260,9 +279,11 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
             if (type == kItemTypePotion) wave(0x95);
         }
     }
-    if (remove_one) {
-        if (Item* it = inventory_.at(slot); it && it->stack_count > 1) --it->stack_count;
-        else inventory_.take(slot);
+    if (remove_one && current()) {
+        if (Item* remaining = inventory_.at(slot); remaining && remaining->stack_count > 1) {
+            --remaining->stack_count;
+            inventory_.mark_item_changed();
+        } else inventory_.take(slot);
     }
 }
 
@@ -313,7 +334,7 @@ void GameConnection::handle_apply_poison(const ApplyPoison& r) {
     // Handle_OP_ApplyPoison @0x4b5c20: the interaction ends (IsItemPending and __CurrentlyInteracting 0, the reason
     // lists cleared), then 12905 / 12906 by success. EQEmu has already removed the poison (DeleteItemInInventory
     // with its client update) and added the proc to the primary weapon.
-    spells_.pending = 0;
+    spells_.pending = spells_.pending_scribe();
     poison_interacting_ = false;
     system(r.success ? 12905 : 12906, {}, kChatPoisonResult);
 }

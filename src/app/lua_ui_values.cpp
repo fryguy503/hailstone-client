@@ -7,7 +7,6 @@
 #include <chrono>
 #include <format>
 
-#include "game/spawn_name_lookup.h"
 #include "game/appearance.h"
 #include "game/eq_names.h"
 #include "game/item_moves.h"
@@ -68,13 +67,6 @@ LabelValue int_value(std::int64_t value, std::int64_t base = 0, bool compare = f
     LabelValue v{std::to_string(value), std::nullopt};
     if (compare) v.argb = compare_color(value, base);
     return v;
-}
-
-// The group gauges look members up every frame: through an index kept while the spawn set holds
-// (game::SpawnNameLookup), the exact name and a player first, then a display name.
-const game::Spawn* spawn_by_name(const game::WorldState& world, const std::string& name) {
-    static game::SpawnNameLookup lookup; // (the UI runs on the main thread alone)
-    return lookup.find(world, name, true);
 }
 
 const game::Spawn* spawn(const game::WorldState& world, std::uint32_t id) {
@@ -295,7 +287,7 @@ LabelValue stock_label(const UiHost& host, int type) {
     case 144: case 145: case 146: case 147: case 148: { // case 0x45: and endurance (0 for a corpse)
         bool mana = type <= 143;
         const auto* m = nth_other_member(c, type - (mana ? 139 : 144));
-        const auto* s = m ? spawn_by_name(world, m->name) : nullptr;
+        const auto* s = m ? c.group_member_spawn(*m) : nullptr;
         if (!s) return int_value(0);
         if (s->is_corpse) return int_value(0, 0, false, 100);
         const auto& table = mana ? c.group().mana_percent : c.group().endurance_percent;
@@ -357,7 +349,7 @@ LabelValue stock_label(const UiHost& host, int type) {
     }
     case 35: case 36: case 37: case 38: case 39: {           // case 0x1e: group member HP percent
         const auto* m = nth_other_member(c, type - 35);
-        const auto* s = m ? spawn_by_name(world, m->name) : nullptr;
+        const auto* s = m ? c.group_member_spawn(*m) : nullptr;
         if (!s) return int_value(0);
         int hp = s->is_corpse ? 0 : spawn_hp_percent(host, c, *s);
         return int_value(std::max(0, hp), 0, false, 100);
@@ -732,7 +724,7 @@ GaugeValue stock_gauge(const UiHost& host, int type, bool mark_invisibility) {
     case 11: case 12: case 13: case 14: case 15: { // group members' HP; their names
         const auto* m = nth_other_member(c, type - 11);
         if (!m) return {-1, {}};
-        const auto* s = spawn_by_name(world, m->name);
+        const auto* s = c.group_member_spawn(*m);
         GaugeValue g{-2, trim_name(m->name)};
         if (s) g.value = s->is_corpse ? -3 : spawn_hp_percent(host, c, *s) * 10;
         return g;
@@ -754,7 +746,7 @@ GaugeValue stock_gauge(const UiHost& host, int type, bool mark_invisibility) {
         const auto* m = nth_other_member(c, type - (mana ? 31 : 36));
         if (!m) return {-1, {}};
         GaugeValue g{-1, trim_name(m->name)};
-        const auto* s = spawn_by_name(world, m->name);
+        const auto* s = c.group_member_spawn(*m);
         if (!s) {
             g.value = -2;
             return g;
@@ -870,7 +862,7 @@ GaugeVitals ui_group_gauge_vitals(const UiHost& host, int type, int pet_index, b
     const auto group_spawn = [&](int index) -> const game::Spawn* {
         const auto* member = nth_other_member(c, index);
         if (!member || member->offline) return nullptr;
-        const auto* entity = spawn_by_name(c.world(), member->name);
+        const auto* entity = c.group_member_spawn(*member);
         // Bots are serialized as players. Some group updates omit mercenary metadata, but the spawn still carries it.
         if (!entity || entity->is_corpse || entity->id == c.world().player_id ||
             (entity->is_npc && !entity->mercenary) || (member->merc && !entity->mercenary)) return nullptr;

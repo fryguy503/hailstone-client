@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -28,7 +29,9 @@ void plate_draw_order(const std::vector<PlateBox>& boxes, std::vector<std::size_
 // Largest fraction of a name's box covered by any single nearer name. Under 10% coverage it is fully visible;
 // from 20% on it has 10% alpha, with smoothstep in between. A target stays fully visible at any depth.
 std::vector<float> plate_target_alpha(const std::vector<PlateBox>& boxes);
-void plate_target_alpha(const std::vector<PlateBox>& boxes, std::vector<float>& out);
+// Pass plate_draw_order(boxes) when available. A tight crowd can reuse it to visit nearer names first.
+void plate_target_alpha(const std::vector<PlateBox>& boxes, std::vector<float>& out,
+                        std::span<const std::size_t> draw_order = {});
 
 // Whether the scene hides this name where it is nearer (docs/graphics.md "Name plates"): every name, the target's too,
 // unless it is the target and the option target_plate_through_walls (Hailstone's, off by default) is on. The

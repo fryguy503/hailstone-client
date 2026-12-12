@@ -7,7 +7,7 @@
 // kept for those. The marks are the player's alone: nothing goes to the server.
 //
 // Kept per character in kept_items.txt in the character's folder (core/character_files.h): one item a line,
-// "<id> <name>" (the name only for a person reading the file), lines starting with '#' ignored.
+// "<id> <name>" (the name only for a person reading the file), lines starting with '#' ignored (core/item_id_lines.h).
 
 #include <cstdint>
 #include <map>

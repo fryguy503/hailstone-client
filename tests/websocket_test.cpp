@@ -468,16 +468,10 @@ TEST_CASE("websocket: a ping during a large upload is answered, and the upload a
         server.pump();
         return server.binary.size() >= data.size() && server.has_pong("mid-upload");
     });
-    const auto socket_error = ws->error();
+    CAPTURE(ws->error());
     CAPTURE(server.binary.size());
-    CAPTURE(data.size());
-    CAPTURE(server.binary_messages);
-    CAPTURE(server.pongs.size());
-    CAPTURE(server.has_pong("mid-upload"));
-    CAPTURE(ws->send_waiting_for_test());
-    CAPTURE(static_cast<int>(ws->state()));
-    CAPTURE(socket_error);
-    REQUIRE(delivered);
+    CHECK(delivered);
+    CHECK(server.has_pong("mid-upload"));
     CHECK(server.binary == data);
     CHECK(server.binary_messages == 1);
     CHECK(ws->state() == WebSocket::State::Open);
@@ -553,7 +547,7 @@ TEST_CASE("websocket: messages sent while connecting go out after the upgrade, a
         server.pump();
         return server.request_read();
     }));
-    const auto first = pattern(600, 1);
+    const auto first = pattern(2 * 8192 + 1, 1); // Ends with a short fragment on Windows.
     CHECK(ws->send(first));
     CHECK(ws->send({})); // an empty message
     CHECK(ws->send(as_bytes("end")));

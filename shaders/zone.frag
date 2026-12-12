@@ -2,6 +2,8 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 
+#include "texture_indexing.glsl"
+
 #include "lighting.glsl"
 #include "coverage.glsl"
 #include "weather.glsl"
@@ -62,16 +64,20 @@ layout(location = 8) in vec3 v_point;
 layout(location = 9) in vec3 v_rest; // the plants at rest, as the lights' shadow cubes hold them (point_shadow_at)
 layout(location = 10) flat in float v_lod_distance; // zone.vert: a level of detail's fades
 
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 11) in vec4 v_now;
 layout(location = 12) in vec4 v_then;
+#endif
 layout(location = 13) in vec4 v_tangent; // zone.vert: the mesh's tangent frame (lighting.glsl tangent_frame)
 
 layout(location = 0) out vec4 o_color;
+#ifdef HAILSTONE_SCENE_MOTION
 layout(location = 1) out vec2 o_motion;   // the opaque pass's (render/vk_context.h SceneOutput)
 layout(location = 2) out float o_reactive; // the blended and additive passes' (water, glass, glows)
 
 #define MOTION_SET 2
 #include "motion.glsl"
+#endif
 
 const uint kUnlit = 1u;
 const uint kNoFog = 2u;
@@ -892,9 +898,11 @@ void main() {
         color = to_linear(color);
     }
     o_color = vec4(color, out_alpha);
+#ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);
     // Water is drawn blended but covers what is under it: a full reactive value would leave its waves without any
     // history (shimmering); it takes a little.
     bool watery = mode == 5u || (flags & kWaterSurface) != 0u;
     o_reactive = reactive_of(o_color) * (watery ? 0.35 : 1.0);
+#endif
 }

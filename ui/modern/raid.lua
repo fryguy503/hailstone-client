@@ -400,11 +400,14 @@ local ASK_LEAVE = function() return "Leave the raid?" end
 local ASK_LEADER = function()
   return "Make " .. (leaderName ~= "" and leaderName or "the selected member") .. " the raid leader?"
 end
-local ACTIONS = {
-  { "RAID_MemberActionsButton", "Member actions", { tooltip = "Open the selected member's actions; right-clicking a member opens the same menu" } },
+local INVITES = {
+  { "RAID_InviteButton", "Invite", { primary = true, tooltip = "Invite your target to the raid" } },
   { "RAID_InviteExpedButton", "Invite Expedition", { tooltip = "Invite expedition members who are missing from this raid" } },
   { "RAID_InviteTaskButton", "Invite Task", { tooltip = "Invite shared task members who are missing from this raid" } },
-  { "RAID_InviteButton", "Invite", { primary = true, tooltip = "Invite your target to the raid" } },
+}
+local ACTIONS = {
+  { "RAID_MemberActionsButton", "Member actions", { tooltip = "Open the selected member's actions; right-clicking a member opens the same menu" } },
+  INVITES[2], INVITES[3], INVITES[1],
   { "RAID_OptionsButton", "Options", { tooltip = "The raid's loot type, looters and class colours" } },
   { "RAID_DumpButton", "Dump", { tooltip = "Write the raid roster with its notes to a file" } },
   { "RAID_DisbandButton", "Leave", { danger = true, tooltip = "Leave the raid", ask = ASK_LEAVE } },
@@ -628,10 +631,8 @@ local function body(x, y, w, h, s)
     pending = {}
     local aw, ah = ui.GetContentRegionAvail()
     S.Empty(aw, math.max(40 * s, ah - btnH - 10 * s), "You are not in a raid.",
-      "Target a player and press Invite to start one.")
-    W.ButtonRow(WINDOW, {
-      { "RAID_InviteButton", "Invite", { primary = true, tooltip = "Invite your target to a raid" } },
-    }, btnH)
+      "Invite a target, your expedition or your shared task.")
+    W.ButtonRow(WINDOW, INVITES, btnH)
     return
   end
   summary(raid, s)

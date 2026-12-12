@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -193,6 +194,16 @@ struct ItemDbcEntry {
     std::optional<std::vector<std::uint32_t>> attachment_points;
     bool model_missing = false;
 };
+
+// The look an itemdbc row starts from (docs/m2-models.md "Item models"): item_visuals.txt's block (`listed`, null for
+// none), unless its model is held nowhere (`held` says no) and the archive folder's tables have the row (`tabled`,
+// asked only then): that row's look is used instead, and `fell_back` set. An item_visuals.txt made from 3.3.5
+// archives names its models by path, which a CASC install mostly cannot find; the install's own row draws instead.
+// nullopt when there is neither.
+std::optional<ItemLook> itemdbc_base_look(const ItemLook* listed,
+                                          const std::function<std::optional<ItemDbcEntry>()>& tabled,
+                                          const std::function<bool(const std::string&)>& held,
+                                          bool* fell_back = nullptr);
 // The archive folder's tables, read (DBFilesClient\Item, ItemDisplayInfo, ItemVisuals, ItemVisualEffects). When the
 // folder has no Item.dbc or ItemDisplayInfo.dbc, a CASC install's DB2 tables, their columns from `definitions`
 // (assets/dbc/db2_defs.h; docs/m2-models.md "A CASC install"): an item's look through its default appearance

@@ -74,6 +74,7 @@ public:
     // entries live outside its Lua memory limit, and the packs list every option and menu entry each frame.
     static constexpr std::size_t kMaxFunctions = 256;
     static constexpr std::size_t kMaxOptions = 64;
+    static constexpr std::size_t kMaxOptionSectionBytes = 128;
     static constexpr std::size_t kMaxMenuEntries = 32;
     static constexpr std::size_t kMaxContributions = 32;
     static constexpr std::size_t kMaxTotalContributions = 256;
@@ -89,6 +90,7 @@ public:
         std::function<int()> get;
         std::function<void(int)> set;
         Kind kind = Kind::Plugin; // whose: plugin's kind
+        std::string section{}; // empty: General
         std::string owner() const { return owner_tag(kind, plugin); }
     };
     struct MenuEntry {
@@ -114,7 +116,9 @@ public:
     // The tag of the owner a bare name or tag finds (a compiled plugin's before a script's); "" none.
     std::string resolve(std::string_view plugin) const;
 
-    bool add_option(Option o); // replaces one of the same owner and name; false past kMaxOptions
+    static bool valid_option_section(std::string_view section);
+    static std::optional<std::string_view> option_section_from_sdk(const char* section);
+    bool add_option(Option o); // replaces one of the same owner and name; false for an invalid section or past kMaxOptions
     const std::vector<Option>& options() const { return options_; }
     Option* find_option(std::string_view plugin, std::string_view name);
 
