@@ -361,9 +361,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         plate_boxes_.push_back({bounds.x, bounds.y, bounds.z, bounds.w, p.depth, p.target});
         plate_box_entries_.push_back(i);
     }
-    if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_);
-    else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     game::plate_draw_order(plate_boxes_, plate_order_);
+    if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_, plate_order_);
+    else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
     for (std::size_t i = 0; i < plate_box_entries_.size(); ++i) {
         auto& entry = plates_[plate_box_entries_[i]];
         entry.plate.alpha = plate_fade_.step(entry.id, plate_alpha_[i], dt, entry.plate.target);
