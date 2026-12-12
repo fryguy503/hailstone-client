@@ -728,6 +728,10 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
     A tab with no format of its own yet (a profile from before per-tab timestamps, or a new tab) follows the Modern
     pack's old shared setting (`chat.timestamps`, where a saved `1` is 24-hour with seconds) until one is picked.
   - Each window and tab keeps its own last 1000 lines (Hailstone's limit).
+    The client routes pending lines before retiring the oldest line in the receiving tab. At 32 full tabs,
+    a message in one tab leaves the others intact. Closed tabs yield space first when a new tab needs it.
+    A chronological log preserves the chat history file order. Per-tab sequence indexes let incremental
+    reads skip unrelated history. Unrouted messages are bounded separately at 32000 lines between reads.
   - A tell window flashes once when another player's tell comes in (`hs.ChatWindows`' `tellsIn`).
   - A window reads only the lines since its version (`hs.ChatText(slot, version, names, stamps, true)`), and everything again (`reset`) when its lines changed otherwise. Line wrap and height are cached until the width or font change. A word wider than the output (a long name or a run with no space) is broken where the row ends, at a character's start, as ImGui's own wrapped text breaks it.
 
