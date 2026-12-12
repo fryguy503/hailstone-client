@@ -850,8 +850,16 @@ public:
             v.relayout = true;
         } else if (id.size() == 16 && id.substr(0, 9) == "MVW_Layer" && id.substr(10) == "Button") {
             v.layer_filter ^= 1 << (id[9] - '0');
+            if (!v.layer_shown(v.active_layer)) {
+                v.marked_label = nullptr;
+                v.mark_line(nullptr);
+            }
             v.relayout = true;
         } else if (id.size() == 22 && id.substr(0, 9) == "MVW_Layer" && id.substr(10) == "ActiveButton") {
+            if (v.active_layer != id[9] - '0') {
+                v.marked_label = nullptr;
+                v.mark_line(nullptr);
+            }
             v.active_layer = id[9] - '0';
         } else if (id == "MVW_ToolbarButton") {
             if (!pop(h)) return true;
@@ -1027,8 +1035,9 @@ public:
             UiHost::Confirm q;
             q.text = s.str(h, whole ? 15060u : 15061u);
             auto st = s_;
-            q.done = [st, whole](bool yes) {
-                if (!yes) return;
+            q.done = [st, whole, zone = s.zone, entry = s.player_zone_entry, skin = s.skin, layer = v.active_layer](bool yes) {
+                if (!yes || zone != st->zone || entry != st->player_zone_entry || skin != st->skin ||
+                    (!whole && layer != st->view.active_layer)) return;
                 st->forget_hover();
                 if (whole) st->view.clear();
                 else st->view.clear_active_layer();
@@ -1950,6 +1959,7 @@ struct ZoneView {
     bool labels = false;
     bool hovered = false;
     bool select_label = false;
+    bool select_center = false;
     std::function<glm::vec2(float x, float y)> P;
     // > 0: the map points that can show lie within this many map units of `reach_from` (the minimap's circle), so a
     // line wholly outside the square round it is passed over without projecting it.
@@ -2042,9 +2052,36 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         return p.x >= clip_min.x && p.x < clip_max.x && p.y >= clip_min.y && p.y < clip_max.y;
     };
     const bool edit_labels = zv.pick_view == 0 && v.current_zone && s.edit_mode();
-    const bool select_label = edit_labels && zv.select_label && in_clip(mouse);
+    const bool center = edit_labels && !vanilla && zv.select_center && in_clip(zv.c);
+    const ImVec2 pick_at = center ? zv.c : mouse;
+    const bool select_label = center || (edit_labels && zv.select_label && in_clip(mouse));
     if (select_label) v.marked_label = nullptr;
     if (vanilla) return;
+    // Gamepad selects a saved label with labels on, a line with them off.
+    // Only search on a press. Keep successive line marks for Join Lines.
+    if (center) {
+        if (zv.labels) {
+            v.mark_line(nullptr);
+        } else {
+            game::MapLine* nearest = nullptr;
+            float best = std::max(6.0f, 3.0f * w);
+            for (auto& line : v.lines) {
+                if (line.layer != v.active_layer || !v.line_shown(line, feet)) continue;
+                const auto a = zv.P(line.start.x, line.start.y), b = zv.P(line.end.x, line.end.y);
+                const float distance = segment_distance(0, 0, a.x, a.y, b.x, b.y);
+                if (distance < best) {
+                    best = distance;
+                    nearest = &line;
+                }
+            }
+            v.mark_line(nearest);
+        }
+    }
+    if (edit_labels) {
+        for (const auto* line : v.marked_lines)
+            if (v.line_shown(*line, feet))
+                seg(zv.P(line->start.x, line->start.y), zv.P(line->end.x, line->end.y), color(kHighlight), w + 1.0f);
+    }
     if (v.line_active) seg(zv.P(v.current_point.x, v.current_point.y), here, ink(v.current_color), w);
     if (v.layer_shown(markers.layer)) {
         for (const auto& overlay : markers.lines) {
@@ -2092,12 +2129,12 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
             ImVec2 tp(q.x - ts.x / 2, q.y - ts.y - 2.0f * w);
             dl->AddText(f, fs, ImVec2(tp.x + 1, tp.y + 1), faded(IM_COL32(0, 0, 0, 200), fade), text.c_str());
             dl->AddText(f, fs, tp, faded(ink(l.color, 255), fade), text.c_str());
-            if (select_label) {
+            if (select_label && (!center || l.layer == v.active_layer)) {
                 // Test both the drawn text and its dot. The closest anchor wins when labels overlap.
-                const glm::vec2 delta(q.x - mouse.x, q.y - mouse.y);
+                const glm::vec2 delta(q.x - pick_at.x, q.y - pick_at.y);
                 const float distance = glm::dot(delta, delta);
-                const bool hit_text = mouse.x >= tp.x && mouse.x < tp.x + ts.x &&
-                                      mouse.y >= tp.y && mouse.y < tp.y + ts.y;
+                const bool hit_text = pick_at.x >= tp.x && pick_at.x < tp.x + ts.x &&
+                                      pick_at.y >= tp.y && pick_at.y < tp.y + ts.y;
                 if (distance < best_distance && (hit_text || distance <= label_hit_radius * label_hit_radius)) {
                     best_distance = distance;
                     v.marked_label = &l;
@@ -2288,12 +2325,13 @@ int DrawMinimap(lua_State* L) {
     return 5;
 }
 
-// scale, cx, cy = hs.DrawZoneMap(x0, y0, x1, y1, zoom [, cx, cy [, labels [, hovered [, selectLabel]]]])   -- the map in that
+// scale, cx, cy = hs.DrawZoneMap(x0, y0, x1, y1, zoom [, cx, cy [, labels [, hovered [, selectLabel [, selectCentre]]]]])   -- the map in that
 // rectangle, north up: zoom 1 fits the whole zone (its lines' extent), more zooms in around (cx, cy), a point in map
 // units (default: the zone's middle). Hailstone: `hovered` (the pointer is on the canvas) shows, with labels off, the
 // label of a plugin mark that asks for it. Returns the screen pixels per map unit and the zone's middle (for panning
 // and centring), and with the player: its map position. With selectLabel true on a hovered left-button release in the
 // current zone while the map toolbar is open, select the saved label under the pointer, or clear the selection if none is hit.
+// selectCentre picks on the active layer at the centre instead, a label with labels on or a line with labels off.
 int DrawZoneMap(lua_State* L) {
     MapState& s = *state_of(L);
     UiHost& h = *host_of(L);
@@ -2323,6 +2361,9 @@ int DrawZoneMap(lua_State* L) {
     const float cx = ocx.value_or(mid.x), cy = ocy.value_or(mid.y); // (a centre past any map: the zone's middle)
     const bool labels = lua_isnoneornil(L, 8) || lua_toboolean(L, 8);
     const bool hovered = lua_toboolean(L, 9) != 0;
+    // Read the optional arguments before pushing any results into their slots.
+    const bool select_label = lua_toboolean(L, 10) != 0;
+    const bool select_center = lua_toboolean(L, 11) != 0;
     lua_pushnumber(L, k);
     lua_pushnumber(L, mid.x);
     lua_pushnumber(L, mid.y);
@@ -2338,7 +2379,8 @@ int DrawZoneMap(lua_State* L) {
     zv.width = std::max(1.5f, (y1 - y0) / 400.0f);
     zv.labels = labels;
     zv.hovered = hovered;
-    zv.select_label = hovered && lua_toboolean(L, 10) != 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    zv.select_label = hovered && select_label && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    zv.select_center = select_center;
     zv.P = [&](float x, float y) { return glm::vec2((x - cx) * k, (y - cy) * k); };
     zv.pick_view = 0;
     zv.mapping = {glm::vec2(zv.c.x, zv.c.y), glm::vec2(cx, cy), k, 0.0f, 1.0f};

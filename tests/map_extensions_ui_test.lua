@@ -45,9 +45,9 @@ local function rig(pack)
   ZoneExits=function()return{}end, -- (the gamepad map draws them)
   ClickTarget=function(...)return mapAction("ClickTarget",...)end,
   WalkTo=function(...)return mapAction("WalkTo",...)end,
-  DrawZone=function(x0,y0,x1,y1,zoom,cx,cy,labels,_,selectLabel)
+  DrawZone=function(x0,y0,x1,y1,zoom,cx,cy,labels,_,selectLabel,selectCentre)
    draw();s.geometry[#s.geometry+1]={zone=s.shownZone,zoom=zoom,cx=cx,cy=cy,labels=labels,x0=x0,y0=y0,x1=x1,y1=y1,
-    selectLabel=selectLabel==true}
+    selectLabel=selectLabel==true,selectCentre=selectCentre==true}
    if s.noMap then return nil end
    if s.own then return 1,0,0,s.playerX,s.playerY end
    return 1,0,0
@@ -66,7 +66,20 @@ local function rig(pack)
    return mapAction("ShowWindow",screen,value)
   end,
   ListInfo=function(screen,id)equal(screen,"FindLocationWnd");equal(id,"FLW_FindLocationList");return 0 end,
-  ChildState=function(screen,id)equal(screen,"ZoneGuideWnd");equal(id,"ZGW_DataAvailable");return false end,
+  ChildState=function(screen,id)
+   if screen=="MapToolbarWnd" then return not s.readOnly,false end
+   if screen=="MapViewWnd" then
+    if id=="MVW_ToolbarButton" then return not s.denied end
+    if id:find("ActiveButton") then return true,id==(s.layer or "MVW_Layer1ActiveButton") end
+    return true,not s.hidden
+   end
+   equal(screen,"ZoneGuideWnd");equal(id,"ZGW_DataAvailable");return false
+  end,
+  ClickChild=function(screen,id)
+   if id=="MVW_ToolbarButton" then s.toolbarShown=true end
+   if id:find("ActiveButton") then s.layer=id end
+   return mapAction("ClickChild",screen,id)
+  end,
   ComboInfo=function(screen,id)checkPackCombo(screen,id);return s.mapPacks,s.mapPack end,
   ComboSelect=function(screen,id,index)
    checkPackCombo(screen,id);check(s.mapPacks[index+1],"Map pack index is zero-based")
@@ -228,9 +241,19 @@ local function rig(pack)
   policy=function()return s.policy.stock_npcs~=false,s.policy.npc_find~=false end,
   current=function()return nil end,selected=function()return nil end}
  local E,MC
- -- the gamepad map's pickers and keys (lib/child.lua): never open here
- local childStub={new=function()return{kb={}}end,choose=nop,type=nop,refocus=nop,
-  hints=function(_,h)return h end,modal=function()return false end,back=function(_,closed)return closed end}
+ local childStub={new=function()return{kb={}}end,type=nop,refocus=nop,
+  hints=function(_,h)return h end,back=function(_,closed)return closed end,
+  choose=function(state,title,choices,_,pick)state.pick={caption=title,choices=choices,onPick=pick}end,
+  modal=function(state)
+   local p=state.pick
+   if not p then return false end
+   if s.pickIndex then
+    local i=s.pickIndex
+    s.pickIndex,state.pick=nil,nil
+    check(p.choices[i]);p.onPick(i)
+   end
+   return true
+  end}
  GPSTATE={drawn={},closeAsked={},padSettleUntil=0}
  local frameShared=originalDofile(CLIENT_ROOT.."/ui/modern/lib/frame_shared.lua")
  dofile=function(path)
@@ -562,6 +585,47 @@ do
  s.restore()
 end
 
+-- Gamepad edits only the loaded local map. Focused A selects at the
+-- crosshair, and the bottom row dispatches the original toolbar controls.
+do
+ local s=rig("gamepad")
+ s.denied=true;s.draw();check(not s.button("Edit"))
+ s.denied,s.readOnly=false,true;s.draw();check(not s.button("Edit"))
+ s.readOnly,s.own=false,false;s.draw();check(not s.button("Edit"))
+ s.own=true;s.draw();check(s.button("Edit"))
+ s.draw({},"##edit");s.draw();check(s.toolbarShown)
+ s.focus=s.button("##maparea").id
+ local actions=#s.mapActions
+ s.draw({a=true});check(s.geometry[#s.geometry].selectCentre);equal(#s.mapActions,actions,"Selecting a label cannot start Find")
+ s.draw({x=true});s.draw({a=true});check(s.geometry[#s.geometry].selectCentre);check(not s.geometry[#s.geometry].labels)
+ local function tool(id,i,expected)
+  s.draw({},"##"..id);s.pickIndex=i;s.draw()
+  equal(s.mapActions[#s.mapActions][3],expected)
+ end
+ tool("layers",3,"MVW_Layer2ActiveButton")
+ tool("layers",6,"MVW_Layer1Button")
+ tool("labels",1,"MTW_AddLabelButton")
+ tool("labels",2,"MTW_EditLabelButton")
+ tool("labels",3,"MTW_MoveLabelToMeButton")
+ tool("labels",4,"MTW_RemoveLabelButton")
+ tool("lines",1,"MTW_StartLineButton")
+ tool("lines",4,"MTW_AutoMapButton")
+ tool("colours",1,"MTW_SetCurrentColorButton")
+ tool("clear",1,"MTW_ClearLayerButton")
+ tool("clear",2,"MTW_ClearMapButton")
+ s.draw({},"##savemap");equal(s.mapActions[#s.mapActions][3],"MTW_SaveMapButton")
+ s.draw({b=true});check(s.shown and not s.toolbarShown)
+ for _,change in ipairs({"pack","zone","incomplete"})do
+  s.draw({},"##edit");s.draw({},"##clear")
+  if change=="pack" then s.mapPacks={"Default","Other"};s.mapPack=1
+  elseif change=="zone" then s.zoneEntry=s.zoneEntry+1
+  else s.readOnly=true end
+  local before=#s.mapActions
+  s.pickIndex=2;s.draw();s.pickIndex=nil
+  check(not s.toolbarShown);equal(#s.mapActions,before+1);equal(s.mapActions[#s.mapActions][1],"ShowWindow")
+ end
+ s.restore()
+end
 -- Native map behavior remains reachable while the extension popup is closed.
 do
  local s=rig("modern");s.draw();local zoom=s.geometry[#s.geometry].zoom

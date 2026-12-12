@@ -26,6 +26,7 @@ local atlas = dofile("lib/atlas.lua")
 local st = CH.new() -- the markers' and the route's pickers and keyboard
 
 local MAP = "MapViewWnd"
+local TOOLS = "MapToolbarWnd"
 local PACK_COMBO = "MVW_MapsDirCombobox"
 local ZOOMS = { 1, 1.5, 2.25, 3.4, 5, 7.5, 11 }
 local M = {
@@ -238,12 +239,108 @@ local function routeMenu(target)
   end, { max = 48, from = "maproute" })
 end
 
-local function bottomRow(x0, x1, y, h, ux, uy, target, nextHop, own, shownZone)
+-- Map files are edited by the native toolbar, separate from the personal markers.
+-- A picker's row is only a choice of tool. Recheck the host before using it.
+local function endEdit()
+  if not M.editing then return end
+  API.windows.Show(TOOLS, false)
+  M.editing, M.editPack, M.focusArea = false, nil, true
+  st.pick, st.refocus = nil, nil
+end
+
+local function canEdit()
+  return API.windows.ChildState(MAP, "MVW_ToolbarButton") == true
+    and API.windows.ChildState(TOOLS, "MTW_SaveMapButton") == true
+    and not (API.map.Vanilla and API.map.Vanilla())
+end
+
+local function useTool(child)
+  if M.editing and API.windows.Shown(TOOLS) and API.windows.ChildState(TOOLS, child) == true then
+    API.windows.ClickChild(TOOLS, child, "left")
+  end
+end
+
+local function layers()
+  local choices, ids, selected = {}, {}
+  for i = 0, 3 do
+    local key = "MVW_Layer" .. i
+    local _, active = API.windows.ChildState(MAP, key .. "ActiveButton")
+    local _, visible = API.windows.ChildState(MAP, key .. "Button")
+    if active then selected = i + 1 end
+    choices[i + 1], ids[i + 1] = "Edit layer " .. i .. (active and "  (active)" or ""), key .. "ActiveButton"
+    choices[i + 5], ids[i + 5] = (visible and "Hide" or "Show") .. " layer " .. i, key .. "Button"
+  end
+  CH.choose(st, "Map layers", choices, selected, function(i)
+    API.windows.ClickChild(MAP, ids[i], "left")
+    if i <= 4 and not select(2, API.windows.ChildState(MAP, ids[i + 4])) then
+      API.windows.ClickChild(MAP, ids[i + 4], "left")
+    end
+  end, "layers")
+end
+
+local GROUPS = {
+  { "labels", "Labels", {
+    { "Add label where you stand", "MTW_AddLabelButton" }, { "Edit selected label", "MTW_EditLabelButton" },
+    { "Move selected label to you", "MTW_MoveLabelToMeButton" }, { "Remove selected label", "MTW_RemoveLabelButton" },
+  } },
+  { "lines", "Lines", {
+    { "Start line where you stand", "MTW_StartLineButton" }, { "Add point", "MTW_AddPointButton" },
+    { "End line", "MTW_EndLineButton" }, { "Auto Map", "MTW_AutoMapButton" },
+    { "Remove selected lines", "MTW_RemoveLineButton" }, { "Join two selected lines", "MTW_JoinAtIntersectButton" },
+  } },
+  { "colours", "Colours", {
+    { "New lines", "MTW_SetCurrentColorButton" }, { "Selected lines", "MTW_ChangeLineColorButton" },
+    { "You", "MTW_SetMyColorButton" }, { "Group", "MTW_SetGroupColorButton" }, { "Find path", "MTW_SetPathColorButton" },
+  } },
+  { "clear", "Clear", {
+    { "Clear active layer...", "MTW_ClearLayerButton" }, { "Clear whole map...", "MTW_ClearMapButton" },
+  } },
+}
+
+local function tools(group)
+  local choices = {}
+  for i, item in ipairs(group[3]) do
+    choices[i] = item[1]
+    if item[2] == "MTW_AutoMapButton" then
+      choices[i] = (select(2, API.windows.ChildState(TOOLS, item[2])) and "Stop" or "Start") .. " Auto Map"
+    end
+  end
+  CH.choose(st, group[2], choices, 1, function(i) useTool(group[3][i][2]) end, group[1])
+end
+
+local ACTIVE = { "MVW_Layer0ActiveButton", "MVW_Layer1ActiveButton", "MVW_Layer2ActiveButton", "MVW_Layer3ActiveButton" }
+local function editRow(x0, x1, y, h, cy)
+  local gap = T.px(10)
+  local bw = (x1 - x0 - gap * 6) / 7
+  local cx, r = (x0 + x1) / 2, T.px(10)
+  ui.DrawLine(cx - r, cy, cx + r, cy, 1, 1, 1, 1, 2)
+  ui.DrawLine(cx, cy - r, cx, cy + r, 1, 1, 1, 1, 2)
+  ui.SetCursorScreenPos(x0, y)
+  T.font(19)
+  local layer = "Layers"
+  for i, child in ipairs(ACTIVE) do
+    if select(2, API.windows.ChildState(MAP, child)) then layer = "Layer " .. (i - 1); break end
+  end
+  CH.refocus(st, "layers")
+  if T.button("##layers", layer, bw, h, nil, pad) then layers() end
+  for _, group in ipairs(GROUPS) do
+    ui.SameLine(0, gap)
+    CH.refocus(st, group[1])
+    if T.button("##" .. group[1], group[2], bw, h, nil, pad) then tools(group) end
+  end
+  ui.SameLine(0, gap)
+  if T.button("##savemap", "Save map", bw, h, nil, pad) then useTool("MTW_SaveMapButton") end
+  ui.SameLine(0, gap)
+  if T.button("##doneedit", "Done", bw, h, nil, pad) then endEdit() end
+  T.unfont()
+end
+
+local function bottomRow(x0, x1, y, h, ux, uy, target, nextHop, own, shownZone, editable, pack)
   local wx, wy = ui.GetWindowPos()
   local list = own and markers() or NO_MARKERS
   local showExits = ui.GetSetting("map.exits") ~= "0"
   local canWalk = own and nextHop and exitTo(nextHop.zone) ~= nil
-  local n = 6
+  local n = editable and 7 or 6
   local gap = T.px(10)
   local bw = (x1 - x0 - gap * (n - 1)) / n
   ui.SetCursorPos(x0 - wx, y - wy)
@@ -271,6 +368,13 @@ local function bottomRow(x0, x1, y, h, ux, uy, target, nextHop, own, shownZone)
   if T.button("##mapwalk", "Walk", bw, h, { disabled = not canWalk, align = 0,
         sub = nextHop and ("To " .. nextHop.name) or "No route" }, pad) and canWalk then
     API.map.ZoneExitWalk(nextHop.zone)
+  end
+  if editable then
+    ui.SameLine(0, gap)
+    if T.button("##edit", "Edit", bw, h, { align = 0, sub = "Map layers" }, pad) then
+      API.windows.ClickChild(MAP, "MVW_ToolbarButton", "left")
+      if API.windows.Shown(TOOLS) then M.editing, M.editPack, M.focusArea = true, pack, true end
+    end
   end
   ui.SameLine(0, gap)
   if T.button("##mapworld", "World", bw, h, { align = 0, sub = "The atlas" }, pad) then
@@ -509,6 +613,7 @@ end
 
 ui.window("Map", function()
   if not W.shown(MAP) then
+    endEdit()
     MC.Reset()
     M.packOpen, M.packFocused = false, false
     st.kb.open, st.pick, st.edit = false, nil, nil
@@ -525,6 +630,8 @@ ui.window("Map", function()
   end
   local zone, short, entry = API.map.ZoneName(true)
   if M.zoneEntry ~= entry or M.playerZone ~= short then
+    endEdit()
+    st.kb.open, st.pick, st.edit, st.refocus = false, nil, nil, nil
     M.zoneEntry, M.playerZone = entry, short
     M.zoom, M.follow, M.cx, M.cy = 1, true, nil, nil
     M.closedZone = nil
@@ -545,12 +652,20 @@ ui.window("Map", function()
   if own == nil then own = true end
   local hasControls = MC.Sync(M.view)
   local packs, selected = API.windows.ComboInfo(MAP, PACK_COMBO)
-  local hasPack = not world and packs and #packs > 0
+  local pack = packs and selected and packs[selected + 1]
+  local editable = not world and own and canEdit()
+  if M.editing and (not editable or M.editPack ~= pack or not API.windows.Shown(TOOLS)) then endEdit() end
+  local hasPack = not M.editing and not world and packs and #packs > 0
+  if M.editing then hasControls = false end
   local packWasOpen = M.packOpen
   M.packOpen = false
   local hints
   if world then
     hints = worldHints(hasControls)
+  elseif M.editing then
+    hints = { { "lb", "Zoom out" }, { "rb", "Zoom in" }, { "y", "Centre" },
+      { "x", M.labels and "Pick lines" or "Pick labels" }, { "a", M.labels and "Select label" or "Mark line" },
+      { "b", "Done editing" } }
   else
     hints = { { "lb", "Zoom out" }, { "rb", "Zoom in" }, { "y", own and "Centre" or "Your zone" },
       { "x", M.labels and "Hide labels" or "Labels" }, { "rt", API.map.AutoZ() and "Auto Z off" or "Auto Z" },
@@ -612,7 +727,8 @@ ui.window("Map", function()
       local canvasDefault = false
       local k, mx, my, px, py = E.Component(MAP,"map.canvas",context,function()
         canvasDefault=true
-        return API.map.DrawZone(x0, y0, x1, y1, ZOOMS[M.zoom], cx, cy, M.labels, mapInput and hovered)
+        local pick = M.editing and mapInput and mapFocused and W.pressed("a")
+        return API.map.DrawZone(x0, y0, x1, y1, ZOOMS[M.zoom], cx, cy, M.labels, mapInput and hovered, false, pick)
       end)
       mapInput = mapInput and canvasDefault
       T.unfont()
@@ -654,7 +770,7 @@ ui.window("Map", function()
         if own then M.follow = true else viewZone(nil) end
       end
       -- the find path (the stock map's right click) to the point in the middle, or ending the shown one
-      if own and mapInput and mapFocused and not packFocused and W.pressed("a") then
+      if own and not M.editing and mapInput and mapFocused and not packFocused and W.pressed("a") then
         if API.map.FindPathShown() then API.find.End() elseif M.cx then API.find.MapLocation(M.cx, M.cy) end
       end
       if mapInput and W.pressed("rt") then API.map.AutoZ(not API.map.AutoZ()) end
@@ -667,11 +783,18 @@ ui.window("Map", function()
       T.draw(x0 + T.px(14), y1 - T.px(32), string.format("x%g%s", ZOOMS[M.zoom], M.follow and "" or "  (panned)"), C.dim)
       T.unfont()
       MC.Draw("zone", MC.Open() and W.pressed("b"))
-      bottomRow(x0, x1, rowY, rowH, ux, uy, target, nextHop, own, shownZone)
+      if M.editing and (not canvasDefault or not k) then endEdit() end
+      if M.editing then
+        editRow(x0, x1, rowY, rowH, (y0 + y1) / 2)
+      else
+        bottomRow(x0, x1, rowY, rowH, ux, uy, target, nextHop, own, shownZone, editable and k and mapInput, pack)
+      end
     end
   end
   if CH.back(st, W.finish()) then
-    if toZone then
+    if M.editing then
+      endEdit()
+    elseif toZone then
       M.view, M.focusArea = "zone", true
       ui.SetSetting("map.view", "zone")
     else

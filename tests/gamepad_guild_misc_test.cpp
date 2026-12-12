@@ -4,6 +4,7 @@
 // shared Session.
 #include <doctest/doctest.h>
 
+#include "core/file_writer.h"
 #include "platform/credentials.h"
 #include "ui_pack_session.h"
 
@@ -487,6 +488,62 @@ LISTS.PvpLeaderboard_LeaderList = { { "1", "Aldric", "10", "2", "100", "5" }, { 
     type_keys(f, {"##kb4_3", "##kb3_1"}); // "ca"
     CHECK(f.drawn_now("Brenna") == "no");
     CHECK(f.drawn_now("Caldor") == "yes");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs (gamepad): the crosshair selects saved labels and lines on the active layer") {
+    GamepadFixture f("ui_gamepad_map_layers_test");
+    auto& s = *f.s;
+    const auto dir = f.scratch.path();
+    const auto maps = dir / "server" / "maps";
+    fs::create_directories(maps);
+    const auto base = maps / "qeynos2.txt";
+    const auto layer = maps / "qeynos2_1.txt";
+    std::ofstream(base) << "P 0, 0, 0,  0, 0, 0,  3,  Base\n";
+    std::ofstream(layer) << "L -100, -100, 0,  100, 100, 0,  0, 255, 0\n"
+                            "P 0, 0, 0,  0, 0, 0,  3,  Active\n";
+    s.host.zone_short_name = "qeynos2";
+    s.host.maps_dir = maps;
+    s.host.feet_valid = true;
+    s.api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    s.api.show("MapViewWnd", true);
+    s.frames(1);
+    core::file_writer().read([] {}).get();
+    s.frames(250);
+    focus_a(f, "##edit");
+    REQUIRE(s.api.shown("MapToolbarWnd"));
+    auto select_center = [&] {
+        f.run("focusId = '##maparea' ui.SetNavCursorVisible(true)");
+        s.frames(3);
+        f.press("a");
+    };
+    select_center();
+    REQUIRE(s.api.click_child("MapToolbarWnd", "MTW_EditLabelButton"));
+    REQUIRE(s.api.shown("EditLabelWnd"));
+    CHECK(s.api.child_text("EditLabelWnd", "ELW_LabelTextEditbox") == "Active");
+    REQUIRE(s.api.set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", "Changed"));
+    REQUIRE(s.api.click_child("EditLabelWnd", "ELW_DoneButton"));
+    f.press("x");
+    select_center();
+    REQUIRE(s.api.click_child("MapToolbarWnd", "MTW_RemoveLineButton"));
+    REQUIRE(s.api.click_child("MapToolbarWnd", "MTW_ClearLayerButton"));
+    REQUIRE(s.host.confirm);
+    auto clear = std::move(s.host.confirm->done);
+    s.host.confirm.reset();
+    REQUIRE(s.api.click_child("MapViewWnd", "MVW_Layer0ActiveButton"));
+    clear(true); // a confirmation from layer 1 must never clear layer 0
+    focus_a(f, "##savemap");
+    for (const auto& file : {base, layer, maps / "qeynos2_2.txt", maps / "qeynos2_3.txt"})
+        core::file_writer().settle(file);
+    auto contents = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        REQUIRE(in.is_open());
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const auto edited = contents(layer);
+    CHECK(edited.find("L ") == std::string::npos);
+    CHECK(edited.find("Changed") != std::string::npos);
+    CHECK(contents(base).find("Base") != std::string::npos);
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 
