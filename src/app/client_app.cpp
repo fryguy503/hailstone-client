@@ -430,8 +430,12 @@ int ClientApp::run() {
             game::WorldState::ActorModelFn actor_model;
             if (actor_renderer_ && screen_ == Screen::InGame) {
                 actor_renderer_->poll_models(conn_->world().height_tables);
-                actor_model = [this](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
-                    auto choice = actor_renderer_->request_model(s);
+                const float clip = game::actor_clip_distance(actor_clip_plane_, view_.far_plane);
+                actor_model = [this, clip](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
+                    const auto& pos = s.display_valid ? s.display_position : s.position;
+                    const auto urgency = render::ActorModelQueue::priority(conn_->world(), s.id, market_hidden_.contains(s.id),
+                                                                           glm::distance(pos, camera_.position), clip);
+                    auto choice = actor_renderer_->request_model(s, urgency);
                     if (!choice) return std::nullopt; // make_actors retries without changing race or heights
                     return game::WorldState::ActorModel{
                         choice->model && choice->model->find_bone("TUNIC_POINT_TRACK") >= 0, choice->human_fallback};

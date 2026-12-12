@@ -1171,6 +1171,14 @@ are built before the zone-in ends (`load_zone`); some things only as the world i
 - the light shadow cubes, one a frame;
 - the UI pack's in-game windows, and the zone-in's data (buffs, stats, chat).
 
+The model worker prioritizes the player and target, then spawns within the actor clip that are not hidden. An
+existing request moves up when it becomes important, even if a different spawn asked for the same model. Hidden
+and distant actors still get models for geometry queries. After eight priority jobs the oldest queued request
+gets a turn. The appearance worker also prioritizes the player and target.
+
+A replacement spawn with a reused id starts with fresh animation, appearance and motion history. A death on the
+same spawn still plays the fall even if its model changes.
+
 A look no spawn has worn for five minutes is freed, with the GPU buffers and texture slots no surviving model
 references (`render/look_eviction.h`), so a hub's comings and goings do not keep every look until the zone changes.
 

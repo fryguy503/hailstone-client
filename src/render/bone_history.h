@@ -42,6 +42,9 @@ public:
         return &e.before;
     }
 
+    // A replacement spawn may reuse both the numeric id and the bone count of its predecessor.
+    void forget(std::uint64_t key) { entries_.erase(key); }
+
     void clear() {
         entries_.clear();
         frame_ = previous_ = 0;

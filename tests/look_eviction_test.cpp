@@ -195,6 +195,7 @@ struct FakeState {
     std::shared_ptr<const FakeMesh> mesh;
     bool seen = false;
     bool hidden = false;
+    std::uint64_t incarnation = 1;
 };
 } // namespace
 
@@ -210,7 +211,7 @@ TEST_CASE("A spawn hidden on purpose keeps the look it wears past kLookIdleMs; d
     // Frames in which spawn 1 is hidden (prepare_spawns' order: unseen states erased, then the looks swept).
     for (std::uint32_t now = drawn_ms + kLookSweepMs; now <= drawn_ms + 2 * kLookIdleMs; now += kLookSweepMs) {
         for (auto& kv : states) kv.second.seen = false;
-        if (auto it = states.find(1); it != states.end() && hide_spawn_state(it->second)) ++drops;
+        if (auto it = states.find(1); it != states.end() && hide_spawn_state(it->second, 1)) ++drops;
         std::erase_if(states, [](const auto& kv) { return !kv.second.seen; });
         REQUIRE(states.contains(1));
         const auto worn = worn_meshes(states);
@@ -222,12 +223,17 @@ TEST_CASE("A spawn hidden on purpose keeps the look it wears past kLookIdleMs; d
     CHECK(drops == 1); // its pending dressing is dropped once, when it is first hidden
     CHECK(states.at(1).hidden);
     // Drawn again with the same model: a new state, which then finds the kept look.
-    CHECK(spawn_state_fresh(states.at(1), model));
+    CHECK(spawn_state_fresh(states.at(1), model, 1));
     states.at(1) = FakeState{model};
     CHECK_FALSE(states.at(1).hidden);
-    CHECK_FALSE(spawn_state_fresh(states.at(1), model));
-    CHECK(spawn_state_fresh(states.at(1), std::make_shared<const FakeModel>()));
+    CHECK_FALSE(spawn_state_fresh(states.at(1), model, 1));
+    CHECK(spawn_state_fresh(states.at(1), std::make_shared<const FakeModel>(), 1));
+    // A new full spawn record can reuse both the id and model. Invisible replacements leave the old
+    // state unseen for the same cleanup as a departure.
+    CHECK(spawn_state_fresh(states.at(1), model, 2));
+    CHECK_FALSE(hide_spawn_state(states.at(1), 2));
+    CHECK_FALSE(states.at(1).seen);
     // Hidden again later: dropped again once.
-    CHECK(hide_spawn_state(states.at(1)));
-    CHECK_FALSE(hide_spawn_state(states.at(1)));
+    CHECK(hide_spawn_state(states.at(1), 1));
+    CHECK_FALSE(hide_spawn_state(states.at(1), 1));
 }

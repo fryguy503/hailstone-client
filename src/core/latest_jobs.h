@@ -9,6 +9,7 @@
 // The thread starts with the object; stop() (and the destructor) drops the jobs not started, waits for the one
 // running and joins, so whatever the work uses may go once it returns.
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -23,6 +24,8 @@
 
 namespace hailstone::core {
 
+enum class JobPriority : std::uint8_t { Normal, High, Highest };
+
 template <class Key, class Result>
 class LatestJobs {
 public:
@@ -34,13 +37,13 @@ public:
     LatestJobs& operator=(const LatestJobs&) = delete;
 
     // Queues `work` for `key`, superseding the key's job before it. Ignored after stop().
-    void submit(const Key& key, Work work) {
+    void submit(const Key& key, Work work, JobPriority priority = JobPriority::Normal) {
         {
             std::lock_guard lock(mutex_);
             if (stopping_) return;
             const std::uint64_t ticket = ++next_ticket_;
-            current_[key] = ticket;
-            queue_.push_back({key, ticket, std::move(work)});
+            current_[key] = {ticket, priority};
+            enqueue({key, ticket, std::move(work), priority});
         }
         wake_.notify_one();
     }
@@ -55,6 +58,24 @@ public:
         std::lock_guard lock(mutex_);
         return current_.contains(key);
     }
+    // Same answer as pending(). Raise an existing queued job in place without superseding its work. Requests
+    // sharing a key keep their highest priority. Running and completed results are already on their way.
+    bool prioritize_pending(const Key& key, JobPriority priority) {
+        std::lock_guard lock(mutex_);
+        auto it = current_.find(key);
+        if (it == current_.end()) return false;
+        if (priority <= it->second.priority) return true;
+        it->second.priority = priority;
+        auto queued = std::find_if(queue_.begin(), queue_.end(),
+                                   [&](const Job& job) { return job.ticket == it->second.ticket; });
+        if (queued != queue_.end()) {
+            Job job = std::move(*queued);
+            queue_.erase(queued);
+            job.priority = priority;
+            enqueue(std::move(job));
+        }
+        return true;
+    }
     std::size_t pending_count() const {
         std::lock_guard lock(mutex_);
         return current_.size();
@@ -65,7 +86,7 @@ public:
         std::lock_guard lock(mutex_);
         for (auto& d : done_) {
             auto it = current_.find(d.key);
-            if (it == current_.end() || it->second != d.ticket) continue; // superseded or cancelled meanwhile
+            if (it == current_.end() || it->second.ticket != d.ticket) continue; // superseded or cancelled meanwhile
             current_.erase(it);
             out.emplace_back(std::move(d.key), std::move(d.result));
         }
@@ -95,10 +116,15 @@ public:
     }
 
 private:
+    struct Pending {
+        std::uint64_t ticket;
+        JobPriority priority;
+    };
     struct Job {
         Key key;
         std::uint64_t ticket = 0;
         Work work;
+        JobPriority priority;
     };
     struct Done {
         Key key;
@@ -106,18 +132,38 @@ private:
         Result result;
     };
 
+    void enqueue(Job job) {
+        // FIFO within each priority. The ordinary all-normal queue still just appends.
+        if (queue_.empty() || queue_.back().priority >= job.priority) {
+            queue_.push_back(std::move(job));
+            return;
+        }
+        auto pos = std::upper_bound(queue_.begin(), queue_.end(), job.priority,
+                                    [](JobPriority p, const Job& queued) { return p > queued.priority; });
+        queue_.insert(pos, std::move(job));
+    }
+
     void run() {
         platform::CrashStack crash_stack;
         std::unique_lock lock(mutex_);
+        int burst = 0;
         for (;;) {
             wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
             if (stopping_) break;
-            Job job = std::move(queue_.front());
-            queue_.pop_front();
-            if (auto it = current_.find(job.key); it == current_.end() || it->second != job.ticket) {
+            auto next = queue_.begin();
+            // Even under a continuous stream of urgent work, give the oldest request a turn.
+            if (burst >= 8) {
+                next = std::min_element(queue_.begin(), queue_.end(),
+                                        [](const Job& a, const Job& b) { return a.ticket < b.ticket; });
+                burst = 0;
+            }
+            Job job = std::move(*next);
+            queue_.erase(next);
+            if (auto it = current_.find(job.key); it == current_.end() || it->second.ticket != job.ticket) {
                 if (queue_.empty()) idle_.notify_all();
                 continue; // superseded or cancelled before it started
             }
+            burst = queue_.empty() || job.priority == JobPriority::Normal ? 0 : burst + 1;
             running_ = true;
             lock.unlock();
             bool ok = true;
@@ -132,7 +178,7 @@ private:
             running_ = false;
             if (ok) {
                 done_.push_back({std::move(job.key), job.ticket, std::move(result)});
-            } else if (auto it = current_.find(job.key); it != current_.end() && it->second == job.ticket) {
+            } else if (auto it = current_.find(job.key); it != current_.end() && it->second.ticket == job.ticket) {
                 current_.erase(it);
             }
             if (queue_.empty()) idle_.notify_all();
@@ -146,7 +192,7 @@ private:
     std::condition_variable wake_, idle_;
     std::deque<Job> queue_;
     std::vector<Done> done_;
-    std::unordered_map<Key, std::uint64_t> current_; // key -> its latest job's ticket
+    std::unordered_map<Key, Pending> current_; // key -> its latest job's ticket and highest priority
     std::uint64_t next_ticket_ = 0;
     bool running_ = false;
     bool stopping_ = false;

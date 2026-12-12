@@ -566,6 +566,37 @@ TEST_CASE("actor model queue: first sightings coalesce, then supply world update
     CHECK_FALSE(queue.lookup(library, tables, 2, 0, true)); // no retained choices in the next zone
 }
 
+TEST_CASE("actor models: player and target first, then in-range actors, keeping hidden geometry requests") {
+    using core::JobPriority;
+    auto world = std::make_unique<game::WorldState>();
+    world->player_id = 11;
+    world->target_id = 12;
+    auto priority = [&](std::uint32_t id, bool hidden, float distance) {
+        return render::ActorModelQueue::priority(*world, id, hidden, distance, 100.0f);
+    };
+    CHECK(priority(11, true, 1.0f) == JobPriority::Highest);
+    CHECK(priority(12, false, 300.0f) == JobPriority::Highest);
+    CHECK(priority(13, false, 100.0f) == JobPriority::High);
+    CHECK(priority(14, false, 101.0f) == JobPriority::Normal);
+    CHECK(priority(15, true, 1.0f) == JobPriority::Normal);
+    CHECK(render::ActorModelQueue::priority(*world, 16, false, 300.0f, 0.0f) == JobPriority::High);
+
+    auto library = std::make_shared<CharacterLibrary>(
+        std::vector{actor_archive("global_chr.s3d", {"HUM"}, {}, std::byte{1})});
+    render::ActorModelQueue queue;
+    CHECK_FALSE(queue.lookup(library, {}, 1, 0, true, priority(15, true, 1.0f)));
+    world->target_id = 15;
+    CHECK_FALSE(queue.lookup(library, {}, 1, 0, true, priority(15, false, 1.0f)));
+    CHECK(queue.stats().pending == 1);
+    queue.wait_idle();
+    queue.poll();
+    REQUIRE(queue.stats().resolved == 1);
+    auto choice = queue.lookup(library, {}, 1, 0, true);
+    REQUIRE(choice);
+    CHECK(choice->model == library->model("HUM"));
+    CHECK(queue.stats().synchronous == 0);
+}
+
 TEST_CASE("character libraries: dressed looks nobody wears are dropped as the cache grows, worn ones kept") {
     // Each distinct look (an NPC tint here) is a whole dressed mesh: a zone that shows many must not keep them all.
     test::ScratchDir dir("chr-dress-cap");

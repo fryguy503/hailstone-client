@@ -100,10 +100,13 @@ public:
         std::size_t resolved = 0, synchronous = 0, pending = 0;
         double worker_ms = 0.0, synchronous_ms = 0.0;
     };
+    static core::JobPriority priority(const game::WorldState& world, std::uint32_t id, bool hidden,
+                                      float distance, float clip);
     // nullopt means not ready. A completed lookup (even a missing model) always has a Choice.
     std::optional<Choice> lookup(const std::shared_ptr<const assets::CharacterLibrary>& library,
                                  const std::shared_ptr<const game::HeightTables>& tables,
-                                 std::uint16_t race, std::uint8_t gender, bool defer);
+                                 std::uint16_t race, std::uint8_t gender, bool defer,
+                                 core::JobPriority urgency = core::JobPriority::Normal);
     void poll();
     Stats stats() const;
     void stop();
@@ -178,7 +181,10 @@ public:
     ModelChoice choose_model(const game::Spawn& spawn) { return *lookup_model(spawn, false); }
     // Ordinary world updates, draws and picking retry on a later frame while the model is built.
     void poll_models(const std::shared_ptr<const game::HeightTables>& tables);
-    std::optional<ModelChoice> request_model(const game::Spawn& spawn) { return lookup_model(spawn, true); }
+    std::optional<ModelChoice> request_model(const game::Spawn& spawn,
+                                             core::JobPriority urgency = core::JobPriority::Normal) {
+        return lookup_model(spawn, true, urgency);
+    }
     std::shared_ptr<const assets::CharacterModel> ready_model(const game::Spawn& spawn) {
         auto choice = request_model(spawn);
         return choice ? choice->model : nullptr;
@@ -518,6 +524,7 @@ private:
     };
     struct SpawnState {
         std::shared_ptr<const assets::CharacterModel> model;
+        std::uint64_t incarnation = 0;
         std::shared_ptr<const assets::CharacterMesh> mesh; // current appearance, or null
         game::Appearance appearance;
         bool dressed = false;
@@ -692,7 +699,8 @@ private:
     std::unordered_map<const assets::CharacterModel*, std::shared_ptr<const assets::CharacterMesh>> default_meshes_;
     double build_budget_ms_ = kBuildBudgetMs;
     ActorModelQueue model_queue_;
-    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer);
+    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer,
+                                            core::JobPriority urgency = core::JobPriority::Normal);
     // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
     // no model: the game's.
     std::unordered_map<std::uint32_t, ModelChoice> by_look_;

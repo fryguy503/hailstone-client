@@ -731,7 +731,7 @@ void ActorRenderer::request_dress(std::uint32_t id, const std::shared_ptr<const 
     // The job holds its own references (the library, the model, the claims), never the renderer.
     dresser_->submit(id, [library = library_, model, appearance, claims = claims_] {
         return dress_off_thread(*library, model, appearance, claims);
-    });
+    }, id == player_id_ || id == target_id_ ? core::JobPriority::Highest : core::JobPriority::Normal);
 }
 
 void ActorRenderer::stop_dresser() {
@@ -854,7 +854,8 @@ void ActorRenderer::swap_held_items(game::Appearance& look,
         if (const auto it = swaps.find(look.material[slot]); it != swaps.end()) look.material[slot] = it->second;
 }
 
-std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game::Spawn& spawn, bool defer) {
+std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game::Spawn& spawn, bool defer,
+                                                                     core::JobPriority urgency) {
     if (!by_spawn_.empty())
         if (const auto it = by_spawn_.find(spawn.id); it != by_spawn_.end()) return it->second;
     // An extension's model for the race, gender and texture (assets/actor_model_hooks.h: an M2 creature, or a new
@@ -871,7 +872,7 @@ std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game
                                        : std::string("the extension has no model; the game's"));
     }
     if (extra->second.model) return extra->second;
-    return model_queue_.lookup(library_, height_tables_, spawn.race, spawn.gender, defer);
+    return model_queue_.lookup(library_, height_tables_, spawn.race, spawn.gender, defer, urgency);
 }
 
 void ActorRenderer::poll_models(const std::shared_ptr<const game::HeightTables>& tables) {
@@ -879,12 +880,21 @@ void ActorRenderer::poll_models(const std::shared_ptr<const game::HeightTables>&
     model_queue_.poll();
 }
 
+core::JobPriority ActorModelQueue::priority(const game::WorldState& world, std::uint32_t id, bool hidden,
+                                            float distance, float clip) {
+    if (id && (id == world.player_id || id == world.target_id)) return core::JobPriority::Highest;
+    if (!hidden && game::spawn_draw(true, true, distance, clip) == game::SpawnDraw::Model)
+        return core::JobPriority::High;
+    return core::JobPriority::Normal;
+}
+
 std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
     const std::shared_ptr<const assets::CharacterLibrary>& library,
-    const std::shared_ptr<const game::HeightTables>& tables, std::uint16_t race, std::uint8_t gender, bool defer) {
+    const std::shared_ptr<const game::HeightTables>& tables, std::uint16_t race, std::uint8_t gender, bool defer,
+    core::JobPriority urgency) {
     const std::uint32_t key = (std::uint32_t{race} << 8) | gender;
     if (auto it = choices_.find(key); it != choices_.end()) return it->second;
-    if (defer && jobs_ && jobs_->pending(key)) return std::nullopt;
+    if (defer && jobs_ && jobs_->prioritize_pending(key, urgency)) return std::nullopt;
     auto build = [library, tables, race, gender] {
         const auto start = std::chrono::steady_clock::now();
         const std::string_view human = gender == 1 ? "HUF" : "HUM";
@@ -918,7 +928,7 @@ std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
     };
     if (defer) {
         if (!jobs_) jobs_ = std::make_unique<core::LatestJobs<std::uint32_t, Result>>();
-        jobs_->submit(key, std::move(build));
+        jobs_->submit(key, std::move(build), urgency);
         return std::nullopt;
     }
     // An immediate request may overtake a queued one. The library serializes builds and caches the result.
@@ -1894,7 +1904,12 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
     for (const auto* entry : spawn_order_) {
         const auto& [id, s] = *entry;
         // Request even a hidden or clipped actor: its geometry can still be queried for this frame.
-        const auto model_choice = request_model(s);
+        const bool previewing = preview && preview->id == id;
+        const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
+        const float distance = glm::distance(pos, camera_pos);
+        const bool hidden = id == hide_id || (hidden_ && hidden_->contains(id));
+        const auto urgency = ActorModelQueue::priority(world, id, hidden, distance, actor_clip_);
+        const auto model_choice = request_model(s, urgency);
         if (!model_choice) pending_transforms_.insert(id);
         // Visible models already have their final pose in last_draws_. Keep a separate pose only
         // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
@@ -1908,7 +1923,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         // Otherwise it is as if it were gone: its dressing is dropped and it comes back as a new state.
         auto keep = [&] {
             auto it = spawns_.find(id);
-            if (it == spawns_.end() || !hide_spawn_state(it->second)) return;
+            if (it == spawns_.end() || !hide_spawn_state(it->second, s.incarnation)) return;
             if (dresser_) dresser_->cancel(id);
             ready_.erase(id);
         };
@@ -1917,19 +1932,17 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
             keep();
             continue;
         }
-        if (hidden_ && hidden_->contains(id)) {
+        if (hidden) {
             remember_undrawn();
             keep();
             empty_ids_.push_back(id);
             continue;
         }
-        const bool previewing = preview && preview->id == id;
-        const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
         if (!model_choice) {
             // A pending model is neither a missing actor (box) nor an empty one. Only in-range spawns
             // keep the loading screen waiting, just as for appearances.
             empty_ids_.push_back(id);
-            if (game::spawn_draw(true, true, glm::distance(pos, camera_pos), actor_clip_) == game::SpawnDraw::Model)
+            if (game::spawn_draw(true, true, distance, actor_clip_) == game::SpawnDraw::Model)
                 ++stats_.undressed;
             continue;
         }
@@ -1937,7 +1950,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         // The camera's actor clip (game::actor_clip_distance): a spawn past it is not drawn, and is not handed to
         // the placeholder boxes either.
         const game::SpawnDraw what =
-            game::spawn_draw(actor.actor, actor.model != nullptr, glm::distance(pos, camera_pos), actor_clip_);
+            game::spawn_draw(actor.actor, actor.model != nullptr, distance, actor_clip_);
         if (what == game::SpawnDraw::Empty || what == game::SpawnDraw::Clipped) empty_ids_.push_back(id);
         if (what != game::SpawnDraw::Model) {
             remember_undrawn();
@@ -1950,12 +1963,16 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         auto& st = spawns_[id];
         // Drawn alive last frame: a visible living -> dead transition plays the fall, even when the model changes in
         // the same frame (a fresh state would otherwise show the end pose).
-        const bool was_alive = drawn_alive_last_frame(st.drawn_alive, st.hidden);
-        st.seen = true;
+        const bool same_spawn = st.incarnation == s.incarnation;
+        const bool was_alive = same_spawn && drawn_alive_last_frame(st.drawn_alive, st.hidden);
         // A state that starts here has no memory of the spawn's death: a corpse already dead is posed at the end of
         // its death clip (below) instead of falling again.
-        const bool fresh = spawn_state_fresh(st, model);
-        if (fresh) st = SpawnState{model};
+        const bool fresh = spawn_state_fresh(st, model, s.incarnation);
+        if (fresh) {
+            if (!same_spawn) bone_history_.forget(std::uint64_t{id} + 1);
+            // A new state's first look drops the old ready result and supersedes or cancels pending work.
+            st = SpawnState{model, s.incarnation};
+        }
         st.seen = true;
         const bool dead = spawn_dead(s.is_corpse, s.stand_state);
         st.drawn_alive = !dead;
@@ -2019,7 +2036,8 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
                 stats_.dress_ms += ms;
             }
         }
-        if (ready_.contains(id) || (dresser_ && dresser_->pending(id))) ++stats_.undressed;
+        const auto dress_priority = urgency == core::JobPriority::Highest ? urgency : core::JobPriority::Normal;
+        if (ready_.contains(id) || (dresser_ && dresser_->prioritize_pending(id, dress_priority))) ++stats_.undressed;
         // A spawn still waiting for its appearance is drawn in its model's default one: put up when it is new
         // whatever the budget (it is drawn this frame), and charged to it.
         if (!st.mesh) {

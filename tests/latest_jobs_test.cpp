@@ -12,6 +12,7 @@
 #include "core/latest_jobs.h"
 
 using hailstone::core::LatestJobs;
+using hailstone::core::JobPriority;
 
 namespace {
 
@@ -51,6 +52,51 @@ TEST_CASE("latest jobs: results come back on take(), each once") {
     CHECK(out[1] == std::pair{2, std::string("two")});
     CHECK_FALSE(jobs.pending(1));
     CHECK(jobs.take().empty());
+}
+
+TEST_CASE("latest jobs: a target can promote queued work without duplicating or superseding it") {
+    LatestJobs<int, int> jobs;
+    Gate gate;
+    jobs.submit(0, [&] { gate.pass(); return 0; });
+    gate.wait_entered();
+    jobs.submit(1, [] { return 1; });
+    jobs.submit(2, [] { return 2; }, JobPriority::High);
+    jobs.submit(3, [] { return 3; });
+    jobs.submit(4, [] { return 4; });
+    jobs.submit(5, [] { return 5; }, JobPriority::Highest);
+    CHECK(jobs.prioritize_pending(0, JobPriority::Highest)); // running
+    CHECK(jobs.prioritize_pending(3, JobPriority::High));
+    CHECK(jobs.prioritize_pending(4, JobPriority::Highest));
+    CHECK(jobs.prioritize_pending(4, JobPriority::Normal)); // another observer cannot demote it
+    jobs.cancel(5);
+    CHECK_FALSE(jobs.prioritize_pending(5, JobPriority::Highest));
+    gate.release();
+    jobs.wait_idle();
+    CHECK(jobs.prioritize_pending(1, JobPriority::Highest)); // done but not yet taken
+    auto out = jobs.take();
+    REQUIRE(out.size() == 5);
+    CHECK(out[0].second == 0);
+    CHECK(out[1].second == 4);
+    CHECK(out[2].second == 2);
+    CHECK(out[3].second == 3);
+    CHECK(out[4].second == 1);
+    CHECK_FALSE(jobs.prioritize_pending(1, JobPriority::Highest));
+}
+
+TEST_CASE("latest jobs: a stream of higher priority requests leaves room for background work") {
+    LatestJobs<int, int> jobs;
+    Gate gate;
+    jobs.submit(0, [&] { gate.pass(); return 0; });
+    gate.wait_entered();
+    jobs.submit(1, [] { return 1; });
+    for (int id = 2; id <= 17; ++id) jobs.submit(id, [id] { return id; }, JobPriority::High);
+    gate.release();
+    jobs.wait_idle();
+    auto out = jobs.take();
+    REQUIRE(out.size() == 18);
+    CHECK(out[1].second == 2);
+    CHECK(out[9].second == 1);
+    CHECK(out.back().second == 17);
 }
 
 TEST_CASE("latest jobs: a key's newer job supersedes the one before (the appearance changed again)") {

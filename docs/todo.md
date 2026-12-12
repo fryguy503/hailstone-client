@@ -1115,6 +1115,7 @@ The lists below name only what is still missing (checked against the registered 
     - or write the real order into docs/plan.md and AGENTS.md: GameConnection above `game`; the tables `assets` reads as a lower part of `game`.
 - [ ] Far shadow cascades are redrawn every frame; reusing them needs per-cascade tracking of moving casters first.
 - [x] Queue first-seen world race models and sweep unused appearance meshes from the zone and shared caches together.
+- [x] Prioritize player, target and in-range models. Retire stale appearances, poses and motion on spawn id reuse.
 - [ ] Measure first-encounter frame times and settled memory in a busy zone with the race model worker and shared look sweep.
 - [ ] Session-long model caches (`ModelArchiveStore` libraries' models, `EqgCharacterStore`) never evict.
 - [ ] `tlo_index` makes a finalized userdata holding a `std::string` and a `Value` for every `.Member` step; it could keep the name as a Lua string.
