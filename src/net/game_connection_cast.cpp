@@ -584,11 +584,28 @@ void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* 
     for (std::size_t g = 0; g < me.gem_eta.size(); ++g) spells_.gems[g].ready = me.gem_eta[g];
     spells_.recovery_ready = me.cooldown_eta;
     spells_.pending += st.item_pending; // IsItemPending: the server's OP_ManaChange answers it
-    if (sent)
-        log::debug("cast {} from {} {} on {} ({} ms, spell crc {:#010x})", id, item_slot ? "item slot" : "gem",
-                   item_slot ? item_slot->slot : gem + 1, sent->target_id,
-                   spells_.casting.casting() ? spells_.casting.cast_time : 0, sent->crc);
-    else
+    if (sent) {
+        // Hailstone (set_cast_reply_timeout): wait for the server's OP_ManaChange until the cast time and the
+        // spell's recovery have passed. A song stays cast while it plays, so only other casts are timed.
+        const game::SpellData* sp = spell_table_->get(id);
+        const std::uint32_t cast_ms = spells_.casting.casting() ? spells_.casting.cast_time : 0;
+        if (!(sp && bard_song(*sp))) {
+            AwaitedCastReply r;
+            r.sent_ms = now;
+            r.spell = id;
+            r.slot = gem;
+            r.due_ms = now + cast_ms + std::max(sp ? sp->recovery_time : 0u, kCastReplyGraceMs);
+            if (gem >= 0 && static_cast<std::size_t>(gem) < spells_.gems.size())
+                r.gem_lock = spells_.gems[static_cast<std::size_t>(gem)].ready;
+            r.recovery_lock = spells_.recovery_ready;
+            cast_reply_ = r;
+        } else {
+            cast_reply_.reset();
+        }
+        log::debug("cast {} from {} {} on {} ({} ms, spell crc {:#010x}; {} pending, reply due in {} ms)", id,
+                   item_slot ? "item slot" : "gem", item_slot ? item_slot->slot : gem + 1, sent->target_id, cast_ms,
+                   sent->crc, spells_.pending, cast_reply_ ? cast_reply_->due_ms - now : 0);
+    } else
         log::debug("cast {}: started, nothing sent", id);
 }
 

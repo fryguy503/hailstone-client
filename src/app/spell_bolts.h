@@ -26,7 +26,8 @@ namespace hailstone::app {
 // The projectiles' pieces to draw at `now` (appended to `out`), and their lights, the `max` brightest: shared by the
 // game and the viewer's --spell-bolt.
 void projectile_pieces(const game::SpellProjectiles& projectiles, double now, std::vector<render::SpellFxPiece>& out);
-std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& projectiles, double now, std::size_t max);
+std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& projectiles, double now, std::size_t max,
+                                                std::optional<glm::vec3> camera = std::nullopt);
 
 class SpellBolts {
 public:
@@ -50,8 +51,8 @@ public:
     // Hides a projectile an extension's look flies in place of (SpellParticles::update_projectiles), then makes
     // the frame's pieces again.
     void hide(std::span<const std::uint32_t> ids);
-    // Their light: one at each projectile's head, a flash at each burst; the `max` brightest.
-    std::vector<game::LightSource> lights(std::size_t max) const;
+    // Their light: one at each projectile's head, a flash at each burst, strongest round the camera first.
+    std::vector<game::LightSource> lights(std::size_t max, const glm::vec3& camera) const;
 
 private:
     game::SpellProjectiles projectiles_;

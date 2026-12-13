@@ -1107,6 +1107,84 @@ TEST_CASE("Attached spell particles take the actor's scale once and update their
     CHECK(second.color.a == doctest::Approx(0.375f));
 }
 
+TEST_CASE("First-person hand emitters keep their clocks, body emitters stop and reused spawn ids start fresh") {
+    auto d = dot();
+    d.duration = 0;
+    assets::CharacterMesh mesh;
+    assets::MeshEmitter entry;
+    entry.bone = 0;
+    entry.emitter.emitter = 1;
+    mesh.emitters.push_back(entry); // body
+    entry.held_item = 41;
+    mesh.emitters.push_back(entry); // hand EDD
+    entry.cloud = std::make_shared<assets::EmitterDefinition>(d);
+    mesh.emitters.push_back(entry); // hand WLD
+    entry.held_item = 0;
+    mesh.emitters.push_back(entry); // body WLD
+    app::ActorEmitters system({assets::EmitterDefinition{}, d});
+    app::ActorEmitters::Actor actor{7, &mesh};
+    auto step = [&] {
+        system.update(0.01f, std::span(&actor, 1), [](std::uint32_t, int, glm::mat4& world) {
+            world = glm::mat4(1);
+            return true;
+        }, {});
+    };
+    const auto& edd = system.simulation().emitters();
+    const auto& wld = system.cloud_simulation().emitters();
+    step();
+    REQUIRE(edd.size() == 2);
+    REQUIRE(wld.size() == 2);
+    const auto hand = edd[1].key;
+    const auto cloud = wld[0].key;
+    const auto age = edd[1].age;
+    for (int i = 0; i < 3; ++i) {
+        actor.hands_only = true;
+        step();
+        REQUIRE(edd.size() == 1);
+        REQUIRE(wld.size() == 1);
+        CHECK(edd[0].key == hand);
+        CHECK(edd[0].age > age);
+        CHECK(wld[0].key == cloud);
+        actor.hands_only = false;
+        step();
+        REQUIRE(edd.size() == 2);
+        REQUIRE(wld.size() == 2);
+    }
+    actor.hands_only = true;
+    // Removing a body entry shifts both hand attachments. Neither the clocks nor the attachment lookup
+    // should follow the old index. No body effects are allowed back while the camera stays in first person.
+    auto redressed = mesh;
+    redressed.emitters.erase(redressed.emitters.begin());
+    actor.mesh = &redressed;
+    step();
+    REQUIRE(edd.size() == 1);
+    REQUIRE(wld.size() == 1);
+    CHECK(edd[0].key == hand);
+    CHECK(wld[0].key == cloud);
+    CHECK(edd[0].point == 0);
+    CHECK(wld[0].point == 1);
+    // The same EDD on a different item must restart. The cloud on the still-equipped hand survives.
+    auto swapped = redressed;
+    swapped.emitters[0].held_item = 42;
+    actor.mesh = &swapped;
+    step();
+    REQUIRE(edd.size() == 1);
+    REQUIRE(wld.size() == 1);
+    const auto replaced = edd[0].key;
+    CHECK_FALSE(replaced == hand);
+    CHECK(wld[0].key == cloud);
+    ++actor.incarnation;
+    step();
+    REQUIRE(edd.size() == 1);
+    REQUIRE(wld.size() == 1);
+    CHECK_FALSE(edd[0].key == replaced);
+    CHECK_FALSE(wld[0].key == cloud);
+    CHECK(edd[0].age == doctest::Approx(age));
+    system.update(0.01f, {}, {}, {});
+    CHECK(edd.empty());
+    CHECK(wld.empty());
+}
+
 TEST_CASE("Actor emitters use point-owner PESFactor, keep floor entries on the actor and try an entry once a mesh") {
     auto d = dot();
     d.duration = 0;

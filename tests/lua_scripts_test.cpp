@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==25)
+assert(API.version.major==1 and API.version.minor==26)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -1718,7 +1718,7 @@ local inGame, openAllowed = true, true
 local achievementReads, achievementRevision, openedAchievement = 0, "10", nil
 local achievementRow = {
   id = 20, catalog_token = "18446744073709551615", definition_index = 3,
-  name = "Explorer", status = "Open", done = 2, total = 5, objective_total = 6,
+  name = "Explorer", status = "Open", done = 2, total = 4, objective_total = 4,
   objectives = {
     { text = "Explore the ruins", count = "2", goal = "7" },
     { text = "Explore the caves" },
@@ -1742,15 +1742,21 @@ hs.TasksRevision = function() return frame, 0 end -- a new revision every frame:
 hs.WindowShown = function() error("the tracker must not inspect TaskWnd") end
 hs.ReplaceWindow = hs.WindowShown
 hs.OpenTask = function(id) opened = id return openAllowed end
-hs.AchievementTracked = function(ids, revision)
+local preview = achievementRow.objectives
+local complete = {text = "Cross the bridge", done = true}
+local all = {complete, preview[1], preview[2], {text = "Find the tower", done = true}}
+hs.AchievementTracked = function(ids, revision, expanded)
   achievementReads = achievementReads + 1
   assert(#ids == 1 and ids[1] == 20, "the tracker requests pinned achievement IDs only")
-  return achievementRevision, revision ~= achievementRevision and {achievementRow} or nil
+  if revision == achievementRevision then return achievementRevision end
+  achievementRow.objectives = expanded and expanded[20] and all or preview
+  return achievementRevision, {achievementRow}
 end
 hs.AchievementOpen = function(token, index) openedAchievement = {token, index} return true end
 hs.ShowWindow = function(name, shown) journal = { name, shown } end
 ui.window = function(name, fn) assert(name == "Quest Tracker") window = fn end
 ui.GetWindowPos = function() return 0, 0 end
+ui.GetWindowSize = function() return 282, 350 end
 ui.GetCursorScreenPos = function() return cx, cy end
 ui.GetCursorPos = ui.GetCursorScreenPos
 ui.SetCursorPos = function(x, y) cx, cy = x, y end
@@ -1858,7 +1864,8 @@ ui.SetSetting("achievements.tracked", "20")
 draw()
 assert(texts["Objectives (1)"] and texts.Achievements and texts.Explorer and not texts.Quests,
   "tracking an achievement alone opens the Objectives HUD")
-assert(texts["Explore the ruins"] and texts["2/7"] and texts["Explore the caves"] and texts["2/5"],
+assert(texts["Explore the ruins"] and texts["2/7"] and texts["Explore the caves"] and texts["2/4"]
+    and texts["Show all (4)"] and not texts["Cross the bridge"],
   "achievement progress contains only the received counts and objectives")
 snapshot = quests
 draw()
@@ -1869,19 +1876,42 @@ assert(openedAchievement[1] == achievementRow.catalog_token and openedAchievemen
   "the title opens that achievement by current catalog token and definition index")
 openedAchievement = nil
 draw("##allachievement20")
-assert(openedAchievement[1] == achievementRow.catalog_token and openedAchievement[2] == 3,
-  "the All objectives link opens the same achievement")
+draw()
+draw()
+assert(not openedAchievement and texts["Cross the bridge"] and texts["Find the tower"]
+    and texts["Explore the ruins"] and texts["Show fewer"], "show all expands in place without a server change")
+achievementRevision = "11"
+all[3].done = true
+achievementRow.done = 3
+preview = {{ text = "Explore the ruins", count = "4", goal = "7" }}
+all[2] = preview[1]
+draw()
+assert(texts["3/4"] and texts["Explore the caves"] and texts["4/7"], "updates keep the expanded view")
+draw("##allachievement20")
+draw()
+assert(texts["Show all (4)"] and not texts["Cross the bridge"] and not texts["Explore the caves"]
+    and texts["4/7"] and not texts["2/7"], "the preview drops newly completed objectives")
+draw("##allachievement20")
+draw()
+assert(texts["Show fewer"])
+inGame = false
+draw()
+inGame = true
+draw()
+assert(texts["Show all (4)"] and texts["Explore the ruins"] and not texts["Cross the bridge"],
+  "the next session starts compact even for the same pins and progress revision")
 draw("##manageachievements")
 assert(journal[1] == "AchievementsWnd" and journal[2] == true, "the HUD can restore the Achievements window")
 draw("##collapseachievement20")
 draw()
 assert(not texts["Explore the ruins"] and texts["Other objective"], "collapsing an achievement does not collapse a quest")
 draw("##collapseachievement20")
-achievementRevision = "11"
-achievementRow.objectives = {{ text = "Explore the ruins", count = "4", goal = "7" }}
-draw()
-assert(texts["4/7"] and not texts["2/7"], "server progress refreshes the achievement's count")
 achievementRevision = "12"
+achievementRow.done, preview = 4, {}
+draw()
+assert(texts.Explorer and texts["4/4"] and not texts["Explore the ruins"] and texts["Show all (4)"],
+  "all objectives satisfied does not retire a pin before the server completes the achievement")
+achievementRevision = "13"
 achievementRow.status = "Completed"
 draw()
 assert(not texts.Explorer and texts["Another quest"] and (settings["achievements.tracked"] or "") == "",

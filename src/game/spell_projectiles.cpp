@@ -56,6 +56,7 @@ SparkKind spark_kind(SpellElement e) {
 bool done(const Projectile& p, double now) {
     double age = now - p.phase_at;
     switch (p.phase) {
+    case Projectile::Phase::Flying: return p.awaiting_missile(); // no first sample after updating
     case Projectile::Phase::Burst: return age > (p.style.form == ProjectileForm::Bolt ? SpellProjectiles::kBurst
                                                                                       : SpellProjectiles::kCometBurst);
     case Projectile::Phase::Fizzle: return age > SpellProjectiles::kFizzle;
@@ -221,7 +222,7 @@ bool SpellProjectiles::follow_missile(std::uint32_t serial, std::uint32_t source
     Projectile& p = add(it->second.spell, it->second.style, source, target, now);
     p.missile = serial;
     p.phase = Projectile::Phase::Flying;
-    p.launch_at = now;
+    p.launch_at = p.next_spark = now;
     p.arrive_at = now + 10.0; // until the missile ends
     return true;
 }
@@ -248,14 +249,20 @@ void SpellProjectiles::burst(Projectile& p, double now) {
 }
 
 void SpellProjectiles::hide(std::uint32_t id) {
-    for (Projectile& p : projectiles_)
-        if (p.id == id) p.hidden = true;
+    for (Projectile& p : projectiles_) {
+        if (p.id != id || p.hidden) continue;
+        p.hidden = true;
+        // The app resolves replacement looks after update has already emitted this frame's sparks.
+        std::erase_if(sparks_, [id](const ProjectileSpark& s) { return s.projectile == id; });
+        return;
+    }
 }
 
 void SpellProjectiles::spark(const Projectile& p, double now, int index, bool is_burst) {
     if (p.hidden) return;
     SparkKind k = spark_kind(p.style.element);
     ProjectileSpark s;
+    s.projectile = p.id;
     s.element = p.style.element;
     float fi = static_cast<float>(index) + static_cast<float>(std::fmod(now, 97.0));
     glm::vec3 dir = scatter(p.seed, fi);
@@ -339,6 +346,9 @@ void SpellProjectiles::update(double now, const ProjectileWorld& world) {
             if (p.missile) {
                 auto m = world.missile ? world.missile(p.missile) : std::nullopt;
                 if (!m) {
+                    // A missile can be retired before its follower's first update. Leave the trail empty
+                    // for done() and skip the burst, trail sample and sparks at the uninitialized head.
+                    if (p.awaiting_missile()) continue;
                     burst(p, now);
                     break;
                 }

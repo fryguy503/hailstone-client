@@ -85,6 +85,16 @@ std::vector<std::string> sample_mask_writes(const std::string& source) {
 
 } // namespace
 
+TEST_CASE("terrain reactive brightness follows the overlay alpha without changing scene color or additive draws") {
+    const auto code = strip_comments(read_shader("zone.frag"));
+    const auto color = code.find("o_color = vec4(color, out_alpha);");
+    const auto coverage = code.find("visible = mode == 1u ? vec4(color * out_alpha, out_alpha) : o_color;");
+    const auto reactive = code.find("o_reactive = reactive_of(visible)");
+    REQUIRE(reactive != std::string::npos);
+    CHECK(color < coverage);
+    CHECK(coverage < reactive);
+}
+
 // The colour pass over the pre-pass tests depth equal and writes none: a pixel zone.frag discards that the depth
 // shader keeps would hide what is behind it (the isometric camera's cut walls: a hole of clear colour).
 TEST_CASE("depth pre-pass: the depth shader discards where zone.frag does") {

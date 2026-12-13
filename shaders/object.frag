@@ -7,16 +7,17 @@
 #include "lighting.glsl"
 #include "coverage.glsl"
 #include "weather.glsl"
+#include "zone_surface.glsl"
 
 layout(push_constant) uniform Push {
     mat4 view_proj;
     vec4 fog_color; // a: fog density
     vec4 fog; // start, end, alpha_ref, opacity
-    vec4 camera_pos; // w: time-of-day brightness
+    vec4 camera_pos; // w: classic brightness or modern shininess and gloss
     uint texture_index;
     uint instance;
     uint maps; // a texture pack's normal map slot | roughness map slot << 16 (0 = none)
-    uint flags; // bit 0 unlit, bit 1 no fog, bits 2 and 3 placement preview
+    uint flags; // low 4 bits: unlit, no fog, placement preview. Upper bits: render/object_surface.h
 } pc;
 
 layout(set = 0, binding = 2) uniform sampler2D textures[];
@@ -29,6 +30,7 @@ layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zon
 layout(std430, set = 0, binding = 1) readonly buffer Lighting {
     SCENE_LIGHTING_FIELDS
 } lighting;
+#include "light_grid.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_world;
@@ -50,17 +52,24 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 #include "motion.glsl"
 #endif
 
+#include "equipment_surface.glsl"
+
 void main() {
     // The isometric camera's cut (game/iso_occlusion.h).
     if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))
         discard;
-    vec4 tex = texture(textures[pc.texture_index], v_uv);
+    vec4 tex = texture(textures[pc.texture_index & 0xffffu], v_uv);
     float out_alpha;
     if (!alpha_test(tex.a, pc.fog.z, pc.fog.w, out_alpha)) discard;
     // Multisampled, the alpha test's coverage is written as samples, never by fixed-function alpha-to-coverage
     // (coverage.glsl alpha_coverage_samples; actor.frag).
     gl_SampleMask[0] = alpha_coverage_samples(out_alpha, gl_FragCoord.xy);
+    uvec4 slots = uvec4(pc.texture_index >> 16, pc.flags >> 16, (pc.flags >> 4) & 15u, 0u);
+    bool packed_channels = (slots.z & 4u) != 0u;
+    bool glowing = (slots.z & 8u) != 0u;
+    vec4 native_surface = slots.x != 0u && (lighting.params.x > 0.5 || glowing)
+        ? texture(textures[slots.x], v_uv) : vec4(0.0);
     vec3 color;
     if ((pc.flags & 1u) != 0u) {
         color = to_linear(tex.rgb);
@@ -74,9 +83,11 @@ void main() {
         // alpha-tested plants let the light through.
         float len = length(v_normal);
         vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
-        // A texture pack's normal map shades; the surface's normal still places the shadows.
+        // As on a held model, a missing native map falls back to the pack. The geometric
+        // normal still places the shadows.
         uint normal_slot = pc.maps & 0xffffu, rough_slot = pc.maps >> 16;
-        vec3 sn = normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n;
+        vec3 sn = slots.x != 0u ? armor_normal(n, native_surface, packed_channels, false)
+                  : normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n;
         float ndl = dot(sn, lighting.to_light.xyz);
         ndl = pc.fog.z > 0.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
         float sun = shadow_visibility(shadow_map, lighting.shadow_view_proj, lighting.shadow_splits, lighting.shadow_texel,
@@ -90,7 +101,9 @@ void main() {
         vec3 placed = probe_light(lighting.probe, lighting.sky.w, sky_share);
         vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
                      lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
-        int count = int(lighting.params.y + 0.5);
+        bool grid = zone_lights.dims.x != 0u;
+        if (grid) light += local_lamps(v_world, n, sn, 0.0);
+        int count = int((grid ? lighting.params.z : lighting.params.y) + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
         for (int i = 0; i < count; ++i) {
             vec3 c = point_light_modern(lighting.lights[i], v_world, sn, 0.0);
@@ -102,10 +115,18 @@ void main() {
         }
         light += carried_light_total(carried_sum, carried_top, lighting.carried);
         vec3 surface = to_linear(tex.rgb) * max(light, vec3(lighting.params.w));
-        if (pc.maps != 0u)
+        if (pc.maps != 0u && slots.x == 0u && (slots.z & 1u) == 0u)
             surface += pack_specular(sn, normalize(lighting.camera.xyz - v_world), lighting.to_light.xyz,
                                      lighting.light.rgb * (sun * water_sun),
                                      rough_slot != 0u ? mix(0.5, 1.0, texture(textures[rough_slot], v_uv).r) : 0.85);
+        if ((slots.z & 3u) != 0u) {
+            vec4 params = vec4(unpackHalf2x16(floatBitsToUint(pc.camera_pos.w)), float((pc.flags >> 8) & 255u) / 255.0, 0.0);
+            vec3 delta = lighting.camera.xyz - v_world;
+            float distance_to_eye = length(delta);
+            vec3 view = distance_to_eye > 1e-6 ? delta / distance_to_eye : sn;
+            surface += equipment_shine(params, slots, sn, view, sun * water_sun,
+                                       zone_surface_gloss(native_surface, packed_channels, params.y));
+        }
         // The weather (shaders/weather.glsl): snow on the roofs, ledges and boughs, the rain's soak; no puddles.
         if (lighting.weather.x > 0.0 || lighting.weather.y > 0.0) {
             float open = sky_open(shadow_map, lighting.cover, lighting.cover_params, lighting.shadow_params.y, v_world + n * 0.5);
@@ -116,6 +137,7 @@ void main() {
                                           horizon, lighting.sky.rgb, 1.0);
             }
         }
+        if (glowing) surface += zone_surface_glow(to_linear(tex.rgb), native_surface.b, true);
         color = (pc.flags & 2u) == 0u
             ? apply_haze(surface, v_world, lighting.camera,
                          lighting.haze, lighting.haze_color, lighting.to_light, lighting.light) : surface;
@@ -123,7 +145,9 @@ void main() {
                                    lighting.to_light, lighting.light, lighting.haze_color.rgb, lighting.time.x,
                                    caustic_hash(gl_FragCoord.xy));
     } else {
-        color = to_linear(mix(pc.fog_color.rgb, tex.rgb * pc.camera_pos.w, v_fog));
+        vec3 classic = tex.rgb * pc.camera_pos.w;
+        if (glowing) classic += zone_surface_glow(tex.rgb, native_surface.b, false);
+        color = to_linear(mix(pc.fog_color.rgb, classic, v_fog));
     }
     uint placement = (pc.flags >> 2u) & 3u;
     if (placement != 0u) {

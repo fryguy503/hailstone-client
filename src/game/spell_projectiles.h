@@ -87,6 +87,9 @@ struct Projectile {
     };
     std::vector<Sample> trail;
     double next_spark = 0.0;
+
+    // While flying, the trail retains at least the latest sample. The world origin is a valid sample too.
+    bool awaiting_missile() const { return missile != 0 && phase == Phase::Flying && trail.empty(); }
 };
 
 // A spark, ember or shard thrown off a projectile.
@@ -97,6 +100,7 @@ struct ProjectileSpark {
     float life = 0.5f;
     float size = 0.15f;
     SpellElement element = SpellElement::Fire;
+    std::uint32_t projectile = 0; // whose look may be replaced after this frame's update
 };
 
 // Where the projectiles' ends are, asked each update.
@@ -143,7 +147,7 @@ public:
 
     void update(double now, const ProjectileWorld& world);
     void clear();
-    // Hides projectile `id` (Projectile::hidden) for the rest of its flight and burst.
+    // Hides projectile `id` (Projectile::hidden) for the rest of its flight and burst, including its sparks.
     void hide(std::uint32_t id);
 
     const std::vector<Projectile>& projectiles() const { return projectiles_; }

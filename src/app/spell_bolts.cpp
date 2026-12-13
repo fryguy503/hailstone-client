@@ -35,7 +35,7 @@ std::optional<Body> body(const net::GameConnection& conn, std::uint32_t id) {
 
 void projectile_pieces(const game::SpellProjectiles& projectiles, double now, std::vector<render::SpellFxPiece>& out) {
     for (const Projectile& p : projectiles.projectiles()) {
-        if (p.hidden) continue;
+        if (p.hidden || p.awaiting_missile()) continue;
         auto element = static_cast<std::uint8_t>(p.style.element);
         bool bolt = p.style.form == ProjectileForm::Bolt;
         bool lightning = p.style.element == SpellElement::Lightning;
@@ -120,10 +120,11 @@ void projectile_pieces(const game::SpellProjectiles& projectiles, double now, st
     }
 }
 
-std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& projectiles, double now, std::size_t max) {
+std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& projectiles, double now, std::size_t max,
+                                                std::optional<glm::vec3> camera) {
     std::vector<std::pair<float, game::LightSource>> all;
     for (const Projectile& p : projectiles.projectiles()) {
-        if (p.hidden) continue;
+        if (p.hidden || p.awaiting_missile()) continue;
         glm::vec3 color = game::element_light(p.style.element);
         float s = std::sqrt(p.size);
         switch (p.phase) {
@@ -144,7 +145,11 @@ std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& p
         default: break;
         }
     }
-    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    if (camera)
+        for (auto& entry : all) entry.first = game::effect_light_score(entry.second, *camera);
+    const auto keep = static_cast<std::ptrdiff_t>(std::min(all.size(), max));
+    std::partial_sort(all.begin(), all.begin() + keep, all.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
     std::vector<game::LightSource> out;
     for (std::size_t i = 0; i < all.size() && i < max; ++i) out.push_back(all[i].second);
     return out;
@@ -233,8 +238,8 @@ void SpellBolts::clear() {
     was_casting_ = false;
 }
 
-std::vector<game::LightSource> SpellBolts::lights(std::size_t max) const {
-    return projectile_lights(projectiles_, now_, max);
+std::vector<game::LightSource> SpellBolts::lights(std::size_t max, const glm::vec3& camera) const {
+    return projectile_lights(projectiles_, now_, max, camera);
 }
 
 } // namespace hailstone::app

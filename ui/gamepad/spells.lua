@@ -7,7 +7,8 @@
 --                               X on a gem forgets its spell, X on a spell picks it up to move in the book and
 --                               X on another slot swaps the two (the stock book's right click); Y on a spell or a
 --                               gem opens its Spell Info (hs.ShowSpell, as the book's Alt + click and a gem's held
---                               right button do); LB / RB turn the pages. B closes the book.
+--                               right button do); LB on a memorized gem puts it on a hot button (the slot
+--                               picker, lib/assign.lua), elsewhere LB / RB turn the pages. B closes the book.
 --   Find (LT in the book)       the whole book as one list: search (the on-screen keys), category, level, kind,
 --                               memorized, sort; the focused spell's details (hs.SpellDetails) at the right. A
 --                               memorizes it into a gem picked from a list, X moves it, Y opens its Spell Info.
@@ -23,6 +24,7 @@ local W = dofile("lib/window.lua")
 local K = dofile("lib/keyboard.lua")
 local F = dofile("lib/finder.lua")
 local TB = dofile("lib/textbox.lua")
+local AS = dofile("lib/assign.lua")
 local C = T.C
 
 local GEMS = "CastSpellWnd"
@@ -66,6 +68,13 @@ local function drawGem(g, x0, y0, size, alpha, filled)
     T.unfont()
   end
   T.outline(x0, y0, x1, y1, C.edge, alpha, r)
+end
+
+-- A gem's name for the slot picker: its tooltip's first line (the spell), else its number.
+local function gemLabel(g)
+  local tip = gemInfo[g].tooltip
+  local first = type(tip) == "string" and tip:match("^[^\n]+") or nil
+  return first or ("Gem " .. (g + 1))
 end
 
 local function gemTooltip(g)
@@ -136,6 +145,7 @@ end)
 -- the editor's { slot = k }, { espell = i }): focused next frame.
 local jump = nil
 local bookFocus = nil -- the page row focused last frame: { name, slot } (the hints), nil on a gem
+local gemFocus = nil -- the memorized gem focused (0-based; the hints and LB), nil off them or on an empty one
 local function jumpHere(kind, i)
   if jump and jump[kind] == i then
     ui.SetKeyboardFocusHere()
@@ -942,7 +952,9 @@ local function bookInfoShown(m)
 end
 
 local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
-  bookFocus = nil
+  bookFocus, gemFocus = nil, nil
+  local st = API.spells.BookState() or {}
+  local gems = st.gems or {}
   -- the gems on the left, two columns of six
   local gsize, ggap = T.px(76), T.px(12)
   T.heading("Gems")
@@ -964,6 +976,13 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
       T.focusRing(gx0, gy0, gx0 + gsize, gy0 + gsize, T.px(10))
       if W.pressed("x") then API.spells.GemClick("CSPW_Spell" .. g, "right") end
       if W.pressed("y") then gemInfoShown(g) end
+      -- LB on a memorized gem: onto a hot button or a cross hotbar slot through the slot picker, as dragging it onto
+      -- a bar does (CastSpellWnd's pick-up makes the gem's hotbutton, which casts whatever spell the gem holds then).
+      -- On an empty gem LB turns the page as elsewhere in the book.
+      if (gems[g + 1] or -1) > 0 then
+        gemFocus = g
+        if W.pressed("lb") then AS.start(gemLabel(g), function() return API.cursor.PickUp(GEMS, GEM_IDS[g]) end, "Spell Book") end
+      end
       if col == 1 and W.pressed("right") then jump = { spell = row } end
     end
     if clicked then API.spells.GemClick("CSPW_Spell" .. g, "left") end
@@ -974,7 +993,7 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
   -- the memorize / scribe progress, under the gems
   if API.windows.ChildShown(BOOK, "SBW_Memorize_Gauge") == true then
     -- (the memorize gauge's EQType 9 reads 0, not nothing, while a scroll is scribed: the state picks the gauge)
-    local scribing = (API.spells.BookState() or {}).scribing
+    local scribing = st.scribing
     local frac = API.character.Gauge(scribing and 10 or 9)
     local by = gy + 6 * (gsize + ggap) + T.px(10)
     T.font(18)
@@ -983,7 +1002,7 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
   end
   -- the two pages: eight spells each (the left page's first book slot: (left page - 1) * 8)
   local left = tonumber(API.windows.Text(BOOK, "SBW_LeftPageNum") or "")
-  local swapSlot = (API.spells.BookState() or {}).swapSlot
+  local swapSlot = st.swapSlot
   local px0 = gx1 + T.px(40)
   local pageW = (x1 - px0 - T.px(30)) / 2
   local rowH = (y1 - y0 - T.px(10)) / 8 - T.px(10)
@@ -1022,7 +1041,8 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
     end
   end
   -- (the book's PageUp arrow turns forward and PageDown back, as the game has them: LB back, RB forward)
-  if W.pressed("lb") then API.windows.ClickChild(BOOK, "SBW_PageDown_Button", "left") end
+  -- (on a gem LB puts it on a hot button instead)
+  if W.pressed("lb") and not gemFocus then API.windows.ClickChild(BOOK, "SBW_PageDown_Button", "left") end
   if W.pressed("rb") then API.windows.ClickChild(BOOK, "SBW_PageUp_Button", "left") end
   if holdingSpell then -- under the gems (and their memorize bar): the spell held, waiting for a gem
     T.font(20)
@@ -1090,8 +1110,8 @@ ui.window("Spell Book", function()
     subtitle = "Pages " .. (API.windows.Text(BOOK, "SBW_LeftPageNum") or "") .. " - " .. (API.windows.Text(BOOK, "SBW_RightPageNum") or "")
     local x = "Forget"
     if bookFocus then x = st.swapSlot and (st.swapSlot == bookFocus.slot and "Put back" or "Move here") or "Move" end
-    hints = { { "a", holdingSpell and "Memorize here" or "Take spell" }, { "x", x }, { "y", "Spell info" },
-      { "lb", "Page" }, { "rb", "Page" }, { "lt", "Find" }, { "rt", "Spell sets" }, { "b", "Close" } }
+    hints = { { "a", holdingSpell and "Memorize here" or (gemFocus and "Cast" or "Take spell") }, { "x", x },
+      { "y", "Spell info" }, { "lb", gemFocus and "Hot button" or "Page" }, { "rb", "Page" }, { "lt", "Find" }, { "rt", "Spell sets" }, { "b", "Close" } }
   elseif view == "find" then
     title, subtitle = "Find Spells", "Every spell in your book: search, filter, memorize, move"
     if find.picker == "cat" then

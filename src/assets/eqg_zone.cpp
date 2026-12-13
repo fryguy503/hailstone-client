@@ -6,9 +6,11 @@
 // (crates/openeq-assets/src/loader.rs, terrain/bake.rs; MIT OR Apache-2.0).
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <format>
 #include <limits>
 #include <map>
 #include <optional>
@@ -278,6 +280,18 @@ Mesh build_mesh(const ModelFile& m, std::string name, MeshStats& stats) {
     return out;
 }
 
+std::string water_material_key(const EffectParams& e) {
+    std::string key;
+    for (const auto& name : e.textures) key += std::to_string(name.size()) + ":" + name;
+    // Decimal rounding can merge subtle variants. Keep every channel read by the water and fall shaders.
+    for (float f : {e.slide.x, e.slide.y, e.slide.z, e.slide.w, e.uv_scale, e.fresnel_bias, e.fresnel_power,
+                    e.water_color1.r, e.water_color1.g, e.water_color1.b, e.water_color2.r, e.water_color2.g,
+                    e.water_color2.b, e.reflection_color.r, e.reflection_color.g, e.reflection_color.b,
+                    e.reflection_amount})
+        key += "|" + std::to_string(std::bit_cast<std::uint32_t>(f));
+    return key;
+}
+
 glm::mat4 placement_transform(const ZonPlacement& p) {
     glm::mat4 m = glm::translate(glm::mat4(1.0f), p.position);
     m = glm::rotate(m, p.rotation.x, glm::vec3(0, 0, 1));
@@ -363,9 +377,20 @@ std::vector<std::uint32_t> parse_lit(std::span<const std::byte> data) {
 
 // ---- Binary EQGZ zones ----
 
+// Two declarations in catacomba.zon use ')' where the same archive's two passable banners use '_'.
+// Keep the declared key for placements and model overrides. No general punctuation substitution.
+std::string banner_alias(std::string_view zone, std::string_view file) {
+    if (zone == "dranikcatacombsa") {
+        if (file == "obp_dz_lbanner0)_00.mod") return "obp_dz_lbanner0__00.mod";
+        if (file == "obp_dz_lbanner0)_01.mod") return "obp_dz_lbanner0__01.mod";
+    }
+    return {};
+}
+
 void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_data) {
     auto zon = eqg::parse_zon(zon_data);
     std::vector<std::string> keys(zon.models.size()); // object key per model; empty = terrain or missing
+    std::vector<bool> object(zon.models.size());
     std::size_t missing = 0;
     eqg::MeshStats stats;
     // Each model file is read at most once. A .ter listed again is the same terrain: loading it twice would draw and
@@ -376,6 +401,7 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         std::string file = lower(zon.models[i]);
         bool terrain = ends_with(file, ".ter");
         if (!terrain && !ends_with(file, ".mod")) continue;
+        object[i] = !terrain;
         std::string key = upper(file);
         if (!terrain && zone.objects.contains(key)) {
             keys[i] = key;
@@ -383,6 +409,11 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         }
         if (!tried.insert(key).second) continue;
         auto data = src.read(file);
+        std::string alias;
+        if (!data) {
+            alias = banner_alias(zone.name, file);
+            if (!alias.empty()) data = src.archive->read(alias);
+        }
         if (!data) {
             ++missing;
             log::debug("{}: model {} not found", zone.name, file);
@@ -391,6 +422,17 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         try {
             auto model = eqg::parse_model(*data, terrain);
             Mesh mesh = eqg::build_mesh(model, key, stats);
+            if (!alias.empty()) {
+                // A visual repair must never introduce solid collision where the missing prop left a gap.
+                if (mesh.parts.empty() || std::any_of(mesh.parts.begin(), mesh.parts.end(), [&](const MeshPart& part) {
+                        return part.solid || part.material >= mesh.materials.size() ||
+                               mesh.materials[part.material].blend == BlendMode::Invisible;
+                    })) {
+                    log::warn("{}: ignoring incompatible banner {} for {}", zone.name, alias, file);
+                    continue;
+                }
+                log::info("{}: using {} for missing banner {}", zone.name, alias, file);
+            }
             // Terrain is registered with its file coordinates; its ZON
             // placement is not applied (OpenEQ docs/EQGZ_NATIVE_REGIONS.md,
             // EQGraphicsDX9.dll 0x10020970).
@@ -418,14 +460,17 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         log::info("{}: dropped {} triangles with bad indices or non-finite positions, zeroed {} non-finite UVs",
                   zone.name, stats.bad_triangles, stats.bad_uvs);
 
-    std::size_t lit = 0;
+    std::size_t lit = 0, skipped = 0;
     for (const auto& p : zon.placements) {
-        if (p.model < 0 || static_cast<std::size_t>(p.model) >= keys.size() ||
-            keys[static_cast<std::size_t>(p.model)].empty())
-            continue;
+        if (p.model < 0 || static_cast<std::size_t>(p.model) >= keys.size()) continue;
+        const auto index = static_cast<std::size_t>(p.model);
+        if (keys[index].empty()) {
+            if (object[index]) ++skipped;
+            continue; // a terrain declaration has no object key either
+        }
         if (!finite(p.position) || !finite(p.rotation)) continue;
         Placement out;
-        out.actor = keys[static_cast<std::size_t>(p.model)];
+        out.actor = keys[index];
         out.transform = eqg::placement_transform(p);
         const Mesh& mesh = zone.objects.at(out.actor);
         out.vertex_colors = lighting_colors(p.lighting, mesh);
@@ -435,6 +480,7 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
         if (!out.vertex_colors.empty()) ++lit;
         zone.placements.push_back(std::move(out));
     }
+    if (skipped) log::warn("{}: skipped {} placements with unavailable models", zone.name, skipped);
     log::debug("{}: {} of {} placements have vertex lighting", zone.name, lit, zone.placements.size());
 
     for (const auto& l : zon.lights) {
@@ -828,27 +874,33 @@ void load_heightmap(Zone& zone, const Source& src, std::span<const std::byte> zo
                                                                masks[k][i], k == 0);
                     }
             }
+            bool covered = false;
             for (std::uint32_t y = 0; y < S; ++y)
                 for (std::uint32_t x = 0; x < S; ++x) {
                     float a = e == 0 ? 1.0f
                                      : mask_at(tile_layers[e], (static_cast<float>(x) + 0.5f) / static_cast<float>(S),
                                                (static_cast<float>(y) + 0.5f) / static_cast<float>(S));
-                    color[(y * S + x) * 4 + 3] = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+                    const auto alpha = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+                    color[(y * S + x) * 4 + 3] = alpha;
+                    covered |= alpha != 0;
                 }
-            // DetailMaskMap: detail layer k's mask in byte 2 - k of the
-            // A8R8G8B8 texel, so k = 0 -> R, 1 -> G, 2 -> B
-            // (TerrainTileChunk_UploadDetailMask @0x100ac770).
-            std::vector<std::uint8_t> mask(S * S * 4, 0);
-            for (std::size_t i = 0; i < S * S; ++i) {
-                for (std::size_t k = 0; k < std::min<std::size_t>(n, 3); ++k) mask[i * 4 + k] = masks[k][i];
-                mask[i * 4 + 3] = 255;
-            }
             std::string stem = "__terrain_" + lower(options.name) + "_" + std::to_string(t) + "_" + std::to_string(e);
-            std::string color_name = stem + "_c.dds", mask_name = stem + "_m.dds";
+            std::string color_name = stem + "_c.dds", mask_name;
             zone.generated_files.emplace(color_name, make_dds(S, S, color));
-            if (e == 0) base_masks[{tile.lng, tile.lat}] = {mask_pixels.size(), lower(tile_layers[0].ecosystem)};
-            mask_pixels.push_back(std::move(mask));
-            mask_names.push_back(mask_name);
+            // Only a blend needs a DetailMaskMap. Neighbours sharing a base ecosystem have the same layer count,
+            // so skipping a single layer never removes a border sample needed by another tile.
+            if (n >= 2) {
+                // TerrainTileChunk_UploadDetailMask @0x100ac770: detail layers 0..2 in R, G, B.
+                mask_name = stem + "_m.dds";
+                std::vector<std::uint8_t> mask(S * S * 4, 0);
+                for (std::size_t i = 0; i < S * S; ++i) {
+                    for (std::size_t k = 0; k < std::min<std::size_t>(n, 3); ++k) mask[i * 4 + k] = masks[k][i];
+                    mask[i * 4 + 3] = 255;
+                }
+                if (e == 0) base_masks[{tile.lng, tile.lat}] = {mask_pixels.size(), lower(tile_layers[0].ecosystem)};
+                mask_pixels.push_back(std::move(mask));
+                mask_names.push_back(mask_name);
+            }
 
             Material mat;
             mat.name = stem;
@@ -863,6 +915,7 @@ void load_heightmap(Zone& zone, const Source& src, std::span<const std::byte> zo
             }
             mat.effect.detail_scale.w = static_cast<float>(details);
             mat.effect.overlay = e > 0;
+            mat.effect.empty_overlay = e > 0 && !covered;
             mat.blend = e > 0 ? BlendMode::Transparent50 : BlendMode::Opaque; // for tools; drawn by class
             MeshPart part;
             part.first_index = first_index;
@@ -912,40 +965,52 @@ void load_heightmap(Zone& zone, const Source& src, std::span<const std::byte> zo
 
     // Objects: individual placements plus .tog groups.
     std::vector<eqg::HeightmapObject> placements = map.objects;
-    std::size_t missing_groups = 0;
-    // A zone places the same group many times; each .tog is read and parsed once (nullopt: missing).
-    std::map<std::string, std::optional<std::vector<eqg::HeightmapObject>>> togs;
+    // Count references separately from files. A missing group says nothing about how many objects it held.
+    struct Unresolved {
+        glm::vec3 first;
+        std::string reason;
+        std::size_t placements = 1;
+    };
+    std::map<std::string, Unresolved> groups, models;
+    std::map<std::string, std::vector<eqg::HeightmapObject>> togs;
     for (const auto& g : map.groups) {
-        auto [it, fresh] = togs.try_emplace(g.model);
-        if (fresh)
-            if (auto data = src.read(g.model + ".tog")) it->second = eqg::parse_tog(*data);
-        if (!it->second) {
-            ++missing_groups;
-            continue;
+        const auto file = g.model + ".tog";
+        auto [it, fresh] = togs.try_emplace(file);
+        if (fresh) {
+            try {
+                auto data = src.read(file);
+                if (data) it->second = eqg::parse_tog(*data);
+                if (it->second.empty())
+                    groups.emplace(file, Unresolved{glm::vec3(g.transform[3]), data ? "no object records" : "not found"});
+            } catch (const std::runtime_error& e) {
+                groups.emplace(file, Unresolved{glm::vec3(g.transform[3]), e.what()});
+            }
+        } else if (it->second.empty()) {
+            ++groups.at(file).placements;
         }
-        for (auto o : *it->second) {
+        for (auto o : it->second) {
             o.transform = g.transform * o.transform;
             placements.push_back(std::move(o));
         }
     }
-    if (missing_groups) log::warn("{}: {} object groups missing", zone.name, missing_groups);
     eqg::MeshStats stats;
-    std::set<std::string> missing_models;
     for (const auto& p : placements) {
         std::string file = ends_with(p.model, ".mod") ? p.model : p.model + ".mod";
         std::string key = upper(file);
         if (!zone.objects.contains(key)) {
-            if (missing_models.contains(key)) continue;
-            auto data = src.archive->read(file);
-            if (!data) {
-                missing_models.insert(key);
+            if (auto issue = models.find(file); issue != models.end()) {
+                ++issue->second.placements;
                 continue;
             }
             try {
+                auto data = src.archive->read(file);
+                if (!data) {
+                    models.emplace(file, Unresolved{glm::vec3(p.transform[3]), "not found in the zone archive"});
+                    continue;
+                }
                 zone.objects.emplace(key, eqg::build_mesh(eqg::parse_model(*data, false), key, stats));
             } catch (const std::exception& e) {
-                log::debug("{}: model {}: {}", zone.name, file, e.what());
-                missing_models.insert(key);
+                models.emplace(file, Unresolved{glm::vec3(p.transform[3]), e.what()});
                 continue;
             }
         }
@@ -957,7 +1022,23 @@ void load_heightmap(Zone& zone, const Source& src, std::span<const std::byte> zo
         out.transform = p.transform;
         zone.placements.push_back(std::move(out));
     }
-    if (!missing_models.empty()) log::debug("{}: {} object models missing", zone.name, missing_models.size());
+    auto report = [&](std::string_view kind, const auto& issues) {
+        if (issues.empty()) return;
+        std::size_t count = 0, shown = 0;
+        for (const auto& [file, issue] : issues) {
+            count += issue.placements;
+            // Keep the ordinary log bounded on incomplete installs. Debug still names every affected file.
+            const auto level = shown++ < 4 ? log::Level::Warn : log::Level::Debug;
+            if (!log::enabled(level)) continue;
+            const auto& p = issue.first;
+            log::write(level, std::format("{}: {} {}: {} ({} {}, first at {:.2f}, {:.2f}, {:.2f})",
+                                          zone.name, kind, file, issue.reason, issue.placements,
+                                          issue.placements == 1 ? "placement" : "placements", p.x, p.y, p.z));
+        }
+        log::warn("{}: unresolved {} files {}, placements {}", zone.name, kind, issues.size(), count);
+    };
+    report("object group", groups);
+    report("object model", models);
 
     // Water: water.dat's finite sheets, and the tiles' indexed sheets
     // (version > 20, hasSheet): the rectangle (x0 + minX .. x0 + maxX,
@@ -993,10 +1074,7 @@ void load_heightmap(Zone& zone, const Source& src, std::span<const std::byte> zo
             mat.effect.fresnel_power = wm.fresnel_power;
             mat.effect.reflection_amount = wm.reflection_amount;
             mat.effect.uv_scale = wm.uv_scale;
-            std::string key = normal + "|" + mat.effect.textures[1] + "|" + std::to_string(wm.uv_scale) + "|" +
-                              std::to_string(wm.fresnel_bias) + "|" + std::to_string(wm.fresnel_power) + "|" +
-                              std::to_string(wm.water_color1.r) + std::to_string(wm.water_color2.r) +
-                              std::to_string(wm.water_color1.g) + std::to_string(wm.water_color2.b);
+            const auto key = eqg::water_material_key(mat.effect);
             auto [it, added] = materials.emplace(key, static_cast<std::uint32_t>(mesh.materials.size()));
             if (added) {
                 mesh.materials.push_back(std::move(mat));
@@ -1155,7 +1233,15 @@ Zone load_eqg_zone(const GameDir& game, std::string_view name_view, const ZoneLo
     // water textures in Resources/WaterSwap (water_c.bmp for heightmap water).
     std::set<std::string> frames;
     auto collect = [&](const Mesh& m) {
-        for (const auto& mat : m.materials) frames.insert(mat.frames.begin(), mat.frames.end());
+        for (const auto& mat : m.materials) {
+            frames.insert(mat.frames.begin(), mat.frames.end());
+            const auto& e = mat.effect;
+            if (!e.coverage_map.empty()) frames.insert(e.coverage_map);
+            if (mat.eqg_shader != EqgShader::Water && mat.eqg_shader != EqgShader::LavaH) continue;
+            if (!e.textures.empty() && !e.textures[0].empty()) frames.insert(e.textures[0]);
+            if (e.textures.size() > 1 && e.textures[1].find("noswap") != std::string::npos)
+                frames.insert(e.textures[1]);
+        }
     };
     for (const auto& m : zone.terrain) collect(m);
     for (const auto& [key, m] : zone.objects) collect(m);

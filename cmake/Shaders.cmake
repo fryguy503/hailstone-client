@@ -12,11 +12,13 @@ set(HAILSTONE_SHADER_OUT ${PROJECT_BINARY_DIR}/shaders)
 set(HAILSTONE_SHADER_RUN ${PROJECT_BINARY_DIR}/hailstone/shaders)
 # Files the shaders #include (GL_GOOGLE_include_directive): a change rebuilds every shader.
 set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_grid.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/texture_indexing.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/classic_light.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_lava.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_surface.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/equipment_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_kernel.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow_filter.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_blur.glsl
@@ -27,6 +29,7 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/weather.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/puddle_cover.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/preview_alpha.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_motion.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h)
 # AMD's FSR 1 headers (fsr_easu.frag, fsr_rcas.frag).

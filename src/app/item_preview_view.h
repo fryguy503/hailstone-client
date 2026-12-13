@@ -37,7 +37,7 @@ public:
     const assets::CharacterLibrary& library() const { return *library_; }
     // What to show: `model` dressed as `mesh` (null: its own geometry), or nothing. A new subject resets the camera
     // (0x576120). `stand_in`: the model is set_item_subject's one-bone stand-in, framed by its own bounds.
-    // Armor Dye preserves the orbit as the same actor changes color and drops each replaced preview mesh.
+    // Armor Dye preserves the orbit as the same actor changes color. Every mode drops replaced preview meshes.
     enum class SubjectUpdate { NewSubject, ArmorDye };
     void set_subject(std::shared_ptr<const assets::CharacterModel> model, std::shared_ptr<const assets::CharacterMesh> mesh,
                      float scale, float z_offset, bool stand_in = false, SubjectUpdate update = SubjectUpdate::NewSubject);
@@ -110,7 +110,6 @@ private:
     std::shared_ptr<const assets::CharacterMesh> mesh_;
     float scale_ = 1.0f, z_offset_ = 0.0f;
     bool stand_in_ = false;
-    bool dye_subject_ = false;
     float time_ = 0.0f;
     // The orbit camera: around the model's centre (+ pan), at `distance_` x zoom.
     glm::vec3 centre_{0.0f};

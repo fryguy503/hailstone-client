@@ -1,5 +1,7 @@
 #include "app/actor_glows.h"
 
+#include <algorithm>
+
 #include "assets/character.h"
 #include "core/log.h"
 
@@ -21,6 +23,7 @@ std::uint32_t ActorGlows::take_key() {
 
 void ActorGlows::stop(Live& live) {
     for (Glow& g : live.glows) {
+        if (!g.key) continue; // a redress transferred this entry to another list
         game::EffectStills::stop(particles_, g.key, 0, g.layers);
         free_keys_.push_back(g.key);
     }
@@ -34,23 +37,42 @@ void ActorGlows::update(float dt, std::span<const ActorEmitters::Actor> actors,
         if (!a.mesh || a.mesh->glows.empty()) continue;
         Live& live = live_[a.id];
         live.seen = true;
-        // Dressed again: its glows start afresh with the new mesh's.
-        if (live.mesh_serial != a.mesh->serial.value() || live.glows.size() != a.mesh->glows.size()) {
-            stop(live);
+        if (live.incarnation != a.incarnation || live.mesh_serial != a.mesh->serial.value() ||
+            live.glows.size() != a.mesh->glows.size()) {
+            Live previous;
+            if (live.incarnation == a.incarnation) previous.glows.swap(live.glows);
+            else stop(live);
+            live.incarnation = a.incarnation;
             live.mesh_serial = a.mesh->serial.value();
             for (const assets::MeshGlow& mg : a.mesh->glows) {
+                if (mg.held_item) {
+                    auto old = std::find_if(previous.glows.begin(), previous.glows.end(),
+                                            [&](const Glow& g) { return g.key && g.source == mg; });
+                    if (old != previous.glows.end()) {
+                        live.glows.push_back(std::move(*old));
+                        old->key = 0; // the surviving layers and their key belong to the new list
+                        continue;
+                    }
+                }
                 Glow g;
+                g.source = mg;
                 g.run = mg.spawn_bones ? game::start_extra_spawn_model_effect(mg.model, mg.scale)
                                        : game::start_extra_model_effect(mg.model, mg.scale, mg.own);
                 if (!g.run) log::debug("actor {}: glow {} gives no effect", a.id, mg.model);
                 g.key = take_key();
                 live.glows.push_back(std::move(g));
             }
+            stop(previous);
         }
         for (std::size_t i = 0; i < live.glows.size(); ++i) {
             Glow& g = live.glows[i];
             if (!g.run) continue;
             const assets::MeshGlow& mg = a.mesh->glows[i];
+            if (a.hands_only && !mg.held_item) {
+                game::EffectStills::stop(particles_, g.key, 0, g.layers);
+                g.layers = 0;
+                continue;
+            }
             glm::mat4 bone(1.0f);
             if (mg.spawn_bones) {
                 // On the spawn's own bones, its tracks on the M2 sequence its clip was made of.

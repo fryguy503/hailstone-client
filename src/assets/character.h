@@ -291,8 +291,13 @@ struct SkinnedVertex {
 struct ObjectAnimation;
 
 struct MeshEmitter {
+    MeshEmitter() = default;
+    MeshEmitter(int at, const glm::mat4& transform, const ModelEmitter& entry, std::string code,
+                std::shared_ptr<const EmitterDefinition> definition = {})
+        : bone(at), local(transform), emitter(entry), model_code(std::move(code)), cloud(std::move(definition)) {}
     int bone = -1;
     glm::mat4 local{1.0f};
+    std::uint32_t held_item = 0; // IT number on the hand bone, zero for the body and helm
     ModelEmitter emitter;
     std::string model_code; // the point-owning model's moddat.ini PESFactor
     // A classic skeleton's 0x34 cloud, converted through wld_particles. Shared by the model and its dressed meshes;
@@ -302,6 +307,8 @@ struct MeshEmitter {
     // in `local`; named character clips are not selected for an attached item.
     std::shared_ptr<const ObjectAnimation> cloud_animation{};
     std::uint32_t cloud_animation_node = 0;
+    bool secondary = false;
+    bool operator==(const MeshEmitter&) const = default;
 };
 
 // How an EQ item sits at one of a model's hand points (an M2 creature's: a [race n] block's grip keys,
@@ -345,6 +352,7 @@ struct LiveBone {
 struct MeshGlow {
     int bone = -1;
     glm::mat4 local{1.0f};
+    std::uint32_t held_item = 0; // different items can use the same glow on the same hand
     std::string model;
     float scale = 1.0f;
     bool own = false; // the item's own model's particles and ribbons (ItemGlow::own)
@@ -353,6 +361,8 @@ struct MeshGlow {
     // of (AnimationClip::source_sequence); `scale` is the conversion's, M2 units to the model's. `bone` and `local`
     // are unused (game::EffectRun::set_spawn_pose).
     bool spawn_bones = false;
+    bool secondary = false;
+    bool operator==(const MeshGlow&) const = default;
 };
 
 // A number no other mesh or model made in this run has, so a mesh freed and another made at its address are told
@@ -419,9 +429,9 @@ struct CharacterMesh {
     // Per material: tint 0xAARRGGBB multiplied into the texture (a zero
     // high byte = none).
     std::vector<std::uint32_t> tints;
-    // A body-less skeleton's (bodiless_skeleton) dressed items: how far from the model origin they can reach in any
-    // pose its clips sample (dressed_reach), found once when dressed. 0 for any other model.
+    // How far equipment can reach in the model's clips, found once when dressed. Zero without attachments.
     float held_reach = 0.0f;
+    std::uint32_t first_held_vertex = 0; // attached geometry follows the body vertices
     std::size_t retained_bytes(std::unordered_set<const EmitterDefinition*>* shared_clouds = nullptr,
                               std::unordered_set<const ObjectAnimation*>* shared_animations = nullptr) const;
 };
@@ -826,7 +836,7 @@ public:
 
     // A texture or other file from the archives (name matched case-insensitively),
     // then from the EQG archives opened for EQG models.
-    std::optional<std::vector<std::byte>> read_file(std::string_view name) const;
+    std::optional<std::vector<std::byte>> read_file(std::string_view name, std::string_view item_archive = {}) const;
     bool has_file(std::string_view name) const;
 
     // EQG models (<code>.eqg, Resources/OnDemandResources.txt) for codes
@@ -837,7 +847,10 @@ public:
     // Models, appearances and item models built from the global archives alone, kept between zones' libraries
     // (CharacterArchiveCache): this library takes one when the names it looked up (CharacterLookups) are none its
     // zone archives define, and gives it what it builds that way.
-    void set_shared_cache(std::shared_ptr<SharedCharacterCache> cache) { shared_ = std::move(cache); }
+    void set_shared_cache(std::shared_ptr<SharedCharacterCache> cache) {
+        shared_items_ = cache;
+        shared_ = std::move(cache);
+    }
     // Whether a result looked up `names` none of which this library's zone archives define (so it is the same here
     // as from the global archives alone).
     bool unaffected(const std::vector<std::string>& names) const;
@@ -876,19 +889,20 @@ public:
     // A material's texture as the renderer uploads it: a "layers:" key (layered_texture), else the file decoded
     // (palette index 0 transparent when `masked`), BMP rows flipped to match the UVs. On failure nullopt, with the
     // reason in `error` (which file was not found or could not be decoded).
-    std::optional<Image> texture(std::string_view name, bool masked, std::string* error = nullptr) const;
+    std::optional<Image> texture(std::string_view name, bool masked, std::string* error = nullptr,
+                                 std::string_view item_archive = {}) const;
     // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), rows as
     // texture()'s; nullopt when there is none (always for a "layers:" key).
-    std::optional<Image> texture_map(std::string_view name, TextureMap map) const;
+    std::optional<Image> texture_map(std::string_view name, TextureMap map, std::string_view item_archive = {}) const;
     // The codes the EQG store can build (Resources/OnDemandResources.txt), for tools.
     std::vector<std::string> eqg_model_codes() const;
     // The layer files of a Luclin or armour-archive material ("HUMCH0101_MDF"), or empty.
     std::vector<std::string> luclin_layers(std::string_view material) const;
 
-    // Whether IT<number> exists as an item model.
+    // Whether a source knows IT<number>. A known source can still have no drawable geometry.
     bool has_item(std::uint32_t number) const;
     // An item model's geometry in its own space (the grip point at the
-    // origin), or nullopt: a WLD actor IT<n> of the equipment archives, else
+    // origin), or nullptr: a WLD actor IT<n> of the equipment archives, else
     // an EQG one (OnDemandResources EQGM, e.g. arxmentisweapons.eqg's
     // IT12753) with its points and actor emitters. `eqg`: its triangles wind
     // the EQG way.
@@ -900,7 +914,16 @@ public:
         std::vector<ItemGlow> glows; // an extension's (extra_item_glows), in the item's own space
         std::shared_ptr<const ItemBones> bones; // an extension's moving parts (ExtraItemModel::bones), when held
     };
-    std::optional<ItemMesh> item_mesh(std::uint32_t number) const;
+    using ItemPtr = std::shared_ptr<const ItemMesh>;
+    ItemPtr item_mesh(std::uint32_t number) const;
+    // Model viewer only. Count source data separately from usable triangles and optional effects.
+    struct ItemReport {
+        std::string source;
+        bool known = false;
+        std::size_t materials = 0, triangles = 0;
+        std::size_t missing_diffuse = 0, missing_maps = 0, missing_points = 0, invalid_emitters = 0;
+    };
+    ItemReport inspect_item(std::uint32_t number, std::size_t definitions) const;
     // Any WLD actor "<code>_ACTORDEF" of these archives as a static mesh, as item_mesh builds IT<n>, or nullopt
     // (not cached: WorldObjects keeps its models).
     // The original keeps one actor definition table, so CDisplay::CreateActor finds a door's model in the
@@ -948,7 +971,15 @@ private:
     };
     std::shared_ptr<std::recursive_mutex> mutex_ = std::make_shared<std::recursive_mutex>(); // set_mutex
     using Lock = std::lock_guard<std::recursive_mutex>;
-    mutable std::unordered_map<std::string, Cached<std::shared_ptr<const CharacterModel>>> cache_;
+    struct CachedModel {
+        std::shared_ptr<const CharacterModel> value;
+        CharacterLookups::Names lookups;
+        // Maximum origin distance and stretch per bone. Built under the library lock on first equipment.
+        std::vector<glm::vec2> reach{};
+    };
+    mutable std::unordered_map<std::string, CachedModel> cache_;
+    float equipment_reach(const CharacterModel& model, const CharacterMesh& mesh, std::size_t first_vertex,
+                          std::size_t first_emitter) const;
     mutable std::unordered_map<std::string, Cached<std::shared_ptr<const CharacterMesh>>> dress_cache_;
     // Each distinct look holds a whole dressed mesh, and a zone can show many (NPC tints, armour sets): once the
     // zone or shared cache reaches this many, both drop meshes held only by the caches. The next sweep
@@ -956,11 +987,12 @@ private:
     static constexpr std::size_t kDressSweep = 512;
     mutable std::size_t dress_sweep_at_ = kDressSweep;
     void remember_dress(std::string key, Cached<std::shared_ptr<const CharacterMesh>> entry) const;
-    mutable std::unordered_map<std::uint32_t, Cached<std::optional<ItemMesh>>> item_cache_;
+    mutable std::unordered_map<std::uint32_t, Cached<ItemPtr>> item_cache_;
     // The texture pack (TextureOverrides::generation) the item models and the dresses holding them were built under.
     // An extension may give an item another model by the pack (the m2 extension's eq_item_model_overrides.txt), so
     // another pack drops them here and in the shared cache (check_item_pack, at each dress, item and share lookup).
     mutable std::optional<std::uint64_t> item_pack_;
+    void clear_local_looks() const;
     void check_item_pack() const;
     // The 0x34 clouds' definitions by their WLD and name: a model built again (after its cache entry went) hands out
     // the same definition, so app::ActorEmitters, which registers each definition once by its address, does not
@@ -971,6 +1003,9 @@ private:
     std::shared_ptr<EqgCharacterStore> eqg_;
     std::shared_ptr<ModelArchiveStore> own_;
     std::shared_ptr<const game::AppearanceData> appearance_;
+    // Standalone libraries participate only in the item pool. Their own actor and dress tables stay separate.
+    friend class ModelArchiveStore;
+    std::shared_ptr<SharedCharacterCache> shared_items_;
 
     CharacterMesh dress_wld(const CharacterModel& model, const game::Appearance& a) const;
     CharacterMesh dress_eqg(const CharacterModel& model, const game::Appearance& a) const;
@@ -1015,7 +1050,7 @@ public:
 
     std::unordered_map<std::string, Entry<std::shared_ptr<const CharacterModel>>> models; // by code
     std::map<std::pair<const CharacterModel*, std::string>, Entry<std::shared_ptr<const CharacterMesh>>> dresses;
-    std::unordered_map<std::uint32_t, Entry<std::optional<CharacterLibrary::ItemMesh>>> items;
+    std::unordered_map<std::uint32_t, Entry<CharacterLibrary::ItemPtr>> items;
     std::unordered_map<const void*, Owner> owners; // the models and dressed meshes above, by address
 
 private:
@@ -1027,10 +1062,21 @@ private:
 // A live asset folder keeps most models in their own <code>_chr.s3d and loads few of them up front: its
 // Resources/GlobalLoad.txt has bea_chr where RoF2's has pbr_chr, so East Commonlands' black bears (PBR) are in no
 // archive the zone opens. A model no global, zone or EQG archive has is read from <code>_chr.s3d when the asset
-// folder has one, on first use, as a library of that archive alone (its own textures and animations).
+// folder has one, on first use. The library needs global animation donors, equipment and appearance rules,
+// but must never retain one zone's archives or a reference back to this store.
 class ModelArchiveStore {
 public:
-    explicit ModelArchiveStore(GameDir game) : game_(std::move(game)) {}
+    struct Sources {
+        std::shared_ptr<const CharacterArchiveIndex> globals;
+        std::shared_ptr<EqgCharacterStore> eqg;
+        std::shared_ptr<const game::AppearanceData> appearance;
+        std::shared_ptr<std::recursive_mutex> mutex;
+        std::shared_ptr<SharedCharacterCache> shared_items;
+    };
+    explicit ModelArchiveStore(GameDir game, Sources sources = {})
+        : game_(std::move(game)), sources_(std::move(sources)) {}
+    // With the character cache's mutex held. Only the global item pool bridges zone boundaries.
+    void next_zone();
     // The library of <code>_chr.s3d when it exists and has the model; nullptr otherwise. Cached.
     std::shared_ptr<const CharacterLibrary> library(std::string_view code);
     // A library library() has already opened for the code, or nullptr.
@@ -1042,6 +1088,7 @@ public:
 private:
     friend class CharacterLibrary; // cache diagnostics traverse the persistent standalone libraries
     GameDir game_;
+    Sources sources_;
     std::unordered_map<std::string, std::shared_ptr<const CharacterLibrary>> libraries_; // "PBR" -> library or null
 };
 

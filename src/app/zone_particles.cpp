@@ -44,8 +44,7 @@ assets::ZoneFire measure_flame_cloud(game::ParticleSystem& sim, std::uint32_t de
     return f;
 }
 
-ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
-                             const assets::Zone& zone)
+ZoneParticles::ZoneParticles(const assets::Zone& zone)
     : particles_(zone.particle_definitions), zone_(zone) {
     std::size_t made = 0;
     std::vector<assets::FlameHue> hues;
@@ -74,51 +73,93 @@ ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const s
             it = measured.emplace(measure_key, measure_flame_cloud(sim, f.definition, f.transform)).first;
         assets::ZoneFire fire = it->second;
         if (!(fire.height > 0.05f)) continue;
-        fire.base += glm::vec3(f.transform[3]);
         fire.hue = hues[f.definition];
+        if (key) measured_.emplace(key, fire);
+        fire.base += glm::vec3(f.transform[3]);
         fires_.push_back(fire);
         fire_fixture_keys_.push_back(key);
     }
     if (made == 0) return;
-    renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
-    renderer_->set_texture_reader([&zone](const std::string& name) { return zone.read_file(name); });
-    renderer_->set_rows_bottom_up(true);
     log::info("zone particles: {} emitters ({} flames, {} kinds measured) from {} cloud definitions", made,
               std::count(flame_.begin(), flame_.end(), 1), measured.size(),
               zone.particle_definitions.empty() ? 0 : zone.particle_definitions.size() - 1);
 }
 
+ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
+                             const assets::Zone& zone)
+    : ZoneParticles(zone) {
+    if (empty()) return;
+    renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
+    renderer_->set_texture_reader([&zone](const std::string& name) { return zone.read_file(name); });
+    renderer_->set_rows_bottom_up(true);
+}
+
+void ZoneParticles::restore(const Replacements& changes) {
+    for (const auto& [key, change] : changes) {
+        (void)key;
+        update_named_emitter(change.name, change.position, change.seconds < 0.0 ? -1 : 0,
+                             static_cast<float>(change.seconds));
+    }
+}
+
+std::vector<assets::ZoneFire> ZoneParticles::light_sources(const std::vector<assets::ZoneFire>& meshes) const {
+    if (density_ <= 0.0f) return assets::merge_fires(meshes, {});
+    auto clouds = fires_;
+    for (const auto& [key, change] : replaced_) {
+        auto it = measured_.find(key);
+        if (change.seconds < 0.0 || it == measured_.end()) continue;
+        auto fire = it->second;
+        fire.base += change.position;
+        clouds.push_back(fire);
+    }
+    return assets::merge_fires(meshes, clouds);
+}
+
 bool ZoneParticles::update_named_emitter(std::string_view name, const glm::vec3& position,
-                                         std::int32_t lifetime_ms) {
+                                         std::int32_t lifetime_ms, float remaining_seconds) {
     const auto& fixtures = zone_.particle_fixtures;
     const auto fixture = std::find_if(fixtures.begin(), fixtures.end(),
                                       [&](const auto& item) { return iequals(item.name, name); });
     if (fixture == fixtures.end()) return false;
     const auto key = static_cast<std::uint32_t>(fixture - fixtures.begin() + 1);
     particles_.stop(key);
+    auto& change = replaced_[key];
+    change = {fixture->name, {}, -1.0};
     if (lifetime_ms >= 0) {
         auto transform = fixture->transform;
         for (int axis = 0; axis < 3; ++axis)
             if (position[axis] != 0.0f) transform[3][axis] = position[axis];
         const auto lifetime = lifetime_ms > 0 ? lifetime_ms : fixture->lifetime_ms;
-        particles_.add_fixture(fixture->definition, transform, key, lifetime, density_);
+        if (particles_.add_fixture(fixture->definition, transform, key, lifetime, density_, remaining_seconds)) {
+            change.position = glm::vec3(transform[3]);
+            const auto& e = particles_.emitters().back();
+            change.seconds = e.persistent ? 0.0 : e.duration;
+        }
     }
-    replaced_.insert(key);
     const auto fire = std::find(fire_fixture_keys_.begin(), fire_fixture_keys_.end(), key);
-    if (fire == fire_fixture_keys_.end()) return false;
+    if (fire == fire_fixture_keys_.end()) return measured_.contains(key);
     fires_.erase(fires_.begin() + (fire - fire_fixture_keys_.begin()));
     fire_fixture_keys_.erase(fire);
     return true;
 }
 
-void ZoneParticles::update(float dt, const glm::vec3& viewer) {
-    if (!renderer_) return;
+bool ZoneParticles::update(float dt, const glm::vec3& viewer) {
+    bool changed = false;
+    for (auto& [key, change] : replaced_) {
+        if (change.seconds <= 0.0) continue;
+        change.seconds -= dt;
+        if (change.seconds <= 0.0) {
+            change.seconds = -1.0;
+            changed |= measured_.contains(key);
+        }
+    }
     particles_.set_viewer(viewer);
     particles_.update(dt, {});
     flame_.clear();
     for (const auto& emitter : particles_.emitters())
         flame_.push_back(flame_definitions_[emitter.definition] && !replaced_.contains(emitter.key.local().value_or(0)));
-    renderer_->prepare(particles_);
+    if (renderer_) renderer_->prepare(particles_);
+    return changed;
 }
 
 void ZoneParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,

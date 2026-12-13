@@ -37,7 +37,7 @@ LoadedParticleTexture load_particle_texture(const std::string& name, std::option
                a;
     }
     double top = std::max({sum.r, sum.g, sum.b});
-    out.color = top > 0.0 ? glm::vec3(sum / top) : glm::vec3(1.0f);
+    out.color = top > 0.0 ? glm::vec3(sum / top) : glm::vec3(0.0f);
     return out;
 }
 

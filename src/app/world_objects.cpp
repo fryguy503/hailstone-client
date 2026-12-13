@@ -104,10 +104,13 @@ void WorldObjects::set_zone(const assets::Zone* zone, std::shared_ptr<const asse
     // Models read the old zone's archives. The object and shadow pipelines stay valid across zones.
     renderer_->clear_models();
     models_.clear();
+    pending_missile_emitters_.clear();
+    pending_object_emitters_.clear();
     zone_assets_.clear();
     zone_assets_loaded_ = false;
     doors_.clear();
     objects_.clear();
+    dropped_keys_.clear();
     loose_coins_.clear();
     named_scene_.clear();
     placed_.clear();
@@ -135,9 +138,7 @@ void WorldObjects::reset_game_files() {
     archives_.clear(); // the models made from them go at the next set_zone
 }
 
-const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
-    std::string name = upper(raw);
-    if (auto it = models_.find(name); it != models_.end()) return it->second.get();
+struct WorldObjects::ModelSource {
     const assets::Mesh* mesh = nullptr;
     std::span<const glm::vec3> collision_hull;
     std::optional<assets::Mesh> owned;
@@ -145,7 +146,58 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
     std::vector<assets::ModelPoint> points;
     std::vector<assets::ModelEmitter> prt_emitters;
     std::vector<assets::MeshEmitter> node_emitters;
-    std::string base = name.ends_with("_ACTORDEF") ? name.substr(0, name.size() - 9) : name;
+
+    assets::Mesh take() { return owned ? std::move(*owned) : *mesh; }
+};
+
+void WorldObjects::resolve_model(const std::string& base, ModelSource& out, bool geometry_only) {
+    auto& mesh = out.mesh;
+    auto& collision_hull = out.collision_hull;
+    auto& owned = out.owned;
+    // Different providers can have different images with the same member name. Visibility determines
+    // dispatch order, so an earlier missing file must not claim another archive's texture slot.
+    const auto qualify = [&](const std::string& provider) {
+        auto id = std::make_shared<const std::string>(provider);
+        for (auto& m : owned->materials)
+            if (!m.item_archive) m.item_archive = id;
+    };
+    auto& read = out.read;
+    auto& points = out.points;
+    auto& prt_emitters = out.prt_emitters;
+    auto& node_emitters = out.node_emitters;
+    // Keep the model and its optional attachments together. A malformed companion must not invalidate geometry.
+    const auto attachments = [&](const std::string& stem) {
+        if (geometry_only) return;
+        try {
+            auto pts = read(stem + ".pts");
+            if (!pts) return;
+            auto prt = read(stem + ".prt");
+            if (!prt) return;
+            points = assets::parse_pts(*pts);
+            prt_emitters = assets::parse_prt(*prt);
+        } catch (const std::exception& e) {
+            log::debug("object effects {}: {}", base, e.what());
+        }
+    };
+    const auto decode = [&](const auto& data, bool skinned, const std::string& tag) {
+        if (skinned) {
+            owned = mds_mesh(data, base);
+        } else {
+            try {
+                assets::eqg::MeshStats stats;
+                owned = assets::eqg::build_mesh(assets::eqg::parse_model(data, false), tag, stats);
+            } catch (const std::exception& e) {
+                log::debug("object model {}: {}", base, e.what());
+            }
+        }
+        if (owned) mesh = &*owned;
+    };
+    const std::string stem = lower(base);
+    const auto loose_model = [&] {
+        if (auto mod = read(stem + ".mod")) decode(*mod, false, base + ".MOD");
+        if (!mesh)
+            if (auto mds = read(stem + ".mds")) decode(*mds, true, base);
+    };
     if (zone_) {
         // EQSwitch::PostInit creates "<name>_ACTORDEF" (classic object
         // archives); EQG zones name their models "<name>.mod".
@@ -157,51 +209,39 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
                 break;
             }
         }
-        if (!mesh) {
-            if (auto data = zone_->read_file(lower(base) + ".mod")) {
-                try {
-                    assets::eqg::MeshStats stats;
-                    owned = assets::eqg::build_mesh(assets::eqg::parse_model(*data, false), base + ".MOD", stats);
-                    mesh = &*owned;
-                } catch (const std::exception& e) {
-                    log::debug("object model {}: {}", base, e.what());
+        read = [z = zone_](std::string_view file) { return z->read_file(file); };
+        if (!mesh) loose_model();
+        if (mesh) {
+            if (geometry_only) return;
+            if (owned || zone_->from_eqg) attachments(stem);
+            // A zone can go away while textures are being prepared. Keep the shared archives and only the
+            // generated files this mesh can reference, never a pointer into the caller's zone.
+            auto files = std::make_shared<assets::Zone>();
+            files->archives = zone_->archives;
+            if (!zone_->generated_files.empty()) {
+                const auto keep = [&](const std::string& name) {
+                    auto it = zone_->generated_files.find(lower(name));
+                    if (it != zone_->generated_files.end()) files->generated_files.insert(*it);
+                };
+                for (const auto& m : mesh->materials) {
+                    for (const auto& frame : m.frames) keep(frame);
+                    keep(m.effect.normal_map);
+                    for (const auto& file : m.effect.textures) keep(file);
                 }
             }
-        }
-        if (!mesh) {
-            // EQSwitch's actor definition can also be an EQG skinned model (EQGS, "<name>.mds").
-            if (auto data = zone_->read_file(lower(base) + ".mds")) {
-                owned = mds_mesh(*data, base);
-                if (owned) mesh = &*owned;
-            }
-        }
-        if (mesh) {
-            const assets::Zone* z = zone_;
-            read = [z](std::string_view file) { return z->read_file(file); };
+            read = [files](std::string_view file) { return files->read_file(file); };
         }
     }
     if (!mesh) {
-        // The archives <zone>_assets.txt names (CDisplay::StartWorldDisplay loads them after the zone's object and
-        // character archives, e.g. the Bazaar's tradeskill_objects.eqg), and PoK's poknowledge_obj3.eqg.
+        // Extra zone archives (the Bazaar's tradeskill_objects.eqg) precede the global actor table.
         load_zone_assets();
-        for (const auto& a : zone_assets_) {
-            auto data = a->read(lower(base) + ".mod");
-            if (!data) {
-                if (auto mds = a->read(lower(base) + ".mds"); mds && (owned = mds_mesh(*mds, base))) {
-                    mesh = &*owned;
-                    read = [a](std::string_view file) { return a->read(file); };
-                    break;
-                }
-                continue;
-            }
-            try {
-                assets::eqg::MeshStats stats;
-                owned = assets::eqg::build_mesh(assets::eqg::parse_model(*data, false), base + ".MOD", stats);
-                mesh = &*owned;
-                read = [a](std::string_view file) { return a->read(file); };
+        for (const auto& entry : zone_assets_) {
+            read = [a = entry.archive](std::string_view file) { return a->read(file); };
+            loose_model();
+            if (mesh) {
+                qualify("object:" + entry.file);
+                attachments(stem);
                 break;
-            } catch (const std::exception& e) {
-                log::debug("object model {}: {}", base, e.what());
             }
         }
     }
@@ -209,7 +249,9 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         // Dropped items: the equipment archives' IT<n> models. Other names: CDisplay::CreateActor's one actor
         // definition table also holds the GlobalLoad archives' other actors (global_obj.s3d's POKTELE500).
         std::uint32_t n = item_number(base);
-        if (auto item = n ? items_->item_mesh(n) : items_->actor_mesh(base)) {
+        const auto held = n ? items_->item_mesh(n) : nullptr;
+        const auto actor = n ? std::nullopt : items_->actor_mesh(base);
+        if (const auto* item = actor ? &*actor : held.get()) {
             owned = to_mesh(item->mesh);
             owned->front_ccw = item->eqg; // EQG triangles wind the other way
             mesh = &*owned;
@@ -217,7 +259,11 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
             prt_emitters = item->emitters;
             node_emitters = item->mesh.emitters;
             auto lib = items_;
-            read = [lib](std::string_view file) { return lib->read_file(file); };
+            const auto source = owned->materials.empty() ? nullptr : owned->materials.front().item_archive;
+            qualify("characters");
+            read = [lib, source](std::string_view file) {
+                return lib->read_file(file, source ? *source : std::string_view{});
+            };
         }
     }
     if (!mesh) {
@@ -225,30 +271,34 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         // (tradeskill containers such as IT10804 in tradeskill_objects.eqg).
         load_on_demand_index();
         if (auto it = on_demand_.find(base); it != on_demand_.end()) {
-            if (auto a = archive(it->second.first)) {
-                if (auto data = a->read(it->second.second)) {
-                    try {
-                        assets::eqg::MeshStats stats;
-                        owned = assets::eqg::build_mesh(assets::eqg::parse_model(*data, false), base, stats);
-                        mesh = &*owned;
-                        read = [a](std::string_view file) { return a->read(file); };
-                        // The EQGM loader (0x100624e0) reads the model's .pts and .prt beside it.
-                        auto pts = a->read(lower(base) + ".pts");
-                        auto prt = a->read(lower(base) + ".prt");
-                        if (pts && prt) {
-                            points = assets::parse_pts(*pts);
-                            prt_emitters = assets::parse_prt(*prt);
-                        }
-                    } catch (const std::exception& e) {
-                        log::debug("object model {}: {}", base, e.what());
+            const auto& file = it->second;
+            if (auto a = archive(file.archive)) {
+                if (auto data = a->read(file.member)) {
+                    decode(*data, file.skinned, base);
+                    read = [a](std::string_view name) { return a->read(name); };
+                    if (mesh) {
+                        qualify("object:" + file.archive);
+                        attachments(file.member.substr(0, file.member.rfind('.')));
                     }
                 }
             }
         }
     }
+}
+
+const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
+    std::string base = upper(raw);
+    if (base.ends_with("_ACTORDEF")) base.resize(base.size() - 9);
+    if (auto it = models_.find(base); it != models_.end()) return it->second.get();
+    ModelSource source;
+    resolve_model(base, source, false);
+    const auto* mesh = source.mesh;
+    const auto collision_hull = source.collision_hull;
+    const auto& points = source.points;
+    const auto& prt_emitters = source.prt_emitters;
     if (!mesh) {
-        log::info("no model for door or object {}", name);
-        models_.emplace(name, nullptr);
+        log::info("no model for door or object {}", base);
+        models_.emplace(base, nullptr);
         return nullptr;
     }
     auto model = std::make_unique<Model>();
@@ -275,12 +325,16 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         assets::cover_triangles(*mesh, nullptr, true, model->cover_surfaces);
         if (model->fire) assets::cover_triangles(*mesh, nullptr, false, model->cover_drawn);
     }
-    // Collision, picking and grass cover are ready immediately. The renderer can take ownership of a loose
-    // model now, while one from the zone archive must stay intact for other users.
-    model->gpu = owned ? renderer_->add_model(std::move(*owned), read) : renderer_->add_model(*mesh, read);
-    if (!node_emitters.empty()) {
+    // Collision and cover keep their CPU data. Only a queue overflow needs to look the mesh up again.
+    auto reload = [this, base] {
+        ModelSource retry;
+        resolve_model(base, retry, true);
+        return retry.mesh ? retry.take() : assets::Mesh{};
+    };
+    model->gpu = renderer_->stream_model(source.take(), std::move(source.read), model->shape.radius, std::move(reload));
+    if (!source.node_emitters.empty()) {
         model->emitters = std::make_unique<assets::CharacterMesh>();
-        model->emitters->emitters = std::move(node_emitters);
+        model->emitters->emitters = std::move(source.node_emitters);
     }
     for (const auto& e : prt_emitters) {
         const assets::ModelPoint* p = assets::find_point(points, e.point);
@@ -288,12 +342,12 @@ const WorldObjects::Model* WorldObjects::model_for(const std::string& raw) {
         if (!model->emitters) model->emitters = std::make_unique<assets::CharacterMesh>();
         model->emitters->emitters.push_back({0, assets::point_matrix(*p), e, base});
     }
-    log::debug("object model {}: {} points, {} of {} emitters placed, radius {:.1f}, solid ({:.1f}, {:.1f}, {:.1f})..({:.1f}, {:.1f}, {:.1f})", name,
+    log::debug("object model {}: {} points, {} of {} emitters placed, radius {:.1f}, solid ({:.1f}, {:.1f}, {:.1f})..({:.1f}, {:.1f}, {:.1f})", base,
                points.size(), model->emitters ? model->emitters->emitters.size() : 0, prt_emitters.size(),
                model->shape.radius, model->shape.lo.x, model->shape.lo.y, model->shape.lo.z, model->shape.hi.x,
                model->shape.hi.y, model->shape.hi.z);
     const Model* out = model.get();
-    models_.emplace(name, std::move(model));
+    models_.emplace(base, std::move(model));
     return out;
 }
 
@@ -303,7 +357,7 @@ void WorldObjects::load_zone_assets() {
     // StartWorldDisplay loads poknowledge_obj3.eqg by zone id (0xca, the Plane of Knowledge) when the zone is not
     // EQG, before the object archives: the Guild Lobby and Bazaar FACADE doors, PORTARENA and PORTBASE live there.
     if (lower(zone_->name) == "poknowledge" && !assets::is_eqg_zone(game_, zone_->name))
-        if (auto a = archive("poknowledge_obj3.eqg")) zone_assets_.push_back(std::move(a));
+        if (auto a = archive("poknowledge_obj3.eqg")) zone_assets_.push_back({"poknowledge_obj3.eqg", std::move(a)});
     // One archive per line (StartWorldDisplay's "%s_assets.txt"). The EQG ones hold models; the others
     // (potimeb_chr2, ...) are S3D character archives, which the character loader reads.
     auto data = game_.read(lower(zone_->name) + "_assets.txt");
@@ -319,7 +373,7 @@ void WorldObjects::load_zone_assets() {
         if (!file.ends_with(".eqg") || file.find('/') != std::string::npos || file.find('\\') != std::string::npos ||
             file.find("..") != std::string::npos)
             continue;
-        if (auto a = archive(file)) zone_assets_.push_back(std::move(a));
+        if (auto a = archive(file)) zone_assets_.push_back({file, std::move(a)});
     }
 }
 
@@ -351,7 +405,7 @@ void WorldObjects::load_on_demand_index() {
         if (!file.ends_with(".eqg") || file.find('/') != std::string::npos || file.find('\\') != std::string::npos ||
             file.find("..") != std::string::npos)
             continue;
-        on_demand_.try_emplace(name.substr(0, name.size() - 9), file, member);
+        on_demand_.try_emplace(name.substr(0, name.size() - 9), ObjectFile{file, member, type == "EQGS"});
     }
 }
 
@@ -370,11 +424,11 @@ std::shared_ptr<const assets::PfsArchive> WorldObjects::archive(const std::strin
     return a;
 }
 
-void WorldObjects::place(Placed& p, const glm::mat4& transform, float scale) {
+bool WorldObjects::place(Placed& p, const glm::mat4& transform, float scale) {
     // Doors and placed items are placed again each update; most have not moved.
-    if (!p.inverted || p.transform != transform) {
+    const bool moved = !p.inverted || p.transform != transform;
+    if (moved) {
         if (p.solid && p.model) floor_changed_ = true;
-        if (p.visible && p.model) ++visual_generation_;
         p.transform = transform;
         p.inverse = glm::inverse(transform);
         p.inverted = true;
@@ -382,6 +436,7 @@ void WorldObjects::place(Placed& p, const glm::mat4& transform, float scale) {
     p.scale = scale;
     p.center = glm::vec3(transform[3]);
     p.bound = p.model ? p.model->shape.radius * scale : 0.0f;
+    return moved;
 }
 
 void WorldObjects::update(const net::GameConnection& conn, const game::CollisionMesh* terrain,
@@ -403,7 +458,7 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
         const bool floor_switch = game::is_floor_switch(d, conn.zone_id());
         const bool update_visual = replace_model || p.visible != visible;
         const bool update_floor = replace_model || type_changed || p.floor_switch != floor_switch;
-        const bool had_visual = p.model && p.visible;
+        const bool had_visual = update_visual && p.has_visual_surface();
         const bool had_floor = p.model && (p.solid || p.floor_switch);
         if (update_visual && !fresh) note_flora(p);
         if (replace_model) {
@@ -421,18 +476,16 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
         // EQSwitch::PostInit: type 0x37 loses mask bit 2 while the byte at 0xddf654 is 0 (taken as 0).
         p.pick_mask = d.type == 0x37 ? 0u : 2u;
         glm::mat4 t = game::door_transform(d);
-        place(p, t, d.scale());
+        const bool moved = place(p, t, d.scale());
         if (update_floor && (had_floor || (p.model && (p.solid || p.floor_switch)))) floor_changed_ = true;
-        if (update_visual) {
-            if (had_visual || (p.model && p.visible)) ++visual_generation_;
-            note_flora(p);
-        }
+        if (had_visual || ((update_visual || moved) && p.has_visual_surface())) ++visual_generation_;
+        if (update_visual) note_flora(p);
     }
     std::erase_if(doors_, [&](const auto& kv) {
         const bool gone = kv.second.seen != serial;
         if (gone) note_flora(kv.second);
         if (gone && kv.second.model && (kv.second.solid || kv.second.floor_switch)) floor_changed_ = true;
-        if (gone && kv.second.model && kv.second.visible) ++visual_generation_;
+        if (gone && kv.second.has_visual_surface()) ++visual_generation_;
         return gone;
     });
 
@@ -456,10 +509,7 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
             const Model* model = def.ends_with("_ACTORDEF") ? model_for(def) : nullptr;
             for (const char* fallback : game::kCreateActorFallbacks)
                 if (!model) model = model_for(fallback);
-            if (!fresh && p.model != model) {
-                p.emitter_actor = 0;
-                if (p.model || model) ++visual_generation_;
-            }
+            if (!fresh && p.model != model) p.emitter_actor = 0;
             p.model = model;
             p.solid = false; // items and containers on the ground do not block (an assumption)
         }
@@ -482,11 +532,12 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
         const auto change = game::ground_object_change(p.source, source);
         if (!fresh && !change.model && !change.placement) return;
         if (!fresh) note_flora(p);
+        const Model* previous = p.model;
+        const bool had_visual = !coin && p.has_visual_surface();
         if (fresh || change.model) {
             const Model* model = coin ? placed_model(source.name) : model_for(upper(source.name) + "_ACTORDEF");
             if (p.model != model) {
                 p.emitter_actor = 0;
-                ++visual_generation_;
                 if (solid) floor_changed_ = true;
             }
             p.model = model;
@@ -497,7 +548,8 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
         if (coin && terrain) {
             if (auto floor = terrain->floor_below(pose.position, 1.0f)) pose.position.z = *floor + 0.5f;
         }
-        place(p, game::ground_object_transform(pose), pose.size);
+        const bool moved = place(p, game::ground_object_transform(pose), pose.size);
+        if (!coin && (moved || previous != p.model) && (had_visual || p.has_visual_surface())) ++visual_generation_;
         note_flora(p);
     };
     for (const auto& [id, actor] : conn.loose_coins()) update_scene(loose_coins_, id, actor, true, false);
@@ -507,49 +559,56 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
         const bool solid = !object.name.starts_with("GRASS_") && !game::is_ladder_actor(object.actor.name);
         update_scene(named_scene_, i, object.actor, false, solid);
     }
-    const auto remove_missing = [&](auto& actors) {
+    const auto remove_missing = [&](auto& actors, bool coin) {
         std::erase_if(actors, [&](const auto& entry) {
             const auto& p = entry.second;
             if (p.seen == serial) return false;
             note_flora(p);
-            if (p.model) ++visual_generation_;
+            if (!coin && p.has_visual_surface()) ++visual_generation_;
             if (p.model && p.solid) floor_changed_ = true;
             return true;
         });
     };
-    remove_missing(loose_coins_);
-    remove_missing(named_scene_);
+    remove_missing(loose_coins_, true);
+    remove_missing(named_scene_, false);
 
     // Placed real estate objects (0x1045 / 0x2a9e, game/placement.h): EQPlacedItem_CreateActor's model by
     // CreateActor's rules with its fallbacks, solid unless +0x98 (and never for NPC items, which are spawns: their
     // creature draws as one; the placed record only names it).
     for (const auto& o : conn.real_estate().placed_items()) {
+        // A server update can switch the same key and tag between a prop and a spawn. Retire any old prop
+        // through the usual removal path below so returning to a prop also rebuilds its model.
+        if (o.npc_item) continue;
         std::uint64_t key = (std::uint64_t{o.re} << 32) | o.item_id;
         auto [it, fresh] = placed_.try_emplace(key);
         Placed& p = it->second;
         p.seen = serial;
         const glm::mat4 placed_at = game::placed_transform(o);
-        const bool flora_changed = fresh || placed_tags_[key] != o.tag || p.transform != placed_at;
+        const bool replace = fresh || placed_tags_[key] != o.tag;
+        const bool flora_changed = replace || p.transform != placed_at;
         if (flora_changed && !fresh) note_flora(p); // where it stood
-        if (fresh || placed_tags_[key] != o.tag) {
+        const Model* previous = p.model;
+        const bool had_visual = replace && p.has_visual_surface();
+        const bool had_floor = p.model && p.solid;
+        if (replace) {
             placed_tags_[key] = o.tag;
-            p.model = o.npc_item ? nullptr : placed_model(o.tag);
-            floor_changed_ = true;
-            ++visual_generation_;
+            p.model = placed_model(o.tag);
+            if (previous != p.model) p.emitter_actor = 0;
         }
-        if (p.solid != game::placed_solid(o)) floor_changed_ = true;
         p.solid = game::placed_solid(o);
+        if (had_floor != (p.model && p.solid) || (had_floor && previous != p.model)) floor_changed_ = true;
         p.pick_mask = 2;
         // EQPlacedItem_CopyFrom takes a known key's new data without rebuilding the actor; the transform here
         // follows the data (whether the original's actor moves is not traced: docs/unknowns.md).
-        place(p, placed_at, std::isfinite(o.scale) && o.scale > 0.0f ? o.scale : 1.0f);
+        const bool moved = place(p, placed_at, std::isfinite(o.scale) && o.scale > 0.0f ? o.scale : 1.0f);
+        if ((previous != p.model || moved) && (had_visual || p.has_visual_surface())) ++visual_generation_;
         if (flora_changed) note_flora(p);
     }
     std::erase_if(placed_, [&](const auto& kv) {
         const bool gone = kv.second.seen != serial;
         if (gone) note_flora(kv.second);
         if (gone && kv.second.model && kv.second.solid) floor_changed_ = true;
-        if (gone && kv.second.model && kv.second.visible) ++visual_generation_;
+        if (gone && kv.second.has_visual_surface()) ++visual_generation_;
         return gone;
     });
     if (placed_tags_.size() != placed_.size())
@@ -573,6 +632,7 @@ void WorldObjects::update(const net::GameConnection& conn, const game::Collision
 
     prepared_ = false; // an empty list can skip drawing and leave last frame's flag set
     instances_.clear();
+    pending_object_emitters_.clear();
     object_actors_.clear();
     object_transforms_.clear();
     // Each keyed for its motion under the temporal upscaler (a door swinging, the placement ghost following the cursor).
@@ -651,6 +711,7 @@ std::function<bool(const glm::vec3&)> WorldObjects::flora_cover(glm::vec2 lo, gl
 }
 
 void WorldObjects::add_object_emitters(Placed& placed) {
+    placed.motion_key = instances_.back().motion_key;
     if (!placed.model || !placed.model->emitters) return;
     if (!placed.emitter_actor) {
         // Keep identities distinct from spawns and missiles. Exhausting this process's object namespace omits an
@@ -658,7 +719,9 @@ void WorldObjects::add_object_emitters(Placed& placed) {
         if (next_object_actor_ == kMissileActorBit - 1) return;
         placed.emitter_actor = ++next_object_actor_;
     }
-    object_actors_.push_back({placed.emitter_actor, placed.model->emitters.get()});
+    const MissileActor actor{placed.emitter_actor, placed.model->emitters.get(), instances_.size() - 1};
+    if (renderer_->drawable(placed.model->gpu)) object_actors_.push_back(actor);
+    else pending_object_emitters_.push_back({placed.model->gpu, actor});
     object_transforms_.emplace_back(placed.emitter_actor, placed.transform);
 }
 
@@ -696,6 +759,7 @@ void WorldObjects::set_missiles(const std::vector<game::Missile>& missiles,
     constexpr float kUnit = 2.0f * std::numbers::pi_v<float> / 512.0f;
     missile_actors_.clear();
     missile_transforms_.clear();
+    pending_missile_emitters_.clear();
     for (const game::Missile& m : missiles) {
         if (!m.has_actor || (hidden && hidden(m.serial))) continue;
         const Model* model = model_for(m.packet.model);
@@ -706,10 +770,13 @@ void WorldObjects::set_missiles(const std::vector<game::Missile>& missiles,
         t = glm::rotate(t, m.heading * kUnit, glm::vec3(0, 0, 1));
         t = glm::rotate(t, -m.tilt * kUnit, glm::vec3(0, 1, 0));
         t = glm::scale(t, glm::vec3(m.actor_scale));
-        instances_.push_back({model->gpu, t, render::ObjectRenderer::make_motion_key(7, m.serial)});
+        instances_.push_back({model->gpu, t, render::ObjectRenderer::make_motion_key(7, m.serial),
+                              render::ObjectRenderer::PlacementPreview::None, true});
         if (model->emitters) {
             const std::uint32_t id = kMissileActorBit | m.serial;
-            missile_actors_.push_back({id, model->emitters.get()});
+            const MissileActor actor{id, model->emitters.get(), instances_.size() - 1};
+            if (renderer_->drawable(model->gpu)) missile_actors_.push_back(actor);
+            else pending_missile_emitters_.push_back({model->gpu, actor});
             missile_transforms_[id] = t;
         }
     }
@@ -725,14 +792,33 @@ bool WorldObjects::missile_transform(std::uint32_t id, glm::mat4& world) const {
 void WorldObjects::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                         const game::ViewDistance& view, render::ObjectPhase phase) {
     // Both phases use the same recording lane and the same instance transforms.
-    if (phase != render::ObjectPhase::Translucent && !prepared_) renderer_->prepare(frame, instances_);
+    if (phase != render::ObjectPhase::Translucent && !prepared_) prepare(frame, &view_proj);
     renderer_->draw_prepared(frame, view_proj, camera_pos, view, phase);
     prepared_ = false;
 }
 
-void WorldObjects::prepare(const render::FrameInfo& frame) {
-    renderer_->prepare(frame, instances_);
+void WorldObjects::prepare(const render::FrameInfo& frame, const glm::mat4* view_proj) {
+    renderer_->prepare(frame, instances_, view_proj);
+    const auto publish = [&](auto& pending, auto& actors) {
+        for (const auto& p : pending)
+            if (renderer_->drawable(p.handle)) actors.push_back(p.actor);
+        pending.clear();
+    };
+    publish(pending_missile_emitters_, missile_actors_);
+    publish(pending_object_emitters_, object_actors_);
     prepared_ = true;
+    // An uploaded model can have thousands of copies. Keep only the emitters of copies that
+    // got a matrix, including off-camera casters. The ordinary frame needs no extra pass.
+    dropped_keys_.clear();
+    if (renderer_->stats().dropped) {
+        // Input is handled before the next prepare, after update may have reordered the placements.
+        for (std::size_t i = 0; i < instances_.size(); ++i)
+            if (renderer_->dropped(i)) dropped_keys_.push_back(instances_[i].motion_key);
+        std::ranges::sort(dropped_keys_);
+        const auto dropped = [&](const MissileActor& a) { return renderer_->dropped(a.input); };
+        std::erase_if(object_actors_, dropped);
+        std::erase_if(missile_actors_, dropped);
+    }
 }
 
 void WorldObjects::draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade) {
@@ -863,10 +949,13 @@ void WorldObjects::pick_actors(std::vector<game::PickActor>& actors, std::vector
                                bool include_passable) const {
     auto add = [&](const Placed& p, PickSource source, std::uint32_t id) {
         if (!p.model) return;
+        // Camera sweeps and movement use collision immediately. Mouse selection follows the visual.
+        if (include_passable && !renderer_->drawable(p.model->gpu)) return;
         // The DLL's actor pick tests a model's passable triangles too, whatever the actor is (passes 1 and 2,
         // docs/mechanics.md "The four passes"); here only for a door or ground object with no solid triangle
         // (docs/unknowns.md).
         const bool is_door = source == PickSource::Door;
+        if (include_passable && std::ranges::binary_search(dropped_keys_, p.motion_key)) return;
         const bool allow_proxy = include_passable && picks_passable(source);
         const auto triangles = p.model->shape.pick_triangles(allow_proxy);
         if (triangles.empty()) return;
@@ -916,11 +1005,11 @@ std::optional<std::uint8_t> WorldObjects::nearest_door(const glm::vec3& at, floa
     float best_d = range;
     glm::vec2 facing(std::cos(yaw), std::sin(yaw));
     for (const auto& [id, p] : doors_) {
-        if (!p.model || !p.visible) continue;
+        if (!p.model || !p.visible || !renderer_->drawable(p.model->gpu)) continue;
         glm::vec3 c = p.transform * glm::vec4(p.model->door_center.value_or(glm::vec3(0.0f)), 1.0f);
         glm::vec2 to = glm::vec2(c) - glm::vec2(at);
         float d = glm::length(to);
-        if (d > best_d) continue;
+        if (d > best_d || std::ranges::binary_search(dropped_keys_, p.motion_key)) continue;
         if (d > 1e-3f && glm::dot(to / d, facing) < 0.5f) continue;
         best = id;
         best_d = d;

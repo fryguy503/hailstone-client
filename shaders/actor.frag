@@ -34,6 +34,7 @@ layout(set = 1, binding = 3) uniform sampler2DArray water_map;        // its dep
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zone lights' cubes (render/point_shadows.h)
 
 #include "actor_surface.glsl"
+#include "light_grid.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_world;
@@ -58,38 +59,7 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 #include "motion.glsl"
 #endif
 
-bool actor_surface_frame(vec3 n, out vec3 t, out vec3 b) {
-    vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
-    vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
-    // The mesh's own frame where its triangle has one (assets::add_character_tangents); else the screen derivatives'.
-    if (tangent_frame(n, v_tangent, t, b)) return true;
-    vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
-    t = dp2perp * duv1.x + dp1perp * duv2.x;
-    b = dp2perp * duv1.y + dp1perp * duv2.y;
-    float scale = max(dot(t, t), dot(b, b));
-    if (!(scale > 1e-20)) return false;
-    float inv = inversesqrt(scale) * frame_side(dp1, dp2, n); // +u, +v under Vulkan's window y
-    t *= inv;
-    b *= inv;
-    return true;
-}
-
-vec3 armor_normal_vector(vec3 n, vec3 m) {
-    vec3 t, b;
-    // No tangent frame (collapsed UVs, a helper pixel): the surface's own normal. Not n * m.z, which a map's
-    // negative z (lava's dark blue, an RGB map's low blue) would turn to face away.
-    if (!actor_surface_frame(n, t, b)) return n;
-    return t * m.x + b * m.y + n * m.z;
-}
-
-// In Lava2, Normal0 stores the body normal's RG, B illumination and A gloss with Z fixed to 0.8.
-vec3 armor_normal(vec3 n, vec4 texel, bool packed_channels, bool lava2) {
-    vec3 tangent_normal = zone_surface_normal(texel, packed_channels);
-    if (lava2) tangent_normal.z = 0.8;
-    vec3 mapped = armor_normal_vector(n, tangent_normal);
-    float len = length(mapped);
-    return len > 1e-6 ? mapped / len : n;
-}
+#include "equipment_surface.glsl"
 
 float lava2_light(vec3 n, vec3 world_light, vec3 molten_normal) {
     vec3 t, b;
@@ -98,31 +68,6 @@ float lava2_light(vec3 n, vec3 world_light, vec3 molten_normal) {
     float len = length(tangent_light);
     if (len > 1e-6) tangent_light /= len;
     return actor_lava2_light(molten_normal, tangent_light);
-}
-
-vec2 armor_environment_uv(vec3 d) {
-    d /= max(abs(d.x) + abs(d.y) + abs(d.z), 1e-6);
-    vec2 p = d.z >= 0.0 ? d.xy : (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
-    return p * 0.5 + 0.5;
-}
-
-vec3 armor_shine(ActorSurface surface, vec3 n, vec3 view, float sun, float gloss) {
-    vec3 shine = vec3(0.0);
-    if ((surface.slots.z & 1u) != 0u) {
-        vec3 halfway = view + lighting.to_light.xyz;
-        float len = length(halfway);
-        vec3 h = len > 1e-6 ? halfway / len : n;
-        float power = surface.params.x;
-        shine += lighting.light.rgb * sun * max(dot(n, lighting.to_light.xyz), 0.0) *
-                 pow(max(dot(n, h), 0.0), power) * gloss * (power + 8.0) / 25.0;
-    }
-    if ((surface.slots.z & 2u) != 0u && surface.slots.y != 0u) {
-        vec3 r = reflect(-view, n);
-        float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
-        vec3 environment = to_linear(textureLod(textures[surface.slots.y], armor_environment_uv(r), 0.5).rgb);
-        shine += environment * min(surface.params.z, 1.0) * mix(0.25, 1.0, fresnel);
-    }
-    return shine;
 }
 
 vec3 material_tint(uint argb) {
@@ -247,7 +192,9 @@ void main() {
         vec3 placed = probe_light(lighting.probe, lighting.sky.w, sky_share);
         vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
                      lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
-        int count = int(lighting.params.y + 0.5);
+        bool grid = zone_lights.dims.x != 0u;
+        if (grid) light += local_lamps(v_world, n, sn, 0.4);
+        int count = int((grid ? lighting.params.z : lighting.params.y) + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
         for (int i = 0; i < count; ++i) {
             vec3 c = point_light_modern(lighting.lights[i], v_world, sn, 0.4);
@@ -272,7 +219,7 @@ void main() {
         vec3 view_delta = lighting.camera.xyz - v_world;
         float view_length = length(view_delta);
         vec3 armor_view = view_length > 1e-6 ? view_delta / view_length : sn;
-        shaded += armor_shine(surface, sn, armor_view, sun * water_sun,
+        shaded += equipment_shine(surface.params, surface.slots, sn, armor_view, sun * water_sun,
                               zone_surface_gloss(native_surface, packed_channels, surface.params.y));
         // The rain's sheen on whoever stands out in it (shaders/weather.glsl), lighter than the ground's; no snow:
         // they move, and drifts fixed in the world would slide over them.

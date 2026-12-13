@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -40,11 +41,11 @@ struct PushConstants {
     glm::mat4 view_proj;
     glm::vec4 fog_color;
     glm::vec4 fog; // start, end, alpha_ref, opacity
-    glm::vec4 camera_pos; // w: brightness
+    glm::vec4 camera_pos; // w: classic brightness or the modern surface's shininess and gloss
     std::uint32_t texture;
     std::uint32_t instance;
     std::uint32_t maps; // a texture pack's normal map slot | roughness map slot << 16 (0 = none)
-    std::uint32_t flags; // bit 0 unlit, bit 1 no fog, bits 2 and 3 placement preview
+    std::uint32_t flags; // bit 0 unlit, bit 1 no fog, bits 2 and 3 placement preview, then ObjectSurface
 };
 static_assert(sizeof(PushConstants) <= 128);
 
@@ -54,20 +55,22 @@ std::string object_texture_key(const std::string& name, const MaterialState& sta
 
 } // namespace
 
-// Only the frame thread touches an archive reader, the slot table or the device. A worker owns all the inputs
-// it needs, including meshes taken from temporary EQG files. Model handles stay in insertion order even when
-// workers finish out of order.
+// The frame thread owns the slot table and device. Workers get either a snapshot or their own reader, with
+// shared archive ownership. Handles stay in insertion order even when visible models go first.
 struct ObjectRenderer::PendingModel {
     struct Source {
         std::string name, key, normal_key, roughness_key;
-        bool color = false, maps = false, masked = false;
+        bool color = false, maps = false, masked = false, environment = false;
         TextureUse use = TextureUse::Color;
         std::optional<std::vector<std::byte>> bytes;
         std::optional<assets::Image> image, normal, roughness;
         std::string error;
         void decode(bool gpu_mips);
     };
-    std::size_t decoded = 0;
+    FileReader reader;
+    ReloadMesh reload;
+    std::optional<std::size_t> dependency;
+    std::size_t decoded = 0, installed = 0;
     std::size_t index = 0, bytes = 0;
     assets::Mesh mesh;
     std::vector<Source> sources;
@@ -78,6 +81,7 @@ struct ObjectRenderer::PendingModel {
     core::WorkerPool::Task task;
 
     void build(bool gpu_mips);
+    void decode_sources(bool gpu_mips);
     void forget_unfilled(std::unordered_map<std::string, std::uint32_t>& slots) const {
         // A file lookup or upload can fail after some keys were already reserved. Preserve successful
         // uploads, but let a later model request missing keys again. Rollback must not allocate.
@@ -100,7 +104,7 @@ ObjectRenderer::ObjectRenderer(VkContext& vk) : vk_(vk), model_uploads_(vk) {}
 ObjectRenderer::ObjectRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : ObjectRenderer(vk) {
     vk_.check_device("ObjectRenderer construction");
     VkDevice d = vk_.device();
-    // Up to three slots a material with a texture pack (render/actor_renderer.cpp); 16-bit slots in the shaders.
+    // A material can have native maps as well as a texture pack. The shaders use 16-bit slots.
     max_textures_ = std::max(1u, std::min(16384u, vk_.caps().max_sampled_images));
 
     for (std::size_t i = 0; i < instances_.size(); ++i) {
@@ -229,11 +233,17 @@ ObjectRenderer::~ObjectRenderer() {
 void ObjectRenderer::clear_models() {
     for (auto& job : pending_models_) job->cancelled.store(true);
     for (auto& job : pending_models_) job->task = {}; // join before releasing any inputs, including on device loss
-    if (models_.size() != pending_models_.size() || textures_.size() > 1) vk_.wait_idle();
+    if (models_.size() != pending_count() || textures_.size() > 1) vk_.wait_idle();
+    waiting_.clear();
+    waiting_bytes_ = 0;
+    visible_pending_ = 0;
     pending_models_.clear();
     pending_bytes_ = 0;
     model_uploads_.discard();
     visible_.clear();
+    blended_.clear();
+    instance_ranks_.clear();
+    stats_ = {};
     prepared_.clear(); // points into models_
     transforms_now_.clear();
     transforms_before_.clear();
@@ -307,11 +317,22 @@ void ObjectRenderer::PendingModel::build(bool gpu_mips) {
     if (cancelled.load()) return;
     flames = assets::mesh_flames(mesh);
     std::vector<assets::Vertex>().swap(mesh.vertices); // only packed vertices are needed from here on
-    // A short animation can expand into many large pack images. Stop retaining decoded frames after the
-    // budget and let the uploader decode the rest one at a time. One large frame may exceed it on its own.
+    decode_sources(gpu_mips);
+}
+
+void ObjectRenderer::PendingModel::decode_sources(bool gpu_mips) {
+    // Even a short animation can expand into many large pack images. Stream large sets in chunks, allowing
+    // one image to exceed the budget. Release its compressed bytes before reading the next file.
     std::size_t retained = 0;
-    for (auto& s : sources) {
-        if (cancelled.load() || retained >= 16u * 1024 * 1024) break;
+    while (decoded < sources.size() && retained < 16u * 1024 * 1024 && !cancelled.load()) {
+        auto& s = sources[decoded];
+        if (reader) {
+            try {
+                s.bytes = reader(s.name);
+            } catch (const std::exception& e) {
+                log::warn("object texture {}: {}", s.name, e.what());
+            }
+        }
         s.decode(gpu_mips);
         ++decoded;
         for (const auto* img : {&s.image, &s.normal, &s.roughness})
@@ -323,9 +344,15 @@ void ObjectRenderer::PendingModel::build(bool gpu_mips) {
 void ObjectRenderer::PendingModel::Source::decode(bool gpu_mips) {
     // Both WLD and equipment models expect a real BMP's bottom-origin rows exactly once.
     if (color) {
-        image = assets::decode_game_texture(
-            name, bytes, {.palette_index0_transparent = masked, .wld_bmp_rows = true,
-                          .reads_alpha = use == TextureUse::Color}, &error);
+        if (environment) {
+            if (bytes) image = assets::decode_environment_as_octahedral(*bytes);
+            if (!image) error = "missing or invalid environment map";
+        } else {
+            // The alpha of a packed native map is its gloss, even on an opaque mesh.
+            image = assets::decode_game_texture(
+                name, bytes, {.palette_index0_transparent = masked, .wld_bmp_rows = true,
+                              .reads_alpha = use != TextureUse::OpaqueColor}, &error);
+        }
         if (image) {
             if (auto ready = prepare_texture_image(*image, use, gpu_mips)) {
                 image = std::move(ready);
@@ -342,16 +369,130 @@ void ObjectRenderer::PendingModel::Source::decode(bool gpu_mips) {
 
 int ObjectRenderer::add_model(assets::Mesh mesh, const FileReader& read) {
     if (vk_.device_lost()) throw DeviceLost("queue object model");
-    // Bound concurrent decodes and input snapshots independently of the GPU staging budget. An outsized
-    // model runs alone. Consume in order so two models sharing a texture always see the same first file.
-    constexpr std::size_t budget = 16u * 1024 * 1024;
-    const auto geometry = mesh.vertices.size() * sizeof(assets::Vertex) + mesh.indices.size() * sizeof(std::uint32_t);
-    while (!pending_models_.empty() && (pending_models_.size() >= 4 || pending_bytes_ + geometry > budget))
-        upload_next_model();
-
     auto job = std::make_unique<PendingModel>();
-    job->bytes = geometry;
     job->index = models_.size();
+    job->mesh = std::move(mesh);
+    visible_.clear();
+    prepared_.clear();
+    models_.emplace_back();
+    try {
+        start_model(std::move(job), read);
+    } catch (...) {
+        models_.pop_back();
+        throw;
+    }
+    return static_cast<int>(models_.size() - 1);
+}
+
+int ObjectRenderer::stream_model(assets::Mesh mesh, FileReader read, float radius, ReloadMesh reload) {
+    if (vk_.device_lost()) throw DeviceLost("queue object model");
+    if (!read || !core::workers() || !core::workers()->workers()) return add_model(std::move(mesh), read);
+    auto job = std::make_unique<PendingModel>();
+    job->index = models_.size();
+    job->bytes = mesh.vertices.capacity() * sizeof(assets::Vertex) + mesh.indices.capacity() * sizeof(std::uint32_t);
+    // Waiting has its own budget, independent of the in-flight window. Only the model identity and
+    // reader survive a burst above it. A removed instance therefore costs no re-read.
+    if (reload && waiting_bytes_ + job->bytes > 16u * 1024 * 1024) job->reload = std::move(reload);
+    else job->mesh = std::move(mesh);
+    job->reader = std::move(read);
+    visible_.clear();
+    prepared_.clear();
+    waiting_.push_back(std::move(job));
+    try {
+        models_.emplace_back().bounds.radius = radius;
+    } catch (...) {
+        waiting_.pop_back();
+        throw;
+    }
+    if (!waiting_.back()->reload) waiting_bytes_ += waiting_.back()->bytes;
+    return static_cast<int>(models_.size() - 1);
+}
+
+void ObjectRenderer::advance_models(std::span<const Instance> instances, const glm::mat4* view_proj) {
+    visible_pending_ = 0;
+    if (!pending_count()) return;
+    priority_.assign(models_.size(), 0);
+    const auto frustum = frustum_from(view_proj ? *view_proj : glm::mat4(1.0f));
+    for (const auto& instance : instances) {
+        const auto id = static_cast<std::size_t>(instance.model);
+        if (id >= models_.size()) continue;
+        const bool urgent = instance.transient || instance.placement_preview != PlacementPreview::None;
+        if (priority_[id] >= (urgent ? 3 : 2)) continue;
+        const auto bounds = transform_sphere(instance.transform, models_[id].bounds);
+        const bool visible = !view_proj || box_in_frustum(frustum, sphere_box(bounds.center, bounds.radius));
+        if (visible) priority_[id] = urgent ? 3 : 2;
+        else if (!priority_[id]) priority_[id] = 1;
+    }
+    const auto active = [&](const auto& job) { return priority_[job->index] != 0; };
+    const bool demand = std::ranges::any_of(waiting_, active) || std::ranges::any_of(pending_models_, active);
+    // The synchronous API promises availability on first prepare. For streams, consider ready jobs
+    // independently. A queued texture dependency always points to an earlier producer.
+    unsigned uploads = 0;
+    while (!pending_models_.empty()) {
+        const auto end = pending_models_.size();
+        auto best = end;
+        for (std::size_t i = 0; i < end; ++i) {
+            auto& job = *pending_models_[i];
+            if (!job.reader) {
+                best = 0; // drain in order through this synchronous request
+                break;
+            }
+            if (!demand || uploads >= 2 || !job.task.ready()) continue;
+            if (job.dependency) {
+                const auto owner = *job.dependency;
+                if (std::ranges::any_of(pending_models_, [owner](const auto& p) { return p->index == owner; }))
+                    continue;
+                job.dependency.reset();
+            }
+            if (best == end || priority_[job.index] > priority_[pending_models_[best]->index]) best = i;
+        }
+        if (best == end) break;
+        if (upload_next_model(best)) ++uploads;
+    }
+    // The zone-in cover waits for visible models only, including jobs still running or waiting to upload.
+    for (const auto* queue : {&waiting_, &pending_models_})
+        for (const auto& job : *queue)
+            if (priority_[job->index] >= 2) ++visible_pending_;
+    // Leave a worker for a newly visible missile or preview even when all ordinary reads stall.
+    // Keep the single-worker FIFO useful for tools. No queue can preempt its running read.
+    const unsigned workers = core::workers() ? core::workers()->workers() : 0;
+    const unsigned ordinary = workers > 1 ? std::min(4u, workers - 1) : 4u;
+    while (!waiting_.empty() && pending_models_.size() < ordinary + 1) {
+        auto next = std::max_element(waiting_.begin(), waiting_.end(), [&](const auto& a, const auto& b) {
+            return priority_[a->index] < priority_[b->index];
+        });
+        if (!active(*next)) break;
+        if (pending_models_.size() >= ordinary && priority_[(*next)->index] != 3) break;
+        if (!pending_models_.empty() && pending_bytes_ + (*next)->bytes > 16u * 1024 * 1024) break;
+        if ((*next)->reload) {
+            (*next)->mesh = (*next)->reload();
+            (*next)->reload = {};
+        } else {
+            waiting_bytes_ -= (*next)->bytes;
+        }
+        auto job = std::move(*next);
+        waiting_.erase(next);
+        start_model(std::move(job), {});
+    }
+}
+
+void ObjectRenderer::run_build(PendingModel& job) {
+    const auto build = [&job, gpu_mips = vk_.caps().srgb_mip_blit] {
+        if (job.installed) job.decode_sources(gpu_mips);
+        else job.build(gpu_mips);
+    };
+    if (auto* pool = core::workers(); pool && pool->workers()) job.task = pool->run(build);
+    else build();
+}
+
+void ObjectRenderer::start_model(std::unique_ptr<PendingModel> job, const FileReader& read) {
+    constexpr std::size_t budget = 16u * 1024 * 1024;
+    const auto& mesh = job->mesh;
+    if (!job->reader) {
+        job->bytes = mesh.vertices.size() * sizeof(assets::Vertex) + mesh.indices.size() * sizeof(std::uint32_t);
+        while (!pending_models_.empty() && (pending_models_.size() >= 4 || pending_bytes_ + job->bytes > budget))
+            upload_next_model();
+    }
     // Reserve each key while its decode is in flight. Slot zero remains the fallback on a missing file.
     try {
         for (const auto& part : mesh.parts) {
@@ -361,9 +502,10 @@ int ObjectRenderer::add_model(assets::Mesh mesh, const FileReader& read) {
             const auto state = material_state(m);
             for (std::size_t i = 0; i < m.frames.size(); ++i) {
                 const auto& name = m.frames[i];
-                auto key = object_texture_key(name, state);
+                const auto id = assets::texture_identity(name, m.item_archive);
+                auto key = object_texture_key(id, state);
                 const bool color = !texture_slots_.contains(key);
-                const bool maps = i == 0 && !texture_slots_.contains(name + "#n");
+                const bool maps = i == 0 && !texture_slots_.contains(id + "#n");
                 if (!color && !maps) continue;
                 auto& s = job->sources.emplace_back();
                 s.name = name;
@@ -371,8 +513,8 @@ int ObjectRenderer::add_model(assets::Mesh mesh, const FileReader& read) {
                 s.masked = state.masked_texture;
                 s.use = state.alpha_unused() ? TextureUse::OpaqueColor : TextureUse::Color;
                 if (maps) {
-                    s.normal_key = name + "#n";
-                    s.roughness_key = name + "#r";
+                    s.normal_key = id + "#n";
+                    s.roughness_key = id + "#r";
                 }
                 s.color = color;
                 s.maps = maps;
@@ -385,25 +527,35 @@ int ObjectRenderer::add_model(assets::Mesh mesh, const FileReader& read) {
                 }
             }
         }
+        // Reserve all diffuse frames before optional equipment maps. Slots are keyed by archive
+        // and usage, but the reader and texture pack still receive the original member name.
+        for (const auto& part : mesh.parts) {
+            if (part.material >= mesh.materials.size() || !part.index_count) continue;
+            const auto& m = mesh.materials[part.material];
+            for (bool environment : {false, true}) {
+                auto key = object_surface_key(m, environment);
+                if (key.empty() || texture_slots_.contains(key)) continue;
+                auto& s = job->sources.emplace_back();
+                s.name = environment ? object_environment_name(m) : object_normal_name(m);
+                s.key = std::move(key);
+                s.color = true;
+                s.environment = environment;
+                s.use = environment ? TextureUse::Color : TextureUse::Data;
+                if (read) s.bytes = read(s.name);
+                if (s.bytes) job->bytes += s.bytes->size();
+                texture_slots_.emplace(s.key, 0);
+            }
+        }
         while (!pending_models_.empty() && pending_bytes_ + job->bytes > budget) upload_next_model();
-        job->mesh = std::move(mesh);
-        // Grow both containers before a worker can see the job. Old prepared instances point into models_.
-        visible_.clear();
-        prepared_.clear();
-        models_.emplace_back();
         pending_models_.emplace_back();
-        const auto build = [work = job.get(), gpu_mips = vk_.caps().srgb_mip_blit] { work->build(gpu_mips); };
-        if (auto* pool = core::workers(); pool && pool->workers()) job->task = pool->run(build);
-        else build();
+        run_build(*job);
     } catch (...) {
         if (!pending_models_.empty() && !pending_models_.back()) pending_models_.pop_back();
-        if (models_.size() > job->index) models_.pop_back();
         job->forget_unfilled(texture_slots_);
         throw;
     }
     pending_bytes_ += job->bytes;
     pending_models_.back() = std::move(job);
-    return static_cast<int>(models_.size() - 1);
 }
 
 void ObjectRenderer::submit_models() {
@@ -412,17 +564,31 @@ void ObjectRenderer::submit_models() {
     if (vk_.device_lost()) throw DeviceLost("object model upload");
 }
 
-void ObjectRenderer::upload_next_model() {
-    auto job = std::move(pending_models_.front());
-    pending_models_.pop_front();
-    pending_bytes_ -= job->bytes;
+bool ObjectRenderer::upload_next_model(std::size_t position) {
+    const auto it = pending_models_.begin() + static_cast<std::ptrdiff_t>(position);
+    auto& job = *it;
     try {
         job->task.wait();
+        const auto before = job->installed;
         upload_model(*job);
+        if (job->dependency) {
+            auto& owner = priority_[*job->dependency];
+            owner = std::max(owner, priority_[job->index]);
+            return before != job->installed;
+        }
+        if (job->reader && job->installed < job->sources.size()) {
+            run_build(*job);
+            return true;
+        }
     } catch (...) {
         job->forget_unfilled(texture_slots_);
+        pending_bytes_ -= job->bytes;
+        pending_models_.erase(it);
         throw;
     }
+    pending_bytes_ -= job->bytes;
+    pending_models_.erase(it);
+    return true;
 }
 
 void ObjectRenderer::upload_model(PendingModel& job) {
@@ -436,7 +602,8 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         if (upload.staging_bytes() >= 16u * 1024 * 1024) submit_models();
         return true;
     };
-    for (std::size_t i = 0; i < job.sources.size(); ++i) {
+    const auto stop = job.reader ? job.decoded : job.sources.size();
+    for (std::size_t i = job.installed; i < stop; ++i) {
         auto& s = job.sources[i];
         if (i >= job.decoded) s.decode(vk_.caps().srgb_mip_blit);
         if (s.color && (!s.image || !install(s.key, *s.image, s.use)))
@@ -447,16 +614,33 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         s.normal.reset();
         s.roughness.reset();
     }
-    // An earlier job sharing a texture might have failed after this one was queued.
+    job.installed = stop;
+    if (stop < job.sources.size()) return;
+    // Resolve the actual material keys, including animated frames and pack maps. Slot zero is
+    // final for missing files, but it may also be a reservation held by an unfinished producer.
+    // Only the frame thread changes installed or writes the keys. Workers fill separate image fields.
+    job.dependency.reset();
     const auto slot_for = [&](const std::string& key) {
         auto it = texture_slots_.find(key);
+        if (it != texture_slots_.end() && !it->second && !job.dependency) {
+            for (const auto& earlier : pending_models_) {
+                if (earlier.get() == &job) break;
+                for (auto i = earlier->installed; i < earlier->sources.size(); ++i) {
+                    const auto& s = earlier->sources[i];
+                    if ((s.color && key == s.key) || (s.maps && (key == s.normal_key || key == s.roughness_key))) {
+                        job.dependency = earlier->index;
+                        break;
+                    }
+                }
+                if (job.dependency) break;
+            }
+        }
         return it == texture_slots_.end() ? 0u : it->second;
     };
     const auto& mesh = job.mesh;
     auto& g = models_[job.index];
     g.front_ccw = mesh.front_ccw;
     g.bounds = job.bounds;
-    g.flames = std::move(job.flames);
     if (job.vertices.empty() || mesh.indices.empty()) return;
     std::vector<Part> parts;
     for (const auto& p : mesh.parts) {
@@ -470,9 +654,15 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         // Every frame of an animated texture, not only the first: the doors and ground objects carry the classic
         // flames (ecommons' GRATE door, gequip's IT78 campfire), whose FIRE1_SPRITE steps fire1..fire4 at 200 ms.
         for (const auto& frame : m.frames)
-            part.frames.push_back(slot_for(object_texture_key(frame, st)));
+            part.frames.push_back(slot_for(object_texture_key(assets::texture_identity(frame, m.item_archive), st)));
         part.texture = part.frames.front();
-        part.maps = slot_for(m.frames.front() + "#n") | (slot_for(m.frames.front() + "#r") << 16);
+        const auto id = assets::texture_identity(m.frames.front(), m.item_archive);
+        part.maps = slot_for(id + "#n") | (slot_for(id + "#r") << 16);
+        if (st.lit && has_actor_surface(m.effect)) {
+            const auto normal = slot_for(object_surface_key(m, false));
+            const auto environment = slot_for(object_surface_key(m, true));
+            part.surface = object_surface(m, normal, environment);
+        }
         if (part.frames.size() > 1) part.frame_delay_ms = m.frame_delay_ms;
         part.two_sided = m.two_sided;
         part.pass = static_cast<Pass>(st.pass);
@@ -483,14 +673,20 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         part.flame = assets::flame_material_hue(m) != assets::FlameHue::None;
         parts.push_back(std::move(part));
     }
+    if (job.dependency) return;
+    g.flames = std::move(job.flames);
     // Publish drawable parts only after both allocations succeeded. A failed index upload may leave an
     // owned vertex buffer to retire, but no subsequent pass can bind the incomplete pair.
     if (!parts.empty()) {
         std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.pass < b.pass; });
         g.vertices = upload.buffer(std::as_bytes(std::span(job.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         g.indices = upload.buffer(std::as_bytes(std::span(mesh.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-        g.casts = std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.pass == Pass::Opaque; });
+        g.casts = std::any_of(parts.begin(), parts.end(), [](const Part& p) {
+            return p.pass == Pass::Opaque && !p.flame;
+        });
+        g.blends = std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.pass == Pass::Blended; });
         g.parts = std::move(parts);
+        g.covers = std::any_of(g.parts.begin(), g.parts.end(), [](const Part& p) { return p.casts(true); });
     }
     // All models needed this frame share a submission. Bound staging on a large zone load.
     if (upload.staging_bytes() >= 16u * 1024 * 1024) submit_models();
@@ -498,19 +694,54 @@ void ObjectRenderer::upload_model(PendingModel& job) {
 
 void ObjectRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                           const game::ViewDistance& view, std::span<const Instance> instances) {
-    prepare(frame, instances);
+    prepare(frame, instances, &view_proj);
     draw_prepared(frame, view_proj, camera_pos, view);
 }
 
-void ObjectRenderer::prepare(const FrameInfo& frame, std::span<const Instance> instances) {
+void ObjectRenderer::prepare(const FrameInfo& frame, std::span<const Instance> instances, const glm::mat4* view_proj) {
     visible_.clear();
     prepared_.clear();
     if (vk_.device_lost()) throw DeviceLost("prepare object models");
-    while (!pending_models_.empty()) upload_next_model();
+    advance_models(instances, view_proj);
     submit_models();
     rebuild_descriptors(frame.frame_slot);
     auto* mats = static_cast<glm::mat4*>(instances_mapped_[frame.frame_slot]);
-    std::size_t count = std::min<std::size_t>(instances.size(), kMaxInstances);
+    stats_ = {};
+    const auto model_for = [&](const Instance& instance) -> const GpuModel* {
+        const auto index = static_cast<std::size_t>(instance.model);
+        if (index >= models_.size() || models_[index].parts.empty()) return nullptr;
+        return &models_[index];
+    };
+    // Only pay for the extra bounds pass under pressure. Count by priority first, then spend each
+    // class's share in input order so opaque and additive draws keep their order across the limit.
+    enum Rank : std::uint8_t { Interactive, InView, Caster, Other, Unloaded };
+    std::array<std::size_t, Unloaded> keep{};
+    const bool crowded = instances.size() > kMaxInstances;
+    instance_ranks_.clear();
+    if (crowded) {
+        const auto frustum = view_proj ? frustum_from(*view_proj) : Frustum{};
+        for (const Instance& instance : instances) {
+            Rank rank = Unloaded;
+            if (const auto* g = model_for(instance)) {
+                const auto bounds = transform_sphere(instance.transform, g->bounds);
+                const bool preview = instance.placement_preview != PlacementPreview::None;
+                if (!view_proj || box_in_frustum(frustum, sphere_box(bounds.center, bounds.radius)))
+                    rank = preview || instance.transient ? Interactive : InView;
+                else
+                    rank = g->casts && !preview ? Caster : Other;
+                ++keep[rank];
+            }
+            instance_ranks_.push_back(rank);
+        }
+        std::size_t left = kMaxInstances;
+        for (std::size_t rank = 0; rank < keep.size(); ++rank) {
+            const auto take = std::min(left, keep[rank]);
+            stats_.dropped += keep[rank] - take;
+            if (rank <= InView) stats_.dropped_visible += keep[rank] - take;
+            left -= take;
+            keep[rank] = take;
+        }
+    }
     // The temporal upscaler's motion: a new frame makes this frame's transforms the last frame's.
     const bool motion = vk_.scene_motion();
     if (motion && frame_transforms_ != vk_.frames_begun()) {
@@ -518,23 +749,34 @@ void ObjectRenderer::prepare(const FrameInfo& frame, std::span<const Instance> i
         std::swap(transforms_now_, transforms_before_);
         transforms_now_.clear();
     }
-    for (std::size_t i = 0; i < count; ++i) {
-        mats[i] = instances[i].transform;
-        if (motion) {
-            glm::mat4 before = instances[i].transform;
-            if (const std::uint64_t key = instances[i].motion_key) {
-                if (auto it = transforms_before_.find(key); it != transforms_before_.end()) before = it->second;
-                transforms_now_[key] = instances[i].transform;
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        if (crowded) {
+            const auto rank = instance_ranks_[i];
+            if (rank == Unloaded) continue;
+            if (keep[rank] == 0) {
+                instance_ranks_[i] = kDropped;
+                continue;
             }
-            mats[kMaxInstances + i] = before;
+            --keep[rank];
         }
-        int m = instances[i].model;
-        if (m < 0 || static_cast<std::size_t>(m) >= models_.size()) continue;
-        const GpuModel& g = models_[static_cast<std::size_t>(m)];
-        if (g.parts.empty()) continue;
-        prepared_.push_back({&g, static_cast<std::uint32_t>(i), transform_sphere(instances[i].transform, g.bounds),
-                             instances[i].transform, instances[i].placement_preview});
+        const auto& instance = instances[i];
+        const auto* gpu = model_for(instance);
+        if (!gpu) continue;
+        const auto slot = static_cast<std::uint32_t>(prepared_.size());
+        mats[slot] = instance.transform;
+        if (motion) {
+            glm::mat4 before = instance.transform;
+            if (const std::uint64_t key = instance.motion_key) {
+                if (auto it = transforms_before_.find(key); it != transforms_before_.end()) before = it->second;
+                transforms_now_[key] = instance.transform;
+            }
+            mats[kMaxInstances + slot] = before;
+        }
+        prepared_.push_back({gpu, slot, transform_sphere(instance.transform, gpu->bounds), instance.transform,
+                             instance.placement_preview, instance.motion_key});
     }
+    const std::size_t count = prepared_.size();
+    stats_.prepared = count;
     // VMA may place the buffer in host-visible memory that is not coherent; a no-op where it is.
     if (count) {
         const auto allocation = instances_[frame.frame_slot].allocation;
@@ -551,22 +793,40 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
     // Leave prepared_ intact. Off-camera objects can still cast a visible shadow.
     const Frustum view_frustum = frustum_from(view_proj);
     visible_.clear();
-    for (const auto& p : prepared_)
-        if (box_in_frustum(view_frustum, sphere_box(p.bounds.center, p.bounds.radius))) visible_.push_back(&p);
+    blended_.clear();
+    for (const auto& p : prepared_) {
+        if (!box_in_frustum(view_frustum, sphere_box(p.bounds.center, p.bounds.radius))) continue;
+        visible_.push_back({&p, 0.0f});
+        if (phase != ObjectPhase::Opaque && p.gpu->blends) {
+            // Reversed Z: the smaller projected depth is farther away. A sphere overlapping the eye
+            // can have its centre behind it, in which case draw it at the near end.
+            const glm::vec4 clip = view_proj * glm::vec4(p.bounds.center, 1.0f);
+            const float depth = clip.w > 0.0f ? clip.z / clip.w : 1.0f;
+            blended_.push_back({&p, std::isfinite(depth) ? depth : 1.0f});
+        }
+    }
     if (visible_.empty()) return;
+    // Stable identities settle equal depths even when a container changes iteration order.
+    std::sort(blended_.begin(), blended_.end(), [](const Visible& a, const Visible& b) {
+        if (a.depth != b.depth) return a.depth < b.depth;
+        if (a.prepared->motion_key != b.prepared->motion_key)
+            return a.prepared->motion_key < b.prepared->motion_key;
+        return a.prepared->instance < b.prepared->instance;
+    });
     if (phase != ObjectPhase::Translucent) lighting_buffers_->write(frame.frame_slot, &lighting_, sizeof(lighting_));
     VkCommandBuffer cmd = frame.cmd;
     PushConstants pc{};
     pc.view_proj = view_proj;
     pc.fog_color = glm::vec4(view.fog_color, view.fog_density); // a: the exp2 fog's density
     pc.camera_pos = glm::vec4(camera_pos, brightness_);
-    VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+    VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
     for (int pass = 0; pass < 3; ++pass) {
         if (!object_pass_in_phase(pass, phase)) continue;
         bool bound = false;
-        for (const Prepared* instance : visible_) {
-            const Prepared& p = *instance;
+        const auto& order = pass == static_cast<int>(Pass::Blended) ? blended_ : visible_;
+        for (const auto& instance : order) {
+            const Prepared& p = *instance.prepared;
             const GpuModel& g = *p.gpu;
             bool buffers = false;
             for (const auto& part : g.parts) {
@@ -583,10 +843,11 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
                 }
                 vkCmdSetCullMode(cmd, part.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
                 vkCmdSetFrontFace(cmd, g.front_ccw ? opposite(kEqFrontFace) : kEqFrontFace);
-                pc.texture = frame_texture(part);
+                pc.texture = frame_texture(part) | (part.surface.normal << 16);
+                pc.camera_pos.w = lighting_.params.x > 0.5f ? part.surface.shine : brightness_;
                 pc.instance = p.instance;
                 pc.maps = part.maps;
-                pc.flags = (part.lit ? 0u : 1u) | (part.fog ? 0u : 2u) |
+                pc.flags = part.surface.flags | (part.lit ? 0u : 1u) | (part.fog ? 0u : 2u) |
                            (static_cast<std::uint32_t>(p.placement_preview) << 2u);
                 pc.fog = part.fog ? glm::vec4(view.fog_start, view.fog_end, part.alpha_ref, part.opacity)
                                   : glm::vec4(kNoFogStart, kNoFogEnd, part.alpha_ref, part.opacity);
@@ -601,10 +862,9 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
 // The opaque pass's parts (alpha-tested ones discard by their texture) are the casters; the blended and additive
 // ones (glass, glows) let the light through, as in the zone and the characters.
 template <class Push> void ObjectRenderer::draw_casters(VkCommandBuffer cmd, const Prepared& p, Push& pc, bool solid) {
-    if (p.placement_preview != PlacementPreview::None) return;
     bool bound = false;
     for (const auto& part : p.gpu->parts) {
-        if (part.pass != Pass::Opaque || part.flame || (solid && part.alpha_ref > 0.0f)) continue;
+        if (!part.casts(solid)) continue;
         if (!bound) {
             VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
@@ -634,7 +894,7 @@ void ObjectRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) 
     const Frustum frustum = cover ? Frustum{} : frustum_from(pc.view_proj);
     const Box area = cover ? cover_box(lighting_.cover, lighting_.cover_params) : Box{};
     for (const Prepared& p : prepared_) {
-        if (!p.gpu->casts) continue;
+        if (!p.casts(cover)) continue;
         const Box b = sphere_box(p.bounds.center, p.bounds.radius);
         if (cover ? !boxes_overlap(b, area) : !box_in_frustum(frustum, b)) continue;
         draw_casters(cmd, p, pc, cover);
@@ -651,7 +911,7 @@ std::uint64_t ObjectRenderer::cover_signature() const {
         }
     };
     for (const Prepared& p : prepared_) {
-        if (!p.gpu->casts || !boxes_overlap(sphere_box(p.bounds.center, p.bounds.radius), area)) continue;
+        if (!p.casts(true) || !boxes_overlap(sphere_box(p.bounds.center, p.bounds.radius), area)) continue;
         mix(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p.gpu)));
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 4; ++r) {
@@ -670,7 +930,7 @@ void ObjectRenderer::prepared_fires(std::vector<assets::ZoneFire>& out) const {
 
 bool ObjectRenderer::any_in_reach(const glm::vec3& light, float radius) const {
     return std::any_of(prepared_.begin(), prepared_.end(),
-                       [&](const Prepared& p) { return p.gpu->casts && sphere_in_reach(p.bounds, light, radius); });
+                       [&](const Prepared& p) { return p.casts() && sphere_in_reach(p.bounds, light, radius); });
 }
 
 void ObjectRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
@@ -680,7 +940,7 @@ void ObjectRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& 
         point_casters_.clear();
         for (std::size_t i = 0; i < prepared_.size(); ++i) {
             const auto& p = prepared_[i];
-            if (!p.gpu->casts || !sphere_in_reach(p.bounds, light, radius)) continue;
+            if (!p.casts() || !sphere_in_reach(p.bounds, light, radius)) continue;
             point_casters_.add(i, point_shadow_faces(light, p.bounds.center, p.bounds.radius));
         }
     }
@@ -699,8 +959,8 @@ void ObjectRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
     VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    VkDescriptorSetLayout set_layouts[2] = {set_layout_, vk_.shadow_set_layout()};
-    li.setLayoutCount = 2;
+    VkDescriptorSetLayout set_layouts[3] = {set_layout_, vk_.shadow_set_layout(), vk_.zone_scene_layout()};
+    li.setLayoutCount = 3;
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pcr;

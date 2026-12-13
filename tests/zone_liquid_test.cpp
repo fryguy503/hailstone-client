@@ -1,12 +1,15 @@
 #include <doctest/doctest.h>
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
 #include "assets/regions.h"
 #include "assets/wld.h"
 #include "assets/zone.h"
+#include "core/game_dir.h"
 #include "render/zone_renderer.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 namespace wld = hailstone::assets::wld;
@@ -86,6 +89,12 @@ TEST_CASE("classic liquids: passable surfaces on a liquid region's top, carried 
     CHECK(liquid[0][3] == 0);
     CHECK(liquid[0][4] == 0); // solid: the beach, not the sea
 
+    // Opaque in the source material, but only the water map gets these two triangles.
+    const auto prepared = render::ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(prepared);
+    CHECK(render::ZoneRenderer::prepared_counts(*prepared).water_draws == 1);
+    CHECK(render::ZoneRenderer::prepared_cover_triangles(*prepared) == 3);
+
     // A passable sand triangle there would be the sea's.
     zone.terrain[0].parts[1].solid = false;
     CHECK(render::classic_liquid_triangles(zone)[0][4] == render::kLiquidWater);
@@ -132,6 +141,110 @@ assets::Mesh flat_terrain(float x0, float y0, float x1, float y1, float cell, fl
 }
 
 } // namespace
+
+TEST_CASE("zone renderer: one part alternates water, lava and dry triangles without inheriting a liquid class") {
+    using render::ZoneRenderer;
+    assets::Zone zone;
+    zone.regions = assets::ZoneRegions::build(
+        {split({0, 0, -1}, 0, 2, 5), split({-1, 0, 0}, 10, 3, 4), leaf(1), leaf(2), leaf(3)}, 3,
+        {tag("WT_ZONE", {0}), tag("LA_ZONE", {1})});
+    auto mesh = flat_terrain(0, 0, 30, 10, 10, 0, "shore.bmp");
+    for (std::size_t i = 12; i < 18; ++i) mesh.vertices[i].position.z = 5;
+    // A part with only invalid triangles must not register a texture. The second part has a bad triangle
+    // between two water triangles and ends on dry land.
+    mesh.indices = {99, 1, 2, 0, 1, 2, 3, 4, 99, 3, 4, 5, 6, 7, 8, 12, 13, 14, 0, 1, 2, 9, 10, 11, 15, 16, 17};
+    mesh.materials.emplace_back().frames = {"unused.bmp"};
+    mesh.parts = {{0, 3, 1, false}, {3, 24, 0, false}};
+    auto& mat = mesh.materials.front();
+    SUBCASE("opaque") {}
+    SUBCASE("animated and blended") {
+        mat.frames.push_back("shore2.bmp");
+        mat.frame_delay_ms = 200;
+        mat.blend = assets::BlendMode::Transparent50;
+    }
+    zone.terrain.push_back(mesh);
+    const auto classes = render::classic_liquid_triangles(zone);
+    const std::vector<std::uint8_t> expected{0, render::kLiquidWater, 0, render::kLiquidWater, render::kLiquidLava,
+                                             0, render::kLiquidWater, render::kLiquidLava, 0};
+    REQUIRE(classes.front() == expected);
+    const auto prepared = ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(prepared);
+    const auto counts = ZoneRenderer::prepared_counts(*prepared);
+    CHECK(counts.triangles == 7);
+    CHECK(counts.chunks == 3); // one chunk per class, all in the same cell
+    CHECK(counts.water_draws == 1);
+    CHECK(counts.absent == mat.frames.size());
+    CHECK(ZoneRenderer::prepared_cover_triangles(*prepared) == (mat.blend == assets::BlendMode::Opaque ? 4u : 0u));
+}
+
+TEST_CASE("zone renderer: tile overlays blend with the ground and water keeps each sheet's tint") {
+    using render::ZoneRenderer;
+    assets::Zone zone;
+    auto tile = flat_terrain(0, 0, 10, 10, 10, -1, "base.dds");
+    tile.materials[0].eqg_shader = assets::EqgShader::TerrainTile;
+    zone.terrain.push_back(tile);
+    tile.materials[0].effect.overlay = true;
+    tile.materials[0].frames = {"overlay.dds"};
+    zone.terrain.push_back(tile);
+    auto sheet = flat_terrain(0, 0, 10, 10, 10, 0, "water.dds");
+    sheet.materials[0].eqg_shader = assets::EqgShader::Water;
+    zone.terrain.push_back(sheet);
+    zone.terrain.push_back(sheet);
+    auto& e = zone.terrain.back().materials[0].effect;
+    std::size_t water_draws = 2;
+    SUBCASE("same water") { water_draws = 1; }
+    SUBCASE("tint") { e.reflection_color.g = 0.25f; }
+    SUBCASE("strength") { e.reflection_amount = 0.75f; }
+    SUBCASE("first color") { e.water_color1.b = 0.5f; }
+    SUBCASE("second color") { e.water_color2.g = 0.5f; }
+    SUBCASE("distinct below six decimal places") { e.fresnel_bias = 1e-7f; }
+    const auto p = ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(p);
+    const auto counts = ZoneRenderer::prepared_counts(*p);
+    CHECK(counts.water_draws == water_draws);
+    CHECK(counts.blended_ground_draws == 1);
+    CHECK_FALSE(ZoneRenderer::prepared_blends_background(*p));
+    CHECK(ZoneRenderer::prepared_cover_triangles(*p) == 2);
+}
+
+TEST_CASE("zone renderer: terrain without a plain ground material leaves the horizon cache alone") {
+    using render::ZoneRenderer;
+    hailstone::test::ScratchDir dir("horizon_ground");
+    render::ZoneRenderOptions options;
+    options.terrain_cache = dir.path() / "terrain.bin";
+    assets::Zone zone;
+    zone.name = "tiles";
+    zone.terrain.push_back(flat_terrain(0, 0, 2000, 1500, 100, 50, "grass.bmp"));
+    auto& material = zone.terrain.front().materials.front();
+    auto prepare_land = [&] {
+        const auto p = ZoneRenderer::prepare(zone, options, 64);
+        REQUIRE(p);
+        return ZoneRenderer::prepared_land(*p);
+    };
+    material.eqg_shader = assets::EqgShader::TerrainTile;
+    CHECK_FALSE(prepare_land().build);
+    CHECK_FALSE(std::filesystem::exists(options.terrain_cache));
+
+    // The same geometry with a plain material builds usable land, including on a warm cache.
+    material.eqg_shader = assets::EqgShader::None;
+    const auto cold = prepare_land();
+    REQUIRE(cold.build);
+    REQUIRE(cold.build->field.terrain);
+    REQUIRE(cold.triangles > 0);
+    const auto saved = read_file(options.terrain_cache);
+    REQUIRE(saved);
+    const auto warm = prepare_land();
+    REQUIRE(warm.build);
+    REQUIRE(warm.build->field.terrain);
+    CHECK(warm.triangles == cold.triangles);
+    CHECK(warm.build->field.terrain->delta == cold.build->field.terrain->delta);
+
+    // A different seed would replace the cached hills if the generator ran.
+    zone.name = "scrolling";
+    material.effect.slide.x = 1.0f;
+    CHECK_FALSE(prepare_land().build);
+    CHECK(read_file(options.terrain_cache) == saved);
+}
 
 TEST_CASE("zone renderer: the land round the zone takes the zone's ground, and its sea is drawn from both faces") {
     assets::Zone zone;

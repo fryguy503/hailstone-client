@@ -30,16 +30,17 @@ constexpr bool look_idle(std::uint64_t last_frame, std::uint32_t last_ms, std::u
 
 // The spawn is hidden on purpose this frame: its state stays (seen) and is flagged hidden. True on the first such
 // frame, when the caller drops the dressing still pending for it.
-template <class State> bool hide_spawn_state(State& st) {
+template <class State> bool hide_spawn_state(State& st, std::uint64_t incarnation) {
+    if (st.incarnation != incarnation) return false; // leave unseen: release its old look and pending work
     st.seen = true;
     if (st.hidden) return false;
     st.hidden = true;
     return true;
 }
 
-// The spawn is drawn this frame with `model`: its state starts afresh when the model changed or it was hidden.
-template <class State, class Model> bool spawn_state_fresh(const State& st, const Model& model) {
-    return st.model != model || st.hidden;
+// A replacement with the same id and model still has its own appearance and animation state.
+template <class State, class Model> bool spawn_state_fresh(const State& st, const Model& model, std::uint64_t incarnation) {
+    return st.incarnation != incarnation || st.model != model || st.hidden;
 }
 
 // The meshes the states wear, a hidden spawn's included: a look worn by any of them is never freed.

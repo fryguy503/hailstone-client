@@ -5,7 +5,7 @@
 --   Aggro (AggroMeterWnd)       under the target: your share of the target's hate (gauge 149, label 305) and the
 --                               most hated besides you (labels 303 / 307), while the meter is on your target
 --   Objectives (no stock window)  on the right under the buffs, while a quest or achievement is tracked:
---                               each one's title, progress and first unfinished objectives; time left for quests
+--                               each one's title, progress and first unfinished objectives; expand a pin to see all
 --   Potion Belt (PotionBeltWnd) five tiles at the bottom right with how many of each item you carry; the game's
 --                               slots: a click with an item on the cursor puts it on the belt, a right click uses it,
 --                               the right button held shows it (the mouse, or the pad in cursor mode)
@@ -140,11 +140,15 @@ local function buildAchievements(snapshot)
   local n = math.min(#snapshot, MAX_TRACKED)
   for i = 1, n do
     local entry = snapshot[i]
-    local row = { title = entry.name, count = entry.tracker_count, objectives = {} }
-    for j, objective in ipairs(entry.objectives) do
-      local status = objective.count ~= nil and objective.goal ~= nil and (objective.count .. "/" .. objective.goal) or ""
-      -- A large counter can need an entire line in the narrow controller panel.
-      row.objectives[j] = { text = objective.text, status = status, wideCount = #status > 18 }
+    local row = { title = entry.name, count = entry.tracker_count, objectives = entry.objectives, height = 0 }
+    if entry.toggle_label then
+      row.pin, row.toggle = entry, "##allachievement" .. entry.id
+    end
+    for _, o in ipairs(row.objectives) do
+      -- Keep offsets on the snapshot. Format counters and labels only as they scroll into view.
+      o.top, o.status, o.fitW = row.height, nil, nil
+      o.wideCount = o.count and o.goal and #o.count + 1 + #o.goal > 18
+      row.height = row.height + (o.wideCount and 46 or 28)
     end
     shown[i] = row
   end
@@ -153,15 +157,13 @@ local function buildAchievements(snapshot)
 end
 
 local function sizeSection(group, limit)
-  group.limit = limit
+  group.limit, group.interactive = limit, false
   if limit == 0 then return 0 end
   local h = 26
   for i = 1, limit do
     local entry = group.rows[i]
-    h = h + 44 + (entry.left and 24 or 0) + #entry.objectives * 28
-    for _, objective in ipairs(entry.objectives) do
-      if objective.wideCount then h = h + 18 end
-    end
+    if entry.pin then group.interactive = true end
+    h = h + 44 + (entry.left and 24 or 0) + (entry.pin and 28 or 0) + (entry.height or #entry.objectives * 28)
   end
   local more = group.total - limit
   group.moreText = more > 0 and ("+" .. more .. " more in " .. group.journal) or nil
@@ -173,8 +175,9 @@ local function sizeTracker()
   local achievementCount = math.min(#achievements.rows, MAX_TRACKED - questCount)
   local questHeight = sizeSection(quests, questCount)
   local achievementHeight = sizeSection(achievements, achievementCount)
-  -- Keep a row of each kind when both are tracked: even with three long counts and a timer, those two rows fit.
+  -- Leave room for the scrolling achievement list. Expanding a pin must not push it out of the tracker.
   while 46 + questHeight + achievementHeight > TRACKER_MAX_H do
+    if achievements.interactive and questCount <= 2 then break end
     if questCount > achievementCount then
       questCount = questCount - 1
       questHeight = sizeSection(quests, questCount)
@@ -183,16 +186,29 @@ local function sizeTracker()
       achievementHeight = sizeSection(achievements, achievementCount)
     end
   end
-  tracker.h = 46 + questHeight + achievementHeight
+  tracker.h = math.min(TRACKER_MAX_H, 46 + questHeight + achievementHeight)
 end
 
 -- `text` cut to `w` px in the current font, kept in `o` until the width changes (a row's text does not).
 local function fitted(o, w)
-  if o.fitW ~= w then o.fitW, o.fit = w, T.fit(o.text or o.title, w) end
+  if o.fitW ~= w then
+    local text = o.text or o.title
+    o.fitW, o.fit = w, T.fit(o.done and ("Done  " .. text) or text, w)
+  end
   return o.fit
 end
 
-local function drawSection(group, x0, x1, y, p, now)
+-- Find the first visible objective in an expanded pin. Wide counters make row heights variable.
+local function firstVisible(rows, offset)
+  local lo, hi = 1, #rows
+  while lo < hi do
+    local mid = (lo + hi + 1) // 2
+    if T.px(rows[mid].top) <= offset then lo = mid else hi = mid - 1 end
+  end
+  return lo
+end
+
+local function drawSection(group, x0, x1, y, p, now, top, bottom)
   if group.limit == 0 then return y end
   T.font(17)
   T.draw(x0 + p, y, group.heading, C.dim)
@@ -214,10 +230,27 @@ local function drawSection(group, x0, x1, y, p, now)
       T.draw(x0 + p + T.px(12), y, e.leftText, left <= 120 and C.bad or C.endurance)
       y = y + T.px(24)
     end
-    for _, o in ipairs(e.objectives) do
+    if e.pin then
+      ui.SetCursorScreenPos(x0 + p, y)
+      if ui.InvisibleButton(e.toggle, x1 - x0 - 2 * p, T.px(26)) then TA.toggle(e.pin) end
+      T.textIn(x0 + p, y, x1 - p, y + T.px(26), e.pin.toggle_label, ui.IsItemHovered() and C.text or C.accent, 0)
+      y = y + T.px(28)
+    end
+    local start = y
+    local first = 1
+    if top and top > start then
+      first = top >= start + T.px(e.height) and #e.objectives + 1 or firstVisible(e.objectives, top - start)
+    end
+    for j = first, #e.objectives do
+      local o = e.objectives[j]
+      if o.top then y = start + T.px(o.top) end
+      if bottom and y >= bottom then break end
+      if not o.status then o.status = o.count and o.goal and (o.count .. "/" .. o.goal) or "" end
       local sw = not o.wideCount and o.status ~= "" and ui.CalcTextSize(o.status) + T.px(8) or 0
-      ui.DrawCircleFilled(x0 + p + T.px(16), y + T.px(12), T.px(3), C.faint[1], C.faint[2], C.faint[3], 1)
-      T.textIn(x0 + p + T.px(26), y, x1 - p - sw, y + T.px(24), fitted(o, x1 - x0 - 2 * p - T.px(26) - sw), C.text, 0)
+      local dot = o.done and C.good or C.faint
+      ui.DrawCircleFilled(x0 + p + T.px(16), y + T.px(12), T.px(3), dot[1], dot[2], dot[3], 1)
+      T.textIn(x0 + p + T.px(26), y, x1 - p - sw, y + T.px(24), fitted(o, x1 - x0 - 2 * p - T.px(26) - sw),
+        o.done and C.good or C.text, 0)
       if sw > 0 then T.textIn(x1 - p - sw, y, x1 - p, y + T.px(24), o.status, C.dim, 1) end
       y = y + T.px(28)
       if o.wideCount then
@@ -230,6 +263,7 @@ local function drawSection(group, x0, x1, y, p, now)
       end
     end
     T.unfont()
+    if e.height then y = start + T.px(e.height) end
     y = y + T.px(10)
   end
   if group.moreText then
@@ -249,11 +283,25 @@ local function drawTracker(x0, y0, x1, y1)
   T.unfont()
   local now = tracker.timed and ui.Seconds() or 0
   local y = drawSection(quests, x0, x1, y0 + T.px(40), p, now)
-  drawSection(achievements, x0, x1, y, p, now)
+  if not achievements.interactive then
+    drawSection(achievements, x0, x1, y, p, now)
+    return
+  end
+  -- Only the achievement area takes pointer input. Quests stay in place while the player scrolls.
+  local bottom = y1 - T.px(6)
+  ui.SetCursorScreenPos(x0, y)
+  if ui.BeginChild("##trackedachievements", x1 - x0, bottom - y, false, W.NoNav | ui.WindowFlags.NoBackground) then
+    local w = ui.GetContentRegionAvail()
+    local endY = drawSection(achievements, x0, x0 + w, y - ui.GetScrollY(), p, now, y, bottom)
+    ui.SetCursorScreenPos(x0, endY)
+    ui.Dummy(0, 0)
+  end
+  ui.EndChild()
 end
 
 ui.window("HUD Quest Tracker", function()
   if not API.session.InGame() then
+    TA.reset()
     tracker.list, tracker.revision = nil, nil -- (a new connection starts the revision over: nothing is pruned)
     tracker.achievementSnapshot = nil
     return

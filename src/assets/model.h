@@ -71,6 +71,7 @@ struct EffectParams {
     // TerrainTile of a tile's second or later ecosystem: drawn over the first
     // with the ColorMap alpha (the DAT layer mask) as its opacity.
     bool overlay = false;
+    bool empty_overlay = false; // the generated ColorMap has zero alpha everywhere, before any pack override
     // The opaque, Alpha and Chroma classes' surface maps (the modern lighting draws them; the original binds a
     // Normal map only with bump mapping on, InitFromShaderName): e_TextureNormal0 (a tangent-space normal map),
     // e_fShininess0 and e_fGloss0 (the scene's 40 and 0.2 when the material sets none), and e_fEnvMapStrength0
@@ -153,7 +154,14 @@ struct Material {
     // An additive one whose texels' alpha (and its animation's) scales what it adds (an M2's blend 4); else added
     // whole.
     bool additive_by_alpha = false;
+    // An EQG item's own archive wins over other equipment packs with the same texture name.
+    std::shared_ptr<const std::string> item_archive{};
 };
+
+// Only the cache key is qualified. Texture packs and decoders still see the authored member name.
+inline std::string texture_identity(const std::string& name, const std::shared_ptr<const std::string>& archive) {
+    return archive ? *archive + ":" + name : name;
+}
 
 struct Vertex {
     glm::vec3 position{0.0f};

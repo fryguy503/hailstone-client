@@ -275,6 +275,7 @@ std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     prepared_.clear();
     prepared_ids_.clear();
     last_draws_.clear();
+    hand_pose_.reset();
     undrawn_transforms_.clear();
     current_render_frame_ = 0;
     bone_cache_.clear();
@@ -456,21 +457,28 @@ std::optional<std::uint32_t> ActorRenderer::add_texture(UploadBatch& upload, con
 }
 
 std::string ActorRenderer::TextureRef::key() const {
-    if (map) return name + (*map == assets::TextureMap::Normal ? "#n" : "#r");
-    if (environment) return name + "#env";
-    if (use == TextureUse::Data) return name + "#data";
-    return name + (masked ? "#m" : "") + (use == TextureUse::OpaqueColor ? "#o" : "");
+    auto id = assets::texture_identity(name, item_archive);
+    if (map) id += *map == assets::TextureMap::Normal ? "#n" : "#r";
+    else if (environment) id += "#env";
+    else if (use == TextureUse::Data) id += "#data";
+    else {
+        if (masked) id += "#m";
+        if (use == TextureUse::OpaqueColor) id += "#o";
+    }
+    return id;
 }
 
 ActorRenderer::ReadTexture ActorRenderer::read_texture(const assets::CharacterLibrary& library, const TextureRef& ref) {
     ReadTexture t;
     {
         assets::CharacterLookups rec; // what the image depends on, for the next zone (adopt)
+        const std::string_view archive = ref.item_archive ? *ref.item_archive : std::string_view{};
         if (ref.environment) {
-            if (auto data = library.read_file(ref.name)) t.image = assets::decode_environment_as_octahedral(*data);
+            if (auto data = library.read_file(ref.name, archive)) t.image = assets::decode_environment_as_octahedral(*data);
             if (!t.image) t.error = "missing or invalid environment map";
         } else {
-            t.image = ref.map ? library.texture_map(ref.name, *ref.map) : library.texture(ref.name, ref.masked, &t.error);
+            t.image = ref.map ? library.texture_map(ref.name, *ref.map, archive)
+                              : library.texture(ref.name, ref.masked, &t.error, archive);
         }
         t.lookups = rec.names();
     }
@@ -521,7 +529,7 @@ std::uint32_t ActorRenderer::slot_for(const TextureRef& ref, MeshPlan& plan, Upl
             capacity_blocked = t.image.has_value();
             // Drawn with slot 0 (plain white), which shows as an untextured grey model: say why, once per texture.
             ++stats_.missing_textures;
-            log::warn("character texture {}: {}", ref.name, t.image ? "texture array full" : t.error);
+            log::warn("character texture {}: {}", key, t.image ? "texture array full" : t.error);
         }
     }
     texture_slots_.emplace(std::move(key), TextureSlot{slot, std::move(t.lookups), capacity_blocked});
@@ -540,6 +548,7 @@ const assets::CharacterMesh& ActorRenderer::default_mesh(const assets::Character
 
 ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& model) {
     MeshPlan plan;
+    plan.equipment = equipment_boxes(model);
     std::vector<GpuVertex> vertices;
     vertices.reserve(model.vertices.size());
     for (const auto& v : model.vertices)
@@ -598,6 +607,12 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
                     pp.auxiliary_surface = TextureRef{m.effect.textures[2], false, TextureUse::Data, std::nullopt};
             }
         }
+        if (m.item_archive) {
+            for (auto& frame : pp.frames) frame.item_archive = m.item_archive;
+            pp.normal.item_archive = pp.rough.item_archive = m.item_archive;
+            for (auto* ref : {&pp.texture2, &pp.native_normal, &pp.auxiliary_surface, &pp.coverage, &pp.secondary})
+                if (*ref) (*ref)->item_archive = m.item_archive;
+        }
         part.pass = static_cast<Pass>(st.pass);
         part.alpha_ref = st.alpha_ref;
         part.opacity = st.opacity;
@@ -634,6 +649,7 @@ const ActorRenderer::GpuModel* ActorRenderer::install(const assets::CharacterMes
     // whose parts all have invisible materials is still installed (with no draws), so it stays cached.
     if (model.parts.empty()) return nullptr;
     GpuModel g;
+    g.equipment = std::move(plan.equipment);
     const auto resolve = [&](const TextureRef& ref) {
         const auto slot = slot_for(ref, plan, upload);
         g.capacity_blocked = g.capacity_blocked || texture_slots_.at(ref.key()).capacity_blocked;
@@ -696,13 +712,22 @@ bool ActorRenderer::waits_for_claimed(const MeshPlan& plan) const {
 ActorRenderer::Dressing ActorRenderer::dress_off_thread(const assets::CharacterLibrary& library,
                                                         std::shared_ptr<const assets::CharacterModel> model,
                                                         const game::Appearance& appearance,
-                                                        std::shared_ptr<TextureClaims> claims) {
+                                                        std::shared_ptr<TextureClaims> claims,
+                                                        std::shared_ptr<const assets::CharacterMesh> cached) {
     Dressing d;
     d.held = ClaimHold(std::move(claims));
     d.model = std::move(model);
     d.appearance = appearance;
-    d.mesh = library.dress(*d.model, appearance);
-    if (!d.mesh) return d;
+    // Texture capacity recovery may have dropped only the GPU copy. Keep the exact mesh the look
+    // already owns, including a fallback body that the library's dress cache does not hold.
+    d.mesh = cached ? std::move(cached) : library.dress(*d.model, appearance);
+    if (!d.mesh) {
+        // A failed appearance still gets the model's default body. Preparing even that body can read a
+        // full set of textures, so do it here, never as a side effect of posing an actor on the frame.
+        auto body = d.model->default_mesh();
+        assets::add_character_tangents(*d.model, body);
+        d.mesh = std::make_shared<const assets::CharacterMesh>(std::move(body));
+    }
     d.plan = plan_mesh(*d.mesh);
     auto read = [&](const TextureRef& ref) {
         std::string key = ref.key();
@@ -722,22 +747,22 @@ ActorRenderer::Dressing ActorRenderer::dress_off_thread(const assets::CharacterL
 }
 
 void ActorRenderer::request_dress(std::uint32_t id, const std::shared_ptr<const assets::CharacterModel>& model,
-                                  const game::Appearance& appearance) {
+                                  const game::Appearance& appearance, core::JobPriority priority,
+                                  std::shared_ptr<const assets::CharacterMesh> cached) {
     if (!dresser_) {
         claims_ = std::make_shared<TextureClaims>();
         for (const auto& kv : texture_slots_) claims_->installed(kv.first); // the textures kept from the last zone
-        dresser_ = std::make_unique<core::LatestJobs<std::uint32_t, Dressing>>();
+        dresser_ = std::make_unique<ActorDressQueue<Dressing>>(ready_);
     }
     // The job holds its own references (the library, the model, the claims), never the renderer.
-    dresser_->submit(id, [library = library_, model, appearance, claims = claims_] {
-        return dress_off_thread(*library, model, appearance, claims);
-    });
+    dresser_->submit(id, model, appearance, [library = library_, model, appearance, claims = claims_, cached] {
+        return dress_off_thread(*library, model, appearance, claims, cached);
+    }, priority);
 }
 
 void ActorRenderer::stop_dresser() {
     model_queue_.stop();
-    if (dresser_) dresser_->stop();
-    dresser_.reset();
+    dresser_.reset(); // joins its worker
     ready_.clear();
 }
 
@@ -803,15 +828,8 @@ void ActorRenderer::evict_unused_textures(bool reclaim_first) {
         stats_.textures = textures_.size() - free_textures_.size();
         return;
     }
-    // The GPU models spawns wear (a default mesh included): rebuilt at once when discarded, so retried a few a sweep.
-    std::unordered_set<const assets::CharacterMesh*> worn;
-    for (const auto& kv : spawns_) {
-        const SpawnState& st = kv.second;
-        if (st.mesh) worn.insert(st.mesh.get());
-        else if (st.model)
-            if (auto d = default_meshes_.find(st.model.get()); d != default_meshes_.end() && d->second)
-                worn.insert(d->second.get());
-    }
+    // A worn model dropped here goes back through the worker and the install budget.
+    const auto worn = worn_meshes(spawns_);
     if (retry_capacity_blocked_textures(models_, worn, kMaxWornRetries, texture_slots_, !free_textures_.empty(),
             [this](GpuModel& model) { retire_model(model); },
             [this](const std::string& key) { if (claims_) claims_->evicted(key); })) {
@@ -854,7 +872,8 @@ void ActorRenderer::swap_held_items(game::Appearance& look,
         if (const auto it = swaps.find(look.material[slot]); it != swaps.end()) look.material[slot] = it->second;
 }
 
-std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game::Spawn& spawn, bool defer) {
+std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game::Spawn& spawn, bool defer,
+                                                                     core::JobPriority urgency) {
     if (!by_spawn_.empty())
         if (const auto it = by_spawn_.find(spawn.id); it != by_spawn_.end()) return it->second;
     // An extension's model for the race, gender and texture (assets/actor_model_hooks.h: an M2 creature, or a new
@@ -871,7 +890,7 @@ std::optional<ActorRenderer::ModelChoice> ActorRenderer::lookup_model(const game
                                        : std::string("the extension has no model; the game's"));
     }
     if (extra->second.model) return extra->second;
-    return model_queue_.lookup(library_, height_tables_, spawn.race, spawn.gender, defer);
+    return model_queue_.lookup(library_, height_tables_, spawn.race, spawn.gender, defer, urgency);
 }
 
 void ActorRenderer::poll_models(const std::shared_ptr<const game::HeightTables>& tables) {
@@ -879,21 +898,30 @@ void ActorRenderer::poll_models(const std::shared_ptr<const game::HeightTables>&
     model_queue_.poll();
 }
 
+core::JobPriority ActorModelQueue::priority(const game::WorldState& world, std::uint32_t id, bool hidden,
+                                            float distance, float clip) {
+    if (id && (id == world.player_id || id == world.target_id)) return core::JobPriority::Highest;
+    if (!hidden && game::spawn_draw(true, true, distance, clip) == game::SpawnDraw::Model)
+        return core::JobPriority::High;
+    return core::JobPriority::Normal;
+}
+
 std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
     const std::shared_ptr<const assets::CharacterLibrary>& library,
-    const std::shared_ptr<const game::HeightTables>& tables, std::uint16_t race, std::uint8_t gender, bool defer) {
+    const std::shared_ptr<const game::HeightTables>& tables, std::uint16_t race, std::uint8_t gender, bool defer,
+    core::JobPriority urgency) {
     const std::uint32_t key = (std::uint32_t{race} << 8) | gender;
     if (auto it = choices_.find(key); it != choices_.end()) return it->second;
-    if (defer && jobs_ && jobs_->pending(key)) return std::nullopt;
+    if (defer && jobs_ && jobs_->prioritize_pending(key, urgency)) return std::nullopt;
     auto build = [library, tables, race, gender] {
         const auto start = std::chrono::steady_clock::now();
         const std::string_view human = gender == 1 ? "HUF" : "HUM";
         const auto* rm = game::find_race_model(race, gender);
-        std::string code(rm ? rm->code : human);
+        std::string code(rm ? rm->code : std::string_view{});
         // A live asset folder renamed many models (Kael's frost giants are FSG there, GAM in RoF2): when the
         // client's code has no model, the live racedata.txt's codes for the race are tried, the spawn's gender first
         // (race 233's male GSM has no model in live; its GSN, for both genders, has).
-        if (tables && !library->has_model(code)) {
+        if (tables && (code.empty() || !library->has_model(code))) {
             for (int g : {static_cast<int>(gender), 2, 0, 1}) {
                 std::string_view live = tables->racedata_code(race, static_cast<std::uint8_t>(g));
                 if (!live.empty() && library->has_model(live)) {
@@ -903,8 +931,10 @@ std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
             }
         }
         Choice c;
-        c.model = library->model(code);
-        c.actor = c.model || library->has_model(code);
+        if (!code.empty()) {
+            c.model = library->model(code);
+            c.actor = c.model || library->has_model(code);
+        }
         if (!c.actor) {
             c.human_fallback = true;
             c.model = library->model(human);
@@ -918,7 +948,7 @@ std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
     };
     if (defer) {
         if (!jobs_) jobs_ = std::make_unique<core::LatestJobs<std::uint32_t, Result>>();
-        jobs_->submit(key, std::move(build));
+        jobs_->submit(key, std::move(build), urgency);
         return std::nullopt;
     }
     // An immediate request may overtake a queued one. The library serializes builds and caches the result.
@@ -1017,8 +1047,7 @@ bool ActorRenderer::casts_point_shadow(const glm::vec3& light, float light_radiu
     return gap < light_radius + radius && !(skip_around && gap < inside);
 }
 
-float ActorRenderer::draw_radius(const ActorDraw& a) {
-    if (!a.model) return 0.0f;
+static float draw_scale(const ActorDraw& a) {
     float scale = a.scale;
     if (a.attached) {
         // A rider is drawn in its mount's seat bone frame (instance_matrix), which may turn under a non-uniformly
@@ -1027,7 +1056,57 @@ float ActorRenderer::draw_radius(const ActorDraw& a) {
         const glm::mat3 frame(a.parent);
         scale = std::sqrt(glm::dot(frame[0], frame[0]) + glm::dot(frame[1], frame[1]) + glm::dot(frame[2], frame[2]));
     }
-    return bound_radius(*a.model, a.mesh) * scale;
+    return scale;
+}
+
+float ActorRenderer::draw_radius(const ActorDraw& a) {
+    return a.model ? bound_radius(*a.model, a.mesh) * draw_scale(a) : 0.0f;
+}
+
+std::vector<ActorRenderer::EquipmentBox> ActorRenderer::equipment_boxes(const assets::CharacterMesh& mesh) {
+    std::vector<EquipmentBox> boxes;
+    if (!(mesh.held_reach > 0.0f) || mesh.first_held_vertex >= mesh.vertices.size()) return boxes;
+    std::unordered_map<std::uint16_t, std::size_t> indices;
+    for (const auto& v : std::span(mesh.vertices).subspan(mesh.first_held_vertex)) {
+        // Positive weights in actor.vert put the result in the convex hull of the transformed boxes.
+        // Retain the full clip bound if a vertex cannot be bounded that way.
+        if (v.weights.x < 0.0f) return {};
+        bool influenced = false;
+        for (std::size_t k = 0; k < v.bones.size(); ++k) {
+            if (!(v.weights[static_cast<glm::length_t>(k)] > 0.0f)) continue;
+            influenced = true;
+            const auto bone = v.bones[k];
+            const auto [it, added] = indices.try_emplace(bone, boxes.size());
+            if (added) boxes.push_back({bone, v.position, v.position});
+            else {
+                auto& box = boxes[it->second];
+                box.lo = glm::min(box.lo, v.position);
+                box.hi = glm::max(box.hi, v.position);
+            }
+        }
+        if (!influenced) return {};
+    }
+    return boxes;
+}
+
+float ActorRenderer::posed_radius(std::span<const EquipmentBox> boxes, std::span<const glm::mat4> bones,
+                                  glm::vec3 center, float body, float broad) {
+    if (boxes.empty() || broad <= body) return broad;
+    float squared = body * body;
+    for (const auto& box : boxes) {
+        if (box.bone >= bones.size()) return broad;
+        // Use the final skin palette, including inverse binds, mounted frames and any moving item bones.
+        const auto& m = bones[box.bone];
+        const auto offset = glm::vec3(m * glm::vec4((box.hi + box.lo) * 0.5f, 1.0f)) - center;
+        const auto half = (box.hi - box.lo) * 0.5f;
+        const auto extent = glm::abs(glm::vec3(m[0])) * half.x + glm::abs(glm::vec3(m[1])) * half.y +
+                            glm::abs(glm::vec3(m[2])) * half.z;
+        const auto corner = glm::abs(offset) + extent;
+        const float d = glm::dot(corner, corner);
+        if (!std::isfinite(d)) return broad;
+        squared = std::max(squared, d);
+    }
+    return std::min(broad, std::sqrt(squared));
 }
 
 bool ActorRenderer::spawn_bounds(std::uint32_t id, glm::vec3& origin, float& radius) const {
@@ -1120,6 +1199,12 @@ bool ActorRenderer::playing(const ActorDraw& a, std::string_view code, float& ti
         return true;
     }
     return false;
+}
+
+bool ActorRenderer::effect_bone(std::uint32_t id, int bone, glm::mat4& world) const {
+    if (auto* a = hand_pose(id))
+        return cached_bone_world(*a, bone, bone_cache_[id], bone_local_, bone_previous_, world);
+    return drawn_bone(id, bone, world);
 }
 
 bool ActorRenderer::drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const {
@@ -1373,7 +1458,7 @@ std::uint32_t ActorRenderer::fit_poses(std::span<PoseJob> jobs, std::uint32_t ca
     for (auto& job : jobs) {
         if (job.count > capacity - used) {
             used = 0;
-            for (auto priority : {PosePriority::Focus, PosePriority::Visible, PosePriority::Shadow}) {
+            for (auto priority : {PosePriority::Focus, PosePriority::Visible, PosePriority::Equipment, PosePriority::Shadow}) {
                 for (auto& candidate : jobs) {
                     if (candidate.priority != priority) continue;
                     if (candidate.count > capacity - used) {
@@ -1412,6 +1497,16 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     for (std::size_t i = 0; i < actors.size(); ++i)
         if (actors[i].model && actors[i].clip && std::isfinite(actors[i].alpha) && actors[i].alpha > 0.0f) {
             prepared_[i].alpha = std::min(1.0f, actors[i].alpha);
+            // Explicit instances (the viewer) can ask for a default mesh. A world spawn may only use
+            // an installed mesh: even a new default would bypass both the worker and the frame budget.
+            const auto* mesh = actors[i].mesh;
+            if (!prepared_ids_.empty() && (!mesh || (!mesh->parts.empty() && !models_.contains(mesh)))) {
+                prepared_[i].fallback = !actors[i].model->parts.empty() &&
+                    actor_needs_pose(pose_view_ ? &*pose_view_ : nullptr, actors[i].position,
+                                     draw_radius(actors[i]), false, {}, 0.0f);
+                if (!prepared_[i].fallback) ++stats_.unposed;
+                continue;
+            }
             prepared_[i].gpu = gpu_model(actors[i].mesh ? *actors[i].mesh : default_mesh(*actors[i].model), upload);
             prepared_[i].eqg = actors[i].model->eqg;
         }
@@ -1443,6 +1538,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         prepared_[i].center = a.position;
         prepared_[i].radius = draw_radius(a);
         prepared_[i].inside_radius = inside_radius(a);
+        prepared_[i].body_radius = a.attached ? bound_radius(m, nullptr) * draw_scale(a) : prepared_[i].inside_radius;
         // Posing (sampling, blending, composing every bone) was most of a busy zone's actor time; one that shows
         // nowhere is not posed, nor drawn.
         bool visible;
@@ -1461,7 +1557,10 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         }
         const auto id = i < prepared_ids_.size() ? prepared_ids_[i] : 0u;
         const bool focus = id && (id == player_id_ || id == target_id_);
-        const auto priority = !visible ? PosePriority::Shadow : focus ? PosePriority::Focus : PosePriority::Visible;
+        auto priority = !visible ? PosePriority::Shadow : focus ? PosePriority::Focus : PosePriority::Visible;
+        if (priority == PosePriority::Visible && pose_view_ && prepared_[i].radius > prepared_[i].body_radius &&
+            !box_in_frustum(*pose_view_, sphere_box(a.position, prepared_[i].body_radius)))
+            priority = PosePriority::Equipment;
         pose_jobs_.push_back({i, &mesh, 0, static_cast<std::uint32_t>(count), false, priority});
     }
     const std::uint32_t used = fit_poses(pose_jobs_, kMaxBones);
@@ -1484,6 +1583,10 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
             prepared_[job.actor].fallback = job.priority != PosePriority::Shadow;
             continue;
         }
+        // The broad sphere admits an item in any animation. Draw and shadow passes now have the actual pose.
+        auto& p = prepared_[job.actor];
+        p.radius = posed_radius(p.gpu->equipment, std::span(staged_bones_).subspan(job.first, job.count),
+                                p.center, p.body_radius, p.radius);
         // A frame ago, beside them (the same bones, or this frame's for an instance new or changed since).
         if (motion) {
             const glm::mat4* now = staged_bones_.data() + job.first;
@@ -1721,8 +1824,8 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
                 if (part_hidden(p, part_index)) continue;
                 if (!part_in_pass(pass, part.pass == Pass::Opaque, faded, part_faded(p, part_index))) continue;
                 if (!bound_set) {
-                    VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+                    VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
                     bound_set = true;
                 }
                 if (bound_pipeline != pass) {
@@ -1778,8 +1881,8 @@ void ActorRenderer::draw_silhouette(const FrameInfo& frame, const glm::mat4& vie
         const Prepared& p = prepared_[i];
         if (!p.gpu || std::find(ids.begin(), ids.end(), prepared_ids_[i]) == ids.end()) continue;
         if (!bound) {
-            VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+            VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, silhouette_pipeline_);
             vkCmdSetCullMode(cmd, VK_CULL_MODE_BACK_BIT);
             bound = true;
@@ -1854,11 +1957,31 @@ void ActorRenderer::prepare_spawns(const FrameInfo& frame, const glm::vec3& came
     pose_spawns(frame, upload, defer_lighting);
 }
 
+assets::CharacterMesh ActorRenderer::pending_hand_effects(const assets::CharacterMesh& old, const game::Appearance& look) {
+    assets::CharacterMesh result;
+    const auto keep = [&](const auto& entry) {
+        const auto slot = entry.secondary ? game::kSlotSecondary : game::kSlotPrimary;
+        return entry.held_item && entry.held_item == look.material[slot];
+    };
+    for (const auto& entry : old.emitters)
+        if (keep(entry)) result.emitters.push_back(entry);
+    for (const auto& entry : old.glows)
+        if (keep(entry)) result.glows.push_back(entry);
+    return result;
+}
+
+bool ActorRenderer::keep_hand_pose(const game::WorldState& world, const game::Spawn& s, std::uint32_t hide_id,
+                                   bool first_person, bool otherwise_hidden) {
+    return first_person && hide_id && hide_id == s.id && s.id == world.player_id && s.id == world.view_spawn_id() &&
+           !otherwise_hidden && !s.invis_rank && !spawn_dead(s.is_corpse, s.stand_state) && game::holds_item(s.appearance);
+}
+
 void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
                                    const SpawnPreview* preview) {
     drawn_.clear();
     last_draws_.clear();
+    hand_pose_.reset();
     undrawn_transforms_.clear();
     pending_transforms_.clear();
     current_render_frame_ = vk_.frames_begun();
@@ -1872,8 +1995,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
     player_id_ = world.player_id;
     target_id_ = world.target_id;
     // The appearances the worker finished since the last frame (request_dress); applied below within the budget.
-    if (dresser_)
-        for (auto& [id, d] : dresser_->take()) ready_.insert_or_assign(id, std::move(d));
+    if (dresser_) dresser_->poll();
     core::WorkBudget budget(build_budget_ms_);
     using Ms = std::chrono::duration<double, std::milli>;
     spawn_draws_.clear();
@@ -1890,11 +2012,38 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         auto& order = entry.second.mount_id ? rider_order_ : spawn_order_;
         order.push_back(&entry);
     }
+    // Several looks can finish between frames. Give the budget to the player and target first, then
+    // appearances that can show in the view or a shadow pass. Preserve mount-before-rider ordering.
+    if (ready_.size() > 1) {
+        const auto prioritize = [&](auto& order) {
+            auto rest = std::stable_partition(order.begin(), order.end(), [&](const SpawnEntry* entry) {
+                return entry->first == player_id_ || entry->first == target_id_;
+            });
+            if (!pose_view_) return;
+            std::stable_partition(rest, order.end(), [&](const SpawnEntry* entry) {
+                auto it = ready_.find(entry->first);
+                if (it == ready_.end()) return false;
+                const auto& d = *it->second;
+                const auto& s = entry->second;
+                const auto pos = s.display_valid ? s.display_position : s.position;
+                const auto radius = bound_radius(*d.model, d.mesh.get()) * s.heights.model_scale;
+                return actor_needs_pose(&*pose_view_, pos, radius, pose_sun_, shadow_from_, shadow_reach_, pose_points_);
+            });
+        };
+        prioritize(spawn_order_);
+        prioritize(rider_order_);
+    }
     spawn_order_.insert(spawn_order_.end(), rider_order_.begin(), rider_order_.end());
     for (const auto* entry : spawn_order_) {
         const auto& [id, s] = *entry;
         // Request even a hidden or clipped actor: its geometry can still be queried for this frame.
-        const auto model_choice = request_model(s);
+        const bool previewing = preview && preview->id == id;
+        const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
+        const float distance = glm::distance(pos, camera_pos);
+        const bool otherwise_hidden = hidden_ && hidden_->contains(id);
+        const bool hidden = id == hide_id || otherwise_hidden;
+        const auto urgency = ActorModelQueue::priority(world, id, hidden, distance, actor_clip_);
+        const auto model_choice = request_model(s, urgency);
         if (!model_choice) pending_transforms_.insert(id);
         // Visible models already have their final pose in last_draws_. Keep a separate pose only
         // for modeled spawns whose draw is skipped, so the frame-scoped geometry query still sees them.
@@ -1908,28 +2057,28 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         // Otherwise it is as if it were gone: its dressing is dropped and it comes back as a new state.
         auto keep = [&] {
             auto it = spawns_.find(id);
-            if (it == spawns_.end() || !hide_spawn_state(it->second)) return;
+            if (it == spawns_.end() || !hide_spawn_state(it->second, s.incarnation)) return;
             if (dresser_) dresser_->cancel(id);
-            ready_.erase(id);
         };
+        const bool hands_only = id == hide_id &&
+                                keep_hand_pose(world, s, hide_id, player_motion_.first_person, otherwise_hidden);
         if (id == hide_id) {
             remember_undrawn();
-            keep();
-            continue;
-        }
-        if (hidden_ && hidden_->contains(id)) {
+            if (!hands_only) {
+                keep();
+                continue;
+            }
+        } else if (hidden) {
             remember_undrawn();
             keep();
             empty_ids_.push_back(id);
             continue;
         }
-        const bool previewing = preview && preview->id == id;
-        const glm::vec3 pos = previewing ? preview->position : (s.display_valid ? s.display_position : s.position);
         if (!model_choice) {
             // A pending model is neither a missing actor (box) nor an empty one. Only in-range spawns
             // keep the loading screen waiting, just as for appearances.
             empty_ids_.push_back(id);
-            if (game::spawn_draw(true, true, glm::distance(pos, camera_pos), actor_clip_) == game::SpawnDraw::Model)
+            if (game::spawn_draw(true, true, distance, actor_clip_) == game::SpawnDraw::Model)
                 ++stats_.undressed;
             continue;
         }
@@ -1937,7 +2086,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         // The camera's actor clip (game::actor_clip_distance): a spawn past it is not drawn, and is not handed to
         // the placeholder boxes either.
         const game::SpawnDraw what =
-            game::spawn_draw(actor.actor, actor.model != nullptr, glm::distance(pos, camera_pos), actor_clip_);
+            game::spawn_draw(actor.actor, actor.model != nullptr, distance, actor_clip_);
         if (what == game::SpawnDraw::Empty || what == game::SpawnDraw::Clipped) empty_ids_.push_back(id);
         if (what != game::SpawnDraw::Model) {
             remember_undrawn();
@@ -1950,15 +2099,19 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         auto& st = spawns_[id];
         // Drawn alive last frame: a visible living -> dead transition plays the fall, even when the model changes in
         // the same frame (a fresh state would otherwise show the end pose).
-        const bool was_alive = drawn_alive_last_frame(st.drawn_alive, st.hidden);
-        st.seen = true;
+        const bool same_spawn = st.incarnation == s.incarnation;
+        const bool was_alive = same_spawn && drawn_alive_last_frame(st.drawn_alive, st.hidden);
         // A state that starts here has no memory of the spawn's death: a corpse already dead is posed at the end of
         // its death clip (below) instead of falling again.
-        const bool fresh = spawn_state_fresh(st, model);
-        if (fresh) st = SpawnState{model};
+        const bool fresh = spawn_state_fresh(st, model, s.incarnation);
+        if (fresh) {
+            if (!same_spawn) bone_history_.forget(std::uint64_t{id} + 1);
+            // A new state's first look drops the old ready result and supersedes or cancels pending work.
+            st = SpawnState{model, s.incarnation};
+        }
         st.seen = true;
         const bool dead = spawn_dead(s.is_corpse, s.stand_state);
-        st.drawn_alive = !dead;
+        st.drawn_alive = !dead && !hands_only;
         // Appearance: rebuilt when it changes (WearChange, Illusion), on the worker; until it is ready (and applied
         // within the frame's budget) the previous one stays. One applied before for the same model and look is
         // taken at once.
@@ -1969,70 +2122,92 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         // a group join does not rebuild a look the filter draws the same.
         const game::AppearanceData* data = library_->appearance_data();
         game::resolve_new_armor_filter(look, data ? data->new_armor_filter() : 0u);
-        if (!st.dressed || !(st.appearance == look)) {
-            st.appearance = look;
-            st.dressed = true;
-            ready_.erase(id);
-            if (const auto* known = applied_look(*model, look)) {
-                if (dresser_) dresser_->cancel(id); // a request for an earlier look
-                st.mesh = *known;
-                if (st.mesh) gpu_model(*st.mesh, upload);
-            } else {
-                request_dress(id, model, look);
+        const auto resident = [&](const auto& mesh) {
+            return mesh && (mesh->parts.empty() || models_.contains(mesh.get()));
+        };
+        const bool changed = fresh || !(st.appearance == look);
+        std::optional<game::Appearance> body;
+        auto priority = urgency;
+        if (changed || !st.dressed || !resident(st.mesh)) {
+            // The previous pose view is only a hint. Off-screen actors still finish loading, and a
+            // camera change, the sun or a light can promote an already queued look.
+            if (priority == core::JobPriority::High &&
+                !actor_needs_pose(pose_view_ ? &*pose_view_ : nullptr, pos, bound_radius(*model, st.mesh.get()) * scale,
+                                  pose_sun_, shadow_from_, shadow_reach_, pose_points_))
+                priority = core::JobPriority::Normal;
+            // A stream of changes can cancel even a completed first mesh before it is installed. Let
+            // an already resident outfit win immediately. Otherwise keep one body request through the
+            // changes, using the normal shared worker and frame budget. Never give first person a body.
+            if (!fresh && !hands_only && !st.mesh && st.initial.needs_body(st.appearance, look)) {
+                const auto* known = applied_look(*model, look);
+                if (!known || !resident(*known)) {
+                    body.emplace();
+                    game::resolve_new_armor_filter(*body, data ? data->new_armor_filter() : 0u);
+                }
+            }
+            const auto& request = body ? *body : look;
+            if (fresh || !(st.appearance == request) || !dresser_ || !dresser_->prioritize_pending(id, priority)) {
+                st.appearance = request;
+                const auto* known = applied_look(*model, request);
+                st.dressed = known && resident(*known);
+                if (st.dressed) {
+                    if (dresser_) dresser_->cancel(id);
+                    st.mesh = *known;
+                } else request_dress(id, model, request, priority, known ? *known : nullptr);
             }
         }
-        auto r = ready_.find(id);
-        // A texture of it that another job claimed is not decoded here: the appearance waits for that job's
-        // result to put the texture up (it is applied in spawn order, so possibly later this frame or the next), at
-        // most kMaxDressDefer frames.
-        if (r != ready_.end() && budget.may_start() && r->second.deferred < kMaxDressDefer && r->second.plan &&
-            waits_for_claimed(*r->second.plan)) {
-            ++r->second.deferred;
-            r = ready_.end();
-        }
-        if (r != ready_.end() && budget.may_start()) {
-            Dressing d = std::move(r->second);
-            ready_.erase(r);
-            // The jobs are superseded on every new request, so a result is always for the current one; checked anyway.
-            if (d.model == model && d.appearance == st.appearance) {
+        if (auto r = ready_.find(id); r != ready_.end()) {
+            const auto result = r->second;
+            auto& d = *result;
+            // All subscribers share the plan, including the wait for a texture another job claimed.
+            if (!d.applied && budget.may_start() && d.deferred_frame != current_render_frame_ &&
+                d.deferred < kMaxDressDefer && d.plan && waits_for_claimed(*d.plan)) {
+                ++d.deferred;
+                d.deferred_frame = current_render_frame_;
+            }
+            if (!d.applied && budget.may_start() && d.deferred_frame != current_render_frame_) {
                 ++stats_.dressed;
                 auto d0 = std::chrono::steady_clock::now();
-                st.mesh = d.mesh;
                 const auto& ap = s.appearance;
                 log::debug("appearance {} ({}): tex {} helm {} face {} hair {}/{} beard {}/{} materials {} {} {} {} {} {} {} items {} {}",
                            s.name, model->code, ap.texture, ap.helm, ap.face, ap.hair_style, ap.hair_color, ap.beard,
                            ap.beard_color, ap.material[0], ap.material[1], ap.material[2], ap.material[3],
                            ap.material[4], ap.material[5], ap.material[6], ap.material[7], ap.material[8]);
-                if (st.mesh) {
-                    mesh_refs_.try_emplace(st.mesh.get(), st.mesh);
-                    // Its buffers and new textures (decoded on the worker) count against the budget.
-                    if (d.plan) install(*st.mesh, *d.plan, upload);
-                    else gpu_model(*st.mesh, upload);
-                }
+                mesh_refs_.try_emplace(d.mesh.get(), d.mesh);
+                install(*d.mesh, *d.plan, upload);
                 if (!applied_look(*model, d.appearance)) {
                     auto& looks = looks_[model.get()];
                     looks.model = model;
                     looks.looks.emplace_back(d.appearance, d.mesh);
                 }
+                d.applied = true;
+                d.plan.reset();
+                d.held = {};
                 const double ms = Ms(std::chrono::steady_clock::now() - d0).count();
                 budget.done(ms);
                 stats_.dress_ms += ms;
             }
-        }
-        if (ready_.contains(id) || (dresser_ && dresser_->pending(id))) ++stats_.undressed;
-        // A spawn still waiting for its appearance is drawn in its model's default one: put up when it is new
-        // whatever the budget (it is drawn this frame), and charged to it.
-        if (!st.mesh) {
-            model_refs_.try_emplace(model.get(), model);
-            const auto& fallback = default_mesh(*model);
-            if (!models_.contains(&fallback)) {
-                auto d0 = std::chrono::steady_clock::now();
-                gpu_model(fallback, upload);
-                const double ms = Ms(std::chrono::steady_clock::now() - d0).count();
-                budget.charge(ms);
-                stats_.dress_ms += ms;
+            // Once installed, even a zero budget can give this mesh to every spawn wearing it this frame.
+            if (d.applied) {
+                st.mesh = d.mesh;
+                st.dressed = true;
+                dresser_->cancel(id);
             }
         }
+        // Keep this spawn in the loading count until the actual outfit arrives. Do not spend a
+        // second installation here, even if another subscriber already has the next plan ready.
+        if (body && st.dressed && !(look == st.appearance)) {
+            st.appearance = look;
+            st.dressed = false;
+            const auto* known = applied_look(*model, look);
+            request_dress(id, model, look, priority, known ? *known : nullptr);
+        }
+        const auto dress_priority = urgency == core::JobPriority::Highest ? urgency : core::JobPriority::Normal;
+        const bool pending = ready_.contains(id) || (dresser_ && dresser_->prioritize_pending(id, dress_priority));
+        if (pending) {
+            ++stats_.undressed;
+        }
+        if (!st.mesh && hands_only) continue; // the default body has no held effects
         const auto* rm = game::find_race_model(s.race, s.gender);
         const bool new_style = model->eqg && rm && (rm->flags & game::kNewStyleModel);
         // A tunic-point model plays its holding variants while the spawn holds anything (CharacterModel::clip).
@@ -2244,10 +2419,18 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         a.global_ms = static_cast<std::uint32_t>(texture_time_ms_);
         a.camera_view = camera_view_;
         a.motion_key = std::uint64_t{id} + 1;
+        if (auto cached = bone_cache_.find(id); cached != bone_cache_.end()) cached->second.valid = false;
+        if (hands_only) {
+            if (pending) {
+                pending_hands_ = pending_hand_effects(*st.mesh, look);
+                a.mesh = &*pending_hands_;
+            } else pending_hands_.reset();
+            hand_pose_ = a;
+            continue;
+        }
         spawn_draws_.push_back(a);
         prepared_ids_.push_back(id);
         last_draws_[id] = a;
-        if (auto cached = bone_cache_.find(id); cached != bone_cache_.end()) cached->second.valid = false;
         last_spawn_poses_[id] = {pos, heading};
     }
     spawn_order_.clear();
@@ -2262,7 +2445,6 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         if (kv.second.seen) return false;
         // Gone (or past the actor clip, hidden): its appearance, if it comes back, is asked for again.
         if (dresser_) dresser_->cancel(kv.first);
-        ready_.erase(kv.first);
         return true;
     });
     evict_idle_looks();
@@ -2282,6 +2464,7 @@ void ActorRenderer::pose_spawns(const FrameInfo& frame, UploadBatch& upload, boo
 }
 
 std::optional<bool> ActorRenderer::jump_animation_playing(std::uint32_t id) const {
+    if (hand_pose(id)) return std::nullopt;
     auto it = spawns_.find(id);
     if (it == spawns_.end() || it->second.hidden || !it->second.anim.started) return std::nullopt;
     return game::mechanics::is_jump_animation(it->second.anim.anim, it->second.new_style);
@@ -2311,8 +2494,8 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
     VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    VkDescriptorSetLayout set_layouts[2] = {set_layout_, vk_.shadow_set_layout()};
-    li.setLayoutCount = 2;
+    VkDescriptorSetLayout set_layouts[3] = {set_layout_, vk_.shadow_set_layout(), vk_.zone_scene_layout()};
+    li.setLayoutCount = 3;
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;

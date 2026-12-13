@@ -43,5 +43,8 @@ ItemPreviewShow item_preview_show(const net::Item& item, std::uint8_t trailing);
 // its complete armor record, including an enabled ornament); an item with no such slot but the range slot (0x800)
 // is held in the left hand alone.
 Appearance preview_appearance(Appearance a, const net::Item& item, const net::Item* primary, const net::Item* secondary);
+// Apply race tint rules and the viewer's Hero's Forge filter after dressing the copy.
+Appearance drawn_item_preview(const Appearance& player, std::uint32_t race, std::uint32_t filter,
+                              const net::Item& item, const net::Item* primary, const net::Item* secondary);
 
 } // namespace hailstone::game

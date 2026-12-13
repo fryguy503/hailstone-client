@@ -419,7 +419,12 @@ TEST_CASE("Lua plugin: managed installed add-ons start disable update and remove
     CHECK(h.scripts->running("managed"));
     CHECK_FALSE(h.scripts->run("managed/init", {})); // an enabled add-on has one canonical runtime owner
     const std::string second = "hailstone.ui_function('label', function() return 'managed two' end)";
+    // Simulate an update within one filesystem clock tick, regardless of the speed of this machine.
+    REQUIRE(first.size() == second.size());
+    const auto original_time = fs::last_write_time(a.entry);
     h.write("managed/init.lua", second);
+    fs::last_write_time(a.entry, original_time);
+    REQUIRE(fs::last_write_time(a.entry) == original_time);
     a.hash = sha256(second); a.revision = sha256(std::string_view("package two"));
     h.scripts->set_managed_addons({a}); h.scripts->pulse();
     p = h.bridge.call("managed", "label", {});

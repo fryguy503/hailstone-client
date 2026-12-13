@@ -32,6 +32,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -290,7 +291,7 @@ public:
     // its own (an environment emitter, duration 0) holds a lifetime's worth of
     // particles, not one tick's. Returns false for a definition index out of range.
     bool add_fixture(std::size_t definition, const glm::mat4& node_world, std::uint32_t key = 0,
-                     std::int32_t lifetime_ms = 0, float density = 1.0f);
+                     std::int32_t lifetime_ms = 0, float density = 1.0f, float remaining_seconds = 0.0f);
     // The viewer's position for the distance-scaled emission rate
     // (emission_distance_factor); nullopt (the default) emits at full rate.
     void set_viewer(std::optional<glm::vec3> viewer) { viewer_ = viewer; }
@@ -301,12 +302,16 @@ public:
     void stop_actor(std::uint32_t actor);
     // stop and stop_actor for many at once, in one pass over the emitters: `keys` / `actors` sorted ascending.
     void stop_keys(std::span<const std::uint32_t> keys);
+    // A redress can move a surviving hand entry to another index in the dressed mesh.
+    void rebind_points(const std::unordered_map<std::uint32_t, std::int32_t>& points);
     void stop_actors(std::span<const std::uint32_t> actors);
     // Each attached emitter's Emitter::held, from its actor (`held(actor)`); the others are never held.
     void set_held(const std::function<bool(std::uint32_t actor)>& held);
     // The density of the persistent emitters (zone fixtures, actors' own): what they emit from now on scales with
     // it (the effect manager's density setters, +0xa4 environment / +0xac actor).
-    void set_persistent_density(float density);
+    void set_persistent_density(float density) { set_density(density, false); }
+    // A zone uses this system for fixtures only. Its timed replacements follow the same setting.
+    void set_fixture_density(float density) { set_density(density, true); }
     // Moves the emitters with this key (the effect's position, vtable +0x14).
     void move(EmitterKey key, const glm::vec3& origin);
     bool has(EmitterKey key) const;
@@ -334,6 +339,7 @@ private:
     };
     static constexpr std::size_t kStepGrain = 4; // emitters a worker takes at a time in update's parallel passes
 
+    void set_density(float density, bool include_timed);
     std::vector<assets::EmitterDefinition> definitions_;
     std::vector<bool> glows_; // per definition (glows)
     std::vector<Emitter> emitters_;

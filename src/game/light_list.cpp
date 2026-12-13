@@ -1,6 +1,7 @@
 #include "game/light_list.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <initializer_list>
@@ -10,6 +11,7 @@
 
 #include "assets/model.h"
 #include "assets/spell_effects.h"
+#include "core/saturate.h"
 #include "game/inventory.h"
 #include "game/particles.h"
 #include "game/world_state.h"
@@ -19,7 +21,8 @@ namespace hailstone::game {
 
 std::vector<LightSource> select_lights(std::span<const assets::PointLight> zone_lights,
                                        std::span<const LightSource> dynamic, const glm::vec3& center, float range,
-                                       std::size_t max) {
+                                       std::size_t max, float lamp_strength) {
+    if (!(lamp_strength > 0.0f)) zone_lights = {};
     auto by_distance = [&](std::vector<std::pair<float, LightSource>>& v) {
         std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     };
@@ -43,6 +46,32 @@ std::vector<LightSource> select_lights(std::span<const assets::PointLight> zone_
     return out;
 }
 
+std::vector<LightSource> select_carried_lights(std::span<const LightSource> others,
+                                               const std::optional<LightSource>& player, const glm::vec3& center,
+                                               float range, std::size_t budget, std::size_t effects, std::size_t lamps) {
+    std::vector<LightSource> out;
+    if (player && player->radius > 0.0f && budget) out.push_back(*player);
+    budget -= out.size();
+    budget -= std::min(budget, effects);
+    budget -= std::min({budget, lamps, std::size_t{8}});
+    if (!budget) return out;
+    const auto first = out.size();
+    for (const auto& l : others) {
+        const float reach = range + l.radius;
+        const auto delta = l.position - center;
+        if (l.radius > 0.0f && glm::dot(delta, delta) <= reach * reach) out.push_back(l);
+    }
+    auto distance2 = [&](const LightSource& l) {
+        const auto delta = l.position - center;
+        return glm::dot(delta, delta);
+    };
+    const auto n = std::min(out.size() - first, budget);
+    std::partial_sort(out.begin() + first, out.begin() + first + n, out.end(),
+                      [&](const auto& a, const auto& b) { return distance2(a) < distance2(b); });
+    out.resize(first + n);
+    return out;
+}
+
 std::optional<LightSource> scaled_carried_light(const LightSource& light, float strength, float reach) {
     strength = std::clamp(strength, 0.0f, kMaxCarriedLight);
     if (!(strength > 0.0f)) return std::nullopt;
@@ -53,16 +82,28 @@ std::optional<LightSource> scaled_carried_light(const LightSource& light, float 
 }
 
 std::uint8_t carried_light_value(const Inventory& inventory) {
-    std::uint8_t best = 0;
-    for (std::int16_t s = 0; s <= net::kSlotGeneral10; ++s)
-        if (const net::Item* it = inventory.at(net::ItemSlot::possessions(s))) best = std::max(best, it->light);
-    return best;
+    // EQEmu InventoryProfile::FindBrightestLightType and lightsource::TypeToLevel. IDs select a
+    // colour. Equal levels leave the earlier equipped item in place, including a tie with a pack.
+    constexpr auto level = [](std::uint8_t type) {
+        constexpr int levels[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 3, 7, 9, 4, 5, 4, 5};
+        return type < std::size(levels) ? levels[type] : 0;
+    };
+    std::uint8_t worn = 0;
+    for (std::int16_t slot = 0; slot <= net::kSlotPowerSource; ++slot) {
+        const auto* item = inventory.at(net::ItemSlot::possessions(slot));
+        if (item && level(item->light) > level(worn)) worn = item->light;
+    }
+    // The server compares only the last eligible general slot with the worn winner.
+    std::uint8_t general = 0;
+    for (std::int16_t slot = net::kSlotGeneral1; slot <= net::kSlotGeneral10; ++slot) {
+        const auto* item = inventory.at(net::ItemSlot::possessions(slot));
+        if (item && item->item_class == 0 && item->light >= 9 && item->light <= 13) general = item->light;
+    }
+    return level(general) > level(worn) ? general : worn;
 }
 
 std::optional<LightSource> carried_light(std::uint8_t light_value, const glm::vec3& position) {
-    // EQ's light values, dimmest to brightest: 1 candle, 2 torch, 3 tiny glowing skull, 4 small lantern, 5 stein of
-    // moggok, 6 large lantern, 7 flameless lantern, 8 globe of stars, 9 light globe, 10 lightstone, 11 greater
-    // lightstone, 12 fire beetle eye, 13 coldlight, 14/15 the brightest.
+    // Modern colours and radii by type, independent of the equipment selection levels above.
     struct Look {
         glm::vec3 color;
         float radius;
@@ -91,6 +132,12 @@ std::optional<LightSource> carried_light(std::uint8_t light_value, const glm::ve
 
 std::uint8_t carrier_light_value(const Spawn& spawn, std::uint32_t player_id, const Inventory& inventory) {
     return spawn.id == player_id ? carried_light_value(inventory) : spawn.light_type;
+}
+
+std::optional<LightSource> player_carried_light(const Spawn& player, const Inventory& inventory,
+                                                const glm::vec3& controlled_position, bool driving_eye) {
+    const auto& body = driving_eye ? player.position : controlled_position;
+    return carried_light(carried_light_value(inventory), body + glm::vec3(0.0f, 0.0f, 4.0f));
 }
 
 std::optional<LightSource> spawn_carried_light(const Spawn& spawn) {
@@ -129,63 +176,142 @@ bool particle_glows(const assets::EmitterDefinition& definition) {
                 "globe", "glitter", "pulse", "lightn", "ember", "lava"});
 }
 
+float effect_light_score(const LightSource& light, const glm::vec3& camera) {
+    const float luma = glm::dot(light.color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    const float gap = std::max(glm::distance(light.position, camera) - light.radius, 0.0f);
+    return luma * light.radius / (gap + 40.0f); // same falloff as the point shadow picker
+}
+
 std::vector<LightSource> particle_lights(const ParticleSystem& particles,
-                                         const std::function<glm::vec3(const std::string& texture)>& texture_color,
-                                         std::size_t max) {
+                                         const ParticleTextureColor& texture_color,
+                                         std::size_t max, std::optional<glm::vec3> camera) {
+    if (!max) return {};
     struct Glow {
         glm::vec3 position{0.0f};
         glm::vec3 color{0.0f};
         float weight = 0.0f; // the particles' opacity, summed
         float spread = 0.0f; // their RMS distance from the centre
+        std::size_t next = 0; // one-based index in a spatial bucket
     };
     std::vector<Glow> glows;
+    // In small or tightly clustered effects the linear search wins. Once 24 distinct groups exist,
+    // index their centres in 12-unit cells. Keep the earliest match even across a cell boundary.
+    std::vector<std::size_t> heads;
+    constexpr float reach = 12.0f;
+    auto cell = [](glm::vec3 p) {
+        glm::uvec3 xyz;
+        for (int i = 0; i < 3; ++i)
+            xyz[i] = static_cast<std::uint32_t>(saturate_cast<std::int32_t>(std::floor(p[i] / reach)));
+        return xyz;
+    };
+    auto bucket = [&](glm::uvec3 c) {
+        return ((c.x * 73856093u) ^ (c.y * 19349663u) ^ (c.z * 83492791u)) & (heads.size() - 1);
+    };
+    auto link = [&](std::size_t i) {
+        auto& first = heads[bucket(cell(glows[i].position))];
+        glows[i].next = first;
+        first = i + 1;
+    };
+    // One lookup per used bitmap, including misses. EDD flipbooks share a single file and need no frame list.
+    std::vector<std::optional<glm::vec3>> frames;
     for (const Emitter& e : particles.emitters()) {
         if (e.particles.empty() || !particles.glows(e.definition)) continue;
         const auto& d = particles.definitions()[e.definition];
+        std::optional<glm::vec3> atlas;
+        frames.clear();
+        frames.resize(d.texture_frames.size());
         Glow g;
-        // Each particle by its opacity and size: a cloud of sparks lights less than a sheet of flame.
-        auto weight = [](const Particle& p) {
-            float size = std::sqrt(std::max(p.width * p.height, 0.0f)) * p.size_factor;
-            return p.color.a * std::clamp(size / 3.0f, 0.1f, 1.0f);
-        };
+        glm::vec3 origin(0.0f);
+        float distance2 = 0.0f;
         for (const Particle& p : e.particles) {
-            float w = weight(p);
-            g.position += p.position * w;
-            g.color += glm::vec3(p.color) * w;
+            if (p.hidden || !(p.color.a > 0.0f)) continue;
+            // Streaks use length and ramp_height for their extent. Mesh triangles supply their own corners.
+            // Only reject collapsed sprites, never ones that happen to be outside the camera's view.
+            if (d.billboard != kTriangleBillboard &&
+                (p.width == 0.0f || p.size_factor == 0.0f || p.ramp_height == 0.0f ||
+                 (d.billboard == 1 ? p.length == 0.0f : p.height == 0.0f || p.ramp_width == 0.0f)))
+                continue;
+            const auto frame = frames.empty() ? 0 : p.frame % frames.size();
+            auto& tint = frames.empty() ? atlas : frames[frame];
+            if (!tint) {
+                const auto& name = frames.empty() ? d.texture : d.texture_frames[frame];
+                tint = texture_color ? texture_color(name).value_or(glm::vec3(0.0f)) : glm::vec3(1.0f);
+            }
+            const glm::vec3 color = glm::vec3(p.color) * *tint;
+            if (color == glm::vec3(0.0f)) continue;
+            const float size = std::sqrt(std::max(p.width * p.height, 0.0f)) * p.size_factor;
+            const float w = p.color.a * std::clamp(size / 3.0f, 0.1f, 1.0f);
+            // Measure from the first contributor to keep the variance precise far from the zone origin.
+            // A single pass gives centre, spread and tint exactly the same set of particles.
+            if (g.weight == 0.0f) origin = p.position;
+            const glm::vec3 offset = p.position - origin;
+            g.position += offset * w;
+            distance2 += glm::dot(offset, offset) * w;
+            g.color += color * w;
             g.weight += w;
         }
         if (g.weight < 0.05f) continue;
         g.position /= g.weight;
         g.color /= g.weight;
-        float d2 = 0.0f;
-        for (const Particle& p : e.particles) {
-            glm::vec3 v = p.position - g.position;
-            d2 += glm::dot(v, v) * weight(p);
+        g.spread = std::sqrt(std::max(distance2 / g.weight - glm::dot(g.position, g.position), 0.0f));
+        g.position += origin;
+        if (heads.empty() && glows.size() == 24) {
+            heads.resize(std::bit_ceil(particles.emitters().size() * 2));
+            for (std::size_t i = 0; i < glows.size(); ++i) link(i);
         }
-        g.spread = std::sqrt(d2 / g.weight);
-        g.color *= texture_color ? texture_color(d.texture) : glm::vec3(1.0f);
-        // Merged into a glow near it: the weighted mean of both.
-        auto near = std::find_if(glows.begin(), glows.end(), [&](const Glow& o) {
-            return glm::distance(o.position, g.position) < 12.0f;
-        });
-        if (near == glows.end()) {
+        std::size_t match = glows.size();
+        auto consider = [&](std::size_t i) {
+            const glm::vec3 delta = glows[i].position - g.position;
+            if (i < match && glm::dot(delta, delta) < reach * reach) match = i;
+        };
+        if (heads.empty()) {
+            for (std::size_t i = 0; i < match; ++i) consider(i);
+        } else {
+            const auto c = cell(g.position);
+            for (int z = -1; z <= 1; ++z)
+                for (int y = -1; y <= 1; ++y)
+                    for (int x = -1; x <= 1; ++x) {
+                        const auto key = bucket(c + glm::uvec3(x, y, z));
+                        for (auto n = heads[key]; n; n = glows[n - 1].next) consider(n - 1);
+                    }
+        }
+        if (match == glows.size()) {
             glows.push_back(g);
+            if (!heads.empty()) link(match);
             continue;
         }
+        auto* near = &glows[match];
+        const auto old = near->position;
         float w = near->weight + g.weight;
         near->position = (near->position * near->weight + g.position * g.weight) / w;
         near->color = (near->color * near->weight + g.color * g.weight) / w;
         near->spread = std::max(near->spread, g.spread);
         near->weight = w;
+        // A weighted merge can move the centre into another bucket.
+        if (!heads.empty() && bucket(cell(old)) != bucket(cell(near->position))) {
+            auto* n = &heads[bucket(cell(old))];
+            while (*n != match + 1) n = &glows[*n - 1].next;
+            *n = near->next;
+            link(match);
+        }
     }
     std::vector<LightSource> out;
+    std::vector<float> scores;
+    scores.reserve(std::min(max, glows.size()));
+    out.reserve(scores.capacity());
     for (const Glow& g : glows) {
         float strength = std::min(g.weight / 6.0f, 1.0f);
-        out.push_back({g.position, g.color * (1.2f * strength), std::clamp(40.0f + g.spread * 2.5f, 40.0f, 100.0f)});
+        LightSource l{g.position, g.color * (1.2f * strength), std::clamp(40.0f + g.spread * 2.5f, 40.0f, 100.0f)};
+        const float score = camera ? effect_light_score(l, *camera) : glm::dot(l.color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+        if (!std::isfinite(score) || (scores.size() == max && score <= scores.back())) continue;
+        if (scores.size() == max) {
+            scores.pop_back();
+            out.pop_back();
+        }
+        const auto pos = std::upper_bound(scores.begin(), scores.end(), score, std::greater<float>{});
+        out.insert(out.begin() + (pos - scores.begin()), l);
+        scores.insert(pos, score);
     }
-    auto bright = [](const LightSource& l) { return glm::dot(l.color, glm::vec3(0.2126f, 0.7152f, 0.0722f)); };
-    std::sort(out.begin(), out.end(), [&](const LightSource& a, const LightSource& b) { return bright(a) > bright(b); });
-    if (out.size() > max) out.resize(max);
     return out;
 }
 

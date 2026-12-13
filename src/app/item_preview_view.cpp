@@ -294,10 +294,10 @@ void ItemPreviewView::set_subject(std::shared_ptr<const assets::CharacterModel> 
         assets::add_character_tangents(*model, *rest);
         mesh = std::move(rest);
     }
-    if (dye_subject_ && mesh_ && mesh_ != mesh) actors_->forget_preview_mesh(*mesh_);
+    // The renderer keys GPU geometry by address. Retire it before the last owner can release that address.
+    if (mesh_ && mesh_ != mesh) actors_->forget_preview_mesh(*mesh_);
     model_ = std::move(model);
     stand_in_ = stand_in;
-    dye_subject_ = dye;
     mesh_ = std::move(mesh);
     scale_ = scale;
     z_offset_ = z_offset;
@@ -322,8 +322,7 @@ bool ItemPreviewView::set_item_subject(std::uint32_t number) {
 }
 
 void ItemPreviewView::clear_subject() {
-    if (dye_subject_ && mesh_) actors_->forget_preview_mesh(*mesh_);
-    dye_subject_ = false;
+    if (mesh_) actors_->forget_preview_mesh(*mesh_);
     model_.reset();
     mesh_.reset();
     emitters_->clear();

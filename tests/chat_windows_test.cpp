@@ -33,6 +33,7 @@
 #include "ui/ui_ini.h"
 #include "core/game_dir.h"
 #include "net/game_connection.h"
+#include "net/spell_packets.h"
 #include "net/zone_packets.h"
 #include "platform/local_time.h"
 #include "plugin/hooks.h"
@@ -1423,6 +1424,43 @@ TEST_CASE("Chat windows: Plugins and Scripts takes every line a plugin or script
         CHECK(at("Plugins and Scripts") + 1 == at("Chat Channel"));
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat windows: Spells Mine and Others separate cast announcements by caster") {
+    test::Rig rig;
+    const auto& dir = rig.dir.path();
+    std::ofstream(dir / "eqstr_us.txt", std::ios::app) << "12205 SELF\n12206 CAST %1\n";
+    rig.conn.reload_game_files();
+    rig.server.config.zones.at(2).spawns.push_back(test::make_spawn("Caster", 103, 0, 1, -285, -148, 3.5f));
+    REQUIRE(rig.to_zone());
+    rig.chat();
+
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &rig.game;
+    host.conn = &rig.conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI.ini", {});
+    Lua lua(api);
+    lua.run(kLines + std::string("_G.lines = lines"));
+    REQUIRE(lua.run("return hs.ChatNewWindow('Mine')") == "2");
+    REQUIRE(lua.run("return hs.ChatNewWindow('Others')") == "3");
+    lua.run("hs.ChatSetFilter(2, 10, true); hs.ChatClear(2)"); // Spells > Mine
+    lua.run("hs.ChatSetFilter(3, 36, true); hs.ChatClear(3)"); // Spells > Others
+
+    auto cast = [&](std::uint16_t caster) {
+        rig.conn.receive_zone_packet_for_test(net::encode(net::BeginCast{10, caster, 1500}));
+        auto line = rig.conn.poll_chat();
+        REQUIRE(line);
+        REQUIRE(line->kind == net::ChatEvent::Kind::Spell);
+        view.add(ui::ChatChannel::Spell, line->text, line->rgb, line->color, line->peer, line->from_code);
+    };
+    cast(static_cast<std::uint16_t>(rig.server.config.own_spawn_id));
+    cast(103);
+    CHECK(lua.run("return lines(2)") == "SELF");
+    CHECK(lua.run("return lines(3)") == "CAST Caster");
 }
 
 TEST_CASE("Chat windows: raid echoes from add-on commands stay in Raid") {

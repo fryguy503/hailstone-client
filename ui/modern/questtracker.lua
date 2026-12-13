@@ -61,9 +61,16 @@ local function objective(e, x, w, s)
   local wideCount = cw > w / 2
   ui.SetCursorScreenPos(x + 8 * s, y)
   ui.PushTextWrapPos(ui.GetCursorPos() + math.max(1, w - 8 * s - (wideCount and 0 or cw)))
-  ui.TextColored(C.text[1], C.text[2], C.text[3], 1, e.text or "")
+  local color = e.done and C.muted or C.text
+  ui.TextColored(color[1], color[2], color[3], 1, e.text or "")
   ui.PopTextWrapPos()
-  ui.DrawCircleFilled(x + 2 * s, y + 7 * s, 1.5 * s, C.faint[1], C.faint[2], C.faint[3], 1)
+  if e.done then
+    local c = C.pet
+    ui.DrawLine(x - s, y + 7 * s, x + s, y + 9 * s, c[1], c[2], c[3], 1, 1.5 * s)
+    ui.DrawLine(x + s, y + 9 * s, x + 5 * s, y + 4 * s, c[1], c[2], c[3], 1, 1.5 * s)
+  else
+    ui.DrawCircleFilled(x + 2 * s, y + 7 * s, 1.5 * s, C.faint[1], C.faint[2], C.faint[3], 1)
+  end
   local _, after = ui.GetCursorScreenPos()
   if cw > 0 then
     T.Text(x + w, wideCount and after or (y + 1 * s), count, C.muted, T.font.tiny, "right")
@@ -83,6 +90,7 @@ local function objective(e, x, w, s)
   end
   local _, bottom = ui.GetCursorScreenPos()
   ui.SetCursorScreenPos(x, bottom + 3 * s)
+  return bottom + 3 * s
 end
 
 local function allObjectives(id, label, tooltip, x, w, s)
@@ -128,6 +136,37 @@ local function quest(task, s)
   end
 end
 
+local function achievementObjectives(entry, x, w, s)
+  local objectives = entry.objectives
+  if #objectives <= 3 then
+    for _, e in ipairs(objectives) do objective(e, x, w, s) end
+    return
+  end
+  local _, start = ui.GetCursorScreenPos()
+  -- Wrapped rows have variable heights. Keep their measured offsets with this snapshot so scrolling a
+  -- long list doesn't redraw every objective above and below the child.
+  local offsets = entry.offsets
+  if not offsets or offsets.width ~= w or offsets.scale ~= s then
+    offsets = {width = w, scale = s, [0] = 0}
+    for i, e in ipairs(objectives) do offsets[i] = objective(e, x, w, s) - start end
+    entry.offsets = offsets
+    return
+  end
+  local _, top = ui.GetWindowPos()
+  local _, height = ui.GetWindowSize()
+  local first, high = 1, #objectives + 1
+  while first < high do
+    local mid = (first + high) // 2
+    if start + offsets[mid] < top then first = mid + 1 else high = mid end
+  end
+  ui.SetCursorScreenPos(x, start + offsets[first - 1])
+  for i = first, #objectives do
+    if start + offsets[i - 1] >= top + height then break end
+    objective(objectives[i], x, w, s)
+  end
+  ui.SetCursorScreenPos(x, start + offsets[#objectives])
+end
+
 local function achievement(entry, s)
   local x, y = ui.GetCursorScreenPos()
   local w = ui.GetContentRegionAvail()
@@ -136,13 +175,12 @@ local function achievement(entry, s)
   if opened then A.open(entry) end
   ui.SetCursorScreenPos(x, y + 24 * s)
   if collapsed then return end
-  for _, e in ipairs(entry.objectives) do
-    objective(e, x + 18 * s, math.max(1, w - 18 * s), s)
+  if entry.toggle_label and allObjectives("##allachievement" .. entry.id, entry.toggle_label,
+      entry.expanded and "Show up to three unfinished objectives" or "Show every objective, including completed ones",
+      x, w, s) then
+    A.toggle(entry)
   end
-  if allObjectives("##allachievement" .. entry.id, entry.all_objectives,
-      "Open this achievement", x, w, s) then
-    A.open(entry)
-  end
+  achievementObjectives(entry, x + 18 * s, math.max(1, w - 18 * s), s)
 end
 
 local OPTS = {
@@ -231,7 +269,7 @@ local function draw(x, y, w, h, s)
 end
 
 ui.window("Quest Tracker", function()
-  if not API.session.InGame() then return end
+  if not API.session.InGame() then A.reset(); return end
   -- A hidden tracker reads no quest or achievement progress.
   watched = Q.trackerVisible() and Q.getTracked(Q.tasks()) or EMPTY
   achievements = A.rows()

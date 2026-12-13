@@ -359,7 +359,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Use the gamepad action with a physical controller.
 - [x] **Stock achievements:** bounded compressed catalog, primary state and counters, categories/search/status filters, linked details, nearby-player comparisons, reward views and refresh, both UI packs. Live use reported generally working (2026-11-12); targeted acceptance below.
 - [x] **Achievement browser usability:** collapsible categories with deduplicated totals, compact rows, inline objectives and reward actions, responsive layouts in both packs. No request runs from filtering or drawing.
-- [x] **Achievement tracking:** pin your own achievements in the floating Objectives panel in both packs; reads known progress and retires pins on confirmed completion.
+- [x] **Achievement tracking:** pin your own achievements in the floating Objectives panel in both packs. Preview unfinished objectives, expand each pin to see all steps and retire pins on confirmed completion.
 - [x] **Catalog reloads keep the decoding schema of in-flight comparison/link requests.** Valid retired replies drain without updating newer views; malformed replies and timeouts keep their guards.
 - [x] Reward-window presentation: numbered choices with measured long-name captions, full item details and tile/name inspection, prominent claim/confirmation controls, separate maintenance actions in both packs.
 - [x] **Stock XML category badges:** base/hover/selected variants, native aspect, right-aligned counts; missing art keeps the category name. Reward selection uses full-card choices, grant summaries and a fixed claim/confirmation footer in both packs.
@@ -469,6 +469,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 ## 2. Looks and sound
 
+- [x] Standalone character archives use global animations and equipment. Races without a RoF2 model row can use a live model ([Live models](layout.md#live-models)).
 - [x] Zone MSAA coverage on Radeon RX 9070 XT: alpha and LOD sample masks combined consistently in the colour and depth shaders. [Qualification limits](unknowns.md#world-rendering).
 - [x] **Vulkan renderer recovery and resource ownership.** Check compiled texture indexing, preserve pending
   upload and presentation resources, cap recovery settings and handle a failed external upscaler in the same frame.
@@ -478,6 +479,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] **Re-test the RX 9070 XT grass AO flicker with the lawn NaN fix alone**; remove the AO memory barrier in `VkContext::begin_overlay` if it stays clear ([unknowns](unknowns.md#world-rendering)).
 - [x] **Shared actor visibility, texture slots, EQG armour and carried lights:** shared actor/nameplate/pick/target visibility, idle texture-slot reclamation and capacity retry, four-weight EQG armor bindings, server-selected carried lights. Live GPU acceptance pending.
 - [x] **Held-item effects and textures:** WLD clouds and separate bitmap animation frames, animated actor textures, EQG surface maps and authored additive lighting, character selection/item previews, instance cleanup.
+- [ ] Compare ordinary EQG MPL coverage on Crescent Reach terrain and props against reference images (docs/unknowns.md).
 - [ ] **Held-item effects, open** (unknowns.md).
   - Native WLD density setting and small-node suppression.
   - Animation-trigger timing.
@@ -523,6 +525,8 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Passable ladders** (Cabilis's LADDERCB101, every polygon passable). Clickable from the top as in the original; climbed by walking or swimming into them by Hailstone's own rule, switched by `hailstone.cfg` `[movement] passable_ladders`. Seen live 2026-11-18.
 - [x] **Solid ladders** (Hailstone's own, switched by `hailstone.cfg` `[movement] solid_ladders`). The movement meets a ladder as one slab, so every race climbs the rung ladders small races fell through. Seen live 2026-11-18.
 - [x] Complete five-word armor records across spawn/wear/save/preview paths, Hero's Forge category and membership filters, Drakkin illusion feature updates.
+- [x] Resolve ornaments on both preview hands and preserve each EQG item's archive when sharing geometry and binding textures.
+- [ ] Verify missing item points, models without materials and the selection of alternate actor emitter indices against matching game data (see unknowns.md).
 - [x] **Modern Hero's Forge aliases resolved in an armor-only cache**, carrying their native surface maps and layer parameters into modern actor lighting.
 - [x] **Hero's Forge body visibility** keeps Luclin neck skin when a Forge chest hides the torso and keeps base body meshes when the replacement armor fails to load.
 - [ ] **Compare modern Hero's Forge fits against the original client** across races/genders, animations, previews and illusion/equipment transitions.
@@ -537,10 +541,13 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 
 - [x] Fog and haze: eased between places, the sky's colour, a storm band, lightning (e069ae2). The original's area fog has no data in either install.
 - [x] Weather transitions over tens of seconds (e069ae2).
+- [x] Visual floor and patch queries use the EQG heightmap renderer's packed heights. The visual index builds alongside zone upload.
 - [x] **Sky: a tilted sun path, ozone, ambient from the sky model, a colour grade** (09624d4). Rough: dense forest shade, red dusk haze in lopingplains/commons, everfrost flat, befallen blue.
 - [x] **Volumetric clouds over the atmosphere** (`display.volumetric_clouds`). Marched at half size, a quarter a frame; the weather's storm closes them over. Seen live 2026-11-18.
   - Open: cloud shadows on the ground, god rays through the clouds, the cost on an integrated GPU.
 - [x] **EQG surfaces** (look-surfaces): water reflects the drawn sky and noswap environment maps; modern lava (crust, LavaH walls), blood/coloured falls, foam only on rising floors; animated texture sidecars; the one unpainted heightmap tile (scorchedwoods).
+- [x] Avoid reloading the diffuse file for each pack map. Distinguish missing, invalid and capacity-limited textures.
+- [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, planar reflections, TAA.
 - [x] **Upscaling: a render scale** (`display.render_scale`, 50 .. 100 %) with AMD FSR 1 (EASU + RCAS, `display.sharpness`). Not seen in game or with /viewport.
 - [x] **Hailstone Texture Studio: HD texture packs built from the player's files on their GPU** (ncnn Vulkan, the PBRify models).
@@ -552,6 +559,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] **Relief on photo ground** (docs/graphics.md "Relief"). Built packs' photo material tiles get a height map from the materials' displacement (`relief` per material); the zones' opaque classic surfaces draw it with parallax occlusion mapping and its own sun shadow. Seen in the zone viewer (Qeynos Hills), not in a live session.
   - Ground Relief in Options (`display.relief`), off on the Low tier. The studio's rules set `relief` per material (hailstone-texstudio).
   - Open: the other 33 zones seen; the normal maps faded with distance (they show the photos' repeat); placed objects and EQG terrain; the upscaled textures (a height from their normal maps); the studio's size estimate leaves out the height maps.
+- [x] Large repeated static props with matching lighting share geometry and keep their opaque cover-map casters.
 - [x] **Model overrides** (docs/graphics.md "Model overrides"). Binary glTF models in a texture pack drawn in place of a zone's objects; collision stays on the game's mesh.
   - Open: doors and other moving objects (the object renderer); a scale or offset for hand-made models.
 - [x] **Generated trees** (docs/graphics.md "Generated trees").
@@ -1119,6 +1127,7 @@ The lists below name only what is still missing (checked against the registered 
     - or write the real order into docs/plan.md and AGENTS.md: GameConnection above `game`; the tables `assets` reads as a lower part of `game`.
 - [ ] Far shadow cascades are redrawn every frame; reusing them needs per-cascade tracking of moving casters first.
 - [x] Queue first-seen world race models and sweep unused appearance meshes from the zone and shared caches together.
+- [x] Prioritize player, target and in-range models. Retire stale appearances, poses and motion on spawn id reuse.
 - [ ] Measure first-encounter frame times and settled memory in a busy zone with the race model worker and shared look sweep.
 - [ ] Session-long model caches (`ModelArchiveStore` libraries' models, `EqgCharacterStore`) never evict.
 - [ ] `tlo_index` makes a finalized userdata holding a `std::string` and a `Value` for every `.Member` step; it could keep the name as a Lua string.

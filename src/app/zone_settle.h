@@ -27,6 +27,7 @@ struct ZoneSettleFrame {
     std::size_t shadow_builds = 0;  // light shadow cubes drawn this frame (render::plan_point_shadows' builds)
     bool scene = false;             // the world was drawn (the zone, its objects, flora, sky, spawns)
     bool ui = false;                // the UI pack ran its in-game frame
+    std::size_t objects_waiting = 0; // visible world models still streaming
 };
 
 class ZoneSettle {
@@ -51,16 +52,17 @@ public:
         if (!active_) return false;
         if (f.scene && f.ui) ++frames_;
         waiting_ = f.actors_waiting;
+        objects_ = f.objects_waiting;
         shadows_ = f.shadow_builds;
         most_waiting_ = std::max(most_waiting_, waiting_);
-        const bool done = frames_ >= kMinFrames && waiting_ == 0 && shadows_ == 0;
+        const bool done = frames_ >= kMinFrames && waiting_ == 0 && objects_ == 0 && shadows_ == 0;
         timed_out_ = !done && now - start_ >= kTimeout;
         if (done || timed_out_) active_ = false;
         // The bar never goes back: more spawns arriving add to what is left, not to what was done.
         float frames = static_cast<float>(std::min(frames_, kMinFrames)) / kMinFrames;
         float actors = most_waiting_ ? 1.0f - static_cast<float>(waiting_) / static_cast<float>(most_waiting_) : 1.0f;
-        float shadows = shadows_ ? 0.0f : 1.0f;
-        progress_ = std::max(progress_, (frames + actors + shadows) / 3.0f);
+        float scene = shadows_ || objects_ ? 0.0f : 1.0f;
+        progress_ = std::max(progress_, (frames + actors + scene) / 3.0f);
         if (!active_) progress_ = 1.0f;
         return !active_;
     }
@@ -70,6 +72,7 @@ public:
     // What it is waiting for, for the loading screen's line.
     std::string detail() const {
         if (waiting_) return "Dressing characters (" + std::to_string(waiting_) + " left)";
+        if (objects_) return "Loading objects (" + std::to_string(objects_) + " left)";
         if (shadows_) return "Casting shadows";
         return "Entering the world";
     }
@@ -79,7 +82,7 @@ private:
     bool timed_out_ = false;
     double start_ = 0.0;
     int frames_ = 0;
-    std::size_t waiting_ = 0, most_waiting_ = 0, shadows_ = 0;
+    std::size_t waiting_ = 0, most_waiting_ = 0, objects_ = 0, shadows_ = 0;
     float progress_ = 0.0f;
 };
 

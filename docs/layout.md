@@ -412,8 +412,9 @@ no shared fallback; Copy layout does not copy it. The tracker's position, size a
 keys.
 
 Achievement pins (`achievements.tracked`, an ordered list of stable IDs) are also per character and per UI pack.
-Modern's `achievements.collapsed.*` settings keep each pinned achievement's expanded state. Neither setting falls
-back to the shared layout or gets copied with it.
+Modern's `achievements.collapsed.*` settings remember which titles are folded. Neither setting falls back to
+the shared layout or gets copied with it. **Show all** lasts only for the current session and resets when
+the achievement is untracked.
 
 #### Scripts and plugins in the install
 
@@ -551,11 +552,15 @@ Still open:
 - Live dropped the zones' own `<zone>_chr.s3d`; its `<zone>_chr.txt` names each model's own archive (`kob,kob_chr` for
   `kob_chr.s3d`). RoF2's rule would take such a line for an EQG; `chr_txt_entry_is_s3d` takes it for an S3D when that
   file exists.
-- Live renamed models (Kael's frost giants are `FSG`, `GAM` in RoF2). When the client's code for a race has no model,
-  `ActorRenderer::choose_model` tries the live `racedata.txt`'s code for the spawn's gender, then 2 (both), 0 and 1.
-  Heights, dressing and animations still go by the client's code.
+- Live renamed models (Kael's frost giants are `FSG`, `GAM` in RoF2). If the RoF2 table has no row or the model
+  is missing, `ActorRenderer::choose_model` tries the live `racedata.txt` code for the spawn's gender, then 2
+  (both), 0 and 1. A race without a row keeps its number even if it must be drawn as a human.
 - A model no global, zone or EQG archive has is read from `<code>_chr.s3d` on first use (`ModelArchiveStore`), since
-  live's `GlobalLoad.txt` loads few of them.
+  live's `GlobalLoad.txt` loads few of them. That archive shares the global animation donors, equipment and
+  appearance settings. The active zone's own model still takes precedence over a remembered standalone model.
+  Standalone libraries share an immutable equipment mesh only when their own archive leaves its source names
+  unchanged. They release local equipment and dressed meshes at zone changes. An unused shared item expires
+  after the next idle zone. Actors without a matching attachment point skip loading the item.
 - With live and a classic folder, only these race codes have no model: HSN (race 216, RoF2's `ponightmare_chr`), MCR
   (race 656, `mcr_chr`) and race 72's PRE (live's boats are SHIP in `ship1`-`ship3_chr`). A server ships those
   archives.

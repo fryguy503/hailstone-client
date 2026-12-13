@@ -997,10 +997,10 @@ void SpellParticles::clear() {
     attached_.clear();
 }
 
-std::vector<game::LightSource> SpellParticles::lights(std::size_t max) const {
+std::vector<game::LightSource> SpellParticles::lights(std::size_t max, const glm::vec3& camera) const {
     return game::particle_lights(
-        particles_, [this](const std::string& t) { return renderer_ ? renderer_->texture_color(t) : glm::vec3(1.0f); },
-        max);
+        particles_, [this](const std::string& t) { return renderer_ ? renderer_->texture_color(t) : std::nullopt; },
+        max, camera);
 }
 
 } // namespace hailstone::app

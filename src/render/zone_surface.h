@@ -15,6 +15,7 @@ inline constexpr std::uint32_t kReflective = 256;        // modern: the sky refl
 inline constexpr std::uint32_t kPackedNormal = 131072;   // CBGG1/CBSG1: RG normal, B glow, A gloss
 inline constexpr std::uint32_t kGlow = 262144;           // slot 1's blue channel is self-illumination
 inline constexpr std::uint32_t kAdditiveGlow = 524288;   // AddAlpha surfaces, HDR in modern lighting
+inline constexpr std::uint32_t kMplCoverage = 4194304; // slot 4, separate from the native normal map
 
 // The surface bits of an opaque, Alpha or Chroma EQG material in the classic effect mode. `normal_map_loaded`: its
 // normal map got a texture slot. A packed CBGG1/CBSG1 map gives the normal, the glow and the highlight's gloss, so a
@@ -36,7 +37,7 @@ inline std::uint32_t eqg_surface_flags(const assets::EffectParams& e, bool norma
 // are, so AddAlpha surfaces get no HDR gain there. The shader cannot tell it apart, since every surface is unlit in
 // that view and AddAlpha surfaces always are.
 constexpr std::uint32_t view_surface_flags(std::uint32_t surface, bool full_bright) {
-    return full_bright ? surface & ~kAdditiveGlow : surface;
+    return full_bright ? surface & ~(kAdditiveGlow | kMplCoverage) : surface;
 }
 
 } // namespace hailstone::render::zone_surface

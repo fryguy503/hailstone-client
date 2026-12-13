@@ -67,7 +67,7 @@ TEST_CASE("character payload accounting includes animation keys and mesh buffers
     CHECK(mesh.retained_bytes() == empty_mesh + 4 * sizeof(SkinnedVertex) + 6 * sizeof(std::uint32_t));
 }
 
-TEST_CASE("character cache accounting deduplicates shared payloads and counts item copies") {
+TEST_CASE("character cache accounting deduplicates shared models, appearances and item geometry") {
     CharacterLibrary lib;
     auto shared = std::make_shared<SharedCharacterCache>();
     lib.set_shared_cache(shared);
@@ -81,8 +81,8 @@ TEST_CASE("character cache accounting deduplicates shared payloads and counts it
     shared->models["BBB"] = {model, {}, 1};
     shared->dresses[{model.get(), "a"}] = {mesh, {}, 1};
     shared->dresses[{model.get(), "b"}] = {mesh, {}, 1};
-    CharacterLibrary::ItemMesh item;
-    item.mesh.vertices.resize(17);
+    auto item = std::make_shared<CharacterLibrary::ItemMesh>();
+    item->mesh.vertices.resize(17);
     shared->items[1] = {item, {}, 1};
     shared->items[2] = {item, {}, 1};
     const auto stats = lib.cache_memory();
@@ -94,8 +94,8 @@ TEST_CASE("character cache accounting deduplicates shared payloads and counts it
     CHECK(stats.model_bytes == stats.model_animation_bytes + stats.model_geometry_bytes + stats.model_other_bytes);
     CHECK(stats.appearances == 1);
     CHECK(stats.appearance_bytes == mesh->retained_bytes());
-    CHECK(stats.items == 2);
-    CHECK(stats.item_bytes == 2 * (sizeof(CharacterLibrary::ItemMesh) - sizeof(CharacterMesh) + item.mesh.retained_bytes()));
+    CHECK(stats.items == 1);
+    CHECK(stats.item_bytes == sizeof(CharacterLibrary::ItemMesh) - sizeof(CharacterMesh) + item->mesh.retained_bytes());
 }
 
 TEST_CASE("model memory categories include skeletons, aliases and dynamic materials") {

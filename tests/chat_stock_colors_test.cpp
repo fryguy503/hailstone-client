@@ -1,5 +1,5 @@
-// The colours of the lines the client makes itself from stock RoF2 packets stay the original's: Hailstone's extended
-// colours 355..408 (game/chat_windows.h) are only ever a server's.
+// The client uses stock colours for lines it makes from RoF2 packets. Hailstone's extended colours 355..408
+// (game/chat_windows.h) are only ever a server's.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -239,7 +239,7 @@ TEST_CASE("Chat colours: environmental hits, considers, randoms and deaths keep 
     CHECK(con->rgb != 0);
 }
 
-TEST_CASE("Chat colours: spell landings, bard songs and interruptions keep the original's colours") {
+TEST_CASE("Chat colours: another bard's cast goes to Others while landings and interruptions keep their colours") {
     test::Rig rig;
     REQUIRE(rig.to_zone());
     rig.chat();
@@ -304,9 +304,10 @@ TEST_CASE("Chat colours: spell landings, bard songs and interruptions keep the o
         CHECK(line.color < 355);
     }
     CHECK(count(289) == 3); // every interruption, ours or another's: Spell Failures
-    // The bard's cast line and the eight landings: no colour of their own (the spell channel's)
     CHECK(std::count_if(lines.begin(), lines.end(), [](const auto& line) {
-              return line.color == 0 && (line.text.find("CAST") != std::string::npos ||
-                                         line.text.find("LANDED") != std::string::npos);
-          }) == 9);
+              return line.color == 288 && line.text.find("CAST OTHER") != std::string::npos;
+          }) == 1);
+    CHECK(std::count_if(lines.begin(), lines.end(), [](const auto& line) {
+              return line.color == 0 && line.text.find("LANDED") != std::string::npos;
+          }) == 8);
 }

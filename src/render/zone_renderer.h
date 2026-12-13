@@ -21,7 +21,9 @@
 #include "render/culling.h"
 #include "render/gpu.h"
 #include "render/horizon.h"
+#include "render/light_grid.h"
 #include "render/lod_bands.h"
+#include "render/point_shadows.h"
 #include "render/scene_lighting.h"
 #include "render/vk_context.h"
 
@@ -92,6 +94,8 @@ struct ZoneRenderOptions {
     // The current zone: where its land's worn terrain is cached (render::horizon_terrain; cache/terrain/<server>/
     // <zone>.bin, app::terrain_cache_path); empty: worn on every load, not kept.
     std::filesystem::path terrain_cache;
+    // Share large repeated static meshes with identical baked light. Off keeps the per-placement geometry.
+    bool instance_static_props = true;
 };
 
 // CRender::ReadIniRenderSettings @0x10098350 and CDisplay::InitWorld: true
@@ -181,6 +185,10 @@ public:
     // triangles as drawn (an instanced model's once for each placement) and the draws' chunks.
     struct PreparedCounts {
         std::size_t vertices = 0, indices = 0, instances = 0, triangles = 0, chunks = 0;
+        std::size_t textures = 0, pack_map_lookups = 0;
+        std::size_t absent = 0, undecodable = 0, out_of_slots = 0;
+        std::size_t water_draws = 0, blended_ground_draws = 0;
+        std::size_t data_textures = 0; // excluding slot zero (white)
     };
     static PreparedCounts prepared_counts(const Prepared& prepared);
     static bool prepared_blends_background(const Prepared& prepared);
@@ -194,6 +202,8 @@ public:
         std::size_t tree_kinds = 0;       // of how many of the zone's trees
     };
     static PreparedLand prepared_land(const Prepared& prepared);
+    // Opaque cover-map triangles before culling, counting every placement.
+    static std::size_t prepared_cover_triangles(const Prepared& prepared);
 
     ZoneRenderer(VkContext& vk, const assets::Zone& zone, const std::filesystem::path& shader_dir,
                  const ZoneRenderOptions& options = {});
@@ -214,19 +224,21 @@ public:
     // (render/cover_map.h): the opaque geometry only; with kWaterLayer, the water map: the water surfaces only. Only
     // the chunks in the layer's view, from the same set_lighting (the cascade's matrix, the maps' square).
     void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
+    // Before the shadow passes, with the same time as draw(). True when a cutout changes the sun's casters.
+    bool set_shadow_time(double time_seconds);
+    std::uint64_t shadow_texture_ms() const { return shadow_texture_ms_; }
     // The solid geometry within `radius` of `light`, found once for the light's six faces (point_reach: the chunks in
     // its sphere, in drawing order); then into face `face` of its shadow cube (render/point_shadows.h) those on the
     // face's side of it, between VkContext::begin_point_shadow and end_point_shadow; the plants at rest.
     struct PointReach {
-        glm::vec3 light{0.0f};
-        float radius = 0.0f;
-        struct Entry {
-            std::uint32_t chunk, faces;
-        };
-        std::vector<Entry> chunks; // chunk index and its projected face mask
+        std::vector<PointShadowChunk> chunks;
+        std::vector<PointShadowChunk> moving; // only for a cached lamp, drawn into the live copy instead
+        std::vector<ShadowCutout> cutouts; // the clocks a cached cube has to follow
     };
-    void point_reach(const glm::vec3& light, float radius, PointReach& out) const;
-    void draw_point_shadow(const FrameInfo& frame, const PointReach& reach, std::uint32_t face);
+    void point_reach(const glm::vec3& light, float radius, PointReach& out, bool cached = false) const;
+    static PointReach prepared_point_reach(const Prepared& p, const glm::vec3& light, float radius, bool cached);
+    void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
+                           std::span<const PointShadowChunk> chunks, std::uint32_t face);
     // Whether the zone has water surfaces (the water map is worth drawing).
     bool has_water() const { return !water_draws_.empty(); }
     // Conservative test for the water pass's opaque-scene colour dependency. Use the same camera as draw().
@@ -270,6 +282,10 @@ public:
     void set_scene_light(const game::SceneLight& light);
     // The modern mode's switch, daylight and dynamic lights (render/scene_lighting.h); classic: params.x 0.
     void set_lighting(const SceneLighting& lighting);
+    // Call before recording any world passes, including secondary buffers.
+    void share_light_grid(FrameInfo& frame);
+    // Between frames, after a change to the game's named environmental fires.
+    void refresh_light_grid(const assets::Zone& zone);
     // The smooth classic lighting (LightingMode::SmoothClassic, Hailstone's own): the classic region light per pixel
     // instead of per vertex (shaders/zone.frag; SceneLighting::ambient.w). No effect on the modern lighting.
     void set_classic_smooth(bool on) { scene_.lighting.ambient.w = on ? 1.0f : 0.0f; }
@@ -297,6 +313,7 @@ private:
         std::uint32_t index_count = 0;
         std::vector<std::uint32_t> frame_slots; // texture slots; more than one = animated
         std::uint32_t frame_delay_ms = 0;
+        bool animated_cutout = false;
         std::array<std::uint32_t, 4> extra_slots{}; // the effect's other textures (shader slots 1..4)
         std::uint32_t mode = 0;                    // zone.frag's effect
         std::uint32_t maps = 0; // a texture pack's normal map slot | roughness map slot << 16 (kClassic; 0 = none)
@@ -315,6 +332,8 @@ private:
         // The land's trees (render::horizon_trees, render/tree_impostor.h): an instanced model drawn as the land is,
         // with no shadows and shown by set_distant, but from the shared index buffer.
         bool land_trees = false;
+        bool static_prop = false; // instanced stock geometry, including the opaque cover-map casters
+        bool moving = false; // an instanced object's animated parts, with bounds spanning all its poses
         // The current zone's land splatted with rock and sand by its vertices' weights (uv2; zone.frag kLandSplat):
         // extra_slots[0] the rock's texture, [1] the sand's.
         bool land_splat = false;
@@ -327,16 +346,21 @@ private:
         // A replacement model's level of detail (render/lod_bands.h): its chunks show only within its band
         // (lod_shows).
         LodBand lod;
-        // An instanced replacement model's number + 1 (0: the zone's own geometry): its chunks are its placements,
-        // each all of the draw's indices with an instance of its own (Chunk::instance).
+        // An instanced model's number + 1 (0: expanded geometry). A chunk uses all the draw's indices and
+        // a consecutive range of placements starting at Chunk::instance.
         std::uint32_t instanced = 0;
     };
 
-    // Whether every shadow pass but the water map draws `d` without its texture: solid (opaque, not alpha-tested), not
-    // a flame. These go into solid_.
-    // (A level of detail is drawn on its own, so that its shadow changes level with it.)
+    // Classic water can have an opaque source material. Like the depth prepass, shadow casters exclude it.
+    static bool casts_shadow(const Draw& d) {
+        return in_depth_prepass(d) && !d.flame && !d.distant && !d.land_trees;
+    }
+    // These draws go into solid_. A level of detail is drawn on its own so its shadow changes level with it.
     static bool casts_untextured(const Draw& d) {
-        return d.pass == Pass::Opaque && !d.flame && !d.distant && !(d.alpha_ref > 0.0f) && !d.lod.banded() && d.instanced == 0;
+        return casts_shadow(d) && !(d.alpha_ref > 0.0f) && !d.lod.banded() && d.instanced == 0;
+    }
+    static bool casts_instanced_cover(const Draw& d) {
+        return d.static_prop && casts_shadow(d) && !(d.alpha_ref > 0.0f);
     }
     float lod_scale_ = 1.0f; // set_lod_scale
     // The camera's position the levels of detail are chosen by: the last begin_draw's (the shadow passes, drawn
@@ -348,6 +372,7 @@ private:
     // The modern lighting (set_lighting), not the classic.
     bool modern_lighting() const;
     static bool blends_background(const Draw& draw);
+    static bool blended_ground(const Draw& draw);
 
     void upload(Prepared& prepared);
     void create_descriptors();
@@ -356,7 +381,9 @@ private:
     void create_shadow_pipeline(const std::filesystem::path& shader_dir);
     void create_shadow_pipeline(const std::filesystem::path& shader_dir, bool point);
     void create_underwater_pipeline(const std::filesystem::path& shader_dir);
+    static void prepare_light_grid(Prepared& prep, const assets::Zone& zone, bool shadow_keys);
     void upload_scene(std::uint32_t frame_slot);
+    void update_light_grid(std::uint32_t frame_slot);
     // What draw and draw_depth share: the geometry and the sets bound, the frame's scene uploaded. Returns the time
     // in milliseconds.
     std::uint64_t begin_draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
@@ -386,8 +413,9 @@ private:
     std::uint64_t wind_frame_ = 0;
     std::array<Buffer, VkContext::kFramesInFlight> scene_buffers_{};
     std::array<void*, VkContext::kFramesInFlight> scene_mapped_{};
-    VkDescriptorSetLayout scene_layout_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> scene_sets_{};
+    std::uint64_t shadow_texture_ms_ = 0;
+    std::vector<ShadowCutout> shadow_cutouts_;
     std::vector<Draw> draws_;
     std::vector<const Draw*> water_draws_; // draws_ is fixed once the zone's geometry has been uploaded
     std::vector<const Draw*> draw_order_; // draw()'s order of draws, reused from call to call
@@ -403,7 +431,10 @@ private:
         glm::vec3 box_min{0.0f}, box_max{0.0f};
         bool sways = false; // some of its vertices sway in the wind
         std::uint32_t instance = 0; // in the instance buffer (0: the identity, the zone's own geometry)
+        std::uint32_t instance_count = 1; // neighbouring identical static props may share a culling box
     };
+    static void collect_point_reach(const Draw& solid, std::span<const Draw> draws, std::span<const Chunk> chunks,
+                                    const glm::vec3& light, float radius, PointReach& out, bool cached);
     // Whether chunk `c` continues the run drawn from `first` (`count` indices) as instances `instance` on (`instances`
     // of them): the zone's own geometry end to end in the index buffer, or an instanced model's next placement. Grows
     // the run.
@@ -414,7 +445,7 @@ private:
             return true;
         }
         if (c.instance != 0 && c.instance == instance + instances && c.first_index == first && c.index_count == count) {
-            ++instances;
+            instances += c.instance_count;
             return true;
         }
         return false;
@@ -446,6 +477,8 @@ private:
     // The zone's lights for the modern lighting's per-pixel pass (render/light_grid.h): the lights with the grid's
     // header, the cells, the cells' light numbers (zone.frag's set 1, bindings 1 to 3).
     std::array<Buffer, 3> light_grid_buffers_{};
+    ParticleLampGrid particle_lamps_;
+    std::array<bool, VkContext::kFramesInFlight> light_grid_dirty_{};
     Buffer vertex_buffer_;
     Buffer instance_buffer_; // GpuInstance: the identity, then the instanced models' placements
     // The animated objects' moving nodes (assets/object_animation.h). Motion k (>= 1) is node motions_[k - 1].node of

@@ -27,6 +27,7 @@
 #include "game/mechanics/collision_movement.h"
 #include "game_files.h"
 #include "net/game_connection.h"
+#include "render/zone_renderer.h"
 #include "wld_fixtures.h"
 
 using namespace hailstone;
@@ -230,6 +231,50 @@ TEST_CASE("Object animation: a triangle moves with the first of its corners that
     CHECK(assets::moving_triangle_node(nodes, 0, 2, 1) == 3);
     CHECK(assets::moving_triangle_node(nodes, 1, 2, 0) == 2);
     CHECK(assets::moving_triangle_node(nodes, 7, 8, 9) == assets::kStillVertex); // past the list: still
+}
+
+TEST_CASE("Animated objects: point shadows draw the turning slab once and keep the floor cached") {
+    using render::ZoneRenderer;
+    auto zone = slab_zone();
+    zone.terrain.front().materials.front().frames = {"floor.bmp"};
+    zone.objects.at("SLAB_ACTORDEF").materials.front().frames = {"slab.bmp"};
+    const auto p = ZoneRenderer::prepare(zone, {}, 8);
+    REQUIRE(p);
+    // This light intersects the slab after its quarter turn, clear of its starting pose.
+    const glm::vec3 lamp{0, 10.5f, 2};
+    constexpr float radius = 8.0f;
+    const auto fixed = ZoneRenderer::prepared_point_reach(*p, lamp, radius, true);
+    REQUIRE_FALSE(fixed.chunks.empty());
+    REQUIRE(fixed.moving.size() == 1);
+    CHECK(fixed.moving.front().faces != 0);
+    for (const auto& c : fixed.chunks) CHECK(c.chunk != fixed.moving.front().chunk);
+    const auto dynamic = ZoneRenderer::prepared_point_reach(*p, lamp, radius, false);
+    CHECK(dynamic.moving.empty());
+    CHECK(dynamic.chunks.size() == fixed.chunks.size() + 1);
+    std::size_t matches = 0;
+    for (const auto& c : dynamic.chunks)
+        if (c.chunk == fixed.moving.front().chunk && c.faces == fixed.moving.front().faces) ++matches;
+    CHECK(matches == 1);
+    CHECK(ZoneRenderer::prepared_point_reach(*p, {40, 0, 2}, radius, true).moving.empty());
+
+    render::PointShadows shadows(1);
+    std::vector<assets::PointLight> lights{{lamp, glm::vec3(1.0f), radius}};
+    REQUIRE(shadows.update(lights, lamp, 0.016f).size() == 1);
+    shadows.mark_built(0, 0, fixed.cutouts, fixed.moving);
+    shadows.set_live(0, false); // no actors or doors
+    CHECK(shadows.cube_of(0) == 1);
+    CHECK(shadows.update(lights, lamp, 0.016f).empty());
+    CHECK_FALSE(shadows.cutout_refresh(100, 0));
+    CHECK(shadows.slots()[0].moving.size() == 1);
+    lights[0].position.x += 40;
+    shadows.refresh_lamps(lights, 0);
+    CHECK(shadows.slots()[0].moving.empty());
+    CHECK(shadows.cube_of(0) == 0);
+    shadows.mark_built(0, 0, fixed.cutouts, fixed.moving);
+    shadows.set_live(0, false);
+    shadows.reset();
+    CHECK(shadows.slots()[0].moving.empty());
+    CHECK(shadows.cube_of(0) == 0);
 }
 
 TEST_CASE("Animated objects: the moving parts block where the animation has them, not in the static mesh") {

@@ -190,6 +190,12 @@ WorkerPool::Task::~Task() {
     }
 }
 
+bool WorkerPool::Task::ready() const {
+    if (!state_) return true;
+    std::lock_guard lock(state_->mutex);
+    return state_->done;
+}
+
 void WorkerPool::Task::wait() {
     if (!state_) return;
     auto state = std::move(state_);

@@ -1188,7 +1188,8 @@ int main(int argc, char** argv) {
             if (opts.stand && opts.position) {
                 // As a player stands there: eye height over the floor (the comparison surveys).
                 const auto collision = game::CollisionMesh::build(*zone);
-                if (auto floor = collision.floor_below(camera.position, 0.0f)) camera.position.z = *floor + 6.0f;
+                // A ceiling's underside can be the highest collision plane below the survey point.
+                if (auto floor = collision.ground_below(camera.position)) camera.position.z = *floor + 6.0f;
                 else log::warn("--stand: no floor under ({:.0f} {:.0f})", camera.position.x, camera.position.y);
             }
         }
@@ -1591,15 +1592,17 @@ int main(int argc, char** argv) {
                 zone_renderer->set_scene_light(scene_light);
                 // The zone objects that play their own animation, on the viewer's clock (from its start).
                 zone_renderer->set_animation_time(static_cast<std::uint64_t>(std::max(t, 0.0) * 1000.0));
+                if (zone_renderer->set_shadow_time(t)) shadow_cache.invalidate();
                 if (opts.modern) {
                     std::uint8_t tt = viewer_fog.time_type;
                     // --spell-effect: its glow lights the zone (game::particle_lights).
                     std::vector<game::LightSource> glows;
                     if (fx_particles && fx_renderer)
                         glows = game::particle_lights(
-                            *fx_particles, [&](const std::string& texture) { return fx_renderer->texture_color(texture); }, 8);
+                            *fx_particles, [&](const std::string& texture) { return fx_renderer->texture_color(texture); },
+                            8, camera.position);
                     if (bolts)
-                        for (const auto& l : app::projectile_lights(*bolts, t, 6)) glows.push_back(l);
+                        for (const auto& l : app::projectile_lights(*bolts, t, 6, camera.position)) glows.push_back(l);
                     auto lights = game::select_lights(zone->lights, glows, camera.position, render::kLampLightDistance,
                                                       render::kMaxSceneLights);
                     render::Daylight sky = render::daylight(sky_hour, tt == 1 || tt == 2 || tt == 5, moon_phase, blood_moon);
@@ -1662,6 +1665,7 @@ int main(int argc, char** argv) {
                         point_builds = render::plan_point_shadows(point_shadows, vk, zone->lights, camera.position, dt,
                                                                   nullptr, lighting);
                     zone_renderer->set_lighting(lighting);
+                    zone_renderer->share_light_grid(*f);
                     frame_lighting = lighting;
                     vk.gpu_mark(*f, "frame start, uploads");
                     if (vk.point_shadow_slots() > 0)

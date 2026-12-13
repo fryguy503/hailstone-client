@@ -569,7 +569,7 @@ EQEmu server, `playprobe --bank any [--bank-keep 1]`, South Qeynos. 24 bank slot
 
 Spell data: the client reads `spells_us.txt` (237 '^'-separated columns, `game::SpellTable`). The server's table decides; the client uses its copy only to gate casts and to label (names and messages).
 
-The online client never finishes a cast itself: it gates the cast, starts its cast bar, locks the gem and the global recovery for 10 s, sends `OP_CastSpell` and waits. The server decides everything else and ends **every** cast with `OP_ManaChange`.
+The online client never finishes a cast itself: it gates the cast, starts its cast bar, locks the gem and the global recovery for 10 s, sends `OP_CastSpell` and waits. The server decides everything else and ends **every** cast with `OP_ManaChange`. EQEmu does not always: it answers nothing when the gem holds another spell on the server (`Handle_OP_CastSpell`), and nothing for an `InterruptSpell` without a spell while it is not casting (`/stopcast` included). Hailstone then lets the cast go after its cast time and recovery (option `cast_reply_timeout`, [mechanics.md](../mechanics.md) "Gem readiness and bard songs").
 
 | Packet | Dir | Opcode | Layout |
 |---|---|---|---|

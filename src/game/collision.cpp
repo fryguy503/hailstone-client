@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 
+#include "assets/ground_refine.h"
 #include "assets/zone.h"
 #include "game/animated_objects.h"
 #include "game/mechanics/fpu.h"
@@ -112,8 +113,10 @@ CollisionMesh CollisionMesh::build_scene(const assets::Zone& zone, bool visual) 
     auto add_mesh = [&](const assets::Mesh& mesh, const glm::mat4& transform, bool terrain, bool ladder,
                         const std::vector<std::uint16_t>* moving = nullptr) {
         std::vector<glm::vec3> world(mesh.vertices.size());
-        for (std::size_t i = 0; i < mesh.vertices.size(); ++i)
+        for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
             world[i] = glm::vec3(transform * glm::vec4(mesh.vertices[i].position, 1.0f));
+            if (visual) world[i].z = assets::drawn_height(mesh, world[i].z);
+        }
         for (const auto& part : mesh.parts) {
             std::uint8_t flags = part.solid ? 0 : kTrianglePassable;
             if (!terrain) flags |= kTriangleObject;
@@ -138,9 +141,10 @@ CollisionMesh CollisionMesh::build_scene(const assets::Zone& zone, bool visual) 
                 triangle.visual_two_sided = part.material < mesh.materials.size() && mesh.materials[part.material].two_sided;
                 if (visual && !visual_surface(triangle)) continue;
                 m.triangles_.push_back(triangle);
-                m.light_.push_back(terrain ? vertex_alpha_light(mesh.vertices[ia].color, mesh.vertices[ib].color,
-                                                                mesh.vertices[ic].color)
-                                           : std::numeric_limits<float>::quiet_NaN());
+                if (!visual)
+                    m.light_.push_back(terrain ? vertex_alpha_light(mesh.vertices[ia].color, mesh.vertices[ib].color,
+                                                                    mesh.vertices[ic].color)
+                                               : std::numeric_limits<float>::quiet_NaN());
                 if (terrain) {
                     for (auto k : {ia, ib, ic}) {
                         if (!m.bounds_) m.bounds_.emplace(world[k], world[k]);
@@ -188,7 +192,7 @@ CollisionMesh CollisionMesh::build_scene(const assets::Zone& zone, bool visual) 
             m.light_.push_back(std::numeric_limits<float>::quiet_NaN());
         }
     }
-    m.index();
+    m.index(visual);
     return m;
 }
 
@@ -206,7 +210,7 @@ CollisionMesh CollisionMesh::from_triangles(std::vector<CollisionTriangle> trian
     return m;
 }
 
-void CollisionMesh::index() {
+void CollisionMesh::index(bool visual_only) {
     for (std::uint32_t t = 0; t < triangles_.size(); ++t) {
         const auto& tri = triangles_[t];
         glm::vec3 lo = glm::min(glm::min(tri.v0, tri.v1), tri.v2);
@@ -227,7 +231,9 @@ void CollisionMesh::index() {
         const auto cx = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(bits >> 32));
         const auto cy = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(bits));
         for (const bool visual : {false, true}) {
-            if (!visual && candidates.size() <= 128) continue;
+            // Only the movement mesh needs a second set of bins for ground probes. Other queries still
+            // have the coarse cells as a fallback, including ground_below on the effects mesh.
+            if (!visual && (visual_only || candidates.size() <= 128)) continue;
             std::array<std::vector<std::uint32_t>, kGroundDivisions * kGroundDivisions> bins;
             for (const std::uint32_t t : candidates) {
                 const auto& tri = triangles_[t];

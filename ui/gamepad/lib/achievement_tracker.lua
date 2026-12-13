@@ -5,6 +5,7 @@ local PINS = "achievements.tracked"
 local EMPTY = {}
 local saved, ids, pinned = nil, {}, {}
 local revision, rows = nil, EMPTY
+local expanded = {}
 
 local function readPins()
   local value = ui.GetSetting(PINS) or ""
@@ -16,6 +17,9 @@ local function readPins()
     if id and id <= 4294967295 and not pinned[id] then
       ids[#ids + 1], pinned[id] = id, true
     end
+  end
+  for id in pairs(expanded) do
+    if not pinned[id] then expanded[id] = nil end
   end
 end
 
@@ -56,11 +60,26 @@ function A.takeFocus(state)
     entry.definition_index == state.selected_index and state.detail_source == "own"
 end
 
+-- Expansion belongs to the current tracker session, independently of folding a title or opening details.
+function A.reset()
+  if saved then saved, revision, rows, expanded = nil, nil, EMPTY, {} end
+end
+
+function A.toggle(entry)
+  expanded[entry.id] = not entry.expanded or nil
+  revision = nil
+  ui.Invalidate()
+end
+
 function A.rows()
-  if not A.visible() then return EMPTY end
+  if not A.visible() then
+    -- The browser can unpin an expanded achievement while the HUD is hidden.
+    if next(expanded) then readPins() end
+    return EMPTY
+  end
   readPins()
   if #ids == 0 then return EMPTY end
-  local nextRevision, current = API.achievements.Tracked(ids, revision)
+  local nextRevision, current = API.achievements.Tracked(ids, revision, next(expanded) and expanded or nil)
   if not nextRevision then return EMPTY end
   if not current then return rows end
   revision, rows = nextRevision, current
@@ -74,7 +93,9 @@ function A.rows()
       table.remove(rows, i)
     else
       entry.tracker_count = entry.total > 0 and (entry.done .. "/" .. entry.total) or ""
-      entry.all_objectives = "All objectives (" .. entry.objective_total .. ")"
+      entry.expanded = expanded[entry.id] == true
+      entry.toggle_label = entry.expanded and "Show fewer" or
+        (entry.objective_total > #entry.objectives and ("Show all (" .. entry.objective_total .. ")") or nil)
       entry.collapse_key = "achievements.collapsed." .. entry.id
     end
   end

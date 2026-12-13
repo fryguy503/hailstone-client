@@ -1382,6 +1382,8 @@ void GameConnection::handle_world(const AppPacket& p) {
         pstatus_.stand_state = 100;
         spells_.casting = {};
         spells_.pending = 0;
+        cast_reply_.reset();
+        late_cast_reply_.reset();
         item_verifications_.clear();
         item_preview_ = {}; // CObjectPreviewWnd::OnPreZone: hidden, its preview actor gone
         poison_started_ms_ = 0; // CEverQuest_ResetClientStateForZone

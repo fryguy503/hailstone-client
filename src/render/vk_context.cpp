@@ -513,6 +513,8 @@ void VkContext::destroy() {
         destroy_shadow_map();
         destroy_point_shadow_map();
         if (shadow_pool_) vkDestroyDescriptorPool(device_, shadow_pool_, nullptr);
+        if (zone_scene_layout_) vkDestroyDescriptorSetLayout(device_, zone_scene_layout_, nullptr);
+        if (empty_grid_buffer_) vmaDestroyBuffer(allocator_, empty_grid_buffer_, empty_grid_alloc_);
         if (shadow_set_layout_) vkDestroyDescriptorSetLayout(device_, shadow_set_layout_, nullptr);
         if (shadow_sampler_) vkDestroySampler(device_, shadow_sampler_, nullptr);
         if (water_sampler_) vkDestroySampler(device_, water_sampler_, nullptr);
@@ -3801,10 +3803,21 @@ void VkContext::create_shadow_resources() {
     li.bindingCount = 6;
     li.pBindings = b;
     check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &shadow_set_layout_), shadow_set_layout_, "vkCreateDescriptorSetLayout (shadow)");
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
+    // Terrain's set 1 doubles as set 2 for actors and objects. They read only bindings 1..3.
+    VkDescriptorSetLayoutBinding zone[5]{};
+    zone[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    for (std::uint32_t i = 1; i < 4; ++i)
+        zone[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    zone[4] = {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}; // animated instances
+    li.bindingCount = 5;
+    li.pBindings = zone;
+    check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &zone_scene_layout_), zone_scene_layout_,
+                  "vkCreateDescriptorSetLayout (zone scene)");
+    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5},
+                                     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = 1;
-    pi.poolSizeCount = 2;
+    pi.maxSets = 2;
+    pi.poolSizeCount = 3;
     pi.pPoolSizes = sizes;
     check_created(vkCreateDescriptorPool(device_, &pi, nullptr, &shadow_pool_), shadow_pool_, "vkCreateDescriptorPool (shadow)");
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -3828,7 +3841,36 @@ void VkContext::create_shadow_resources() {
     tw.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     tw.pBufferInfo = &tinfo;
     vkUpdateDescriptorSets(device_, 1, &tw, 0, nullptr);
+    // Without a zone, a zero-width header selects the existing list path.
+    ai.pSetLayouts = &zone_scene_layout_;
+    vk_check(vkAllocateDescriptorSets(device_, &ai, &empty_grid_), "vkAllocateDescriptorSets (empty lamp grid)");
+    tbi.size = 32; // grid and dimensions in light_grid.glsl
+    tbi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    check_created(vmaCreateBuffer(allocator_, &tbi, &tai, &empty_grid_buffer_, &empty_grid_alloc_, nullptr),
+                  empty_grid_buffer_, "vmaCreateBuffer (empty lamp grid)");
+    VkDescriptorBufferInfo grid_info{empty_grid_buffer_, 0, VK_WHOLE_SIZE};
+    tw.dstSet = empty_grid_;
+    tw.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    tw.pBufferInfo = &grid_info;
+    for (std::uint32_t i = 1; i <= 3; ++i) {
+        tw.dstBinding = i;
+        vkUpdateDescriptorSets(device_, 1, &tw, 0, nullptr);
+    }
     immediate_submit([&](VkCommandBuffer cmd) {
+        vkCmdFillBuffer(cmd, empty_grid_buffer_, 0, VK_WHOLE_SIZE, 0);
+        // A fill runs in the clear stage. Publish the header before any fragment tests its width.
+        VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = empty_grid_buffer_;
+        barrier.size = VK_WHOLE_SIZE;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.bufferMemoryBarrierCount = 1;
+        dep.pBufferMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd, &dep);
         const TemporalBlock block;
         vkCmdUpdateBuffer(cmd, temporal_buffer_, 0, sizeof(block), &block);
     });

@@ -97,8 +97,8 @@ TEST_CASE("held items' glows: started on the actor's hand, placed each frame, hi
     g_made = 0;
 
     assets::CharacterMesh mesh;
-    mesh.glows.push_back({1, glm::translate(glm::mat4(1.0f), glm::vec3(1, 0, 0)), "glow.m2", 1.0f});
-    mesh.glows.push_back({1, glm::mat4(1.0f), "missing.m2", 1.0f}); // gives no effect: never asked again
+    mesh.glows.push_back({1, glm::translate(glm::mat4(1.0f), glm::vec3(1, 0, 0)), 0, "glow.m2", 1.0f});
+    mesh.glows.push_back({1, glm::mat4(1.0f), 0, "missing.m2", 1.0f}); // gives no effect: never asked again
     assets::CharacterMesh bare;
     std::vector<app::ActorEmitters::Actor> actors{{5, &mesh}, {6, &bare}};
     app::ActorEmitters::BoneWorld bones = [](std::uint32_t id, int bone, glm::mat4& w) {
@@ -149,11 +149,45 @@ TEST_CASE("held items' glows: started on the actor's hand, placed each frame, hi
 
     // An item's own model's parts are asked for as such.
     assets::CharacterMesh own_parts;
-    own_parts.glows.push_back({1, glm::mat4(1.0f), "glow.m2", 1.0f, true});
+    own_parts.glows.push_back({1, glm::mat4(1.0f), 0, "glow.m2", 1.0f, true});
     actors[0].mesh = &own_parts;
     glows.update(0.1f, actors, bones);
     CHECK(g_made == 3);
     CHECK(g_own);
+
+    // Only the hand stays lit in first person, even on a mesh with a separate body glow.
+    assets::CharacterMesh both;
+    both.glows.push_back(own_parts.glows.front());
+    both.glows.push_back(own_parts.glows.front());
+    both.glows.back().held_item = 41;
+    actors[0].mesh = &both;
+    glows.update(0.1f, actors, bones);
+    CHECK(glows.simulation().emitters().size() == 2);
+    const int made = g_made;
+    actors[0].hands_only = true;
+    glows.update(0.1f, actors, bones);
+    CHECK(glows.simulation().emitters().size() == 1);
+    CHECK(g_made == made);
+    actors[0].hands_only = false;
+    glows.update(0.1f, actors, bones);
+    CHECK(glows.simulation().emitters().size() == 2);
+    ++actors[0].incarnation;
+    glows.update(0.1f, actors, bones);
+    CHECK(g_made == made + 2);
+    // A redress moves the hand entry without changing the effect run or giving its key back to the pool.
+    auto hand = both;
+    hand.glows.erase(hand.glows.begin());
+    actors[0].mesh = &hand;
+    glows.update(0.1f, actors, bones);
+    CHECK(g_made == made + 2);
+    CHECK(glows.simulation().emitters().size() == 1);
+    auto swapped = hand;
+    swapped.glows[0].held_item = 42;
+    actors[0].mesh = &swapped;
+    glows.update(0.1f, actors, bones);
+    CHECK(g_made == made + 3);
+    CHECK(glows.simulation().emitters().size() == 1);
+    actors[0].mesh = &own_parts;
 
     // Gone: stopped.
     glows.update(0.1f, std::span<const app::ActorEmitters::Actor>{}, bones);

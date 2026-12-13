@@ -27,6 +27,7 @@
 #include "core/latest_jobs.h"
 #include "game/spawn_animation.h"
 #include "game/world_state.h"
+#include "render/actor_dress_queue.h"
 #include "render/actor_layers.h"
 #include "render/actor_surface.h"
 #include "render/bone_history.h"
@@ -100,10 +101,13 @@ public:
         std::size_t resolved = 0, synchronous = 0, pending = 0;
         double worker_ms = 0.0, synchronous_ms = 0.0;
     };
+    static core::JobPriority priority(const game::WorldState& world, std::uint32_t id, bool hidden,
+                                      float distance, float clip);
     // nullopt means not ready. A completed lookup (even a missing model) always has a Choice.
     std::optional<Choice> lookup(const std::shared_ptr<const assets::CharacterLibrary>& library,
                                  const std::shared_ptr<const game::HeightTables>& tables,
-                                 std::uint16_t race, std::uint8_t gender, bool defer);
+                                 std::uint16_t race, std::uint8_t gender, bool defer,
+                                 core::JobPriority urgency = core::JobPriority::Normal);
     void poll();
     Stats stats() const;
     void stop();
@@ -129,8 +133,7 @@ struct ActorRenderStats {
     std::size_t models = 0;   // meshes (models and appearances) uploaded so far
     std::size_t dressed = 0;  // appearances applied this frame
     std::size_t undressed = 0; // in-range spawns still waiting for their model or appearance
-    double dress_ms = 0.0;    // main-thread time applying them (their meshes and textures put up for the GPU), and
-                              // making the default meshes of new models
+    double dress_ms = 0.0;    // main-thread time installing distinct appearances for the GPU
     double upload_ms = 0.0;   // the frame's one upload submission of new meshes and textures (its fence wait)
     std::size_t textures = 0;
     std::size_t missing_textures = 0; // textures that failed to load (drawn untextured)
@@ -167,9 +170,9 @@ public:
     ActorRenderer(const ActorRenderer&) = delete;
     ActorRenderer& operator=(const ActorRenderer&) = delete;
 
-    // The actor BuildActorForSpawn makes for a spawn's race and gender. A race without a row uses HUM / HUF
-    // (NpcManager_GetModelCode); a row whose actor is not loaded gets HUM / HUF too (`human_fallback`: the
-    // spawn becomes a Human, WorldState::make_actors). `model` is null when the actor exists but its build failed
+    // The actor BuildActorForSpawn makes for a spawn's race and gender. Live racedata may supply a missing
+    // model or race. Otherwise both a race without a row and a missing actor use HUM / HUF (human_fallback).
+    // Only the latter can change race in WorldState::make_actors. `model` is null if the actor's build failed
     // (a static actor without a mesh), or when not even HUM / HUF is loaded (draw a box instead). A skeletal actor
     // with no mesh of its own (race 127's IVM) is a model with empty geometry: its held items still dress onto its
     // bones, and a bare one draws nothing.
@@ -178,7 +181,10 @@ public:
     ModelChoice choose_model(const game::Spawn& spawn) { return *lookup_model(spawn, false); }
     // Ordinary world updates, draws and picking retry on a later frame while the model is built.
     void poll_models(const std::shared_ptr<const game::HeightTables>& tables);
-    std::optional<ModelChoice> request_model(const game::Spawn& spawn) { return lookup_model(spawn, true); }
+    std::optional<ModelChoice> request_model(const game::Spawn& spawn,
+                                             core::JobPriority urgency = core::JobPriority::Normal) {
+        return lookup_model(spawn, true, urgency);
+    }
     std::shared_ptr<const assets::CharacterModel> ready_model(const game::Spawn& spawn) {
         auto choice = request_model(spawn);
         return choice ? choice->model : nullptr;
@@ -311,7 +317,7 @@ public:
     };
     bool spawn_pose(std::uint32_t id, SpawnPose& out) const;
     // The radius about the model origin, at the model's scale, used for the frustum, the shadows' reach and the
-    // picking pre-selection: the model's own, or for a body-less skeleton (race 127's IVM) its dressed items' reach
+    // picking pre-selection: the model's own or its dressed items' reach
     // (CharacterMesh::held_reach) when that is farther.
     static float bound_radius(const assets::CharacterModel& model, const assets::CharacterMesh* mesh);
     // An actor's bound_radius at the scale it is drawn at (a rider's is its mount's seat bone's), as prepare and
@@ -343,6 +349,15 @@ public:
     // A bone's world matrix as last drawn. The skeleton is posed once per spawn per frame and kept (bone_cache_):
     // an actor's effects, its nameplate and spells on it each ask for bones of the same pose. Main thread only.
     bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
+    // First person keeps a local hand pose for attached effects only. It never joins drawing, shadows or picking.
+    static bool keep_hand_pose(const game::WorldState& world, const game::Spawn& spawn, std::uint32_t hide_id,
+                               bool first_person, bool otherwise_hidden);
+    // While a replacement is dressing, keep only effects whose items are still in the same hand.
+    static assets::CharacterMesh pending_hand_effects(const assets::CharacterMesh& old, const game::Appearance& look);
+    const ActorDraw* hand_pose(std::uint32_t id) const {
+        return id == player_id_ && hand_pose_ ? &*hand_pose_ : nullptr;
+    }
+    bool effect_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     // The actor's own world matrix as last drawn (its place, turn and scale; the actor's vtable +0x2c4 matrix that
     // spell emitters on it take their axes from); false when it was not drawn.
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
@@ -427,7 +442,15 @@ public:
                                   glm::mat4& world);
     // One instance of prepare's to pose: actors[actor] with `mesh`, into its slice [first, first + count) of the
     // frame's bones.
-    enum class PosePriority { Focus, Visible, Shadow };
+    enum class PosePriority { Focus, Visible, Equipment, Shadow };
+    // Equipment vertices in the input space of each bone they follow. Built once per GPU mesh.
+    struct EquipmentBox {
+        std::uint16_t bone;
+        glm::vec3 lo, hi;
+    };
+    static std::vector<EquipmentBox> equipment_boxes(const assets::CharacterMesh& mesh);
+    static float posed_radius(std::span<const EquipmentBox> boxes, std::span<const glm::mat4> bones,
+                              glm::vec3 center, float body, float broad);
     struct PoseJob {
         std::size_t actor = 0;
         const assets::CharacterMesh* mesh = nullptr;
@@ -502,6 +525,7 @@ private:
     struct GpuModel {
         Buffer vertices;
         Buffer indices;
+        std::vector<EquipmentBox> equipment;
         std::vector<Part> parts;
         std::array<std::size_t, 4> pass_offsets{}; // sorted part boundaries, including the final end
         bool used = false; // drawn since the renderer was made (release_kept keeps only these)
@@ -518,9 +542,11 @@ private:
     };
     struct SpawnState {
         std::shared_ptr<const assets::CharacterModel> model;
+        std::uint64_t incarnation = 0;
         std::shared_ptr<const assets::CharacterMesh> mesh; // current appearance, or null
         game::Appearance appearance;
         bool dressed = false;
+        FirstAppearance initial{};
         game::SpawnAnimState anim; // the original's animation choice state
         const assets::AnimationClip* motion_clip = nullptr; // the movement clip last asked
         ActorLayers layers; // the two bone groups and the action playing (OP_Animation)
@@ -549,6 +575,7 @@ private:
         TextureUse use = TextureUse::Color;
         std::optional<assets::TextureMap> map;
         bool environment = false; // a DDS cube converted to an octahedral 2D texture
+        std::shared_ptr<const std::string> item_archive{};
         std::string key() const; // texture_slots_'s
     };
     // A texture read for the GPU: the image as it goes up as `use` (a colour texture's mips built already), or
@@ -571,6 +598,7 @@ private:
             std::optional<TextureRef> native_normal, auxiliary_surface, coverage, secondary;
         };
         std::vector<std::byte> vertices;
+        std::vector<EquipmentBox> equipment;
         std::vector<PartPlan> parts;
         std::unordered_map<std::string, ReadTexture> textures;
     };
@@ -590,21 +618,25 @@ private:
         std::optional<MeshPlan> plan;
         ClaimHold held;    // the textures this job claimed: given back if it is dropped before they are installed
         int deferred = 0;  // frames it waited for a texture another job is reading
+        bool applied = false; // the first subscriber already paid for this install
+        std::optional<std::uint64_t> deferred_frame; // a crowd waiting for a texture counts once per frame
     };
     // The worker's job: touches nothing of the renderer's but `claims`, and the library through its locked calls.
     static Dressing dress_off_thread(const assets::CharacterLibrary& library,
                                      std::shared_ptr<const assets::CharacterModel> model,
-                                     const game::Appearance& appearance, std::shared_ptr<TextureClaims> claims);
+                                     const game::Appearance& appearance, std::shared_ptr<TextureClaims> claims,
+                                     std::shared_ptr<const assets::CharacterMesh> cached);
     // A texture the plan needs that has no slot, is not in the plan and is pending with another job (TextureClaims):
     // installing now would decode it here, on the main thread.
     bool waits_for_claimed(const MeshPlan& plan) const;
     // Asks the worker (started on first use) for a spawn's appearance; supersedes the spawn's request before.
     void request_dress(std::uint32_t id, const std::shared_ptr<const assets::CharacterModel>& model,
-                       const game::Appearance& appearance);
+                       const game::Appearance& appearance, core::JobPriority priority,
+                       std::shared_ptr<const assets::CharacterMesh> cached);
     // Stops the worker (waiting for the appearance it is building) and forgets what it finished.
     void stop_dresser();
     std::shared_ptr<TextureClaims> claims_;
-    std::unordered_map<std::uint32_t, Dressing> ready_; // done, waiting for a frame's budget
+    ActorDressQueue<Dressing>::Ready ready_; // done, waiting for a frame's budget
     // The appearances applied so far by model and look: a spawn asking for one again (coming back past the actor
     // clip, a crowd in the same uniform) takes it at once. Holds the model, its key's object.
     struct Looks {
@@ -624,7 +656,7 @@ private:
     const std::shared_ptr<const assets::CharacterMesh>* applied_look(const assets::CharacterModel& model,
                                                                      const game::Appearance& a) const;
     // Stopped (stop_dresser) first thing in the destructor and release_kept. Its jobs hold their own references.
-    std::unique_ptr<core::LatestJobs<std::uint32_t, Dressing>> dresser_;
+    std::unique_ptr<ActorDressQueue<Dressing>> dresser_;
     // The mesh on the GPU; a new one's buffers and textures join `upload`, which the caller submits before the
     // frame's commands use them.
     const GpuModel* gpu_model(const assets::CharacterMesh& mesh, UploadBatch& upload);
@@ -653,6 +685,7 @@ private:
         glm::vec3 center{0.0f}; // the model origin and its bounding radius at its scale
         float radius = 0.0f;
         float inside_radius = 0.0f; // inside_radius: whether a spell's light lies within it
+        float body_radius = 0.0f; // the body's draw radius including any stretch from the mount
         float alpha = 1.0f;
     };
     std::vector<Prepared> prepared_;
@@ -692,7 +725,8 @@ private:
     std::unordered_map<const assets::CharacterModel*, std::shared_ptr<const assets::CharacterMesh>> default_meshes_;
     double build_budget_ms_ = kBuildBudgetMs;
     ActorModelQueue model_queue_;
-    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer);
+    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer,
+                                            core::JobPriority urgency = core::JobPriority::Normal);
     // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
     // no model: the game's.
     std::unordered_map<std::uint32_t, ModelChoice> by_look_;
@@ -706,6 +740,8 @@ private:
     std::unordered_map<std::uint32_t, SpawnState> spawns_;
     std::unordered_set<std::uint32_t> drawn_;
     std::unordered_map<std::uint32_t, ActorDraw> last_draws_; // the spawns drawn last frame, for spawn_pose
+    std::optional<ActorDraw> hand_pose_; // same lifetime as last_draws_, never itself a drawn actor
+    std::optional<assets::CharacterMesh> pending_hands_;
     std::unordered_map<std::uint32_t, glm::mat4> undrawn_transforms_; // current poses absent from last_draws_
     std::unordered_set<std::uint32_t> pending_transforms_; // known spawns still waiting on their model this frame
     std::uint64_t current_render_frame_ = 0;

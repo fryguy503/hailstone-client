@@ -112,8 +112,8 @@ public:
     std::optional<glm::mat4> spell_point_world(const render::ActorRenderer& actors, std::uint32_t id, int point) {
         return point_world(actors, id, point);
     }
-    // The light the glowing effects give off (game::particle_lights), the `max` brightest.
-    std::vector<game::LightSource> lights(std::size_t max) const;
+    // The strongest lights round the camera (game::particle_lights).
+    std::vector<game::LightSource> lights(std::size_t max, const glm::vec3& camera) const;
     // The Find window's guide path (app/guide_path.h) to draw, the player first; empty: none.
     void set_guide_line(std::vector<glm::vec3> line, bool direction_only = false) {
         guide_line_ = std::move(line);

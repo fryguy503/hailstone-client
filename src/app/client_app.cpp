@@ -6,6 +6,7 @@
 #include "app/frame_pace.h"
 #include "app/hud_refresh.h"
 #include "platform/precise_sleep.h"
+#include "render/device_build.h"
 #include "core/build_info.h"
 #include "core/file_writer.h"
 #include "core/frame_sections.h"
@@ -431,8 +432,12 @@ int ClientApp::run() {
             game::WorldState::ActorModelFn actor_model;
             if (actor_renderer_ && screen_ == Screen::InGame) {
                 actor_renderer_->poll_models(conn_->world().height_tables);
-                actor_model = [this](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
-                    auto choice = actor_renderer_->request_model(s);
+                const float clip = game::actor_clip_distance(actor_clip_plane_, view_.far_plane);
+                actor_model = [this, clip](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
+                    const auto& pos = s.display_valid ? s.display_position : s.position;
+                    const auto urgency = render::ActorModelQueue::priority(conn_->world(), s.id, market_hidden_.contains(s.id),
+                                                                           glm::distance(pos, camera_.position), clip);
+                    auto choice = actor_renderer_->request_model(s, urgency);
                     if (!choice) return std::nullopt; // make_actors retries without changing race or heights
                     return game::WorldState::ActorModel{
                         choice->model && choice->model->find_bone("TUNIC_POINT_TRACK") >= 0, choice->human_fallback};
@@ -573,6 +578,7 @@ int ClientApp::run() {
             PerfInputs perf;
             if (zone_renderer_) perf.zone = &zone_renderer_->stats();
             if (actor_renderer_) perf.actors = &actor_renderer_->stats();
+            if (world_objects_) perf.objects = &world_objects_->renderer()->stats();
             perf.conn = conn_.get();
             perf.gpu = &vk_;
             perf.shared_files = game_.shared_file_cache().get();
@@ -666,7 +672,24 @@ int ClientApp::run() {
             audio_->set_focused(window_.focused());
             audio_->update(now_ms);
         }
-        if (zone_particles_ && (in_world || pre_game)) zone_particles_->update(dt, camera_.position);
+        if (zone_particles_ && (in_world || pre_game)) {
+            fire_lights_dirty_ |= zone_particles_->update(dt, camera_.position);
+            if (fire_lights_dirty_ && zone_ && zone_renderer_) {
+                // Coalesce every change in this frame. Regenerate the suffix so a second flame sharing a
+                // lamp keeps it when its neighbor stops. Authored lights and their indices never change.
+                const auto meshes = assets::placement_fires(*zone_);
+                zone_fires_.clear();
+                for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
+                    render::add_fire_sources(fire, zone_fires_);
+                const auto lamps = zone_particles_->light_sources(meshes);
+                if (auto first = assets::refresh_fire_lights(*zone_, authored_lights_, lamps)) {
+                    point_shadows_.refresh_lamps(zone_->lights, *first);
+                    if (!render::build_for_device(vk_, "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
+                        continue;
+                }
+                fire_lights_dirty_ = false;
+            }
+        }
         if (switch_particles_ && in_world && conn_) {
             if (hidden_objects_.empty()) {
                 switch_particles_->reconcile(conn_->doors());
@@ -812,6 +835,7 @@ int ClientApp::run() {
                     const auto animation_time=zone_animation_ms(static_cast<std::uint64_t>(
                         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start_time_).count()));
                     zone_renderer_->set_animation_time(animation_time);
+                    if (zone_renderer_->set_shadow_time(t)) shadow_cache_.invalidate();
                     if(animated_objects_)animated_objects_->set_visual_time(animation_time);
                 }
                 render::Daylight sky;
@@ -846,10 +870,17 @@ int ClientApp::run() {
                                                     housing_preview ? &*housing_preview : nullptr);
                     lap.mark("actors animate_spawns");
                 }
+                // Use this frame's door and ground-object transforms for both illumination and drawing.
+                if (world_objects_) world_objects_->prepare(*f, &plain_vp);
+                lap.mark("objects prepare");
+
                 emitter_view_proj_ = plain_vp;
                 // The emitters see the game camera: the shake is only in the image.
                 update_scene_particles(dt, in_game, pre_game, unshaken_camera);
                 lap.mark("attached particles step");
+                render::ObjectRenderer* objects = world_objects_ ? world_objects_->renderer() : nullptr;
+                moving_fires_.clear();
+                if (modern && objects) objects->prepared_fires(moving_fires_);
 
                 // Modern or classic (/lighting, display.lighting): the same scene light for every renderer.
                 render::DynamicShadowLights moving_lights;
@@ -858,7 +889,7 @@ int ClientApp::run() {
                 if (light_shadows) {
                     render::sync_point_shadows(point_shadows_, vk_);
                     point_shadows_.set_dynamic(moving_lights, camera_.position);
-                    point_builds = point_shadows_.update(zone_->lights, camera_.position, dt);
+                    point_builds = point_shadows_.update(zone_->lights, camera_.position, dt, sky);
                 }
                 if (actor_renderer_) {
                     const auto reach = light_shadows && !shadows ? point_shadows_.caster_reach(zone_->lights)
@@ -944,11 +975,6 @@ int ClientApp::run() {
                         zone_fog = fog;
                     }
                 }
-                // The doors and ground objects as they stand this frame (WorldObjects::update ran), so they can
-                // cast shadows: a door swinging in a light's reach keeps its slot live (render/point_shadow_pass.h).
-                if (world_objects_) world_objects_->prepare(*f);
-                lap.mark("objects prepare");
-                render::ObjectRenderer* objects = world_objects_ ? world_objects_->renderer() : nullptr;
                 // The flames: the zone's, then the doors' and objects' as they stand (the modern lighting's own).
                 if (zone_renderer_) zone_renderer_->set_hide_flames(modern);
                 if (objects) objects->set_hide_flames(modern);
@@ -957,8 +983,6 @@ int ClientApp::run() {
                     // The zone's list as it is, copied only when the doors and objects add theirs.
                     const auto& zone_list = environment_particle_density_ > 0.0f ? zone_fires_ : zone_mesh_fires_;
                     frame_fire_list_ = zone_list;
-                    moving_fires_.clear();
-                    if (objects) objects->prepared_fires(moving_fires_);
                     if (!moving_fires_.empty()) {
                         frame_fires_.assign(zone_list.begin(), zone_list.end());
                         for (const auto& fire : moving_fires_) render::add_fire_sources(fire, frame_fires_);
@@ -972,6 +996,7 @@ int ClientApp::run() {
                 settle_frame_.shadow_builds = point_builds.size();
                 if (zone_renderer_) {
                     zone_renderer_->set_lighting(lighting);
+                    zone_renderer_->share_light_grid(*f);
                     zone_renderer_->set_depth_prepass(vk_.scene_options().depth_prepass);
                     zone_renderer_->set_lod_scale(static_cast<float>(tree_detail_) / 100.0f);
                     zone_renderer_->set_relief(relief_);
@@ -1719,14 +1744,14 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         };
         actor_glow_list_.clear();
         for (const auto& [id, spawn] : world.spawns) {
-            const auto* mesh = actors->drawn_mesh(id);
-            if (!mesh) continue;
-            if (!mesh->emitters.empty())
-                actor_emitter_list_.push_back({id, mesh, actors->drawn_standing(id), actors->drawn_alpha(id),
-                                               in_view(id), spawn.particle_radius});
-            if (!mesh->glows.empty())
-                actor_glow_list_.push_back({id, mesh, actors->drawn_standing(id), actors->drawn_alpha(id),
-                                            in_view(id)});
+            const auto* hands = actors->hand_pose(id);
+            const auto* mesh = hands ? hands->mesh : actors->drawn_mesh(id);
+            if (!mesh || (mesh->emitters.empty() && mesh->glows.empty())) continue;
+            ActorEmitters::Actor actor{id, mesh, hands ? actors->standing(*hands) : actors->drawn_standing(id),
+                                       hands ? 1.0f : actors->drawn_alpha(id), hands || in_view(id),
+                                       spawn.particle_radius, spawn.incarnation, hands != nullptr};
+            if (!mesh->emitters.empty()) actor_emitter_list_.push_back(actor);
+            if (!mesh->glows.empty()) actor_glow_list_.push_back(actor);
         }
 
         const WorldObjects* objects = in_game ? world_objects_.get() : nullptr;
@@ -1737,11 +1762,12 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         ActorEmitters::BoneWorld bones = [actors, objects](std::uint32_t id, int bone, glm::mat4& w) {
             if (id & WorldObjects::kMissileActorBit) return objects && bone == 0 && objects->missile_transform(id, w);
             if (id & WorldObjects::kObjectActorBit) return objects && bone == 0 && objects->object_transform(id, w);
-            return actors->drawn_bone(id, bone, w);
+            return actors->effect_bone(id, bone, w);
         };
         if (in_game && conn_) update_level_effects(*conn_);
         actor_emitters_->update(dt, actor_emitter_list_, bones, eye,
                                 [actors](std::uint32_t id, std::string_view code, float& time) {
+                                    if (auto* hands = actors->hand_pose(id)) return actors->playing(*hands, code, time);
                                     return actors->drawn_playing(id, code, time);
                                 });
         actor_emitters_->simulate_async(dt, bones);

@@ -421,6 +421,8 @@ local function generalTab()
       "Hailstone: while you cast a spell (not a bard song), a click on an inventory slot still puts down or swaps the item on your cursor; only picking one up is refused, with a message. Off: as in the original, a click on an inventory slot does nothing while you cast.")
     check("buttons_while_casting", "Hot Buttons While Casting",
       "Hailstone: while you cast a spell, hot buttons that run socials (with their plugin and script commands), actions, pet commands or leadership abilities still work. Commands that cast or use an item refuse on their own. Socials also work while you are stunned. Spell gem, skill, combat ability, attack and item buttons stay blocked. Off: as in the original, every hot button says you can't use that command until the cast ends.")
+    check("cast_reply_timeout", "Unlock Gems the Server Never Answers",
+      "Hailstone: when the server never answers a cast, your spell gems unlock once the cast time and the spell's recovery (at least 1.5 seconds) have passed. Off: as in the original, every gem stays locked until you zone.")
     bit("click_through", 1, "Click Through Self", "Click through yourself.")
     bit("click_through", 2, "Click Through Pets", "Click through pets.")
     bit("click_through", 4, "Click Through Mercs", "Click through mercenaries.")

@@ -329,6 +329,8 @@ struct WaterFile {
     const WaterSheetData* find(std::int32_t index) const;
 };
 WaterFile parse_water_file(std::span<const std::byte> data);
+// The shader inputs shared by heightmap sheet grouping and the renderer's water draws.
+std::string water_material_key(const EffectParams& effect);
 std::vector<WaterSheet> parse_water_sheets(std::span<const std::byte> data);
 
 // ---- Building zone geometry ----

@@ -15,6 +15,7 @@
 #include "game/particles.h"
 #include "game/sine_table.h"
 #include "render/culling.h"
+#include "render/light_grid.h"
 #include "render/scene_lighting.h"
 #include "render/pipeline_objects.h"
 #include "render/scene_shader.h"
@@ -126,26 +127,62 @@ bool particle_corners(const game::Particle& p, std::uint32_t billboard, const gl
 // special ambient and half of each point light's pool round it; at least the light floor.
 glm::vec3 particle_light(const SceneLighting& l, const glm::vec3& p) { return ParticleLight(l).at(p); }
 
-ParticleLight::ParticleLight(const SceneLighting& l)
+void ParticleLampGrid::set_strength(float value) {
+    if (value == strength) return;
+    if (value > 0.0f) {
+        linear.resize(lights.size());
+        for (std::size_t i = 0; i < lights.size(); ++i) linear[i] = to_linear(lights[i].color * value);
+    }
+    strength = value;
+}
+
+ParticleLight::ParticleLight(const SceneLighting& l, const ParticleLampGrid* grid)
     : base_(glm::mix(glm::vec3(l.ground), glm::vec3(l.sky), 0.65f) + glm::vec3(l.light) * 0.3f +
             to_linear(glm::vec3(l.special_ambient))),
-      floor_(l.params.w) {
-    const int count = std::min(static_cast<int>(l.params.y + 0.5f), static_cast<int>(kMaxSceneLights));
+      floor_(l.params.w), camera_(l.camera), range_(l.carried.z), stacking_(l.carried.y) {
+    // The grid replaces just the static tail. An unbound or empty grid uses the camera list as before.
+    const bool local = grid && grid->grid.width;
+    if (local && grid->strength > 0.0f) grid_ = grid;
+    const float requested = local ? std::min(l.params.y, l.params.z) : l.params.y;
+    const int count = std::min(static_cast<int>(requested + 0.5f), static_cast<int>(kMaxSceneLights));
     lights_.reserve(static_cast<std::size_t>(std::max(count, 0)));
     for (int i = 0; i < count; ++i) {
         const GpuPointLight& pl = l.lights[static_cast<std::size_t>(i)];
         if (pl.position_radius.w <= 0.0f) continue;
+        if (static_cast<float>(i) + 0.5f < l.carried.x) ++carried_;
         lights_.push_back({glm::vec3(pl.position_radius), pl.position_radius.w, to_linear(glm::vec3(pl.color))});
     }
 }
 
 glm::vec3 ParticleLight::at(const glm::vec3& p) const {
     glm::vec3 light = base_;
-    for (const Light& pl : lights_) {
+    glm::vec3 sum(0.0f), top(0.0f);
+    for (std::size_t i = 0; i < lights_.size(); ++i) {
+        const auto& pl = lights_[i];
         glm::vec3 d = pl.position - p;
         float d2 = glm::dot(d, d);
         if (d2 >= pl.radius * pl.radius) continue;
-        light += pl.color * (2.5f * 0.5f * light_pool(d2, pl.radius));
+        const auto color = pl.color * (2.5f * 0.5f * light_pool(d2, pl.radius));
+        if (i < carried_) {
+            sum += color;
+            top = glm::max(top, color);
+        } else {
+            light += color;
+        }
+    }
+    // shaders/lighting.glsl carried_light_total: per-channel brightest, then a share of the rest.
+    if (carried_) light += top + (sum - top) * stacking_;
+    if (grid_) {
+        for (auto index : grid_->grid.at(p)) {
+            const auto& lamp = grid_->lights[index];
+            const glm::vec3 delta = lamp.position - p;
+            const float d2 = glm::dot(delta, delta);
+            if (d2 >= lamp.radius * lamp.radius) continue;
+            const glm::vec3 eye = lamp.position - camera_;
+            const float reach = range_ + lamp.radius;
+            if (glm::dot(eye, eye) > reach * reach) continue;
+            light += grid_->linear[index] * (2.5f * 0.5f * light_pool(d2, lamp.radius));
+        }
     }
     return glm::max(light, glm::vec3(floor_));
 }
@@ -286,9 +323,11 @@ const std::string& ParticleRenderer::lowered(std::string_view name) const {
     return lower_scratch_;
 }
 
-glm::vec3 ParticleRenderer::texture_color(const std::string& name) const {
+std::optional<glm::vec3> ParticleRenderer::texture_color(const std::string& name) const {
+    // Only successful uploads enter colors_. Missing, over-limit and pending sprites have no light.
     auto it = colors_.find(lowered(name));
-    return it == colors_.end() ? glm::vec3(1.0f) : it->second;
+    if (it == colors_.end()) return std::nullopt;
+    return it->second;
 }
 
 void ParticleRenderer::prepare(const game::ParticleSystem& particles) {
@@ -553,7 +592,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
             std::int8_t& lit = lit_by_definition[definition];
             if (lit < 0) lit = !definitions[definition].additive || scatters_light(definitions[definition].texture) ? 1 : 0;
         }
-        const ParticleLight scene_light(*modern);
+        const ParticleLight scene_light(*modern, frame.particle_lamps);
         core::parallel_for_nested(order.size(), kQuadGrain, [&](std::size_t begin, std::size_t end) {
             for (std::size_t i = begin; i < end; ++i) {
                 const OrderItem& item = order[i];

@@ -206,9 +206,13 @@ Tracking is local Hailstone presentation and sends no server requests.
 - Each tracked quest shows up to three revealed, unfinished objectives in native order, with counts and locations.
 - Its title and All objectives open that quest in the journal.
 - In Achievements, **Track** / **Tracked** toggles your own Open or Locked achievement. Pins use stable achievement
-  IDs and follow the character across catalog refreshes and logins. The tracker shows up to three known unfinished
-  objectives and their available counts. Only received own completion clears a pin automatically.
-- In Modern, a tracked achievement's title and All objectives open its details, and either type can be collapsed.
+  IDs and follow the character across catalog refreshes and logins. By default, each pin shows the first three
+  unfinished objectives and their available counts. When the server marks an objective complete it leaves the
+  preview and the next unfinished one takes its place. Only confirmed completion of the achievement clears the pin.
+- **Show all** appears when the preview omits objectives. It expands that achievement in place, including finished
+  steps marked with a check in Modern or **Done** in Gamepad. **Show fewer** returns to the unfinished preview.
+  Each pin keeps its own choice across progress updates until untracked or logged out.
+- In Modern, a tracked achievement's title opens its details. The arrow beside a quest or achievement folds its list.
 - It has the ordinary HUD move, resize, lock, fade and roll-up.
 - Hiding it keeps the tracking flags; the journal's Show tracker brings it back. With nothing tracked it starts hidden unless shown.
 
@@ -1346,8 +1350,9 @@ AchievementsWnd and AchievementWnd (`achievements.lua`, both packs; `lib/achieve
 - Missing counts stay unavailable; a known zero is real. Satisfaction never implies counts or completion. Type 3 is descriptive only.
 - Comparison rows match by bucket and component ID. Received text is plain.
 
-**Tracker API.** `hs.UI.achievements.Tracked(ids[, revision])` reads the compact own-progress view for the Objectives HUD
-independently of the selected detail. See [Achievement tracking](ui-api.md#achievement-tracking).
+**Tracker API.** `hs.UI.achievements.Tracked(ids[, revision[, expanded]])` reads the player's own progress for the
+Objectives HUD independently of the selected detail. Each pin can request a preview or the full list.
+See [Achievement tracking](ui-api.md#achievement-tracking).
 
 **Achievement actions** return `(accepted, reason)`; indices are unsigned 32-bit integers, tokens exact decimal strings, and the connection rechecks both.
 

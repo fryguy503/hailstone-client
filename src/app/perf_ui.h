@@ -19,7 +19,7 @@
 #include "render/frame_gen_logic.h"
 
 namespace hailstone::net { class GameConnection; struct SessionStats; }
-namespace hailstone::render { struct ZoneRenderStats; struct ActorRenderStats; class VkContext; }
+namespace hailstone::render { struct ZoneRenderStats; struct ActorRenderStats; struct ObjectRenderStats; class VkContext; }
 namespace hailstone { class SharedFileCache; }
 namespace hailstone::ui::lua { class LuaUi; }
 
@@ -128,6 +128,7 @@ FrameRates frame_rates(const std::vector<float>& ms, const std::vector<render::F
 struct PerfInputs {
     const render::ZoneRenderStats* zone = nullptr;
     const render::ActorRenderStats* actors = nullptr;
+    const render::ObjectRenderStats* objects = nullptr;
     const net::GameConnection* conn = nullptr;
     const render::VkContext* gpu = nullptr; // the GPU's name and memory heaps
     const SharedFileCache* shared_files = nullptr;

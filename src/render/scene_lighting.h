@@ -178,7 +178,7 @@ struct SceneLighting {
     glm::vec4 reveal_roof{0.0f};
     // The carried lights (Hailstone's Carried Light Stacking; shaders/lighting.glsl add_scene_light): x how many of the
     // first lights are carried, y how much of the rest each pixel adds to the brightest one (display.
-    // carried_light_stacking, 0..1; 1 they add as every light does).
+    // carried_light_stacking, 0..1; 1 they add as every light does). z is the lamp sphere range for actor/object grids.
     glm::vec4 carried{0.0f, 1.0f, 0.0f, 0.0f};
     // The zone lights' shadows (render/point_shadows.h PointShadows::apply), modern only.
     std::array<glm::vec4, kMaxPointShadows> point_shadow_light{}; // xyz the light, w its radius

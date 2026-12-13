@@ -100,6 +100,7 @@ struct ModelEmitter {
     std::int32_t unknown_64 = 0;   // +0x64
     std::uint32_t alternate = 0;   // +0x68: the emitter used instead when CParticleSystem vtable +0xb4 says so
                                    //        (version 4 and below: the emitter itself)
+    bool operator==(const ModelEmitter&) const = default;
 };
 
 // A .prt file. Throws std::runtime_error for a missing magic or a short file;

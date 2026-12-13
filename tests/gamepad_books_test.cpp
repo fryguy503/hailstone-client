@@ -369,6 +369,47 @@ end
 
 } // namespace
 
+TEST_CASE("UI packs (gamepad): LB on a memorized gem puts it on a hot button through the slot picker") {
+    GamepadFixture f("ui_gamepad_book_gem_hotbutton_test");
+    f.run(kBookStub);
+    f.run(R"lua(
+holding, pickedUp, pageTurns = false, {}, 0
+hs.HoldingButton = function() return holding end
+hs.PickUp = function(win, child)
+  pickedUp[#pickedUp + 1] = win .. ':' .. child
+  holding = true
+  return true
+end
+local clickChild = hs.ClickChild
+hs.ClickChild = function(win, child, ...)
+  if win == 'SpellBookWnd' and child == 'SBW_PageDown_Button' then pageTurns = pageTurns + 1 end
+  if clickChild then return clickChild(win, child, ...) end
+end
+)lua");
+    f.s->frames(245);
+    REQUIRE(f.drawn_now("Spell Book") == "yes");
+
+    // gem 1 holds Courage: the hints offer it, and LB picks the gem's hotbutton up for the slot picker
+    f.focus("##g");
+    CHECK(f.drawn_now("Hot button") == "yes");
+    CHECK(f.drawn_now("Cast") == "yes");
+    f.press("lb");
+    CHECK(f.run("return table.concat(pickedUp, ',')") == "CastSpellWnd:CSPW_Spell0");
+    CHECK(f.run("return GPSTATE.assign and GPSTATE.assign.from or ''") == "Spell Book");
+    CHECK(f.run("return tostring(pageTurns)") == "0"); // (LB on a gem does not also turn the page)
+    f.run("GPSTATE.assign, holding, pickedUp = nil, false, {}");
+    f.s->frames(3);
+
+    // gem 2 is empty: LB turns the page as elsewhere in the book, nothing is picked up
+    f.focus("##g", 2);
+    CHECK(f.drawn_now("Hot button") == "no");
+    f.press("lb");
+    CHECK(f.run("return tostring(#pickedUp)") == "0");
+    CHECK(f.run("return tostring(GPSTATE.assign == nil)") == "true");
+    CHECK(f.run("return tostring(pageTurns)") == "1");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
 TEST_CASE("UI packs (gamepad): the AA window lists every tab, filters, shows the requirements and trains all ranks") {
     GamepadFixture f("ui_gamepad_aa_test");
     f.run(kAAStub);

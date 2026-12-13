@@ -54,6 +54,8 @@ public:
         Task& operator=(Task&& other) noexcept;
         ~Task();
         bool valid() const { return state_ != nullptr; }
+        // True if wait() can collect the result (including any exception) without executing or waiting for work.
+        bool ready() const;
         void wait();
 
     private:

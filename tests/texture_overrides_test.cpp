@@ -13,9 +13,11 @@
 
 #include "assets/png_read.h"
 #include "assets/texture_overrides.h"
+#include "assets/zone.h"
 #include "core/byte_io.h"
 #include "core/png_write.h"
 #include "fuzz_support.h"
+#include "render/zone_renderer.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -344,6 +346,209 @@ TEST_CASE("texture overrides: by name in any case and extension, a zone's own fi
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("terrain skips an empty overlay before loading details and respects color overrides") {
+    hailstone::test::ScratchDir dir("empty_overlay");
+    auto& pack = texture_overrides();
+    struct Restore {
+        std::filesystem::path folder;
+        ~Restore() { texture_overrides().set_folder(folder); }
+    } restore{pack.folder()};
+    pack.set_folder({});
+    Zone zone;
+    zone.name = "test";
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position = {0, 1, 0};
+    mesh.vertices[2].position = {1, 0, 0};
+    mesh.indices = {0, 1, 2};
+    mesh.parts = {{0, 3, 0, true}, {0, 3, 1, false}};
+    mesh.materials.resize(2);
+    mesh.materials[0].eqg_shader = EqgShader::TerrainTile;
+    mesh.materials[0].frames = {"base.bmp"};
+    zone.generated_files["base.bmp"] = bmp(1, {{kGreen}});
+    auto& overlay = mesh.materials[1];
+    overlay.eqg_shader = EqgShader::TerrainTile;
+    overlay.effect.overlay = overlay.effect.empty_overlay = true;
+    overlay.effect.textures = {"", "detail.bmp"};
+    overlay.effect.detail_scale.w = 1;
+    overlay.frames = {"__terrain_test_0_1_c.png"};
+    const auto& original = zone.generated_files[overlay.frames.front()] = rgba_png(1, {{{255, 0, 0, 0}}});
+    const auto counts = [&] {
+        auto p = render::ZoneRenderer::prepare(zone, {}, 8);
+        REQUIRE(p);
+        return render::ZoneRenderer::prepared_counts(*p);
+    };
+    write(dir.path() / "unrelated.png", rgba_png(1, {{kBlue}}));
+    for (const auto& folder : {std::filesystem::path{}, dir.path()}) {
+        pack.set_folder(folder);
+        const auto n = counts();
+        CHECK(n.triangles == 1);
+        CHECK(n.textures == 2); // white and the base
+        CHECK(n.absent == 0);   // no detail lookup
+        CHECK(n.blended_ground_draws == 0);
+    }
+    SUBCASE("a little coverage") {
+        overlay.effect.empty_overlay = false;
+        zone.generated_files[overlay.frames.front()] = rgba_png(2, {{{0, 0, 0, 0}, {0, 0, 0, 1}}});
+    }
+    SUBCASE("zone override") { write(dir.path() / zone.name / overlay.frames.front(), rgba_png(1, {{kBlue}})); }
+    SUBCASE("alpha-reading variant") { write(dir.path() / "__terrain_test_0_1_c.k.png", rgba_png(1, {{kBlue}})); }
+    SUBCASE("content override") {
+        char hex[17];
+        std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(texture_content_hash(original)));
+        write(dir.path() / "by-hash" / (std::string(hex) + ".png"), rgba_png(1, {{kBlue}}));
+    }
+    pack.set_folder(dir.path());
+    const auto n = counts();
+    CHECK(n.triangles == 2);
+    CHECK(n.blended_ground_draws == 1);
+    CHECK(n.absent == 1);
+    CHECK(n.undecodable == 0);
+    CHECK(mesh.parts.size() == 2);
+}
+
+TEST_CASE("zone texture preparation skips unused pack maps and separates missing, invalid and full slots") {
+    using render::ZoneRenderer;
+    Zone zone;
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position = {0, 1, 0};
+    mesh.vertices[2].position = {1, 0, 0};
+    mesh.indices = {0, 1, 2};
+    mesh.parts.push_back({0, 3, 0, true});
+    auto& material = mesh.materials.emplace_back();
+    material.frames = {"stone.bmp"};
+    const auto count = [&](std::uint32_t slots = 8, bool maps = true) {
+        render::ZoneRenderOptions options;
+        options.material_maps = maps;
+        auto p = ZoneRenderer::prepare(zone, options, slots);
+        REQUIRE(p);
+        return ZoneRenderer::prepared_counts(*p);
+    };
+    hailstone::test::ScratchDir dir("zone_pack_lookup");
+    auto& pack = texture_overrides();
+    struct Restore {
+        std::filesystem::path folder;
+        bool maps;
+        ~Restore() {
+            texture_overrides().set_folder(folder);
+            texture_overrides().set_material_maps(maps);
+        }
+    } restore{pack.folder(), pack.material_maps()};
+    pack.set_material_maps(true);
+    pack.set_folder({});
+    CHECK(count().absent == 1);
+    zone.generated_files["stone.bmp"] = {std::byte{0}};
+    CHECK(count().undecodable == 1);
+    zone.generated_files["stone.bmp"] = bmp(1, {{kRed}});
+    CHECK(count(1).out_of_slots == 1);
+    CHECK(count().pack_map_lookups == 0);
+    write(dir.path() / "stone.n.dds", bc4_dds(30));
+    write(dir.path() / "stone.r.dds", bc4_dds(20));
+    write(dir.path() / "stone.h.dds", bc4_dds(50));
+    pack.set_folder(dir.path());
+    CHECK(count(8, false).pack_map_lookups == 0);
+    pack.set_material_maps(false);
+    CHECK(count().pack_map_lookups == 0);
+    pack.set_material_maps(true);
+    CHECK(count().textures == 5); // white, diffuse, normal, roughness, height
+    material.effect.specular = true;
+    CHECK(count().pack_map_lookups == 0);
+    material.effect.specular = false;
+    material.effect.normal_map = "native.bmp";
+    CHECK(count().textures == 5); // missing native map still permits a pack
+    zone.generated_files["native.bmp"] = bmp(1, {{kBlue}});
+    CHECK(count().textures == 3);
+    CHECK(count().pack_map_lookups == 0);
+}
+
+TEST_CASE("zone texture preparation shares identical terrain images after individual pack overrides") {
+    test::ScratchDir dir("terrain_slots");
+    struct Restore {
+        std::filesystem::path folder;
+        ~Restore() { texture_overrides().set_folder(folder); }
+    } restore{texture_overrides().folder()};
+    texture_overrides().set_folder({});
+    Zone zone;
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position = {0, 1, 0};
+    mesh.vertices[2].position = {1, 0, 0};
+    mesh.indices = {0, 1, 2};
+    mesh.parts.push_back({0, 3, 0, true});
+    mesh.parts.push_back({0, 3, 1, true});
+    for (const char* name : {"__terrain_a.bmp", "__terrain_b.bmp"}) {
+        auto& m = mesh.materials.emplace_back();
+        m.eqg_shader = EqgShader::TerrainTile;
+        m.frames = {name};
+        m.effect.detail_scale.w = 2.0f;
+        m.effect.textures = {name};
+        zone.generated_files[name] = bmp(1, {{kRed}});
+    }
+    auto count = [&](std::uint32_t slots) {
+        const auto p = render::ZoneRenderer::prepare(zone, {}, slots);
+        REQUIRE(p);
+        return render::ZoneRenderer::prepared_counts(*p);
+    };
+    auto same = count(3); // white, one color, one linear mask
+    CHECK(same.textures == 3);
+    CHECK(same.data_textures == 1);
+    CHECK(same.out_of_slots == 0);
+    write(dir.path() / "__terrain_b.png", rgba_png(1, {{kBlue}}));
+    texture_overrides().set_folder(dir.path());
+    CHECK(count(3).out_of_slots == 2);
+    CHECK(count(5).textures == 5);
+    texture_overrides().set_folder({});
+    // The same pixels in a different shape cannot share an image.
+    zone.generated_files["__terrain_a.bmp"] = bmp(2, {{kRed, kRed}});
+    zone.generated_files["__terrain_b.bmp"] = bmp(1, {{kRed}, {kRed}});
+    CHECK(count(5).textures == 5);
+    // Identical base level, different authored lower mip.
+    zone.generated_files["__terrain_a.bmp"] = bc4_dds(15);
+    auto& other = zone.generated_files["__terrain_b.bmp"];
+    other = bc4_dds(15);
+    other.back() = std::byte{1};
+    CHECK(count(5).textures == 5);
+}
+
+TEST_CASE("zone texture preparation separates real diffuse maps from water and lava normals") {
+    Zone zone;
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position = {0, 1, 0};
+    mesh.vertices[2].position = {1, 0, 0};
+    mesh.indices = {0, 1, 2};
+    mesh.parts.push_back({0, 3, 0, true});
+    auto& m = mesh.materials.emplace_back();
+    zone.generated_files["normal.bmp"] = bmp(2, {{kBlue, kRed}, {kRed, kBlue}});
+    zone.generated_files["diffuse.bmp"] = bmp(1, {{kRed}});
+    m.effect.textures = {"normal.bmp"};
+    for (auto shader : {EqgShader::Water, EqgShader::LavaH}) {
+        m.eqg_shader = shader;
+        for (const char* name : {"normal.bmp", "diffuse.bmp", "missing.bmp"}) {
+            m.frames = {name};
+            const auto p = render::ZoneRenderer::prepare(zone, {}, 8);
+            REQUIRE(p);
+            auto counts = render::ZoneRenderer::prepared_counts(*p);
+            CHECK(counts.textures == (m.frames.front() == "diffuse.bmp" ? 3u : 2u));
+            CHECK(counts.data_textures == 1);
+            CHECK(counts.absent == (m.frames.front() == "missing.bmp" ? 1u : 0u));
+        }
+    }
+    m.frames = {"normal.bmp"};
+    auto bytes = [&] {
+        const auto p = render::ZoneRenderer::prepare(zone, {}, 2);
+        REQUIRE(p);
+        return render::ZoneRenderer::prepared_bytes(*p);
+    };
+    zone.generated_files["normal.bmp"] = bc4_dds(55);
+    const auto authored = bytes(); // three compressed blocks, 24 bytes
+    auto& single = zone.generated_files["normal.bmp"];
+    single[28] = std::byte{1}; // level 0 only
+    single.resize(136);
+    CHECK(bytes() == authored + 40); // expanded to 4 × 4 RGBA for linear mip generation
+}
+
 TEST_CASE("texture packs: by content hash before name, the masked variant, maps, files with mips used as stored") {
     hailstone::test::ScratchDir dir_scratch("texture_pack_test");
     auto dir = dir_scratch.path();
@@ -368,8 +573,14 @@ TEST_CASE("texture packs: by content hash before name, the masked variant, maps,
     // The archive whose w1 hashes to the by-hash file gets it; another w1 gets the named one. Both keep their mips
     // and compression: a built pack's rows are already the WLD meshes'.
     std::optional<std::vector<std::byte>> a = city1, b = city2;
-    auto first = decode_game_texture("w1.bmp", a, {.wld_bmp_rows = true});
+    TextureMapSource source;
+    auto first = decode_game_texture("w1.bmp", a, {.wld_bmp_rows = true}, nullptr, {}, &source);
     REQUIRE(first);
+    CHECK(source.hash == h1);
+    CHECK(source.bmp);
+    const auto saved = decode_texture_map_from_source("w1.bmp", source, TextureMap::Normal, true);
+    REQUIRE(saved);
+    CHECK(red_of(*saved, 0, 0) == 30);
     CHECK(first->format == PixelFormat::BC4);
     CHECK(first->mips.size() == 3);
     CHECK(red_of(*first, 0, 0) == 20);

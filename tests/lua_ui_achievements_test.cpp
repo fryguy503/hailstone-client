@@ -479,6 +479,34 @@ TEST_CASE("hs achievement tracker reads only own progress by stable ID and reuse
       return before==after
     )lua");
 
+    lua.check(R"lua(
+      local read=hs.UI.achievements.Tracked
+      local expanded={[42]=true}
+      local rev, all=read({900,42,42}, nil, expanded)
+      local nextRev, unchanged=read({900,42,42}, rev, expanded)
+      local steps=all[1].objectives
+      return #all==2 and all[2]==all[1] and nextRev==rev and unchanged==nil
+        and #steps==5 and all[1].done==1 and all[1].total==5
+        and steps[1].text=='Wide counter' and steps[1].done==false and steps[1].count=='18446744073709551615'
+        and steps[2].text=='Known zero' and steps[2].count=='0' and steps[2].done==false
+        and steps[3].text=='Description-only objective' and steps[3].count==nil
+        and steps[4].text=='Fourth unfinished objective' and steps[4].done==false
+        and steps[5].text=='Counted objective' and steps[5].done and steps[5].count==nil
+        and hs.Achievement()==nil
+    )lua");
+    // A satisfaction update removes just that objective from the preview and promotes the next one.
+    own.satisfied[0][2] = 1;
+    REQUIRE(model.receive_primary({2, false, {{0, own}}}));
+    lua.check(R"lua(
+      local read=hs.UI.achievements.Tracked
+      local rev, rows=read(ids, revision, {[900]=true})
+      local _, expanded=read(ids, nil, {[42]=true})
+      local steps=rows[1].objectives
+      return rev~=revision and rows[1].done==2 and #steps==3 and steps[1].text=='Wide counter'
+        and steps[2].text=='Description-only objective' and steps[3].text=='Fourth unfinished objective'
+        and expanded[1].objectives[2].done and expanded[1].objectives[2].count=='0'
+    )lua");
+
     auto completed = own;
     completed.status = net::AchievementStatus::Completed;
     completed.completed_at = 1;
@@ -488,12 +516,13 @@ TEST_CASE("hs achievement tracker reads only own progress by stable ID and reuse
     link.state = completed;
     REQUIRE(model.open_link(std::move(link)));
     lua.check(R"lua(
-      local current, rows=hs.UI.achievements.Tracked(ids, revision)
+      local current, rows=hs.UI.achievements.Tracked(ids, revision, {[42]=true})
       return hs.Achievement().own.status=='Completed' and current~=revision and rows[1].status=='Open'
+        and #rows[1].objectives==5
     )lua");
     REQUIRE(model.receive_primary({2, false, {{0, completed}}}));
     lua.check(R"lua(
-      local _, rows=hs.UI.achievements.Tracked(ids, revision)
+      local _, rows=hs.UI.achievements.Tracked(ids, revision, {[42]=true})
       return #rows==1 and rows[1].id==42 and rows[1].status=='Completed' and rows[1].objectives==nil
     )lua");
 

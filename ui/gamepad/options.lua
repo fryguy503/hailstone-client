@@ -825,6 +825,7 @@ local PAGES = {
         { "Auto-inventory fills pack stacks first", "pack_stacks_first", true },
         { "Put down items while casting", "cast_put_down", true },
         { "Hot buttons while casting", "buttons_while_casting", true },
+        { "Unlock gems the server never answers", "cast_reply_timeout", true },
         { "Use tell windows", "use_tell_windows" },
         { "Attack until XTarget clear", "attack_until_xtarget_clear", true },
         { "Auto Target Attackers", "auto_target_xtarget", true }, { "Face target on attack", "face_on_attack", true },

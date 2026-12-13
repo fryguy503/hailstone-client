@@ -590,6 +590,14 @@ public:
     // deliberate difference from RoF2. Off: RoF2's, every hot button is refused then.
     void set_buttons_while_casting(bool on) { buttons_while_casting_ = on; }
     bool buttons_while_casting() const { return buttons_while_casting_; }
+    // Hailstone (option cast_reply_timeout): a cast the server never answers with its spell bar enable
+    // (OP_ManaChange) is let go once its cast time and the spell's recovery (at least kCastReplyGraceMs) have
+    // passed: the pending request and the cast end, and the gem and recovery locks CastSpell set lift. EQEmu drops
+    // some casts without a word (Handle_OP_CastSpell when the gem holds another spell on the server), and RoF2 then
+    // waits until the next zone with every gem locked. Off: RoF2's wait.
+    void set_cast_reply_timeout(bool on) { cast_reply_timeout_ = on; }
+    bool cast_reply_timeout() const { return cast_reply_timeout_; }
+    static constexpr std::uint32_t kCastReplyGraceMs = 1500;
     void reground() { world_.reground(); }
     // The player's FeetWet (+0xa1), BodyWet (+0xa2) and fly mode (Spawn::local_fly_mode) from this frame's
     // movement, on its spawn.
@@ -3778,6 +3786,8 @@ private:
     void spell_message(std::uint32_t eqstr, std::vector<std::string> args = {}, std::uint32_t color = 0);
     // StopSpellCast(3, spell) (kNoSpell: the spell being cast); a bard song goes through bard_song_stopped.
     void stop_spell_cast(std::uint32_t spell = game::kNoSpell);
+    // set_cast_reply_timeout: lets go of a cast the server has not answered by its due time.
+    void expire_cast_reply(std::int64_t now);
     void track_bard_song_pulse();
     // StopSpellCast's bard song part (game_connection_ability_commands.cpp) for `reason` (0 the client's stop).
     void bard_song_stopped(std::uint32_t reason);
@@ -4159,6 +4169,25 @@ private:
     bool pack_stacks_first_ = true; // set_pack_stacks_first
     bool cast_put_down_ = true; // set_cast_put_down
     bool buttons_while_casting_ = true; // set_buttons_while_casting
+    bool cast_reply_timeout_ = true; // set_cast_reply_timeout
+    // The cast whose OP_ManaChange the client waits for (set_cast_reply_timeout): when it is let go (now_ms()), its
+    // spell and slot, and the gem and recovery locks CastSpell set, so a lock the server has since replaced stays.
+    struct AwaitedCastReply {
+        std::int64_t sent_ms = 0;
+        std::int64_t due_ms = 0;
+        std::uint32_t spell = game::kNoSpell;
+        int slot = -1;
+        std::uint32_t gem_lock = 0;
+        std::uint32_t recovery_lock = 0;
+        bool pending_answered = false; // a periodic OP_ManaChange (keep casting) took its request off already
+    };
+    std::optional<AwaitedCastReply> cast_reply_;
+    // A cast let go without a reply: its reply, should it still come before `until_ms`, ends no later cast.
+    struct LateCastReply {
+        std::uint32_t spell = game::kNoSpell;
+        std::int64_t until_ms = 0;
+    };
+    std::optional<LateCastReply> late_cast_reply_;
     // The spell whose landing animation the zone was last told of (OP_Animation), and until when (now_ms()) a landing
     // of it on another target sends none: an area spell or a group song lands on each target with an OP_Action of its
     // own, and the animation is one.

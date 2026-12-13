@@ -219,6 +219,7 @@ SceneBlends make_scene_blends(const VkPipelineColorBlendAttachmentState& color, 
 // shaders/temporal_prep.frag takes the camera's.
 inline constexpr float kMotionUnset = 30000.0f;
 
+struct ParticleLampGrid;
 struct FrameInfo {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     // The scene target's size, in pixels: the 3D view's (VkContext::set_scene_rect) times SceneOptions::render_scale.
@@ -227,6 +228,10 @@ struct FrameInfo {
     VkOffset2D offset{};   // the 3D view's place on the window's image
     std::uint32_t image_index = 0;
     std::uint32_t frame_slot = 0; // 0..kFramesInFlight-1, for per-frame resources
+    // World draws share the zone grid. A new frame has no zone until share_light_grid.
+    VkDescriptorSet lamp_grid = VK_NULL_HANDLE;
+    // Borrowed for command recording only. The zone outlives all workers recording this frame.
+    const ParticleLampGrid* particle_lamps = nullptr;
 };
 
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
@@ -391,6 +396,8 @@ public:
     // map's); binding 4 the point shadow map's faces (sampler2DArrayShadow).
     VkDescriptorSetLayout shadow_set_layout() const { return shadow_set_layout_; }
     VkDescriptorSet shadow_set() const { return shadow_set_; }
+    VkDescriptorSetLayout zone_scene_layout() const { return zone_scene_layout_; }
+    VkDescriptorSet lamp_grid(const FrameInfo& frame) const { return frame.lamp_grid ? frame.lamp_grid : empty_grid_; }
     FrameOutcome end_frame(const FrameInfo& frame);
 
     // Call once before the scene renderers are made (their pipelines take the
@@ -894,6 +901,10 @@ private:
     VkDescriptorSetLayout shadow_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool shadow_pool_ = VK_NULL_HANDLE;
     VkDescriptorSet shadow_set_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout zone_scene_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSet empty_grid_ = VK_NULL_HANDLE;
+    VkBuffer empty_grid_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation empty_grid_alloc_ = VK_NULL_HANDLE;
 
     std::array<Frame, kFramesInFlight> frames_{};
     std::uint32_t frame_index_ = 0;

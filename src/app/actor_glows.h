@@ -6,8 +6,8 @@
 // An M2 creature's own emitters and ribbons are such a glow of its model (MeshGlow::spawn_bones, docs/m2-models.md
 // "Particles and ribbons"): each on its own bone, its tracks on the clip the spawn plays.
 //
-// A glow starts when its actor is first drawn with that mesh, and stops when the actor is no longer drawn or is
-// dressed again (another mesh: its glows start afresh). One whose actor is outside the view this frame
+// A glow follows its hand across a redress and stops when that item or actor goes away.
+// One whose actor is outside the view this frame
 // (ActorEmitters::Actor::in_view) shows nothing and does not advance.
 
 #include <cstddef>
@@ -23,6 +23,7 @@
 #include <glm/glm.hpp>
 
 #include "app/actor_emitters.h"
+#include "assets/character.h"
 #include "game/effect_hooks.h"
 #include "game/particles.h"
 #include "render/particle_renderer.h"
@@ -70,12 +71,14 @@ public:
 
 private:
     struct Glow {
+        assets::MeshGlow source;
         std::unique_ptr<game::EffectRun> run; // null: its model gave none (not asked again)
         std::uint32_t key = 0;
         std::size_t layers = 0; // keys in use
     };
     struct Live {
         std::uint64_t mesh_serial = 0;
+        std::uint64_t incarnation = 0;
         std::vector<Glow> glows;
         bool seen = false;
     };

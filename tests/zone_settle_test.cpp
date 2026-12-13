@@ -78,6 +78,20 @@ TEST_CASE("zone settle: waits for every spawn in view to be dressed and every sh
     CHECK(s.progress() == 1.0f);
 }
 
+TEST_CASE("zone settle: pending visible objects keep the cover until ready or timed out") {
+    ZoneSettle s;
+    auto frame = drawn();
+    frame.objects_waiting = 2;
+    s.begin(0.0);
+    for (int i = 0; i < ZoneSettle::kMinFrames; ++i) CHECK_FALSE(s.update(frame, 0.1 * i));
+    CHECK(s.detail() == "Loading objects (2 left)");
+    CHECK(s.update(drawn(), 1.0));
+    CHECK_FALSE(s.timed_out());
+    s.begin(0.0);
+    CHECK(s.update(frame, ZoneSettle::kTimeout));
+    CHECK(s.timed_out());
+}
+
 TEST_CASE("zone settle: a model that never dresses cannot keep the loading screen up") {
     ZoneSettle s;
     s.begin(5.0);

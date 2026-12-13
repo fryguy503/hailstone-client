@@ -35,6 +35,25 @@ TEST_CASE("bone history: a spawn's bones come back the next frame") {
     CHECK(*before == b);
 }
 
+TEST_CASE("bone history: id reuse drops the old palette without disturbing other actors") {
+    BoneHistory h;
+    h.begin_frame(1);
+    auto a = pose(100.0f, 3);
+    h.keep(7, a.data(), a.size());
+    h.keep(8, a.data(), a.size());
+    h.forget(7);
+    h.begin_frame(2);
+    auto b = pose(1.0f, 3);
+    CHECK_FALSE(h.keep(7, b.data(), b.size()));
+    auto other = h.keep(8, b.data(), b.size());
+    REQUIRE(other);
+    CHECK(*other == a);
+    h.begin_frame(3);
+    auto again = h.keep(7, a.data(), a.size());
+    REQUIRE(again);
+    CHECK(*again == b);
+}
+
 TEST_CASE("bone history: a second pass in the same frame keeps the last frame's") {
     BoneHistory h;
     h.begin_frame(1);

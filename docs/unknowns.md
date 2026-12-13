@@ -656,6 +656,15 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Combat, abilities and spells
 
+- **A cast the server never answers.** `player`
+  - Unknown: whether RoF2 ever ends a cast, or takes off its pending request (IsItemPending), without the server's
+    OP_ManaChange or a zone change. EQEmu answers nothing when a gem holds another spell on the server
+    (Handle_OP_CastSpell) or for an InterruptSpell without a spell while it is not casting (`/stopcast` included).
+  - Now: Hailstone's `cast_reply_timeout` (on by default) lets the cast go after its cast time and recovery (at least
+    1.5 s); off, the client waits for the next zone, with every gem locked
+    (`GameConnection::expire_cast_reply`).
+  - Settle: the original's cast and pending paths traced past StopSpellCast, or the original client against a stock
+    server given a gem that holds another spell there.
 - **A melee push while riding.** `player`
   - Unknown: IWasHit (@0x5a07b0) adds a melee hit's force to the rider's own speeds, never the mount's; whether the
     rider's speeds move it while seated was not traced (getting off copies the mount's speeds over them, @0x590510).
@@ -738,6 +747,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     renderer fades no actor yet, so it is 1 in play.
   - An actor's own emitters (CActor::vf126 @0x1003a950, the DLL's own caller of the creator) take the moddat.ini
     PESFactor of the point's actor.
+  - Some equipment files name absent points or emitter definitions outside the installed actor table. The
+    client skips these effects. Whether the alternate index applies requires a matching file set and an
+    observed selection by the original client. The model viewer reports these separately from items without
+    drawable materials. Confirm whether the latter are intentional placeholders before substituting geometry.
   - Floor flag: an entry with the floor flag (.prt +0x5c) is made on the floor below its point (a sweep down, + 0.05)
     with the actor's matrix and no point, so it does not follow the actor. What makes it again as the actor moves was
     not traced, so the client keeps it on its point.
@@ -1139,8 +1152,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## Characters and models
 
-- **First encounters and appearance churn in a live crowd.** `player` The renderer queues world race models and drops
-  unused looks from both caches. Measure frame times, direct and worker model times, and settled memory across
+- **First encounters and appearance churn in a live crowd.** `player` The renderer prioritizes the player, target and
+  visible in-range models and drops unused looks from both caches. Measure time to first pose for a newly selected
+  target, frame times, direct and worker model times, and settled memory across
   repeated visits. Check how much time first uploads still spend on default textures and the shared library lock.
 - **The race change result's starting city.** `server` Handle_RaceChangeResult @0x4ba750 stores the reply's +8 at
   the character's +0x295c; the client decodes it but keeps it nowhere. Settle: what reads +0x295c in the original.
@@ -1322,6 +1336,10 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
 
 ## World rendering
 
+- **EQG zone MPL coverage.** `player` The client uses the actor RGB blend and scaled base UVs for ordinary
+  zone materials. Compare a fixed Crescent Reach prop and terrain patch with reference images to settle
+  whether any material class uses a different UV set or blend.
+
 - **Device resets during scene loading.** `player` An interrupted build retains the zone and retries with a
   replacement device. CPU tests cover the renderer guards and repeated-loss policy.
   - Open: verify the same character resumes in the requested zone after a driver reset during upload or descriptor
@@ -1385,6 +1403,11 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     ambient illumination and A replacing material gloss. `CB1`/`CBS1` use full RGB normals.
   - Static-model effect selection for the `CBGG1` alias is untraced; it keeps the shared-class interpretation.
   - Modern HDR gain 2.5 and the weather treatment are Hailstone rendering choices.
+- **Dranik's Catacombs A banners.** `player`
+  - Unknown: the appearance and vertex lighting of the 21 placements with mismatched model names.
+  - Now: after an exact miss, the two declarations use the corresponding passable underscore models in that archive.
+    The stock folder has no matching placement lighting files, so the meshes keep their own colors.
+  - Settle: compare the orientation, lighting and placement against a confirmed reference in the zone.
 - **EQG winding.** `player` EQG triangles are treated as counter-clockwise front faces (found by testing).
 - **WLD.** `player`
   - Placements with Z = -32768 are loaded as stored.

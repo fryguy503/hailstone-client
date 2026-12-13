@@ -43,7 +43,7 @@ Unresolved constant implementations: none.
 | `API.achievements.Open` | **See binding** | `hs.AchievementOpen` · [source](../src/app/lua_ui_achievements.cpp) | commands | closed |
 | `API.achievements.Refresh` | **See binding** | `hs.AchievementRefresh` · [source](../src/app/lua_ui_achievements.cpp) | actions | closed |
 | `API.achievements.Reward` | **See binding** | `hs.AchievementReward` · [source](../src/app/lua_ui_achievements.cpp) | actions | closed |
-| `API.achievements.Tracked` | `revision, rows = hs.AchievementTracked(ids [, revision])   -- own HUD progress for stable IDs, in input order.`<br>`Nil outside a character session. Reuse rows for the same IDs while the revision matches (second result nil).`<br>`Hidden or unavailable IDs are omitted; completed rows carry identity and status for retiring a pin.` | `hs.AchievementTracked` · [source](../src/app/lua_ui_achievements.cpp) | none (outer gate) | closed |
+| `API.achievements.Tracked` | `revision, rows = hs.AchievementTracked(ids [, revision [, expanded]])  -- expanded[id] requests every objective.`<br>`Nil outside a character session. Reuse rows for the same IDs and expansion choices while the revision matches.`<br>`Hidden or unavailable IDs are omitted; completed rows carry identity and status for retiring a pin.` | `hs.AchievementTracked` · [source](../src/app/lua_ui_achievements.cpp) | none (outer gate) | closed |
 
 ## addons
 

@@ -101,6 +101,93 @@ TEST_CASE("A bard gem shows as pulsing after its initial cast and clears when th
     CHECK(conn.pulsing_song(spells.casting.eta_ms) == nullptr);
 }
 
+TEST_CASE("cast_reply_timeout: a cast the server never answers lets go of the gems after its cast time and recovery") {
+    constexpr std::uint32_t kSpell = 6820;  // 2 s cast, 2.5 s recovery, 5 s recast
+    constexpr std::uint32_t kOther = 6821;  // 1 s cast, no recovery: the 1.5 s grace
+    MockConfig cfg = MockConfig::standard();
+    cfg.characters[0].class_ = 2;
+    Rig rig(cfg);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(spell_line({{0, std::to_string(kSpell)}, {1, "Reply Test"}, {13, "2000"}, {14, "2500"},
+                                     {15, "5000"}, {83, "1"}, {98, "6"}, {105, "1"}, {122, "3"}, {213, "1"},
+                                     {214, "1"}}) +
+                         "\n" +
+                         spell_line({{0, std::to_string(kOther)}, {1, "Other Reply Test"}, {13, "1000"}, {83, "1"},
+                                     {98, "6"}, {105, "1"}, {122, "3"}, {213, "1"}, {214, "1"}})) == 2);
+    conn.set_spell_table_for_test(table);
+    auto& spells = A::spells(conn);
+    const auto cast = [&](int gem, std::uint32_t id) {
+        for (auto& g : spells.gems) g.ready = 0;
+        spells.recovery_ready = 0;
+        spells.gems[static_cast<std::size_t>(gem)].spell = id;
+        conn.cast_gem(gem);
+        REQUIRE(spells.casting.spell == id);
+        REQUIRE(spells.pending == 1);
+        return spells.casting.eta_ms;
+    };
+    const auto u32 = [](std::int64_t t) { return static_cast<std::uint32_t>(t); };
+
+    SUBCASE("unanswered: the cast, its request and CastSpell's locks end at the cast time plus the recovery") {
+        const std::int64_t due = cast(0, kSpell) + 2500;
+        A::update_spells_at(conn, due - 1);
+        CHECK(spells.casting.spell == kSpell);
+        CHECK(spells.pending == 1);
+        CHECK_FALSE(spells.gem_castable(0, u32(due)));
+        A::update_spells_at(conn, due);
+        CHECK_FALSE(spells.casting.casting());
+        CHECK(spells.pending == 0);
+        CHECK(spells.gems[0].ready == u32(due));
+        CHECK(spells.recovery_ready == u32(due));
+        CHECK(spells.gem_castable(0, u32(due + 1)));
+
+        // Its reply, should it still come, ends no later cast and answers no later request.
+        cast(1, kOther);
+        conn.receive_zone_packet_for_test(encode(ManaChange{100, 100, kSpell, 0, 0}));
+        CHECK(spells.casting.spell == kOther);
+        CHECK(spells.pending == 1);
+        conn.receive_zone_packet_for_test(encode(ManaChange{100, 100, kOther, 0, 1}));
+        CHECK_FALSE(spells.casting.casting());
+        CHECK(spells.pending == 0);
+    }
+    SUBCASE("a spell without recovery waits the 1.5 s grace after its cast time") {
+        const std::int64_t due = cast(1, kOther) + net::GameConnection::kCastReplyGraceMs;
+        A::update_spells_at(conn, due - 1);
+        CHECK(spells.casting.spell == kOther);
+        A::update_spells_at(conn, due);
+        CHECK_FALSE(spells.casting.casting());
+        CHECK(spells.pending == 0);
+    }
+    SUBCASE("answered: the server's recast stays") {
+        const std::int64_t eta = cast(0, kSpell);
+        conn.receive_zone_packet_for_test(encode(ManaChange{100, 100, kSpell, 0, 0}));
+        conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, kSpell, kMemSpellBar}));
+        const auto recast = spells.gems[0].ready;
+        const auto recovery = spells.recovery_ready;
+        A::update_spells_at(conn, eta + 2500);
+        CHECK(spells.gems[0].ready == recast);
+        CHECK(spells.recovery_ready == recovery);
+        CHECK(spells.pending == 0);
+    }
+    SUBCASE("a periodic OP_ManaChange took the request off: only the cast and the locks are let go") {
+        const std::int64_t due = cast(0, kSpell) + 2500;
+        conn.receive_zone_packet_for_test(encode(ManaChange{100, 100, 0xffffffffu, 1, -1}));
+        CHECK(spells.pending == 0);
+        spells.pending = 1; // another request (a memorise) the server has not answered
+        A::update_spells_at(conn, due);
+        CHECK_FALSE(spells.casting.casting());
+        CHECK(spells.pending == 1);
+    }
+    SUBCASE("off: RoF2's wait") {
+        conn.set_cast_reply_timeout(false);
+        const std::int64_t due = cast(0, kSpell) + 2500;
+        A::update_spells_at(conn, due + 60000);
+        CHECK(spells.casting.spell == kSpell);
+        CHECK(spells.pending == 1);
+    }
+}
+
 TEST_CASE("Spell casts require sight only for spells that check the selected target") {
     const char* target_type = "5";
     const char* spell_type = "0";

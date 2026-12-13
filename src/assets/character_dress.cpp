@@ -135,8 +135,54 @@ bool CharacterLibrary::has_item(std::uint32_t number) const {
     if (number == 0) return false;
     // has_extra_item_model: the source says, without a copy of the model being made (the M2 source reads each model
     // once a pack).
-    if (number >= kFirstExtraItemModel) return has_extra_item_model(number);
-    return has_extra_item_model(number) || actors().contains("IT" + std::to_string(number));
+    if (has_extra_item_model(number)) return true;
+    if (number >= kFirstExtraItemModel) return false;
+    Lock lock(*mutex_);
+    const std::string code = "IT" + std::to_string(number);
+    if (actors().contains(code)) return true;
+    return eqg_ && (eqg_->mesh_source(code) || eqg_->has_file(lower(code) + ".mod") || eqg_->layered_part(code));
+}
+
+CharacterLibrary::ItemReport CharacterLibrary::inspect_item(std::uint32_t number, std::size_t definitions) const {
+    Lock lock(*mutex_);
+    ItemReport report;
+    if (number == 0) return report;
+    const std::string code = "IT" + std::to_string(number);
+    const auto item = item_mesh(number);
+    report.known = item || has_item(number);
+    const bool extension = has_extra_item_model(number);
+    if (extension) report.source = "extension";
+    else if (const auto* loc = actors().find(code)) report.source = loc->first->label();
+    else if (eqg_ && number < kFirstExtraItemModel) {
+        if (auto file = eqg_->part_mesh(code)) {
+            if (file->archive) report.source = *file->archive;
+            report.materials = file->materials.size();
+        } else if (auto src = eqg_->mesh_source(code)) report.source = src->archive;
+    }
+    if (!item) return report;
+    report.triangles = item->mesh.indices.size() / 3;
+    if (!report.materials) report.materials = item->mesh.materials.size();
+    auto available = [&](const std::string& name) {
+        return has_file(name) || (extension && read_extra_item_file(name).has_value());
+    };
+    std::unordered_set<std::string> diffuse, maps;
+    for (const auto& m : item->mesh.materials) {
+        if (m.blend == BlendMode::Invisible) continue;
+        if (m.frames.empty()) ++report.missing_diffuse;
+        for (const auto& name : m.frames)
+            if (diffuse.insert(name).second && !available(name)) ++report.missing_diffuse;
+        auto check_map = [&](const std::string& name) {
+            if (!name.empty() && maps.insert(name).second && !available(name)) ++report.missing_maps;
+        };
+        check_map(m.effect.normal_map);
+        check_map(m.effect.coverage_map);
+        for (const auto& name : m.effect.textures) check_map(name);
+    }
+    for (const auto& e : item->emitters) {
+        if (!find_point(item->points, e.point)) ++report.missing_points;
+        if (!e.emitter || e.emitter >= definitions) ++report.invalid_emitters;
+    }
+    return report;
 }
 
 std::optional<CharacterLibrary::ItemMesh> CharacterLibrary::actor_mesh(const std::string& code) const {
@@ -204,18 +250,20 @@ std::optional<CharacterLibrary::ItemMesh> CharacterLibrary::actor_mesh(const std
     return out;
 }
 
-void CharacterLibrary::check_item_pack() const {
-    const std::uint64_t pack = texture_overrides().generation();
-    if (item_pack_ && *item_pack_ != pack) {
-        item_cache_.clear();
-        dress_cache_.clear();
-        dress_sweep_at_ = kDressSweep;
-    }
-    item_pack_ = pack;
-    if (shared_) shared_->item_pack(pack);
+void CharacterLibrary::clear_local_looks() const {
+    item_cache_.clear();
+    dress_cache_.clear();
+    dress_sweep_at_ = kDressSweep;
 }
 
-std::optional<CharacterLibrary::ItemMesh> CharacterLibrary::item_mesh(std::uint32_t number) const {
+void CharacterLibrary::check_item_pack() const {
+    const std::uint64_t pack = texture_overrides().generation();
+    if (item_pack_ && *item_pack_ != pack) clear_local_looks();
+    item_pack_ = pack;
+    if (shared_items_) shared_items_->item_pack(pack);
+}
+
+CharacterLibrary::ItemPtr CharacterLibrary::item_mesh(std::uint32_t number) const {
     Lock lock(*mutex_);
     wld::WldFile::ReadScope wld_reads;
     check_item_pack();
@@ -223,26 +271,29 @@ std::optional<CharacterLibrary::ItemMesh> CharacterLibrary::item_mesh(std::uint3
         CharacterLookups::note(it->second.lookups);
         return it->second.value;
     }
-    if (shared_)
-        if (auto it = shared_->items.find(number); it != shared_->items.end() && unaffected(it->second.lookups)) {
-            it->second.used = shared_->generation();
+    if (shared_items_)
+        if (auto it = shared_items_->items.find(number); it != shared_items_->items.end() && unaffected(it->second.lookups)) {
+            it->second.used = shared_items_->generation();
             CharacterLookups::note(it->second.lookups);
-            item_cache_.emplace(number, Cached<std::optional<ItemMesh>>{it->second.value, it->second.lookups});
+            item_cache_.emplace(number, Cached<ItemPtr>{it->second.value, it->second.lookups});
             return it->second.value;
         }
-    std::optional<ItemMesh> out;
+    ItemPtr out;
     CharacterLookups::Names names;
     {
         std::optional<CharacterLookups> rec;
-        if (shared_ || CharacterLookups::active()) rec.emplace();
-        build_item_mesh(number, out);
-        // An extension's glows on it, whoever's model it is.
-        if (out) out->glows = extra_item_glows(number);
+        if (shared_items_ || CharacterLookups::active()) rec.emplace();
+        std::optional<ItemMesh> built;
+        build_item_mesh(number, built);
+        if (built) {
+            built->glows = extra_item_glows(number);
+            out = std::make_shared<const ItemMesh>(std::move(*built));
+        }
         if (rec) names = rec->names();
     }
-    if (shared_ && names && unaffected(*names))
-        shared_->items.try_emplace(number, SharedCharacterCache::Entry<std::optional<ItemMesh>>{out, names, shared_->generation()});
-    item_cache_.emplace(number, Cached<std::optional<ItemMesh>>{out, std::move(names)});
+    if (shared_items_ && names && unaffected(*names))
+        shared_items_->items.try_emplace(number, SharedCharacterCache::Entry<ItemPtr>{out, names, shared_items_->generation()});
+    item_cache_.emplace(number, Cached<ItemPtr>{out, std::move(names)});
     return out;
 }
 
@@ -291,13 +342,15 @@ void CharacterLibrary::build_item_mesh(std::uint32_t number, std::optional<ItemM
             std::vector<std::size_t> all(file->pieces.size());
             for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
             eqg_character::append_pieces(*file, all, item.mesh, true);
+            for (auto& m : item.mesh.materials) m.item_archive = file->archive;
             for (auto& v : item.mesh.vertices) {
                 v.bones = {0, 0, 0, 0};
                 v.weights = {1.0f, 0.0f, 0.0f, 0.0f};
             }
             try {
-                if (auto pts = eqg_->read_file(lower(code) + ".pts")) item.points = parse_pts(*pts);
-                if (auto prt = eqg_->read_file(lower(code) + ".prt")) item.emitters = parse_prt(*prt);
+                const std::string_view source = file->archive ? *file->archive : std::string_view{};
+                if (auto pts = eqg_->read_file(lower(code) + ".pts", source)) item.points = parse_pts(*pts);
+                if (auto prt = eqg_->read_file(lower(code) + ".prt", source)) item.emitters = parse_prt(*prt);
             } catch (const std::exception& e) {
                 log::debug("item model {} points: {}", code, e.what());
             }
@@ -348,8 +401,14 @@ std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterMode
         apply_npc_tint(model, a, mesh);
         if (a.banner && model.eqg && eqg_) dress_banner(*eqg_, model.code, *a.banner, mesh);
         mesh.glows = model.glows; // an extension's on the model itself; the held items' join them
+        // The body keeps its authored radius. Bound only the attached geometry and points on an ordinary
+        // actor, and the entire dress on a skeleton with no body bounds of its own.
+        const bool bare = bodiless_skeleton(model);
+        const auto first_vertex = bare ? 0 : mesh.vertices.size();
+        const auto first_emitter = bare ? 0 : mesh.emitters.size();
         attach_items(model, a, mesh);
-        if (bodiless_skeleton(model)) mesh.held_reach = dressed_reach(model, mesh);
+        mesh.first_held_vertex = static_cast<std::uint32_t>(first_vertex);
+        mesh.held_reach = equipment_reach(model, mesh, first_vertex, first_emitter);
         add_character_tangents(model, mesh);
         result = std::make_shared<const CharacterMesh>(std::move(mesh));
         log::debug("dressed {}: {} vertices, {} materials", key, result->vertices.size(), result->materials.size());
@@ -615,9 +674,10 @@ bool CharacterLibrary::body_can_show(const std::vector<Material>& materials) con
     return false;
 }
 
-std::optional<Image> CharacterLibrary::texture(std::string_view name, bool masked, std::string* error) const {
+std::optional<Image> CharacterLibrary::texture(std::string_view name, bool masked, std::string* error,
+                                               std::string_view item_archive) const {
     if (name.starts_with("layers:")) return layered_texture(name, error);
-    auto data = read_file(name);
+    auto data = read_file(name, item_archive);
     std::string why;
     // Character BMPs store their rows bottom-up relative to the model UVs, as the WLD zones' do; DDS files (even when
     // named .bmp) already match (OpenEQ docs/CHARACTER_RENDERING.md).
@@ -629,9 +689,10 @@ std::optional<Image> CharacterLibrary::texture(std::string_view name, bool maske
     return image;
 }
 
-std::optional<Image> CharacterLibrary::texture_map(std::string_view name, TextureMap map) const {
+std::optional<Image> CharacterLibrary::texture_map(std::string_view name, TextureMap map,
+                                                   std::string_view item_archive) const {
     if (name.starts_with("layers:")) return std::nullopt;
-    return decode_texture_map(name, read_file(name), map, true);
+    return decode_texture_map(name, read_file(name, item_archive), map, true);
 }
 
 std::vector<std::string> CharacterLibrary::eqg_model_codes() const {
@@ -777,9 +838,6 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
     for (int slot : {game::kSlotHead, game::kSlotPrimary, game::kSlotSecondary}) {
         std::uint32_t number = slot == game::kSlotHead ? head_item : a.material[static_cast<std::size_t>(slot)];
         if (number == 0) continue;
-        auto held = item_mesh(number);
-        if (!held) continue;
-        const CharacterMesh* item = &held->mesh;
         // PlayerClient::SetHeldModel puts a secondary on the shield point when CDisplay::IsShield knows its model
         // number (ActorTagInfo.txt, else the fixed list), whatever its textures are called.
         const bool shield = slot == game::kSlotSecondary &&
@@ -802,6 +860,10 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
             if (bone < 0) bone = model.find_bone_prefix(slot == game::kSlotSecondary ? "L_POINT" : "R_POINT");
         }
         if (bone < 0) continue;
+        // Some NPC skeletons have no corresponding attachment. Avoid loading a model they cannot display.
+        auto held = item_mesh(number);
+        if (!held) continue;
+        const CharacterMesh* item = &held->mesh;
         // The item sits in the bone's space with no extra matrix
         // (ChangeBoneAttachment @0x10042c60 gets matrix 0 for held items).
         // A simple-mesh item's world matrix is exactly the bone's world
@@ -888,11 +950,17 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         }
         // Its always-on actor emitters: on its points, whose bone is the item's own origin (ATTACH_TO_ORIGIN),
         // i.e. the frame of the bone it is held by.
+        const std::uint32_t hand = slot == game::kSlotHead ? 0u : number;
         for (const auto& e : held->emitters)
-            if (const ModelPoint* p = find_point(held->points, e.point))
+            if (const ModelPoint* p = find_point(held->points, e.point)) {
                 mesh.emitters.push_back({bone, sized * point_matrix(*p), e, "IT" + std::to_string(number)});
+                mesh.emitters.back().held_item = hand;
+                mesh.emitters.back().secondary = slot == game::kSlotSecondary;
+            }
         for (auto e : item->emitters) {
             e.bone = bone;
+            e.held_item = hand;
+            e.secondary = slot == game::kSlotSecondary;
             e.local = sized * e.local;
             mesh.emitters.push_back(std::move(e));
         }
@@ -900,7 +968,7 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         // emitters above.
         for (const ItemGlow& g : held->glows)
             mesh.glows.push_back({bone, glm::translate(glm::mat4(1.0f), g.position * held_scale) * glm::mat4(g.turn),
-                                  g.model, g.scale * held_scale, g.own});
+                                  hand, g.model, g.scale * held_scale, g.own, false, slot == game::kSlotSecondary});
     }
 }
 

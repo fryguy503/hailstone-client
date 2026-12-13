@@ -32,14 +32,9 @@ layout(set = 1, binding = 0) uniform Scene {
     SCENE_LIGHTING_FIELDS
 } scene;
 
-// The zone's lights for the modern lighting, per pixel (render/light_grid.h, ZoneRenderer::build).
-layout(std430, set = 1, binding = 1) readonly buffer ZoneLights {
-    vec4 grid;  // origin x, y, 1 / cell size
-    uvec4 dims; // cells across, cells down, light count
-    PointLightGpu lights[];
-} zone_lights;
-layout(std430, set = 1, binding = 2) readonly buffer LightCells { uvec2 cells[]; } light_cells; // first, count
-layout(std430, set = 1, binding = 3) readonly buffer LightIndices { uint indices[]; } light_indices;
+#define TERRAIN_LAMP_GRID
+#define LAMP_GRID_SET 1
+#include "light_grid.glsl"
 
 layout(push_constant) uniform Push {
     uvec4 tex;
@@ -94,6 +89,7 @@ const uint kFlagLodFade = 4096u; // a level of detail: extra3 its band (coverage
 const uint kPackedNormal = 131072u; // CBGG1/CBSG1: RG normal, B glow, A gloss
 const uint kGlow = 262144u;         // blue channel of slot 1
 const uint kAdditiveGlow = 524288u; // AddAlpha surfaces emit into modern HDR
+const uint kMplCoverage = 4194304u; // classic effect mode only, slot 4
 const uint kLandSplat = 2097152u;   // render/zone_renderer.cpp: the land's rock (slot 1) and sand (slot 2) by v_uv2
 
 vec4 tex(uint i, vec2 uv) { return texture(textures[nonuniformEXT(i)], uv); }
@@ -133,11 +129,7 @@ void zone_point_lights(vec3 p, vec3 n, float wrap, out vec3 display, out vec3 po
     pools = vec3(0.0);
     counted = vec3(0.0);
     blocked = vec3(0.0);
-    uvec4 dims = zone_lights.dims;
-    if (dims.x == 0u) return;
-    ivec2 c = ivec2(floor((p.xy - zone_lights.grid.xy) * zone_lights.grid.z));
-    if (c.x < 0 || c.y < 0 || c.x >= int(dims.x) || c.y >= int(dims.y)) return;
-    uvec2 cell = light_cells.cells[uint(c.y) * dims.x + uint(c.x)];
+    uvec2 cell = lamp_cell(p);
     for (uint i = 0u; i < cell.y; ++i) {
         uint index = light_indices.indices[cell.x + i];
         PointLightGpu l = zone_lights.lights[index];
@@ -419,9 +411,11 @@ vec3 modern_water(vec3 albedo, inout float alpha, uint flags, vec3 tint) {
         r = normalize(r);
         vec3 reflected = water_environment(r, flags);
         if (copies) {
-            vec3 sky;
-            float ws = (flags & kEnvMap) != 0u ? 0.0 : screen_sky(r, sky);
-            reflected = mix(reflected, sky, ws);
+            if ((flags & kEnvMap) == 0u) {
+                vec3 sky;
+                float ws = screen_sky(r, sky);
+                reflected = mix(reflected, sky, ws);
+            }
             vec3 hit;
             float w = trace_reflection(v_world + vec3(0.0, 0.0, 0.05), r, hit);
             reflected = mix(reflected, hit, w);
@@ -478,8 +472,11 @@ vec3 falling_water(vec3 albedo, vec3 surface, vec3 wn, vec3 tint, uint flags) {
     float streak = dot(surface, vec3(0.299, 0.587, 0.114)) / max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-3);
     vec3 color = albedo * g_light * 0.6 * clamp(streak, 0.4, 1.8);
     if ((flags & kWaterCopies) != 0u) {
-        vec3 sky;
-        if ((flags & kEnvMap) == 0u) reflected = mix(reflected, sky, screen_sky(r, sky));
+        if ((flags & kEnvMap) == 0u) {
+            vec3 sky;
+            float ws = screen_sky(r, sky);
+            reflected = mix(reflected, sky, ws);
+        }
         vec2 uv = gl_FragCoord.xy * scene.screen.zw + n.xy * 0.01;
         color = mix(texture(scene_color, uv).rgb * albedo * 2.0, color, 0.75);
     }
@@ -699,8 +696,8 @@ void main() {
     if (mode == 1u) {
         // Terrain_*Detail: rgb = 2 v0 v1 ColorMap (detail blend), a = ColorMap.a.
         vec4 cmap = tex(pc.tex.x, v_uv);
-        vec3 m = tex(pc.tex.y, v_uv).rgb;
         int n = int(pc.extra.w + 0.5);
+        vec3 m = n >= 2 ? tex(pc.tex.y, v_uv).rgb : vec3(0.0);
         vec3 detail = vec3(1.0);
         if (n == 1) {
             detail = tex(pc.tex.z, v_uv2 * pc.extra.x).rgb;
@@ -807,6 +804,8 @@ void main() {
         alpha = v_color2.a;
     } else {
         vec4 t = tex(pc.tex.x, v_uv);
+        if ((flags & kMplCoverage) != 0u)
+            t.rgb = surface_coverage_color(t.rgb, tex(pc.tex2.x, v_uv * pc.params.z).rgb);
         // The land's generated terrain (render/horizon.h): rock on the steep and the high, sand by the water, the edges
         // between broken up by the textures' own light and dark so they do not follow the triangles.
         if ((flags & kLandSplat) != 0u) {
@@ -903,6 +902,8 @@ void main() {
     // Water is drawn blended but covers what is under it: a full reactive value would leave its waves without any
     // history (shimmering); it takes a little.
     bool watery = mode == 5u || (flags & kWaterSurface) != 0u;
-    o_reactive = reactive_of(o_color) * (watery ? 0.35 : 1.0);
+    // A terrain overlay blends by its mask. Bright colour under zero alpha contributes nothing to the scene.
+    vec4 visible = mode == 1u ? vec4(color * out_alpha, out_alpha) : o_color;
+    o_reactive = reactive_of(visible) * (watery ? 0.35 : 1.0);
 #endif
 }

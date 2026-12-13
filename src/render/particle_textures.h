@@ -38,8 +38,8 @@ struct LoadedParticleTexture {
 
 // The texture `name` (lower case): `zone_bytes` (the zone's archives' copy) when given, else the first of the game
 // folder's SpellEffects/, EnvEmitterEffects/ and ActorEffects/ that has the file; the first source that has it is the
-// one used, decoded or not. Its colour is the mean of rgb x alpha, scaled so the brightest channel is 1 (white for
-// black or none).
+// one used, decoded or not. Its colour is the mean of rgb x alpha, scaled so the brightest channel is 1.
+// An entirely black or transparent texture contributes no light.
 LoadedParticleTexture load_particle_texture(const std::string& name, std::optional<std::vector<std::byte>> zone_bytes,
                                             const GameDir& game);
 

@@ -60,6 +60,7 @@ TEST_CASE("WorkerPool parallel_for finishes while every worker is held by a task
         std::unique_lock lock(m);
         cv.wait(lock, [&] { return entered; });
     }
+    CHECK_FALSE(task.ready());
     std::atomic<int> count{0};
     pool.parallel_for(64, 1, [&](std::size_t begin, std::size_t end) { count.fetch_add(static_cast<int>(end - begin)); });
     CHECK(count.load() == 64);
@@ -76,7 +77,9 @@ TEST_CASE("WorkerPool tasks run once, and wait rethrows") {
         WorkerPool pool(workers);
         std::atomic<int> runs{0};
         auto task = pool.run([&] { runs.fetch_add(1); });
+        if (workers == 0) CHECK(task.ready());
         task.wait();
+        CHECK(task.ready());
         CHECK(runs.load() == 1);
         CHECK_FALSE(task.valid());
         task.wait(); // a second wait does nothing

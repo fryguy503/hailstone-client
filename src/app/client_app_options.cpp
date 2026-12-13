@@ -198,6 +198,8 @@ void ClientApp::apply_hero_forge_filter() {
     if (!actor_library_) return;
     if (config_.get_int("display.hero_forge_filter", -1) < 0) return; // never set here: the library's stands
     actor_library_->set_new_armor_filter(hero_forge_filter());
+    // The reply and the player's raw appearance stay the same when the filter changes.
+    for (auto& slot : previews_) slot.serial = 0xffffffffu;
 }
 
 void ClientApp::apply_video_options() {
@@ -513,6 +515,9 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // Hailstone: hot buttons that cannot cast, use an item or a skill are pressed while casting
     // (GameConnection::set_buttons_while_casting), on by default; off is RoF2's, every hot button is refused.
     if (o == "buttons_while_casting") return config_.get_bool("game.buttons_while_casting", true) ? 1 : 0;
+    // Hailstone: a cast the server never answers is let go after its cast time and recovery
+    // (GameConnection::set_cast_reply_timeout), on by default; off is RoF2's, the gems stay locked until a zone.
+    if (o == "cast_reply_timeout") return config_.get_bool("game.cast_reply_timeout", true) ? 1 : 0;
     // Hailstone: the right-click menu on other players (game::opens_player_menu), on by default.
     if (o == "player_menu") return player_menu_ ? 1 : 0;
     if (o == "right_click_consider") return right_click_consider_ ? 1 : 0;
@@ -861,6 +866,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         if (conn_) conn_->set_buttons_while_casting(v != 0);
         return;
     }
+    if (o == "cast_reply_timeout") {
+        config_.set_bool("game.cast_reply_timeout", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_cast_reply_timeout(v != 0);
+        return;
+    }
     if (o == "player_menu") {
         player_menu_ = v != 0;
         config_.set_bool("mouse.player_menu", player_menu_);
@@ -1082,6 +1093,7 @@ void ClientApp::apply_connection_settings() {
     conn_->set_pack_stacks_first(config_.get_bool("game.pack_stacks_first", true));
     conn_->set_cast_put_down(config_.get_bool("game.cast_put_down", true));
     conn_->set_buttons_while_casting(config_.get_bool("game.buttons_while_casting", true));
+    conn_->set_cast_reply_timeout(config_.get_bool("game.cast_reply_timeout", true));
 }
 
 void ClientApp::use_character_settings(const std::filesystem::path& character_dir) {

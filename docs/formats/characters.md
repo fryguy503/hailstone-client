@@ -326,6 +326,20 @@ deep).
 
 ## EQG models
 
+#### Held item sources
+
+For a numbered EQG item, the direct mesh named in `OnDemandResources.txt` wins over copies of the mesh that
+happen to be open. Its points, emitters and texture maps prefer the same EQG archive. A missing member can
+still come from a shared archive. Existing WLD and extension model priorities remain in effect.
+
+Zone and shared caches retain the same immutable item. Dressing transforms a copy of its vertices into the
+hand's space. Changing texture packs invalidates the cache entries without changing a mesh still in use.
+
+The model viewer logs a report for each requested hand, for example `--model HUM/pri=10749/sec=11375`.
+The report separates a known source from its material and triangle counts. It counts missing diffuse
+references and auxiliary maps separately, then missing points and invalid emitter indices. The file checks
+measure availability. The renderer still reports decode and upload failures separately.
+
 #### Hero's Forge armour lookup
 
 Hero's Forge attachments use `EqgCharacterStore::armor_part_mesh`, whose layer-row alias takes precedence over a

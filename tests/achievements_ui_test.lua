@@ -503,5 +503,33 @@ for _, pack in ipairs({ "modern", "gamepad" }) do
   frame()
   check(listed(0) and sawIn("Known objective","AchievementsWnd") and not hasChild("##achievementlistpane"),
     "An Objectives HUD selection did not reveal the filtered achievement in the narrow browser")
+
+  local invalidations = 0
+  ui.Invalidate = function() invalidations = invalidations + 1 end
+  hs.AchievementTracked = function(ids, cached, expanded)
+    if cached == revision then return revision end
+    local pins = {}
+    for i, id in ipairs(ids) do
+      local steps = {{text="Remaining"}}
+      if expanded and expanded[id] then steps[2] = {text="Finished",done=true} end
+      pins[i] = {id=id,status="Open",done=1,total=2,objective_total=2,objectives=steps}
+    end
+    return revision, pins
+  end
+  tracker.setTracked(100, true)
+  tracker.setTracked(200, true)
+  local pins = tracker.rows()
+  tracker.toggle(pins[2])
+  pins = tracker.rows()
+  check(invalidations == 1 and #pins[1].objectives == 1 and #pins[2].objectives == 2 and pins == tracker.rows(),
+    "Expansion must invalidate once, affect only the chosen pin and reuse unchanged rows")
+  tracker.setTracked(100, false)
+  check(tracker.rows()[1].expanded, "Reordering pins moved the expansion to another achievement")
+  local browserPins = original(CLIENT_ROOT.."/ui/"..pack.."/lib/achievement_tracker.lua")
+  settings["tasks.tracker.visible"] = "0"
+  browserPins.setTracked(200, false)
+  check(#tracker.rows() == 0, "A hidden tracker left objectives visible")
+  browserPins.setTracked(200, true)
+  check(not tracker.rows()[1].expanded, "An achievement untracked while hidden retained its old expansion")
 end
 print("Achievements two-pack UI: "..checks.." checks passed")

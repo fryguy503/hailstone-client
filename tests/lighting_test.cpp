@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,56 @@
 #include "render/zone_surface.h"
 
 using namespace hailstone;
+
+TEST_CASE("Dropped EQG equipment keeps archive-qualified native maps and the held surface channels") {
+    assets::Material m;
+    m.frames = {"metal.dds"};
+    m.item_archive = std::make_shared<const std::string>("one.eqg");
+    auto& e = m.effect;
+    e.normal_map = "metal_n.dds";
+    e.packed_normal = e.glow = e.reflective = true;
+    e.textures = {"pearl.dds"};
+    e.shininess = 53.0f;
+    e.gloss = 0.25f;
+    e.env_strength = 1.4f;
+    CHECK(render::object_normal_name(m) == "metal_n.dds");
+    CHECK(render::object_environment_name(m) == "pearl.dds");
+    CHECK(render::object_surface_key(m, false) == "one.eqg:metal_n.dds#data");
+    CHECK(render::object_surface_key(m, true) == "one.eqg:pearl.dds#env");
+    m.item_archive = std::make_shared<const std::string>("two.eqg");
+    CHECK(render::object_surface_key(m, true) == "two.eqg:pearl.dds#env");
+    for (const auto shader : {assets::EqgShader::None, assets::EqgShader::Alpha, assets::EqgShader::Chroma}) {
+        m.eqg_shader = shader;
+        const auto held = render::actor_surface(e, 7, 11);
+        const auto object = render::object_surface(m, 7, 11);
+        CHECK(object.normal == held.slots.x);
+        CHECK((object.flags >> 16) == held.slots.y);
+        CHECK(((object.flags >> 4) & 15u) == held.slots.z);
+        CHECK((object.flags & 15u) == 0); // placement, fog and unlit flags stay independent
+        CHECK(((object.flags >> 8) & 255u) == 255u); // the held shader clamps strength at one
+        CHECK(glm::unpackHalf2x16(std::bit_cast<std::uint32_t>(object.shine)) == glm::vec2(held.params));
+    }
+    const auto missing_normal = render::object_surface(m, 0, 11);
+    CHECK(missing_normal.normal == 0);
+    CHECK(((missing_normal.flags >> 4) & 15u) == render::kActorSurfaceReflective);
+    const auto missing_environment = render::object_surface(m, 7, 0);
+    CHECK((missing_environment.flags >> 8) == 0);
+    CHECK((missing_environment.flags & (render::kActorSurfaceGlow << 4)) != 0);
+    CHECK(render::object_surface(m, 0, 0).flags == 0);
+    CHECK(render::object_surface(m, 65536, 65536).flags == 0);
+    e.env_strength = std::numeric_limits<float>::infinity();
+    CHECK(render::object_environment_name(m).empty());
+    e.env_strength = 0.5f;
+    CHECK(((render::object_surface(m, 7, 11).flags >> 8) & 255u) == 128);
+    e.textures[0] = e.normal_map;
+    CHECK(render::object_surface_key(m, false) != render::object_surface_key(m, true));
+    for (auto shader : {assets::EqgShader::AddAlpha, assets::EqgShader::Water, assets::EqgShader::Lava2}) {
+        m.eqg_shader = shader;
+        CHECK(render::object_surface_key(m, false).empty());
+        CHECK(render::object_surface_key(m, true).empty());
+        CHECK(render::object_surface(m, 7, 11).flags == 0);
+    }
+}
 
 TEST_CASE("Object colour passes split depth writers from glass and glows without drawing a part twice") {
     using render::ObjectPhase;
@@ -462,6 +513,21 @@ TEST_CASE("select_lights: dynamic lights first, then the zone's nearest, within 
     CHECK(game::select_lights({}, {}, {0, 0, 0}, 100.0f, 8).empty());
 }
 
+TEST_CASE("carriers leave space for spells and lamps and include spheres touching the visible area") {
+    const game::LightSource player{{700, 0, 0}, {1, 1, 1}, 45};
+    std::vector<game::LightSource> crowd(160, {{2000, 0, 0}, {1, 1, 1}, 45});
+    CHECK(game::select_carried_lights(crowd, {}, {}, 600, 128, 1, 1).empty());
+    crowd.front().radius = 1400;
+    auto selected = game::select_carried_lights(crowd, player, {}, 600, 128, 1, 1);
+    REQUIRE(selected.size() == 2);
+    CHECK(selected.front().position == player.position);
+    CHECK(selected.back().radius == 1400);
+    for (auto& l : crowd) l.position.x = 20;
+    CHECK(game::select_carried_lights(crowd, player, {}, 600, 128, 1, 1).size() == 126);
+    CHECK(game::select_carried_lights(crowd, player, {}, 600, 128, 22, 99).size() == 98);
+    CHECK(game::select_carried_lights(crowd, player, {}, 600, 0, 2, 1).empty());
+}
+
 TEST_CASE("select_lights: a lit city's lamps all reach the characters within the lamp light distance") {
     // 100 lamps 5 units apart along a street, each reaching 60: the old cap of 32 took only the first 31 after the
     // carried light; the scene's list now takes them all.
@@ -544,7 +610,58 @@ TEST_CASE("carried light: the Carried Light and Carried Light Reach controls") {
     CHECK_FALSE(game::scaled_carried_light(torch, 0.0f, 1.0f));
 }
 
-TEST_CASE("carried light: the brightest worn or general-slot item, and its look") {
+TEST_CASE("carried light: equipment levels, eligible packs and ties match the server") {
+    game::Inventory inv;
+    auto put = [&](std::int16_t slot, std::uint8_t type, std::uint8_t kind = 0) {
+        net::Item item;
+        item.name = "Light";
+        item.light = type;
+        item.item_class = kind;
+        inv.put(net::ItemSlot::possessions(slot), item);
+    };
+    put(net::kSlotGeneral1, 2);
+    put(net::kSlotAmmo, 11);
+    put(net::kSlotCursor, 8);
+    put(net::kSlotSecondary, 255);
+    put(net::kSlotGeneral10, 11, 1);
+    CHECK(game::carried_light_value(inv) == 0);
+    put(net::kSlotPrimary, 2);
+    CHECK(game::carried_light_value(inv) == 2);
+    put(net::kSlotPowerSource, 5);
+    put(net::kSlotGeneral1, 10);
+    CHECK(game::carried_light_value(inv) == 5);
+    put(net::kSlotGeneral1, 11);
+    CHECK(game::carried_light_value(inv) == 11);
+    put(net::kSlotGeneral10, 9);
+    CHECK(game::carried_light_value(inv) == 5);
+    put(net::kSlotPrimary, 8);
+    put(net::kSlotSecondary, 12);
+    CHECK(game::carried_light_value(inv) == 8);
+    put(net::kSlotPrimary, 10);
+    CHECK(game::carried_light_value(inv) == 10);
+}
+
+TEST_CASE("carried light: the local body keeps its light while driving an Eye") {
+    game::Inventory inv;
+    game::Spawn player;
+    player.position = {3, 4, 5};
+    player.display_valid = true;
+    player.display_position = {7, 8, 9};
+    const glm::vec3 controlled{100, 300, 40};
+    CHECK_FALSE(game::player_carried_light(player, inv, controlled, true));
+    net::Item item;
+    item.name = "Torch";
+    item.light = 2;
+    inv.put(net::ItemSlot::possessions(net::kSlotPrimary), item);
+    auto riding = game::player_carried_light(player, inv, controlled, false);
+    auto remote = game::player_carried_light(player, inv, controlled, true);
+    REQUIRE(riding);
+    REQUIRE(remote);
+    CHECK(riding->position == glm::vec3(100, 300, 44));
+    CHECK(remote->position == glm::vec3(3, 4, 9));
+}
+
+TEST_CASE("carried light: the selected inventory item and its look") {
     game::Inventory inv;
     CHECK(game::carried_light_value(inv) == 0);
     net::Item torch;
@@ -658,6 +775,139 @@ TEST_CASE("particle lights: the glowing emitters, merged when close, by their ti
     CHECK(game::particle_lights(ps, tint, 0).empty());
 }
 
+TEST_CASE("particle lights: hidden and collapsed sprites contribute no tint, centre, spread or light slot") {
+    assets::EmitterDefinition d;
+    d.additive = 1;
+    d.texture = "spark.dds";
+    game::ParticleSystem ps({d});
+    game::Particle p;
+    p.width = p.height = 3.0f;
+    p.position.x = 8000.0f;
+    auto hidden = p;
+    hidden.position.x = 0.0f;
+    hidden.hidden = true;
+    auto flat = p;
+    flat.ramp_width = 0.0f;
+    auto faded = p;
+    faded.color.a = 0.0f;
+    ps.set_still(1, 0, {hidden, flat, faded});
+    CHECK(game::particle_lights(ps, {}, 1).empty());
+    auto other = p;
+    other.position.x += 4.0f;
+    ps.set_still(2, 0, {hidden, p, flat, other, faded});
+    // Even far from the camera, the two real sparks still illuminate their surroundings.
+    const auto lights = game::particle_lights(ps, {}, 1, glm::vec3(0));
+    REQUIRE(lights.size() == 1);
+    CHECK(lights[0].position.x == doctest::Approx(8002.0f));
+    CHECK(lights[0].radius == doctest::Approx(45.0f));
+    CHECK(lights[0].color.r == doctest::Approx(0.4f));
+
+    d.billboard = 1; // Streaks use the width ramp as a divisor with a floor, so this one can still draw.
+    game::ParticleSystem streaks({d});
+    streaks.set_still(1, 0, {flat});
+    CHECK(game::particle_lights(streaks, {}, 1).size() == 1);
+    flat.length = 0.0f;
+    streaks.set_still(1, 0, {flat});
+    CHECK(game::particle_lights(streaks, {}, 1).empty());
+}
+
+TEST_CASE("particle lights: an atlas contributes only while uploaded and is looked up once per emitter") {
+    assets::EmitterDefinition d;
+    d.texture = "spark.dds";
+    d.additive = 1;
+    game::ParticleSystem ps({d});
+    game::Particle a, b;
+    b.frame = 8;
+    ps.set_still(1, 0, {a, b});
+    std::optional<glm::vec3> uploaded;
+    int reads = 0;
+    auto tint = [&](const std::string& name) {
+        CHECK(name == d.texture);
+        ++reads;
+        return uploaded;
+    };
+    CHECK(game::particle_lights(ps, tint, 1).empty());
+    CHECK(reads == 1);
+    uploaded = glm::vec3(1, 0, 0);
+    const auto lit = game::particle_lights(ps, tint, 1);
+    REQUIRE(lit.size() == 1);
+    CHECK(lit.front().color.r > 0.0f);
+    CHECK(lit.front().color.b == 0.0f);
+    CHECK(reads == 2);
+    uploaded.reset(); // A replacement reader starts without the last zone's texture.
+    CHECK(game::particle_lights(ps, tint, 1).empty());
+    uploaded = glm::vec3(0);
+    CHECK(game::particle_lights(ps, tint, 1).empty());
+}
+
+TEST_CASE("particle lights: each WLD sprite uses its own current bitmap, ignoring missing frames") {
+    assets::EmitterDefinition d;
+    d.additive = 1;
+    d.texture = "first.bmp";
+    d.texture_frames = {d.texture, "second.bmp", "third.bmp"};
+    game::ParticleSystem ps({d});
+    game::Particle a;
+    a.width = a.height = 3.0f;
+    auto b = a, missing = a;
+    a.frame = 4;
+    b.frame = 2;
+    b.position.x = 4.0f;
+    missing.position.x = 200.0f;
+    ps.set_still(1, 0, {missing, a, b, missing});
+    int reads = 0;
+    auto tint = [&](const std::string& name) -> std::optional<glm::vec3> {
+        ++reads;
+        if (name == "second.bmp") return glm::vec3(1, 0, 0);
+        if (name == "third.bmp") return glm::vec3(0, 0, 1);
+        return std::nullopt;
+    };
+    const auto lights = game::particle_lights(ps, tint, 1);
+    REQUIRE(lights.size() == 1);
+    CHECK(reads == 3);
+    CHECK(lights[0].color.r == doctest::Approx(0.2f));
+    CHECK(lights[0].color.g == 0.0f);
+    CHECK(lights[0].color.b == doctest::Approx(0.2f));
+    CHECK(lights[0].position.x == doctest::Approx(2.0f));
+    CHECK(lights[0].radius == doctest::Approx(45.0f));
+    b.frame = 3;
+    ps.set_still(1, 0, {b});
+    CHECK(game::particle_lights(ps, tint, 1).empty());
+}
+
+TEST_CASE("particle lights: a merged centre can cross cells and still compete near the camera") {
+    assets::EmitterDefinition d;
+    d.texture = "sparkle.dds";
+    d.additive = 1;
+    d.duration = -5;
+    d.initial_count = 10;
+    d.width = d.height_start = 3;
+    auto near = d;
+    near.texture = "sparkle2.dds";
+    game::ParticleSystem ps({{}, d, near});
+    game::SpellEmitterRequest r;
+    r.emitter = 1;
+    for (int i = 0; i < 64; ++i) {
+        r.position = {300.0f + 30.0f * static_cast<float>(i), 0, 0};
+        ps.create(r);
+    }
+    // The third centre is over 12 from the first, but close to the new weighted centre.
+    r.emitter = 2;
+    for (float x : {-1.0f, 9.0f, 13.0f}) {
+        r.position = {x, 0, 0};
+        ps.create(r);
+    }
+    ps.update(0.01f, {});
+    auto tint = [](const std::string& name) { return glm::vec3(name == "sparkle2.dds" ? 0.6f : 1.0f); };
+    CHECK(game::particle_lights(ps, tint, 100).size() == 65);
+    const auto picked = game::particle_lights(ps, tint, 4, glm::vec3(0));
+    REQUIRE(picked.size() == 4);
+    CHECK(picked.front().position.x > 3.0f);
+    CHECK(picked.front().position.x < 13.0f);
+    const auto moved = game::particle_lights(ps, tint, 1, glm::vec3(300, 0, 0));
+    REQUIRE(moved.size() == 1);
+    CHECK(moved.front().position.x >= 300.0f);
+}
+
 TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     static_assert(sizeof(render::GpuPointLight) == 32);
     static_assert(sizeof(render::SceneLighting) ==
@@ -701,10 +951,10 @@ TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     CHECK(bright.lights[1].color == glm::vec4(1.25f, 0.625f, 2.5f, 0));
     CHECK(bright.vision.w == 2.5f);
     // The carried lights: none by default, and they add as every light does.
-    CHECK(modern.carried == glm::vec4(0, 1, 0, 0));
+    CHECK(modern.carried == glm::vec4(0, 1, render::kLampLightDistance, 0));
     // The first `carried` of the dynamic lights, never more than the dynamic ones or the lights; the stacking 0..1.
     auto crowd = render::make_scene_lighting(scene, lights, 6, render::LightingMode::Modern, sky, 4, 0.25f);
-    CHECK(crowd.carried == glm::vec4(4, 0.25f, 0, 0));
+    CHECK(crowd.carried == glm::vec4(4, 0.25f, render::kLampLightDistance, 0));
     CHECK(render::make_scene_lighting(scene, lights, 2, render::LightingMode::Modern, sky, 4, 0.25f).carried.x == 2.0f);
     CHECK(render::make_scene_lighting(scene, std::span(lights).first(1), 6, render::LightingMode::Modern, sky, 4)
               .carried.x == 1.0f);

@@ -97,7 +97,8 @@ which shows again once the rule stops holding.
 
 The **cross hotbar** has 3 sets of 8 slots: D-pad left, up, right, down, then X, Y, B, A. By default they are hot
 bars 1, 2 and 3, buttons 1–8 (LT, RT, LT+RT). A slot fires `ActionsUi::hot_button(bar, button)` as a hot button key
-does, so the hot bar windows show and edit the same buttons.
+does, so the hot bar windows show and edit the same buttons. A new character's bars hold no spells: LB on a memorized
+gem in the spell book puts one on a slot (the slot picker), as X does for abilities, disciplines and AAs.
 
 A trigger counts as held past 0.5; the stick dead zone is 0.2 (radial). Every value is a setting.
 
@@ -373,7 +374,9 @@ Find Items tile, the inventory's Advanced button): everything worn, carried, ban
 **Spell gems and the spell book**: A on a spell takes it (sitting or mounted), then A on a gem memorizes it there.
 X on a gem forgets its spell; X on a spell picks it up to move in the book (the stock right click,
 `hs.UI.spells.BookSwap`), X on another slot (an empty one too) swaps the two, and X on the same one puts it back.
-Y on a spell or a gem opens its Spell Info (`hs.UI.spells.Show`). LB / RB turn the pages. RT opens the spell sets
+Y on a spell or a gem opens its Spell Info (`hs.UI.spells.Show`). A on a memorized gem casts it. LB on a memorized
+gem puts it on a hot button or a cross hotbar slot through the slot picker (the gem's hotbutton, as dragging it onto a
+bar does: it casts whatever spell the gem holds then); elsewhere LB / RB turn the pages. RT opens the spell sets
 (RT again goes back); A loads one and X edits it. LT opens Find (LT again goes back).
 
 - Find lists the whole book. Filters along the top: Search (the on-screen keys; a name or category), Category (a list
@@ -642,10 +645,12 @@ hudextras.lua, hotbars.lua. None takes the pad's focus, and B leaves them up.
 
 - The air meter while short of air.
 - The aggro meter under the target.
-- The quest tracker (right side, under the buffs) while a task is tracked: each tracked task's title, objectives
-  done, time left and its first three unfinished objectives, up to four tasks (`lib/tracked_tasks.lua`; the flags
-  are the pack's `tasks.tracked.<task id>` settings, the keys the Modern pack uses). It reads `hs.UI.tasks.List`
-  only when `hs.UI.tasks.Revision` changes, and a task that leaves the list drops its flag.
+- The Objectives tracker under the buffs shows up to four tracked quests and achievements. Each shows its title,
+  progress and first three unfinished objectives. On an achievement, use the mouse or A in cursor mode to select
+  **Show all**. Finished objectives are marked **Done**. Scroll long lists with the wheel or right stick and
+  select **Show fewer** to return to the unfinished preview. Quests stay in place while achievements scroll.
+  Timed quests also show time left. The tracker reads `hs.UI.tasks.List` only when `hs.UI.tasks.Revision`
+  changes. A task that leaves the list drops its `tasks.tracked.<task id>` setting (`lib/tracked_tasks.lua`).
 - The potion belt (bottom right); the main menu's Potion Belt window puts items on it and uses them with the pad.
 - The cursor's item: at the pointer, or in menu mode a "Holding ..." card.
 - Hot bars 2..10 when opened, as rows above the cross hotbar, for the mouse or cursor mode; the main menu's Hot Bars

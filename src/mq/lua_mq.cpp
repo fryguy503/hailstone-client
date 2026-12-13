@@ -2853,6 +2853,10 @@ void ScriptHost::Impl::start_managed(bool zone_policy) {
         auto entry = resolve(addon.name);
         std::error_code ec;
         if (!entry || !fs::equivalent(*entry, addon.entry, ec)) continue; // never start a shadowing server/manual file
+        // An update can preserve both size and modification time. If the package expects different
+        // contents, read the installed entry again before deciding whether it can start.
+        if (auto cached = hashes.find(*entry); cached != hashes.end() && cached->second.hash != addon.hash)
+            hashes.erase(cached);
         const auto hash = file_hash(*entry);
         if (!hash || *hash != addon.hash || env.policy->caps(plugin::FileKind::Script, *hash) == 0) continue;
         self->run_file(addon.name, {}, nullptr, zone_policy);

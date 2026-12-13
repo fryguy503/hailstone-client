@@ -5,6 +5,8 @@
 #include <numeric>
 
 #include "assets/model.h"
+#include "assets/texture.h"
+#include "render/material_state.h"
 #include "render/scene_lighting.h"
 
 namespace hailstone::render {
@@ -89,7 +91,55 @@ DynamicShadowSlots dynamic_shadow_slots(std::uint32_t slots) {
     return out;
 }
 
+bool same_shadow_alpha(const assets::Image& a, const assets::Image& b) {
+    // WLD animations can change just the paint. Authored mip chains may differ even with identical level zero.
+    if (a.format != b.format || !a.width || !a.height || a.width != b.width || a.height != b.height ||
+        a.mips.size() != 1 || b.mips.size() != 1 ||
+        a.mips.front().size() != b.mips.front().size()) return false;
+    if (a.format == assets::PixelFormat::BC1) {
+        // Qeynos has BC1 animations with identical punch-through masks. Let the decoder handle the two palette
+        // modes and partial blocks. Bound the temporary images to 1 MiB each while preparing the zone.
+        if (std::uint64_t{a.width} * a.height > 512 * 512 ||
+            a.mips.front().size() != assets::mip_size(a.format, a.width, a.height)) return false;
+        return same_shadow_alpha(assets::to_rgba8(a), assets::to_rgba8(b));
+    }
+    if (a.format != assets::PixelFormat::RGBA8 ||
+        a.mips.front().size() != assets::mip_size(a.format, a.width, a.height)) return false;
+    for (std::size_t i = 3; i < a.mips.front().size(); i += 4)
+        if (a.mips.front()[i] != b.mips.front()[i]) return false;
+    return true;
+}
+
+bool ShadowCutout::changed(std::uint64_t before_ms, std::uint64_t now_ms) const {
+    return texture_frame(before_ms, delay_ms, frames) != texture_frame(now_ms, delay_ms, frames);
+}
+
+void PointShadows::mark_built(std::uint32_t slot, std::uint64_t texture_ms, std::span<const ShadowCutout> cutouts,
+                              std::span<const PointShadowChunk> moving) {
+    auto& s = slots_[slot];
+    s.built = true;
+    s.texture_ms = texture_ms;
+    s.cutouts.assign(cutouts.begin(), cutouts.end());
+    s.moving.assign(moving.begin(), moving.end());
+}
+
+std::optional<std::uint32_t> PointShadows::cutout_refresh(std::uint64_t texture_ms, std::size_t scheduled) {
+    if (scheduled >= kPointShadowBuildsPerFrame) return std::nullopt;
+    for (std::uint32_t i = 0; i < slot_count(); ++i) {
+        const auto slot = (refresh_from_ + i) % slot_count();
+        const auto& s = slots_[slot];
+        if (!s.built) continue;
+        for (const auto& cutout : s.cutouts) {
+            if (!cutout.changed(s.texture_ms, texture_ms)) continue;
+            refresh_from_ = slot + 1;
+            return slot;
+        }
+    }
+    return std::nullopt;
+}
+
 void PointShadows::resize(std::uint32_t slots) {
+    refresh_from_ = 0;
     keys_.clear();
     total_ = std::min(slots, kMaxPointShadows);
     DynamicShadowSlots dynamic = dynamic_shadow_slots(total_);
@@ -99,9 +149,16 @@ void PointShadows::resize(std::uint32_t slots) {
 }
 
 void PointShadows::reset() {
+    refresh_from_ = 0;
     keys_.clear();
     for (Slot& s : slots_) s = Slot{};
     for (DynamicSlot& s : dynamic_) s = DynamicSlot{};
+}
+
+void PointShadows::refresh_lamps(std::span<const assets::PointLight> lights, std::size_t first_changed) {
+    keys_ = point_shadow_keys(lights);
+    for (Slot& s : slots_)
+        if (s.light >= 0 && static_cast<std::size_t>(s.light) >= first_changed) s = Slot{};
 }
 
 void PointShadows::set_dynamic(const DynamicShadowLights& lights, const glm::vec3& camera) {
@@ -120,19 +177,25 @@ void PointShadows::set_dynamic(const DynamicShadowLights& lights, const glm::vec
     // The spells' brightest. They have no identity from frame to frame (an effect's emitters merge and part), and need
     // none: each cube is drawn anew. Who cast them is not known here, so the characters the light lies within (the
     // caster's hands, the target's body) are left out instead.
-    const std::size_t spell_slots = dynamic_.size() - carried_slots_;
-    if (spell_slots == 0) return;
-    std::vector<const game::LightSource*> spells;
-    for (const auto& l : lights.spells)
-        if (shadowable(l.position, l.radius, camera)) spells.push_back(&l);
-    std::size_t keep = std::min(spells.size(), spell_slots);
-    std::partial_sort(spells.begin(), spells.begin() + static_cast<std::ptrdiff_t>(keep), spells.end(),
-                      [&](const game::LightSource* a, const game::LightSource* b) {
-                          return light_score(*a, camera) > light_score(*b, camera);
-                      });
-    for (std::size_t i = 0; i < keep; ++i) {
-        DynamicSlot& s = dynamic_[carried_slots_ + i];
-        take(s, *spells[i]);
+    // At most two spell slots. Keep every light in the scene, but never draw a second cube
+    // that tag_shadowed_lights would skip in favour of the first.
+    for (std::size_t i = carried_slots_; i < dynamic_.size(); ++i) {
+        const game::LightSource* best = nullptr;
+        float score = 0.0f;
+        for (const auto& l : lights.spells) {
+            if (!shadowable(l.position, l.radius, camera)) continue;
+            const float value = game::effect_light_score(l, camera);
+            if (!(value > score)) continue;
+            if (std::any_of(dynamic_.begin(), dynamic_.end(), [&](const DynamicSlot& slot) {
+                    return slot.used && same_shadow_light(glm::vec4(slot.position, slot.radius),
+                                                          glm::vec4(l.position, l.radius));
+                })) continue;
+            best = &l;
+            score = value;
+        }
+        if (!best) break;
+        DynamicSlot& s = dynamic_[i];
+        take(s, *best);
         s.skip_around = true;
     }
 }
@@ -171,6 +234,14 @@ std::vector<float> point_shadow_keys(std::span<const assets::PointLight> lights)
         keys[i] = static_cast<float>(first + 1);
     }
     return keys;
+}
+
+std::vector<std::uint32_t> PointShadows::update(std::span<const assets::PointLight> lights, const glm::vec3& camera,
+                                                float dt, const Daylight& sky) {
+    // zone.frag still counts the baked contribution when the pools are off. Only when both
+    // multipliers vanish can the static cubes go away. Leave the grid and moving slots alone.
+    if (sky.lamp_light == 0.0f && sky.baked_lamps == 0.0f) lights = {};
+    return update(lights, camera, dt);
 }
 
 std::vector<std::uint32_t> PointShadows::update(std::span<const assets::PointLight> lights, const glm::vec3& camera,

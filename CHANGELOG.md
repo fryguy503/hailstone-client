@@ -1,42 +1,81 @@
 # Changelog
 
 ## Unreleased
+- Fixed item previews sometimes showing the previous item's shape after switching items or reopening the window.
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
+- Chat windows now send other casters' spell announcements to **Spells > Others**, so **Spells > Mine** can show your own casts separately.
+- Crowds sharing an appearance now load it once. Rapid outfit changes no longer leave a new character or NPC stuck as a placeholder.
+- Gamepad interface: LB on a memorized spell gem in the spell book puts it on a hot button or a cross hotbar slot, so spells can be cast from the cross hotbar without a mouse.
+- Fixed: all spell gems could stay locked until the next zone when the server never answered a cast (EQEmu drops a cast without a word when the gem holds another spell on the server). The gems now unlock once the cast time and the spell's recovery (at least 1.5 seconds) have passed, and the log says which cast went unanswered. Options > Gameplay "Unlock Gems the Server Never Answers" (Gamepad: Options > Game) switches it off for the original's wait.
+- Tracked achievements show up to three unfinished objectives. Use **Show all** in the floating Objectives panel to see the full list with completed steps marked, then **Show fewer** to return to the preview.
+- Lights and glows on an equipped item keep playing when you change armour or the item in your other hand.
+- Modern lighting separates crowded rooms and floors, and keeps nearby spells and lamps lit in crowds of torch carriers.
 - Reduced the work needed to fade overlapping names when many characters stand together.
+- Carried lights follow EQEmu's equipment and general-slot rules and stay with the player while controlling an Eye. The zone viewer's `--stand` skips ceiling undersides.
+- NPCs and illusions loaded outside their usual zones keep their shared animations, held items and effects. New races can use models named by a live game folder.
 - Nameplates and picking follow the displayed viewport during resizing. Dragging Render Scale waits until the slider settles.
+- Characters and doors in lamp-filled rooms now receive the lamps beside them even when the camera is near many other lights.
 - Upscaler add-ons without sharpening now get native-resolution sharpening. Options shows when a different upscaler is running.
+- Held equipment stays visible at the screen edge. Offscreen gear no longer crowds visible characters out of the animation budget.
+- Campfires on doors and dropped objects now light nearby characters and scenery in Modern lighting. Red flames cast red light.
+- New ground items and doors load textures in the background. Visible projectiles and placement previews have a reserved loading slot. Click targets, nearest-door use and attached effects appear with the model.
+- Dropped containers keep their particle effects in the Bazaar. On-demand skinned world models use their default pieces instead of falling back to a bag.
 - Fixed: `m2items` found no weapons or shields in a Mists of Pandaria (or Cataclysm) archive folder, so `item_visuals.txt` and the item pictures were empty: those archives keep `Item.db2` (the older WDB2 format) in place of `Item.dbc`, which the client now reads, and their `ItemDisplayInfo.dbc` has a column more, which moved the item glows' column.
 - M2 spells (docs/m2-models.md "Spell images"): `m2spells --images` writes `spell-images/` beside `spell_visuals.txt`, and `hailstone --model-batch spell-images/jobs.txt` plays each spell look on two figures, a Luclin wood elf casting it at another (her cast, the missile flying across, its landing and lasting glow), saved as a short WebM video and a still. `spell-images/index.html` shows the stills; a look's video plays on hover and in the zoom. The videos are encoded by the client's own VP8 encoder, so nothing else need be installed. `tools/m2_create_spell_images.py <pack>/m2` does it all (`--fps` for the frame rate), as the race and item scripts do. The pictures keep to the looks of spells players learn (class skills and pet abilities, talents, and the spells they trigger; `--skill-categories 7,9` adds racials and riding, `--all-spells` takes every look): 553 videos for a 3.3.5 folder, 1,049 for a retail install, instead of thousands. Its tables' WoWDBDefs definitions (SkillLine, SkillLineAbility, SpellEffect, TraitDefinition) now ship in `m2/db2/dbdef/`.
 - M2 items (docs/m2-models.md "Item images"): `m2items --images` writes `item-images/` beside `item_visuals.txt`, and `hailstone --model-batch item-images/jobs.txt` draws a picture of each held item's model and texture into `item-images/images/<itemdbc>.jpg`, as the pack draws that item (its glows aside), with its rows, model, texture and displays in the file's comment; `item-images/index.html` shows them by kind of item with a search, and a box for each kind (shields, one-handed axes ...) to show or hide it. `--listfile` names a CASC install's files as for `m2races`. `tools/m2_create_item_images.py <pack>/m2` does it all, as the race script does. The build now copies both scripts into the client's `tools/` folder beside m2races and m2items.
 - Fixed: a pack's EQ weapons and shields named by `itemdbc` did not show with a CASC install when the pack's `item_visuals.txt` was made from 3.3.5 archives: its rows name models by path, which a retail install lacks. Such a row now gives way to the install's own row for the item (docs/m2-models.md "A CASC install"), and the log says so.
+- Moving or stopping named flames now updates their light on scenery and characters.
 - Modern lighting shares one shadow cube between overlapping lamps with the same reach, skips offscreen characters outside the active shadows and follows animated textures when drawing cutout shadows.
+- Nearby glows keep their light in busy scenes. Overlapping spell bursts share a shadow cube, and the client spends less time grouping particle lights.
 - Fixed: several Hailstones started at once (a box set, or eight copies drawing race images) could stop with "cannot write to" their own folder: each checked the folder with a test file of the same name, which on Windows another copy's removal briefly made impossible to create. Each check now uses a name of its own.
+- EQG terrain and scenery now show their authored MPL color detail. Water skips unused reflection textures.
+- Dropped EQG equipment now shows its glow and, in modern lighting, the same surface detail and reflections as held equipment.
+- Fixed hard-edged terrain patches over water in the Steppes and Buried Sea. Classic water no longer casts a solid shadow.
+- Hidden particles and missing spell or item sprites no longer light their surroundings or take shadow slots. Animated sprites use the colour of their current bitmap.
 - Classic and Smooth Classic use less graphics memory. Modern and Gamepad Options can set how many point lights cast shadows.
+- Held item effects and their light stay on when switching to first person. A new spawn no longer inherits another spawn's effects when it reuses the same id.
+- Item previews keep enabled ornaments in both hands, respect your Hero's Forge display setting and update when your form, size or other hand changes. Held EQG items keep their own reflections when another equipment archive contains a texture with the same name.
 - M2 creatures (docs/m2-models.md "Race images"): with `--listfile` (such as wow-listfile's `community-listfile.csv`), `m2races` names a CASC install's models and skins in `race_visuals.txt`, the race pictures' comments and `index.html` (`fileid\1339502.m2 (creature/vrykulfemale2/vrykulfemale2.m2)`), and the index search finds creatures by those names.
 - Grass in outdoor zones takes less work to draw. The client skips whole patches outside the view and prepares the ground around the zone during loading, avoiding a second setup on the first frame.
+- Smoke and dust now pick up nearby lamps in crowded zones and follow Carried Light Stacking. Turning off Baked Lamp Light frees room for other lights.
+- EQG terrain blends retain their weights at a distance. Tiles with a single detail layer use fewer textures.
+- Overlapping glass on doors and dropped items now blends from back to front. Crowded scenes prioritize visible objects and placement previews. Objects left out by the display limit no longer show attached effects or intercept clicks.
+- Ground effects and add-on placements follow the drawn heights of EQG terrain more closely. The client prepares their floor queries during zone loading alongside the graphics upload.
 - Fixed: M2 creatures from a CASC install showed every geoset variant of a model at once (a retail humanoid's four sets of shoulder pads overlapping). A row's choices are now read from `CreatureDisplayInfoGeosetData` (its WoWDBDefs definition now ships in `m2/db2/dbdef/`): the variants it names show, its other groups are hidden. `race_visuals.txt` lists them (`geosets 103 203`), and rows of other variants are told apart in the race pictures.
 - The M2 tools (`mpqdump`, `m2races`, `m2items`, `m2spells`, `m2cache`) are built into the client's `tools/` folder (`build/hailstone/tools/`), with the DLLs they need beside them on Windows, instead of the build folder's top or its `Release/`.
 - Background windows follow low frame limits more closely. Weather and character animations keep up between draws. The performance window counts submitted frames and accepted images separately, including when frame generation is on.
+- Heightmap zones use less texture memory for repeated tiles. Water and lava keep their wave directions when viewed from a distance.
+- Your character, your target and nearby actors load ahead of distant models. When a new spawn reuses an id, it starts with its own appearance, animation and motion.
 - Fixed: M2 models, skins and animations of exactly two 16 KiB sectors in a later client's archives (Mists of Pandaria's `model.MPQ`) no longer fail with "zlib data did not inflate to its declared size". Those archives write each file's sector table one word longer than it needs, which made the reader take a smaller sector size for them.
+- Transparent terrain layers no longer weaken temporal smoothing where the ground shows through. The renderer skips completely clear layers.
 - Glass and glows on world objects stay visible in front of characters and grass. Roofs keep puddles out as the ground dries.
+- Shadows from animated scenery such as the gears in Ak’Anon now follow the texture animation.
+- The client skips redundant texture reads during zone loading and reports missing files and texture limits separately. Dranik's Catacombs A can show 21 banners whose model names differ in the archive.
 - M2 creatures (docs/m2-models.md "Race images"): `m2races --images` writes `race-images/` beside `race_visuals.txt`, and `hailstone --model-batch race-images/jobs.txt` draws a picture of each creature look into `race-images/images/` in one run: one JPEG a model, skins and geosets (rows that differ only in scale share it), named for its first creaturedisplay row, the camera fitted so it fills the picture, its rows, model, scales and skins written into the file's comment. `race-images/index.html` shows them all by model with a search. `--batch-part K/N` draws one share of the list, so several copies can draw it at once. `tools/m2_create_race_images.py <pack>/m2` does it all: it reads the pack's `assets.txt`, takes the `community-listfile.csv` in that folder, runs both, draws with several copies (`--instances`), and `--stop` ends a run from another prompt. A player race's NPCs (rows `CreatureDisplayInfoExtra` dresses) are left out of `race_visuals.txt` and the pictures for a CASC install too, where their models are named by number. Screenshots named `.jpg` are now saved as JPEG.
+- Lamp, torch and spell shadows now follow moving scenery such as the turning rings in Ssraeshza Temple.
 - M2 creatures (docs/m2-models.md "Creature models"): a creature whose model has no held-item hand points (many have only their spell hand points) now holds EQ's weapons and shields at its spell hand points instead of showing none; `/debug_m2_creature_grip` adjusts how they sit, and `m2races` marks such hands "(its spell point)".
 - M2 creatures (docs/m2-models.md "Creature models"): EQ's weapons and shields in a creature's hands are drawn at the creature's own scale (its CreatureDisplayInfo row's times its race block's), so a creature drawn small no longer holds weapons of full size. A pack whose blocks shrank or grew a creature sees its held items change size with it.
 - M2 creatures (docs/m2-models.md "Creature models"): a race block's `held_scale` sizes the EQ weapons and shields a creature holds on top of its own scale, for a model whose hands dwarf them; `/debug_m2_creature_change <row> [scale] held=<factor>` tries one, and `/debug_m2_creature_change` alone prints it for the block.
+- Heightmap zones skip duplicate draws of identical opaque scenery. The log identifies unresolved scenery files, how often they occur and where to look.
 - Gamepad interface: the Chat log's Tell list now starts with the players who told you last, by name and newest first (as the chat window's Reply to... menu lists them); picking one starts a tell to them without changing where Reply is in the list.
 - Merchants now cancel a quantity choice if the item or price changes. Give asks before handing an augmented item to an NPC and checks the entire offer again when you confirm.
 - Chat: busy tabs take less time to update and no longer push messages out of quiet tabs when all 32 histories are full.
 - Sell marks (what a merchant's Sell marked sells) are now kept by the client per character, as Keep marks are, so the Modern and Gamepad interfaces share them. Each interface's own marks from before are added the first time it opens with the character.
 - Destroy, Attune, stack and loot questions now ignore answers after the item or coin changes. Single-item destruction respects No Destroy. A second raid invite gets its own question, and a canceled purchase or sale no longer blocks the next try.
+- Updated Lua add-ons start correctly when the new script has the same size and file timestamp as the previous version.
 - Delayed item clicks and transformation mold confirmations no longer act on replacement items. Canceled item requests and combines can be retried.
 - Fixed texture indexing in object, character, weather and shadow shaders, and a graphics error when resizing 3D previews.
+- Large zones such as Old Kithicor and North Ro load faster by reusing material lookups across triangles and skipping distant hills that lack a usable ground texture.
 - Changing zones reuses cloud resources and batches more object uploads. Point-light shadows and small previews use less GPU memory.
 - Window resizing keeps presentation resources alive until the display is done with them. A failed upscaler uses the current scene for that frame.
 - After two GPU resets in quick succession, Hailstone also reduces antialiasing and shadows for the session. Saved settings stay unchanged.
 - Resizing or minimizing the window during a resize no longer loses the previous display surface or queues unlimited replacements.
+- Standalone NPC models share matching equipment and release unused outfits when you change zones.
 - Ordinary screenshots can finish saving in the background.
 - Changing zones now reuses the graphics pipelines for objects and their shadows.
+- Zones with many copies of the same scenery use less graphics memory by sharing large models with matching lighting.
 - If the graphics driver cannot map memory for the interface, Hailstone skips the affected draw and retries on the next frame.
+- Spell bolts no longer flash at the zone origin when a missile disappears before its first position update. Bolts start without a burst of extra sparks, and replacement effects clear the original sparks.
 - When a GPU resets, the log now includes fault details from drivers that provide them.
 - Fixed: the Nameplate Manager's **Show plates through walls** setting now shows custom nameplates through walls and closed doors.
 - Login and zoning return you to login if a required reply takes three minutes. A message names the missing step. Time choosing a character, reviewing add-on permissions and syncing server files is excluded.
@@ -46,6 +85,7 @@
 - Gamepad interface: the quest journal marks each tracked task's row, as Modern's does.
 - Fixed a client exit when the graphics device resets during a zone load or while the renderer is being rebuilt. The client retries the interrupted scene within the existing recovery limit.
 - Zoning now refreshes raid membership and the raid lock, so freed slots can receive invitations immediately.
+- Moving a housing preview no longer refreshes nearby light shadows or rain cover. Objects made entirely of cutouts still cast shadows without refreshing rain cover.
 - Gamepad now rechecks the recipient of guild invitations, member actions and notes. Moving a raid member in the roster while typing a note keeps it with that member.
 - Gamepad interface: the AA window gains Sort, with the orders Modern's column heads give, and starts sorted by name as Modern's list does.
 - Hero's Forge armour styles sharing a base mesh use less memory. Changing zones releases unused EQG character models and armour parts.
@@ -54,6 +94,7 @@
 - Fixed: Debuff counters return after zoning when the server gives a clear count. A cure that removes one debuff no longer drains the next icon when the two parts of the spell arrive in different frames.
 - Fixed: Directional Shadowstep now moves the player when the path and landing are clear.
 - Moving a scroll during scribing cancels the gauge. A failed or unanswered scribe no longer leaves casting and item use blocked.
+- Housing props now disappear and return correctly when the server switches an item between a prop and an NPC. Moving the preview no longer signals a floor change to add-ons.
 - Barter sales now require a fresh choice when the buyer, price, payment items or quantity changes. You can retry a sale canceled by an add-on.
 - Gamepad interface: the barter buyer's item search, your items, the offer's items and your buy lines each gain a Sort.
 - Characters load new race models in the background as you encounter them. Busy zones release unused outfit meshes even when the next zone could reuse them.

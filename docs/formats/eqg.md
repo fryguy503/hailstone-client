@@ -18,6 +18,11 @@ An install has about 250 EQG zones: about 33 binary EQGZ v1, 164 EQGZ v2 and 52 
 
 `<zone>_assets.txt` lists extra `.eqg` object archives (tradeskill objects, doors, portals) used by server-spawned objects, not zone geometry. `<zone>_EnvironmentEmitters.txt` and `<zone>.emt` are particle and sound emitters.
 
+World objects share a cache entry with their case-insensitive `_ACTORDEF` alias. The zone, its extra archives,
+the global actor library and finally `Resources/OnDemandResources.txt` are searched in that order. EQGM uses
+the static mesh and EQGS uses the default pieces in their bind pose. Optional `.pts` and `.prt` attachments
+come from the model's provider even when the zone has already loaded the archive.
+
 ### Finding the declaration
 
 In order (OpenEQ `loader.rs` `read_eqg_declaration`):
@@ -63,8 +68,9 @@ its normal map). An empty or `None` diffuse makes the material invisible.
 - The effect classes read their own properties into `assets::EffectParams` (section "Effects").
 - The opaque, Alpha and Chroma classes' `e_TextureNormal0`, `e_fShininess0`, `e_fGloss0` and `e_fEnvMapStrength0` are
   kept for the modern lighting (`EffectParams::normal_map`, `shininess`, `gloss`, `env_strength`; docs/graphics.md).
-- A held item's MPL `e_TextureCoverage0` / `e_fCoverageScale0` and a Lava material's second layer are used for actors
-  (docs/graphics.md).
+- MPL `e_TextureCoverage0` and `e_fCoverageScale0` apply to actors and the ordinary zone surface path
+  (docs/graphics.md). The zone keeps distinct coverage maps separate even when their diffuse texture matches.
+  Lava on actors uses that slot for the second layer.
 - The other maps are parsed and not used yet.
 
 **Second UV set** (`Vertex::uv2`): in v3 vertices, or at the end of a TER v2 file as a tag word 1 or 2 followed by one
@@ -202,11 +208,11 @@ The parser must consume the file exactly.
   their group's transform.
 - Light colours come from `<definition>.def` (`*COLOR` ARGB, `*INTENSITY`).
 - `water.dat` lists finite water sheets (`*WATERSHEET` ... `*MINX/MAXX/MINY/MAXY/ZHEIGHT/UVSCALE` ... `*END_SHEET`),
-  drawn as 50% quads with `Resources/WaterSwap/water_c.bmp`.
+  drawn with their RegionWater material (see below).
 
 #### Terrain texture
 
-`assets/eqg_zone.cpp`. Each tile ecosystem (DAT layer) gets two generated S x S textures (S = 64).
+`assets/eqg_zone.cpp`. Each tile ecosystem (DAT layer) gets a generated S x S color map (normally S = 64).
 
 **Coverage** (`eqg::eco_layer_weight` / `eco_accumulate`). Per texel, h is the bilinear height and s the slope in whole
 degrees. Each `.eco` texture layer, from the last declared back to the second, gets a weight from:
@@ -223,8 +229,9 @@ Then `mask = trunc(w (255 - acc))`, `acc += mask`. The first layer takes `255 - 
 nothing, >= 0xfd the cover byte). Its alpha is 255 for the first ecosystem and the DAT layer mask for the others
 (drawn over the first).
 
-**DetailMaskMap.** Layers 0/1/2's masks in R/G/B. A border texel is averaged with the neighbouring tile's opposite
-edge.
+**DetailMaskMap.** Only ecosystems blending two or more details need this second texture. Layers 0/1/2's masks
+are in R/G/B. Base tiles of the same ecosystem average opposite border texels. The renderer filters the weights
+as linear data at every mip level. The color map and the DAT overlay alpha keep their own filtering.
 
 **Vertices.** z truncated to 1/8 unit.
 
@@ -267,7 +274,12 @@ The `.tog` group areas are never positioned and are not placed.
 
 DAT v21 tiles carry `waterDataIndex`, `hasSheet` and the sheet's local bounds. The tile's water is the rectangle
 `(x0 + minX .. x0 + maxX, y0 + minY .. y0 + maxY)` at the water elevation, with the first data block of that INDEX
-(none: a default). Both kinds are drawn as RegionWater with UVs world / 256.
+(none: a default). Both kinds are drawn as RegionWater with UVs world / 256. Sheets share a material only when
+their texture names, scroll, UV scale, Fresnel settings, both water colors, reflection tint and strength agree.
+For unresolved heightmap scenery, the log counts distinct files and affected placements separately for groups
+and models. It names up to four files of each kind, with the reason and first world position. Debug logging
+includes the rest. A group with no object records is distinct from a missing file. A missing group gives no
+information about the number of models it would have placed. Similar names and other zones are never substituted.
 
 #### Radial flora
 
@@ -325,5 +337,9 @@ server maps are poor, but their extents show the same swap.
 
 - Every zone loads. Median load time is about 40 ms; heightmap zones take up to about 2 s, mostly the tile bake.
 - Largest: feerrott2 (about 11,000 placements, 3M placed triangles).
-- Missing from the files: `.tog` groups named by some heightmap zones (as OpenEQ reports for Dead Hills), 2 models of
-  `dranikcatacombsa`, the editor texture `grid_standard.dds`.
+- Missing from the files are `.tog` groups named by some heightmap zones (as OpenEQ reports for Dead Hills) and the
+  editor texture `grid_standard.dds`.
+- In Dranik's Catacombs A, `catacomba.zon` places `OBP_DZ_Lbanner0)_00.MOD` five times and `OBP_DZ_Lbanner0)_01.MOD`
+  sixteen times. After an exact filename miss, the loader tries the corresponding `0__00` and `0__01` banners
+  from that archive alone. It requires passable, visible parts, keeps the placement's declared key and accepts
+  only vertex lighting matching the mesh's size. These aliases are a Hailstone visual repair.

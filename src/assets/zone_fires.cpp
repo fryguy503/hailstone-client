@@ -199,6 +199,21 @@ bool plausible(const ZoneFire& f) {
     return std::isfinite(f.base.x) && std::isfinite(f.base.y) && std::isfinite(f.base.z) && std::isfinite(f.width) &&
            std::isfinite(f.height) && std::abs(f.width) <= kMaxFireSize && std::abs(f.height) <= kMaxFireSize;
 }
+
+PointLight fire_light(const ZoneFire& f) {
+    PointLight l;
+    l.position = f.base + glm::vec3(0.0f, 0.0f, f.height * 0.5f);
+    switch (f.hue) {
+    case FlameHue::Blue: l.color = {0.25f, 0.4f, 0.8f}; break;
+    case FlameHue::Green: l.color = {0.3f, 0.75f, 0.25f}; break;
+    case FlameHue::Violet: l.color = {0.6f, 0.25f, 0.75f}; break;
+    // The procedural red flame's tint at the same peak as ordinary fire.
+    case FlameHue::Red: l.color = {0.8f, 0.125f, 0.06f}; break;
+    default: l.color = {0.8f, 0.5f, 0.2f}; break;
+    }
+    l.radius = std::clamp(f.height * 15.0f, 30.0f, 120.0f);
+    return l;
+}
 } // namespace
 
 std::vector<ZoneFire> merge_fires(std::vector<ZoneFire> a, const std::vector<ZoneFire>& b) {
@@ -227,13 +242,28 @@ std::vector<ZoneFire> merge_fires(std::vector<ZoneFire> a, const std::vector<Zon
     return out;
 }
 
+std::optional<std::size_t> refresh_fire_lights(Zone& zone, std::size_t authored, const std::vector<ZoneFire>& fires) {
+    authored = std::min(authored, zone.lights.size());
+    std::vector<PointLight> old(zone.lights.begin() + authored, zone.lights.end());
+    zone.lights.resize(authored);
+    add_fire_lights(zone, fires);
+    const auto same = [](const PointLight& a, const PointLight& b) {
+        return a.position == b.position && a.color == b.color && a.radius == b.radius;
+    };
+    const auto diff = std::mismatch(old.begin(), old.end(), zone.lights.begin() + authored, zone.lights.end(), same);
+    if (diff.first == old.end() && diff.second == zone.lights.end()) return std::nullopt;
+    return static_cast<std::size_t>(diff.second - zone.lights.begin());
+}
+
 std::size_t add_fire_lights(Zone& zone, const std::vector<ZoneFire>& fires, float reach) {
     FireGrid grid;
     for (std::uint32_t i = 0; i < zone.lights.size(); ++i) grid.add(zone.lights[i].position, i);
     std::vector<PointLight> added;
     FireGrid added_grid;
     for (const auto& f : fires) {
-        glm::vec3 at = f.base + glm::vec3(0.0f, 0.0f, f.height * 0.5f);
+        if (!plausible(f)) continue;
+        const auto l = fire_light(f);
+        const auto at = l.position;
         bool lit = false;
         auto check = [&](const std::vector<PointLight>& lights) {
             return [&](std::uint32_t i) {
@@ -244,20 +274,42 @@ std::size_t add_fire_lights(Zone& zone, const std::vector<ZoneFire>& fires, floa
         grid.near(at, reach, check(zone.lights));
         if (!lit) added_grid.near(at, reach, check(added));
         if (lit) continue;
-        PointLight l;
-        l.position = at;
-        switch (f.hue) {
-        case FlameHue::Blue: l.color = {0.25f, 0.4f, 0.8f}; break;
-        case FlameHue::Green: l.color = {0.3f, 0.75f, 0.25f}; break;
-        case FlameHue::Violet: l.color = {0.6f, 0.25f, 0.75f}; break;
-        default: l.color = {0.8f, 0.5f, 0.2f}; break;
-        }
-        l.radius = std::clamp(f.height * 15.0f, 30.0f, 120.0f);
         added_grid.add(at, static_cast<std::uint32_t>(added.size()));
         added.push_back(l);
     }
     zone.lights.insert(zone.lights.end(), added.begin(), added.end());
     return added.size();
+}
+
+std::vector<PointLight> moving_fire_lights(std::span<const ZoneFire> fires, std::span<const PointLight> lamps,
+                                           const glm::vec3& camera, float range, std::size_t limit) {
+    // A moving fire can cross an existing lamp, another fire can remain where it was, or its object
+    // can disappear. Recompute from the current transforms, without invalidating cached shadow cubes.
+    if (!limit || fires.empty()) return {};
+    std::vector<PointLight> candidates;
+    for (const auto& f : fires) {
+        if (!plausible(f)) continue;
+        const auto l = fire_light(f);
+        const auto d = l.position - camera;
+        if (glm::dot(d, d) <= (range + l.radius) * (range + l.radius)) candidates.push_back(l);
+    }
+    auto distance2 = [&](const PointLight& l) {
+        const auto d = l.position - camera;
+        return glm::dot(d, d);
+    };
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [&](const PointLight& a, const PointLight& b) { return distance2(a) < distance2(b); });
+    std::vector<PointLight> out;
+    for (const auto& l : candidates) {
+        const auto close = [&](const PointLight& o) {
+            const auto d = o.position - l.position;
+            return glm::dot(d, d) <= kFireLightReach * kFireLightReach;
+        };
+        if (std::any_of(lamps.begin(), lamps.end(), close) || std::any_of(out.begin(), out.end(), close)) continue;
+        out.push_back(l);
+        if (out.size() == limit) break;
+    }
+    return out;
 }
 
 std::vector<EnvironmentEmitter> parse_environment_emitters(std::string_view text) {

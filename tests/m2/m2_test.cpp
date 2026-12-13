@@ -1139,9 +1139,12 @@ struct TestDbc {
                 if (max_id >= min_id && max_id != 0) w.zeros((std::size_t{max_id} - min_id + 1) * 6);
             }
         }
+        // The narrow-record fixture declares more fields than fit. Keep its physical rows the
+        // advertised size so the reader rejects the field count, and padding cannot wrap.
+        const auto written = std::min(fields, record_size / 4);
         for (const auto& r : rows) {
-            for (std::uint32_t i = 0; i < fields; ++i) w.le(i < r.size() ? r[i] : 0u);
-            w.zeros(record_size - fields * 4);
+            for (std::uint32_t i = 0; i < written; ++i) w.le(i < r.size() ? r[i] : 0u);
+            w.zeros(record_size - written * 4);
         }
         w.bytes(std::span(reinterpret_cast<const std::byte*>(strings.data()), strings.size()));
         return w.take();
@@ -1206,10 +1209,10 @@ TEST_CASE("DBC: a table's fields, strings and rows by id; damaged files refused,
     auto bad_magic = bytes;
     bad_magic[0] = std::byte{'X'};
     CHECK_FALSE(read_dbc(bad_magic, &why));
-    // Change the header without using the fixture builder to pad records narrower than their fields.
-    auto narrow = bytes;
-    put32(narrow, 12, 8);
+    const auto narrow = t.bytes(8);
+    REQUIRE(narrow.size() == 20 + t.rows.size() * 8 + t.strings.size());
     CHECK_FALSE(read_dbc(narrow, &why));
+    CHECK(why == "DBC records smaller than their fields");
     // Every cut and every byte changed: refused or read, never past its end (run it under HAILSTONE_SANITIZE).
     for (std::size_t n = 0; n < bytes.size(); ++n) {
         (void)read_dbc(std::span(bytes).first(n));

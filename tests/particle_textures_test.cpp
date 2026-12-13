@@ -74,6 +74,9 @@ TEST_CASE("Particle textures: the zone's copy, else the effect folders in order;
     auto zone = render::load_particle_texture("spark.bmp", bmp2(0, 255, 0, 0, 255, 0), game);
     CHECK(zone.color.g == doctest::Approx(1.0f));
     CHECK(zone.color.r == doctest::Approx(0.0f));
+    auto black = render::load_particle_texture("dark.bmp", bmp2(0, 0, 0, 0, 0, 0), game);
+    REQUIRE(black.image);
+    CHECK(black.color == glm::vec3(0.0f));
     // None anywhere: no image, white.
     auto none = render::load_particle_texture("nothing.dds", std::nullopt, game);
     CHECK_FALSE(none.image);

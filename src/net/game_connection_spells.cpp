@@ -188,6 +188,8 @@ void GameConnection::init_spells_from_profile(bool zone_reentry) {
         spells_.linked_ready[i] = profile_->recast_timers[i];
     spells_.casting = {};
     spells_.pending = 0;
+    cast_reply_.reset();
+    late_cast_reply_.reset();
     spells_.memorizing.reset();
     spells_.scribing.reset();
     spells_.scribe_last_tick = 0;
@@ -235,6 +237,7 @@ void GameConnection::update_spells() {
 
 void GameConnection::update_spells_at(std::int64_t now) {
     if (pstatus_.dead && spells_.casting.casting()) spells_.casting = {};
+    expire_cast_reply(now);
     // DoPassageOfTime's 1 s endurance upkeep and 6 s buff and regen tick (game_connection_ticks.cpp).
     passage_of_time(now);
     // Memorizing: CSpellBookWnd::GetSpellMemTicksLeft runs when the book's memorise gauge (EQType 9) is drawn,
@@ -994,6 +997,11 @@ void GameConnection::handle_memorize_spell(const MemorizeSpell& m) {
     if (m.scribing == kMemSpellBar && cast.song_pulse_start_ms && m.slot == cast.slot && m.spell_id == cast.spell)
         cast.song_pulse_start_ms = now_ms();
     const auto scribing = static_cast<std::int32_t>(m.scribing);
+    if (m.scribing == kMemSpellBar)
+        log::debug("OP_MemorizeSpell refresh: gem {} spell {} reduction {} (casting {}, {} pending)",
+                   static_cast<std::int32_t>(m.slot) + 1, static_cast<std::int32_t>(m.spell_id),
+                   static_cast<std::int32_t>(m.reduction), static_cast<std::int32_t>(spells_.casting.spell),
+                   spells_.pending);
     // A late book update still writes the server's spell. It cannot answer a newer, unrelated request.
     int untracked = 0;
     const bool unrelated = m.scribing == kMemScribe ? !(matching && sc->sent)
@@ -1017,6 +1025,37 @@ void GameConnection::track_bard_song_pulse() {
     if (spell && bard_song(*spell) && spell->mana <= 0 && spell->recast_time == 0 && spell->duration_cap != 0xffff &&
         !spell->has_effect(game::SPA_PET_SWARM) && !spell->has_effect(game::SPA_FAMILIAR))
         cast.song_pulse_start_ms = cast.eta_ms;
+}
+
+void GameConnection::expire_cast_reply(std::int64_t now) {
+    if (late_cast_reply_ && now >= late_cast_reply_->until_ms) late_cast_reply_.reset();
+    if (!cast_reply_ || now < cast_reply_->due_ms) return;
+    const AwaitedCastReply r = *cast_reply_;
+    cast_reply_.reset();
+    // What the cast still holds: the cast itself, its request, and the gem and recovery locks CastSpell set
+    // (unless something has replaced them since; compared unsigned, as the gem's own tests are).
+    const auto eq_now = static_cast<std::uint32_t>(now);
+    const bool still_casting = spells_.casting.casting() && spells_.casting.spell == r.spell;
+    const bool still_pending = !r.pending_answered && spells_.pending > spells_.pending_scribe();
+    const bool has_gem = r.slot >= 0 && static_cast<std::size_t>(r.slot) < spells_.gems.size();
+    const bool gem_locked = has_gem && spells_.gems[static_cast<std::size_t>(r.slot)].ready == r.gem_lock &&
+                            eq_now < r.gem_lock;
+    const bool recovery_locked = spells_.recovery_ready == r.recovery_lock && eq_now < r.recovery_lock;
+    if (!still_casting && !gem_locked && !recovery_locked) return; // answered or ended another way
+    // EQEmu answers nothing when the gem holds another spell on the server (Handle_OP_CastSpell), and nothing for
+    // an InterruptSpell without a spell while it is not casting (/stopcast included).
+    log::warn("cast {} from {} {}: no OP_ManaChange from the server {} ms after it went out (casting {}, {} "
+              "pending, gem lock {}, recovery lock {}){}",
+              r.spell, r.slot == 12 ? "item/AA slot" : "gem", r.slot == 12 ? 13 : r.slot + 1, now - r.sent_ms,
+              still_casting ? "yes" : "no", spells_.pending, gem_locked ? "held" : "clear",
+              recovery_locked ? "held" : "clear",
+              cast_reply_timeout_ ? "; letting it go" : "; waiting, as RoF2 does (cast_reply_timeout is off)");
+    if (!cast_reply_timeout_) return;
+    if (still_pending) spells_.answer_other_request(); // never a scroll's own request
+    if (still_casting) spells_.casting = {};
+    if (gem_locked) spells_.gems[static_cast<std::size_t>(r.slot)].ready = eq_now;
+    if (recovery_locked) spells_.recovery_ready = eq_now;
+    late_cast_reply_ = LateCastReply{r.spell, now + 10000};
 }
 
 void GameConnection::stop_spell_cast(std::uint32_t spell) {
@@ -1498,15 +1537,29 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
         // Handle_OP_ManaChange @0x4bbb50: the spell bar enable.
         auto m = decode_mana_change(p);
         if (!m) break;
-        int gem = m->slot != -1 ? m->slot : spells_.casting.slot;
+        // Hailstone (set_cast_reply_timeout): the reply to a cast already let go ends no later cast and answers no
+        // request; only the gem it names unlocks.
+        const bool late = !m->keep_casting && late_cast_reply_ && m->spell_id == late_cast_reply_->spell &&
+                          now < late_cast_reply_->until_ms && !(cast_reply_ && cast_reply_->spell == m->spell_id);
+        if (!m->keep_casting || cast_reply_)
+            log::debug("OP_ManaChange: spell {} slot {} keep casting {} ({} pending, casting {}{})",
+                       static_cast<std::int32_t>(m->spell_id), m->slot, m->keep_casting, spells_.pending,
+                       static_cast<std::int32_t>(spells_.casting.spell), late ? "; late, after the timeout" : "");
+        int gem = m->slot != -1 ? m->slot : late ? -1 : spells_.casting.slot;
         if (gem >= 0 && gem < game::kSpellGems) {
             spells_.gems[static_cast<std::size_t>(gem)].ready = eq_time();
             spells_.recovery_ready = eq_time();
         }
-        if (m->keep_casting) {
-            spells_.answer_other_request();
+        if (late) {
+            late_cast_reply_.reset();
             break;
         }
+        if (m->keep_casting) {
+            spells_.answer_other_request();
+            if (cast_reply_) cast_reply_->pending_answered = true;
+            break;
+        }
+        cast_reply_.reset();
         stop_spell_cast(m->spell_id); // StopSpellCast(3, spell), or StopCurrentSpellCast(3) for -1
         break;
     }
@@ -1601,13 +1654,17 @@ void GameConnection::handle_spell(Op op, const AppPacket& p) {
                                  (leadership_ability_active(8, 1) || leadership_ability_active(0x17, 1)))
                             text += " <" + sp->name + ">";
                     }
-                    if (!text.empty()) chat(ChatEvent::Kind::Spell, std::move(text));
+                    // Hailstone: an uncoloured spell line goes to Mine. Send other casters to Spells > Others.
+                    if (!text.empty()) chat(ChatEvent::Kind::Spell, std::move(text), 0, 288);
                 }
             }
         }
         break;
     case Op::InterruptCast:
         if (auto ic = decode_interrupt_cast(p)) {
+            if (ic->spawn_id == me)
+                log::debug("OP_InterruptCast: message {} (casting {}, {} pending)", ic->message_id,
+                           static_cast<std::int32_t>(spells_.casting.spell), spells_.pending);
             // A song-end message can arrive on its own when a bard starts an item cast.
             if (ic->spawn_id == me && (ic->message_id == 12686 || ic->message_id == 12687))
                 spells_.casting.song_pulse_start_ms.reset();

@@ -18,7 +18,8 @@ A script manifest may opt into managed startup with `autoload 1` (scripts only).
 - Installation enables that script. **Enabled** in **My add-ons** controls whether it starts when the server permits
   it.
 - Updates keep the management and the player's switch until removal or reinstallation, even if a later manifest drops
-  `autoload`. Ordinary script autorun cannot bypass a disabled switch.
+  `autoload`. An updated entry script is checked again when its content changes, even if the file size and
+  modification time stay the same. Ordinary script autorun cannot bypass a disabled switch.
 - An ordinary script that first opts in through an update waits for the player to enable it.
 - Automatic updates remain a separate choice.
 

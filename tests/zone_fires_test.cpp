@@ -209,6 +209,61 @@ TEST_CASE("merged fires: a non-finite or absurdly scaled flame is dropped, not s
     CHECK(add_fire_lights(zone, all) == 2); // the fire at 10 lights the one at 20
 }
 
+TEST_CASE("moving fires share nearby lamps, follow the object and release their place") {
+    Zone zone;
+    zone.lights.push_back({{10, 0, 1}, {1, 1, 1}, 60});
+    std::vector<ZoneFire> doors{{{40, 0, 0}}, {{115, 0, 0}}, {{100, 0, 0}}};
+    const auto lamps = [&] { return moving_fire_lights(doors, zone.lights, {}, 600, 8); };
+    auto added = lamps();
+    REQUIRE(added.size() == 1);
+    CHECK(added[0].position.x == 100.0f);
+    doors[0].base.x = 42;
+    added = lamps();
+    REQUIRE(added.size() == 2);
+    CHECK(added[0].position.x == 42.0f);
+    doors.pop_back();
+    added = lamps();
+    REQUIRE(added.size() == 2);
+    CHECK(added[1].position.x == 115.0f);
+    CHECK(moving_fire_lights(doors, zone.lights, {}, 600, 0).empty());
+    CHECK(moving_fire_lights(doors, zone.lights, {}, 600, 1).size() == 1);
+    CHECK(moving_fire_lights(doors, zone.lights, {}, 10, 8).empty());
+    doors.clear();
+    CHECK(lamps().empty());
+    REQUIRE(zone.lights.size() == 1);
+    CHECK(zone.lights[0].position.x == 10.0f);
+}
+
+TEST_CASE("red mesh flames tint moving and fixed lamps alike") {
+    Mesh mesh;
+    mesh.materials.push_back(named("RFIRE1_MDF"));
+    add_flame(mesh, {}, 1, 5, 0);
+    const auto boxes = mesh_flames(mesh);
+    REQUIRE(boxes.size() == 1);
+    std::vector<ZoneFire> fires{place_flame(boxes.front(), glm::mat4(1.0f))};
+    REQUIRE(fires.front().hue == FlameHue::Red);
+    const auto moving = moving_fire_lights(fires, {}, {}, 600, 8);
+    REQUIRE(moving.size() == 1);
+    Zone zone;
+    REQUIRE(add_fire_lights(zone, fires) == 1);
+    CHECK(moving.front().color == zone.lights.front().color);
+    CHECK(moving.front().radius == zone.lights.front().radius);
+    CHECK(moving.front().color.r > 4.0f * moving.front().color.g);
+    CHECK(moving_fire_lights(fires, zone.lights, {}, 600, 8).empty());
+}
+
+TEST_CASE("fire light refresh changes only the generated suffix and skips shared lamps") {
+    Zone zone;
+    zone.lights.push_back({{200, 0, 1}, {1, 1, 1}, 60});
+    const ZoneFire a{{0, 0, 0}}, b{{10, 0, 0}};
+    CHECK(refresh_fire_lights(zone, 1, {a, b}) == 1);
+    CHECK_FALSE(refresh_fire_lights(zone, 1, {a}));
+    CHECK(refresh_fire_lights(zone, 1, {b}) == 1);
+    CHECK(refresh_fire_lights(zone, 1, {}) == 1);
+    REQUIRE(zone.lights.size() == 1);
+    CHECK(zone.lights.front().position.x == 200.0f);
+}
+
 TEST_CASE("fire lights: only for flames with no light near") {
     Zone zone;
     zone.lights.push_back({{0, 0, 1}, {1, 1, 1}, 100.0f});

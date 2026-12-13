@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,7 +67,13 @@ std::vector<ZoneFire> placement_fires(const Zone& zone);
 std::vector<ZoneFire> merge_fires(std::vector<ZoneFire> a, const std::vector<ZoneFire>& b);
 // A light for each fire with none of the zone's lights within `reach` (EQG zones with flames and no lights: argath,
 // commonlands...), added to Zone::lights in its hue. Returns how many were added.
-std::size_t add_fire_lights(Zone& zone, const std::vector<ZoneFire>& fires, float reach = 30.0f);
+inline constexpr float kFireLightReach = 30.0f;
+std::size_t add_fire_lights(Zone& zone, const std::vector<ZoneFire>& fires, float reach = kFireLightReach);
+// Current door and ground-object fires, nearest first. These are not part of the zone's static light grid.
+std::vector<PointLight> moving_fire_lights(std::span<const ZoneFire> fires, std::span<const PointLight> lamps,
+                                           const glm::vec3& camera, float range, std::size_t limit);
+// Replace only the generated suffix. The first changed index, if any, invalidates its cached shadows.
+std::optional<std::size_t> refresh_fire_lights(Zone& zone, std::size_t authored, const std::vector<ZoneFire>& fires);
 
 // One line of <zone>_EnvironmentEmitters.txt: Name^EmitterDefIdx^X^Y^Z^[AlwaysVisible^]Lifespan, the position in
 // the zone's own frame.

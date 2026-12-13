@@ -5,7 +5,7 @@
 // (VkContext::begin_point_shadow), holding each caster's distance from the light over the light's radius.
 //
 // The zone's lights and geometry stay put, so each light's cube of the zone is drawn once, when the light gets its
-// slot (the cache, one a frame), and kept. When characters stand in a light's reach its cache is copied into the
+// slot, then refreshed only for changing cutouts (one cube a frame). With characters in reach its cache is copied into the
 // slot's live cube each frame and they are drawn over it.
 //
 // The lights that move (the one the player carries, the spells' brightest) have slots of their own, kept out of the
@@ -27,11 +27,15 @@
 
 #include "game/light_list.h"
 
-namespace hailstone::assets { struct PointLight; }
+namespace hailstone::assets {
+struct Image;
+struct PointLight;
+}
 
 namespace hailstone::render {
 
 struct SceneLighting;
+struct Daylight;
 
 inline constexpr std::uint32_t kMaxPointShadows = 8;
 inline constexpr std::uint32_t kPointShadowFaces = 6;
@@ -117,14 +121,33 @@ struct PointShadowReach {
     bool reaches(const glm::vec3& center, float radius) const;
 };
 
+// Can a color animation keep the same shadow? Only compare decoded, single-level cutouts.
+bool same_shadow_alpha(const assets::Image& a, const assets::Image& b);
+
+// An alpha-tested texture can change the silhouette of fixed geometry. Each cached cube only needs the clocks
+// of the cutouts within that light's reach, without pointers into the zone renderer.
+struct ShadowCutout {
+    std::uint32_t delay_ms = 0;
+    std::size_t frames = 0;
+    bool changed(std::uint64_t before_ms, std::uint64_t now_ms) const;
+};
+
+// A zone chunk and the faces of a lamp's cube its full motion bounds overlap.
+struct PointShadowChunk {
+    std::uint32_t chunk, faces;
+};
+
 // The slots of the point shadow map from frame to frame.
 class PointShadows {
 public:
     struct Slot {
         int light = -1;         // the zone light's number; -1 empty
         bool built = false;     // its cache cube holds the zone
-        bool live = false;      // this frame, characters were drawn into its live cube
+        bool live = false;      // this frame the lamp also needs moving casters
         float strength = 0.0f;  // fades in once built, out with the distance
+        std::uint64_t texture_ms = 0;
+        std::vector<ShadowCutout> cutouts;
+        std::vector<PointShadowChunk> moving; // omitted from the cache, redrawn at the current pose
     };
     // A slot for a light that moves: drawn whole into its live cube each frame it is used.
     struct DynamicSlot {
@@ -142,6 +165,8 @@ public:
     void resize(std::uint32_t slots);
     // A new zone: every slot empty.
     void reset();
+    // Keep the cached cubes of unchanged lamps when moving an environmental fire.
+    void refresh_lamps(std::span<const assets::PointLight> lights, std::size_t first_changed);
 
     // This frame's moving lights into their slots: the carried light into its own, the brightest spells round
     // `camera` (as update scores the zone's) into theirs; each within kPointShadowRange and large enough to shadow.
@@ -151,9 +176,16 @@ public:
     // Picks the lights near `camera` (kPointShadowRange) that light the most around it: brighter, larger and nearer
     // first; a light keeps its slot while it is still among the first. Returns the slots whose cache cube is to be
     // drawn this frame (unbuilt slots, nearest first, at most kPointShadowBuildsPerFrame); mark_built them after.
+    std::vector<std::uint32_t> update(std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt,
+                                      const Daylight& sky);
     std::vector<std::uint32_t> update(std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt);
-    void mark_built(std::uint32_t slot) { slots_[slot].built = true; }
-    void set_live(std::uint32_t slot, bool live) { slots_[slot].live = live; }
+    void mark_built(std::uint32_t slot, std::uint64_t texture_ms = 0, std::span<const ShadowCutout> cutouts = {},
+                    std::span<const PointShadowChunk> moving = {});
+    // Fill spare build capacity in turn. Keep the previous cube and its fade until its replacement is ready.
+    std::optional<std::uint32_t> cutout_refresh(std::uint64_t texture_ms, std::size_t scheduled);
+    void set_live(std::uint32_t slot, bool actors_or_objects) {
+        slots_[slot].live = actors_or_objects || !slots_[slot].moving.empty();
+    }
     PointShadowReach caster_reach(std::span<const assets::PointLight> lights) const;
 
     std::span<const Slot> slots() const { return slots_; }
@@ -179,6 +211,7 @@ private:
     std::vector<float> keys_; // immutable zone lights, dropped at reset
     std::vector<Slot> slots_;
     std::vector<DynamicSlot> dynamic_; // DynamicShadowSlots::carried first, then the spells'
+    std::uint32_t refresh_from_ = 0;
     std::uint32_t carried_slots_ = 0;
     std::uint32_t total_ = 0;
 };

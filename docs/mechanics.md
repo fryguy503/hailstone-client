@@ -1015,6 +1015,14 @@ hides the book unless it was open before, mode 2 goes on, else the cast window r
 - `can_use_memorized_spell_slot`: gems < 8, then g - 8 < the SPA 326 total. No profile or profile +0x340c: all.
 - The click needs now > gem timer and now > recovery; the tint needs not casting, a valid spell, now >= both and the
   linked timer ready. The focus reuse mod only shortens the overlay's total.
+- Hailstone (option `cast_reply_timeout`, hailstone.ini `game.cast_reply_timeout`, Options > Gameplay "Unlock Gems
+  the Server Never Answers" in Modern or Options > Game in Gamepad, on by default): the client waits for the
+  server's OP_ManaChange until the cast time plus the spell's recovery, at least 1.5 s
+  (`GameConnection::kCastReplyGraceMs`), have passed since OP_CastSpell went out. A song is not timed. Past that the
+  cast and its pending request end, and the gem and recovery locks CastSpell set lift unless the server has replaced
+  them (`GameConnection::expire_cast_reply`, a warning in the log). The cast's own reply, if it still comes within
+  10 s, unlocks the gem it names but ends no later cast and answers no later request. Off: RoF2's wait, until the
+  next zone with every gem locked; the warning is logged either way. See [unknowns.md](unknowns.md).
 - Hailstone: hovering a memorized gem shows a countdown ("Recast in") while its recast overlay is active. Both
   shipped packs and the C++ spell bar read it from the same display timer as the overlay (`hs.UI.spells.GemInfo`'s
   `left` field, in milliseconds), so the global recovery alone shows none.
@@ -2050,8 +2058,11 @@ Other (22), and keeps 99 user colours (User_1..99). Checked: `CChatWindowManager
 - Every colour up to 354 goes where the original sends it: `Chat::NonMelee` (283) to Non Melee Hits,
   `Chat::DotDamage` (325) and colours below 256 to Other (stock EQEmu's DoT ticks excepted, below), 348 to
   Emotes, 349 to Guild.
-- The client's own lines keep the original's colours (environmental hits 0x10a / 0x149 / 0x117, deaths 0x116, randoms
-  0x11f, interruptions 289, considers); none is extended.
+- The client's own lines use stock colours (environmental hits 0x10a / 0x149 / 0x117, deaths 0x116, randoms
+  0x11f, interruptions 289, considers).
+- For `OP_BeginCast`, Hailstone routes cast announcements by caster ID. Your casts use the default spell colour
+  (264, **Spells > Mine**). Other casters, including bards, use 288 (**Spells > Others**). Spell Awareness can
+  add a spell name without changing the destination.
 - The Filters menu is InitContextMenu's for channels 0..56; the extended channels are in an Extended (server) submenu
   after ALL (Direct Damage, Damage Over Time, Healing, Damage Shields, Environmental Damage, Random Rolls, Other
   Messages). Channels 82, 83, 86, 87, 90..94 and 96 are in no menu.
@@ -2404,7 +2415,11 @@ bazaar's and barter's Preview buttons send OP_ItemPreviewRequest (id and ornamen
 The item shows on a copy of the player in its first visible worn slot (head, arms, wrist 10, range, hands, primary,
 secondary, chest, legs, feet): weapons held, the other hand kept unless a two-hander is involved; range in the left
 hand; armour by material and tint. Otherwise alone, unless its IDFile is IT63 / IT64 ("No item preview available.").
-Hailstone uses its own orbit camera.
+Both the previewed item and the other hand use their enabled ornament models. The secondary hand uses its own
+ornament model when present, otherwise the primary ornament. A disabled ornament leaves the item's original model.
+The copy follows the same racial tint rules and Hero's Forge display filter as the player in the world. An open
+preview updates when the player's model, scale or displayed equipment changes, including the other hand's
+ornament. Hailstone uses its own orbit camera.
 
 #### Evolving items: Final Result
 
@@ -2451,6 +2466,9 @@ solid geometry. Wall mode faces the preview against the wall. Free mode moves in
 uses the wheel for height. Alt and vertical motion resize supported items. Ctrl and mouse motion or the wheel rotate
 the item. Ctrl+Alt and vertical motion change height in free mode. Shift slows relative movement and adjustments.
 The preview and its status show whether the current position passes the area, surface, and player-overlap checks.
+
+A placed NPC appears through its spawn. If the server switches a placed item to an NPC, the old prop, its pick
+target and its collision disappear together. Switching back restores the prop even if its model tag never changed.
 
 `/outputfile realestate` lists the character's loaded plots and packed estates. `/outputfile guildhall` lists the
 current guild plot and its descendants when the player can edit that plot's items. Both use the housing state the

@@ -262,10 +262,21 @@ achievementRow = {
   done = 1, total = 2, objective_total = 2,
   objectives = {{ text = "Explore the ruins", count = "1", goal = "4" }},
 }
-hs.AchievementTracked = function(ids, revision)
+ruins = achievementRow.objectives[1]
+local complete = { text = "Cross the bridge", done = true }
+hs.AchievementTracked = function(ids, revision, expanded)
   assert(#ids == 1 and ids[1] == 7, "expected only the pinned achievement ID")
   achievementReads = achievementReads + 1
-  return achievementRevision, revision ~= achievementRevision and {achievementRow} or nil
+  if revision == achievementRevision then return achievementRevision end
+  local objectives = {}
+  if expanded and expanded[7] then
+    objectives = {complete, ruins}
+    for i = 3, achievementRow.total do objectives[i] = { text = "Landmark " .. i, done = true } end
+  elseif not ruins.done then
+    objectives[1] = ruins
+  end
+  achievementRow.objectives = objectives
+  return achievementRevision, {achievementRow}
 end
 )lua");
     p.frames(2);
@@ -278,14 +289,51 @@ end
     CHECK(tracker->Active);
     CHECK((tracker->Flags & ImGuiWindowFlags_NoInputs) == ImGuiWindowFlags_NoInputs);
     CHECK(p.run(R"lua(return tostring(drawn.OBJECTIVES and drawn.ACHIEVEMENTS and not drawn.QUESTS
-        and drawn.Explorer and drawn['1/2'] and drawn['Explore the ruins'] and drawn['1/4']))lua") == "true");
+        and drawn.Explorer and drawn['1/2'] and drawn['Explore the ruins'] and drawn['1/4']
+        and drawn['Show all (2)'] and not drawn['Done  Cross the bridge']))lua") == "true");
+
+    // The parent stays click-through. A pointer click in the achievement child expands without a server update.
+    REQUIRE(tracker->DC.ChildWindows.Size == 1);
+    auto* list = tracker->DC.ChildWindows[0];
+    CHECK((list->Flags & ImGuiWindowFlags_NoNav) == ImGuiWindowFlags_NoNav);
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(list->Pos.x + 40, list->Pos.y + 72);
+    p.frames(1);
+    io.AddMouseButtonEvent(0, true);
+    p.frames(1);
+    io.AddMouseButtonEvent(0, false);
+    p.frames(1);
+    p.run("drawn = {}");
+    p.frames(2);
+    CHECK(p.run("return tostring(drawn['Show fewer'] and drawn['Done  Cross the bridge'] and drawn['Explore the ruins'])") == "true");
 
     p.run("ui.SetSetting('tasks.tracked.7', '1'); drawn = {}");
     p.frames(2);
     CHECK(p.run("return tostring(drawn.QUESTS and drawn.ACHIEVEMENTS and drawn['Rats in the Cellar'] and drawn.Explorer)") == "true");
-    p.run("achievementRevision = '2'; achievementRow.objectives[1].count = '3'; drawn = {}");
+    p.run(R"lua(
+achievementRevision = '2'
+ruins.count = '3'
+achievementRow.total, achievementRow.objective_total, achievementRow.done = 100, 100, 99
+drawn = {}
+)lua");
     p.frames(2);
-    CHECK(p.run("return tostring(drawn['3/4'] and not drawn['1/4'])") == "true");
+    CHECK(p.run("return tostring(drawn['3/4'] and not drawn['1/4'] and not drawn['Done  Landmark 100'])") == "true");
+    CHECK(tracker->Size.y <= 590);
+    REQUIRE(list->ScrollMax.y > 0);
+    ImGui::SetScrollY(list, list->ScrollMax.y);
+    p.run("drawn = {}");
+    p.frames(2);
+    CHECK(p.run("return tostring(drawn['Done  Landmark 100'] and not drawn['Explore the ruins'] and drawn['Rats in the Cellar'])") == "true");
+    ImGui::SetScrollY(list, 0);
+    p.run("forced['##allachievement7'] = true");
+    p.frames(2);
+    p.run("drawn = {}");
+    p.frames(1);
+    CHECK(p.run("return tostring(drawn['Show all (100)'] and drawn['Explore the ruins'] and not drawn['Done  Cross the bridge'])") == "true");
+
+    p.run("achievementRevision = '2a'; ruins.done = true; achievementRow.done = 100; drawn = {}");
+    p.frames(2);
+    CHECK(p.run("return tostring(drawn.Explorer and not drawn['Explore the ruins'] and drawn['Show all (100)'])") == "true");
 
     p.run("achievementRevision = '3'; achievementRow.status = 'Completed'; drawn = {}");
     p.frames(2);

@@ -23,6 +23,7 @@
 #include "net/game_connection.h"
 #include "platform/process.h"
 #include "render/actor_renderer.h"
+#include "render/object_renderer.h"
 #include "render/vk_context.h"
 #include "render/zone_renderer.h"
 
@@ -705,6 +706,9 @@ void PerfUi::draw(const PerfInputs& in) {
         if (in.zone)
             row("Zone", "%zu triangles, %zu draws, %zu textures (%zu missing)", in.zone->triangles, in.zone->draws,
                 in.zone->textures, in.zone->missing_textures);
+        if (in.objects)
+            row("Objects", "%zu prepared, %zu over limit (%zu in view)", in.objects->prepared, in.objects->dropped,
+                in.objects->dropped_visible);
         if (in.actors) {
             row("Actors", "%zu instances (%zu not posed), %zu draws, %.2f ms CPU", in.actors->instances,
                 in.actors->unposed, in.actors->draws, in.actors->cpu_ms);

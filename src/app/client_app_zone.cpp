@@ -71,6 +71,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 zone_particles_ = std::make_unique<ZoneParticles>(vk_, game_, shader_dir_, *zone_);
             })) return;
         zone_particles_->set_density(environment_particle_density_);
+        if (gpu_reload) zone_particles_->restore(saved_emitters_);
+        saved_emitters_.clear();
         if (!render::build_for_device(vk_, "SwitchParticles", [&] {
                 switch_particles_ = std::make_unique<SwitchParticles>(vk_, game_, shader_dir_);
             })) return;
@@ -102,7 +104,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         {
             auto meshes = assets::placement_fires(*zone_);
             auto fires = assets::merge_fires(meshes, zone_particles_->fires());
-            std::size_t lights = assets::add_fire_lights(*zone_, fires);
+            authored_lights_ = zone_->lights.size();
+            std::size_t lights = assets::add_fire_lights(*zone_, zone_particles_->light_sources(meshes));
+            fire_lights_dirty_ = false;
             zone_fires_.clear();
             for (const auto& fire : fires) render::add_fire_sources(fire, zone_fires_);
             // Without the particle clouds (EnvironmentParticleDensity 0) only the flame meshes burn.
@@ -118,7 +122,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         // it too, and are waited for where they are used. Nothing changes the zone until then. On an exception the
         // tasks' handles wait in their destructors, before the zone is unloaded.
         const assets::Zone& built_from = *zone_;
-        std::optional<game::CollisionMesh> built_collision;
+        std::optional<game::CollisionMesh> built_collision, built_visual;
         std::optional<game::AnimatedObjects> built_animated;
         std::vector<game::ZoneLadder> built_ladders;
         std::optional<render::AmbientProbe> built_probe;
@@ -127,9 +131,11 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             work();
             return core::WorkerPool::Task{};
         };
-        core::WorkerPool::Task collision_task, animated_task, ladders_task, probe_task;
+        core::WorkerPool::Task collision_task, visual_task, animated_task, ladders_task, probe_task;
         if (!tested_collision)
             collision_task = start([&] { built_collision = game::CollisionMesh::build(built_from); });
+        // Terrain refinement and replacement selection are final. Both builders read the same immutable mesh.
+        visual_task = start([&] { built_visual = game::CollisionMesh::build_visual(built_from); });
         animated_task = start([&] { built_animated = game::AnimatedObjects::build(built_from); });
         ladders_task = start([&] { built_ladders = game::zone_ladders(built_from); });
         probe_task = start([&] { built_probe.emplace(built_from); });
@@ -171,9 +177,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         if (actor_glows_) actor_glows_->clear();
         collision_task.wait();
         collision_ = tested_collision ? std::move(*tested_collision) : std::move(*built_collision);
-        // Built only after the renderer selected/uploaded this zone's refined terrain and replacement objects.
-        // World scene availability is not published until this finishes; an upload/build failure retires it all.
-        world_visual_collision_ = game::CollisionMesh::build_visual(*zone_);
+        // Publish the visual mesh only once the GPU construction and both collision jobs have succeeded.
+        visual_task.wait();
+        world_visual_collision_ = std::move(*built_visual);
         if (++world_collision_revision_ == 0) ++world_collision_revision_;
         animated_task.wait();
         animated_objects_ = std::move(*built_animated);
@@ -338,11 +344,7 @@ void ClientApp::update_zone_environment_emitters() {
     bool fires_changed = false;
     for (const auto& emitter : conn_->take_environment_emitters())
         fires_changed |= zone_particles_->update_named_emitter(emitter.name, emitter.position, emitter.lifetime_ms);
-    if (!fires_changed) return;
-    zone_fires_.clear();
-    const auto meshes = assets::placement_fires(*zone_);
-    for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
-        render::add_fire_sources(fire, zone_fires_);
+    fire_lights_dirty_ |= fires_changed;
 }
 
 namespace {
@@ -374,6 +376,7 @@ void ClientApp::update_zone_settle() {
     }
     auto now = Clock::now();
     if (actor_renderer_) settle_frame_.actors_waiting = actor_renderer_->stats().undressed;
+    if (world_objects_) settle_frame_.objects_waiting = world_objects_->renderer()->visible_pending();
     bool done = zone_settle_.update(settle_frame_, std::chrono::duration<double>(now - start_time_).count());
     settle_frame_ = {};
     loading_view_.detail = zone_settle_.detail();
@@ -464,11 +467,14 @@ void ClientApp::unload_zone(bool gpu_reload) {
     ui_host_.zone_exits_zone = 0;
     zone_renderer_.reset();
     flora_renderer_.reset(); // holds the zone's plants
+    if (gpu_reload && zone_particles_) saved_emitters_ = zone_particles_->replacements();
+    if (!gpu_reload) saved_emitters_.clear();
     zone_particles_.reset(); // reads the zone's archives
     if (conn_) conn_->set_door_particles(nullptr);
     switch_particles_.reset();
     zone_fires_.clear();
     zone_mesh_fires_.clear();
+    moving_fires_.clear();
     frame_fires_.clear();
     frame_fire_list_ = {};
     sky_renderer_.reset();
@@ -815,15 +821,26 @@ namespace {
 constexpr std::size_t kSpellLights = 8; // of render::kMaxSceneLights
 constexpr std::size_t kBoltLights = 6;
 constexpr std::size_t kActorLights = 4; // each of the EDD and WLD actor effects
+constexpr std::size_t kMovingFireLights = 8; // door and ground fires draw on the dynamic scene budget
 } // namespace
 
 render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, const render::Daylight& sky,
                                                 render::DynamicShadowLights* moving) const {
     std::vector<game::LightSource> carried; // the carried lights, kept apart for Carried Light Stacking
+    std::optional<game::LightSource> player_light;
     std::vector<game::LightSource> dynamic; // the other dynamic lights
     std::vector<game::LightSource> lights;
     std::size_t carried_count = 0;
     if (lighting_mode_ == render::LightingMode::Modern) {
+        // Mesh fires burn even with environment sprites off. They follow Baked Lamp Light, but move
+        // each frame and therefore use the same dynamic slots as effects, outside the carried prefix.
+        if (dynamic_lights_ && zone_ && !moving_fires_.empty() && sky.lamp_light > 0.0f) {
+            for (const auto& l : assets::moving_fire_lights(moving_fires_, zone_->lights, camera_.position,
+                                                           static_cast<float>(lamp_light_distance_), kMovingFireLights)) {
+                dynamic.push_back({l.position, l.color * sky.lamp_light, l.radius});
+                if (moving) moving->spells.push_back(dynamic.back());
+            }
+        }
         // The carried lights, the player's at about chest height. The player's light comes from its own inventory,
         // every other carrier's from its spawn record and SpawnAppearance 5 (game::carrier_light_value says why).
         // A spawn the viewer cannot see (this frame's market_hidden_ set) carries none. Without dynamic
@@ -834,15 +851,16 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
                 if (market_hidden_.contains(id)) continue;
                 std::optional<game::LightSource> l;
                 if (id == player_id)
-                    l = game::carried_light(game::carrier_light_value(spawn, player_id, conn_->inventory()),
-                                            feet_ + glm::vec3(0.0f, 0.0f, floor_offset_ + 4.0f));
+                    l = game::player_carried_light(spawn, conn_->inventory(),
+                                                   feet_ + glm::vec3(0.0f, 0.0f, floor_offset_), driven_eye_ != 0);
                 else
                     l = game::spawn_carried_light(spawn);
                 // As strong and as far as Options > Carried Light and Carried Light Reach make it.
                 if (l) l = game::scaled_carried_light(*l, static_cast<float>(carried_light_) / 100.0f,
                                                       static_cast<float>(carried_light_reach_) / 100.0f);
                 if (!l) continue;
-                carried.push_back(*l);
+                if (id == player_id) player_light = *l;
+                else carried.push_back(*l);
                 if (moving && id == player_id) {
                     moving->carried = *l;
                     moving->carrier = id;
@@ -860,12 +878,12 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
             }
         // The glowing spell effects light what is round them, and the bolts and comets what they pass.
         if (spell_particles_ && dynamic_lights_)
-            for (const auto& l : spell_particles_->lights(kSpellLights)) {
+            for (const auto& l : spell_particles_->lights(kSpellLights, camera_.position)) {
                 dynamic.push_back(l);
                 if (moving) moving->spells.push_back(l);
             }
         if (spell_bolts_ && dynamic_lights_)
-            for (const auto& l : spell_bolts_->lights(kBoltLights)) {
+            for (const auto& l : spell_bolts_->lights(kBoltLights, camera_.position)) {
                 dynamic.push_back(l);
                 if (moving) moving->spells.push_back(l);
             }
@@ -875,7 +893,7 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
                 for (const auto& l : game::particle_lights(
                          particles, [this, cloud](const std::string& texture) {
                              return actor_emitters_->texture_color(texture, cloud);
-                         }, kActorLights)) {
+                         }, kActorLights, camera_.position)) {
                     dynamic.push_back(l);
                     if (moving) moving->spells.push_back(l);
                 }
@@ -885,18 +903,19 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
         }
         std::span<const assets::PointLight> zone_lights;
         if (zone_) zone_lights = zone_->lights;
-        // The carried lights first (nearest the camera first), so the shaders can tell them apart and combine them
-        // (SceneLighting::carried); then the other dynamic lights and the zone's in what room is left.
         const auto range = static_cast<float>(lamp_light_distance_);
-        lights = game::select_lights({}, carried, camera_.position, range, render::kMaxSceneLights);
+        const auto rest = game::select_lights(zone_lights, dynamic, camera_.position, range, render::kMaxSceneLights,
+                                              sky.lamp_light);
+        const auto effects = std::min(rest.size(), dynamic.size());
+        lights = game::select_carried_lights(carried, player_light, camera_.position, range, render::kMaxSceneLights,
+                                              effects, rest.size() - effects);
         carried_count = lights.size();
-        const auto rest = game::select_lights(zone_lights, dynamic, camera_.position, range,
-                                              render::kMaxSceneLights - carried_count);
-        lights.insert(lights.end(), rest.begin(), rest.end());
+        lights.insert(lights.end(), rest.begin(), rest.begin() + std::min(rest.size(), render::kMaxSceneLights - carried_count));
     }
     render::SceneLighting out = render::make_scene_lighting(scene, lights, carried_count + dynamic.size(), lighting_mode_,
                                                             sky, carried_count,
                                                             static_cast<float>(carried_light_stacking_) / 100.0f);
+    out.carried.z = static_cast<float>(lamp_light_distance_);
     out.params.w = 0.04f; // the light characters and objects never fall below (readable in the dark), linear
     // Less of the fill light (display.ambient_light; Hailstone's own, the modern lighting only): the floor goes with the
     // special ambient (scaled where the frame computes the scene light), so at 0 what no light reaches is dark.
@@ -974,6 +993,7 @@ void ClientApp::set_particle_density(std::string_view kind, float density) {
     } else if (kind == "actor") {
         if (actor_emitters_) actor_emitters_->set_density(density);
     } else {
+        fire_lights_dirty_ |= (environment_particle_density_ == 0.0f) != (density == 0.0f);
         environment_particle_density_ = density;
         if (zone_particles_) zone_particles_->set_density(density);
         if (switch_particles_) switch_particles_->set_density(density);

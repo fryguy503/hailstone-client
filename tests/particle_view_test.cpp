@@ -2,8 +2,11 @@
 // on them with the frame's part worked out once (ParticleLight).
 #include <doctest/doctest.h>
 
+#include "game/light_list.h"
+#include "game/scene_light.h"
 #include "render/camera.h"
 #include "render/culling.h"
+#include "render/light_grid.h"
 #include "render/particle_renderer.h"
 #include "render/scene_lighting.h"
 
@@ -129,6 +132,72 @@ TEST_CASE("particles: the frame's light is the light each particle was given") {
     SceneLighting dark{};
     dark.params = glm::vec4(1.0f, 0.0f, 0.0f, 0.05f);
     CHECK(ParticleLight(dark).at({0, 0, 0}).r == doctest::Approx(0.05f));
+}
+
+TEST_CASE("Lit particles stack carried light by channel and add spells independently") {
+    using hailstone::game::LightSource;
+    const LightSource red{{}, {1, 0, 0}, 10}, green{{}, {0, 1, 0}, 10};
+    const std::vector<LightSource> lights{red, green, red, green};
+    const auto sample = [&](float fraction) {
+        const auto scene = make_scene_lighting({}, lights, 4, LightingMode::Modern, {}, 3, fraction);
+        return ParticleLight(scene).at({});
+    };
+    const auto brightest = sample(0.0f);
+    REQUIRE(brightest.r > 0.0f);
+    CHECK(brightest.g == doctest::Approx(2.0f * brightest.r)); // one green carrier plus one spell
+    CHECK(sample(0.5f).r == doctest::Approx(1.5f * brightest.r));
+    CHECK(sample(1.0f).r == doctest::Approx(2.0f * brightest.r));
+    CHECK(sample(1.0f).g == brightest.g);
+}
+
+TEST_CASE("Lit particles take nearby static lamps from the grid and keep the dynamic prefix exactly once") {
+    namespace game = hailstone::game;
+    const glm::vec3 puff(300, 0, 0);
+    ParticleLampGrid local;
+    local.lights.resize(kMaxSceneLights, {{}, {0, 1, 0}, 20});
+    local.lights.push_back({puff, {1, 0, 0}, 10});
+    local.grid = build_light_grid(local.lights);
+    local.set_strength(1.0f);
+    const std::vector<game::LightSource> effects{{puff, {0, 0, 1}, 10}};
+    const auto list = game::select_lights(local.lights, effects, {}, 600, kMaxSceneLights);
+    REQUIRE(list.size() == kMaxSceneLights);
+    auto scene = make_scene_lighting({}, list, 1, LightingMode::Modern);
+    const auto fallback = ParticleLight(scene).at(puff);
+    CHECK(fallback.r == 0.0f);
+    REQUIRE(fallback.b > 0.0f);
+    const auto lit = ParticleLight(scene, &local).at(puff);
+    CHECK(lit.r == fallback.b);
+    CHECK(lit.b == fallback.b);
+    // Now the camera list contains the lamp too. A grid still replaces its static tail.
+    const auto close = game::select_lights(local.lights, effects, puff, 600, kMaxSceneLights);
+    scene = make_scene_lighting({}, close, 1, LightingMode::Modern);
+    CHECK(ParticleLight(scene, &local).at(puff) == lit);
+    const ParticleLampGrid empty;
+    CHECK(ParticleLight(scene, &empty).at(puff) == lit);
+    scene.carried.z = 289.0f;
+    CHECK(ParticleLight(scene, &local).at(puff) == fallback);
+    scene.carried.z = 290.0f; // distance to the sphere, not the centre
+    CHECK(ParticleLight(scene, &local).at(puff) == lit);
+    local.set_strength(0.0f);
+    CHECK(ParticleLight(scene, &local).at(puff) == fallback);
+    local.set_strength(0.5f);
+    Daylight dim;
+    dim.lamp_light = 0.5f;
+    const auto reference = make_scene_lighting({}, close, 1, LightingMode::Modern, dim);
+    CHECK(ParticleLight(reference, &local).at(puff) == ParticleLight(reference).at(puff));
+}
+
+TEST_CASE("Turning off baked lamps frees the static light slots without dropping effects") {
+    namespace game = hailstone::game;
+    const std::vector<hailstone::assets::PointLight> lamps(128, {{}, {1, 0, 0}, 20});
+    const std::vector<game::LightSource> carriers(128, {{}, {1, 1, 1}, 20});
+    const std::vector<game::LightSource> effects{{{}, {0, 1, 0}, 20}};
+    const auto rest = game::select_lights(lamps, effects, {}, 600, kMaxSceneLights, 0.0f);
+    REQUIRE(rest.size() == 1);
+    CHECK(rest.front().color == effects.front().color);
+    const auto picked = game::select_carried_lights(carriers, {}, {}, 600, kMaxSceneLights, 1, rest.size() - 1);
+    CHECK(picked.size() == kMaxSceneLights - 1);
+    CHECK(game::select_lights(lamps, effects, {}, 600, kMaxSceneLights, 0.1f).size() == kMaxSceneLights);
 }
 
 TEST_CASE("Modern particle stream: the nearest kept past the cap, back to front, as a full sort kept them") {

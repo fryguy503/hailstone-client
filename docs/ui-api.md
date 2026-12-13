@@ -956,10 +956,12 @@ target moves (it is a motion read), not when other spawns move.
 
 ## Achievement tracking
 
-UI API 1.22 adds the passive `hs.UI.achievements.Tracked(ids[, revision])` (flat `hs.AchievementTracked`).
+The passive `hs.UI.achievements.Tracked(ids[, revision[, expanded]])` (flat `hs.AchievementTracked`) was added in
+UI API 1.22. The optional expansion map is available from 1.26.
 Pass an array of stable unsigned 32-bit achievement IDs. It returns an opaque revision string and rows in the input
 order, with hidden or unavailable IDs omitted. For unchanged IDs, pass back the revision to reuse the last rows
-when the second result is nil. A new list of IDs must request fresh rows. Outside a character session it returns nil.
+when the second result is nil. Pass nil for the revision when the IDs or expansion choices change. Outside a character
+session it returns nil.
 
 Each row has `id`, `name`, `status`, `catalog_token` and the current zero-based `definition_index`. The token
 and index can open the detail with `achievements.Open`. A completed row carries only those fields so the client
@@ -967,6 +969,12 @@ can retire the pin. Other rows include `done` and `total` for known objective sa
 all counted objectives, and up to three unfinished `objectives` in browser order. Each preview objective has
 `text` and, when the count and goal are available, exact decimal strings `count` and `goal`. The read uses the
 player's own state even when a chat link or comparison is open.
+
+The `expanded` table maps achievement IDs to booleans. For example,
+`Tracked({42, 73}, nil, {[42] = true})` returns all counted objectives for 42 and the unfinished preview for 73.
+An expanded objective also has a boolean `done` from the server's satisfaction flag. The count alone never sets
+that flag. Repeated IDs share their expanded row within one result. Changing the view sends no request and
+leaves the selected achievement alone.
 
 ## Shared Sell marks
 
