@@ -847,7 +847,7 @@ function F.Frames()
   return result
 end
 
-local function commit(nextRecords, durable)
+local function commit(nextRecords, durable, saveExtensions)
   local rollbacks = {}
   local previous = T.Setting(storage)
   local wroteBuiltins = false
@@ -879,6 +879,10 @@ local function commit(nextRecords, durable)
   -- Only Apply draft needs a synchronous save. A frame moved in layout mode still saves after it settles.
   if durable and type(ui.FlushSettings) == "function" and not ui.FlushSettings() then
     return rollback("Could not write unit frame settings to disk.", true)
+  end
+  if saveExtensions then
+    local ok, reason = saveExtensions()
+    if not ok then return rollback(reason or "An add-on could not save its draft.", true) end
   end
   setting, records = raw, nextRecords
   invalidateSaved()
@@ -988,7 +992,14 @@ end
 
 -- The draft lives in memory only, and belongs to the character it was started for: another character's saved frames
 -- never take it (the character's name, read once a frame).
-local draftOwner, ownerAt, ownerName
+local draftOwner, ownerAt, ownerName, draftGeneration
+local draftSerial = 0
+local function generation()
+  if revision then
+    local _, _, generation = revision()
+    return generation
+  end
+end
 local function character()
   local frame = ui.MemoFrame()
   if ownerAt ~= frame then
@@ -1003,12 +1014,23 @@ function F.BeginDraft()
   F.Frames()
   draftBase, draft = cloneRecords(records), cloneRecords(records)
   draftOwner = character()
+  draftGeneration, draftSerial = generation(), draftSerial + 1
   invalidateDraft()
 end
 
 local function draftRecords()
-  if not draft or draftOwner ~= character() then F.BeginDraft() end
+  if not draft or draftOwner ~= character() or draftGeneration ~= generation() then F.BeginDraft() end
   return draft
+end
+
+function F.DraftSerial()
+  draftRecords()
+  return draftSerial
+end
+
+function F.AddonSettings(frame, saved)
+  local data = saved and records or draftRecords()
+  if additions[frame] then return flatten(frame, data[frame]) or {} end
 end
 
 function F.DraftStyle(frame) return style(draftRecords()[frame]) end
@@ -1135,7 +1157,7 @@ function F.DraftChanges()
   return count
 end
 
-function F.ApplyDraft()
+function F.ApplyDraft(saveExtensions)
   local data, frames = draftRecords(), F.Frames()
   local nextRecords = cloneRecords(records)
   for _, frame in ipairs(frames) do
@@ -1146,7 +1168,7 @@ function F.ApplyDraft()
       nextRecords[frame] = clone(data[frame])
     end
   end
-  local ok, err = commit(nextRecords, true)
+  local ok, err = commit(nextRecords, true, saveExtensions)
   if ok then F.BeginDraft() end
   return ok, err
 end
@@ -1185,10 +1207,13 @@ function F.Position(frame)
   local pose = positions[frame]
   if pose ~= nil then return pose or nil end
   local row = records[frame]
-  if not row or not next(row.edits) then positions[frame] = false; return nil end
+  if not additions[frame] and (not row or not next(row.edits)) then positions[frame] = false; return nil end
   local x, y = valueOf(frame, row, "x"), valueOf(frame, row, "y")
   local anchor, attach = valueOf(frame, row, "anchor"), valueOf(frame, row, "attach")
-  if x == 0 and y == 0 and anchor == anchors[1] and attach == "Screen" then positions[frame] = false; return nil end
+  if not additions[frame] and x == 0 and y == 0 and anchor == anchors[1] and attach == "Screen" then
+    positions[frame] = false
+    return nil
+  end
   pose = { x = x, y = y, anchor = anchor, attach = attach, snap = valueOf(frame, row, "snap") }
   positions[frame] = pose
   return pose

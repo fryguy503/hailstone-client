@@ -7,11 +7,55 @@ local snap = dofile("lib/snap.lua")
 local E, C = UF.editor, T.color
 local menuWindow = "UnitFrameManagerWindow"
 
+if ui.managed_frame_hud then
+  local hud = dofile("lib/hud.lua")
+  local active, shells = nil, {}
+  local function newShell(frame)
+    local opts = { managed = frame, hudKey = frame, panel = false, retained = {}, frameMenu = true }
+    opts.size = function(s) return opts.w / s, opts.h / s end
+    opts.place = function() return opts.x, opts.y end
+    opts.useDefaultPosition = function() return true end
+    opts.menu = function()
+      if ui.MenuItem("Unit Frame Manager") then UF.Open(frame, "Frame", "Layout") end
+    end
+    opts.draw = function(x, y, w, h, scale)
+      opts.body(x, y, w, h, scale, hud.Unlocked())
+    end
+    return opts
+  end
+  ui.managed_frame_hud(function(frame, op, body, w, h, x, y, through, ax, ay, aw, ah)
+    if op == "scale" then return hud.WindowScale(frame) end
+    if active then
+      if active ~= frame then return end
+      if op == "drag" then return hud.DragItem() end
+      if op == "menu" then
+        if ui.GetIO().alt then return true end
+        hud.T.TakeRightClick()
+        return false
+      end
+      return
+    end
+    if op ~= "window" or w <= 0 or h <= 0 then return end
+    UF.Frames()
+    if not UF.IsAddon(frame) then return end
+    local opts = shells[frame] or newShell(frame)
+    shells[frame] = opts
+    opts.w, opts.h, opts.x, opts.y, opts.inputs, opts.body = w, h, x, y, not through, body
+    local ref = opts.retained
+    ref.x, ref.y, ref.w, ref.h = ax, ay, aw, ah
+    active = frame
+    local ok, visible, name = pcall(hud.Window, nil, UF.Label(frame), opts, opts.draw)
+    active, opts.body = nil, nil
+    if not ok then error(visible, 0) end
+    return visible == true, name
+  end)
+end
+
 local modes = { "Design", "Arrange", "Presets & Copy" }
 local addonMode = "Add-on Settings"
 local addonModes = { table.unpack(modes) }
 addonModes[#addonModes + 1] = addonMode
-local settingsWindow, settingsSection = "UnitFrameManager", "addon.settings"
+local settingsWindow, settingsSection, designSection = "UnitFrameManager", "addon.settings", "addon.design"
 local tabs = { "Layout", "Appearance", "Text slots", "Visibility" }
 local states = { "Full party", "Low health", "Out of range", "Casting", "Pulsing song", "Server data unavailable", "No pet" }
 local idleCast = { fraction = 0 }
@@ -149,6 +193,84 @@ local function choose(frame, element, tab)
   E.frame, E.element, E.tab = frame, element, tab or "Layout"
 end
 
+-- ListActions allocates its results. Keep the selected frame's placement until it changes or the
+-- extension registry changes, including when a section retires during its own draw.
+local addonFrame, addonRegistry, addonSection, addonContext
+local supportsDesign = true
+local function addonSettings(frame)
+  if not UF.IsAddon(frame) or type(ui.managed_frame_take_open) ~= "function" or
+      type(ui.managed_frame_revision) ~= "function" or
+      not API.Supports or not API.Supports("extensions", "ListActions") then return nil end
+  local registry = ui.managed_frame_revision()
+  if addonFrame == frame and addonRegistry == registry then return addonSection, addonContext end
+  addonFrame, addonRegistry, addonSection, addonContext = frame, registry, nil, nil
+  local context = { frame = frame }
+  if supportsDesign then
+    local ok, list = pcall(API.extensions.ListActions, settingsWindow, designSection, context)
+    -- A loose copy of the pack can also run on a host that predates this display point.
+    supportsDesign = ok
+    local first = ok and list.sections[1]
+    if first and first.enabled then addonSection, addonContext = designSection, context end
+  end
+  if not addonSection then
+    local sections = API.extensions.ListActions(settingsWindow, settingsSection, context).sections
+    if sections[1] and sections[1].enabled then addonSection, addonContext = settingsSection, context end
+  end
+  return addonSection, addonContext
+end
+
+local function addonStale() addonRegistry = nil end
+
+-- Only opt-in frames participate. Keep the participants while the player switches tabs or frames.
+local extraRevision, drafts, previews
+local function refreshSections(frames)
+  if not ui.managed_frame_hud then return end
+  local revision = ui.managed_frame_revision()
+  if revision == extraRevision then return end
+  extraRevision, drafts, previews = revision, {}, {}
+  for _, frame in ipairs(frames) do
+    if UF.IsAddon(frame) then
+      local context = { frame = frame }
+      local function offered(name)
+        local sections = API.extensions.ListActions(settingsWindow, name, context).sections
+        return sections[1] and sections[1].enabled
+      end
+      if offered("addon.draft") then drafts[#drafts + 1] = context end
+      if offered("addon.preview") then previews[frame] = true end
+    end
+  end
+end
+
+local function request(ctx, action)
+  ctx.action, ctx.serial = action, UF.DraftSerial()
+  local count, ok, reason = API.extensions.DrawSection(settingsWindow, "addon.draft", "after", ctx)
+  if count ~= 1 then return false, "The add-on draft is unavailable." end
+  return ok, reason
+end
+
+local function saveDrafts()
+  local saved = {}
+  for _, ctx in ipairs(drafts or empty) do
+    if ctx.changed then
+      local ok, reason = request(ctx, "apply")
+      if not ok then
+        for i = #saved, 1, -1 do
+          if not request(saved[i], "rollback") then
+            return false, "Apply failed. Some add-on settings could not be restored."
+          end
+        end
+        return false, reason
+      end
+      saved[#saved + 1] = ctx
+    end
+  end
+  return true
+end
+
+local function chooseFrame(frame)
+  choose(frame, addonSettings(frame) == designSection and "Frame" or UF.resources[frame][1] or "Frame")
+end
+
 local function isEffect(key)
   return key:lower():find("aura", 1, true) or key == "showBuffs" or key == "showDebuffs"
 end
@@ -284,14 +406,23 @@ local function design(s)
   E.tab = tab
   ui.Separator()
   local count = 0
+  local section, context = addonSettings(frame)
+  if section == designSection then
+    context.element, context.tab = element, tab
+    if ui.managed_frame_hud then
+      context.serial, context.settings = UF.DraftSerial(), UF.AddonSettings(frame)
+    end
+    count = API.extensions.DrawSection(settingsWindow, designSection, "after", context)
+    if count == 0 then addonStale() end
+  end
   if element == "Frame" then
     if tab == "Text slots" or tab == "Appearance" then
-      count = fields(frame, "Appearance", nil, frameTextField, s, tab)
+      count = count + fields(frame, "Appearance", nil, frameTextField, s, tab)
     else
-      count = fields(frame, tab, nil, nil, s)
+      count = count + fields(frame, tab, nil, nil, s)
     end
   elseif element ~= "Effects" and element ~= "Commands" then
-    count = fields(frame, "Bars", element, barField, s, tab)
+    count = count + fields(frame, "Bars", element, barField, s, tab)
     if tab == "Appearance" then
       ui.SeparatorText("Shared tracks and health")
       count = count + fields(frame, "Shared", nil, sharedAppearance, s)
@@ -924,7 +1055,7 @@ local sidebarFrames = { "Pet", "Cast", "Extended Targets" }
 local stackedFrames = { "Pet", "Party", "Cast", "Extended Targets" }
 local sceneFrames = { Player = true, Target = true, Pet = true, Party = true, Cast = true, ["Extended Targets"] = true }
 
-local function buildScene(width, s, frames, board)
+local function buildScene(width, s, frames, board, focus)
   local x, y = 0, 0
   local gap, edge = 9 * s, 11 * s
   local pair = width >= 255 * s
@@ -969,26 +1100,31 @@ local function buildScene(width, s, frames, board)
     if pair then return line({ a, b }, top) end
     return line({ b }, line({ a }, top))
   end
-  local nextY = two("Player", "Target", y + edge)
-  if pair and config("Party").columns >= 4 then
-    nextY = line({ "Party" }, nextY)
-    nextY = two("Cast", "Extended Targets", nextY)
-    nextY = line({ "Pet" }, nextY)
-  elseif pair then
-    local party = add("Party", half)
-    party.nominalX, party.nominalY = x + edge, nextY
-    local sidebarY = nextY
-    for _, frame in ipairs(sidebarFrames) do
-      local group = add(frame, half)
-      group.nominalX, group.nominalY = x + edge + half + gap, sidebarY
-      sidebarY = sidebarY + group.height + gap
-    end
-    nextY = math.max(nextY + party.height + gap, sidebarY)
+  local nextY = y + edge
+  if focus then
+    nextY = line({ focus }, nextY)
   else
-    for _, frame in ipairs(stackedFrames) do nextY = line({ frame }, nextY) end
-  end
-  for _, id in ipairs(frames) do
-    if not sceneFrames[id] then nextY = line({ id }, nextY) end
+    nextY = two("Player", "Target", nextY)
+    if pair and config("Party").columns >= 4 then
+      nextY = line({ "Party" }, nextY)
+      nextY = two("Cast", "Extended Targets", nextY)
+      nextY = line({ "Pet" }, nextY)
+    elseif pair then
+      local party = add("Party", half)
+      party.nominalX, party.nominalY = x + edge, nextY
+      local sidebarY = nextY
+      for _, frame in ipairs(sidebarFrames) do
+        local group = add(frame, half)
+        group.nominalX, group.nominalY = x + edge + half + gap, sidebarY
+        sidebarY = sidebarY + group.height + gap
+      end
+      nextY = math.max(nextY + party.height + gap, sidebarY)
+    else
+      for _, frame in ipairs(stackedFrames) do nextY = line({ frame }, nextY) end
+    end
+    for _, id in ipairs(frames) do
+      if not sceneFrames[id] then nextY = line({ id }, nextY) end
+    end
   end
   local height = nextY - y + edge - gap
   board.fit, board.height, board.castDock = fit, height, castDock
@@ -1024,25 +1160,40 @@ local function position(board, group)
 end
 
 local previewScene
-local function scene(s, frames)
+local function scene(s, frames, focus)
   local width = math.max(1, (ui.GetContentRegionAvail()))
   local x, y = ui.GetCursorScreenPos()
+  if focus and previews and previews[focus] then
+    local _, height = ui.GetContentRegionAvail()
+    local context = { frame = focus, serial = UF.DraftSerial(), sample = E.sample, saved = E.savedPreview == true,
+      x = x, y = y, width = width, height = math.max(100 * s, height), scale = s,
+      settings = UF.AddonSettings(focus, E.savedPreview) }
+    local drawn = API.extensions.DrawSection(settingsWindow, "addon.preview", "after", context)
+    if drawn == 1 then return end
+  end
   local revision = UF.PreviewRevision()
   local geometryRevision = not E.savedPreview and UF.DraftGeometryRevision() or nil
   local board = previewScene
+  if board and board.focus ~= focus then ui.SetScrollY(0) end
   local compatible = board and board.width == width and board.scale == s and board.revision == revision
-      and board.sample == E.sample and board.showSaved == E.savedPreview
+      and board.sample == E.sample and board.showSaved == E.savedPreview and board.focus == focus
   if not compatible or board.geometryRevision ~= geometryRevision then
-    board = buildScene(width, s, frames, compatible and board or nil)
+    board = buildScene(width, s, frames, compatible and board or nil, focus)
     board.width, board.scale, board.revision = width, s, revision
     board.geometryRevision = geometryRevision
     board.sample, board.showSaved = E.sample, E.savedPreview
+    board.focus = focus
     previewScene = board
   end
   local positionRevision = UF.PreviewPositionRevision(not E.savedPreview)
   if board.positionRevision ~= positionRevision then
-    for _, group in ipairs(board.order) do group.x, group.y = nil, nil end
-    for _, group in ipairs(board.order) do position(board, group) end
+    if focus then
+      local group = board.layouts[focus]
+      group.x, group.y = group.nominalX, group.nominalY
+    else
+      for _, group in ipairs(board.order) do group.x, group.y = nil, nil end
+      for _, group in ipairs(board.order) do position(board, group) end
+    end
     board.positionRevision = positionRevision
   end
   local height, fit = board.height, board.fit
@@ -1065,13 +1216,18 @@ local function scene(s, frames)
   ui.Dummy(width, height)
 end
 
+local function raidSampleLabel(state)
+  return state == "Full party" and "Raid sample" or state
+end
+
 local function preview(s, frames, previewHeight)
   local Cw = ui.GetContentRegionAvail()
-  ui.Text("HUD preview")
+  local focus = E.mode == "Design" and addonSettings(E.frame) == designSection and E.frame or nil
+  ui.Text(focus and "Frame preview" or "HUD preview")
   local width = math.min(190 * s, Cw)
   if Cw >= 292 * s then ui.SameLine(Cw - width) end
   ui.SetNextItemWidth(width)
-  E.sample = combo("##uf-preview-state", E.sample, states)
+  E.sample = combo("##uf-preview-state", E.sample, states, focus and UF.Kind(focus) == "raid" and raidSampleLabel or nil)
   if ui.IsItemHovered() then ui.SetTooltip("Preview sample") end
   local caption = E.savedPreview and "Show draft" or "Show saved layout"
   if ui.Button(caption .. "###uf-compare") then
@@ -1080,7 +1236,7 @@ local function preview(s, frames, previewHeight)
   ui.SameLine()
   ui.TextDisabled(E.savedPreview and "Saved layout" or "Draft")
   if E.sample == "Server data unavailable" then ui.TextWrapped("Exact server values use the configured fallback.") end
-  panel("##uf-board-scroll", 0, previewHeight or 0, scene, false, s, frames)
+  panel("##uf-board-scroll", 0, previewHeight or 0, scene, false, s, frames, focus)
 end
 
 local function frameTree(frames, s, wide)
@@ -1088,7 +1244,7 @@ local function frameTree(frames, s, wide)
   ui.Separator()
   if not wide then
     local frame = buttonRow(frames, E.frame, "uf-frame-", s, frameLabel)
-    if frame then choose(frame, UF.resources[frame][1] or "Frame") end
+    if frame then chooseFrame(frame) end
     return
   end
   local a = C.accent
@@ -1099,7 +1255,7 @@ local function frameTree(frames, s, wide)
     local h = 43 * s
     local label = frameLabel(frame)
     if ui.InvisibleButton("##uf-frame-" .. frame, width, h, ui.ButtonFlags.EnableNav) then
-      choose(frame, UF.resources[frame][1] or "Frame")
+      chooseFrame(frame)
     end
     local focus = E.frame == frame
     local hover = ui.IsItemHovered()
@@ -1217,44 +1373,30 @@ local function stacked(frames, query, s, height)
 end
 
 local rawSearch, normalizedSearch
--- The selected add-on frame's settings section. ListActions builds fresh tables, so its answer is kept until the
--- selected frame or the managed frames' registry revision moves (an add-on's settings section registered or
--- retired moves it too), or drawing the page found nothing to draw (addonStale).
-local addonFrame, addonRegistry, addonContext
-local function addonSettings(frame)
-  if not UF.IsAddon(frame) or type(ui.managed_frame_take_open) ~= "function" or
-      type(ui.managed_frame_revision) ~= "function" or
-      not API.Supports or not API.Supports("extensions", "ListActions") then return nil end
-  local registry = ui.managed_frame_revision()
-  if addonFrame == frame and addonRegistry == registry then return addonContext end
-  addonFrame, addonRegistry, addonContext = frame, registry, nil
-  local context = { frame = frame }
-  local sections = API.extensions.ListActions(settingsWindow, settingsSection, context).sections
-  if sections[1] and sections[1].enabled then addonContext = context end
-  return addonContext
-end
-local function addonStale() addonFrame, addonRegistry, addonContext = nil, nil, nil end
-
--- An add-on's open request (ui.managed_frame_open): opens the manager on its frame's settings page, or on the frame
--- when it has none. True when that opened the manager or changed what it shows; a repeat of a request already
--- honoured changes nothing.
-local function honour(requested)
+-- Open the requested frame's Design inspector or dedicated settings view. A repeated request for what is
+-- already shown does not retake focus.
+local function honour(requested, arrangeRequested)
   local opened = not E.open
   UF.Open()
   UF.Frames()
   if not UF.IsAddon(requested) then return opened end
-  local mode = addonSettings(requested) and addonMode or E.mode
-  if E.frame == requested and E.mode == mode then return opened end
-  choose(requested, UF.resources[requested][1] or "Frame")
+  local section = addonSettings(requested)
+  local inline = section == designSection
+  local mode = arrangeRequested and "Arrange" or inline and modes[1] or section == settingsSection and addonMode or E.mode
+  if E.frame == requested and E.mode == mode and
+      (not inline or (E.element == "Frame" and E.tab == tabs[1] and E.search == "")) then return opened end
+  choose(requested, inline and "Frame" or UF.resources[requested][1] or "Frame")
   E.mode, E.search, E.drag = mode, "", nil
   return true
 end
 
 local function draw(s)
   local frames = UF.Frames()
+  refreshSections(frames)
   if not UF.Kind(E.frame) then choose("Party", "health") end
-  local addon = addonSettings(E.frame)
-  if E.mode == addonMode and not addon then E.mode = nil end
+  local section, addon = addonSettings(E.frame)
+  local dedicated = section == settingsSection
+  if E.mode == addonMode and not dedicated then E.mode = nil end
   E.mode = E.mode or modes[1]
   E.sample = E.sample or states[1]
   E.element = E.element or UF.resources[E.frame][1] or "Frame"
@@ -1267,7 +1409,7 @@ local function draw(s)
     ui.SetNextItemWidth(math.min(290 * s, width))
     E.search = ui.InputTextWithHint("##unit-frame-search", "Find a setting...", E.search or "", 81)
   end
-  local mode = buttonRow(addon and addonModes or modes, E.mode, "uf-view-", s)
+  local mode = buttonRow(dedicated and addonModes or modes, E.mode, "uf-view-", s)
   if mode and mode ~= E.mode then
     E.mode, E.search, E.drag = mode, "", nil
     if mode == "Presets & Copy" then E.preset = UF.DraftPreset(E.frame) end
@@ -1299,6 +1441,13 @@ local function draw(s)
 
   ui.Separator()
   local changes = UF.DraftChanges()
+  for _, ctx in ipairs(drafts or empty) do
+    local changed, reason = request(ctx, "status")
+    if changed and not ctx.changed then E.feedback = nil end
+    if reason and reason ~= "" then E.feedback = reason end
+    ctx.changed = changed
+    if changed then changes = changes + 1 end
+  end
   local status = E.feedback or (changes == 0 and "Draft matches saved layout" or
     (changes == 1 and "1 frame has draft changes" or tostring(changes) .. " frames have draft changes"))
   if width > 574 * s then
@@ -1307,12 +1456,13 @@ local function draw(s)
   end
   ui.BeginDisabled(changes == 0)
   if ui.Button("Discard draft###uf-discard", 104 * s, 27 * s) then
+    for _, ctx in ipairs(drafts or empty) do request(ctx, "discard") end
     UF.DiscardDraft()
     E.feedback, E.savedPreview, E.preset = "Draft discarded", false, UF.DraftPreset(E.frame)
   end
   ui.SameLine(0, 7 * s)
   if selectedButton("Apply draft###uf-apply", changes > 0, 104 * s, 27 * s) then
-    local ok, reason = UF.ApplyDraft()
+    local ok, reason = UF.ApplyDraft(saveDrafts)
     E.feedback, E.savedPreview = ok and "Draft applied" or reason, false
   end
   ui.EndDisabled()
@@ -1334,10 +1484,11 @@ ui.window("Unit Frame Manager", function()
     API.windows.Show(menuWindow, false)
     UF.Open()
   end
-  local requested = ui.managed_frame_take_open and ui.managed_frame_take_open()
+  local requested, arrangeRequested
+  if ui.managed_frame_take_open then requested, arrangeRequested = ui.managed_frame_take_open() end
   -- Focus only when the request opens the manager or changes what it shows: an add-on that repeats its request
   -- each frame must not keep taking focus from the window the player is using.
-  if requested and honour(requested) then focus = true end
+  if requested and honour(requested, arrangeRequested) then focus = true end
   if not E.open then return end
   local io = ui.GetIO()
   local s = io.uiScale or 1

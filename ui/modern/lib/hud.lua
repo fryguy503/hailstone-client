@@ -212,7 +212,7 @@ end
 local drags = {}
 local managedReference, managedFallback = {}, { anchor = "Default layout" }
 
-local function managedPlace(id, x, y, w, h, s, W, H)
+local function managedPlace(id, x, y, w, h, s, W, H, retained)
   local manager = shared.unitFrames
   local pose = id and manager and manager.Position(id)
   if not pose then return x, y end
@@ -226,6 +226,9 @@ local function managedPlace(id, x, y, w, h, s, W, H)
       r.x, r.y, r.w, r.h, r.screen = rx, ry, rw, rh, false
       attached = true
     end
+  end
+  if not attached and retained and retained.x and retained.y and retained.w and retained.h then
+    r, attached = retained, true
   end
   if pose.attach == "Screen" then
     local default = pose.anchor == "Default layout"
@@ -601,7 +604,7 @@ end
 --   body(x, y, w, h, s)          draws into the frame's screen rectangle
 function hud.Window(screen, title, opts, body)
   opts.screen = screen
-  local key = screen or title
+  local key = opts.hudKey or screen or title
   local shown
   if screen then shown = gameShown(screen) else shown = (opts.shown == nil) or opts.shown() end
   local layout = hud.Unlocked()
@@ -675,7 +678,7 @@ function hud.Window(screen, title, opts, body)
   if not x then x, y = W / 2 - w / 2, H / 2 - h / 2 end
   if opts.position then x, y = opts.position(x, y, W, H, w, h, s) end
   local pose
-  x, y, pose = managedPlace(opts.managed, x, y, w, h, s, W, H)
+  x, y, pose = managedPlace(opts.managed, x, y, w, h, s, W, H, opts.retained)
   x = math.max(0, math.min(x, W - math.min(w, W)))
   y = math.max(0, math.min(y, H - math.min(h, H)))
   local testPos = Setting(k.test)
@@ -834,6 +837,7 @@ function hud.Window(screen, title, opts, body)
     if opts.onClose then opts.onClose() else API.windows.Show(screen, false) end
   end
   if failure then error(failure, 0) end
+  return visible, windowName(k, title)
 end
 
 -- ---------------------------------------------------------------- dialogs

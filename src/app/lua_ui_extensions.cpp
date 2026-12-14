@@ -27,7 +27,8 @@ constexpr char kRegistry = 0;
 std::atomic<std::uint64_t> gGeneration = 0;
 
 bool managed_settings_point(std::string_view window, std::string_view section) {
-    return window == "UnitFrameManager" && section == "addon.settings";
+    return window == "UnitFrameManager" && (section == "addon.settings" || section == "addon.design" ||
+                                            section == "addon.preview" || section == "addon.draft");
 }
 
 struct Entry {
@@ -79,6 +80,9 @@ bool point(std::string_view window, std::string_view section) {
         {"MapViewWnd", "map.canvas"},
         {"MapViewWnd", "toolbar.*"},
         {"UnitFrameManager", "addon.settings"},
+        {"UnitFrameManager", "addon.design"},
+        {"UnitFrameManager", "addon.preview"},
+        {"UnitFrameManager", "addon.draft"},
     };
     return std::ranges::any_of(kDeclared, [&](const Declared& d) {
         if (d.window != window) return false;
@@ -96,7 +100,7 @@ bool ready(lua_State* L, const Entry& e) {
     return permitted;
 }
 void retire(lua_State* L, Entry& e, int state = lua_upvalueindex(1)) {
-    // The Unit Frame Manager keeps which add-on frames have a settings page until the managed frames' revision moves.
+    // The Unit Frame Manager caches each selected frame's settings placement until the registry revision moves.
     if (e.active && managed_settings_point(e.window, e.section)) ui::lua::LuaUi::managed_frames_changed(L);
     e.active = false;
     if (e.callback) {
@@ -384,7 +388,22 @@ int DrawSection(lua_State* L) {
         lua_getiuservalue(L, lua_upvalueindex(1), 1); lua_rawgeti(L, -1, e->callback); lua_remove(L, -2);
         lua_pushlstring(L, window.data(), window.size()); lua_pushlstring(L, section.data(), section.size());
         lua_pushlstring(L, placement.data(), placement.size()); plugin::push_value(L, call.context);
-        if (invoke(L, r, *e, 4, 0, true)) ++count;
+        const bool feedback = managed && (section == "addon.draft" || section == "addon.preview");
+        if (invoke(L, r, *e, 4, feedback ? 2 : 0, true)) {
+            if (feedback) {
+                // One owner per registered frame. Only return status or dimensions to the pack.
+                const bool dimensions = section == "addon.preview";
+                if (dimensions ? !lua_isnumber(L, -2) || !lua_isnumber(L, -1)
+                               : !lua_isboolean(L, -2) || (!lua_isnil(L, -1) && lua_type(L, -1) != LUA_TSTRING)) {
+                    lua_pop(L, 2);
+                    break;
+                }
+                lua_pushinteger(L, 1);
+                lua_insert(L, -3);
+                return 3;
+            }
+            ++count;
+        }
         if (replacement) break; // one eligible winner; failure restores the presenter's default, not another addon
     }
     if (replacement) lua_pushboolean(L, count != 0); else lua_pushinteger(L, count);

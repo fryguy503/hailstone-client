@@ -168,6 +168,7 @@ struct LuaUi::Impl {
     bool window_coverage_dirty = true;
     std::map<std::string, managed_frame::Descriptor, std::less<>> managed_frames;
     std::uint64_t managed_frame_revision = 0;
+    std::uint64_t layout_generation = 0;
     // Their registrations changed: managed_frame_revision's readers draw again (window_replay.h).
     void managed_frames_moved() {
         ++managed_frame_revision;
@@ -1137,7 +1138,8 @@ int lua_managed_frame_revision(lua_State* L) {
         lua_pushnil(L);
     }
     lua_pushinteger(L, static_cast<lua_Integer>(settings_revision()));
-    return 2;
+    lua_pushinteger(L, static_cast<lua_Integer>(ui.layout_generation));
+    return 3;
 }
 
 int lua_managed_frame_open(lua_State* L) {
@@ -1148,6 +1150,7 @@ int lua_managed_frame_open(lua_State* L) {
     });
     if (requested) {
         for (auto& [key, candidate] : ui.managed_frames) candidate.open_requested = &candidate == frame;
+        frame->arrange_requested = lua_type(L, 2) == LUA_TSTRING && std::string_view(lua_tostring(L, 2)) == "Arrange";
     }
     lua_pushboolean(L, requested);
     return 1;
@@ -1162,7 +1165,8 @@ int lua_managed_frame_take_open(lua_State* L) {
         if (!std::exchange(frame.open_requested, false)) continue;
         paint::note(paint::kEffect, "managed_frame_take_open taken");
         lua_pushlstring(L, key.data(), key.size());
-        return 1;
+        lua_pushboolean(L, std::exchange(frame.arrange_requested, false));
+        return 2;
     }
     return 0;
 }
@@ -1715,6 +1719,45 @@ int call_as(lua_State* L) {
     return results;
 }
 
+// A pack owns the HUD shell. Only the caller's registered key and scalar layout hints can cross
+// into it. Its one body callback always runs under the originating folder's identity.
+int lua_managed_frame_hud(lua_State* L) {
+    static const char presenter = 0;
+    if (g_caller_tag.empty()) {
+        if (lua_isfunction(L, 1)) {
+            lua_pushvalue(L, 1);
+            lua_rawsetp(L, LUA_REGISTRYINDEX, &presenter);
+        }
+        return 0;
+    }
+    const auto* frame = managed_frame_argument(L);
+    if (!frame || g_drawing.empty() || lua_type(L, 2) != LUA_TSTRING) return 0;
+    const std::string_view operation(lua_tostring(L, 2));
+    const int n = lua_gettop(L);
+    if (operation == "window") {
+        if (n != 12 || !lua_isfunction(L, 3) || lua_type(L, 8) != LUA_TBOOLEAN) return 0;
+        for (int i = 4; i <= n; ++i) {
+            if (i == 8 || (i > 8 && lua_isnil(L, i))) continue;
+            if (lua_type(L, i) != LUA_TNUMBER || !(std::abs(lua_tonumber(L, i)) <= 1000000)) return 0;
+        }
+        lua_pushvalue(L, 3);
+        lua_pushlstring(L, g_caller_tag.data(), g_caller_tag.size());
+        lua_pushcclosure(L, &call_as, 2);
+        lua_replace(L, 3);
+    } else if (n != 2 || (operation != "scale" && operation != "drag" && operation != "menu")) return 0;
+    if (lua_rawgetp(L, LUA_REGISTRYINDEX, &presenter) != LUA_TFUNCTION) return 0;
+    lua_insert(L, 1);
+    lua_pushlstring(L, frame->key.data(), frame->key.size());
+    lua_replace(L, 2);
+    int status;
+    {
+        LuaUi::HostScope scope;
+        status = lua_pcall(L, n, 2, 0);
+    }
+    if (status != LUA_OK) return lua_error(L);
+    return 2;
+}
+
 // ---- The tables the pack shares, seen from a plugin's code (make_env). A plugin reads the pack's globals; a table
 // among them (GPSTATE, modern_colors, ui_palette, ITEM_TOOLS ...) comes as a view: reads go through to the table
 // (a table in it comes as a view too), writes land in it, but a function the plugin writes is wrapped to run as the
@@ -2251,7 +2294,7 @@ void LuaUi::Impl::make_env(const std::string& tag) {
         lua_pop(L, 1);
     }
     for (const char* name : {"window", "managed_frame_register", "managed_frame_unregister", "managed_frames", "managed_frame_revision",
-                             "managed_frame_settings", "managed_frame_set_settings",
+                             "managed_frame_settings", "managed_frame_set_settings", "managed_frame_hud",
                              "managed_frame_publish_rect", "managed_frame_rect", "managed_frame_open"}) {
         lua_getfield(L, real_ui, name);
         lua_pushvalue(L, tag_at);
@@ -2426,6 +2469,7 @@ LuaUi::LuaUi(fs::path scripts, fs::path settings, std::vector<fs::path> approved
              {"window", &lua_window},
              {"base_window", &lua_base_window},
              {"managed_frame_register", &lua_managed_frame_register},
+             {"managed_frame_hud", &lua_managed_frame_hud},
              {"managed_frame_unregister", &lua_managed_frame_unregister},
              {"managed_frames", &lua_managed_frames},
              {"managed_frame_revision", &lua_managed_frame_revision},
@@ -2495,6 +2539,7 @@ void LuaUi::set_character_settings(const fs::path& file) {
     if (file == m.character_file) return;
     m.save_settings_now();
     m.character_file = file;
+    ++m.layout_generation;
     m.character_settings = file.empty() ? Impl::Settings{} : Impl::read_settings(file);
     core::ui_revision::bump(core::ui_revision::Source::Ui); // (window_replay.h)
     m.plugin_settings.clear(); // (counted again)
@@ -2511,6 +2556,7 @@ void LuaUi::copy_character_layout(const fs::path& from) {
         for (auto& [k, v] : Impl::read_settings(from))
             if (layout_setting(Impl::plugin_key_rest(k))) copied[k] = std::move(v);
     m.character_settings = std::move(copied);
+    ++m.layout_generation;
     core::ui_revision::bump(core::ui_revision::Source::Ui);
     m.plugin_settings.clear(); // (counted again)
     m.character_dirty = true;
@@ -2539,6 +2585,7 @@ bool LuaUi::apply_layout_profile_settings(std::string_view snapshot) {
     core::file_writer().replace(m.character_file, Impl::settings_text(updated));
     if (!core::file_writer().flush(m.character_file)) return false;
     m.character_settings = std::move(updated);
+    ++m.layout_generation;
     core::ui_revision::bump(core::ui_revision::Source::Ui);
     m.character_dirty = false;
     bump_settings_revision();

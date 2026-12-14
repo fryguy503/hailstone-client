@@ -2541,6 +2541,8 @@ end)
 - `ui.managed_frame_revision(id)` returns the active registration's identifier (or `nil`) and the current
   UI settings revision. Keep the settings table until either value changes. Switching characters or layout
   profiles changes the settings revision. The no-argument form also returns a revision for the registry.
+  A third return value identifies the current layout generation. It changes on a character switch, layout
+  copy or profile load. Drop temporary attachments and pending edits when it changes.
 - `ui.managed_frame_unregister(id)` immediately removes a frame from the manager and returns true if it was active.
   Script reload and add-on unload also remove their registrations. Saved preferences return when the same add-on
   registers the same ID again.
@@ -2555,28 +2557,63 @@ end)
   `key` with `ui.managed_frame_settings(key)` or `ui.managed_frame_set_settings(key, values)`. Only the pack can
   store or reset managed settings. The setter replaces the flat table with primitives, or clears it with `nil`.
 
-An add-on can draw a dedicated **Add-on Settings** view for its frame. Check for `ui.managed_frame_open` before
-registering. The section ID is the same local ID given to `ui.managed_frame_register`:
+An add-on can draw controls in its frame's **Design** inspector. Register `addon.design` using the same local ID
+given to `ui.managed_frame_register`. Check for `ui.managed_frame_open` and use `pcall` to detect the new display point
+on hosts that offer the manager:
 
 ```lua
 if registered and ui.managed_frame_open then
-    settings = hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', id,
+    local ok, handle = pcall(hs.UI.extensions.RegisterSection, 'UnitFrameManager', 'addon.design', 'after', id,
         function(window, section, placement, context)
-            drawSettings()
+            drawSettings(context.element, context.tab)
         end)
+    if ok then settings = handle end
 end
 ```
 
 Only the matching frame can list or draw its section in the pack, and the callback runs with the add-on's own
-permissions. `context.frame` is the pack's opaque key. Use the space below the manager's navigation and keep the
-add-on's settings and save controls in the callback. The manager preserves its own draft while the page is open.
+permissions. `context.frame` is the pack's opaque key. Design draws the callback in the inspector's scrolling area
+after the component and tab selectors. `context.element` is `Frame` or the selected component (such as `health`).
+`context.tab` is `Layout`, `Appearance`, `Text slots`, or `Visibility`. Draw only the controls relevant to that selection.
+The manager's search lists its built-in fields and options declared in the frame descriptor. Controls drawn by the
+callback manage their own settings and save actions.
 
-With the section registered, `ui.managed_frame_open(id)` can open the manager and select the add-on's settings page
-from a command or a click. It returns false if the ID is inactive or the current UI does not offer an active
-presenter. Keep the add-on's independent settings window available when the page or request is unavailable.
+Use `addon.settings` with the same registration arguments to provide a dedicated **Add-on Settings** view, including
+on older managers without `addon.design`. If both sections are available for the selected frame, **Design** takes
+precedence. The manager preserves its layout draft while either section is open.
+
+`ui.managed_frame_open(id)` opens the manager from a command or a click and selects **Design → Frame → Layout** for
+an inline section or **Add-on Settings** for a dedicated view. It returns false if the ID is inactive or the current
+UI has no active presenter. Keep the add-on's independent settings window available when the section or request is
+unavailable.
 A request made before a character is in the world waits and opens the manager once one is. The manager takes
-focus only when a request opens it or changes the frame or page it shows, so repeating a request does not take
+focus only when a request opens it or changes what it shows, so repeating a request does not take
 focus from another window.
+
+#### Native HUD and shared drafts
+
+Feature-check `ui.managed_frame_hud` and keep an independent window for packs without a presenter.
+During a window draw, `ui.managed_frame_hud(id, "scale")` returns the effective UI and frame scale.
+Call `ui.managed_frame_hud(id, "window", body, w, h, x, y, clickThrough, ax, ay, aw, ah)` with
+screen pixels, an unanchored default position and a boolean. Pass four nils for the last four arguments
+unless retaining a temporarily hidden attachment's rectangle. The return values are visibility and the
+window name for `ui.WindowUp`. A nil first result means no presenter handled the request.
+The pack owns placement, dragging, snapping, reset, fades, opacity and locks. The add-on draws
+`body(x, y, w, h, scale, editing)` as itself. Suppress actions while editing or after
+`ui.managed_frame_hud(id, "drag")` returns true following a hit box. On a member right click,
+`ui.managed_frame_hud(id, "menu")` returns true for the frame menu and otherwise reserves the click
+for the member. Use `ui.managed_frame_open(id, "Arrange")` to request placement controls.
+
+Modern passes a draft serial and flat settings to `addon.design`. Optional `after` sections use the
+same local frame ID. The manager dispatches them only while drawing the owning frame's editor.
+
+* `addon.preview` receives the sample, saved flag, flat settings, scale and available x, y, width and
+  height. Draw a noninteractive sample and return its natural width and height in screen pixels.
+* `addon.draft` receives `action` and `serial`. For `status`, return whether preferences changed.
+  For `apply`, `discard` or `rollback`, return success and an optional error string. Stage edits in
+  memory and forget them on a new serial. Apply verifies the pack save first. If a participant fails,
+  the manager rolls back successful participants in reverse order and restores the pack settings.
+  Keep independent live commands outside the draft.
 
 #### What plugin windows may call
 

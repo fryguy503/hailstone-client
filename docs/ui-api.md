@@ -236,9 +236,10 @@ Only the display points the interfaces offer take actions and sections; any othe
 - `MapViewWnd` `controls`;
 - `MapViewWnd` `map.canvas`;
 - the map toolbar's buttons, `MapViewWnd` `toolbar.<button>` (`toolbar.zin`, `toolbar.mapcontrols`, ...);
-- `UnitFrameManager` `addon.settings` in Modern, an add-on section with `after` placement and the frame's local ID.
-  The pack lists and draws only the section whose owner and ID match `context.frame`, the selected managed frame's
-  opaque key. Check for `ui.managed_frame_open` before registering this section. See [Unit Frame Manager](plugins.md#unit-frame-manager).
+- `UnitFrameManager` `addon.design` (inside the Design inspector) and `addon.settings` (dedicated Add-on Settings
+  view) in Modern. Both take an add-on section with `after` placement and the frame's local ID. The pack lists
+  and draws only the section whose owner and ID match `context.frame`, the selected managed frame's opaque key.
+  The Design callback also gets `context.element` and `context.tab`. See [Unit Frame Manager](plugins.md#unit-frame-manager).
 
 `RegisterSection(window,section,'before'|'after'|'replace',id,callback[,options])` registers a drawing callback
 receiving `window,section,placement,context`. `DrawSection(window,section,placement,context)` is the presenter entry;
@@ -739,11 +740,15 @@ API 1.13 adds:
   `ui.managed_frame_rect(key)` (a drawn frame's rectangle, for another to attach to); `ui.managed_frame_revision(id)`
   (the active registration's identifier and the settings revision, to keep a settings table until either changes;
   with no argument, a revision for the registry); `ui.managed_frame_open(id)`
-  (opens the manager on the add-on frame's **Add-on Settings** page, the `UnitFrameManager` `addon.settings`
-  section). The built-in interface's side of that request is its own: `ui.window(name, draw, true)`, a third
+  (opens the manager on the add-on frame's **Design** inspector when it registers `addon.design`, or its
+  **Add-on Settings** view when it registers `addon.settings`). The built-in interface's side of that request is its own: `ui.window(name, draw, true)`, a third
   argument only the built-in interface's `Unit Frame Manager` window may give, makes that window the presenter
   `ui.managed_frame_open` looks for, and `ui.managed_frame_take_open()`, which add-ons do not see, gives it the
-  requested frame's key and clears the request while it draws.
+  requested frame's key and Arrange flag, then clears the request while it draws. The optional second
+  argument `"Arrange"` to `ui.managed_frame_open` requests that mode. A third result from
+  `ui.managed_frame_revision` is the layout generation. Modern uses `ui.managed_frame_hud` for a
+  pack-owned window, member dragging and frame menus. See [Native HUD and shared drafts](plugins.md#native-hud-and-shared-drafts)
+  for the drawing contract and the `addon.draft` and `addon.preview` display points.
 
 Check `API.version.minor >= 13` (or feature-check the method) before relying on them.
 

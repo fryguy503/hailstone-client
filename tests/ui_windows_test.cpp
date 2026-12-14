@@ -1652,6 +1652,130 @@ TEST_CASE("Unit Frame Manager: an add-on settings page opens only for its owning
     CHECK(r.lua->run_for_test(first_owner, "return not ui.managed_frame_open('fixture')") == "true");
 }
 
+TEST_CASE("Unit Frame Manager: add-on Design controls follow the selected inspector component") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    const auto folder = r.scratch.path() / "design-addon";
+    fs::create_directory(folder);
+    constexpr auto owner = "plugin:design-addon";
+    constexpr auto floor = plugin::kCapRead | plugin::kCapUi;
+    r.t.host.plugin_caps = [](std::string_view) { return floor; };
+    r.lua->set_caller_scope([](std::string_view tag) {
+        return std::make_shared<plugin::CallerScope>(std::uint32_t{floor}, tag);
+    });
+    std::ofstream(folder / "editor.lua") << R"lua(
+      assert(ui.managed_frame_register('fixture', {title = 'Editor Fixture', kind = 'raid', resources = {'health'}}))
+      assert(ui.managed_frame_register('other', {title = 'Other Fixture', kind = 'unit'}))
+      ui.window('Managed HUD test', function()
+        local scale = ui.managed_frame_hud('fixture', 'scale')
+        assert(scale and scale > 0)
+        assert(ui.managed_frame_hud('missing', 'scale') == nil)
+        local shown, name = ui.managed_frame_hud('fixture', 'window', function(x, y, w, h, s, editing)
+          assert(w == 171 and h == 90 and s == scale and type(editing) == 'boolean')
+          assert(not ui.managed_frame_set_settings('fixture', {}))
+          assert(ui.managed_frame_hud('other', 'drag') == nil)
+          hudX, hudY = x, y
+          ui.Text('Owned contents')
+        end, 171, 90, 21, 34, false, nil, nil, nil, nil)
+        assert(shown and name:find('###modern.addon:', 1, true))
+      end)
+      assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.draft', 'after', 'fixture',
+        function(_, _, _, c)
+          assert(type(c.serial) == 'number')
+          if c.action == 'status' then checks = (checks or 0) + 1 end
+          return false
+        end))
+      assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.preview', 'after', 'fixture',
+        function(_, _, _, c)
+          assert(c.width > 0 and c.height > 0 and type(c.settings) == 'table')
+          sample = c.sample
+          return 171, 90
+        end))
+      assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.settings', 'after', 'fixture',
+        function() legacyPaints = (legacyPaints or 0) + 1 end))
+      assert(not pcall(hs.UI.extensions.RegisterSection, 'UnitFrameManager', 'addon.design', 'replace', 'fixture', function() end))
+      inlineHandle = assert(hs.UI.extensions.RegisterSection('UnitFrameManager', 'addon.design', 'after', 'fixture',
+        function(window, section, placement, context)
+          assert(window == 'UnitFrameManager' and section == 'addon.design' and placement == 'after')
+          for _, frame in ipairs(ui.managed_frames()) do
+            if frame.id == 'fixture' then assert(context.frame == frame.key) end
+          end
+          paints = (paints or 0) + 1
+          component, inspectedTab = context.element, context.tab
+          inspectorWidth = ui.GetWindowSize()
+          ui.Text('Inline settings')
+        end))
+    )lua";
+    r.lua->set_folders({{owner, folder}});
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.Open('Player')
+      uf.editor.mode = 'Arrange'
+      assert(uf.StagePreset('Player', 'Aura Rail', false))
+      local button, text = ui.Button, ui.Text
+      ui.Button = function(label, ...)
+        buttons[label] = true
+        return button(label, ...)
+      end
+      ui.Text = function(label, ...)
+        labels[label] = true
+        return text(label, ...)
+      end
+      buttons, labels = {}, {}
+      return true
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      for _, key in ipairs(uf.Frames()) do
+        if uf.Label(key) == 'Editor Fixture' then
+          local pose = uf.Position(key)
+          return pose and pose.x == 0 and pose.y == 0 and pose.attach == 'Screen'
+        end
+      end
+    )lua") == "true");
+    REQUIRE(r.run("labels = {}; return true") == "true");
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('fixture')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, R"lua(
+      return paints == 1 and legacyPaints == nil and component == 'Frame' and inspectedTab == 'Layout'
+        and inspectorWidth < 400 and checks > 0 and sample and hudX == 21 and hudY == 34
+    )lua") == "true");
+    CHECK(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      return uf.editor.mode == 'Design' and buttons['Apply draft###uf-apply']
+        and not buttons['Add-on Settings###uf-view-Add-on Settings']
+        and labels['Frame preview'] and not labels['HUD preview']
+        and uf.DraftPreset('Player') == 'Aura Rail' and uf.Get('Player') == nil
+    )lua") == "true");
+    REQUIRE(r.run(R"lua(
+      local E = dofile('lib/unit_frames.lua').editor
+      E.element, E.tab = 'health', 'Text slots'
+      return true
+    )lua") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 2 and component == 'health' and inspectedTab == 'Text slots'") == "true");
+    REQUIRE(r.run("dofile('lib/unit_frames.lua').editor.search = 'Party health width'; return true") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 2") == "true");
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('fixture')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 3 and component == 'Frame' and inspectedTab == 'Layout'") == "true");
+
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('fixture','Arrange')") == "true");
+    REQUIRE(r.run("labels = {}; return true") == "true");
+    r.frames(1);
+    CHECK(r.run("return labels['HUD preview'] and not labels['Frame preview']") == "true");
+    REQUIRE(r.lua->run_for_test(owner, "return ui.managed_frame_open('other')") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 3 and legacyPaints == nil") == "true");
+    REQUIRE(r.lua->run_for_test(owner, R"lua(
+      return hs.UI.extensions.Remove(inlineHandle) and ui.managed_frame_open('fixture')
+    )lua") == "true");
+    r.frames(1);
+    CHECK(r.lua->run_for_test(owner, "return paints == 3 and legacyPaints == 1") == "true");
+    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Add-on Settings'") == "true");
+}
+
 namespace {
 // A Unit Frame Manager with one add-on frame, "fixture", whose settings section counts its draws (paints) and keeps
 // its handle (handle). The pack counts ui.SetNextWindowFocus and ListActions calls (focusCalls, listCalls) and reads
@@ -1742,7 +1866,8 @@ TEST_CASE("Unit Frame Manager: an add-on's settings page is listed again only wh
     // Retiring the section is seen without a frame change: the page goes and the manager returns to Design.
     REQUIRE(a.addon("return hs.UI.extensions.Remove(handle)") == "true");
     r.frames(1);
-    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Design' and listCalls == 1") == "true");
+    // Design, legacy, preview and the draft participant are each probed once per registry revision.
+    CHECK(r.run("return dofile('lib/unit_frames.lua').editor.mode == 'Design' and listCalls == 4") == "true");
 }
 
 TEST_CASE("Unit Frame Manager: new presets preserve each frame's available readouts") {

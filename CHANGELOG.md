@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Modern add-on unit frames can use the same movement, locking and design tools as built-in frames.
 - Fixed item previews sometimes showing the previous item's shape after switching items or reopening the window.
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 - Chat windows now send other casters' spell announcements to **Spells > Others**, so **Spells > Mine** can show your own casts separately.
