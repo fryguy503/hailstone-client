@@ -584,6 +584,10 @@ The saved layout renders in both packs. The editor is in Modern. Use `--ui-demo 
 
 In Modern, open **Unit Frame Manager** from **EQ → UI Managers** or a managed frame's right-click menu. Select a frame or click a bar in the preview to open its settings. Use **Arrange** to drag frames or set anchors and offsets. **Presets & Copy** can stage a preset for all eligible frames or the selected frame, and copy selected settings between frames. **Show saved layout** compares your edits with the current HUD. Use **Apply draft** to save or **Discard draft** to restore the saved settings. The draft is kept in memory only: changes not applied are lost when the manager is closed (it opens on a fresh draft of the saved layout), and a change of character starts a fresh draft from that character's frames.
 
+When a managed HUD frame would extend past the screen, Modern keeps it on screen without changing its saved position.
+Dragging it back starts at the visible edge. The frame keeps its anchor and the offset on any axis you leave alone,
+even with grid snapping on. This applies to built-in frames and add-ons using the Modern HUD.
+
 An add-on frame can provide controls inside **Design** or in a dedicated **Add-on Settings** view. Inline controls
 appear under the component and tab selectors, with the selected frame in the preview. The layout draft remains
 available in **Design**, **Arrange**, and **Presets & Copy**. The add-on owns its controls and when they save.

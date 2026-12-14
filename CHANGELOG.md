@@ -1,7 +1,13 @@
 # Changelog
 
+## 0.7.6-bastion.3
+
+- In Modern, open /raidbars with Bastion 1.1.0 to preview and style the raid grid in Design. Use Arrange to position or attach it.
+- Drag unlocked cards to move a frame without changing targets. Alt-right-click opens the HUD menu.
+- Modern unit frames move back from the screen edge as soon as you drag them, even after a change in size.
+- Apply or discard add-on preferences and frame settings together on supported frames.
+
 ## Unreleased
-- Modern add-on unit frames can use the same movement, locking and design tools as built-in frames.
 - Fixed item previews sometimes showing the previous item's shape after switching items or reopening the window.
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 - Chat windows now send other casters' spell announcements to **Spells > Others**, so **Spells > Mine** can show your own casts separately.

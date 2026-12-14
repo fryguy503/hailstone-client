@@ -265,10 +265,19 @@ local function moveGrid(st)
   return snap.Grid()
 end
 
+local function onScreen(pos, size, screen)
+  return math.max(0, math.min(pos, screen - size))
+end
+
 local function writePosition(st, x, y)
   if st.moveOpts.onMove and st.moveOpts.onMove(x, y, st.W, st.H, st.w, st.h) then return end
   if st.pose then
-    shared.unitFrames.Move(st.managed, st.pose.x + (x - st.x) / st.scale, st.pose.y + (y - st.y) / st.scale)
+    -- The anchor can put a frame beyond the screen. Convert the visible drag target back to an
+    -- offset from that anchor, leaving a saved offset alone on an axis the player did not move.
+    local ox, oy = st.pose.x, st.pose.y
+    if x ~= st.x then ox = ox + (x - st.placedX) / st.scale end
+    if y ~= st.y then oy = oy + (y - st.placedY) / st.scale end
+    shared.unitFrames.Move(st.managed, ox, oy)
     return
   end
   ui.SetSetting(st.keys.pos, string.format("%d,%d", math.floor(x + 0.5), math.floor(y + 0.5)))
@@ -289,11 +298,19 @@ local function moveBy(st, dx, dy)
   local d = drags[key] or { x = st.x, y = st.y }
   d.x, d.y = d.x + dx, d.y + dy
   drags[key] = d
-  if not g then
-    writePosition(st, d.x, d.y)
-    return
+  if st.pose then
+    -- A reversal at an edge should move immediately, even on the same press.
+    d.x, d.y = onScreen(d.x, st.w, st.W), onScreen(d.y, st.h, st.H)
   end
-  writePosition(st, snap.Axis(d.x, st.w, st.W, g), snap.Axis(d.y, st.h, st.H, g))
+  local x, y = d.x, d.y
+  if g then
+    x, y = snap.Axis(x, st.w, st.W, g), snap.Axis(y, st.h, st.H, g)
+  end
+  if st.pose then
+    if dx == 0 then x = st.x end
+    if dy == 0 then y = st.y end
+  end
+  writePosition(st, x, y)
 end
 
 -- After a piece's hit box (T.Hit) on a frame whose pieces cover it (group cards, the menu button): dragging the
@@ -679,8 +696,8 @@ function hud.Window(screen, title, opts, body)
   if opts.position then x, y = opts.position(x, y, W, H, w, h, s) end
   local pose
   x, y, pose = managedPlace(opts.managed, x, y, w, h, s, W, H, opts.retained)
-  x = math.max(0, math.min(x, W - math.min(w, W)))
-  y = math.max(0, math.min(y, H - math.min(h, H)))
+  local placedX, placedY = x, y
+  x, y = onScreen(x, w, W), onScreen(y, h, H)
   local testPos = Setting(k.test)
   if testPos then
     local tx, ty = testPos:match("(-?%d+),(-?%d+)")
@@ -723,6 +740,7 @@ function hud.Window(screen, title, opts, body)
     end
     st.x, st.y, st.w, st.h, st.W, st.H, st.wx, st.wy = x, y, w, h, W, H, wx, wy
     st.pose, st.managed = pose, opts.managed
+    st.placedX, st.placedY = placedX, placedY
     st.savedPosition = savedPosition
     st.scale = s
     st.moveOpts = opts

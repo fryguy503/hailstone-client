@@ -1652,6 +1652,75 @@ TEST_CASE("Unit Frame Manager: an add-on settings page opens only for its owning
     CHECK(r.lua->run_for_test(first_owner, "return not ui.managed_frame_open('fixture')") == "true");
 }
 
+TEST_CASE("Unit Frame Manager: a clamped HUD frame drags from its visible edge") {
+    RolePackRig r("modern", {"unit_frame_manager.lua", "player.lua"});
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1600, 680);
+    net::GameConnectionTestAccess::state(r.t.conn) = net::ConnectionState::InZone;
+    r.t.api->show("PlayerWindow", true);
+    const auto folder = r.scratch.path() / "drag-addon";
+    fs::create_directory(folder);
+    constexpr auto owner = "plugin:drag-addon";
+    constexpr auto floor = plugin::kCapRead | plugin::kCapUi;
+    r.t.host.plugin_caps = [](std::string_view) { return floor; };
+    r.lua->set_caller_scope([](std::string_view tag) {
+        return std::make_shared<plugin::CallerScope>(std::uint32_t{floor}, tag);
+    });
+    std::ofstream(folder / "frame.lua") << R"lua(
+      assert(ui.managed_frame_register('fixture', {title = 'Tall Fixture', kind = 'raid'}))
+      ui.window('Tall HUD', function()
+        assert(ui.managed_frame_hud('fixture', 'window', function(x, y) hudX, hudY = x, y end,
+          172, 673, 0, 0, false, nil, nil, nil, nil))
+      end)
+    )lua";
+    r.lua->set_folders({{owner, folder}});
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+      uf = dofile('lib/unit_frames.lua')
+      for _, key in ipairs(uf.Frames()) do
+        if uf.Label(key) == 'Tall Fixture' then fixture = key end
+      end
+      assert(uf.Edit(fixture, 'anchor', 'Top left'))
+      assert(uf.Edit(fixture, 'snap', false))
+      assert(uf.Move(fixture, 1510, 90))
+      ui.SetSetting('hud.unlocked', '1')
+      ui.SetSetting('hud.scale.PlayerWindow', '2')
+      ui.SetSetting('hud.snap', '1')
+      assert(uf.Edit('Player', 'anchor', 'Top left'))
+      return uf.Move('Player', -80, 17)
+    )lua") == "true");
+    r.frames(2);
+    const auto move = [&](float x, float y) {
+        io.AddMousePosEvent(x, y);
+        r.frames(2);
+    };
+    const auto press = [&](bool down) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        r.frames(2);
+    };
+    // Only seven pixels are free. Reverse the drag at the top without releasing the button.
+    REQUIRE(r.lua->run_for_test(owner, "return hudX == 1428 and hudY == 7") == "true");
+    move(1500, 100);
+    press(true);
+    move(1500, 74);
+    CHECK(r.lua->run_for_test(owner, "return hudY == 0") == "true");
+    move(1500, 78);
+    press(false);
+    CHECK(r.lua->run_for_test(owner, "return hudX == 1428 and hudY == 4") == "true");
+    CHECK(r.run("local p = uf.Position(fixture); return p.x == 1510 and p.y == 4 and p.anchor == 'Top left'") == "true");
+
+    // Built-in frames use the same handler. A horizontal drag must not snap the other axis.
+    const auto* player = ImGui::FindWindowByName("###modern.PlayerWindow");
+    REQUIRE(player);
+    REQUIRE((player->Pos.x == 0 && player->Pos.y == 34));
+    move(30, 50);
+    press(true);
+    move(50, 50);
+    press(false);
+    CHECK((player->Pos.x == 20 && player->Pos.y == 34));
+    CHECK(r.run("local p = uf.Position('Player'); return p.x == 10 and p.y == 17 and p.anchor == 'Top left'") == "true");
+}
+
 TEST_CASE("Unit Frame Manager: add-on Design controls follow the selected inspector component") {
     RolePackRig r("modern", {"unit_frame_manager.lua"});
     const auto folder = r.scratch.path() / "design-addon";
