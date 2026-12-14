@@ -228,7 +228,12 @@ int ClientApp::run() {
             bench_left_at = t;
             window_close_request();
         }
-        if (bench_left_at && screen_ != Screen::InGame) quit_ = true; // camped out to character select
+        if (bench_left_at && screen_ != Screen::InGame && !quit_) {
+            // Out of the game without camp_finished: EQEmu camps a GM at once by dropping the session (link death),
+            // or the camp went to character select. tools/perf_track.py takes this line as the camp's end.
+            log::info("--bench: out of the game after /camp desktop: quitting");
+            quit_ = true;
+        }
         if (bench_left_at && t - *bench_left_at > kBenchCampSeconds) {
             log::warn("--bench: still in game {} s after /camp desktop; quitting", kBenchCampSeconds);
             break;

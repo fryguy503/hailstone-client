@@ -68,6 +68,25 @@ TEST_CASE("zone models: a replacement mesh is stored once and drawn at each plac
     CHECK(n.chunks == 15);    // a chunk for each level at each placement
 }
 
+TEST_CASE("zone models: nearby glass placements keep independent sort ranges") {
+    auto zone = zone_with(2, 1);
+    zone.draw_objects.clear();
+    zone.placements.back().transform[3].x = 2;
+    auto& material = zone.objects.at("TREE_ACTORDEF").materials.front();
+    material.blend = assets::BlendMode::Transparent50;
+    std::size_t chunks = 2;
+    SUBCASE("ordinary glass") {}
+    SUBCASE("EQG alpha") { material.eqg_shader = assets::EqgShader::Alpha; }
+    SUBCASE("additive") { material.blend = assets::BlendMode::Additive; chunks = 1; }
+    SUBCASE("water") { material.eqg_shader = assets::EqgShader::Water; chunks = 1; }
+    SUBCASE("cutout") { material.blend = assets::BlendMode::Masked; chunks = 1; }
+    const auto prepared = render::ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(prepared);
+    const auto counts = render::ZoneRenderer::prepared_counts(*prepared);
+    CHECK(counts.triangles == 4);
+    CHECK(counts.chunks == chunks);
+}
+
 TEST_CASE("heightmap duplicate scenery only drops exact static opaque copies from rendering") {
     assets::Zone zone;
     zone.from_eqg = true;

@@ -55,6 +55,7 @@ struct ZoneFire {
     float width = 1.0f;
     float height = 2.0f;
     FlameHue hue = FlameHue::Fire;
+    bool visual_only = false; // a placement preview still draws its flame but lights no nearby objects
 };
 
 // A mesh flame placed by `transform` (its box's corners into the world: the foot at their lowest).

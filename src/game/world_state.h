@@ -82,6 +82,9 @@ namespace hailstone::game {
 		// The class (ActorClient +0x14): SwapBodyMaterial's material rules for
 		// monks (kind 7).
 		std::uint8_t class_id = 0;
+		// Whether held models (the head point's item, the primary and the secondary) are hung at all: false for a
+		// spawn whose race forbids them (game::drawn_appearance).
+		bool held_models = true;
 		std::optional<core::BannerAppearance> banner;
 
 		bool operator==(const Appearance&) const = default;

@@ -22,6 +22,8 @@
 
 namespace hailstone {
 
+namespace core { class FileWriter; }
+
 class Config {
 public:
     // Reads the file; returns false (and leaves the config empty) if it cannot be read.
@@ -31,8 +33,8 @@ public:
     // Hands all keys to the file thread (core/file_writer.h), which writes them through a temporary file renamed
     // over the old one (a crash never leaves half a file; the same text is not written again). When `path` is the
     // file last read or written and another program changed it since, the file thread reads its keys first and only
-    // the ones set or erased here since go over them. This config takes those merged keys once the file thread has
-    // saved them: at its next save (or at once, when the file thread is stopped), its own changes since over them.
+    // the ones set or erased here since go over them. This config takes the last queued save's merged keys at
+    // its next save (or at once, when the file thread is stopped), its own changes since over them.
     // False only when a character layer's save could not be handed over.
     bool save(const std::filesystem::path& path);
     // save(), then waits for the file thread: true once the files hold the keys.
@@ -93,12 +95,12 @@ private:
     std::vector<std::string> changed_;   // keys set (to a new value) or erased since the last load or save
     std::filesystem::path disk_path_;    // the file last read or written
     std::optional<std::string> disk_text_; // what it held then (or was handed over to hold)
-    // What the file thread last read from or wrote to the file, which a save there compares the file with; and
-    // whether that save worked. Shared with the save jobs, under its mutex.
+    // Outstanding saves and their result for this file. A load or a change of path starts a new queue.
     struct DiskState;
     std::shared_ptr<DiskState> disk_state_;
-    DiskState& disk_state();
-    void adopt_merged();
+    bool adopt_merged();
+    bool save_on(core::FileWriter& writer, const std::filesystem::path& path);
+    friend struct ConfigTestAccess; // a running file thread while the test suite's shared writer is stopped
     std::unique_ptr<Config> layer_;        // the character's settings (attach_character), none when no character
     std::filesystem::path layer_path_;
     std::vector<std::pair<std::string, std::string>> run_overrides_; // set_run_override's, never saved

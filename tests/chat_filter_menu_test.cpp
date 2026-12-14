@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <lua.hpp>
 
 #include "app/chat_context_menu.h"
 #include "app/chat_tabs.h"
@@ -175,10 +178,79 @@ TEST_CASE("Chat menu shortcuts require the manager and keep quick chat and close
 
     const auto& open = row_named(rows, "Chat Window Manager");
     REQUIRE(open.act);
+    CHECK(open.rgb == 0x47b6ff);
     manager_presented = false;
     open.act(); // The interface may have changed since a popup was opened.
     CHECK_FALSE(api.shown("ChatWindowManagerWindow"));
     manager_presented = true;
     open.act();
     CHECK(api.shown("ChatWindowManagerWindow"));
+}
+
+TEST_CASE("Modern chat menus remember the full menu per character and can target a background tab") {
+    const test::ScratchDir scratch("chat_menu_preference");
+    const auto first = scratch.path() / "First.ini";
+    const auto second = scratch.path() / "Second.ini";
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout({}, first, {});
+    host.window_presented = [](std::string_view screen) { return screen == "ChatWindowManagerWindow"; };
+
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    REQUIRE(lua);
+    luaL_openlibs(lua.get());
+    lua_newtable(lua.get());
+    api.register_functions(lua.get());
+    lua_setglobal(lua.get(), "hs");
+    const auto run = [&](const char* script) {
+        if (luaL_dostring(lua.get(), script) == LUA_OK) return;
+        const char* message = lua_tostring(lua.get(), -1);
+        FAIL((message ? message : "Chat menu check failed"));
+    };
+    REQUIRE(app::chat_tabs::new_tab(1, "Guild") == 2);
+    run(R"lua(
+        c = hs.UI.chat
+        local rev, state = c.ManagerState()
+        assert(state.fullMenus == false and state.windows[1].selected == 2)
+        assert(not c.ManagerAction("full-menus", 0, 0, "false"))
+        assert(not c.ManagerAction("full-menus", 1, state.tabs[1].serial, true))
+        assert(c.ManagerAction("full-menus", 0, 0, true))
+        local changed, updated = c.ManagerState(rev, state)
+        assert(changed ~= rev and updated == state and state.fullMenus)
+        assert(c.ManagerAction("full-menus", 0, 0, true))
+        assert(select("#", c.ManagerState(changed)) == 1)
+        c.Menu(1, true)
+    )lua");
+    REQUIRE(host.menus.size() == 1);
+    const auto& full = host.menus.front().rows;
+    REQUIRE_FALSE(full.empty());
+    CHECK(full.front().text == "Chat Window Manager");
+    CHECK(full.front().rgb == 0x47b6ff);
+    CHECK(row_named(full, "Filters").submenu);
+    CHECK(row_named(full, "Hit Modes").submenu);
+    CHECK(row_named(full, "New Tab").enabled);
+    CHECK_FALSE(row_named(full, "Close Tab").enabled); // Main, even though Guild is up
+    CHECK(app::chat_tabs::group(1).selected == 2);
+    run("c.Menu(1)"); // original calls use the window's active tab and the stock row order
+    REQUIRE(host.menus.size() == 1);
+    REQUIRE_FALSE(host.menus.front().rows.empty());
+    CHECK(host.menus.front().rows.front().text == "Window");
+    CHECK(row_named(host.menus.front().rows, "Close Tab").enabled);
+
+    REQUIRE(api.save_layout());
+    api.load_layout({}, second, {});
+    run("assert(select(2, c.ManagerState()).fullMenus == false)");
+    api.load_layout({}, first, {});
+    run("assert(select(2, c.ManagerState()).fullMenus == true)");
+    run("assert(c.ManagerAction('full-menus', 0, 0, false)); c.Menu(1, true)");
+    REQUIRE(host.menus.size() == 1);
+    const auto& compact = host.menus.front().rows;
+    CHECK(row_named(compact, "Chat Window Manager").rgb == 0x47b6ff);
+    CHECK(std::none_of(compact.begin(), compact.end(), [](const auto& item) { return item.text == "Filters"; }));
+    REQUIRE(api.save_layout());
+    api.load_layout({}, first, {});
+    run("assert(select(2, c.ManagerState()).fullMenus == false)");
 }

@@ -288,7 +288,7 @@ std::vector<PointLight> moving_fire_lights(std::span<const ZoneFire> fires, std:
     if (!limit || fires.empty()) return {};
     std::vector<PointLight> candidates;
     for (const auto& f : fires) {
-        if (!plausible(f)) continue;
+        if (f.visual_only || !plausible(f)) continue;
         const auto l = fire_light(f);
         const auto d = l.position - camera;
         if (glm::dot(d, d) <= (range + l.radius) * (range + l.radius)) candidates.push_back(l);

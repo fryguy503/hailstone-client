@@ -84,18 +84,29 @@ timestamp styling. Its version accounts for the styling, so an existing incremen
 
 The Chat Window Manager has a separate settings model that reads any open tab without selecting or acknowledging it.
 `ManagerState(revision[, into])` returns the current revision and, when that revision differs, a snapshot with
-`windows`, `tabs`, `categories`, `channels`, `languages`, `fontSizes`, `faces`, `tells`, `melee`, `spells`,
+`windows`, `tabs`, `categories`, `channels`, `languages`, `fontSizes`, `faces`, `tells`, `fullMenus`, `melee`, `spells`,
 `textAvailable`, `textEnabled`, and `textFilters`. Window and tab records carry a `slot` and `serial`. Window tabs
 are listed in display order and refer to the logical slots in `tabs`. A caller can reuse `into` across reads.
 
 `ManagerFilters(tabSlot, tabSerial, categoryId, query[, receives, available])` returns the two filter lists for
-that logical tab. A nonempty query searches all categories. The optional tables let the caller reuse the results.
+that logical tab. Category `-1` or a nonempty query searches all categories. Each row carries its `id`, `name`,
+`category`, catalog `order`, owning `window`, `tab` and `destination` name. The optional tables let the caller
+reuse the results.
 `ManagerPreview(tabSlot, tabSerial[, into])` renders sample lines as arrays of `{text, color, background?}` spans.
 Colors are `0xRRGGBB`. `ManagerAction(action, slot, serial[, value[, extra]])` applies an edit through the same
 chat settings used by the context menus. The serial guards against a tab or window being closed and its slot
 reused. Move and combine take a destination slot and serial as their last two arguments. Global actions use slot
 and serial zero. Creation and detaching return the resulting tab's slot and serial after success. Manager mutations
 need `commands`.
+
+`ManagerAction("move-filters", 0, 0, moves)` takes a dense array of
+`{id, fromTab, fromSerial, toTab, toSerial, name}` rows. Use the current filter name for a joined channel.
+It validates every source, destination and channel before saving a single edit. A duplicate filter, stale
+slot, changed owner, changed joined channel or private tell destination rejects the entire batch.
+
+`ManagerAction("full-menus", 0, 0, enabled)` sets the character's `fullMenus` boolean, initially false.
+`Menu(windowSlot)` opens the full context menu for the selected tab. `Menu(tabSlot, true)` uses the Modern
+menu preference for a logical tab without selecting it. Both open at the pointer.
 
 ## Optional world nameplate presentations
 

@@ -423,6 +423,15 @@ void ObjectRenderer::advance_models(std::span<const Instance> instances, const g
         if (visible) priority_[id] = urgent ? 3 : 2;
         else if (!priority_[id]) priority_[id] = 1;
     }
+    // Rebuild inherited priority too. A consumer can still be waiting when its producer
+    // leaves the scene. Each reservation points backwards, so one reverse pass covers chains.
+    for (auto it = pending_models_.rbegin(); it != pending_models_.rend(); ++it) {
+        const auto& job = **it;
+        if (job.dependency) {
+            auto& owner = priority_[*job.dependency];
+            owner = std::max(owner, priority_[job.index]);
+        }
+    }
     const auto active = [&](const auto& job) { return priority_[job->index] != 0; };
     const bool demand = std::ranges::any_of(waiting_, active) || std::ranges::any_of(pending_models_, active);
     // The synchronous API promises availability on first prepare. For streams, consider ready jobs
@@ -686,7 +695,11 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         });
         g.blends = std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.pass == Pass::Blended; });
         g.parts = std::move(parts);
-        g.covers = std::any_of(g.parts.begin(), g.parts.end(), [](const Part& p) { return p.casts(true); });
+        if (std::any_of(g.parts.begin(), g.parts.end(), [](const Part& p) { return p.casts(true); })) {
+            // Model slots can be reused after clear_models, and vector growth moves their addresses.
+            static std::atomic<std::uint64_t> next_cover_id{1};
+            g.cover_id = next_cover_id.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     // All models needed this frame share a submission. Bound staging on a large zone load.
     if (upload.staging_bytes() >= 16u * 1024 * 1024) submit_models();
@@ -903,29 +916,31 @@ void ObjectRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) 
 
 std::uint64_t ObjectRenderer::cover_signature() const {
     const Box area = cover_box(lighting_.cover, lighting_.cover_params);
-    std::uint64_t h = 1469598103934665603ull; // FNV-1a
-    auto mix = [&](std::uint64_t v) {
-        for (int i = 0; i < 8; ++i) {
-            h ^= (v >> (i * 8)) & 0xffu;
-            h *= 1099511628211ull;
-        }
-    };
+    std::uint64_t signature = 0;
     for (const Prepared& p : prepared_) {
         if (!p.casts(true) || !boxes_overlap(sphere_box(p.bounds.center, p.bounds.radius), area)) continue;
-        mix(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p.gpu)));
+        std::uint64_t h = p.gpu->cover_id;
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 4; ++r) {
                 std::uint32_t bits = 0;
                 std::memcpy(&bits, &p.transform[c][r], sizeof(bits));
-                mix(bits);
+                h = (h ^ bits) * 1099511628211ull;
             }
+        // Mix each placement before adding. Submission order is immaterial, but duplicates
+        // must still count and exchanging transforms between models must change the result.
+        h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+        h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+        signature += h ^ (h >> 31);
     }
-    return h;
+    return signature;
 }
 
 void ObjectRenderer::prepared_fires(std::vector<assets::ZoneFire>& out) const {
     for (const Prepared& p : prepared_)
-        for (const auto& box : p.gpu->flames) out.push_back(assets::place_flame(box, p.transform));
+        for (const auto& box : p.gpu->flames) {
+            auto& fire = out.emplace_back(assets::place_flame(box, p.transform));
+            fire.visual_only = p.placement_preview != PlacementPreview::None;
+        }
 }
 
 bool ObjectRenderer::any_in_reach(const glm::vec3& light, float radius) const {

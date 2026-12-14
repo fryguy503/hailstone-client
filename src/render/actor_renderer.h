@@ -24,6 +24,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/character.h"
+#include "assets/character_hands.h"
 #include "core/latest_jobs.h"
 #include "game/spawn_animation.h"
 #include "game/world_state.h"
@@ -641,6 +642,7 @@ private:
     // clip, a crowd in the same uniform) takes it at once. Holds the model, its key's object.
     struct Looks {
         std::shared_ptr<const assets::CharacterModel> model;
+        std::optional<assets::HandPoints> hands;
         std::vector<std::pair<game::Appearance, std::shared_ptr<const assets::CharacterMesh>>> looks;
     };
     std::unordered_map<const assets::CharacterModel*, Looks> looks_;

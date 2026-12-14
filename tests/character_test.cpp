@@ -1002,6 +1002,63 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
                   return v.bones[0] == hand;
               })) == item_vertices);
 
+    // moddat.ini's held-model switches (game::HeldItemSwitches) leave the points they name empty. Each in a library
+    // of its own, as dressed meshes are cached by code. IT9 is no shield, so DisShlAtt changes nothing.
+    {
+        // With an ActorTagInfo.txt that calls IT9 a shield, the secondary goes to the shield point (IVM has none, so
+        // it falls back to L_POINT): DisShlAtt then empties the left hand and DisSecAtt leaves it.
+        const std::string shield_tags = item_code.substr(2) + "^1^0^0^0^0^0^0^0^0\n";
+        struct Case {
+            const char* moddat;
+            bool item_is_shield;
+            std::size_t right, left; // the item's vertices on each hand
+        };
+        const Case cases[] = {{"[IVM]\nDisAtt=1\n", false, 0, 0},
+                              {"[IVM]\nDisPriAtt=1\n", false, 0, item_vertices},
+                              {"[IVM]\nDisSecAtt=1\n", false, item_vertices, 0},
+                              {"[IVM]\nDisShlAtt=1\n", false, item_vertices, item_vertices},
+                              {"[DRG]\nDisAtt=1\n", false, item_vertices, item_vertices},
+                              {"[IVM]\nDisShlAtt=1\n", true, item_vertices, 0},
+                              {"[IVM]\nDisSecAtt=1\n", true, item_vertices, item_vertices}};
+        for (const Case& c : cases) {
+            CAPTURE(c.moddat);
+            CAPTURE(c.item_is_shield);
+            auto data = std::make_shared<game::AppearanceData>();
+            if (c.item_is_shield) data->actor_tags.parse(shield_tags);
+            data->held_item_switches.parse(c.moddat);
+            CharacterLibrary switched({archive});
+            switched.set_appearance_data(data);
+            auto dressed = switched.dress(*model, a);
+            REQUIRE(dressed);
+            auto on = [&](std::size_t hand) {
+                return static_cast<std::size_t>(std::count_if(dressed->vertices.begin(), dressed->vertices.end(),
+                                                              [hand](const auto& v) { return v.bones[0] == hand; }));
+            };
+            CHECK(dressed->vertices.size() == c.right + c.left);
+            CHECK(on(kRightHandBone) == c.right);
+            CHECK(on(kLeftHandBone) == c.left);
+            for (auto slot : kHeldSlots) {
+                auto without = a;
+                without.material[slot] = 0;
+                const bool blocked = (slot == game::kSlotPrimary ? c.right : c.left) == 0;
+                CHECK((switched.dress(*model, without) == dressed) == blocked);
+            }
+        }
+        // A race SetHeldModel turns away (game::drawn_appearance: the werewolf) holds nothing, whatever moddat.ini says.
+        game::Appearance turned_away = a;
+        turned_away.held_models = false;
+        auto empty_handed = library.dress(*model, turned_away);
+        REQUIRE(empty_handed);
+        CHECK(empty_handed->vertices.empty());
+        turned_away.material[game::kSlotPrimary] = 0;
+        turned_away.material[game::kSlotSecondary] = 0;
+        CHECK(library.dress(*model, turned_away) == empty_handed);
+        // The flag is part of the dressed mesh's key: the armed look is still the one cached before.
+        auto again = library.dress(*model, a);
+        REQUIRE(again);
+        CHECK(again->vertices.size() == kHeldSlots.size() * item_vertices);
+    }
+
     // An extension's item whose parts move (ExtraItemModel::bones): a binding for each of its two bones from the hand,
     // its vertices left in the item's space and hung from them, posed by its poser on the clock it is given.
     REQUIRE(register_item_model_source(ItemModelSource{

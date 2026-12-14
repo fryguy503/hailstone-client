@@ -61,20 +61,36 @@ float corner_angle(const glm::vec3& a, const glm::vec3& b) {
 
 std::vector<glm::vec4> mesh_tangents(std::span<const glm::vec3> positions, std::span<const glm::vec3> normals,
                                      std::span<const glm::vec2> uvs,
-                                     std::span<const std::span<const std::uint32_t>> index_lists) {
+                                     std::span<const std::span<const std::uint32_t>> index_lists,
+                                     std::span<const std::uint8_t> selected) {
     const std::size_t count = std::min({positions.size(), normals.size(), uvs.size()});
     std::vector<glm::vec4> out(count, glm::vec4(0.0f));
     if (count == 0 || !g_enabled.load(std::memory_order_relaxed)) return out;
 
-    // Each vertex's welded group.
+    // A material without a normal map can share a seam with one that has a map. Seed just the requested
+    // groups, then include matching corners from the rest of the mesh when accumulating their angles.
+    constexpr auto unused = std::numeric_limits<std::uint32_t>::max();
+    const bool selective = selected.size() == count;
+    const auto key = [&](std::size_t i) {
+        return WeldKey{quantize(positions[i].x, kWeldPosition), quantize(positions[i].y, kWeldPosition),
+                       quantize(positions[i].z, kWeldPosition), quantize(uvs[i].x, kWeldUv),
+                       quantize(uvs[i].y, kWeldUv)};
+    };
     std::vector<std::uint32_t> group_of(count);
     std::unordered_map<WeldKey, std::uint32_t, WeldHash> groups_by_key;
-    groups_by_key.reserve(count);
+    groups_by_key.reserve(selective ? count - static_cast<std::size_t>(std::count(selected.begin(), selected.end(), 0))
+                                    : count);
     for (std::size_t i = 0; i < count; ++i) {
-        const WeldKey key{quantize(positions[i].x, kWeldPosition), quantize(positions[i].y, kWeldPosition),
-                          quantize(positions[i].z, kWeldPosition), quantize(uvs[i].x, kWeldUv),
-                          quantize(uvs[i].y, kWeldUv)};
-        group_of[i] = groups_by_key.try_emplace(key, static_cast<std::uint32_t>(groups_by_key.size())).first->second;
+        if (selective && !selected[i]) continue;
+        group_of[i] = groups_by_key.try_emplace(key(i), static_cast<std::uint32_t>(groups_by_key.size())).first->second;
+    }
+    if (selective) {
+        if (groups_by_key.empty()) return out;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (selected[i]) continue;
+            const auto it = groups_by_key.find(key(i));
+            group_of[i] = it == groups_by_key.end() ? unused : it->second;
+        }
     }
     std::vector<Group> groups(groups_by_key.size());
     groups_by_key = {};
@@ -83,6 +99,7 @@ std::vector<glm::vec4> mesh_tangents(std::span<const glm::vec3> positions, std::
         for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
             const std::uint32_t t[3] = {indices[i], indices[i + 1], indices[i + 2]};
             if (t[0] >= count || t[1] >= count || t[2] >= count) continue;
+            if (group_of[t[0]] == unused && group_of[t[1]] == unused && group_of[t[2]] == unused) continue;
             const glm::vec3 e1 = positions[t[1]] - positions[t[0]], e2 = positions[t[2]] - positions[t[0]];
             const glm::vec2 d1 = uvs[t[1]] - uvs[t[0]], d2 = uvs[t[2]] - uvs[t[0]];
             const float r = d1.x * d2.y - d2.x * d1.y;
@@ -95,6 +112,7 @@ std::vector<glm::vec4> mesh_tangents(std::span<const glm::vec3> positions, std::
             const glm::vec3 dir = tangent / tl;
             const glm::vec3 face = glm::cross(e1, e2);
             for (int k = 0; k < 3; ++k) {
+                if (group_of[t[k]] == unused) continue;
                 const glm::vec3& p = positions[t[k]];
                 const float angle = corner_angle(positions[t[(k + 1) % 3]] - p, positions[t[(k + 2) % 3]] - p);
                 if (!(angle > 0.0f)) continue;
@@ -114,6 +132,7 @@ std::vector<glm::vec4> mesh_tangents(std::span<const glm::vec3> positions, std::
     }
 
     for (std::size_t i = 0; i < count; ++i) {
+        if (selective && !selected[i]) continue;
         const Group& g = groups[group_of[i]];
         const float total = g.right_weight + g.left_weight;
         if (!(total > 0.0f)) continue;

@@ -84,6 +84,20 @@ TEST_CASE("hooks: the command catalog changes when add-on commands come and go")
     CHECK(hooks.commands().empty());
 }
 
+TEST_CASE("hooks: /gems belongs to the plugin only while loaded") {
+    Hooks h;
+    auto owner = h.new_guest("plugin:gems");
+    std::string line = "/GeMs";
+    CHECK_FALSE(h.reserved_command(line));
+    CHECK_FALSE(h.command(line));
+    int calls = 0;
+    REQUIRE(h.add_command(owner, "/gems", [&](std::string_view) { ++calls; }));
+    CHECK(h.command(line));
+    CHECK(calls == 1);
+    h.remove(owner);
+    CHECK_FALSE(h.command(line));
+}
+
 TEST_CASE("hooks: a plugin's or script's owner cannot take the client's own commands") {
     Hooks h;
     auto client = h.new_owner("lua"), g1 = h.new_guest("plugin:a"), g2 = h.new_guest("lua:b");

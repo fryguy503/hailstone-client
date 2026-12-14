@@ -47,8 +47,12 @@ void draw_menu_rows(const std::vector<UiHost::MenuRow>& rows) {
                 draw_menu_rows(row.submenu());
                 ImGui::EndMenu();
             }
-        } else if (ImGui::MenuItem(row.text.c_str(), nullptr, row.check, row.enabled) && row.act) {
-            row.act();
+        } else {
+            const bool tinted = row.enabled && row.rgb != 0xffffff;
+            if (tinted) ImGui::PushStyleColor(ImGuiCol_Text, rgb(row.rgb));
+            const bool clicked = ImGui::MenuItem(row.text.c_str(), nullptr, row.check, row.enabled);
+            if (tinted) ImGui::PopStyleColor();
+            if (clicked && row.act) row.act();
         }
         ImGui::PopID();
     }

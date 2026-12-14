@@ -289,10 +289,12 @@ fi
 # 4. The packages, after a night with no failure.
 published=""
 package_build() {
-  # Windows at no more than 8 jobs, build.sh's default and the release builds': at 20, MSVC under Wine failed most
-  # large builds (below); at 8 a clean build passed.
+  # Limit both the container and Ninja under Wine, even when the host exports JOBS.
   local cpus=$jobs
-  [ "$1" = windows-x64 ] && [ "$cpus" -gt 8 ] && cpus=8
+  if [ "$1" = windows-x64 ]; then
+    if [ "$cpus" -gt 4 ]; then cpus=4; fi
+    local -x JOBS=$cpus
+  fi
   CPUS=$cpus SYMBOLS_DIR="$cache/symbols" CMAKE_ARGS="-DHAILSTONE_BROWSER=ON -DHAILSTONE_NIGHTLY_LABEL=$2" \
     tools/docker/build.sh "$1" --no-test > "$3" 2>&1
 }

@@ -29,13 +29,24 @@ tools=$(cd "$(dirname "$0")" && pwd -P)
 launcher=$tools/msvc_launcher.sh
 release+=("-DCMAKE_C_COMPILER_LAUNCHER=$launcher" "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher"
           "-DCMAKE_C_LINKER_LAUNCHER=$launcher" "-DCMAKE_CXX_LINKER_LAUNCHER=$launcher"
-          "-DCMAKE_AR=$tools/msvc_lib.sh")
+          "-DCMAKE_PROJECT_hailstone_INCLUDE=$tools/msvc_archiver.cmake")
 if [ ! -f "$build/CMakeCache.txt" ]; then
     CC=cl CXX=cl cmake -S "$src" -B "$build" -G Ninja -DCMAKE_SYSTEM_NAME=Windows "${release[@]}" "$@"
 else
     # An existing build folder takes the options given now; generator and system name stay as configured.
     cmake -B "$build" "${release[@]}" "$@"
 fi
+# The cache alone can name the wrapper even when Ninja still runs lib directly.
+for rule in C_STATIC_LIBRARY_LINKER__hailstone_lua_ CXX_STATIC_LIBRARY_LINKER__hailstone_engine_; do
+    if ! awk -v rule="$rule" '
+        $1 == "rule" { match_rule = index($2, rule) == 1 }
+        match_rule && $1 == "command" && index($0, "/msvc_lib.sh") { found = 1 }
+        END { exit !found }
+    ' "$build/CMakeFiles/rules.ninja"; then
+        echo "msvc_build: expected msvc_lib.sh in Ninja rule $rule ($build/CMakeFiles/rules.ninja)" >&2
+        exit 1
+    fi
+done
 # A compile under Wine can hang for good (the 2026-12-02 nightly waited 40 hours on three cl.exe). A clean build takes
 # 10 to 25 minutes, so one still going after BUILD_TIMEOUT (default 2h) stops; ending this script ends the container
 # and everything still running in it.

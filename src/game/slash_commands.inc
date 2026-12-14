@@ -3,7 +3,7 @@
 // Do not edit by hand.
 // HAILSTONE_SLASH(name, eqstr id of the localised name (-1 none), original handler, restriction,
 //            /help category, flags)
-// 384 commands.
+// 383 commands.
 HAILSTONE_SLASH("/who", 13950, "Cmd_who", 0, 1, 0)
 HAILSTONE_SLASH("/consider", 13951, "Cmd_consider", 0, 1, 0)
 HAILSTONE_SLASH("/feedback", 13953, "Cmd_feedback", 0, 1, 0)
@@ -271,7 +271,6 @@ HAILSTONE_SLASH("/invwinlabels", 14183, "Cmd_invwinlabels", 0, 1, 0)
 HAILSTONE_SLASH("/tracksort", 14184, "Cmd_tracksort", 0, 1, 0)
 HAILSTONE_SLASH("/trackfilter", 14185, "Cmd_trackfilter", 0, 1, 0)
 HAILSTONE_SLASH("/mousespeed", 14186, "Cmd_mousespeed", 0, 1, 0)
-HAILSTONE_SLASH("/gems", 14187, "Cmd_gems", 0, 1, 0)
 HAILSTONE_SLASH("/toggleinspect", 8510, "Cmd_toggleinspect", 0, 1, 0)
 HAILSTONE_SLASH("/inspect", 14188, "Send_OP_LDoNInspect", 0, 1, 0)
 HAILSTONE_SLASH("/acompare", 5202, "Cmd_acompare", 0, 1, 0)

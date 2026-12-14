@@ -56,6 +56,7 @@ void vec3(ByteWriter& w, float x, float y, float z) {
 
 struct TestMaterial {
     std::string name, shader, diffuse;
+    std::string normal{};
 };
 
 struct TestTriangle {
@@ -67,8 +68,15 @@ std::vector<std::byte> make_model(bool terrain, std::uint32_t version, const std
                                   const std::vector<glm::vec3>& positions, const std::vector<glm::vec2>& uvs,
                                   const std::vector<TestTriangle>& tris) {
     Strings s;
-    std::vector<std::array<std::int32_t, 4>> refs;
-    for (const auto& m : mats) refs.push_back({s.add(m.name), s.add(m.shader), s.add("e_TextureDiffuse0"), s.add(m.diffuse)});
+    std::vector<std::array<std::int32_t, 6>> refs;
+    for (const auto& m : mats) {
+        auto& ref = refs.emplace_back();
+        ref = {s.add(m.name), s.add(m.shader), s.add("e_TextureDiffuse0"), s.add(m.diffuse)};
+        if (!m.normal.empty()) {
+            ref[4] = s.add("e_TextureNormal0");
+            ref[5] = s.add(m.normal);
+        }
+    }
     ByteWriter w;
     w.le<std::uint32_t>(terrain ? eqg::kTerMagic : eqg::kModMagic);
     w.le<std::uint32_t>(version);
@@ -82,10 +90,15 @@ std::vector<std::byte> make_model(bool terrain, std::uint32_t version, const std
         w.le<std::uint32_t>(static_cast<std::uint32_t>(i + 10)); // authored id, unused
         w.le<std::int32_t>(refs[i][0]);
         w.le<std::int32_t>(refs[i][1]);
-        w.le<std::uint32_t>(1);
+        w.le<std::uint32_t>(mats[i].normal.empty() ? 1 : 2);
         w.le<std::int32_t>(refs[i][2]);
         w.le<std::uint32_t>(2);
         w.le<std::int32_t>(refs[i][3]);
+        if (!mats[i].normal.empty()) {
+            w.le<std::int32_t>(refs[i][4]);
+            w.le<std::uint32_t>(2);
+            w.le<std::int32_t>(refs[i][5]);
+        }
     }
     for (std::size_t i = 0; i < positions.size(); ++i) {
         vec3(w, positions[i].x, positions[i].y, positions[i].z);
@@ -1384,6 +1397,42 @@ TEST_CASE("EQG character meshes: a vertex count the file cannot hold is refused 
         std::copy(n.data().begin(), n.data().end(), data.begin() + 16);
         CHECK_THROWS_WITH(eqg_character::parse_mesh(data, "IT1"), doctest::Contains("vertex count"));
     }
+}
+
+TEST_CASE("binary ZON: surface maps follow zone, loose file and WaterSwap precedence") {
+    const auto terrain = make_model(true, 1, {{"wall", "Opaque_MaxCB1.fx", "wall.dds", "WALL_N.DDS"}},
+                                    {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, {{0, 0}, {1, 0}, {0, 1}}, {{0, 1, 2, 0, 0}});
+    Strings s;
+    const auto model = s.add("wall.ter");
+    ByteWriter w;
+    w.le<std::uint32_t>(eqg::kZonMagic);
+    w.le<std::uint32_t>(1);
+    w.le<std::uint32_t>(static_cast<std::uint32_t>(s.bytes.size()));
+    w.le<std::uint32_t>(1);
+    w.zeros(12);
+    w.bytes(s.bytes);
+    w.le(model);
+    test::ScratchDir dir("eqg_surface_sources");
+    const auto shared = dir.path() / "Resources" / "WaterSwap";
+    std::filesystem::create_directories(shared);
+    bool archived = false;
+    char expected = 's';
+    SUBCASE("shared only") {}
+    SUBCASE("loose before shared") { expected = 'l'; }
+    SUBCASE("archive before loose") { archived = true; expected = 'a'; }
+    const auto zon = w.take();
+    const auto bytes = archived
+        ? test::pfs_fixtures::make_pfs({{"walls.zon", zon}, {"wall.ter", terrain}, {"wall_n.dds", {std::byte{'a'}}}})
+        : test::pfs_fixtures::make_pfs({{"walls.zon", zon}, {"wall.ter", terrain}});
+    std::ofstream(dir.path() / "walls.eqg", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    std::ofstream(shared / "wall_n.dds") << 's';
+    if (expected != 's') std::ofstream(dir.path() / "wall_n.dds") << 'l';
+    const auto zone = load_eqg_zone(GameDir(dir.path()), "walls");
+    const auto map = zone.read_file("wall_n.dds");
+    REQUIRE(map);
+    CHECK(*map == std::vector<std::byte>{static_cast<std::byte>(expected)});
+    CHECK(zone.generated_files.contains("wall_n.dds") == !archived);
 }
 
 TEST_CASE("binary ZON: a terrain listed many times is loaded once") {

@@ -177,9 +177,11 @@ def run_once(command, timeout, log_path, env, *, client=False):
                                       result["frames"] != int(command[command.index("--bench") + 1])):
             failure = "incomplete frame count"
         elif client:
-            # ClientApp::camp_finished logs this only after the server confirms /camp desktop.
+            # ClientApp::camp_finished logs the first after the server confirms /camp desktop; --bench logs the second
+            # when the client left the game without it (EQEmu camps a GM at once by dropping the session).
             after = text.rpartition("bench: label=")[2]
-            if not re.search(r"(?:^|\] )camped out to the desktop: quitting\s*$", after, re.MULTILINE):
+            if not re.search(r"(?:^|\] )(?:camped out to the desktop|--bench: out of the game after /camp desktop): "
+                             r"quitting\s*$", after, re.MULTILINE):
                 failure = "no desktop camp confirmation after measurement"
     if failure:
         text += f"\nperf_track: {failure}\n"

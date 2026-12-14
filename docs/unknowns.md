@@ -807,7 +807,6 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - The modern pack also makes an inventory slot's hotbutton when the left button drags off the slot, not only on the
     half-second hold (CInvSlotWnd::HandleLButtonHeld). The hold's length is taken as the right button's 500 ms.
   - The original's left button released off the slot (not held) is taken as the click on the slot pressed.
-- **Not implemented:** `player` `/gems` (the Gems mini-game window).
 - **`/spellscribe`.** `trace` Sends opcode 0x51e5 only when the world's OP_LogServer +0x18 is non-zero. EQEmu sends 0
   (and has no handler), so it does nothing there. The two numbers it reads are unused in the original too.
 - **`/offlinemode`.** `player`

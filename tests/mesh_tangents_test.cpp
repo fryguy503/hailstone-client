@@ -124,6 +124,26 @@ TEST_CASE("mesh_tangents: a texture seam (other coordinates at the same place) i
     CHECK(near(t[b2], {0, 1, 0, 1}));
 }
 
+TEST_CASE("mesh_tangents: selecting one material keeps welded corners, including a mirrored neighbour") {
+    TestMesh m;
+    const auto a = m.add({0, 0, 0}, {0, 0}), b = m.add({1, 0, 0}, {1, 0}), c = m.add({0, 1, 0}, {0, 1});
+    // Another mesh starts at a copy of a, with its u direction rotated by a quarter turn.
+    const auto aa = m.add({0, 0, 0}, {0, 0}), d = m.add({0, 2, 0}, {1, 0}), e = m.add({-2, 0, 0}, {0, 1});
+    SUBCASE("smooth") {}
+    SUBCASE("mirrored") { m.uvs[e].y = -1; }
+    SUBCASE("collapsed") { m.uvs[e].y = 0; }
+    const std::vector<std::uint32_t> mapped{a, b, c}, plain{aa, d, e, d, e, 99};
+    const std::span<const std::uint32_t> lists[]{plain, mapped};
+    const auto all = mesh_tangents(m.positions, m.normals, m.uvs, lists);
+    const std::uint8_t selected[]{1, 1, 1, 0, 0, 0};
+    const auto some = mesh_tangents(m.positions, m.normals, m.uvs, lists, selected);
+    REQUIRE(some.size() == 6);
+    for (auto i : mapped) CHECK(some[i] == all[i]);
+    for (auto i : {aa, d, e}) CHECK(some[i] == glm::vec4(0.0f));
+    if (m.uvs[e].y < 0) CHECK(some[a] == glm::vec4(0.0f));
+    if (m.uvs[e].y > 0) CHECK(some[a].y > 0.7f);
+}
+
 TEST_CASE("mesh_tangents: triangles past the vertices are skipped") {
     TestMesh m;
     const auto a = m.add({0, 0, 0}, {0, 0}), b = m.add({4, 0, 0}, {1, 0}), c = m.add({4, 4, 0}, {1, 1});

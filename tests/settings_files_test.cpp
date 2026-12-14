@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -13,12 +14,21 @@
 #include "app/ui_refresh_option.h"
 #include "core/atomic_file.h"
 #include "core/config.h"
+#include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "scratch_dir.h"
 
 namespace fs = std::filesystem;
 using namespace hailstone;
+
+namespace hailstone {
+struct ConfigTestAccess {
+    static void queue(Config& config, core::FileWriter& writer, const fs::path& path) {
+        config.save_on(writer, path);
+    }
+};
+} // namespace hailstone
 
 namespace {
 struct TempDir {
@@ -159,6 +169,198 @@ TEST_CASE("Settings files: two clients with one hailstone.ini keep each other's 
     REQUIRE(fresh.save(file));
     REQUIRE(disk.load(file));
     CHECK(disk.entries().size() == 1);
+}
+
+TEST_CASE("Settings files: queued saves keep other clients' edits through the next save") {
+    test::ScratchDir tmp("settings_queue");
+    const auto file = tmp.path() / "hailstone.ini";
+    const auto character = tmp.path() / "character.ini";
+    Config a, b;
+    a.set("assets.path", "old");
+    a.set("window.width", "800");
+    a.set("window.y", "1");
+    a.set("keys.jump", "space");
+    REQUIRE(a.save_now(file));
+    REQUIRE(a.attach_character(character));
+    REQUIRE(b.load(file));
+    REQUIRE(b.attach_character(character));
+    a.set("assets.path", "new");
+    a.set("keys.jump", "j");
+    REQUIRE(a.save_now(file));
+
+    // Both snapshots must be in the queue before the first can merge the other client's keys.
+    core::FileWriter writer;
+    std::promise<void> start;
+    writer.post([gate = start.get_future().share()] { gate.wait(); });
+    b.set("login.profile", "new");
+    b.set("gamepad.bind.a", "jump");
+    ConfigTestAccess::queue(b, writer, file);
+    b.set("window.width", "1200");
+    b.erase("window.y");
+    b.set("display.render_scale", "75");
+    ConfigTestAccess::queue(b, writer, file);
+    start.set_value();
+    writer.flush();
+
+    auto check_disk = [&] {
+        Config disk;
+        REQUIRE(disk.load(file));
+        CHECK(disk.get_string("assets.path") == "new");
+        CHECK(disk.get_string("login.profile") == "new");
+        CHECK(disk.get_string("window.width") == "1200");
+        CHECK_FALSE(disk.get("window.y"));
+        CHECK(disk.get_string("keys.jump") == "space");
+        REQUIRE(disk.load(character));
+        CHECK(disk.get_string("keys.jump") == "j");
+        CHECK(disk.get_string("gamepad.bind.a") == "jump");
+        CHECK(disk.get_string("display.render_scale") == "75");
+        CHECK_FALSE(disk.get("assets.path"));
+    };
+    check_disk();
+    b.set("window.height", "900");
+    REQUIRE(b.save_now(file));
+    check_disk();
+    CHECK(b.get_string("assets.path") == "new");
+    CHECK(b.get_string("window.width") == "1200");
+    CHECK(b.get_string("keys.jump") == "j");
+    CHECK(b.get_string("display.render_scale") == "75");
+}
+
+TEST_CASE("Settings files: the next queued save retries failed keys over another client's file") {
+    test::ScratchDir tmp("settings_retry");
+    const auto parent = tmp.path() / "settings";
+    const auto file = parent / "hailstone.ini";
+    Config config;
+    REQUIRE(write_file_atomic(file, "a=old\nb=old\nc=old\n"));
+    REQUIRE(config.load(file));
+    // A file in place of the directory makes the first save fail on all platforms.
+    REQUIRE(fs::remove(file));
+    REQUIRE(fs::remove(parent));
+    REQUIRE(write_file_atomic(parent, "blocked"));
+    core::FileWriter writer;
+    std::promise<void> start;
+    writer.post([gate = start.get_future().share()] { gate.wait(); });
+    config.set("a", "ours");
+    config.erase("b");
+    config.set("c", "first");
+    ConfigTestAccess::queue(config, writer, file);
+    auto restored = writer.run([&] {
+        return fs::remove(parent) && write_file_atomic(file, "a=old\nb=old\nc=old\nd=theirs\n");
+    });
+    config.set("c", "second");
+    ConfigTestAccess::queue(config, writer, file);
+    start.set_value();
+    writer.flush();
+    REQUIRE(restored.get());
+    CHECK(writer.stats().failed == 1);
+    CHECK(config.refresh());
+    CHECK(config.get_string("a") == "ours");
+    CHECK_FALSE(config.get("b"));
+    CHECK(config.get_string("c") == "second");
+    CHECK(config.get_string("d") == "theirs");
+    CHECK(read(file) == config.to_string());
+}
+
+TEST_CASE("Settings files: a failed save to another file retries the full replacement until it succeeds") {
+    test::ScratchDir tmp("settings_save_as");
+    const auto source = tmp.path() / "source.ini";
+    const auto parent = tmp.path() / "target";
+    const auto file = parent / "hailstone.ini";
+    Config config;
+    REQUIRE(write_file_atomic(source, "a=mine\n"));
+    REQUIRE(config.load(source));
+    REQUIRE(write_file_atomic(parent, "blocked"));
+    auto restore = [&] { return fs::remove(parent) && write_file_atomic(file, "b=old\n"); };
+    SUBCASE("retry with no edits") {
+        REQUIRE_FALSE(config.save_now(file));
+        REQUIRE(restore());
+        REQUIRE(config.save_now(file));
+        CHECK(read(file) == "# Hailstone settings\na=mine\n");
+    }
+    SUBCASE("retry with a character attached") {
+        REQUIRE(config.attach_character(tmp.path() / "character.ini"));
+        REQUIRE_FALSE(config.save_now(file));
+        REQUIRE(restore());
+        CHECK_FALSE(config.refresh());
+        REQUIRE(config.save_now(file));
+        CHECK(read(file) == "# Hailstone settings\na=mine\n");
+    }
+    SUBCASE("both attempts queued before the first runs") {
+        core::FileWriter writer;
+        std::promise<void> start;
+        writer.post([gate = start.get_future().share()] { gate.wait(); });
+        ConfigTestAccess::queue(config, writer, file);
+        auto restored = writer.run(restore);
+        config.set("c", "second");
+        ConfigTestAccess::queue(config, writer, file);
+        start.set_value();
+        writer.flush();
+        REQUIRE(restored.get());
+        CHECK(writer.stats().failed == 1);
+        CHECK(read(file) == "# Hailstone settings\na=mine\nc=second\n");
+    }
+    // Once the destination was saved, further saves merge other writers' changes as usual.
+    REQUIRE(write_file_atomic(file, "a=latest\nd=theirs\n"));
+    config.set("window.width", "800");
+    REQUIRE(config.save_now(file));
+    CHECK(read(file) == "# Hailstone settings\na=latest\nd=theirs\nwindow.width=800\n");
+    CHECK(read(source) == "a=mine\n");
+}
+
+TEST_CASE("Settings files: a missing file at load is shared when another client creates it") {
+    test::ScratchDir tmp("settings_created");
+    const auto file = tmp.path() / "hailstone.ini";
+    Config config;
+    REQUIRE_FALSE(config.load(file));
+    config.set("a", "ours");
+    REQUIRE(write_file_atomic(file, "b=theirs\n"));
+    REQUIRE(config.save_now(file));
+    CHECK(read(file) == "# Hailstone settings\nb=theirs\na=ours\n");
+}
+
+TEST_CASE("Settings files: a character save failure retries on a save with no new edits") {
+    test::ScratchDir tmp("character_retry");
+    const auto file = tmp.path() / "hailstone.ini";
+    const auto parent = tmp.path() / "character";
+    const auto character = parent / "hailstone.ini";
+    Config config;
+    REQUIRE(config.save_now(file));
+    REQUIRE(config.attach_character(character));
+    REQUIRE(fs::remove(character));
+    REQUIRE(fs::remove(parent));
+    REQUIRE(write_file_atomic(parent, "blocked"));
+    config.set("keys.jump", "j");
+    CHECK_FALSE(config.save_now(file));
+    REQUIRE(fs::remove(parent));
+    REQUIRE(write_file_atomic(character, "keys.duck=d\n"));
+    REQUIRE(config.save_now(file));
+    Config disk;
+    REQUIRE(disk.load(character));
+    CHECK(disk.get_string("keys.jump") == "j");
+    CHECK(disk.get_string("keys.duck") == "d");
+}
+
+TEST_CASE("Settings files: refresh and reload retire a completed merge before the next save") {
+    test::ScratchDir tmp("settings_reload");
+    const auto file = tmp.path() / "hailstone.ini";
+    Config config;
+    REQUIRE(write_file_atomic(file, "a=old\n"));
+    REQUIRE(config.load(file));
+    REQUIRE(write_file_atomic(file, "a=merged\n"));
+    core::FileWriter writer;
+    std::promise<void> start;
+    writer.post([gate = start.get_future().share()] { gate.wait(); });
+    config.set("b", "ours");
+    ConfigTestAccess::queue(config, writer, file);
+    start.set_value();
+    writer.flush();
+    REQUIRE(write_file_atomic(file, "a=latest\nb=ours\n"));
+    SUBCASE("refresh") { REQUIRE(config.refresh()); }
+    SUBCASE("load") { REQUIRE(config.load(file)); }
+    config.set("c", "next");
+    REQUIRE(config.save_now(file));
+    CHECK(config.get_string("a") == "latest");
+    CHECK(read(file) == "# Hailstone settings\na=latest\nb=ours\nc=next\n");
 }
 
 TEST_CASE("Settings files: a character's settings over hailstone.ini") {

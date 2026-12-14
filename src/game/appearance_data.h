@@ -3,8 +3,8 @@
 // The appearance data files the original client reads at start-up:
 // the colour tables (Resources/npct.ini,
 // itmt.ini), the hero's forge tables (Resources/NewArmorTagData.txt,
-// NewArmorAdjData.txt), Resources/PlayerCustomization.txt and
-// Resources/ActorTagInfo.txt.
+// NewArmorAdjData.txt), Resources/PlayerCustomization.txt,
+// Resources/ActorTagInfo.txt and moddat.ini's held-model switches.
 
 #include <array>
 #include <atomic>
@@ -107,6 +107,32 @@ private:
     std::unordered_set<std::uint32_t> shields_;
 };
 
+// The point a held model goes to (the actor's part 1, 3, 4 or 5: SetHeldModel's head, primary, secondary in the
+// hand, or a secondary that CDisplay::IsShield calls a shield).
+enum class HeldPoint : std::uint8_t { Head, Primary, Secondary, Shield };
+
+// Resources\moddat.ini's held-model switches. The graphics DLL reads them per model code when it makes the model's
+// actor definition (@0x1004bc60 / @0x1004ba90, only for a "<code>_ACTORDEF" whose code has three letters), and its
+// part setter (CHierarchicalActor vf77 @0x10042c60) leaves a point empty when one is set:
+//  - DisAtt: no held model at all, the head point included;
+//  - DisPriAtt: none on the primary point; DisSecAtt: none on the secondary point; DisShlAtt: none on the shield point.
+// The shipped file sets DisAtt on the dragons (DRG, CDR, MDR, SDR, WYR, DRC) and on models such as SPT, whose own
+// mesh carries a weapon.
+class HeldItemSwitches {
+public:
+    // The DLL's own ini reader (@0x100e3d90): a section starts at a '[' in the first column and is named up to its
+    // ']'; a section name seen before starts no new section, so its keys go nowhere (the first one counts). A key
+    // line has a '=' past its first character; the key is what comes before it without trailing blanks, and the
+    // first of a key in its section counts. A switch is on when its value reads as 1 (atoi, @0x100e27a0).
+    void parse(std::string_view moddat);
+    // Whether the model `code` (any case: the DLL's lookup ignores it) takes nothing at `point`.
+    bool blocks(std::string_view code, HeldPoint point) const;
+    std::size_t size() const { return switches_.size(); }
+
+private:
+    std::map<std::string, std::uint8_t, std::less<>> switches_; // upper-case code -> its switches' bits
+};
+
 // The tables together (CharacterLibrary keeps one, loaded from the game's
 // Resources directory).
 struct AppearanceData {
@@ -116,11 +142,12 @@ struct AppearanceData {
     AppearanceData(const AppearanceData& other)
         : npc_tints(other.npc_tints), item_tints(other.item_tints), new_armor(other.new_armor),
           customization(other.customization), actor_tags(other.actor_tags),
-          new_armor_filter_{other.new_armor_filter()} {}
+          held_item_switches(other.held_item_switches), new_armor_filter_{other.new_armor_filter()} {}
     AppearanceData(AppearanceData&& other) noexcept
         : npc_tints(std::move(other.npc_tints)), item_tints(std::move(other.item_tints)),
           new_armor(std::move(other.new_armor)), customization(std::move(other.customization)),
-          actor_tags(std::move(other.actor_tags)), new_armor_filter_{other.new_armor_filter()} {}
+          actor_tags(std::move(other.actor_tags)), held_item_switches(std::move(other.held_item_switches)),
+          new_armor_filter_{other.new_armor_filter()} {}
     AppearanceData& operator=(const AppearanceData& other) {
         if (this == &other) return *this;
         npc_tints = other.npc_tints;
@@ -128,6 +155,7 @@ struct AppearanceData {
         new_armor = other.new_armor;
         customization = other.customization;
         actor_tags = other.actor_tags;
+        held_item_switches = other.held_item_switches;
         set_new_armor_filter(other.new_armor_filter());
         return *this;
     }
@@ -138,6 +166,7 @@ struct AppearanceData {
         new_armor = std::move(other.new_armor);
         customization = std::move(other.customization);
         actor_tags = std::move(other.actor_tags);
+        held_item_switches = std::move(other.held_item_switches);
         set_new_armor_filter(other.new_armor_filter());
         return *this;
     }
@@ -147,6 +176,7 @@ struct AppearanceData {
     NewArmorTables new_armor;
     PlayerCustomization customization;
     ActorTagTable actor_tags; // ActorTagInfo.txt (absent: not loaded)
+    HeldItemSwitches held_item_switches; // moddat.ini's DisAtt, DisPriAtt, DisSecAtt and DisShlAtt
     // [Defaults] ActorNewArmorFilter (default 24): bit 0x10 NPCs, 8 players (game/appearance.h new_armor_bits).
     // Loaded from the game folder's eqclient.ini; the Options window's Hero's Forge setting replaces it while
     // the client runs (app/client_app_options.cpp). The tables around it are read-only once loaded, but this is

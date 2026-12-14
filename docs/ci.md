@@ -140,8 +140,8 @@ Each fix left behaviour unchanged; they explain rules in AGENTS.md.
 | MSVC under Wine | Recorded vectors CSpellBookWnd::GetSpellMemTicksLeft: `calc_dex() + calc_int()` called INT first | the calls as separate statements, in the original's order; the other query calls an operator or argument list ordered too |
 | MSVC under Wine | "http_get: cancelled ends a transfer stalled waiting for the answer" takes about 21 s (note 2) | not a client fault (note 2) |
 | MSVC under Wine | The build stops for good at `hailstone_engine.lib` (note 3) | `CMAKE_NINJA_FORCE_RESPONSE_FILE` when building for Windows on another host: the objects go in a response file |
-| MSVC under Wine (the release containers) | Now and then a large build stops with an internal compiler error (C1001, in `p0io.c`) and LNK1104 on an object, at a different file each time; the same build carried on passes | not a client fault; it came with 20 jobs, not with build.sh's default 8, and still comes at 8 (LNK1104 on 2026-12-06, on objects an earlier run built). `tools/docker/msvc_launcher.sh`, which runs every compile, link and static library (`msvc_lib.sh`) of `msvc_build.sh`, runs a command that stopped so up to 3 times in all; `tools/nightly.sh` also builds Windows with 8 and tries a failed package build once more |
-| MSVC under Wine | Now and then a compile stops with C1083, "Cannot open include file", on a header that is there (`game/swept_sphere.h`, `nav/nav_control.h`), a different one each time; the same build carried on passes | Wine bug [55200](https://bugs.winehq.org/show_bug.cgi?id=55200): cl.exe can miss a header in a folder named `-I/path` but not `-Iz:/path`. msvc-wine's wrapper writes `z:` into the command line only; `tools/docker/msvc_launcher.sh`, the compiler launcher `msvc_build.sh` sets, writes it into the response files too. It came again on an STL header (`format`, 2026-12-06), which cl.exe finds through `INCLUDE`, already `z:` paths, so `z:` is not the whole story: the launcher also runs a compile that stopped with C1083 up to 3 times in all |
+| MSVC under Wine (the release containers) | Now and then a large build stops with an internal compiler error (C1001, in `p0io.c`) and LNK1104 on an object, at a different file each time; the same build carried on passes | The Windows nightly still saw these errors at 8 jobs. On December 13, 2026, Ninja ran `lib` directly even though the cache named the wrapper. The build now sets the archiver after compiler detection and checks the generated rules. See "MSVC under Wine" below. |
+| MSVC under Wine | Now and then a compile stops with C1083, "Cannot open include file", on a header that is there (`game/swept_sphere.h`, `nav/nav_control.h`), a different one each time; the same build carried on passes | Wine bug [55200](https://bugs.winehq.org/show_bug.cgi?id=55200): cl.exe can miss a header in a folder named `-I/path` but not `-Iz:/path`. msvc-wine's wrapper writes `z:` into the command line only; `tools/docker/msvc_launcher.sh`, the compiler launcher `msvc_build.sh` sets, writes it into the response files too. It came again on an STL header (`format`, 2026-12-06), which cl.exe finds through `INCLUDE`, already `z:` paths, so `z:` is not the whole story: the launcher also runs a compile that stopped with C1083 up to 5 times in all |
 | MSVC under Wine (the release containers) | Once, compiles hung for good: the 2026-12-02 nightly waited 40 hours on three cl.exe, and the next night's never started | not a client fault. `msvc_build.sh` stops a build still going after `BUILD_TIMEOUT` (default 2h; a clean build takes 10 to 25 minutes); its container goes with it, and the nightly tries once more |
 | The release containers (`tools/docker/build.sh`) | The image build reinstalls Wine although nothing in its Dockerfiles changed, and fails when Ubuntu's snapshot server is down (502/503 on `snapshot.ubuntu.com`; the 2026-12-10 nightly, twice) | Docker's build cache had dropped the Wine layer, so the build had to fetch the packages again; the image itself was still there. A good image build stamps the image's ID and a hash of both Dockerfiles in `.docker/images/<service>`; `build.sh` builds an image only when it is missing or its stamp no longer matches (a Dockerfile changed; `REBUILD_IMAGES=1` builds anyway), so a night needs no packages from the network. When such a build fails, an image whose stamp still matches is used, and it says so |
 | MSVC under Wine | 33 shared-cache, mapped-archive and animation tests: the cache never mapped (note 4) | `platform/shared_file.cpp` accepts a LocalSystem entry beside the user's (note 4) |
@@ -295,7 +295,8 @@ upload), `--publish`, `--ref REF`, `--vulkan`, `--gpu-assisted`.
   character stands once the zone has settled (after the live smoke tests, the zone their last script left). Its rows
   are named by the zone, so nights in different zones are not compared. Each run camps out to the desktop when done
   and the next starts once the recorded client exits cleanly. Each run needs a desktop camp confirmation
-  after the timing line. Reserve the account for this job to avoid a second login interrupting a sample.
+  after the timing line: the client's "camped out to the desktop", or, when the server drops the session at once as
+  EQEmu does for a GM, `--bench`'s "out of the game after /camp desktop". Reserve the account for this job to avoid a second login interrupting a sample.
 
 Each scene runs once uncounted (the first run after a build fills the pipeline and terrain caches and was a quarter
 slower), then three times at 1920x1080 with `--no-vsync`, 600 frames each in the viewer and 3000 in the client, and
@@ -394,9 +395,9 @@ arm64 package joins them, built and tested on that machine ("Builds on another m
 - Each night moves the `nightly` tag to the commit built (a forced update of that one tag, never of a branch),
   uploads the new downloads, removes the previous night's and rewrites the notes. A plain `git fetch` leaves a clone's
   old copy of the tag alone; `git fetch --tags` refuses to move it, which is harmless.
-- The Windows package builds with no more than 8 jobs, as a release does: at 20, MSVC under Wine failed most large
-  builds ("Problems the first runs showed" above). A failed package build is tried once more, and the summary says
-  so.
+- The Windows nightly caps both the container CPU limit and Ninja jobs at 4, or fewer with `--jobs`.
+  This limits concurrent file access under Wine even if the host exports `JOBS`. A failed package build gets
+  one more attempt, reported in the summary.
 - It needs `gh` signed in with write access, Docker, and the MSVC install `tools/docker/build.sh windows-x64` uses.
 - `--package` does all but the upload, leaving the zips in the checkout's `release-nightly/`.
 - Each package's symbol files (docs/hardening.md "Crash reports from release builds") go to
@@ -499,9 +500,13 @@ WINEDEBUG=-all EQ_GAME_DIR= HAILSTONE_TEST_TRACE=1 wine build-msvc/hailstone_tes
 - Under Wine a fast fail shows as doctest's "test case CRASHED: SIGSEGV", with the case named.
 - Under Wine a tool now and then fails to open a file that is there (C1083 on a header, LNK1104 on an object, C1001
   in `p0io.c`; "Problems the first runs showed" above). `msvc_launcher.sh` runs such a command again, up to
-  `MSVC_LAUNCHER_TRIES` times in all (default 3), with a `msvc_launcher:` line on stderr for each; any other
-  failure stops the build at once. `tests/test_msvc_launcher.py` checks it against a stand-in compiler (CI's checks
-  run it).
+  `MSVC_LAUNCHER_TRIES` times in all (default 5). It waits 1, 2, 3 and 4 seconds between attempts and logs the
+  earlier errors to stderr. Only the final attempt supplies include dependencies to Ninja. Other failures stop
+  immediately.
+- CMake reloads the saved archiver from its compiler files when reconfiguring an existing build directory.
+  `msvc_build.sh` uses `CMAKE_PROJECT_hailstone_INCLUDE` to set `CMAKE_AR` to `msvc_lib.sh` after that step, then
+  checks the Lua and engine static library commands in `CMakeFiles/rules.ninja`. The wrapper runs Microsoft's
+  `lib` through the same retry logic. `tests/test_msvc_launcher.py` exercises the launcher and reconfiguration.
 
 This is the build the Windows release is made from (docs/updater.md "Making a release").
 

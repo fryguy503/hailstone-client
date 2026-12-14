@@ -8,6 +8,7 @@
 #include "assets/wld.h"
 #include "assets/zone.h"
 #include "core/game_dir.h"
+#include "core/log.h"
 #include "render/zone_renderer.h"
 #include "scratch_dir.h"
 
@@ -141,6 +142,60 @@ assets::Mesh flat_terrain(float x0, float y0, float x1, float y1, float cell, fl
 }
 
 } // namespace
+
+TEST_CASE("zone renderer: a missing surface map identifies its zone, material and sources") {
+    assets::Zone zone;
+    zone.name = "test_map_sources";
+    zone.from_eqg = true;
+    auto& material = zone.terrain.emplace_back(flat_terrain(0, 0, 10, 10, 10, 0, "wall.dds")).materials.front();
+    material.name = "plaster";
+    material.effect.normal_map = "plaster_n.dds";
+    auto prepared = render::ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(prepared);
+    CHECK(render::ZoneRenderer::prepared_counts(*prepared).absent == 2);
+    char recent[4096];
+    log::copy_recent_lines(recent, sizeof recent);
+    const std::string lines(recent);
+    CHECK(lines.find("test_map_sources: zone surface map plaster_n.dds: not found (material plaster, sources EQG, "
+                     "loose files, Resources/WaterSwap)") != std::string::npos);
+}
+
+TEST_CASE("zone renderer: solid replacement roofs cover each placement at one level of detail") {
+    using render::ZoneRenderer;
+    assets::Zone zone;
+    auto& roof = zone.objects["ROOF"];
+    roof = flat_terrain(0, 0, 10, 10, 10, 4, "roof.dds");
+    zone.placements.emplace_back().actor = "ROOF";
+    zone.placements.emplace_back().actor = "ROOF";
+    zone.placements.back().transform[3].x = 12.0f;
+    std::size_t cover = 4;
+    SUBCASE("original") {}
+    SUBCASE("replacement") {
+        auto& mesh = zone.draw_objects["ROOF"] = roof;
+        SUBCASE("solid") {}
+        SUBCASE("two levels") {
+            mesh.parts.push_back(mesh.parts.front());
+            mesh.parts.front().lod_far = 50;
+            mesh.parts.back().lod_near = 50;
+            mesh.parts.back().lod_far = 100;
+        }
+        SUBCASE("cutout") {
+            mesh.materials.front().blend = assets::BlendMode::Masked;
+            cover = 0;
+        }
+        SUBCASE("glass") {
+            mesh.materials.front().blend = assets::BlendMode::Transparent50;
+            cover = 0;
+        }
+        SUBCASE("vegetation") {
+            mesh.sway_heights = true;
+            cover = 0;
+        }
+    }
+    auto prepared = ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(prepared);
+    CHECK(ZoneRenderer::prepared_cover_triangles(*prepared) == cover);
+}
 
 TEST_CASE("zone renderer: one part alternates water, lava and dry triangles without inheriting a liquid class") {
     using render::ZoneRenderer;

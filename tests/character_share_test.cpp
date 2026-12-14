@@ -9,9 +9,11 @@
 #include <thread>
 
 #include "assets/character.h"
+#include "assets/character_hands.h"
 #include "assets/item_model_hooks.h"
 #include "assets/texture_overrides.h"
 #include "game/appearance.h"
+#include "game/appearance_data.h"
 #include "game/spawn_heights.h"
 #include "render/actor_renderer.h"
 #include "game_files.h"
@@ -67,6 +69,38 @@ TEST_CASE("Both hands mark their own model effects for first person" * doctest::
         CHECK(std::any_of(mesh->emitters.begin(), mesh->emitters.end(), [&](const MeshEmitter& e) {
             return e.held_item == item && e.secondary == secondary && e.model_code == "IT" + std::to_string(item);
         }));
+    }
+}
+
+TEST_CASE("First person finishes new hand effects through changes to the body and other hand") {
+    using render::HandDress;
+    using Queue = render::ActorDressQueue<int>;
+    const auto model = std::make_shared<CharacterModel>();
+    for (auto held : {game::kSlotPrimary, game::kSlotSecondary}) {
+        const auto other = held == game::kSlotPrimary ? game::kSlotSecondary : game::kSlotPrimary;
+        Queue::Ready ready;
+        Queue queue(ready);
+        game::Appearance requested;
+        requested.material[held] = 42;
+        queue.submit(7, model, requested, [] { return 42; }, core::JobPriority::Highest);
+        auto current = requested;
+        for (int frame = 0; frame < 12; ++frame) {
+            current.tint[game::kSlotChest] = 0xff000001u + static_cast<unsigned>(frame);
+            current.material[other] = frame % 2 ? 41u : 0u;
+            CHECK(render::hand_dress(requested, current, false) == (frame % 2 ? HandDress::Finish : HandDress::Keep));
+            CHECK(queue.prioritize_pending(7, core::JobPriority::Highest));
+        }
+        queue.wait_idle();
+        queue.poll();
+        REQUIRE(ready.contains(7));
+        CHECK(*ready.at(7) == 42);
+        CHECK(render::hand_dress(requested, current, true) == HandDress::Replace);
+        current.material[other] = 0;
+        CHECK(render::hand_dress(requested, current, true) == HandDress::Keep);
+        current.material[held] = 0;
+        CHECK(render::hand_dress(requested, current, false) == HandDress::Replace);
+        current.material[other] = 42;
+        CHECK(render::hand_dress(requested, current, false) == HandDress::Replace);
     }
 }
 
@@ -577,6 +611,69 @@ TEST_CASE("character libraries: one zone's dressed on a worker thread while the 
     game::Appearance look;
     look.texture = 0;
     CHECK(zone->dress(*zone->model("AAA"), look) == first); // the library's own cache, not another zone's
+}
+
+TEST_CASE("Only items the rig can attach distinguish a shared appearance") {
+    CharacterLibrary lib({actor_archive("global_chr.s3d", {"AAA", "IT5"}, {}, std::byte{1})});
+    const auto model = lib.model("AAA");
+    REQUIRE(model);
+    const auto bare = lib.dress(*model, {});
+    REQUIRE(bare);
+    using Queue = render::ActorDressQueue<int>;
+    Queue::Ready ready;
+    Queue queue(ready);
+    const auto points = HandPoints::for_model(*model);
+    for (unsigned id = 1; id <= 48; ++id) {
+        game::Appearance equipment;
+        for (auto slot : {game::kSlotPrimary, game::kSlotSecondary}) {
+            equipment.material[slot] = id;
+            equipment.material_variation[slot] = equipment.elite_material[slot] = id;
+            equipment.tint[slot] = equipment.hero_forge[slot] = equipment.new_armor_type[slot] = id;
+        }
+        auto look = equipment;
+        points.resolve(look, nullptr);
+        CHECK(look == game::Appearance{});
+        CHECK(lib.dress(*model, equipment) == bare);
+        CHECK(equipment.material[game::kSlotPrimary] == id);
+        queue.submit(id, model, look, [] { return 1; }, core::JobPriority::Normal);
+    }
+    queue.wait_idle();
+    queue.poll();
+    REQUIRE(ready.size() == 48);
+    for (unsigned id = 2; id <= 48; ++id) CHECK(ready.at(id) == ready.at(1));
+    game::Appearance outfit;
+    outfit.tint[game::kSlotChest] = 0xff774411;
+    CHECK(lib.dress(*model, outfit) != bare);
+}
+
+TEST_CASE("Hand points preserve shield classification, borrowed names and left-hand fallback") {
+    for (bool eqg : {false, true}) {
+        CharacterModel model;
+        model.code = "AAA";
+        model.eqg = eqg;
+        model.bone_names = {eqg ? "armr_weap" : "BBBR_POINT_DAG", eqg ? "ARML_SHLD" : "AAASHIELD_POINT_DAG"};
+        const auto points = HandPoints::for_model(model);
+        game::Appearance look;
+        look.material[game::kSlotPrimary] = 5;
+        look.material[game::kSlotSecondary] = 9;
+        auto shown = look;
+        points.resolve(shown, nullptr);
+        CHECK(shown.material[game::kSlotPrimary] == 5);
+        CHECK(shown.material[game::kSlotSecondary] == 0);
+        game::AppearanceData data;
+        data.actor_tags.parse("9^1^0^0^0^0^0^0^0^0\n");
+        shown = look;
+        points.resolve(shown, &data);
+        CHECK(shown == look);
+        model.bone_names = {eqg ? "ARML_WEAP" : "AAAL_POINT_DAG"};
+        const auto left = HandPoints::for_model(model);
+        for (bool shield : {false, true}) {
+            shown = look;
+            left.resolve(shown, shield ? &data : nullptr);
+            CHECK(shown.material[game::kSlotPrimary] == 0);
+            CHECK(shown.material[game::kSlotSecondary] == 9);
+        }
+    }
 }
 
 TEST_CASE("standalone actors keep global equipment without retaining a zone's model override") {

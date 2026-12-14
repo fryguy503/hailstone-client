@@ -2122,11 +2122,26 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         // a group join does not rebuild a look the filter draws the same.
         const game::AppearanceData* data = library_->appearance_data();
         game::resolve_new_armor_filter(look, data ? data->new_armor_filter() : 0u);
+        if (game::holds_item(look)) {
+            // Resolve the rig once for the crowd, before either queue or resident-look comparisons.
+            auto& looks = looks_[model.get()];
+            if (!looks.hands) {
+                looks.model = model;
+                looks.hands = assets::HandPoints::for_model(*model, data);
+            }
+            looks.hands->resolve(look, data);
+        }
+        if (hands_only && !game::holds_item(look)) {
+            keep();
+            continue;
+        }
+        const auto hands = hands_only && !fresh ? hand_dress(st.appearance, look, st.dressed) : HandDress::Replace;
+        if (hands == HandDress::Keep) look = st.appearance;
         const auto resident = [&](const auto& mesh) {
             return mesh && (mesh->parts.empty() || models_.contains(mesh.get()));
         };
         const bool changed = fresh || !(st.appearance == look);
-        std::optional<game::Appearance> body;
+        std::optional<game::Appearance> interim;
         auto priority = urgency;
         if (changed || !st.dressed || !resident(st.mesh)) {
             // The previous pose view is only a hint. Off-screen actors still finish loading, and a
@@ -2138,14 +2153,18 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
             // A stream of changes can cancel even a completed first mesh before it is installed. Let
             // an already resident outfit win immediately. Otherwise keep one body request through the
             // changes, using the normal shared worker and frame budget. Never give first person a body.
-            if (!fresh && !hands_only && !st.mesh && st.initial.needs_body(st.appearance, look)) {
+            if (hands == HandDress::Finish ||
+                (!fresh && !hands_only && !st.mesh && st.initial.needs_body(st.appearance, look))) {
                 const auto* known = applied_look(*model, look);
                 if (!known || !resident(*known)) {
-                    body.emplace();
-                    game::resolve_new_armor_filter(*body, data ? data->new_armor_filter() : 0u);
+                    if (hands_only) interim = st.appearance;
+                    else {
+                        interim.emplace();
+                        game::resolve_new_armor_filter(*interim, data ? data->new_armor_filter() : 0u);
+                    }
                 }
             }
-            const auto& request = body ? *body : look;
+            const auto& request = interim ? *interim : look;
             if (fresh || !(st.appearance == request) || !dresser_ || !dresser_->prioritize_pending(id, priority)) {
                 st.appearance = request;
                 const auto* known = applied_look(*model, request);
@@ -2196,7 +2215,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         }
         // Keep this spawn in the loading count until the actual outfit arrives. Do not spend a
         // second installation here, even if another subscriber already has the next plan ready.
-        if (body && st.dressed && !(look == st.appearance)) {
+        if (interim && st.dressed && !(look == st.appearance)) {
             st.appearance = look;
             st.dressed = false;
             const auto* known = applied_look(*model, look);

@@ -8,6 +8,7 @@ are left out on purpose: Hailstone does not implement voice macros, so those wor
 are the commands of Daybreak's services EQEmu has no part of: /tcg (the Legends of Norrath card
 game). /achievements, /marketplace, /realestate and /leaverealestate stay: a server that provides them answers them.
 /mp3 is left out too: Hailstone has no music player for the player's own files.
+/gems belongs to the optional puzzle plugin so it can register the command directly.
 
 usage: tools/gen_slash_commands.py SLASH_COMMANDS_CSV > src/game/slash_commands.inc
 """
@@ -15,7 +16,7 @@ import csv
 import sys
 
 # Handlers of features this client leaves out (see the docstring).
-DROPPED = ("Cmd_vplay", "Send_OP_VoiceMacroIn_", "Cmd_legendsofnorrath", "Cmd_mp3")
+DROPPED = ("Cmd_vplay", "Send_OP_VoiceMacroIn_", "Cmd_legendsofnorrath", "Cmd_mp3", "Cmd_gems")
 
 rows = []
 with open(sys.argv[1], newline="", encoding="utf-8") as f:

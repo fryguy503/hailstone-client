@@ -671,6 +671,7 @@ struct ChatManager {
     game::SpellHitModes spell_hit_modes{};
     int default_channel = 8;    // eqclient.ini [Defaults] DefaultChannel
     bool tell_windows = false;
+    bool full_context_menus = false; // Modern's right-click menu, when the pack offers the manager
     std::uint64_t serial = 1;   // bumped by every change (every window's hs.ChatText version changes)
     std::uint64_t settings_revision = 1; // ManagerState reads the layout without caching or walking chat lines
     std::uint32_t next_serial = 1;
@@ -699,6 +700,7 @@ struct ChatManager {
         hit_modes.fill(0);
         spell_hit_modes.fill(0);
         tell_windows = false;
+        full_context_menus = false;
         ++serial;
         ++settings_revision;
     }
@@ -789,6 +791,7 @@ void save_window(ui::UiIni& ini, int w) {
 void save_manager(ui::UiIni& ini) {
     ChatManager& m = manager();
     ini.put("ChatManager", "TellWindows", tell_windows_on() ? "1" : "0");
+    ini.put("ChatManager", "FullContextMenus", m.full_context_menus ? "1" : "0");
     int last = 0;
     for (int w = 1; w < m.num_windows; ++w)
         if (used(w) && !wnd(w).tell) last = w;
@@ -1605,7 +1608,8 @@ std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
     const auto group = chat_tabs::group(host);
     const auto position = std::find(group.tabs.begin(), group.tabs.end(), tab);
     if (position == group.tabs.end()) return rows;
-    const bool shortcuts = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
+    const bool show_manager = style == ChatMenuStyle::Shortcuts && chat_manager_presented(h);
+    const bool shortcuts = show_manager && !manager().full_context_menus;
     const bool multiple_tabs = group.tabs.size() > 1;
     bool other_windows = false;
     if (!shortcuts) {
@@ -1637,13 +1641,14 @@ std::vector<Row> chat_menu(int w, ChatMenuStyle style) {
         return out;
     };
 
-    if (shortcuts) {
+    if (show_manager) {
         rows.push_back(action("Chat Window Manager", [] {
             if (UiHost* hh = chat_host(); chat_manager_presented(hh)) {
                 hh->show_window(kChatManagerScreen);
                 core::ui_revision::bump(core::ui_revision::Source::Ui);
             }
         }));
+        rows.back().rgb = 0x47b6ff;
         rows.push_back(separator());
     }
     frame(filter_label(game::kStrWindow, "Window"), [](int slot) {
@@ -2059,10 +2064,11 @@ int ChatManagerState(lua_State* L) {
     const auto previous = lua_tointeger(L, 1);
     lua_pushinteger(L, static_cast<lua_Integer>(view.revision));
     if (previous == static_cast<lua_Integer>(view.revision)) return 1;
-    record::push(L, 2, 13);
+    record::push(L, 2, 14);
     manager_windows(L, h, view.in_game);
     manager_options(L, view);
     manager_boolean(L, "tells", view.tells);
+    manager_boolean(L, "fullMenus", view.in_game && manager().full_context_menus);
     manager_integer(L, "melee", manager_common_mode(manager().hit_modes));
     manager_integer(L, "spells", manager_common_mode(manager().spell_hit_modes));
     manager_boolean(L, "textEnabled", view.text_filters && view.text_filters->enabled());
@@ -2095,14 +2101,19 @@ int ChatManagerState(lua_State* L) {
     return 2;
 }
 
-bool manager_filter_category(const game::ChatFilterItem& item, int category) {
+int manager_filter_group(const game::ChatFilterItem& item) {
     using Menu = game::ChatFilterMenu;
     if (item.menu == Menu::Filters) {
         const bool social = item.channel <= 8 || item.channel == 54; // fellowship
-        return category == (social ? 0 : kManagerOther);
+        return social ? 0 : kManagerOther;
     }
-    if (category == static_cast<int>(Menu::Extended) && filter_group_parent(item.menu) == Menu::Extended) return true;
-    return category == static_cast<int>(item.menu);
+    return static_cast<int>(item.menu);
+}
+
+bool manager_filter_category(const game::ChatFilterItem& item, int category) {
+    using Menu = game::ChatFilterMenu;
+    return category == -1 || category == manager_filter_group(item) ||
+        (category == static_cast<int>(Menu::Extended) && filter_group_parent(item.menu) == Menu::Extended);
 }
 
 bool manager_filter_joined(const game::ChatFilterItem& item, const ChatManagerView& view) {
@@ -2117,7 +2128,7 @@ bool manager_filter_search(std::string_view text, std::string_view query) {
 }
 
 // received, available = hs.ChatManagerFilters(tab, serial, category, query[, receivedInto[, availableInto]]).
-// A query searches the complete catalog; a tab's presence here does not change which tab is up in a chat frame.
+// Category -1 or a query searches the complete catalog. Each row includes its own category and display order.
 int ChatManagerFilters(lua_State* L) {
     UiHost& h = host(L);
     const auto slot = luaL_checkinteger(L, 1);
@@ -2136,8 +2147,10 @@ int ChatManagerFilters(lua_State* L) {
     else record::push(L, 6, 0);
     const int available = lua_gettop(L);
     std::array<lua_Integer, 2> rows{};
-    if (view.in_game && manager_tab_matches(slot, serial) && category >= 0 && category <= kManagerOther) {
+    if (view.in_game && manager_tab_matches(slot, serial) && category >= -1 && category <= kManagerOther) {
+        int order = 0;
         for (const auto& item : game::chat_filter_items()) {
+            ++order;
             if ((!query.empty() || manager_filter_category(item, static_cast<int>(category))) &&
                 manager_filter_joined(item, view)) {
                 push_text(L, [&] { return filter_text(item, view.joined); });
@@ -2148,8 +2161,10 @@ int ChatManagerFilters(lua_State* L) {
                     const bool here = owner == slot - 1;
                     const auto row = ++rows[here ? 0 : 1];
                     lua_pushvalue(L, here ? received : available);
-                    record::element(L, row, 5);
+                    record::element(L, row, 7);
                     manager_integer(L, "id", item.channel);
+                    manager_integer(L, "category", manager_filter_group(item));
+                    manager_integer(L, "order", order);
                     record::text(L, "name", std::string_view(name, size));
                     manager_integer(L, "window", wnd(owner).group);
                     manager_integer(L, "tab", owner + 1);
@@ -2255,6 +2270,52 @@ bool manager_route_filter(lua_State* L, int w, const ChatManagerView& view) {
     return false;
 }
 
+// Validate the whole move before changing anything. Undo uses the same operation with the endpoints
+// reversed. A reused slot or a joined channel that changed position must never receive a stale edit.
+bool manager_move_filters(lua_State* L, const ChatManagerView& view) {
+    if (!lua_istable(L, 4)) return false;
+    const auto count = lua_rawlen(L, 4);
+    const auto catalog = game::chat_filter_items();
+    if (!count || count > catalog.size()) return false;
+    // A sparse Lua table can have several valid lengths. Never commit just its first run of rows.
+    lua_pushnil(L);
+    while (lua_next(L, 4)) {
+        if (!lua_isinteger(L, -2) || lua_tointeger(L, -2) < 1 ||
+            lua_tointeger(L, -2) > static_cast<lua_Integer>(count)) {
+            lua_pop(L, 2);
+            return false;
+        }
+        lua_pop(L, 1);
+    }
+    auto& owners = manager().channel_map;
+    auto next = owners;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (lua_rawgeti(L, 4, static_cast<lua_Integer>(i + 1)) != LUA_TTABLE) {
+            lua_pop(L, 1);
+            return false;
+        }
+        const int row = lua_gettop(L);
+        for (int field = 1; field <= 6; ++field) lua_rawgeti(L, row, field);
+        const auto id = manager_int(L, row + 1, 0, game::kChatChannelCount - 1);
+        const auto from = lua_tointeger(L, row + 2);
+        const auto to = lua_tointeger(L, row + 4);
+        const bool valid = id && manager_tab_matches(from, lua_tointeger(L, row + 3)) &&
+            manager_tab_matches(to, lua_tointeger(L, row + 5)) && from != to &&
+            !wnd(static_cast<int>(to) - 1).tell && owners[*id] == from - 1 && next[*id] == owners[*id] &&
+            std::any_of(catalog.begin(), catalog.end(), [&](const auto& item) {
+                return item.channel == *id && manager_filter_joined(item, view) &&
+                    (item.menu != game::ChatFilterMenu::ChatChannel ||
+                     manager_string(L, row + 6) == view.joined[item.channel - game::kChatChannelFirstServer]);
+            });
+        lua_settop(L, row - 1);
+        if (!valid) return false;
+        next[*id] = static_cast<int>(to) - 1;
+    }
+    owners = next;
+    changed();
+    return true;
+}
+
 bool manager_tab_action(lua_State* L, std::string_view action, int slot, const ChatManagerView& view, int& result) {
     const int w = slot - 1;
     const bool on = lua_toboolean(L, 4) != 0;
@@ -2353,6 +2414,14 @@ bool manager_global_action(lua_State* L, UiHost& host, std::string_view action, 
         if (tell_windows_on() != on) set_tell_windows(on);
         return true;
     }
+    if (action == "full-menus") {
+        if (!lua_isboolean(L, 4)) return false;
+        if (manager().full_context_menus != on) {
+            manager().full_context_menus = on;
+            save_manager();
+        }
+        return true;
+    }
     if (action == "melee" || action == "spells") {
         const auto mode = manager_int(L, 4, 0, 2);
         if (!mode) return false;
@@ -2386,8 +2455,9 @@ int ChatManagerAction(lua_State* L) {
     plugin::cxx_guard(L, [&] {
         view = &manager_view(h);
         if (!view->in_game) return;
-        if (slot == 0 && serial == 0) ok = manager_global_action(L, h, action, result);
-        else if (action == "new-tab" || action == "rename-window" || action == "close-window" ||
+        if (slot == 0 && serial == 0) {
+            ok = action == "move-filters" ? manager_move_filters(L, *view) : manager_global_action(L, h, action, result);
+        } else if (action == "new-tab" || action == "rename-window" || action == "close-window" ||
                  action == "combine-window" || action == "size") {
             if (manager_group_matches(slot, serial))
                 ok = manager_window_action(L, h, action, static_cast<int>(slot), result);
@@ -2866,14 +2936,15 @@ int ChatActivate(lua_State* L) {
     return 0;
 }
 
-// hs.ChatMenu(slot)   -- the chat window's context menu at the mouse (CChatWindow::HandleRButtonDown: the menus
-// brought up to date for the tab that is up)
+// hs.ChatMenu(slot[, modern])   -- full menu for the window's selected tab. With true, open the Modern menu
+// for the logical tab slot, including a background tab, without changing the selection.
 int ChatMenu(lua_State* L) {
     UiHost& h = host(L);
-    int w = up_window(L, 1);
-    if (w < 0) return 0;
-    ImVec2 mp = ui_mouse_pos();
-    h.open_menu(mp.x, mp.y, chat_context_rows(w + 1));
+    const bool modern = lua_isboolean(L, 2) && lua_toboolean(L, 2);
+    const int tab = modern ? manager_int(L, 1, 1, kMaxChatWindows).value_or(0) : up_window(L, 1) + 1;
+    if (!valid_slot(tab) || !used(tab - 1)) return 0;
+    const ImVec2 mp = ui_mouse_pos();
+    h.open_menu(mp.x, mp.y, chat_context_rows(tab, modern ? ChatMenuStyle::Shortcuts : ChatMenuStyle::Full));
     return 0;
 }
 
@@ -3892,6 +3963,7 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
         if (auto v = eqclient.get("Defaults", "DefaultChannel"); v && !v->empty()) m.default_channel = std::atoi(v->c_str());
     }
     m.tell_windows = num("TellWindows", 0) != 0;
+    m.full_context_menus = ini.get_own("ChatManager", "FullContextMenus") == "1";
     // CChatWindowManager_LoadLanguageSettings: the language if the character knows it, else 0.
     auto language = [&](int id) {
         if (id < 0 || id > 31) return 0;

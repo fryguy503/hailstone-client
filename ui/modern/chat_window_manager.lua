@@ -9,6 +9,9 @@ local TITLE = "Chat Window Manager"
 local ID = "Chat Window Manager###chat-window-manager"
 local bubbles = API.Supports("chat", "BubbleSettings") and API.Supports("chat", "SetBubbleSetting")
   and dofile("lib/chat_bubble_manager.lua")
+local board = dofile("lib/chat_filter_board.lua")
+local visibility = dofile("lib/chat_visibility.lua")
+local resetScroll = false
 local pages = { "Filters", "Formatting", "Appearance", "Tab settings" }
 local classLabels = { "Off", "Abbreviation", "Full name" }
 local channelLabels = { "Standard", "Full tags", "Short tags" }
@@ -29,7 +32,7 @@ local shell, title, side = color(0x161c25), color(0x232e3d), color(0x1a222d)
 local inset, control, border = color(0x111822), color(0x202a37), color(0x334153)
 local edge, line, selected = color(0x495b71), color(0x273341), color(0x233d53)
 local text, muted, accent = color(0xebf0f7), color(0xa7b6c7), color(0x9ad4f5)
-local panel, activeCard, activeBorder = color(0x1a232e), color(0x1b2b3b), color(0x547692)
+local panel = color(0x1a232e)
 local hover, header, danger = color(0x2a4054), color(0x202b39), color(0xffc5bd)
 local clear = { 0, 0, 0, 0 }
 
@@ -38,12 +41,11 @@ local selectedKind, slot, serial, page = "tab", 1, nil, "Formatting"
 local category, query, nameDraft, textDraft = 0, "", "", ""
 local status, confirmation, destination, destinationSerial = "", nil, nil, nil
 local filterFallback = "Removing a filter returns it to Main Chat."
-local byWindow, titleCounts, cards, tabPositions = {}, {}, {}, {}
+local byWindow, titleCounts = {}, {}
 local receives, available, preview = {}, {}, {}
 local previewPieces, previewPieceCount, previewRows, previewStep = {}, 0, 0, 0
 local previewWidth, previewScale
 local filterRev, filterSlot, filterQuery, filterCategory, previewRev, previewSlot
-local cardsRev, cardsWidth, cardsScale, cardHeight
 local expandedHitModes, hitModeView, hitModeRevision = false, nil, nil
 local opened, testOpened = false, false
 local openChatWide = false
@@ -95,20 +97,6 @@ local function quietButton(value, x, y, w, h, active, ink)
   local pressed = ui.Button(value, w, h)
   ui.PopStyleColor(ink and 2 or 1)
   ui.PopStyleVar()
-  return pressed
-end
-
-local function namedButton(id, value, x, y, w, h, active, windowIcon)
-  local pressed
-  if windowIcon then pressed = quietButton(id, x, y, w, h, active)
-  else pressed = button(id, x, y, w, h, active) end
-  local insetX = windowIcon and 25 * scale or 6 * scale
-  if windowIcon then
-    outline(x + 8 * scale, y + 9 * scale, 12 * scale, 9 * scale, muted, 1)
-    rect(x + 9 * scale, y + 10 * scale, 10 * scale, 2 * scale, muted)
-  end
-  clippedLabel(x + insetX, y + 5 * scale, w - insetX - 6 * scale, h - 5 * scale, value)
-  if active then rect(x + 2 * scale, y + h - 2 * scale, w - 4 * scale, 2 * scale, accent) end
   return pressed
 end
 
@@ -170,6 +158,7 @@ end
 local function choose(kind, item, nextPage)
   selectedKind, slot, serial = kind, item and item.slot or 0, item and item.serial or 0
   nameDraft, destination, destinationSerial, confirmation = item and item.name or "", nil, nil, nil
+  resetScroll = true
   if nextPage then page = nextPage end
   if kind == "bubbles" then bubbles.Open() end
   filterRev, previewRev = nil, nil
@@ -193,8 +182,54 @@ local function run(action, item, value, extra, success)
   return ok
 end
 
+local history = {}
+local function message(value)
+  status = value
+  ui.Invalidate()
+end
+local function remember(description, undo)
+  if #history >= 50 then table.remove(history, 1) end
+  history[#history+1] = undo
+  message(description)
+end
+local function undoChange()
+  local undo = table.remove(history)
+  if not undo then return end
+  local ok = undo()
+  revision, filterRev, previewRev, hitModeRevision = nil, nil, nil, nil
+  message(ok and "Last change undone" or "Settings changed elsewhere. Could not undo.")
+end
+
+local function create(window, name)
+  local action = window and "new-tab" or "new-window"
+  local ok, id, token = API.chat.ManagerAction(action, window and window.slot or 0,
+    window and window.serial or 0, name)
+  if not ok then return false end
+  choose("board")
+  remember("Created " .. name, function()
+    local tab = state.tabs[id]
+    if not tab or tab.serial ~= token or tab.name ~= name then return false end
+    if #API.chat.ManagerFilters(id, token, -1, "") ~= 0 then return false end
+    return API.chat.ManagerAction("close-tab", id, token)
+  end)
+  return true
+end
+
+local boardActions = { choose=choose, create=create, status=message, remember=remember }
+local function setting(action, value, before, description)
+  if not run(action, nil, value) then return false end
+  local inverse = action == "text-add" and "text-remove" or action == "text-remove" and "text-add" or action
+  remember(description, function()
+    if action == "full-menus" and state.fullMenus ~= value then return false end
+    if action == "text-enabled" and state.textEnabled ~= value then return false end
+    if action == "tells" and state.tells ~= value then return false end
+    return API.chat.ManagerAction(inverse, 0, 0, before)
+  end)
+  return true
+end
+
 local function selectedItem()
-  if selectedKind == "global" then return nil end
+  if selectedKind ~= "tab" and selectedKind ~= "window" then return nil end
   local items = selectedKind == "tab" and state.tabs or byWindow
   local item = items[slot]
   if item and (not serial or item.serial == serial) then return item end
@@ -210,78 +245,17 @@ local function refresh()
     for name in pairs(titleCounts) do titleCounts[name] = nil end
     for _, tab in pairs(state.tabs) do titleCounts[tab.name] = (titleCounts[tab.name] or 0) + 1 end
     local main = state.tabs[1]
-    if main then filterFallback = "Removing a filter returns it to " .. main.name .. "." end
-    cardsRev = nil
+    if not main then return false end
+    filterFallback = "Removing a filter returns it to " .. main.name .. "."
+    board.Refresh(state, rev)
     local item = selectedItem()
-    if selectedKind ~= "global" and not item then
-      local group = state.windows[1]
-      item = group and (state.tabs[group.selected] or state.tabs[group.tabs[1]])
-      if item then choose("tab", item) end
+    if not item and (selectedKind == "tab" or selectedKind == "window") then
+      if selectedKind == "tab" and slot == 0 then choose("tab", main)
+      else choose("board") end
     end
-    if item and (not serial or nameDraft == "") then
-      serial, nameDraft = item.serial, item.name
-    end
+    if item and (not serial or nameDraft == "") then serial, nameDraft = item.serial, item.name end
   end
-  return state.windows ~= nil
-end
-
-local function measureCards(w)
-  if cardsRev == revision and cardsWidth == w and cardsScale == scale then return cardHeight end
-  cardsRev, cardsWidth, cardsScale = revision, w, scale
-  local cols = math.max(1, math.min(#state.windows, math.floor((w + 8 * scale) / (176 * scale)), 3))
-  local cw = (w - (cols - 1) * 8 * scale) / cols
-  local rowTop, rowHeight = 0, 0
-  for i, group in ipairs(state.windows) do
-    local column = (i - 1) % cols
-    if column == 0 then rowTop, rowHeight = rowTop + rowHeight, 0 end
-    local card = cards[i] or {}
-    cards[i] = card
-    card.x, card.y, card.w = column * (cw + 8 * scale), rowTop, cw
-    local x, y = 6 * scale, 36 * scale
-    for _, tabSlot in ipairs(group.tabs) do
-      local tab = state.tabs[tabSlot]
-      local tw = math.min(cw - 12 * scale, ui.CalcTextSize(tab.name) + 14 * scale)
-      if x + tw > cw - 5 * scale and x > 6 * scale then x, y = 6 * scale, y + 31 * scale end
-      local pos = tabPositions[tabSlot] or {}
-      tabPositions[tabSlot] = pos
-      pos.x, pos.y, pos.w = x, y, tw
-      x = x + tw + 4 * scale
-    end
-    card.h = y + 34 * scale
-    rowHeight = math.max(rowHeight, card.h + 8 * scale)
-  end
-  cardHeight = math.max(0, rowTop + rowHeight - 8 * scale)
-  return cardHeight
-end
-
-local function drawCards(w)
-  local x, y = ui.GetCursorScreenPos()
-  local active = selectedItem()
-  local windowSlot = active and (selectedKind == "window" and active.slot or active.window)
-  for i, window in ipairs(state.windows) do
-    local card = cards[i]
-    local cx, cy = x + card.x, y + card.y
-    local selectedWindow = windowSlot == window.slot
-    rect(cx, cy, card.w, card.h, selectedWindow and activeCard or inset, 5)
-    outline(cx, cy, card.w, card.h, selectedWindow and activeBorder or border, 5)
-    ui.PushID(window.slot)
-    if namedButton("##window", window.name, cx + 6 * scale, cy + 5 * scale, card.w - 43 * scale, 26 * scale,
-        selectedWindow and selectedKind == "window", true) then choose("window", window) end
-    if quietButton("+##tab", cx + card.w - 32 * scale, cy + 5 * scale, 25 * scale, 26 * scale, false, muted) then
-      run("new-tab", window)
-    end
-    if ui.IsItemHovered() then ui.SetTooltip("Add tab") end
-    for _, tabSlot in ipairs(window.tabs) do
-      local tab, pos = state.tabs[tabSlot], tabPositions[tabSlot]
-      ui.PushID(tabSlot)
-      if namedButton("##tab", tab.name, cx + pos.x, cy + pos.y, pos.w, 27 * scale,
-          selectedKind == "tab" and serial == tab.serial and slot == tabSlot) then choose("tab", tab) end
-      ui.PopID()
-    end
-    ui.PopID()
-  end
-  at(x, y + cardHeight)
-  ui.Dummy(w, scale)
+  return state.tabs and state.tabs[1]
 end
 
 local function filterRows(tab, rows, titleText, x, y, w, here)
@@ -315,7 +289,7 @@ local function filterRows(tab, rows, titleText, x, y, w, here)
     if not here or not tab.main then
       ui.PushID(row.id)
       if button(here and "Remove" or "Add", x + w - 66 * s, ry + 5 * s, 56 * s, 26 * s) then
-        run("filter", tab, row.id, not here)
+        board.Move(row.id, here and 1 or tab.slot)
       end
       ui.PopID()
     end
@@ -628,6 +602,29 @@ local function windowPage(window, x, y, w)
   return confirm("close-window", window, "Close this window and its tabs? Filters will go to the default chat tab.", x, y + 36 * s, w)
 end
 
+-- Bulk choices can replace a mix of individual modes. Keep just the entries that changed.
+local function changeReports(scope, mode)
+  local before = {}
+  for _, entry in ipairs(API.chat.HitModes()) do
+    local id = entry.id
+    local applies = scope == id or scope == allHitModes or (scope == "melee" and id < allHitModes)
+        or (scope == "spells" and id > allHitModes)
+    if applies and id ~= allHitModes and entry.mode ~= mode then before[id] = entry.mode end
+  end
+  if not next(before) then return end
+  if type(scope) == "number" then API.chat.SetHitMode(scope, mode)
+  elseif not run(scope, nil, mode) then return end
+  revision, hitModeRevision = nil, nil
+  remember("Chat hit reports updated", function()
+    local current = API.chat.HitModes()
+    for id in pairs(before) do
+      if not current[id] or current[id].mode ~= mode then return false end
+    end
+    for id, previous in pairs(before) do API.chat.SetHitMode(id, previous) end
+    return true
+  end)
+end
+
 local function hitModeRow(details, x, y, w)
   local s = scale
   local selectWidth = math.min(w * 0.47, 126 * s)
@@ -636,10 +633,7 @@ local function hitModeRow(details, x, y, w)
   local mode = combo("##detail hit mode", details.mode + 1, details.modes, nil, x + w - selectWidth, y, selectWidth)
   ui.PopID()
   if mode and mode - 1 ~= details.mode then
-    API.chat.SetHitMode(details.id, mode - 1)
-    revision, hitModeRevision = nil, nil
-    status = "Chat hit reports updated."
-    ui.Invalidate()
+    changeReports(details.id, mode - 1)
   end
 end
 
@@ -684,20 +678,53 @@ local function individualHitModes(x, y, w)
   return y + 309 * s
 end
 
+local function textFilters(x, y, w)
+  local s = scale
+  local height = (125 + 34 * #state.textFilters) * s
+  rect(x, y, w, height, panel, 4)
+  outline(x, y, w, height, border, 4)
+  label(x + 12 * s, y + 12 * s, "Text filters")
+  local enabled = check("Hide messages matching a text filter", state.textEnabled, x + 12 * s, y + 36 * s, not state.textAvailable)
+  if enabled ~= nil then setting("text-enabled", enabled, state.textEnabled, enabled and "Text filters on" or "Text filters off") end
+  at(x + 12 * s, y + 75 * s)
+  ui.SetNextItemWidth(w - 112 * s)
+  ui.BeginDisabled(not state.textAvailable)
+  local submitted
+  textDraft, submitted = ui.InputTextWithHint("##text filter", "Text a line starts with, or *text anywhere", textDraft,
+    256, ui.InputTextFlags.EnterReturnsTrue)
+  ui.EndDisabled()
+  local canAdd = state.textAvailable and textDraft ~= "" and textDraft ~= "*"
+  local add = button("Add filter", x + w - 93 * s, y + 75 * s, 81 * s, 27 * s, false, not canAdd)
+  if canAdd and (add or submitted) then
+    if setting("text-add", textDraft, textDraft, "Text filter added") then textDraft = "" end
+  end
+  for i, phrase in ipairs(state.textFilters) do
+    local ry = y + (111 + (i - 1) * 34) * s
+    if ry + 34 * s >= bodyTop and ry < viewBottom then
+      clippedLabel(x + 12 * s, ry + 7 * s, w - 274 * s, 26 * s, phrase)
+      label(x + w - 250 * s, ry + 7 * s, phrase:sub(1, 1) == "*" and "Contains · case sensitive" or "Starts with", muted)
+      ui.PushID(i)
+      if button("Remove", x + w - 87 * s, ry, 75 * s, 27 * s) then setting("text-remove", phrase, phrase, "Text filter removed") end
+      ui.PopID()
+    end
+  end
+  return y + height
+end
+
 local function globalPage(x, y, w)
   local s = scale
   rect(x, y, w, 104 * s, panel, 4)
   outline(x, y, w, 104 * s, border, 4)
   local group = OptionContributions.Collect()["setting:use_tell_windows"]
   local tells = check("Use Tell Windows", state.tells, x + 12 * s, y + 12 * s, group and group.disabled)
-  if tells ~= nil then run("tells", nil, tells) end
+  if tells ~= nil then setting("tells", tells, state.tells, tells and "Tell windows on" or "Tell windows off") end
   local width, right = (w - 36 * s) / 2, x + w / 2 + 6 * s
   label(x + 12 * s, y + 47 * s, "Melee hit reports")
   label(right, y + 47 * s, "Spell hit reports")
   local melee = combo("##melee reports", (state.melee or 0) + 1, hitModes, nil, x + 12 * s, y + 65 * s, width)
-  if melee then run("melee", nil, melee - 1) end
+  if melee then changeReports("melee", melee - 1) end
   local spell = combo("##spell reports", (state.spells or 0) + 1, hitModes, nil, right, y + 65 * s, width)
-  if spell then run("spells", nil, spell - 1) end
+  if spell then changeReports("spells", spell - 1) end
   y = y + 116 * s
   if group then
     at(x + 12 * s, y)
@@ -707,34 +734,7 @@ local function globalPage(x, y, w)
     local _, nextY = ui.GetCursorScreenPos()
     y = nextY + 6 * s
   end
-  local height = (125 + 34 * #state.textFilters) * s
-  rect(x, y, w, height, panel, 4)
-  outline(x, y, w, height, border, 4)
-  label(x + 12 * s, y + 12 * s, "Text filters")
-  local enabled = check("Hide messages matching a text filter", state.textEnabled, x + 12 * s, y + 36 * s, not state.textAvailable)
-  if enabled ~= nil then run("text-enabled", nil, enabled) end
-  at(x + 12 * s, y + 75 * s)
-  ui.SetNextItemWidth(w - 112 * s)
-  ui.BeginDisabled(not state.textAvailable)
-  local submitted
-  textDraft, submitted = ui.InputTextWithHint("##text filter", "Text a line starts with, or *text anywhere", textDraft,
-    256, ui.InputTextFlags.EnterReturnsTrue)
-  ui.EndDisabled()
-  local canAdd = state.textAvailable and textDraft ~= ""
-  local add = button("Add filter", x + w - 93 * s, y + 75 * s, 81 * s, 27 * s, false, not canAdd)
-  if canAdd and (add or submitted) then
-    if run("text-add", nil, textDraft) then textDraft = "" end
-  end
-  for i, phrase in ipairs(state.textFilters) do
-    local ry = y + (111 + (i - 1) * 34) * s
-    if ry + 34 * s >= bodyTop and ry < viewBottom then
-      clippedLabel(x + 12 * s, ry + 7 * s, w - 112 * s, 26 * s, phrase)
-      ui.PushID(i)
-      if button("Remove", x + w - 87 * s, ry, 75 * s, 27 * s) then run("text-remove", nil, phrase) end
-      ui.PopID()
-    end
-  end
-  return individualHitModes(x, y + height + 10 * s, w)
+  return individualHitModes(x, textFilters(x,y,w) + 10 * s, w)
 end
 
 local function drawDetail(x, y, w)
@@ -772,13 +772,90 @@ local function drawDetail(x, y, w)
   return formattingPage(item, x, y, w)
 end
 
+local function fullMenus(x,y)
+  local s = scale
+  at(x,y)
+  if ui.InvisibleButton("##full menus", 169*s, 30*s, ui.ButtonFlags.EnableNav) then
+    setting("full-menus", not state.fullMenus, state.fullMenus,
+      state.fullMenus and "Short right-click menus" or "Full right-click menus")
+  end
+  local hot = ui.IsItemHovered() or ui.IsItemFocused()
+  rect(x,y+7*s,30*s,17*s,state.fullMenus and accent or edge,9)
+  ui.DrawCircleFilled(x+(state.fullMenus and 21 or 9)*s,y+15.5*s,5.5*s,
+    table.unpack(state.fullMenus and inset or text))
+  label(x+38*s,y+8*s,"Full right-click menus",hot and accent or text)
+  if hot then ui.SetTooltip("Show the full menu on chat tabs and output, including Filters and Hit Modes.") end
+end
+
+local function eye(x, y, c)
+  local s = scale
+  for i=-1,1,2 do
+    ui.DrawLine(x-7*s,y,x-3*s,y+i*4*s,table.unpack(c))
+    ui.DrawLine(x-3*s,y+i*4*s,x+3*s,y+i*4*s,table.unpack(c))
+    ui.DrawLine(x+3*s,y+i*4*s,x+7*s,y,table.unpack(c))
+  end
+  ui.DrawCircleFilled(x,y,2*s,table.unpack(c))
+end
+
+local function nav(id, name, kind, x, y, width, active)
+  local s = scale
+  at(x,y)
+  if ui.InvisibleButton(id,width,42*s,ui.ButtonFlags.EnableNav) then choose(kind) end
+  local c = (active or ui.IsItemHovered() or ui.IsItemFocused()) and accent or muted
+  local ix, iy = x+11*s, y+21*s
+  if kind == "visibility" then
+    eye(ix,iy,c)
+  elseif kind == "text" then
+    for i=0,2 do rect(ix+(i*2-7)*s,iy+(i*4-4)*s,(14-i*4)*s,1.5*s,c) end
+  else
+    outline(ix-7*s,iy-7*s,6*s,6*s,c,1)
+    outline(ix+s,iy+s,6*s,6*s,c,1)
+    rect(ix-5*s,iy-s,s,6*s,c)
+    rect(ix-5*s,iy+4*s,6*s,s,c)
+  end
+  label(x+25*s, y+14*s, name, c)
+  if active then rect(x,y+41*s,width,2*s,accent) end
+end
+
+local function content(x, y, w, h)
+  local s = scale
+  if selectedKind == "board" then
+    board.Draw(x,y,w,h,s)
+  elseif selectedKind == "visibility" then
+    visibility(x+14*s, y+12*s, w-28*s, h-24*s, s, remember)
+  else
+    at(x,y)
+    viewBottom, bodyTop = y+h, y
+    if ui.BeginChild("##chat manager details", w, h, false, ui.WindowFlags.NoBackground) then
+      if resetScroll then ui.SetScrollY(0) resetScroll=false end
+      local dx,dy=ui.GetCursorScreenPos()
+      local dw=ui.GetContentRegionAvail()-36*s
+      local bottom
+      if selectedKind == "text" then
+        label(dx+18*s,dy+17*s,"Text filters hide matching game messages for all characters.",muted)
+        bottom = textFilters(dx+18*s,dy+52*s,dw)
+      else
+        bottom = drawDetail(dx+18*s,dy+14*s,dw)
+        if selectedKind == "global" then
+          local note = state.fullMenus and "Right-click a chat tab for filters, hit modes and fonts."
+              or "Turn on Full right-click menus below for filters, hit modes and fonts."
+          clippedLabel(dx+200*s,dy+66*s,dw-200*s,22*s,note,muted)
+        end
+      end
+      at(dx,bottom+11*s)
+      ui.Dummy(1,1)
+    end
+    ui.EndChild()
+  end
+end
+
 local function drawManager(x, y, w, h, displayW, displayH)
   local s = scale
   rect(x, y, w, h, shell, 7)
   outline(x, y, w, h, edge, 7)
   rect(x + s, y + s, w - 2 * s, 46 * s, title, 6)
   at(x + 1, y + 1)
-  ui.InvisibleButton("##move manager", w - 43 * s, 45 * s)
+  ui.InvisibleButton("##move manager", w - 220 * s, 45 * s)
   if ui.IsItemActive() then
     local mx, my = ui.GetMousePos()
     if not dragX then dragX, dragY = mx - x, my - y end
@@ -793,7 +870,7 @@ local function drawManager(x, y, w, h, displayW, displayH)
   outline(x + 17 * s, y + 17 * s, 14 * s, 11 * s, accent, 2)
   ui.DrawLine(x + 20 * s, y + 27 * s, x + 20 * s, y + 31 * s, table.unpack(accent))
   ui.DrawLine(x + 20 * s, y + 31 * s, x + 24 * s, y + 27 * s, table.unpack(accent))
-  ui.PushFont(3, 16)
+  ui.PushFont(3, 20)
   label(x + 43 * s, y + 15 * s, TITLE)
   ui.PopFont()
   if quietButton("×##close manager", x + w - 39 * s, y + 9 * s, 28 * s, 28 * s, false, muted) then
@@ -818,40 +895,44 @@ local function drawManager(x, y, w, h, displayW, displayH)
     return
   end
 
-  local cardMargin, listWidth = 13 * s, w - 26 * s
-  local cardWidth = listWidth - (cardHeight and cardHeight > 146 * s and 13 * s or 0)
-  local fullCards = measureCards(cardWidth)
-  local cardsBody = math.min(fullCards + s, 146 * s)
-  local cardsTop = y + 93 * s
-  local details = cardsTop + cardsBody + 11 * s
-  rect(x + s, y + 48 * s, w - 2 * s, details - y - 48 * s, side)
-  rect(x + s, details, w - 2 * s, s, border)
-  label(x + 18 * s, y + 65 * s, "Chat windows")
-  if quietButton("+ Window", x + 96 * s, y + 58 * s, 71 * s, 26 * s, false, accent) then run("new-window") end
-  if quietButton("Chat-wide settings", x + w - 140 * s, y + 58 * s, 125 * s, 26 * s, selectedKind == "global") then
+  if quietButton("Chat-wide settings", x+w-192*s,y+9*s,143*s,29*s,selectedKind=="global",text) then
     choose("global")
   end
-  at(x + cardMargin, cardsTop)
-  if ui.BeginChild("##chat window cards", listWidth, cardsBody, false, ui.WindowFlags.NoBackground) then
-    drawCards(cardWidth)
+  ui.DrawCircle(x+w-193*s,y+23*s,6*s,table.unpack(muted))
+  ui.DrawCircleFilled(x+w-193*s,y+23*s,2*s,table.unpack(muted))
+  for i=0,7 do
+    local angle = i * math.pi / 4
+    ui.DrawCircleFilled(x+w+(-193+7*math.cos(angle))*s,y+(23+7*math.sin(angle))*s,1.3*s,table.unpack(muted))
   end
-  ui.EndChild()
+  local top, footer = y+49*s, y+h-49*s
+  rect(x+s,top,w-2*s,44*s,side)
+  rect(x+s,top+43*s,w-2*s,s,border)
+  local primary = board.mode=="Drag & drop" and "Filters" or board.mode
+  local fw = ui.CalcTextSize(primary)+31*s
+  nav("##routing",primary,"board",x+15*s,top,fw,selectedKind=="board")
+  board.Picker(x+15*s+fw,top+5*s,s)
+  nav("##visibility","Visibility","visibility",x+51*s+fw,top,94*s,selectedKind=="visibility")
+  nav("##text filters","Text filters","text",x+157*s+fw,top,104*s,selectedKind=="text")
+  if quietButton("+  Window",x+w-104*s,top+6*s,94*s,31*s,false,accent) then board.New() end
+  content(x+s,top+44*s,w-2*s,math.max(s,footer-top-44*s))
 
-  local footer = y + h - 48 * s
-  at(x + s, details + s)
-  viewBottom, bodyTop = footer, details + s
-  if ui.BeginChild("##chat manager details", w - 2 * s, math.max(s, footer - details - s), false, ui.WindowFlags.NoBackground) then
-    local dx, dy = ui.GetCursorScreenPos()
-    local dw = ui.GetContentRegionAvail() - 36 * s
-    local bottom = drawDetail(dx + 18 * s, dy + 14 * s, dw)
-    at(dx, bottom + 11 * s)
-    ui.Dummy(1, 1)
+  rect(x+s,footer,w-2*s,48*s,control,6)
+  rect(x+s,footer,w-2*s,s,border)
+  ui.DrawCircle(x+22*s,footer+24*s,7*s,0.48,0.89,0.75,1)
+  ui.DrawLine(x+19*s,footer+24*s,x+21*s,footer+26*s,0.48,0.89,0.75,1)
+  ui.DrawLine(x+21*s,footer+26*s,x+26*s,footer+21*s,0.48,0.89,0.75,1)
+  local summary = status ~= "" and status or board.Count()
+  local width = w-(#history>0 and 396 or 327)*s
+  clippedLabel(x+37*s,footer+17*s,width,24*s,summary)
+  if #history>0 then
+    local textWidth = ui.CalcTextSize(summary)
+    local left = x + 42*s + math.min(width, textWidth)
+    if quietButton("Undo",left,footer+9*s,58*s,30*s,false,accent) then undoChange() end
   end
-  ui.EndChild()
-  rect(x + s, footer, w - 2 * s, 47 * s, side, 6)
-  rect(x + s, footer, w - 2 * s, s, border)
-  clippedLabel(x + 15 * s, footer + 17 * s, w - 95 * s, 24 * s, status, muted)
-  if button("Done", x + w - 66 * s, footer + 9 * s, 53 * s, 29 * s) then API.windows.Show(WINDOW, false) end
+  fullMenus(x+w-278*s,footer+9*s)
+  if button("     Preview",x+w-102*s,footer+9*s,86*s,30*s) then API.chat.Menu(1,true) end
+  eye(x+w-86*s,footer+24*s,text)
+  board.Dialog(x,y,w,h,s)
 end
 
 local function style()
@@ -885,20 +966,26 @@ ui.window(TITLE, function()
     if ui.GetSetting("test.show.ChatWindowManagerWindow") == "1" then API.windows.Show(WINDOW, true) end
   end
   if not API.windows.Shown(WINDOW) then
-    if opened then opened, revision, filterRev, previewRev = false, nil, nil, nil end
+    if opened then
+      opened, revision, filterRev, previewRev = false, nil, nil, nil
+      history = {}
+      board.Reset(boardActions)
+    end
     return
   end
   if not opened then
-    opened, status, confirmation, query = true, "Changes apply immediately.", nil, ""
+    opened, status, confirmation, query = true, "", nil, ""
+    history, revision, category, textDraft = {}, nil, 0, ""
+    board.Reset(boardActions)
     expandedHitModes, hitModeView, hitModeRevision = false, nil, nil
     page = "Formatting"
     local testPage = ui.GetSetting("test.page.ChatWindowManagerWindow")
     if testPage == "Chat bubbles" and bubbles then choose("bubbles")
     elseif testPage == "Chat-wide settings" then choose("global")
     else
-      selectedKind, slot, serial = "tab", 0, nil
+      selectedKind, slot, serial = "board", 0, nil
       local i = indexOf(pages, testPage)
-      if pages[i] == testPage then page = testPage end
+      if pages[i] == testPage and testPage ~= "Filters" then selectedKind, page = "tab", testPage end
     end
     ui.SetNextWindowFocus()
   end
@@ -911,7 +998,7 @@ ui.window(TITLE, function()
   if not editingBubbles and not refresh() then return end
   local io = ui.GetIO()
   scale = math.min(io.uiScale or 1, io.width / (editingBubbles and 980 or 625))
-  local width, height = editingBubbles and 1024 or 736, editingBubbles and 506 or 724
+  local width, height = 1024, editingBubbles and 506 or 672
   local w, h = math.min(width * scale, io.width - 16 * scale), math.min(height * scale, io.height - 16 * scale)
   local x = math.floor(math.max(0, math.min(positionX or (io.width - w) / 2, io.width - w)))
   local y = math.floor(math.max(0, math.min(positionY or (io.height - h) / 2, io.height - h)))
@@ -920,7 +1007,7 @@ ui.window(TITLE, function()
   style()
   if ui.Begin(ID, nil, ui.WindowFlags.NoSavedSettings | ui.WindowFlags.NoTitleBar | ui.WindowFlags.NoResize |
       ui.WindowFlags.NoMove | ui.WindowFlags.NoBackground | ui.WindowFlags.NoScrollbar | ui.WindowFlags.NoScrollWithMouse) then
-    ui.PushFont(3, 13)
+    ui.PushFont(3, 14)
     drawManager(x, y, w, h, io.width, io.height)
     ui.PopFont()
   end

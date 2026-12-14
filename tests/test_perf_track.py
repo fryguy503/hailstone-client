@@ -69,6 +69,11 @@ class CompletionTests(unittest.TestCase):
         self.assertIsNone(self.run_bench(LINE + "\n[warn] --bench: still in game 60 s after /camp desktop; quitting",
                                          client=True))
         self.assertIsNotNone(self.run_bench(LINE + "\n" + camp + "\n[info] bye", client=True))
+        # A GM's camp: the server drops the session and the client leaves the game without camp_finished.
+        gm = ("[warn] link death in game: lost the connection to the zone server: the server closed the session\n"
+              "[info] --bench: out of the game after /camp desktop: quitting")
+        self.assertIsNotNone(self.run_bench(LINE + "\n" + gm, client=True))
+        self.assertIsNone(self.run_bench(gm + "\n" + LINE, client=True))
 
     def measure(self, zones, runs, repeat=1, warmup=0):
         with patch.dict(perf_track.os.environ, EQ_GAME_DIR="fixture"), \

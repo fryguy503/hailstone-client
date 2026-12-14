@@ -153,7 +153,7 @@ Systems stock EQEmu never sends (Spirit Shrouds and missions, LDoN, fellowships,
 
 Every command a player can type is listed in [docs/commands.md](commands.md). For a developer:
 
-- The table is `src/game/slash_commands.inc` (384 entries) with its matching rules; the dispatch is `GameConnection::run_slash_command` (`net/game_connection_social.cpp`). A table command without a handler says "<name> is not supported by this client yet."
+- The table is `src/game/slash_commands.inc` (383 entries) with its matching rules; the dispatch is `GameConnection::run_slash_command` (`net/game_connection_social.cpp`). A table command without a handler says "<name> is not supported by this client yet."
 - Social emotes (91) are generated into `src/game/socials.inc` by `tools/gen_socials.py`. GM-only commands (26) are never matched for players.
 - Commands for opcodes EQEmu does not have are sent and get no answer. `/spellscribe` sends only when the world's OP_LogServer allows it, which EQEmu does not.
 - Client extensions: `/destroy`, MQ2Exchange's `/exchange` and `/unequip`, and for plugins `/destroycursor <id>` and

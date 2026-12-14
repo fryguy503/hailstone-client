@@ -6,8 +6,8 @@
 
 namespace hailstone::app {
 
-// The logical tab slot is one-based. Modern asks for shortcuts when the active pack draws the manager.
-// The full menu remains available to hs.ChatMenu and to packs with no manager.
+// The logical tab slot is one-based. Shortcuts offers the manager followed by the character's short or full menu.
+// The one-argument hs.ChatMenu and packs with no manager retain the original full menu.
 enum class ChatMenuStyle { Full, Shortcuts };
 std::vector<UiHost::MenuRow> chat_context_rows(int tab, ChatMenuStyle style = ChatMenuStyle::Full);
 

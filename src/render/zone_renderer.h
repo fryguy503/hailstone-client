@@ -189,6 +189,7 @@ public:
         std::size_t absent = 0, undecodable = 0, out_of_slots = 0;
         std::size_t water_draws = 0, blended_ground_draws = 0;
         std::size_t data_textures = 0; // excluding slot zero (white)
+        std::size_t tangents = 0; // vertices carrying a nonzero packed tangent
     };
     static PreparedCounts prepared_counts(const Prepared& prepared);
     static bool prepared_blends_background(const Prepared& prepared);
@@ -332,7 +333,7 @@ private:
         // The land's trees (render::horizon_trees, render/tree_impostor.h): an instanced model drawn as the land is,
         // with no shadows and shown by set_distant, but from the shared index buffer.
         bool land_trees = false;
-        bool static_prop = false; // instanced stock geometry, including the opaque cover-map casters
+        bool cover_prop = false; // static instance or a stationary replacement
         bool moving = false; // an instanced object's animated parts, with bounds spanning all its poses
         // The current zone's land splatted with rock and sand by its vertices' weights (uv2; zone.frag kLandSplat):
         // extra_slots[0] the rock's texture, [1] the sand's.
@@ -360,7 +361,8 @@ private:
         return casts_shadow(d) && !(d.alpha_ref > 0.0f) && !d.lod.banded() && d.instanced == 0;
     }
     static bool casts_instanced_cover(const Draw& d) {
-        return d.static_prop && casts_shadow(d) && !(d.alpha_ref > 0.0f);
+        // The cached map outlives changes to the camera's scene LOD. Use the finest roof once.
+        return d.cover_prop && casts_shadow(d) && !(d.alpha_ref > 0.0f) && d.lod.level == 0;
     }
     float lod_scale_ = 1.0f; // set_lod_scale
     // The camera's position the levels of detail are chosen by: the last begin_draw's (the shadow passes, drawn
@@ -373,6 +375,7 @@ private:
     bool modern_lighting() const;
     static bool blends_background(const Draw& draw);
     static bool blended_ground(const Draw& draw);
+    static bool sort_alpha(const Draw& draw);
 
     void upload(Prepared& prepared);
     void create_descriptors();
@@ -462,6 +465,11 @@ private:
     // `frame_slot`'s motion buffer; once per frame (VkContext::frames_begun).
     void animate_instances(std::uint32_t frame_slot);
     std::vector<Chunk> chunks_;
+    struct AlphaChunk {
+        std::uint32_t index;
+        float depth;
+    };
+    std::vector<AlphaChunk> alpha_chunks_; // camera order, reused across frames
     // The casts_untextured draws merged for the shadow passes, one chunk a cell (render/shadow_chunks.h): its chunks
     // follow the draws' in chunks_, its indices the draws' in the index buffer. Only its chunk fields are set.
     Draw solid_;

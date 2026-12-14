@@ -780,6 +780,13 @@ TEST_CASE("fuzz: XMI, sound and effect tables, ini and tag text") {
               tags.parse(as_text(d));
               (void)tags.is_shield(200);
           });
+    sweep("moddat.ini held switches", {text_bytes("[SPT]\r\nDisAtt=1\r\n[FRY]\r\nDisSecAtt=1\r\nDisShlAtt=1\r\n"), text_bytes("[\n]\n=1\n[TAR\nDisAtt = 1\n[TAR]\nDisPriAtt=99999999999\n")}, 0, 300,
+          [&](std::span<const std::byte> d) {
+              game::HeldItemSwitches switches;
+              switches.parse(as_text(d));
+              (void)switches.blocks("SPT", game::HeldPoint::Primary);
+              (void)switches.blocks("FRY", game::HeldPoint::Shield);
+          });
     sweep("eqhost.txt", {text_bytes("\xEF\xBB\xBF[LoginServer]\r\nHost=login.example.org:5999\r\n"), text_bytes("[LoginServer]\nHost=[2001:db8::1]:65535\nHost=2001:db8::1\nHost=x:99999999999\n")}, 0, 400,
           [&](std::span<const std::byte> d) { (void)profile_from_eqhost(as_text(d)); });
     sweep("zone line tags", {text_bytes("DRNTP00TOP_ZONE_NEKTULOS_000000000000_000000000000"), text_bytes("WTN_pool"), text_bytes("DRP_x")}, 0, 300,

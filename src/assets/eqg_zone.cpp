@@ -1236,11 +1236,16 @@ Zone load_eqg_zone(const GameDir& game, std::string_view name_view, const ZoneLo
         for (const auto& mat : m.materials) {
             frames.insert(mat.frames.begin(), mat.frames.end());
             const auto& e = mat.effect;
+            if (!e.normal_map.empty()) frames.insert(e.normal_map);
             if (!e.coverage_map.empty()) frames.insert(e.coverage_map);
-            if (mat.eqg_shader != EqgShader::Water && mat.eqg_shader != EqgShader::LavaH) continue;
-            if (!e.textures.empty() && !e.textures[0].empty()) frames.insert(e.textures[0]);
-            if (e.textures.size() > 1 && e.textures[1].find("noswap") != std::string::npos)
-                frames.insert(e.textures[1]);
+            // Terrain details and lava layers are sampled too. Water uses the sky in
+            // place of its environment texture unless the material asks for noswap.
+            const bool water = mat.eqg_shader == EqgShader::Water || mat.eqg_shader == EqgShader::LavaH;
+            for (std::size_t i = 0; i < e.textures.size(); ++i) {
+                const auto& file = e.textures[i];
+                if (file.empty() || (water && i == 1 && file.find("noswap") == std::string::npos)) continue;
+                frames.insert(file);
+            }
         }
     };
     for (const auto& m : zone.terrain) collect(m);

@@ -22,6 +22,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/character.h"
+#include "assets/character_hands.h"
 #include "assets/eqg_character.h"
 #include "assets/item_model_hooks.h"
 #include "assets/object_animation.h"
@@ -97,6 +98,24 @@ void dress_banner(EqgCharacterStore& store, const std::string& code,
     }
 }
 
+// SetBone's hand and shield points (slots 3, 4, 5). Both the cache and the mesh builder
+// must use the same names and the same fallback for a shield.
+int hand_bone(const CharacterModel& model, bool secondary, bool shield) {
+    if (model.eqg) {
+        const auto find = [&](std::string_view name) {
+            for (std::size_t i = 0; i < model.bone_names.size(); ++i)
+                if (upper(model.bone_names[i]) == name) return static_cast<int>(i);
+            return -1;
+        };
+        if (shield)
+            if (const int bone = find("ARML_SHLD"); bone >= 0) return bone;
+        return find(secondary ? "ARML_WEAP" : "ARMR_WEAP");
+    }
+    if (shield)
+        if (const int bone = model.find_bone_prefix("SHIELD_POINT"); bone >= 0) return bone;
+    return model.find_bone_prefix(secondary ? "L_POINT" : "R_POINT");
+}
+
 std::string appearance_key(const CharacterModel& m, const game::Appearance& a) {
     std::string k = m.code;
     auto add = [&](std::uint32_t v) {
@@ -110,6 +129,7 @@ std::string appearance_key(const CharacterModel& m, const game::Appearance& a) {
     add(a.beard);
     add(a.show_helm);
     add(a.new_armor_bits);
+    add(a.held_models);
     for (std::size_t i = 0; i < 9; ++i) {
         add(a.material[i]);
         add(a.material_variation[i]);
@@ -130,6 +150,34 @@ std::string appearance_key(const CharacterModel& m, const game::Appearance& a) {
 }
 
 } // namespace
+
+HandPoints HandPoints::for_model(const CharacterModel& model, const game::AppearanceData* data) {
+    const bool left = hand_bone(model, true, false) >= 0;
+    // The part setter (CHierarchicalActor vf77 @0x10042c60) filters the requested point.
+    // A shield on the left-hand fallback still obeys DisShlAtt, independently of DisSecAtt.
+    const auto allowed = [&](game::HeldPoint point) {
+        return !data || !data->held_item_switches.blocks(model.code, point);
+    };
+    return {allowed(game::HeldPoint::Primary) && hand_bone(model, false, false) >= 0,
+            allowed(game::HeldPoint::Secondary) && left,
+            allowed(game::HeldPoint::Shield) && (left || hand_bone(model, true, true) >= 0)};
+}
+
+void HandPoints::resolve(game::Appearance& look, const game::AppearanceData* data) const {
+    const auto clear = [&](game::EquipSlot slot) {
+        look.material[slot] = look.material_variation[slot] = look.elite_material[slot] = 0;
+        look.tint[slot] = look.hero_forge[slot] = look.new_armor_type[slot] = 0;
+    };
+    if (!look.held_models) {
+        clear(game::kSlotPrimary);
+        clear(game::kSlotSecondary);
+        return;
+    }
+    if (!primary) clear(game::kSlotPrimary);
+    const auto item = look.material[game::kSlotSecondary];
+    const bool use_shield = secondary != shield && item && game::is_shield_model(item, data ? &data->actor_tags : nullptr);
+    if (!(use_shield ? shield : secondary)) clear(game::kSlotSecondary);
+}
 
 bool CharacterLibrary::has_item(std::uint32_t number) const {
     if (number == 0) return false;
@@ -360,13 +408,15 @@ void CharacterLibrary::build_item_mesh(std::uint32_t number, std::optional<ItemM
 }
 
 std::shared_ptr<const CharacterMesh> CharacterLibrary::dress(const CharacterModel& model,
-                                                             const game::Appearance& a) const {
+                                                             const game::Appearance& appearance) const {
     Lock lock(*mutex_);
     wld::WldFile::ReadScope wld_reads;
     check_item_pack();
     // A model from its own archive (ModelArchiveStore) is dressed by that archive's library.
     if (!model.eqg && own_ && !actors().contains(model.code))
-        if (auto lib = own_->opened(model.code)) return lib->dress(model, a);
+        if (auto lib = own_->opened(model.code)) return lib->dress(model, appearance);
+    game::Appearance a = appearance;
+    if (game::holds_item(a)) HandPoints::for_model(model, appearance_.get()).resolve(a, appearance_.get());
     std::string key = appearance_key(model, a);
     if (auto it = dress_cache_.find(key); it != dress_cache_.end()) {
         CharacterLookups::note(it->second.lookups);
@@ -832,6 +882,7 @@ CharacterMesh CharacterLibrary::dress_eqg(const CharacterModel& model, const gam
 }
 
 void CharacterLibrary::attach_items(const CharacterModel& model, const game::Appearance& a, CharacterMesh& mesh) const {
+    if (!a.held_models) return; // a race SetHeldModel turns away (game::drawn_appearance)
     // SetHeldModel(0, "IT<n>") from SwapHead: wear slot 0 is the actor's part
     // 1, the "<code>HE_DAG" point (CDisplay::UpdateDAGPointers).
     const std::uint32_t head_item = model.eqg || model.luclin ? 0u : head_of(model, a).item;
@@ -842,23 +893,12 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         // number (ActorTagInfo.txt, else the fixed list), whatever its textures are called.
         const bool shield = slot == game::kSlotSecondary &&
                             game::is_shield_model(number, appearance_ ? &appearance_->actor_tags : nullptr);
+        // The hands were filtered before the appearance lookup. Keep the head record for the helm itself.
+        if (slot == game::kSlotHead && appearance_ &&
+            appearance_->held_item_switches.blocks(model.code, game::HeldPoint::Head)) continue;
         int bone = -1;
-        if (model.eqg) {
-            const char* names[] = {shield ? "ARML_SHLD" : (slot == game::kSlotSecondary ? "ARML_WEAP" : "ARMR_WEAP"),
-                                   slot == game::kSlotSecondary ? "ARML_WEAP" : "ARMR_WEAP"};
-            for (const char* nm : names) {
-                for (std::size_t i = 0; i < model.bone_names.size() && bone < 0; ++i)
-                    if (upper(model.bone_names[i]) == nm) bone = static_cast<int>(i);
-                if (bone >= 0) break;
-            }
-        } else if (slot == game::kSlotHead) {
-            bone = model.find_bone_prefix("HE");
-        } else {
-            // SetBone binds "<code>R_POINT_DAG", "<code>L_POINT_DAG" or
-            // "<code>SHIELD_POINT_DAG" (slots 3, 4, 5), matched by prefix.
-            if (shield) bone = model.find_bone_prefix("SHIELD_POINT");
-            if (bone < 0) bone = model.find_bone_prefix(slot == game::kSlotSecondary ? "L_POINT" : "R_POINT");
-        }
+        if (slot == game::kSlotHead) bone = model.find_bone_prefix("HE");
+        else bone = hand_bone(model, slot == game::kSlotSecondary, shield);
         if (bone < 0) continue;
         // Some NPC skeletons have no corresponding attachment. Avoid loading a model they cannot display.
         auto held = item_mesh(number);

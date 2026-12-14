@@ -11,9 +11,9 @@
 # 2. Under Wine a tool also fails now and then to open a file that is there, a different file each time: C1083 on a
 #    header (an STL header from the z: INCLUDE folders too), LNK1104 on an object an earlier run built, an internal
 #    compiler error in the compiler's file reading (C1001 in p0io.c). The same command run again passes. A tool that
-#    stops with one of those runs again, up to MSVC_LAUNCHER_TRIES times in all (default 3), and says so on stderr;
-#    any other failure is reported at once. The tool's output is passed on unchanged (ninja reads /showIncludes from
-#    it).
+#    stops with one of those runs again, up to MSVC_LAUNCHER_TRIES times in all (default 5), and says so on stderr;
+#    any other failure is reported at once. Only the final attempt supplies /showIncludes
+#    to Ninja. Keep the error lines from earlier attempts on stderr.
 for a in "$@"; do
     case $a in
         @*)
@@ -26,7 +26,7 @@ done
 
 out=$(mktemp) err=$(mktemp)
 trap 'rm -f "$out" "$err"' EXIT
-tries=${MSVC_LAUNCHER_TRIES:-3}
+tries=${MSVC_LAUNCHER_TRIES:-5}
 try=1
 while :; do
     "$@" > "$out" 2> "$err"
@@ -38,8 +38,9 @@ while :; do
     fi
     [ -n "$why" ] || break
     echo "msvc_launcher: ${why#fatal error } under Wine at try $try of $tries, running it again (docs/ci.md)" >&2
+    grep -hE 'fatal error (C1083|LNK1104|C1001)|p0io\.c' "$out" "$err" >&2
+    sleep "$try"
     try=$((try + 1))
-    sleep 1
 done
 cat "$out"
 cat "$err" >&2

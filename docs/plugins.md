@@ -1263,7 +1263,9 @@ changes as a plugin. With the `extend` capability a plugin can:
     shown as "Vanguard", "VAN"); see "Class names" below;
   - `register_class(class_id, name, short_name, like_class)`: a class past RoF2's 16 (17-19) that plays by a stock
     class's rules; see "New classes" below;
-  - `set_pet_list`: several pets, with their gauges and the focused pet;
+  - `set_pet_list`: several pets, with their gauges and the focused pet. While a pet is listed, the pet window
+    stays on it when the server sends its spawn again or another listed pet's buffs (OP_PetBuffWindow), and its
+    toggles (taunt, hold ...) are sent once, not again with each new spawn;
   - `set_vitals`: the server's HP, mana and endurance in place of the client's formulas; the values also become the
     current points until the next update.
 

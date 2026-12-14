@@ -124,6 +124,11 @@ For ordinary alpha blending, the renderer sorts visible objects from far to near
 object's bounding centre. Its motion key breaks ties, then input order. Opaque parts, cutouts and additive glows
 keep their original order. Parts within a single mesh still draw in authored order within each pass.
 
+The zone renderer sorts visible glass and other ordinary alpha surfaces by the projected depth of each
+culling box, far to near, breaking ties by the prepared chunk order. Separate placements stay sortable even
+when they use the same material. The triangles within a chunk keep their original order, so intersecting
+surfaces can still show an approximation. Water, terrain detail and additive effects keep their own passes.
+
 The object renderer has room for 8,192 instance transforms. If the list is longer, it gives priority to visible
 placement previews and projectiles, then other visible objects, then offscreen shadow casters and finally the
 remaining objects. An unloaded model consumes no transform. Input order decides within each group and the
@@ -240,7 +245,8 @@ budget and is reserved for visible missiles and placement previews. Smaller pool
 workers leave one available for that work. A single worker runs in order. Missiles and previews
 go first, then other visible models, then off-camera casters. Each frame collects at most two ready
 models or texture chunks. Independent jobs can finish out of order. A model using a reserved texture
-waits for its producer. Removed models stop entering the worker queue. If all outstanding models are
+waits for its producer, which inherits the highest waiting priority every frame even after it leaves
+the scene. Removed models stop entering the worker queue. If all outstanding models are
 inactive, uploads pause until there is demand again. The waiting queue retains at most 16 MiB of vertex
 and index storage for world models. Beyond that, preparation looks up geometry again on admission.
 Large animations resume on workers after each 16 MiB chunk (a single image can exceed it). Texture keys
@@ -306,7 +312,9 @@ When equipment changes, each hand keeps its matching effects. The item number, h
 definition must still agree. A different helm or offhand can move these entries in the dressed mesh, so the
 particle systems update their attachment indices before the next simulation step. EDD clocks, WLD clouds
 and extension glows stay with the unchanged hand. While first person waits for a new appearance, it keeps
-effects only on items still in the same slots.
+effects only on items still in the same slots. Changes to the hidden body leave the hand request alone.
+When one hand changes while the other is still loading, the worker can finish the unchanged hand first.
+Returning to third person requests the current full outfit.
 
 `game::ParticleSystem::update` distributes particle work across the workers. Attachments and emission are processed
 in emitter order, so a seed draws the same particles however the work is split.
@@ -1234,7 +1242,9 @@ and distant actors still get models for geometry queries. After eight priority j
 gets a turn. The appearance worker and installation budget prioritize the player and target, then actors
 in the view or within reach of the sun's or point lights' shadows. The last view guides priority only.
 Spawns with the same model and effective look share one pending job and one installation, even when joining
-after preparation. An appearance change or despawn cancels only that spawn's interest.
+after preparation. An appearance change or despawn cancels only that spawn's interest. The renderer and
+character library drop unsupported hand slots from the visual key. The spawn keeps its equipment and
+the same holding animations.
 
 A replacement spawn with a reused id starts with fresh animation, appearance and motion history. A death on the
 same spawn still plays the fall even if its model changes.
@@ -1335,7 +1345,9 @@ Their layers keep their depths between frames, so each map is redrawn only when 
 
 Plants with swaying solid parts in its box force a redraw every frame.
 Only solid parts of doors and objects count towards rain cover. Cutouts still cast shadows. Moving a
-housing preview leaves the cover map and the lights' shadow cubes unchanged.
+housing preview leaves the cover map and the lights' shadow cubes unchanged. Its flame is visible but
+only placed fires contribute lamps. The cover map tracks solid models and their transforms independent
+of submission order or additions to the model catalog.
 
 #### Culling: kept sun cascades
 
@@ -1360,7 +1372,9 @@ alpha-tested nor flames and have no instances (`casts_untextured`) are merged ag
 whatever the material (`render/shadow_chunks.h`), their indices copied to the end of the index buffer.
 
 The cascades, the cover map and the lights' cubes draw these first, a run of neighbouring cells per call.
-The cover map also draws the opaque parts of instanced static props with their placement transforms. The cascades
+The cover map also draws the opaque parts of instanced static props with their placement transforms.
+Stationary replacement roofs use their finest level of detail so the cached weather cover stays the same as
+the camera moves. Plants, swaying replacements and cutouts stay out of that pass. The cascades
 and light cubes also draw alpha-tested materials. The water map is unchanged.
 
 - **Gain:** a cascade costs about one call per column of cells in view, not one per material and column (roughly 8x
@@ -2536,8 +2550,12 @@ is not followed.
   (the zone's own triangles in the world, welded across its meshes; the instanced models in their own space), a placed
   object's (doors, ground items) in `ObjectRenderer::add_model`, a character's as it is dressed
   (`CharacterLibrary::dress`, off the render thread; a model's undressed mesh in `ActorRenderer::default_mesh`). No
-  mesh is drawn without them, so nothing changes as they arrive. M2 and glTF models come in as zone models or held
+  mesh waits for tangents after its first draw. M2 and glTF models come in as zone models or held
   items and take them there; a glTF file's own `TANGENT` attribute is not read.
+- **Zone preparation** skips tangents for geometry with no normal maps. Where only some materials name a
+  normal map, the renderer builds frames for the vertices those materials use. All matching corners still
+  contribute to the frame across material boundaries. An active texture pack with material maps keeps the
+  full calculation since its maps resolve later, while decoding the textures.
 - **Characters:** a WLD character's vertices are stored in their bones' spaces, so a triangle across two bones cannot be
   measured as stored. `assets::add_character_tangents` skins the mesh into the model's rest pose (as `dressed_bounds`
   does), works the tangents out there, and turns each back into its vertex's skin space with its handedness;

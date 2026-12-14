@@ -284,6 +284,7 @@ one, the server's add-on rules decide whether it may.
 |---|---|
 | `/lua run <script> [args...]`, `/lua stop [script]`, `/lua pause [script]`, `/lua list` | Lua scripts. |
 | `/plugin list`, `/plugin <name> [load\|unload]` | Compiled plugins. |
+| `/gems`, `/gemfall` | Toggle the optional Gemfall puzzle. The plugin registers both names while loaded with `/plugin gems load`. |
 | `/nav ...` | Walk along the navigation mesh: `/nav target`, `/nav id <#>`, `/nav loc <y> <x> <z>`, `/nav door <name> [click]`, `/nav stop`, `/nav status`, `/nav option ...`, `/nav help`. |
 | `/afollow [on] [<distance>] [door\|nodoor] [spawn <id>]`, `/afollow off \| pause \| unpause \| help`, `/afollow debug [on\|off]` | Follow the target (or a spawn) along the way it walks, holding within the distance (10 at first); your movement keys stop it. `debug` writes a trace of the follow (and of your own place) to the log (docs/navigation.md). |
 | `/moveto loc <y> <x> [z] \| id [#] \| dist <n> \| off` | Walk in a straight line, without the mesh; it stops within 10 unless `dist` (or `mdist`, also inline after `loc` or `id`) set another distance. |
@@ -333,7 +334,7 @@ These are in the original client's table but answer "not supported by this clien
 own services or test commands with nothing behind them on an EQEmu server.
 
 `/adriver` `/sdriver` `/aggressive` `/beta` `/betabuff` `/dopropertinting` `/eqplayersguildupdate`
-`/eqplayersupdate` `/facebook` `/fb` `/gems` `/kickplayers` `/mcicontrol` `/resetCreationServer`
+`/eqplayersupdate` `/facebook` `/fb` `/kickplayers` `/mcicontrol` `/resetCreationServer`
 `/share` `/system` `/testbuffme` `/testcopy` `/tweet` `/twitter` `/voicechat` `/webupdate` `/welcomescreen`
 
 Left out on purpose, so they answer as unknown commands: the voice macros (`/vplay`, `/vtell`, `/vgroup`,

@@ -24,6 +24,7 @@
 #include "core/character_files.h"
 #include "core/file_writer.h"
 #include "core/ini_file.h"
+#include "core/path_utf8.h"
 #include "game/chat_windows.h"
 #include "game/combat.h"
 #include "game/item_links.h"
@@ -2024,6 +2025,84 @@ return true
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat Window Manager: the full filter catalog supports atomic moves and undo across tabs") {
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    test::ScratchDir scratch("chat_manager_moves");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    write_strings(dir / "game");
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    const auto original = conn.chat_filters().settings;
+    REQUIRE(lua.run(R"lua(
+local c = hs.UI.chat
+local _, state = c.ManagerState()
+local main, group = state.tabs[1], state.windows[1]
+local all, elsewhere = c.ManagerFilters(main.slot, main.serial, -1, "")
+assert(#all == 88 and #elsewhere == 0) -- no joined channels
+local catalog, last = {}, 0
+for _, row in ipairs(all) do
+    assert(row.order > last and row.tab == 1 and not catalog[row.id])
+    catalog[row.id], last = row, row.order
+end
+assert(catalog[4].category == 0 and catalog[4].name == "Guild")
+assert(catalog[9].category == 2 and catalog[10].category == 3)
+assert(catalog[101].category == 7 and catalog[108].category == 12)
+assert(not catalog[12] and not catalog[48] and not catalog[82])
+local invalid, rest = c.ManagerFilters(main.slot, main.serial, -2, "")
+assert(#invalid == 0 and #rest == 0)
+
+local ok, tab, serial = c.ManagerAction("new-tab", group.slot, group.serial, "Social")
+assert(ok and c.ManagerAction("filter", tab, serial, 4, true))
+local created, log, token = c.ManagerAction("new-window", 0, 0, "Log")
+assert(created)
+local function move(batch) return c.ManagerAction("move-filters", 0, 0, batch) end
+local guild = {4, tab, serial, log, token, "Guild"}
+local heal = {101, main.slot, main.serial, log, token, catalog[101].name}
+local before = c.ManagerState()
+assert(not move({}) and not move("bad input"))
+assert(not move({guild, [3] = heal}) and not move({guild, extra = heal}))
+for _, bad in ipairs({
+    guild, false, {}, -- duplicate route, malformed rows
+    {101, tab, serial, log, token}, -- this filter belongs to Main
+    {101, 1, main.serial + 1, log, token}, {101, 1, main.serial, log, token + 1},
+    {101, 1, main.serial, 1, main.serial}, {101, 1, main.serial, 33, token},
+    {12, 1, main.serial, log, token, "Unjoined"}, {48, 1, main.serial, log, token},
+    {-1, 1, main.serial, log, token}, {109, 1, main.serial, log, token}
+}) do
+    assert(not move({guild, bad}))
+end
+assert(c.ManagerState() == before and #c.ManagerFilters(log, token, -1, "") == 0)
+assert(move({guild, heal}) and c.ManagerState() ~= before)
+local here, other = c.ManagerFilters(log, token, -1, "")
+assert(#here == 2 and #other == 86 and here[1].id == 4 and here[2].id == 101)
+assert(here[1].order == catalog[4].order and here[2].order == catalog[101].order)
+assert(not move({guild, heal})) -- replaying the move has stale sources
+local undo = {}
+for i, row in ipairs({guild, heal}) do
+    undo[i] = {row[1], row[4], row[5], row[2], row[3], row[6]}
+end
+assert(move(undo))
+local received = c.ManagerFilters(tab, serial, -1, "")
+assert(#received == 1 and received[1].id == 4)
+assert(#c.ManagerFilters(1, main.serial, -1, "") == 87)
+assert(c.ManagerAction("close-tab", log, token))
+local again, replacement, newToken = c.ManagerAction("new-window", 0, 0, "Replacement")
+assert(again and replacement == log and newToken ~= token)
+return not move({guild, heal}) and #c.ManagerFilters(replacement, newToken, -1, "") == 0
+)lua") == "true");
+    CHECK(conn.chat_filters().settings == original);
+}
+
 TEST_CASE("Chat windows: a line with a route of its own goes by it, and the chat history keeps it") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir dir_scratch("chat_route_test");
@@ -2569,4 +2648,59 @@ TEST_CASE("Chat tab API: moving a tab preserves its identity, routing and prefer
         )") == "true");
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat visibility: a search edits the original Options row and undo respects subsequent changes") {
+    test::ScratchDir scratch("chat_visibility");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    std::ofstream(dir / "game" / "eqstr_us.txt") << "EQST0002\n6302 Bard Songs\n6306 Guild\n"
+        << "1347 Show\n1350 Mine\n1349 Group\n6135 Hide\n6136 Show\n";
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    app::UiApi api(host);
+    api.load_layout(dir / "defaults.ini", dir / "UI_Test_Server.ini", {});
+    Lua lua(api);
+    const auto script = fs::path(__FILE__).parent_path().parent_path() / "ui/modern/lib/chat_visibility.lua";
+    REQUIRE(luaL_dofile(lua.L, path_utf8(script).c_str()) == LUA_OK);
+    lua_setglobal(lua.L, "visibility");
+    REQUIRE(lua.run(R"lua(
+        -- Supply only the drawing and input. Names, option order, selection and changes use the stock window.
+        local search, pick, undo, count, preview = "", nil, nil, 0, nil
+        ui = setmetatable({
+            WindowFlags = { NoBackground = 0 },
+            StateRevision = function() return 1 end,
+            InputTextWithHint = function(_, _, previous) return search, search ~= previous end,
+            BeginChild = function() return true end,
+            GetCursorScreenPos = function() return 0, 76 end,
+            GetContentRegionAvail = function() return 720 end,
+            BeginCombo = function(_, label)
+                count, preview = count + 1, label
+                return pick ~= nil
+            end,
+            Selectable = function(label) return label == pick end,
+        }, {__index = function() return function() end end})
+        local function draw(query, choice)
+            count, search, pick = 0, query, choice
+            visibility(0, 0, 720, 2200, 1, function(_, action) undo = action end)
+            return count
+        end
+        assert(draw("") == 33)
+        assert(draw("unmatched") == 0)
+        assert(draw("  bArD ", "Group") == 1 and undo)
+        assert(draw("Bard") == 1 and preview == "Group")
+        local w = hs.UI.windows
+        assert(w.List("OptionsWindow", "FilterList")[11][2] == "Group")
+        w.ListClick("OptionsWindow", "FilterList", 1) -- Options selected Guild in the meantime.
+        assert(undo() and draw("Bard") == 1 and preview == "Show")
+        draw("Bard", "Hide")
+        w.ListClick("OptionsWindow", "FilterList", 10)
+        w.ComboSelect("OptionsWindow", "FilterComboBox", 1) -- A newer edit in Options wins.
+        return not undo()
+    )lua") == "true");
+    CHECK(conn.chat_filters().settings[9] == 1);
 }

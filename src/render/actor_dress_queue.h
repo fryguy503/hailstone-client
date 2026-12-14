@@ -14,6 +14,21 @@
 
 namespace hailstone::render {
 
+// In first person the local player's mesh supplies only the two hands' effects. Keep both when
+// the hidden body changes. If one item is still coming, let it finish even while the other changes.
+enum class HandDress { Replace, Keep, Finish };
+
+inline HandDress hand_dress(const game::Appearance& requested, const game::Appearance& desired, bool installed) {
+    const auto& a = requested.material;
+    const auto& b = desired.material;
+    if (a[game::kSlotPrimary] == b[game::kSlotPrimary] && a[game::kSlotSecondary] == b[game::kSlotSecondary])
+        return HandDress::Keep;
+    if (!installed)
+        for (auto slot : {game::kSlotPrimary, game::kSlotSecondary})
+            if (a[slot] && a[slot] == b[slot]) return HandDress::Finish;
+    return HandDress::Replace;
+}
+
 // Only while a visible spawn has no mesh. One change can supersede the initial outfit normally.
 // From the second change on, finish a stable unarmed body before chasing the latest outfit again.
 // Owned by the spawn state so neither a replacement spawn nor a different rig inherits the wait.

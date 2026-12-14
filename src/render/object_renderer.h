@@ -168,7 +168,7 @@ private:
         Buffer vertices;
         Buffer indices;
         std::vector<Part> parts;
-        bool covers = false;   // at least one solid part can keep the rain off
+        std::uint64_t cover_id = 0; // solid model identity across reallocations, zero for non-roofs
         bool front_ccw = false; // assets::Mesh::front_ccw
         bool casts = false;     // has opaque or alpha-tested parts (the shadow casters)
         bool blends = false;    // has parts needing back-to-front order
@@ -178,7 +178,7 @@ private:
     // An instance as prepare left it: its model, its slot in the frame's matrices, its world bounding sphere.
     struct Prepared {
         bool casts(bool cover = false) const {
-            return placement_preview == PlacementPreview::None && (cover ? gpu->covers : gpu->casts);
+            return placement_preview == PlacementPreview::None && (cover ? gpu->cover_id != 0 : gpu->casts);
         }
         const GpuModel* gpu = nullptr;
         std::uint32_t instance = 0;

@@ -36,6 +36,11 @@ In order (OpenEQ `loader.rs` `read_eqg_declaration`):
 A heightmap declaration counts only when its `.dat` exists: `oldcommons.zon` (archived and loose) names `commonlands`, whose `commonlands.dat` and `commonlands.zon` are in `oldcommons.eqg`.
 
 Model files named in a ZON are read from the archive, then from the install root.
+The zone loader also checks loose files for missing material textures, including normal maps,
+terrain details and lava layers. An archived texture wins over a loose one. The install root
+precedes `Resources/WaterSwap`. A missing texture warning identifies the zone, the first material
+requesting that texture and its source locations. Unrelated zones can have different images with the
+same filename, so their archives are never searched by filename alone.
 
 ## TER / MOD (binary meshes)
 

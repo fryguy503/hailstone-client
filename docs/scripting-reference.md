@@ -1559,7 +1559,7 @@ achievement and reward-selection APIs.
 | ChatPage | (slot) → -1\|1\|nil | PageUp / PageDown for this window, once. Nil to plugin code | — |
 | ChatLink | (slot, message, data) → — | A link clicked in the output (27 item, 1001 name, 1002 achievement). An item link's data in ChatText's STML is `x` and the tag as hex, so the sender's text cannot add markup; a raw tag is taken too | commands |
 | ChatActivate | (slot) → — | Make it the active window | commands |
-| ChatMenu | (slot) → — | The window's context menu at the mouse | — |
+| ChatMenu | (slot[, modern]) → — | Opens the window's full menu at the mouse. With true, uses the Modern menu for a logical tab slot. | — |
 | ChatSetAlwaysHere | (slot, on) → — | Always Chat Here | commands |
 | ChatNewWindow | ([title]) → slot\|nil | New chat window | commands |
 | ChatCloseWindow | (slot) → — | Close a window and its tabs (not the one holding Main Chat) | commands |

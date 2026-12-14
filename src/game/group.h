@@ -101,9 +101,15 @@ struct PetState {
     // The pet the native pet window shows (the local player's PetID): the
     // latest spawn to arrive whose owner is the player. NMS focuses a pet by
     // despawning and respawning it (Mob::ConfigurePetWindow), so this follows
-    // the server's focused pet.
+    // the server's focused pet. While that pet is listed it stays the window's through the delete, and another
+    // listed pet's OP_PetBuffWindow does not take the window (GameConnection::update_pet_presence).
     std::uint32_t focused = 0;
     std::uint32_t pet_target = 0; // OP_PetHoTT
+    bool listed(std::uint32_t spawn_id) const {
+        for (const PetInfo& pet : list)
+            if (pet.spawn_id == spawn_id) return true;
+        return false;
+    }
     void clear() { *this = {}; }
 };
 

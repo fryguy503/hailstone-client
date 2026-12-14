@@ -1,10 +1,12 @@
 #include "game/appearance_data.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 
+#include "core/msvc_atoi.h"
 #include "game/race_models.h"
 
 namespace hailstone::game {
@@ -206,6 +208,74 @@ void ActorTagTable::parse(std::string_view text) {
         else
             shields_.erase(model);
     }
+}
+
+namespace {
+
+// The switches' bits in HeldItemSwitches::switches_.
+constexpr std::uint8_t kHeldAll = 0x1, kHeldPrimary = 0x2, kHeldSecondary = 0x4, kHeldShield = 0x8;
+// The DLL takes a model's switches only from a "<code>_ACTORDEF" whose fourth character is the '_'.
+constexpr std::size_t kSwitchedCodeLength = 3;
+
+std::string upper_ascii(std::string_view s) {
+    std::string u(s);
+    for (char& c : u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return u;
+}
+
+} // namespace
+
+void HeldItemSwitches::parse(std::string_view moddat) {
+    struct Key {
+        const char* name;
+        std::uint8_t bit;
+    };
+    static constexpr std::array<Key, 4> kKeys{{{"DISATT", kHeldAll},
+                                               {"DISPRIATT", kHeldPrimary},
+                                               {"DISSECATT", kHeldSecondary},
+                                               {"DISSHLATT", kHeldShield}}};
+    std::unordered_set<std::string> sections;    // every section name seen, upper case
+    std::unordered_set<std::string> keys;        // the keys already read in the current section
+    std::optional<std::string> section;          // the section keys go to; none before the first or in a repeat
+    for (std::string_view line : lines(moddat)) {
+        if (line.starts_with('[')) {
+            const std::size_t close = line.find(']');
+            if (close == std::string_view::npos) continue; // the DLL keeps the section it had
+            std::string name = upper_ascii(line.substr(1, close - 1));
+            keys.clear();
+            if (sections.insert(name).second)
+                section = std::move(name);
+            else
+                section.reset();
+            continue;
+        }
+        const std::size_t eq = line.find('=');
+        if (!section || eq == std::string_view::npos || eq == 0) continue;
+        std::string_view key = line.substr(0, eq);
+        while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.remove_suffix(1);
+        std::string name = upper_ascii(key);
+        if (!keys.insert(name).second) continue;
+        for (const Key& k : kKeys) {
+            if (name != k.name) continue;
+            if (core::msvc_atoi(line.substr(eq + 1)) == 1) switches_[*section] |= k.bit;
+            break;
+        }
+    }
+}
+
+bool HeldItemSwitches::blocks(std::string_view code, HeldPoint point) const {
+    if (code.size() != kSwitchedCodeLength) return false;
+    auto it = switches_.find(upper_ascii(code));
+    if (it == switches_.end()) return false;
+    const std::uint8_t bits = it->second;
+    if (bits & kHeldAll) return true;
+    switch (point) {
+    case HeldPoint::Head: return false;
+    case HeldPoint::Primary: return (bits & kHeldPrimary) != 0;
+    case HeldPoint::Secondary: return (bits & kHeldSecondary) != 0;
+    case HeldPoint::Shield: return (bits & kHeldShield) != 0;
+    }
+    return false;
 }
 
 const CustomizationEntry* PlayerCustomization::find(std::int32_t race, std::int32_t heritage, std::int32_t gender) const {

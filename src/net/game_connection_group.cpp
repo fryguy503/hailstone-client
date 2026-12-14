@@ -407,6 +407,12 @@ void GameConnection::set_pet_list(std::vector<game::PetInfo> list) {
                                       [&](const game::PetInfo& e) { return e.spawn_id == pets_.focused; });
     auto focused = pets_.focused;
     if (!focused_listed) focused = pets_.list.empty() ? 0 : pets_.list.front().spawn_id;
+    if (focused != pets_.focused) {
+        pets_.pet_target = 0;
+        // The list can replace one pet with the next before its spawn arrives.
+        // Presence retained across a respawn belongs only to the previous ID.
+        if (!world_.spawns.count(focused)) pet_present_ = false;
+    }
     set_window_pet(focused);
     log::debug("pet list: {} pet(s)", pets_.list.size());
 }
@@ -417,7 +423,12 @@ void GameConnection::update_pet_presence() {
     // changes to there being one, ReissueToggledPetCommands (game::pet_commands_to_reissue) sends the toggles that
     // are on to the new pet, before the packets after its spawn (the server's OP_PetCommandState among them). The
     // window's showing and hiding (PopupOnPet) is the window's own (app/lua_ui_misc.cpp).
-    bool has = pet_window_linked() && pets_.focused && world_.spawns.count(pets_.focused);
+    // Hailstone's extension for a server with several pets (PetState::list): a listed pet that was there stays there
+    // while the server replaces its spawn (a delete, then the spawn again), so that does not send its toggles again;
+    // the commands toggle, and a second one would switch taunt off. The list does not make a pet be there before
+    // its spawn came. Without a list this is the original's rule.
+    bool has = pet_window_linked() && pets_.focused &&
+               (world_.spawns.count(pets_.focused) || (pet_present_ && pets_.listed(pets_.focused)));
     if (has == pet_present_) return;
     pet_present_ = has;
     if (!has) return;
@@ -432,6 +443,9 @@ void GameConnection::note_pet_spawn(const game::Spawn& s) {
     // NMS re-sends the focused pet's spawn when the focus changes.
     if (world_.player_id == 0 || s.pet_owner_id != world_.player_id || s.temp_pet || s.is_corpse || s.id == world_.player_id) return;
     if (pets_.focused != s.id) {
+        // The window's pet went while listed (update_pet_presence kept it) and a pet the list does not have comes:
+        // a new pet, which gets the toggles.
+        if (!world_.spawns.count(pets_.focused) && !pets_.listed(s.id)) pet_present_ = false;
         pets_.focused = s.id;
         pets_.pet_target = 0;
         pet_buffs_.clear();
@@ -443,12 +457,7 @@ void GameConnection::forget_pet_spawn(std::uint32_t spawn_id) {
     if (pets_.focused != spawn_id) return;
     // NMS despawns and respawns the focused pet within one update; keep the
     // focus on a listed pet so the window does not flicker, else drop it.
-    bool listed = std::any_of(pets_.list.begin(), pets_.list.end(),
-                              [&](const game::PetInfo& p) { return p.spawn_id == spawn_id; });
-    if (listed) {
-        update_pet_presence(); // the spawn is gone until NMS sends it again
-        return;
-    }
+    if (pets_.listed(spawn_id)) return; // and it stays there for update_pet_presence
     pets_.focused = 0;
     pets_.pet_target = 0;
     pet_buffs_.clear();
@@ -754,6 +763,11 @@ void GameConnection::handle_group(Op op, const AppPacket& p) {
         break;
     case Op::PetBuffWindow:
         if (auto bi = decode_buff_icons(p)) {
+            // Hailstone's extension for a server with several pets (PetState::list): it sends each pet's buffs, and
+            // the window stays on its pet, whose spawn alone moves it (note_pet_spawn). Another listed pet's packet
+            // is dropped. Without a list the packet's pet is the window's, as in the original.
+            if (bi->entity_id != pets_.focused && pets_.listed(bi->entity_id) && pets_.listed(pets_.focused) &&
+                world_.spawns.count(pets_.focused)) break;
             if (bi->all_buffs || bi->entity_id != pets_.focused) pet_buffs_.clear();
             if (!bi->entity_id) break;
             pets_.focused = bi->entity_id;

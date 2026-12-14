@@ -11,7 +11,7 @@
 
 namespace {
 
-void click_captured_control(Session& session, const char* name) {
+ImVec2 captured_control_center(Session& session, const char* name) {
     INFO(name);
     auto* L = session.lua.state();
     lua_getglobal(L, "targets");
@@ -22,8 +22,13 @@ void click_captured_control(Session& session, const char* name) {
     lua_rawgeti(L, -2, 2);
     const auto y = static_cast<float>(lua_tonumber(L, -1));
     lua_pop(L, 4);
+    return {x, y};
+}
+
+void click_captured_control(Session& session, const char* name) {
+    const auto point = captured_control_center(session, name);
     auto& io = ImGui::GetIO();
-    io.AddMousePosEvent(x, y);
+    io.AddMousePosEvent(point.x, point.y);
     session.frames(1);
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
     session.frames(1);
@@ -212,6 +217,103 @@ TEST_CASE("UI packs (modern): Buff & Song Bar Manager edits the standard overlay
     CHECK(s.lua.load_status().errors.empty());
 }
 
+TEST_CASE("UI packs (modern): Chat Window Manager moves Tell by drag or click and undoes either move") {
+    test::ScratchDir scratch("ui_pack_chat_moves");
+    const auto dir = scratch.path();
+    const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    fs::create_directories(dir / "game");
+    std::ofstream(dir / "game" / "eqstr_us.txt") << "EQST0002\n6623 Main Chat\n6624 Chat\n6630 Say\n6631 Tell\n";
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_entry_scripts({"chat_window_manager.lua"});
+    s.frames(2);
+    auto* L = s.lua.state();
+    const auto run = [&](const char* code) {
+        const int status = luaL_dostring(L, code);
+        REQUIRE_MESSAGE(status == LUA_OK, (status == LUA_OK ? "" : lua_tostring(L, -1)));
+    };
+    run(R"lua(
+        local c = hs.UI.chat
+        local _, state = c.ManagerState()
+        local frame = state.windows[1]
+        local ok, slot, serial = c.ManagerAction("new-tab", frame.slot, frame.serial, "Social")
+        assert(ok and slot == 2)
+        function checkTell(owner)
+          local here, other = c.ManagerFilters(slot, serial, -1, "Tell")
+          assert(#here + #other == 1)
+          local row = here[1] or other[1]
+          assert(row.id == 1 and row.tab == owner and (#here == 1) == (owner == slot))
+        end
+        -- Observe the actual controls. The tab title and the chooser both draw the same destination name.
+        targets = {}
+        local last, invisible, text, button = nil, ui.InvisibleButton, ui.DrawText, ui.Button
+        local function capture(id)
+          local x0, y0, x1, y1 = ui.GetItemRect()
+          targets[id] = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        ui.InvisibleButton = function(id, ...)
+          last = id
+          local pressed = invisible(id, ...)
+          if id == "##full menus" or id == "##add" then capture(id) end
+          return pressed
+        end
+        ui.DrawText = function(x, y, r, g, b, a, label, ...)
+          if last == "##library filter" and label == "Tell" then capture("Tell") end
+          if last == "##filter" and label == "Tell" then capture("Add Tell") end
+          if (last == "##tab" or last == "##destination") and label == "Social" then capture(last) end
+          return text(x, y, r, g, b, a, label, ...)
+        end
+        ui.Button = function(label, ...)
+          local clicked = button(label, ...)
+          if label == "Undo" then capture(label) end
+          return clicked
+        end
+    )lua");
+    s.api.show("ChatWindowManagerWindow", true);
+    s.frames(4);
+    REQUIRE(s.lua.load_status().errors.empty());
+    run("checkTell(1)");
+    const auto from = captured_control_center(s, "Tell");
+    const auto to = captured_control_center(s, "##tab");
+    io.AddMousePosEvent(from.x, from.y);
+    s.frames(1);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    s.frames(1);
+    io.AddMousePosEvent(from.x - 20, from.y);
+    s.frames(1);
+    REQUIRE(ImGui::GetDragDropPayload() != nullptr);
+    io.AddMousePosEvent(to.x, to.y);
+    s.frames(2);
+    run("checkTell(1)"); // hover alone must not move the route
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    s.frames(3);
+    run("checkTell(2)");
+    click_captured_control(s, "Undo");
+    run("checkTell(1); targets['##destination'] = nil");
+    click_captured_control(s, "Tell");
+    run("checkTell(1)");
+    click_captured_control(s, "##destination");
+    run("checkTell(2)");
+    click_captured_control(s, "Undo");
+    run("checkTell(1)");
+    click_captured_control(s, "##tab");
+    click_captured_control(s, "##add");
+    s.frames(3);
+    click_captured_control(s, "Add Tell");
+    run("checkTell(2)");
+    click_captured_control(s, "Undo");
+    run("checkTell(1); local _, state = hs.UI.chat.ManagerState(); assert(not state.fullMenus)");
+    click_captured_control(s, "##full menus");
+    run("local _, state = hs.UI.chat.ManagerState(); assert(state.fullMenus)");
+    click_captured_control(s, "Undo");
+    run("local _, state = hs.UI.chat.ManagerState(); assert(not state.fullMenus)");
+    CHECK(s.lua.load_status().errors.empty());
+}
+
 TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects Options contributions for tells") {
     test::ScratchDir scratch("ui_pack_chat_settings");
     const auto dir = scratch.path();
@@ -252,6 +354,17 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
         end
         local text, checkbox, button = ui.Text, ui.Checkbox, ui.Button
         local wrapped, input = ui.TextWrapped, ui.InputTextWithHint
+        local combo, selectable = ui.BeginCombo, ui.Selectable
+        ui.BeginCombo = function(id, ...)
+          local opened = combo(id, ...)
+          if id == '##melee reports' then capture(id) end
+          return opened
+        end
+        ui.Selectable = function(label, ...)
+          local pressed = selectable(label, ...)
+          if label == 'Number only' then capture(label) end
+          return pressed
+        end
         ui.Text = function(label, ...)
           if label == 'Gameplay' or label == 'Chat & Social' then visited[label] = true end
           return text(label, ...)
@@ -267,7 +380,7 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
         ui.Button = function(label, ...)
           local clicked = button(label, ...)
           if label == 'Chat Window Manager → Chat-wide settings' or label == 'Open tell settings'
-              or label == 'Add filter' or label == 'Remove' then capture(label) end
+              or label == 'Add filter' or label == 'Remove' or label == 'Undo' then capture(label) end
           return clicked
         end
         ui.TextWrapped = function(text, ...)
@@ -316,6 +429,18 @@ TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects
     CHECK(filters.names() == std::vector<std::string>{"A rat says"});
     click("Remove");
     CHECK(filters.names().empty());
+    click("Undo");
+    CHECK(filters.names() == std::vector<std::string>{"A rat says"});
+    click("Undo");
+    CHECK(filters.names().empty());
+    run("hs.UI.chat.SetHitMode(1, 1)");
+    s.frames(2);
+    click("##melee reports");
+    s.frames(3);
+    click("Number only");
+    run("local m = hs.UI.chat.HitModes(); assert(m[1].mode == 2 and m[2].mode == 2 and m[8].mode == 0)");
+    click("Undo");
+    run("local m = hs.UI.chat.HitModes(); assert(m[1].mode == 1 and m[2].mode == 0 and m[8].mode == 0)");
     for (const auto& failure : s.lua.load_status().errors) { MESSAGE(failure); }
     CHECK(s.lua.load_status().errors.empty());
 }

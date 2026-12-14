@@ -1996,7 +1996,7 @@ void register_ui_api(lua_State *L) {
 		{"TableHeaderBg", ImGuiCol_TableHeaderBg}, {"TableBorderStrong", ImGuiCol_TableBorderStrong},
 		{"TableBorderLight", ImGuiCol_TableBorderLight}, {"TableRowBg", ImGuiCol_TableRowBg}, {"TableRowBgAlt", ImGuiCol_TableRowBgAlt},
 		{"TextSelectedBg", ImGuiCol_TextSelectedBg}, {"NavCursor", ImGuiCol_NavCursor},
-		{"ModalWindowDimBg", ImGuiCol_ModalWindowDimBg}});
+		{"DragDropTarget", ImGuiCol_DragDropTarget}, {"ModalWindowDimBg", ImGuiCol_ModalWindowDimBg}});
 	SetInts(L, "StyleVar", {{"Alpha", ImGuiStyleVar_Alpha}, {"DisabledAlpha", ImGuiStyleVar_DisabledAlpha},
 		{"WindowPadding", ImGuiStyleVar_WindowPadding},
 		{"FramePadding", ImGuiStyleVar_FramePadding}, {"ItemSpacing", ImGuiStyleVar_ItemSpacing},

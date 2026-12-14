@@ -124,6 +124,9 @@ Spawn WorldState::make_preview_actor(const Spawn& base, const net::CommercePrevi
 		Appearance out = a;
 		if (!is_pc_model_race(race))
 			for (int s = kSlotHead; s <= kSlotFeet; ++s) out.tint[static_cast<std::size_t>(s)] = 0;
+		// PlayerClient::SetHeldModel @0x5923f0 returns before it sets any point when GetRace (vtable +0x88, the
+		// current race, an illusion's included) is the werewolf's.
+		if (race == Race::Werewolf) out.held_models = false;
 		return out;
 	}
 

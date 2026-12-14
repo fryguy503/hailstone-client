@@ -50,6 +50,18 @@ TEST_CASE("races without per-slot armour are drawn without armour colours (a ske
     for (std::uint32_t race : {1u, 128u, 130u, 330u, 522u}) CHECK(game::drawn_appearance(a, race) == a);
 }
 
+TEST_CASE("a werewolf holds nothing (SetHeldModel turns race 14 away)") {
+    game::Appearance a;
+    a.material[game::kSlotPrimary] = 10;
+    a.material[game::kSlotSecondary] = 200;
+    CHECK(a.held_models);
+    auto wolf = game::drawn_appearance(a, game::Race::Werewolf);
+    CHECK_FALSE(wolf.held_models);
+    CHECK(wolf.material == a.material); // the items stay recorded; only the points stay empty
+    // Its neighbours and the wolf (42) hold what they are given.
+    for (std::uint32_t race : {13u, 15u, 42u, 1u, 60u}) CHECK(game::drawn_appearance(a, race).held_models);
+}
+
 TEST_CASE("OP_WearChange follows the client's slot rules") {
     game::Appearance a; // per-slot armour
     CHECK(game::apply_wear_change(a, 1, 3, 0, 0xff102030u));
@@ -265,6 +277,95 @@ TEST_CASE("the game folder's ActorTagInfo.txt loads with the appearance data" * 
     CHECK(hailstone::game::is_shield_model(200, &data->actor_tags));
     CHECK(hailstone::game::is_shield_model(228, &data->actor_tags));
     CHECK_FALSE(hailstone::game::is_shield_model(1, &data->actor_tags));
+}
+
+TEST_CASE("moddat.ini's held-model switches empty the points they name") {
+    using hailstone::game::HeldItemSwitches;
+    using hailstone::game::HeldPoint;
+    HeldItemSwitches s;
+    s.parse("[SPT]\r\n"
+            "DisAtt=1\r\n"
+            "BDSEnable=1\r\n"
+            "\r\n"
+            "[FRY]\r\n"
+            "DisSecAtt=1\r\n"
+            "DisShlAtt=1\r\n"
+            "[GLM]\r\n"
+            "DisShlAtt=1\r\n"
+            "[ABC]\r\n"
+            "DisPriAtt=1\r\n");
+    CHECK(s.size() == 4);
+    for (HeldPoint p : {HeldPoint::Head, HeldPoint::Primary, HeldPoint::Secondary, HeldPoint::Shield})
+        CHECK(s.blocks("SPT", p)); // DisAtt: nothing, the head point too
+    CHECK_FALSE(s.blocks("FRY", HeldPoint::Primary));
+    CHECK(s.blocks("FRY", HeldPoint::Secondary));
+    CHECK(s.blocks("FRY", HeldPoint::Shield));
+    CHECK_FALSE(s.blocks("FRY", HeldPoint::Head));
+    // A shield switch leaves a secondary held in the hand alone.
+    CHECK(s.blocks("GLM", HeldPoint::Shield));
+    CHECK_FALSE(s.blocks("GLM", HeldPoint::Secondary));
+    CHECK(s.blocks("ABC", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("ABC", HeldPoint::Secondary));
+    // The DLL's lookup ignores case; a model without a section holds everything.
+    CHECK(s.blocks("spt", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("HUM", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("", HeldPoint::Primary));
+}
+
+TEST_CASE("moddat.ini's held-model switches: the DLL's ini reader") {
+    using hailstone::game::HeldItemSwitches;
+    using hailstone::game::HeldPoint;
+    HeldItemSwitches s;
+    s.parse("DisAtt=1\n"            // before any section: nowhere
+            "[TAR]\n"
+            "ROffset=0.938\n"
+            "DisAtt=1\n"
+            "[ONE]\n"
+            "DisAtt = 1\n"          // blanks before the '=' go; the value reads as 1
+            "[TWO]\n"
+            "DisAtt=2\n"            // only 1 switches it on
+            "DisPriAtt=yes\n"
+            "[THR]\n"
+            " DisAtt=1\n"           // a leading blank is part of the key
+            "[FOU]\n"
+            "DisAtt=0\n"
+            "DisAtt=1\n"            // a key's first line counts
+            "[fiv]\n"
+            "disatt=1\n"            // names compare without case
+            "[SIX\n"                // no ']': still in [fiv], and not a key line
+            "DisPriAtt=1\n"
+            "[LONG]\n"
+            "DisAtt=1\n"            // a four-letter code: the DLL never asks for it
+            "[TAR]\n"
+            "BDSEnable=1\n"
+            "DisAtt=0\n");          // a repeated section: its keys go nowhere
+    CHECK(s.blocks("TAR", HeldPoint::Primary));
+    CHECK(s.blocks("ONE", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("TWO", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("THR", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("FOU", HeldPoint::Primary));
+    CHECK(s.blocks("FIV", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("SIX", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("LONG", HeldPoint::Primary));
+    CHECK_FALSE(s.blocks("LON", HeldPoint::Primary));
+    HeldItemSwitches empty;
+    empty.parse("");
+    CHECK(empty.size() == 0);
+    CHECK_FALSE(empty.blocks("SPT", HeldPoint::Primary));
+}
+
+TEST_CASE("the game folder's moddat.ini switches off the dragons' held models" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    const auto& game = *hailstone::test::game_dir();
+    if (!game.find("Resources/moddat.ini")) return;
+    auto data = hailstone::assets::load_appearance_data(game);
+    REQUIRE(data);
+    using hailstone::game::HeldPoint;
+    // The folders at hand set DisAtt on the dragons and SPT, and nothing on the player races.
+    for (const char* code : {"DRG", "CDR", "MDR", "SDR", "WYR", "DRC", "SPT"})
+        CHECK(data->held_item_switches.blocks(code, HeldPoint::Primary));
+    CHECK_FALSE(data->held_item_switches.blocks("HUM", HeldPoint::Primary));
+    CHECK_FALSE(data->held_item_switches.blocks("HUM", HeldPoint::Shield));
 }
 
 TEST_CASE("OP_WearChange round trip") {

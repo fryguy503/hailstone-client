@@ -30,10 +30,12 @@ namespace hailstone::assets {
 std::vector<glm::vec4> mesh_tangents(std::span<const glm::vec3> positions, std::span<const glm::vec3> normals,
                                      std::span<const glm::vec2> uvs, std::span<const std::uint32_t> indices);
 
-// The same over several triangle lists into one vertex table (a zone's materials).
+// The same over several triangle lists into one vertex table (a zone's materials). An optional byte per vertex
+// selects which tangents to write. All corners welded to a selected vertex still contribute in triangle order.
 std::vector<glm::vec4> mesh_tangents(std::span<const glm::vec3> positions, std::span<const glm::vec3> normals,
                                      std::span<const glm::vec2> uvs,
-                                     std::span<const std::span<const std::uint32_t>> index_lists);
+                                     std::span<const std::span<const std::uint32_t>> index_lists,
+                                     std::span<const std::uint8_t> selected = {});
 
 // hailstone.ini display.mesh_tangents (on by default): off, mesh_tangents gives every vertex none and the shaders take
 // the per-pixel frame everywhere, as before (to compare the two). Read as each mesh is built: a zone loaded after the

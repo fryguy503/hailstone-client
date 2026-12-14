@@ -16,6 +16,7 @@
 #include "app/world_objects.h"
 #include "assets/sky.h"
 #include "assets/zone.h"
+#include "assets/zone_fires.h"
 #include "core/game_dir.h"
 #include "core/file_writer.h"
 #include "core/png_write.h"
@@ -152,17 +153,20 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         mesh.materials.emplace_back().frames = {"solid.png"};
         mesh.parts.push_back({0, 3, 1});
         const int mixed = renderer.add_model(mesh, {});
-        const auto prepare = [&](int model, float x, Object::PlacementPreview preview = Object::PlacementPreview::None) {
+        const auto cover = [&](std::span<const Object::Instance> instances) {
             REQUIRE(window.poll_events());
             auto frame = vk.begin_frame_commands();
             REQUIRE(frame);
-            Object::Instance item{model};
-            item.placement_preview = preview;
-            item.transform[3].x = x;
-            renderer.prepare(*frame, std::span(&item, 1));
+            renderer.prepare(*frame, instances);
             vk.begin_scene(*frame, glm::vec4(0));
             REQUIRE(vk.end_frame(*frame).submitted);
             return renderer.cover_signature();
+        };
+        const auto prepare = [&](int model, float x, Object::PlacementPreview preview = Object::PlacementPreview::None) {
+            Object::Instance item{model};
+            item.placement_preview = preview;
+            item.transform[3].x = x;
+            return cover(std::span(&item, 1));
         };
         const auto empty = prepare(-1, 0);
         for (auto preview : {Object::PlacementPreview::Allowed, Object::PlacementPreview::Blocked}) {
@@ -179,6 +183,31 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
             CHECK(prepare(model, 0) == still);
             CHECK(prepare(model, 1) != still);
             CHECK(renderer.any_in_reach(glm::vec3(0), 10.0f));
+        }
+        std::array pair{Object::Instance{solid}, Object::Instance{mixed}};
+        pair[1].transform[3].x = 1.0f;
+        const auto both = cover(pair);
+        std::swap(pair[0], pair[1]);
+        CHECK(cover(pair) == both);
+        for (int n = 0; n < 12; ++n) renderer.add_model(mesh, {});
+        CHECK(cover(pair) == both);
+        std::swap(pair[0].transform, pair[1].transform);
+        CHECK(cover(pair) != both);
+        pair[0] = pair[1];
+        const auto duplicate = cover(pair);
+        CHECK(duplicate != empty);
+        CHECK(duplicate != prepare(solid, 1));
+
+        mesh.materials[1].name = "FIRE1_MDF";
+        const int fire = renderer.add_model(mesh, {});
+        for (auto preview : {Object::PlacementPreview::Allowed, Object::PlacementPreview::Blocked,
+                             Object::PlacementPreview::None}) {
+            prepare(fire, 0, preview);
+            std::vector<assets::ZoneFire> flames;
+            renderer.prepared_fires(flames);
+            REQUIRE(flames.size() == 1);
+            const auto lamps = assets::moving_fire_lights(flames, {}, {}, 100, 1);
+            CHECK(lamps.size() == (preview == Object::PlacementPreview::None ? 1u : 0u));
         }
         REQUIRE(vk.wait_idle());
     }
@@ -417,6 +446,13 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         CHECK_FALSE(renderer.drawable(0));
         CHECK_FALSE(renderer.drawable(1));
         CHECK(renderer.drawable(2));
+        // A visible transient still needs model 0 even though it left the scene. Queue one
+        // more regular upload while its read is stalled, then make both ready together.
+        instances[1].transient = true;
+        mesh.materials.front().frames = {"backlog.png"};
+        REQUIRE(renderer.stream_model(mesh, read, 1.0f) == 3);
+        active = std::span(instances).subspan(1, 3);
+        step();
         release.set_value();
         std::promise<void> finished;
         auto done = finished.get_future();
@@ -424,7 +460,12 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         done.wait();
         marker.wait();
         step();
+        CHECK(renderer.drawable(0));
         CHECK(renderer.drawable(1));
+        CHECK_FALSE(renderer.drawable(3));
+        step();
+        CHECK(renderer.drawable(3));
+        instances[1].transient = false;
         renderer.clear_models();
 
         // Four obsolete reads still own their slots. Use a separate FIFO for the new arrival
@@ -605,6 +646,76 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
             CHECK_FALSE(objects->renderer()->any_in_reach(glm::vec3(0.0f), 5.0f));
             REQUIRE_FALSE(vk.device_lost());
         }
+    }
+    SUBCASE("Zone glass follows the camera across materials and repeated placements") {
+        options.dither = false;
+        vk.set_scene_options(options, shaders);
+        const auto capture = [&](bool rename, bool reverse, bool sandwich, bool instanced) {
+            assets::Zone zone;
+            auto panel = [&](const char* actor, const char* file, std::size_t channel, float depth) {
+                auto& mesh = zone.objects[actor];
+                mesh.vertices = {{{-0.5f, -0.5f, 0}}, {{0.5f, -0.5f, 0}}, {{0.5f, 0.5f, 0}}, {{-0.5f, 0.5f, 0}}};
+                mesh.indices = {0, 1, 2, 0, 2, 3};
+                mesh.parts.push_back({0, 6, 0});
+                auto& mat = mesh.materials.emplace_back();
+                mat.frames = {file};
+                mat.two_sided = true;
+                mat.blend = assets::BlendMode::Transparent50;
+                if (instanced) zone.draw_objects[actor] = mesh;
+                std::array<std::byte, 4> pixel{};
+                pixel[channel] = pixel[3] = std::byte{255};
+                const auto png = encode_png_rgba(pixel, 1, 1);
+                const auto bytes = std::as_bytes(std::span(png));
+                zone.generated_files[file].assign(bytes.begin(), bytes.end());
+                auto& p = zone.placements.emplace_back();
+                p.actor = actor;
+                p.transform[3].z = depth;
+            };
+            panel("red", rename ? "b.png" : "a.png", 0, 0.75f);
+            panel("blue", rename ? "a.png" : "b.png", 2, 0.5f);
+            if (sandwich) {
+                zone.placements.push_back(zone.placements.front());
+                zone.placements.back().transform[3].z = 0.25f;
+            }
+            render::ZoneRenderer renderer(vk, zone, shaders);
+            renderer.set_lighting(render::classic_full_bright());
+            glm::mat4 vp(1.0f);
+            if (reverse) {
+                vp[2][2] = -1;
+                vp[3][2] = 1;
+            }
+            game::ViewDistance view;
+            view.fog_start = 100.0f;
+            view.fog_end = 500.0f;
+            const glm::vec3 eye(0, 0, reverse ? -1 : 2);
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0, 0, 0, 1));
+            renderer.draw(*frame, vp, eye, view, 0, render::ZonePhase::Opaque);
+            vk.begin_translucent(*frame, false);
+            renderer.draw(*frame, vp, eye, view, 0, render::ZonePhase::Translucent);
+            std::array<unsigned, 2> rb{};
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                const auto centre = (std::size_t{h / 2} * w + w / 2) * 4;
+                REQUIRE(pixels.size() > centre + 2);
+                rb = {std::to_integer<unsigned>(pixels[centre]), std::to_integer<unsigned>(pixels[centre + 2])};
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return rb;
+        };
+        const auto front = capture(false, false, false, false);
+        CHECK(front[0] > front[1]);
+        CHECK(front[1] > 0);
+        CHECK(capture(true, false, false, false) == front);
+        const auto back = capture(false, true, false, false);
+        CHECK(back[1] > back[0]);
+        // Blue between two red panes contributes equally in both directions, even in one material batch.
+        const auto middle = capture(false, false, true, false);
+        CHECK(middle[1] == front[1]);
+        CHECK(middle[0] > front[0]);
+        CHECK(capture(true, true, true, false) == middle);
+        CHECK(capture(false, false, true, true) == middle);
     }
     SUBCASE("World objects blend back to front and reserve matrix space for visible instances") {
         using Object = render::ObjectRenderer;

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.6 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.7 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -865,7 +865,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
   get_filename_component(hailstone_lua_librarian "${CMAKE_AR}" NAME_WE)
   string(TOLOWER "${hailstone_lua_linker}" hailstone_lua_linker)
   string(TOLOWER "${hailstone_lua_librarian}" hailstone_lua_librarian)
-  if(hailstone_lua_linker STREQUAL "link" AND hailstone_lua_librarian STREQUAL "lib")
+  if(hailstone_lua_linker STREQUAL "link" AND hailstone_lua_librarian MATCHES "^(lib|msvc_lib)$")
     # Optimize the interpreter and instruction-count checks together in production builds.
     set_property(SOURCE third_party/lua/lvm.c third_party/lua/ldebug.c APPEND PROPERTY
       COMPILE_OPTIONS "$<$<CONFIG:Release>:/GL>")

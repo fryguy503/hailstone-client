@@ -100,7 +100,7 @@ game::EqStrings test_strings() {
 
 TEST_CASE("slash commands: the original's table and prefix matching") {
     auto table = game::slash_commands();
-    CHECK(table.size() == 386); // includes the two GM precipitation commands
+    CHECK(table.size() == 385); // includes the two GM precipitation commands
     // The card game is left out. Achievements, the Marketplace and real estate stay (a
     // server that runs them answers their packets).
     CHECK(command_name("/marketplace") == "/marketplace");
@@ -111,6 +111,7 @@ TEST_CASE("slash commands: the original's table and prefix matching") {
     CHECK(command_name("/leaverealestate") == "/leaverealestate");
     CHECK(command_name("/claim") == "/claim"); // (the veteran rewards: EQEmu has them)
     CHECK(command_name("/mp3") == "-"); // no music player for the player's own files
+    CHECK(command_name("/gems") == "-"); // available to a plugin
     // Voice macros are not implemented: /vplay /vtell /vgroup /vraid are unknown commands; /vr is still /vreport.
     CHECK(command_name("/vplay") == "-");
     CHECK(command_name("/vtell") == "-");

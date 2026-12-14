@@ -71,13 +71,22 @@ while (window.poll_events()) {
 Open **EQ → UI Managers → Chat Window Manager**, choose it by right-clicking a chat tab or the chat output, or enter
 `/chatmanager`. In the Gamepad pack `/chatmanager` opens its Chat Settings window, which edits the same settings
 ([gamepad.md, Gamepad windows](gamepad.md#gamepad-windows)).
-The cards show the open frames and the tabs in each frame. Select a frame to manage its name, tab-label size,
-position lock, and tabs. Select a tab to edit its incoming filters, formatting, appearance, and placement.
-**Filters** shows what the selected tab receives and what is available to move into it. Adding a message type
-moves that route to the selected tab. Removing it sends the route back to Main Chat. **Chat-wide settings** holds
-**Use Tell Windows** and the `/filter name` list shared by all characters. Set melee or spell hit reports in bulk,
-or expand **Individual hit modes…** to set each report type. **Options → Chat & Social → Chat Filters** sets which game messages are shown,
-such as hiding a category or showing only your group's messages.
+**Filters** opens with a card for each tab, grouped by chat window. The **Filter library** shows the current
+destination of each message type, including joined channels. Search by name or phrase such as “too far away”.
+Drag a filter from the library or another card onto a tab, or click it and choose a destination. **+ Add filter**
+starts with the destination. **+ more** lists the other filters in that tab. The × on a filter returns it to the
+main tab. Each route has one destination. Changes take effect immediately. **Undo** can reverse moves while the
+manager stays open.
+
+Use the arrow beside **Filters** to switch between **Drag & drop**, **Routing grid** and **Batch assign**.
+The grid lets you pick a tab for each row. In Batch assign, check filters or choose a quick pick, select a
+destination and review the moves before confirming. A batch is one edit and one Undo.
+
+Select a window name to manage its name, tab-label size, position lock and tabs. Select a tab name to see
+all its filters. Choose **Tab settings** there for formatting, appearance and placement. **Visibility** controls which messages you see
+and shares the settings in **Options → Chat & Social → Chat Filters**. **Text filters** edits the `/filter name`
+list shared by all characters. **Chat-wide settings** includes **Use Tell Windows**, **Chat bubbles** and hit
+reports. Set melee or spell reports in bulk, or expand **Individual hit modes…** to set each report type.
 
 **Formatting** offers an opt-in player level, abbreviated or full class label, class-colored names, local name
 mentions, channel labels, and timestamp formats and color. It starts with the existing chat format. The preview
@@ -98,7 +107,10 @@ Right-click any tab or the chat output for the shortcut menu when the interface 
 offers the manager, the **Window** layout menu, **Always Chat Here**, reply and tell shortcuts, **Channel**,
 **Language**, unread highlight and color, **Use Tell Windows**, and actions to clear or close chat. Use the manager
 to create, rename, detach, move, reorder, and combine tabs and windows or change routing, hit modes, and appearance.
-An overflow button lists all tabs when the strip fills.
+An overflow button lists all tabs when the strip fills. For the older menu with **Filters**, **Hit Modes** and
+tab management, turn on **Full right-click menus** in the manager. It starts off for each character. Both menus
+put **Chat Window Manager** in bright blue at the top. **Preview** opens the main tab's working menu. The …
+on a card opens that tab's menu without selecting it.
 
 Moving a tab keeps its filters, output and scroll position. Background tabs flash in their colour every half second
 for five seconds, then stay highlighted until selected. Later messages to a tab that is already highlighted do

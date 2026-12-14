@@ -439,6 +439,55 @@ TEST_CASE("Pet toggles: /pet words save PetButtonToggleState, a new pet gets the
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Pet window: a replacement listed before spawning receives the saved toggles once") {
+    GameDir game;
+    net::GameConnection conn(game, {});
+    std::vector<std::uint32_t> asked;
+    net::GameConnection::PetWindowLink link;
+    link.usable = [&](std::uint32_t cmd) {
+        asked.push_back(cmd);
+        return true;
+    };
+    link.saved = [](int, bool) {};
+    conn.link_pet_window(link);
+    game::PetToggleStates toggles{};
+    game::set_pet_toggle(toggles, 9, true);
+    conn.load_pet_toggles(toggles);
+    auto& world = conn.world_for_test();
+    world.player_id = 10;
+    world.spawns[10].id = 10;
+    auto arrive = [&](std::uint32_t id) {
+        world.spawns[id].id = id;
+        ByteWriter b;
+        b.le<std::uint32_t>(10);
+        b.le(id);
+        b.le<std::uint32_t>(1);
+        conn.receive_zone_packet_for_test(net::make_packet(net::Op::Charm, std::move(b)));
+    };
+    conn.set_pet_list({{30, 13}});
+    arrive(30);
+    REQUIRE(asked == std::vector<std::uint32_t>{12});
+    asked.clear();
+    ByteWriter target;
+    target.le<std::uint32_t>(44);
+    conn.receive_zone_packet_for_test(net::make_packet(net::Op::PetHoTT, std::move(target)));
+    conn.set_pet_list({{30, 13}});
+    REQUIRE(conn.pets().pet_target == 44);
+
+    ByteWriter del;
+    del.le<std::uint32_t>(30);
+    del.le<std::uint8_t>(0);
+    conn.receive_zone_packet_for_test(net::make_packet(net::Op::DeleteSpawn, std::move(del)));
+    REQUIRE(conn.pets().focused == 30);
+    conn.set_pet_list({{31, 13}});
+    CHECK(conn.pets().focused == 31);
+    CHECK(conn.pets().pet_target == 0);
+    CHECK(asked.empty());
+    arrive(31);
+    conn.set_pet_list({{31, 13}});
+    CHECK(asked == std::vector<std::uint32_t>{12});
+}
+
 TEST_CASE("Pet window: a pet there before the UI ini is read still pops the window up over a saved hidden state") {
     ImGuiContext* ctx = ImGui::CreateContext();
     {

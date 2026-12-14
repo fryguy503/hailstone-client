@@ -414,6 +414,8 @@ TEST_CASE("zone texture preparation skips unused pack maps and separates missing
     mesh.vertices.resize(3);
     mesh.vertices[1].position = {0, 1, 0};
     mesh.vertices[2].position = {1, 0, 0};
+    mesh.vertices[1].uv = {0, 1};
+    mesh.vertices[2].uv = {1, 0};
     mesh.indices = {0, 1, 2};
     mesh.parts.push_back({0, 3, 0, true});
     auto& material = mesh.materials.emplace_back();
@@ -443,15 +445,19 @@ TEST_CASE("zone texture preparation skips unused pack maps and separates missing
     zone.generated_files["stone.bmp"] = bmp(1, {{kRed}});
     CHECK(count(1).out_of_slots == 1);
     CHECK(count().pack_map_lookups == 0);
+    CHECK(count().tangents == 0);
     write(dir.path() / "stone.n.dds", bc4_dds(30));
     write(dir.path() / "stone.r.dds", bc4_dds(20));
     write(dir.path() / "stone.h.dds", bc4_dds(50));
     pack.set_folder(dir.path());
     CHECK(count(8, false).pack_map_lookups == 0);
+    CHECK(count(8, false).tangents == 0);
     pack.set_material_maps(false);
     CHECK(count().pack_map_lookups == 0);
+    CHECK(count().tangents == 0);
     pack.set_material_maps(true);
     CHECK(count().textures == 5); // white, diffuse, normal, roughness, height
+    CHECK(count().tangents == 3);
     material.effect.specular = true;
     CHECK(count().pack_map_lookups == 0);
     material.effect.specular = false;
@@ -460,6 +466,12 @@ TEST_CASE("zone texture preparation skips unused pack maps and separates missing
     zone.generated_files["native.bmp"] = bmp(1, {{kBlue}});
     CHECK(count().textures == 3);
     CHECK(count().pack_map_lookups == 0);
+    CHECK(count(8, false).tangents == 3); // native maps are independent of the pack setting
+    auto plain = mesh;
+    plain.materials.front().effect.normal_map.clear();
+    zone.terrain.push_back(std::move(plain));
+    CHECK(count(8, false).tangents == 3);
+    CHECK(count().tangents == 6);
 }
 
 TEST_CASE("zone texture preparation shares identical terrain images after individual pack overrides") {
