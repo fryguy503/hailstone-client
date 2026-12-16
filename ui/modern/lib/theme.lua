@@ -40,33 +40,25 @@ local NO_OPTS = {}
 T.NO_OPTS = NO_OPTS
 
 -- ---------------------------------------------------------------- settings
--- T.Setting(key): ui.GetSetting(key), read once for every script until anything may have changed it (ui.StateRevision
--- moves with every changed setting: each window asks for the same few keys every frame, and each read is a call into
--- the host and a lookup there). ui.SetSetting is wrapped, once, so that a write drops the key it writes: a value set
--- mid-frame is read back at once, as it was without the cache. (A script that kept its own reference to
--- ui.SetSetting from before the wrap is seen at its next read: the write moved the revision.)
+-- Each folder has its own settings. An add-on's globals fall back to the pack's, so take only the cache
+-- in this environment. The host moves ui.StateRevision on every changed setting, including mid-frame writes.
 -- The tables are kept from frame to frame, each key stamped with the revision it was read at: a table made anew each
 -- frame grew again as the windows asked for their keys, about 6 KB of garbage a frame. Past MAX_SETTING_KEYS keys
 -- (a script asking for ever new ones) they start afresh.
 local MAX_SETTING_KEYS = 1024
-modern_settings = modern_settings or { values = {} }
-local settings = modern_settings
-settings.seen = settings.seen or {} -- key -> the ui.StateRevision its value was read at
-settings.count = settings.count or 0
-if ui.SetSetting ~= settings.set then
-  local SetSetting = ui.SetSetting
-  settings.set = function(key, value)
-    local saved = SetSetting(key, value)
-    if settings.seen[key] then settings.seen[key] = false end -- (read again; still counted)
-    return saved
-  end
-  ui.SetSetting = settings.set
+local settings = rawget(_G, "modern_settings")
+if not settings then
+  local _, owner = ui.StateRevision(true)
+  settings = { owner = owner, values = {}, seen = {}, count = 0 }
+  modern_settings = settings
 end
 
 -- (Kept until a setting, an option or another script action may have changed it: ui.StateRevision, which unlike the
 -- frame count does not make every window drawn on each refresh of a cached HUD.)
 function T.Setting(key)
-  local revision = ui.StateRevision()
+  local revision, owner = ui.StateRevision(true)
+  -- ui.base_window() runs the pack's closure with the covering add-on's settings.
+  if owner ~= settings.owner then return ui.GetSetting(key) end
   local seen = settings.seen
   local at = seen[key]
   if at ~= revision then

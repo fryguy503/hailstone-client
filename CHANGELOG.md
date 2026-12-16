@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.7-bastion.1
+
+- Fixed the Modern HUD jumping to another add-on window's scale when you drag or refresh a window with its own scale.
+- When charm breaks, the Pet window clears the freed NPC, its target and its buffs. Your selected target stays selected.
+
 ## 0.7.6-bastion.3
 
 - In Modern, open /raidbars with Bastion 1.1.0 to preview and style the raid grid in Design. Use Arrange to position or attach it.
@@ -16,6 +21,8 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- When charm breaks, the pet window no longer shows the freed NPC, its old target or its buffs.
+- In Modern, dragging or refreshing an add-on window no longer makes the rest of the HUD jump to another add-on's scale.
 - Modern's **Chat Window Manager** now lets you drag filters between tabs, click a filter to choose its destination, compare routes in a grid, or move several filters together. You can undo moves, search the visibility settings and manage text filters. Look for the bright blue **Chat Window Manager** link on chat right-click menus. Turn on **Full right-click menus** to bring back the older controls. It starts off.
 - The optional Gemfall plugin can now register `/gems` directly with the `commands` and `ui` permissions. Hailstone no longer reserves the name.
 - Fixed a client reverting another window's settings when it saved twice in quick succession.

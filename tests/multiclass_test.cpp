@@ -12,6 +12,7 @@
 #include "net/game_connection.h"
 #include "net/packet_io.h"
 #include "net/spell_packets.h"
+#include "net/zone_packets.h"
 
 using namespace hailstone;
 
@@ -105,10 +106,13 @@ struct PetRig {
     // The pet's spawn arrives (here by OP_Charm, as in pet_hot_buttons_test.cpp).
     void spawn(std::uint32_t pet) {
         c.world_for_test().spawns[pet].id = pet;
+        charm(pet, true);
+    }
+    void charm(std::uint32_t pet, bool on) {
         ByteWriter b;
         b.le<std::uint32_t>(10);
         b.le<std::uint32_t>(pet);
-        b.le<std::uint32_t>(1);
+        b.le<std::uint32_t>(on ? 1u : 0u);
         c.receive_zone_packet_for_test(net::make_packet(net::Op::Charm, std::move(b)));
     }
     void remove(std::uint32_t pet) {
@@ -134,6 +138,38 @@ struct PetRig {
 };
 
 } // namespace
+
+TEST_CASE("Pet window: a charm break clears the pet, its target and its buffs while the NPC stays") {
+    PetRig rig;
+    auto& c = rig.c;
+    rig.spawn(20);
+    auto& world = c.world_for_test();
+    world.spawns.at(20).is_npc = true;
+    world.target_id = 20;
+    rig.buffs(20, 100);
+    ByteWriter target;
+    target.le<std::uint32_t>(30);
+    c.receive_zone_packet_for_test(net::make_packet(net::Op::PetHoTT, std::move(target)));
+    REQUIRE(c.pets().focused == 20);
+    REQUIRE(c.pets().pet_target == 30);
+    REQUIRE(rig.shown() == std::vector<std::uint32_t>{100});
+
+    const auto clear_owner = net::encode(net::SpawnAppearance{20, net::kAppearancePet, 0});
+    SUBCASE("the server clears MasterID before OP_Charm") {
+        c.receive_zone_packet_for_test(clear_owner);
+        CHECK(c.pets().focused == 0);
+        rig.charm(20, false);
+    }
+    SUBCASE("OP_Charm arrives first") {
+        rig.charm(20, false);
+        c.receive_zone_packet_for_test(clear_owner);
+    }
+    CHECK(c.pets().focused == 0);
+    CHECK(c.pets().pet_target == 0);
+    CHECK(c.pet_buffs().empty());
+    CHECK(world.spawns.at(20).pet_owner_id == 0);
+    CHECK(world.target_id == 20);
+}
 
 TEST_CASE("multi-pet: a listed pet's new spawn sends no toggles again, and another pet's buffs leave the window") {
     PetRig rig;

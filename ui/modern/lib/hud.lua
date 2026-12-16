@@ -107,7 +107,7 @@ end
 local function gameShown(screen) return API.windows.Shown(screen) end
 
 -- The default layout (lib/layout.lua) over the frames up in the last frames: window -> { w, h, name, fit, rolled }
--- in shared.frames, the solve kept in shared.solved for as long as nothing it was worked out from changes: a frame
+-- in shared.frames, the solve kept for as long as nothing it was worked out from changes: a frame
 -- shows or changes size (noteFrame), one it placed is not up for more than 2 frames (its room is given back), the
 -- screen's size or the HUD's scale changes.
 -- Whether a frame is up is ImGui's (ui.WindowUp), not a stamp the frame sets as it draws: a cached HUD keeps a frame
@@ -115,18 +115,22 @@ local function gameShown(screen) return API.windows.Shown(screen) end
 -- A solve that moves the frames tells every window (ui.Invalidate), so kept frames draw at their new places.
 local defaults = dofile("lib/layout.lua")
 shared.frames = shared.frames or {}
+-- Frames share screen space, but each owner can have a different HUD scale. Comparing one owner's
+-- rectangles with another's would invalidate the HUD every time the two draw in turn.
+shared.layouts = shared.layouts or {}
+shared.geometry = shared.geometry or 0
 -- (An entry noted before its window's name was, by an older copy of this file in the same Lua state: not up.)
 local function up(name, frames) return type(name) == "string" and ui.WindowUp(name, frames) end
 
 local function noteFrame(key, w, h, fit, rolled, name)
   local f = shared.frames[key]
   local seen = f ~= nil and up(f.name, 2)
+  if not seen or f.w ~= w or f.h ~= h or f.fit ~= fit or f.rolled ~= rolled then
+    shared.geometry = shared.geometry + 1
+  end
   if not f then
     f = {}
     shared.frames[key] = f
-    shared.solved = nil
-  elseif not seen or f.w ~= w or f.h ~= h or f.fit ~= fit or f.rolled ~= rolled then
-    shared.solved = nil
   end
   if not seen then f.showing = true end -- (up from now: its Begin comes after this, frameUp)
   f.w, f.h, f.name, f.fit, f.rolled = w, h, name, fit, rolled
@@ -159,8 +163,9 @@ end
 function hud.Layout()
   local io = ui.GetIO()
   local s = (io.uiScale or 1) * hud.Scale()
-  local c = shared.solved
-  if c and c.W == io.width and c.H == io.height and c.s == s then
+  local _, owner = ui.StateRevision(true)
+  local c = shared.layouts[owner or ""]
+  if c and c.geometry == shared.geometry and c.W == io.width and c.H == io.height and c.s == s then
     local live = true
     for _, f in pairs(c.frames) do -- (the frames' own tables, kept up to date by noteFrame)
       if not frameUp(f) then
@@ -175,8 +180,11 @@ function hud.Layout()
     if frameUp(f) then frames[k] = f end
   end
   local rects = defaults.Solve(io.width, io.height, s, frames)
-  if shared.solvedRects and not sameRects(rects, shared.solvedRects) then ui.Invalidate() end
-  shared.solved = { W = io.width, H = io.height, s = s, frames = frames, rects = rects }
+  -- An owner's first frame can move windows already placed by the pack earlier in this paint.
+  local previous = c and c.rects or shared.solvedRects
+  if previous and not sameRects(rects, previous) then ui.Invalidate() end
+  shared.layouts[owner or ""] = { geometry = shared.geometry, W = io.width, H = io.height, s = s,
+                                  frames = frames, rects = rects }
   shared.solvedRects = rects
   return rects
 end

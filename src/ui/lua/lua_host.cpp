@@ -2301,7 +2301,7 @@ void LuaUi::Impl::make_env(const std::string& tag) {
         lua_pushcclosure(L, &call_as, 2);
         lua_setfield(L, ui_layer, name);
     }
-    lua_createtable(L, 0, 1); // the rest as push_in gives it (a pack's Lua function in ui: its ui.SetSetting cache)
+    lua_createtable(L, 0, 1); // the rest as push_in gives it
     lua_pushvalue(L, real_ui);
     lua_pushvalue(L, S);
     lua_pushvalue(L, tag_at);

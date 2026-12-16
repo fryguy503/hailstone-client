@@ -4564,8 +4564,11 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             else core::ui_revision::bump(core::ui_revision::Source::SpawnMotion);
             if (a->type == kAppearancePet) {
                 if (auto* s = spawn(id); s && s->pet_owner_id != a->parameter) {
+                    // A charm break can clear MasterID before OP_Charm checks the former owner.
+                    const bool was_mine = me != 0 && s->pet_owner_id == me;
                     s->pet_owner_id = a->parameter; // MasterID (Handle_OP_SpawnAppearance case 0x19)
                     group_.pet_owner_changed();
+                    if (was_mine) forget_pet_spawn(id);
                 }
             }
             if (a->type == kAppearanceAnimation) {

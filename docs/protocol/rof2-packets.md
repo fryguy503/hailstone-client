@@ -697,6 +697,9 @@ EQEmu server; the GUI client and `playprobe` as the second player.
    - With the optional server pet list, a change of focused ID clears the previous pet's target. When the list
      names a new pet before its spawn arrives, the saved toggles wait for that spawn. A list refresh that keeps
      the same ID leaves the target and the toggles alone.
+2. When charm breaks, `OP_SpawnAppearance` type 25 can clear the owner before `OP_Charm` reports the break.
+   Either message releases the player's pet and clears its target and buffs. The NPC stays in the zone and
+   can remain the player's target. A pet on a server's optional pet list stays focused until the list drops it.
 
 ### Skills and abilities (`net/ability_packets.h`, rules in `game/mechanics/abilities.{h,cpp}`, glue in `app/actions_ui.cpp`)
 

@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -53,14 +54,15 @@ struct ReplayRig {
     std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> context{ImGui::CreateContext(), ImGui::DestroyContext};
     std::unique_ptr<ui::lua::LuaUi> lua;
 
-    explicit ReplayRig(const std::string& script) {
+    explicit ReplayRig(const std::string& script, const std::vector<fs::path>& bases = {}) {
         fs::create_directories(scratch.path() / "ui");
         std::ofstream(scratch.path() / "ui" / "windows.lua") << script;
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
         io.DisplaySize = ImVec2(1280, 800);
-        lua = std::make_unique<ui::lua::LuaUi>(scratch.path() / "ui", scratch.path() / "settings.txt");
+        lua = std::make_unique<ui::lua::LuaUi>(scratch.path() / "ui", scratch.path() / "settings.txt", bases);
+        if (!bases.empty()) lua->set_entry_scripts({"windows.lua"});
     }
 
     void frame(bool replay, ImVec2 mouse = ImVec2(-FLT_MAX, -FLT_MAX)) {
@@ -679,6 +681,76 @@ end)
     REQUIRE(luaL_dostring(L, "return ui.StateRevision()") == LUA_OK);
     CHECK(static_cast<std::uint64_t>(lua_tointeger(L, -1)) == core::ui_revision::get(Source::Ui));
     lua_settop(L, 0);
+}
+
+TEST_CASE("Modern HUD: dragging an add-on dialog keeps each owner's scale") {
+    ReplayRig rig(R"(
+hs.UI = { settings = { UiIni = function() end }, menus = { TakeWindow = function() end },
+          windows = { Shown = function() return true, 100, 100 end } }
+local hud = dofile("lib/hud.lua")
+ui.SetSetting("hud.scale", "1.32")
+ui.window("Pack", function()
+    hud.Window(nil, "PlayerWindow", {size = function() return 100, 30 end},
+        function(_, y, w) packY, packWidth = y, w end)
+end)
+ui.window("Covered", function()
+    coveredScale = hud.Scale()
+end)
+)", {fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern"});
+    const auto root = rig.scratch.path();
+    fs::create_directories(root / "dialog");
+    fs::create_directories(root / "script");
+    std::ofstream(root / "dialog" / "dialog.lua") << R"(
+local hud = dofile("lib/hud.lua")
+ui.SetSetting("hud.scale.Dialog", "0.875")
+ui.window("Dialog", function()
+    hud.Dialog("Dialog", "Dialog", {keepTitle = true, size = function() return 300, 200 end,
+        resizable = {100, 100}}, function(_, _, _, _, s) dialogScale = s end)
+end)
+)";
+    std::ofstream(root / "script" / "frame.lua") << R"(
+local hud = dofile("lib/hud.lua")
+ui.SetSetting("hud.scale", "1.74")
+ui.window("Extra", function()
+    hud.Window(nil, "HotButtonWnd", {size = function() return 100, 30 end},
+        function(_, _, w) scriptWidth = w end)
+end)
+ui.window("Covered", function() ui.base_window() end)
+)";
+    auto& lua = *rig.lua;
+    lua.set_folders({{"plugin:Example", root / "dialog"}, {"script:Example", root / "script"}});
+    const ImVec2 title(170, 107);
+    rig.frame(false, title);
+    const auto initial_y = rig.global("packY");
+    rig.frame(true, title);
+    CHECK(rig.global("packY") < initial_y); // make room for the newly shown bar, even on a cached repaint
+    const auto check = [&] {
+        REQUIRE(lua.load_status().errors.empty());
+        CHECK(rig.global("packWidth") == 132);
+        CHECK(lua.run_for_test("plugin:Example", "return dialogScale") == "0.875");
+        CHECK(lua.run_for_test("script:Example", "return scriptWidth") == "174");
+        CHECK(lua.run_for_test("", "return coveredScale") == "1.74");
+    };
+    check(); // the pack reads first
+    ImGui::GetIO().AddMouseButtonEvent(0, true);
+    rig.frame(false, title);
+    rig.frame(false, {210, 107}); // saving the position between the pack and script draws advances the UI revision
+    REQUIRE(lua.run_for_test("plugin:Example", "return ui.GetSetting('hud.pos.Dialog')") == "140,100");
+    rig.frame(true, {230, 107});
+    check(); // the script read first at the new revision
+    ImGui::GetIO().AddMouseButtonEvent(0, false);
+    rig.frame(false);
+    const auto settled = core::ui_revision::get(Source::Ui);
+    rig.frame(false);
+    CHECK(core::ui_revision::get(Source::Ui) == settled);
+    check();
+
+    // The dialog owner's missing scale inherits the pack value, even after the script has populated its cache.
+    CHECK(lua.run_for_test("plugin:Example", "return dofile('lib/hud.lua').Scale()") == "1.32");
+    CHECK(lua.run_for_test("", "return dofile('lib/theme.lua').Setting('hud.scale.Dialog')") == "nil");
+    CHECK(lua.run_for_test("script:Example",
+                           "ui.SetSetting('hud.scale', '1.5'); return dofile('lib/hud.lua').Scale()") == "1.5");
+    CHECK(lua.run_for_test("", "return dofile('lib/hud.lua').Scale()") == "1.32");
 }
 
 TEST_CASE("Kept windows: a window appended to by another is drawn every time, and so is the other") {

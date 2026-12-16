@@ -2468,6 +2468,10 @@ character's, as the pack's are. `ui.GetSetting(key)` reads that, else the pack's
 the place of a window it took over).
 
 - Neither reaches the pack's test hooks (`test.*`), the windows' switches (`enabled.*`) or another plugin's keys.
+- `ui.StateRevision(true)` returns the UI revision and the settings owner (the folder's tag, or `nil` for the pack).
+  A pack window drawn through `ui.base_window()` reads the covering add-on's settings. A shared cache must
+  distinguish that caller from the pack even when the revision is unchanged. `ui.StateRevision()` still returns
+  only the revision.
 - `ui.GetSetting(key, default, previous)` can reuse the caller's previous string if the saved value still matches.
 - `ui.SetSetting` refuses (returns false) a key with `=` or a line break, or a value with a line break.
 - At most 1024 keys per plugin, each at most 256 bytes, values at most 16 KiB. Past that `ui.SetSetting` returns

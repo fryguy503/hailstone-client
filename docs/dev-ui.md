@@ -396,7 +396,7 @@ on `ui.StateRevision()`, not the frame count. Lua state other windows read that 
 layout solved again) calls `ui.Invalidate()` so kept windows draw again. Modern's HUD frames do this
 (`lib/hud.lua`: the default layout's `noteFrame` and the managed frames' anchors use `ui.WindowUp`, a solve or an
 anchor that moved calls `ui.Invalidate`; fades read the clock only while a window fades or eases; `lib/theme.lua`'s
-settings cache is keyed on `ui.StateRevision` and its bars read the clock only while they ease; `lib/escape.lua`
+settings cache uses the caller and UI revision, and its bars read the clock only while they ease; `lib/escape.lua`
 orders windows by a counter). The input reads are classified by what reaches them: the mouse buttons by button
 (MouseLeft, MouseRight), the keys (Keys); hover and the item queries are pure (the hovered window draws);
 `ui.GetMousePos` is Volatile. `LuaUi::volatile_windows` names each window drawn every time and the call that made it so. To see how well it works:
@@ -431,7 +431,10 @@ it is kept.
   filled it alone; the others look as if they read nothing and are kept after the data changes. Use a key of the
   module's own (a local table), so another import of the module has its own value. A cache one window keeps for
   itself may key on `ui.MemoFrame()`, not `ui.GetFrameCount()` (which makes the window frame-stamped: never kept
-  while others draw). Caches of settings or options key on `ui.StateRevision()`.
+  while others draw). Caches of settings or options key on `ui.StateRevision()`. For settings shared across
+  scripts, `local revision, owner = ui.StateRevision(true)` also gives the current settings owner. Modern's
+  `lib/theme.lua` keeps a cache in each folder and reads directly when a covered window runs as another owner.
+  `lib/hud.lua` shares frame dimensions across the screen but keeps each owner's layout at its own HUD scale.
 - Whether another window is up: `ui.WindowUp(name or id)`, not a frame number it stamps as it draws (a kept window
   is still up and stamps nothing).
 - Lua state other windows read (a shared layout, a selection) that changes without an `hs` action: call
